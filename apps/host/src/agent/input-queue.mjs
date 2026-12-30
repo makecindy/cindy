@@ -13,6 +13,7 @@ import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithS
 import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { dispatchExclusiveTurn, ReviewInputPausedError } from './exclusive-turn-dispatch.js';
 import { clearManualInterrupt, getManualInterrupt, markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
+import { isOrcaPeerCollabEnabled } from '../../../desktop/src/main/maker-ipc/orcaPeerCollabMode.ts';
 import { createDirectAbortReconcile, createHostSessionAbort } from './session-stop.ts';
 import { holdError, markProfileHold, releaseFailure } from './profile-hold.ts';
 import { createPluginTaskQueue, pluginTaskOutcome } from './pluginTaskQueueCore.ts';
@@ -2439,7 +2440,14 @@ export function createInputQueue(deps) {
               await attachmentOwnership.markDurable(id, clientId);
             }
           }
-          if (!executor.isRunning(id) && isKnownOrcaWorkerSession(id) && getManualInterrupt(id)?.reason !== 'lead_interrupt') {
+          if (
+            Boolean((deps.isOrcaPeerCollabEnabled ?? isOrcaPeerCollabEnabled)())
+            && !executor.isRunning(id)
+            && isKnownOrcaWorkerSession(id)
+            && coordinator.isQueuePaused(id)
+            && options?.resumeExecution !== false
+            && getManualInterrupt(id)?.reason === 'input_stop'
+          ) {
             clearManualInterrupt(id);
           }
           coordinator.resume(id);

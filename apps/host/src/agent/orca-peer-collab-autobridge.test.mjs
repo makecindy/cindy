@@ -26,7 +26,10 @@ import {
   saveAgentInputQueueSnapshot,
 } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import {
+  clearManualInterrupt,
   clearOrcaManualInterruptTestingState,
+  getManualInterrupt,
+  markKnownOrcaWorkerSession,
   markManualInterrupt,
 } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 
@@ -7158,6 +7161,162 @@ test('PR 5 Host lifecycle boundaries: unifies pre-turn and post-wait void/remove
       } finally {
         await h.closeWithoutDelete();
       }
+    }
+  });
+});
+
+test('Host resume clearManualInterrupt distinguishes input_stop, abort_session, lead_interrupt, and preserves default-OFF legacy Stop/Resume behavior', async () => {
+  await withPeerCollabFlag(true, async () => {
+    const h = await openRealHostOrcaEnv();
+    try {
+      seedTeam(h.rawDb, 'team-mi-on', 'lead-mi-on', [
+        { workerId: 'w-mi-1', sessionId: 'sess-mi-1', label: 'Worker1' },
+      ]);
+      markKnownOrcaWorkerSession('sess-mi-1');
+      await h.coordinator.ensureQueueRestored('sess-mi-1');
+
+      const waitIdle = async (sessionId, label) => {
+        await settleUntil(
+          () =>
+            !h.maker.getSession(sessionId)?.isTurnRunning()
+            && !h.input.projection(sessionId).turnInProgress
+            && h.input.projection(sessionId).pendingQueue.length === 0,
+          label,
+        );
+      };
+
+      const pauseWithQueuedItem = async (sessionId, tag) => {
+        await h.makeBusy(sessionId);
+        const cid = `mi-hold-${tag}`;
+        await h.input.enqueue(sessionId, { clientId: cid, content: `hold-${tag}` });
+        await h.input.stop(sessionId, { keepQueue: true, pauseQueue: true });
+        assert.equal(h.coordinator.isQueuePaused(sessionId), true);
+        return cid;
+      };
+
+      const finishResumedHold = async (sessionId, text) => {
+        await settleUntil(
+          () =>
+            h.maker.getSession(sessionId)?.isTurnRunning() === true
+            && h.input.projection(sessionId).turnInProgress === true
+            && h.input.projection(sessionId).pendingQueue.length === 0,
+          `resumed turn active (${text})`,
+        );
+        await h.finishTurn(sessionId, text);
+        await waitIdle(sessionId, `idle after ${text}`);
+      };
+
+      await pauseWithQueuedItem('sess-mi-1', '1');
+      assert.equal(getManualInterrupt('sess-mi-1')?.reason, 'input_stop');
+      await h.input.resume('sess-mi-1', { resumeExecution: false });
+      assert.equal(getManualInterrupt('sess-mi-1')?.reason, 'input_stop');
+      await finishResumedHold('sess-mi-1', 'done-1');
+      clearManualInterrupt('sess-mi-1');
+
+      await pauseWithQueuedItem('sess-mi-1', '2');
+      assert.equal(getManualInterrupt('sess-mi-1')?.reason, 'input_stop');
+      await h.input.resume('sess-mi-1');
+      assert.equal(getManualInterrupt('sess-mi-1'), null);
+      await finishResumedHold('sess-mi-1', 'done-2');
+
+      await h.input.stop('sess-mi-1', { keepQueue: false, pauseQueue: false });
+      assert.equal(h.coordinator.isQueuePaused('sess-mi-1'), false);
+      assert.equal(getManualInterrupt('sess-mi-1')?.reason, 'input_stop');
+      await h.input.resume('sess-mi-1');
+      assert.equal(getManualInterrupt('sess-mi-1')?.reason, 'input_stop');
+      clearManualInterrupt('sess-mi-1');
+
+      await pauseWithQueuedItem('sess-mi-1', '3');
+      markManualInterrupt('sess-mi-1', 'abort_session');
+      assert.equal(getManualInterrupt('sess-mi-1')?.reason, 'abort_session');
+      await h.input.resume('sess-mi-1');
+      assert.equal(getManualInterrupt('sess-mi-1')?.reason, 'abort_session');
+      await finishResumedHold('sess-mi-1', 'done-3');
+      clearManualInterrupt('sess-mi-1');
+
+      await pauseWithQueuedItem('sess-mi-1', '4');
+      markManualInterrupt('sess-mi-1', 'lead_interrupt');
+      assert.equal(getManualInterrupt('sess-mi-1')?.reason, 'lead_interrupt');
+      await h.input.resume('sess-mi-1');
+      assert.equal(getManualInterrupt('sess-mi-1')?.reason, 'lead_interrupt');
+      await finishResumedHold('sess-mi-1', 'done-4');
+      clearManualInterrupt('sess-mi-1');
+
+      const workerTurnsBefore = (h.deliveredTurns.get('sess-mi-1') ?? []).length;
+      const leadTurnsBefore = (h.deliveredTurns.get('lead-mi-on') ?? []).length;
+      await h.team.sendToWorker({
+        callerLeadSessionId: 'lead-mi-on',
+        targetSessionId: 'sess-mi-1',
+        message: 'Running task before resume-while-running check',
+      });
+      await settleUntil(
+        () => (h.deliveredTurns.get('sess-mi-1')?.length ?? 0) > workerTurnsBefore
+          && h.maker.getSession('sess-mi-1')?.isTurnRunning() === true,
+        'worker started running turn',
+      );
+      markManualInterrupt('sess-mi-1', 'input_stop');
+      await h.input.resume('sess-mi-1');
+      assert.equal(getManualInterrupt('sess-mi-1')?.reason, 'input_stop');
+      await h.finishTurn('sess-mi-1', 'Interrupted output');
+      assert.equal((h.deliveredTurns.get('lead-mi-on') ?? []).length, leadTurnsBefore);
+      assert.equal(h.team.hasPendingWorkerReport('sess-mi-1'), false);
+      await waitIdle('sess-mi-1', 'idle after interrupted running turn');
+    } finally {
+      await h.closeWithoutDelete();
+    }
+  });
+
+  await withPeerCollabFlag(false, async () => {
+    const h = await openRealHostOrcaEnv();
+    try {
+      seedTeam(h.rawDb, 'team-mi-off', 'lead-mi-off', [
+        { workerId: 'w-mi-off-1', sessionId: 'sess-mi-off-1', label: 'LegacyWorker' },
+      ]);
+      markKnownOrcaWorkerSession('sess-mi-off-1');
+      await h.coordinator.ensureQueueRestored('sess-mi-off-1');
+
+      await h.makeBusy('sess-mi-off-1');
+      await h.input.enqueue('sess-mi-off-1', { clientId: 'mi-off-hold', content: 'off-hold' });
+      await h.input.stop('sess-mi-off-1', { keepQueue: true, pauseQueue: true });
+      assert.equal(h.coordinator.isQueuePaused('sess-mi-off-1'), true);
+      assert.equal(getManualInterrupt('sess-mi-off-1')?.reason, 'input_stop');
+      await h.input.resume('sess-mi-off-1');
+      assert.equal(getManualInterrupt('sess-mi-off-1')?.reason, 'input_stop');
+      await settleUntil(
+        () =>
+          h.maker.getSession('sess-mi-off-1')?.isTurnRunning() === true
+          && h.input.projection('sess-mi-off-1').turnInProgress === true
+          && h.input.projection('sess-mi-off-1').pendingQueue.length === 0,
+        'resumed off-hold turn',
+      );
+      await h.finishTurn('sess-mi-off-1', 'off-done');
+      await settleUntil(
+        () =>
+          !h.maker.getSession('sess-mi-off-1')?.isTurnRunning()
+          && !h.input.projection('sess-mi-off-1').turnInProgress,
+        'legacy off-hold idle',
+      );
+      clearManualInterrupt('sess-mi-off-1');
+
+      const offTurnsBefore = (h.deliveredTurns.get('sess-mi-off-1') ?? []).length;
+      const offLeadBefore = (h.deliveredTurns.get('lead-mi-off') ?? []).length;
+      await h.team.sendToWorker({
+        callerLeadSessionId: 'lead-mi-off',
+        targetSessionId: 'sess-mi-off-1',
+        message: 'Legacy normal team task',
+      });
+      await settleUntil(
+        () => (h.deliveredTurns.get('sess-mi-off-1')?.length ?? 0) > offTurnsBefore,
+        'legacy worker started',
+      );
+      markManualInterrupt('sess-mi-off-1', 'lead_interrupt');
+      await h.input.resume('sess-mi-off-1');
+      assert.equal(getManualInterrupt('sess-mi-off-1')?.reason, 'lead_interrupt');
+      await h.finishTurn('sess-mi-off-1', 'Suppressed legacy output');
+      assert.equal((h.deliveredTurns.get('lead-mi-off') ?? []).length, offLeadBefore);
+      assert.equal(h.team.hasPendingWorkerReport('sess-mi-off-1'), false);
+    } finally {
+      await h.closeWithoutDelete();
     }
   });
 });

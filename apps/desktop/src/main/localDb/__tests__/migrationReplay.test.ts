@@ -17,6 +17,7 @@ import { createBetterSqliteDatabase } from '../betterSqliteFactory';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import {
+  checkMigrationCompatibility,
   listMigrations,
   migrationRuntimeManifestPath,
   prepareMigrationRuntimeManifest,
@@ -542,7 +543,7 @@ describeMigrationReplay('migration replay', () => {
         const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 124 });
         expect(result.applied.map((migration) => migration.seq)).toEqual([
           125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
-          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185,
+          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186,
         ]);
         expect(columnNames(db, 'chat_cache_rooms')).toEqual(['namespace', 'room_id', 'state', 'version']);
         expect(columnNames(db, 'sessions')).toContain('scheduled_model_baseline');
@@ -714,7 +715,7 @@ describeMigrationReplay('migration replay', () => {
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
       const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 129 });
       expect(result.applied.map((migration) => migration.seq)).toEqual([
-        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185,
+        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186,
       ]);
       expect(columnNames(db, 'sessions')).toContain('notifications_muted');
       expect(db.prepare('SELECT id, notifications_muted FROM sessions ORDER BY id').all()).toEqual([
@@ -1219,7 +1220,7 @@ describeMigrationReplay('migration replay', () => {
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 164 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186]);
       expect(columnNames(db, 'sessions')).toContain('title_source');
       expect(columnNames(db, 'session_goals')).toContain('network_first_failed_at');
       expect(columnNames(db, 'session_goals')).toContain('network_online_attempts');
@@ -1331,7 +1332,7 @@ describeMigrationReplay('migration replay', () => {
       insertMsg.run('m5', 'deleted-slack', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
 
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 171 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186]);
       expect(columnNames(db, 'sessions')).toContain('im_channel');
 
       const readChannels = () =>
@@ -1378,7 +1379,7 @@ describeMigrationReplay('migration replay', () => {
           db.exec("INSERT INTO sessions VALUES ('followed', 'active')");
         }
         const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 174 });
-        expect(replay.applied.map((migration) => migration.seq)).toEqual([175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185]);
+        expect(replay.applied.map((migration) => migration.seq)).toEqual([175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186]);
         expect(Object.fromEntries((db.prepare('SELECT id, inbox_handled_at FROM sessions ORDER BY id').all() as
           Array<{ id: string; inbox_handled_at: number | null }>).map(row => [row.id, row.inbox_handled_at])))
           .toEqual(full
@@ -1637,6 +1638,207 @@ describeMigrationReplay('migration replay', () => {
       expect(afterSecondRerun.peer_collab_disable_epoch).toBe(4);
     } finally {
       cleanup();
+    }
+  });
+
+  it('verifies empty/v183/upstream-v185 upgrades to v186 with ghost_cards coexistence, monotonic cursor across clear+reopen, and refuses misidentifying isolated experimental v185', () => {
+    const srcDrizzle = drizzleDir();
+    const listIndexes = (database: Database.Database) =>
+      (database.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{ name: string }>).map(
+        (r) => r.name,
+      );
+    const listTriggers = (database: Database.Database) =>
+      (database.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'").all() as Array<{ name: string }>).map(
+        (r) => r.name,
+      );
+
+    {
+      const { db, cleanup } = createTempDb();
+      try {
+        db.pragma('foreign_keys = ON');
+        const replay = runMigrationReplay(db, { drizzleDir: srcDrizzle });
+        expect(replay.finalVersion).toBe(186);
+        expect(listIndexes(db)).toContain('ghost_cards_session_id_idx');
+        expect(listIndexes(db)).toContain('idx_orca_team_messages_team_created_id');
+        expect(listIndexes(db)).toContain('idx_orca_team_messages_team_change_seq');
+        expect(listTriggers(db)).toEqual(
+          expect.arrayContaining([
+            'trg_orca_team_messages_delete_epoch',
+            'trg_orca_team_messages_legacy_insert',
+            'trg_orca_team_messages_legacy_update',
+          ]),
+        );
+
+        db.exec(`
+          INSERT INTO sessions (id, title, agent_kind, working_dir, status, created_at, updated_at)
+          VALUES ('l-fresh', 'Lead', 'claude-code', '/tmp', 'active', 1, 1),
+                 ('w-fresh-a', 'A', 'claude-code', '/tmp', 'active', 1, 1),
+                 ('w-fresh-b', 'B', 'claude-code', '/tmp', 'active', 1, 1);
+          INSERT INTO ghost_cards (call_id, ghost_id, session_id, html, height, v, updated_at)
+          VALUES ('gc-1', 'ghost-1', 'l-fresh', '<div/>', 100, 1, 10);
+          INSERT INTO orca_teams (id, lead_session_id, status, created_at, updated_at)
+          VALUES ('t-fresh', 'l-fresh', 'active', 1, 1);
+          INSERT INTO orca_team_messages
+            (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, body, delivery_mode, delivery_status, revision, change_seq, created_at, updated_at)
+          VALUES
+            ('mf-1', 't-fresh', 'w-fresh-a', 'w-fresh-b', 'rf-1', 'peer', 1, 'request', 1, 'one', 'queue', 'accepted', 1, 1, 10, 10),
+            ('mf-2', 't-fresh', 'w-fresh-a', 'w-fresh-b', 'rf-2', 'peer', 1, 'request', 1, 'two', 'queue', 'accepted', 1, 2, 11, 11);
+          UPDATE orca_teams SET board_change_seq = 2 WHERE id = 't-fresh';
+        `);
+        db.prepare('DELETE FROM orca_team_messages WHERE team_id = ?').run('t-fresh');
+        const dbPath = db.name;
+        db.close();
+
+        const reopened = createBetterSqliteDatabase(dbPath);
+        try {
+          loadSqliteVec(reopened);
+          const secondReplay = runMigrationReplay(reopened, { drizzleDir: srcDrizzle });
+          expect(secondReplay.applied).toEqual([]);
+          expect(secondReplay.finalVersion).toBe(186);
+          const teamRow = reopened
+            .prepare('SELECT board_change_seq, board_epoch FROM orca_teams WHERE id = ?')
+            .get('t-fresh') as { board_change_seq: number; board_epoch: number };
+          expect(teamRow.board_change_seq).toBe(2);
+          expect(teamRow.board_epoch).toBe(3);
+
+          reopened.prepare(`
+            INSERT INTO orca_team_messages
+              (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, body, delivery_mode, delivery_status, revision, created_at, updated_at)
+            VALUES ('mf-3', 't-fresh', 'w-fresh-a', 'w-fresh-b', 'rf-3', 'peer', 1, 'request', 1, 'three', 'queue', 'accepted', 1, 12, 12)
+          `).run();
+          const thirdSeq = (
+            reopened.prepare('SELECT change_seq FROM orca_team_messages WHERE id = ?').get('mf-3') as { change_seq: number }
+          ).change_seq;
+          expect(thirdSeq).toBe(3);
+          expect(
+            reopened.prepare('SELECT call_id FROM ghost_cards WHERE session_id = ?').pluck().get('l-fresh'),
+          ).toBe('gc-1');
+        } finally {
+          reopened.close();
+        }
+      } finally {
+        cleanup();
+      }
+    }
+
+    {
+      const { db, cleanup } = createTempDb();
+      try {
+        db.pragma('foreign_keys = ON');
+        const pre184 = listMigrations(srcDrizzle).filter((m) => m.seq <= 183);
+        const before = runMigrationReplay(db, { drizzleDir: srcDrizzle, pending: pre184 });
+        expect(before.finalVersion).toBe(183);
+        db.exec(`
+          INSERT INTO sessions (id, title, agent_kind, working_dir, status, created_at, updated_at)
+          VALUES ('s-183', 'Session 183', 'claude-code', '/tmp', 'active', 1, 1);
+          INSERT INTO ghost_cards (call_id, ghost_id, session_id, html, height, v, updated_at)
+          VALUES ('gc-183', 'ghost-1', 's-183', '<div/>', 100, 1, 10);
+        `);
+
+        const upgraded = runMigrationReplay(db, { drizzleDir: srcDrizzle, currentVersion: 183 });
+        expect(upgraded.applied.map((m) => m.seq)).toEqual([184, 185, 186]);
+        expect(upgraded.finalVersion).toBe(186);
+        expect(listIndexes(db)).toContain('ghost_cards_session_id_idx');
+        expect(listIndexes(db)).toContain('idx_orca_team_messages_team_created_id');
+        expect(listIndexes(db)).toContain('idx_orca_team_messages_team_change_seq');
+        expect(db.prepare('SELECT call_id FROM ghost_cards WHERE session_id = ?').pluck().get('s-183')).toBe('gc-183');
+      } finally {
+        cleanup();
+      }
+    }
+
+    {
+      const expDrizzle = mkdtempSync(path.join(tmpdir(), 'xdmaker-exp-0185-drizzle-'));
+      const expDbDir = mkdtempSync(path.join(tmpdir(), 'xdmaker-exp-0185-db-'));
+      try {
+        mkdirSync(path.join(expDrizzle, 'scripts'), { recursive: true });
+        for (const m of listMigrations(srcDrizzle).filter((item) => item.seq <= 184)) {
+          copyFileSync(m.sqlPath, path.join(expDrizzle, m.fileName));
+          if (m.tsScriptPath) {
+            copyFileSync(m.tsScriptPath, path.join(expDrizzle, 'scripts', path.basename(m.tsScriptPath)));
+          }
+        }
+        copyFileSync(
+          path.join(srcDrizzle, '0186_orca_peer_collab_board_sync.sql'),
+          path.join(expDrizzle, '0185_orca_peer_collab_board_sync.sql'),
+        );
+        copyFileSync(
+          path.join(srcDrizzle, 'scripts', '0186_orca_peer_collab_board_sync.ts'),
+          path.join(expDrizzle, 'scripts', '0185_orca_peer_collab_board_sync.ts'),
+        );
+
+        const expDbPath = path.join(expDbDir, 'experimental.db');
+        const backupV184Path = path.join(expDbDir, 'backup-v184.db');
+        const db = createBetterSqliteDatabase(expDbPath);
+        try {
+          loadSqliteVec(db);
+          db.pragma('foreign_keys = ON');
+          const at184 = runMigrationReplay(db, {
+            drizzleDir: expDrizzle,
+            pending: listMigrations(expDrizzle).filter((m) => m.seq <= 184),
+          });
+          expect(at184.finalVersion).toBe(184);
+          db.exec(`
+            INSERT INTO sessions (id, title, agent_kind, working_dir, status, created_at, updated_at)
+            VALUES ('l-exp', 'Lead', 'claude-code', '/tmp', 'active', 1, 1),
+                   ('w-exp-a', 'A', 'claude-code', '/tmp', 'active', 1, 1),
+                   ('w-exp-b', 'B', 'claude-code', '/tmp', 'active', 1, 1);
+            INSERT INTO ghost_cards (call_id, ghost_id, session_id, html, height, v, updated_at)
+            VALUES ('gc-exp', 'ghost-1', 'l-exp', '<div/>', 100, 1, 10);
+            INSERT INTO orca_teams (id, lead_session_id, status, created_at, updated_at)
+            VALUES ('t-exp', 'l-exp', 'active', 1, 1);
+            INSERT INTO orca_team_messages
+              (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, body, delivery_mode, delivery_status, revision, created_at, updated_at)
+            VALUES ('m-exp-1', 't-exp', 'w-exp-a', 'w-exp-b', 'r-exp-1', 'peer', 1, 'request', 1, 'pre-0185', 'queue', 'accepted', 1, 100, 100);
+          `);
+          db.pragma('wal_checkpoint(TRUNCATE)');
+          copyFileSync(expDbPath, backupV184Path);
+
+          prepareMigrationRuntimeManifest(expDbPath, expDrizzle, 184);
+          const appliedExp = runMigrationReplay(db, { drizzleDir: expDrizzle, currentVersion: 184 });
+          expect(appliedExp.finalVersion).toBe(185);
+          expect(listIndexes(db)).not.toContain('ghost_cards_session_id_idx');
+
+          expect(() => prepareMigrationRuntimeManifest(expDbPath, srcDrizzle, readSchemaVersion(db))).toThrow(
+            'applied migration runtime identity changed at seq 185 (0185_orca_peer_collab_board_sync.sql)',
+          );
+          const compat = checkMigrationCompatibility(db, srcDrizzle);
+          expect(compat.compatible).toBe(false);
+          expect(compat.issues).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                kind: 'history-entry-mismatch',
+                seq: 185,
+                expectedFileName: '0185_ghost_cards_session_index.sql',
+                actualFileName: '0185_orca_peer_collab_board_sync.sql',
+              }),
+            ]),
+          );
+        } finally {
+          db.close();
+        }
+
+        const restoredDb = createBetterSqliteDatabase(backupV184Path);
+        try {
+          loadSqliteVec(restoredDb);
+          restoredDb.pragma('foreign_keys = ON');
+          prepareMigrationRuntimeManifest(backupV184Path, srcDrizzle, readSchemaVersion(restoredDb));
+          const recovered = runMigrationReplay(restoredDb, { drizzleDir: srcDrizzle });
+          expect(recovered.applied.map((m) => m.seq)).toEqual([185, 186]);
+          expect(recovered.finalVersion).toBe(186);
+          expect(listIndexes(restoredDb)).toContain('ghost_cards_session_id_idx');
+          expect(listIndexes(restoredDb)).toContain('idx_orca_team_messages_team_created_id');
+          expect(listIndexes(restoredDb)).toContain('idx_orca_team_messages_team_change_seq');
+          expect(restoredDb.prepare('SELECT call_id FROM ghost_cards WHERE session_id = ?').pluck().get('l-exp')).toBe('gc-exp');
+          expect(restoredDb.prepare('SELECT change_seq FROM orca_team_messages WHERE id = ?').pluck().get('m-exp-1')).toBe(1);
+          expect(checkMigrationCompatibility(restoredDb, srcDrizzle, backupV184Path).compatible).toBe(true);
+        } finally {
+          restoredDb.close();
+        }
+      } finally {
+        rmSync(expDrizzle, { recursive: true, force: true });
+        rmSync(expDbDir, { recursive: true, force: true });
+      }
     }
   });
 
