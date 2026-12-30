@@ -159,7 +159,7 @@ function hasLiveLaunchProcess(
 }
 
 function syncPosixDirectory(directory: string, platform: NodeJS.Platform): void {
-  if (platform === 'win32') return;
+  if (platform === 'win32' || process.platform === 'win32') return;
   const fd = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     fsyncSync(fd);
