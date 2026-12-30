@@ -130,6 +130,7 @@ import { toast } from '@/lib/toast';
 import type { Session } from '@/lib/ccAgent.types';
 import '../BotDmThreadViews';
 import { useBotDmThreadForMessage, useBotDmThreads } from '../botDmThreadsContext';
+import { BotDmThreadIndexPanel, type BotDmThreadIndexRow } from '../BotDmThreadIndexPanel';
 import { RemoteBotSessionView } from '../RemoteBotSessionView';
 import { setRemoteBotsSnapshot } from '../remoteBotsSnapshot';
 import { markBotRead } from '../botReadState';
@@ -1699,6 +1700,75 @@ describe('remote companion topic list', () => {
         await settle();
         expect(rowUnread()[0]).toEqual(['t9', '1']);
         expect(list.scrollTop).toBe(0);
+      });
+    });
+
+    describe('when rows come and go around the ones on screen', () => {
+      const ids = Array.from({ length: 20 }, (_, index) => `t${index}`);
+      const showRows = (scrollTop: number) => {
+        placeRows();
+        const panel = (ids: string[]) => (
+          <BotDmThreadIndexPanel status="ready" resize={undefined as never} onOpen={vi.fn()} onClose={vi.fn()}
+            rows={ids.map((id, index) => ({ sessionId: id, title: id, updatedAt: 1_000 - index, unreadCount: 0,
+              rootSessionId: 'root', rootClientId: id }) as BotDmThreadIndexRow)} />
+        );
+        const view = render(panel(ids));
+        const list = document.querySelector('[data-topic-session]')!.closest<HTMLElement>('.overflow-y-auto')!;
+        let offset = 0;
+        const withinEnd = (top: number) =>
+          Math.max(0, Math.min(top, list.querySelectorAll('[data-topic-session]').length * 50 - list.clientHeight));
+        vi.spyOn(list, 'clientHeight', 'get').mockReturnValue(200);
+        Object.defineProperty(list, 'scrollTop', {
+          configurable: true,
+          get: () => (offset = withinEnd(offset)),
+          set: (top: number) => { offset = withinEnd(top); },
+        });
+        list.scrollTop = scrollTop;
+        return { list, show: (ids: string[]) => view.rerender(panel(ids)) };
+      };
+      const without = (ids: string[], ...gone: string[]) => ids.filter((id) => !gone.includes(id));
+
+      it.each([
+        { name: 'at the end, one row above goes', from: 800, to: without(ids, 't3'), stays: ['t16', 't19'] },
+        { name: 'at the end, rows above go and others trade places', from: 800,
+          to: ['t5', 't4', ...without(ids, 't1', 't2', 't3', 't4', 't5')], stays: ['t16', 't19'] },
+        { name: 'at the end, a row above goes and one in view moves to the top', from: 800,
+          to: ['t17', ...without(ids, 't3', 't17')], stays: ['t18', 't19'] },
+        { name: 'near the end, one row above goes', from: 770, to: without(ids, 't3'), stays: ['t16', 't19'] },
+        { name: 'in the middle, one row above goes', from: 420, to: without(ids, 't3'), stays: ['t9', 't12'] },
+        { name: 'in the middle, one row above arrives', from: 420, to: ['new', ...ids], stays: ['t9', 't12'] },
+      ])('keeps the rows on screen still: $name', ({ from, to, stays }) => {
+        const { show } = showRows(from);
+        const places = stays.map(placeOf);
+        show(to);
+        expect(stays.map(placeOf)).toEqual(places);
+      });
+
+      it('moves no further than the end when a row on screen there is the one that goes', () => {
+        const { list, show } = showRows(800);
+        show(without(ids, 't18'));
+        expect(list.scrollTop).toBe(750);
+        expect(placeOf('t19')).toBe(150);
+      });
+
+      it('keeps the rows still again when another row goes right after', () => {
+        const { show } = showRows(800);
+        const place = placeOf('t19');
+        show(without(ids, 't3'));
+        show(without(ids, 't3', 't4'));
+        expect(placeOf('t19')).toBe(place);
+      });
+
+      it('follows where the person has just scrolled to', () => {
+        const { list, show } = showRows(800);
+        list.scrollTop = 300;
+        const place = placeOf('t7');
+        show(without(ids, 't3'));
+        expect(placeOf('t7')).toBe(place);
+        list.scrollTop = 750;
+        const last = placeOf('t19');
+        show(without(ids, 't3', 't4'));
+        expect(placeOf('t19')).toBe(last);
       });
     });
 

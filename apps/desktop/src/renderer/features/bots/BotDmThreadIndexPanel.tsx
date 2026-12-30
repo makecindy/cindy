@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { Component, createRef, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -12,29 +12,35 @@ export interface BotDmThreadIndexRow extends IndexedTopic {
   rootClientId: string;
 }
 
-function useSteadyRows(rows: readonly BotDmThreadIndexRow[]) {
-  const listRef = useRef<HTMLDivElement>(null);
-  const placed = useRef(new Map<Element, { top: number; bottom: number }>());
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    if (!list) return;
-    const origin = list.getBoundingClientRect().top - list.scrollTop;
-    const next = new Map([...list.querySelectorAll('[data-topic-session]')].map((row) => {
-      const { top, bottom } = row.getBoundingClientRect();
-      return [row, { top: top - origin, bottom: bottom - origin }] as const;
-    }));
-    const shifts = list.scrollTop > 0 ? [...placed.current].flatMap(([row, before]) => {
-      const after = next.get(row);
-      return after && before.bottom > list.scrollTop && before.top < list.scrollTop + list.clientHeight
-        ? [after.top - before.top] : [];
-    }).sort((a, b) => a - b) : [];
-    placed.current = next;
+class SteadyRows extends Component<{ rows: readonly BotDmThreadIndexRow[]; children: ReactNode }> {
+  private readonly listRef = createRef<HTMLDivElement>();
+
+  private placeOf(row: Element) {
+    return row.getBoundingClientRect().top - this.listRef.current!.getBoundingClientRect().top;
+  }
+
+  getSnapshotBeforeUpdate(previous: Readonly<{ rows: readonly BotDmThreadIndexRow[] }>) {
+    const list = this.listRef.current;
+    if (!list || list.scrollTop <= 0 || previous.rows === this.props.rows) return null;
+    return [...list.querySelectorAll('[data-topic-session]')]
+      .map((row) => ({ row, place: this.placeOf(row), height: row.getBoundingClientRect().height }))
+      .filter(({ place, height }) => place + height > 0 && place < list.clientHeight);
+  }
+
+  componentDidUpdate(_props: unknown, _state: unknown, seen: ReturnType<SteadyRows['getSnapshotBeforeUpdate']>) {
+    const list = this.listRef.current;
+    if (!list || !seen) return;
+    const shifts = seen.filter(({ row }) => list.contains(row))
+      .map(({ row, place }) => this.placeOf(row) - place).sort((a, b) => a - b);
     const lower = shifts[Math.ceil(shifts.length / 2) - 1] ?? 0;
     const upper = shifts[Math.floor(shifts.length / 2)] ?? 0;
     const shift = Math.abs(lower) < Math.abs(upper) ? lower : upper;
     if (shift !== 0) list.scrollTop += shift;
-  }, [rows]);
-  return listRef;
+  }
+
+  render() {
+    return <div ref={this.listRef} className="min-h-0 flex-1 overflow-y-auto p-2 [overflow-anchor:none]">{this.props.children}</div>;
+  }
 }
 
 export function BotDmThreadIndexPanel({ deviceId, rows, status, resize, openingSessionId, onOpen, onRetryOpen, onRetry, onClose }: {
@@ -49,10 +55,9 @@ export function BotDmThreadIndexPanel({ deviceId, rows, status, resize, openingS
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const listRef = useSteadyRows(rows);
   return (
     <ThreadPanel title={t('bots.groupChat.server.thread.indexTitle')} resize={resize} onClose={onClose}>
-      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-2 [overflow-anchor:none]">
+      <SteadyRows rows={rows}>
         <BotDmTopicRename topics={rows} deviceId={deviceId}>
           {(topics) => <BotDmThreadIndexRows topics={topics} openingSessionId={openingSessionId} onOpen={onOpen} />}
         </BotDmTopicRename>
@@ -63,7 +68,7 @@ export function BotDmThreadIndexPanel({ deviceId, rows, status, resize, openingS
         {status === 'failed' && onRetry && (
           <Button variant="secondary" size="sm" className="mx-3" onClick={onRetry}>{t('bots.retry')}</Button>
         )}
-      </div>
+      </SteadyRows>
       {onRetryOpen && (
         <div role="alert" className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--border-default)] px-5 py-3">
           <p className="text-13 text-[var(--text-secondary)]">{t('bots.dmThread.openFailed')}</p>
