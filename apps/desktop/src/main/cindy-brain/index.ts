@@ -28,7 +28,8 @@ import { getCachedPluginHarnessModels } from '../maker-host/pluginEngineModelCac
 import type { AgentDeps } from '@cindy/maker-core';
 import { createGhostExecutionPipe as createSlotExecutionPipe } from './executionPipe.js';
 import { GhostChangeChecksSlot } from './changeChecksSlot.js';
-import { hasConversationChanges, readTaskArchiveHumanRevision } from '../localDb/historyChangeCheck.js';
+import { hasConversationChanges, readTaskArchiveHumanState } from '../localDb/historyChangeCheck.js';
+import { taskManagementStore } from '../task-management/store.js';
 import { createPluginFileAccess } from '../mcp-apps/pluginFileAccess.js';
 import { ownsPersonalBuildMonitor } from '../personalBuildMonitor.js';
 import { importPickedFiles } from './pickedFiles.js';
@@ -9733,13 +9734,22 @@ async function installRemoteGhostFile(peer: string, attachment: string, target: 
   } finally { await fs.promises.rm(dir, { recursive: true, force: true }); }
 }
 
+function readTaskRestoredAt(sessionId: string): number | null | undefined {
+  try {
+    return taskManagementStore.restoredAtFor(sessionId);
+  } catch {
+    return null;
+  }
+}
+
 async function readTaskArchiveStatus(sessionId: string): Promise<TaskArchiveSnapshot> {
   const scope = captureDataOwnerBroadcastScope();
   return readArchiveStatusForTask(sessionId, {
     eligible: () => isDataOwnerBroadcastScopeCurrent(scope) && !getDeviceLinkInvokeContext()?.sharedTask &&
       !bindingStore.findByTarget(sessionId),
     cards: listTaskArchiveCards,
-    revision: readTaskArchiveHumanRevision,
+    restoredAt: readTaskRestoredAt,
+    revision: readTaskArchiveHumanState,
     status: async (id, keys) => (await loadGitContextIpc()).readOptedInTaskArchiveStatus(id, keys),
   });
 }

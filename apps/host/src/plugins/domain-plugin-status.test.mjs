@@ -167,7 +167,7 @@ test('Host rechecks account and session binding at delivery even for an opted-ou
   const { readArchiveStatus } = await import('./task-archive-status.ts');
   const database = new Database(':memory:');
   const client = { drizzle: drizzle(database) };
-  database.exec('CREATE TABLE im_bindings(target_session_id TEXT); CREATE TABLE ghost_cards(session_id TEXT, html TEXT); PRAGMA query_only=ON');
+  database.exec('CREATE TABLE im_bindings(target_session_id TEXT); CREATE TABLE ghost_cards(session_id TEXT, html TEXT, updated_at INTEGER NOT NULL DEFAULT 0); PRAGMA query_only=ON');
   setCurrentDbClient(client, 'owner');
   t.after(() => { clearCurrentDbClient(client); database.close(); });
   const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
@@ -181,6 +181,30 @@ test('Host rechecks account and session binding at delivery even for an opted-ou
   stamp = owner;
   database.exec("PRAGMA query_only=OFF; INSERT INTO im_bindings VALUES ('task'); PRAGMA query_only=ON");
   assert.equal(replyCheck(), false);
+});
+
+test('Host readArchiveStatus fails closed when an opt-in card exists and restore state is unavailable', async t => {
+  const { readArchiveStatus } = await import('./task-archive-status.ts');
+  const database = new Database(':memory:');
+  const client = {
+    drizzle: drizzle(database),
+    queryOne: async (sql, params) => database.prepare(sql).get(...params),
+  };
+  database.exec(`
+    CREATE TABLE im_bindings(target_session_id TEXT);
+    CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, pinned_at INTEGER);
+    CREATE TABLE messages(id TEXT PRIMARY KEY, session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
+    CREATE TABLE ghost_cards(session_id TEXT, html TEXT, updated_at INTEGER NOT NULL DEFAULT 0);
+    INSERT INTO sessions VALUES ('task', 'active', NULL);
+    INSERT INTO ghost_cards VALUES ('task', '<button data-ghost-task-archive="o/r#9" data-ghost-task-archive-auto></button>', 1000);
+    PRAGMA query_only=ON;
+  `);
+  setCurrentDbClient(client, 'owner');
+  t.after(() => { clearCurrentDbClient(client); database.close(); });
+  const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+  const context = { localDbAdmission: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false } };
+  const result = await readArchiveStatus(context, { owner, registerReplyCheck: () => {} }, 'task');
+  assert.deepEqual(result, { status: 'disabled' });
 });
 
 test('attached icon requests never open or populate a Host disk cache before profile handover', async () => {

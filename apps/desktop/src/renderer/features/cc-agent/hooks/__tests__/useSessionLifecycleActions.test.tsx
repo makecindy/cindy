@@ -131,6 +131,11 @@ import { clearRemoteSessionActivity, applyRemoteSessionActivity } from '@/featur
 import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import {
+  enableGhostCardTaskAutoArchive,
+  isGhostCardTaskAutoArchivePending,
+  setGhostCardTaskAutoArchiveArmed,
+} from '@/cindy-brain/ghostCardTaskArchive';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -1115,6 +1120,31 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     });
     expect(mocks.refreshSessions).not.toHaveBeenCalled();
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.unarchiveFailed');
+  });
+
+  it('cancels pending ghost-card auto-archive after unarchive succeeds and preserves it on failure', async () => {
+    const id = 'session-unarchive-cancel';
+    const disable = enableGhostCardTaskAutoArchive(id);
+    try {
+      setGhostCardTaskAutoArchiveArmed(id, 'card-1', true);
+      expect(isGhostCardTaskAutoArchivePending(id)).toBe(true);
+
+      mocks.setStatus.mockRejectedValueOnce(new Error('write failed'));
+      const { result } = renderHook(() =>
+        useSessionLifecycleActions({ includeArchived: 'archived' }),
+      );
+      await act(async () => {
+        await result.current.unarchiveSession(id);
+      });
+      expect(isGhostCardTaskAutoArchivePending(id)).toBe(true);
+
+      await act(async () => {
+        await result.current.unarchiveSession(id);
+      });
+      expect(isGhostCardTaskAutoArchivePending(id)).toBe(false);
+    } finally {
+      disable();
+    }
   });
 
   it('restores a device-link row optimistically and releases the archived tombstone', async () => {

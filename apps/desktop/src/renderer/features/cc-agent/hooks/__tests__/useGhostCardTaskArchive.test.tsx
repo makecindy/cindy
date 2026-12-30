@@ -153,18 +153,27 @@ describe('useGhostCardTaskArchive', () => {
     }
   });
 
-  it('archives an opened task on leaving and offers undo', async () => {
+  it('archives an opened task on leaving and offers undo that cancels re-archiving', async () => {
     await visit({ during: () => expect(isGhostCardTaskAutoArchivePending(session.id)).toBe(true) });
     expect(mocks.runSessionAction).toHaveBeenCalledWith(session.id, 'archive', expect.objectContaining({ activeSessionId: null }));
     expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
     mocks.toastSuccess.mock.calls[0][1].action.onClick();
     expect(mocks.unarchiveSession).toHaveBeenCalledWith(session.id);
+    await visit({ card: false });
+    expect(mocks.runSessionAction).toHaveBeenCalledTimes(1);
   });
 
   it('explains an uncommitted-worktree block without claiming success', async () => {
     mocks.preflight = 'dirty';
     await visit();
     expect(mocks.toastInfo).toHaveBeenCalledWith('chat.ghostCall.taskAutoArchiveBlockedDirty', { duration: 8000 });
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it('keeps the task when it becomes pinned after leaving', async () => {
+    (window as unknown as { electronAPI: { localDb: { sessions: { get: () => Promise<Session> } } } }).electronAPI.localDb.sessions.get =
+      async () => ({ ...session, pinnedAt: '2026-12-30T00:00:00.000Z' });
+    await visit();
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
   });
 
@@ -215,6 +224,7 @@ describe('useGhostCardTaskArchive', () => {
 
   it.each([
     ['an ordinary local task', {}, {}, true],
+    ['a pinned task', { pinnedAt: '2026-12-30T00:00:00.000Z' }, {}, false],
     ['a task on another computer', { deviceLinkDeviceId: 'mac-2' }, {}, false],
     ['an already archived task', { status: 'archived' }, {}, false],
     ['a view that must not auto-archive', {}, { autoArchive: false }, false],

@@ -11,6 +11,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { useTranslation } from 'react-i18next';
 
+import { cancelGhostCardTaskAutoArchive } from '@/cindy-brain/ghostCardTaskArchive';
 import { toast } from '@/lib/toast';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -390,6 +391,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
           makerChatStore.releaseRemoteArchivedTombstone(sessionId, remoteStatus.deviceId);
           remoteProjectsStore.completePendingStatus(remoteStatus, persisted);
         }
+        cancelGhostCardTaskAutoArchive(sessionId);
         releaseProjectOrderHold(sessionRowKey({ id: sessionId, deviceLinkDeviceId: remoteStatus?.deviceId }));
       } catch (err) {
         log.error('[session unarchive]', err);

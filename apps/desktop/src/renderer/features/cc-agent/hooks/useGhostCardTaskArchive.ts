@@ -4,6 +4,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { useTranslation } from 'react-i18next';
 
 import {
+  cancelGhostCardTaskAutoArchive,
   enableGhostCardTaskAutoArchive,
   noteGhostCardTaskUserMessage,
   onGhostCardTaskArchiveRequest,
@@ -26,7 +27,7 @@ export function canAutoArchiveOnLeave(
   view: { autoArchive: boolean; remoteWritesBlocked: boolean },
 ): boolean {
   return !!session && view.autoArchive && !view.remoteWritesBlocked &&
-    !session.deviceLinkDeviceId && session.status === 'active';
+    !session.deviceLinkDeviceId && session.status === 'active' && session.pinnedAt == null;
 }
 
 export function useGhostCardTaskArchive({
@@ -137,7 +138,7 @@ async function autoArchiveLeftTask(
       if (retryArchive) return false;
       const preflight = await resolveWorktreeRemovalPreflight(sessionId);
       const latest = await window.electronAPI.localDb.sessions.get(sessionId);
-      if (latest?.status !== 'active') return false;
+      if (latest?.status !== 'active' || latest.pinnedAt != null) return false;
       const confirmed = await readStatus();
       if (!visitCurrent() || !isCurrent() || isSessionRemovalRouteCurrent(sessionId)) return false;
       retryArchive = confirmed === 'waiting';
@@ -152,6 +153,12 @@ async function autoArchiveLeftTask(
   if (archived !== true) return retryArchive ? 'waiting' : undefined;
   toast.success(t('chat.ghostCall.taskAutoArchived', { title: session.title }), {
     duration: 8000,
-    action: { label: t('chat.ghostCall.taskAutoArchivedUndo'), onClick: () => { void unarchiveSession(sessionId); } },
+    action: {
+      label: t('chat.ghostCall.taskAutoArchivedUndo'),
+      onClick: () => {
+        cancelGhostCardTaskAutoArchive(sessionId);
+        void unarchiveSession(sessionId);
+      },
+    },
   });
 }
