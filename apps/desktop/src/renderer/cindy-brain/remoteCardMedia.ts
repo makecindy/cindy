@@ -1,9 +1,11 @@
+import { readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import { REMOTE_MEDIA_RETRY_BASE_MS, REMOTE_MEDIA_RETRY_MAX } from '../hooks/useRemoteMediaErrorRetry';
 import { isRemoteMediaUrl, rewriteToRemoteMedia, toRemoteMediaPreviewUrl } from '../../shared/remoteMediaUrl';
 
 const CARD_MEDIA_RE = /(\s(?:src|data-ghost-audio)="|url\((?:"|&quot;)?)(cindy-media:\/\/blobs\/[0-9a-f]{64}\.[a-z0-9]+)/g;
 
 export function withRemoteCardMedia(html: string, deviceId: string): string {
+  if (readMailCard(html)) return html;
   return html.replace(CARD_MEDIA_RE, (_match, prefix: string, url: string) =>
     prefix + toRemoteMediaPreviewUrl(rewriteToRemoteMedia(url, deviceId)));
 }

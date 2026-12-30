@@ -19,6 +19,8 @@ import { __resetGhostCardStoreForTest, ensureRemoteCard, getGhostCardEntry, ensu
 import { __resetGhostCardActionsForTest, answerRemoteCardConfirm, dispatchGhostCardAction, getRemoteCardPrompt } from '../ghostCardActions';
 import { readRemoteCardIdentity } from '../useRemoteCardIdentity';
 import { parseRemoteMediaUrl, rewriteToRemoteMedia, toRemoteMediaPreviewUrl } from '../../../shared/remoteMediaUrl';
+import { renderMailCard } from '../../../main/cindy-brain/mailCards';
+import { readMailCard, type MailCardData } from '@cindy/maker-shared/ghost-card-form';
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const route = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'm', effort: 'low', fastMode: false };
@@ -121,6 +123,27 @@ describe('remote plugin cards', () => {
     expect(html).toBe(`<div style="background:url(&quot;${remoteImage}&quot;)"><img src="${remoteImage}" alt=""/>`
       + `<div data-ghost-audio="${rewriteToRemoteMedia(audio, 'host')}"></div><p>${image}</p></div>`);
     expect(parseRemoteMediaUrl(remoteImage)).toEqual({ origin: { kind: 'device', deviceId: 'host' }, origUrl: image });
+  });
+
+  it.each(['draft', 'sent'] as const)('keeps the pictures, attachments and text of a remote %s mail unchanged', async (state) => {
+    const { api } = stubApi();
+    const url = (digit: string) => `cindy-media://blobs/${digit.repeat(64)}.png`;
+    const mail: MailCardData = { accountId: 'account', draftId: 'draft', key: '12345678-1234-1234-1234-123456789abc', from: 'sender',
+      state, status: 'Ready', sendLabel: 'Send', fromLabel: 'From', attachments: [], images: [{ cid: 'inline', url: url('a') }],
+      fields: [...['to', 'cc', 'bcc', 'subject'].map(name => ({ name, label: name, value: '' })),
+        { name: 'body', label: 'body', value: `background: url(${url('c')})`, multiline: true },
+        { name: 'attachmentItems', label: 'attachments', kind: 'mail-attachments' as const,
+          value: JSON.stringify([{ key: 'file', filename: 'a.png', previewUrl: url('b') }]) }] };
+    const html = renderMailCard(mail);
+    const sent = readMailCard(html);
+    expect(sent?.images).toEqual(mail.images);
+    api.ghosts.getRemoteCard.mockResolvedValue({ card: { ghostId: 'google-gmail', html, height: 100, revision: 'rev', externalLinks: false } });
+    retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'mail');
+    await flush();
+    const entry = getGhostCardEntry('mail');
+    expect(entry?.status === 'ready' ? readMailCard(entry.html) : null).toEqual(sent);
+    expect(entry?.status === 'ready' ? entry.html : '').toBe(html);
   });
 
   it('preserves an offline remote card and its action owner under cache pressure', async () => {
