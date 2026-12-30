@@ -3414,8 +3414,123 @@ export async function readSubscriptionPoolResetAt(
   }
   return earliest;
 }
+async function readVerifiedCachedSlotAccount(
+  state: OwnerRuntime,
+  provider: SubscriptionProvider,
+  id: string,
+): Promise<{
+  id: string;
+  usage: Usage | undefined;
+  auth: AccountSnapshot['auth'];
+  accountKey?: string;
+} | null> {
+  if (id === 'default' && !defaultAccountBound(provider)) return null;
+  const key = keyOf(provider, id);
+  const cached = state.cache.get(key);
+  if (cached && Date.now() - cached.at < ACCOUNT_SNAPSHOT_TTL_MS) {
+    return cached.auth.authenticated
+      ? {
+          id,
+          usage: cached.usage,
+          auth: cached.auth,
+          accountKey: !cached.unavailable ? cached.accountKey : undefined,
+        }
+      : null;
+  }
+  const directory = directoryFor(provider, id);
+  const imported = provider === 'openai' ? readLegacyCodexProviderId(id) : undefined;
+  const savedAccount = readPool(provider)?.accounts.find((account) => account.id === id);
+  const linked = savedAccount?.linkedLogin;
+  const expectedIdentity = linked?.identity ?? (provider === 'anthropic' ? savedAccount?.reloginIdentity : undefined);
+  let auth: AccountSnapshot['auth'];
+  try {
+    auth = imported
+      ? await readLegacyCodexProviderAccount(imported, directory)
+      : id === 'default' && legacyCodexDefault(provider)
+        ? await readLegacyCodexAccount()
+        : expectedIdentity
+          ? await readNativeAccount(provider, directory, { force: true })
+          : await readNativeAccount(provider, directory);
+  } catch {
+    return null;
+  }
+  assertOwner(state);
+  if (id === 'default' && !defaultAccountBound(provider)) return null;
+  if (provider === 'anthropic' && auth.authenticated && auth.longLivedToken && !auth.identity) {
+    const latestSaved = readPool(provider)?.accounts.find((account) => account.id === id);
+    const identity = latestSaved?.reloginIdentity ?? latestSaved?.lastConfirmedIdentity;
+    auth = {
+      ...auth,
+      ...(identity ? { identity } : {}),
+      plan: auth.plan ?? latestSaved?.longLivedToken?.plan,
+      planTier: auth.planTier ?? latestSaved?.longLivedToken?.planTier,
+      planDisplayName: auth.planDisplayName ?? latestSaved?.longLivedToken?.planDisplayName,
+    };
+  }
+  if (expectedIdentity && (!auth.authenticated
+    || auth.identity?.trim().toLowerCase() !== expectedIdentity.toLowerCase())) {
+    return null;
+  }
+  if (provider === 'anthropic' && auth.authenticated && auth.longLivedToken) {
+    const record = readPool('anthropic')?.accounts.find((account) => account.id === id)?.longLivedToken;
+    if (record?.verification === 'mismatch') return null;
+  }
+  let accountKey: string | undefined;
+  let nativeAccessToken: string | undefined;
+  if (provider === 'openai' && auth.authenticated) {
+    try {
+      const native = await readNativeCodexTokens(directory);
+      if (native.canDispatch()) {
+        nativeAccessToken = native.accessToken;
+        if (auth.identity) accountKey = codexAccountDisplayKey(auth.identity, native.chatgptAccountId);
+      }
+    } catch {
+    }
+    assertOwner(state);
+  }
+  if (linked?.accountKey && auth.authenticated && accountKey !== linked.accountKey) return null;
+  const invalidated = state.invalidated.get(key);
+  if (provider === 'openai' && invalidated && auth.authenticated) {
+    if (!nativeAccessToken || nativeAccessToken === invalidated.token) return null;
+  }
+  if (!auth.authenticated) return null;
+  const confirmed: AccountSnapshot = {
+    auth: { ...auth, ...(provider === 'openai' ? { planType: auth.planType ?? auth.plan } : {}) },
+    ...(accountKey ? { accountKey } : {}),
+    at: Date.now(),
+  };
+  const fingerprint = usageFingerprint(provider, confirmed);
+  if (!fingerprint) {
+    return {
+      id,
+      usage: undefined,
+      auth: confirmed.auth,
+      accountKey: confirmed.accountKey,
+    };
+  }
+  const latestCached = state.cache.get(key);
+  if (latestCached?.auth.authenticated && latestCached.usage && usageFingerprint(provider, latestCached) === fingerprint) {
+    return {
+      id,
+      usage: latestCached.usage,
+      auth: latestCached.auth,
+      accountKey: !latestCached.unavailable ? latestCached.accountKey : confirmed.accountKey,
+    };
+  }
+  const saved = await readSavedUsage(provider, id);
+  assertOwner(state);
+  const restored = restoreUsage(provider, confirmed, saved, fingerprint);
+  return {
+    id,
+    usage: restored.usage,
+    auth: restored.auth,
+    accountKey: restored.accountKey,
+  };
+}
+
 export async function readSubscriptionPoolAccountUsages(
   providerId: string,
+  options?: { cacheOnly?: boolean },
 ): Promise<Array<{
   kind: SubscriptionProvider; usage: Usage | undefined;
   account?: Pick<AccountSnapshot['auth'], 'plan' | 'planTier' | 'planDisplayName' | 'planType'>;
@@ -3425,6 +3540,24 @@ export async function readSubscriptionPoolAccountUsages(
   const { kind: provider } = found;
   const state = currentRuntime();
   const accounts = servingAccounts(found).filter((account) => !account.paused);
+  if (options?.cacheOnly === true) {
+    const cachedEntries = await Promise.all(
+      accounts.map((account) => readVerifiedCachedSlotAccount(state, provider, account.id)),
+    );
+    assertOwner(state);
+    const latestFound = poolFor(providerId);
+    if (!latestFound || latestFound.off || latestFound.ref.apiKey || latestFound.kind !== provider) return [];
+    const latestServing = new Set(
+      servingAccounts(latestFound).filter((account) => !account.paused).map((account) => account.id),
+    );
+    const available = cachedEntries.filter((entry): entry is NonNullable<typeof entry> =>
+      entry !== null && latestServing.has(entry.id));
+    return accountProfileGroups(state, provider, available, account => account.accountKey).map(([{ usage, auth }]) => ({
+      kind: provider,
+      usage,
+      account: { plan: auth.plan, planTier: auth.planTier, planDisplayName: auth.planDisplayName, planType: auth.planType },
+    }));
+  }
   const infos = await Promise.all(
     accounts.map((a) => snapshot(state, provider, a.id, false, false, 'read', 'attended')),
   );

@@ -723,6 +723,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return markAssistantTurnBoundary(sessionId, clientId, false);
   }
 
+  function markSilentHandoffCompleted(sessionId: string, clientId: string, completedAt: number): void {
+    enqueueWrite(sessionId, `silent-handoff-completed:${sessionId}:${clientId}`, async () => {
+      await patchMessageAgentMetaWithResult(sessionId, clientId, { silentHandoffCompletedAt: completedAt });
+    });
+  }
+
   function isSuccessfulCodexDoneEventData(data: unknown): boolean {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
     const done = data as { cancelled?: unknown; raw?: unknown };
@@ -749,6 +755,20 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         return broadcastMessageAgentMetaUpdate(sessionId, clientId, ownerScope);
       },
     );
+  }
+
+  async function markTurnTriggersSilenced(
+    sessionId: string,
+    clientIds: readonly string[],
+  ): Promise<void> {
+    await Promise.all([...new Set(clientIds)].map(clientId => queueDurableWrite(
+      sessionId,
+      `turn-silenced:${sessionId}:${clientId}`,
+      async (ownerScope) => {
+        const patched = await patchMessageAgentMetaWithResult(sessionId, clientId, { turnSilenced: true });
+        return patched ? broadcastMessageAgentMetaUpdate(sessionId, clientId, ownerScope) : false;
+      },
+    ).catch(() => false)));
   }
 
   let writeChain: Promise<unknown> = Promise.resolve();
@@ -3662,8 +3682,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     consumeLastTopLevelAssistantPersistId,
     markAssistantTurnCompleted,
     markAssistantTurnFailed,
+    markSilentHandoffCompleted,
     isSuccessfulCodexDoneEventData,
     markAutoResumeOutcome,
+    markTurnTriggersSilenced,
     enqueueDurableWrite,
     drainPersistQueue,
     getHistoryToolName,

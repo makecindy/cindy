@@ -46,7 +46,7 @@ export interface ProviderGroupDirectoryDeps {
   readClaudeUsage?(member: ProviderGroupMember): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   readCodexUsage?(member: ProviderGroupMember): Promise<ProviderGroupCodexUsageSnapshot | null>;
   peekCodexUsage?(member: ProviderGroupMember): ProviderGroupCodexUsageSnapshot | null;
-  readShareQuota?(member: ProviderGroupMember): Promise<ProviderGroupShareQuotaSnapshot | null>;
+  readShareQuota?(member: ProviderGroupMember, accept?: ResolveMembersOptions['acceptShareQuota']): Promise<ProviderGroupShareQuotaSnapshot | null>;
   invalidateUsage?(scope?: ProviderGroupUsageInvalidation): void;
   now(): number;
   mono?(): number;
@@ -83,6 +83,7 @@ export interface ResolvedProviderGroupMember {
 export interface ResolveMembersOptions {
   pluginModel?: string;
   liveShares?: true;
+  acceptShareQuota?(member: ProviderGroupMember, quota: ProviderGroupShareQuotaSnapshot | null): boolean;
   skipUsage?: boolean;
   quickMs?: number;
   enough?(resolved: ResolvedProviderGroupMember): boolean;
@@ -426,7 +427,7 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
         const resolved = await read;
         if (member.kind === 'share') {
           return resolved.state === 'ok' && deps.readShareQuota
-            ? { ...resolved, shareQuota: await deps.readShareQuota(member).catch(() => null) } : resolved;
+            ? { ...resolved, shareQuota: await deps.readShareQuota(member, options?.acceptShareQuota).catch(() => null) } : resolved;
         }
         if (resolved.state !== 'ok' || !resolved.view?.auth) return resolved;
         const source = providerUsageReaderSource(resolved.view);

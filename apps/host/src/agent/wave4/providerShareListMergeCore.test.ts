@@ -77,7 +77,8 @@ function setup(overrides: Partial<Fake> = {}, deps: Partial<ProviderShareListMer
   });
   const scope = { isCurrent: () => current };
   const list = (isReceived: boolean, onFresh?: (sources: ReadonlySet<string>) => void) => merge.aggregate(isReceived, async () => { legacyHits++; return legacyRows; }, scope, onFresh) as
-    Promise<{ shares: { shareId: string; members?: { memberId: string; status: string }[] }[]; unavailableShareIds: string[];
+    Promise<{ shares: { shareId: string; members?: { memberId: string; status: string }[] }[];
+      invitations?: { shareId: string; memberId: string }[]; unavailableShareIds: string[];
       authorityIncomplete?: true; retainedShareIds?: string[]; retryAfterMs?: number; authoritySource(id: string): string | undefined }>;
   return { fake, merge, list, setLegacy: (rows: unknown) => { legacyRows = rows; }, legacyHits: () => legacyHits,
     setOwner: (next: string) => { owner = next; }, setCurrent: (next: boolean) => { current = next; } };
@@ -653,4 +654,47 @@ test('an invalidation that lands during the short transaction leaves the source 
   assert.deepEqual([result.shares.map(share => share.shareId), result.authorityIncomplete, result.unavailableShareIds, result.retryAfterMs],
     [['a'], true, ['a'], 5_000]);
   assert.equal(rounds.length, 1, 'the superseded read is not reported fresh');
+});
+
+test('received list merge preserves pending invitations, filters accepted or forgotten members and omits invitations when legacy is unusable', async () => {
+  const { merge } = setup();
+  const scope = { isCurrent: () => true };
+  const invite = (shareId: string, memberId: string) => ({
+    shareId,
+    memberId,
+    providerId: 'anthropic',
+    providerLabel: 'Anthropic',
+    hostDeviceId: 'device-host',
+    deviceName: 'Owner Mac',
+    owner: { ...person, displayName: 'Owner' },
+    invitedAt: '2026-12-29T00:00:00.000Z',
+    ownerPaused: false,
+  });
+  const read = (fn: () => Promise<unknown>) => merge.aggregate(true, fn, scope) as Promise<{
+    shares: { shareId: string }[];
+    invitations?: { shareId: string; memberId: string }[];
+  }>;
+  const first = await read(async () => ({
+    shares: [received('accepted')],
+    invitations: [invite('accepted', 'm-accepted'), invite('pending-1', 'm-inv-1'), invite('pending-2', 'm-inv-2')],
+  }));
+  assert.deepEqual(first.shares.map(share => share.shareId), ['accepted']);
+  assert.deepEqual(first.invitations?.map(item => item.memberId), ['m-inv-1', 'm-inv-2']);
+
+  merge.forgetMember('m-inv-1', null);
+  const degraded = await read(async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); });
+  assert.deepEqual(degraded.invitations?.map(item => item.memberId), ['m-inv-2']);
+
+  let release!: () => void;
+  const pending = read(() => new Promise(resolve => {
+    release = () => resolve({ shares: [], invitations: [invite('pending-2', 'm-inv-2'), invite('pending-3', 'm-inv-3')] });
+  }));
+  await tick();
+  merge.forgetMember('m-inv-2', null);
+  release();
+  assert.deepEqual((await pending).invitations?.map(item => item.memberId), ['m-inv-3']);
+
+  merge.invalidate(true);
+  const unusable = await read(async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); });
+  assert.equal(unusable.invitations, undefined);
 });

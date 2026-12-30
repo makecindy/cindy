@@ -195,7 +195,7 @@ it('gates every legacy-only provider group registration on the one cutover flag 
   expect(fastPolicy).toMatch(/hostOwned:\s*isDesktopProviderGroupHostOwned/);
   expect(sessionPrefs).toMatch(/const updateAtomically = hostOwnedGroupWrite\(\s*isDesktopProviderGroupHostOwned,/);
   expect(coolingStore).toMatch(/export const writeProviderGroupCooling = hostOwnedGroupWrite\(\s*isDesktopProviderGroupHostOwned,/);
-  expect(read(path.join(pgDir, 'runtime.ts'))).toMatch(/writeCooling:\s*\(value\)\s*=>\s*\{\s*void writeProviderGroupCooling\(value\)\.catch\(/);
+  expect(read(path.join(pgDir, 'runtime.ts'))).toMatch(/writeCooling:\s*\(value,\s*recovered\)\s*=>\s*\{\s*void writeProviderGroupCooling\(value,\s*undefined,\s*recovered\)\.catch\(/);
   expect(registration).toMatch(/rebalanceDecision:\s*hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned,/);
   expect(registration).toMatch(/rebalancePreference:\s*hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned,/);
   for (const kept of [
@@ -229,6 +229,21 @@ describe('Host owner-scoped desktop events', () => {
     expect(bootstrap).toMatch(
       /if \(isHostActiveOwnerPush\(channel\)\) \{\s*if \(!authManager\.getAuthState\(\)\.ownerBoundaryPending\) deliverPluginPush\(channel, payload, ownerStamp\);\s*return;/,
     );
+  });
+});
+
+describe('remote text production wiring', () => {
+  it('passes the explicit local model entry to Desktop remote hosting', () => {
+    const install = call(read(desktopIndex), 'installRemoteAgentHost(');
+    expect(install).toMatch(/getTextGenerator:\(\)=>requestExplicitUtilityText[,}]/);
+  });
+
+  it('resolves the current Host one-shot port when remote hosting requests it', () => {
+    const hosting = call(read(path.join(hostSrc, 'main.ts')), 'createHostBuiltinRemoteHosting(');
+    expect(hosting).toMatch(/getOneShot:\(\)=>agentGraph\?\.autoReview\.oneShot[,}]/);
+    expect(hosting).toContain('holdGeneration:inputQueue.profileHoldGeneration');
+    expect(hosting).toContain('assertAccepting:()=>maintenance.assertAccepting()');
+    expect(hosting).toContain('assertWritable:assertHostIpcWritable');
   });
 });
 
