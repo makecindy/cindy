@@ -562,7 +562,9 @@ describe('maker:session:handoff (receiving computer)', () => {
       .toMatchObject({ ok: true });
   });
 
-  it.each(['explicit-local', 'saved-remote'] as const)('resolves plugin-engine ordinary creation: %s', async scenario => {
+  it.each([
+    'explicit-local', 'saved-remote', 'obsolete-saved-speed', 'unsupported-explicit-speed',
+  ] as const)('resolves plugin-engine ordinary creation: %s', async scenario => {
     const { id, deps, insert, rows } = creationFixture();
     const resolveLocal = vi.fn();
     const providerId = 'acp-plugin:antigravity:antigravity';
@@ -573,7 +575,8 @@ describe('maker:session:handoff (receiving computer)', () => {
       harnessId: 'antigravity',
       name: 'Antigravity',
       availability: { state: 'available' },
-      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'] }],
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'],
+        speeds: scenario === 'saved-remote' ? ['standard', 'fast'] : ['standard'] }],
       permissionModes: [{ id: 'default', displayName: 'Default' }, { id: 'bypassPermissions', displayName: 'Full access' }],
       defaultPermissionMode: 'default',
     }];
@@ -583,7 +586,7 @@ describe('maker:session:handoff (receiving computer)', () => {
       resolveLocal,
       readDefault: () => undefined,
       readAppDefault: () => ({ harness: 'acp', providerId, model: 'gemini-4-neon', effort: 'xhigh',
-        fastMode: false, agentDeviceId: 'default-provider-computer' }),
+        fastMode: true, agentDeviceId: 'default-provider-computer' }),
       readRemoteRouting: vi.fn(),
       readLocalPluginEngines: engines,
       readRemotePluginEngines,
@@ -598,13 +601,21 @@ describe('maker:session:handoff (receiving computer)', () => {
     const result = await handle('source-device', {
       ...request, sessionId: id, action: 'create',
       create: { permissionMode: 'ask', ...(scenario === 'explicit-local'
-        ? { agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'xhigh' } : {}) },
+        ? { agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'xhigh' } : {}),
+        ...(scenario === 'unsupported-explicit-speed' ? { fast: true } : {}) },
     });
-    if (scenario === 'saved-remote') expect(readRemotePluginEngines).toHaveBeenCalledWith('default-provider-computer');
-    else expect(readRemotePluginEngines).not.toHaveBeenCalled();
+    if (scenario === 'explicit-local') expect(readRemotePluginEngines).not.toHaveBeenCalled();
+    else expect(readRemotePluginEngines).toHaveBeenCalledWith('default-provider-computer');
+    if (scenario === 'unsupported-explicit-speed') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(insert).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      return;
+    }
+    const fastMode = scenario === 'saved-remote';
     expect(result).toMatchObject({
-      ok: true, wakeKind: 'created', agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'xhigh', fastMode: false,
-      agentDeviceId: scenario === 'saved-remote' ? 'default-provider-computer' : null,
+      ok: true, wakeKind: 'created', agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'xhigh', fastMode,
+      agentDeviceId: scenario === 'explicit-local' ? null : 'default-provider-computer',
     });
     expect(rows.get(id)).toMatchObject({
       agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'xhigh', permissionMode: 'default',

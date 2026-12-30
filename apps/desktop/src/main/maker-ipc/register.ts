@@ -1176,6 +1176,7 @@ import {
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
   getSelectedAppDefaultRoute,
+  getSelectedAppDefaultRouteWithRemoteTuning,
   getSelectedNewMakerModelGroup,
   getSelectedNewMakerPermissionMode,
   getGroupAssistantPluginSelection,
@@ -18080,7 +18081,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       resolveExecution: createRemoteSessionExecutionResolver({
         isSelfDeviceId: id => id === getSelfDeviceId(),
         resolveLocal: input => resolveSessionExecution({ agentKind: input.agentKind, model: input.model, effort: input.effort, fastMode: input.fast }),
-        readAppDefault: () => getSelectedAppDefaultRoute(activeOwnerScopeKey()),
+        readAppDefault: () => getSelectedAppDefaultRouteWithRemoteTuning(activeOwnerScopeKey()),
         readDefault: () => {
           const route = getSelectedNewMakerRoute(activeOwnerScopeKey());
           return route && !route.agentDeviceId ? { agentKind: route.harness === 'claude' ? 'claude-code' : route.harness,

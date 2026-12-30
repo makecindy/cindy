@@ -46,7 +46,6 @@ export function createRemoteSessionExecutionResolver(deps: {
     const model = remoteDefault?.model ?? input.model;
     const fastMode = input.fast ?? remoteDefault?.fastMode;
     if (requestedAgent === 'acp') {
-      const providerId = remoteDefault?.providerId ?? input.providerId;
       if (deviceId && (isSharedTaskPeer(deviceId) || Boolean(parseProviderSharePeer(deviceId)))) {
         throw Object.assign(new Error('无效的插件引擎运行位置。'), { code: 'INVALID_ARGS' });
       }
@@ -55,7 +54,7 @@ export function createRemoteSessionExecutionResolver(deps: {
         if (!deps.readLocalPluginEngines) {
           throw Object.assign(new Error('Plugin engines are not supported on this computer'), { code: 'UNSUPPORTED_CAPABILITY' });
         }
-        engines = await deps.readLocalPluginEngines(providerId?.trim(), model);
+        engines = await deps.readLocalPluginEngines(input.providerId?.trim(), input.model);
       } else {
         if (!deps.readRemotePluginEngines) {
           throw Object.assign(new Error(`Cannot read plugin engines of provider_device_id "${deviceId}"`), { code: 'PROVIDER_ROUTE_UNAVAILABLE' });
@@ -70,13 +69,20 @@ export function createRemoteSessionExecutionResolver(deps: {
         }
       }
       const resolved = resolveSendToSessionPluginEngineConfig({
-        source: { agentKind: 'acp', model: '', permissionMode: input.permissionMode },
+        source: {
+          agentKind: 'acp',
+          providerId: remoteDefault?.providerId,
+          model: remoteDefault?.model ?? '',
+          effort: isPluginEngineEffort(remoteDefault?.effort) ? remoteDefault.effort : undefined,
+          fastMode: remoteDefault?.fastMode,
+          permissionMode: input.permissionMode,
+        },
         overrides: {
           agentKind: 'acp',
-          providerId,
-          model,
-          effort: input.effort ?? (isPluginEngineEffort(remoteDefault?.effort) ? remoteDefault.effort : undefined),
-          fastMode,
+          providerId: input.providerId,
+          model: input.model,
+          effort: input.effort,
+          fastMode: input.fast,
         },
         engines,
         agentDeviceId: deviceId,
