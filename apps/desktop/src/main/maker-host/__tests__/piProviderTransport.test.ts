@@ -148,6 +148,19 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     expect(output).toContain('response.completed');
     expect(output).not.toContain('response.failed');
   });
+  it('keeps the native Mistral execution record when rediscovering a dated snapshot', () => {
+    const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'mistral')!;
+    const runtime = preset.runtimes.pi!;
+    const id = 'deepseek-v4-1-flash-1017';
+    const provider = buildUserProvider({ id: 'mistral-test', name: 'Mistral', runtimes: { pi: {
+      ...runtime, catalogPresetId: preset.id, models: [{ id, name: id }],
+    } } }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const model = provider.models.pi![0]!;
+    expect(model).toMatchObject({ api: 'mistral-conversations', piApi: 'mistral-conversations' });
+    expect(invocationModelRecord(model, model.route?.baseUrl ?? runtime.baseUrl)).toMatchObject({
+      execution: { pi: { api: 'mistral-conversations' } }, maxOutput: 128000,
+    });
+  });
   it.each(['deepseek-v4-flash', 'kimi-k3.1-pro', 'glm-5.3'])
   ('sends the OpenHubs %s template through the installed Pi Chat adapter', async id => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'openhubs')!;
