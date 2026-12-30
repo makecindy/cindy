@@ -69,6 +69,7 @@ describe('deviceHostedPiEnvValue', () => {
   });
 
   it('marks shared-user sessions and leaves same-account values unchanged', () => {
+    expect(JSON.parse(deviceHostedPiEnvValue(hosted({ piReadRanges: true }))).piReadRanges).toBe(true);
     expect(JSON.parse(deviceHostedPiEnvValue(hosted({ guest: true }))).guest).toBe(true);
     expect(deviceHostedPiEnvValue(hosted())).toBe(JSON.stringify({
       url: 'http://127.0.0.1:4000/t/tok/',

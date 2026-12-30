@@ -1741,6 +1741,22 @@ describe('team list reads, recovery and scrolling', () => {
     expect(within(teamGroup()).getByText('Ticket Router')).toBeTruthy();
   });
 
+  it('retries failed feedback at once only from the refresh button', async () => {
+    render(page(reader()));
+    await waitFor(() => expect(reviews.refresh).toHaveBeenCalled());
+    await settle();
+    reviews.refresh.mockClear();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 31_000);
+    try {
+      act(() => { window.dispatchEvent(new Event('focus')); });
+      await waitFor(() => expect(reviews.refresh.mock.calls).toEqual([[false]]));
+      await settle();
+      fireEvent.click(screen.getByRole('button', { name: `${prefix}.refreshList` }));
+      await waitFor(() => expect(reviews.refresh.mock.calls).toEqual([[false], [true]]));
+    } finally { clock.mockRestore(); }
+  });
+
   it('keeps the publish dialog marks while the team list is re-read', async () => {
     render(page(reader()));
     expect(await within(teamGroup()).findByText('Meeting Notes')).toBeTruthy();

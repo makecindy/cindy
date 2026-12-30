@@ -440,6 +440,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const [savedRead, setSavedRead] = useState<{ visit: typeof mainUnread.current; at: number | null } | null>(null);
   const leaveAfterSettings = useRef(false);
   const [continuing, setContinuing] = useState(false);
+  const continuingRef = useRef<object | null>(null);
   const [planPending, setPlanPending] = useState<PlanPending | null>(null);
   const planPendingRef = useRef<object | null>(null);
   const scrollRef = useRef<LegendListRef>(null);
@@ -708,15 +709,17 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const updateAwayFromBottom = (value: boolean) => setAwayFromBottom(previous =>
     previous?.owner === viewportOwner && previous.value === value ? previous : { owner: viewportOwner, value });
   useEffect(() => {
+    continuingRef.current = null; setContinuing(false);
     planPendingRef.current = null;
     setPlanPending(null);
-    return () => { planPendingRef.current = null; };
+    return () => { continuingRef.current = null; planPendingRef.current = null; };
   }, [viewportOwner]);
   useFocusEffect(useCallback(() => {
     if (deviceId) return;
+    continuingRef.current = null; setContinuing(false);
     planPendingRef.current = null;
     setPlanPending(null);
-    return () => { planPendingRef.current = null; };
+    return () => { continuingRef.current = null; planPendingRef.current = null; };
   }, [viewportOwner, deviceId]));
   const shareScope = `bot-group:${viewportOwner}`;
   const imageSelectionActive = useShareSelectionActive(shareScope);
@@ -1426,12 +1429,14 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   };
 
   const continueRound = useCallback(async () => {
-    if (continuing) return;
+    if (continuingRef.current) return;
+    const pending = {}; continuingRef.current = pending;
     setContinuing(true);
-    processViewport.resume();
     stickToBottom.current = true;
-    try { await chat.act('continue'); } catch (error) { report(error, 'groupChat.timeline.continueFailed'); } finally { setContinuing(false); }
-  }, [continuing, processViewport.resume, chat.act, report]);
+    try { processViewport.resume(); await chat.act('continue'); } catch (error) {
+      if (continuingRef.current === pending) report(error, 'groupChat.timeline.continueFailed');
+    } finally { if (continuingRef.current === pending) { continuingRef.current = null; setContinuing(false); } }
+  }, [processViewport.resume, chat.act, report]);
 
   const runPlanAction = useCallback(async (action: MobilePlanAction, planId: string, expectedRevision?: number, autoContinue?: boolean) => {
     if (planPendingRef.current) return;
@@ -3231,7 +3236,11 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       now: timelineDay,
     },
   ), [displayMessages, firstNewId, threadRootId, timelineDay]);
-  const listExtraData = useMemo(() => ({ firstNewId, highlightId, highlightNonce, expandedJoinedIds, timelineDay, pendingBlocker }), [firstNewId, highlightId, highlightNonce, expandedJoinedIds, timelineDay, pendingBlocker]);
+  const sharedRepliesKey = useMemo(() => {
+    const keys = sharedReplies ? Object.keys(sharedReplies) : [];
+    return keys.length ? JSON.stringify(keys.sort().map(id => [id, sharedReplies![id]?.messageId ?? null, Boolean(sharedReplies![id]?.bySelf)])) : '';
+  }, [sharedReplies]);
+  const listExtraData = useMemo(() => ({ firstNewId, highlightId, highlightNonce, expandedJoinedIds, expandedRoot, continuing, planPending, online, sharedRepliesKey, timelineDay, pendingBlocker }), [firstNewId, highlightId, highlightNonce, expandedJoinedIds, expandedRoot, continuing, planPending, online, sharedRepliesKey, timelineDay, pendingBlocker]);
   const threadBoundary = <View style={styles.threadBoundary} testID="botGroup.thread.separator">
     <View style={styles.threadMeta}>
       <Text style={styles.threadCaption}>{root?.replyCount !== undefined ? t('groupChat.thread.replyCount', { count: root.replyCount }) : t('groupChat.thread.replies')}</Text>

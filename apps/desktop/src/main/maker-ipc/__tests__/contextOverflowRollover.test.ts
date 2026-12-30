@@ -481,6 +481,48 @@ describe('createContextOverflowRollover', () => {
     expect(deps.commitRebuild).toHaveBeenCalledTimes(expected ? 1 : 0);
   });
 
+  it('stops an unhealthy-session rebuild before closing or committing when the caller authority is lost', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    const assertCanCommit = vi.fn(() => { throw new Error('authority lost'); });
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s', undefined, true, undefined, undefined, assertCanCommit))
+      .rejects.toThrow('authority lost');
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it('still sets pending handoff when the caller guard signal aborts while commitRebuild is writing', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    const callerAbort = new AbortController();
+    const commitRebuild = vi.fn(async (
+      _id: string,
+      _handoff: string,
+      _meta: unknown,
+      _signal?: AbortSignal,
+      beforeCommit?: () => void,
+    ) => {
+      beforeCommit?.();
+      callerAbort.abort(new Error('caller cancelled during commit'));
+    });
+    const rebuilt = await createContextOverflowRollover({ ...deps, commitRebuild }).prepareUnhealthySession(
+      's',
+      undefined,
+      true,
+      undefined,
+      undefined,
+      { signal: callerAbort.signal },
+    );
+    expect(rebuilt).toBe(true);
+    expect(commitRebuild).toHaveBeenCalledOnce();
+    expect(deps.setPendingHandoff).toHaveBeenCalledOnce();
+  });
+
   it('does not publish a media handoff if the recovery commit fails', async () => {
     const deps = makeDeps([
       { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },

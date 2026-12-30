@@ -27,6 +27,13 @@ function Fixture({ kind }: { kind: string }) {
         agentKind="pi" onContinue={() => setRetries(retries + 1)} onDismiss={() => {}} />
     </div>;
   }
+  if (kind === 'pi-retry-noop') {
+    const message = 'provider-rejected-before-dispatch: [PI_RETRY_CONTEXT_COMPACTION_NOOP] Your message was not sent.';
+    return <div className="p-4">
+      <ErrorBanner error={message} agentKind="pi" />
+      <ErrorMessageCard message={message} />
+    </div>;
+  }
   if (kind === 'pi-estimate') {
     return <div className="p-4"><ErrorTailErrorBanner errorText={PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE}
       errorReason={CONTEXT_OVERFLOW_REASON} agentKind="pi" onContinue={() => setRetries(retries + 1)} onDismiss={() => {}} /></div>;

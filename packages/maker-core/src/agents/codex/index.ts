@@ -80,11 +80,13 @@ import {
 import { snapshotManagedSkillGrants } from '../shared/managed-skill-policy.js';
 import type { AgentCredentialMode } from '../../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
-import type {
-  Capabilities,
-  ManualCompactResult,
-  EffortDescriptor,
-  PermissionModeDescriptor,
+import {
+  NotSupportedError,
+  type ActiveNativeTurn,
+  type Capabilities,
+  type ManualCompactResult,
+  type EffortDescriptor,
+  type PermissionModeDescriptor,
 } from '../../types/capabilities.js';
 import type {
   AgentEvent,
@@ -184,6 +186,7 @@ import { commandExecutionDisplayInput } from './command-display.js';
 import { asyncUserInputQuestions, isOrcaQuestionPolicyEcho, orcaQuestionPolicyFeedback } from './async-user-input.js';
 import {
   codexUserAgentAtLeast,
+  codexUserAgentKnownBelow,
   supportsCodexThreadRollback,
   supportsCodexApprovalsReviewerProtocol,
   supportsCodexReadonlyReferenceDirs,
@@ -278,7 +281,7 @@ import {
 import { hasCurrentTeammateInstructions, rememberDeliveredTeammateInstructions, teammateRuntimeInstructionItem } from './teammate-runtime-instructions.js';
 import { CodexHistoryRecoveryRequiredError, isCodexHistoryRecoveryRequired } from './history-recovery.js';
 import { CodexForkError, type CodexForkStage } from './fork-error.js';
-import { resolveForkTurnAnchor } from './fork-turn-anchor.js';
+import { listCodexTerminalTurns, resolveForkTurnAnchor } from './fork-turn-anchor.js';
 import { parseReconnectAttemptMessage, type ReconnectAttempt } from '../shared/network-error.js';
 import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 import {
@@ -466,6 +469,17 @@ export function isCodexPaginatedRollbackUnsupportedError(error: unknown): boolea
 export function isCodexRollbackMethodRemovedError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   return /unknown variant [`'"]?thread\/rollback[`'"]?/i.test(message);
+}
+
+function isCodexTurnsListMethodUnsupportedError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === JSONRPC_ERROR_CODE.METHOD_NOT_FOUND) return true;
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return (
+    /unknown variant [`'"]?thread\/turns\/list[`'"]?/i.test(message) ||
+    /unknown method/i.test(message) ||
+    /method not found/i.test(message)
+  );
 }
 
 export function isCodexRollbackUnavailableError(error: unknown): boolean {
@@ -5538,6 +5552,7 @@ assertRouteCurrent();
       ? await this.deps.prepareCodexHostToolCatalog?.(opts.model ?? '', initialCustomContextWindow) : undefined;
     if (opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && !localToolCatalog) throw new Error('Host-owned conversations require an isolated native tool catalog.');
     const localClient = opts[LOCAL_AGENT_CLIENT];
+    const sharedWorkspace = localClient?.hostToolsOnly && localClient.mcpName === 'cindy_exec' ? localClient.sharedWorkspace : undefined;
     const localApplicationHome = localClient?.storageDirectory
       ? path.join(localClient.storageDirectory, 'native-history')
       : localToolCatalog ? path.join(path.dirname(localToolCatalog), 'native-history') : undefined;
@@ -7514,10 +7529,12 @@ assertRouteCurrent();
       answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
       makerMemoryRules,
       ghostRosterPrompt,
-      runtimeSystemPrompt: hosted
+      runtimeSystemPrompt: hosted || sharedWorkspace
         ? [
             isolatedBotProfile(opts.botRuntimeProfile) ? undefined : this.deps.runtimeConfig.systemPrompt,
-            deviceHostedEnvironmentNote(hosted, opts.workingDir),
+            hosted ? deviceHostedEnvironmentNote(hosted, opts.workingDir)
+              : 'Use cindy_exec for all file and shell operations. Relative paths resolve in this remote workspace (JSON data): ' +
+                JSON.stringify(sharedWorkspace),
           ].filter((part): part is string => !!part && part.trim().length > 0).join('\n\n')
         : isolatedBotProfile(opts.botRuntimeProfile)
           ? undefined
@@ -8700,7 +8717,7 @@ assertRouteCurrent();
       request: InteractionRequest,
       meta: { turnId: string; serverRequestId: string },
     ): Promise<InteractionDecision> {
-      return new Promise<InteractionDecision>((resolve) => {
+      return withUpstreamUserWait(threadId, () => new Promise<InteractionDecision>((resolve) => {
         const entry: PendingSnapshotCheckout = {
           requestId: request.requestId,
           turnId: meta.turnId,
@@ -8722,7 +8739,7 @@ assertRouteCurrent();
           });
           finalize(defaultInteractionDecision(request, 'interaction_resolver_error'));
         });
-      });
+      }));
     }
 
     async function withCodexGenerationPaused<T>(
@@ -8989,7 +9006,7 @@ assertRouteCurrent();
           forcePrompt && approvalRequest.kind === 'permission'
             ? { ...approvalRequest, suggestions: undefined }
             : approvalRequest;
-        return await new Promise<ApprovalDecision>((resolve) => {
+        return await withUpstreamUserWait(requestThreadId, () => new Promise<ApprovalDecision>((resolve) => {
           const entry: PendingEntry = {
             resolve: (decision, reason) => {
               if (reason) denialReason = formatPermissionDenial('system', reason);
@@ -9040,7 +9057,7 @@ assertRouteCurrent();
               denialReason = formatPermissionDenial('system', 'Approval could not be completed.');
               finalize('decline');
             });
-        });
+        }));
       });
       if (decision === 'decline' && denialReason && requestThreadId && turnId && opts?.itemId) {
         const tool = activeToolContexts.get(opts.itemId);
@@ -9305,6 +9322,28 @@ assertRouteCurrent();
     const currentUpstreamIdleTimeoutMs = () =>
       resolveCodexUpstreamIdleTimeoutMs(process.env.XDT_CODEX_IDLE_TIMEOUT_MS, currentWireEffort() ?? mutableEffort);
     const pendingToolItemIds = new Set<string>();
+    const pendingUserWaitTokens = new Set<symbol>();
+    function hasPendingUpstreamIdlePause(): boolean {
+      return pendingToolItemIds.size > 0 || pendingUserWaitTokens.size > 0;
+    }
+    function withUpstreamUserWait<T>(
+      requestThreadId: string | null | undefined,
+      run: () => Promise<T>,
+    ): Promise<T> {
+      if (requestThreadId && requestThreadId !== threadId) return run();
+      const token = Symbol('codex-upstream-user-wait');
+      pendingUserWaitTokens.add(token);
+      clearUpstreamIdle();
+      const release = () => {
+        if (pendingUserWaitTokens.delete(token)) armUpstreamIdle();
+      };
+      try {
+        return run().finally(release);
+      } catch (error) {
+        release();
+        throw error;
+      }
+    }
     let upstreamIdleTimer: ReturnType<typeof setTimeout> | null = null;
     let upstreamIdleLastEventType: string | null = null;
     let upstreamIdleLastEventAt = 0;
@@ -9415,7 +9454,7 @@ assertRouteCurrent();
       const timeoutMs = currentUpstreamIdleTimeoutMs();
       if (timeoutMs <= 0) return;
       if (closed || !isTurnInFlight) return;
-      if (pendingToolItemIds.size > 0) return;
+      if (hasPendingUpstreamIdlePause()) return;
       upstreamIdleRemainingMs = timeoutMs;
       armUpstreamIdleSlice();
     }
@@ -9423,7 +9462,7 @@ assertRouteCurrent();
       if (upstreamIdleTimer || upstreamIdleRemainingMs > 0) return;
       const timeoutMs = currentUpstreamIdleTimeoutMs();
       if (timeoutMs <= 0 || closed || !isTurnInFlight) return;
-      if (pendingToolItemIds.size > 0) return;
+      if (hasPendingUpstreamIdlePause()) return;
       upstreamIdleRemainingMs = Math.max(1, Math.min(remainingMs, timeoutMs));
       armUpstreamIdleSlice();
     }
@@ -9473,6 +9512,7 @@ assertRouteCurrent();
       clearUpstreamIdle();
       clearReconnectStall();
       pendingToolItemIds.clear();
+      pendingUserWaitTokens.clear();
     }
     function noteToolItemLifecycle(item: unknown, phase: 'started' | 'completed'): void {
       const rec = item && typeof item === 'object' ? (item as Record<string, unknown>) : null;
@@ -9789,7 +9829,7 @@ assertRouteCurrent();
           ? reconnectStallTurnId
           : null;
       if (!isTurnInFlight && !pendingTurnId) return;
-      if (!opts?.ignorePendingTools && pendingToolItemIds.size > 0) return;
+      if (!opts?.ignorePendingTools && hasPendingUpstreamIdlePause()) return;
       const idleMs = opts?.timeoutMs ?? currentUpstreamIdleTimeoutMs();
       const msSinceLast =
         upstreamIdleLastEventAt > 0 ? Date.now() - upstreamIdleLastEventAt : null;
@@ -10308,7 +10348,7 @@ assertRouteCurrent();
           }, source: 'codex' });
           return cancelledElicitation();
         }
-        return elicitationBroker.track({ connectionId, requestId: rawId, kind: 'mcp_elicitation',
+        return withUpstreamUserWait(params.threadId, () => elicitationBroker.track({ connectionId, requestId: rawId, kind: 'mcp_elicitation',
           threadId: params.threadId, turnId: params.turnId }, async (settle) => {
           const decision = await dispatchInteraction(form ? {
             kind: 'ask_user_question', requestId, questions: form.questions,
@@ -10319,7 +10359,7 @@ assertRouteCurrent();
           const content = form ? mcpElicitationFormContent(form, decision) : null;
           const accepted = form ? content !== undefined : decision.kind === 'permission' && decision.behavior === 'allow';
           settle({ action: accepted ? 'accept' : 'cancel', content: content ?? null, _meta: null });
-        });
+        }));
       }
 
       const capabilityRoute = findCapabilityRouteOverride(
@@ -10925,7 +10965,7 @@ assertRouteCurrent();
         kind,
         questionCount: questions.length,
       });
-      const waitForUserInput = () => userInputBroker.track(
+      const waitForUserInput = () => withUpstreamUserWait(params.threadId, () => userInputBroker.track(
         {
           kind: 'request_user_input',
           connectionId,
@@ -10947,7 +10987,7 @@ assertRouteCurrent();
               );
           settle(response);
         },
-      );
+      ));
       return kind === 'ask_user_question' && !hasToolGenerationBoundary
         ? withCodexGenerationPaused(
             params.threadId,
@@ -11003,7 +11043,13 @@ assertRouteCurrent();
         if (projectQuery && imQuery) {
           const policy = activeTurnPermissionPolicy;
           const result = await runProjectQuery(params.arguments, {
-            query: imQuery, deps: this.deps, policy, resolve: dispatchInteraction,
+            query: imQuery,
+            deps: this.deps,
+            policy,
+            resolve: (req) => dispatchSnapshotCheckoutInteraction(req, {
+              turnId: params.turnId,
+              serverRequestId: String(meta.requestId),
+            }),
             isCurrent: () => readIsActive() && !activeToolsDisabled && policy === activeTurnPermissionPolicy,
             context: { agentKind: 'codex', workingDir: opts.workingDir, vendorOptions: vo,
               sessionId: sid, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
@@ -11102,7 +11148,7 @@ assertRouteCurrent();
             success: false,
           };
         }
-        return dynamicToolBroker.track(
+        return withUpstreamUserWait(params.threadId, () => dynamicToolBroker.track(
           {
             kind: 'dynamic_tool',
             connectionId,
@@ -11121,7 +11167,7 @@ assertRouteCurrent();
             );
             settle(dynamicToolResponseFromUserInput(response));
           },
-        );
+        ));
       }
 
       return {
@@ -15297,6 +15343,55 @@ assertRouteCurrent();
           insertions: 0,
           deletions: 0,
         };
+      },
+
+      async getActiveNativeTurns(): Promise<ActiveNativeTurn[]> {
+        if (codexUserAgentKnownBelow(initResp.userAgent, [0, 153, 4])) {
+          throw new NotSupportedError('activeNativeTurns', {
+            supported: false,
+            reason: 'not-implemented',
+          });
+        }
+        assertCurrentHost('thread/turns/list');
+        try {
+          return await listCodexTerminalTurns(
+            (method, params) => host.request<ThreadTurnsListResponse>(method, params as ThreadTurnsListParams),
+            threadId,
+          );
+        } catch (error) {
+          if (isCodexTurnsListMethodUnsupportedError(error)) {
+            throw new NotSupportedError('activeNativeTurns', {
+              supported: false,
+              reason: 'not-implemented',
+            });
+          }
+          throw error;
+        }
+      },
+
+      async getActiveBranchUserEntryIds(): Promise<string[]> {
+        if (codexUserAgentKnownBelow(initResp.userAgent, [0, 153, 4])) {
+          throw new NotSupportedError('activeBranchUserEntryIds', {
+            supported: false,
+            reason: 'not-implemented',
+          });
+        }
+        assertCurrentHost('thread/turns/list');
+        try {
+          const turns = await listCodexTerminalTurns(
+            (method, params) => host.request<ThreadTurnsListResponse>(method, params as ThreadTurnsListParams),
+            threadId,
+          );
+          return turns.map((turn) => turn.id);
+        } catch (error) {
+          if (isCodexTurnsListMethodUnsupportedError(error)) {
+            throw new NotSupportedError('activeBranchUserEntryIds', {
+              supported: false,
+              reason: 'not-implemented',
+            });
+          }
+          throw error;
+        }
       },
 
       finalDispatchGuard: !hosted && !opts.remoteHostId,

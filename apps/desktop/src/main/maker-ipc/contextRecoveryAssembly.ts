@@ -82,7 +82,7 @@ export interface CommitContextRecoveryPorts {
 }
 
 export async function commitContextRecoveryWithPorts(ports: CommitContextRecoveryPorts, ...args: Parameters<ContextOverflowRolloverDeps['commitRebuild']>) {
-  const [sessionId, handoff, meta, signal] = args;
+  const [sessionId, handoff, meta, signal, assertBeforeCommit] = args;
       const ownerScope = ports.captureDataOwnerBroadcastScope();
       const dbSnapshot = ports.getCurrentDbClientSnapshot();
       if (!dbSnapshot) throw new Error('context rebuild requires an active Profile database');
@@ -100,6 +100,7 @@ export async function commitContextRecoveryWithPorts(ports: CommitContextRecover
       ) {
         throw new Error('context rebuild owner changed before commit');
       }
+      assertBeforeCommit?.();
       signal?.throwIfAborted();
       const { updatedAt } = await ports.commitContextRebuild(sessionId, handoff, meta);
       if (
@@ -188,10 +189,12 @@ export async function clearNativeSessionRecoveryWithPorts(
   expectedClearedAt: number | null,
   expectedSdkSessionId: string,
   signal?: AbortSignal,
+  assertBeforeCommit?: () => void,
 ): Promise<void> {
   const ownerScope = ports.captureDataOwnerBroadcastScope();
   const dbSnapshot = ports.getCurrentDbClientSnapshot();
   if (!dbSnapshot) throw new Error('context rebuild requires an active Profile database');
+  assertBeforeCommit?.();
   signal?.throwIfAborted();
   const { updatedAt } = await ports.clearUnusedNativeSessionInDb(
     sessionId,

@@ -7278,7 +7278,13 @@ const registerIpcHandlers = () => {
       excludedWindows: setAwayCaptureExcludedWindows,
       notifyFailure: (reason) => showPrivacyScreenNotification(
         t('settings.windowBehavior.awayGuard.label'),
-        t(reason === 'permission' ? 'settings.windowBehavior.awayGuard.permissionMissing' : 'settings.windowBehavior.awayGuard.previewUnavailable'),
+        t(
+          reason === 'permission'
+            ? 'settings.windowBehavior.awayGuard.permissionMissing'
+            : reason === 'lockerUnavailable'
+              ? 'settings.windowBehavior.awayGuard.lockerUnavailable'
+              : 'settings.windowBehavior.awayGuard.previewUnavailable',
+        ),
         () => openMainWindowSettingsNavigation({
           deviceId: authManager.getDeviceId(), tab: 'general', section: 'settings.windowBehavior.awayGuard.label',
         }),
@@ -12516,7 +12522,7 @@ async function initializeReadyDesktop(): Promise<void> {
   setTimeout(() => {
     prewarmMacComputerPermissionGuideHelper();
   }, 3_000);
-  initUpdateService({ hostClientMode, getMainWindow: () => mainWindowRef, currentOwnerId: () => projectWindowOwnerStamp().dataOwnerId });
+  initUpdateService({ hostClientMode, requiresManagedHost: hostClientMode && !serviceAttached, getMainWindow: () => mainWindowRef, currentOwnerId: () => projectWindowOwnerStamp().dataOwnerId });
   if (!hostClientMode) initHeartbeatService();
   let updateRelaunchRemoteBusy = false;
   setUsageWidgetSnapshotReader(readUsageWidgetSnapshot);
