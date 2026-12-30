@@ -188,6 +188,7 @@ describe('ordinary Renderer credential flows through the real safeStorage handle
   function wireRenderer() {
     bridgeApi = bridge();
     const maker = {
+      listCustomMcpServers: async () => ({ servers: [{ id: 'fixture-mcp' }] }),
       createCustomMcpServer: vi.fn(async () => undefined), updateCustomMcpServer: vi.fn(async () => undefined),
       deleteCustomMcpServer: vi.fn(async () => undefined), refreshCustomMcpCodex: vi.fn(async () => undefined),
     };
@@ -218,14 +219,14 @@ describe('ordinary Renderer credential flows through the real safeStorage handle
     expect(stored(key)).toBe('fixture-token-1');
     expect(await mcp.readCustomMcpToken('fixture-mcp')).toBe('fixture-token-1');
 
-    await mcp.updateCustomMcpServer(config, 'fixture-token-2', false);
+    await mcp.updateCustomMcpServer(config, 'fixture-token-2', false, config.url);
     expect(stored(key)).toBe('fixture-token-2');
-    await mcp.updateCustomMcpServer(config, '', false);
+    await mcp.updateCustomMcpServer(config, '', false, config.url);
     expect(stored(key)).toBe('fixture-token-2');
-    await mcp.updateCustomMcpServer(config, '', true);
+    await mcp.updateCustomMcpServer(config, '', true, config.url);
     expect(stored(key)).toBeNull();
 
-    await mcp.updateCustomMcpServer(config, 'fixture-token-3', false);
+    await mcp.updateCustomMcpServer(config, 'fixture-token-3', false, config.url);
     await mcp.deleteCustomMcpServer('fixture-mcp');
     expect(stored(key)).toBeNull();
     expect(await mcp.readCustomMcpToken('fixture-mcp')).toBeNull();
@@ -294,4 +295,33 @@ it('attached XD disconnect remains a private instance-owner deletion with no win
   expect(fs.existsSync(xd)).toBe(false);
   expect(f.assertTrustedAppRendererEvent).not.toHaveBeenCalled();
   expect(f.noteManualXdKeyRemoved).toHaveBeenCalledTimes(1);
+});
+
+it.each(['missing', 'encryption', 'file', 'decrypt'])('distinguishes MCP token read outcomes for %s', async mode => {
+  const api = bridge();
+  const key = customMcpSecretStorageKey('fixture-private-id');
+  const directory = path.join(root, 'safe-storage');
+  fs.mkdirSync(directory);
+  const file = path.join(directory, `owner_fixture_${key}.enc`);
+  if (mode === 'file') fs.mkdirSync(file);
+  else if (mode !== 'missing') fs.writeFileSync(file, Buffer.from('fixture:fake-token').toString('base64'));
+  if (mode === 'encryption') api.safeStorage.isEncryptionAvailable.mockReturnValue(false);
+  if (mode === 'decrypt') api.safeStorage.decryptString.mockImplementation(() => {
+    throw new Error(`${file} fake-token`);
+  });
+  if (mode === 'missing') await expect(api.invoke('read', key)).resolves.toBeNull();
+  else await expect(api.invoke('read', key)).rejects.toThrow(/^MCP credential is unreadable$/);
+  const messages = JSON.stringify(api.safeStorageReadLog.error.mock.calls);
+  for (const value of [key, root, 'fake-token']) expect(messages).not.toContain(value);
+});
+
+it.each(['api_key', 'mcp_token_'])('keeps ordinary read behavior for %s', async key => {
+  const api = bridge();
+  api.safeStorage.isEncryptionAvailable.mockReturnValue(false);
+  await expect(api.invoke('read', key)).resolves.toBeNull();
+  api.safeStorage.isEncryptionAvailable.mockReturnValue(true);
+  fs.mkdirSync(path.join(root, 'safe-storage'));
+  fs.writeFileSync(path.join(root, 'safe-storage', `owner_fixture_${key}.enc`), 'Zg==');
+  api.safeStorage.decryptString.mockImplementation(() => { throw new Error('unreadable'); });
+  await expect(api.invoke('read', key)).resolves.toBeNull();
 });

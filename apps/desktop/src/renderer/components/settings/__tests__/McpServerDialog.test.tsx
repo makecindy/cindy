@@ -2,10 +2,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { McpTokenRecoveryError } from '@/lib/customMcpServers';
 import { McpServerDialog } from '../McpServerDialog';
 
 const api = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn(), read: vi.fn(), error: vi.fn() }));
 vi.mock('@/lib/customMcpServers', () => ({
+  McpTokenReadError: class extends Error {},
+  McpListReadError: class extends Error {},
+  McpTokenRecoveryError: class extends Error {},
   createCustomMcpServer: api.create,
   updateCustomMcpServer: api.update,
   readCustomMcpToken: api.read,
@@ -116,14 +120,14 @@ it('retains existing token when saved before hydration and clears only after a l
   render(<McpServerDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
   fireEvent.click(save());
   await waitFor(() => expect(api.error).toHaveBeenCalled());
-  expect(api.update).toHaveBeenLastCalledWith(initial, '', false);
+  expect(api.update).toHaveBeenLastCalledWith(initial, '', false, initial.url, undefined);
   await act(async () => hydrate('example-secret'));
   expect(field('token').type).toBe('password');
   fireEvent.click(screen.getByRole('button', { name: 'settings.apiKey.showKey' }));
   expect(field('token').type).toBe('text');
   change('token', '');
   fireEvent.click(save());
-  await waitFor(() => expect(api.update).toHaveBeenLastCalledWith(initial, '', true));
+  await waitFor(() => expect(api.update).toHaveBeenLastCalledWith(initial, '', true, initial.url, 'example-secret'));
 });
 
 it('does not replace a new token typed while the original token is loading', async () => {
@@ -137,7 +141,7 @@ it('does not replace a new token typed while the original token is loading', asy
   expect(field('token').value).toBe('example-replacement');
   fireEvent.click(save());
   await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
-  expect(api.update).toHaveBeenCalledExactlyOnceWith(initial, 'example-replacement', false);
+  expect(api.update).toHaveBeenCalledExactlyOnceWith(initial, 'example-replacement', false, initial.url, 'example-original');
 });
 
 it('does not resend the on-disk token when only the server name changes', async () => {
@@ -149,7 +153,7 @@ it('does not resend the on-disk token when only the server name changes', async 
   fireEvent.click(save());
 
   await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
-  expect(api.update).toHaveBeenCalledExactlyOnceWith({ ...initial, name: 'Renamed' }, '', false);
+  expect(api.update).toHaveBeenCalledExactlyOnceWith({ ...initial, name: 'Renamed' }, '', false, initial.url, 'example-original');
 });
 
 it('keeps header IDs through row deletion and restores the opening control focus on close', async () => {
@@ -237,4 +241,41 @@ it('saves through a supplied persistence without touching this computer or its c
 it('offers OAuth with a non-authorization header', async () => {
   render(<McpServerDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
   expect(await screen.findByText('settings.mcp.oauthSave')).toBeTruthy();
+});
+
+it.each([true, false])('requires an explicit token choice on address change (loading %s)', async loading => {
+  const read = Promise.withResolvers<string>();
+  api.read.mockReturnValueOnce(read.promise);
+  const onSaved = vi.fn();
+  render(<McpServerDialog initial={initial} onSaved={onSaved} onClose={vi.fn()} />);
+  if (!loading) await act(async () => read.resolve('original'));
+  change('url', 'https://new.example.test/mcp');
+  fireEvent.click(save());
+  expect(api.update).not.toHaveBeenCalled();
+  if (loading) await act(async () => read.resolve('original'));
+  expect(field('token').value).toBe('');
+  fireEvent.click(save());
+  expect(api.update).not.toHaveBeenCalled();
+  if (loading) change('token', 'replacement');
+  else fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.authMode.none' }));
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(api.update).toHaveBeenCalledWith({ ...initial, url: 'https://new.example.test/mcp' },
+    loading ? 'replacement' : '', !loading, initial.url, 'original');
+});
+
+it('refreshes the list and closes the form after incomplete cleanup', async () => {
+  const onRefresh = vi.fn();
+  const onClose = vi.fn();
+  const onSaved = vi.fn();
+  api.create.mockRejectedValueOnce(new McpTokenRecoveryError());
+  render(<McpServerDialog onSaved={onSaved} onRefresh={onRefresh} onClose={onClose} />);
+  change('name', initial.name);
+  change('url', initial.url);
+  change('token', 'replacement');
+  fireEvent.click(save());
+  await waitFor(() => expect(api.error).toHaveBeenCalledWith('settings.mcp.toast.tokenRecoveryFailed'));
+  expect(onSaved).not.toHaveBeenCalled();
+  expect(onRefresh).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalledOnce();
 });

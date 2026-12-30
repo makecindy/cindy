@@ -29,7 +29,7 @@ beforeEach(() => {
     maker: { ...api,
       onInteractionRequest: (callback: typeof receive) => { receive = callback; return () => {}; },
       onInteractionDismissed: (callback: typeof dismiss) => { dismiss = callback; return () => {}; },
-    }, safeStorageStore: store, safeStorageRemove: vi.fn(async () => true),
+    }, safeStorageStore: store, safeStorageRemove: vi.fn(async () => ({ success: true })),
   } });
 });
 afterEach(() => { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previousApi }); });
