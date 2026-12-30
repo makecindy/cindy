@@ -71,6 +71,7 @@ function stringList(raw: unknown): string[] {
 let cache: GlobalTabsSnapshot | null = null;
 let cacheOwnerKey: string | null = null;
 let activeGlobalTabId: string | null = null;
+let unscopedSelectionOwner: ReturnType<typeof getDataOwnerGeneration> | null = null;
 let activeSidebarSessionId: string | null | undefined = undefined;
 const subscribers = new Set<() => void>();
 let storageListenerWired = false;
@@ -509,7 +510,8 @@ function persistGlobalSelection(sessionId: string, tabId: string | null): void {
   }
 }
 
-function applyGlobalSelection(next: string | null): void {
+function applyGlobalSelection(next: string | null, unscoped = false): void {
+  unscopedSelectionOwner = next && unscoped ? getDataOwnerGeneration() : null;
   if (next === activeGlobalTabId) return;
   activeGlobalTabId = next;
   notify();
@@ -517,9 +519,9 @@ function applyGlobalSelection(next: string | null): void {
 
 export function setActiveGlobalTabId(tabId: string | null): void {
   const next = tabId && isGlobalTabId(tabId) ? tabId : null;
-  if (next === activeGlobalTabId) return;
+  if (next === activeGlobalTabId && !unscopedSelectionOwner) return;
   if (activeSidebarSessionId) persistGlobalSelection(activeSidebarSessionId, next);
-  applyGlobalSelection(next);
+  applyGlobalSelection(next, !activeSidebarSessionId);
 }
 
 export function clearGlobalSelectionForSession(sessionId: string): void {
@@ -557,6 +559,7 @@ export function setActiveSidebarSessionId(
     persistGlobalSelection(sessionId, null);
     remembered = null;
   }
+  if (!remembered && unscopedSelectionOwner === getDataOwnerGeneration() && getActiveGlobalTabId()) return;
   applyGlobalSelection(remembered);
 }
 
@@ -608,6 +611,7 @@ export function __resetGlobalTabsForTest(): void {
   cache = null;
   cacheOwnerKey = null;
   activeGlobalTabId = null;
+  unscopedSelectionOwner = null;
   activeSidebarSessionId = undefined;
   selectionWarnings.clear();
   subscribers.clear();
