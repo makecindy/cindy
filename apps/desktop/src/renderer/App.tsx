@@ -2,7 +2,7 @@ import { HostConnectionNotice } from '@/components/HostConnectionNotice';
 import { AppPreferenceControl } from './components/AppPreferenceControl';
 import { AppWindowSync } from './components/layout/AppWindowSync';
 import { readLocalWorkerCreationSelection } from './state/workerCreationPrefs';
-import { useModelFavoritesHost } from './state/useModelFavoritesHost';
+import { syncHostModelFavoritesForActiveOwner, useModelFavoritesHost } from './state/useModelFavoritesHost';
 import { useComposerDraftHost } from './state/useComposerDraftHost';
 import { getDataOwnerGeneration, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from './contexts/dataOwnerGeneration';
 import { RouterProvider } from 'react-router-dom';
@@ -246,6 +246,10 @@ function MakerBootstrap() {
       locale: effectiveLocale });
   }, [canEnterApp, mode, dataOwnerId, dataOwnerGeneration, dataOwnerRecoveryEpoch, effectiveLocale]);
   useNewMakerPrefsOwnerResync(syncNewMakerPrefs, syncWorkerPrefs);
+  useEffect(() => {
+    if (window.electronAPI?.hostClientMode !== true) return;
+    void syncHostModelFavoritesForActiveOwner(true);
+  }, [dataOwnerId, dataOwnerRecoveryEpoch, dataOwnerGeneration]);
   return null;
 }
 
