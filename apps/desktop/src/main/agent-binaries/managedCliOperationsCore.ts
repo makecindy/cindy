@@ -17,18 +17,24 @@ export interface ManagedCliOperationPorts {
   hasResidualFiles(kind: ManagedCliKind): boolean;
   install(kind: ManagedCliKind): Promise<PrepareResult>;
   uninstall(kind: ManagedCliKind): Promise<{ failures: ManagedCliCleanupFailure[] }>;
+  abortInstalls(kind: ManagedCliKind): Promise<void>;
   abortBackgroundUpdate(kind: ManagedCliKind): Promise<void>;
   stopRuntime(kind: ManagedCliKind): Promise<unknown>;
   clearVersionCache(): void;
   notifyChanged(kind: ManagedCliKind): Promise<unknown>;
 }
 
+interface ManagedCliOperation {
+  action: ManagedCliAction;
+  interrupted: boolean;
+}
+
 export function createManagedCliOperations(ports: ManagedCliOperationPorts) {
-  const inFlight = new Map<ManagedCliKind, { action: ManagedCliAction; task: Promise<ManagedCliOperationResult> }>();
+  const inFlight = new Map<ManagedCliKind, ManagedCliOperation>();
 
   async function uninstall(kind: ManagedCliKind): Promise<ManagedCliOperationResult> {
     ports.setDisabled(kind, true);
-    await ports.abortBackgroundUpdate(kind);
+    await Promise.all([ports.abortInstalls(kind), ports.abortBackgroundUpdate(kind)]);
     await ports.stopRuntime(kind);
     ports.clearVersionCache();
     const result = await ports.uninstall(kind);
@@ -49,7 +55,7 @@ export function createManagedCliOperations(ports: ManagedCliOperationPorts) {
     };
   }
 
-  async function install(kind: ManagedCliKind): Promise<ManagedCliOperationResult> {
+  async function install(kind: ManagedCliKind, operation: ManagedCliOperation): Promise<ManagedCliOperationResult> {
     if (ports.isEnvDisabled(kind)) {
       throwIpcError('PRECONDITION_FAILED', 'engine disabled by environment');
     }
@@ -59,22 +65,25 @@ export function createManagedCliOperations(ports: ManagedCliOperationPorts) {
       throwIpcError('INTERNAL', 'managed cli install failed');
     }
     ports.clearVersionCache();
-    await ports.notifyChanged(kind);
+    if (!operation.interrupted) await ports.notifyChanged(kind);
+    if (operation.interrupted) throwIpcError('PRECONDITION_FAILED', 'managed cli install interrupted by uninstall');
     return { disabled: false, lockedByEnv: false, cleanupIncomplete: false, hasResidualFiles: false };
   }
 
   return {
     async run(kind: ManagedCliKind, action: ManagedCliAction): Promise<ManagedCliOperationResult> {
       const current = inFlight.get(kind);
-      const interruptsInstall = action === 'uninstall' && current?.action === 'install';
-      if (current && !interruptsInstall) {
+      if (current && (action !== 'uninstall' || current.action !== 'install')) {
         throwIpcError('PRECONDITION_FAILED', 'managed cli operation already in progress');
       }
-      const task = (action === 'uninstall' ? uninstall(kind) : install(kind)).finally(() => {
-        if (inFlight.get(kind)?.task === task) inFlight.delete(kind);
-      });
-      inFlight.set(kind, { action, task });
-      return task;
+      if (current) current.interrupted = true;
+      const operation: ManagedCliOperation = { action, interrupted: false };
+      inFlight.set(kind, operation);
+      try {
+        return await (action === 'uninstall' ? uninstall(kind) : install(kind, operation));
+      } finally {
+        if (inFlight.get(kind) === operation) inFlight.delete(kind);
+      }
     },
   };
 }

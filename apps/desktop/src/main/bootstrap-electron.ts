@@ -9161,6 +9161,7 @@ const registerIpcHandlers = () => {
       hasResidualFiles: hasResidualManagedCliFiles,
       install: installManagedCli,
       uninstall: uninstallManagedCli,
+      abortInstalls: abortManagedCliOperations,
       abortBackgroundUpdate: abortBinaryBackgroundUpdate,
       stopRuntime: stopLocalManagedCliRuntime,
       clearVersionCache: clearBinaryVersionCache,

@@ -220,6 +220,38 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
     });
   });
 
+  it('lets the user uninstall Codex while its reinstall is still running, without reporting a failed install', async () => {
+    disabledByKind.codex = true;
+    let rejectInstall!: (error: Error) => void;
+    let finishUninstall!: () => void;
+    const respond = managedCli.getMockImplementation()!;
+    managedCli.mockImplementation((kind: ManagedKind, action: 'get' | 'uninstall' | 'install') => {
+      if (action === 'install') return new Promise((_resolve, reject) => { rejectInstall = reject; });
+      if (action === 'uninstall') {
+        return new Promise((resolve) => { finishUninstall = () => resolve(respond(kind, action)); });
+      }
+      return respond(kind, action);
+    });
+    renderAbout();
+    await openHarnessMenu('Codex');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessInstallButton Codex' }));
+    await screen.findByText('settings.about.harnessInstalling');
+
+    await openHarnessMenu('Codex');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessUninstallButton Codex' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.about.harnessUninstallConfirm Codex' }));
+    await waitFor(() => expect(managedCli).toHaveBeenCalledWith('codex', 'uninstall'));
+    await act(async () => { rejectInstall(new Error('managed cli install interrupted')); });
+
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(screen.getByText('settings.about.harnessUninstalling')).toBeTruthy();
+
+    await act(async () => { finishUninstall(); });
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('settings.about.harnessUninstalledToast Codex'));
+    await waitFor(() => expect(screen.queryByText('settings.about.harnessUninstalling')).toBeNull());
+    expect(toast.success).toHaveBeenCalledTimes(1);
+  });
+
   it('disables choose on mount when Codex is already uninstalled', async () => {
     disabledByKind.codex = true;
     localSourceByKind.codex = { path: '', invalid: false };

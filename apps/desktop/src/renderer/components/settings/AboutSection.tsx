@@ -364,6 +364,7 @@ function AgentVersionRow({
   const [lockedByEnv, setLockedByEnv] = useState(false);
   const [hasResidualFiles, setHasResidualFiles] = useState(false);
   const preparingRef = useRef(false);
+  const latestManagedActionRef = useRef<symbol | null>(null);
   const prevExternalRefreshTick = useRef(externalRefresh?.tick ?? 0);
   const wasDisabledRef = useRef(false);
   const active = useRef(true);
@@ -429,6 +430,8 @@ function AgentVersionRow({
   const latestVersion = state.latestVersion ? extractSemver(state.latestVersion) : null;
   const updateAvailable = Boolean(!isDisabled && state.updateAvailable && currentVersion && latestVersion);
   const busy = preparing || managingAction !== null;
+  const installing = managingAction === 'installing';
+  const canUninstall = !busy || installing;
   const canUpdate = () => {
     const next = stateRef.current;
     return Boolean(
@@ -516,9 +519,16 @@ function AgentVersionRow({
     }
   };
 
+  const beginManagedAction = (action: 'uninstalling' | 'installing') => {
+    const token = Symbol(action);
+    latestManagedActionRef.current = token;
+    setManagingAction(action);
+    return () => latestManagedActionRef.current === token;
+  };
+
   const runManagedCliUninstall = async () => {
-    if (!managedCliApi || kind === 'pi' || busy) return;
-    setManagingAction('uninstalling');
+    if (!managedCliApi || kind === 'pi' || !canUninstall) return;
+    beginManagedAction('uninstalling');
     onManagedCliAction?.(kind, true);
     try {
       const result = await managedCliApi(kind, 'uninstall');
@@ -542,7 +552,7 @@ function AgentVersionRow({
   };
 
   const handleUninstall = async () => {
-    if (!managedCliApi || kind === 'pi' || busy) return;
+    if (!managedCliApi || kind === 'pi' || !canUninstall) return;
     const confirmed = await confirm({
       title: t('settings.about.harnessUninstallTitle', { name }),
       description: t('settings.about.harnessUninstallDescription', { name }),
@@ -556,21 +566,23 @@ function AgentVersionRow({
 
   const handleInstall = async () => {
     if (!managedCliApi || kind === 'pi' || busy || lockedByEnv) return;
-    setManagingAction('installing');
+    const isLatestAction = beginManagedAction('installing');
     onManagedCliAction?.(kind, true);
     try {
       await managedCliApi(kind, 'install');
-      if (!active.current) return;
+      if (!active.current || !isLatestAction()) return;
       setLockedByEnv(false);
       setHasResidualFiles(false);
       onManagedCliStatusChange?.(kind, { disabled: false, lockedByEnv: false }, true);
       await onRefresh(true);
-      if (active.current) toast.success(t('settings.about.harnessInstalledToast', { name }));
+      if (active.current && isLatestAction()) toast.success(t('settings.about.harnessInstalledToast', { name }));
     } catch {
-      if (active.current) toast.error(t('settings.about.harnessInstallFailed', { name }));
+      if (active.current && isLatestAction()) toast.error(t('settings.about.harnessInstallFailed', { name }));
     } finally {
-      onManagedCliAction?.(kind, false);
-      if (active.current) setManagingAction(null);
+      if (isLatestAction()) {
+        onManagedCliAction?.(kind, false);
+        if (active.current) setManagingAction(null);
+      }
     }
   };
 
@@ -593,18 +605,20 @@ function AgentVersionRow({
               ? t('settings.about.harnessInstalling')
               : t('settings.about.harnessInstallButton', { name })}
           </DropdownMenuItem>
-          {hasResidualFiles && (
+          {(installing || hasResidualFiles) && (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 variant="danger"
                 className={HARNESS_MENU_ITEM_CLASS}
-                disabled={busy}
-                onSelect={() => void runManagedCliUninstall()}
+                disabled={!canUninstall}
+                onSelect={() => void (installing ? handleUninstall() : runManagedCliUninstall())}
               >
                 {managingAction === 'uninstalling'
                   ? t('settings.about.harnessUninstalling')
-                  : t('settings.about.harnessCleanupResidualButton')}
+                  : installing
+                    ? t('settings.about.harnessUninstallButton', { name })
+                    : t('settings.about.harnessCleanupResidualButton')}
               </DropdownMenuItem>
             </>
           )}

@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   version: '2.1.358',
   archive: Buffer.alloc(0) as Buffer,
   sha256: '',
+  announceManifest: undefined as ((manifest: unknown) => void) | undefined,
 }));
 
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
@@ -24,17 +25,20 @@ vi.mock('../../cindy-make/versionRuntimeIdentity.js', () => ({ isCindyPersonalRu
 vi.mock('../../manifestService.js', () => ({
   getCachedManifest: () => ({ app: { version: '2.0.0' } }),
   fetchManifest: async () => ({ app: { version: '2.0.0' } }),
-  onManifestFetched: () => () => undefined,
+  onManifestFetched: (listener: (manifest: unknown) => void) => {
+    state.announceManifest = listener;
+    return () => { state.announceManifest = undefined; };
+  },
   getBaseUrl: () => 'https://cdn.test',
   getPlatformKey: () => 'darwin-arm64',
 }));
 vi.mock('../manifest.js', () => ({
-  getVendorAsset: () => ({
+  getVendorAsset: (_manifest: unknown, field: string) => field === 'claudeCode' ? {
     version: state.version,
     file: `claude/${state.version}/runtime.gz`,
     size: state.archive.length,
     sha256: state.sha256,
-  }),
+  } : undefined,
   resolveVendorAssetUrl: () => `https://cdn.test/claude/${state.version}/runtime.gz`,
 }));
 vi.mock('../binary-version-probe.js', async (importOriginal) => ({
@@ -44,8 +48,9 @@ vi.mock('../binary-version-probe.js', async (importOriginal) => ({
 vi.mock('../dev-fallback.js', () => ({ findDevBinary: () => null }));
 
 import * as binaries from '../index.js';
+import { abortBinaryBackgroundUpdate, startBinaryBackgroundUpdates, stopBinaryBackgroundUpdates } from '../background-update.js';
 import { selectInitialEngineRoot } from '../managed-root.js';
-import { createManagedCliOperations } from '../managedCliOperationsCore.js';
+import { createManagedCliOperations, type ManagedCliOperationPorts } from '../managedCliOperationsCore.js';
 import { configureDefaultDownloadRequest } from '../../downloader/transport.js';
 
 const originalPlatform = process.platform;
@@ -66,12 +71,13 @@ function installRootEntries(): string[] {
 
 function serve(
   send: (controller: ReadableStreamDefaultController<Uint8Array>, bytes: Buffer, attempt: number) => void,
-  { etag = (): string => '"v1"', honorRange = true } = {},
+  { etag = (): string => '"v1"', honorRange = true, rejectRange = false } = {},
 ): Array<string | null> {
   const ranges: Array<string | null> = [];
   configureDefaultDownloadRequest(async (_url, init) => {
     const range = new Headers(init.headers).get('range');
     ranges.push(range);
+    if (range && rejectRange) return { response: new Response(null, { status: 403 }) };
     const attempt = ranges.length;
     const start = range && honorRange ? Number(/bytes=(\d+)-/.exec(range)![1]) : 0;
     const bytes = state.archive.subarray(start);
@@ -113,17 +119,19 @@ function stallAfterHalf(onStall: () => void) {
   };
 }
 
-function createOperations() {
+function createOperations(overrides: Partial<ManagedCliOperationPorts> = {}) {
   return createManagedCliOperations({
     isEnvDisabled: binaries.isManagedCliEnvDisabled,
     setDisabled: binaries.setManagedCliDisabled,
     hasResidualFiles: binaries.hasResidualManagedCliFiles,
     install: binaries.installManagedCli,
     uninstall: binaries.uninstallManagedCli,
-    abortBackgroundUpdate: async () => undefined,
+    abortInstalls: binaries.abortManagedCliOperations,
+    abortBackgroundUpdate: abortBinaryBackgroundUpdate,
     stopRuntime: async () => undefined,
     clearVersionCache: () => undefined,
     notifyChanged: async () => undefined,
+    ...overrides,
   });
 }
 
@@ -137,6 +145,7 @@ describe('reinstalling a managed CLI over a slow connection', () => {
   });
 
   afterEach(() => {
+    stopBinaryBackgroundUpdates();
     vi.useRealTimers();
     vi.restoreAllMocks();
     Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
@@ -210,6 +219,16 @@ describe('reinstalling a managed CLI over a slow connection', () => {
     expect(ranges[2]).toBeNull();
   });
 
+  it('downloads from the beginning after the server refuses to continue a partial download', async () => {
+    const interruption = new AbortController();
+    const ranges = serve(stallAfterHalf(() => interruption.abort()), { rejectRange: true });
+    await binaries.installManagedCli(kind, interruption.signal);
+
+    expect(await binaries.installManagedCli(kind)).toMatchObject({ ready: false, error: 'HTTP_4XX' });
+    expect((await binaries.installManagedCli(kind)).ready).toBe(true);
+    expect(ranges).toEqual([null, expect.stringMatching(/^bytes=/), null]);
+  });
+
   it('removes everything when the downloaded archive cannot be extracted', async () => {
     setArchive(randomBytes(1024));
     serve((controller, bytes) => { controller.enqueue(new Uint8Array(bytes)); controller.close(); });
@@ -246,5 +265,46 @@ describe('reinstalling a managed CLI over a slow connection', () => {
     await installFailure;
     expect(binaries.isManagedCliDisabled(kind)).toBe(true);
     expect(fs.existsSync(path.join(state.userData, kind))).toBe(false);
+  });
+
+  it('stops the install at once even when a background update is waiting for the same download', async () => {
+    binaries.setManagedCliDisabled('codex', true);
+    const operations = createOperations();
+    let stalled!: () => void;
+    const stall = new Promise<void>((resolve) => { stalled = resolve; });
+    serve(stallAfterHalf(() => stalled()));
+    const installFailure = expect(operations.run(kind, 'install')).rejects.toThrow('managed cli install failed');
+    await stall;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    startBinaryBackgroundUpdates();
+    state.announceManifest!({ app: { version: '2.0.0' } });
+    await vi.advanceTimersByTimeAsync(10_001);
+    vi.useRealTimers();
+
+    await expect(operations.run(kind, 'uninstall')).resolves.toMatchObject({ disabled: true, hasResidualFiles: false });
+    await installFailure;
+  });
+
+  it('does not report an install as successful once an uninstall has replaced it', async () => {
+    let releaseNotification!: () => void;
+    let notified!: () => void;
+    const notification = new Promise<void>((resolve) => { releaseNotification = resolve; });
+    const installed = new Promise<void>((resolve) => { notified = resolve; });
+    let notifications = 0;
+    const operations = createOperations({
+      notifyChanged: async () => {
+        if (++notifications > 1) return;
+        notified();
+        await notification;
+      },
+    });
+    serve((controller, bytes) => { controller.enqueue(new Uint8Array(bytes)); controller.close(); });
+    const lateInstall = expect(operations.run(kind, 'install')).rejects.toThrow('interrupted by uninstall');
+    await installed;
+
+    await expect(operations.run(kind, 'uninstall')).resolves.toMatchObject({ disabled: true });
+    releaseNotification();
+    await lateInstall;
+    expect(binaries.getReadyBinaryPath(kind)).toBeUndefined();
   });
 });

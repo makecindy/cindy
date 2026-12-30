@@ -112,7 +112,6 @@ function cleanupOldVersions(installSubdir: string, keepVersion: string): void {
 const RESUMABLE_DOWNLOAD_ERRORS: ReadonlySet<DownloadErrorCode> = new Set([
   'NETWORK',
   'TIMEOUT',
-  'HTTP_4XX',
   'HTTP_5XX',
   'ABORTED',
 ]);
