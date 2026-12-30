@@ -345,6 +345,7 @@ exec ./bin/node ./bin/unattended-assistant.mjs ${action}
   await fs.writeFile(path.join(staging, 'client-migration.json'), JSON.stringify(clientMigrationContract) + '\n');
   await fs.writeFile(path.join(staging, 'release.json'), JSON.stringify(metadata, null, 2) + '\n');
   await writeChecksums(staging, preserveBundles);
+  await fs.chmod(staging, 0o755);
   await fs.rename(staging, output);
   console.log(`Built Cindy Host ${metadata.version} for ${platformKey}: ${output}`);
 } catch (error) {

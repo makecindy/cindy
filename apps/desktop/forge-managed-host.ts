@@ -51,6 +51,21 @@ export function managedHostBuild(raw: string | undefined) {
   return { root: root as string, handover: handover as PackagedHandover, pin: { sha256, commit, modules: process.versions.modules } };
 }
 
+export function assertOpenToOtherUsers(root: string) {
+  if (process.platform === 'win32') return;
+  const blocked: string[] = [];
+  const pending = [root];
+  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+    const stat = fs.lstatSync(file);
+    if (stat.isSymbolicLink()) continue;
+    const needed = stat.isDirectory() || stat.mode & 0o100 ? 0o555 : 0o444;
+    if ((stat.mode & needed) !== needed)
+      blocked.push(`${path.relative(root, file) || '.'} (${(stat.mode & 0o777).toString(8)})`);
+    if (stat.isDirectory()) for (const name of fs.readdirSync(file)) pending.push(path.join(file, name));
+  }
+  if (blocked.length) throw new Error(`Other users cannot open ${blocked.length} entries in ${root}: ${blocked.sort().slice(0, 20).join(', ')}`);
+}
+
 export async function stageManagedHost(build: ReturnType<typeof managedHostBuild>, resources: string,
   target: ReleaseTarget, mainBundle: () => Buffer | DesktopMainBundle) {
   if (!build) return;
@@ -66,6 +81,7 @@ export async function stageManagedHost(build: ReturnType<typeof managedHostBuild
   const excluded = new Set(embeddedHostExclusions(target.platform).map(name => path.join(root, name)));
   await fs.promises.cp(root, destination, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true,
     filter: source => !excluded.has(source) });
+  assertOpenToOtherUsers(destination);
   await verifyHostRelease(fs, destination, { ...target, embedded: true }, pin);
 }
 

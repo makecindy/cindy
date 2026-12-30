@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { desktopClientBuildEnv } from '../../../scripts/shared/client-endpoint-build-env.mjs';
 import { tarExecutable } from '../../../scripts/shared/packaged-env.mts';
+import { assertOpenToOtherUsers } from '../../desktop/forge-managed-host.ts';
 import { verifyPackagedReviewPdf } from './host-package-pdf.ts';
 import { HOST_PACKAGE_RENDERER_CONFIG } from './host-package-inputs.ts';
 import { assertPackagedTreeObserver } from './host-package-tree-observer.ts';
@@ -191,6 +192,7 @@ async function checkRelease(dir: string, region: Region) {
   assert.equal(release.arch, process.arch);
   assert.equal(release.environment, undefined);
   assert.ok(release.version);
+  assertOpenToOtherUsers(dir);
   await assertPackagedTreeObserver(dir, process.platform, process.arch);
   return release;
 }

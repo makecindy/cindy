@@ -239,6 +239,23 @@ test('untrusted signature, stale Desktop bundle and source replacement fail clos
   assert.ok(!fs.existsSync(f.installed));
 });
 
+test('a Host that other users cannot open is refused by path, and opening it keeps the checksum and signature', async t => {
+  if (process.platform === 'win32') return t.skip('no POSIX permissions');
+  const f = await fixture(t);
+  for (const [name, mode] of [['.', 0o700], ['bin', 0o711], [join('bin', 'host.mjs'), 0o600], [join('bin', 'node'), 0o744]] as const) {
+    const file = join(f.root, name);
+    const opened = fs.statSync(file).mode;
+    fs.chmodSync(file, mode);
+    await writeChecksums(f.root);
+    assert.deepEqual(f.select().pin, f.build.pin);
+    await assert.rejects(f.stage(), (error: Error) => error.message.endsWith(`: ${name} (${mode.toString(8)})`), name);
+    fs.rmSync(f.installed, { recursive: true });
+    fs.chmodSync(file, opened);
+  }
+  await f.stage();
+  (await f.verify())();
+});
+
 const observerPath = (root: string) => join(root, 'resources', 'native', 'cindy-tree-observer');
 
 function offlineCheck(f: Awaited<ReturnType<typeof fixture>>) {
