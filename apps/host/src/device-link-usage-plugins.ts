@@ -326,6 +326,7 @@ export interface HostUsageAndPluginsRegisterArgs {
   subscriptionAccounts?: HostSubscriptionAccountsPorts;
   modelCatalog?: HostModelCatalogPorts;
   modelFavorites?: HostModelFavoritesPorts;
+  onModelFavoritesChanged?(): void;
   composerPlugins?: HostComposerPluginsPorts;
   pluginList?: HostPluginListPorts;
   deviceAnswer?: DeviceAnswerBinding;
@@ -1286,6 +1287,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       : await applyHostModelFavorite(mutation, refuseWhileHeld);
     assertCurrent();
     emitScoped(MODEL_FAVORITES_CHANGED, {});
+    args.onModelFavoritesChanged?.();
     return result;
   });
 

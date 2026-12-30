@@ -35,6 +35,8 @@ import {
   FAVORITE_HOST_REQUEST,
   FAVORITE_HOST_REPLY,
   FAVORITE_HOST_CHANGED,
+  type HostModelFavoritesApi,
+  type HostNewMakerDefaultsApi,
   type ModelFavoritesHostApi,
 } from '../shared/modelFavoritesSync';
 import { invokeOpenPath } from './openPath';
@@ -1189,6 +1191,37 @@ contextBridge.exposeInMainWorld('electronAPI', {
       };
     },
   } satisfies ModelFavoritesHostApi,
+  hostModelFavorites: {
+    get: () => ipcRenderer.invoke('maker:model-favorites:get'),
+    apply: (mutation) => ipcRenderer.invoke('maker:model-favorites:apply', mutation),
+    importFromWindow: (items) => ipcRenderer.invoke('maker:model-favorites:import-window', items),
+    onChanged: (listener) => {
+      const receive = (
+        _event: Electron.IpcRendererEvent,
+        _payload?: unknown,
+        stamp?: Parameters<typeof listener>[0],
+      ) => listener(stamp);
+      ipcRenderer.on('maker:model-favorites:changed', receive);
+      return () => {
+        ipcRenderer.removeListener('maker:model-favorites:changed', receive);
+      };
+    },
+  } satisfies HostModelFavoritesApi,
+  hostNewMakerDefaults: {
+    getSnapshot: () => ipcRenderer.invoke('maker:new-maker-defaults:get-snapshot'),
+    importFromWindow: (snapshot) => ipcRenderer.invoke('maker:new-maker-defaults:import-window', snapshot),
+    onChanged: (listener) => {
+      const receive = (
+        _event: Electron.IpcRendererEvent,
+        defaults: unknown,
+        stamp?: Parameters<typeof listener>[1],
+      ) => listener(defaults, stamp);
+      ipcRenderer.on('maker:new-maker-draft:changed', receive);
+      return () => {
+        ipcRenderer.removeListener('maker:new-maker-draft:changed', receive);
+      };
+    },
+  } satisfies HostNewMakerDefaultsApi,
   setupMigration: {
     sources: () => ipcRenderer.invoke(SETUP_MIGRATION_IPC.SOURCES),
     preview: (deviceId, options) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.PREVIEW, deviceId, options),

@@ -2,7 +2,7 @@ import { HostConnectionNotice } from '@/components/HostConnectionNotice';
 import { AppPreferenceControl } from './components/AppPreferenceControl';
 import { AppWindowSync } from './components/layout/AppWindowSync';
 import { readLocalWorkerCreationSelection } from './state/workerCreationPrefs';
-import { useModelFavoritesHost } from './state/useModelFavoritesHost';
+import { syncHostModelFavoritesForActiveOwner, useModelFavoritesHost } from './state/useModelFavoritesHost';
 import { useComposerDraftHost } from './state/useComposerDraftHost';
 import { getDataOwnerGeneration, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from './contexts/dataOwnerGeneration';
 import { RouterProvider } from 'react-router-dom';
@@ -95,6 +95,7 @@ import { useResyncAgentIslandSettingsAfterLogin } from '@/hooks/useAgentIslandSe
 import {
   getDraft,
   getDraftForOwnerPreferenceSync,
+  applyHostNewMakerDefaultsSnapshot,
   applyLocalBuiltinDraftRoute,
   applyPluginEngineDraftRoute,
   applyRemoteDraftModelGroupPreference,
@@ -118,6 +119,7 @@ import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
 import { listenForSessionModelPreferences } from '@/state/sessionModelPreference';
 import { isModelEnabled } from '@/state/modelVisibilityPrefs';
 import {
+  applyHostProviderModelMemory,
   snapshotForSeed,
   setProviderModelChoice,
   setProviderModelEffort,
@@ -180,8 +182,65 @@ function applyRemoteWorkerRolesMutation(payload: {
   );
 }
 
+let hostDefaultsHydratedKey: string | null = null;
+let inFlightDefaultsImportKey: string | null = null;
+let hostDefaultsHydrationSeq = 0;
+let hostDefaultsLocalWriteSeq = 0;
+let applyingHostDefaults = false;
+
+function hostDefaultsOwnerKey(owner: { dataOwnerId: string | null; generation: number }): string | null {
+  return owner.dataOwnerId ? `${owner.dataOwnerId}:${owner.generation}` : null;
+}
+
+function canSendHostDefaultsSync(owner: { dataOwnerId: string | null; generation: number }): boolean {
+  if (window.electronAPI?.hostClientMode !== true || !window.electronAPI.hostNewMakerDefaults) return true;
+  if (applyingHostDefaults) return false;
+  const key = hostDefaultsOwnerKey(owner);
+  return key !== null && hostDefaultsHydratedKey === key;
+}
+
+async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise<boolean> {
+  const hostApi = window.electronAPI?.hostClientMode === true ? window.electronAPI.hostNewMakerDefaults : undefined;
+  if (!hostApi) return false;
+  const owner = getDataOwnerGeneration();
+  const key = hostDefaultsOwnerKey(owner);
+  if (!key || !owner.dataOwnerId) return false;
+  const stamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
+  const needsImport = forceImport || hostDefaultsHydratedKey !== key;
+  if (needsImport && inFlightDefaultsImportKey === key) return false;
+  const seq = ++hostDefaultsHydrationSeq;
+  const writeSeqAtStart = hostDefaultsLocalWriteSeq;
+  if (needsImport) inFlightDefaultsImportKey = key;
+  try {
+    let snapshot: Record<string, unknown>;
+    if (needsImport) {
+      const built = buildNewMakerDraftMirrorPayload({ ownerStamp: stamp });
+      if (!built) return false;
+      snapshot = await hostApi.importFromWindow(built.payload as unknown as Record<string, unknown>);
+    } else {
+      snapshot = await hostApi.getSnapshot();
+    }
+    if (seq !== hostDefaultsHydrationSeq || !isDataOwnerPushStampCurrent(stamp)) return false;
+    if (!needsImport && hostDefaultsLocalWriteSeq !== writeSeqAtStart) return false;
+    applyingHostDefaults = true;
+    try {
+      applyHostProviderModelMemory(owner.dataOwnerId, snapshot.providerModelMemory);
+      applyHostNewMakerDefaultsSnapshot(owner.dataOwnerId, snapshot);
+    } finally {
+      applyingHostDefaults = false;
+    }
+    hostDefaultsHydratedKey = key;
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (needsImport && inFlightDefaultsImportKey === key) inFlightDefaultsImportKey = null;
+  }
+}
+
 function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
   const owner = getDataOwnerGeneration();
+  if (!canSendHostDefaultsSync(owner)) return;
   const draft = getDraftForOwnerPreferenceSync(owner.dataOwnerId);
   if (!draft) return;
   const built = buildNewMakerDraftMirrorPayload({
@@ -190,6 +249,7 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
     appDefaultModelRequestId,
   });
   if (!built) return;
+  hostDefaultsLocalWriteSeq += 1;
   const { payload } = built;
   const cc = draft.lastByVendor.cc;
   window.electronAPI.syncDesktopCcPrefs({
@@ -246,6 +306,11 @@ function MakerBootstrap() {
       locale: effectiveLocale });
   }, [canEnterApp, mode, dataOwnerId, dataOwnerGeneration, dataOwnerRecoveryEpoch, effectiveLocale]);
   useNewMakerPrefsOwnerResync(syncNewMakerPrefs, syncWorkerPrefs);
+  useEffect(() => {
+    if (window.electronAPI?.hostClientMode !== true) return;
+    void syncHostModelFavoritesForActiveOwner(true);
+    void hydrateHostNewMakerDefaults(true);
+  }, [dataOwnerId, dataOwnerRecoveryEpoch, dataOwnerGeneration]);
   return null;
 }
 
@@ -330,8 +395,29 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const hostApi = window.electronAPI?.hostClientMode === true ? window.electronAPI.hostNewMakerDefaults : undefined;
+    if (!hostApi) return;
+    queueMicrotask(() => {
+      void hydrateHostNewMakerDefaults(true);
+    });
+    const offChanged = hostApi.onChanged((_defaults, stamp) => {
+      if (stamp && !isDataOwnerPushStampCurrent(stamp)) return;
+      void hydrateHostNewMakerDefaults(false);
+    });
+    const offConnection = window.electronAPI?.hostConnection?.onStateChanged((state) => {
+      if (state.status === 'connected') void hydrateHostNewMakerDefaults(false);
+    });
+    return () => {
+      offChanged();
+      offConnection?.();
+    };
+  }, []);
+
+  useEffect(() => {
     const sync = () => {
-      window.electronAPI.syncProviderModelMemory(snapshotForSeed());
+      if (canSendHostDefaultsSync(getDataOwnerGeneration())) {
+        window.electronAPI.syncProviderModelMemory(snapshotForSeed());
+      }
       syncNewMakerPrefs();
     };
     sync();

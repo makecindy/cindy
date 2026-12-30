@@ -1057,6 +1057,148 @@ export function setNewMakerDraftOwner(ownerId: string | null): void {
   emit();
 }
 
+export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: unknown): void {
+  const normalized = typeof ownerId === 'string' && ownerId.trim().length > 0 ? ownerId : null;
+  if (activeDataOwnerId !== normalized) return;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const snap = raw as Record<string, unknown>;
+  const stored = readStoredDraftRecord();
+  const base = stored ? sanitize(stored) : currentDraft;
+  const nextLastByVendor: NewMakerDraft['lastByVendor'] = {
+    cc: { ...base.lastByVendor.cc },
+    codex: { ...base.lastByVendor.codex },
+    pi: { ...base.lastByVendor.pi },
+    orca: { ...base.lastByVendor.orca },
+  };
+  if (snap.lastByVendor && typeof snap.lastByVendor === 'object' && !Array.isArray(snap.lastByVendor)) {
+    const rawLast = snap.lastByVendor as Record<string, unknown>;
+    for (const vendor of ['cc', 'codex', 'pi'] as const) {
+      const entry = rawLast[vendor];
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const rec = entry as Record<string, unknown>;
+      const prev = nextLastByVendor[vendor];
+      const perm = typeof rec.permissionMode === 'string' && isSharedPermissionMode(rec.permissionMode) && rec.permissionMode !== 'plan'
+        ? (rec.permissionMode as PermissionMode)
+        : prev.permissionMode;
+      nextLastByVendor[vendor] = {
+        ...prev,
+        ...(typeof rec.model === 'string' && rec.model.length > 0 ? { model: rec.model } : {}),
+        ...(typeof rec.effort === 'string' && rec.effort.length > 0 ? { effort: rec.effort as Effort } : {}),
+        permissionMode: perm,
+        ...(perm !== 'auto' ? { permissionModeCustomized: true } : {}),
+        ...(rec.providerId === null || typeof rec.providerId === 'string' ? { providerId: rec.providerId } : {}),
+      };
+    }
+  }
+  const nextModelChosen: Partial<Record<MakerVendor, boolean>> = { ...base.modelChosenByVendor };
+  if (snap.modelChosenByVendor && typeof snap.modelChosenByVendor === 'object' && !Array.isArray(snap.modelChosenByVendor)) {
+    const rawChosen = snap.modelChosenByVendor as Record<string, unknown>;
+    for (const vendor of ['cc', 'codex', 'pi'] as const) {
+      if (typeof rawChosen[vendor] === 'boolean') nextModelChosen[vendor] = rawChosen[vendor];
+    }
+  }
+  const fastModeByModel: Record<string, boolean | 'ultrafast'> = { ...base.fastModeByModel };
+  if (snap.fastModeByModel && typeof snap.fastModeByModel === 'object' && !Array.isArray(snap.fastModeByModel)) {
+    for (const [k, v] of Object.entries(snap.fastModeByModel as Record<string, unknown>)) {
+      if (k && (typeof v === 'boolean' || v === 'ultrafast')) fastModeByModel[k] = v;
+    }
+  }
+  const effortByModel: Record<string, Effort> = { ...base.effortByModel };
+  if (snap.effortByModel && typeof snap.effortByModel === 'object' && !Array.isArray(snap.effortByModel)) {
+    for (const [k, v] of Object.entries(snap.effortByModel as Record<string, unknown>)) {
+      if (k && typeof v === 'string' && v.length > 0) effortByModel[k] = v as Effort;
+    }
+  }
+  let permissionMode = base.permissionMode;
+  let newChatDefaultPermissionMode = base.newChatDefaultPermissionMode ?? null;
+  if (typeof snap.permissionMode === 'string' && isSharedPermissionMode(snap.permissionMode) && snap.permissionMode !== 'plan') {
+    permissionMode = snap.permissionMode as PermissionMode;
+    newChatDefaultPermissionMode =
+      snap.permissionMode === 'auto' || snap.permissionMode === 'bypassPermissions'
+        ? snap.permissionMode
+        : null;
+  }
+  const modelGroup = sanitizeModelGroupSelection(snap.selectedModelGroup) ?? null;
+  const pluginEngine = sanitizePluginEngine(snap.selectedPluginEngine);
+  let vendor: MakerVendor = base.vendor;
+  let localBuiltinVendor = base.localBuiltinVendor;
+  if (snap.selectedRoute && typeof snap.selectedRoute === 'object' && !Array.isArray(snap.selectedRoute)) {
+    const route = snap.selectedRoute as Record<string, unknown>;
+    const routeVendor: SelectableVendor | null =
+      route.harness === 'claude' ? 'cc' : route.harness === 'codex' ? 'codex' : route.harness === 'pi' ? 'pi' : null;
+    if (routeVendor) {
+      vendor = routeVendor;
+      localBuiltinVendor = routeVendor;
+      if (typeof route.model === 'string' && route.model.length > 0) {
+        nextLastByVendor[routeVendor] = {
+          ...nextLastByVendor[routeVendor],
+          model: route.model,
+          ...(typeof route.effort === 'string' && route.effort.length > 0 ? { effort: route.effort as Effort } : {}),
+          ...(route.providerId === null || typeof route.providerId === 'string' ? { providerId: route.providerId } : {}),
+        };
+      }
+    }
+  }
+  const hasExplicitHostSelection = Boolean(
+    snap.selectedRoute
+    || pluginEngine
+    || modelGroup
+    || Object.values(nextModelChosen).some(Boolean)
+    || Object.keys(effortByModel).length > 0
+    || Object.keys(fastModeByModel).length > 0,
+  );
+  let worktreeEnabled = base.worktreeEnabled;
+  let worktreeMode = base.worktreeMode;
+  let worktreePreferenceCustomized = base.worktreePreferenceCustomized;
+  if (typeof snap.worktreeEnabled === 'boolean') {
+    if (snap.worktreeEnabled === false) {
+      worktreePreferenceCustomized = true;
+      worktreeEnabled = false;
+      worktreeMode = 'main';
+    } else if (snap.worktreeMode !== 'on-demand') {
+      worktreePreferenceCustomized = true;
+      worktreeEnabled = true;
+      worktreeMode = worktreeModeForPreference(true);
+    } else if (snap.worktreeCustomized === true) {
+      worktreePreferenceCustomized = true;
+      worktreeEnabled = true;
+      worktreeMode = 'on-demand';
+    } else {
+      worktreePreferenceCustomized = false;
+      worktreeEnabled = DEFAULT_WORKTREE_ENABLED;
+      worktreeMode = undefined;
+    }
+  }
+  const next: NewMakerDraft = {
+    ...base,
+    vendor,
+    ...(localBuiltinVendor ? { localBuiltinVendor } : {}),
+    lastByVendor: nextLastByVendor,
+    modelChosenByVendor: nextModelChosen,
+    fastModeByModel,
+    effortByModel,
+    permissionMode,
+    newChatDefaultPermissionMode,
+    defaultTupleCustomized: base.defaultTupleCustomized || hasExplicitHostSelection,
+    defaultTupleSelectionCustomized: base.defaultTupleSelectionCustomized || hasExplicitHostSelection,
+    modelGroup,
+    pluginEngine,
+    worktreeEnabled,
+    worktreePreferenceCustomized,
+    ...(worktreeMode !== undefined ? { worktreeMode } : { worktreeMode: undefined }),
+  };
+  if (worktreeMode === undefined) delete next.worktreeMode;
+  if (typeof window !== 'undefined') {
+    try {
+      writeLegacyDraft(next);
+    } catch {
+    }
+  }
+  currentDraft = withStoredTeam(next);
+  preferenceSyncFallback = null;
+  emit();
+}
+
 export function setWorktreePreference(enabled: boolean, mode?: WorktreeMode): void {
   const worktreeMode = worktreeModeForPreference(enabled, mode);
   const worktreeEnabled = enabled === true;

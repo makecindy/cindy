@@ -75,7 +75,6 @@ export const OWNERSHIP_RULES = [
     reason: '桌面内嵌插件逻辑页（ghostPreload）内部探活管道；客户端附着模式拒绝该管道，Host 进程内经 Chromium 沙箱 __cindyPluginRequest(ping) 承担',
     kind: 'invoke', onlyModule: 'cindy-brain/index.ts', embeddedPluginPipeOnly: true, channel: /^ghost-pipe:ping$/,
   },
-  { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
   { owner: 'W', reason: '当前可信窗口的浏览器标签与桌面窗口目录', channel: /^maker:at-context:list$/ },
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },

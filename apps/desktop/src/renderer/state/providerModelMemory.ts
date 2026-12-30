@@ -849,6 +849,32 @@ export function setProviderModelMemoryOwner(ownerId: string | null): void {
   emit();
 }
 
+export function applyHostProviderModelMemory(ownerId: string | null, raw: unknown): void {
+  const normalized = typeof ownerId === 'string' && ownerId.trim().length > 0 ? ownerId : null;
+  if (activeDataOwnerId !== normalized) return;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const current = load();
+  const parsed = readMap(raw);
+  const next: Record<string, ProviderMemory> = {};
+  for (const [key, slot] of Object.entries(parsed)) {
+    next[key] = {
+      ...slot,
+      lastModel: slot.lastModel || current[key]?.lastModel || '',
+    };
+  }
+  if (sameMap(current, next)) return;
+  const key = storageKey();
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(key, JSON.stringify(next));
+    } catch {
+    }
+  }
+  pendingOpsByStorageKey.delete(key);
+  cache = next;
+  emit();
+}
+
 export function __resetForTest(): void {
   const keyBeforeReset = storageKey();
   cache = null;

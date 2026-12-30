@@ -14,7 +14,10 @@ import { normalizeBotModelChain } from '../../../desktop/src/shared/botModelChai
 import {
   isExpandedModelGroupId,
   sanitizeLocalDraftModelGroupSelection,
+  sanitizeModelGroupSelection,
 } from '../../../desktop/src/shared/modelGroups.js';
+import { normalizeCompanionModelRoute } from '@cindy/maker-shared/model-route';
+import type { AppDefaultModelOverlay } from '../../../desktop/src/shared/appDefaultModelSelection.js';
 import {
   isPluginEngineEffort,
   isPluginEnginePermissionModeId,
@@ -28,8 +31,12 @@ import {
 import { ownerScopedPath, isOwnerBoundaryPending } from '../../../desktop/src/main/ownerContext.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createAsyncJsonSettings } from './async-json-settings.js';
+import {
+  mergeWindowNewMakerDefaults,
+  type HostNewMakerDraftRecord,
+} from './windowPreferencesMigrationCore.js';
 
-const emptySnapshot = (): NewMakerDraftSnapshot => ({
+const emptySnapshot = (): HostNewMakerDraftRecord => ({
   worktreeEnabled: true,
   worktreeMode: 'on-demand',
   lastByVendor: {},
@@ -99,7 +106,33 @@ function normalizeBuiltInRoute(raw: unknown): NewMakerDraftSnapshot['selectedRou
     : undefined;
 }
 
-function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
+function normalizeProviderMemory(raw: unknown): ProviderModelMemorySnapshot {
+  const out: ProviderModelMemorySnapshot = {};
+  if (!isRecord(raw)) return out;
+  for (const [key, entry] of Object.entries(raw)) {
+    if (!isRecord(entry) || !isStringRecord(entry.effortByModel) || !isFastRecord(entry.fastByModel) ||
+      (entry.thinkingByModel !== undefined && !isBooleanRecord(entry.thinkingByModel))) continue;
+    out[key] = {
+      effortByModel: entry.effortByModel,
+      fastByModel: entry.fastByModel,
+      ...(entry.thinkingByModel !== undefined ? { thinkingByModel: entry.thinkingByModel } : {}),
+    };
+  }
+  return out;
+}
+
+function normalizeOverlay(raw: unknown): AppDefaultModelOverlay | undefined {
+  if (!isRecord(raw)) return undefined;
+  const rawPluginModel = isRecord(raw.pluginModel) ? raw.pluginModel : null;
+  const modelGroupId = typeof raw.modelGroupId === 'string' && raw.modelGroupId.trim()
+    && raw.modelGroupId.trim().length <= 64 ? raw.modelGroupId.trim() : null;
+  const pluginModel = rawPluginModel && typeof rawPluginModel.pluginId === 'string' && rawPluginModel.pluginId.trim()
+    && typeof rawPluginModel.modelId === 'string' && rawPluginModel.modelId.trim()
+    ? { pluginId: rawPluginModel.pluginId.trim(), modelId: rawPluginModel.modelId.trim() } : null;
+  return { modelGroupId, pluginModel };
+}
+
+function normalizeSnapshot(raw: unknown): HostNewMakerDraftRecord {
   if (!isRecord(raw)) return emptySnapshot();
   const lastByVendor: NewMakerDraftSnapshot['lastByVendor'] = {};
   if (isRecord(raw.lastByVendor)) {
@@ -117,24 +150,26 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
       };
     }
   }
-  const providerModelMemory: ProviderModelMemorySnapshot = {};
-  if (isRecord(raw.providerModelMemory)) {
-    for (const [key, entry] of Object.entries(raw.providerModelMemory)) {
-      if (!isRecord(entry) || !isStringRecord(entry.effortByModel) || !isFastRecord(entry.fastByModel) ||
-        (entry.thinkingByModel !== undefined && !isBooleanRecord(entry.thinkingByModel))) continue;
-      providerModelMemory[key] = {
-        effortByModel: entry.effortByModel,
-        fastByModel: entry.fastByModel,
-        ...(entry.thinkingByModel !== undefined ? { thinkingByModel: entry.thinkingByModel } : {}),
-      };
+  const providerModelMemory = normalizeProviderMemory(raw.providerModelMemory);
+  let agentDeviceModelMemory: Record<string, ProviderModelMemorySnapshot> | undefined;
+  if (isRecord(raw.agentDeviceModelMemory)) {
+    const map: Record<string, ProviderModelMemorySnapshot> = {};
+    for (const [deviceId, entry] of Object.entries(raw.agentDeviceModelMemory)) {
+      const parsed = normalizeProviderMemory(entry);
+      if (Object.keys(parsed).length > 0) map[deviceId] = parsed;
     }
+    if (Object.keys(map).length > 0) agentDeviceModelMemory = map;
   }
   const selectedRoute = normalizeBuiltInRoute(raw.selectedRoute);
-  const selectedModelGroup = sanitizeLocalDraftModelGroupSelection(raw.selectedModelGroup);
+  const selectedAppDefaultRoute = normalizeCompanionModelRoute(raw.selectedAppDefaultRoute);
+  const selectedOverlay = normalizeOverlay(raw.selectedOverlay);
+  const selectedModelGroup = sanitizeModelGroupSelection(raw.selectedModelGroup);
   const selectedPluginEngine = sanitizeRemoteSelectedPluginEngine(raw.selectedPluginEngine);
   const permissionMode = isPersistableDraftPermissionMode(raw.permissionMode) ? raw.permissionMode : undefined;
   return {
     ...(selectedRoute ? { selectedRoute } : {}),
+    ...(selectedAppDefaultRoute ? { selectedAppDefaultRoute } : {}),
+    ...(selectedOverlay ? { selectedOverlay } : {}),
     ...(selectedModelGroup ? { selectedModelGroup } : {}),
     ...(permissionMode ? { permissionMode } : {}),
     ...(selectedPluginEngine ? { selectedPluginEngine } : {}),
@@ -143,13 +178,16 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
     fastModeByModel: isFastRecord(raw.fastModeByModel) ? raw.fastModeByModel : {},
     effortByModel: isStringRecord(raw.effortByModel) ? raw.effortByModel : {},
     providerModelMemory,
+    ...(agentDeviceModelMemory ? { agentDeviceModelMemory } : {}),
     worktreeEnabled: raw.worktreeEnabled === undefined || raw.worktreeEnabled === true,
     ...(raw.worktreeEnabled === undefined || (raw.worktreeEnabled === true && raw.worktreeMode === 'on-demand')
       ? { worktreeMode: 'on-demand' as const } : {}),
+    ...(raw.worktreeCustomized === true ? { worktreeCustomized: true as const } : {}),
+    ...(raw.windowImported === true ? { windowImported: true as const } : {}),
   };
 }
 
-const store = createAsyncJsonSettings<NewMakerDraftSnapshot>({
+const store = createAsyncJsonSettings<HostNewMakerDraftRecord>({
   filePath: () => ownerScopedPath('host-new-maker-defaults.json'),
   defaults: emptySnapshot,
   normalize: normalizeSnapshot,
@@ -157,7 +195,7 @@ const store = createAsyncJsonSettings<NewMakerDraftSnapshot>({
   label: 'Host New Maker draft preferences',
 });
 
-let loaded: { scope: string; snapshot: NewMakerDraftSnapshot } | null = null;
+let loaded: { scope: string; snapshot: HostNewMakerDraftRecord } | null = null;
 
 function currentScope(): string {
   if (isOwnerBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Host account is changing');
@@ -168,7 +206,7 @@ function assertScope(scope: string): void {
   if (currentScope() !== scope) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
 }
 
-function adopt(scope: string, snapshot: NewMakerDraftSnapshot): void {
+function adopt(scope: string, snapshot: HostNewMakerDraftRecord): void {
   loaded = { scope, snapshot };
   setProviderModelMemoryCache(snapshot.providerModelMemory ?? {});
   setNewMakerDraftCache(snapshot, scope);
@@ -197,10 +235,17 @@ export async function getHostNewTaskDraftSelection(agent: 'claude-code' | 'codex
   return getNewTaskDraftSelection(currentScope(), agent);
 }
 
+export async function getHostNewMakerDraftSnapshot(): Promise<NewMakerDraftSnapshot> {
+  const scope = currentScope();
+  await loadSnapshot();
+  assertScope(scope);
+  return structuredClone(loaded!.snapshot);
+}
+
 let updates = Promise.resolve();
-function serializeDraftUpdate(work: () => Promise<void>): Promise<void> {
+function serializeDraftUpdate<T>(work: () => Promise<T>): Promise<T> {
   const run = updates.then(work);
-  updates = run.catch(() => {});
+  updates = run.then(() => undefined, () => undefined);
   return run;
 }
 
@@ -227,24 +272,98 @@ export function syncHostProviderModelMemory(raw: unknown, assertWrite: () => voi
   });
 }
 
-function mutate(change: (next: NewMakerDraftSnapshot) => void): Promise<void> {
+function mutate(change: (next: HostNewMakerDraftRecord) => void, assertWritable?: () => void): Promise<void> {
   const scope = currentScope();
   return serializeDraftUpdate(async () => {
     assertScope(scope);
-    await updateStoredDraft(scope, change);
+    assertWritable?.();
+    await updateStoredDraft(scope, change, assertWritable);
   });
 }
 
-async function updateStoredDraft(scope: string, change: (next: NewMakerDraftSnapshot) => void): Promise<void> {
+async function updateStoredDraft(
+  scope: string,
+  change: (next: HostNewMakerDraftRecord) => void,
+  assertWritable?: () => void,
+): Promise<void> {
   const next = await store.update(current => {
     assertScope(scope);
+    assertWritable?.();
     const base = loaded?.scope === scope ? loaded.snapshot : current;
     const copy = structuredClone(base);
     change(copy);
     return { next: copy, result: copy };
-  });
+  }, assertWritable);
   assertScope(scope);
   adopt(scope, next);
+}
+
+export async function importHostNewMakerDefaultsFromWindow(
+  rawWindowSnapshot: unknown,
+  assertWritable?: () => void,
+): Promise<{ snapshot: NewMakerDraftSnapshot; changed: boolean }> {
+  if (!isRecord(rawWindowSnapshot)) {
+    throwIpcError('INVALID_PARAMS', 'Window new-maker defaults must be an object');
+  }
+  const scope = currentScope();
+  const normalizedWindow = normalizeSnapshot(rawWindowSnapshot);
+  return serializeDraftUpdate(async () => {
+    assertScope(scope);
+    await loadSnapshot();
+    assertScope(scope);
+    if (loaded?.scope === scope && loaded.snapshot.windowImported) {
+      return { snapshot: structuredClone(loaded.snapshot), changed: false };
+    }
+    assertWritable?.();
+    const outcome = await store.update(current => {
+      assertScope(scope);
+      assertWritable?.();
+      const base = loaded?.scope === scope ? loaded.snapshot : current;
+      const merged = mergeWindowNewMakerDefaults(base, normalizedWindow);
+      return { next: merged.next, result: merged };
+    }, assertWritable);
+    assertScope(scope);
+    adopt(scope, outcome.next);
+    return { snapshot: structuredClone(outcome.next), changed: outcome.changed };
+  });
+}
+
+export async function syncHostNewMakerDefaultsFromWindow(
+  rawWindowSnapshot: unknown,
+  assertWritable?: () => void,
+): Promise<NewMakerDraftSnapshot> {
+  if (!isRecord(rawWindowSnapshot)) {
+    throwIpcError('INVALID_PARAMS', 'Window new-maker defaults must be an object');
+  }
+  const scope = currentScope();
+  const normalizedWindow = normalizeSnapshot(rawWindowSnapshot);
+  assertWritable?.();
+  return serializeDraftUpdate(async () => {
+    assertScope(scope);
+    assertWritable?.();
+    const next = await store.update(current => {
+      assertScope(scope);
+      assertWritable?.();
+      const base = loaded?.scope === scope ? loaded.snapshot : current;
+      if (!base.windowImported) {
+        const merged = mergeWindowNewMakerDefaults(base, normalizedWindow);
+        return { next: merged.next, result: merged.next };
+      }
+      const explicitWorktree = normalizedWindow.worktreeCustomized === true
+        || base.worktreeCustomized === true
+        || normalizedWindow.worktreeEnabled === false
+        || (normalizedWindow.worktreeEnabled === true && normalizedWindow.worktreeMode !== 'on-demand');
+      const updated: HostNewMakerDraftRecord = {
+        ...normalizedWindow,
+        windowImported: true,
+        ...(explicitWorktree ? { worktreeCustomized: true as const } : {}),
+      };
+      return { next: updated, result: updated };
+    }, assertWritable);
+    assertScope(scope);
+    adopt(scope, next);
+    return structuredClone(next);
+  });
 }
 
 function requireAgent(value: unknown): 'claude-code' | 'codex' | 'pi' {
@@ -255,7 +374,7 @@ function requireAgent(value: unknown): 'claude-code' | 'codex' | 'pi' {
   return agent;
 }
 
-export async function applyHostNewMakerDraftPref(raw: unknown) {
+export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: () => void) {
   const pref = requireObject(raw);
   if (pref.agentDeviceId !== undefined) {
     throwIpcError('INVALID_PARAMS', 'agentDeviceId requires a desktop draft');
@@ -297,7 +416,7 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
         }
       }
       if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
-    });
+    }, assertWritable);
     return getHostNewMakerDefaults('claude-code');
   }
   if (pref.agent === 'acp') {
@@ -355,7 +474,7 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
         delete next.selectedModelGroup;
       }
       if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
-    });
+    }, assertWritable);
     return getHostNewMakerDefaults('claude-code');
   }
   const agent = requireAgent(pref.agent);
@@ -450,7 +569,7 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
       else next.selectedModelGroup = modelGroup;
     }
     if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
-  });
+  }, assertWritable);
   return getHostNewMakerDefaults(agent);
 }
 
@@ -465,7 +584,7 @@ export async function resetHostDraftPreferencesForTest(): Promise<void> {
   resetHostDraftPreferencesReadCacheForTest();
 }
 
-export async function applyHostNewMakerWorktreePref(raw: unknown) {
+export async function applyHostNewMakerWorktreePref(raw: unknown, assertWritable?: () => void) {
   const pref = requireObject(raw);
   if (typeof pref.worktreeEnabled !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'worktreeEnabled must be boolean');
@@ -473,8 +592,9 @@ export async function applyHostNewMakerWorktreePref(raw: unknown) {
   const worktreeEnabled = pref.worktreeEnabled;
   await mutate(next => {
     next.worktreeEnabled = worktreeEnabled;
+    next.worktreeCustomized = true;
     if (worktreeEnabled && pref.worktreeMode === 'on-demand') next.worktreeMode = 'on-demand';
     else delete next.worktreeMode;
-  });
+  }, assertWritable);
   return getHostNewMakerDefaultsByVendor();
 }
