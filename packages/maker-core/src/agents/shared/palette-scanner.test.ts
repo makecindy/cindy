@@ -57,6 +57,40 @@ describe('scanProjectAtResources', () => {
 });
 
 describe('scanWorkspaceFileResources', () => {
+  it('skips Unity output trees before listing them and still searches inside Assets', async ({ onTestFinished }) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-unity-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const generated = ['Library', 'TEMP', 'obj', 'Logs', 'UserSettings'];
+    await mkdir(path.join(root, 'ProjectSettings'));
+    for (const dir of [...generated, 'Assets/Library/Scripts']) {
+      await mkdir(path.join(root, dir), { recursive: true });
+      await writeFile(path.join(root, dir, 'Player.cs'), '');
+    }
+
+    const visited = new Set<string>();
+    const result = await scanWorkspaceFileResources(root, 20, {
+      query: 'Player.cs',
+      assertDirectory: async dir => { visited.add(path.relative(root, dir)); },
+    });
+    expect([...visited].filter(dir => generated.includes(dir))).toEqual([]);
+    expect(result.items.map(item => item.relPath)).toEqual(['Assets/Library/Scripts/Player.cs']);
+    const suggestions = await scanWorkspaceFileResources(root, 20);
+    expect(suggestions.items.filter(item => item.type === 'dir').map(item => item.relPath))
+      .toEqual(['Assets', 'ProjectSettings', 'Assets/Library', 'Assets/Library/Scripts']);
+  });
+
+  it('keeps ordinary Library folders searchable without both Unity markers', async ({ onTestFinished }) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-library-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await mkdir(path.join(root, 'Assets'));
+    await writeFile(path.join(root, 'ProjectSettings'), '');
+    await mkdir(path.join(root, 'Library'));
+    await writeFile(path.join(root, 'Library', 'catalog.txt'), '');
+
+    const result = await scanWorkspaceFileResources(root, 20, { query: 'catalog' });
+    expect(result.items.map(item => item.relPath)).toEqual(['Library/catalog.txt']);
+  });
+
   it('finds deep queried documents after the unfiltered cap would truncate', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-palette-'));
 

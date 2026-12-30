@@ -80,8 +80,6 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },
   { owner: 'W', reason: '窗口读取本机外观设置，并向本机窗口广播当前外观', channel: /^appearance-settings:get$/ },
-  { owner: 'W', kind: 'invoke', reason: '受信任桌面窗口在本机浏览器授权 MCP，凭据只留在执行电脑', channel: /^desktop:mcp:authorize$/ },
-  { owner: 'W', kind: 'invoke', reason: '受信任桌面窗口断开本机 MCP 的 OAuth 授权，只清除本机凭据', channel: /^desktop:mcp:disconnect$/ },
   { owner: 'W', reason: '受信任桌面窗口打开本机设置，不经 Host', channel: /^maker:settings:open-local$/ },
   { owner: 'W', kind: 'invoke', reason: '仅桌面本机选择和保存托管引擎目录，连接 Host 时不注册', channel: /^engine-root:(get|choose|reset)$/ },
   { owner: 'W', kind: 'invoke', reason: '仅 Windows 桌面本机选择引擎来源，连接 Host 时不注册', channel: /^engine-root:source$/ },

@@ -52,6 +52,15 @@
       "max": "最高",
       "ultra": "極致",
       "persistent": "持久"
+    },
+    "codexEffortDescriptions": {
+      "low": "快速回應，輕度推理",
+      "medium": "速度與思考品質均衡",
+      "high": "更深推理，適合較複雜任務",
+      "xhigh": "大幅加深推理，適合高難度問題",
+      "max": "單 Agent 最深思考，不主動拆分 Subagent",
+      "ultra": "自動拆分 Subagent 平行分工，適合複雜多步任務",
+      "persistent": "超長自主推進複雜任務，不主動拆分 Subagent"
     }
   },
   "contextWindowSwitch": {

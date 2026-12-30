@@ -1634,7 +1634,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       } : {}),
     };
   }
-  return { bind, teammateView, importedImBot, teammateCleanup, startTeam, retireDocument: collaboration.retireDocument, async close() {
+  return { bind, teammateView, importedImBot, teammateCleanup, startTeam, readArchiveProtection: collaboration.readArchiveProtection, retireDocument: collaboration.retireDocument, async close() {
     collaboration.close();
     android?.retire();
     team?.retire();
@@ -1655,7 +1655,7 @@ type RoomAction = Parameters<ReturnType<typeof createGroupRoomsExecutionRuntime>
 
 type GroupEntryPort = () => (NonNullable<ReturnType<Rooms['groupEntry']>> & Partial<Pick<
   ReturnType<typeof createHostGroupEntry>,
-  'knownPersonalMask' | 'personalList' | 'emitChanged' | 'subscribeRoom' | 'cleanupDetachedRoom'
+  'knownPersonalMask' | 'personalList' | 'emitChanged' | 'noteReadState' | 'subscribeRoom' | 'cleanupDetachedRoom'
   | 'cancelMessageEdits' | 'checkRoomLeases' | 'companionCanClaim' | 'retryAttachment'
 >>) | null;
 type CloudChatGrantChannel = Exclude<CloudChatServerChannel, 'maker:chat-server:status'>;
@@ -1699,7 +1699,7 @@ const roomCommands: readonly RoomAction[] = [
   'maker:bot-group:plan-continue', 'maker:bot-group:plan-dismiss', 'maker:bot-group:plan-edit',
   'maker:bot-group:plan-retry', 'maker:bot-group:plan-start', 'maker:bot-group:set-members',
   'maker:bot-group:stop', 'maker:bot-group:update', 'maker:chat-server:followThread',
-  'maker:chat-server:reply', 'maker:chat-server:shareToMain',
+  'maker:chat-server:reply', 'maker:chat-server:reply:v2', 'maker:chat-server:shareToMain',
 ];
 const reads = { thread: 'thread', listThreads: 'listThreads', previewInvite: 'previewInvite', readers: 'readers',
   reactors: 'reactors', 'reactors-page': 'reactorsPage' } as const;
@@ -2015,6 +2015,11 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       return entry?.retryAttachment ? entry.retryAttachment(groupId, mediaId, name, check) : Promise.resolve(null);
     },
     onChanged: groupId => { input.groupEntry()?.emitChanged?.(groupId); },
+    onReadStateChanged: (groupId, body, reply, shouldPublish, options) => {
+      const entry = input.groupEntry();
+      if (entry?.noteReadState) return entry.noteReadState(groupId, body, reply, shouldPublish, options);
+      if (!options?.emitOnlyIfChanged && shouldPublish?.() !== false) entry?.emitChanged?.(groupId);
+    },
     onAttachmentsChanged: (groupId, attachments) => { input.cloudChat?.publishAttachments?.(groupId, attachments); },
     onCleanupDetachedRoom: async groupId => { await input.groupEntry()?.cleanupDetachedRoom?.(groupId); },
     onCancelMessageEdits: (groupId, messageId) => { input.groupEntry()?.cancelMessageEdits?.(groupId, messageId); },
@@ -2208,7 +2213,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       };
     }
     if (area === 'plugins') {
-      if (name === 'plugin-contributions:cancel-review' || name === 'plugin-contributions:mark-review-read' ||
+      if (name === 'plugin-contributions:delist' || name === 'plugin-contributions:cancel-review' || name === 'plugin-contributions:mark-review-read' ||
           name === 'plugin-contributions:review-updates' || name === 'plugin-author:review-updates') {
         const review = reviews ??= createPluginReviewSource({ ...pluginSource(), profileDir: profile, runtime: publisher,
           admission: () => { verify(); return reviewLease; }, isHeldForDesktop: () => !!ports.heldReason(),
@@ -2705,6 +2710,9 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         if (!inputs?.market || !batch) return;
         batch.recordMarketSystemIdleSample(sample);
       },
+      readArchiveProtection() {
+        return mounted()?.readArchiveProtection() ?? null;
+      },
       async close() {
         life.abort();
         await closeWave4OwnerSlots({ binding, review, im, second, third }, calls, async () => {
@@ -2839,6 +2847,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     },
     devicePublication() { return active?.publication() ?? null; },
     sessionContribution() { return active?.contribution() ?? null; },
+    readArchiveProtection() { return active?.readArchiveProtection() ?? null; },
     registerMedia(profile: string, original: Media) {
       if (profile !== ports.profileDir || (media && original !== media)) retired();
       media = original;

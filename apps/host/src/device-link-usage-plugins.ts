@@ -201,7 +201,7 @@ export interface HostDefaultClaudeSubscriptionUsageDeps {
   hasClaudeNativeLogin(): boolean;
   currentAccountFingerprint(): string | null;
   readCachedSnapshot(): Promise<ClaudeSubscriptionUsageSnapshot | null>;
-  readLive(options?: { fresh?: boolean }): Promise<ClaudeSubscriptionUsageSnapshot | null>;
+  readLive(options?: { fresh?: boolean; background?: boolean; cacheOnly?: boolean }): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   syncForCredentialChange(): Promise<void>;
   markActivity(): void;
   triggerRefresh(options: { manual?: boolean; activity?: boolean }): void;
@@ -241,7 +241,7 @@ export function createHostDefaultClaudeSubscriptionUsagePort(
 
   const readSnapshot = async (
     providerId?: string,
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; background?: boolean; cacheOnly?: boolean },
   ): Promise<ClaudeSubscriptionUsageSnapshot | null> => {
     if (providerId && providerId !== 'anthropic') return null;
     const currentOwner = deps.activeOwnerScopeKey();
@@ -268,6 +268,21 @@ export function createHostDefaultClaudeSubscriptionUsagePort(
         return null;
       }
       return cached;
+    }
+    if (options?.cacheOnly === true) {
+      if (
+        !loggedIn
+        || !currentFp
+        || invalidationPending
+        || currentOwner !== lastOwner
+        || currentFp !== lastFingerprint
+      ) {
+        if (currentOwner !== lastOwner || currentFp !== lastFingerprint) {
+          invalidationPending = true;
+        }
+        return null;
+      }
+      return deps.readLive({ cacheOnly: true });
     }
     await syncIfAccountChanged();
     return deps.readLive(options);

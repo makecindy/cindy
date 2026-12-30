@@ -7,6 +7,8 @@ sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
   - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionDecisionCard.tsx"
+  - "apps/desktop/src/renderer/features/bots/CompanionDecisionPanel.tsx"
   - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
   - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
   - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
@@ -14,6 +16,7 @@ sources:
   - "apps/desktop/src/renderer/features/bots/BotGroupTimelineItem.tsx"
   - "apps/desktop/src/renderer/features/bots/botGroupOutbox.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
+  - "apps/desktop/src/renderer/components/chat/BotStartedTasks.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
@@ -87,15 +90,22 @@ sources:
   - "apps/host/src/agent/wave4/taskWaitingCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/PendingTaskMoveChip.tsx"
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "apps/desktop/src/main/worktree/sessionUnmergedCore.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeCheckoutNotice.tsx"
+  - "apps/desktop/src/renderer/components/chat/WorktreeDependenciesBanner.tsx"
+  - "apps/desktop/src/main/worktree/dependencyPrepCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
+  - "packages/maker-core/src/agents/acp/session.ts"
+  - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "packages/maker-core/src/agents/claude-code/index.ts"
+  - "packages/maker-core/src/agents/codex/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
@@ -134,7 +144,9 @@ If Git checkout fails in the background, Cindy blocks the next local turn in the
 
 In local Claude Code, Codex and Pi tasks, you can ask Cindy to “use the plugin to look up local request history” or “click 7 in the open Calculator app.” For external reads, Cindy tries approved project queries first. If the snapshot can’t handle your request, ask Cindy to “check out an isolated copy and continue” in the same task. No file edit or Git commit is required. Switching to Auto leaves the snapshot in place.
 
-Local Claude Code and Codex tasks ask you to confirm checkout. Confirmation only prepares the copy. Declining or cancelling keeps the snapshot read-only. After checkout, Cindy continues the request at the same commit. Commands, network access, plugin calls and desktop actions still follow tool and operating system permissions.
+For an external query over SSH or another tool in a local Claude Code or Codex task, select **Insert checkout request** when it appears in the pending checkout notice. Review the draft, add the query if needed, and send it.
+
+Local Claude Code and Codex tasks ask you to confirm checkout. Confirmation only prepares the copy. Declining or cancelling keeps the snapshot read-only. After checkout, Cindy continues the request at the same commit in the same task, with the same project and chat history. Commands, network access, plugin calls and desktop actions still follow tool and operating system permissions.
 
 If Claude Code, Codex or Pi reports that a GitHub query is unavailable, check the query arguments and make sure the cindy-github plugin is installed, enabled and authorized.
 
@@ -168,6 +180,16 @@ When you archive a remote Worker, it keeps its team slot until Cindy can confirm
 
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
 
+### Set up dependencies automatically
+
+A new separate copy never copies or shares `node_modules` from the main directory. If the project root has a `package.json` and a pnpm, npm, Yarn or Bun lockfile, Cindy can install dependencies in the background. Your task doesn’t wait for it.
+
+Before the first setup for a project, a card above the input shows the command and the project’s install scripts. Nothing runs until you select **Allow and set up**. Select **Not this time** to skip it. Your approval is stored only on this computer, under the current account. Later copies are set up automatically while the command, lockfile, package manager configuration, install scripts and files those scripts call directly stay the same. If any of them change, Cindy asks again. Other files that those files load aren’t checked.
+
+You can select **Cancel** during setup. If setup fails or is canceled, the copy stays, your task can continue, and you can select **Retry**. Automations and tasks started from a phone or chat only use an existing approval. Without one, they continue without installing.
+
+Cindy doesn’t guess when a project has lockfiles for several package managers and `packageManager` in `package.json` doesn’t name one. Copies that use a sparse checkout profile aren’t set up automatically either.
+
 ## Request changes from Review
 
 In a writable desktop task, open **Review** in the right sidebar and expand a file. Click a line number to add a comment. To quote a selection, select code within one side of a diff hunk, then click a line number in the selection. Use the old file for deletions and the new file for additions.
@@ -184,13 +206,21 @@ If you switch from chat to the same session on desktop or mobile while the Git p
 
 If you enable automatic worktree cleanup, processed tasks may hibernate after your chosen idle period. Cindy only frees a worktree that is unshared, has no uncommitted changes and can be restored. Your next chat message, or switching the task to another engine, triggers restoration. If that fails, Cindy stops and keeps the recovery data.
 
+## Inspect plugin engine context
+
+In an ACP plugin engine task, send `/context` and expand **Context usage**. **Text estimates** shows text Cindy sent and can see, including instructions, tool declarations received from Cindy, and conversation text. The engine reports window usage separately when it supports that reporting.
+
+An em dash in cache usage means the engine supplied an incomplete cache receipt. An explicitly reported zero can still appear as a 0% hit rate.
+
 ## Switch models within a task
 
 Select a model beside the message box and send your next message. If the engine changes, select the switch notice in the conversation to inspect the handoff. If a work log count appears, select the heading below it for details. When you switch back, the notice distinguishes a resumed session with updates from one with condensed updates. You can still scroll up to read the original messages.
 
 On desktop, if Cindy can’t verify how much context your Pi task uses, your message stays in the queue. Cindy can’t confirm that the context fits the target model. The notice identifies the current and target models when their names are available. Click **Select a model and provider** and choose the original model or one with an equally large or larger context window. Retry the queued message when you’re ready. To use a smaller window, start a new task. A buddy’s main conversation is a long-lived shared session, so starting a new task is not a workaround; open buddy settings and choose **Restart buddy** to rebuild the context (conversation history and pending messages are kept, and the failed pending model switch is cleared), then choose an available model or one with a smaller context window and send again.
 
-If sending fails after you switch remote models across devices, check the queue notice. If the remote catalog is out of date, wait for it to refresh before retrying. If Cindy can’t check the catalog or verify the target model’s context window, tap **Change Model** on your phone or click **Select a model and provider** on desktop. Select the previous model or one with a verified context window. If the message is still queued, tap **Retry Send** on your phone or click **Retry** on desktop. Retrying without changing models repeats the same selection.
+When you choose a model on your phone or desktop for an existing remote Claude Code session, the picker shows both Cindy versions if the session host and the computer providing the model are online and report different versions. When browsing models from multiple computers, check the model or favorite row for version differences. If the remote catalog is out of date or Cindy can’t verify the context window, the picker marks the window as unverified. You can still select the model, but the switch may fail when you send a message. A version difference alone does not mean the switch will fail.
+
+If sending fails after you switch remote models across devices, check the queue notice. For context window errors, mobile and desktop also show any known version difference. If the remote catalog is out of date, wait for it to refresh before retrying. If Cindy can’t check the catalog or verify the target model’s context window, tap **Change Model** on your phone or click **Select a model and provider** on desktop. Select the previous model or one with a verified context window. If the message is still queued, tap **Retry Send** on your phone or click **Retry** on desktop. Retrying without changing models repeats the same selection.
 
 If a model reaches its usage limit on your phone, the notice may show an automatic retry time. Wait until then or tap **Cancel Auto-Retry** to stop this retry. Tap the heading to see error details, retry manually, or open diagnostics.
 
@@ -275,7 +305,7 @@ In the task menu (right-click the task in the sidebar, or **···** at the top 
 
 If a local folder appears in the desktop sidebar but is missing from the move list, open the folder group’s menu and choose **Add folder as project**. Select the folder and create the project to make it available in the move list. This works even when all the tasks in the group are individually pinned.
 
-If the task is running, Cindy asks how to move it first. **Move when this turn ends** moves it automatically once the current turn is over, and **Cancel move** in the notice takes the request back. **Stop now and move it** stops the turn, then moves the task.
+If the task is running, Cindy asks how to move it first. **Move when this turn ends** shows a pending-move chip in that conversation’s header where **Cancel move** (**×**) takes the request back, and moves the task automatically once the current turn is over. **Stop now and move it** stops the turn, then moves the task.
 
 ## Continue a task on another computer
 
@@ -313,6 +343,14 @@ In a desktop chat with a buddy, hover over your message or your buddy’s reply 
 To give a thread a clearer name, right-click it in the thread list and choose **Rename**. On your phone, touch and hold it and choose **Rename topic**. Both devices show the same name, and its messages and position stay the same.
 
 Click a thread reply link in a message to open the thread at that reply. Send your next message in the thread panel to continue there. If you click a buddy or group reply link inside a buddy thread panel, the reply opens in a new window so you can keep your current chat open.
+
+If your buddy hands work to another session, click the title after **Handed to**, or expand the reply and click **Open session**. The session opens in a new window and your thread stays in the sidebar. You can also press Tab to focus the title, then press Enter to open it.
+
+## Handle decisions from the main chat
+
+In a buddy’s main chat on desktop, you’ll see **N waiting for you** above the message box when one of its topics or tasks needs an answer or permission. If a task fails, the same place shows **N failed**. Open it to pick an answer, add a condition, or choose **Allow once** or **Don't allow**. When you need to see images or read something long, choose **View images to choose** or **Open topic** to handle it there.
+
+If it says your choice isn’t confirmed as delivered yet, Cindy can’t tell whether it arrived. Let Cindy check again, or look at the result in the topic, before you submit it a second time.
 
 ## Change a buddy’s main computer
 

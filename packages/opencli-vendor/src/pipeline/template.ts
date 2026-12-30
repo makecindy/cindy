@@ -327,8 +327,8 @@ function evalJsExpr(expr: string, ctx: RenderContext): unknown {
     // Update mutable sandbox properties — sanitizeContext severs prototype chains.
     sandbox.args = sanitizeContext(ctx.args ?? {});
     sandbox.item = sanitizeContext(ctx.item ?? {});
-    sandbox.data = sanitizeContext(ctx.data);
-    sandbox.root = sanitizeContext(ctx.root);
+    sandbox.data = /\bdata\b/.test(expr) ? sanitizeContext(ctx.data) : undefined;
+    sandbox.root = /\broot\b/.test(expr) ? sanitizeContext(ctx.root) : undefined;
     sandbox.index = ctx.index ?? 0;
     return script.runInContext(context, { timeout: 50 });
   } catch {

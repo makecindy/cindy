@@ -7,12 +7,16 @@ import type { BotRemoteResourceSource } from '../bots.js';
 const activity = vi.hoisted(() => ({ snapshot: vi.fn(), snapshots: vi.fn(), copy: vi.fn(async () => ({ text: 'Checking…' })), subscribe: vi.fn(), invalidate: vi.fn() }));
 vi.mock('../../../agent-island/service.js', () => ({ getAgentIslandService: () => ({ getSessionActivitySnapshot: activity.snapshot, getSessionActivitySnapshots: activity.snapshots, subscribeSessionActivity: activity.subscribe }) }));
 vi.mock('../../../maker-ipc/botRemoteResourceInvalidation.js', () => ({ scheduleBotRemoteResourceChangedForSession: activity.invalidate }));
-const readState = vi.hoisted(() => ({ positions: {} as Record<string, number> }));
+const readState = vi.hoisted(() => ({ positions: {} as Record<string, number>, acknowledged: {} as Record<string, number> }));
 vi.mock('../../../maker-ipc/botReadStateStore.js', () => ({
   markBotReadPositions: vi.fn((positions: Record<string, number>) => {
-    for (const [key, at] of Object.entries(positions)) readState.positions[key] = Math.max(readState.positions[key] ?? 0, at);
+    for (const [key, at] of Object.entries(positions)) {
+      readState.positions[key] = Math.max(readState.positions[key] ?? 0, at);
+      readState.acknowledged[key] = Math.max(readState.acknowledged[key] ?? 0, at);
+    }
   }),
   readBotReadPosition: (key: string) => readState.positions[key] ?? null,
+  readAcknowledgedBotReadPosition: (key: string) => readState.acknowledged[key] ?? null,
 }));
 
 const db = vi.hoisted(() => ({ resolveTopicRead: vi.fn(async (_id: string, at: number) => Math.min(at, 400)), get: vi.fn(), list: vi.fn(), update: vi.fn(), current: true, client: null as any }));
