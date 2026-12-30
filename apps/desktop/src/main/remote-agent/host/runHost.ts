@@ -6,6 +6,7 @@ import { bindHostedAttachmentPreservation } from '../../maker-host/attachmentPre
 import { remoteAgentErrorInfo } from '../remoteError.js';
 import { remoteAttachmentPreservation, ATTACHMENT_PRESERVATION_PATH } from '../attachmentPreservation.js';
 import type { GeneratedImageUpstream } from '../../cindy-media/generatedImageJournal';
+import { createRemoteTextJobs, type GenerateRemoteText } from '../../utility-model/remoteTextJobs.js';
 import { createSharedImageJobs } from '../../cindy-media/sharedImageJobs.js';
 import { generateSharedImage, type SharedImageStart } from '../../cindy-media/sharedImageClient.js';
 import {
@@ -119,7 +120,7 @@ import { isClaudeSubscriptionStartupRejection, isKnownSubscriptionAccountError, 
 import { decideProviderGroupFailure, describeProviderGroupFailure, providerGroupFailureSignals, providerGroupUnavailableError, REMOTE_AGENT_CLOSED_REASON } from '../../provider-group/failurePolicy';
 import { poolFailuresAfterOutput } from '../../subscription-accounts/session.js';
 import { isAccountUsageLimitError } from '../../maker-ipc/usageLimitAutoResume';
-import { projectPathText } from '../executor/workspace';
+import { projectPathText, type ExecutorPathAlias } from '../executor/workspace';
 import { listManagedSkillFiles, managedSkillDigest } from '../managedSkillDigest';
 import {
   MAX_ANCESTOR_LEVELS,
@@ -295,6 +296,9 @@ type HostedModelList<Model> = (controller: string, isGuest: boolean,
   options?: { relay?: string; reshareKey?: string }) => Promise<Model[]> | Model[];
 
 export interface RemoteAgentHostDeps {
+  textReservePercent?(providerId: string): number | undefined;
+  getTextGenerator?(): GenerateRemoteText | undefined;
+  textAdmission?: { holdGeneration(): number; assertAccepting(): void; assertWritable(): void };
   runtimeSelectionDeviceId?(): string | null | undefined;
   managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   nativeHistory?(scope: string, command: unknown, workingDir: string, assertCurrent: () => void,
@@ -352,7 +356,7 @@ export interface RemoteAgentHostDeps {
         effort: Parameters<NonNullable<AgentSessionHandle['setEffort']>>[0] | null;
         fastMode: boolean | 'ultrafast';
       } }): Promise<string | null>;
-    isAllowed(providerId: string, controller: string, model?: string, sessionId?: string): boolean;
+    isAllowed(providerId: string, controller: string, model?: string, sessionId?: string, purpose?: 'text-result'): boolean;
     models?(kind: RemoteAgentKind, providerId: string, controller: string, sessionId?: string): Promise<string[]>;
     restricted?(providerId: string, controller: string, sessionId?: string): boolean;
   };
@@ -887,6 +891,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
     return { deviceId, providerId, requestedModel, model, effort, fastMode };
   }
+  const textJobs = createRemoteTextJobs(deps);
   const sharedImageJobs = createSharedImageJobs();
   const remoteDecisionJobs = createRemoteDecisionJobs();
   const utilityTextJobs = createRemoteHostedJobs<RemoteUtilityTextOutput>({ perController: 4 });
@@ -2208,9 +2213,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       .map((dir) => payload.virtualWorkspace ? virtualFor(dir) : dir);
     if (payload.virtualWorkspace) await Promise.all([...new Set(virtualAll)].map((dir) => fsp.mkdir(dir, { recursive: true })));
     const extraCount = payload.workspace.extraDirs.length;
-    const pathAliases = [{ from: payload.workspace.workingDir, to: shadowDir }];
+    const pathAliases: ExecutorPathAlias[] = [{ from: payload.workspace.workingDir, to: shadowDir }];
     if (payload.virtualWorkspace && payload.workspace.homeDir) {
-      pathAliases.push({ from: payload.workspace.homeDir, to: path.join(mirrorRoot, 'home') });
+      const homeRoot = path.join(mirrorRoot, 'home');
+      pathAliases.push({ from: payload.workspace.homeDir, to: homeRoot });
+      if (payload.workspace.homeDirRealPath) {
+        pathAliases.push({ from: payload.workspace.homeDir, to: path.join(mirrorRoot, 'additional', 'home-entry'), exact: true });
+        pathAliases.push({ from: payload.workspace.homeDirRealPath, to: path.join(mirrorRoot, 'additional', 'home-real'), exact: true });
+        pathAliases.push({ from: payload.workspace.homeDirRealPath, to: homeRoot });
+      }
     }
     let realParent = payload.workspace.workingDir;
     let virtualParent = shadowDir;
@@ -5563,6 +5574,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         assertProvider();
         return result;
       }
+      case 'text':
+        if (disposed) fail('REMOTE_AGENT_UNAVAILABLE', 'remote agent disposed');
+        return textJobs.handle(controller, request);
       case 'shared-image': {
         const generate = deps.generateSharedImage;
         if (!generate) fail('REMOTE_AGENT_UNSUPPORTED', 'shared image generation is unavailable');
@@ -5760,6 +5774,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(!guest && deps.nativeHistory ? { nativeHistoryTransfer: true, nativeHistoryBackup: true, nativeHistoryClaudeAccountCheck: true as const } : {}),
           ...(deps.imageArtifacts ? { imageRecovery: true, imageRecoveryRelay: true } : {}),
           ...(deps.generateSharedImage ? { sharedImageGeneration: true, sharedBuiltinOpenAiImage: true as const } : {}),
+          ...(!disposed && textJobs.available(controller) ? { text: true } : {}),
           ...(deps.decisions && !poolGuest ? { decisions: true } : {}),
           ...(deps.utilityText && !poolGuest ? { utilityText: true as const } : {}),
           ...(deps.pluginEngines && (!guest || deps.pluginEngines.canUse?.(controller) === true)
@@ -6385,9 +6400,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       return null;
     },
     async abortAll(reason: RemoteAgentTeardownReason = 'navigation'): Promise<void> {
+      textJobs.cancel(() => true);
       await Promise.all([...runs.values()].map((run) => finishForHostStop(run, reason)));
     },
     async revalidateModelAccess(): Promise<void> {
+      textJobs.revalidate();
       await Promise.all([...runs.values()]
         .filter(run => (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND
           ? !run.providerId || !deps.pluginEngines?.isOffered(run.providerId, run.controller, currentPluginEngineModel(run))
@@ -6396,6 +6413,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         .map(run => finishRun(run, 'access-revoked', 'navigation')));
     },
     async abortControllers(match: (controller: string) => boolean): Promise<void> {
+      textJobs.cancel(match);
       await Promise.all([...runs.values()]
         .filter((run) => match(run.controller))
         .map((run) => finishRun(run, 'access-revoked', 'navigation')));
@@ -6411,6 +6429,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         .map((run) => finishRun(run, 'access-revoked', 'navigation')));
     },
     async purgeControllers(match: (controller: string) => boolean, requireComplete = false, guard?: () => void): Promise<void> {
+      textJobs.cancel(match);
       await purgeGuests((run) => match(run.controller), (record) => match(record.controller), true,
         undefined, undefined, requireComplete, guard);
     },
@@ -6456,6 +6475,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       return [...runs.values()].filter((run) => run.closedAt === undefined).length
         + runDisposals.size
         + pendingStandbyCompletions.size
+        + textJobs.activeCount()
         + sharedImageJobs.activeCount()
         + remoteDecisionJobs.activeCount()
         + utilityTextJobs.activeCount();
@@ -6467,6 +6487,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       disposed = true;
       memoryReclaimInFlight.clear();
       memorySampler.dispose();
+      textJobs.cancel(() => true);
       sharedImageJobs.dispose();
       remoteDecisionJobs.dispose();
       utilityTextJobs.dispose();

@@ -1205,7 +1205,7 @@ export function ModelAdvancedDrawer({
                           {(ctxInvalid || ctx.error || ctx.mixed) && (
                             <p role="status" className="mt-1.5 text-12 text-[var(--warning-fg)]">
                               {t(
-                                `settings.providers.models.advanced.${ctxInvalid ? 'contextInvalid' : ctx.error ? 'contextWriteFailed' : 'contextMixed'}`,
+                                ctxInvalid ? 'settings.providers.models.advanced.contextInvalid' : ctx.errorKey ?? 'settings.providers.models.advanced.contextMixed',
                                 { min: formatExactTokens(minimumContextK * 1000, locale), max: formatExactTokens(maximumContext, locale) },
                               )}
                             </p>

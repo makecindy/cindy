@@ -284,6 +284,7 @@ import {
 } from './sidebar/RailPanelShell';
 import { aggregateSessionLamps, remoteLampOf } from './lib/sessionLampAggregation';
 import { RailDeviceMenu } from './sidebar/RailDeviceMenu';
+import { RailSharedTasksButton } from './sidebar/RailSharedTasksButton';
 import {
   panelHasBlockingOverlay,
   panelHasInteractivePopper,
@@ -991,6 +992,7 @@ export function CCAgentSidebarUpper() {
               pluginSources={filter.pluginSources}
               hiddenProjectKeys={hiddenProjectKeys}
               sessions={visibleSessionsWithRemote}
+              localSessions={sessionsHook.sessions}
               activeSessionId={activeSessionId}
               viewedSessionSource={viewedSessionSource}
               viewedSessionDeviceId={activeViewedDeviceId}
@@ -4249,6 +4251,7 @@ interface CollapsedProps {
   pluginSources?: UseSidebarFilterReturn['pluginSources'];
   hiddenProjectKeys: ReadonlySet<string>;
   sessions: Session[];
+  localSessions: readonly Session[];
   activeSessionId: string | undefined;
   viewedSessionSource: string | null | undefined;
   viewedSessionDeviceId: string | undefined;
@@ -4268,6 +4271,7 @@ function CollapsedView({
   pluginSources,
   hiddenProjectKeys,
   sessions,
+  localSessions,
   activeSessionId,
   viewedSessionSource,
   viewedSessionDeviceId,
@@ -4401,6 +4405,13 @@ function CollapsedView({
         onClick={() => navigateToView('bots')}
       />
       <RailDeviceMenu isCollapsed={isCollapsed} />
+      <RailSharedTasksButton
+        localSessions={localSessions}
+        runningSessionIds={runningSessionIds}
+        notifications={notifications}
+        attentionKinds={attentionKinds}
+        urgentSessionIds={urgentSet}
+      />
 
       <div className="my-1.5 h-px w-[22px] shrink-0 bg-sidebar-border" aria-hidden />
 
@@ -4756,7 +4767,7 @@ function RailPanels({
     );
   };
 
-  if (!panelState.openSection || panelState.openSection === 'teammates' || !panelState.anchor) return null;
+  if ((panelState.openSection !== 'projects' && panelState.openSection !== 'dialogues') || !panelState.anchor) return null;
 
   const openProject =
     panelState.openSection === 'projects' && panelState.openProjectKey

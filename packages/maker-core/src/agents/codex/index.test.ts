@@ -17,6 +17,7 @@ import {
   isCodexRollbackMethodRemovedError,
   isCodexRollbackUnavailableError,
   isExactNoRolloutThreadResumeError,
+  resolveCodexReasoningSummary,
   resolveCodexUpstreamIdleTimeoutMs,
   toAppServerInput,
 } from './index.js';
@@ -32,7 +33,7 @@ import { AUTO_REVIEW_CONTINUATION_POLICY } from '../shared/continuation-policy.j
 import { assembleSystemPromptSections } from '../shared/system-prompt-sections.js';
 import { readOnlyOmittedAttachmentsNotice } from '../shared/review-read-scope.js';
 import { Method, type CodexErrorInfo, type TurnStartParams } from './app-server/protocol.js';
-import type { Effort } from '../../types/common.js';
+import type { Effort, ReasoningDisplay } from '../../types/common.js';
 import type { AppServerHost, ThreadEventHandlers } from './app-server/host.js';
 import {
   REVIEW_LIVE_DELIVERY,
@@ -9948,6 +9949,47 @@ describe('CodexAgent send', () => {
     expect(clampEffortForCodex('gpt-6.3-astra', 'ultra', { supportsPersistent: true })).toBe('ultra');
     expect(clampEffortForCodex('gpt-6.3-astra', 'persistent', { supportsPersistent: true })).toBe('persistent');
   });
+
+  it.each([
+    [undefined, 'detailed'],
+    ['summarized', 'detailed'],
+    ['full', 'detailed'],
+    ['off', 'none'],
+  ] as ReadonlyArray<readonly [ReasoningDisplay | undefined, 'detailed' | 'none']>)(
+    'maps displayReasoning=%s to Codex summary=%s in thread/start config and turn/start',
+    async (displayReasoning, expectedSummary) => {
+      expect(resolveCodexReasoningSummary(displayReasoning)).toBe(expectedSummary);
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent);
+      const handle = await agent.startSession({
+        sessionId: `session-reasoning-summary-${displayReasoning ?? 'default'}`,
+        model: 'gpt-6.3-astra',
+        effort: 'max',
+        workingDir: '/repo',
+        ...(displayReasoning !== undefined ? { displayReasoning } : {}),
+      });
+
+      await handle.send({ type: 'user', content: 'hello' });
+
+      expect(host.request).toHaveBeenCalledWith(
+        Method.ThreadStart,
+        expect.objectContaining({
+          config: expect.objectContaining({
+            model_reasoning_summary: expectedSummary,
+          }),
+        }),
+        expect.any(Object),
+      );
+      expect(host.request).toHaveBeenCalledWith(
+        Method.TurnStart,
+        expect.objectContaining({
+          summary: expectedSummary,
+        }),
+        expect.objectContaining({ timeoutMs: expect.any(Number) }),
+      );
+      await handle.close();
+    },
+  );
 
   it('clamps minimal effort set during a session to low before turn/start', async () => {
     const agent = new CodexAgent(createDeps());
