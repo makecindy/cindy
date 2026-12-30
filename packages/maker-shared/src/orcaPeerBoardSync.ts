@@ -397,15 +397,16 @@ function selectFresherBoardLinks(
   incomingCursor: OrcaBoardSyncCursor,
 ): OrcaBoardLinkView[] {
   if (incomingLinks === null) return currentLinks;
-  if (currentCursor && incomingCursor.afterSeq < currentCursor.afterSeq) {
-    return currentLinks;
-  }
-  if (
-    currentCursor
-    && detectCursorMismatch(currentCursor, incomingCursor) === null
-    && isIncomingLinksStale(currentLinks, incomingLinks)
-  ) {
-    return currentLinks;
+  if (currentCursor && detectCursorMismatch(currentCursor, incomingCursor) === null) {
+    if (incomingCursor.afterSeq < currentCursor.afterSeq) {
+      return currentLinks;
+    }
+    if (
+      incomingCursor.afterSeq === currentCursor.afterSeq
+      && isIncomingLinksStale(currentLinks, incomingLinks)
+    ) {
+      return currentLinks;
+    }
   }
   return [...incomingLinks];
 }

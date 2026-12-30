@@ -2885,6 +2885,7 @@ test('PR 5 Host board API versions link-only mutations so out-of-order deltas ne
     seedTeam(env.rawDb, teamId, leadId, [
       { workerId: 'whlv-a', sessionId: 'hlv-a', label: 'A' },
       { workerId: 'whlv-b', sessionId: 'hlv-b', label: 'B' },
+      { workerId: 'whlv-c', sessionId: 'hlv-c', label: 'C' },
     ]);
 
     const snap = await env.invoke('maker:orca-peer-collab:get-board-snapshot', [{
@@ -2975,6 +2976,49 @@ test('PR 5 Host board API versions link-only mutations so out-of-order deltas ne
     assert.equal(client.links.length, 1);
     assert.equal(client.links[0].status, 'disconnected');
     assert.equal(client.links[0].linkEpoch, 2);
+
+    const epochBeforeDelete = client.cursor.boardEpoch;
+    const seqBeforeDelete = client.cursor.afterSeq;
+    assert.equal(env.rawDb.prepare('SELECT COUNT(*) AS c FROM orca_team_messages WHERE team_id = ?').get(teamId).c, 0);
+    env.rawDb.prepare('DELETE FROM sessions WHERE id = ?').run('hlv-b');
+
+    const deltaResetAfterDelete = await env.invoke('maker:orca-peer-collab:sync-board-delta', [{
+      teamId,
+      callerSessionId: leadId,
+      callerRole: 'lead',
+      afterSeq: seqBeforeDelete,
+      boardEpoch: epochBeforeDelete,
+      dbInstanceId: client.cursor.dbInstanceId,
+      teamCreatedAt: client.cursor.teamCreatedAt,
+    }]);
+    assert.equal(deltaResetAfterDelete.ok, true);
+    assert.equal(deltaResetAfterDelete.resetRequired, true);
+    assert.equal(deltaResetAfterDelete.resetReason, 'board_epoch_changed');
+    assert.ok(deltaResetAfterDelete.cursor.boardEpoch > epochBeforeDelete);
+
+    const connectAc = await env.invoke('maker:orca-peer-collab:set-team-links', [{
+      teamId,
+      actor: 'user',
+      changes: [{ memberASessionId: 'hlv-a', memberBSessionId: 'hlv-c', action: 'connect' }],
+    }]);
+    assert.equal(connectAc.ok, true);
+
+    const resetState = applyBoardDelta(client, deltaResetAfterDelete);
+    assert.equal(resetState.needsFullReset, true);
+    assert.equal(resetState.resetReason, 'board_epoch_changed');
+
+    const reload = beginBoardSnapshotLoad(resetState);
+    const snapAfterDelete = await env.invoke('maker:orca-peer-collab:get-board-snapshot', [{
+      teamId,
+      callerSessionId: leadId,
+      callerRole: 'lead',
+    }]);
+    assert.equal(snapAfterDelete.ok, true);
+    client = applyBoardSnapshot(reload.state, snapAfterDelete, { loadToken: reload.loadToken });
+    assert.equal(client.links.length, 1);
+    assert.equal(client.links[0].memberASessionId, 'hlv-a');
+    assert.equal(client.links[0].memberBSessionId, 'hlv-c');
+    assert.equal(client.links[0].status, 'active');
   } finally {
     await env.close();
     if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;

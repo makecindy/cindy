@@ -100,6 +100,19 @@ function run(db: Database.Database): void {
       END;
     `);
   }
+
+  const linkCols = tableColumns(db, 'orca_team_links');
+  if (teamCols.has('id') && linkCols.has('team_id') && linkCols.has('id')) {
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS \`trg_orca_team_links_delete_epoch\`
+      AFTER DELETE ON \`orca_team_links\`
+      BEGIN
+        UPDATE \`orca_teams\`
+        SET \`board_epoch\` = \`board_epoch\` + 1
+        WHERE \`id\` = OLD.\`team_id\`;
+      END;
+    `);
+  }
 }
 
 module.exports = { run };

@@ -5646,6 +5646,65 @@ describe('PR 5 Desktop shared board IPC, monotonic change_seq sync, triggers, an
         (l) => l.memberASessionId === 'lv-a' && l.memberBSessionId === 'lv-c',
       );
       expect(acLink).toMatchObject({ status: 'disconnected', linkEpoch: 2 });
+
+      const epochBeforeSessionDelete = client.cursor!.boardEpoch;
+      const seqBeforeSessionDelete = client.cursor!.afterSeq;
+      expect(
+        (h.rawDb.prepare('SELECT COUNT(*) AS c FROM orca_team_messages WHERE team_id = ?').get(teamId) as { c: number }).c,
+      ).toBe(0);
+      h.rawDb.prepare('DELETE FROM sessions WHERE id = ?').run('lv-b');
+
+      const deltaWithOldEpoch = await h.ipc.syncBoardDelta({
+        teamId,
+        callerSessionId: leadId,
+        callerRole: 'lead',
+        afterSeq: seqBeforeSessionDelete,
+        boardEpoch: epochBeforeSessionDelete,
+        dbInstanceId: client.cursor!.dbInstanceId,
+        teamCreatedAt: client.cursor!.teamCreatedAt,
+      });
+      expect(deltaWithOldEpoch.ok).toBe(true);
+      if (!deltaWithOldEpoch.ok) throw new Error('expected ok reset delta');
+      expect(deltaWithOldEpoch.resetRequired).toBe(true);
+      expect(deltaWithOldEpoch.resetReason).toBe('board_epoch_changed');
+      expect(deltaWithOldEpoch.cursor.boardEpoch).toBeGreaterThan(epochBeforeSessionDelete);
+
+      const reconnectAc = await h.ipc.setTeamLinks({
+        teamId,
+        actor: 'user',
+        changes: [{ memberASessionId: 'lv-a', memberBSessionId: 'lv-c', action: 'connect' }],
+      });
+      expect(reconnectAc.ok).toBe(true);
+
+      const deltaWithoutExpectedEpoch = await h.ipc.syncBoardDelta({
+        teamId,
+        callerSessionId: leadId,
+        callerRole: 'lead',
+        afterSeq: seqBeforeSessionDelete,
+        dbInstanceId: client.cursor!.dbInstanceId,
+        teamCreatedAt: client.cursor!.teamCreatedAt,
+      });
+      expect(deltaWithoutExpectedEpoch.ok).toBe(true);
+      if (!deltaWithoutExpectedEpoch.ok) throw new Error('expected ok delta');
+      expect(deltaWithoutExpectedEpoch.cursor.boardEpoch).toBeGreaterThan(epochBeforeSessionDelete);
+      const resetClient = applyBoardDelta(client, deltaWithoutExpectedEpoch);
+      expect(resetClient.needsFullReset).toBe(true);
+      expect(resetClient.resetReason).toBe('board_epoch_changed');
+
+      const reloadAfterDelete = beginBoardSnapshotLoad(resetClient);
+      const freshSnapAfterDelete = await h.ipc.getBoardSnapshot({ teamId, callerSessionId: leadId, callerRole: 'lead' });
+      expect(freshSnapAfterDelete.ok).toBe(true);
+      if (!freshSnapAfterDelete.ok) throw new Error('expected ok snapshot');
+      client = applyBoardSnapshot(reloadAfterDelete.state, freshSnapAfterDelete, { loadToken: reloadAfterDelete.loadToken });
+      expect(client.cursor!.boardEpoch).toBeGreaterThan(epochBeforeSessionDelete);
+      expect(client.links).toHaveLength(1);
+      expect(client.links[0]).toMatchObject({
+        memberASessionId: 'lv-a',
+        memberBSessionId: 'lv-c',
+        status: 'active',
+        decisionSource: 'user',
+        linkEpoch: 3,
+      });
     } finally {
       await h?.dispose(true).catch(() => undefined);
       fs.rmSync(root, { recursive: true, force: true });

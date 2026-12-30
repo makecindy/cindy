@@ -768,5 +768,48 @@ describe('orcaPeerBoardSync client state machine', () => {
     );
     expect(reloaded.links).toHaveLength(2);
     expect(reloaded.links[0]).toMatchObject({ status: 'active', linkEpoch: 3 });
+
+    const deltaAuthoritativeDeletionAndNewEdge = makeDelta(
+      [],
+      { afterSeq: 8 },
+      {
+        links: [
+          baseLink({ id: 'link-cd', memberASessionId: 'w-c', memberBSessionId: 'w-d', linkEpoch: 1, updatedAt: 1300 }),
+          baseLink({ id: 'link-ce', memberASessionId: 'w-c', memberBSessionId: 'w-e', linkEpoch: 1, updatedAt: 1400 }),
+        ],
+      },
+    );
+    const afterDeletionDelta = applyBoardDelta(reloaded, deltaAuthoritativeDeletionAndNewEdge);
+    expect(afterDeletionDelta.cursor?.afterSeq).toBe(8);
+    expect(afterDeletionDelta.links.map((l) => l.id)).toEqual(['link-cd', 'link-ce']);
+
+    const deltaAuthoritativeClearAll = makeDelta([], { afterSeq: 9 }, { links: [] });
+    const afterClearAllDelta = applyBoardDelta(afterDeletionDelta, deltaAuthoritativeClearAll);
+    expect(afterClearAllDelta.cursor?.afterSeq).toBe(9);
+    expect(afterClearAllDelta.links).toEqual([]);
+
+    const unsolicitedNewerSnapshotReplacingLinks = makeSnapshot(
+      [makeMsg('m1', 5)],
+      { afterSeq: 10 },
+      {
+        links: [
+          baseLink({ id: 'link-ef', memberASessionId: 'w-e', memberBSessionId: 'w-f', linkEpoch: 1, updatedAt: 1500 }),
+        ],
+      },
+    );
+    const afterUnsolicitedNewerSnap = applyBoardSnapshot(afterDeletionDelta, unsolicitedNewerSnapshotReplacingLinks);
+    expect(afterUnsolicitedNewerSnap.cursor?.afterSeq).toBe(10);
+    expect(afterUnsolicitedNewerSnap.links.map((l) => l.id)).toEqual(['link-ef']);
+
+    const deltaNextBoardEpoch = makeDelta([], { boardEpoch: 2, afterSeq: 10 }, { links: [] });
+    const afterNextEpochDelta = applyBoardDelta(afterUnsolicitedNewerSnap, deltaNextBoardEpoch);
+    expect(afterNextEpochDelta.needsFullReset).toBe(true);
+    expect(afterNextEpochDelta.resetReason).toBe('board_epoch_changed');
+    expect(afterNextEpochDelta.links).toEqual([]);
+
+    const snapNextBoardEpoch = makeSnapshot([makeMsg('m1', 5)], { boardEpoch: 2, afterSeq: 10 }, { links: [] });
+    const afterNextEpochSnap = applyBoardSnapshot(afterUnsolicitedNewerSnap, snapNextBoardEpoch);
+    expect(afterNextEpochSnap.cursor?.boardEpoch).toBe(2);
+    expect(afterNextEpochSnap.links).toEqual([]);
   });
 });

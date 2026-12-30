@@ -1462,6 +1462,13 @@ describeMigrationReplay('migration replay', () => {
         'orca_team_messages',
       ]);
 
+      const linkTriggerTables = db
+        .prepare("SELECT name, tbl_name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_orca_team_links_%'")
+        .all() as Array<{ name: string; tbl_name: string }>;
+      expect(linkTriggerTables).toEqual([
+        { name: 'trg_orca_team_links_delete_epoch', tbl_name: 'orca_team_links' },
+      ]);
+
       const backfilled = db
         .prepare('SELECT id, change_seq FROM orca_team_messages WHERE team_id = ? ORDER BY change_seq ASC')
         .all('team-186') as Array<{ id: string; change_seq: number }>;
@@ -1488,6 +1495,20 @@ describeMigrationReplay('migration replay', () => {
       expect(teamAfterCascade.board_change_seq).toBe(teamBefore.board_change_seq);
       expect(teamAfterCascade.board_epoch).toBe(2);
 
+      db.exec(`
+        INSERT INTO sessions (id, title, agent_kind, working_dir, status, created_at, updated_at)
+        VALUES ('sess-link-only', 'LinkOnly', 'claude-code', '/tmp', 'active', 1, 1);
+        INSERT INTO orca_team_links (id, team_id, member_a_session_id, member_b_session_id, status, decision_source, link_epoch, created_at, updated_at)
+        VALUES ('link-only-1', 'team-186', 'sess-a', 'sess-link-only', 'active', 'lead', 1, 101, 101);
+      `);
+      db.prepare('DELETE FROM sessions WHERE id = ?').run('sess-link-only');
+      const teamAfterLinkOnlyCascade = db
+        .prepare('SELECT board_change_seq, board_epoch FROM orca_teams WHERE id = ?')
+        .get('team-186') as { board_change_seq: number; board_epoch: number };
+      expect(teamAfterLinkOnlyCascade.board_change_seq).toBe(teamBefore.board_change_seq);
+      expect(teamAfterLinkOnlyCascade.board_epoch).toBe(3);
+      expect(db.prepare('SELECT COUNT(*) AS c FROM orca_team_links WHERE id = ?').get('link-only-1')).toEqual({ c: 0 });
+
       db.prepare(`
         INSERT INTO orca_team_messages
           (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, body, delivery_mode, delivery_status, revision, created_at, updated_at)
@@ -1501,7 +1522,7 @@ describeMigrationReplay('migration replay', () => {
         .get('team-186') as { board_change_seq: number; board_epoch: number };
       expect(legacyRow.change_seq).toBe(teamBefore.board_change_seq + 1);
       expect(teamAfterLegacyInsert.board_change_seq).toBe(legacyRow.change_seq);
-      expect(teamAfterLegacyInsert.board_epoch).toBe(3);
+      expect(teamAfterLegacyInsert.board_epoch).toBe(4);
 
       const epochBeforeNormalUpdate = teamAfterLegacyInsert.board_epoch;
       db.prepare('UPDATE orca_teams SET board_change_seq = board_change_seq + 1 WHERE id = ?').run('team-186');
@@ -1666,6 +1687,7 @@ describeMigrationReplay('migration replay', () => {
             'trg_orca_team_messages_delete_epoch',
             'trg_orca_team_messages_legacy_insert',
             'trg_orca_team_messages_legacy_update',
+            'trg_orca_team_links_delete_epoch',
           ]),
         );
 
