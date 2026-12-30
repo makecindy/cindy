@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 import type { RemoteResourceBlock } from '@cindy/device-link';
-import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
+import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import { spacing } from '@/theme';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
 
@@ -16,6 +16,24 @@ function cardBlockUrl(block: RemoteResourceBlock): string | undefined {
 
 export function pluginCardShowsUrl(blocks: readonly RemoteResourceBlock[], url: string): boolean {
   return blocks.some((block) => cardBlockUrl(block) === url);
+}
+
+/**
+ * URLs the message shows outside any card. Read from the tool results themselves, in order, so it does
+ * not depend on what the media list still holds, and the first result that returns a URL decides
+ * where it lives (the same rule `dedupeToolMediaByUrl` uses for the copy shown outside the card).
+ */
+export function urlsShownOutsideCard(toolResults: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const outside: string[] = [];
+  for (const result of toolResults) {
+    for (const entry of extractPayloadToolResultMedia(result)) {
+      if (seen.has(entry.url)) continue;
+      seen.add(entry.url);
+      if (!entry.cardId) outside.push(entry.url);
+    }
+  }
+  return outside;
 }
 
 export function pluginCardSections(blocks: readonly RemoteResourceBlock[], excludedUrls: readonly string[]): PluginCardSection[] {

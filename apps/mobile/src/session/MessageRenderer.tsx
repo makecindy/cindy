@@ -105,7 +105,7 @@ import { isScopedPeer } from '@cindy/device-link';
 import { subagentActivityLabelKey, type SubagentDetailTarget } from '@/device-link/piSubagentControl';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 import { usePluginResultCard } from './usePluginResultCard';
-import { PluginCardImageGrid, pluginCardSections, pluginCardShowsUrl } from './PluginCardImageGrid';
+import { PluginCardImageGrid, pluginCardSections, pluginCardShowsUrl, urlsShownOutsideCard } from './PluginCardImageGrid';
 import { releaseYieldingHome, releaseYieldingHomeWhen, trackShownBody } from './homeYield';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
 import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
@@ -9972,7 +9972,7 @@ function ToolMediaBlock({
       {cards.map((card) => (
         <PluginResultCard key={card.callId} {...card} actions={actions}
         anchoredCallIds={cards.filter(candidate => candidate.sessionId === card.sessionId).map(candidate => candidate.callId)}
-        excludedUrls={[...media.filter((entry) => !entry.cardId).map((entry) => entry.url), ...files.map((file) => file.url)]} />))}
+        excludedUrls={[...urlsShownOutsideCard(item.tools.map((tool) => tool.secondaryBody ?? '')), ...files.map((file) => file.url)]} />))}
       {delivered.length > 0 && <DeliveredFiles key={JSON.stringify(delivered.map(file => file.url))} files={delivered}
         deviceId={actions.onResolveRemoteMedia ? actions.remoteDeviceId : undefined}
         open={openPayload ? file => openPayload(buildFilePayload(file.name ?? file.title, file.url)) : undefined}

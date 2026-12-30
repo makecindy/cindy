@@ -109,6 +109,7 @@ vi.mock('@/session/PendingSendBubble', () => ({ PendingSendBubble: () => null })
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { MessageRenderer } from '@/session/MessageRenderer';
+import { urlsShownOutsideCard } from '@/session/PluginCardImageGrid';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
 import { MessageHistoryActive, MessageHistoryPositioning } from '@/session/messageHistoryActivity';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -307,6 +308,13 @@ describe('images placed in a plugin card', () => {
   });
   it('keeps undeclared result images outside the card', () => {
     expect(show({ blocks }, false, ['1', '2'])).toEqual({ inside: 2, outside: ['1', '2'] });
+  });
+  it('lists the images shown outside cards from the results alone, first result deciding', () => {
+    const result = (urls: string[], inCard: boolean) => JSON.stringify({ ok: true, result: {
+      xdt_image_urls: urls.map(blob), xdt_anchor_card_id: 'card', ...(inCard ? { xdt_images_in_card: true } : {}),
+    } });
+    expect(urlsShownOutsideCard([result(['1', '2'], false), result(['2', '3'], true), 'no media', result(['3', '4'], false)]))
+      .toEqual([blob('1'), blob('2'), blob('4')]);
   });
   it.each([
     { firstInCard: true, secondInCard: false, expected: { inside: 4, outside: [] } },
