@@ -3306,7 +3306,18 @@ export function runOrcaPeerCollabTransaction(
       if (!assignmentId) {
         return { ok: false, errorCode: 'INVALID_ARGS', message: 'assignmentId is required' };
       }
-      const rows = db
+      const parseAgentMetaObject = (raw: string | null): Record<string, unknown> => {
+        if (!raw) return {};
+        try {
+          const parsed = JSON.parse(raw) as unknown;
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? { ...(parsed as Record<string, unknown>) }
+            : {};
+        } catch {
+          return {};
+        }
+      };
+      const peerRows = db
         .prepare(
           `SELECT id, references_json
            FROM orca_team_messages
@@ -3319,49 +3330,93 @@ export function runOrcaPeerCollabTransaction(
         id: string;
         references_json: string | null;
       }>;
+      const rawUserRows = db
+        .prepare(
+          `SELECT id, client_id, agent_meta
+           FROM messages
+           WHERE session_id = ?
+             AND role = 'user'
+             AND (
+               client_id = ?
+               OR (
+                 agent_meta IS NOT NULL
+                 AND json_valid(agent_meta)
+                 AND (
+                   json_extract(agent_meta, '$.peerCanonicalClientId') = ?
+                   OR json_extract(agent_meta, '$.orcaLeadAssignmentId') = ?
+                 )
+               )
+             )`,
+        )
+        .all(args.senderSessionId, assignmentId, assignmentId, assignmentId) as Array<{
+        id: string;
+        client_id: string;
+        agent_meta: string | null;
+      }>;
+      const userRows = rawUserRows.filter((row) => {
+        const meta = parseAgentMetaObject(row.agent_meta);
+        return meta.orcaLeadAssignmentTeamId === undefined || meta.orcaLeadAssignmentTeamId === args.teamId;
+      });
       const updateRefs = db.prepare(`UPDATE orca_team_messages SET references_json = ? WHERE id = ?`);
+      const updateUserMeta = db.prepare(`UPDATE messages SET agent_meta = ? WHERE id = ?`);
       let updatedCount = 0;
       const hasSettlementWrite = args.settlement !== undefined;
       const incomingCoverage = parseLeadAssignmentReportCoverage(args.reportCoverage);
       const removedReportIdSet = new Set(normalizeIdList(args.removeQueuedReportIds));
-      let effective: OrcaLeadAssignmentSettlementState | undefined = hasSettlementWrite
-        ? (args.settlement ?? undefined)
-        : undefined;
-      let effectiveCoverage: OrcaLeadAssignmentReportCoverage | undefined = incomingCoverage;
-      for (const row of rows) {
+      if (peerRows.length === 0 && userRows.length === 0) {
+        return {
+          ok: true,
+          updated: false,
+          leadAssignmentSettlement: hasSettlementWrite ? (args.settlement ?? null) : null,
+          leadAssignmentReportCoverage: incomingCoverage ?? null,
+        };
+      }
+      let prevSettlement: OrcaLeadAssignmentSettlementState | undefined;
+      let prevCoverage: OrcaLeadAssignmentReportCoverage | undefined;
+      for (const row of peerRows) {
+        const prevRefs = parseReferences(row.references_json);
+        prevSettlement = mergeLeadAssignmentSettlement(prevSettlement, prevRefs?.leadAssignmentSettlement);
+        prevCoverage = mergeLeadAssignmentReportCoverage(prevCoverage, prevRefs?.leadAssignmentReportCoverage);
+      }
+      for (const row of userRows) {
+        const meta = parseAgentMetaObject(row.agent_meta);
+        prevSettlement = mergeLeadAssignmentSettlement(
+          prevSettlement,
+          parseLeadAssignmentSettlement(meta.leadAssignmentSettlement),
+        );
+        prevCoverage = mergeLeadAssignmentReportCoverage(
+          prevCoverage,
+          parseLeadAssignmentReportCoverage(meta.leadAssignmentReportCoverage),
+        );
+      }
+      const nextSettlement = hasSettlementWrite
+        ? resolveNextLeadAssignmentSettlement(prevSettlement, args.settlement ?? null, args.onlyIfCurrent)
+        : prevSettlement;
+      const clearedErrorSettlement =
+        hasSettlementWrite
+        && args.settlement === null
+        && args.onlyIfCurrent === 'error_settled'
+        && prevSettlement === 'error_settled'
+        && !nextSettlement;
+      const baseCoverage = clearedErrorSettlement
+        ? undefined
+        : removedReportIdSet.size > 0 && prevCoverage
+          ? parseLeadAssignmentReportCoverage({
+              ...(prevCoverage.delivered ? { delivered: true } : {}),
+              ...(prevCoverage.queuedReportIds
+                ? {
+                    queuedReportIds: prevCoverage.queuedReportIds.filter(
+                      (id) => !removedReportIdSet.has(id),
+                    ),
+                  }
+                : {}),
+            })
+          : prevCoverage;
+      const nextCoverage = incomingCoverage
+        ? mergeLeadAssignmentReportCoverage(baseCoverage, incomingCoverage)
+        : baseCoverage;
+      for (const row of peerRows) {
         const prevRefs = parseReferences(row.references_json) ?? {};
-        const nextSettlement = hasSettlementWrite
-          ? resolveNextLeadAssignmentSettlement(
-              prevRefs.leadAssignmentSettlement,
-              args.settlement ?? null,
-              args.onlyIfCurrent,
-            )
-          : prevRefs.leadAssignmentSettlement;
-        effective = mergeLeadAssignmentSettlement(effective, nextSettlement);
-        const clearedErrorSettlement =
-          hasSettlementWrite
-          && args.settlement === null
-          && args.onlyIfCurrent === 'error_settled'
-          && prevRefs.leadAssignmentSettlement === 'error_settled'
-          && !nextSettlement;
-        const baseCoverage = clearedErrorSettlement
-          ? undefined
-          : removedReportIdSet.size > 0 && prevRefs.leadAssignmentReportCoverage
-            ? parseLeadAssignmentReportCoverage({
-                ...(prevRefs.leadAssignmentReportCoverage.delivered ? { delivered: true } : {}),
-                ...(prevRefs.leadAssignmentReportCoverage.queuedReportIds
-                  ? {
-                      queuedReportIds: prevRefs.leadAssignmentReportCoverage.queuedReportIds.filter(
-                        (id) => !removedReportIdSet.has(id),
-                      ),
-                    }
-                  : {}),
-              })
-            : prevRefs.leadAssignmentReportCoverage;
-        const nextCoverage = incomingCoverage
-          ? mergeLeadAssignmentReportCoverage(baseCoverage, incomingCoverage)
-          : baseCoverage;
-        effectiveCoverage = mergeLeadAssignmentReportCoverage(effectiveCoverage, nextCoverage);
         const nextRefs: OrcaTeamMessageReferences = { ...prevRefs };
         if (nextSettlement) {
           nextRefs.leadAssignmentSettlement = nextSettlement;
@@ -3379,11 +3434,36 @@ export function runOrcaPeerCollabTransaction(
           updatedCount += 1;
         }
       }
+      for (const row of userRows) {
+        const nextMeta = parseAgentMetaObject(row.agent_meta);
+        if (nextSettlement) {
+          nextMeta.leadAssignmentSettlement = nextSettlement;
+        } else {
+          delete nextMeta.leadAssignmentSettlement;
+        }
+        if (nextCoverage) {
+          nextMeta.leadAssignmentReportCoverage = nextCoverage;
+        } else {
+          delete nextMeta.leadAssignmentReportCoverage;
+        }
+        if (nextSettlement || nextCoverage) {
+          nextMeta.orcaLeadAssignmentTeamId = args.teamId;
+          nextMeta.orcaLeadAssignmentId = assignmentId;
+        } else {
+          delete nextMeta.orcaLeadAssignmentTeamId;
+          delete nextMeta.orcaLeadAssignmentId;
+        }
+        const encodedMeta = Object.keys(nextMeta).length > 0 ? JSON.stringify(nextMeta) : null;
+        if (encodedMeta !== row.agent_meta) {
+          updateUserMeta.run(encodedMeta, row.id);
+          updatedCount += 1;
+        }
+      }
       return {
         ok: true,
         updated: updatedCount > 0,
-        leadAssignmentSettlement: effective ?? null,
-        leadAssignmentReportCoverage: effectiveCoverage ?? null,
+        leadAssignmentSettlement: nextSettlement ?? null,
+        leadAssignmentReportCoverage: nextCoverage ?? null,
       };
     });
   }
@@ -3393,6 +3473,7 @@ export function runOrcaPeerCollabTransaction(
     if (assignmentIds.length === 0) {
       return { ok: true, leadAssignmentSettlements: {} };
     }
+    const assignmentIdSet = new Set(assignmentIds);
     const placeholders = assignmentIds.map(() => '?').join(', ');
     const rows = db
       .prepare(
@@ -3417,6 +3498,41 @@ export function runOrcaPeerCollabTransaction(
       const merged = mergeLeadAssignmentSettlement(settlements[aid], parsed);
       if (merged) settlements[aid] = merged;
     }
+    const msgRows = db
+      .prepare(
+        `SELECT client_id, agent_meta
+         FROM messages
+         WHERE session_id = ?
+           AND role = 'user'
+           AND agent_meta IS NOT NULL
+           AND json_valid(agent_meta)
+           AND json_extract(agent_meta, '$.orcaLeadAssignmentTeamId') = ?
+           AND json_extract(agent_meta, '$.leadAssignmentSettlement') IS NOT NULL`,
+      )
+      .all(args.senderSessionId, args.teamId) as Array<{
+      client_id: string | null;
+      agent_meta: string | null;
+    }>;
+    for (const row of msgRows) {
+      if (!row.agent_meta) continue;
+      let meta: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(row.agent_meta) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        meta = parsed as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const aid =
+        (typeof meta.orcaLeadAssignmentId === 'string' && meta.orcaLeadAssignmentId.trim())
+        || (typeof meta.peerCanonicalClientId === 'string' && meta.peerCanonicalClientId.trim())
+        || (typeof row.client_id === 'string' ? row.client_id.trim() : '');
+      if (!aid || !assignmentIdSet.has(aid)) continue;
+      const parsed = parseLeadAssignmentSettlement(meta.leadAssignmentSettlement);
+      if (!parsed) continue;
+      const merged = mergeLeadAssignmentSettlement(settlements[aid], parsed);
+      if (merged) settlements[aid] = merged;
+    }
     return { ok: true, leadAssignmentSettlements: settlements };
   }
 
@@ -3425,6 +3541,7 @@ export function runOrcaPeerCollabTransaction(
     if (assignmentIds && assignmentIds.length === 0) {
       return { ok: true, leadAssignmentReportCoverages: {} };
     }
+    const assignmentIdSet = assignmentIds ? new Set(assignmentIds) : null;
     const rows = assignmentIds
       ? (db
           .prepare(
@@ -3459,6 +3576,41 @@ export function runOrcaPeerCollabTransaction(
       const aid = typeof row.assignment_id === 'string' ? row.assignment_id.trim() : '';
       if (!aid) continue;
       const parsed = parseReferences(row.references_json)?.leadAssignmentReportCoverage;
+      if (!parsed) continue;
+      const merged = mergeLeadAssignmentReportCoverage(coverages[aid], parsed);
+      if (merged) coverages[aid] = merged;
+    }
+    const msgRows = db
+      .prepare(
+        `SELECT client_id, agent_meta
+         FROM messages
+         WHERE session_id = ?
+           AND role = 'user'
+           AND agent_meta IS NOT NULL
+           AND json_valid(agent_meta)
+           AND json_extract(agent_meta, '$.orcaLeadAssignmentTeamId') = ?
+           AND json_extract(agent_meta, '$.leadAssignmentReportCoverage') IS NOT NULL`,
+      )
+      .all(args.senderSessionId, args.teamId) as Array<{
+      client_id: string | null;
+      agent_meta: string | null;
+    }>;
+    for (const row of msgRows) {
+      if (!row.agent_meta) continue;
+      let meta: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(row.agent_meta) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        meta = parsed as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const aid =
+        (typeof meta.orcaLeadAssignmentId === 'string' && meta.orcaLeadAssignmentId.trim())
+        || (typeof meta.peerCanonicalClientId === 'string' && meta.peerCanonicalClientId.trim())
+        || (typeof row.client_id === 'string' ? row.client_id.trim() : '');
+      if (!aid || (assignmentIdSet && !assignmentIdSet.has(aid))) continue;
+      const parsed = parseLeadAssignmentReportCoverage(meta.leadAssignmentReportCoverage);
       if (!parsed) continue;
       const merged = mergeLeadAssignmentReportCoverage(coverages[aid], parsed);
       if (merged) coverages[aid] = merged;

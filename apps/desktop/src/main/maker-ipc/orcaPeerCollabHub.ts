@@ -506,6 +506,10 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       attempts: number;
     }
   >();
+  const pendingUserMessageConfirmations = new Map<
+    string,
+    { sessionId: string; clientId: string; actualClientId?: string; attempts: number }
+  >();
   const inFlightPeerDispatches = new Set<string>();
   const inFlightPeerSendPromises = new Map<string, Promise<Awaited<ReturnType<OrcaPeerCollabHub['sendPeerMessage']>>>>();
   const inFlightVoidNoticeIds = new Set<string>();
@@ -619,6 +623,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     boundDbClientEpoch = null;
     pendingDeliveryConfirmations.clear();
     pendingReviewReceiptConfirms.clear();
+    pendingUserMessageConfirmations.clear();
     pendingReviewEmitTeams.clear();
     deliveredHostNoticeKeys.clear();
     unknownHostNoticeKeys.clear();
@@ -663,6 +668,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     };
     for (const entry of pendingDeliveryConfirmations.values()) consider(entry.attempts);
     for (const entry of pendingReviewReceiptConfirms.values()) consider(entry.attempts);
+    for (const entry of pendingUserMessageConfirmations.values()) consider(entry.attempts);
     for (const attempts of pendingReviewEmitTeams.values()) consider(attempts);
     return minAttempts;
   }
@@ -753,6 +759,23 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     return [];
   }
 
+  function extractDeliveredTurnNoticeQuestionIds(
+    entry: { clientId: string; retrySourceClientId?: string },
+    prefixes: readonly string[],
+  ): { noticeIds: string[]; effectiveClientId: string | null } {
+    const directIds = parseNoticeQuestionIds(entry.clientId, prefixes);
+    if (directIds.length > 0) {
+      return { noticeIds: directIds, effectiveClientId: entry.clientId };
+    }
+    if (entry.retrySourceClientId) {
+      const retryIds = parseNoticeQuestionIds(entry.retrySourceClientId, prefixes);
+      if (retryIds.length > 0) {
+        return { noticeIds: retryIds, effectiveClientId: entry.retrySourceClientId };
+      }
+    }
+    return { noticeIds: [], effectiveClientId: null };
+  }
+
   function sessionHasPendingQueueWork(sessionId: string): boolean {
     const coordinator = deps.getCoordinator();
     if (!coordinator) return false;
@@ -815,9 +838,19 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     const coordinator = deps.getCoordinator();
     if (!coordinator) return false;
     const canonQ = canonicalId(questionId);
-    return coordinator.getActiveInputClientIds(senderSessionId).some((clientId) => {
-      const covered = parseNoticeQuestionIds(clientId, CLOSURE_NOTICE_PREFIXES);
-      return covered.some((id) => id === questionId || canonicalId(id) === canonQ);
+    if (
+      coordinator.getActiveInputClientIds(senderSessionId).some((clientId) => {
+        const covered = parseNoticeQuestionIds(clientId, CLOSURE_NOTICE_PREFIXES);
+        return covered.some((id) => id === questionId || canonicalId(id) === canonQ);
+      })
+    ) {
+      return true;
+    }
+    const activeTurn = coordinator.getActiveTurnDeliveredInputs(senderSessionId);
+    if (!activeTurn) return false;
+    return activeTurn.inputs.some((entry) => {
+      const { noticeIds } = extractDeliveredTurnNoticeQuestionIds(entry, CLOSURE_NOTICE_PREFIXES);
+      return noticeIds.some((id) => id === questionId || canonicalId(id) === canonQ);
     });
   }
 
@@ -1194,6 +1227,13 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
         }
       }
 
+      if (pendingUserMessageConfirmations.has(dedupeKey)) {
+        await flushSingleUserMessageConfirmation(dedupeKey);
+        deliveredHostNoticeKeys.add(dedupeKey);
+        unknownHostNoticeKeys.delete(dedupeKey);
+        return { ok: true, deduplicated: true, state: 'accepted', mode: 'dispatched', queuePosition: null };
+      }
+
       const coordinator = deps.getCoordinator();
       let receiptBackendState: 'unconfigured' | 'absent' | 'removed' | 'read-error' | null = null;
       if (coordinator) {
@@ -1202,7 +1242,17 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
         } catch {
           return { ok: false, state: 'rejected', errorCode: 'RESTORE_FAILED', skipReceiptOverwrite: true };
         }
-        if (coordinator.getActiveInputClientIds(params.targetSessionId).includes(params.clientId)) {
+        const isActiveNotice =
+          coordinator.getActiveInputClientIds(params.targetSessionId).includes(params.clientId)
+          || Boolean(
+            coordinator
+              .getActiveTurnDeliveredInputs(params.targetSessionId)
+              ?.inputs.some(
+                (entry) =>
+                  entry.clientId === params.clientId || entry.retrySourceClientId === params.clientId,
+              ),
+          );
+        if (isActiveNotice) {
           unknownHostNoticeKeys.delete(dedupeKey);
           return { ok: true, deduplicated: true, state: 'active', mode: 'dispatched', queuePosition: null };
         }
@@ -1369,12 +1419,10 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
             ...(queuedInfo.held ? { held: true } : {}),
           };
         }
-        await deps.store
-          .markPeerUserMessageConfirmed({
-            sessionId: params.targetSessionId,
-            clientId: params.clientId,
-          })
-          .catch(() => undefined);
+        await enqueueUserMessageConfirmation({
+          sessionId: params.targetSessionId,
+          clientId: params.clientId,
+        });
         deliveredHostNoticeKeys.add(dedupeKey);
         unknownHostNoticeKeys.delete(dedupeKey);
         return { ok: true, deduplicated: false, state: 'accepted', mode: res.mode, queuePosition: null };
@@ -1883,9 +1931,52 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     };
   }
 
+  async function flushSingleUserMessageConfirmation(confirmKey: string): Promise<boolean> {
+    const entry = pendingUserMessageConfirmations.get(confirmKey);
+    if (!entry) return true;
+    try {
+      const confirmed = await deps.store.markPeerUserMessageConfirmed({
+        sessionId: entry.sessionId,
+        clientId: entry.clientId,
+        ...(entry.actualClientId ? { actualClientId: entry.actualClientId } : {}),
+      });
+      if (confirmed) {
+        if (pendingUserMessageConfirmations.get(confirmKey) === entry) {
+          pendingUserMessageConfirmations.delete(confirmKey);
+        }
+        return true;
+      }
+    } catch {
+    }
+    return false;
+  }
+
+  async function enqueueUserMessageConfirmation(params: {
+    sessionId: string;
+    clientId: string;
+    actualClientId?: string;
+  }): Promise<boolean> {
+    const confirmKey = `${params.sessionId}::${params.clientId}`;
+    const entry = {
+      sessionId: params.sessionId,
+      clientId: params.clientId,
+      ...(params.actualClientId && params.actualClientId !== params.clientId
+        ? { actualClientId: params.actualClientId }
+        : {}),
+      attempts: 0,
+    };
+    pendingUserMessageConfirmations.set(confirmKey, entry);
+    const confirmed = await flushSingleUserMessageConfirmation(confirmKey);
+    if (!confirmed && pendingUserMessageConfirmations.get(confirmKey) === entry) {
+      scheduleHostBackgroundConvergence();
+    }
+    return confirmed;
+  }
+
   async function flushPendingDeliveryConfirmations(fromBackgroundTimer = false): Promise<void> {
     if (
-      pendingDeliveryConfirmations.size === 0
+      pendingUserMessageConfirmations.size === 0
+      && pendingDeliveryConfirmations.size === 0
       && pendingReviewReceiptConfirms.size === 0
       && pendingReviewEmitTeams.size === 0
     ) {
@@ -1894,6 +1985,15 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     }
     if (fromBackgroundTimer && !canRunBackgroundConvergence()) {
       return;
+    }
+    const userConfirmEntries = [...pendingUserMessageConfirmations.entries()];
+    for (const [confirmKey, entry] of userConfirmEntries) {
+      if (fromBackgroundTimer && !canRunBackgroundConvergence()) return;
+      if (fromBackgroundTimer && entry.attempts >= MAX_BACKGROUND_CONVERGENCE_ATTEMPTS) continue;
+      const succeeded = await flushSingleUserMessageConfirmation(confirmKey);
+      if (!succeeded && fromBackgroundTimer && pendingUserMessageConfirmations.get(confirmKey) === entry) {
+        entry.attempts += 1;
+      }
     }
     const entries = [...pendingDeliveryConfirmations.values()];
     const confirmedCorrections: Array<{ teamId: string; id: string }> = [];
@@ -2020,13 +2120,11 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
         const reviewRef = parseReviewNoticeClientId(reviewClientId);
         if (!reviewRef) return;
         const confirmedAt = now();
-        await deps.store
-          .markPeerUserMessageConfirmed({
-            sessionId: params.sessionId,
-            clientId: reviewClientId,
-            ...(params.item.clientId !== reviewClientId ? { actualClientId: params.item.clientId } : {}),
-          })
-          .catch(() => undefined);
+        await enqueueUserMessageConfirmation({
+          sessionId: params.sessionId,
+          clientId: reviewClientId,
+          ...(params.item.clientId !== reviewClientId ? { actualClientId: params.item.clientId } : {}),
+        });
         const confirmKey = `${params.sessionId}::${reviewClientId}`;
         deliveredHostNoticeKeys.add(confirmKey);
         unknownHostNoticeKeys.delete(confirmKey);
@@ -2040,20 +2138,18 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
           attempts: 0,
         });
         await flushPendingDeliveryConfirmations();
-        if (pendingReviewReceiptConfirms.has(confirmKey)) {
+        if (pendingReviewReceiptConfirms.has(confirmKey) || pendingUserMessageConfirmations.has(confirmKey)) {
           scheduleHostBackgroundConvergence();
         }
         return;
       }
       const hostNoticeClientId = resolveOrcaPeerHostNoticeClientId(params.item);
       if (!hostNoticeClientId) return;
-      await deps.store
-        .markPeerUserMessageConfirmed({
-          sessionId: params.sessionId,
-          clientId: hostNoticeClientId,
-          ...(params.item.clientId !== hostNoticeClientId ? { actualClientId: params.item.clientId } : {}),
-        })
-        .catch(() => undefined);
+      await enqueueUserMessageConfirmation({
+        sessionId: params.sessionId,
+        clientId: hostNoticeClientId,
+        ...(params.item.clientId !== hostNoticeClientId ? { actualClientId: params.item.clientId } : {}),
+      });
       const dedupeKey = `${params.sessionId}::${hostNoticeClientId}`;
       deliveredHostNoticeKeys.add(dedupeKey);
       unknownHostNoticeKeys.delete(dedupeKey);
@@ -2092,6 +2188,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       const reviewClientId = resolveOrcaReviewNoticeClientId(params.item);
       if (reviewClientId) {
         const dedupeKey = `${params.sessionId}::${reviewClientId}`;
+        pendingUserMessageConfirmations.delete(dedupeKey);
         deliveredHostNoticeKeys.delete(dedupeKey);
         unknownHostNoticeKeys.add(dedupeKey);
         const reviewRef = parseReviewNoticeClientId(reviewClientId);
@@ -2118,6 +2215,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       const hostNoticeClientId = resolveOrcaPeerHostNoticeClientId(params.item);
       if (!hostNoticeClientId) return;
       const dedupeKey = `${params.sessionId}::${hostNoticeClientId}`;
+      pendingUserMessageConfirmations.delete(dedupeKey);
       deliveredHostNoticeKeys.delete(dedupeKey);
       unknownHostNoticeKeys.add(dedupeKey);
       return;
@@ -3980,7 +4078,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
           lookupIds.push(entry.orcaPeer.replyToMessageId);
         }
       } else {
-        const noticeIds = parseNoticeQuestionIds(entry.clientId, ALL_WAIT_NOTICE_PREFIXES);
+        const { noticeIds } = extractDeliveredTurnNoticeQuestionIds(entry, ALL_WAIT_NOTICE_PREFIXES);
         if (noticeIds.length > 0) lookupIds.push(...noticeIds);
       }
     }
@@ -4043,7 +4141,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
               }
             }
           } else {
-            const noticeIds = parseNoticeQuestionIds(entry.clientId, ALL_WAIT_NOTICE_PREFIXES);
+            const { noticeIds } = extractDeliveredTurnNoticeQuestionIds(entry, ALL_WAIT_NOTICE_PREFIXES);
             for (const rawTarget of noticeIds) {
               const q = byId.get(resolveCanon(rawTarget)) ?? byId.get(rawTarget);
               if (q && q.senderSessionId === params.sessionId && q.assignmentId) {
@@ -4120,7 +4218,9 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
           includeMessageIds.push(entry.orcaPeer.replyToMessageId);
         }
       } else if (entry.sourceKind !== 'orca-lead') {
-        includeMessageIds.push(...parseNoticeQuestionIds(entry.clientId, ALL_WAIT_NOTICE_PREFIXES));
+        includeMessageIds.push(
+          ...extractDeliveredTurnNoticeQuestionIds(entry, ALL_WAIT_NOTICE_PREFIXES).noticeIds,
+        );
       }
     }
     const excludeNoticeClientIds: string[] = [];
@@ -4138,18 +4238,15 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
             includeMessageIds.push(entry.orcaPeer.replyToMessageId);
           }
         } else if (entry.sourceKind !== 'orca-lead') {
-          const directNoticeIds = parseNoticeQuestionIds(entry.clientId, ALL_WAIT_NOTICE_PREFIXES);
-          const retryNoticeId =
-            directNoticeIds.length === 0 && entry.retrySourceClientId ? entry.retrySourceClientId : null;
-          const nextTurnNoticeIds =
-            directNoticeIds.length > 0
-              ? directNoticeIds
-              : retryNoticeId
-                ? parseNoticeQuestionIds(retryNoticeId, ALL_WAIT_NOTICE_PREFIXES)
-                : [];
+          const { noticeIds: nextTurnNoticeIds, effectiveClientId } = extractDeliveredTurnNoticeQuestionIds(
+            entry,
+            ALL_WAIT_NOTICE_PREFIXES,
+          );
           if (nextTurnNoticeIds.length > 0) {
             excludeNoticeClientIds.push(entry.clientId);
-            if (retryNoticeId) excludeNoticeClientIds.push(retryNoticeId);
+            if (effectiveClientId && effectiveClientId !== entry.clientId) {
+              excludeNoticeClientIds.push(effectiveClientId);
+            }
             includeMessageIds.push(...nextTurnNoticeIds);
           }
         }
@@ -4199,13 +4296,10 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
           }
         }
       } else {
-        const directNoticeIds = parseNoticeQuestionIds(entry.clientId, ALL_WAIT_NOTICE_PREFIXES);
-        const effectiveNoticeIds =
-          directNoticeIds.length > 0
-            ? directNoticeIds
-            : entry.retrySourceClientId
-              ? parseNoticeQuestionIds(entry.retrySourceClientId, ALL_WAIT_NOTICE_PREFIXES)
-              : [];
+        const { noticeIds: effectiveNoticeIds } = extractDeliveredTurnNoticeQuestionIds(
+          entry,
+          ALL_WAIT_NOTICE_PREFIXES,
+        );
         for (const qId of effectiveNoticeIds) {
           const canonQ = graph.canonicalId(qId);
           deliveredNoticeQuestionIds.add(qId);

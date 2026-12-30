@@ -6361,8 +6361,254 @@ test('Host closure notices require confirmed handoff evidence across unconfirmed
       assert.equal((waitAfterCanonicalRetry.closedByNoticeQuestionIds ?? []).includes(qPrepNoreplyId), true);
       assert.equal((waitAfterCanonicalRetry.uncertainByNoticeQuestionIds ?? []).includes(qPrepNoreplyId), false);
       assert.equal(waitAfterCanonicalRetry.messages.some((m) => m.id === qPrepNoreplyId), false);
+
+      const retriedNoticeTurn = {
+        sessionId: wA,
+        sessionInstanceId: 'host-inst-retry-notice',
+        vendorTurnGeneration: 1,
+        provenanceComplete: true,
+        inputs: [
+          {
+            clientId: 'retry-closure-1',
+            retrySourceClientId: `orca-peer-noreply:${qPrepNoreplyId}`,
+            delivery: 'turn',
+            sourceKind: 'other',
+          },
+        ],
+      };
+      const resolvedRetryTurn = await h4.hub.resolveTurnLeadAssignments({
+        sessionId: wA,
+        deliveredTurn: retriedNoticeTurn,
+      });
+      assert.equal(resolvedRetryTurn.lookupFailed, false);
+      assert.equal(resolvedRetryTurn.resumedLeadAssignmentIds.includes('asgn-prep-noreply'), true);
+      const evaluatedRetryTurn = await h4.hub.evaluateWorkerTurnPeerState({
+        sessionId: wA,
+        deliveredTurn: retriedNoticeTurn,
+        finalText: 'Host completed after retried closure notice',
+        status: 'done',
+      });
+      assert.equal(evaluatedRetryTurn.resumedLeadAssignmentIds.includes('asgn-prep-noreply'), true);
+      assert.equal(evaluatedRetryTurn.waitingLeadAssignmentIds.includes('asgn-prep-noreply'), false);
+      assert.equal(evaluatedRetryTurn.uncertainLeadAssignmentIds.includes('asgn-prep-noreply'), false);
     } finally {
       await h4.closeWithoutDelete();
+    }
+  });
+});
+
+test('Host retries failed closure-notice confirmation writes and persists report coverage across restarts for independent assignments without peer messages', async () => {
+  await withPeerCollabFlag(true, async () => {
+    const profileDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-orca-pr4-r11-'));
+    cleanupPaths.push(profileDir);
+    const ownerId = `orca-pr4-r11-${randomUUID().slice(0, 8)}`;
+    const teamId = 'team-h-r11';
+    const leadSid = 'lead-h-r11';
+    const workerId = 'wh-r11-a';
+    const wA = 'sh-r11-a';
+    const wB = 'sh-r11-b';
+    const wC = 'sh-r11-c';
+    const identity = { workerId, workerSessionId: wA, leadSessionId: leadSid };
+
+    let failConfirmOnce = true;
+    let confirmFailCount = 0;
+    let q1Id = '';
+    let q2Id = '';
+    let soloA1 = '';
+    let soloA2 = '';
+    let soloRep1 = '';
+    let soloRep2 = '';
+
+    const h1 = await openRealHostOrcaEnv({
+      profileDir,
+      ownerId,
+      onWrapTx: (txArgs) => {
+        if (
+          failConfirmOnce
+          && txArgs?.action === 'markPeerUserMessageConfirmed'
+          && typeof txArgs.clientId === 'string'
+          && txArgs.clientId === `orca-peer-noreply:${q1Id}`
+        ) {
+          failConfirmOnce = false;
+          confirmFailCount += 1;
+          throw new Error('SQLITE_BUSY_HOST_CLOSURE_CONFIRM');
+        }
+        return undefined;
+      },
+    });
+    try {
+      seedTeam(h1.rawDb, teamId, leadSid, [
+        { workerId, sessionId: wA, label: 'Alpha' },
+        { workerId: 'wh-r11-b', sessionId: wB, label: 'Beta' },
+        { workerId: 'wh-r11-c', sessionId: wC, label: 'Gamma' },
+      ]);
+      await h1.hub.setTeamLinks({
+        teamId,
+        actor: 'lead',
+        changes: [
+          { memberASessionId: wA, memberBSessionId: wB, action: 'connect' },
+          { memberASessionId: wA, memberBSessionId: wC, action: 'connect' },
+        ],
+      });
+
+      const dMulti = await h1.team.sendToWorker({
+        callerLeadSessionId: leadSid,
+        targetSessionId: wA,
+        message: 'Host multi-peer assignment',
+      });
+      assert.equal(dMulti.ok, true);
+      await settleUntil(() => (h1.deliveredTurns.get(wA)?.length ?? 0) === 1, 'Host multi assignment arrived');
+      const multiAssignmentId = h1.deliveredTurns.get(wA).at(-1).clientId;
+
+      const req1 = await h1.hub.sendPeerMessage({
+        senderSessionId: wA,
+        recipientSessionId: wB,
+        requestId: 'hr11-q1',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: multiAssignmentId,
+        body: 'Host ask Beta',
+      });
+      const req2 = await h1.hub.sendPeerMessage({
+        senderSessionId: wA,
+        recipientSessionId: wC,
+        requestId: 'hr11-q2',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: multiAssignmentId,
+        body: 'Host ask Gamma',
+      });
+      assert.equal(req1.ok, true);
+      assert.equal(req2.ok, true);
+      q1Id = req1.message.id;
+      q2Id = req2.message.id;
+      await settleUntil(
+        () =>
+          (h1.deliveredTurns.get(wB) ?? []).some((t) => t.clientId === q1Id)
+          && (h1.deliveredTurns.get(wC) ?? []).some((t) => t.clientId === q2Id),
+        'Both peer questions delivered',
+      );
+
+      await h1.finishTurn(wB, 'Beta ends without reply');
+      await h1.finishTurn(wA, 'Alpha finishes initial turn and dequeues closure notice');
+      await settleUntil(
+        () => (h1.deliveredTurns.get(wA) ?? []).some((t) => t.clientId === `orca-peer-noreply:${q1Id}`),
+        'Host queued closure notice dequeued on wA',
+      );
+      assert.equal(confirmFailCount, 1);
+
+      const rep2 = await h1.hub.sendPeerMessage({
+        senderSessionId: wC,
+        recipientSessionId: wA,
+        requestId: 'hr11-rep2',
+        messageKind: 'reply',
+        expectsReply: false,
+        replyToMessageIds: [q2Id],
+        body: 'Host Gamma reply',
+      });
+      assert.equal(rep2.ok, true);
+      await h1.finishTurn(wC, 'Gamma done');
+      await h1.finishTurn(wA, 'Alpha finishes closure notice turn');
+      await settleUntil(
+        () => (h1.deliveredTurns.get(wA) ?? []).some((t) => t.clientId === rep2.message.id),
+        'Host Gamma reply delivered to wA',
+      );
+      await h1.finishTurn(wA, 'HOST_MULTI_PEER_FINAL_REPORT');
+      await settleUntil(
+        () => (h1.deliveredTurns.get(leadSid) ?? []).some((t) => t.text.includes('HOST_MULTI_PEER_FINAL_REPORT')),
+        'Host auto-bridge delivered multi-peer report after retrying closure confirmation',
+      );
+
+      const persistedMeta = h1.rawDb
+        .prepare(`SELECT agent_meta FROM messages WHERE session_id = ? AND client_id = ?`)
+        .get(wA, `orca-peer-noreply:${q1Id}`);
+      assert.equal(JSON.parse(persistedMeta?.agent_meta ?? '{}').peerHandoffConfirmed, true);
+
+      const turnsBeforeSolo1 = h1.deliveredTurns.get(wA).length;
+      const dSolo1 = await h1.team.sendToWorker({
+        callerLeadSessionId: leadSid,
+        targetSessionId: wA,
+        message: 'Host solo assignment 1',
+      });
+      assert.equal(dSolo1.ok, true);
+      await settleUntil(() => (h1.deliveredTurns.get(wA)?.length ?? 0) > turnsBeforeSolo1, 'Host solo 1 arrived');
+      soloA1 = h1.deliveredTurns.get(wA).at(-1).clientId;
+      const rSolo1 = await h1.explicitReportToLead({
+        workerSessionId: wA,
+        workerId,
+        leadSessionId: leadSid,
+        message: 'HOST_SOLO_1_QUEUED',
+        assignmentId: soloA1,
+      });
+      assert.equal(rSolo1.ok, true);
+      assert.equal(rSolo1.mode, 'queued');
+      soloRep1 = rSolo1.clientId;
+      await h1.finishTurn(wA, 'Done host solo 1');
+
+      const turnsBeforeSolo2 = h1.deliveredTurns.get(wA).length;
+      const dSolo2 = await h1.team.sendToWorker({
+        callerLeadSessionId: leadSid,
+        targetSessionId: wA,
+        message: 'Host solo assignment 2',
+      });
+      assert.equal(dSolo2.ok, true);
+      await settleUntil(() => (h1.deliveredTurns.get(wA)?.length ?? 0) > turnsBeforeSolo2, 'Host solo 2 arrived');
+      soloA2 = h1.deliveredTurns.get(wA).at(-1).clientId;
+      const rSolo2 = await h1.explicitReportToLead({
+        workerSessionId: wA,
+        workerId,
+        leadSessionId: leadSid,
+        message: 'HOST_SOLO_2_QUEUED',
+        assignmentId: soloA2,
+      });
+      assert.equal(rSolo2.ok, true);
+      assert.equal(rSolo2.mode, 'queued');
+      soloRep2 = rSolo2.clientId;
+      await h1.finishTurn(wA, 'Done host solo 2');
+
+      const peerRows = h1.rawDb
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM orca_team_messages
+           WHERE team_id = ? AND channel_kind = 'peer' AND assignment_id IN (?, ?)`,
+        )
+        .get(teamId, soloA1, soloA2);
+      assert.equal(peerRows.cnt, 0);
+      await h1.input.stop(leadSid, { keepQueue: true, pauseQueue: true });
+    } finally {
+      await h1.closeWithoutDelete();
+    }
+
+    const h2 = await openRealHostOrcaEnv({ profileDir, ownerId });
+    try {
+      const cov = await h2.hub.getLeadAssignmentReportCoverage({ sessionId: wA });
+      assert.deepEqual(cov[soloA1]?.queuedReportIds, [soloRep1]);
+      assert.deepEqual(cov[soloA2]?.queuedReportIds, [soloRep2]);
+
+      const cancel1 = await h2.orca.workerReportQueue.cancel({ ...identity, queuedMessageId: soloRep1 });
+      assert.equal(cancel1.ok, false);
+      assert.equal(cancel1.errorCode, 'LAST_REPORT');
+
+      const cancel2 = await h2.orca.workerReportQueue.cancel({ ...identity, queuedMessageId: soloRep2 });
+      assert.equal(cancel2.ok, false);
+      assert.equal(cancel2.errorCode, 'LAST_REPORT');
+
+      const merged = await h2.orca.workerReportQueue.merge({
+        ...identity,
+        queuedMessageIds: [soloRep1, soloRep2],
+        message: 'HOST_SOLO_MERGED',
+      });
+      assert.equal(merged.ok, true);
+    } finally {
+      await h2.closeWithoutDelete();
+    }
+
+    const h3 = await openRealHostOrcaEnv({ profileDir, ownerId });
+    try {
+      const cancelMerged = await h3.orca.workerReportQueue.cancel({ ...identity, queuedMessageId: soloRep1 });
+      assert.equal(cancelMerged.ok, false);
+      assert.equal(cancelMerged.errorCode, 'LAST_REPORT');
+    } finally {
+      await h3.closeWithoutDelete();
     }
   });
 });
