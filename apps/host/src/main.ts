@@ -6139,6 +6139,7 @@ function initHostUsageRuntime(ownerScope: string): void {
   let lastDefaultXaiToken: string | null | undefined;
   let defaultXaiInvalidationPending = false;
   const xaiSubscriptionReader = createXaiSubscriptionUsageReader({
+    hasCredentials: () => !inputQueue.isHeldForDesktop() && Boolean(providerConfig?.grok.hasGrokOAuthLogin('xai')),
     readCredentials: async () => {
       if (inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin('xai')) return null;
       try {
@@ -6210,6 +6211,8 @@ function initHostUsageRuntime(ownerScope: string): void {
       broadcastSubscriptionAccountUsage(providerId, value);
     };
     const reader = createXaiSubscriptionUsageReader({
+      hasCredentials: () =>
+        isCurrentOwner() && !inputQueue.isHeldForDesktop() && Boolean(providerConfig?.grok.hasGrokOAuthLogin(providerId)),
       readCredentials: async () => {
         if (!isCurrentOwner() || inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin(providerId)) {
           return null;
@@ -6255,6 +6258,7 @@ function initHostUsageRuntime(ownerScope: string): void {
     const entry = {
       reader,
       peekCached: () => {
+        if (!providerConfig?.grok.hasGrokOAuthLogin(providerId)) return null;
         const currentToken = peekXaiAccessToken(providerId);
         if (!isCurrentOwner() || currentToken !== cachedToken) return null;
         return cached;
@@ -6389,6 +6393,22 @@ function initHostUsageRuntime(ownerScope: string): void {
             lastDefaultXaiOwner = currentOwner;
             lastDefaultXaiToken = currentToken;
           }
+          if (options?.cacheOnly === true) {
+            if (
+              !providerConfig?.grok.hasGrokOAuthLogin('xai')
+              || defaultXaiInvalidationPending
+              || currentOwner !== lastDefaultXaiOwner
+              || currentToken !== lastDefaultXaiToken
+            ) {
+              if (currentOwner !== lastDefaultXaiOwner || currentToken !== lastDefaultXaiToken) {
+                defaultXaiInvalidationPending = true;
+              }
+              return null;
+            }
+            return inputQueue.isHeldForDesktop()
+              ? readXaiSubscriptionUsageSnapshot()
+              : xaiSubscriptionReader.read({ cacheOnly: true });
+          }
           if (inputQueue.isHeldForDesktop()) {
             if (defaultXaiInvalidationPending || currentOwner !== lastDefaultXaiOwner || currentToken !== lastDefaultXaiToken) {
               defaultXaiInvalidationPending = true;
@@ -6403,6 +6423,9 @@ function initHostUsageRuntime(ownerScope: string): void {
           return null;
         }
         const entry = getIndependentXaiReader(providerId);
+        if (options?.cacheOnly === true) {
+          return entry.peekCached();
+        }
         if (inputQueue.isHeldForDesktop()) {
           return options?.fresh === true ? null : entry.peekCached();
         }

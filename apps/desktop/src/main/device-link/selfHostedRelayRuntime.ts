@@ -77,6 +77,12 @@ import {
 import { deviceName } from './deviceName.js';
 import { readAccountPreference, updateAccountPreference } from './relayAccountPreferences.js';
 import {
+  finishRelayOfferRead,
+  handleRelayOfferFailure,
+  RelayOperationExpired,
+  rethrowExpiredRelayOperation,
+} from './relayAccountPreferencesCore.js';
+import {
   broadcast,
   getDeviceLinkConnectionIssue,
   getDeviceLinkPeerLinks,
@@ -251,8 +257,6 @@ let answeredAccountRequests = new Set<string>();
 let accountRequestsReading = false;
 let accountRequestsAgain = false;
 const autoDeciding = new Set<string>();
-
-class RelayOperationExpired extends Error {}
 
 function captureOwner(): () => void {
   const scope = activeOwnerScopeKey();
@@ -1524,22 +1528,21 @@ function scheduleOfferSync(): void {
       && (mine.sharedBy ?? null) === (offer.sharedBy ?? null);
     if ((!mine && !offer) || same) return undefined;
     return withRelayAccountOffer(value, myId, offer, Date.now());
-  })
+  }, assertOwner)
     .then(() => {
       assertOwner();
       publishedOffer = key;
       if (offer) void answerAccountJoinRequests();
     })
-    .catch((error) => {
-      if (error instanceof RelayOperationExpired) return;
+    .catch((error) => handleRelayOfferFailure(error, assertOwner, () => {
       offerSyncFailedAt = Date.now();
       log.warn('could not publish this computer\'s relay to the account');
-    })
+    }))
     .finally(() => {
       offerSyncing = false;
       if (offerSyncAgain) {
         offerSyncAgain = false;
-        scheduleOfferSync();
+        withoutDeviceOperation(scheduleOfferSync);
       }
     });
 }
@@ -1554,7 +1557,7 @@ async function answerAccountJoinRequests(): Promise<void> {
   const assertOwner = captureOwner();
   try {
     const myId = authManager.getDeviceId();
-    const board = parseRelayAccountJoinBoard((await readAccountPreference(RELAY_JOIN_PREFERENCE)).value, Date.now());
+    const board = parseRelayAccountJoinBoard((await readAccountPreference(RELAY_JOIN_PREFERENCE, assertOwner)).value, Date.now());
     assertOwner();
     const mine = Object.values(board.requests).filter((request) => {
       const invite = board.invites[request.deviceId];
@@ -1576,7 +1579,7 @@ async function answerAccountJoinRequests(): Promise<void> {
         changed = true;
       }
       return changed ? serializeRelayAccountJoinBoard(current) : undefined;
-    }).catch(() => log.info('could not acknowledge a join request; answering directly'));
+    }, assertOwner).catch(() => log.info('could not acknowledge a join request; answering directly'));
     assertOwner();
     const answers: Array<[string, RelayAccountJoinInvite]> = [];
     for (const request of mine) {
@@ -1607,7 +1610,7 @@ async function answerAccountJoinRequests(): Promise<void> {
         changed = true;
       }
       return changed ? serializeRelayAccountJoinBoard(current) : undefined;
-    });
+    }, assertOwner);
   } catch (error) {
     if (!(error instanceof RelayOperationExpired)) log.warn('could not answer join requests from this account');
   } finally {
@@ -1631,7 +1634,7 @@ async function requestAccountInvite(
     updateAccountPreference(RELAY_JOIN_PREFERENCE, (value) => {
       const board = parseRelayAccountJoinBoard(value, Date.now());
       return change(board) ? serializeRelayAccountJoinBoard(board) : undefined;
-    });
+    }, assertOwner);
   try {
     await edit((board) => {
       board.requests[deviceId] = {
@@ -1658,12 +1661,13 @@ async function requestAccountInvite(
       await delay(INVITE_POLL_MS, signal);
       assertOwner();
       try {
-        const found = parseRelayAccountJoinBoard((await readAccountPreference(RELAY_JOIN_PREFERENCE)).value, Date.now()).invites[deviceId];
+        const found = parseRelayAccountJoinBoard((await readAccountPreference(RELAY_JOIN_PREFERENCE, assertOwner)).value, Date.now()).invites[deviceId];
         if (found?.requestId === requestId) {
           if (found.pending) acknowledged = true;
           else invite = found;
         }
-      } catch {
+      } catch (error) {
+        rethrowExpiredRelayOperation(error);
       }
     }
   } finally {
@@ -1685,9 +1689,10 @@ async function refreshAccountRelays(force: boolean): Promise<void> {
   if (!force && Date.now() - accountOffersReadAt < ACCOUNT_REFRESH_MIN_MS) return;
   if (accountOffersReading) return accountOffersReading;
   const assertOwner = captureOwner();
-  accountOffersReading = (async () => {
+  let run: Promise<void> | null = null;
+  run = (async () => {
     try {
-      const offers = parseRelayAccountOffers((await readAccountPreference(RELAY_OFFERS_PREFERENCE)).value);
+      const offers = parseRelayAccountOffers((await readAccountPreference(RELAY_OFFERS_PREFERENCE, assertOwner)).value);
       assertOwner();
       accountOffersReadAt = Date.now();
       if (JSON.stringify(offers) !== JSON.stringify(accountOffers)) {
@@ -1697,10 +1702,11 @@ async function refreshAccountRelays(force: boolean): Promise<void> {
     } catch (error) {
       if (!(error instanceof RelayOperationExpired)) log.info('account relay list unavailable');
     } finally {
-      accountOffersReading = null;
+      accountOffersReading = finishRelayOfferRead(accountOffersReading, run);
     }
   })();
-  return accountOffersReading;
+  accountOffersReading = run;
+  return run;
 }
 
 function accountRelayViews(): SelfHostedRelayAccountRelayView[] {
@@ -2505,7 +2511,9 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
     const assertOwner = captureOwner();
     void stopping.then(() => {
       assertOwner();
-      if (relayAlive(life) && !startDeferred) rearmReturn();
+      if (!relayAlive(life) || startDeferred) return;
+      rearmReturn();
+      scheduleOfferSync();
     }).catch(reportFailure);
   });
   return () => {

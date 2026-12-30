@@ -84,20 +84,25 @@ function windows() {
 
 export type BotGroupSharedReplies = ReadonlyMap<string, { messageId: string; bySelf: boolean }>;
 
-const unpostedStore = { owner: getDataOwnerGeneration().dataOwnerId, replies: new Map<string, ReadonlySet<string>>(), listeners: new Set<() => void>() };
-const NONE_UNPOSTED: ReadonlySet<string> = new Set();
+let nextShareOrder = 0;
+type FailedShares = ReadonlyMap<string, number>;
+const unpostedStore = { owner: getDataOwnerGeneration().dataOwnerId, replies: new Map<string, FailedShares>(), listeners: new Set<() => void>() };
+const NONE_UNPOSTED: FailedShares = new Map();
 function unpostedReplies() {
   const owner = getDataOwnerGeneration().dataOwnerId;
-  if (unpostedStore.owner !== owner) { unpostedStore.owner = owner; unpostedStore.replies.clear(); }
+  if (unpostedStore.owner !== owner) {
+    unpostedStore.owner = owner;
+    unpostedStore.replies.clear();
+  }
   return unpostedStore.replies;
 }
-function updateUnposted(key: string, update: (previous: ReadonlySet<string>) => ReadonlySet<string>) {
+function updateUnposted(key: string, update: (previous: FailedShares) => FailedShares) {
   const queue = unpostedReplies();
   const next = update(queue.get(key) ?? NONE_UNPOSTED);
   if (next.size) queue.set(key, next); else queue.delete(key);
   for (const listener of unpostedStore.listeners) listener();
 }
-function useUnposted(key: string): ReadonlySet<string> {
+function useUnposted(key: string): FailedShares {
   return useSyncExternalStore(
     useCallback(listener => { unpostedStore.listeners.add(listener); return () => { unpostedStore.listeners.delete(listener); }; }, []),
     () => unpostedReplies().get(key) ?? NONE_UNPOSTED);
@@ -339,7 +344,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const [alsoSend, setAlsoSend] = useState(false);
   const unpostedKey = `${group.id}:${rootId}`;
   const unposted = useUnposted(unpostedKey);
-  const setUnposted = (update: (previous: ReadonlySet<string>) => ReadonlySet<string>) => updateUnposted(unpostedKey, update);
+  const setUnposted = (update: (previous: FailedShares) => FailedShares) => updateUnposted(unpostedKey, update);
   const [posting, setPosting] = useState<ReadonlySet<string>>(new Set());
   const postingRef = useRef(new Set<string>());
   const [posted, setPosted] = useState<ReadonlyMap<string, string | null>>(new Map());
@@ -796,7 +801,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     return true;
   }, [focus, mentionHistory, rootId]);
 
-  async function postToMain(messageId: string, fromComposer: boolean, acceptedSource?: BotGroupMessageView) {
+  async function postToMain(messageId: string, shareOrder?: number, acceptedSource?: BotGroupMessageView) {
     if (readOnly || postingRef.current.has(messageId)) return false;
     postingRef.current.add(messageId); setPosting(new Set(postingRef.current));
     const owner = getDataOwnerGeneration();
@@ -806,9 +811,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     const failed = (code?: string) => {
       if (!isDataOwnerGenerationCurrent(owner)) return;
       if (code === 'SHARE_UNAVAILABLE') {
-        setUnposted(previous => { const next = new Set(previous); next.delete(messageId); return next; });
+        setUnposted(previous => { const next = new Map(previous); next.delete(messageId); return next; });
         toast.error(t(chatErrorKey(code)));
-      } else if (fromComposer) setUnposted(previous => new Set(previous).add(messageId));
+      } else if (shareOrder !== undefined) setUnposted(previous => new Map(previous).set(messageId, shareOrder));
       else toast.error(t(code ? chatErrorKey(code) : key('requestFailed')));
     };
     try {
@@ -817,8 +822,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       if (!result.ok) { failed(result.errorCode); return false; }
       receipt = result.messageId;
       setPosted(previous => new Map(previous).set(messageId, result.messageId));
-      setUnposted(previous => { const next = new Set(previous); next.delete(messageId); return next; });
-      if (result.alreadyShared && !fromComposer) toast.info(t(key('thread.alreadyPosted')));
+      setUnposted(previous => { const next = new Map(previous); next.delete(messageId); return next; });
+      if (result.alreadyShared && shareOrder === undefined) toast.info(t(key('thread.alreadyPosted')));
       refreshBotGroups();
       return true;
     } catch { failed(); return false; }
@@ -826,9 +831,13 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   }
   async function retryUnposted() {
     const owner = getDataOwnerGeneration();
-    for (const messageId of unposted) {
+    const sequence = new Map(repliesRef.current.map(reply => [reply.id, reply.sequence]));
+    const entries = [...unposted];
+    const loaded = entries.every(([id]) => sequence.has(id));
+    entries.sort(([a, orderA], [b, orderB]) => loaded ? sequence.get(a)! - sequence.get(b)! : orderA - orderB);
+    for (const [messageId, order] of entries) {
       if (!isDataOwnerGenerationCurrent(owner)) return;
-      await postToMain(messageId, true);
+      await postToMain(messageId, order);
     }
   }
   const sharedState = (messageId: string) => {
@@ -860,11 +869,11 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const { quoteDraft, setQuoteDraft, acceptQuote } = useBotGroupQuoteDraft(attachmentScope);
   const sendReply = async (input: Omit<Parameters<ChatServerApi['reply']>[0], 'groupId' | 'rootId'>) => {
     const owner = getDataOwnerGeneration();
-    const toMain = !topicMode && alsoSend;
+    const shareOrder = !topicMode && alsoSend ? ++nextShareOrder : undefined;
     const result = await api().reply({ groupId: group.id, rootId, ...input });
     if (result.ok && isDataOwnerGenerationCurrent(owner)) {
       setAlsoSend(false);
-      if (toMain) void postToMain(result.messageId, true, { ...pendingBotGroupMessage({
+      if (shareOrder !== undefined) void postToMain(result.messageId, shareOrder, { ...pendingBotGroupMessage({
         clientId: input.clientId, text: input.text, mentions: input.mentions,
         attachments: (input.attachments ?? []).map(file => botGroupAttachmentPreview({ ...file, ext: file.ext ?? '', size: file.size ?? 0 })), quote: null,
         createdAt: Date.now(), afterSequence: lastRealSequenceRef.current }), id: result.messageId, threadRootId: rootId });
@@ -1005,7 +1014,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     const onReveal = shared?.shareId ? () => revealShare(shared.shareId!) : undefined;
     const postAction = topicMode || readOnly || message.pending || message.id === root?.id || message.deleted || message.kind !== 'message' ? undefined
       : shared?.bySelf ? onReveal && { key: 'reveal-in-main', label: t(key('thread.viewInMain')), icon: <CornerDownRight size={14} strokeWidth={2} className="shrink-0" />, onSelect: onReveal }
-      : { key: 'post-to-main', label: t(key('thread.postToMain')), disabled: posting.has(message.id), icon: <MessageSquareShare size={14} strokeWidth={2} className="shrink-0" />, onSelect: () => void postToMain(message.id, false) };
+      : { key: 'post-to-main', label: t(key('thread.postToMain')), disabled: posting.has(message.id), icon: <MessageSquareShare size={14} strokeWidth={2} className="shrink-0" />, onSelect: () => void postToMain(message.id) };
     const editable = !readOnly && isBotGroupMessageEditable(message);
     const renameAction = isRoot && !readOnly && !message.pending && !message.deleted && message.canRenameTopic && onRenameTopic
       ? { key: 'rename-topic', label: t('bots.groupChat.timeline.renameTopic'), icon: <Pencil size={14} strokeWidth={2} className="shrink-0 text-[var(--text-secondary)]" />, onSelect: () => setRenameDialogOpen(true) }
@@ -1404,7 +1413,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
                   size="sm"
                   compact
                   disabled={readOnly}
-                  loading={[...unposted].some(id => posting.has(id))}
+                  loading={[...unposted.keys()].some(id => posting.has(id))}
                   onClick={() => void retryUnposted()}
                 >
                   {t(key('thread.retryPost'))}
