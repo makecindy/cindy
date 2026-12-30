@@ -4,9 +4,13 @@ import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPa
 import { t } from '../i18n.desktop.js';
 import { installedHandoverSwitch } from '../hostHandoverSwitchCore.js';
 import { createLogger } from '../logger.js';
-import { confirmInWindow, isMainConfirmationHostReady, onMainConfirmationHostReady } from '../mainConfirmation.js';
+import {
+  confirmInWindow, isMainConfirmationHostReady, onMainConfirmationHostReady, showNoticeInWindow,
+} from '../mainConfirmation.js';
 import { getDesktopNotificationsEnabled } from '../notificationService.js';
-import { hasManagedRetirement, requestManagedRetirement } from '../profileHandoverLauncher.js';
+import {
+  checkManagedRetirement, hasManagedRetirement, postponeManagedSwitch, requestManagedRetirement,
+} from '../profileHandoverLauncher.js';
 import { localBuddies } from './localBuddies.js';
 import { buddiesWithUnconvertedRoutines, createRoutineHandoverGate } from './v1RoutineHandoverCore.js';
 
@@ -20,6 +24,9 @@ export function createDesktopRoutineHandover(getMainWindow: () => BrowserWindow 
     busy,
     ownerRoot: () => ownerScopedUserDataPath(),
     waiting: async () => buddiesWithUnconvertedRoutines(ownerScopedUserDataPath(), await localBuddies()),
+    check: async () => withdrawn() ? undefined : checkManagedRetirement(),
+    postpone: postponeManagedSwitch,
+    hint: () => withdrawn() || showNoticeInWindow(getMainWindow(), t('profileHandover.SWITCH_POSTPONED')),
     retire() {
       if (!withdrawn() && app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && requestManagedRetirement(getActiveAppSession(),
         check => log.warn('handover postponed to the next start: the sign-in key could not be read', { check }))) app.quit();
