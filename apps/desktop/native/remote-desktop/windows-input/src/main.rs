@@ -97,21 +97,51 @@ fn mouse(flags: u32, dx: i32, dy: i32, data: u32) -> bool {
         },
     })
 }
-fn button(b: u64, down: bool) -> bool {
-    mouse(
-        match (b, down) {
-            (0, true) => MOUSEEVENTF_LEFTDOWN,
-            (0, false) => MOUSEEVENTF_LEFTUP,
-            (1, true) => MOUSEEVENTF_MIDDLEDOWN,
-            (1, false) => MOUSEEVENTF_MIDDLEUP,
-            (2, true) => MOUSEEVENTF_RIGHTDOWN,
-            _ => MOUSEEVENTF_RIGHTUP,
-        },
-        0,
-        0,
-        0,
-    )
+
+#[derive(Default)]
+struct MouseButtons {
+    held: HashSet<u64>,
+    swapped: bool,
 }
+
+impl MouseButtons {
+    fn event(&mut self, logical: u64, down: bool, swapped: bool, send: impl FnOnce(u32) -> bool) {
+        if logical != 1 && !self.held.contains(&0) && !self.held.contains(&2) {
+            self.swapped = swapped;
+        }
+        let physical = match (logical, self.swapped) {
+            (0, true) => 2,
+            (2, true) => 0,
+            _ => logical,
+        };
+        if down {
+            self.held.insert(physical);
+        }
+        if send(button_flags(physical, down)) && !down {
+            self.held.remove(&physical);
+        }
+    }
+
+    fn release(&mut self, mut send: impl FnMut(u32) -> bool) {
+        self.held.retain(|&b| !send(button_flags(b, false)));
+    }
+}
+
+fn button_flags(physical: u64, down: bool) -> u32 {
+    match (physical, down) {
+        (0, true) => MOUSEEVENTF_LEFTDOWN,
+        (0, false) => MOUSEEVENTF_LEFTUP,
+        (1, true) => MOUSEEVENTF_MIDDLEDOWN,
+        (1, false) => MOUSEEVENTF_MIDDLEUP,
+        (2, true) => MOUSEEVENTF_RIGHTDOWN,
+        _ => MOUSEEVENTF_RIGHTUP,
+    }
+}
+
+fn send_button(flags: u32) -> bool {
+    mouse(flags, 0, 0, 0)
+}
+
 fn code(s: &str) -> Option<u16> {
     if s.len() == 4 && s.starts_with("Key") && s.as_bytes()[3].is_ascii_uppercase() {
         return Some(s.as_bytes()[3] as u16);
@@ -175,17 +205,13 @@ fn is_lock_chord(keys: &HashSet<u16>, vk: u16, down: bool) -> bool {
         && !keys.contains(&0xa5)
 }
 
-fn release(keys: &mut HashSet<u16>, buttons: &mut HashSet<u64>) {
+fn release(keys: &mut HashSet<u16>, buttons: &mut MouseButtons) {
     for k in keys.clone() {
         if key(k, false, false) {
             keys.remove(&k);
         }
     }
-    for b in buttons.clone() {
-        if button(b, false) {
-            buttons.remove(&b);
-        }
-    }
+    buttons.release(send_button);
 }
 fn clipboard_counter() -> Result<u32, ()> {
     use windows_sys::Win32::System::{DataExchange::*, StationsAndDesktops::*};
@@ -358,7 +384,7 @@ fn main() {
         }
     });
     let mut keys = HashSet::new();
-    let mut buttons = HashSet::new();
+    let mut buttons = MouseButtons::default();
     let mut scroll = scroll::ScrollAccumulator::new();
     let report_desktop = std::env::args().nth(1).as_deref() == Some("--editable-input");
     let mut desktop = desktop::InputDesktop::new();
@@ -382,7 +408,7 @@ fn main() {
                 break;
             }
         };
-        let input_held = !keys.is_empty() || !buttons.is_empty();
+        let input_held = !keys.is_empty() || !buttons.held.is_empty();
         let Some(events) = input_batch(&line, desktop_changed, input_held) else {
             break;
         };
@@ -425,12 +451,8 @@ fn main() {
                     if kind == "button" {
                         if let (Some(b), Some(down)) = (e["button"].as_u64(), e["down"].as_bool()) {
                             if b <= 2 {
-                                if down {
-                                    buttons.insert(b);
-                                }
-                                if button(b, down) && !down {
-                                    buttons.remove(&b);
-                                }
+                                let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 };
+                                buttons.event(b, down, swapped, send_button);
                             }
                         }
                     }
@@ -500,6 +522,105 @@ fn main() {
         }
     }
     release(&mut keys, &mut buttons);
+}
+
+#[cfg(test)]
+mod button_tests {
+    use super::*;
+
+    #[test]
+    fn logical_buttons_follow_the_target_layout() {
+        for (swapped, b, press, lift) in [
+            (true, 0, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            (true, 2, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            (false, 0, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            (false, 2, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            (false, 1, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+            (true, 1, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        ] {
+            let mut buttons = MouseButtons::default();
+            let mut flags = Vec::new();
+            for down in [true, false] {
+                buttons.event(b, down, swapped, |flag| {
+                    flags.push(flag);
+                    true
+                });
+            }
+            assert!(buttons.held.is_empty());
+            assert_eq!(flags, [press, lift], "swapped={swapped}, button={b}");
+        }
+    }
+
+    #[test]
+    fn a_layout_change_applies_after_both_buttons_are_up() {
+        let mut buttons = MouseButtons::default();
+        let mut flags = Vec::new();
+        let mut send = |flag| {
+            flags.push(flag);
+            true
+        };
+        buttons.event(0, true, true, &mut send);
+        buttons.event(2, true, false, &mut send);
+        buttons.event(0, false, false, &mut send);
+        buttons.event(2, false, false, &mut send);
+        buttons.event(0, true, false, &mut send);
+        buttons.release(&mut send);
+        assert!(buttons.held.is_empty());
+        assert_eq!(
+            flags,
+            [
+                MOUSEEVENTF_RIGHTDOWN,
+                MOUSEEVENTF_LEFTDOWN,
+                MOUSEEVENTF_RIGHTUP,
+                MOUSEEVENTF_LEFTUP,
+                MOUSEEVENTF_LEFTDOWN,
+                MOUSEEVENTF_LEFTUP,
+            ]
+        );
+    }
+
+    #[test]
+    fn disconnect_during_a_swapped_drag_releases_the_physical_right_button_once() {
+        let mut buttons = MouseButtons::default();
+        let mut flags = Vec::new();
+        let mut send = |flag| {
+            flags.push(flag);
+            true
+        };
+        buttons.event(0, true, true, &mut send);
+        let moves = br#"[{"kind":"move","x":42,"y":18}]"#;
+        assert_eq!(input_batch(moves, false, !buttons.held.is_empty()).unwrap().len(), 1);
+        assert!(input_batch(b"[]", true, !buttons.held.is_empty()).is_none());
+        buttons.release(&mut send);
+        buttons.release(&mut send);
+        assert_eq!(flags, [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP]);
+        assert!(buttons.held.is_empty());
+    }
+
+    #[test]
+    fn disconnect_retries_the_original_physical_button_after_failed_release() {
+        let mut buttons = MouseButtons::default();
+        buttons.event(2, true, true, |flag| {
+            assert_eq!(flag, MOUSEEVENTF_LEFTDOWN);
+            true
+        });
+        buttons.event(2, false, false, |flag| {
+            assert_eq!(flag, MOUSEEVENTF_LEFTUP);
+            false
+        });
+        let mut flags = Vec::new();
+        buttons.release(|flag| {
+            flags.push(flag);
+            false
+        });
+        buttons.release(|flag| {
+            flags.push(flag);
+            true
+        });
+        buttons.release(|_| panic!("already released"));
+        assert_eq!(flags, [MOUSEEVENTF_LEFTUP, MOUSEEVENTF_LEFTUP]);
+        assert!(buttons.held.is_empty());
+    }
 }
 
 #[cfg(test)]

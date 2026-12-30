@@ -52,6 +52,7 @@ export interface MobileRemoteMediaFetchResult {
 export interface MobileRemoteMediaPresignResult {
   getUrl: string;
   expiresAt: string;
+  isAvailable?(): boolean;
   protectLocalFile?(): () => void;
 }
 
@@ -446,7 +447,12 @@ export async function resolveMobileRemoteMedia(
   }
   const signedMedia: MobileResolvedRemoteMedia = {
     url: signed.getUrl,
-    ...(isLocalAgentNetMediaReceipt(signed) ? { protectLocalFile: signed.protectLocalFile } : {}),
+    ...(isLocalAgentNetMediaReceipt(signed)
+      ? {
+          ...(signed.isAvailable ? { isAvailable: signed.isAvailable } : {}),
+          protectLocalFile: signed.protectLocalFile,
+        }
+      : {}),
     ossKey: fetched.ossKey,
     mimeType: fetched.mimeType,
     size: fetched.size,
