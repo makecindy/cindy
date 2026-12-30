@@ -24,7 +24,7 @@ export const HOST_SUBSCRIPTION_ACCOUNT_COMMANDS_NOTES = {
   renew: 'Claude 重新登录前先把预期邮箱写进账号文件，登录成功才清掉。登成了别人时，这个账号会显示要重新登录，不会用别人的登录继续。登录成功后记下邮箱，以后过期了才知道该让谁登录。登录没成功也马上重读一次登录：还是原来的人就照常用，换了人就停下，已经开着的任务同样停下。关联到外部登录的账号换了人也报错。Cindy 自己目录里的 ChatGPT 账号，新登录先放在临时目录，确认后才替换。',
   first: '还没有账号列表时，第一次改动会把已连接的主账号带进去，主账号不会因为添加了第二个账号而消失。主账号没连接、也没有任务绑着它时不列出来。',
   once: '同一服务同时只有一个登录；正在使用的账号不能重新登录或移除。登录期间这个账号标为登录中，任务不会选它。',
-  groups: '账号分组有自己的占用和登录缓存，接线时用 shareSubscriptionAccountUse 登记：分组正在用的账号同样不能移除或重新登录，登录变化后分组也马上重读。',
+  groups: '账号分组有自己的占用和登录缓存，接线时用 shareSubscriptionAccountUse 登记：分组正在用的账号同样不能移除或重新登录，登录变化后分组也马上重读；登录成功或移除后，分组自己记的冷却也一起清掉，否则分组会继续跳过已经能用的账号。登录没成功不清。',
   peers: '同一连接里登录到同一个账号的几条记录，界面显示成一条，所以暂停、改名和移除对它们一起生效，和桌面一致。',
   handover: '登录期间每秒核对一次，桌面接管或换用户就停掉登录程序。每一步写文件前都核对请求到达时的属主和占用代次。账号文件和归属文件的写入还会再核对一次，占用开始前批准的请求不会在交还后补写。',
 } as const;
@@ -60,6 +60,7 @@ export interface HostSubscriptionAccountCommandPorts {
 export interface SubscriptionAccountUser {
   running(kind: Kind, accountId: string): number;
   invalidate(kind: Kind, accountId: string, reason: 'login' | 'logout'): void;
+  clearCooling(kind: Kind, accountId: string): void;
 }
 
 const users = new Set<SubscriptionAccountUser>();
@@ -84,6 +85,10 @@ export function createHostSubscriptionAccountCommands(ports: HostSubscriptionAcc
   const invalidate = (kind: Kind, id: string, reason: 'login' | 'logout') => {
     ports.facts.invalidate(kind, id, reason);
     for (const user of users) user.invalidate(kind, id, reason);
+  };
+  const clearCooling = (kind: Kind, id: string) => {
+    ports.clearCooling(kind, id);
+    for (const user of users) user.clearCooling(kind, id);
   };
   const signingIn = (kind: Kind, accountId?: string) => [...logins.values()].some(login =>
     login.kind === kind && (accountId === undefined || login.accountId === accountId));
@@ -148,7 +153,7 @@ export function createHostSubscriptionAccountCommands(ports: HostSubscriptionAcc
     for (const id of removed) {
       check();
       invalidate(kind, id, 'logout');
-      ports.clearCooling(kind, id);
+      clearCooling(kind, id);
       const leftovers = await Promise.allSettled([writeStoredAccountUsage(kind, id, null), ...(kind === 'openai' ? [clearCodexModelSnapshot(id)] : [])]);
       if (leftovers.some(result => result.status === 'rejected')) log.warn('could not clear everything saved about a removed account', { kind });
     }
@@ -213,7 +218,7 @@ export function createHostSubscriptionAccountCommands(ports: HostSubscriptionAcc
           : discardUnusedSubscriptionAccountPlacement(kind, accountId, check)).catch(() => undefined);
         throw error;
       }
-      ports.clearCooling(kind, accountId);
+      clearCooling(kind, accountId);
     } catch (error) {
       failure = abort.signal.aborted ? new Error('login_cancelled') : error;
       if (!renew) throw failure;

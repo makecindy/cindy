@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -831,6 +831,7 @@ test('a failing or stuck cooldown write never slows a selection or fails the tur
 
 const SENT = { kind: 'completed' as const, result: 'sent' };
 const LIMITED = { kind: 'not-started' as const, error: quota() };
+const loginKeyOf = (name: string) => createHash('sha256').update(name).digest('hex');
 const CODEX = { id: 'openai', name: 'OpenAI', source: 'builtin', connected: true, remoteInvocationEnabled: true,
   agents: ['codex'], auth: { method: 'oauth', native: 'codex' }, routing: { codex: {} },
   models: { codex: [{ id: MODEL, name: MODEL, contextWindow: 100_000, efforts: [], defaultEffort: null }] } };
@@ -939,7 +940,7 @@ async function ownerFixture(t: TestContext, setup: { pool?: boolean } = {}) {
     async readAuth(_provider, accountId): Promise<SubscriptionAccountAuthRead> {
       state.reads++;
       const name = names.get(accountId);
-      return name ? { authenticated: true, identity: `${name}@example.invalid`, accountKey: `key-${name}`, credential: `fp-${name}-${state.tokens.get(name) ?? 1}` }
+      return name ? { authenticated: true, identity: `${name}@example.invalid`, accountKey: loginKeyOf(name), credential: `fp-${name}-${state.tokens.get(name) ?? 1}` }
         : { authenticated: false };
     },
     async readUsage() { return roomy(state.now); },
@@ -1492,6 +1493,42 @@ test('an account a group turn holds cannot be removed from the account settings,
   await f.allocation.close();
   await remove(s2);
   assert.deepEqual(readPool('openai')?.accounts, [], 'closed groups no longer hold accounts back');
+});
+
+for (const [cause, sdkError, scope] of [['its login failed', 'authentication_failed', ''], ['it ran out of quota', 'rate_limit', SCOPE]] as const) test(`a group uses an account it set aside because ${cause} as soon as that account is signed in again, but not after a sign-in that failed`, async t => {
+  const f = await ownerFixture(t);
+  const [s1, s2] = f.rows as [string, string];
+  await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(account => account.id === s1
+    ? { ...account, linkedLogin: { directory: path.join(path.sep, 'fixture-login'), identity: 'alice@example.invalid', accountKey: loginKeyOf('alice') } } : account) }));
+  const answer = { signIn: async (): Promise<{ identity?: string }> => ({}) };
+  const commands = createHostSubscriptionAccountCommands({
+    facts: { facts: async () => null, known: () => null, invalidate() {} }, occupied: () => false, clearCooling() {}, captureCheck: () => () => {},
+    signIn: () => answer.signIn(), setConnectionPaused() {}, changed: async () => {},
+  });
+  const login = () => commands.run({ action: 'login', providerId: 'openai', accountId: s1, loginKey: 'one' });
+  const used = async () => {
+    const tried: string[] = [];
+    assert.equal(await f.run(await f.session(), f.fails('none', tried)), 'sent');
+    return tried;
+  };
+  const tried: string[] = [];
+  assert.equal(await f.run(await f.session(), async (route, send) => {
+    const result = await f.fails(s1, tried)(route, send);
+    return result === LIMITED ? { kind: 'not-started' as const, error: Object.assign(new Error(sdkError), { sdkError }) } : result;
+  }), 'sent');
+  assert.deepEqual(tried, [s1, s2]);
+  await settle(() => !!f.saved()[s1]);
+  assert.deepEqual(Object.keys(f.saved()[s1] as object), [scope]);
+  assert.deepEqual(await used(), [s2]);
+
+  answer.signIn = async () => { throw new Error('login_failed'); };
+  await assert.rejects(login(), { message: 'login_failed' });
+  assert.deepEqual(await used(), [s2], 'a failed sign-in leaves the account set aside');
+
+  answer.signIn = async () => { f.state.tokens.set('alice', 2); return {}; };
+  await login();
+  await settle(() => !f.saved()[s1]);
+  assert.deepEqual(await used(), [s1]);
 });
 
 test('a quota reset for one account heard on the event hub clears only that account through the production ports, other notices change nothing, and closing the ports stops listening and waits for a reset still being written', async t => {

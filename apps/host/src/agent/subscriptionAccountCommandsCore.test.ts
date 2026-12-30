@@ -262,7 +262,8 @@ for (const user of ['an ordinary task', 'an account group']) {
     const [id] = f.ids;
     const invalidated: string[] = [];
     const stop = user === 'an ordinary task' ? (f.state.running.set(id!, 1), () => { f.state.running.clear(); })
-      : shareSubscriptionAccountUse({ running: () => 1, invalidate: (_kind, account, reason) => { invalidated.push(`${reason}:${account}`); } });
+      : shareSubscriptionAccountUse({ running: () => 1, invalidate: (_kind, account, reason) => { invalidated.push(`${reason}:${account}`); },
+        clearCooling: (_kind, account) => { invalidated.push(`cooling:${account}`); } });
     t.after(stop);
 
     await assert.rejects(f.run({ action: 'remove', accountId: id }), { message: 'Account is in use' });
@@ -271,11 +272,16 @@ for (const user of ['an ordinary task', 'an account group']) {
     assert.equal(f.requests.length, 0);
 
     stop();
-    const release = shareSubscriptionAccountUse({ running: () => 0, invalidate: (_kind, account, reason) => { invalidated.push(`${reason}:${account}`); } });
+    const release = shareSubscriptionAccountUse({ running: () => 0, invalidate: (_kind, account, reason) => { invalidated.push(`${reason}:${account}`); },
+        clearCooling: (_kind, account) => { invalidated.push(`cooling:${account}`); } });
     t.after(release);
-    await f.run({ action: 'login', accountId: id, loginKey: 'two' });
+    f.box.signIn = async () => { throw new Error('login_failed'); };
+    await assert.rejects(f.run({ action: 'login', accountId: id, loginKey: 'two' }), { message: 'login_failed' });
+    assert.deepEqual(invalidated.splice(0), [`login:${id}`], 'a failed sign-in is read again but keeps the account set aside');
+    f.box.signIn = async () => ({ identity: 'me@example.invalid' });
+    await f.run({ action: 'login', accountId: id, loginKey: 'three' });
     await f.run({ action: 'remove', accountId: id });
-    assert.deepEqual(invalidated, [`login:${id}`, `logout:${id}`], 'groups read the login again');
+    assert.deepEqual(invalidated, [`cooling:${id}`, `login:${id}`, `logout:${id}`, `cooling:${id}`], 'groups read the login again and stop setting the account aside');
     assert.equal(f.accountsNow().length, 0);
   });
 }
