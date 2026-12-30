@@ -232,6 +232,14 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	const sharedTransferPayload = classifyCiChanges(["apps/desktop/src/shared/toolResultPersistCap.ts"]);
 	assert.equal(sharedTransferPayload.perf_transfer_baseline, true);
 
+	for (const file of [
+		"apps/desktop/src/main/localDb/mapper.ts",
+		"apps/desktop/src/main/localDb/latestMessageText.ts",
+		"apps/desktop/src/main/localDb/sessionQueries.ts",
+	]) {
+		assert.equal(classifyCiChanges([file]).perf_transfer_baseline, true, file);
+	}
+
 	const rendererToHost = classifyCiChanges(["apps/desktop/src/renderer/lib/userPreferences.types.ts"]);
 	assert.equal(rendererToHost.desktop_unit_mode, "scoped");
 	assert.equal(rendererToHost.host, true);

@@ -652,7 +652,7 @@ export function classifyCiChanges(files, options = {}) {
 			}
 			if (
 				file.startsWith("apps/desktop/src/main/device-link/") ||
-				file.startsWith("apps/desktop/src/main/localDb/ipc/") ||
+				file.startsWith("apps/desktop/src/main/localDb/") ||
 				file === "apps/desktop/src/shared/toolResultPersistCap.ts" ||
 				file.startsWith("apps/desktop/src/test/transfer-baseline/") ||
 				file === "apps/desktop/vitest.transfer-baseline.config.ts" ||
