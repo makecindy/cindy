@@ -47,6 +47,7 @@ import {
   buildIsolatedHostEnv,
   createTestWindowKeyRelay,
   dedicatedHostProfile,
+  needsObserver,
 } from '../test-support/workspace-maintenance-real-host-fixture.js';
 import { createHostMaintenanceSupervisor } from '../agent/wave4/maintenanceSupervisorProcessCore.js';
 
@@ -58,7 +59,7 @@ const slowFsLoader = fileURLToPath(new URL('../loaders/test-slow-fs.ts', import.
 
 const OWNER_A = 'owner-adopted-a';
 const OWNER_B = 'owner-adopted-b';
-const REALM = 'cn' as const;
+const REALM = 'global' as const;
 
 function fixtureEncrypt(value: string): string {
   return Buffer.from(`fixture-enc:${value}`, 'utf8').toString('base64');
@@ -367,7 +368,7 @@ async function spawnUnadoptedHost(
   assert.fail(`Timed out waiting for unadopted Host ready; lastStatus=${JSON.stringify(lastStatus)}\n${output}`);
 }
 
-test('adopted Host preserves Desktop device-identity.json across handover, re-login, account switch, and rollback while unadopted Host refuses', { timeout: 300_000 }, async (context) => {
+test('adopted Host preserves Desktop device-identity.json across handover, re-login, account switch, and rollback while unadopted Host refuses', { skip: needsObserver, timeout: 300_000 }, async (context) => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-adopted-device-real-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));

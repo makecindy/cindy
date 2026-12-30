@@ -2,8 +2,42 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseAuthSessionRecord, serializeAuthSessionRecord } from '@cindy/auth-client';
+import { WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 
 const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+const MAX_ADOPTION_MARKER_BYTES = 16 * 1024;
+export function hasAdoptedDesktopProfileMarker(profile) {
+  let root;
+  try { root = fs.realpathSync(profile); }
+  catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }
+  const file = path.join(root, WRITER_ADMISSION_MARKER_FILE);
+  let stat;
+  try { stat = fs.lstatSync(file, { bigint: true }); }
+  catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }
+  if (!stat.isFile() || stat.nlink !== 1n || stat.size === 0n || stat.size > BigInt(MAX_ADOPTION_MARKER_BYTES)) {
+    throw new Error('Invalid adopted profile marker; cannot determine device identity safely.');
+  }
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size === 0n || opened.size > BigInt(MAX_ADOPTION_MARKER_BYTES)) {
+      throw new Error('Invalid adopted profile marker; cannot determine device identity safely.');
+    }
+    const parsed = JSON.parse(fs.readFileSync(fd, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.version !== 1 || parsed.profile !== root) {
+      throw new Error('Invalid adopted profile marker; cannot determine device identity safely.');
+    }
+    return true;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 export function readSessionDeviceId(raw) {
   if (!parseAuthSessionRecord(raw)) return null;
   const value = JSON.parse(raw).hostDeviceId;

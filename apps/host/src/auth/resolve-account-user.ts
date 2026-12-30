@@ -23,6 +23,7 @@ export async function resolveAccountUser(options: {
   profile: () => string;
   packageRegion: () => HostRegion;
   adoptedDesktopIdentity?: () => boolean;
+  assertWritable?: () => void;
   stale: () => boolean;
   dispatchProfile: () => number;
   clearAccount: () => void;
@@ -43,6 +44,7 @@ export async function resolveAccountUser(options: {
   });
   const machineId = runtime.machineId();
   const physical = () => resolveRuntimeDeviceId(machineId, '', profile());
+  options.assertWritable?.();
   const adoptedAtStart = options.adoptedDesktopIdentity?.() === true;
   const deviceId = resolveSessionDevice(store.read(AUTH_SESSION_KEY), physical, undefined, { adopted: adoptedAtStart });
   const client = new runtime.CindyAuthClient({
@@ -50,7 +52,11 @@ export async function resolveAccountUser(options: {
     fetch: (input, init) => options.fetch(input, init, init?.method === 'GET' ? onProfileDispatch : undefined),
   });
   const { sessionToken } = await runtime.refreshHostSession({
-    store, refresh: token => client.refresh(token), withVaultLock: runtime.hostAccountVaultLock(profile()), buildRegion: packageRegion(),
+    store,
+    refresh: token => client.refresh(token),
+    withVaultLock: runtime.hostAccountVaultLock(profile()),
+    buildRegion: packageRegion(),
+    assertWritable: options.assertWritable,
   });
   if (stale()) return null;
   const me = await client.getMe(sessionToken);

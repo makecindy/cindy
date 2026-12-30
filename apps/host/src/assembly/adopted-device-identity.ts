@@ -7,6 +7,7 @@ import {
   resolveAdoptedOrHostDeviceId,
   resolveSessionDevice,
 } from '../auth/device-identity.mjs';
+import { HostRefreshDeferredError } from '../auth/refresh.mjs';
 import {
   createHostOfficialAgentNetIdentityStore,
   officialAgentNetDirectoryCachePath,
@@ -78,7 +79,11 @@ export function createHostAdoptedDeviceIdentity(deps: HostAdoptedDeviceIdentityD
   return {
     isAdoptedDesktopProfile,
     isAdoptedDesktopIdentityCurrent,
-    isAdoptedAtStartup: (): boolean => isAdoptedDesktopProfile && deps.cutoverSignal?.aborted !== true,
+    assertAdoptedWritable(): void {
+      if (isAdoptedDesktopProfile && !isAdoptedDesktopIdentityCurrent()) {
+        throw new HostRefreshDeferredError('Adopted Desktop profile is held or handover is no longer current');
+      }
+    },
     isAuthHeldByAdoptionLoss: (): boolean => isAdoptedDesktopProfile && !isAdoptedDesktopIdentityCurrent(),
     readDesktopDeviceId,
     resolveProfileDeviceId,
@@ -120,7 +125,11 @@ export function createHostAdoptedDeviceIdentity(deps: HostAdoptedDeviceIdentityD
             realm: () => input.realm,
             credentials: input.credentials,
             retiredDeviceIds: () =>
-              resolveRuntimeDeviceIdentity(readMachineIdSync, '', deps.profileDir()).retiredDeviceIds ?? [],
+              resolveRuntimeDeviceIdentity(
+                readMachineIdSync,
+                process.env.XDT_DEVICE_ID_OVERRIDE ?? '',
+                deps.profileDir(),
+              ).retiredDeviceIds ?? [],
             assertWritable: (subject) => {
               if (!isRemoteIdentityReady() || !isAdoptedDesktopIdentityCurrent() || !input.isOwnerWritable(subject)) {
                 throw new Error('AGENT_NET_OWNER_CHANGED');
