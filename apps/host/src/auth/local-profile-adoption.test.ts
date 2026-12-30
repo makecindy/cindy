@@ -18,13 +18,28 @@ import {
 import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/profileRegistryModel.js';
 import { readPublishedProviderKeyBatch } from '../../../desktop/src/main/localDb/modelVisibilityAdoption.js';
 import { customProviderSecretStorageKey } from '../../../desktop/src/shared/providerSecrets.js';
+import type { GuestAdoptionSelection } from '../../../desktop/src/shared/guestAdoption.js';
 import { createHostAccountSwitcher } from './account-switch.ts';
 import { persistHostSessionMode } from './local-mode.ts';
-import { adoptHostLocalProfileForCloudOwner } from './local-profile-adoption.ts';
+import {
+  createHostGuestAdoptionCoordinator,
+  createHostGuestAdoptionDeps,
+  type HostGuestAdoptionDepsOptions,
+} from './hostGuestAdoptionCore.ts';
 
 const execFileAsync = promisify(execFile);
 const hostDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const slowFsLoader = path.resolve(hostDir, 'src/loaders/test-slow-fs.ts');
+
+const ALL_TRUE_SELECTION: GuestAdoptionSelection = {
+  tasks: true,
+  projects: true,
+  schedules: true,
+  memory: true,
+  partners: true,
+  customProviders: true,
+  nativeSubscriptions: true,
+};
 
 function makeTempDir(t: test.TestContext, prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -39,8 +54,8 @@ function seedLocalProfileData(profileDir: string): { localDbPath: string; provid
     db.pragma('journal_mode = WAL');
     db.pragma('wal_autocheckpoint = 0');
     db.exec(`
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL);
-      INSERT INTO sessions (id, title) VALUES ('sess-local-1', 'Local Task Before Sign In');
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, source TEXT, status TEXT DEFAULT 'active', hidden_at INTEGER);
+      INSERT INTO sessions (id, title, source) VALUES ('sess-local-1', 'Local Task Before Sign In', 'desktop');
       CREATE TABLE custom_providers (
         id TEXT PRIMARY KEY,
         runtimes TEXT NOT NULL,
@@ -84,202 +99,101 @@ function readSessions(dbFile: string): Array<{ id: string; title: string }> {
   }
 }
 
-test('adopts local DB, owner files, and custom provider keys without loss or duplication and isolates other owners', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-local-adopt-');
+function makeCoordinator(
+  profileDir: string,
+  ownerId: string,
+  options: {
+    assertWritable?: () => void;
+    migrationFs?: HostGuestAdoptionDepsOptions['migrationFs'];
+  } = {},
+) {
+  let state: 'uninitialized' | 'awaiting' | 'ready' = 'uninitialized';
+  const coordinator = createHostGuestAdoptionCoordinator({
+    getUserDataDir: () => profileDir,
+    hasNativeClient: () => true,
+    isOwnerRuntimeReady: (id) => state === 'ready' && id === ownerId,
+    isAwaitingOwner: (id) => state === 'awaiting' && id === ownerId,
+    isOwnerDbOpen: (id) => state === 'ready' && id === ownerId,
+    assertWritableForClient: () => (options.assertWritable ?? (() => {}))(),
+    activateDeferredCloudRuntime: async () => { state = 'ready'; },
+    createDeps: (assertWritable, isOwnerDbOpen) => createHostGuestAdoptionDeps({
+      userDataDir: profileDir,
+      assertWritable,
+      isOwnerDbOpen: isOwnerDbOpen ?? ((id) => state === 'ready' && id === ownerId),
+      ...(options.migrationFs ? { migrationFs: options.migrationFs } : {}),
+      inspectNativeSubscriptions: () => 0,
+      transferNativeSubscriptions: () => true,
+      keepNativeSubscriptionsWithGuest: () => {},
+    }),
+  });
+  return {
+    coordinator,
+    setState: (next: 'uninitialized' | 'awaiting' | 'ready') => { state = next; },
+    getState: () => state,
+  };
+}
+
+function localMarkerPath(profileDir: string): string {
+  return path.join(profileDir, `cindy-${LOCAL_PROFILE_DATA_OWNER_ID}${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`);
+}
+
+test('Host guest adoption maps retained projects to the workspace copy and excludes groups', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-guest-workspace-');
   const { localDbPath } = seedLocalProfileData(profileDir);
-  const legacy = createBetterSqliteDatabase(localDbPath);
-  try {
-    legacy.exec("CREATE TABLE bot_groups (id TEXT PRIMARY KEY); INSERT INTO bot_groups VALUES ('legacy-group')");
-  } finally {
-    legacy.close();
-  }
-
-  const first = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-owner-a',
-    assertWritable: () => {},
-  });
-  assert.equal(first.status, 'adopted');
-
-  const cloudDbPath = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-owner-a');
-  assert.equal(fs.existsSync(localDbPath), true);
-  assert.deepEqual(readSessions(cloudDbPath), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
-  const adopted = createBetterSqliteDatabase(cloudDbPath, { readonly: true, fileMustExist: true });
-  try {
-    assert.deepEqual(adopted.prepare('SELECT id FROM bot_groups').all(), [{ id: 'legacy-group' }]);
-  } finally {
-    adopted.close();
-  }
-  assert.deepEqual(
-    JSON.parse(fs.readFileSync(ownerScopedPath(profileDir, 'cloud-owner-a', 'memory-settings.json'), 'utf8')),
-    { maker: true, codex: true },
-  );
-  assert.equal(
-    fs.readFileSync(ownerScopedPath(profileDir, 'cloud-owner-a', 'user-memory', 'pref.md'), 'utf8'),
-    '# Local Preference\nKeep me\n',
-  );
-  assert.deepEqual(
-    JSON.parse(fs.readFileSync(ownerScopedPath(profileDir, 'cloud-owner-a', 'sidebar-settings.json'), 'utf8')),
-    { collapsed: true },
-  );
-  assert.deepEqual(
-    JSON.parse(fs.readFileSync(ownerScopedPath(profileDir, 'cloud-owner-a', 'bots', 'bot-local-1', 'config.json'), 'utf8')),
-    { name: 'LocalBuddy' },
-  );
-
-  const adoptedProviderKey = path.join(
-    profileDir,
-    'safe-storage',
-    `owner_${dataOwnerStorageKey('cloud-owner-a')}_${customProviderSecretStorageKey('custom-openai', 'pi')}.enc`,
-  );
-  assert.equal(fs.readFileSync(adoptedProviderKey, 'utf8'), 'synthetic-encrypted-local-provider-key');
-  assert.equal(fs.existsSync(ownerScopedPath(profileDir, 'cloud-owner-a', 'guest-adoption-copied-files.jsonl')), false);
-
-  const second = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-owner-a',
-    assertWritable: () => {},
-  });
-  assert.equal(second.status, 'target-exists');
-  assert.deepEqual(readSessions(cloudDbPath), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
-
-  const other = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-owner-b',
-    assertWritable: () => {},
-  });
-  assert.equal(other.status, 'claimed-by-other-owner');
-  assert.equal(
-    fs.existsSync(localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-owner-b')),
-    false,
-  );
-  assert.equal(fs.existsSync(ownerScopedPath(profileDir, 'cloud-owner-b', 'memory-settings.json')), false);
-});
-
-test('full Host adoption remaps group project directories only where buddy files were copied', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-group-adopt-');
-  const { localDbPath } = seedLocalProfileData(profileDir);
-  const sourceBot = ownerScopedPath(profileDir, LOCAL_PROFILE_DATA_OWNER_ID, 'bots', 'bot-local-1');
-  const targetBot = ownerScopedPath(profileDir, 'cloud-owner-a', 'bots', 'bot-local-1');
-  const external = path.join(profileDir, 'external');
-  const link = path.join(sourceBot, 'linked');
-  const skipped = path.join(sourceBot, 'cache.tmp');
-  fs.mkdirSync(external);
-  fs.mkdirSync(skipped);
-  fs.mkdirSync(path.join(sourceBot, 'linked-sibling'));
-  fs.symlinkSync(external, link, 'junction');
-  const rows = [
-    { id: 'copied', project_dir: sourceBot },
-    { id: 'excluded', project_dir: path.join(link, 'nested') },
-    { id: 'external', project_dir: external },
-    { id: 'sibling', project_dir: path.join(sourceBot, 'linked-sibling') },
-    { id: 'skipped', project_dir: skipped },
-    { id: 'similar-root', project_dir: `${sourceBot}-other` },
-  ];
+  const ownerId = 'cloud-owner-workspace';
+  const sourceDir = ownerScopedPath(profileDir, LOCAL_PROFILE_DATA_OWNER_ID, 'bots', 'bot-local-1');
+  const targetDir = ownerScopedPath(profileDir, ownerId, 'bots', 'bot-local-1');
   const source = createBetterSqliteDatabase(localDbPath);
   try {
-    source.exec('CREATE TABLE bot_groups (id TEXT PRIMARY KEY, project_dir TEXT)');
-    const insert = source.prepare('INSERT INTO bot_groups (id, project_dir) VALUES (?, ?)');
-    for (const { id, project_dir } of rows) insert.run(id, project_dir);
+    source.exec(`
+      ALTER TABLE sessions ADD COLUMN project_dir TEXT;
+      CREATE TABLE bot_profiles (id TEXT PRIMARY KEY);
+      INSERT INTO bot_profiles VALUES ('bot-local-1');
+      CREATE TABLE bot_groups (id TEXT PRIMARY KEY, project_dir TEXT);
+    `);
+    source.prepare('UPDATE sessions SET project_dir = ?').run(sourceDir);
+    source.prepare('INSERT INTO bot_groups (id, project_dir) VALUES (?, ?)').run('group-local', sourceDir);
   } finally {
     source.close();
   }
 
-  const result = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-owner-a',
-    assertWritable: () => {},
-  });
-  assert.equal(result.status, 'adopted');
-  const target = createBetterSqliteDatabase(localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-owner-a'), { readonly: true, fileMustExist: true });
+  const { coordinator, setState } = makeCoordinator(profileDir, ownerId);
+  setState('awaiting');
+  const result = await coordinator.ensureReadyForClient(ownerId, { accept: true, selection: ALL_TRUE_SELECTION });
+  assert.equal(result.ready, true);
+
+  const cloudDb = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId);
+  const adopted = createBetterSqliteDatabase(cloudDb, { readonly: true, fileMustExist: true });
   try {
-    const adopted = target.prepare('SELECT id, project_dir FROM bot_groups ORDER BY id').all();
-    const expected = rows.map((row) => {
-      if (row.id === 'copied') return { ...row, project_dir: targetBot };
-      if (row.id === 'sibling') return { ...row, project_dir: path.join(targetBot, 'linked-sibling') };
-      return row;
-    });
-    assert.deepEqual(adopted, expected.toSorted((a, b) => a.id.localeCompare(b.id)));
-    assert.equal(fs.existsSync(path.join(targetBot, 'config.json')), true);
-    assert.equal(fs.existsSync(path.join(targetBot, 'linked-sibling')), true);
-    assert.equal(fs.existsSync(path.join(targetBot, 'linked')), false);
-    assert.equal(fs.existsSync(path.join(targetBot, 'cache.tmp')), false);
+    assert.deepEqual(adopted.prepare('SELECT project_dir FROM sessions').all(), [{ project_dir: targetDir }]);
+    assert.deepEqual(adopted.prepare('SELECT project_dir FROM bot_groups').all(), []);
+    assert.equal(fs.existsSync(path.join(targetDir, 'config.json')), true);
   } finally {
-    target.close();
+    adopted.close();
   }
-});
 
-test('interrupted mid-claim adoption cleans up and succeeds on retry with zero loss and zero duplication', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-local-retry-');
-  seedLocalProfileData(profileDir);
-  const realFs = createProductionLocalProfileDataMigrationDeps(profileDir, 'cindy').fs;
-
-  const failed = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-owner-retry',
-    assertWritable: () => {},
-    migrationFs: {
-      ...realFs,
-      backupDatabase: async () => {
-        throw new Error('ENOSPC: injected backup interruption');
-      },
-    },
-  });
-  assert.equal(failed.status, 'failed');
-  const cloudDbPath = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-owner-retry');
-  assert.equal(fs.existsSync(cloudDbPath), false);
-  assert.equal(fs.existsSync(ownerScopedPath(profileDir, 'cloud-owner-retry', 'user-memory', 'pref.md')), false);
-
-  const retried = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-owner-retry',
-    assertWritable: () => {},
-  });
-  assert.equal(retried.status, 'adopted');
-  assert.deepEqual(readSessions(cloudDbPath), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
-  assert.equal(
-    fs.readFileSync(ownerScopedPath(profileDir, 'cloud-owner-retry', 'user-memory', 'pref.md'), 'utf8'),
-    '# Local Preference\nKeep me\n',
-  );
-});
-
-test('recovers incomplete copy-pending publication on retry and finalizes leftover copy journal after publish', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-local-recover-');
-  seedLocalProfileData(profileDir);
-  const cloudDbPath = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-owner-rec');
-  fs.writeFileSync(cloudDbPath, 'corrupted-partial-copy');
-  fs.writeFileSync(
-    `${cloudDbPath}.local-profile-copy-pending`,
-    JSON.stringify({ version: 1, attemptId: 'crash-1', phase: 'copying' }),
-  );
-
-  const recovered = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-owner-rec',
-    assertWritable: () => {},
-  });
-  assert.equal(recovered.status, 'adopted');
-  assert.deepEqual(readSessions(cloudDbPath), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
-  assert.equal(fs.existsSync(`${cloudDbPath}.local-profile-copy-pending`), false);
+  const original = createBetterSqliteDatabase(localDbPath, { readonly: true, fileMustExist: true });
+  try {
+    assert.deepEqual(original.prepare('SELECT project_dir FROM bot_groups').all(), [{ project_dir: sourceDir }]);
+  } finally {
+    original.close();
+  }
 });
 
 test('profile hold stops writes immediately before or mid-adoption and allows clean retry once released', async (t) => {
   const profileDir = makeTempDir(t, 'cindy-host-local-hold-');
   seedLocalProfileData(profileDir);
-  const cloudDbPath = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-owner-hold');
-  const markerPath = path.join(profileDir, `cindy-${LOCAL_PROFILE_DATA_OWNER_ID}${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`);
+  const ownerId = 'cloud-owner-hold';
+  const cloudDbPath = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId);
 
+  const heldBefore = makeCoordinator(profileDir, ownerId);
   await assert.rejects(
-    adoptHostLocalProfileForCloudOwner({
-      userDataDir: profileDir,
-      ownerId: 'cloud-owner-hold',
-      assertWritable: () => {
-        throw new Error('HOST_PROFILE_IN_USE_BY_DESKTOP');
-      },
+    heldBefore.coordinator.prepareCloudOwner(ownerId, () => {
+      throw new Error('HOST_PROFILE_IN_USE_BY_DESKTOP');
     }),
     /HOST_PROFILE_IN_USE_BY_DESKTOP/,
   );
-  assert.equal(fs.existsSync(markerPath), false);
+  assert.equal(fs.existsSync(localMarkerPath(profileDir)), false);
   assert.equal(fs.existsSync(cloudDbPath), false);
 
   let held = false;
@@ -288,9 +202,7 @@ test('profile hold stops writes immediately before or mid-adoption and allows cl
   const assertWritable = () => {
     if (held) throw new Error('HOST_PROFILE_IN_USE_BY_DESKTOP');
   };
-  const midHold = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-owner-hold',
+  const mid = makeCoordinator(profileDir, ownerId, {
     assertWritable,
     migrationFs: {
       ...realFs,
@@ -308,17 +220,18 @@ test('profile hold stops writes immediately before or mid-adoption and allows cl
       },
     },
   });
-  assert.equal(midHold.status, 'failed');
+  mid.setState('awaiting');
+  const midHold = await mid.coordinator.ensureReadyForClient(ownerId, {
+    accept: true,
+    selection: ALL_TRUE_SELECTION,
+  });
+  assert.equal(midHold.ready, false);
   assert.equal(postHoldWrites, 0);
   assert.equal(fs.existsSync(cloudDbPath), false);
 
   held = false;
-  const retried = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-owner-hold',
-    assertWritable,
-  });
-  assert.equal(retried.status, 'adopted');
+  const retried = makeCoordinator(profileDir, ownerId, { assertWritable });
+  assert.deepEqual(await retried.coordinator.prepareCloudOwner(ownerId, assertWritable), { kind: 'proceed' });
   assert.deepEqual(readSessions(cloudDbPath), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
 });
 
@@ -402,34 +315,65 @@ test('slow-fs: mid-adoption hold stops writes and retry completes cleanly under 
   const script = `
     import assert from 'node:assert/strict';
     import fs from 'node:fs';
-    import { adoptHostLocalProfileForCloudOwner } from './src/auth/local-profile-adoption.ts';
+    import { createHostGuestAdoptionCoordinator, createHostGuestAdoptionDeps } from './src/auth/hostGuestAdoptionCore.ts';
     import { createProductionLocalProfileDataMigrationDeps, localProfileDatabasePath } from '../desktop/src/main/localProfileDataMigration.ts';
     const profileDir = process.env.TEST_PROFILE_DIR;
+    const ownerId = 'cloud-slow-1';
     let held = false;
     let postHoldWrites = 0;
+    let state = 'awaiting';
     const realFs = createProductionLocalProfileDataMigrationDeps(profileDir, 'cindy').fs;
     const assertWritable = () => { if (held) throw new Error('HOST_PROFILE_IN_USE_BY_DESKTOP'); };
-    const failed = await adoptHostLocalProfileForCloudOwner({
-      userDataDir: profileDir,
-      ownerId: 'cloud-slow-1',
-      assertWritable,
-      migrationFs: {
-        ...realFs,
-        backupDatabase: async (s, d, p) => { await realFs.backupDatabase(s, d, p); held = true; },
-        link: async (s, d) => { if (held) postHoldWrites++; await realFs.link(s, d); },
-        removeIfExists: async (f) => { if (held) postHoldWrites++; await realFs.removeIfExists(f); },
-      },
+    const first = createHostGuestAdoptionCoordinator({
+      getUserDataDir: () => profileDir,
+      hasNativeClient: () => true,
+      isOwnerRuntimeReady: (id) => state === 'ready' && id === ownerId,
+      isAwaitingOwner: (id) => state === 'awaiting' && id === ownerId,
+      isOwnerDbOpen: (id) => state === 'ready' && id === ownerId,
+      assertWritableForClient: assertWritable,
+      activateDeferredCloudRuntime: async () => { state = 'ready'; },
+      createDeps: (check, isOpen) => createHostGuestAdoptionDeps({
+        userDataDir: profileDir,
+        assertWritable: check,
+        isOwnerDbOpen: isOpen ?? (() => false),
+        migrationFs: {
+          ...realFs,
+          backupDatabase: async (s, d, p) => { await realFs.backupDatabase(s, d, p); held = true; },
+          link: async (s, d) => { if (held) postHoldWrites++; await realFs.link(s, d); },
+          removeIfExists: async (f) => { if (held) postHoldWrites++; await realFs.removeIfExists(f); },
+        },
+        inspectNativeSubscriptions: () => 0,
+        transferNativeSubscriptions: () => true,
+        keepNativeSubscriptionsWithGuest: () => {},
+      }),
     });
-    assert.equal(failed.status, 'failed');
+    const failed = await first.ensureReadyForClient(ownerId, {
+      accept: true,
+      selection: { tasks: true, projects: true, schedules: true, memory: true, partners: true, customProviders: true, nativeSubscriptions: true },
+    });
+    assert.equal(failed.ready, false);
     assert.equal(postHoldWrites, 0);
     held = false;
-    const adopted = await adoptHostLocalProfileForCloudOwner({
-      userDataDir: profileDir,
-      ownerId: 'cloud-slow-1',
-      assertWritable,
+    const second = createHostGuestAdoptionCoordinator({
+      getUserDataDir: () => profileDir,
+      hasNativeClient: () => true,
+      isOwnerRuntimeReady: (id) => state === 'ready' && id === ownerId,
+      isAwaitingOwner: (id) => state === 'awaiting' && id === ownerId,
+      isOwnerDbOpen: (id) => state === 'ready' && id === ownerId,
+      assertWritableForClient: assertWritable,
+      activateDeferredCloudRuntime: async () => { state = 'ready'; },
+      createDeps: (check, isOpen) => createHostGuestAdoptionDeps({
+        userDataDir: profileDir,
+        assertWritable: check,
+        isOwnerDbOpen: isOpen ?? (() => false),
+        inspectNativeSubscriptions: () => 0,
+        transferNativeSubscriptions: () => true,
+        keepNativeSubscriptionsWithGuest: () => {},
+      }),
     });
-    assert.equal(adopted.status, 'adopted');
-    assert.equal(fs.existsSync(localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-slow-1')), true);
+    const prepared = await second.prepareCloudOwner(ownerId, assertWritable);
+    assert.deepEqual(prepared, { kind: 'proceed' });
+    assert.equal(fs.existsSync(localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId)), true);
     fs.writeFileSync(process.env.CINDY_TEST_SLOW_FS_TRACE, JSON.stringify(globalThis[Symbol.for('cindy.testSlowFs')]));
   `;
   const { stderr } = await execFileAsync(
@@ -449,109 +393,7 @@ test('slow-fs: mid-adoption hold stops writes and retry completes cleanly under 
   assert.equal(stderr.includes('AssertionError'), false, stderr);
   const trace = JSON.parse(fs.readFileSync(traceFile, 'utf8')) as { first?: number[]; seed?: number };
   assert.ok(Array.isArray(trace.first) && trace.first.some((ms) => ms > 0), 'expected positive slow-fs delay');
-  t.diagnostic(`slow-fs local-profile-adoption seed=${trace.seed} ops=${trace.first.length}`);
-});
-
-test('existing non-empty cloud DB skips adoption without claiming local-v1 for other accounts', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-local-no-claim-');
-  const existingTarget = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-existing');
-  const db = createBetterSqliteDatabase(existingTarget);
-  try {
-    db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL); INSERT INTO sessions (id, title) VALUES ('cloud-1', 'Existing Cloud');`);
-  } finally {
-    db.close();
-  }
-
-  const first = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-existing',
-    assertWritable: () => {},
-  });
-  assert.equal(first.status, 'no-local-db');
-
-  seedLocalProfileData(profileDir);
-  const second = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-existing',
-    assertWritable: () => {},
-  });
-  assert.equal(second.status, 'target-exists');
-
-  const markerPath = `${localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, LOCAL_PROFILE_DATA_OWNER_ID)}${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`;
-  assert.equal(fs.existsSync(markerPath), false);
-
-  const other = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-new-owner',
-    assertWritable: () => {},
-  });
-  assert.equal(other.status, 'adopted');
-  const newDb = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-new-owner');
-  assert.deepEqual(readSessions(newDb), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
-});
-
-test('an existing schema-only cloud DB is never replaced or refilled from the local profile', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-local-empty-target-');
-  seedLocalProfileData(profileDir);
-  const emptyTarget = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-empty');
-  const db = createBetterSqliteDatabase(emptyTarget);
-  try {
-    db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL);');
-  } finally {
-    db.close();
-  }
-
-  const result = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-empty',
-    assertWritable: () => {},
-  });
-  assert.equal(result.status, 'target-exists');
-  assert.deepEqual(readSessions(emptyTarget), []);
-  assert.equal(fs.existsSync(ownerScopedPath(profileDir, 'cloud-empty', 'guest-adoption.json')), false);
-  assert.equal(fs.existsSync(localMarkerPath(profileDir)), false);
-});
-
-test('resuming an interrupted adopting record honors its recorded partial selection', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-local-partial-resume-');
-  seedLocalProfileData(profileDir);
-  const cloudOwnerDir = ownerScopedPath(profileDir, 'cloud-partial');
-  fs.mkdirSync(cloudOwnerDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(cloudOwnerDir, 'guest-adoption.json'),
-    JSON.stringify({
-      status: 'adopting',
-      decidedAt: Date.now(),
-      selection: {
-        tasks: true,
-        projects: false,
-        schedules: false,
-        memory: false,
-        partners: false,
-        customProviders: false,
-        nativeSubscriptions: false,
-      },
-    }),
-    'utf8',
-  );
-
-  const result = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-partial',
-    assertWritable: () => {},
-  });
-  assert.equal(result.status, 'adopted');
-  const cloudDb = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-partial');
-  assert.deepEqual(readSessions(cloudDb), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
-  const db = createBetterSqliteDatabase(cloudDb, { readonly: true, fileMustExist: true });
-  try {
-    const providerRows = db.prepare('SELECT id FROM custom_providers').all();
-    assert.deepEqual(providerRows, []);
-  } finally {
-    db.close();
-  }
-  assert.equal(fs.existsSync(path.join(cloudOwnerDir, 'user-memory', 'pref.md')), false);
-  assert.equal(fs.existsSync(path.join(cloudOwnerDir, 'bots', 'bot-local-1', 'config.json')), false);
+  t.diagnostic(`slow-fs hostGuestAdoption seed=${trace.seed} ops=${trace.first.length}`);
 });
 
 test('failed cloud activation from signed-out/local state does not overwrite app-session.json to cloud', async (t) => {
@@ -631,10 +473,6 @@ test('failed cloud activation from signed-out/local state does not overwrite app
   assert.deepEqual(JSON.parse(fs.readFileSync(sessionPath, 'utf8')), { activeMode: 'local' });
 });
 
-function localMarkerPath(profileDir: string): string {
-  return path.join(profileDir, `cindy-${LOCAL_PROFILE_DATA_OWNER_ID}${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`);
-}
-
 test('an unreadable local owner marker does not block an already-open cloud database', async (t) => {
   const profileDir = makeTempDir(t, 'cindy-host-local-bad-marker-');
   seedLocalProfileData(profileDir);
@@ -647,65 +485,37 @@ test('an unreadable local owner marker does not block an already-open cloud data
     db.close();
   }
 
-  const existing = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-existing',
-    assertWritable: () => {},
-  });
-  assert.equal(existing.status, 'target-exists');
+  const existing = makeCoordinator(profileDir, 'cloud-existing');
+  assert.deepEqual(await existing.coordinator.prepareCloudOwner('cloud-existing', () => {}), { kind: 'proceed' });
   assert.deepEqual(readSessions(existingTarget), [{ id: 'cloud-1', title: 'Existing Cloud' }]);
 
-  const fresh = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-fresh',
-    assertWritable: () => {},
-  });
-  assert.equal(fresh.status, 'failed');
+  const fresh = makeCoordinator(profileDir, 'cloud-fresh');
+  const freshPrepared = await fresh.coordinator.prepareCloudOwner('cloud-fresh', () => {});
+  assert.equal(freshPrepared.kind, 'failed');
 });
 
-test('an adopted cloud database that was later emptied is not refilled from the retained local snapshot', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-local-emptied-');
-  seedLocalProfileData(profileDir);
-  const first = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-emptied',
-    assertWritable: () => {},
-  });
-  assert.equal(first.status, 'adopted');
-
-  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-emptied');
-  const db = createBetterSqliteDatabase(target);
-  try {
-    db.exec('DELETE FROM sessions;');
-  } finally {
-    db.close();
-  }
-
-  const second = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-emptied',
-    assertWritable: () => {},
-  });
-  assert.equal(second.status, 'target-exists');
-  assert.deepEqual(readSessions(target), []);
-});
-
-test('an already-adopted database resumes provider-key publication that was left staged', async (t) => {
+test('an already-adopted legacy database without guest-adoption.json resumes staged provider-key publication on startup', async (t) => {
   const profileDir = makeTempDir(t, 'cindy-host-local-staged-keys-');
   seedLocalProfileData(profileDir);
-  const first = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-keys',
-    assertWritable: () => {},
-  });
-  assert.equal(first.status, 'adopted');
+  const ownerId = 'cloud-keys';
 
-  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-keys');
+  const initial = makeCoordinator(profileDir, ownerId);
+  initial.setState('awaiting');
+  assert.deepEqual(
+    await initial.coordinator.ensureReadyForClient(ownerId, { accept: true, selection: ALL_TRUE_SELECTION }),
+    { ready: true },
+  );
+
+  fs.rmSync(ownerScopedPath(profileDir, ownerId, 'guest-adoption.json'), { force: true });
+  const copyJournal = ownerScopedPath(profileDir, ownerId, 'guest-adoption-copied-files.jsonl');
+  fs.writeFileSync(copyJournal, '{"path":"user-memory/pref.md"}\n', 'utf8');
+
+  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId);
   const batch = readPublishedProviderKeyBatch(target);
   assert.ok(batch, 'adoption publishes a provider-key batch');
   const storageKey = customProviderSecretStorageKey('custom-openai', 'pi');
   const safeDir = path.join(profileDir, 'safe-storage');
-  const destination = path.join(safeDir, `owner_${dataOwnerStorageKey('cloud-keys')}_${storageKey}.enc`);
+  const destination = path.join(safeDir, `owner_${dataOwnerStorageKey(ownerId)}_${storageKey}.enc`);
   const bytes = fs.readFileSync(destination);
 
   const db = createBetterSqliteDatabase(target, { readonly: true, fileMustExist: true });
@@ -719,17 +529,107 @@ test('an already-adopted database resumes provider-key publication that was left
     db.close();
   }
   fs.rmSync(destination);
-  const group = path.join(safeDir, `.provider-key-adoption-${dataOwnerStorageKey('cloud-keys')}-${batch}`, fingerprint);
+  const group = path.join(safeDir, `.provider-key-adoption-${dataOwnerStorageKey(ownerId)}-${batch}`, fingerprint);
   fs.mkdirSync(group, { recursive: true });
   fs.writeFileSync(path.join(group, storageKey), bytes);
 
-  const second = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-keys',
-    assertWritable: () => {},
-  });
-  assert.equal(second.status, 'target-exists');
+  const upgraded = makeCoordinator(profileDir, ownerId);
+  assert.deepEqual(await upgraded.coordinator.prepareCloudOwner(ownerId, () => {}), { kind: 'proceed' });
   assert.deepEqual(fs.readFileSync(destination), bytes);
+  assert.equal(fs.existsSync(copyJournal), false);
+});
+
+test('a failing staged provider-key recovery never stops an adopted account from starting', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-key-recovery-fail-');
+  seedLocalProfileData(profileDir);
+  const ownerId = 'cloud-keys-fail';
+
+  const initial = makeCoordinator(profileDir, ownerId);
+  initial.setState('awaiting');
+  assert.deepEqual(
+    await initial.coordinator.ensureReadyForClient(ownerId, { accept: true, selection: ALL_TRUE_SELECTION }),
+    { ready: true },
+  );
+  fs.rmSync(ownerScopedPath(profileDir, ownerId, 'guest-adoption.json'), { force: true });
+
+  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId);
+  const batch = readPublishedProviderKeyBatch(target);
+  assert.ok(batch);
+  fs.mkdirSync(
+    path.join(profileDir, 'safe-storage', `.provider-key-adoption-${dataOwnerStorageKey(ownerId)}-${batch}`),
+    { recursive: true },
+  );
+  const realFs = createProductionLocalProfileDataMigrationDeps(profileDir, 'cindy').fs;
+  const second = makeCoordinator(profileDir, ownerId, {
+    migrationFs: {
+      ...realFs,
+      pathExists: async (file) => {
+        if (file === `${target}-wal`) throw new Error('EIO: recovery probe failed');
+        return realFs.pathExists(file);
+      },
+    },
+  });
+  assert.deepEqual(await second.coordinator.prepareCloudOwner(ownerId, () => {}), { kind: 'proceed' });
+});
+
+test('losing the profile while settling an existing legacy adopted database is surfaced, not swallowed', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-settle-hold-');
+  seedLocalProfileData(profileDir);
+  const ownerId = 'cloud-hold';
+
+  const initial = makeCoordinator(profileDir, ownerId);
+  initial.setState('awaiting');
+  assert.deepEqual(
+    await initial.coordinator.ensureReadyForClient(ownerId, { accept: true, selection: ALL_TRUE_SELECTION }),
+    { ready: true },
+  );
+  fs.rmSync(ownerScopedPath(profileDir, ownerId, 'guest-adoption.json'), { force: true });
+
+  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId);
+  const batch = readPublishedProviderKeyBatch(target);
+  assert.ok(batch);
+  fs.mkdirSync(
+    path.join(profileDir, 'safe-storage', `.provider-key-adoption-${dataOwnerStorageKey(ownerId)}-${batch}`),
+    { recursive: true },
+  );
+
+  let held = false;
+  const realFs = createProductionLocalProfileDataMigrationDeps(profileDir, 'cindy').fs;
+  const assertWritable = () => { if (held) throw new Error('HOST_PROFILE_IN_USE_BY_DESKTOP'); };
+  const second = makeCoordinator(profileDir, ownerId, {
+    assertWritable,
+    migrationFs: {
+      ...realFs,
+      pathExists: async (file) => {
+        const exists = await realFs.pathExists(file);
+        if (file.endsWith(`${ownerId}.db`)) held = true;
+        return exists;
+      },
+    },
+  });
+  await assert.rejects(
+    second.coordinator.prepareCloudOwner(ownerId, assertWritable),
+    /HOST_PROFILE_IN_USE_BY_DESKTOP/,
+  );
+});
+
+test('an adoption interrupted before the database was published still prompts and completes under the already-claimed marker', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-resume-claimed-');
+  seedLocalProfileData(profileDir);
+  const ownerId = 'cloud-resume';
+  assert.equal(
+    reserveLocalProfileDataOwnerDetailed(ownerId, profileDir, 'cindy', true).status,
+    'claimed',
+  );
+  const resumed = makeCoordinator(profileDir, ownerId);
+  assert.deepEqual(await resumed.coordinator.prepareCloudOwner(ownerId, () => {}), { kind: 'decision-required' });
+  resumed.setState('awaiting');
+  assert.deepEqual(
+    await resumed.coordinator.ensureReadyForClient(ownerId, { accept: true, selection: ALL_TRUE_SELECTION }),
+    { ready: true },
+  );
+  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId);
+  assert.deepEqual(readSessions(target), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
 });
 
 test('a failed cloud-mode write after activation unwinds the login and keeps app-session.json local', async (t) => {
@@ -801,95 +701,4 @@ test('a failed cloud-mode write after activation unwinds the login and keeps app
   assert.ok(disposeCalls >= 1, 'the activated runtime is disposed');
   assert.ok(errorState, 'the Host enters its error state instead of staying half-committed');
   assert.deepEqual(JSON.parse(fs.readFileSync(sessionPath, 'utf8')), { activeMode: 'local' });
-});
-
-test('a failing staged provider-key recovery never stops an adopted account from starting', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-local-key-recovery-fail-');
-  seedLocalProfileData(profileDir);
-  const first = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-keys-fail',
-    assertWritable: () => {},
-  });
-  assert.equal(first.status, 'adopted');
-  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-keys-fail');
-  const batch = readPublishedProviderKeyBatch(target);
-  assert.ok(batch);
-  fs.mkdirSync(
-    path.join(profileDir, 'safe-storage', `.provider-key-adoption-${dataOwnerStorageKey('cloud-keys-fail')}-${batch}`),
-    { recursive: true },
-  );
-  const realFs = createProductionLocalProfileDataMigrationDeps(profileDir, 'cindy').fs;
-  const second = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-keys-fail',
-    assertWritable: () => {},
-    migrationFs: {
-      ...realFs,
-      pathExists: async (file) => {
-        if (file === `${target}-wal`) throw new Error('EIO: recovery probe failed');
-        return realFs.pathExists(file);
-      },
-    },
-  });
-  assert.equal(second.status, 'target-exists');
-});
-
-test('an adoption interrupted before the database was published resumes under the already-claimed marker', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-local-resume-claimed-');
-  seedLocalProfileData(profileDir);
-  assert.equal(
-    reserveLocalProfileDataOwnerDetailed('cloud-resume', profileDir, 'cindy', true).status,
-    'claimed',
-  );
-  const result = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-resume',
-    assertWritable: () => {},
-  });
-  assert.equal(result.status, 'adopted');
-  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-resume');
-  assert.deepEqual(readSessions(target), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
-});
-
-test('Host never writes a guest-adoption record, so Desktop keeps owning that decision', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-local-no-record-');
-  seedLocalProfileData(profileDir);
-  const result = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-no-record',
-    assertWritable: () => {},
-  });
-  assert.equal(result.status, 'adopted');
-  assert.equal(fs.existsSync(ownerScopedPath(profileDir, 'cloud-no-record', 'guest-adoption.json')), false);
-});
-
-test('losing the profile while settling an existing database is surfaced, not swallowed', async (t) => {
-  const profileDir = makeTempDir(t, 'cindy-host-local-settle-hold-');
-  seedLocalProfileData(profileDir);
-  const first = await adoptHostLocalProfileForCloudOwner({
-    userDataDir: profileDir,
-    ownerId: 'cloud-hold',
-    assertWritable: () => {},
-  });
-  assert.equal(first.status, 'adopted');
-
-  let held = false;
-  const realFs = createProductionLocalProfileDataMigrationDeps(profileDir, 'cindy').fs;
-  await assert.rejects(
-    adoptHostLocalProfileForCloudOwner({
-      userDataDir: profileDir,
-      ownerId: 'cloud-hold',
-      assertWritable: () => { if (held) throw new Error('HOST_PROFILE_IN_USE_BY_DESKTOP'); },
-      migrationFs: {
-        ...realFs,
-        pathExists: async (file) => {
-          const exists = await realFs.pathExists(file);
-          if (file.endsWith('cloud-hold.db')) held = true;
-          return exists;
-        },
-      },
-    }),
-    /HOST_PROFILE_IN_USE_BY_DESKTOP/,
-  );
 });

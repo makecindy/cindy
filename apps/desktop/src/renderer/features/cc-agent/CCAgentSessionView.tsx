@@ -364,6 +364,7 @@ import { refreshCompanionCloud } from '@/features/bots/companionCloudStore';
 import { useLiveErrorSourceProvider } from '@/hooks/useLiveErrorSourceProvider';
 import { resolveFastSupported, resolveProviderModelContextWindow } from '@/lib/providerModels';
 import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
+import { getRemoteResourcePeerEpoch } from '@/features/device-link/remoteResourceCollectionCooldown';
 import {
   createSessionScopedRequestGuard,
   type SessionScopedRequestGuard,
@@ -412,6 +413,7 @@ import {
   buildCreateOptsForCurrentSession,
   builtinAgentSwitchIntent,
   createRecoveredRemoteOptimisticFailureHandler,
+  getRemoteHistoryView,
   pluginEngineAgentSwitchIntent,
   remoteErrorMessageForBanner,
   makerChatStore,
@@ -747,7 +749,7 @@ interface CCAgentSessionViewProps {
   botIdentity?: BotChatBinding;
   botInvitationStage?: string;
   botUnreadBoundaryAt?: number | null;
-  onBotReadThrough?: (at: number) => void;
+  onBotReadThrough?: (at: number, savedAt: number, finishedAt: number, confirmShown?: () => boolean) => void;
   draftKeyProp?: string;
   awaitingSessionCreation?: boolean;
   creationFailed?: boolean;
@@ -3617,6 +3619,21 @@ function CCAgentSessionContent({
     connectionNotice: showRemoteConnectionNotice,
     hasTaskHeader: ownsRoute && !!session && !botChatIdentity,
   });
+  const { contentState, contentConnection, recheckContent } = remoteSync;
+  const reportReadThrough = useCallback((at: number, savedAt: number, finishedAt: number, shown?: ChatMessage) => {
+    const confirmShown = () => {
+      if (!sessionId || !remoteDeviceId || !shown || contentState === 'syncing') return false;
+      if (contentConnection !== getRemoteResourcePeerEpoch(remoteDeviceId)) {
+        recheckContent();
+        return false;
+      }
+      const received = makerChatStore.getSnapshot(sessionId).messages.findLast((row) => row.clientId === shown.clientId);
+      const pageReadAt = getRemoteHistoryView(sessionId)?.latestReadOkStartedAt() ?? 0;
+      return !received || received.content === shown.content
+        || pageReadAt > (makerChatStore.getLastInboundEventAt(sessionId) ?? 0);
+    };
+    onBotReadThrough?.(at, savedAt, finishedAt, remoteDeviceId && savedAt > finishedAt ? confirmShown : undefined);
+  }, [contentConnection, contentState, onBotReadThrough, recheckContent, remoteDeviceId, sessionId]);
   useEffect(() => {
     if (!sessionId || !remoteDeviceId || !historyLoaded || !viewVisible) return undefined;
     setRemoteReceiptDisplayReady(sessionId, true);
@@ -7512,7 +7529,7 @@ function CCAgentSessionContent({
     simplifiedBotConversation: Boolean(botChatIdentity),
     foldsSilentTurns: isCompanionMainChat(botChatIdentity),
     botUnreadBoundaryAt: botChatIdentity ? botUnreadBoundaryAt : null,
-    onBotReadThrough: viewVisible ? onBotReadThrough : undefined,
+    onBotReadThrough: viewVisible && onBotReadThrough ? reportReadThrough : undefined,
     messages: timelineMessages,
     activeErrorClientId: bannerErrorClientId,
     retryErrorClientId,

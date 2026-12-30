@@ -46,7 +46,7 @@ export interface LocalProfileDataMigrationFs {
   removeIfExists(file: string): Promise<void>;
   pruneDatabase?(
     file: string,
-    selection: GuestAdoptionDbSelection | undefined,
+    selection: GuestAdoptionDbSelection,
     onProgress?: (fraction: number) => void,
     workspaces?: readonly GuestAdoptionWorkspace[],
   ): Promise<void>;
@@ -1055,7 +1055,7 @@ async function copyDatabaseAtomically(
     if (deps.hasExclusiveSourceAccess && !deps.hasExclusiveSourceAccess()) {
       throw new Error('local profile database adoption deferred: concurrent live instance');
     }
-    if (selection || options.workspaces?.length) {
+    if (selection) {
       if (!deps.fs.pruneDatabase) throw new Error('guest adoption snapshot pruning is unavailable');
       const reportPruning = (fraction: number) => onProgress?.('pruning', fraction);
       if (options.workspaces?.length) await deps.fs.pruneDatabase(dbTmp, selection, reportPruning, options.workspaces);

@@ -456,7 +456,6 @@ async function removeSessions(db: SnapshotDb, sessions: PrunedRows, progress: Pr
 }
 
 const WORKSPACE_COLUMNS = {
-  bot_groups: ['project_dir'],
   sessions: ['working_dir', 'project_dir', 'extra_dirs', 'writable_dirs'],
   schedules: ['working_dir', 'inherited_project_dir'],
   bot_runtime_snapshots: ['working_dir', 'memory_scope_key'],
@@ -507,7 +506,7 @@ function rewriteWorkspacePaths(db: SnapshotDb, workspaces: readonly GuestAdoptio
 
 export async function pruneGuestAdoptionSnapshot(
   dbFile: string,
-  selection: GuestAdoptionDbSelection | undefined,
+  selection: GuestAdoptionDbSelection,
   onProgress?: GuestAdoptionPruneProgress,
   workspaces: readonly GuestAdoptionWorkspace[] = [],
 ): Promise<void> {
@@ -519,30 +518,28 @@ export async function pruneGuestAdoptionSnapshot(
     db.pragma('journal_mode = MEMORY');
     db.pragma('synchronous = OFF');
     db.pragma('foreign_keys = ON');
-    if (selection) {
-      const progress = new PruneProgress(estimatePruneRows(db, selection), onProgress);
-      for (const table of GUEST_ADOPTION_NEVER_ADOPTED_TABLES) {
+    const progress = new PruneProgress(estimatePruneRows(db, selection), onProgress);
+    for (const table of GUEST_ADOPTION_NEVER_ADOPTED_TABLES) {
+      if (hasTable(db, table)) await deleteInBatches(db, table, null, progress);
+    }
+    const lanes = groupChatLanes(db);
+    if (lanes) await removeSessions(db, lanes, progress);
+    const schedules = prunedSchedules(db, selection);
+    if (schedules) await deleteInBatches(db, 'schedules', schedules.where, progress);
+    if (!selection.projects) {
+      for (const table of PROJECT_TABLES) {
         if (hasTable(db, table)) await deleteInBatches(db, table, null, progress);
       }
-      const lanes = groupChatLanes(db);
-      if (lanes) await removeSessions(db, lanes, progress);
-      const schedules = prunedSchedules(db, selection);
-      if (schedules) await deleteInBatches(db, 'schedules', schedules.where, progress);
-      if (!selection.projects) {
-        for (const table of PROJECT_TABLES) {
-          if (hasTable(db, table)) await deleteInBatches(db, table, null, progress);
-        }
-      }
-      if (!selection.customProviders && hasTable(db, 'custom_providers')) {
-        await deleteInBatches(db, 'custom_providers', null, progress);
-      }
-      if (!selection.partners && hasTable(db, 'bot_profiles')) {
-        await deleteInBatches(db, 'bot_profiles', null, progress);
-      }
-      const sessions = prunedSessions(db, selection);
-      if (sessions) await removeSessions(db, sessions, progress);
-      await removeUnofferedMedia(db, selection, progress);
     }
+    if (!selection.customProviders && hasTable(db, 'custom_providers')) {
+      await deleteInBatches(db, 'custom_providers', null, progress);
+    }
+    if (!selection.partners && hasTable(db, 'bot_profiles')) {
+      await deleteInBatches(db, 'bot_profiles', null, progress);
+    }
+    const sessions = prunedSessions(db, selection);
+    if (sessions) await removeSessions(db, sessions, progress);
+    await removeUnofferedMedia(db, selection, progress);
     if (workspaces.length) rewriteWorkspacePaths(db, workspaces);
     db.pragma('journal_mode = DELETE');
     onProgress?.(1);

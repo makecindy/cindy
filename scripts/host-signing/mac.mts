@@ -17,6 +17,44 @@ type MacPolicy = Input & { team: string; signed: string; receiptSha256: string; 
 type Apple = ReturnType<typeof resolveAppleIdentity> & { applePassword: string };
 type Dependencies = { run: Runner; identity: Apple; notary: NonNullable<Parameters<typeof submitMacArchive>[2]> };
 
+const allowJit = 'com.apple.security.cs.allow-jit';
+const loadThirdPartyModules = 'com.apple.security.cs.disable-library-validation';
+const vendorEntitlements = [allowJit, loadThirdPartyModules, 'com.apple.security.cs.allow-unsigned-executable-memory',
+  'com.apple.security.automation.apple-events', 'com.apple.security.device.audio-input'];
+const nodeEntitlements = [allowJit, loadThirdPartyModules], jitEntitlements = [allowJit];
+const vendorEngine = /^resources\/harnesses\/(?:claude-code|codex-package)-bin\//;
+const vendorJitProgram = /\/(?:claude|codex|codex-code-mode-host)$/;
+const piProgram = /^resources\/harnesses\/pi-bin\/[^/]+\/pi$/;
+
+function readEntitlements(root: string, name: string, run: Runner) {
+  const info = run('/usr/bin/codesign', ['-d', '--entitlements', '-', '--xml', path.join(root, name)]);
+  if (!info.includes('<plist')) return [];
+  const body = /<plist[^>]*>\s*(?:<dict\s*\/>|<dict>([\s\S]*)<\/dict>)\s*<\/plist>/.exec(info);
+  assert(body, 'Unreadable entitlements: ' + name);
+  const keys: string[] = [];
+  const rest = (body[1] ?? '').replace(/<key>([\w.-]+)<\/key>\s*<true\s*\/>/g, (_, key: string) => { keys.push(key); return ''; });
+  assert(!rest.trim(), 'Unexpected entitlement value: ' + name);
+  return keys.sort();
+}
+
+function plannedEntitlements(root: string, name: string, run: Runner) {
+  if (name === 'bin/node') return nodeEntitlements;
+  const pi = piProgram.test(name);
+  if (!pi && !vendorEngine.test(name)) return [];
+  const original = readEntitlements(root, name, run);
+  const unknown = original.filter(key => !(pi ? jitEntitlements : vendorEntitlements).includes(key));
+  assert(!unknown.length, 'Unexpected vendor entitlement: ' + name + ' ' + unknown.join(' '));
+  if (pi) return jitEntitlements;
+  assert(!vendorJitProgram.test(name) || original.includes(allowJit), 'Missing vendor entitlement: ' + name);
+  return original;
+}
+
+async function entitlementsFile(out: string, name: string, keys: string[]) {
+  const file = path.join(out, name);
+  await writeFile(file, '<plist version="1.0"><dict>' + keys.map(key => '<key>' + key + '</key><true/>').join('') + '</dict></plist>');
+  return ['--entitlements', file];
+}
+
 function signers(root: string, names: string[], team: string, run: Runner, host: boolean): Policy['signers'] {
   return Object.fromEntries(names.map(name => {
     const info = run('/usr/bin/codesign', ['-d', '--verbose=4', path.join(root, name)]);
@@ -64,22 +102,30 @@ export async function mac(config: Mac, { run, identity, notary }: Dependencies) 
   const before = await inventory(root);
   for (const name of ['bin/node', electron, 'resources/native/vec0.dylib', 'resources/native/cindy-tree-observer'])
     assert(before.binaries.includes(name), 'Missing Mach-O: ' + name);
-  const entitlement = path.join(out, 'jit.plist');
-  await writeFile(entitlement, '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>');
-  const jit = ['--entitlements', entitlement];
+  const jit = await entitlementsFile(out, 'jit.plist', jitEntitlements), node = await entitlementsFile(out, 'node.plist', nodeEntitlements);
+  const planned = new Map(before.binaries.map(name => [name, plannedEntitlements(root, name, run)]));
+  for (const app of before.bundles) {
+    const main = app + '/Contents/MacOS/' + path.basename(app, '.app');
+    assert(planned.has(main), 'Missing Mach-O: ' + main);
+    planned.set(main, jitEntitlements);
+  }
   const bundles = new Set(before.bundles);
   for (const name of before.binaries) {
     for (let dir = path.dirname(name); dir !== '.'; dir = path.dirname(dir)) {
       if (/\.(framework|xpc|appex)$/.test(dir)) bundles.add(dir);
     }
     const id = name === 'bin/node' ? 'node' : createHash('sha256').update(name).digest('hex').slice(0, 24);
-    const options = ['--identifier', 'com.xd.cindy.host.' + id, ...(name === 'bin/node' ? jit : [])];
+    const keys = planned.get(name)!;
+    const entitlements = keys === nodeEntitlements ? node : keys === jitEntitlements ? jit : keys.length ? ['--preserve-metadata=entitlements'] : [];
+    const options = ['--identifier', 'com.xd.cindy.host.' + id, ...entitlements];
     signMacCode(path.join(root, name), identity, options, run);
   }
   for (const bundle of [...bundles].sort((a, b) => b.length - a.length)) {
     signMacCode(path.join(root, bundle), identity, bundle.endsWith('.app') ? jit : [], run);
     run('/usr/bin/codesign', ['--verify', '--strict', '--deep', path.join(root, bundle)]);
   }
+  for (const [name, keys] of planned)
+    assert.deepEqual(readEntitlements(root, name, run), [...keys].sort(), 'Wrong entitlements after signing: ' + name);
   await finish(new Set(before.binaries));
   const signed = await inventory(root);
   assert.deepEqual(signed.binaries, before.binaries);

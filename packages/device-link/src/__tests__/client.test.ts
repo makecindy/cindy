@@ -14650,11 +14650,12 @@ describe('a computer that is listed online but not reached yet', () => {
   });
 
   it.each([
-    ['its socket says it was never written', 'task', true, false, true],
-    ['its socket does not vouch for it', 'task', undefined, false, false],
-    ['an earlier socket may have carried it', 'task', true, true, false],
-    ['it went to an own computer', null, true, false, false],
-  ] as const)('reports a message as unsent only when that is certain: %s', async (_name, task, neverWritten, replaced, notSent) => {
+    ['its socket says it was never written', 'task', 0, false, true],
+    ['its socket does not vouch for it', 'task', null, false, false],
+    ['a repeated copy is still on its way to the socket', 'task', 1, false, false],
+    ['an earlier socket may have carried it', 'task', 0, true, false],
+    ['it went to an own computer', null, 0, false, false],
+  ] as const)('reports a message as unsent only when that is certain: %s', async (_name, task, copiesOnTheWay, replaced, notSent) => {
     vi.useFakeTimers();
     const h = makeHarness({ timing: { pingIntervalMs: 600_000, requestTimeoutMs: 120_000, transportRetryIntervalMs: 50 } });
     const peer = task ? sharedTaskHostPeer(task, 'dev-b') : 'dev-b';
@@ -14682,10 +14683,37 @@ describe('a computer that is listed online but not reached yet', () => {
         await vi.advanceTimersByTimeAsync(500);
         expect(writes().some(e => e.id === id)).toBe(true);
       }
+      const handedOver = h.sockets.flatMap(socket => socket.sent).filter(e => e.id === id).length;
       h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id, ...(task ? { sharedTask: writes()[0]!.sharedTask } : {}),
-        payload: { code: PEER_UNREACHABLE, message: 'dialing', dst: 'dev-b', neverWritten } } as unknown as Envelope);
+        payload: { code: PEER_UNREACHABLE, message: 'dialing', dst: 'dev-b',
+          ...(copiesOnTheWay === null ? {} : { neverWritten: { [id!]: handedOver - copiesOnTheWay } }) } } as unknown as Envelope);
       expect(await invoke).toMatchObject({ code: 'NOT_CONNECTED', message: notSent ? PEER_NOT_REACHED_UNSENT_MESSAGE : PEER_NOT_REACHED_MESSAGE });
     } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it.each([
+    ['the socket vouches for it', 'local', 0, true],
+    ['a repeated copy is still on its way to the socket', 'local', 1, false],
+    ['another computer claims it', 'peer', 0, false],
+  ] as const)('judges a message behind a failed read on its own when %s', async (_name, from, copiesOnTheWay, notSent) => {
+    const h = makeHarness();
+    const peer = sharedTaskHostPeer('task', 'dev-b');
+    h.client.start(); await tick(); h.current().ack([SHARED_TASK_RELAY_CAPABILITY]);
+    try {
+      const opened = h.client.openLink(peer, {});
+      const scope = { sharedTask: { sharedTaskId: 'task', source: { role: 'host' as const }, target: { role: 'guest' as const, memberId: 'member' } } };
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h).at(-1)!.id, src: 'dev-b', dst: 'dev-self', ...scope,
+        payload: { appVersion: '1', allowlistHash: 'hash', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'remote-stream' } });
+      await opened;
+      const read = h.client.invoke(peer, { channel: 'local-db:sessions:get', args: ['session'] }).catch((error: unknown) => error);
+      const message = h.client.invoke(peer, { channel: 'maker:input:enqueue', args: [] }).catch((error: unknown) => error);
+      await tick();
+      const [first, second] = h.current().sent.filter(e => e.kind === 'invoke');
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id: first!.id, sharedTask: first!.sharedTask, ...(from === 'peer' ? { src: 'dev-b' } : {}),
+        payload: { code: 'DEVICE_OFFLINE', message: 'DEVICE_OFFLINE', dst: 'dev-b', neverWritten: { [first!.id!]: 1, [second!.id!]: 1 - copiesOnTheWay } } } as unknown as Envelope);
+      expect(await read).toMatchObject({ code: 'DEVICE_OFFLINE' });
+      expect(await message).toMatchObject({ code: notSent ? 'DEVICE_OFFLINE' : 'NOT_CONNECTED' });
+    } finally { h.client.stop(); }
   });
 
   it('ignores the local-only code when another computer sends it', async () => {
