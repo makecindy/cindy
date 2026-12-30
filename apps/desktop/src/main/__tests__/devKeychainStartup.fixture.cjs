@@ -151,6 +151,8 @@ if (scenario === 'handover-switch') {
   process.argv.push(...argv);
   if (packaged) globalThis.__CINDY_PACKAGED_HANDOVER__ = packaged;
   const launcher = require(path.join(path.dirname(entry), 'profileHandoverLauncher.ts'));
+  const { recoveryFailure, recoveryMessage } = require(path.join(path.dirname(entry), 'handoverFailureCore.ts'));
+  boundaries['./profileHandoverRecovery.js'].recoveryMessage = recoveryMessage;
   const steps = [];
   boundaries['./host-cutover-launch.js'] = { attachAdoptedDesktop: () => { steps.push('attached'); }, cutoverScope: noop };
   boundaries['./attachedClientDataCore.js'] = { prepareAttachedClientDataDir: () => null, resolveAttachedClientDataPlan: () => null };
@@ -164,7 +166,7 @@ if (scenario === 'handover-switch') {
       await verify();
       if (broken) {
         steps.push('refused');
-        throw new (require('@cindy/maker-core/handover-gate').AdmissionError)('HANDOVER_UNVERIFIED');
+        throw recoveryFailure(broken);
       }
       steps.push(result ?? 'entered');
       return 'retire';
@@ -175,8 +177,8 @@ if (scenario === 'handover-switch') {
     process.exit(0);
   };
   boundaries['./cindy-make/versionStartup.js'].prepareCindyVersionStartup = finish;
-  boundaries.electron.dialog.showErrorBox = () => {
-    steps.push('told');
+  boundaries.electron.dialog.showErrorBox = (_title, message) => {
+    steps.push(message.split('\n')[0].replace('profileHandover.', 'told '));
     finish();
   };
 }

@@ -13,7 +13,7 @@ let root: string;
 beforeAll(() => { root = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-switch-start-'))); });
 afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 
-type Start = { packaged: 'off' | 'on' | 'stop' | null; saved?: boolean; argv?: string[]; unused?: boolean; broken?: boolean; switching?: boolean; adopted?: boolean };
+type Start = { packaged: 'off' | 'on' | 'stop' | null; saved?: boolean; argv?: string[]; unused?: boolean; broken?: 'VERIFY' | 'REBOOT'; switching?: boolean; adopted?: boolean };
 
 async function launch(name: string, { saved, switching, adopted, ...start }: Start) {
   const appData = path.join(root, name);
@@ -43,8 +43,10 @@ const cases: Array<[string, Start, { steps: string[]; argv?: string[]; kept?: ob
   ['a stop package keeps a switched computer on its Host', { packaged: 'stop', adopted: true }, { steps: ['checked', 'entered', 'attached'] }],
   ['the outcome of a switch is always read', { packaged: 'off', argv: ['--profile-handover-result=CLIENT'] },
     { steps: ['checked', 'CLIENT'], argv: ['--profile-handover-result=CLIENT'] }],
-  ['a switch that cannot begin leaves Cindy open and turns itself off', { packaged: 'off', saved: true, broken: true }, { steps: ['checked', 'refused'], kept: { enabled: false, failed: true } }],
-  ['a half-switched computer that cannot go on is told instead', { packaged: 'off', switching: true, broken: true }, { steps: ['checked', 'refused', 'told'] }],
+  ['a switch that cannot begin leaves Cindy open and turns itself off', { packaged: 'off', saved: true, broken: 'VERIFY' }, { steps: ['checked', 'refused'], kept: { enabled: false, failed: true } }],
+  ['a half-switched computer that cannot go on is told instead', { packaged: 'off', switching: true, broken: 'VERIFY' }, { steps: ['checked', 'refused', 'told HANDOVER_UNVERIFIED'] }],
+  ['a half-switched computer is told that switching has started and to restart', { packaged: 'off', switching: true, broken: 'REBOOT' }, { steps: ['checked', 'refused', 'told WRITER_RESTART_REQUIRED'] }],
+  ['a switched computer whose Host needs a restart is not told that switching has started', { packaged: 'off', switching: true, adopted: true, broken: 'REBOOT' }, { steps: ['checked', 'refused', 'told HOST_RESTART_REQUIRED'] }],
   ['the launch argument switches once and is not kept', { packaged: 'off', argv: [ARGUMENT, '--quiet'] }, { steps: ['checked', 'entered'], argv: ['--quiet'] }],
   ['the launch argument does nothing on a profile that was never used', { packaged: 'off', argv: [ARGUMENT], unused: true }, { steps: [] }],
   ['a package without a Host keeps its arguments', { packaged: null, argv: [ARGUMENT], unused: true }, { steps: [], argv: [ARGUMENT] }],
