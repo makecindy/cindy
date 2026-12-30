@@ -1150,12 +1150,12 @@ export class CompanionCallDialogue {
     }
     return this.context.recordNativeTurn(`asr:${asrId}`, 'user', trimmed, true);
   }
-  nativeHandoff(
+  private dispatchNativeHandoff(
     id: string,
     supplement: string,
     requestText?: string,
     delivery?: VoiceCallHandoffDelivery,
-  ): Promise<boolean> {
+  ): Promise<{ accepted: boolean; taskId?: string }> {
     this.assertActive();
     const idx = this.pendingNativeUserInputs.findIndex((item) => item.id === id);
     if (idx >= 0) this.pendingNativeUserInputs.splice(idx, 1);
@@ -1168,9 +1168,23 @@ export class CompanionCallDialogue {
         this.context.recordNativeTurn(id, 'user', request, true);
         this.lastHandoffRequestInput = { id, at: (this.input.now ?? Date.now)() };
       }
-      return this.context.handoffNativeTurn(id, supplement, request, delivery);
+      return this.context.handoffNativeTurnWithTaskId(id, supplement, request, delivery);
     }
-    return this.context?.handoffNativeTurn(id, supplement, undefined, delivery) ?? Promise.resolve(false);
+    return (
+      this.context?.handoffNativeTurnWithTaskId(id, supplement, undefined, delivery) ??
+      Promise.resolve({ accepted: false })
+    );
+  }
+
+  nativeHandoff(
+    id: string,
+    supplement: string,
+    requestText?: string,
+    delivery?: VoiceCallHandoffDelivery,
+  ): Promise<boolean> {
+    return this.dispatchNativeHandoff(id, supplement, requestText, delivery).then(
+      (result) => result.accepted,
+    );
   }
 
   async nativeHandoffWithReceipt(
@@ -1179,15 +1193,19 @@ export class CompanionCallDialogue {
     requestText?: string,
     delivery?: VoiceCallHandoffDelivery,
   ): Promise<VoiceNativeHandoffReceipt> {
-    const taskId = `voice-task:${this.input.callId}:${id}`;
-    const accepted = await this.nativeHandoff(id, supplement, requestText, delivery);
-    const receipt = this.handoffReceipts.get(taskId);
+    const { accepted, taskId } = await this.dispatchNativeHandoff(
+      id,
+      supplement,
+      requestText,
+      delivery,
+    );
+    const receipt = taskId ? this.handoffReceipts.get(taskId) : undefined;
     if (!receipt) {
-      return { accepted, ...(accepted ? { taskId } : {}) };
+      return { accepted, ...(accepted && taskId ? { taskId } : {}) };
     }
     return {
       accepted,
-      ...(accepted ? { taskId } : {}),
+      ...(accepted && taskId ? { taskId } : {}),
       ...(receipt.delivery ? { delivery: receipt.delivery } : {}),
       ...(receipt.queuedMessageId ? { queuedMessageId: receipt.queuedMessageId } : {}),
       ...(receipt.queuePosition !== undefined ? { queuePosition: receipt.queuePosition } : {}),

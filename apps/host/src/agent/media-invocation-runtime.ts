@@ -14,7 +14,9 @@ import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore
 import { downloadMediaResultWith, MediaDownloadError } from '../../../desktop/src/main/cindy-media/mediaDownloadCore.js';
 import { createVideoTaskContent } from '../../../desktop/src/main/cindy-media/videoTaskContentCore.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { createReservedMediaResolver, RESERVED_VIDEO_MIME_BY_EXT, reservedVideoHosts } from '../../../desktop/src/main/reservedMediaUrlCore.js';
+import { getByokPricing } from '../../../desktop/src/main/model-access/byokPricing.js';
 import { resolveGatewayConnectionWith } from '../../../desktop/src/main/model-access/gatewayConnectionCore.js';
 import {
   configureMediaModelServerAccess,
@@ -26,6 +28,7 @@ import {
   MediaModelCatalogError,
 } from '../../../desktop/src/main/model-access/mediaModelsCore.js';
 import { ServerApiError, type ApiFetchOptions } from '../../../desktop/src/main/serverApiClient.js';
+import { captureByokMediaValueTurnWith, recordByokMediaValueWith, type ByokMediaValuePorts } from '../../../desktop/src/main/usage/byokMediaValueCore.js';
 import {
   prepareGatewayMediaBillingWith,
   type GatewayMediaBillingInput,
@@ -36,6 +39,7 @@ import { broadcastSessionSpend } from '../../../desktop/src/main/sessionSpendBro
 import { broadcastTurnCostPayload } from '../../../desktop/src/main/turnCostBroadcasterCore.js';
 import { rebroadcastTodaySpend } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { modelPricingKey } from '../../../desktop/src/shared/modelPriceQuote.js';
 import type { MoneyCurrency } from '../../../desktop/src/shared/regionalMoney.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import { hostOutbound } from '../outbound.mjs';
@@ -51,6 +55,7 @@ export interface HostMediaInvocationPorts {
   billingCurrency(): Promise<MoneyCurrency | null>;
   assertProfileWritable(): void;
   holdGeneration(): number;
+  enqueueSessionWrite<T>(sessionId: string, label: string, write: () => Promise<T> | T): Promise<T>;
 }
 
 export function captureHostMediaWriter(holdGeneration: () => number, assertWritable?: () => void): () => void {
@@ -69,14 +74,26 @@ export function captureHostMediaWriter(holdGeneration: () => number, assertWrita
   };
 }
 
-function unsupported(message: string): never {
-  throw Object.assign(new Error(message), { code: 'UNSUPPORTED_CAPABILITY' });
+function createHostByokMediaValue(ports: HostMediaInvocationPorts): MediaInvocationRuntime['byokMediaValue'] {
+  const value = (taskId: string): ByokMediaValuePorts => ({
+    enqueueDurableWrite: (label, write) => {
+      const assertWriter = captureHostMediaWriter(() => ports.holdGeneration(), () => ports.assertProfileWritable());
+      return ports.enqueueSessionWrite(taskId, label, () => {
+        assertWriter();
+        return write();
+      });
+    },
+    captureMediaUserTurn: (db, sessionId) => captureMediaUserTurn(db, sessionId),
+    broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
+    priceQuote: (providerId, modelId) => getByokPricing()[providerId]?.[modelPricingKey(modelId)],
+    providerName: providerId => getActiveCatalog().providers.find(provider => provider.id === providerId)?.name,
+    refreshUserTurnCost: (db, sessionId, clientId, preSend) => refreshMediaUserTurnCost(db, sessionId, clientId, preSend),
+  });
+  return {
+    captureTurn: (db, sessionId) => captureByokMediaValueTurnWith(value(sessionId), db, sessionId),
+    record: input => recordByokMediaValueWith(value(input.target.sessionId), input),
+  };
 }
-
-const HOST_BYOK_MEDIA_VALUE_UNPRICED: MediaInvocationRuntime['byokMediaValue'] = {
-  captureTurn: async () => null,
-  record: async () => {},
-};
 
 type HostMediaBilling = (input: GatewayMediaBillingInput, assertWritable?: () => void) => Promise<GatewayMediaBillingRecorder>;
 
@@ -153,7 +170,7 @@ export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPort
       MediaModelCatalogError,
     },
     blobStore: hostBlobStore,
-    imageCache: { resolveSafe: () => unsupported('Host image generation does not read cached local images') },
+    imageCache: localImageCache,
     videoCache: { resolveSafe: createReservedMediaResolver('xdt-video', videoHosts, RESERVED_VIDEO_MIME_BY_EXT) },
     localPathAccess: {
       authorize: (input, db) => authorizeLocalMediaPath(input, db),
@@ -175,7 +192,7 @@ export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPort
     downloadMediaResult: input => downloadMediaResultWith(hostOutbound.guardedOutboundFetch, input),
     videoTaskContent: createVideoTaskContent((url, init) => hostOutbound.outboundFetch(url, init)),
     prepareGatewayMediaBilling: input => billing(input),
-    byokMediaValue: HOST_BYOK_MEDIA_VALUE_UNPRICED,
+    byokMediaValue: createHostByokMediaValue(ports),
   });
   return createHostImageMediaGate({
     invoke: (request: CindyMediaToolRequest, context) => callCindyMedia(request, context),
