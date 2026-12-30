@@ -1,5 +1,6 @@
 import { isByokProviderId, type MediaCapability } from '@cindy/model-providers';
 import type { CindyMediaToolRequest } from 'cindy-tools';
+import type { ResolveLocalMediaPathOptions } from '../../../../desktop/src/main/cindy-media/invocationServiceCore.js';
 import { MediaDownloadError, type MediaDownloadContext } from '../../../../desktop/src/main/cindy-media/mediaDownloadCore.js';
 import { resolveProviderMediaModel } from '../../../../desktop/src/main/cindy-media/providerMediaRuntime.js';
 import type { MediaInvocationBinding } from '../../../../desktop/src/shared/mediaInvocation.js';
@@ -9,6 +10,7 @@ export type HostEnterpriseMediaInvoke = (
   request: CindyMediaToolRequest,
   context: MediaDownloadContext,
   sessionId?: string,
+  resolveOptions?: ResolveLocalMediaPathOptions,
 ) => Promise<Record<string, unknown>>;
 
 export interface HostEnterpriseMediaGatePorts {
@@ -61,6 +63,9 @@ export function createHostEnterpriseMediaGate(ports: HostEnterpriseMediaGatePort
     request: CindyMediaToolRequest,
     incoming?: MediaDownloadContext,
     sessionId?: string,
+    _observeResponse?: (response: unknown) => void,
+    _settlementObserver?: unknown,
+    resolveOptions?: ResolveLocalMediaPathOptions,
   ): Promise<Record<string, unknown>> {
     try {
       const context = bindContext(incoming);
@@ -92,9 +97,10 @@ export function createHostEnterpriseMediaGate(ports: HostEnterpriseMediaGatePort
         const unsupported = ports.unsupportedSource(binding.providerId);
         if (unsupported) return refuse('UNSUPPORTED_CAPABILITY', unsupported);
       }
-      const result = await ports.invoke(request, context, sessionId);
-      if (request.action !== 'list_models') return result;
+      const result = await ports.invoke(request, context, sessionId, resolveOptions);
+      if (request.action !== 'list_models' && request.action !== 'resolve_local_path') return result;
       context.assertActive();
+      if (request.action === 'resolve_local_path') return result;
       const note = ports.unsupportedNote(request.capability);
       return note ? { ...result, host_note: note } : result;
     } catch (error) {

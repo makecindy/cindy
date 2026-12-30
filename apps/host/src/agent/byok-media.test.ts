@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import type { AgentEvent, Session } from '@cindy/maker-core';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { callCindyMedia, readMediaInvocationBinding } from '../../../desktop/src/main/cindy-media/invocationServiceCore.js';
 import {
@@ -18,10 +19,13 @@ import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } 
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { clearModelVisibilityMirror, syncModelVisibilityMirrorForOwner } from '../../../desktop/src/main/maker-host/model-visibility-mirror.js';
+import { setSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import { buildByokPricing, setByokPricing } from '../../../desktop/src/main/model-access/byokPricing.js';
 import { resetExecutableMediaModelCache } from '../../../desktop/src/main/model-access/mediaModelsCore.js';
+import { installCompanyUsageCapture, installExecutionReporting, type CompanyModelTokens } from '../../../desktop/src/main/usage/companyTokenFacts.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { getSharp } from '../../../desktop/src/main/utils/lazySharp.js';
+import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
 import { createEventHub } from '../events.mjs';
 import { hostBlobStore } from '../media-store.js';
 import { createHostServerApi } from '../server-api.js';
@@ -32,6 +36,7 @@ import { createByokProjection } from './byok-projection.js';
 import { configureHostOwner } from './claude-auth.mjs';
 import { createInputQueue } from './input-queue.mjs';
 import { captureHostMediaWriter, installHostMediaInvocationRuntime } from './media-invocation-runtime.js';
+import { createHostUsageRecording } from './usage-recording.js';
 import { createHostEnterpriseMediaGate } from './wave4/hostEnterpriseMediaCore.js';
 
 const ownerId = 'fixture-enterprise-owner';
@@ -227,7 +232,8 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
   await start();
   cleanup.after(() => projection.setOwner(null, null, null, 0));
   const call = createHostEnterpriseMediaGate({
-    invoke: (request, context, sessionId) => callCindyMedia(request, context, sessionId),
+    invoke: (request, context, sessionId, resolveOptions) =>
+      callCindyMedia(request, context, sessionId, undefined, undefined, resolveOptions),
     readBinding: (id, context) => readMediaInvocationBinding(id, context),
     enterprise: hostEnterpriseMedia,
     unsupportedSource: () => null,
@@ -307,6 +313,66 @@ test('a Cindy model runs once through the tool, is recorded as spend, and cannot
   const [url] = result.xdt_image_urls as string[];
   assert.equal((await f.call({ action: 'resolve_local_path', url })).local_path, hostBlobStore.resolveSafe(url).absPath);
   assert.equal((await f.call({ action: 'resolve_local_path', url: '/etc/hosts' })).ok, false);
+  assert.equal((await f.call({ action: 'resolve_local_path', url: 'cindy-media://blobs/a.png' })).errorCode, 'MEDIA_REFERENCE_INVALID');
+});
+
+test('the Host agent media gate resolves account-owned managed attachments without enterprise catalog and enforces session, symlink, and ownership checks', async t => {
+  const f = await fixture(t);
+  const sessionId = 'beb118ea-ed99-4b76-b6c3-588374638885';
+  const deletedSessionId = '11111111-2222-4333-8444-555555555555';
+  f.opened.db
+    .prepare('INSERT INTO sessions (id, status, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .run(sessionId, 'active', 'desktop', 1, 1);
+  f.opened.db
+    .prepare('INSERT INTO sessions (id, status, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .run(deletedSessionId, 'deleted', 'desktop', 1, 1);
+
+  const sourceSvg = path.join(f.profileDir, 'source-logo.svg');
+  fs.writeFileSync(sourceSvg, '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  const cache = createImageCacheStore(() => f.profileDir);
+  const stored = await cache.copyFromPath({ sessionId, sourcePath: sourceSvg, originalName: 'Logo.svg' });
+  const deletedStored = await cache.copyFromPath({ sessionId: deletedSessionId, sourcePath: sourceSvg, originalName: 'Deleted.svg' });
+
+  f.removeSnapshot();
+  await f.projection.refreshMedia();
+  const listed = await f.call({ action: 'list_models' });
+  assert.deepEqual((listed.models as Array<{ provider_id: string }>).map(model => model.provider_id), ['xd'], JSON.stringify(listed));
+
+  const resolved = await f.call({ action: 'resolve_local_path', url: stored.url }, undefined, sessionId);
+  assert.equal(resolved.ok, true, JSON.stringify(resolved));
+  assert.equal(resolved.url, stored.url);
+  assert.equal(resolved.local_path, cache.resolveSafe(stored.url).absPath);
+  assert.equal(resolved.mime_type, 'image/svg+xml');
+
+  const crossSessionRestricted = await f.call(
+    { action: 'resolve_local_path', url: stored.url },
+    undefined,
+    'other-session',
+    undefined,
+    undefined,
+    { restrictedToSessionId: 'other-session' },
+  );
+  assert.equal(crossSessionRestricted.errorCode, 'MEDIA_FILE_NOT_FOUND');
+
+  assert.equal((await f.call({ action: 'resolve_local_path', url: deletedStored.url })).errorCode, 'MEDIA_FILE_NOT_FOUND');
+  assert.equal(
+    (await f.call({ action: 'resolve_local_path', url: 'xdt-image://unknown-account-session/logo.svg' })).errorCode,
+    'MEDIA_FILE_NOT_FOUND',
+  );
+  assert.equal(
+    (await f.call({ action: 'resolve_local_path', url: `${stored.url}.xdt-meta.json` })).errorCode,
+    'MEDIA_REFERENCE_INVALID',
+  );
+
+  if (process.platform !== 'win32') {
+    const symlinkName = 'linked-logo.svg';
+    const symlinkPath = path.join(cache.getSessionDir(sessionId), symlinkName);
+    fs.symlinkSync(sourceSvg, symlinkPath);
+    assert.equal(
+      (await f.call({ action: 'resolve_local_path', url: `xdt-image://${sessionId}/${symlinkName}` })).errorCode,
+      'MEDIA_FILE_NOT_FOUND',
+    );
+  }
 });
 
 test('disabled models and a missing snapshot remove enterprise media, and a rejected key reads the snapshot again', async t => {
@@ -513,6 +579,54 @@ test('two images that finish together in one round both keep their cost', { time
   await f.stored(2);
   pause.release.open();
   assert.deepEqual((await results).map(result => result.status), ['complete', 'complete']);
+  assert.deepEqual(f.values().keys.sort(), [first, second].sort());
+  assert.deepEqual(f.values().amounts.map(amount => amount.toFixed(4)), ['0.2600']);
+});
+
+test('a round with two enterprise images reports its company usage once and keeps both costs', { timeout: 60_000 }, async t => {
+  const f = await pricedRound(t);
+  const model = 'claude-sonnet-4-6';
+  const reports: CompanyModelTokens[][] = [];
+  installCompanyUsageCapture(() => samples => { reports.push([...samples]); });
+  installExecutionReporting({ direct: id => id === 'anthropic', available: () => true, challenge: () => null,
+    issue: async () => null, redeem: async () => undefined });
+  setSessionProvider('task', 'anthropic');
+  const usage = createHostUsageRecording({
+    pricing: { getGatewayModelPricing: async () => null, getGatewayModelPricingForModel: async () => null, getGatewayAccountCurrency: async () => 'CNY' },
+    isOpenAiSubscriptionProviderId: () => false, readGatewayKey: () => null, codexProxyAuthInjection: () => 'env-key', isProfileHeld: () => false,
+  });
+  t.after(() => {
+    usage.close();
+    installExecutionReporting(undefined);
+    installCompanyUsageCapture(() => undefined);
+    setSessionProvider('task', null);
+  });
+  f.opened.db.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('reply', 'reply', 'task', 'assistant', 'done', 3)").run();
+  const session = { id: 'task', agentKind: 'claude-code', model, remoteHostId: null, agentDeviceId: null, getTurnGeneration: () => 1 } as unknown as Session;
+  const event = (type: string, data: unknown) => ({ type, source: 'claude-code', sessionTurnGeneration: 1, data }) as unknown as AgentEvent;
+  usage.noteRunningStatus(session, event('status', { isRunning: true }));
+
+  const [first, second] = [await f.prepare(), await f.prepare()];
+  const pause = f.pauseValueWrite();
+  const submitted = f.releasedOnExit();
+  f.state.onEnterprisePost = () => {
+    if (f.state.enterprisePosts.length === 2) submitted.open();
+    return submitted.opened;
+  };
+  const results = Promise.all([first, second].map(f.request));
+  await pause.reached.opened;
+  await f.stored(2);
+  usage.record(session, event('done', {
+    total_cost_usd: 0, modelUsageCumulativeStartsAtZero: true,
+    modelUsage: { [model]: { inputTokens: 120, outputTokens: 30, cacheReadInputTokens: 10, cacheCreationInputTokens: 5, costUSD: 0 } },
+  }), 'reply', { enqueueDurableWrite: (label, write) => f.queue.imBehindDurableWrites('task', label, write) }, getCurrentDbClientSnapshot());
+  await t.waitFor(() => assert.equal(reports.length, 1), { timeout: 15_000 });
+  pause.release.open();
+  assert.deepEqual((await results).map(result => result.status), ['complete', 'complete']);
+  await usage.drain();
+  assert.equal((await f.request(first)).status, 'complete');
+  assert.deepEqual(reports, [[{ model, input: 120, output: 30, cacheRead: 10, cacheWrite: 5 }]]);
+  assert.equal(f.state.enterprisePosts.length, 2);
   assert.deepEqual(f.values().keys.sort(), [first, second].sort());
   assert.deepEqual(f.values().amounts.map(amount => amount.toFixed(4)), ['0.2600']);
 });

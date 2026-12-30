@@ -288,7 +288,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
   const captureMediaWriter = (assertMediaWritable?: () => void) =>
     captureHostMediaWriter(() => options.profileHoldGeneration?.() ?? 0, assertMediaWritable);
   const enterpriseMedia = createHostEnterpriseMediaGate({
-    invoke: (request, context, sessionId) => callCindyMedia(request, context, sessionId),
+    invoke: (request, context, sessionId, resolveOptions) =>
+      callCindyMedia(request, context, sessionId, undefined, undefined, resolveOptions),
     readBinding: (invocationId, context) => readMediaInvocationBinding(invocationId, context),
     enterprise: hostEnterpriseMedia,
     unsupportedSource: unsupportedHostMediaSource,
