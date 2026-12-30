@@ -91,6 +91,7 @@ export function hostRuntimeLayout() {
     openclawCronWorker: release ? path.join(root, 'bin', 'openclaw-cron-worker.mjs')
       : path.join(desktop, 'src', 'main', 'bot-import', 'openclawCronWorker.ts'),
     libraryWorker: release ? path.join(root, 'bin', 'library-worker.mjs') : null,
+    machineIdResources: release ? resource() : path.join(desktop, 'resources'),
     dbSlimmingWorker: release ? path.join(root, 'bin', 'db-slimming-worker.mjs')
       : path.join(root, 'apps', 'host', 'src', 'agent', 'wave4', 'databaseSlimmingWorkerEntry.ts'),
     directoryPinBinary: release ? resource('tools', 'windows-directory-pin', 'directory_pin.node')

@@ -23,7 +23,7 @@ const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_NODE_WORKERS, HO
 
 const { asciiHostEntry, hostAsciiOptions } = tsxRequire('./host-package-ascii.ts', import.meta.url);
 const { buildReviewPdfEntries } = await tsImport('./host-package-pdf.ts', import.meta.url);
-const { stageWindowsAtomicRenameHelper } = await tsImport('./host-package-ci.ts', import.meta.url);
+const { stageWindowsNativeHelper } = await tsImport('./host-package-ci.ts', import.meta.url);
 const { stageHostTreeObserver } = await tsImport('./host-package-tree-observer.ts', import.meta.url);
 const { pruneHostPackagedRuntime, shouldSkipHostRuntimeDependency } = await tsImport('./host-package-prune.ts', import.meta.url);
 
@@ -236,16 +236,17 @@ try {
   if (process.platform === 'win32') {
     const { buildWindowsDirectoryPin } = createRequire(import.meta.url)(path.join(desktop, 'native/windows-directory-pin/build.cjs'));
     buildWindowsDirectoryPin(path.join(resources, 'tools/windows-directory-pin/directory_pin.node'));
-    const helperRoot = path.join(resources, 'tools', 'windows-atomic-rename');
-    const cacheDir = process.env.CINDY_HOST_ATOMIC_RENAME_CACHE_DIR
-      ? path.resolve(process.env.CINDY_HOST_ATOMIC_RENAME_CACHE_DIR)
-      : path.join(host, 'node_modules', '.cache', 'windows-atomic-rename');
-    await stageWindowsAtomicRenameHelper({
-      source: path.join(desktop, 'native', 'windows-atomic-rename', 'main.rs'),
-      destination: path.join(helperRoot, 'cindy-windows-atomic-rename.exe'),
-      cacheDir,
-      arch: process.arch,
-    });
+    for (const name of ['windows-atomic-rename', 'windows-machine-id']) {
+      const cacheDir = name === 'windows-atomic-rename' && process.env.CINDY_HOST_ATOMIC_RENAME_CACHE_DIR
+        ? path.resolve(process.env.CINDY_HOST_ATOMIC_RENAME_CACHE_DIR)
+        : path.join(host, 'node_modules', '.cache', name);
+      await stageWindowsNativeHelper(name, {
+        source: path.join(desktop, 'native', name, 'main.rs'),
+        destination: path.join(resources, 'tools', name, `cindy-${name}.exe`),
+        cacheDir,
+        arch: process.arch,
+      });
+    }
   }
   const preserveBundles = process.platform === 'darwin' && process.env.CINDY_HOST_MAC_BUNDLE_LINKS === '1';
   const runtimeCopy = { recursive: true, dereference: !preserveBundles, verbatimSymlinks: preserveBundles };
