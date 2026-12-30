@@ -520,9 +520,12 @@ function isSendCodeHelper(control: ScreenControl): boolean {
     (SEND_CODE_HELPER_LABEL.test(control.label) || control.label === '发送');
 }
 
+function areaOf(control: ScreenControl, controlAreas?: ReadonlyMap<string, string>): string {
+  return controlAreas?.size ? (controlAreas.get(control.id) ?? '') : '';
+}
+
 function sameWebArea(a: ScreenControl, b: ScreenControl, controlAreas?: ReadonlyMap<string, string>): boolean {
-  if (!controlAreas?.size) return true;
-  return controlAreas.get(a.id) === controlAreas.get(b.id);
+  return areaOf(a, controlAreas) === areaOf(b, controlAreas);
 }
 
 function formContext(
@@ -557,9 +560,10 @@ function isInlineOtpSend(
     const candidate = controls[i];
     if (isOwnerField(candidate)) {
       if (!sameWebArea(candidate, button, controlAreas)) return false;
-      return hasOtp
-        ? candidate.contentType === 'password' && !isOtpCodeField(candidate, hasContact, otpFieldIds)
-        : isOtpCodeField(candidate, true, otpFieldIds);
+      if (hasOtp) return candidate.contentType === 'password' && !isOtpCodeField(candidate, hasContact, otpFieldIds);
+      if (isOtpCodeField(candidate, true, otpFieldIds)) return true;
+      if (candidate.contentType === 'password') continue;
+      return false;
     }
     if (isFormEndAction(candidate)) return false;
   }
@@ -577,53 +581,62 @@ function primaryActionIndex(
   const nextField = lastField < 0 ? -1 : controls.findIndex((control, i) =>
     i > lastField && isOwnerField(control));
   const end = nextField < 0 ? controls.length : nextField;
-  const formFields: Array<Extract<InputHandoffControl, { kind: 'text' }>> = [];
-  let sawPostOtpSubmit = false;
+  const areaForms = new Map<string, { fields: Array<Extract<InputHandoffControl, { kind: 'text' }>>; sawPostOtpSubmit: boolean }>();
+  const formOf = (control: ScreenControl) => {
+    const area = areaOf(control, controlAreas);
+    let form = areaForms.get(area);
+    if (!form) {
+      form = { fields: [], sawPostOtpSubmit: false };
+      areaForms.set(area, form);
+    }
+    return form;
+  };
   for (let i = 0; i <= lastField; i++) {
     const control = controls[i];
+    const form = formOf(control);
     if (isOwnerField(control) && !away.has(control.id)) {
-      if (sawPostOtpSubmit && isContactField(control)) {
-        formFields.length = 0;
-        sawPostOtpSubmit = false;
+      if (form.sawPostOtpSubmit && isContactField(control)) {
+        form.fields.length = 0;
+        form.sawPostOtpSubmit = false;
       }
-      formFields.push(control);
-    } else if (isFormEndAction(control) && !isInlineOtpSend(controls, i, formFields, otpFieldIds, controlAreas)) {
-      formFields.length = 0;
-      sawPostOtpSubmit = false;
+      form.fields.push(control);
+    } else if (isFormEndAction(control) && !isInlineOtpSend(controls, i, form.fields, otpFieldIds, controlAreas)) {
+      form.fields.length = 0;
+      form.sawPostOtpSubmit = false;
     } else if (
       isSubmitAction(control) && !isSendCodeHelper(control) && !isBareSendAction(control) &&
-      formContext(formFields, control, otpFieldIds, controlAreas).hasCodeField
+      formContext(form.fields, undefined, otpFieldIds).hasCodeField
     ) {
-      sawPostOtpSubmit = true;
+      form.sawPostOtpSubmit = true;
     }
   }
-  const { hasCodeField } = formContext(
-    formFields,
-    lastField >= 0 ? controls[lastField] : undefined,
-    otpFieldIds,
-    controlAreas,
-  );
+  const areaHasCode = (control: ScreenControl) => {
+    const fields = areaForms.get(areaOf(control, controlAreas))?.fields;
+    return !!fields?.length && formContext(fields, undefined, otpFieldIds).hasCodeField;
+  };
+  const lastAreaHasCode = lastField >= 0 && areaHasCode(controls[lastField]);
+  const hasCodeFor = (control: ScreenControl) => lastAreaHasCode || areaHasCode(control);
   if (lastField >= 0) {
     const exact = controls.findIndex((control, i) =>
-      i > lastField && i < end && isExactFormEndAction(control) && (!hasCodeField || !isBareSendAction(control)));
+      i > lastField && i < end && isExactFormEndAction(control) && (!hasCodeFor(control) || !isBareSendAction(control)));
     if (exact >= 0) return exact;
     const submit = controls.findIndex((control, i) =>
-      i > lastField && i < end && isFormEndAction(control) && (!hasCodeField || !isBareSendAction(control)));
+      i > lastField && i < end && isFormEndAction(control) && (!hasCodeFor(control) || !isBareSendAction(control)));
     if (submit >= 0) return submit;
   }
   const lastInput = controls.reduce((last, control, i) =>
     i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
   const isCandidate = (control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> =>
-    isSubmitAction(control) && (!hasCodeField || (!isSendCodeHelper(control) && !isBareSendAction(control)));
+    isSubmitAction(control) && (!hasCodeFor(control) || (!isSendCodeHelper(control) && !isBareSendAction(control)));
   const exactNext = controls.findIndex((control, i) =>
     i > lastInput && i < end && isCandidate(control) &&
     PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
-    (hasCodeField || /[\u4e00-\u9fff]/.test(control.label)));
+    (lastAreaHasCode || /[\u4e00-\u9fff]/.test(control.label)));
   if (exactNext >= 0) return exactNext;
   const fallback = controls.findIndex((control, i) => i > lastInput && i < end && isCandidate(control));
-  if (fallback >= 0 || !hasCodeField) return fallback;
+  if (fallback >= 0) return fallback;
   return controls.findIndex((control, i) =>
-    i > lastField && i < end && isBareSendAction(control) && !isSendCodeHelper(control));
+    i > lastField && i < end && hasCodeFor(control) && isBareSendAction(control) && !isSendCodeHelper(control));
 }
 
 function fieldsOutOfView(
