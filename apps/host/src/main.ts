@@ -162,7 +162,7 @@ import {
   hasLocalModeTransition, isHostOwnerReady, isHostRuntimeLivenessOpen, LOCAL_PROFILE_DATA_OWNER_ID, persistHostSessionMode, readsLocalStartup,
   verifyPersistedCloudOwner,
 } from './auth/local-mode.ts';
-import { adoptHostLocalProfileForCloudOwner } from './auth/local-profile-adoption.ts';
+import { assembleHostGuestAdoption } from './assembly/guest-adoption.ts';
 import { createLocalModeCutover } from './agent/m8/localModeCutover.ts';
 import { createHostAdoptedDeviceIdentity } from './assembly/adopted-device-identity.js';
 import { createHostSharedGlobalSkills } from './agent/shared-global-skills.js';
@@ -428,6 +428,7 @@ import { listInstalledPlugins } from './plugins.mjs';
 import { createHostGhostManager } from './plugins-installed.ts';
 import { initializeHostPluginRemoteAuthorization } from './plugins/remote-authorization.js';
 import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
+import { createOfficialAuthorizationOpener } from './official-authorization.js';
 import { resolveHostOfficialAccount } from './official-account-identity.js';
 import { createPersistedInboxBinding, registerPersistedInboxBinding } from '../../desktop/src/main/hook-control/persistedInboxBinding.js';
 import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.js';
@@ -895,7 +896,7 @@ const pluginChromium = createHostChromiumRuntime(layout);
 let chromiumReadiness: HostChromiumReadiness | undefined;
 
 interface RuntimeState {
-  state: 'uninitialized' | 'ready' | 'error' | 'blocked';
+  state: 'uninitialized' | 'awaiting-guest-adoption' | 'ready' | 'error' | 'blocked';
   owner: string | null;
   storage: 'unopened' | 'ready' | 'error';
   agents?: string[];
@@ -1629,7 +1630,10 @@ function openHostOwnerDatabase(ownerId: string) {
     ...maintenanceSupervision.openDatabasePorts(ownerId),
   });
 }
-async function ensureRuntime(ownerId: string): Promise<void> {
+async function ensureRuntime(
+  ownerId: string,
+  options?: { readonly skipGuestAdoptionPrepare?: boolean; readonly startup?: boolean },
+): Promise<void> {
   if (activeOwner !== null) {
     if (activeOwner === ownerId) return;
     throw new Error('owner switch is not supported while the host is running');
@@ -1695,7 +1699,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     ? getActiveAppSession().mode === 'local'
     : !authClosed && account.authenticated && account.realm === realm && accountUser?.id === ownerId)
     && !isAppSessionBoundaryPending() && getActiveDataOwnerPushStamp().ownerGeneration === generation;
-  if (!localOwner) {
+  if (!localOwner && !options?.skipGuestAdoptionPrepare) {
     const assertAdoptionWritable = () => {
       if (shuttingDown || authClosed || isAppSessionBoundaryPending()) {
         throw new OwnerDatabaseError('DB_INIT_FAILED', 'host owner session changed during local profile adoption');
@@ -1713,20 +1717,22 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         }
       }
     };
-    const adoption = await adoptHostLocalProfileForCloudOwner({
-      userDataDir: dataDir,
-      ownerId,
-      assertWritable: assertAdoptionWritable,
-    });
-    if (adoption.status === 'failed') {
+    const prepared = await hostGuestAdoption.prepareCloudOwner(ownerId, assertAdoptionWritable, options);
+    if (prepared.kind === 'decision-required') {
+      runtimeLease = null;
+      lease.release();
+      runtime.state = 'awaiting-guest-adoption';
+      runtime.owner = ownerId;
+      runtime.storage = 'unopened';
+      runtime.unavailable = null;
+      return;
+    }
+    if (prepared.kind === 'failed') {
       hostLog.warn('local profile adoption failed; blocking cloud database open', {
         ownerId,
-        error: adoption.error,
+        error: prepared.message,
       });
-      throw new OwnerDatabaseError('DB_INIT_FAILED', `local profile database adoption failed: ${adoption.error}`);
-    }
-    if (adoption.status === 'adopted') {
-      hostLog.info('local profile database adopted for cloud owner', { ownerId });
+      throw new OwnerDatabaseError('DB_INIT_FAILED', prepared.message);
     }
   }
   const openDb = () => openHostOwnerDatabase(ownerId);
@@ -2994,6 +3000,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           ownerStamp: getActiveDataOwnerPushStamp(), payload: view,
         }),
         ...officialAccount,
+        openAuthorization: createOfficialAuthorizationOpener({
+          isCurrent: officialCurrent, hasDesktop: () => server.hasNativeClient(),
+          ownerStamp: getActiveDataOwnerPushStamp, publish: event => eventHub.publish(event),
+          hint: message => console.warn(message),
+        }),
+        getSlackUrl: () => readOfficialEndpoints().slackHookWsUrl ?? '',
+        getXUrl: () => readOfficialEndpoints().xHookWsUrl ?? '',
         getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
         getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
         getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',
@@ -5151,6 +5164,12 @@ const serverDeps = {
     : runtime.unavailable === HOST_PROFILE_IN_USE_BY_DESKTOP
       ? { reason: runtime.unavailable, message: profileInUseAtStartMessage() }
       : { reason: runtime.unavailable }),
+  ensureLocalDbReady: (
+    input: { readonly ownerId: string; readonly guestAdoption?: import('../../desktop/src/shared/guestAdoption.js').GuestAdoptionRequest },
+    onProgress?: (progress: import('./auth/hostGuestAdoptionCore.ts').HostGuestAdoptionProgressEvent) => void,
+  ) => hostGuestAdoption.ensureReadyForClient(input.ownerId, input.guestAdoption, onProgress),
+  onClientAttachment: (supportsGuestAdoption: boolean) => hostGuestAdoption.onClientAttachment(supportsGuestAdoption),
+  onNativeClientChanged: (connected: boolean) => hostGuestAdoption.onNativeClientChanged(connected),
   claimStop: (intent: HostStopIntent) => hostStop.claimStop(intent),
   subagentRuns: subagentReads,
   token: apiToken,
@@ -5907,11 +5926,48 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     runtime.state = 'uninitialized';
     runtime.storage = 'unopened';
     runtime.owner = null;
+    hostGuestAdoption.reset();
   }
   if (errors.length) throw new AggregateError(errors, 'Owner runtime cleanup failed');
 }
 let startup: Promise<void> = Promise.resolve();
 let startupSettled = false;
+
+const hostGuestAdoption = assembleHostGuestAdoption({
+  getUserDataDir: resolveHostDataDir, isUnattended: () => Boolean(unattended), server: () => server,
+  waitForStartup: () => startup, isShuttingDown: () => shuttingDown, isAuthClosed: () => authClosed,
+  setAuthClosed: (closed) => { authClosed = closed; }, isBoundaryPending: isAppSessionBoundaryPending,
+  isAuthenticated: () => account.authenticated, getAccountUserId: () => accountUser?.id ?? null,
+  getActiveOwner: () => activeOwner, runtime, isSessionStorageOpen: () => sessionStorage !== null,
+  isHeldForDesktop: () => inputQueue.isHeldForDesktop(), getProfileAdmission: () => profileOccupancy.admission,
+  getOwnerGeneration: () => getActiveDataOwnerPushStamp().ownerGeneration,
+  getHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  captureAuth: () => ({ user: accountUser, token: currentSessionToken, deviceId: currentDeviceId, realm: account.realm }),
+  restoreAuth: (saved) => {
+    accountUser = saved.user as typeof accountUser; currentSessionToken = saved.token;
+    currentDeviceId = saved.deviceId; account = { authenticated: true, realm: saved.realm }; authClosed = false;
+  },
+  ensureRuntimeForAdoption: (ownerId) => ensureRuntime(ownerId, { skipGuestAdoptionPrepare: true }),
+  startDeviceLink, attachRemoteDaemon: () => { void maybeAttachHostRemoteDaemon(); },
+  hasRemoteDaemon: () => Boolean(remoteDaemonBridge),
+  startRemoteWorkers: () => orca?.startRemoteWorkers() ?? Promise.resolve(),
+  scheduleAuthRefresh, startLinuxCloudGuestCommands: startCloudGuestCommands,
+  stopCloudGuestCommands: () => cloudGuestCommands.stop(), endAuthRefreshes,
+  retireRemoteDaemon: () => retireRemoteDaemon('account-switch'),
+  signOutSshAccess: () => deviceLink?.sshAccessSignedOut() ?? Promise.resolve(),
+  cleanupPendingConfirmations: () => {
+    fileConfirmation.cleanupAll('session_closed');
+    plugins?.authorization.bridge.cleanupAll('session_closed');
+  },
+  waitAuthRefreshFlight: () => authRefreshFlight ?? Promise.resolve(),
+  recoverSkills: () => {
+    hostLearn.recover();
+    recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
+    recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
+  },
+  beginHandoff: beginHostOwnerHandoff, runBoundary: steps => runOwnerBoundary(ownerBoundary, steps),
+  disposeRuntime: disposeOwnerRuntime, prepareDefaultBot: () => { void botDirectory.prepareDefault(); }, log: hostLog,
+});
 
 const createHostAuthClient = (realm: 'cn' | 'global') => {
   const endpoints = readAuthEndpoints(realm);
@@ -5957,13 +6013,14 @@ const accountSwitcher = createHostAccountSwitcher({
   isProfileHeld: checkHostProfileHeldForAuth,
   isLogoutInFlight: () => logoutInFlight || !!deletionFlight?.busy,
   isLoginCommitSealed: () => loginFlow.isCommitSealed(),
-  hasActiveRuntime: () => activeOwner !== null,
+  hasActiveRuntime: () => activeOwner !== null || runtime.state === 'awaiting-guest-adoption',
   hasRunningTurns: () => inputQueue.hasRunningTurns(),
-  getCurrentAccount: () => (
-    activeOwner && (account.realm === 'cn' || account.realm === 'global')
-      ? { ownerId: activeOwner, realm: account.realm }
-      : null
-  ),
+  getCurrentAccount: () => {
+    const owner = activeOwner ?? (runtime.state === 'awaiting-guest-adoption' ? runtime.owner : null);
+    return owner && (account.realm === 'cn' || account.realm === 'global')
+      ? { ownerId: owner, realm: account.realm }
+      : null;
+  },
   readProjectionBoundaryState: () => {
     configureUserDataDir(resolveHostDataDir());
     return readGhostSkillProjectionBoundaryState();
@@ -6038,6 +6095,7 @@ const accountSwitcher = createHostAccountSwitcher({
     const user = { ...mapMembershipToAuthUser(pair.membership), orgSlug: decodeAccessTokenOrgSlug(pair.accessToken) };
     adoptAuthenticatedAccount(user, hostProfile.dispatchProjection(), realm, 'session');
     await ensureRuntime(ownerId);
+    if (runtime.state !== 'ready') return;
     startDeviceLink();
     void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
@@ -6051,6 +6109,7 @@ const accountSwitcher = createHostAccountSwitcher({
     authClosed = false;
     account = { authenticated: false, realm };
     await ensureRuntime(ownerId);
+    if (runtime.state !== 'ready') return;
     startDeviceLink();
     void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
@@ -7082,7 +7141,7 @@ function startDeviceLink(): void {
   });
   const refreshCompanionAndDirectory = (authChanged?: boolean) => {
     companionAssembly?.refresh(authChanged);
-    void botDirectory.prepareDefault();
+    if (!hostGuestAdoption.shouldDeferDefaultBot(activeOwner)) void botDirectory.prepareDefault();
   };
   refreshCompanionRuntime = authChanged => {
     refreshCompanionAndDirectory(authChanged);
@@ -7527,8 +7586,8 @@ server.listen(PORT, '127.0.0.1', async () => {
     if (resolved.mode === 'session' && !adoptAccountRead(resolved.user, resolved.realm)) {
       throw new Error('Unable to adopt the signed-in Host account');
     }
-    await ensureRuntime(owner);
-    if (resolved.mode === 'local') return;
+    await ensureRuntime(owner, { startup: true });
+    if (resolved.mode === 'local' || runtime.state !== 'ready') return;
     startDeviceLink();
     void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
@@ -7582,6 +7641,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
     identityReady: hostDeviceIdentity.isRemoteIdentityReady(), boundaryPending: isAppSessionBoundaryPending(),
     ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
   shuttingDown = true;
+  hostGuestAdoption.dispose();
   hostCompanyTokenReporting.dispose();
   cloudGuestCommands.stop();
   linuxInstallWatch?.dispose();

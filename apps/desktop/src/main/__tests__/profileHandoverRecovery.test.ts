@@ -75,6 +75,11 @@ it.each(['darwin', 'win32'] as const)('shows the recovery dialog immediately on 
   await shown;
 });
 
+it('asks for a restart in other words once this computer has switched', () => {
+  expect(recoveryMessage(recoveryFailure('REBOOT'), key => key, true)).toBe(expected('HOST_RESTART_REQUIRED', 'REBOOT'));
+  expect(recoveryMessage(recoveryFailure('OFFLINE'), key => key, true)).toBe(expected('HOST_OFFLINE', 'OFFLINE'));
+});
+
 it('distinguishes an active writer from an unverifiable handover without printing diagnostic input', () => {
   const error = new AdmissionError('WRITER_STILL_RUNNING');
   error.message = profile + '/token=private';

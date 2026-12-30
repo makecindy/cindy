@@ -70,7 +70,8 @@
     "SERVICE_CONNECTED": "Terhubung ke layanan Cindy di komputer ini",
     "SERVICE_HISTORY": "Desktop dan perangkat jarak jauh kini berbagi tugas yang sama. Tugas latar belakang terus berjalan saat aplikasi desktop ditutup. Riwayat lama disimpan terpisah. Untuk melihatnya, nonaktifkan layanan saat boot dan buka kembali Cindy.",
     "SERVICE_UPDATE": "Build desktop dan layanan latar belakang berbeda. Instal build yang sama untuk wilayah yang sama, lalu buka kembali Cindy.",
-    "WRITER_RESTART_REQUIRED": "Serah terima telah dicatat. Mulai ulang komputer sekali, lalu jalankan layanan latar belakang Cindy. Jika sudah memulai ulang, kirim kode di bawah ke tim dukungan.",
+    "WRITER_RESTART_REQUIRED": "Peralihan sudah dimulai. Mulai ulang komputer ini satu kali, lalu buka Cindy terlebih dahulu. Pembukaan pertama bisa memakan waktu satu atau dua menit tanpa menampilkan jendela, jadi jangan membuka Cindy berulang kali. Jika sudah memulai ulang, kirim kode di bawah ke tim dukungan dan jangan memulai ulang lagi.",
+    "HOST_RESTART_REQUIRED": "Layanan latar belakang Cindy tidak dapat dimulai dan komputer perlu dimulai ulang satu kali. Setelah itu, buka Cindy lagi. Jika sudah memulai ulang, kirim kode di bawah ke tim dukungan dan jangan memulai ulang lagi.",
     "WRITER_UPGRADE_REQUIRED": "Perbarui Cindy, lalu buka kembali untuk menggunakan profil ini.",
     "HOST_PROFILE_ADOPTED": "Profil ini sekarang menggunakan layanan latar belakang Cindy. Tutup aplikasi lama dan buka klien Cindy yang sudah diperbarui.",
     "WRITER_STILL_RUNNING": "Versi lama atau proses Cindy lain masih menggunakan profil ini. Tutup sepenuhnya, termasuk dari baki sistem, lalu coba lagi.",
@@ -3224,6 +3225,7 @@
         "preview": "Coba sekarang",
         "previewStarting": "Membuka penutup layar. Setelah layar tertutup, tekan tombol apa saja untuk menguji penguncian.",
         "previewUnavailable": "Tidak dapat menampilkan penutup layar. Mulai ulang Cindy lalu coba lagi.",
+        "lockerUnavailable": "Penutup layar tidak tersedia di lingkungan ini karena tidak ditemukan pengunci layar yang dapat digunakan.",
         "delay": {
           "30": "30 detik",
           "60": "1 menit",
@@ -6012,6 +6014,16 @@
         "disabled": "LSP dinonaktifkan — berlaku di sesi Agent baru",
         "toggleFailed": "Gagal mengubah LSP"
       }
+    },
+    "hostSwitch": {
+      "title": "Beralih ke layanan latar belakang Cindy",
+      "description": "Tugas berjalan di layanan latar belakang dan tetap berlanjut setelah Anda keluar dari Cindy. Peralihan dimulai saat Cindy dibuka berikutnya. Setelah itu, Anda tidak bisa kembali ke versi lama.",
+      "confirmTitle": "Beralih ke layanan latar belakang Cindy?",
+      "confirmDescription": "Cindy dimulai ulang dan memulai peralihan, lalu meminta Anda memulai ulang komputer satu kali. Setelah itu, Anda tidak bisa kembali ke versi lama Cindy. Semua akun di komputer ini beralih bersamaan.",
+      "confirmAction": "Aktifkan dan mulai ulang Cindy",
+      "notStarted": "Peralihan tidak dapat dimulai terakhir kali, jadi pengaturan ini dinonaktifkan. Anda tetap dapat menggunakan Cindy seperti biasa atau mencoba lagi.",
+      "disabled": "Dinonaktifkan. Komputer ini tidak akan beralih",
+      "failed": "Pengaturan ini tidak dapat disimpan. Coba lagi"
     },
     "betaChannel": {
       "title": "Saluran Beta",

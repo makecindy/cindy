@@ -110,7 +110,7 @@ function setup(overrides = {}) {
     isHostRuntimeLivenessOpen,
     getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: null, generation: 0 }),
     inputQueue: { isHeldForDesktop: () => false, profileHoldGeneration: () => 0 },
-    adoptHostLocalProfileForCloudOwner: async () => ({ status: 'no-local-db' }),
+    hostGuestAdoption: { prepareCloudOwner: async () => ({ kind: 'proceed' }) },
     realpathSync: { native: (value) => value },
     acquireHostRuntimeLease: () => ({ held: true, release() {} }),
     profileOccupancy: { admission: null },

@@ -2,6 +2,7 @@ import { app, Notification, type BrowserWindow } from 'electron';
 
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { t } from '../i18n.desktop.js';
+import { installedHandoverSwitch } from '../hostHandoverSwitchCore.js';
 import { createLogger } from '../logger.js';
 import { confirmInWindow, isMainConfirmationHostReady, onMainConfirmationHostReady } from '../mainConfirmation.js';
 import { getDesktopNotificationsEnabled } from '../notificationService.js';
@@ -13,13 +14,14 @@ const log = createLogger('maker-ipc:v1-routine-handover');
 const NOTICE_TIMEOUT_MS = 24 * 60 * 60_000;
 
 export function createDesktopRoutineHandover(getMainWindow: () => BrowserWindow | null, busy: () => boolean) {
+  const withdrawn = () => installedHandoverSwitch()?.withdrawn() === true;
   return createRoutineHandoverGate({
-    handingOver: () => hasManagedRetirement() || (app.isPackaged && process.argv.includes('--handover-to-host')),
+    handingOver: () => (hasManagedRetirement() && !withdrawn()) || (app.isPackaged && process.argv.includes('--handover-to-host')),
     busy,
     ownerRoot: () => ownerScopedUserDataPath(),
     waiting: async () => buddiesWithUnconvertedRoutines(ownerScopedUserDataPath(), await localBuddies()),
     retire() {
-      if (app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && requestManagedRetirement(getActiveAppSession(),
+      if (!withdrawn() && app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && requestManagedRetirement(getActiveAppSession(),
         check => log.warn('handover postponed to the next start: the sign-in key could not be read', { check }))) app.quit();
     },
     show(names) {

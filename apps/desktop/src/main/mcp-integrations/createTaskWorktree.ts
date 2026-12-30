@@ -1,9 +1,11 @@
+import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import { sessions } from '../localDb/schema.js';
 import { broadcastWorktreeChanged, recycleSessionWorktreeForStatusChange } from '../localDb/ipc/sessions.js';
 import {
   prepareTaskWorktree,
+  resolveHandoffBaseRepo,
   sameTaskWorktreeRequest,
   taskWorktreeRequestFingerprint,
   type TaskWorktreeRequestFingerprint,
@@ -15,6 +17,7 @@ import { withLocalProjectContext } from './createProject.js';
 
 type CreateTaskWorktree = NonNullable<XdtHelperMcpDeps['createTaskWorktree']>;
 type CreateTaskWorktreeResult = Awaited<ReturnType<CreateTaskWorktree>>;
+type CreatedWorktree = Omit<Extract<CreateTaskWorktreeResult, { ok: true }>, 'ok'>;
 
 export function createTaskWorktreeHost(): CreateTaskWorktree {
   const inFlight = new Map<string, { request: TaskWorktreeRequestFingerprint; run: Promise<CreateTaskWorktreeResult> }>();
@@ -32,17 +35,35 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
     const request = taskWorktreeRequestFingerprint({ repoDir, baseRef, sparseProfile });
     const pending = inFlight.get(callerSessionId);
     if (pending) {
-      if (!sameTaskWorktreeRequest(pending.request, request)) {
-        return Promise.resolve({
-          ok: false,
-          errorCode: 'WORKTREE_UNAVAILABLE',
-          message: 'Another worktree request is in progress with a different repository, base_ref, or sparse_profile.',
-        });
-      }
-      return pending.run;
+      if (sameTaskWorktreeRequest(pending.request, request)) return pending.run;
+      const conflict = {
+        ok: false as const,
+        errorCode: 'WORKTREE_UNAVAILABLE',
+        message: 'Another worktree request is in progress with a different repository, base_ref, or sparse_profile.',
+      };
+      if (
+        pending.request.baseRef !== request.baseRef ||
+        pending.request.sparseProfile !== undefined ||
+        request.sparseProfile !== undefined ||
+        (pending.request.repoDir !== undefined && request.repoDir !== undefined)
+      ) return Promise.resolve(conflict);
+      return withLocalProjectContext<CreatedWorktree>(callerSessionId, async ({ client, assertCurrent }) => {
+        const directory = repoDir ?? (await client.drizzle
+          .select({ workingDir: sessions.workingDir })
+          .from(sessions)
+          .where(eq(sessions.id, callerSessionId))
+          .limit(1))[0]?.workingDir;
+        assertCurrent();
+        if (!directory || !path.isAbsolute(directory)) return conflict;
+        const target = await resolveHandoffBaseRepo(worktree, undefined, directory);
+        assertCurrent();
+        if (!target.baseRepo) return conflict;
+        const result = await pending.run;
+        return result.ok && path.relative(target.baseRepo, result.baseRepo) === '' ? result : conflict;
+      });
     }
     let entry: { request: TaskWorktreeRequestFingerprint; run: Promise<CreateTaskWorktreeResult> };
-    const run = withLocalProjectContext<Omit<Extract<CreateTaskWorktreeResult, { ok: true }>, 'ok'>>(
+    const run = withLocalProjectContext<CreatedWorktree>(
       callerSessionId,
       async ({ client, assertCurrent }) => {
         const [caller] = await client.drizzle
