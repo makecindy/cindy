@@ -57,7 +57,7 @@ import {
   clearAllPeerUpstreamDisconnected,
   clearPeerUpstreamDisconnected,
   isPeerUpstreamDisconnected,
-  isPeerUpstreamDisconnectedError,
+  isPeerSteadilyUnavailableError,
   isPeerUpgradingError,
   isPermanentRemoteRejection,
   isRemoteSessionSyncPaused,
@@ -717,6 +717,7 @@ export function useDeviceLinkRemoteProjects(
       })();
       return read.promise;
     };
+    const onlineAnnouncements = new Map<string, number>();
     const runSubscribeAndBootstrap = async (
       deviceId: string,
       name: string,
@@ -751,10 +752,12 @@ export function useDeviceLinkRemoteProjects(
         return false;
       };
       const controlEpoch = control.epoch(deviceId);
+      let retriedAfterAnnouncement = false;
       const maxSubscribeAttempts = subscribed ? 0
         : mode === 'full' && !isPeerUpstreamDisconnected(deviceId) ? 2 : 1;
       for (let subscribeAttempt = 0; subscribeAttempt < maxSubscribeAttempts; subscribeAttempt++) {
         const upstreamFence = capturePeerUpstreamAttempt(deviceId);
+        const announcement = onlineAnnouncements.get(deviceId);
         try {
           await window.electronAPI.deviceLink.subscribe(deviceId, ['sessions']);
           if (canBootstrap(deviceId, lifecycleEpoch)) {
@@ -783,7 +786,12 @@ export function useDeviceLinkRemoteProjects(
             }
             return;
           }
-          if (isPeerUpstreamDisconnectedError(err)) {
+          if (isPeerSteadilyUnavailableError(deviceId, err)) {
+            if (!retriedAfterAnnouncement && onlineAnnouncements.get(deviceId) !== announcement) {
+              retriedAfterAnnouncement = true;
+              subscribeAttempt -= 1;
+              continue;
+            }
             if (recordPeerUpstreamDisconnected(deviceId, err, upstreamFence)) {
               sessionsSubscribeRetry.add(deviceId);
               if (mode === 'full') remoteProjectsStore.markBootstrapFailed(deviceId);
@@ -1511,6 +1519,7 @@ export function useDeviceLinkRemoteProjects(
     });
 
     const offPresence = window.electronAPI.deviceLink.onPresenceChanged((snap) => {
+      if (snap.online) onlineAnnouncements.set(snap.deviceId, (onlineAnnouncements.get(snap.deviceId) ?? 0) + 1);
       applyDevice({
         deviceId: snap.deviceId,
         name: snap.deviceName,
@@ -1522,6 +1531,10 @@ export function useDeviceLinkRemoteProjects(
         remoteDesktopEnabled: snap.remoteDesktopEnabled,
         appVersion: snap.appVersion,
       });
+      if (snap.online && eligible.has(snap.deviceId) && isDeviceConnected(snap.deviceId)
+        && isPeerUpstreamDisconnected(snap.deviceId) && !bootstrapTasks.has(snap.deviceId)) {
+        periodicReconcile.wakeDevice(snap.deviceId);
+      }
     });
 
     const offControlledCatalogWatcher = registerControlledCatalogPushWatcher();

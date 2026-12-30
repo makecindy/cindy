@@ -1,3 +1,4 @@
+import { isScopedPeer } from '@cindy/device-link';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -21,6 +22,8 @@ const STEADY_PEER_UPSTREAM_UNAVAILABLE_MARKERS = [
   'CINDY_UPSTREAM_DISCONNECTED',
   'REMOTE_DAEMON_STOPPED',
 ] as const;
+
+const PEER_LISTED_ONLINE_NOT_REACHED_MARKER = 'peer is listed online but could not be reached yet';
 
 const PEER_UPGRADING_MARKERS = [
   'CINDY_APP_UPGRADING',
@@ -71,6 +74,11 @@ export function isPeerUpstreamDisconnectedError(error: unknown): boolean {
   return STEADY_PEER_UPSTREAM_UNAVAILABLE_MARKERS.some((marker) => text.includes(marker));
 }
 
+export function isPeerSteadilyUnavailableError(deviceId: string, error: unknown): boolean {
+  return isPeerUpstreamDisconnectedError(error)
+    || (!isScopedPeer(deviceId) && errorCodeAndMessage(error).includes(PEER_LISTED_ONLINE_NOT_REACHED_MARKER));
+}
+
 export function isPeerUpgradingError(error: unknown): boolean {
   const text = errorCodeAndMessage(error);
   if (NON_UPSTREAM_DISCONNECT_MARKERS.some((marker) => text.includes(marker))) return false;
@@ -96,7 +104,7 @@ export function recordPeerUpstreamDisconnected(
   options?: { includeUpgrading?: boolean },
 ): boolean {
   const matches =
-    isPeerUpstreamDisconnectedError(error)
+    isPeerSteadilyUnavailableError(deviceId, error)
     || (options?.includeUpgrading === true && isPeerUpgradingError(error));
   if (!matches) return false;
   if (!isDataOwnerGenerationCurrent(fence.owner)) return false;

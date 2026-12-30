@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 
 vi.mock('@/lib/logger', () => ({
@@ -1816,5 +1817,30 @@ describe('steady peer upstream disconnect stops inner burst retries', () => {
       refreshRemoteDeviceSessions(device, 'Mac B', { scope: 'schedule', maxAttempts: 1, sleep }),
     ).resolves.toBe('gave-up');
     expect(isPeerUpstreamDisconnected(device)).toBe(false);
+  });
+});
+
+describe('peer listed online but not reachable', () => {
+  const NOT_REACHED =
+    "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_NOT_CONNECTED] peer is listed online but could not be reached yet";
+
+  it.each(['sessions', 'schedule'] as const)('reads %s once and leaves the next try to the recovery loop', async (scope) => {
+    const device = did();
+    const sleep = vi.fn(noSleep);
+    invoke.mockRejectedValue(new Error(NOT_REACHED));
+
+    expect(isTransientRemoteError(NOT_REACHED)).toBe(true);
+    await expect(refreshRemoteDeviceSessions(device, 'Mac B', { scope, sleep })).resolves.toBe('gave-up');
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('keeps retrying a shared task peer, which has no recovery loop of its own', async () => {
+    const peer = sharedTaskHostPeer('11111111-1111-4111-8111-111111111111', 'shared-host');
+    const sleep = vi.fn(noSleep);
+    invoke.mockRejectedValue(new Error(NOT_REACHED));
+
+    await expect(refreshRemoteDeviceSessions(peer, 'Shared', { scope: 'sessions', sleep })).resolves.toBe('gave-up');
+    expect(invoke.mock.calls.length).toBeGreaterThan(1);
   });
 });
