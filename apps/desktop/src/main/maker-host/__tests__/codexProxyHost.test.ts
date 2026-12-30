@@ -5,6 +5,7 @@ import { createServer, request as httpRequest, type ServerResponse } from 'node:
 import { Transform } from 'node:stream';
 import { gzipSync, brotliCompressSync } from 'node:zlib';
 import type { AddressInfo } from 'node:net';
+import type { RequestTransform } from '@cindy/anthropic-compat-proxy';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11713,6 +11714,84 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       expect(frame.reasoning).toEqual(expected);
     } finally {
       clearSessionProvider(`${slug}-session`);
+      host.setCodexAppliedCustomProviderRoutes([]);
+      setCustomProviderKeyReader(() => null);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
+  it('repairs strict gateway tool history on custom Provider WebSocket frames and namespaced HTTP fallback', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const provider = buildUserProvider({
+      id: 'ws-strict-history-provider', name: 'WebSocket strict history',
+      runtimes: { codex: {
+        baseUrl: 'https://gateway.invalid/v1',
+        wireProtocol: 'openai-responses', supportsWebSockets: true,
+        models: [{ id: 'moonshot/kimi-k3', name: 'Kimi K3' }],
+      } },
+    });
+    const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+    setActiveCatalog(catalog);
+    setCustomProviderKeyReader(() => 'fake-strict-history-key');
+    const route = deriveCodexCustomProviderRoutes(catalog)[0]!;
+    host.setCodexAppliedCustomProviderRoutes([route]);
+    try {
+      await host.ensureCodexProxyReady();
+      const proxyOpts = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0] as {
+        prepareWebSocketRequest: (ctx: { url: string; headers: Record<string, string> }) => Promise<{
+          transforms?: () => { outbound: Transform };
+        }>;
+        transformRequest: RequestTransform[];
+      };
+      const call = { type: 'function_call', name: 'exec_command', call_id: 'call_strict_1', arguments: '{"cmd":"pwd"}' };
+      const assistant = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Checking.' }] };
+      const output = { type: 'function_call_output', call_id: 'call_strict_1', output: '/repo' };
+      const user = { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Continue' }] };
+      const history = [call, assistant, output, user];
+      const expected = [call, output, assistant, user];
+      const prepared = await proxyOpts.prepareWebSocketRequest({
+        url: `/_cindy/custom-provider/${route.routeId}/responses`,
+        headers: { 'thread-id': 'strict-history-thread' },
+      });
+      const transforms = prepared.transforms?.();
+      if (!transforms) throw new Error('expected custom Provider WebSocket transforms');
+      const { createWebSocketMessageTransform } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+      const payload = Buffer.from(JSON.stringify({ type: 'response.create', model: 'moonshot/kimi-k3', input: history }));
+      const header = Buffer.alloc(14);
+      header[0] = 129; header[1] = 128 | 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
+      const forwarded: Buffer[] = [];
+      transforms.outbound.on('data', (chunk: Buffer) => forwarded.push(chunk));
+      const ended = once(transforms.outbound, 'end');
+      transforms.outbound.end(Buffer.concat([header, payload]));
+      await ended;
+      let message: Buffer = Buffer.alloc(0);
+      const reader = createWebSocketMessageTransform(true, decoded => { message = decoded; return decoded; });
+      reader.resume();
+      const read = once(reader, 'end');
+      reader.end(Buffer.concat(forwarded));
+      await read;
+      const frame = JSON.parse(message.toString('utf8'));
+      expect(frame.input).toEqual(expected);
+
+      const httpCtx = {
+        method: 'POST', url: `/_cindy/custom-provider/${route.routeId}/responses`,
+        headers: {}, upstreamBase: 'https://gateway.invalid/v1', reqId: 7,
+      };
+      let forwardedHttp: unknown = { model: 'moonshot/kimi-k3', input: history };
+      for (const transform of proxyOpts.transformRequest) {
+        const next = transform(forwardedHttp, httpCtx);
+        if (next !== null && next !== undefined) forwardedHttp = next;
+      }
+      expect((forwardedHttp as { input: unknown }).input).toEqual(expected);
+    } finally {
       host.setCodexAppliedCustomProviderRoutes([]);
       setCustomProviderKeyReader(() => null);
       setActiveCatalog(BUNDLED_CATALOG);

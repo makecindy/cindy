@@ -4377,12 +4377,14 @@ function createTransformRequestChain(
     return createCrossProviderCompactionCompatTransform()(body, ctx);
   };
   const miniMaxResponsesCompatTransform = createMiniMaxResponsesCompatTransform(frozenCustomProviderRoutes);
+  const strictGatewayHistoryCompatTransform = createStrictGatewayHistoryCompatTransform();
   const providerModelRewriteTransform = createProviderModelRewriteTransform(frozenAuthInjection);
   namespacedResponsesTransforms.add(providerRequestTransform);
   namespacedResponsesTransforms.add(execFunctionAdapterTransform);
   namespacedResponsesTransforms.add(byteDanceSeedResponsesCompatTransform);
   namespacedResponsesTransforms.add(miniMaxResponsesCompatTransform);
   namespacedResponsesTransforms.add(replayedToolsTransform);
+  namespacedResponsesTransforms.add(strictGatewayHistoryCompatTransform);
   namespacedResponsesTransforms.add(crossProviderCompactionCompatTransform);
   const transforms: RequestTransform[] = [
     createArmedHttpRecoveryStripTransform(),
@@ -4421,7 +4423,7 @@ function createTransformRequestChain(
     createDeepSeekV41ReplayTransform(frozenAuthInjection),
     execFunctionAdapterTransform,
     replayedToolsTransform,
-    createStrictGatewayHistoryCompatTransform(),
+    strictGatewayHistoryCompatTransform,
     createXaiModelInputSanitizeTransform(),
     sanitizeDeepSeekV4CustomTools,
     createXaiResponsesCompatTransform(pricing),
@@ -4464,10 +4466,11 @@ function createTransformRequestChain(
   return {
     transforms,
     frameTransforms: [
+      crossProviderCompactionCompatTransform,
+      replayedToolsTransform,
+      strictGatewayHistoryCompatTransform,
       byteDanceSeedFrameTransform,
       miniMaxResponsesCompatTransform,
-      replayedToolsTransform,
-      crossProviderCompactionCompatTransform,
     ],
   };
 }
