@@ -29,19 +29,22 @@ describe('offline Feishu voice', () => {
   });
 
   it.each([
-    ['ENOENT', 'python_unavailable'],
-    [20, 'python_unavailable'],
-    [21, 'model_unavailable'],
-    [22, 'invalid_audio'],
-    [1, 'recognition_failed'],
-    ['SIGKILL', 'recognition_timeout'],
-  ] as const)('reports a controlled code for subprocess failure %s', async (status, code) => {
+    ['ENOENT', false, 'python_unavailable'],
+    [20, false, 'python_unavailable'],
+    [20, true, 'python_unavailable'],
+    [21, false, 'model_unavailable'],
+    [21, true, 'model_unavailable'],
+    [22, false, 'invalid_audio'],
+    [22, true, 'invalid_audio'],
+    [1, false, 'recognition_failed'],
+    ['SIGKILL', true, 'recognition_timeout'],
+  ] as const)('reports a controlled code for subprocess failure %s with killed=%s', async (status, killed, code) => {
     const stdin = new PassThrough();
     vi.mocked(execFile).mockReturnValueOnce({ stdin } as unknown as ReturnType<typeof execFile>);
     const audio = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(24), Buffer.from('OpusHead')]);
     const result = createFeishuVoiceTranscriber(config)!(audio);
     const done = vi.mocked(execFile).mock.lastCall![3]!;
-    done(Object.assign(new Error('private'), { code: status, killed: status === 'SIGKILL' }), '', 'private');
+    done(Object.assign(new Error('private'), { code: status, killed }), '', 'private');
     await expect(result).rejects.toMatchObject({ code, message: code });
   });
 

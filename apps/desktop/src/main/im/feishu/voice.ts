@@ -56,10 +56,10 @@ export function createFeishuVoiceTranscriber(env: NodeJS.ProcessEnv) {
         if (error) {
           const code = error.code;
           if (signal?.aborted) reject(signal.reason);
-          else if (error.killed) reject(new FeishuVoiceError('recognition_timeout'));
           else if (code === 20 || code === 'ENOENT' || code === 'EACCES') reject(new FeishuVoiceError('python_unavailable'));
           else if (code === 21) reject(new FeishuVoiceError('model_unavailable'));
           else if (code === 22) reject(new FeishuVoiceError('invalid_audio'));
+          else if (error.killed) reject(new FeishuVoiceError('recognition_timeout'));
           else reject(new FeishuVoiceError('recognition_failed'));
         } else if (!stdout.trim()) reject(new FeishuVoiceError('empty_transcript'));
         else resolve(stdout.trim());
