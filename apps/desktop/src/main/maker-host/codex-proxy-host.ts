@@ -1930,7 +1930,7 @@ function needsCopilotOAuthDefaults(model: CatalogModel | undefined, routing: Rou
 
 function needsNativeBridge(model: CatalogModel | undefined, routing: RoutingDescriptor | null | undefined): boolean {
   return !!model?.api && (model.api !== 'openai-responses' || !!routing &&
-    requiresNativeProviderAuth(invocationModelRecord(model, routing.upstream)));
+    requiresNativeProviderAuth(invocationModelRecord(model, routing.upstream, undefined, getActiveCatalog().modelRegistry)));
 }
 
 function createChatBridgeDecision(
@@ -2017,7 +2017,7 @@ function createChatBridgeDecision(
         const { reasoning: _reasoning, reasoning_effort: _effort, ...rest } = body;
         body = rest;
       }
-      const standard = selected?.api ? invocationModelRecord(selected, route.routing.upstream) : !route.routing.requestPath
+      const standard = selected?.api ? invocationModelRecord(selected, route.routing.upstream, undefined, getActiveCatalog().modelRegistry) : !route.routing.requestPath
         ? providerModelRecord(actualModel, route.routing.upstream, 'openai-chat') : undefined;
       const upstream = standard
         ? buildRouteDecision(route.routing, null, 'codex', route.apiKey, route.oauthToken)?.upstreamOverride ?? route.routing.upstream

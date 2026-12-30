@@ -436,7 +436,7 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     if (api && (['google-generative-ai', 'google-vertex', 'azure-openai-responses',
       'bedrock-converse-stream', 'mistral-conversations'].includes(api) || requiresNativeProviderAuth(row))) {
       const model = row ?? invocationModelRecord({ id: spec.modelId, name: spec.modelId,
-        group: 'custom', contextWindow: 4096, maxOutput: 16, efforts: [], defaultEffort: null, api: api as PiModelApi }, spec.baseUrl)!;
+        group: 'custom', contextWindow: 4096, maxOutput: 16, efforts: [], defaultEffort: null, api: api as PiModelApi }, spec.baseUrl, undefined, getActiveCatalog().modelRegistry)!;
       let networkCode: string | undefined;
       const diagnosticFetch: typeof fetch = async (input, init) => {
         try { return await fetchImpl(input, init); }
@@ -619,7 +619,7 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     }
     const baseUrl = modelRouting.upstream;
     const wireProtocol = modelRouting.wireProtocol;
-    const native = modelApi ? { api: modelApi, nativeModel: invocationModelRecord(model, baseUrl, modelApi) } : {};
+    const native = modelApi ? { api: modelApi, nativeModel: invocationModelRecord(model, baseUrl, modelApi, getActiveCatalog().modelRegistry) } : {};
     const catalogPresetId = model.catalogPresetId ?? routing.piCatalogProviderId;
     const requestPath = agent === 'pi' ? undefined : modelRouting.requestPath;
     if (assertProbeApi) {

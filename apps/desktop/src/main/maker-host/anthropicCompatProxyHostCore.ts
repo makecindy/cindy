@@ -193,7 +193,7 @@ function attachClaudeProviderBridge(route: RoutingDecision, providerId: string, 
   const catalogModel = provider?.models['claude-code']?.find(m => m.id === lookupModel);
   const routing = provider ? (sessionId ? sessionProviderRoutingForModel(sessionId, provider, 'claude-code', lookupModel) : providerRoutingForModel(provider, 'claude-code', lookupModel)) : null;
   const model = catalogModel && modelWithInterface(catalogModel, routing?.modelInterface);
-  const nativeRow = model && routing && model.api ? invocationModelRecord(model, routing.upstream) : undefined;
+  const nativeRow = model && routing && model.api ? invocationModelRecord(model, routing.upstream, undefined, getActiveCatalog().modelRegistry) : undefined;
   const requiresNativeAuth = requiresNativeProviderAuth(nativeRow);
   if (provider?.source === 'user' && model && routing &&
       (requiresNativeAuth || routing.wireProtocol === 'openai-chat' || routing.wireProtocol === 'openai-responses' || (model.api && model.api !== 'anthropic-messages'))) {
