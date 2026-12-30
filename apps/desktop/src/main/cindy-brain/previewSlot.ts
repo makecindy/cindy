@@ -16,6 +16,7 @@ export interface GhostPreviewOpenPush {
   reuseExisting?: true;
   slot?: string;
   reload?: true;
+  pauseWhenHidden?: true;
 }
 
 export interface PreviewSlotDeps {
@@ -71,6 +72,9 @@ export class GhostPreviewSlot {
     if (request.reload !== undefined && typeof request.reload !== 'boolean') {
       return fail('INVALID_REQUEST', 'reload 必须是布尔值');
     }
+    if (request.pauseWhenHidden !== undefined && typeof request.pauseWhenHidden !== 'boolean') {
+      return fail('INVALID_REQUEST', 'pauseWhenHidden 必须是布尔值');
+    }
     if (!ghostPreviewUrlAllowed(ghost.manifest, request.url)) {
       return fail(
         'URL_NOT_ALLOWED',
@@ -104,6 +108,7 @@ export class GhostPreviewSlot {
       ...(request.reuseExisting === true ? { reuseExisting: true } : {}),
       ...(typeof request.slot === 'string' ? { slot: request.slot } : {}),
       ...(request.reload === true ? { reload: true } : {}),
+      ...(request.pauseWhenHidden === true ? { pauseWhenHidden: true } : {}),
     });
     if (!delivered) {
       return fail('HOST_NOT_READY', '当前没有可用的宿主窗口');
