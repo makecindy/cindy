@@ -504,3 +504,29 @@ it('mounts a code package at its original hierarchy with a private list for each
   await second.close();
   expect(state.stop).toHaveBeenCalledTimes(4);
 });
+
+it('reports trusted non-repeating mobile interactions to the outer sandbox wrapper', () => {
+  const script = MCP_APP_FOCUS_SCRIPT.slice(
+    MCP_APP_FOCUS_SCRIPT.indexOf('>') + 1,
+    MCP_APP_FOCUS_SCRIPT.lastIndexOf('</script>'),
+  );
+  const windowListeners = new Map<string, (event: { isTrusted: boolean; repeat?: boolean }) => void>();
+  const postMessage = vi.fn();
+  new Script(script).runInNewContext({
+    document: { addEventListener: vi.fn(), activeElement: null },
+    window: { addEventListener: (name: string, fn: (event: { isTrusted: boolean; repeat?: boolean }) => void) => windowListeners.set(name, fn) },
+    parent: { postMessage },
+    requestAnimationFrame: vi.fn(),
+  });
+  windowListeners.get('touchend')!({ isTrusted: false });
+  windowListeners.get('keydown')!({ isTrusted: true, repeat: true });
+  expect(postMessage).not.toHaveBeenCalled();
+  windowListeners.get('touchend')!({ isTrusted: true });
+  windowListeners.get('pointerup')!({ isTrusted: true });
+  windowListeners.get('keydown')!({ isTrusted: true, repeat: false });
+  expect(postMessage.mock.calls).toEqual([
+    [{ type: 'cindy:resource-interaction' }, '*'],
+    [{ type: 'cindy:resource-interaction' }, '*'],
+    [{ type: 'cindy:resource-interaction' }, '*'],
+  ]);
+});

@@ -583,4 +583,14 @@ it('gates ui/message in the sandbox wrapper on browser userActivation with a sin
   now += 500;
   page(send(11));
   expect(posted.map(item => item.message.id)).toEqual([2, 3, 5, 7, 8, 10, 11]);
+
+  page({ type: 'cindy:resource-interaction' });
+  userActivation.isActive = false;
+  now += 6_000;
+  page(send(12));
+  page(send(13));
+  expect(posted.map(item => item.message.id)).toEqual([2, 3, 5, 7, 8, 10, 11, 12]);
+  expect(frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 13, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, origin);
 });
