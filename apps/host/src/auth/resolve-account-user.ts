@@ -22,6 +22,7 @@ export async function resolveAccountUser(options: {
   expectedOwner: string | null;
   profile: () => string;
   packageRegion: () => HostRegion;
+  adoptedDesktopIdentity?: () => boolean;
   stale: () => boolean;
   dispatchProfile: () => number;
   clearAccount: () => void;
@@ -65,6 +66,11 @@ export async function resolveAccountUser(options: {
   if (options.expectedOwner && options.expectedOwner !== membership.id) throw options.mismatch();
   if (stale()) return null;
   options.setToken(sessionToken);
-  options.setDevice(deviceId, () => canRegisterHostDevice(store.read(AUTH_SESSION_KEY), physical));
+  options.setDevice(deviceId, () => canRegisterHostDevice(
+    store.read(AUTH_SESSION_KEY),
+    physical,
+    undefined,
+    { adopted: options.adoptedDesktopIdentity?.() === true },
+  ));
   return { ...mapMembershipToAuthUser(membership, me.passportId), orgSlug: decodeAccessTokenOrgSlug(sessionToken), authEpoch: options.epoch, sequence };
 }

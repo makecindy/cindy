@@ -22,9 +22,36 @@ export function resolveSessionDevice(raw, physicalDeviceId, override = process.e
   if (bound && explicit && bound !== explicit) throw new Error('Host device identity changed; use the original profile or sign in again.');
   return bound ?? (explicit || physicalDeviceId());
 }
-export function canRegisterHostDevice(raw, physicalDeviceId, override = process.env.XDT_DEVICE_ID_OVERRIDE) {
+export function canRegisterHostDevice(
+  raw,
+  physicalDeviceId,
+  override = process.env.XDT_DEVICE_ID_OVERRIDE,
+  options = {},
+) {
   const id = resolveSessionDevice(raw, physicalDeviceId, override);
-  return Boolean(readSessionDeviceId(raw) || override?.trim()) && id !== physicalDeviceId();
+  const physical = physicalDeviceId();
+  if (options?.adopted === true && id === physical) {
+    return parseAuthSessionRecord(raw) !== null;
+  }
+  return Boolean(readSessionDeviceId(raw) || override?.trim()) && id !== physical;
+}
+export function resolveAdoptedOrHostDeviceId(
+  profile,
+  physicalDeviceId,
+  adopted,
+  override = process.env.XDT_DEVICE_ID_OVERRIDE,
+) {
+  const explicit = override?.trim();
+  if (explicit) {
+    if (!validId(explicit)) throw new Error('Invalid XDT_DEVICE_ID_OVERRIDE');
+    return explicit;
+  }
+  if (adopted === true) {
+    const id = physicalDeviceId();
+    if (!validId(id)) throw new Error('Invalid Desktop device identity');
+    return id;
+  }
+  return getOrCreateHostDeviceId(profile, override);
 }
 export function getOrCreateHostDeviceId(profile, override = process.env.XDT_DEVICE_ID_OVERRIDE) {
   const explicit = override?.trim();

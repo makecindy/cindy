@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { serializeAuthSessionRecord } from '@cindy/auth-client';
 import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.ts';
-import { getOrCreateHostDeviceId, resolveSessionDevice, serializeHostSession, readSessionDeviceId, canRegisterHostDevice } from './device-identity.mjs';
+import { getOrCreateHostDeviceId, resolveAdoptedOrHostDeviceId, resolveSessionDevice, serializeHostSession, readSessionDeviceId, canRegisterHostDevice } from './device-identity.mjs';
 import { refreshHostSession } from './refresh.mjs';
 
 test('Host identity persists per profile and differs between installations', t => {
@@ -42,4 +42,25 @@ test('corrupt identity fails closed without replacing the profile identity', t =
   assert.throws(() => getOrCreateHostDeviceId(root, ''));
   assert.equal(fs.readFileSync(file, 'utf8'), '{incomplete');
   assert.throws(() => readSessionDeviceId(JSON.stringify({ version: 1, realm: 'global', refreshToken: 'synthetic', hostDeviceId: '../bad' })), /Invalid/);
+});
+
+test('adopted desktop profile allows registering desktop device identity without creating host-device.json', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-adopted-device-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const desktopRaw = serializeAuthSessionRecord('cn', 'synthetic-desktop-refresh');
+  assert.equal(canRegisterHostDevice(desktopRaw, () => 'desktop-id', '', { adopted: false }), false);
+  assert.equal(canRegisterHostDevice(desktopRaw, () => 'desktop-id', '', { adopted: true }), true);
+  assert.equal(canRegisterHostDevice(null, () => 'desktop-id', '', { adopted: true }), false);
+
+  const adoptedId = resolveAdoptedOrHostDeviceId(root, () => 'desktop-id', true, '');
+  assert.equal(adoptedId, 'desktop-id');
+  assert.equal(fs.existsSync(path.join(root, 'host-device.json')), false);
+
+  const reloginRaw = serializeHostSession('cn', 'synthetic-relogin-refresh', adoptedId);
+  assert.equal(canRegisterHostDevice(reloginRaw, () => 'desktop-id', '', { adopted: true }), true);
+  assert.equal(canRegisterHostDevice(reloginRaw, () => 'desktop-id', '', { adopted: false }), false);
+
+  const standaloneId = resolveAdoptedOrHostDeviceId(root, () => 'desktop-id', false, '');
+  assert.notEqual(standaloneId, 'desktop-id');
+  assert.equal(fs.existsSync(path.join(root, 'host-device.json')), true);
 });

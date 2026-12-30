@@ -479,6 +479,7 @@ type BatchAccount = NonNullable<BatchOnePorts['account']>;
 type BatchModels = NonNullable<BatchOnePorts['models']>;
 type BatchSource = SharedWiringServices & Omit<NonNullable<BatchOnePorts['market']>, 'inputQueue'> & {
   readonly currentDeviceId: string | null;
+  readonly resolveFallbackDeviceId?: () => string;
   readonly companionAssembly: ReturnType<NonNullable<BatchOnePorts['records']>['companion']>;
   readonly companionProfilePorts?: {
     readonly readEffectiveBotModelChain: BotProfileUpdateCorePorts['readEffectiveBotModelChain'];
@@ -671,7 +672,8 @@ export function batchOneSources(s: BatchSource, source: {
   };
   let localDeviceId: string | undefined;
   const localIdentity = Object.freeze({
-    getSelfDeviceId: () => s.currentDeviceId ?? (localDeviceId ??= getOrCreateHostDeviceId(s.profileDir)),
+    getSelfDeviceId: () =>
+      s.currentDeviceId ?? (s.resolveFallbackDeviceId ? s.resolveFallbackDeviceId() : (localDeviceId ??= getOrCreateHostDeviceId(s.profileDir))),
   });
   const topicExecutor = Object.freeze({
     autoResumeHistory: () => ({

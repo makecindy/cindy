@@ -154,7 +154,7 @@ import {
   verifyPersistedCloudOwner,
 } from './auth/local-mode.ts';
 import { createLocalModeCutover } from './agent/m8/localModeCutover.ts';
-import { getOrCreateHostDeviceId } from './auth/device-identity.mjs';
+import { resolveAdoptedOrHostDeviceId } from './auth/device-identity.mjs';
 import { createHostSharedGlobalSkills } from './agent/shared-global-skills.js';
 import { createHostAgentSkillList } from './agent/agent-skills.js';
 import { resolveRuntimeDeviceId } from '../../desktop/src/main/deviceId.js';
@@ -845,6 +845,21 @@ if (managedPhase === 'preflight') {
   process.exit(1);
 }
 cutoverSignal = profileOccupancy.signal;
+const readMachineIdSync: () => string = createRequire(import.meta.url)('node-machine-id').machineIdSync;
+const isAdoptedDesktopIdentityCurrent = (): boolean => {
+  const admission = profileOccupancy.admission;
+  if (!admission || cutoverSignal?.aborted === true || isHostProfileHeldSync()) return false;
+  try {
+    admission.assertCurrent();
+    return true;
+  } catch {
+    return false;
+  }
+};
+const readDesktopDeviceId = (): string =>
+  resolveRuntimeDeviceId(readMachineIdSync, '', resolveHostDataDir());
+const resolveProfileDeviceId = (): string =>
+  resolveAdoptedOrHostDeviceId(resolveHostDataDir(), readDesktopDeviceId, isAdoptedDesktopIdentityCurrent());
 initLogger({ userDataDir: profileDir, isPackaged: true, logDir: path.join(profileDir, 'logs') });
 setCcDebugTailingEnabled(process.env.XDT_CC_DEBUG_NET === '1');
 const instanceId = maintenanceBootstrap.instanceId;
@@ -973,6 +988,7 @@ async function resolveAccountUser(
   const endpoints = readAuthEndpoints(realm);
   return readHostAccountUser({
     realm, epoch, baseUrl: endpoints.authApiBaseUrl, expectedOwner, profile: resolveHostDataDir, packageRegion: hostPackageRegion,
+    adoptedDesktopIdentity: isAdoptedDesktopIdentityCurrent,
     stale: () => authClosed || epoch !== authRefreshEpoch,
     dispatchProfile: () => hostProfile.dispatchProjection(),
     clearAccount: () => { account = { authenticated: false, realm: null }; },
@@ -1010,6 +1026,7 @@ let accountUser: AccountUser | null = null;
 
 let currentSessionToken: string | null = null;
 let remoteIdentityReady = false;
+cutoverSignal?.addEventListener('abort', () => { remoteIdentityReady = false; }, { once: true });
 let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
 const hostRemoteAttachments = createHostRemoteAttachmentAssembly({
@@ -4303,6 +4320,7 @@ deletionFlight = createAccountDeletionRetirement({
 });
 const wave4Wiring = createWave4Wiring(() => hostWiringServices, {
   currentDeviceId: () => currentDeviceId,
+  resolveFallbackDeviceId: resolveProfileDeviceId,
   keyringApplication: () => process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
   withRefreshFlight(_original, renew) {
     if (!authRefreshFlight) authRefreshFlight = renew().finally(() => { authRefreshFlight = null; });
@@ -4448,6 +4466,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   get claudeStartupProbe() { return claudeStartupProbe; },
   get companionAssembly() { return companionAssembly; },
   get currentDeviceId() { return currentDeviceId; },
+  resolveFallbackDeviceId: resolveProfileDeviceId,
   get currentSessionToken() { return currentSessionToken; },
   get groupEntry() { return groupEntry; },
   get hostSsh() { return hostSsh; },
@@ -5596,7 +5615,7 @@ const createHostAuthClient = (realm: 'cn' | 'global') => {
   return new CindyAuthClient({
     baseUrl: endpoints.authApiBaseUrl,
     region: realm,
-    deviceId: getOrCreateHostDeviceId(resolveHostDataDir()),
+    deviceId: resolveProfileDeviceId(),
     clientType: 'desktop',
     fetch: (input, init) => hostAuthFetch(input, init),
   });
@@ -5624,7 +5643,7 @@ const checkHostProfileHeldForAuth = async (): Promise<boolean> => {
 const accountSwitcher = createHostAccountSwitcher({
   userDataDir: resolveHostDataDir(),
   packageRegion: hostPackageRegion(),
-  getDeviceId: () => getOrCreateHostDeviceId(resolveHostDataDir()),
+  getDeviceId: () => resolveProfileDeviceId(),
   openStore: () => createCredentialStore({
     userDataDir: resolveHostDataDir(),
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
@@ -5710,8 +5729,11 @@ const accountSwitcher = createHostAccountSwitcher({
     if (invalidation) await invalidation.catch(() => undefined);
     authClosed = false;
     currentSessionToken = pair.accessToken;
-    currentDeviceId = getOrCreateHostDeviceId(resolveHostDataDir());
-    remoteIdentityReady = true;
+    const desktopId = readDesktopDeviceId();
+    const adopted = isAdoptedDesktopIdentityCurrent();
+    const deviceId = resolveAdoptedOrHostDeviceId(resolveHostDataDir(), () => desktopId, adopted);
+    currentDeviceId = deviceId;
+    remoteIdentityReady = adopted ? true : deviceId !== desktopId;
     const user = { ...mapMembershipToAuthUser(pair.membership), orgSlug: decodeAccessTokenOrgSlug(pair.accessToken) };
     adoptAuthenticatedAccount(user, hostProfile.dispatchProjection(), realm, 'session');
     await ensureRuntime(ownerId);
