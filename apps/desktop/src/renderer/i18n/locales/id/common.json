@@ -12319,6 +12319,9 @@
         "keepCurrent": "Pertahankan visibilitas saat ini",
         "requireOne": "Pilih setidaknya satu departemen atau anggota",
         "tooMany": "{{kind}}: maksimal {{max}}, {{count}} dipilih. Hapus beberapa terlebih dahulu.",
+        "payloadTooLarge": "Daftar visibilitas melebihi 512 KiB. Hapus beberapa entri dan coba lagi.",
+        "previousPage": "Halaman sebelumnya",
+        "nextPage": "Halaman berikutnya",
         "notFound": "Tidak ditemukan",
         "ambiguous": "Beberapa orang memiliki nama ini. Pilih di pemilih.",
         "unresolvedLabel": "Nama yang tidak cocok",
@@ -13201,6 +13204,9 @@
           "line": "Terus terputus",
           "title": "Koneksi terus terputus",
           "body": "Periksa jaringan dulu. Jika terus begitu, mulai ulang Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "Pendaftaran Agent-Net tidak dapat diverifikasi"
         },
         "relay-down": {
           "state": "Komputer ini, hanya langsung",
@@ -15311,6 +15317,47 @@
   "bots": {
     "rosterLoadFailed": "Tidak dapat membaca daftar rekan",
     "rosterReload": "Baca ulang rekan",
+    "decisions": {
+      "waiting_other": "{{count}} menunggu keputusan Anda",
+      "allDone": "Semua sudah diputuskan",
+      "mainChat": "Obrolan utama",
+      "thisComputer": "komputer ini",
+      "runsOn": "Berjalan di {{device}}",
+      "recommended": "Disarankan",
+      "condition": "Tambahkan syarat (opsional)",
+      "reply": "Tulis jawaban Anda",
+      "send": "Kirim",
+      "deny": "Jangan izinkan",
+      "allowOnce": "Izinkan sekali",
+      "visual": "Anda perlu melihat gambar untuk memilih.",
+      "failed_other": "{{count}} gagal",
+      "openTask": "Buka tugas",
+      "openMain": "Buka obrolan utama",
+      "recovered": "Sudah pulih atau ditangani",
+      "problem": {
+        "interrupted": "Terhenti di tengah jalan.",
+        "attention": "Ada yang perlu Anda tangani.",
+        "blocked": "Tersendat dan perlu bantuan Anda.",
+        "config": "Pengaturan belum lengkap.",
+        "signIn": "Akun model keluar atau tidak punya akses.",
+        "quota": "Kuota model habis."
+      },
+      "openTopic": "Buka topik",
+      "openToChoose": "Lihat gambar lalu pilih",
+      "offline": "Komputer itu sedang offline. Tangani setelah tersambung lagi.",
+      "elsewhere": "Sudah ditangani di tempat lain",
+      "ended": "Ini sudah berakhir, jawaban Anda tidak digunakan",
+      "allowed": "Diizinkan sekali",
+      "denied": "Tidak diizinkan",
+      "answered": "Dijawab: {{answer}}",
+      "unconfirmed": "Belum dipastikan terkirim. Lihat hasilnya di topik.",
+      "retry": "Tidak terkirim. Anda bisa mencoba lagi.",
+      "open": {
+        "complex": "Ini harus ditangani di topik aslinya.",
+        "long": "Isinya panjang. Baca lengkap di topik sebelum memutuskan.",
+        "unavailable": "Isi belum dapat dimuat. Lihat di topik."
+      }
+    },
     "avatarStatus": {
       "awaiting": "Menunggu konfirmasimu",
       "error": "Perlu perhatian",
@@ -24051,6 +24098,17 @@
     "max": "Maksimum",
     "ultra": "Ultra",
     "persistent": "Persisten"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Respons cepat dengan penalaran ringan",
+      "medium": "Kecepatan dan kedalaman penalaran seimbang",
+      "high": "Penalaran lebih dalam untuk tugas sulit",
+      "xhigh": "Penalaran lanjutan untuk masalah kompleks",
+      "max": "Penalaran terdalam satu Agent; tidak memecah Subagent secara otomatis",
+      "ultra": "Memecah Subagent paralel secara otomatis untuk tugas kompleks bertahap",
+      "persistent": "Kerja otonom jangka panjang; tidak memecah Subagent secara otomatis"
+    }
   },
   "scheduler": {
     "piModelSelection": {

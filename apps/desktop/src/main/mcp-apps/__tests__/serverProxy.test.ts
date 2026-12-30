@@ -1262,6 +1262,32 @@ describe('remote MCP initialize failure diagnostics', () => {
     expect(exposed).not.toContain('Bearer realm');
   });
 
+  it.each(['MCP_OAUTH_STOPPED', 'MCP_OAUTH_CHANGED'])(
+    'does not record a network failure when %s interrupts initialize',
+    async (reason) => {
+      const error = await initializeError(
+        (_request, response) => {
+          response.writeHead(200).end();
+        },
+        {
+          oauth: () => ({
+            login,
+            fetch: async () => {
+              throw new Error(reason);
+            },
+            read: () => '',
+            write: () => {},
+            now: () => Date.now(),
+            open: async () => {},
+          }),
+        },
+      );
+      expect(error).toBeDefined();
+      expect((error as { data?: unknown }).data).toBeUndefined();
+      expect((error as Error).message).not.toContain('network_error');
+    },
+  );
+
   it('distinguishes a network interruption from an HTTP status', async () => {
     const error = await initializeError((request) => {
       request.socket.destroy();
