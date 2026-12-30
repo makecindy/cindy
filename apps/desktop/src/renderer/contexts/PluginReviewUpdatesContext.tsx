@@ -4,7 +4,10 @@ import type { PluginReviewTarget } from '../../shared/pluginMarket';
 import type { PluginReviewUpdate } from '../../shared/pluginContributions';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import { useAuth } from './AuthContext';
+import { computeExponentialBackoffMs } from './localPrRefsScheduler';
 
+const POLL_INTERVAL_MS = 60_000;
+const FEEDBACK_BACKOFF_MAX_MS = 15 * 60_000;
 const empty: PluginReviewUpdate[] = [];
 const noFeedback: ReviewFeedback[] = [];
 const PluginReviewUpdatesContext = createContext<{
@@ -64,8 +67,11 @@ export function PluginReviewUpdatesProvider({ children }: { children: ReactNode 
   const inboxStamp = useRef('-');
   const notices = useRef<{ owner: string; task: Promise<void> } | null>(null);
   const marked = useRef(new Set<string>());
-  const loadFeedback = useCallback(() => {
+  const feedbackRetry = useRef({ failures: 0, at: 0 });
+  const loadFeedback = useCallback((force: boolean) => {
     if (notices.current?.owner === owner) return notices.current.task;
+    const startedAt = Date.now();
+    if (!force && startedAt < feedbackRetry.current.at) return;
     const query = window.electronAPI.pluginMarket?.feedback;
     if (!query) {
       setInbox(prev => prev.owner === owner && prev.ready ? prev : { owner, items: prev.owner === owner ? prev.items : noFeedback, ready: true });
@@ -74,6 +80,7 @@ export function PluginReviewUpdatesProvider({ children }: { children: ReactNode 
     const generation = lifecycle.current;
     const task = query(null, [], { watch: inboxStamp.current }).then(items => {
       if (current.current !== owner || generation !== lifecycle.current) return;
+      feedbackRetry.current = { failures: 0, at: 0 };
       if (!items) {
         setInbox(prev => prev.owner === owner && prev.ready ? prev : { owner, items: prev.owner === owner ? prev.items : noFeedback, ready: true });
         return;
@@ -84,6 +91,10 @@ export function PluginReviewUpdatesProvider({ children }: { children: ReactNode 
       setInbox({ owner, items: items.filter(item => !marked.current.has(item.revision)), ready: true });
     }).catch(() => {
       if (current.current !== owner || generation !== lifecycle.current) return;
+      const failures = feedbackRetry.current.failures + 1;
+      feedbackRetry.current = {
+        failures, at: startedAt + computeExponentialBackoffMs(failures, POLL_INTERVAL_MS, FEEDBACK_BACKOFF_MAX_MS),
+      };
       setInbox(prev => prev.owner === owner && prev.ready ? prev : { owner, items: prev.owner === owner ? prev.items : noFeedback, ready: true });
     }).finally(() => {
       if (notices.current?.task === task) notices.current = null;
@@ -125,15 +136,16 @@ export function PluginReviewUpdatesProvider({ children }: { children: ReactNode 
   const shown = useWindowShown();
   const shownRef = useRef(shown);
   shownRef.current = shown;
-  const refresh = useCallback(async () => {
+  const load = useCallback(async (force: boolean) => {
     if (!contributor || document.visibilityState !== 'visible' || !shownRef.current) return;
     const team = organization ? window.electronAPI.pluginAuthor?.reviewUpdates : undefined;
     await Promise.all([
-      loadFeedback(),
+      loadFeedback(force),
       readSlice('public', async () => ({ updates: await window.electronAPI.pluginContributions.reviewUpdates() })),
       ...(team ? [readSlice('team', () => team())] : []),
     ]);
   }, [contributor, organization, readSlice, loadFeedback]);
+  const refresh = useCallback(() => load(true), [load]);
   const markRead = useCallback(async (pluginId: string, key: string) => {
     const request = JSON.stringify([owner, pluginId, key]);
     if (!contributor || marking.current.has(request)) return;
@@ -155,27 +167,32 @@ export function PluginReviewUpdatesProvider({ children }: { children: ReactNode 
   useEffect(() => {
     lifecycle.current++;
     notices.current = null;
+    feedbackRetry.current = { failures: 0, at: 0 };
     inboxStamp.current = '-';
     marked.current.clear();
     setInbox({ owner, items: noFeedback, ready: false });
     pending.current = { public: null, team: null };
-    void refresh();
-    const sync = () => { void refresh(); };
-    const timer = window.setInterval(sync, 60_000);
+    void load(false);
+    const sync = () => { void load(false); };
+    const reconnect = () => {
+      feedbackRetry.current = { failures: 0, at: 0 };
+      void load(false);
+    };
+    const timer = window.setInterval(sync, POLL_INTERVAL_MS);
     window.addEventListener('focus', sync);
-    window.addEventListener('online', sync);
+    window.addEventListener('online', reconnect);
     document.addEventListener('visibilitychange', sync);
     return () => {
       lifecycle.current++;
       window.clearInterval(timer);
       window.removeEventListener('focus', sync);
-      window.removeEventListener('online', sync);
+      window.removeEventListener('online', reconnect);
       document.removeEventListener('visibilitychange', sync);
     };
-  }, [refresh, owner]);
+  }, [load, owner]);
   useEffect(() => {
-    if (shown) void refresh();
-  }, [shown, refresh]);
+    if (shown) void load(false);
+  }, [shown, load]);
   const updates = useMemo(() => contributor && snapshot.owner === owner
     ? organization ? [...snapshot.publicUpdates, ...snapshot.teamUpdates] : snapshot.publicUpdates
     : empty, [contributor, organization, snapshot, owner]);
