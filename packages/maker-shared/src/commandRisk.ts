@@ -150,14 +150,14 @@ const FD_PATH = /^\/(?:dev|proc\/(?:self|\d+))\/fd\/(\d+)$/;
 const STDIN_IGNORING_COMMAND = /^(?:echo|printf|true|false|pwd|cd|ls|mkdir|rmdir|touch|sleep|date|uname|whoami|id|hostname|basename|dirname|realpath|test|\[)$/;
 const PREFIX_COMMANDS = new Map<string, { optionWithValue?: RegExp; operands?: number; lookupOption?: RegExp }>([
   ['builtin', {}],
-  ['command', { lookupOption: /^-p*[vV]/ }],
+  ['command', { lookupOption: /^-p*[vV][pvV]*$/ }],
   ['env', { optionWithValue: /^(?:-[i0v]*[uCPa]|--(?:unset|chdir|argv0))$/ }],
-  ['exec', { optionWithValue: /^-a$/ }],
+  ['exec', { optionWithValue: /^-[cl]*a$/ }],
   ['nice', { optionWithValue: /^(?:-n|--adjustment)$/ }],
   ['nohup', {}],
-  ['time', { optionWithValue: /^(?:-[fo]|--(?:format|output))$/ }],
-  ['timeout', { optionWithValue: /^(?:-[ks]|--(?:kill-after|signal))$/, operands: 1 }],
-  ['xargs', { optionWithValue: /^(?:-[EIJLPRSadns]|--(?:arg-file|delimiter|max-args|max-procs|max-chars|process-slot-var))$/ }],
+  ['time', { optionWithValue: /^(?:-[ahlpqtvV]*[fo]|--(?:format|output))$/ }],
+  ['timeout', { optionWithValue: /^(?:-[fpv]*[ks]|--(?:kill-after|signal))$/, operands: 1 }],
+  ['xargs', { optionWithValue: /^(?:-[0oprtx]*[EIJLPRSadns]|--(?:arg-file|delimiter|max-args|max-procs|max-chars|process-slot-var))$/ }],
 ]);
 
 function matchAt(pattern: RegExp, text: string, index: number): RegExpExecArray | null {

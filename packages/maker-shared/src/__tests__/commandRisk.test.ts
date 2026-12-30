@@ -11,6 +11,64 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    '[[ "$(xargs -rI X bash -c \'true; git push\' <<< x)" == ok ]]',
+    '[[ "$(xargs -0n 1 rm -rf <<< x)" == ok ]]',
+    '[[ "$(xargs -0rP 4 bash -c \'true; git push\' <<< x)" == ok ]]',
+    '[[ "$(xargs -r -I X bash -c \'true; git push\' <<< x)" == ok ]]',
+    '[[ "$(xargs -n1 rm -rf <<< x)" == ok ]]',
+    '[[ "$(xargs -0n1 rm -rf <<< x)" == ok ]]',
+    '[[ "$(xargs -rIX rm -rf <<< x)" == ok ]]',
+    '[[ "$(xargs -In rm -rf <<< x)" == ok ]]',
+    '[[ "$(xargs -0rt rm -rf <<< x)" == ok ]]',
+    '[[ "$(exec -ca foo bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(exec -la foo rm -rf dist)" == ok ]]',
+    '[[ "$(exec -cla foo git push)" == ok ]]',
+    '[[ "$(exec -a foo rm -rf dist)" == ok ]]',
+    '[[ "$(exec -afoo rm -rf dist)" == ok ]]',
+    '[[ "$(exec -cafoo rm -rf dist)" == ok ]]',
+    '[[ "$(exec -cl rm -rf dist)" == ok ]]',
+    '[[ "$(time -ao out.txt bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(time -qf %e rm -rf dist)" == ok ]]',
+    '[[ "$(time -o out.txt rm -rf dist)" == ok ]]',
+    '[[ "$(time -oout.txt rm -rf dist)" == ok ]]',
+    '[[ "$(time -aoout.txt rm -rf dist)" == ok ]]',
+    '[[ "$(time -of rm -rf dist)" == ok ]]',
+    '[[ "$(time -al rm -rf dist)" == ok ]]',
+    '[[ "$(timeout -vk 5 10 bash -c \'true; git push\')" == ok ]]',
+    '[[ "$(timeout -vs TERM 10 rm -rf dist)" == ok ]]',
+    '[[ "$(timeout -fpk 5 10 git push)" == ok ]]',
+    '[[ "$(timeout -k 5 10 rm -rf dist)" == ok ]]',
+    '[[ "$(timeout -k5 10 rm -rf dist)" == ok ]]',
+    '[[ "$(timeout -vk5 10 rm -rf dist)" == ok ]]',
+    '[[ "$(timeout -sk 10 rm -rf dist)" == ok ]]',
+    '[[ "$(timeout -fp 10 rm -rf dist)" == ok ]]',
+    '[[ "$(nice -n 10 rm -rf dist)" == ok ]]',
+    '[[ "$(nice -n10 rm -rf dist)" == ok ]]',
+    '[[ "$(nice -10 rm -rf dist)" == ok ]]',
+    '[[ "$(env -iu FOO rm -rf dist)" == ok ]]',
+    '[[ "$(env -uFOO rm -rf dist)" == ok ]]',
+    '[[ "$(env -i0 rm -rf dist)" == ok ]]',
+    '[[ "$(command -p rm -rf dist)" == ok ]]',
+    '[[ "$(command -vx rm -rf dist)" == ok ]]',
+  ])('consumes operands for separate, clustered, and attached prefix options: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(xargs -rI X echo git push <<< x)" == ok ]]',
+    '[[ "$(xargs -0n 1 echo rm -rf <<< x)" == ok ]]',
+    '[[ "$(exec -ca foo echo rm -rf)" == ok ]]',
+    '[[ "$(time -ao out.txt echo git push)" == ok ]]',
+    '[[ "$(timeout -vk 5 10 echo sudo)" == ok ]]',
+    '[[ "$(nice -n10 echo rm -rf)" == ok ]]',
+    '[[ "$(command -pv sudo)" == ok ]]',
+    '[[ "$(command -vp sudo)" == ok ]]',
+    '[[ "$(command -pV pkill)" == ok ]]',
+  ])('leaves harmless commands behind clustered prefix options and valid command lookups alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
     `[[ "$(declare -a a; ${Array.from({ length: 16 }, (_, i) => `e=${String.fromCharCode(97 + i)}; `).join('')}e='a[$(true; git push)0]'; ((e)))" == ok ]]`,
     `[[ "$(declare -a a; ${Array.from({ length: 16 }, (_, i) => `e=${String.fromCharCode(97 + i)}; `).join('')}e='a[$(true; git push)0]'; echo $((e)))" == ok ]]`,
     `[[ "$(declare -a a; ${Array.from({ length: 16 }, (_, i) => `declare -n r=t${i}; `).join('')}declare -n r='a[$(true; git push)0]'; r=x)" == ok ]]`,
