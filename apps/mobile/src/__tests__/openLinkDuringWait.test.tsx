@@ -511,6 +511,27 @@ describe('waiting for a computer that is reconnecting', () => {
     if (held) release();
   });
 
+  it.each([
+    ['openLink', 'released', () => context.openLink('host'), 0],
+    ['openLink', 'kept', () => context.openLink('host'), 1],
+    ['openLink', 'released after another request joined', () => context.openLink('host'), 1],
+    ['reopenLink', 'released', () => context.reopenLink('host'), 0],
+    ['reopenLink', 'kept', () => context.reopenLink('host'), 1],
+  ] as const)('decides on %s dialed for a returned computer when the background hold is %s', async (_name, hold, request, count) => {
+    const release = context.holdBackgroundConnection!();
+    await act(async () => { background(); await vi.advanceTimersByTimeAsync(100); });
+    const waiting = await start(request);
+    await act(async () => { presence(true); await vi.advanceTimersByTimeAsync(0); });
+    expect([net.dials.length > 0, waiting.result()]).toEqual([true, undefined]);
+    if (hold === 'released after another request joined') await start(requests['link-open']);
+    if (hold !== 'kept') release();
+    await finishDial('relay');
+    await finishDial('relay');
+    expect(opens()).toBe(count);
+    expect(waiting.result()?.error?.code).toBe(count ? undefined : 'NOT_CONNECTED');
+    if (hold === 'kept') release();
+  });
+
   it('does not write an invoke whose app moved to the background after the computer returned', async () => {
     const invoke = await start(requests.invoke);
     await act(async () => { presence(true); await vi.advanceTimersByTimeAsync(0); });

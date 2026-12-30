@@ -720,6 +720,8 @@ function noteSessionLiveStreamsAcked(topics: readonly string[]): void {
   }
 }
 
+const NEEDS_FOREGROUND_OR_HOLD = -1;
+
 export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   if (MOBILE_VISUAL_MOCK_ENABLED) {
     return <VisualMockDeviceLinkProvider>{children}</VisualMockDeviceLinkProvider>;
@@ -1152,6 +1154,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     refreshSettled = false,
     pendingReplyRecovery = false,
     presendRecovery = false,
+    requestedGeneration = backgroundReleaseGenerationRef.current,
   ) => {
     const connectionEpoch = connectionEpochFor(deviceId);
     const releaseGeneration = backgroundReleaseGenerationRef.current;
@@ -1219,7 +1222,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     if (openLinkInFlightRef.current.get(deviceId) !== tracked) return tracked;
     if (previous && previous !== tracked) refreshedOpenLinksRef.current.set(previous, tracked);
     ownRequest = tracked;
-    if (!presendRecovery) explicitOpenLinksRef.current.set(tracked, backgroundReleaseGenerationRef.current);
+    if (!presendRecovery) {
+      explicitOpenLinksRef.current.set(tracked, Math.max(requestedGeneration, explicitOpenLinksRef.current.get(tracked) ?? requestedGeneration));
+    }
     return tracked;
   }, [captureLinkScope, connectionEpochFor, noteSharedTaskPeerOffline]);
 
@@ -3073,7 +3078,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         reconnect.assertCurrent();
         reconnect.assertLinkScope();
       }
-      return sendOpenLinkOnce(requireClient(clientRef.current), deviceId).request;
+      return sendOpenLinkOnce(
+        requireClient(clientRef.current),
+        deviceId,
+        false,
+        false,
+        false,
+        false,
+        reconnect ? NEEDS_FOREGROUND_OR_HOLD : undefined,
+      ).request;
     }),
     [sendOpenLinkOnce, waitForReconnectingPeer],
   );
@@ -3092,6 +3105,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         deviceId,
         false,
         true,
+        false,
+        false,
+        reconnect ? NEEDS_FOREGROUND_OR_HOLD : undefined,
       ).request;
     }),
     [sendOpenLinkOnce, waitForReconnectingPeer],

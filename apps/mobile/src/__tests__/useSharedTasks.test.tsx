@@ -90,6 +90,27 @@ it.each([
   expect(await upload).toBeInstanceOf(Error);
 });
 
+it('stops a pending upload once a complete list confirms a removal that an incomplete list only suggested', async () => {
+  const peer = sharedTaskHostPeer('joined', 'old-desktop');
+  state.link.sharedTaskAvailable = true;
+  state.store.getSessions.mockReturnValue([{ id: 'session', deviceLinkDeviceId: peer, source: 'desktop' } as RemoteSession]);
+  state.store.removeDevice.mockImplementation(() => { state.store.getSessions.mockReturnValue([]); });
+  state.api.list.mockResolvedValueOnce(Object.assign([], { authorityIncomplete: true }));
+  let fail!: (error: Error) => void;
+  const apiFetch = vi.fn(() => new Promise((_resolve, reject) => { fail = reject; }));
+  const upload = presignMobileAttachmentUpload({ name: 'a.txt', size: 1, mimeType: 'text/plain' }, {
+    token: 'synthetic', sharedTaskId: 'joined', deps: { apiFetch: apiFetch as never },
+  }).catch(error => error);
+  await render();
+  expect(state.store.getSessions()).toEqual([]);
+  state.link.status = 'connecting'; await render();
+  state.link.status = 'online'; await render();
+  expect(state.api.list).toHaveBeenCalledTimes(2);
+  await act(async () => { fail(new Error('NETWORK_UNAVAILABLE')); await vi.advanceTimersByTimeAsync(2_000); });
+  expect(apiFetch).toHaveBeenCalledTimes(1);
+  expect(await upload).toBeInstanceOf(Error);
+});
+
 it('discovers owner shares without opening guest links or requiring remote control, and drops the snapshot once it cannot refresh', async () => {
   state.link.sharedTaskAvailable = true;
   state.api.list.mockResolvedValue([owned]);
