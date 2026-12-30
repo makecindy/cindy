@@ -18,7 +18,7 @@ import {
 } from '@/features/bots/botGeneratedArtifacts';
 import { cn } from '@/lib/utils';
 import type { DocumentArtifactMetadata, GeneratedFileRef } from '@/lib/generatedFiles';
-import { classifyMarkdownHref, toLocalFileUrl } from '@/lib/localPathResolver';
+import { classifyMarkdownHref, isUnrequestedShareFile, toLocalFileUrl, unrequestedSharePath } from '@/lib/localPathResolver';
 import { isRemoteFileOrigin, toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import {
   fetchChatFileWithToasts,
@@ -305,12 +305,13 @@ function GeneratedFileChip({
   const botHtml = presentation === 'bot-primary' && isHtmlFilePath(file.path);
   const botFile = presentation === 'bot-primary' && !artifact && !botImage && !botHtml;
   const videoCover = delivery && canShowThumbnail && remoteOrigin?.kind !== 'ssh' && hasVideoCover(toLocalFileUrl(file.path));
-  const localBotThumbnail = botImage || videoCover ? toLocalFileUrl(file.path) : null;
+  const mediaOrigin = toRemoteMediaOrigin(fileCtx.origin, fileCtx.workingDir);
+  const localBotThumbnail =
+    (botImage || videoCover) && !unrequestedSharePath(file.path, fileCtx.workingDir, mediaOrigin)
+      ? toLocalFileUrl(file.path)
+      : null;
   const rewrittenBotThumbnail = localBotThumbnail
-    ? rewriteToRemoteMediaOrigin(
-        localBotThumbnail,
-        toRemoteMediaOrigin(fileCtx.origin, fileCtx.workingDir),
-      )
+    ? rewriteToRemoteMediaOrigin(localBotThumbnail, mediaOrigin)
     : null;
   const reachableBotThumbnail =
     remoteOrigin && rewrittenBotThumbnail === localBotThumbnail ? null : rewrittenBotThumbnail;
@@ -882,6 +883,7 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
       } else {
         const statResults = await Promise.all(
           toStat.map(async (file) => {
+            if (isUnrequestedShareFile(file.path, fileCtx.workingDir)) return { path: file.path, stat: null, ok: false };
             try {
               const stat = await window.electronAPI.fsBrowse.statPath(file.path);
               return { path: file.path, stat, ok: isLocalGeneratedFileInTurn(file, stat, turnStartMs, turnEndMs) };

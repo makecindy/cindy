@@ -39,6 +39,7 @@ export interface InterruptedTurnErrorSignals {
   codexErrorInfo?: string;
   providerId?: string | null;
   hasRecoverableSessionContext?: boolean;
+  waitForSharedProvider?: true;
 }
 
 export function codexReconnectRecoveryNote(signals: Pick<InterruptedTurnErrorSignals, 'pendingToolCount' | 'errorStatus'>): string {

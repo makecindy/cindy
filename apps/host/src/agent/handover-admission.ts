@@ -4,6 +4,8 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import Database from 'better-sqlite3';
 import { acquireHostAdmission, AdmissionError } from '@cindy/maker-core/handover-gate';
 import { prepareMigrationRuntimeManifest, readMigrationStartVersion } from '../../../desktop/src/main/localDb/migrationRunner.js';
+import { linuxCutoverPaths, linuxDesktopTarget } from '../../../desktop/src/main/linuxCutoverBinding.js';
+import { disableHostlessCustomVersions } from '../../../desktop/src/main/profileHandoverCustomVersion.js';
 import { resolveHostAppDataDir, resolveHostRegion } from '../profile-path.mjs';
 import { isHostLeaseDatabaseName } from '../runtime-lock.js';
 import { createDesktopScanner } from './profile-coexistence.js';
@@ -132,6 +134,34 @@ export async function admitHostProfile(profile: string, drizzleDir: string, cuto
   }, cutover !== undefined).finally(() => {
     try { for (const db of locks) db.close(); } finally { accountDatabases.clear(); indexes.clear(); }
   });
+  try {
+    if (occupancy.admission) {
+      let customVersionsRoot = cutover?.importSource ?? profile;
+      if (!cutover?.importSource && process.platform === 'linux') {
+        try {
+          const region = resolveHostRegion();
+          if (region === 'global' || region === 'cn') {
+            const paths = linuxCutoverPaths(resolveHostAppDataDir(), region);
+            if (
+              linuxDesktopTarget(paths, paths.source) === paths.target &&
+              realpathSync(paths.target) === realpathSync(profile)
+            ) {
+              customVersionsRoot = paths.source;
+            }
+          }
+        } catch {}
+      }
+      disableHostlessCustomVersions(customVersionsRoot, process.platform, {
+        onWarn: (message, meta) => {
+          process.stderr.write(`[host][handover-admission] ${message}${meta ? ` ${JSON.stringify(meta)}` : ''}\n`);
+        },
+      });
+    }
+  } catch (error) {
+    process.stderr.write(
+      `[host][handover-admission] hostless custom version disable failed: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+  }
   const lease = occupancy.admission;
   const attached = occupancy.attachedAdmission;
   return {

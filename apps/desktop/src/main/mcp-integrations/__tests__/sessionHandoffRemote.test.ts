@@ -415,6 +415,19 @@ describe('cross-device send_to_session sender', () => {
     expect(await validateRemoteTaskActionReceipt('mbp', { ...receipt, operation: creationOperation({ ...create, baseRef: 'main' }) })).toBe(false);
   });
 
+  it.each([undefined, 0, true])('requires explicit sparse creation support before sending (%s)', async capability => {
+    const invoke = vi.fn(async () => ({ ok: true as const, result: {
+      taskActionVersion: 1, ordinaryCreateVersion: 1, ordinaryCreateBaseRef: 1, ordinaryCreateSparseProfile: capability,
+    } }));
+    const send = createRemoteSessionHandoff({ invoke, captureAccess: () => () => {} });
+    expect(await send({ deviceId: 'peer', sessionId: 'new-id' }, {
+      message: 'Fix docs', sender: async () => ({ sessionId: 'me' }),
+      create: async () => ({ permissionMode: 'ask', useWorktree: true, sparseProfile: 'docs' }),
+    })).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(invoke).toHaveBeenCalledWith('peer', expect.any(String), [expect.objectContaining({ action: 'task-action-capability' })], expect.anything());
+  });
+
   it('leaves the provider computer unknown when an older destination does not report it', async () => {
     const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
       const wire = args[0] as { action?: string; taskActionReceipt: string };

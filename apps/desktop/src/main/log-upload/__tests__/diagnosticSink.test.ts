@@ -179,6 +179,121 @@ describe('diagnosticSink', () => {
     expect(JSON.stringify(events)).not.toMatch(/PRIVATE_ALICE|Users|secret|alice|maker:schedule|private:unlisted|not allowed/);
   });
 
+  it('separates where a busy failure came from without keeping its text', () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    const cases: Array<[string | undefined, string]> = [
+      ['local remote invoke queue is full', 'LOCAL_QUEUE_FULL'],
+      ['remote invoke expired before dispatch', 'LOCAL_QUEUE_EXPIRED'],
+      ['[DEVICE_LINK_BUSY] remote invoke expired before dispatch', 'LOCAL_QUEUE_EXPIRED'],
+      ['remote invoke expired across system suspend', 'SYSTEM_SUSPEND'],
+      ['background refresh paused while checking relay connectivity', 'RELAY_PROBE_PAUSE'],
+      ['request expired before socket write within 10000ms', 'EXPIRED_BEFORE_WRITE'],
+      ['reliable transport buffer is full for peer a1b2c3d4', 'PEER_SEND_BUFFER_FULL'],
+      ['websocket send buffer is full', 'SOCKET_SEND_BUFFER_FULL'],
+      ['relay frame burst budget is full', 'SOCKET_SEND_BUFFER_FULL'],
+      ['Agent-Net session send backlog is full', 'SESSION_SEND_BUFFER_FULL'],
+      ['invoke expired before session dispatch', 'SESSION_QUEUE_EXPIRED'],
+      ['remote invoke execution queue is full', 'REMOTE_EXECUTION_QUEUE_FULL'],
+      ['remote invoke execution queue is full PRIVATE_ALICE', 'OTHER'],
+      ['PRIVATE_ALICE for peer a1b2c3d4', 'OTHER'],
+      [undefined, 'OTHER'],
+    ];
+    for (const [rawError] of cases) {
+      recordSyncDiagnostic({ operation: 'invoke', channel: 'local-db:sessions:list', code: 'BACKPRESSURE', rawError });
+    }
+    const events = recorder.mock.calls.map(([event]) => event);
+    expect(events.map(event => [event.code, event.meta.reason, event.meta.code]))
+      .toEqual(cases.map(([, cause]) => ['SYNC_BACKPRESSURE', 'BACKPRESSURE', cause]));
+    expect(JSON.stringify(events)).not.toMatch(/PRIVATE_ALICE|a1b2c3d4|expired before|is full/);
+  });
+
+  const UNREACHABLE = 'peer is listed online but could not be reached yet';
+
+  it('separates a listed peer that cannot be dialed from a local link that is down', () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    const dial = { reason: 'NATIVE_CONNECT_TIMEOUT', attempt: 37, relay: 'udp', otherPeerLinked: true } as const;
+    for (const rawError of [UNREACHABLE, `[DEVICE_LINK_NOT_CONNECTED] ${UNREACHABLE}`,
+      `[DEVICE_LINK_NOT_CONNECTED] ${UNREACHABLE} (request not sent)`, 'not connected to relay', `${UNREACHABLE} /Users/alice`]) {
+      recordSyncDiagnostic({ operation: 'subscribe', channel: 'subscribe', code: 'NOT_CONNECTED', rawError, dial });
+    }
+    const metas = recorder.mock.calls.map(([event]) => event.meta);
+    const base = { service: 'device-link', action: 'subscribe', channel: 'subscribe', source: 'main', reason: 'NOT_CONNECTED' };
+    const unreachable = {
+      ...base, code: 'PEER_UNREACHABLE', phase: 'NATIVE_CONNECT_TIMEOUT', disposition: 'relay-udp',
+      connection: 'other-peer-linked', attempt: 20,
+    };
+    expect(metas).toEqual([unreachable, unreachable, unreachable, { ...base, code: 'LOCAL_LINK_DOWN' }, { ...base, code: 'OTHER' }]);
+  });
+
+  it.each([
+    ['no lookup', undefined, { phase: 'unknown', disposition: 'unknown', connection: 'unknown' }],
+    ['no live socket', null, { phase: 'unknown', disposition: 'unknown', connection: 'unknown' }],
+    ['no recent dial', { reason: null, attempt: null, relay: 'down', otherPeerLinked: false },
+      { phase: 'NO_RECENT_DIAL_FAILURE', disposition: 'relay-down', connection: 'no-other-peer-linked' }],
+    ['unlisted text', { reason: 'PRIVATE_ALICE', attempt: 4, relay: 'PRIVATE_ALICE' as 'udp', otherPeerLinked: null },
+      { phase: 'OTHER', disposition: 'unknown', connection: 'unknown', attempt: 1 }],
+  ] as const)('keeps partial dial evidence honest and closed-set (%s)', async (_name, dial, expected) => {
+    const reporter = new StructuredDiagnosticsReporter({
+      storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+      sendBatch: async () => ({ ok: true }), getAuthScope: () => 'account', getOnline: () => true,
+      getBuildVersion: () => '1.0', getRoute: () => null, getLocale: () => null, getPlatformMeta: () => null,
+      now: () => 1, randomId: () => 'batch', scheduleTimer: () => () => {}, enabled: true,
+    });
+    await reporter.start();
+    setStructuredDiagnosticRecorder(input => reporter.record(input));
+    for (let count = 0; count < 2; count++) {
+      recordSyncDiagnostic({ operation: 'invoke', channel: 'maker:remote-resources:list', kind: 'bot-groups',
+        code: 'NOT_CONNECTED', rawError: UNREACHABLE, dial });
+    }
+    const [entry] = reporter.peekQueue();
+    expect(entry?.event.meta).toEqual({
+      service: 'device-link', action: 'invoke', channel: 'maker:remote-resources:list', source: 'main',
+      kind: 'bot-groups', reason: 'NOT_CONNECTED', code: 'PEER_UNREACHABLE', repeatCount: 2, ...expected,
+    });
+    expect(JSON.stringify(reporter.peekQueue())).not.toContain('PRIVATE_ALICE');
+  });
+
+  it.each([
+    'CONNECTION_LIMIT', 'PEER_NOT_ADMITTED', 'CONNECT_FAILED', 'STREAM_LIMIT', 'INVALID_ADDRESS', 'INVALID_PEER_LIST', 'INVALID_RELAY_ID', 'DUPLICATE_PEER',
+    'NATIVE_ENGINE_FAILURE', 'INVALID_NATIVE_COMMAND', 'AGENT_NET_NATIVE_COMMAND_FAILED', 'AGENT_NET_ENGINE_CLOSED',
+  ])('keeps the native engine dial code %s apart from OTHER after sanitizing', async (reason) => {
+    const reporter = new StructuredDiagnosticsReporter({
+      storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+      sendBatch: async () => ({ ok: true }), getAuthScope: () => 'account', getOnline: () => true,
+      getBuildVersion: () => '1.0', getRoute: () => null, getLocale: () => null, getPlatformMeta: () => null,
+      now: () => 1, randomId: () => 'batch', scheduleTimer: () => () => {}, enabled: true,
+    });
+    await reporter.start();
+    setStructuredDiagnosticRecorder(input => reporter.record(input));
+    recordSyncDiagnostic({ operation: 'subscribe', channel: 'subscribe', code: 'MAPPED_NOT_CONNECTED',
+      rawError: `[DEVICE_LINK_NOT_CONNECTED] ${UNREACHABLE}`, dial: { reason, attempt: 1, relay: 'udp', otherPeerLinked: null } });
+    const event = reporter.peekQueue()[0]?.event;
+    expect(event).toMatchObject({ code: 'SYNC_NOT_CONNECTED', meta: { code: 'PEER_UNREACHABLE', phase: reason } });
+    expect(event?.meta).not.toHaveProperty('reason');
+  });
+
+  it('does not merge back-to-back failures whose dial reason or relay route differs', async () => {
+    const reporter = new StructuredDiagnosticsReporter({
+      storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+      sendBatch: async () => ({ ok: true }), getAuthScope: () => 'account', getOnline: () => true,
+      getBuildVersion: () => '1.0', getRoute: () => null, getLocale: () => null, getPlatformMeta: () => null,
+      now: () => 1, randomId: () => 'batch', scheduleTimer: () => () => {}, enabled: true,
+    });
+    await reporter.start();
+    setStructuredDiagnosticRecorder(input => reporter.record(input));
+    for (const [reason, relay] of [['NATIVE_CONNECT_TIMEOUT', 'udp'], ['NATIVE_CONNECT_TIMEOUT', 'websocket'],
+      ['NATIVE_CONNECTION_CLOSED', 'websocket']] as const) {
+      recordSyncDiagnostic({ operation: 'subscribe', channel: 'subscribe', code: 'NOT_CONNECTED', rawError: UNREACHABLE,
+        dial: { reason, attempt: 5, relay, otherPeerLinked: true } });
+    }
+    expect(reporter.peekQueue().map(({ event }) => [event.meta?.phase, event.meta?.disposition])).toEqual([
+      ['NATIVE_CONNECT_TIMEOUT', 'relay-udp'], ['NATIVE_CONNECT_TIMEOUT', 'relay-websocket'],
+      ['NATIVE_CONNECTION_CLOSED', 'relay-websocket'],
+    ]);
+  });
+
   it('keeps timeout metadata unchanged and the collection kind optional', () => {
     const recorder = vi.fn();
     setStructuredDiagnosticRecorder(recorder);

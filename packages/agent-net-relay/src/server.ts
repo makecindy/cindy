@@ -16,12 +16,14 @@ import {
 import { sha256, verifySignature, verifyCertificate, verifyDelegation, verifyJoinRequest, verifyRequestProof, verifyRequestDigestProof, verifyTenantJoinRequest } from './identity.js';
 import { Store, type DeviceRecord, type NetworkRecord, type RelayStore, type State } from './store.js';
 import { ClusterStore, RelayStateUnavailableError, type RelayStoreChange } from './clusterStore.js';
+import { createClusterHandoff, withinDeadline } from './clusterHandoff.js';
 import { CLUSTER_PATH, checkClusterOptions, clusterOwner, createClusterRouter, routingNetwork, type RelayClusterMember, type RelayClusterOptions } from './cluster.js';
 import type { SharingState } from '@cindy/device-link-sharing/repositories';
 import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { AppError as SharingError } from '@cindy/device-link-sharing/errors';
 import { createPrivateSharing } from './privateSharing.js';
 import { createAgentNetSharing, MAX_DIRECTORY_DELEGATION_REQUESTS, type AgentNetSharingOptions, type SharingHost } from './sharing.js';
+import { GuestDatagrams } from './guestDatagrams.js';
 import { DatagramSendQueue } from './datagramQueue.js';
 import { MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER, type DirectMediaRequest } from '@cindy/agent-net-protocol';
 import { createLocalMediaStorage, DIRECT_GRANT_MAX_MS, guardMediaStorage, RelayMediaStorageError, RelayMediaStorageUnavailableError, type RelayMediaStorage } from './mediaStorage.js';
@@ -91,6 +93,7 @@ interface Session { principal: Principal; ws: WebSocket; lastPong: number; remot
   previouslyAnnouncedOnline?: boolean;
   metadata?: DeviceMetadata; metadataWritten?: boolean;
   datagrams: DatagramSendQueue;
+  guestDatagrams?: GuestDatagrams;
   hash: Buffer;
   udpBudget: { tokens: number; at: number };
   udp?: { session: Buffer; key: Buffer; counter: bigint; probeCounter: bigint; registeredAt: number; receiving: boolean; address?: { address: string; port: number };
@@ -180,6 +183,14 @@ function sharingNetworks(change: RelayStoreChange, sharing: SharingState, reques
     for (const b of [...(before?.bindings ?? []), ...sharing.bindings]) {
       const encoded = JSON.stringify(b);
       if (changed.has(b.resourceId) || !oldBindings.has(encoded) || !nextBindings.has(encoded)) affected.add(b.networkId);
+    }
+    const oldRoutes = new Set((before?.poolRoutes ?? []).map(row => row.approval?.resourceId));
+    const newRoutes = new Set((sharing.poolRoutes ?? []).map(row => row.approval?.resourceId));
+    for (const row of [...(before?.poolRoutes ?? []), ...(sharing.poolRoutes ?? [])]) {
+      if (changed.has(row.shareId) || changed.has(row.sourceShareId)
+        || (row.approval && oldRoutes.has(row.approval.resourceId) !== newRoutes.has(row.approval.resourceId))) {
+        affected.add(row.networkId);
+      }
     }
     const activeLinked = (state: SharingState | undefined) => new Map(
       (state?.linkedShares ?? []).filter(l => l.removedAt === undefined)
@@ -277,6 +288,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     const owner = ownerOf(networkId);
     return owner ? owner.id === cluster.replicaId : !joined;
   };
+  const handoff = createClusterHandoff(sessions, owns);
   const ownerless = (req: IncomingMessage) => {
     if (!cluster || !joined || router?.trusted(req)) return false;
     const networkId = routingNetwork(req);
@@ -433,10 +445,15 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         capabilities: online ? session.capabilities : [] };
     });
   }
+  function sessionDirectory(session: Session) {
+    const devices = roster(session.principal), delegations = delegatedPeers(session.principal);
+    session.guestDatagrams?.update(delegations[0], devices, now());
+    return { devices, delegations };
+  }
   function announce(networkId: string): void {
     for (const session of sessions.values()) if (session.principal.networkId === networkId && active(session.principal) && session.ws.readyState === WebSocket.OPEN) {
       if (session.ws.bufferedAmount > 1024 * 1024) { session.ws.close(1013, 'slow peer'); continue; }
-      session.ws.send(JSON.stringify({ type: 'directory', devices: roster(session.principal), delegations: delegatedPeers(session.principal),
+      session.ws.send(JSON.stringify({ type: 'directory', ...sessionDirectory(session),
         delegationRequests: session.principal.delegation ? [] : sharing?.requestsFor(networkId, session.principal.deviceId) ?? [] }));
     }
   }
@@ -474,6 +491,14 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     const grant = own(n.grants, targetId.slice(6));
     return !!grant && grant.revokedAt === null && usableDelegation(n, grant.delegation)
       && endpointUsable(n, grant.delegation, sender.deviceId);
+  }
+  function permitDatagrams(session: Session, targetId: string): boolean {
+    if (session.guestDatagrams?.recentlyExpired(targetId, now())) return false;
+    if (permitted(session.principal, targetId)) return true;
+    if (session.principal.delegation && !session.guestDatagrams?.removed(targetId, now())) {
+      session.ws.close(1008, 'scope violation');
+    }
+    return false;
   }
   function spendUdpBudget(session: Session, count: number): boolean {
     const budget = session.udpBudget, at = performance.now();
@@ -545,10 +570,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     if (!up || !session.udp.uplinks.accept(up.counter)) return;
     const targetId = peerHashes.get(principal.networkId)?.get(up.dstHash.toString('hex'));
     if (!targetId || targetId === principal.deviceId) return;
-    if (!permitted(principal, targetId)) {
-      if (principal.delegation) session.ws.close(1008, 'scope violation');
-      return;
-    }
+    if (!permitDatagrams(session, targetId)) return;
     const target = sessions.get(key(principal.networkId, targetId));
     if (!target || !active(target.principal)) return;
     forwardDatagrams(session, target, [up.datagram], true);
@@ -1257,6 +1279,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         const wantsUdp = udpSocket !== null && req.headers[UDP_RELAY_HEADER] === UDP_RELAY_VERSION && confidentialUpgrade(req);
         const session: Session = { principal, ws, lastPong: now(), remoteControlEnabled: false, capabilities: [],
           presenceReported: false, ...(previouslyAnnouncedOnline ? { previouslyAnnouncedOnline: true } : {}),
+          guestDatagrams: principal.delegation?.kind === 'provider-share' ? new GuestDatagrams() : undefined,
           datagrams: new DatagramSendQueue(ws, {
             stalled: (waitedMs, bufferedBytes) => logger.warn({ waitedMs: Math.round(waitedMs), bufferedBytes },
               'agent-net session send queue has not moved; dropping datagrams to it until it does'),
@@ -1274,7 +1297,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         ws.on('pong', () => { session.lastPong = now(); });
         let lastProbeReply = -Infinity;
         let probeReplyPending = false;
-        ws.send(JSON.stringify({ type: 'hello', protocolVersion: 2, relayProbe: !principal.delegation, notifications: !!options.notify, networkId: principal.networkId, deviceId: principal.deviceId, devices: roster(principal), delegations: delegatedPeers(principal),
+        ws.send(JSON.stringify({ type: 'hello', protocolVersion: 2, relayProbe: !principal.delegation, notifications: !!options.notify, networkId: principal.networkId, deviceId: principal.deviceId, ...sessionDirectory(session),
           delegationRequests: principal.delegation ? [] : sharing?.requestsFor(principal.networkId, principal.deviceId) ?? [],
           ...(session.udp ? { udp: { session: session.udp.session.toString('base64url'), key: session.udp.key.toString('base64url'), probe: true } } : {}) }));
         ws.on('message', (raw: RawData, binary: boolean) => {
@@ -1327,10 +1350,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           const frame = decodeDatagrams(bytes);
           if (!frame) { ws.close(1008, 'invalid datagram frame'); return; }
           if (frame.deviceId === principal.deviceId) return;
-          if (!permitted(principal, frame.deviceId)) {
-            if (principal.delegation) ws.close(1008, 'scope violation');
-            return;
-          }
+          if (!permitDatagrams(session, frame.deviceId)) return;
           const target = sessions.get(key(principal.networkId, frame.deviceId));
           if (!target || !active(target.principal)) return;
           forwardDatagrams(session, target, frame.datagrams);
@@ -1339,11 +1359,13 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           if (session.udp && udpSessions.get(session.udp.session.toString('hex')) === session) udpSessions.delete(session.udp.session.toString('hex'));
           if (sessions.get(id) === session) {
             sessions.delete(id);
-            if (session.presenceReported || session.previouslyAnnouncedOnline) announce(principal.networkId);
-            if (!principal.delegation) void store.transaction(state => {
-              const device = state.networks[principal.networkId]?.devices[principal.deviceId];
-              if (device && device.revokedAt === null) device.lastSeenAt = now();
-            }).catch(() => undefined);
+            if (!draining && owns(principal.networkId)) {
+              if (session.presenceReported || session.previouslyAnnouncedOnline) announce(principal.networkId);
+              if (!principal.delegation) void store.transaction(state => {
+                const device = state.networks[principal.networkId]?.devices[principal.deviceId];
+                if (device && device.revokedAt === null) device.lastSeenAt = now();
+              }).catch(() => undefined);
+            }
           }
           if (!sessions.has(id)) {
             const hashes = peerHashes.get(principal.networkId);
@@ -1431,10 +1453,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           }
         }
         session.ws.close(1001, 'heartbeat timeout');
-      } else if (!owns(session.principal.networkId)) {
-        sessions.delete(id);
-        session.ws.close(1012, 'network moved');
-      } else session.ws.ping();
+      } else if (owns(session.principal.networkId)) session.ws.ping();
     }
     const ownedIds = store instanceof ClusterStore ? store.networkIds().filter(owns) : undefined;
     const swept = ownedIds ? ownedIds.flatMap(id => store.network(id) ?? []) : store.networks();
@@ -1512,7 +1531,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     unsubscribe.push(cluster.backend.onMembers((next) => {
       members = next; owners.clear();
       if (draining) return;
-      for (const [id, session] of sessions) if (!owns(session.principal.networkId)) { sessions.delete(id); session.ws.close(1012, 'network moved'); }
+      handoff.move();
     }));
     unsubscribe.push(store.onRemoteChange((change) => {
       const affected = new Set([...change.networks].filter(owns));
@@ -1525,24 +1544,19 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       await cluster.backend.join({ id: cluster.replicaId, url: cluster.url ?? listeningUrl });
     } catch (error) {
       for (const stop of unsubscribe) stop();
+      handoff.cancel();
       store.close(); clearInterval(sweep); server.closeAllConnections(); server.close(); udp?.close();
       throw error;
     }
     members = cluster.backend.members(); owners.clear(); joined = true;
+    handoff.move();
   }
   async function leaveCluster(): Promise<void> {
     if (!cluster) return;
     draining = true; owners.clear();
-    await Promise.race([cluster.backend.leave(cluster.replicaId).catch(() => logger.warn({}, 'agent-net cluster leave failed')),
-      new Promise<void>((resolve) => { const timer = setTimeout(resolve, 5_000); unrefTimer(timer); })]);
-    const closed = [...sessions.values()].map(session => new Promise<void>((resolve) => {
-      if (session.ws.readyState === WebSocket.CLOSED) { resolve(); return; }
-      session.ws.once('close', () => resolve());
-      session.ws.close(1012, 'replica leaving');
-    }));
-    sessions.clear();
-    await Promise.race([Promise.all(closed), new Promise<void>((resolve) => { const timer = setTimeout(resolve, 1_000); unrefTimer(timer); })]);
-    if (cluster.drainMs) await new Promise<void>((resolve) => { const timer = setTimeout(resolve, cluster.drainMs); unrefTimer(timer); });
+    handoff.cancel();
+    await withinDeadline(cluster.backend.leave(cluster.replicaId).catch(() => logger.warn({}, 'agent-net cluster leave failed')), 5_000);
+    await handoff.drain(cluster.drainMs);
   }
   let closeOperation: Promise<void> | undefined;
   return {
