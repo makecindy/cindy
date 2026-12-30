@@ -57,12 +57,15 @@ export async function releaseLinuxClipboard(): Promise<boolean> {
   });
   return true;
 }
+interface WriteLockOptions extends LockOptions {
+  includeSelection?: boolean;
+}
 export async function writeLinuxClipboard(
   content: RemoteClipboardContent,
   current: () => boolean,
-  { checkLock = true }: LockOptions = {},
+  { checkLock = true, includeSelection = false }: WriteLockOptions = {},
 ): Promise<void> {
-  if (isX11Clipboard()) return writeX11Clipboard(content, current, { checkLock });
+  if (isX11Clipboard()) return writeX11Clipboard(content, current, { checkLock, includeSelection });
   if (gnomeClipboardReady()) return writeGnomeClipboard(content, current);
   const executable = await resolveLinuxClipboardBinary();
   await assertUnlocked(checkLock);

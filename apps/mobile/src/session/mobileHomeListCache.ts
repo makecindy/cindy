@@ -1,3 +1,4 @@
+import { timedStallWork } from '@/debug/stallWork';
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { utf8ByteLength } from './utf8ByteLength';
 export { utf8ByteLength } from './utf8ByteLength';
@@ -142,7 +143,7 @@ export function reconcileHomeDeviceDeletions(
   if (remaining.size !== current.size) publishHomeDeviceDeletions(scopeKey, remaining);
 }
 
-function parseCachedHomeListState(
+const parseCachedHomeListState = timedStallWork('home_restore', function (
   raw: string,
   expectedScopeOwner?: string,
   allowLegacyVersion = false,
@@ -160,7 +161,7 @@ function parseCachedHomeListState(
   } catch {
     return null;
   }
-}
+});
 
 async function claimLegacyHomeListScopeDirect(userId: string, scopeKey: string): Promise<boolean> {
   if (scopeKey === userId) return true;
