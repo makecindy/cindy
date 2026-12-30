@@ -5078,6 +5078,7 @@ assertRouteCurrent();
       model?: string;
       serviceTier?: ServiceTier | null;
       inferredFromOverlappingStarts?: boolean;
+      receiptConfirmed?: boolean;
     }>();
 
     const observedUpstreamServerError = (errorThread: string, turnId: string): boolean =>
@@ -12982,32 +12983,36 @@ assertRouteCurrent();
           ? startedOwnerEntries[0]
           : undefined;
         const existingTurnOrigin = turnOriginByTurnId.get(params.turn.id);
-        const hasConfirmedOrigin =
-          existingTurnOrigin !== undefined && !existingTurnOrigin.inferredFromOverlappingStarts;
-        const inferredFromOverlappingStarts =
-          !hasConfirmedOrigin
-          && (startedOwnerEntries.length > 1 || existingTurnOrigin?.inferredFromOverlappingStarts === true);
-        const turnModel = startedOwner?.[1].model ?? existingTurnOrigin?.model ?? activeTurnModel;
-        const startedServiceTier = startedOwner?.[1].serviceTier;
-        const turnServiceTier = startedServiceTier !== undefined
-          ? startedServiceTier
-          : existingTurnOrigin?.serviceTier;
-        turnOriginByTurnId.set(params.turn.id, {
-          usageRoute: startedOwner?.[1].usageRoute ?? existingTurnOrigin?.usageRoute ?? activeUsageRoute(),
-          startSeq: startedOwner?.[0] ?? null,
-          liveReview: existingTurnOrigin?.liveReview ?? ((startedOwner?.[1].sendGen ?? sendGeneration) === reviewGeneration),
-          sendGen: startedOwner?.[1].sendGen ?? sendGeneration,
-          startedAtMs:
-            startedOwner?.[1].startedAtMs
-            ?? (existingTurnOrigin
-              ? existingTurnOrigin.startedAtMs
-              : (startedOwnerEntries.length === 0 ? Date.now() : 0)),
-          ...(turnModel ? { model: turnModel } : {}),
-          ...(turnServiceTier !== undefined ? { serviceTier: turnServiceTier } : {}),
-          ...(inferredFromOverlappingStarts ? { inferredFromOverlappingStarts: true } : {}),
-        });
+        const hasReceiptConfirmedOrigin = existingTurnOrigin?.receiptConfirmed === true;
+        if (!hasReceiptConfirmedOrigin) {
+          const hasConfirmedOrigin =
+            existingTurnOrigin !== undefined && !existingTurnOrigin.inferredFromOverlappingStarts;
+          const inferredFromOverlappingStarts =
+            !hasConfirmedOrigin
+            && (startedOwnerEntries.length > 1 || existingTurnOrigin?.inferredFromOverlappingStarts === true);
+          const turnModel = startedOwner?.[1].model ?? existingTurnOrigin?.model ?? activeTurnModel;
+          const startedServiceTier = startedOwner?.[1].serviceTier;
+          const turnServiceTier = startedServiceTier !== undefined
+            ? startedServiceTier
+            : existingTurnOrigin?.serviceTier;
+          turnOriginByTurnId.set(params.turn.id, {
+            usageRoute: startedOwner?.[1].usageRoute ?? existingTurnOrigin?.usageRoute ?? activeUsageRoute(),
+            startSeq: startedOwner?.[0] ?? null,
+            liveReview: existingTurnOrigin?.liveReview ?? ((startedOwner?.[1].sendGen ?? sendGeneration) === reviewGeneration),
+            sendGen: startedOwner?.[1].sendGen ?? sendGeneration,
+            startedAtMs:
+              startedOwner?.[1].startedAtMs
+              ?? (existingTurnOrigin
+                ? existingTurnOrigin.startedAtMs
+                : (startedOwnerEntries.length === 0 ? Date.now() : 0)),
+            ...(turnModel ? { model: turnModel } : {}),
+            ...(turnServiceTier !== undefined ? { serviceTier: turnServiceTier } : {}),
+            ...(inferredFromOverlappingStarts ? { inferredFromOverlappingStarts: true } : {}),
+          });
+        }
         if (
           !wasSameTurn &&
+          !hasReceiptConfirmedOrigin &&
           startedOwner &&
           !startedOwner[1].quarantined &&
           !startedOwner[1].terminalSettled
@@ -14295,6 +14300,7 @@ assertRouteCurrent();
                 startedAtMs: startEntry.startedAtMs,
                 ...(startEntry.model ? { model: startEntry.model } : {}),
                 ...(startEntry.serviceTier !== undefined ? { serviceTier: startEntry.serviceTier } : {}),
+                receiptConfirmed: true,
               });
             }
             if (bufferedOrphanTurnIds.size > 0) {
@@ -14371,6 +14377,7 @@ assertRouteCurrent();
                   ?? Date.now(),
                 ...(turnModel ? { model: turnModel } : {}),
                 ...(turnServiceTier !== undefined ? { serviceTier: turnServiceTier } : {}),
+                receiptConfirmed: true,
               });
               activateRootTurn(resp.turn.id);
               currentTurnPlanModeActive = turnStartsInPlanMode;
