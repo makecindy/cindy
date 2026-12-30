@@ -2089,32 +2089,27 @@ async function executeRelaunchUnguarded(
     return;
   }
 
-  if (requiresManagedHost) {
-    const inspectedFile = readyFilePath;
-    const inspectedEpoch = readyChannelEpoch;
-    const inspectedInfo = readPatchInfo(getUpdatesDir());
-    const hasHost = await packageHasManagedHost(
-      inspectedFile, process.platform, brandExecutableName(CURRENT_CINDY_REGION),
-    );
-    if (
-      readyFilePath !== inspectedFile || readyChannelEpoch !== inspectedEpoch
-      || readPatchInfo(getUpdatesDir())?.sha256 !== inspectedInfo?.sha256
-    ) {
-      log.warn('executeRelaunch() staged package changed while checking the managed Host; not installing');
-      isRelaunching = false;
-      autoRelaunchInProgress = false;
-      return;
-    }
-    if (!hasHost) {
-      log.error('executeRelaunch() refused staged package without the managed Host: %s', maskPath(inspectedFile));
-      if (inspectedInfo?.sha256 && inspectedInfo.fileName === path.basename(inspectedFile)) {
-        hostlessPackageHashes.add(inspectedInfo.sha256.toLowerCase());
-      }
-      isRelaunching = false;
-      autoRelaunchInProgress = false;
-      discardStagedPatchFiles();
-      return;
-    }
+  const stagedPackage = () => {
+    const info = readPatchInfo(getUpdatesDir());
+    return {
+      file: readyFilePath,
+      sha256: readyFilePath && info?.fileName === path.basename(readyFilePath) ? info.sha256?.toLowerCase() : undefined,
+    };
+  };
+  const sameStagedPackage = (other: ReturnType<typeof stagedPackage>): boolean => {
+    const current = stagedPackage();
+    return current.file === other.file && current.sha256 === other.sha256;
+  };
+  const checkedPackage = requiresManagedHost ? stagedPackage() : undefined;
+  if (checkedPackage?.file && !(await packageHasManagedHost(
+    checkedPackage.file, process.platform, brandExecutableName(CURRENT_CINDY_REGION),
+  ))) {
+    log.error('executeRelaunch() refused staged package without the managed Host: %s', maskPath(checkedPackage.file));
+    if (checkedPackage.sha256 && fs.existsSync(checkedPackage.file)) hostlessPackageHashes.add(checkedPackage.sha256);
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    if (sameStagedPackage(checkedPackage)) discardStagedPatchFiles();
+    return;
   }
 
   if (!ensureWindowsUpdaterPrerequisites()) return;
@@ -2193,6 +2188,13 @@ async function executeRelaunchUnguarded(
     || (options?.shouldProceed && !options.shouldProceed())
   ) {
     log.info('executeRelaunch() cancelled by caller condition; patch remains staged');
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    return;
+  }
+
+  if (checkedPackage && !sameStagedPackage(checkedPackage)) {
+    log.info('executeRelaunch() cancelled — the staged package changed after the managed Host check');
     isRelaunching = false;
     autoRelaunchInProgress = false;
     return;

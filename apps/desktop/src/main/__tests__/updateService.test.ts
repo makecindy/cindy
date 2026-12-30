@@ -6077,14 +6077,14 @@ describe('managed Host update guard', () => {
   type Manifest = import('../manifestService').Manifest;
   type Service = Awaited<ReturnType<typeof freshUpdateService>>;
   const SWITCHED = { hostClientMode: true, requiresManagedHost: true };
-  const stagedFile = () => path.join(TEST_USER_DATA, 'updates', 'xdt-maker-0.0.65.zip');
+  const stagedFile = (version = '0.0.65') => path.join(TEST_USER_DATA, 'updates', `xdt-maker-${version}.zip`);
 
-  function manifestFor(marked: boolean | undefined, sha256 = 'abc'): Manifest {
+  function manifestFor(marked: boolean | undefined, sha256 = 'abc', version = '0.0.65'): Manifest {
     return {
       app: {
-        version: '0.0.65',
+        version,
         hotfix: {
-          file: 'app/darwin-arm64/xdt-maker-0.0.65.zip', sha256, size: 123,
+          file: `app/darwin-arm64/xdt-maker-${version}.zip`, sha256, size: 123,
           ...(marked === undefined ? {} : { managedHost: marked as true }),
         },
       },
@@ -6228,36 +6228,6 @@ describe('managed Host update guard', () => {
       }
     });
 
-    it('does not install or discard a package that was replaced while the Host check was running', async () => {
-      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-      const service = await switched();
-      const newer: Manifest = {
-        app: {
-          version: '0.0.66',
-          hotfix: { file: 'app/darwin-arm64/xdt-maker-0.0.66.zip', sha256: 'def', size: 123, managedHost: true },
-        },
-      };
-      const newerFile = path.join(TEST_USER_DATA, 'updates', 'xdt-maker-0.0.66.zip');
-      try {
-        expect(await service.checkForUpdate(manifestFor(true))).toBe('ready');
-        packageHasManagedHost.mockImplementationOnce(async () => {
-          await service.checkForUpdate(newer);
-          return false;
-        });
-        ipcListeners.get('update-relaunch')?.({}, 'dark');
-        await vi.waitFor(() => { expect(packageHasManagedHost).toHaveBeenCalledOnce(); });
-        await vi.advanceTimersByTimeAsync(0);
-        expect(spawnProcess).not.toHaveBeenCalled();
-        expect(service.getUpdateStatus()).toBe('ready');
-        expect(fs.existsSync(newerFile)).toBe(true);
-        expect(await service.checkForUpdate(newer)).toBe('ready');
-        expect(download).toHaveBeenCalledTimes(2);
-      } finally {
-        service.stopUpdateService();
-        exitSpy.mockRestore();
-      }
-    });
-
     it('does not install a package downloaded before the switch when the computer starts offline', async () => {
       const before = await freshUpdateService('darwin');
       before.initUpdateService({});
@@ -6275,6 +6245,64 @@ describe('managed Host update guard', () => {
         expect(packageHasManagedHost).toHaveBeenCalledOnce();
         expect(spawnProcess).not.toHaveBeenCalled();
         expect(fs.existsSync(stagedFile())).toBe(false);
+      } finally {
+        service.stopUpdateService();
+      }
+    });
+
+    const patchSha = () => JSON.parse(
+      fs.readFileSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'), 'utf8'),
+    ).sha256 as string;
+
+    it('keeps a newer package that arrives while the old one is being read for the Host', async () => {
+      const service = await switched();
+      try {
+        expect(await service.checkForUpdate(manifestFor(true))).toBe('ready');
+        let finish: (hasHost: boolean) => void = () => undefined;
+        packageHasManagedHost.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
+        ipcListeners.get('update-relaunch')?.({}, 'dark');
+        await vi.waitFor(() => { expect(packageHasManagedHost).toHaveBeenCalledOnce(); });
+        expect(await service.checkForUpdate(manifestFor(true, 'def', '0.0.66'))).toBe('ready');
+        finish(false);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(spawnProcess).not.toHaveBeenCalled();
+        expect(service.getUpdateStatus()).toBe('ready');
+        expect(fs.existsSync(stagedFile('0.0.66'))).toBe(true);
+        expect(patchSha()).toBe('def');
+
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+        ipcListeners.get('update-relaunch')?.({}, 'dark');
+        await vi.waitFor(() => { expect(spawnProcess).toHaveBeenCalledOnce(); });
+        expect(packageHasManagedHost).toHaveBeenLastCalledWith(stagedFile('0.0.66'), 'darwin', 'Cindy');
+        exitSpy.mockRestore();
+      } finally {
+        service.stopUpdateService();
+      }
+    });
+
+    it('does not install a package that changed after it was found to carry the Host', async () => {
+      const service = await switched();
+      try {
+        expect(await service.checkForUpdate(manifestFor(true))).toBe('ready');
+        acquirePiSubagentLaunchFenceSpy.mockImplementationOnce(async (...args) => {
+          expect(await service.checkForUpdate(manifestFor(true, 'def', '0.0.66'))).toBe('ready');
+          return actualPiSubagentRuns!.acquirePiSubagentLaunchFence(...args);
+        });
+        ipcListeners.get('update-relaunch')?.({}, 'dark');
+        await vi.waitFor(() => { expect(patchSha()).toBe('def'); });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(packageHasManagedHost).toHaveBeenCalledOnce();
+        expect(spawnProcess).not.toHaveBeenCalled();
+        expect(appQuit).not.toHaveBeenCalled();
+        expect(fs.existsSync(stagedFile('0.0.66'))).toBe(true);
+        expect(service.getUpdateStatus()).toBe('ready');
+        expect(fs.existsSync(path.join(TEST_USER_DATA, 'resume-interrupted-tasks-on-startup.json'))).toBe(false);
+
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+        ipcListeners.get('update-relaunch')?.({}, 'dark');
+        await vi.waitFor(() => { expect(spawnProcess).toHaveBeenCalledOnce(); });
+        expect(packageHasManagedHost).toHaveBeenLastCalledWith(stagedFile('0.0.66'), 'darwin', 'Cindy');
+        exitSpy.mockRestore();
       } finally {
         service.stopUpdateService();
       }
