@@ -1057,7 +1057,8 @@ describe('a companion topic of another computer that loses the connection', () =
     readFails = false;
     return { ...topic, sent: reports().length };
   };
-  const whole = () => { messages = [question, reply('Half of the whole reply', false)]; };
+  const whole = (content = 'Half of the whole reply') => { messages = [question, reply(content, false)]; };
+  const endings = [['longer', 'Half of the whole reply'], ['equally long', 'Half on'], ['shorter', 'Half']];
   const push = (channel: string, payload: unknown) => {
     const { dataOwnerId, generation } = getDataOwnerGeneration();
     const stamp = { dataOwnerId: dataOwnerId!, ownerGeneration: generation };
@@ -1065,19 +1066,19 @@ describe('a companion topic of another computer that loses the connection', () =
   };
   const pushReply = () => push('local-db:messages:created', { sessionId: topicId, message: messages[1] });
   const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-  const reportsOnceWhole = async (sent: number, page: ReturnType<typeof hold>) => {
+  const reportsOnceWhole = async (sent: number, page: ReturnType<typeof hold>, content = 'Half of the whole reply') => {
     await pass(1_000);
     expect(reports()).toHaveLength(sent);
-    expect(screen.queryByText('Half of the whole reply')).toBeNull();
+    expect(screen.queryByText(content)).toBeNull();
     await page.release();
-    await screen.findByText('Half of the whole reply');
+    await screen.findByText(content);
     await waitFor(() => expect(reports()).toHaveLength(sent + 1));
     await pass(3_000);
     expect(reports()).toHaveLength(sent + 1);
     expect(unread).toBe(0);
   };
 
-  it('waits for the page when the ending is pushed while the other computer is being read again on the same line', async () => {
+  it.each(endings)('waits for the page when a %s ending is pushed while the other computer is being read again on the same line', async (_label, ending) => {
     historyPages = true;
     makerChatStore.initGlobalListeners();
     const { sent } = await openHalfReply();
@@ -1087,12 +1088,12 @@ describe('a companion topic of another computer that loses the connection', () =
       act(() => { for (const notify of [...responsive]) notify({ deviceId: 'new-home', unresponsive }); });
       await settle();
     }
-    whole();
+    whole(ending);
     pushReply();
     const page = hold();
     holdHistory = page.held;
     await early.release();
-    await reportsOnceWhole(sent, page);
+    await reportsOnceWhole(sent, page, ending);
   });
 
   describe.each(lines)('whose line %s without going offline', (how) => {
@@ -1245,7 +1246,7 @@ describe('a companion topic of another computer that loses the connection', () =
       expect(unread).toBe(0);
     });
 
-    it('waits for the page when the ending is pushed after the check has ended', async () => {
+    it.each(endings)('waits for the page when a %s ending is pushed after the check has ended', async (_label, ending) => {
       historyPages = true;
       makerChatStore.initGlobalListeners();
       const { sent } = await openHalfReply();
@@ -1256,17 +1257,14 @@ describe('a companion topic of another computer that loses the connection', () =
       expect(contentReads()).toBe(reads + 1);
       const page = hold();
       holdHistory = page.held;
-      whole();
+      whole(ending);
       pushReply();
       await pass(1_000);
       await roster.release();
-      await reportsOnceWhole(sent, page);
+      await reportsOnceWhole(sent, page, ending);
     });
 
-    it.each([
-      ['shorter', 'Half'],
-      ['longer', 'Half of the reply'],
-    ])('still clears a stopped reply when this computer keeps an older and %s copy of it', async (_label, kept) => {
+    const stopWithOlderCopy = async (kept: string, notice: boolean) => {
       historyPages = true;
       makerChatStore.initGlobalListeners();
       await openHalfReply(kept);
@@ -1275,14 +1273,36 @@ describe('a companion topic of another computer that loses the connection', () =
       await pass(1_000);
       readFails = false;
       const sent = reports().length;
-      messages = [question, reply('Half of the', false)];
+      whole('Half of the');
       const page = hold();
       holdHistory = page.held;
       await switchLine(how);
-      if (kept === 'Half') push('maker:interaction-dismissed', { sessionId: topicId, requestId: 'other' });
+      if (notice) push('maker:interaction-dismissed', { sessionId: topicId, requestId: 'other' });
       await page.release();
       await screen.findByText('Half of the');
       expect(makerChatStore.getSnapshot(topicId).messages.at(-1)?.content).toBe(kept);
+      return sent;
+    };
+
+    it.each(['Half', 'Half of the reply'])('clears a stopped reply at once when this computer keeps the older copy "%s"', async (kept) => {
+      const sent = await stopWithOlderCopy(kept, false);
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+      expect(unread).toBe(0);
+    });
+
+    it.each([
+      ['Half', 'the page is read again'],
+      ['Half', 'the window is looked at again'],
+      ['Half of the reply', 'the page is read again'],
+      ['Half of the reply', 'the window is looked at again'],
+    ])('keeps a stopped reply unread after an unrelated notice while the older copy is "%s", until %s', async (kept, until) => {
+      const sent = await stopWithOlderCopy(kept, true);
+      await pass(1_000);
+      expect(reports()).toHaveLength(sent);
+      expect(unread).toBe(1);
+      if (until === 'the page is read again') push('maker:history-view-changed', { sessionId: topicId });
+      else await lookBack();
+      await pass(1_000);
       await waitFor(() => expect(reports()).toHaveLength(sent + 1));
       expect(unread).toBe(0);
     });

@@ -3600,7 +3600,7 @@ function CCAgentSessionContent({
       }
       const received = makerChatStore.getSnapshot(sessionId).messages.findLast((row) => row.clientId === shown.clientId);
       const pageReadAt = getRemoteHistoryView(sessionId)?.latestReadOkStartedAt() ?? 0;
-      return !received || received.content.length <= shown.content.length
+      return !received || received.content === shown.content
         || pageReadAt > (makerChatStore.getLastInboundEventAt(sessionId) ?? 0);
     };
     onBotReadThrough?.(at, savedAt, finishedAt, remoteDeviceId && savedAt > finishedAt ? confirmShown : undefined);
