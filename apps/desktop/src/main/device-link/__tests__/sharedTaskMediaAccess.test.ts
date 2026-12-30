@@ -9,6 +9,7 @@ vi.mock('node:fs/promises', () => ({ realpath: deps.realpath, stat: deps.stat })
 vi.mock('../../cindy-media/ledger.js', () => ({ sessionCanRead: deps.read }));
 vi.mock('../../localDb/sessionFsSnapshot.js', () => ({ getSessionFsSnapshot: deps.session }));
 import { assertSharedTaskMedia as assertMedia } from '../sharedTaskMediaAccess.js';
+import { referencePath } from '../sharedTaskFileReferences.js';
 import type { SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
 const assertSharedTaskMedia = (url: string, peer: SharedTaskPeerCapture) =>
   assertMedia(url, peer, value => value === 'cindy-media://blobs/hash.png' ? { hash: 'hash' } : null);
@@ -408,5 +409,83 @@ describe('shared task media access', () => {
       assertSharedTaskMedia(`xdt-file://local?path=${encodeURIComponent(encodedInside)}`, capture),
     ).resolves.toEqual({ file: decodedInside });
     expect(deps.realpath).toHaveBeenCalledWith(decodedInside);
+  });
+  it('normalizes hostless Windows drive xdt-file URLs without loosening traversal, UNC, remoteHostId, escapes, or POSIX paths', () => {
+    const winWorkdir = 'G:\\workspace';
+    expect(referencePath('xdt-file:///C:/deliveries/report.pdf', winWorkdir, path.win32))
+      .toBe('C:\\deliveries\\report.pdf');
+    expect(referencePath('xdt-file:///c:/deliveries/report.pdf', winWorkdir, path.win32))
+      .toBe('c:\\deliveries\\report.pdf');
+    expect(referencePath('xdt-file:///C:/deliveries/report%20%E4%B8%AD%E6%96%87%231.pdf', winWorkdir, path.win32))
+      .toBe('C:\\deliveries\\report 中文#1.pdf');
+    expect(referencePath('xdt-file:///C:/deliveries/report#1.pdf', winWorkdir, path.win32))
+      .toBe('C:\\deliveries\\report#1.pdf');
+    expect(referencePath('xdt-file:///C:/deliveries/../secret.pdf', winWorkdir, path.win32)).toBeNull();
+    expect(referencePath('xdt-file:///C:/deliveries/..%2Fsecret.pdf', winWorkdir, path.win32)).toBeNull();
+    expect(referencePath('xdt-file:///C:/deliveries/..%5Csecret.pdf', winWorkdir, path.win32)).toBeNull();
+    expect(referencePath('xdt-file:///C:/deliveries/report100%.pdf', winWorkdir, path.win32)).toBeNull();
+    expect(referencePath('xdt-file:///C:/deliveries/report.pdf?remoteHostId=ssh', winWorkdir, path.win32)).toBeNull();
+    expect(referencePath('xdt-file:////server/share/report.pdf', winWorkdir, path.win32))
+      .not.toBe('C:\\deliveries\\report.pdf');
+    expect(referencePath('xdt-file:////C:/deliveries/report.pdf', winWorkdir, path.win32))
+      .not.toBe('C:\\deliveries\\report.pdf');
+    expect(referencePath('xdt-file:///%2FC:/deliveries/report.pdf', winWorkdir, path.win32))
+      .not.toBe('C:\\deliveries\\report.pdf');
+    expect(referencePath('xdt-file:///D:/deliveries/report.pdf', winWorkdir, path.win32))
+      .toBe('D:\\deliveries\\report.pdf');
+    expect(referencePath('xdt-file:///Users/me/report.pdf', '/workspace', path.posix))
+      .toBe('/Users/me/report.pdf');
+    expect(referencePath('xdt-file:///C:/deliveries/report.pdf', '/workspace', path.posix)).toBeNull();
+    if (process.platform !== 'win32') {
+      expect(referencePath('file:///Users/me/report.pdf', '/workspace', path.posix))
+        .toBe('/Users/me/report.pdf');
+    }
+  });
+  it.each(['assistant', 'deliver_files'])('authorizes exact outside files referenced via hostless xdt-file:/// URL in %s', async (source) => {
+    const file = path.resolve('deliveries/report 中文#1.pdf');
+    const hostless = pathToFileURL(file).href.replace(/^file:/, 'xdt-file:');
+    if (source === 'assistant') {
+      deps.query.mockResolvedValue([{ rowid: 1, role: 'assistant', content: JSON.stringify(`[report](${hostless})`), agentMeta: null }]);
+    } else {
+      deps.query
+        .mockResolvedValueOnce([{ rowid: 2, role: 'tool_result', toolUseId: 'u', content: JSON.stringify({ ok: true, xdt_delivered_files: [{ url: hostless }] }), agentMeta: null }])
+        .mockResolvedValueOnce([{ content: JSON.stringify({ toolName: 'mcp:cindy:deliver_files', input: {} }), agentMeta: null }]);
+    }
+    await expect(assertSharedTaskMedia('xdt-file://local?path=' + encodeURIComponent(file), capture)).resolves.toEqual({ file });
+  });
+  it.runIf(process.platform === 'win32')('authorizes only the exact Windows drive file for xdt-file:///C:/... and denies unreferenced, traversal, UNC, other-drive, and remoteHostId requests', async () => {
+    const file = 'C:\\deliveries\\report 中文#1.pdf';
+    const requestUrl = (target: string) => 'xdt-file://local?path=' + encodeURIComponent(target);
+    for (const ref of [
+      'xdt-file:///C:/deliveries/report%20%E4%B8%AD%E6%96%87%231.pdf',
+      'xdt-file:///c:/deliveries/report%20%E4%B8%AD%E6%96%87%231.pdf',
+      'xdt-file:///C:/deliveries/report%20%E4%B8%AD%E6%96%87#1.pdf',
+    ]) {
+      deps.query.mockResolvedValue([{ rowid: 1, role: 'assistant', content: JSON.stringify(`[report](${ref})`), agentMeta: null }]);
+      await expect(assertSharedTaskMedia(requestUrl(file), capture), ref).resolves.toEqual({ file });
+    }
+    deps.query.mockResolvedValue([{ rowid: 1, role: 'assistant', content: JSON.stringify('[report](xdt-file:///C:/deliveries/report.pdf)'), agentMeta: null }]);
+    await expect(assertSharedTaskMedia(requestUrl('C:\\deliveries\\report.pdf'), capture))
+      .resolves.toEqual({ file: 'C:\\deliveries\\report.pdf' });
+    for (const deniedTarget of [
+      'C:\\deliveries\\other.pdf',
+      'C:\\deliveries\\..\\secret.pdf',
+      '\\\\server\\share\\deliveries\\report.pdf',
+      '//server/share/deliveries/report.pdf',
+      'D:\\deliveries\\report.pdf',
+    ]) {
+      await expect(assertSharedTaskMedia(requestUrl(deniedTarget), capture), deniedTarget).rejects.toThrow('PERMISSION_DENIED');
+    }
+    for (const deniedRef of [
+      'xdt-file:///C:/deliveries/../secret.pdf',
+      'xdt-file:///C:/deliveries/..%2Fsecret.pdf',
+      'xdt-file:////server/share/secret.pdf',
+      'xdt-file:////C:/secret.pdf',
+      'xdt-file:///%2FC:/secret.pdf',
+      'xdt-file:///C:/secret.pdf?remoteHostId=ssh',
+    ]) {
+      deps.query.mockResolvedValue([{ rowid: 1, role: 'assistant', content: JSON.stringify(`[secret](${deniedRef})`), agentMeta: null }]);
+      await expect(assertSharedTaskMedia(requestUrl('C:\\secret.pdf'), capture), deniedRef).rejects.toThrow('PERMISSION_DENIED');
+    }
   });
 });
