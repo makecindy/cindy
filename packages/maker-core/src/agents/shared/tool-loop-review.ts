@@ -5,6 +5,12 @@ import type { AutoReviewUserIntent } from './auto-review-decision.js';
 
 export type HardToolLoopVerdict = Extract<ToolLoopGuardVerdict, { kind: 'hard' }>;
 
+export class ToolLoopRedirectError extends Error {
+  constructor(readonly code: 'timeout' | 'rpc_error' | 'unknown') {
+    super('Tool loop redirect failed');
+  }
+}
+
 export interface ToolLoopReviewRequest {
   sessionId: string;
   agentKind: AgentKind;
@@ -158,11 +164,14 @@ export class ToolLoopMonitor {
     this.redirected = redirect;
     void delivery.then(() => {
       if (this.redirected === redirect) redirect.phase = 'delivered';
-    }, () => {
+    }, (error: unknown) => {
+      this.opts.logger.warn('tool loop redirect failed', {
+        operation: 'thread/inject_items', stage: 'delivery',
+        code: error instanceof ToolLoopRedirectError ? error.code : 'unknown',
+      });
       if (this.redirected !== redirect || redirect.userIntent !== this.opts.context().userIntent) return;
       this.redirected = undefined;
       if (this.guard.hasPendingCallOutside(this.guard.lastSuspectPattern)) return;
-      this.logDecision(verdict, 'redirect_failed', 'stop');
       this.stopReviewedLoop(verdict);
     });
     return true;

@@ -1,4 +1,6 @@
-import { AppServerClient, AppServerResponseError } from './app-server/client.js';
+import { AppServerClient, AppServerRequestTimeoutError, AppServerResponseError } from './app-server/client.js';
+import { ToolLoopGuard } from '../shared/loop-guard.js';
+import { ToolLoopMonitor } from '../shared/tool-loop-review.js';
 import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -28547,6 +28549,43 @@ describe('CodexAgent steer', () => {
     await handle.close();
 
     await expect(handle.steer({ type: 'user', content: 'steer message' })).rejects.toThrow(/session is closed/i);
+  });
+
+  it.each([
+    ['timeout', new AppServerRequestTimeoutError(Method.ThreadInjectItems, 10_000, 'private timeout detail')],
+    ['rpc_error', new AppServerResponseError(Method.ThreadInjectItems, { code: -32603, message: 'private RPC body' })],
+    ['unknown', 'private rejection'],
+  ] as const)('logs one controlled diagnostic for a failed tool loop redirect (%s)', async (code, failure) => {
+    const deps = createDeps();
+    const agent = new CodexAgent(deps);
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.ThreadInjectItems) return Promise.reject(failure);
+    });
+    const handle = await agent.startSession({
+      sessionId: 'loop-diagnostic', model: 'gpt-5.4', workingDir: '/repo', userPrompt: 'USER PROMPT',
+    });
+    const stopped = Promise.withResolvers<void>();
+    const monitor = new ToolLoopMonitor(new ToolLoopGuard(), {
+      context: () => ({ sessionId: 'loop-diagnostic', agentKind: 'codex', model: 'gpt-5.4' }),
+      logger: deps.logger, reviewer: async () => 'stop',
+      redirectCatalogLoop: () => handle.redirectToolLoop!(),
+      onReviewedStop: () => stopped.resolve(),
+    });
+    try {
+      host.getThreadHandlers()!.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-a' } });
+      const warn = vi.spyOn(deps.logger, 'warn');
+      for (let i = 0; i < 4; i++) {
+        monitor.onToolUse(String(i), 'mcp:cindy_helper:list_tools', { category: 'history' });
+        monitor.onToolResult(String(i), '{"ok":true,"tools":[]}');
+      }
+      await stopped.promise;
+      expect(warn.mock.calls).toEqual([['tool loop redirect failed', {
+        operation: 'thread/inject_items', stage: 'delivery', code,
+      }]]);
+    } finally {
+      monitor.dispose();
+      await handle.close();
+    }
   });
 
   it('uses a developer item only on an active turn for a tool loop redirect', async () => {

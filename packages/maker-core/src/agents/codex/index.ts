@@ -154,6 +154,7 @@ import type { ReviewableAction } from '../shared/auto-review.js';
 import { CONTEXT_OVERFLOW_REASON, llamaContextSizeRejection } from '../shared/context-overflow-error.js';
 import { UsageTracker, type UsageSegment } from '../shared/usage-tracker.js';
 import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
+import { ToolLoopRedirectError } from '../shared/tool-loop-review.js';
 import { attachLiveGeneration } from '../shared/live-generation-snapshot.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
 import { formatManagedImageReferences } from '../shared/managed-image-reference.js';
@@ -14610,10 +14611,15 @@ assertRouteCurrent();
         const text = 'For this turn only, cindy_helper.list_tools has repeatedly returned the same successful result. '
           + 'Reuse the catalog already retrieved and proceed to the next step or explain what is missing. '
           + 'Repeating the same lookup again may stop this turn.';
-        await host.request(Method.ThreadInjectItems, {
-          threadId,
-          items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text }] }],
-        }, { timeoutMs: STEER_ACK_TIMEOUT_MS });
+        try {
+          await host.request(Method.ThreadInjectItems, {
+            threadId,
+            items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text }] }],
+          }, { timeoutMs: STEER_ACK_TIMEOUT_MS });
+        } catch (error) {
+          throw new ToolLoopRedirectError(error instanceof AppServerRequestTimeoutError ? 'timeout'
+            : error instanceof AppServerResponseError ? 'rpc_error' : 'unknown');
+        }
       },
 
       async steer(message: UserMessage, sendOpts?: SendOptions) {
