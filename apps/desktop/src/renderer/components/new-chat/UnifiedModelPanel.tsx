@@ -104,7 +104,12 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { PickerSubTabs, type PickerSubTab } from './PickerSubTabs';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
-import { EffortQuickMenu, EffortQuickMenuPopover } from './EffortQuickMenu';
+import {
+  EffortQuickMenu,
+  EffortQuickMenuPopover,
+  codexEffortDescription,
+  hasCodexSubagentEffortDistinction,
+} from './EffortQuickMenu';
 import { useEffortQuickMenuState, type EffortScrubOutcome } from './useEffortScrubGesture';
 import { UnifiedModelRail } from './UnifiedModelRail';
 import { useUnifiedRowActions, withOptimisticConfig } from './useUnifiedRowActions';
@@ -3236,6 +3241,11 @@ function UnifiedModelPanelContent({
               effort={config.effort}
               recommended={config.capability?.defaultEffort ?? null}
               labelOf={(effort) => effortLabelOf(config.agent, effort)}
+              descriptionOf={
+                hasCodexSubagentEffortDistinction(config.agent, config.efforts)
+                  ? (effort) => codexEffortDescription(t, config.agent, config.efforts, effort)
+                  : undefined
+              }
               onEffortChange={(effort) => applyEffort(target.anchor, target.entry, config, effort)}
               speed={config.fastCapable
                 ? {
