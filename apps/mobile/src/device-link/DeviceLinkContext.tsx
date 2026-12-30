@@ -2639,6 +2639,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         notifyProviderGroupsChanged(deviceId);
       },
       onProviderShareCatalogChanged: (deviceId) => {
+        invalidateControlledPluginEnginesCache(deviceId);
         setProviderShareCatalogVersions((versions) => ({
           ...versions,
           [deviceId]: (versions[deviceId] ?? 0) + 1,

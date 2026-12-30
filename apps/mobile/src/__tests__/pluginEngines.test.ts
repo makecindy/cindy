@@ -1789,7 +1789,7 @@ it('settles an authoritative controlled-source removal as an empty answer', asyn
   }
 });
 
-it.each(['REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_SHARE_REMOVED'])(
+it.each(['REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_LEGACY_DISABLED', 'DEVICE_LINK_ACCESS_REVOKED'])(
   'settles an authoritative %s rejection as an unavailable source',
   async (code) => {
     setMobileAuthOwner('settled-share-owner');

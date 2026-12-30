@@ -265,6 +265,19 @@ it('invalidates local and controlled plugin-engine catalogues when task-host pre
   expect(hasSettledControlledPluginEngineCatalogue('presence-device', 'presence-source')).toBe(false);
 });
 
+it('invalidates controlled plugin-engine catalogues when a model-catalog push reports share recovery', async () => {
+  const client = transport.clients[0]!;
+  act(() => {
+    setCachedControlledPluginEngines('catalog-device', 'share:catalog-share', [], true);
+  });
+  expect(hasSettledControlledPluginEngineCatalogue('catalog-device', 'share:catalog-share')).toBe(true);
+  await act(async () => client.frame({
+    kind: 'push', src: 'catalog-device', dst: 'controller',
+    payload: { channel: 'maker:model-catalog:changed', payload: {} },
+  } as Envelope));
+  expect(hasSettledControlledPluginEngineCatalogue('catalog-device', 'share:catalog-share')).toBe(false);
+});
+
 it('does not reread settled aliases when 20 conversation owners reuse an acknowledged sessions stream', async () => {
   await act(async () => context.subscribe('home', 'host', ['sessions']));
   await act(async () => aliasReads[0]('Current project'));

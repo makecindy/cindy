@@ -1975,6 +1975,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     controlledDeviceId: pluginEngineChoice?.controlledDeviceId,
     selectedDeviceId,
     engineAvailable: !!activePluginEngineRaw,
+    routeAvailable: !!activeAttachedSourceRouteId,
     catalogueSettled: recoveredPluginEngineCatalogueSettled,
   });
   const recoveredPluginEngineOfflineQueueable = selectedDeviceOfflineOrUnreachable && !!activePluginEngineRaw;

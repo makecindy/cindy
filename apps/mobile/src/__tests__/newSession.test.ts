@@ -3591,6 +3591,10 @@ describe('resolveRecoveredPluginEngineState', () => {
   it('returns to the normal state when the engine is selectable again', () => {
     expect(resolveRecoveredPluginEngineState({ ...base, engineAvailable: true, catalogueSettled: true })).toBe('ready');
   });
+  it('keeps an attached source route eligible for route-level failover when its representative engine disappears', () => {
+    expect(resolveRecoveredPluginEngineState({ ...base, routeAvailable: true, catalogueSettled: true })).toBe('ready');
+    expect(resolveRecoveredPluginEngineState({ ...base, routeAvailable: true })).toBe('pending');
+  });
   it('keeps waiting when a retained list still shows the engine but the catalogue is being re-read', () => {
     expect(resolveRecoveredPluginEngineState({ ...base, engineAvailable: true })).toBe('pending');
   });
