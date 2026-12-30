@@ -223,7 +223,9 @@ it('restores pre-boot interruptions and visible error tails only while the nativ
       ('dismissed-tail', 'error', '{"dismissed":true}', NULL, ${now}, NULL), ('visible-tail', 'error', '{}', NULL, ${now}, NULL),
       ('expired-tail', 'error', '{}', NULL, ${expiredAt}, NULL),
       ('fresh-error-old-tail', 'error', '{"occurredAtMs":${now}}', NULL, ${expiredAt}, NULL),
-      ('fresh-error-cleared-tail', 'error', '{"occurredAtMs":${now}}', NULL, ${expiredAt}, NULL);`);
+      ('fresh-error-cleared-tail', 'error', '{"occurredAtMs":${now}}', NULL, ${expiredAt}, NULL),
+      ('compact-after-error', 'error', '{}', NULL, ${now - 10}, NULL),
+      ('compact-after-error', 'assistant', '""', '{"compactBoundary":{"trigger":"auto","turnScope":"background"}}', ${now}, NULL);`);
   const cases = [
     ['pre-boot', { startedAt: 199 }, 'error'],
     ['at-boot', { startedAt: 200 }, 'time'],
@@ -238,6 +240,7 @@ it('restores pre-boot interruptions and visible error tails only while the nativ
     ['expired-tail', {}, 'time'],
     ['fresh-error-old-tail', {}, 'error'],
     ['fresh-error-cleared-tail', { clearedAt: expiredAt }, 'time'],
+    ['compact-after-error', {}, 'error'],
   ] as const;
   const persisted = new Map(cases.map(([id, patch]) => [id, facts(patch)]));
   const read = createCanonicalSessionRightStatusBatchReader(persisted, drizzle(sqlite, { schema }), () => undefined);

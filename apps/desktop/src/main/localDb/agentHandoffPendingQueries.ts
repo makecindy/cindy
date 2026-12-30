@@ -166,6 +166,7 @@ export async function findPendingForkOrigin(sessionId: string): Promise<string |
         visibleRolePredicate(),
         eq(messages.role, 'assistant'),
         isNull(messages.rewindAt),
+        sql`(NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
         gte(messages.createdAt, sessRow.createdAt),
       ),
     )

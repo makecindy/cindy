@@ -27,6 +27,10 @@ describe('immediate entry synchronization', () => {
     expect(hasSessionEntryPreviewMismatch('s', undefined, 'Answer continued', [message('Answer')], history)).toBe(true);
     expect(hasSessionEntryPreviewMismatch('s', undefined, 'Answer', [message('**Answer**')], history)).toBe(false);
     expect(hasSessionEntryPreviewMismatch('s', undefined, 'Answer', [message('- Answer')], history)).toBe(false);
+    expect(hasSessionEntryPreviewMismatch('s', undefined, 'New answer', [
+      message('Old answer', 'assistant', 1),
+      { ...message('', 'assistant', 2), agentMeta: { compactBoundary: { trigger: 'auto', turnScope: 'background' } } },
+    ], history)).toBe(true);
   });
   it('does not mistake deferred work prose for missing messages even with a later tool row', () => {
     const folded: HistoryViewSnapshot<RemoteMessage> = { ...history, ready: true, items: [{

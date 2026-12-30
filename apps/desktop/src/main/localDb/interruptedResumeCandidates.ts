@@ -3,6 +3,7 @@ import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
 import { getDbClient } from './client/current';
 import type { DbClient } from './client/DbClient';
 import { listInterruptedPendingRows, type InterruptedBotTaskLink } from './sessionActiveTurn';
+import { nonTerminalBoundaryMessage, nonTerminalBoundaryMessageSql } from './sessionTerminal';
 import { messages } from './schema';
 import { interruptedAskCardState, isBlockingAskUserToolName, type InterruptedAwaitingAnswer } from '../../shared/interruptedTurn';
 
@@ -86,6 +87,7 @@ export async function findInterruptedAwaitingAnswerCards(
       WHERE m.session_id = json_extract(card.value, '$.sessionId')
         AND m.created_at > json_extract(card.value, '$.resolvedAt')
         AND m.rewind_at IS NULL AND m.role IN ('assistant', 'thinking', 'tool_use', 'ask_user', 'plan_review')
+        AND ${nonTerminalBoundaryMessageSql('m')}
       ORDER BY m.created_at DESC, m.rowid DESC LIMIT 4
     )`, [JSON.stringify(closed)]);
   for (const row of work) {
@@ -124,7 +126,7 @@ export async function listInterruptedResumeCandidateRows(
       const [lastMessage] = await db
         .select({ createdAt: messages.createdAt })
         .from(messages)
-        .where(inTurn)
+        .where(and(inTurn, nonTerminalBoundaryMessage()))
         .orderBy(desc(messages.createdAt), desc(messageRowid))
         .limit(1);
       const [lastTool] = await db

@@ -108,6 +108,7 @@ export function mirrorMessageText(row: CompanionMirrorRow, options: { placeholde
   const parsedMeta = parse(row.agentMeta);
   const meta = parsedMeta && typeof parsedMeta === 'object' ? parsedMeta as Record<string, unknown> : {};
   if (row.role === 'assistant' && (meta.botPrivateReply === true || meta.assistantPhase === 'commentary'
+    || (meta.compactBoundary !== undefined && meta.compactBoundary !== null)
     || (meta.failedSamplingAttempt !== undefined && meta.failedSamplingAttempt !== null)
     || (meta.parentToolUseId ?? null) !== null || (meta.parent_tool_use_id ?? null) !== null
     || (typeof meta.parentUuid === 'string' && !!meta.parentUuid && isSubagentParentToolUseId(meta.parentUuid)))) return null;

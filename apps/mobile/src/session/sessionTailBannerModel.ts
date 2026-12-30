@@ -148,6 +148,7 @@ function findLastErrorBoundary(
   for (let index = sorted.length - 1; index >= 0; index--) {
     const message = sorted[index];
     if (message.clientId?.startsWith('mobile-system-')) continue;
+    if (message.role === 'assistant' && (message.systemCardType === 'compact' || Boolean(message.agentMeta?.compactBoundary))) continue;
     if (message.role !== 'error') return null;
     const content = parseRecord(message.content);
     const rawText = typeof content?.message === 'string'

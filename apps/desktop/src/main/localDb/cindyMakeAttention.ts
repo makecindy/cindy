@@ -34,6 +34,7 @@ export async function listCindyMakePendingFailureSessionIds(nowMs: number = Date
           SELECT 1 FROM messages m2
           WHERE m2.session_id = ${messages.sessionId}
             AND m2.rewind_at IS NULL
+            AND (m2.role != 'assistant' OR m2.agent_meta IS NULL OR NOT json_valid(m2.agent_meta) OR json_type(m2.agent_meta, '$.compactBoundary') IS NULL)
             AND (m2.created_at > ${messages.createdAt}
               OR (m2.created_at = ${messages.createdAt}
                 AND m2.rowid > ${sql.raw('"messages"."rowid"')}))

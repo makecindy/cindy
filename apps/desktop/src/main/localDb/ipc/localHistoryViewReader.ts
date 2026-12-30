@@ -497,9 +497,10 @@ export async function hydrateLegacyUserTurnCosts(
       continue;
     }
     if (row.role !== 'assistant') continue;
+    const meta = row.meta;
+    if (meta?.compactBoundary && typeof meta.compactBoundary === 'object' && !Array.isArray(meta.compactBoundary)) continue;
     if (videoSettlements) videoByClientId.set(row.clientId, videoSettlements);
     if (additionalCosts.length) additionalByClientId.set(row.clientId, additionalCosts);
-    const meta = row.meta;
     const rawMoney = normalizeRegionalMoney(meta?.turnCost) ??
       (typeof meta?.turnCostUsd === 'number' && Number.isFinite(meta.turnCostUsd) && meta.turnCostUsd > 0
         ? legacyUsdMoney(meta.turnCostUsd) : null);

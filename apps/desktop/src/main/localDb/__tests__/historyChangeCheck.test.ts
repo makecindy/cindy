@@ -12,7 +12,7 @@ afterEach(() => {
 function openHistory() {
   db = new Database(':memory:');
   db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT);
-    CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
+    CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT DEFAULT '""', created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
     CREATE INDEX message_time ON messages(created_at);
     CREATE INDEX session_time ON messages(session_id, created_at);
     INSERT INTO sessions VALUES ('s', 'active');`);
@@ -26,7 +26,7 @@ function openHistory() {
 it('ignores scheduled turns while retaining human replies, malformed origins and time boundaries', async () => {
   openHistory();
   const add = (id: string, role: string, at: number, meta: string | null = null) =>
-    db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, NULL, ?)').run(id, 's', role, at, meta);
+    db.prepare('INSERT INTO messages (id, session_id, role, created_at, rewind_at, agent_meta) VALUES (?, ?, ?, ?, NULL, ?)').run(id, 's', role, at, meta);
   expect(await hasConversationChanges(0, 100)).toBe(false);
   add(
     'automatic',
@@ -38,6 +38,7 @@ it('ignores scheduled turns while retaining human replies, malformed origins and
   expect(await hasConversationChanges(0, 100)).toBe(false);
   add('human', 'user', 20);
   add('human-answer', 'assistant', 21);
+  add('compact-marker', 'assistant', 25, JSON.stringify({ compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 } }));
   expect(await hasConversationChanges(20, 21)).toBe(true);
   expect(await hasConversationChanges(21, 22)).toBe(true);
   expect(await hasConversationChanges(22, 100)).toBe(false);
@@ -52,7 +53,7 @@ it('ignores scheduled turns while retaining human replies, malformed origins and
 it('changes the archive revision for human messages including official IM hooks', async () => {
   openHistory();
   const add = (id: string, session: string, at: number, meta: object | null) =>
-    db.prepare("INSERT INTO messages VALUES (?, ?, 'user', ?, NULL, ?)").run(id, session, at, JSON.stringify(meta));
+    db.prepare("INSERT INTO messages (id, session_id, role, created_at, rewind_at, agent_meta) VALUES (?, ?, 'user', ?, NULL, ?)").run(id, session, at, JSON.stringify(meta));
   const empty = await readTaskArchiveHumanRevision('s');
   add('human', 's', 1, null);
   const human = await readTaskArchiveHumanRevision('s');

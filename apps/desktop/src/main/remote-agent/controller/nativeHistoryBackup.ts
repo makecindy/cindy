@@ -86,14 +86,17 @@ async function readRevision(owner: Owner, sessionId: string, anchor?: string): P
       (SELECT id FROM messages WHERE session_id = s.id AND rewind_at IS NULL
         AND created_at > COALESCE(s.cleared_at, 0)
         AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'thinking')
+        AND (role != 'assistant' OR agent_meta IS NULL OR NOT json_valid(agent_meta) OR json_type(agent_meta, '$.compactBoundary') IS NULL)
         ORDER BY created_at DESC, rowid DESC LIMIT 1) AS lastMessage,
       (SELECT id FROM messages WHERE session_id = s.id AND rewind_at IS NULL AND role = 'agent_switch'
         ORDER BY created_at DESC, rowid DESC LIMIT 1) AS lastSwitch,
       EXISTS (SELECT 1 FROM messages a WHERE a.client_id = ? AND a.session_id = s.id
         AND a.role = 'assistant' AND a.rewind_at IS NULL AND a.created_at > COALESCE(s.cleared_at, 0)
         AND json_valid(a.agent_meta) AND json_extract(a.agent_meta, '$.turnCompleted') = 1
+        AND json_type(a.agent_meta, '$.compactBoundary') IS NULL
         AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.rewind_at IS NULL
           AND m.role IN ('assistant', 'user')
+          AND (m.role != 'assistant' OR m.agent_meta IS NULL OR NOT json_valid(m.agent_meta) OR json_type(m.agent_meta, '$.compactBoundary') IS NULL)
           AND (m.created_at > a.created_at OR (m.created_at = a.created_at AND m.rowid > a.rowid))))
         AS anchorValid
     FROM sessions s WHERE s.id = ? AND s.status != 'deleted' AND s.agent_kind = 'pi' AND s.remote_host_id IS NULL

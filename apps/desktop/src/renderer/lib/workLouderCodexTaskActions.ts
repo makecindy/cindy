@@ -22,7 +22,10 @@ export async function forkCurrentTaskFromKeyboard(
   try {
     const messages = await listRecentMessages(sessionId);
     const latestAssistant = messages.find(
-      (message) => message.role === 'assistant' && message.clientId,
+      (message) =>
+        message.role === 'assistant'
+        && message.clientId
+        && !message.agentMeta?.compactBoundary,
     );
     if (!latestAssistant?.clientId) {
       toast.error(host.t('chat.userMessage.forkErrors.noPriorAssistant'));

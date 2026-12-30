@@ -1338,13 +1338,15 @@ describe('sessionActiveTurn', () => {
     const startedAt = Date.now() - 10_000;
     const insert = (
       id: string, sid: string, role: string, content: unknown, createdAt: number,
-      extra: { rewindAt?: number; resolvedAt?: number } = {},
+      extra: { rewindAt?: number; resolvedAt?: number; agentMeta?: Record<string, unknown> } = {},
     ) =>
       client.exec(
         'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         [
           id, id, sid, role, JSON.stringify(content),
-          extra.resolvedAt === undefined ? null : JSON.stringify({ autoReviewUserText: { acceptedAt: extra.resolvedAt, text: '' } }),
+          extra.agentMeta !== undefined
+            ? JSON.stringify(extra.agentMeta)
+            : extra.resolvedAt === undefined ? null : JSON.stringify({ autoReviewUserText: { acceptedAt: extra.resolvedAt, text: '' } }),
           createdAt, extra.rewindAt ?? null,
         ],
       );
@@ -1352,7 +1354,7 @@ describe('sessionActiveTurn', () => {
       ({ requestId: 'r', questions: [{ question: 'a or b?' }], status, answers: null, ...(withdrawalReason ? { withdrawalReason } : {}) });
     const askTool = { toolName: 'dynamic:cindy__ask_user_question', input: {} };
     const ids = [
-      's-pending', 's-waiting-line', 's-closed-by-exit', 's-closed-by-user', 's-answered',
+      's-pending', 's-waiting-line', 's-closed-by-exit', 's-closed-by-exit-compact', 's-closed-by-user', 's-answered',
       's-withdrawn', 's-old-question', 's-no-question', 's-async-pending', 's-async-closed',
       's-legacy-async', 's-legacy-codex-async', 's-blocking-with-async',
     ];
@@ -1363,12 +1365,19 @@ describe('sessionActiveTurn', () => {
     await insert('w-2', 's-waiting-line', 'assistant', 'sent the question, waiting for your choice', startedAt + 200);
     await insert('e-1', 's-closed-by-exit', 'ask_user', ask('cancelled'), startedAt + 100, { resolvedAt: startedAt + 500 });
     await insert('e-2', 's-closed-by-exit', 'assistant', 'waiting for your choice', startedAt + 200);
+    await insert('ec-1', 's-closed-by-exit-compact', 'ask_user', ask('cancelled'), startedAt + 100, { resolvedAt: startedAt + 500 });
+    await insert('ec-2', 's-closed-by-exit-compact', 'assistant', '', startedAt + 600, {
+      agentMeta: { compactBoundary: { trigger: 'auto', turnScope: 'background' } },
+    });
     await insert('u-1', 's-closed-by-user', 'ask_user', ask('cancelled'), startedAt + 100, { resolvedAt: startedAt + 500 });
     await insert('u-2', 's-closed-by-user', 'tool_use', { toolName: 'Bash', input: {} }, startedAt + 600);
     await insert('a-1', 's-answered', 'ask_user', ask('answered'), startedAt + 100);
     await insert('x-1', 's-withdrawn', 'ask_user', ask('cancelled', 'superseded'), startedAt + 100);
     await insert('o-1', 's-old-question', 'ask_user', ask('pending'), startedAt - 1);
     await insert('n-1', 's-no-question', 'tool_use', { toolName: 'Bash', input: {} }, startedAt + 100);
+    await insert('n-2', 's-no-question', 'assistant', '', startedAt + 900, {
+      agentMeta: { compactBoundary: { trigger: 'auto', turnScope: 'background' } },
+    });
     await insert('ap-1', 's-async-pending', 'ask_user', { ...ask('pending'), delivery: 'async' }, startedAt + 100);
     await insert('ap-2', 's-async-pending', 'tool_use', { toolName: 'Bash', input: {} }, startedAt + 200);
     await insert('ac-1', 's-async-closed', 'ask_user', { ...ask('cancelled'), delivery: 'async' }, startedAt + 100, { resolvedAt: startedAt + 500 });
@@ -1378,9 +1387,14 @@ describe('sessionActiveTurn', () => {
     await insert('ba-2', 's-blocking-with-async', 'ask_user', { ...ask('pending'), delivery: 'async' }, startedAt + 200);
 
     expect(await findInterruptedAwaitingAnswerCards(ids.map((sessionId) => ({ sessionId, startedAt })))).toEqual(new Map([
-      ['s-pending', 'p-1'], ['s-waiting-line', 'w-1'], ['s-closed-by-exit', 'e-1'], ['s-blocking-with-async', 'ba-1'],
+      ['s-pending', 'p-1'],
+      ['s-waiting-line', 'w-1'],
+      ['s-closed-by-exit', 'e-1'],
+      ['s-closed-by-exit-compact', 'ec-1'],
+      ['s-blocking-with-async', 'ba-1'],
     ]));
-    expect((await listInterruptedResumeCandidateRows(() => true)).map((row) => row.sessionId).sort()).toEqual([
+    const candidates = await listInterruptedResumeCandidateRows(() => true);
+    expect(candidates.map((row) => row.sessionId).sort()).toEqual([
       's-answered',
       's-async-closed',
       's-async-pending',
@@ -1391,6 +1405,7 @@ describe('sessionActiveTurn', () => {
       's-old-question',
       's-withdrawn',
     ]);
+    expect(candidates.find((row) => row.sessionId === 's-no-question')?.interruptedAt).toBe(startedAt + 100);
   });
 
   it('projects the same blocking turn onto authorized remote pages, batches and details after restart', async () => {
@@ -1640,6 +1655,32 @@ describe('sessionActiveTurn', () => {
     });
     await insert('unknown', 'assistant', '', '{broken');
     expect((await getRecoveryContextSnapshot('s-markers', 'user')).progressCount).toBe(2);
+  });
+
+  it('excludes empty compactBoundary dividers from retry progress and checkpoint counts', async () => {
+    const { hasAssistantProgressAfterMessage, getRecoveryContextSnapshot } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-compact-marker');
+    const insert = (id: string, role: string, content: string, meta: string | null) => client.exec(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [id, id, 's-compact-marker', role, JSON.stringify(content), meta, 1000],
+    );
+    const compactMeta = JSON.stringify({
+      compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 },
+    });
+    await insert('u-1', 'user', 'Continue', null);
+    await insert('cb-1', 'assistant', '', compactMeta);
+    expect(await hasAssistantProgressAfterMessage('s-compact-marker', 'u-1')).toBe(false);
+    expect(await getRecoveryContextSnapshot('s-compact-marker', 'u-1')).toMatchObject({
+      progressCount: 0,
+      recentProgress: [],
+    });
+    await insert('a-1', 'assistant', 'Done after compact', null);
+    expect(await hasAssistantProgressAfterMessage('s-compact-marker', 'u-1')).toBe(true);
+    expect(await getRecoveryContextSnapshot('s-compact-marker', 'u-1')).toMatchObject({
+      progressCount: 1,
+      recentProgress: [{ role: 'assistant', summary: 'Done after compact' }],
+    });
   });
 
   it.each([
@@ -1934,6 +1975,20 @@ describe('sessionActiveTurn', () => {
     await client.exec(
       'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
       ['tail-1', 'tail-1', 's-error-tail', 'error', '{"message":"boom"}', bootAt],
+    );
+    expect(await listErrorTailPendingSessionIds()).toEqual(['s-error-tail']);
+
+    await client.exec(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [
+        'tail-compact',
+        'compact:b-1',
+        's-error-tail',
+        'assistant',
+        '""',
+        JSON.stringify({ compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565, turnScope: 'background' } }),
+        bootAt + 50,
+      ],
     );
     expect(await listErrorTailPendingSessionIds()).toEqual(['s-error-tail']);
   });

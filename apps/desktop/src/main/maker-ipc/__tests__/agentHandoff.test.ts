@@ -3274,4 +3274,19 @@ describe('agent-switch continuity under pressure', () => {
     expect(handoff).not.toContain('/home/u/');
     expect(handoff).not.toContain('resolve_local_path');
   });
+
+  it('skips persisted compactBoundary assistant rows when building handoff text', () => {
+    const text = buildHandoffText([
+      msg('user', '继续排查同步问题', 1),
+      {
+        ...msg('assistant', 'should never leak', 2),
+        agentMeta: { compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 } },
+      },
+      msg('assistant', '已定位根因', 3),
+    ], { fromLabel: 'Antigravity', toLabel: 'Codex' });
+
+    expect(text).toContain('继续排查同步问题');
+    expect(text).toContain('已定位根因');
+    expect(text).not.toContain('should never leak');
+  });
 });

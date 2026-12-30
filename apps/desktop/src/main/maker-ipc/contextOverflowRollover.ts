@@ -49,7 +49,7 @@ import { buildClientEnvironmentNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote } from './messageSourceNote.js';
 import { isAcpInlineMediaLimit, isClaudeInvalidImageError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
 import { codexCompactProxyLimit, isInputItemLimitRejection, isRequestBodyTooLargeErrorMessage, isRequestBodyTooLargeRejection } from '@cindy/maker-shared/context-overflow-error';
-import { isEmptyModelChangeMarker } from './recoveryCoordinator.js';
+import { isEmptyCompactBoundaryMarker, isEmptyModelChangeMarker } from './recoveryCoordinator.js';
 import { isAcpUnreadableMediaError, type InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -289,7 +289,11 @@ export function isSyntheticUser(message: OverflowSourceMessage): boolean {
 }
 
 function hasTurnSideEffects(messagesAfterUser: OverflowSourceMessage[]): boolean {
-  return messagesAfterUser.some((message) => message.role !== 'error' && message.role !== 'agent_switch' && !isEmptyModelChangeMarker(message));
+  return messagesAfterUser.some((message) =>
+    message.role !== 'error'
+    && message.role !== 'agent_switch'
+    && !isEmptyModelChangeMarker(message)
+    && !isEmptyCompactBoundaryMarker(message));
 }
 
 export type OverflowReplayWireMessage =

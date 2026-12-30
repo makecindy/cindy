@@ -3,7 +3,7 @@ import {
   EXTERNAL_IM_RENDER_CAPABILITIES,
   projectOutboundImText,
 } from './outboundRichAnswer';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 
 import { getDbClient } from '../../localDb/client/current';
 import { messages as messagesTable } from '../../localDb/schema';
@@ -40,6 +40,7 @@ export async function generateTakeoverSummary(sessionId: string): Promise<string
           eq(messagesTable.sessionId, sessionId),
           eq(messagesTable.role, 'assistant'),
           isNull(messagesTable.rewindAt),
+          sql`(${messagesTable.agentMeta} IS NULL OR NOT json_valid(${messagesTable.agentMeta}) OR json_type(${messagesTable.agentMeta}, '$.compactBoundary') IS NULL)`,
         ),
       )
       .orderBy(desc(messagesTable.createdAt))

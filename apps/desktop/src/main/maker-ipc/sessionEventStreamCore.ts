@@ -205,6 +205,17 @@ export function persistSessionStreamEventCore(
       },
       eventAgentMeta,
     );
+  } else if (event.type === 'compact_boundary') {
+    const scope = event.turnScope === 'background' ? 'background' : 'turn';
+    if (scope !== 'background') {
+      flushAssistantBlock(session.id, eventAgentMeta);
+    }
+    persistId = deps.persistence.onCompactBoundaryEvent?.(
+      session.id,
+      event.data,
+      eventAgentMeta,
+      scope,
+    );
   }
   if (event.type === 'agent_task_update') {
     onAgentTaskUpdateEvent(session.id, event.data);

@@ -25,7 +25,10 @@ export function hasSessionEntryPreviewMismatch(
     return !!actual && actual !== expected;
   }
 
-  const row = messages.findLast((message) => message.role === 'user' || message.role === 'assistant');
+  const row = messages.findLast((message) =>
+    message.role === 'user'
+    || (message.role === 'assistant' && !message.agentMeta?.compactBoundary && message.systemCardType !== 'compact'),
+  );
   if (!row || typeof row.content !== 'string'
     || /[\[\]{}<>*`#_~\\&]|^\s*(?:[-+] |\d+[.)] )/m.test(row.content)) return false;
   const actual = inline(row.content);

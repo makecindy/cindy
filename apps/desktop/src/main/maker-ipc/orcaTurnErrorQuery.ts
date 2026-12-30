@@ -2,6 +2,7 @@ import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current.js';
 import { messages, sessions } from '../localDb/schema.js';
+import { nonTerminalBoundaryMessageSql } from '../localDb/sessionTerminal.js';
 import { projectOrcaTurnErrorSummary, type OrcaTurnErrorSummary } from './orcaDiagnostics.js';
 
 export async function readLatestWorkerTurnError(
@@ -19,12 +20,13 @@ export async function readLatestWorkerTurnError(
         isNull(messages.rewindAt),
         gt(messages.createdAt, sql`COALESCE(${sessions.clearedAt}, 0)`),
         sql`NOT EXISTS (
-          SELECT 1 FROM messages m2
-          WHERE m2.session_id = ${messages.sessionId}
-            AND m2.rewind_at IS NULL
-            AND (m2.created_at > ${messages.createdAt}
-              OR (m2.created_at = ${messages.createdAt}
-                AND m2.rowid > ${sql.raw('"messages"."rowid"')}))
+          SELECT 1 FROM messages m
+          WHERE m.session_id = ${messages.sessionId}
+            AND m.rewind_at IS NULL
+            AND ${sql.raw(nonTerminalBoundaryMessageSql('m'))}
+            AND (m.created_at > ${messages.createdAt}
+              OR (m.created_at = ${messages.createdAt}
+                AND m.rowid > ${sql.raw('"messages"."rowid"')}))
         )`,
       ),
     )

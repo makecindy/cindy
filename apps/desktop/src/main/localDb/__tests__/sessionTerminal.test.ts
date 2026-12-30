@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { createDrizzleProxy } from '../client/drizzleProxy.js';
-import { readLatestSessionTerminal } from '../sessionTerminal.js';
+import { readLatestSessionTerminal, readSidebarErrorTailIds } from '../sessionTerminal.js';
 
 const state = vi.hoisted(() => ({ db: null as unknown }));
 vi.mock('../client/current.js', () => ({ getDbClient: () => ({ drizzle: state.db }) }));
@@ -21,7 +21,8 @@ function setup() {
     },
   });
   const insert = db.prepare('INSERT INTO messages (session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, ?, ?)');
-  return { insert, responseBytes };
+  const insertWithMeta = db.prepare('INSERT INTO messages (session_id, role, content, created_at, rewind_at, agent_meta) VALUES (?, ?, ?, ?, ?, ?)');
+  return { insert, insertWithMeta, responseBytes };
 }
 
 it.each(['assistant', 'tool_result', 'user'])('keeps a large %s body out of the terminal query result', async role => {
@@ -45,4 +46,22 @@ it('checks only the newest visible row and respects the clear boundary and dismi
   expect(await readLatestSessionTerminal('task', 11)).toEqual({ status: 'error', createdAt: 15 });
   insert.run('task', 'error', '{"dismissed":true}', 15, null);
   expect(await readLatestSessionTerminal('task', 11)).toBeUndefined();
+});
+
+it('ignores trailing compactBoundary markers in readLatestSessionTerminal and readSidebarErrorTailIds', async () => {
+  const { insertWithMeta } = setup();
+  const now = Date.now();
+  insertWithMeta.run('task', 'error', JSON.stringify({ message: 'boom' }), now - 20, null, null);
+  insertWithMeta.run(
+    'task',
+    'assistant',
+    JSON.stringify(''),
+    now - 10,
+    null,
+    JSON.stringify({ compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565, turnScope: 'background' } }),
+  );
+  expect(await readLatestSessionTerminal('task', null)).toEqual({ status: 'error', createdAt: now - 20 });
+  expect(
+    await readSidebarErrorTailIds(state.db as Parameters<typeof readSidebarErrorTailIds>[0], [['task', null]], now),
+  ).toEqual(new Set(['task']));
 });

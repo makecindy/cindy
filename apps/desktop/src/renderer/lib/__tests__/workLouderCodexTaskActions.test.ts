@@ -62,6 +62,28 @@ describe('workLouderCodexTaskActions', () => {
     expect(navigate).toHaveBeenCalledWith('/cc-agent/forked');
   });
 
+  it('skips persisted compact boundary rows when forking from keyboard', async () => {
+    mocks.listMessagesFor.mockResolvedValue([
+      {
+        role: 'assistant',
+        clientId: 'compact-1',
+        content: '',
+        id: 'm3',
+        createdAt: '2026-08-18T01:05:00.000Z',
+        agentMeta: { compactBoundary: { trigger: 'auto', preTokens: 12000 } },
+      },
+      { role: 'assistant', clientId: 'a2', content: 'later', id: 'm2', createdAt: '2026-08-18T01:00:00.000Z' },
+      { role: 'user', clientId: 'u1', content: 'question', id: 'm1', createdAt: '2026-08-18T00:00:00.000Z' },
+    ]);
+    mocks.forkAtMessage.mockResolvedValue({ id: 'forked' });
+    const navigate = vi.fn();
+
+    await forkCurrentTaskFromKeyboard('session-1', { navigate, t: (key) => key });
+
+    expect(mocks.forkAtMessage).toHaveBeenCalledWith('session-1', 'a2');
+    expect(navigate).toHaveBeenCalledWith('/cc-agent/forked');
+  });
+
   it('copies readable conversation markdown', async () => {
     const newestPage: Array<{
       role: 'user' | 'assistant';

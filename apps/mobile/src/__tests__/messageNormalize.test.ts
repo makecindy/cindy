@@ -2402,3 +2402,35 @@ it('extracts assistant modelMismatch including optional trimmed providerName', (
   });
   expect(items[2].modelMismatch).toBeUndefined();
 });
+
+it('normalizes persisted compactBoundary assistant rows into compact system cards', () => {
+  const items = normalizeRemoteMessages([
+    message({
+      id: 'db-compact-1',
+      clientId: 'compact:cb-1',
+      role: 'assistant',
+      content: '',
+      agentMeta: {
+        compactBoundary: {
+          boundaryId: 'cb-1',
+          trigger: 'auto',
+          preTokens: 524080,
+          postTokens: 58565,
+        },
+      },
+    }),
+  ]);
+  expect(items).toHaveLength(1);
+  expect(items[0]).toMatchObject({
+    kind: 'system',
+    label: 'system:compact',
+    body: '',
+    systemCardType: 'compact',
+    systemCardData: {
+      boundaryId: 'cb-1',
+      trigger: 'auto',
+      preTokens: 524080,
+      postTokens: 58565,
+    },
+  });
+});

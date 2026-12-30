@@ -226,6 +226,7 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
     eq(messages.sessionId, sourceSessionId),
     eq(messages.role, 'assistant'),
     isNull(messages.rewindAt),
+    sql`(${messages.agentMeta} IS NULL OR NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
     source.clearedAt === null ? undefined : gt(messages.createdAt, source.clearedAt),
     completedBefore ? lt(messages.createdAt, completedBefore) : undefined,
   );
@@ -980,6 +981,7 @@ export function isSyntheticAssistantRow(
         if (
           Boolean(meta.pluginModelRoute) ||
           Boolean(meta.contextRebuild) ||
+          Boolean(meta.compactBoundary) ||
           Boolean(meta.modelChange) ||
           Boolean(meta.taskMove) ||
           Boolean(meta.mcpApp) ||
@@ -1426,7 +1428,7 @@ async function forkSessionAtMessage(
       claudeAnchorIndex,
     );
     if (!assistantUuid && (!firstUserSwitchBoundary || firstUserSwitchBoundary.nativeHistoryRestored)) {
-      if (!firstUserSwitchBoundary && !sourceMessages.some((row) => row.role === 'assistant')) {
+      if (!firstUserSwitchBoundary && !sourceMessages.some((row) => row.role === 'assistant' && !isSyntheticAssistantRow(row))) {
         throw forkError('NO_PRIOR_ASSISTANT', '请在 AI 回复之后的提问上 fork');
       }
       claudeHistoryHandoff = true;

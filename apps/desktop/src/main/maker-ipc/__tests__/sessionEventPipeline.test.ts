@@ -198,6 +198,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   onAssistantSamplingAccepted: effects.fn('onAssistantSamplingAccepted'),
   onStandaloneTextEvent: effects.fn('onStandaloneTextEvent'),
   onEngineUserMessage: effects.fn('onEngineUserMessage'),
+  onCompactBoundaryEvent: effects.fn('onCompactBoundaryEvent'),
   onAgentTaskUpdateEvent: effects.fn('onAgentTaskUpdateEvent'),
   onThinkingEvent: effects.fn('onThinkingEvent'),
   onToolResultEvent: effects.fn('onToolResultEvent'),

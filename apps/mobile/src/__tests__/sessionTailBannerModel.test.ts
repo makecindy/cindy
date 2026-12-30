@@ -260,7 +260,7 @@ describe('resolveSessionTailBanner — error-tail', () => {
     expect(hidden).toBeNull();
   });
 
-  it('ignores trailing mobile-local system cards when locating the error tail', () => {
+  it('ignores trailing mobile-local system cards and persisted compactBoundary cards when locating the error tail', () => {
     const state = resolveSessionTailBanner(baseInput({
       messages: [
         errorRow('e1', '2026-01-01T00:00:02.000Z', { message: 'boom' }),
@@ -270,6 +270,14 @@ describe('resolveSessionTailBanner — error-tail', () => {
           content: '',
           createdAt: '2026-01-01T00:00:03.000Z',
           systemCardType: 'pwd',
+        }),
+        message({
+          id: 'compact:b-1',
+          role: 'assistant',
+          content: '',
+          createdAt: '2026-01-01T00:00:04.000Z',
+          systemCardType: 'compact',
+          agentMeta: { compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565, turnScope: 'background' } },
         }),
       ],
     }));

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentEvent } from '@cindy/maker-core';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
-import { and, desc, eq, gte, isNull } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
 import {
   GhostAgentSlot, type GhostAgentTurnRunRequest, type GhostAgentTurnRunResult,
 } from '../../../desktop/src/main/cindy-brain/agentSlot.js';
@@ -211,6 +211,7 @@ async function readLatestAssistantText(id: string, sinceMs: number): Promise<str
   const [row] = await getDbClient().drizzle.select({ content: messages.content })
     .from(messages)
     .where(and(eq(messages.sessionId, id), eq(messages.role, 'assistant'), isNull(messages.rewindAt),
+      sql`(NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
       gte(messages.createdAt, sinceMs)))
     .orderBy(desc(messages.createdAt), desc(messages.id))
     .limit(1);

@@ -106,3 +106,43 @@ it.each([
   const dir = ownerScopedPath(h.root, 'owner', 'native-history-backups');
   await vi.waitFor(async () => expect(await fs.readdir(dir)).toEqual([]));
 });
+
+it('keeps saved backups valid and allows saving when compactBoundary is persisted after the final reply', async () => {
+  await save('first turn\n');
+  db.exec(`
+    INSERT INTO messages VALUES (
+      'compact-1',
+      'task',
+      'compact:b-1',
+      'assistant',
+      NULL,
+      75,
+      '{"compactBoundary":{"trigger":"auto","preTokens":524080,"postTokens":58565}}'
+    );
+  `);
+  h.generation++;
+  const saved = await readNativeHistoryBackupEndpoint(input, assertCurrent);
+  expect(saved).not.toBeNull();
+  const result = await saved!.endpoint({ action: 'export', kind: 'pi', nativeId }) as { id: string };
+  const chunk = await saved!.endpoint({ action: 'read', id: result.id, offset: 0 });
+  expect(chunk).toEqual({ data: Buffer.from('first turn\n').toString('base64') });
+
+  db.exec(`
+    UPDATE sessions SET active_turn_started_at = 80;
+    INSERT INTO messages VALUES ('input2', 'task', 'sent2', 'user', NULL, 90, '{}');
+    UPDATE messages SET created_at = 100 WHERE id = 'reply';
+    INSERT INTO messages VALUES (
+      'compact-2',
+      'task',
+      'compact:b-2',
+      'assistant',
+      NULL,
+      105,
+      '{"compactBoundary":{"trigger":"auto","preTokens":524080,"postTokens":58565}}'
+    );
+  `);
+  await save('first turn\nsecond turn\n', 'first turn\n');
+  h.generation++;
+  const refreshed = await readNativeHistoryBackupEndpoint(input, assertCurrent);
+  expect(refreshed).not.toBeNull();
+});

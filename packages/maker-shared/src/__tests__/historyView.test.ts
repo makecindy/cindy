@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
 import { hasVisibleHistoryResult, isHistoryDetailTool, projectHistoryView, resolveHistoryToolName } from '../historyViewProjection.js';
+import { HistoryViewHandoff } from '../historyViewHandoff.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../syntheticTrigger.js';
 import { withToolProcessMedia } from '../toolProcessMedia.js';
 import { historyCacheReceiptFollows, historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, nextHistoryCacheReceipt, readHistoryWorkDetails, type DeferredHistoryWork, type HistoryMessageSource, type HistoryViewPage } from '../historyView.js';
@@ -2145,5 +2146,85 @@ describe('history projection properties from fix history', () => {
     }
     expect(resolveHistoryToolName('mcp:other:call_tool', { name: 'create_worker', args: {} })).toBe('mcp:other:call_tool');
     expect(resolveHistoryToolName('Read', { name: 'create_worker', args: {} })).toBe('Read');
+  });
+
+  it('splits work runs on persisted compactBoundary rows and retires live compact tail once persisted', () => {
+    const compactRow: HistoryMessageSource = {
+      ...row(3, 'assistant', ''),
+      clientId: 'compact:cb-1',
+      agentMeta: {
+        compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 },
+      },
+    };
+    const items = projectHistoryView([
+      row(1, 'user', 'Check files'),
+      row(2, 'thinking', 'Inspecting before compact'),
+      compactRow,
+      row(4, 'thinking', 'Inspecting after compact'),
+    ], true, false);
+
+    expect(items.map((item) => item.type)).toEqual(['messages', 'work', 'messages', 'work']);
+    expect(items[1]).toMatchObject({ type: 'work', summary: { isStreaming: false } });
+    expect(items[2]).toMatchObject({
+      type: 'messages',
+      messages: [expect.objectContaining({ clientId: 'compact:cb-1' })],
+    });
+    expect(items[3]).toMatchObject({ type: 'work', summary: { isStreaming: true } });
+
+    const handoff = new HistoryViewHandoff<HistoryMessageSource>(() => false);
+    const liveCompact: HistoryMessageSource = {
+      id: 'compact:cb-1',
+      clientId: 'compact:cb-1',
+      role: 'assistant',
+      content: '',
+      createdAt: new Date(1_700_000_003_000).toISOString(),
+    };
+    const staleSnapshot = {
+      ready: true,
+      stale: true,
+      loading: false,
+      loadingOlder: false,
+      hasMore: false,
+      nextCursor: null,
+      error: null,
+      items: projectHistoryView([row(1, 'user', 'Check files')], true, false),
+      details: new Map(),
+      expanded: new Set<string>(),
+    };
+    expect(handoff.reconcile(staleSnapshot, [liveCompact]).tail.has('compact:cb-1')).toBe(true);
+
+    const persistedSnapshot = {
+      ...staleSnapshot,
+      stale: false,
+      items,
+    };
+    expect(handoff.reconcile(persistedSnapshot, [liveCompact]).tail.has('compact:cb-1')).toBe(false);
+  });
+
+  it('does not let a persisted background compactBoundary seal an active streaming work group', () => {
+    const backgroundCompactRow: HistoryMessageSource = {
+      ...row(3, 'assistant', ''),
+      clientId: 'compact:cb-bg-1',
+      agentMeta: {
+        compactBoundary: {
+          trigger: 'manual',
+          preTokens: 120_000,
+          postTokens: 20_000,
+          turnScope: 'background',
+        },
+      },
+    };
+    const items = projectHistoryView([
+      row(1, 'user', 'Start newer turn'),
+      row(2, 'thinking', 'Still working on newer turn'),
+      backgroundCompactRow,
+    ], true, false);
+
+    expect(items.map((item) => item.type)).toEqual(['messages', 'work', 'messages']);
+    expect(items[1]).toMatchObject({ type: 'work', summary: { isStreaming: true } });
+    expect(items[2]).toMatchObject({
+      type: 'messages',
+      messages: [expect.objectContaining({ clientId: 'compact:cb-bg-1' })],
+    });
   });
 });

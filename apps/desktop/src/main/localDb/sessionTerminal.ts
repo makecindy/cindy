@@ -16,6 +16,7 @@ export function nonTerminalBoundaryMessageSql(alias: 'tail' | 'm'): string {
           OR json_type(${alias}.agent_meta, '$.contextRebuild') IS 'object'
           OR json_type(${alias}.agent_meta, '$.sessionImport') IS 'object'
           OR json_type(${alias}.agent_meta, '$.taskMove') IS 'object'
+          OR json_type(${alias}.agent_meta, '$.compactBoundary') IS 'object'
         ) THEN ${alias}.content IN ('""', '') ELSE 0 END
       ELSE 0
     END IS 1
@@ -35,6 +36,7 @@ export function nonTerminalBoundaryMessage(alias?: 'tail') {
           OR json_type(${messages.agentMeta}, '$.contextRebuild') IS 'object'
           OR json_type(${messages.agentMeta}, '$.sessionImport') IS 'object'
           OR json_type(${messages.agentMeta}, '$.taskMove') IS 'object'
+          OR json_type(${messages.agentMeta}, '$.compactBoundary') IS 'object'
         ) THEN ${messages.content} IN ('""', '') ELSE 0 END
       ELSE 0
     END IS 1

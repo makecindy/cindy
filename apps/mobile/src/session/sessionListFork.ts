@@ -42,6 +42,7 @@ async function latestCompletedReply(maker: ForkMaker, sessionId: string, assertC
     const anchor = newestFirst.find(row => {
       const time = Date.parse(row.createdAt);
       return row.sessionId === sessionId && row.role === 'assistant' && row.clientId?.trim()
+        && !row.agentMeta?.compactBoundary && row.systemCardType !== 'compact'
         && !('rewindAt' in row && row.rewindAt != null)
         && time > clearedAt && (beforeTs === undefined || time < beforeTs);
     });

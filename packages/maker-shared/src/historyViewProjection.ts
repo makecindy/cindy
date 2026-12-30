@@ -324,7 +324,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     ));
     const plainAssistant = !nested && row.role === 'assistant' && typeof row.content === 'string'
       && !meta?.botCollaboration && !meta?.botDirectMessage && !meta?.voiceCall
-      && !meta?.systemCardType && !meta?.goalCompletion && !meta?.goalNotice && !meta?.reviewRun && !meta?.pluginModelRoute;
+      && !meta?.systemCardType && !meta?.compactBoundary && !meta?.goalCompletion && !meta?.goalNotice && !meta?.reviewRun && !meta?.pluginModelRoute;
     return { type: 'source', row, activity, archivable: activity || (
       plainAssistant && !isDeliveryProseText(row.content as string)
     ) };
@@ -489,7 +489,14 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     isSealedAnswer: (item) => item.type === 'source' && completesHistoryTurn(item.row),
     canPrependToAnswer: (item) => item.type !== 'source'
       || (item.row.agentMeta as Record<string, unknown> | null | undefined)?.assistantPhase !== 'commentary',
-    isCompactBoundary: (item) => item.type === 'source' && item.row.role === 'system',
+    isCompactBoundary: (item) => {
+      if (item.type !== 'source') return false;
+      if (item.row.role === 'system') return true;
+      if (item.row.role !== 'assistant') return false;
+      const boundary = (item.row.agentMeta as { compactBoundary?: unknown } | null | undefined)?.compactBoundary;
+      if (!boundary || typeof boundary !== 'object' || Array.isArray(boundary)) return false;
+      return (boundary as { turnScope?: unknown }).turnScope !== 'background';
+    },
     isActivity: (item): item is SourceItem<T> => item.type === 'source' && item.activity,
     isArchivable: (item): item is SourceItem<T> => item.type === 'source' && item.archivable,
     foldAnswerTail: false,

@@ -322,6 +322,7 @@ import {
 } from '../provider-group/service.js';
 import { providerGroupSessionRowReader, readProviderGroupSessionRow as readGroupRouteRow } from '../provider-group/sessionGroupCore.js';
 import { applyPluginGroupAssignmentBeforeStart, createPluginGroupSessionRouting, type PluginGroupStartContext } from '../provider-group/pluginGroupSessionRouting.js';
+import { nonTerminalBoundaryMessage } from '../localDb/sessionTerminal.js';
 import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import { pluginGroupExcludedSession } from '../provider-group/pluginGroupSessionEligibility.js';
 import { PluginGroupStartNotDispatchedError } from '../provider-group/pluginGroupStartFailure.js';
@@ -11276,6 +11277,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           eq(messages.sessionId, workerSessionId),
           eq(messages.role, 'assistant'),
           isNull(messages.rewindAt),
+          sql`(NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
         ),
       )
       .orderBy(desc(messages.createdAt), desc(messages.id))
@@ -11610,7 +11612,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const [row] = await getDbClient()
       .drizzle.select({ id: messages.id })
       .from(messages)
-      .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'assistant')))
+      .where(
+        and(
+          eq(messages.sessionId, sessionId),
+          eq(messages.role, 'assistant'),
+          sql`(NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
+        ),
+      )
       .limit(1);
     return Boolean(row);
   }
@@ -11645,8 +11653,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!row || row.status !== 'active' || row.source !== 'desktop' || row.orcaRole || row.orcaRemoteLead
         || row.remoteHostId || readModelGroupSessionBinding(id, { repair: false }) || isSessionSharedTaskActive(id)) return null;
       const [last] = await getDbClient().drizzle.select({ id: messages.id, role: messages.role, content: messages.content })
-        .from(messages).where(and(eq(messages.sessionId, id), isNull(messages.rewindAt)))
-        .orderBy(desc(messages.createdAt)).limit(1);
+        .from(messages).where(and(eq(messages.sessionId, id), isNull(messages.rewindAt), nonTerminalBoundaryMessage()))
+        .orderBy(desc(messages.createdAt), desc(sql<number>`"messages"."rowid"`)).limit(1);
       if (last?.role !== 'error') return null;
       try {
         const signals = JSON.parse(last.content);
@@ -19427,6 +19435,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             eq(messages.sessionId, sessionId),
             eq(messages.role, 'assistant'),
             isNull(messages.rewindAt),
+            sql`(${messages.agentMeta} IS NULL OR NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
           ),
         )
         .orderBy(desc(messages.createdAt), desc(messages.id))
@@ -20183,7 +20192,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const [row] = await epoch.client.drizzle.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     const safeMeta = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} ELSE '{}' END`;
     const [anchor] = await epoch.client.drizzle.select({role:messages.role, createdAt:messages.createdAt, agentMeta:messages.agentMeta, content:messages.content, rowid:sql<number>`rowid`}).from(messages)
-      .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), inArray(messages.role, ['user', 'assistant']), sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`))
+      .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), inArray(messages.role, ['user', 'assistant']), sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`, sql`json_type(${safeMeta}, '$.compactBoundary') IS NULL`))
       .orderBy(desc(messages.createdAt), desc(sql`rowid`)).limit(1);
     const [taskInput] = anchor ? await epoch.client.drizzle.select({createdAt:messages.createdAt, content:messages.content}).from(messages)
       .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), eq(messages.role, 'user'),
@@ -20929,6 +20938,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               eq(messages.role, 'assistant'),
               isNull(messages.rewindAt),
               gte(messages.createdAt, sinceMs),
+              sql`(${messages.agentMeta} IS NULL OR NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
             ),
           )
           .orderBy(desc(messages.createdAt), desc(messages.id))

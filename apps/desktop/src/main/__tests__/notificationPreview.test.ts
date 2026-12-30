@@ -60,5 +60,9 @@ describe('current final reply selection', () => {
     expect(selectNotificationReply([row('failed', 'partial', { turnCompleted: false }), row('old', 'old answer', { turnCompleted: true }, 1)], 10)).toBeUndefined();
     expect(selectNotificationReply([{ ...row('subagent', 'secret', { turnCompleted: true }), topLevel: false }], 10)).toBeUndefined();
     expect(selectNotificationReply([{ ...row('input', 'new user input'), role: 'user' }, row('old', 'old', { turnCompleted: true })], 10)).toBeUndefined();
+    expect(selectNotificationReply([
+      row('compact', '', { compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 }, turnCompleted: true }),
+      row('final', 'real answer', { turnCompleted: true }),
+    ], 10)).toEqual({ clientId: 'final', text: 'real answer' });
   });
 });

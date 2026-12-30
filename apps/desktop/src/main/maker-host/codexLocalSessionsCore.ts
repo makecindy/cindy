@@ -409,6 +409,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         AND json_extract(m.agent_meta, '$.nativeForkAnchor.agentKind') = 'codex'
         THEN json_extract(m.agent_meta, '$.nativeForkAnchor.id') END FROM messages m
         WHERE m.session_id = s.id AND m.role = 'assistant'
+          AND (m.agent_meta IS NULL OR NOT json_valid(m.agent_meta) OR json_type(m.agent_meta, '$.compactBoundary') IS NULL)
         ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS turnId
        FROM sessions s WHERE s.agent_kind = 'codex' AND s.sdk_session_id = ? AND s.remote_host_id IS NULL
         AND (s.agent_device_id IS NULL OR TRIM(s.agent_device_id) = '') LIMIT 2`,

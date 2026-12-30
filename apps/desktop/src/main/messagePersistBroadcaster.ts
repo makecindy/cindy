@@ -2844,6 +2844,77 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     });
   }
 
+  const persistedCompactBoundaryIdsBySession = new Map<string, Set<string>>();
+
+  function normalizeCompactBoundaryData(
+    raw: unknown,
+  ): NonNullable<AgentMeta['compactBoundary']> {
+    const data = raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+    const trigger: 'manual' | 'auto' = data.trigger === 'manual' ? 'manual' : 'auto';
+    const boundaryId = typeof data.boundaryId === 'string' && data.boundaryId.trim()
+      ? data.boundaryId.trim()
+      : undefined;
+    const preTokens = typeof data.preTokens === 'number' && Number.isFinite(data.preTokens) && data.preTokens >= 0
+      ? data.preTokens
+      : undefined;
+    const postTokens = typeof data.postTokens === 'number' && Number.isFinite(data.postTokens) && data.postTokens >= 0
+      ? data.postTokens
+      : undefined;
+    const contextWindow = typeof data.contextWindow === 'number' && Number.isFinite(data.contextWindow) && data.contextWindow > 0
+      ? data.contextWindow
+      : undefined;
+    const durationMs = typeof data.durationMs === 'number' && Number.isFinite(data.durationMs) && data.durationMs >= 0
+      ? data.durationMs
+      : undefined;
+    return {
+      trigger,
+      ...(boundaryId !== undefined ? { boundaryId } : {}),
+      ...(preTokens !== undefined ? { preTokens } : {}),
+      ...(postTokens !== undefined ? { postTokens } : {}),
+      ...(contextWindow !== undefined ? { contextWindow } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+    };
+  }
+
+  function onCompactBoundaryEvent(
+    sessionId: string,
+    rawData: unknown,
+    agentMeta: AgentMeta | null = null,
+    scope: 'turn' | 'background' = 'turn',
+  ): string {
+    const normalized = normalizeCompactBoundaryData(rawData);
+    const compactBoundary: NonNullable<AgentMeta['compactBoundary']> = {
+      ...normalized,
+      ...(scope === 'background' ? { turnScope: 'background' as const } : {}),
+    };
+    const persistId = compactBoundary.boundaryId
+      ? `compact:${compactBoundary.boundaryId}`
+      : `compact:${createId()}`;
+    if (compactBoundary.boundaryId) {
+      let seen = persistedCompactBoundaryIdsBySession.get(sessionId);
+      if (seen?.has(persistId)) return persistId;
+      if (!seen) {
+        seen = new Set();
+        persistedCompactBoundaryIdsBySession.set(sessionId, seen);
+      }
+      seen.add(persistId);
+    }
+    const compactMeta: AgentMeta = {
+      ...(agentMeta?.parentUuid ? { parentUuid: agentMeta.parentUuid } : {}),
+      compactBoundary,
+    };
+    enqueueVisibleDbMessage(`compact_boundary:${sessionId}:${persistId}`, sessionId, {
+      clientId: persistId,
+      role: 'assistant',
+      content: '',
+      agentMeta: compactMeta,
+      createdAt: Math.max(Date.now(), lastStreamRowAtBySession.get(sessionId) ?? 0),
+    });
+    return persistId;
+  }
+
   function onAssistantTextEvent(
     sessionId: string,
     data: {
@@ -3646,6 +3717,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     lastAssistantTranscriptUuidBySession.delete(sessionId);
     finalizedInteractionPersistIdsBySession.delete(sessionId);
     pendingAsyncQuestionPersistIdsBySession.delete(sessionId);
+    persistedCompactBoundaryIdsBySession.delete(sessionId);
     dbAgentKindBySession.delete(sessionId);
     _turnStartedAtBySession.delete(sessionId);
     _turnAttemptTokenBySession.delete(sessionId);
@@ -3709,6 +3781,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     resetTurnPersistState,
     onStandaloneTextEvent,
     onEngineUserMessage,
+    onCompactBoundaryEvent,
     onAssistantTextEvent,
     promotePluginProgress,
     flushAssistantBlock,

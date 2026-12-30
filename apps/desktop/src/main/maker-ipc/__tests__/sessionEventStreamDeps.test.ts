@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   captureSubagentObservationGeneration: vi.fn(),
   enqueueSubagentObservationWrite: vi.fn(),
   onAssistantTextEvent: vi.fn(),
+  onCompactBoundaryEvent: vi.fn(),
   promotePluginProgress: vi.fn(),
   onAgentTaskUpdateEvent: vi.fn(),
   enqueueDurableWrite: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   getSessionTextSnapshot: vi.fn(() => null),
   flushAssistantBlock: vi.fn(),
   onAssistantTextEvent: mocks.onAssistantTextEvent,
+  onCompactBoundaryEvent: mocks.onCompactBoundaryEvent,
   promotePluginProgress: mocks.promotePluginProgress,
   onAssistantAttemptFailure: vi.fn(),
   onAssistantSamplingAccepted: vi.fn(),
@@ -184,5 +186,34 @@ describe('session event persistence dependencies', () => {
       groupLaneInputClientId: input,
     } as unknown as PreparedSessionEvent);
     expect(mocks.promotePluginProgress).toHaveBeenLastCalledWith('session-acp', input);
+  });
+
+  it('forwards compact_boundary turnScope and only flushes in-turn assistant text', () => {
+    const deps = { log: { warn: vi.fn() }, orcaTeamServiceForEvents: null };
+    mocks.onCompactBoundaryEvent.mockReturnValueOnce('compact:turn-1').mockReturnValueOnce('compact:bg-1');
+
+    const inTurn = persistSessionStreamEvent(deps, session, {
+      event: { type: 'compact_boundary', data: { trigger: 'auto', preTokens: 100, postTokens: 20 } },
+      eventAgentMeta: null,
+    } as unknown as PreparedSessionEvent);
+    expect(inTurn.persistId).toBe('compact:turn-1');
+    expect(mocks.onCompactBoundaryEvent).toHaveBeenLastCalledWith(
+      'session-1',
+      { trigger: 'auto', preTokens: 100, postTokens: 20 },
+      null,
+      'turn',
+    );
+
+    const bg = persistSessionStreamEvent(deps, session, {
+      event: { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'manual', preTokens: 80, postTokens: 10 } },
+      eventAgentMeta: null,
+    } as unknown as PreparedSessionEvent);
+    expect(bg.persistId).toBe('compact:bg-1');
+    expect(mocks.onCompactBoundaryEvent).toHaveBeenLastCalledWith(
+      'session-1',
+      { trigger: 'manual', preTokens: 80, postTokens: 10 },
+      null,
+      'background',
+    );
   });
 });

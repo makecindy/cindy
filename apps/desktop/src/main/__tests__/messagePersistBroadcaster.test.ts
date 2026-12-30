@@ -6345,3 +6345,89 @@ it('preserves resolved cindy_orca call_tool history names across large payloads 
   await drainPersistQueue();
   clearSessionPersistState(sessionId);
 });
+
+it('persists compact_boundary in order, flushes prior in-turn text, deduplicates boundaryId, and keeps background text streaming', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'acp' } as Args[1];
+  const deps = {
+    persistence,
+    orcaTeamServiceForEvents: null,
+    log: { warn: vi.fn() },
+    broadcastSubagentRunsChanged: vi.fn(),
+  };
+  const emit = (event: Args[2]['event']) =>
+    persistSessionStreamEventCore(deps, session, { event, eventAgentMeta: null });
+
+  const preCompact = emit({ type: 'text', data: { text: '压缩前正文', isFinal: false } });
+  const autoCompact = emit({
+    type: 'compact_boundary',
+    data: { trigger: 'auto', preTokens: 524080, postTokens: 58565, contextWindow: 1_000_000 },
+  });
+  const duplicateNamed = emit({
+    type: 'compact_boundary',
+    data: { boundaryId: 'cb-1', trigger: 'auto', preTokens: 200, postTokens: 40, durationMs: 30 },
+  });
+  const duplicateNamedAgain = emit({
+    type: 'compact_boundary',
+    data: { boundaryId: 'cb-1', trigger: 'auto', preTokens: 200, postTokens: 40, durationMs: 30 },
+  });
+
+  const postCompact = emit({ type: 'text', data: { text: '压缩后继续流式', isFinal: false } });
+  const backgroundCompact = emit({
+    type: 'compact_boundary',
+    turnScope: 'background',
+    data: { boundaryId: 'cb-bg', trigger: 'manual', preTokens: 120, postTokens: 20 },
+  });
+  const postCompactMore = emit({ type: 'text', data: { text: '且未被打断', isFinal: true, isFullText: false } });
+  persistence.flushAssistantBlock(SESSION, null);
+  await drainPersistQueue();
+
+  expect(autoCompact.persistId).toMatch(/^compact:/);
+  expect(duplicateNamed.persistId).toBe('compact:cb-1');
+  expect(duplicateNamedAgain.persistId).toBe('compact:cb-1');
+  expect(backgroundCompact.persistId).toBe('compact:cb-bg');
+  expect(postCompact.persistId).toBeDefined();
+  expect(postCompact.persistId).not.toBe(preCompact.persistId);
+  expect(postCompactMore.persistId).toBe(postCompact.persistId);
+  expect(persistence.consumeLastTopLevelAssistantPersistId(SESSION)).toBe(postCompact.persistId);
+
+  const createdRows = vi.mocked(createMessage).mock.calls.map(([, row]) => row);
+  const compactRows = createdRows.filter((row) => row.agentMeta?.compactBoundary !== undefined);
+  expect(compactRows).toHaveLength(3);
+  expect(compactRows.map((row) => row.clientId)).toEqual([
+    autoCompact.persistId,
+    'compact:cb-1',
+    'compact:cb-bg',
+  ]);
+  expect(compactRows[0]).toMatchObject({
+    role: 'assistant',
+    content: '',
+    agentMeta: {
+      compactBoundary: {
+        trigger: 'auto',
+        preTokens: 524080,
+        postTokens: 58565,
+        contextWindow: 1_000_000,
+      },
+    },
+  });
+  expect(compactRows[0].agentMeta?.compactBoundary?.turnScope).toBeUndefined();
+  expect(compactRows[2]).toMatchObject({
+    role: 'assistant',
+    content: '',
+    agentMeta: {
+      compactBoundary: {
+        boundaryId: 'cb-bg',
+        trigger: 'manual',
+        preTokens: 120,
+        postTokens: 20,
+        turnScope: 'background',
+      },
+    },
+  });
+  expect(createdRows.findIndex((row) => row.clientId === preCompact.persistId)).toBeLessThan(
+    createdRows.findIndex((row) => row.clientId === autoCompact.persistId),
+  );
+});

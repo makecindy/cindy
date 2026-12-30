@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { getDbClient } from './client/current.js';
+import { nonTerminalBoundaryMessageSql } from './sessionTerminal.js';
 
 export async function hasConversationChanges(from: number, to: number): Promise<boolean> {
   if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to)
@@ -9,6 +10,7 @@ export async function hasConversationChanges(from: number, to: number): Promise<
     SELECT 1 AS found FROM messages m JOIN sessions s ON s.id = m.session_id
     WHERE m.created_at >= ? AND m.created_at < ? AND m.rewind_at IS NULL
       AND s.status <> 'deleted' AND m.role IN ('user', 'assistant')
+      AND ${nonTerminalBoundaryMessageSql('m')}
       AND COALESCE(json_extract(CASE WHEN json_valid(m.agent_meta) THEN m.agent_meta ELSE '{}' END, '$.origin.kind'), '') <> 'scheduler'
       AND (m.role = 'user' OR COALESCE((
         SELECT json_extract(CASE WHEN json_valid(u.agent_meta) THEN u.agent_meta ELSE '{}' END, '$.origin.kind')
