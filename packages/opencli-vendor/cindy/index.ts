@@ -90,6 +90,21 @@ export function prepareInputs(
   return result;
 }
 
+export function collectOptionSources(
+  args: Arg[],
+  inputs: Record<string, unknown>,
+): Record<string, "cli"> {
+  const optionSources: Record<string, "cli"> = {};
+  for (const arg of args) {
+    if (arg.positional) continue;
+    if (!Object.prototype.hasOwnProperty.call(inputs, arg.name)) continue;
+    const value = inputs[arg.name];
+    if (value === undefined || value === null) continue;
+    optionSources[arg.name] = "cli";
+  }
+  return optionSources;
+}
+
 export async function executeAdapter(
   id: string,
   inputs: Record<string, unknown>,
@@ -105,6 +120,11 @@ export async function executeAdapter(
     if (excludedArg) throw new Error(`Recipe mode is unavailable in Cindy: ${excludedArg}; use the selected recipe inputs`);
     // Discovery and execution use the same selected argument defaults.
     const args = prepareInputs(entry.args, inputs);
+    delete args.__opencliOptionSources;
+    const optionSources = collectOptionSources(entry.args, inputs);
+    if (Object.keys(optionSources).length > 0) {
+      args.__opencliOptionSources = optionSources;
+    }
     if (!files?.output) {
       const skip = entry.args.find(arg => ['sd', 'skip-download', 'no-download'].includes(arg.name));
       if ((skip && args[skip.name] !== true) || (id === 'web/read' && args.stdout !== true)) {

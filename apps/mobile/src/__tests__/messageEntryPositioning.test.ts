@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { mobileRowIndexForItemKey } from '@/session/companionSilentTurns';
 import { MOBILE_FOCUS_SETTLE_MAX_MS } from '@/session/messageHistoryAnchor';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
 import {
@@ -44,10 +45,11 @@ function fixture(focused: string | null = null, saved?: object) {
   const bindings: Record<string, any> = {
     historyPositioning: true, companion: false, initialAnchorDoneRef: ref(false), initialRevealGenerationRef: ref(0),
     initialRevealAnimationRef: ref(null), initialRevealProgress: { setValue: vi.fn() },
+    setSilentTurnsRevealedAtRef: { current: vi.fn() }, mobileRowIndexForItemKey,
     setListRevealed: (value: boolean) => { state.revealed = value; },
     setIsAwayFromBottom: (value: boolean) => { state.away = value; },
     Animated: { timing: () => ({ start: vi.fn(), stop: vi.fn() }) },
-    Easing: { step1: 'step1' }, MOBILE_INITIAL_REVEAL_MAX_MS: 300,
+    Easing: { step1: 'step1' }, MOBILE_INITIAL_REVEAL_MAX_MS: 300, SILENT_TURN_FOLD_RENDER_MS: 100,
     focusedItemKeyRef: ref(focused), reopeningAnchorRef: ref(null),
     anchoredTurnTopKeyRef: ref(null),
     readingPosition: { read: () => saved, isHydrating: () => false }, entryBookmarkRef: ref(undefined),
@@ -262,13 +264,11 @@ it('reconciles late attachment, composer and keyboard measurements through the p
     const disclosure = {
       nearBottomRef: nearBottom,
       previousItemKeysRef: ref(['latest']), listDataRef: ref([{ key: 'latest' }]),
-      disclosureResizePendingRef: ref(new Map<string, boolean>()),
-      disclosureUnmeasuredRef: ref(new Set<string>()),
+      disclosureResizePendingRef: ref(new Map<string, { row: string; step: 'opening' | 'open' | 'closed' }>()),
       disclosureViewportRef: ref(null),
     };
     const bindings = {
       ...disclosure,
-      releaseDisclosureForNewTail: callback('const previousTail = previousItemKeysRef.current.at(-1)', disclosure),
       scrollMetricsRef: metrics, readingOlderRef: readingOlder,
       focusedItemKeyRef: ref<string | null>(null),
       disclosureFollowSuspendedRef: ref(false),

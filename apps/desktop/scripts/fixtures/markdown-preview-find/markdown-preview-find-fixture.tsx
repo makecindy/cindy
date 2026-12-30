@@ -76,6 +76,31 @@ const imagesMarkdown = [
   `![Architecture Overview](${sampleBannerImg})`,
 ].join('\n');
 
+const tableDocument = [
+  '# 发布清单',
+  '',
+  '| 项目 | 标记 | 负责人 |',
+  '| --- | --- | --- |',
+  '| 桌面应用 | macOS\\|Windows | 产品组 |',
+  '| 发布渠道 | **预览\\|稳定** | 运营组 |',
+  '| 日志筛选 | `info\\|warn` | 测试组 |',
+].join('\n');
+
+function TableEditor() {
+  const [content, setContent] = useState(tableDocument);
+  const [revision, setRevision] = useState(0);
+  return (
+    <main className="flex h-screen flex-col gap-4 p-6" data-table-file={content}>
+      <button data-ui-page-control onClick={() => setRevision(value => value + 1)}>重新打开清单</button>
+      <div className="min-h-0 flex-1">
+        <FileBodyView key={revision} workdir="/fixture" relPath="release.md" allowEdit autosaveReady={false}
+          onSaved={saved => setContent(saved.content)}
+          content={{ kind: 'text', relPath: 'release.md', content, size: content.length, mtimeMs: revision + 1, truncated: false }} />
+      </div>
+    </main>
+  );
+}
+
 function Fixture({
   editor,
   projectSearch,
@@ -158,6 +183,10 @@ mountPage({
       return { canceled: false };
     },
     fileBrowser: {
+      writeFile: async ({ relPath, content }: { relPath: string; content: string }) => {
+        if (ctx.case !== 'table-pipes' || relPath !== 'release.md') throw new Error('Unexpected fixture save');
+        return { ok: true, size: content.length, mtimeMs: 2 };
+      },
       readFile: async ({ relPath }: { relPath: string }) => {
         if (ctx.case !== 'solidity-preview' || relPath !== 'Contract.sol') throw new Error('Unexpected fixture file read');
         return { ok: true, data: { relPath, content: solidity, size: solidity.length, mtimeMs: 0, truncated: false } };
@@ -236,5 +265,5 @@ mountPage({
     deviceLink: { onRemotePush: subscription('remote-push') },
     ghosts: { listSync: () => ({ ghosts: [] }) },
   }),
-  render: ctx => <Fixture editor={['background-editor', 'loading-editor', 'source-background-editor'].includes(ctx.case)} projectSearch={ctx.case === 'background-project-search'} voice={ctx.case === 'background-voice'} video={ctx.case === 'fullscreen-video'} askVoice={ctx.case === 'background-ask-voice'} jsonPreview={ctx.case === 'json-preview'} solidityPreview={ctx.case === 'solidity-preview'} solidityFileBody={ctx.case === 'solidity-file-body'} imagesPreview={ctx.case === 'markdown-images-preview'} imagesFileBody={ctx.case === 'markdown-images-file-body'} />,
+  render: ctx => ctx.case === 'table-pipes' ? <TableEditor /> : <Fixture editor={['background-editor', 'loading-editor', 'source-background-editor'].includes(ctx.case)} projectSearch={ctx.case === 'background-project-search'} voice={ctx.case === 'background-voice'} video={ctx.case === 'fullscreen-video'} askVoice={ctx.case === 'background-ask-voice'} jsonPreview={ctx.case === 'json-preview'} solidityPreview={ctx.case === 'solidity-preview'} solidityFileBody={ctx.case === 'solidity-file-body'} imagesPreview={ctx.case === 'markdown-images-preview'} imagesFileBody={ctx.case === 'markdown-images-file-body'} />,
 });

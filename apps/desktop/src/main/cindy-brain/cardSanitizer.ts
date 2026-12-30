@@ -1,4 +1,5 @@
 import { cardPrSlotKey } from '@cindy/maker-shared';
+import { parseTaskPr } from '../../shared/ghostCardTaskPr.js';
 
 import { parseGhostCardForm, ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
 import { GHOST_CARD_PENDING_LABEL_ATTR, GHOST_CARD_RESTORE_WORKSPACE_ATTR, normalizeGhostCardPendingLabel, normalizeGhostCardTaskShortcut } from '@cindy/maker-shared/ghost-card-action';
@@ -300,7 +301,13 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
     const explicit = (attrs['data-ghost-link'] ?? '').trim();
     const linkDecl = explicit !== '' || tag !== 'a' ? explicit : (attrs['href'] ?? '').trim();
     if (isGhostCardLinkAllowed(linkDecl)) {
-      parts.push(` data-ghost-link="${escapeAttr(linkDecl)}"`);
+      const link = ` data-ghost-link="${escapeAttr(linkDecl)}"`;
+      const marker = attrs['data-ghost-task-pr'];
+      if (tag === 'a' && marker && parseTaskPr(marker, linkDecl)) {
+        parts.unshift(` data-ghost-task-pr="${marker}"`, link);
+      } else {
+        parts.push(link);
+      }
     }
   }
   const sessionLink = attrs['data-ghost-session-link'] ?? '';

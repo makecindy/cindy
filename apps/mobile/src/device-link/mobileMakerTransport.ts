@@ -35,7 +35,14 @@ import {
 import type { OrcaWorkerAgentKind, OrcaWorkerPermissionMode } from "@cindy/maker-shared/orca-team";
 import type { QueueMoveAnchor } from "@cindy/maker-shared/queue";
 import { fetchAgentCapabilities } from "@/session/agentCapabilitiesCache";
-import { cancelSessionStart, goalStartId, isInputHeldByHost, trackSessionStart } from "@/session/sessionStarting";
+import {
+  cancelSessionStart,
+  goalStartId,
+  isInputHeldByHost,
+  trackSessionStart,
+  type GoalStartMeta,
+  type SessionStartMeta,
+} from "@/session/sessionStarting";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -573,7 +580,7 @@ export interface MobileMakerTransport {
     model: string,
     providerId?: string,
     selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; taskChoice?: true },
-  ): Promise<{ deferred?: boolean; superseded?: boolean } | undefined>;
+  ): Promise<{ deferred?: boolean; superseded?: boolean; effectiveEffort?: string } | undefined>;
   switchSessionAgent(
     sessionId: string,
     targetAgentKind: MobileAgentKind | "acp",
@@ -1523,7 +1530,7 @@ export function createMobileMakerTransport({
           ? [sessionId, model, providerId]
           : [sessionId, model];
       const result = await call<
-        { deferred?: boolean; superseded?: boolean } | undefined
+        { deferred?: boolean; superseded?: boolean; effectiveEffort?: string } | undefined
       >("maker:set-model", wireArgs);
       if (
         result !== null &&
@@ -1762,8 +1769,17 @@ export function createMobileMakerTransport({
     markSessionUnread: (sessionId) =>
       call("notification:mark-session-unread", [sessionId]),
     goal: {
-      set: (input) => trackSessionStart(input.sessionId, goalStartId(input.sessionId),
-        () => call("maker:goal:set", [input]), () => false),
+      set: (input) => {
+        const goal: GoalStartMeta = { objective: input.objective.trim() };
+        if (input.limits) {
+          if (input.limits.maxTurns !== undefined) goal.maxTurns = input.limits.maxTurns;
+          if (input.limits.noProgressLimit !== undefined) goal.noProgressLimit = input.limits.noProgressLimit;
+          if (input.limits.budgetTokens !== undefined) goal.budgetTokens = input.limits.budgetTokens;
+        }
+        const meta: SessionStartMeta = { deviceId, goal };
+        return trackSessionStart(input.sessionId, goalStartId(input.sessionId),
+          () => call("maker:goal:set", [input]), () => false, meta);
+      },
       clear: (sessionId) => call("maker:goal:clear", [sessionId]),
       getStatus: (sessionId) => call("maker:goal:get-status", [sessionId]),
       pause: (sessionId) => call("maker:goal:pause", [sessionId]),

@@ -1,5 +1,5 @@
 import { TASK_MIGRATION_ESTIMATE_TIMEOUT_MS, TASK_MIGRATION_MAX_FILES, type TaskMigrationView } from '@cindy/device-link';
-import { isOrcaReportStopSnapshotMarker } from '../localDb/agentInputQueueSnapshots';
+import { hasRestorableQueueSnapshotItem, isOrcaReportStopSnapshotMarker } from '../localDb/agentInputQueueSnapshots';
 import type { DbClient } from '../localDb/client/DbClient';
 import type { XdtshareAgentKind } from '../session-share/xdtshareFormat.pure';
 import { physicalWorktreeKey } from '../worktree/resourceLock';
@@ -23,6 +23,27 @@ export interface SourceSession {
   updatedAt: number;
 }
 
+export async function persistedQueuedInputState(
+  scope: Scope,
+  sessionId: string,
+): Promise<'none' | 'queued' | 'corrupt'> {
+  const queued = await scope.db.queryOne<{ payload: string }>(
+    'SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?',
+    [sessionId],
+  );
+  scope.assertCurrent();
+  if (!queued?.payload) return 'none';
+  let messages: unknown;
+  try {
+    messages = JSON.parse(queued.payload);
+  } catch {
+    return 'corrupt';
+  }
+  if (!Array.isArray(messages)) return 'corrupt';
+  if (messages.some(hasRestorableQueueSnapshotItem)) return 'queued';
+  return messages.some(item => !isOrcaReportStopSnapshotMarker(item)) ? 'corrupt' : 'none';
+}
+
 export function createTaskSourceInspection(
   checkBusy: (sessionId: string, allowRunning: boolean) => void,
   activeTeam: (sessionId: string, check: () => void) => Promise<{ id: string } | null>,
@@ -32,6 +53,7 @@ export function createTaskSourceInspection(
     sessionId: string,
     worker = false,
     allowRunning = false,
+    allowQueued = false,
   ): Promise<SourceSession> {
     const row = await scope.db.queryOne<SourceSession>(
       'SELECT id, working_dir AS workingDir, project_dir AS projectDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, agent_device_id AS agentDeviceId, orca_remote_lead AS orcaRemoteLead, status, source, orca_role AS orcaRole, agent_kind AS agentKind, provider_id AS providerId, updated_at AS updatedAt FROM sessions WHERE id = ?',
@@ -49,21 +71,8 @@ export function createTaskSourceInspection(
     )
       throw new Error('MIGRATION_TASK_UNSUPPORTED');
     if (row.agentDeviceId) throw new Error('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
-    const queued = await scope.db.queryOne<{ payload: string }>(
-      'SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?',
-      [sessionId],
-    );
-    scope.assertCurrent();
-    if (queued?.payload) {
-      let messages: unknown;
-      try {
-        messages = JSON.parse(queued.payload);
-      } catch {
-        throw new Error('MIGRATION_TASK_QUEUED');
-      }
-      if (!Array.isArray(messages) || messages.some(item => !isOrcaReportStopSnapshotMarker(item)))
-        throw new Error('MIGRATION_TASK_QUEUED');
-    }
+    if (!allowQueued && await persistedQueuedInputState(scope, sessionId) !== 'none')
+      throw new Error('MIGRATION_TASK_QUEUED');
     checkBusy(sessionId, allowRunning);
     return row;
   }
@@ -72,8 +81,9 @@ export function createTaskSourceInspection(
     scope: Scope,
     sessionId: string,
     allowRunning = false,
+    allowQueued = false,
   ): Promise<SourceSession[]> {
-    const lead = await assertSource(scope, sessionId, false, allowRunning);
+    const lead = await assertSource(scope, sessionId, false, allowRunning, allowQueued);
     if (lead.orcaRole !== 'lead') return [lead];
     scope.assertCurrent();
     const team = await activeTeam(sessionId, scope.assertCurrent);
@@ -92,7 +102,7 @@ export function createTaskSourceInspection(
     scope.assertCurrent();
     const members = [lead];
     for (const row of rows)
-      members.push(await assertSource(scope, row.sessionId, true, allowRunning));
+      members.push(await assertSource(scope, row.sessionId, true, allowRunning, allowQueued));
     scope.assertCurrent();
     return members;
   }
