@@ -2584,6 +2584,7 @@ export interface SessionChatState {
   lastGroupTaskReply?: { clientId: string; content: string; answerId: string };
   pendingTaskWake: number;
   pendingTaskWakeDuringTurn: number;
+  claudeContinuationActive?: boolean;
   pendingTaskWakeStarted: boolean;
   pendingTaskWakeArmedAt: number | null;
   pendingTaskWakeGen: number;
@@ -7293,6 +7294,7 @@ export function handleStreamEvent(
         const finalized = finalizeStreamingInState(state);
         return {
           ...finalized,
+          claudeContinuationActive: event.source === 'claude-code' || state.claudeContinuationActive,
           streamingText: '',
           isStreaming: true,
           lastAgentMeta: incomingMeta ?? state.lastAgentMeta,
@@ -7372,6 +7374,12 @@ export function handleStreamEvent(
       return {
         ...finalized,
         messages: [...doneMessages],
+        claudeContinuationActive: false,
+        ...(state.claudeContinuationActive ? {
+          pendingTaskWake: Math.max(0, state.pendingTaskWake - state.pendingTaskWakeDuringTurn),
+          pendingTaskWakeDuringTurn: 0,
+          pendingTaskWakeStarted: false,
+        } : {}),
         lastGroupTaskReply: groupReply,
         streamingText: '',
         isStreaming: false,
@@ -8276,6 +8284,7 @@ function forceFinalizeOnSessionClosed(state: SessionChatState): SessionChatState
     taskUpdates: stoppedTasks,
     pendingTaskWake: 0,
     pendingTaskWakeDuringTurn: 0,
+    claudeContinuationActive: false,
     pendingTaskWakeStarted: false,
     pendingTaskWakeArmedAt: null,
     pendingTaskWakeGen: state.pendingTaskWakeGen,
@@ -8459,6 +8468,11 @@ function handleStatusUpdate(
 
   const isTurnComplete = !update.isRunning && update.status === 'Done';
   const isTurnStart = update.isRunning && (!state.agentStatus.isRunning || opts?.forceTurnStart === true);
+  const wakeTurnEndedBeforeStart = isTurnComplete && !state.agentStatus.isRunning &&
+    state.pendingTaskWakeDuringTurn === 0 && !state.pendingTaskWakeStarted;
+  const consumedTaskWakes = isTurnComplete && state.claudeContinuationActive
+    ? state.pendingTaskWakeDuringTurn
+    : (isTurnStart || wakeTurnEndedBeforeStart ? 1 : 0);
 
   const tu = isTurnStart
     ? 0
@@ -8496,12 +8510,9 @@ function handleStatusUpdate(
     lastStopWasIm: update.isRunning ? false : state.lastStopWasIm,
     lastStopWasGroupLane: update.isRunning ? false : state.lastStopWasGroupLane,
     lastStopWasSilentCompletion: update.isRunning ? false : state.lastStopWasSilentCompletion,
-    pendingTaskWake: isTurnStart ? Math.max(0, state.pendingTaskWake - 1) : isTurnComplete && state.pendingTaskWake > 0 && !state.agentStatus.isRunning && state.pendingTaskWakeDuringTurn === 0 && !state.pendingTaskWakeStarted
-        ? Math.max(0, state.pendingTaskWake - 1) :
-      state.pendingTaskWake,
-    pendingTaskWakeDuringTurn: isTurnStart ? 0 : isTurnComplete && state.pendingTaskWakeDuringTurn > 0
-        ? 0 :
-      state.pendingTaskWakeDuringTurn,
+    pendingTaskWake: Math.max(0, state.pendingTaskWake - consumedTaskWakes),
+    pendingTaskWakeDuringTurn: isTurnStart || isTurnComplete ? 0 : state.pendingTaskWakeDuringTurn,
+    claudeContinuationActive: isTurnStart || isTurnComplete ? false : state.claudeContinuationActive,
     pendingTaskWakeStarted: isTurnStart && state.pendingTaskWake > 0 ? true :
       isTurnComplete ? false :
       state.pendingTaskWakeStarted,
