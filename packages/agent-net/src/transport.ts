@@ -127,6 +127,7 @@ export class CoreChannel implements PeerChannel {
     }) => void,
     onRouteEvent?: (event: PathRouteEvent) => void,
     private readonly localNetwork?: (fresh?: boolean) => LocalNetworkInfo,
+    private readonly isRelayAvailable?: (peerDeviceId: string) => boolean,
   ) {
     this.remoteId = hex(connection.remotePublicKey);
     this.outbound = this.openDataStream();
@@ -265,6 +266,7 @@ export class CoreChannel implements PeerChannel {
         const srtt = this.stats()?.srttUs;
         return typeof srtt === 'number' && srtt > 0 ? srtt / 1000 : null;
       },
+      isRelayAvailable: () => this.isRelayAvailable?.(deviceId) !== false,
       isDirectUdp: () => {
         const address = this.connection.closed ? null : this.connection.peerAddress();
         return Boolean(address && !isLinkAddress(address));
@@ -920,6 +922,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
         ...(options.hasRoute ? { hasRoute: options.hasRoute } : {}),
         ...(options.routes ? { routes: options.routes } : {}),
       }),
+      id => relay?.isAvailable?.(id) !== false,
     );
     channels.add(channel); connection.once('close', () => channels.delete(channel)); return channel;
   };
