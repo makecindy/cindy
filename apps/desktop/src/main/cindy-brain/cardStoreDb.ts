@@ -1,11 +1,13 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, notExists, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
 import { getDbClient, getCurrentDbClientSnapshot } from '../localDb/client/current';
 import type * as schema from '../localDb/schema';
-import { ghostCards, messages } from '../localDb/schema';
+import { ghostCards, messages, sessions } from '../localDb/schema';
 import type { GhostCardRow } from './cardService';
-import { GHOST_CARD_SPAWN_SEP } from '../../shared/ghost';
+import { ghostCardRootCallId, GHOST_CARD_SPAWN_SEP } from '../../shared/ghost';
+import { readTaskPr, TASK_PR_BATCH_SIZE, TASK_PR_MARKER, type PluginTaskPr } from '../../shared/ghostCardTaskPr.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 
 export type GhostCardDb = BetterSQLite3Database<typeof schema>;
 
@@ -109,6 +111,49 @@ export async function listGhostCardsBySession(
     })
     .from(ghostCards)
     .where(eq(ghostCards.sessionId, sessionId));
+}
+
+export async function listTaskPrCards(query: unknown): Promise<{ taskPrs: PluginTaskPr[] }> {
+  const ids = query && typeof query === 'object' && 'taskPrSessionIds' in query ? query.taskPrSessionIds : null;
+  if (!Array.isArray(ids) || !ids.length || ids.length > TASK_PR_BATCH_SIZE ||
+      ids.some(id => typeof id !== 'string' || !id || id.length > 128)) {
+    throwIpcError('INVALID_PARAMS', 'Invalid task list');
+  }
+  const owner = getCurrentDbClientSnapshot();
+  if (!owner) return { taskPrs: [] };
+  const db = owner.client.drizzle;
+  const isCurrent = () => owner === getCurrentDbClientSnapshot();
+  const visible = and(isNull(messages.rewindAt), or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)));
+  const split = sql`instr(${ghostCards.callId}, ${GHOST_CARD_SPAWN_SEP})`;
+  const root = sql`case when ${split} > 0 then substr(${ghostCards.callId}, 1, ${split} - 1) else ${ghostCards.callId} end`;
+  const rows = await db.select({
+    sessionId: ghostCards.sessionId, ghostId: ghostCards.ghostId, callId: ghostCards.callId,
+    updatedAt: ghostCards.updatedAt, html: ghostCards.html, direct: messages.clientId,
+  }).from(ghostCards).innerJoin(sessions, eq(sessions.id, ghostCards.sessionId))
+    .leftJoin(messages, and(eq(messages.sessionId, sessions.id), eq(messages.clientId, root), visible))
+    .where(and(inArray(ghostCards.sessionId, ids), sql`instr(${ghostCards.html}, ${TASK_PR_MARKER}) > 0`));
+  const taskPrs: PluginTaskPr[] = [];
+  const indirect: PluginTaskPr[] = [];
+  for (const { html, sessionId, direct, ...card } of rows) {
+    const pr = readTaskPr(html);
+    if (sessionId && pr) (direct === null ? indirect : taskPrs).push({ ...card, sessionId, ...pr });
+  }
+  if (indirect.length && isCurrent()) {
+    const requested = [...new Set(indirect.map(card => ghostCardRootCallId(card.callId)))];
+    const toolRoot = sql<string>`case when json_valid(${messages.content}) then json_extract(${messages.content}, '$.xdt_card_id') end`;
+    const results = await db.selectDistinct({ sessionId: messages.sessionId, root: toolRoot }).from(messages)
+      .innerJoin(sessions, eq(sessions.id, messages.sessionId))
+      .where(and(inArray(messages.sessionId, [...new Set(indirect.map(card => card.sessionId))]),
+        eq(messages.role, 'tool_result'), visible, sql`instr(${messages.content}, 'xdt_card_id') > 0`,
+        sql`${toolRoot} in (select value from json_each(${JSON.stringify(requested)}))`));
+    const roots = new Map<string, Set<string>>();
+    for (const { sessionId, root } of results) {
+      if (!roots.has(sessionId)) roots.set(sessionId, new Set());
+      roots.get(sessionId)!.add(root);
+    }
+    taskPrs.push(...indirect.filter(card => roots.get(card.sessionId)?.has(ghostCardRootCallId(card.callId))));
+  }
+  return { taskPrs: isCurrent() ? taskPrs : [] };
 }
 
 export async function listTaskShortcutCards(sessionId: string, db: GhostCardDb = defaultDb()) {

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
+import { UNTRUSTED_REPOSITORY_HINT } from '../../worktree/errorClassifier.js';
 import type { WorktreeMeta } from '../../worktree/types.js';
 import {
   prepareHandoffWorktree,
@@ -104,6 +105,18 @@ describe('resolveHandoffBaseRepo', () => {
     const res = await resolveHandoffBaseRepo(deps, undefined, WT);
     expect(res.baseRepo).toBeNull();
     if (res.baseRepo === null) expect(res.message).toContain('未登记');
+  });
+
+  it('仓库属于其他系统账号且未确认信任 → 说明要在那台电脑上确认', async () => {
+    const deps = makeDeps({
+      detectCwd: vi.fn(async () => ({
+        isGitRepo: false, isInsideWorktree: false, gitInstalled: true, dubiousOwnership: true as const,
+      })),
+    });
+    await expect(resolveHandoffBaseRepo(deps, undefined, BASE)).resolves.toEqual({
+      baseRepo: null, reason: 'untrusted-repository', message: UNTRUSTED_REPOSITORY_HINT,
+    });
+    expect(deps.createWorktree).not.toHaveBeenCalled();
   });
 
   it('git 未装 / 非 git 仓库 → baseRepo=null', async () => {
@@ -349,6 +362,21 @@ describe('prepareTaskWorktree', () => {
     const deps = makeDeps({ getForSession: vi.fn(() => meta({ sessionId: 'task-1' })) });
     const res = await prepareTaskWorktree(deps, { sessionId: 'task-1', caller });
     expect(res).toMatchObject({ ok: true, created: false, meta: { path: WT } });
+    expect(deps.createWorktree).not.toHaveBeenCalled();
+  });
+
+  it('rejects a mismatched explicit repoDir or baseRef on an existing worktree even when sparseProfile is omitted', async () => {
+    const otherRepo = path.resolve('/repo-other');
+    const deps = makeDeps({
+      getForSession: vi.fn(() => meta({ sessionId: 'task-1', baseRepo: BASE, sourceBranch: 'refs/remotes/origin/main' })),
+      detectCwd: vi.fn(async (cwd: string) => ({ isGitRepo: true, isInsideWorktree: false, gitInstalled: true, repoRoot: cwd })),
+    });
+    expect(await prepareTaskWorktree(deps, { sessionId: 'task-1', caller, repoDir: otherRepo }))
+      .toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    expect(await prepareTaskWorktree(deps, { sessionId: 'task-1', caller, repoDir: BASE, baseRef: 'qa-base-alpha' }))
+      .toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    expect(await prepareTaskWorktree(deps, { sessionId: 'task-1', caller, repoDir: BASE, baseRef: 'origin/main' }))
+      .toMatchObject({ ok: true, created: false, meta: { path: WT } });
     expect(deps.createWorktree).not.toHaveBeenCalled();
   });
 

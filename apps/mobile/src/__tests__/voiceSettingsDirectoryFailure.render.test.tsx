@@ -12,7 +12,7 @@ vi.mock('react-native', async () => {
   const { createElement: el, Fragment } = await import('react');
   const Box = ({ children, testID, accessibilityRole }: any) => el('div', { 'data-testid': testID, role: accessibilityRole }, children);
   return {
-    ActivityIndicator: () => null, Alert: { alert: vi.fn() }, KeyboardAvoidingView: Box, Platform: { OS: 'ios' },
+    ActivityIndicator: () => null, Alert: { alert: vi.fn() }, AppState: { addEventListener: () => ({ remove: () => {} }) }, KeyboardAvoidingView: Box, Platform: { OS: 'ios' },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 }, View: Box,
     Modal: ({ children, visible }: any) => (visible ? el('div', {}, children) : null),
     Pressable: ({ children, onPress, disabled, testID }: any) => el('button', { onClick: onPress, disabled, 'data-testid': testID }, children),
@@ -21,7 +21,7 @@ vi.mock('react-native', async () => {
   };
 });
 vi.mock('react-native-safe-area-context', async () => ({ SafeAreaView: (await import('react-native')).View }));
-vi.mock('lucide-react-native', () => ({ Check: () => null, ChevronDown: () => null, ChevronUp: () => null, RefreshCw: () => null }));
+vi.mock('lucide-react-native', () => ({ CircleAlert: () => null, Info: () => null, RefreshCw: () => null, X: () => null }));
 vi.mock('expo-router', () => ({ useRouter: () => ({}), useLocalSearchParams: () => ({}) }));
 vi.mock('react-i18next', () => {
   const t = (key: string) => key;
@@ -31,11 +31,12 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   default: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {}, getAllKeys: async () => [] },
 }));
 vi.mock('@/auth/secureStorage', () => ({ getSecureItem: async () => null, setSecureItem: async () => {}, deleteSecureItem: async () => {} }));
-vi.mock('@/platform/chrome', () => ({ SimpleStackHeader: () => null, simpleScrollInsetProps: {}, simpleScrollScreenSafeAreaEdges: () => [] }));
+vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: ({ children }: any) => children, SimpleStackHeader: () => null, simpleScrollInsetProps: {}, simpleScrollScreenSafeAreaEdges: () => [], usesNativePullDownMenu: () => false }));
+vi.mock('@/voice-call/VoiceChoiceSheet', () => ({ VoiceChoiceSheet: () => null }));
 vi.mock('@/settings/SettingsSubpage', async () => ({ SettingsSubpage: (await import('react-native')).View }));
 vi.mock('@/session/SettingsGroupRows', async () => {
   const { View } = await import('react-native');
-  return { useSettingsRowStyles: () => ({}), SettingsGroup: View, SettingsSwitchRow: () => null, ActionInfoRow: () => null };
+  return { useSettingsRowStyles: () => ({}), SettingsGroup: View, SettingsSwitchRow: () => null, ActionInfoRow: () => null, ChoicePickerRow: () => null };
 });
 vi.mock('@/components/AppText', async () => {
   const { createElement: el } = await import('react');

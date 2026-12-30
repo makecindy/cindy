@@ -72,17 +72,21 @@ describe('OpenRouter Gemini interactive catalog additions', () => {
 
   it.each([
     { id: 'google/gemini-nano-banana-3', context: 131_072, maxOutput: 65_536, tools: true,
-      cost: { input: 1.5, output: 7.5 } },
+      input: ['image', 'text'], cost: { input: 1.5, output: 7.5 } },
+    { id: 'google/gemini-nano-banana-2.1', context: 65_536, maxOutput: 58_982, tools: true,
+      input: ['text', 'image'], cost: { input: 1.5, output: 7.5 } },
+    { id: 'google/gemini-3-pro-image', context: 65_536, maxOutput: 32_768, tools: true,
+      input: ['text', 'image'], cost: { input: 2, output: 12 } },
     { id: 'google/gemini-3.1-flash-lite-image', context: 65_536, maxOutput: 58_982, tools: false,
-      cost: { input: 0.25, output: 1.5 } },
+      input: ['image', 'text'], cost: { input: 0.25, output: 1.5 } },
     { id: 'google/gemini-3.1-flash-image', context: 131_072, maxOutput: 58_982, tools: false,
-      cost: { input: 0.5, output: 3 } },
+      input: ['image', 'text'], cost: { input: 0.5, output: 3 } },
     { id: 'google/gemini-2.5-flash-image', context: 32_768, maxOutput: 8_192, tools: false,
-      cost: { input: 0.3, output: 2.5 } },
+      input: ['image', 'text'], cost: { input: 0.3, output: 2.5 } },
   ])('keeps image output and tool support accurate for $id across the existing pickers', fixture => {
     const record = providerModelRecord(fixture.id, baseUrl, 'openai-chat')!;
     expect(record).toMatchObject({ mode: 'image_generation', contextWindow: fixture.context,
-      maxOutput: fixture.maxOutput, modalities: { input: ['image', 'text'], output: ['image', 'text'] },
+      maxOutput: fixture.maxOutput, modalities: { input: fixture.input, output: ['image', 'text'] },
       supportsImageInput: true, supportsToolCalls: fixture.tools, cost: fixture.cost });
     const preset = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === 'openrouter')!;
     for (const agent of ['claude-code', 'codex', 'pi'] as const) {
@@ -97,6 +101,27 @@ describe('OpenRouter Gemini interactive catalog additions', () => {
       expect(provider.imageModels!.find(candidate => candidate.id === fixture.id))
         .toMatchObject({ mode: 'image_generation', defaultEnabled: false, modalities: record.modalities });
     }
+  });
+
+  it('keeps Google direct gemini-3.1-flash-lite-image image output intact without text clobbering', () => {
+    const googleUpstream = 'https://generativelanguage.googleapis.com/v1beta';
+    const record = providerModelRecord('gemini-3.1-flash-lite-image', googleUpstream, 'google-generative-ai')!;
+    expect(record).toMatchObject({
+      mode: 'image_generation',
+      modalities: { input: ['text', 'image'], output: ['image'] },
+    });
+    const preset = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === 'google-gemini-api')!;
+    const provider = buildUserProvider({ id: 'google-image-test', name: 'Google', runtimes: {
+      pi: { ...preset.runtimes.pi!, catalogPresetId: preset.id },
+    } }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const imageModel = provider.imageModels!.find(candidate => candidate.id === 'gemini-3.1-flash-lite-image')!;
+    expect(imageModel).toMatchObject({
+      mode: 'image_generation',
+      modalities: { input: ['text', 'image'], output: ['image'] },
+    });
+    expect(isAgentSelectableModel(provider.models.pi!.find(candidate => candidate.id === 'gemini-3.1-flash-lite-image')!, {
+      userProvider: true,
+    })).toBe(false);
   });
 
   it.each([
@@ -116,8 +141,8 @@ describe('OpenRouter Gemini interactive catalog additions', () => {
 
   it.each(['claude-code', 'codex', 'pi'] as const)('keeps confirmed image withdrawal across refresh and reload in %s', agent => {
     const preset = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === 'openrouter')!;
-    const ids = ['google/gemini-nano-banana-3', 'google/gemini-3.1-flash-lite-image',
-      'google/gemini-3.1-flash-image', 'google/gemini-2.5-flash-image'];
+    const ids = ['google/gemini-nano-banana-3', 'google/gemini-nano-banana-2.1', 'google/gemini-3-pro-image',
+      'google/gemini-3.1-flash-lite-image', 'google/gemini-3.1-flash-image', 'google/gemini-2.5-flash-image'];
     for (const hadImageDiscovery of [false, true]) {
       const saved = ids.map(id => ({ id, name: id, defaultEnabled: true,
         ...(hadImageDiscovery ? { discoveredMetadata: { mode: 'image_generation',
@@ -153,8 +178,8 @@ describe('OpenRouter Gemini interactive catalog additions', () => {
 
   it.each(['claude-code', 'codex', 'pi'] as const)('preserves bundled image output after a first partial refresh in %s', agent => {
     const preset = BUNDLED_CATALOG.presets!.find(candidate => candidate.id === 'openrouter')!;
-    const ids = ['google/gemini-nano-banana-3', 'google/gemini-3.1-flash-lite-image',
-      'google/gemini-3.1-flash-image', 'google/gemini-2.5-flash-image'];
+    const ids = ['google/gemini-nano-banana-3', 'google/gemini-nano-banana-2.1', 'google/gemini-3-pro-image',
+      'google/gemini-3.1-flash-lite-image', 'google/gemini-3.1-flash-image', 'google/gemini-2.5-flash-image'];
     const incoming = parseModelsListResponse({ data: ids.map(id => ({ id, architecture: {
       input_modalities: ['text', 'image'], output_modalities: ['text'],
     } })) }, baseUrl + '/models', undefined, false)!;

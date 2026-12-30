@@ -4,11 +4,12 @@ import { runOutsideTaskActionContext } from '../../maker-ipc/taskActionAuthoriza
 import type { DomesticWechatPorts } from '../domesticImOperationsCore.js';
 import { captureWechatSettings, readWechatChannelSettings, resetWechatWorkingDir, writeWechatCompanionBinding, writeWechatLongTaskProcessingNotice, writeWechatSyncDesktopReplies, writeWechatWorkingDir } from './channelSettings.js';
 import type { DomesticImScope } from '../domesticImOwnershipCore.js';
+import { retainStagedBlobHash } from '../../cindy-media/blobIngestGate.js';
 import { wechatActivateBindingEpoch, wechatCloseBindingEpoch, wechatCommitPollBatch, wechatStopAll, wechatUnbindCleanup } from '../../localDb/worker/opHandlers/wechatTx.js';
 import { getCurrentDbClientSnapshot } from '../../localDb/client/current.js';
 import { isDbTransportOutcomeUnknown } from '../../localDb/client/DbTransport.js';
 import { findImQuestionReply } from '../shared/questionPresentation';
-import { attributeImQuestion } from '../shared/interactionCardModel';
+import { attributeImQuestion, resolveQuestionTextAnswer } from '../shared/interactionCardModel';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -1241,127 +1242,150 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         const result = await transport.poll(cursor, signal);
         scope?.assertCurrent();
         const now = this.#now();
-        const preparedInputs = await Promise.all(
-          result.messages.map((message, index) =>
-            this.#toTaskInput(binding.bindingEpoch, message, transport, signal, now, index, scope),
-          ),
-        );
-        scope?.assertCurrent();
-        const interactionIndexes = new Set<number>();
-        const answeredSenders = new Set<string>();
-        for (const [index, message] of result.messages.entries()) {
-          const text = message.text.trim();
-          if (text === '/stop' || text === '/stop all') continue;
-          if (findImQuestionReply(this, message)) {
-            interactionIndexes.add(index);
-            continue;
-          }
-          const pending = this.#pendingInteractions.get(message.senderId);
-          if (!pending || answeredSenders.has(message.senderId)) continue;
-          interactionIndexes.add(index);
-          if (parseWechatInteractionReply(pending.request, message.text, pending.words)) {
-            answeredSenders.add(message.senderId);
-          }
-        }
-        const normalPreparedInputs = preparedInputs.filter(
-          (_input, index) => !interactionIndexes.has(index),
-        );
-        const inputs = normalPreparedInputs.map((input) => input.message);
-        const mediaBlobs = normalPreparedInputs.flatMap((input) => input.mediaBlobs);
-        const mediaRefs = normalPreparedInputs.flatMap((input) => input.mediaRefs);
-        const fileAttachments = normalPreparedInputs.flatMap((input) => input.fileAttachments);
-        const allFileAttachments = preparedInputs.flatMap((input) => input.fileAttachments);
-        let releasePollBarrier!: () => void;
-        this.#pollBarrier = new Promise<void>((resolve) => {
-          releasePollBarrier = resolve;
-        });
+        const stagedBlobReleases: Array<() => void> = [];
+        const releaseStagedBlobs = () => {
+          while (stagedBlobReleases.length > 0) stagedBlobReleases.pop()!();
+        };
+        const retainStagedBlob = (hash: string) => {
+          stagedBlobReleases.push(retainStagedBlobHash(hash));
+        };
         let committed;
         try {
-          scope?.assertCurrent();
-          try {
-            committed = await this.#requireStore().commitPollBatch({
-              bindingEpoch: binding.bindingEpoch,
-              expectedCursor: cursor,
-              nextCursor: result.cursor,
-              expiryNotice: result.messages.length ? imText('imBot.text.wechat.reply.queueExpired') : undefined,
-              now,
-              messages: inputs,
-              mediaBlobs,
-              mediaRefs,
-              fileAttachments,
-            }, scope && !this.#instance
-              ? args => runWechatWrite(this.#deps.getDbClient(), scope.assertCurrent, db => wechatCommitPollBatch(db, args))
-              : undefined);
-          } catch (error) {
-            if (allFileAttachments.length > 0 && !isDbTransportOutcomeUnknown(error) && isScopeCurrent(scope)) {
-              await this.media.removeUncommittedWechatFiles(allFileAttachments, new Set()).catch(() => undefined);
-            }
-            throw error;
-          }
-          scope?.assertCurrent();
-          if (committed.committed) this.#publishExpiryHistory(committed.history, generation);
-          await this.media.removeUncommittedWechatFiles(
-            allFileAttachments,
-            acceptedPollTaskIds(committed),
+          const preparedInputs = await Promise.all(
+            result.messages.map((message, index) =>
+              this.#toTaskInput(
+                binding.bindingEpoch,
+                message,
+                transport,
+                signal,
+                now,
+                index,
+                scope,
+                retainStagedBlob,
+              ),
+            ),
           );
-          if (committed.committed) {
-            if (committed.insertedTaskIds.length > 0) this.#nextExpiryCheckAt = 0;
-            for (const message of result.messages) {
-              await this.#requireStore().refreshPendingOutboxContext({
-                bindingEpoch: binding.bindingEpoch,
-                peerId: message.senderId,
-                contextToken: message.contextToken,
-                now,
-              });
+          scope?.assertCurrent();
+          const interactionIndexes = new Set<number>();
+          const answeredSenders = new Set<string>();
+          for (const [index, message] of result.messages.entries()) {
+            const text = message.text.trim();
+            if (text === '/stop' || text === '/stop all') continue;
+            if (findImQuestionReply(this, message)) {
+              interactionIndexes.add(index);
+              continue;
+            }
+            const pending = this.#pendingInteractions.get(message.senderId);
+            if (!pending || answeredSenders.has(message.senderId)) continue;
+            interactionIndexes.add(index);
+            if (parseWechatInteractionReply(pending.request, message.text, pending.words)) {
+              answeredSenders.add(message.senderId);
             }
           }
-          if (committed.committed) {
-            for (let index = 0; index < result.messages.length; index += 1) {
-              const message = result.messages[index];
-              const task = preparedInputs[index]?.message;
-              const command = message?.text.trim();
-              if (!message || !task || (command !== '/stop' && command !== '/stop all')) {
-                continue;
-              }
-              if (this.#turnRuntime?.runner.companionBotIdFor?.(this.#epoch?.credentials.ilinkBotId ?? '')
-                && !this.isOwner(message.senderId)) continue;
-              await this.#requireStore().cancelForCommand({
+          const normalPreparedInputs = preparedInputs.filter(
+            (_input, index) => !interactionIndexes.has(index),
+          );
+          const inputs = normalPreparedInputs.map((input) => input.message);
+          const mediaBlobs = normalPreparedInputs.flatMap((input) => input.mediaBlobs);
+          const mediaRefs = normalPreparedInputs.flatMap((input) => input.mediaRefs);
+          const fileAttachments = normalPreparedInputs.flatMap((input) => input.fileAttachments);
+          const allFileAttachments = preparedInputs.flatMap((input) => input.fileAttachments);
+          for (const blob of mediaBlobs) retainStagedBlob(blob.hash);
+          let releasePollBarrier!: () => void;
+          this.#pollBarrier = new Promise<void>((resolve) => {
+            releasePollBarrier = resolve;
+          });
+          try {
+            scope?.assertCurrent();
+            try {
+              committed = await this.#requireStore().commitPollBatch({
                 bindingEpoch: binding.bindingEpoch,
-                commandTaskId: task.id,
-                ...(command === '/stop' ? { peerId: message.senderId } : {}),
+                expectedCursor: cursor,
+                nextCursor: result.cursor,
+                expiryNotice: result.messages.length ? imText('imBot.text.wechat.reply.queueExpired') : undefined,
                 now,
-              });
-              if (command === '/stop all') {
-                await this.#turnRuntime?.runner.disposeAllSessions();
-              } else {
-                await this.#turnRuntime?.runner.stopActiveTurn({
-                  botContextId: this.#epoch?.credentials.ilinkBotId ?? '',
-                  userId: message.senderId,
+                messages: inputs,
+                mediaBlobs,
+                mediaRefs,
+                fileAttachments,
+              }, scope && !this.#instance
+                ? args => runWechatWrite(this.#deps.getDbClient(), scope.assertCurrent, db => wechatCommitPollBatch(db, args))
+                : undefined);
+            } catch (error) {
+              if (allFileAttachments.length > 0 && !isDbTransportOutcomeUnknown(error) && isScopeCurrent(scope)) {
+                await this.media.removeUncommittedWechatFiles(allFileAttachments, new Set()).catch(() => undefined);
+              }
+              throw error;
+            } finally {
+              releaseStagedBlobs();
+            }
+            scope?.assertCurrent();
+            if (committed.committed) this.#publishExpiryHistory(committed.history, generation);
+            await this.media.removeUncommittedWechatFiles(
+              allFileAttachments,
+              acceptedPollTaskIds(committed),
+            );
+            if (committed.committed) {
+              if (committed.insertedTaskIds.length > 0) this.#nextExpiryCheckAt = 0;
+              for (const message of result.messages) {
+                await this.#requireStore().refreshPendingOutboxContext({
+                  bindingEpoch: binding.bindingEpoch,
+                  peerId: message.senderId,
+                  contextToken: message.contextToken,
+                  now,
                 });
               }
-              const pending = this.#pendingInteractions.get(message.senderId);
-              if (pending) {
-                clearTimeout(pending.timer);
-                pending.resolve(
-                  defaultWechatInteractionDecision(pending.request, 'wechat_user_stopped'),
-                );
-                this.#pendingInteractions.delete(message.senderId);
+            }
+            if (committed.committed) {
+              for (let index = 0; index < result.messages.length; index += 1) {
+                const message = result.messages[index];
+                const task = preparedInputs[index]?.message;
+                const command = message?.text.trim();
+                if (!message || !task || (command !== '/stop' && command !== '/stop all')) {
+                  continue;
+                }
+                if (this.#turnRuntime?.runner.companionBotIdFor?.(this.#epoch?.credentials.ilinkBotId ?? '')
+                  && !this.isOwner(message.senderId)) continue;
+                await this.#requireStore().cancelForCommand({
+                  bindingEpoch: binding.bindingEpoch,
+                  commandTaskId: task.id,
+                  ...(command === '/stop' ? { peerId: message.senderId } : {}),
+                  now,
+                });
+                if (command === '/stop all') {
+                  await this.#turnRuntime?.runner.disposeAllSessions();
+                } else {
+                  await this.#turnRuntime?.runner.stopActiveTurn({
+                    botContextId: this.#epoch?.credentials.ilinkBotId ?? '',
+                    userId: message.senderId,
+                  });
+                }
+                const pending = this.#pendingInteractions.get(message.senderId);
+                if (pending) {
+                  clearTimeout(pending.timer);
+                  pending.resolve(
+                    defaultWechatInteractionDecision(pending.request, 'wechat_user_stopped'),
+                  );
+                  this.#pendingInteractions.delete(message.senderId);
+                }
               }
             }
-          }
-          if (committed.committed) {
-            for (const index of interactionIndexes) {
-              const message = result.messages[index];
-              if (message) {
-                scope?.assertCurrent();
-                const answer = findImQuestionReply(this, message, () => this.isOwner(message.senderId) ? 'owner' : 'guest');
-                if (answer) { await answer(); continue; }
-                await this.#handleInteractionReplyMessage(message, transport, signal);
+            if (committed.committed) {
+              for (const index of interactionIndexes) {
+                const message = result.messages[index];
+                if (message) {
+                  scope?.assertCurrent();
+                  const answer = findImQuestionReply(this, message, () => this.isOwner(message.senderId) ? 'owner' : 'guest');
+                  if (answer) { await answer(); continue; }
+                  await this.#handleInteractionReplyMessage(message, transport, signal);
+                }
               }
             }
+          } finally {
+            releasePollBarrier();
           }
         } finally {
-          releasePollBarrier();
+          releaseStagedBlobs();
         }
         if (!committed.committed) {
           if (committed.reason !== 'stale-cursor' || committed.activeBindingEpoch !== binding.bindingEpoch
@@ -2321,6 +2345,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     receivedAt: number,
     index: number,
     scope?: DomesticImScope,
+    onStagedBlobHash?: (hash: string) => void,
   ) {
     scope?.assertCurrent();
     const runtime = this.#turnRuntime;
@@ -2346,6 +2371,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       transport,
       signal,
       now: receivedAt,
+      ...(onStagedBlobHash ? { onStagedBlobHash } : {}),
     });
     const quote = formatWechatQuote(message);
     return {
@@ -2896,11 +2922,9 @@ function parseWechatInteractionReply(
   }
   const question = request.questions[0];
   if (!question) return { kind: 'ask_user_question', answers: {} };
-  const index = Number.parseInt(text, 10);
-  const option = Number.isInteger(index) && index >= 1 ? question.options?.[index - 1] : undefined;
   return {
     kind: 'ask_user_question',
-    answers: { [question.question]: option?.label ?? text },
+    answers: { [question.question]: resolveQuestionTextAnswer(question, text) },
   };
 }
 

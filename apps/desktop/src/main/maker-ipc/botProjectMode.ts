@@ -8,6 +8,7 @@ import { createSnapshotDetailed } from '../git-snapshot/gitSnapshotService.js';
 import { normalizeRecentWorkdirPath } from '../localDb/ipc/recentWorkdirsCore.js';
 import { createLogger } from '../logger.js';
 import { gitExec, GitExecError } from '../worktree/gitExec.js';
+import { UNTRUSTED_REPOSITORY_HINT } from '../worktree/errorClassifier.js';
 import { detectCwd } from '../worktree/WorktreeManager.js';
 import { botProfileDir, botProfileMemoryDir, ensureBotWorkspaceDir } from './botProfileFolder.js';
 import {
@@ -276,7 +277,9 @@ async function inspectWorkspaceRepository(workspace: string, repairSafeDirectory
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  if (gitEntry) throw new Error('Existing buddy repository could not be read');
+  if (gitEntry) {
+    throw new Error(before.dubiousOwnership ? UNTRUSTED_REPOSITORY_HINT : 'Existing buddy repository could not be read');
+  }
   return 'missing';
 }
 
