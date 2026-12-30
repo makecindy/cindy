@@ -168,6 +168,23 @@ describe('audio playback feedback', () => {
     expect(phase()).toBe('playing');
   });
 
+  it('keeps the drop position when the first retry also fails before the file answers', async () => {
+    invoke.mockRejectedValue(new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline'));
+    const { audio, playback, phase } = setup(REMOTE);
+    playback.toggle();
+    audio.begin();
+    audio.currentTime = 42;
+    audio.breakDown(2);
+    await vi.advanceTimersByTimeAsync(0);
+    playback.retry();
+    audio.breakDown();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(phase()).toBe('failed');
+    playback.retry();
+    audio.loadMetadata();
+    expect(audio.currentTime).toBe(42);
+  });
+
   it('shows the failure even though the browser pauses after a rejected play', async () => {
     invoke.mockRejectedValue(new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline'));
     const { audio, playback } = setup(REMOTE);

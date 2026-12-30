@@ -110,7 +110,7 @@ export function createAudioPlayback(
     const current = beginAttempt();
     startedAt = Date.now();
     if (reload || audio.error || audio.networkState === NETWORK_NO_SOURCE) {
-      resumeAt = audio.currentTime;
+      resumeAt = audio.currentTime || resumeAt;
       audio.src = freshMediaUrl(src);
     }
     if (audio.ended || audio.readyState >= HAVE_FUTURE_DATA) settle(PLAYING);
