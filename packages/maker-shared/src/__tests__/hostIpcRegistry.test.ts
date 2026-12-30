@@ -410,6 +410,7 @@ describe('host IPC registry', () => {
 
   it('allows optional boolean headersUnreadable on custom MCP list entries and config inputs', () => {
     const listEntry = findHostIpcEntry('maker:mcp:custom:list')!;
+    const listV2Entry = findHostIpcEntry('maker:mcp:custom:list:v2')!;
     const updateEntry = findHostIpcEntry('maker:mcp:custom:update')!;
     const createEntry = findHostIpcEntry('maker:mcp:custom:create')!;
     const baseServer = {
@@ -422,6 +423,8 @@ describe('host IPC registry', () => {
 
     expect(checkHostIpcValue(listEntry.result, { servers: [{ ...baseServer, headersUnreadable: true }] })).toBeNull();
     expect(checkHostIpcValue(listEntry.result, { servers: [{ ...baseServer, headersUnreadable: 'yes' }] })).toMatch(/headersUnreadable/);
+    expect(checkHostIpcValue(listV2Entry.result, { servers: [{ ...baseServer, headersUnreadable: true }] })).toBeNull();
+    expect(checkHostIpcValue(listV2Entry.result, { servers: [{ ...baseServer, headersUnreadable: 'yes' }] })).toMatch(/headersUnreadable/);
     expect(checkHostIpcArgs(updateEntry, [{ ...baseServer, headersUnreadable: true }])).toBeNull();
     expect(checkHostIpcArgs(updateEntry, [{ ...baseServer, headersUnreadable: 'yes' }])).toMatch(/headersUnreadable/);
     expect(checkHostIpcArgs(createEntry, [{ ...baseServer, headersUnreadable: false }])).toBeNull();

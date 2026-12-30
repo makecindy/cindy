@@ -105,6 +105,13 @@ function parseRow(value: unknown): PartyUsageRow | null {
   };
 }
 
+const partyUsageRecordedListeners = new Set<(providerId: string) => void>();
+
+export function onProviderPartyUsageRecorded(listener: (providerId: string) => void): () => void {
+  partyUsageRecordedListeners.add(listener);
+  return () => { partyUsageRecordedListeners.delete(listener); };
+}
+
 export interface ProviderPartyUsageStoreOptions {
   now?: () => number;
   transactionCheck?: () => void;
@@ -213,6 +220,9 @@ export function createProviderPartyUsageStore(filePath: string, options: Provide
         map.set(key, row);
       }
       scheduleFlush();
+      for (const listener of partyUsageRecordedListeners) {
+        try { listener(usage.providerId); } catch { }
+      }
       return day;
     },
 

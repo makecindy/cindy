@@ -46,7 +46,7 @@ import {
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { useAttachments } from '@/hooks/useAttachments';
-import { useGroupAttachmentDrop } from '@/hooks/useGroupAttachmentDrop';
+import { useGroupAttachmentDrop, type GroupAttachmentDropHandlers } from '@/hooks/useGroupAttachmentDrop';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
 import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
 import { BotGroupSelectionQuoteButton } from './BotGroupSelectionQuoteButton';
@@ -73,7 +73,8 @@ import { useRegisterContentHeader } from '../feature-context';
 import { BotGroupAvatarStack } from './BotGroupAvatars';
 import { botGroupAttachmentScope, refreshPendingBotGroupAttachments } from './botGroupAttachments';
 import { BOT_GROUP_BOT_BROADCAST_LABELS } from './BotGroupMentionCard';
-import { BotGroupComposer, type BotGroupComposerHandle } from './BotGroupComposer';
+import { ComposerPetSlot } from '@/cindy-brain/ComposerPetSlot';
+import { BotGroupComposer, type BotGroupComposerHandle, type GroupPetTarget } from './BotGroupComposer';
 import { BotGroupAssistantDeviceCard } from './BotGroupAssistantDeviceCard';
 import { focusBotGroupComposer } from './botGroupTextInput';
 import { BotGroupThreadHint } from './BotGroupThreadHint';
@@ -286,13 +287,29 @@ export function BotGroupChatView() {
     navigate(location.pathname + location.search, { replace: true, state: { ...location.state, createdGroupInvite: null } });
   }, [groupId, direct, location.state, location.pathname, location.search, navigate]);
   return <>
-    <BotGroupChatContent key={JSON.stringify([owner.dataOwnerId, owner.generation, groupId, direct])} groupId={groupId ?? ''} direct={direct} />
+    <BotGroupChatPane key={JSON.stringify([owner.dataOwnerId, owner.generation, direct])} groupId={groupId ?? ''} direct={direct} />
     {createdInvite !== null && createdInvite.groupId === groupId && !direct && isDataOwnerGenerationCurrent(createdInvite.owner)
       ? <ChatInviteDialog key={groupId} groupId={groupId} created members={createdGroup?.members} onClose={() => setCreatedInvite(null)} /> : null}
   </>;
 }
 
-function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boolean }) {
+type GroupRoute = { groupId: string; direct: boolean };
+
+type GroupPetBinding = GroupPetTarget & { dropHandlers: GroupAttachmentDropHandlers };
+
+function BotGroupChatPane({ groupId, direct }: GroupRoute) {
+  const [pet, setPet] = useState<GroupPetBinding | null>(null);
+  return <div data-pet-bounds="" className="relative h-full min-w-0 flex-1 overflow-hidden">
+    <BotGroupChatContent key={groupId} groupId={groupId} direct={direct} onPetChange={setPet} />
+    {pet && <div {...(pet.field && pet.dropHandlers)} className="pointer-events-none absolute inset-0" inert={!pet.field} style={{ opacity: pet.field ? 1 : 0 }}>
+      <ComposerPetSlot scope={pet.scope} activity={pet.activity} field={pet.field} anchor={pet.field} />
+    </div>}
+  </div>;
+}
+
+function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
+  onPetChange: (target: GroupPetBinding | null) => void;
+}) {
   const pluginUi = usePluginUiMessageCandidates();
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -1689,6 +1706,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   useRegisterContentHeader(header);
 
   const running = group?.round.status === 'running';
+  useLayoutEffect(() => {
+    if (state.kind !== 'loading' && (!group || sharing || group.archived || group.dissolvedAt)) onPetChange(null);
+  }, [state.kind, group, sharing, onPetChange]);
   const speakingKey = running && group ? group.round.speakers.map((speaker) => (speaker.executionId ?? `${speaker.botId}:${speaker.activity}`)).join(',') : '';
   const lastRowKey = rows[rows.length - 1]?.id ?? '';
   const firstRealSequence = realMessages[0]?.sequence ?? 0;
@@ -2244,13 +2264,19 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     dropHandlers,
     dropRejections,
     dismissDropRejection,
+    clearDropRejections,
   } = useGroupAttachmentDrop({
     scopeKey: attachmentScope,
     enabled: canDropAttachments,
     attachmentsCount: attachmentState.attachments.length,
     getAttachmentsCount: attachmentState.getAttachmentsCount,
     addFiles: attachmentState.addFiles,
+    clearRejections: attachmentState.clearRejections,
   });
+
+  const bindPet = useCallback((target: GroupPetTarget) => {
+    onPetChange({ ...target, dropHandlers });
+  }, [onPetChange, dropHandlers]);
 
   if (state.kind === 'loading') {
     return (
@@ -2355,6 +2381,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         ref={scrollRef}
         data-testid="bot-group-timeline"
         data-group-mention-viewport=""
+        data-pet-layout=""
         onPointerDownCapture={event => {
           if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionListOpen(false);
         }}
@@ -2592,7 +2619,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
 
         </div>
       </div>
-      <div className="relative shrink-0">
+      <div data-pet-layout="" className="relative shrink-0">
         <div data-group-bottom-bubbles inert={messageNavigationVisible || accessRefused}
           className={cn('shrink-0', (messageNavigationVisible || accessRefused) && 'invisible')}>
           {(group.threads?.length || mentionHistory) && !sharing && !group.archived ? (
@@ -2631,7 +2658,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   message={t(group.dissolvedAt ? 'bots.groupChat.lifecycle.dissolved' : 'bots.groupChat.server.settings.archived')}
                 />
               </div>
-            ) : <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
+            ) : <BotGroupComposer ref={composerRef} onPetChange={bindPet} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
             mentionContext={mentionContext}
             groupId={group.id}
             conversationKind={direct ? 'direct' : undefined}
@@ -2650,6 +2677,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             dragOver={dragOver}
             extraRejections={dropRejections}
             onDismissExtraRejection={dismissDropRejection}
+            onClearExtraRejections={clearDropRejections}
             quote={quoteDraft ? { view: quoteDraft, display: resolveBotGroupQuote(quoteDraft, quoteSources) } : null}
             onQuoteChange={setQuoteDraft}
             onQuoteAccepted={acceptQuote}

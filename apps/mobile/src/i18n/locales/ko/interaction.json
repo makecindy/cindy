@@ -624,6 +624,9 @@
       "member": "일반 구성원"
     },
     "tooMany": "{{kind}}은(는) 최대 {{max}}개까지입니다(현재 {{count}}개). 먼저 줄이세요.",
+    "payloadTooLarge": "공개 범위 목록이 512 KiB를 초과합니다. 일부 항목을 삭제하고 다시 시도하세요.",
+    "previousPage": "이전 페이지",
+    "nextPage": "다음 페이지",
     "search": "부서, 구성원 이름 또는 이메일 검색",
     "remove": "{{name}} 제거",
     "addEmail": "이메일로 추가 {{email}}",

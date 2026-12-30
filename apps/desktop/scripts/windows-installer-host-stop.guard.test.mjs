@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 const desktopRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const repoRoot = resolve(desktopRoot, '../..');
-const read = (rel) => readFileSync(resolve(repoRoot, rel), 'utf8');
+const read = (rel) => readFileSync(resolve(repoRoot, rel), 'utf8').replaceAll('\r\n', '\n');
 
 const installerNsh = read('apps/desktop/resources/installer.nsh');
 const hostStopNsh = read('apps/desktop/resources/installer-host-stop.nsh');

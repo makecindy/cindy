@@ -17,6 +17,8 @@ vi.mock('../deepLink', () => ({
   getDeepLinkMainWindow: () => ({ isFocused: () => true, isVisible: () => true, webContents: { getURL: () => chatWindow.url } }),
   openMainWindowChatMessage: vi.fn(),
   openMainWindowSession: vi.fn(),
+  focusAppWindow: vi.fn(),
+  sendWindowDeepLink: vi.fn(),
 }));
 vi.mock('../agent-island/companionIdentity', () => ({ companionAvatarThumbnail: async () => undefined }));
 

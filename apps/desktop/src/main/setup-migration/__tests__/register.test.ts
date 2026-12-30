@@ -55,9 +55,11 @@ const h = vi.hoisted(() => {
     disk: '',
     cache: null as { disk: string; value: PersistedSetupMigrationState } | null,
     instance: null as object | null,
+    firstRunGuide: vi.fn(async () => ({ show: true, migration: true, legacyMigrated: false })),
     mainContents: {},
     appSession: { dataOwnerId: 'owner-a' as string | null, generation: 12 },
     boundaryPending: false,
+    accountState: { generation: 7, boundaryPending: false },
     assertTrustedRenderer: vi.fn(),
   };
 });
@@ -84,7 +86,7 @@ vi.mock('../../maker-host/override-settings-file.js', () => ({
 vi.mock('../service.js', () => ({
   createSetupMigrationService: (deps: SetupMigrationServiceDeps) => {
     h.deps = deps;
-    return { applyWindowRequest: h.applyWindowRequest, reserveHostPlan: h.reserveHostPlan };
+    return { firstRunGuide: h.firstRunGuide, applyWindowRequest: h.applyWindowRequest, reserveHostPlan: h.reserveHostPlan };
   },
 }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({
@@ -112,6 +114,7 @@ vi.mock('../transfer.js', async (importOriginal) => {
 });
 
 vi.mock('../../appSessionState.js', () => ({
+  onAppSessionInvalidated: vi.fn(),
   activeOwnerScopeKey: () => 'owner-a',
   getActiveAppSession: () => h.appSession,
   isAppSessionBoundaryPending: () => h.boundaryPending,
@@ -203,7 +206,7 @@ beforeAll(async () => {
     getManagedSkillRoots: h.blocked,
     getBuiltInSkills: h.blocked,
     getMainWindow: () => ({ webContents: h.mainContents } as BrowserWindow),
-    getLegacyMigrated: h.blocked,
+    getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
   });
   expect(h.normalize).toBeTypeOf('function');
   expect(h.deps).toBeDefined();
@@ -222,6 +225,43 @@ beforeEach(() => {
 });
 
 describe('real setup-migration registration callbacks', () => {
+  it.each([false, true])('declines a guide requested by an earlier window generation (pendingOnly %s)', async (pendingOnly) => {
+    const handle = h.ipcHandle.mock.calls.find(([channel]) => channel === SETUP_MIGRATION_IPC.FIRST_RUN_GUIDE)?.[1];
+    const before = h.disk;
+    const sender = { id: 1, mainFrame: {}, isDestroyed: () => false, on: vi.fn() };
+    h.firstRunGuide.mockClear();
+    for (const dataOwnerGeneration of [6, h.appSession.generation]) {
+      expect(await handle({ sender }, { dataOwnerGeneration, pendingOnly })).toMatchObject({ show: false });
+    }
+    h.accountState.boundaryPending = true;
+    expect(await handle({ sender }, { dataOwnerGeneration: 7, pendingOnly })).toMatchObject({ show: false });
+    h.accountState.boundaryPending = false;
+    expect(h.firstRunGuide).not.toHaveBeenCalled();
+    expect(h.disk).toBe(before);
+    expect(await handle({ sender }, { dataOwnerGeneration: 7, pendingOnly })).toMatchObject({ show: true });
+    expect(h.firstRunGuide).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives the Host window entry the same account generation', async () => {
+    const { registerSetupMigration } = await import('../register.js');
+    const { invokeSetupWindow } = await import('../setupWindowCore.js');
+    registerSetupMigration({
+      hostClient: true, getMaker: h.blocked, getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
+      getMainWindow: h.blocked, getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
+    });
+    const frame = { isDestroyed: () => false, detached: false, parent: null };
+    const sender = { id: 1, mainFrame: frame, isDestroyed: () => false, on: vi.fn() };
+    const send = vi.fn(async () => ({}));
+    const ask = (dataOwnerGeneration: number) => invokeSetupWindow(
+      { sender, senderFrame: frame } as never, { id: 'document', signal: new AbortController().signal },
+      SETUP_MIGRATION_IPC.FIRST_RUN_GUIDE, [{ dataOwnerGeneration }], send);
+
+    await expect(ask(6)).resolves.toMatchObject({ show: false });
+    expect(send).not.toHaveBeenCalled();
+    await expect(ask(7)).rejects.toThrow();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('returns reload navigation once, only to the same trusted window and auth generation', () => {
     const handle = h.ipcHandle.mock.calls.find(([channel]) => channel === SETUP_MIGRATION_IPC.RELOAD_RESUME)?.[1];
     const event = { sender: h.mainContents };
@@ -558,7 +598,7 @@ async function invokeSkillMigration({
   registerSetupMigration({
     hostClient: true, scanHostSkills, installHostSkill, setHostSkillEnabled, getMaker: h.blocked,
     getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked, prepareSharedSkills: h.blocked,
-    getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+    getMainWindow: h.blocked, getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
   });
   const values = { workerSoftLimit: 7 };
   const source = snapshot({
@@ -757,7 +797,7 @@ describe('setup migration Skill scans', () => {
       registerSetupMigration({
         hostClient: true, scanHostSkills, setHostSkillEnabled,
         getMaker: h.blocked, getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
-        getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+        getMainWindow: h.blocked, getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
       });
       const writer = {
         assertCurrent: vi.fn(() => { if (stale && change === 'writer fence') throw staleError(); }),
@@ -786,7 +826,7 @@ describe('setup migration Skill scans', () => {
         throw Object.assign(new Error('Host busy'), { code: 'SKILL_BUSY' });
       },
       getMaker: h.blocked, getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
-      getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+      getMainWindow: h.blocked, getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
     });
     await expect(deps().apply.setSkillEnabled('/host/skills/notes', true, async write => {
       order.push('reserve');
@@ -894,7 +934,7 @@ describe('setup migration Skill scans', () => {
       },
       setHostSkillEnabled: host.ports.setHostSkillEnabled,
       getMaker: h.blocked, getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
-      getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+      getMainWindow: h.blocked, getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
     });
     const writer = {
       assertCurrent: vi.fn(() => { order.push('assert'); }),
@@ -913,7 +953,7 @@ describe('setup migration Skill scans', () => {
     registerSetupMigration({
       hostClient: true, getMaker: h.blocked,
       getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
-      getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+      getMainWindow: h.blocked, getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
     });
     await expect(deps().apply.installSkill('notes', 'market')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     await expect(deps().apply.setSkillEnabled('/host/skills/notes', true)).rejects.toMatchObject({
@@ -937,7 +977,7 @@ describe('setup migration Skill scans', () => {
         order.push('prepare');
       },
       getMainWindow: h.blocked,
-      getLegacyMigrated: h.blocked,
+      getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
     });
 
     await expect(deps().localSkills()).resolves.toEqual(new Map());
@@ -956,7 +996,7 @@ describe('setup migration Skill scans', () => {
     const { registerSetupMigration } = await import('../register.js');
     registerSetupMigration({
       getMaker: () => ({}) as never, getManagedSkillRoots: () => [], getBuiltInSkills: () => [],
-      getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+      getMainWindow: h.blocked, getLegacyMigrated: h.blocked, getAccountState: () => h.accountState,
     });
     const wanted = [{ name: 'notes', catalogScope: 'market' as const, enabled: true, origin: 'installed' as const }];
     h.scanAllSkills.mockResolvedValueOnce({
@@ -1096,7 +1136,8 @@ it('sends a client configuration import to the Host with the selected installati
   const send = vi.fn(async () => {});
   const { registerSetupMigration } = await import('../register.js');
   registerSetupMigration({ hostClient: true, setHostPluginEnabled: send, getMaker: h.blocked,
-    getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked, getMainWindow: h.blocked, getLegacyMigrated: h.blocked });
+    getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked, getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+    getAccountState: () => h.accountState });
   const ghost = { instanceKey: 'restored', enabled: false, approval: 'approved-revision' };
   await expect(deps().apply.setPluginEnabled(ghost, true)).resolves.toBeUndefined();
   expect(send).toHaveBeenCalledExactlyOnceWith(ghost, true);

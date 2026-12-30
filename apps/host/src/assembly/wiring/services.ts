@@ -1271,7 +1271,7 @@ export function batchThreeSources(s: BatchSource, source: {
       profileDir: s.profileDir, lockRoot: ownerScopedUserDataPath('project-operation-locks'),
       probeEntry: source.layout.sessionImportProbe, pinImport: sessionImportPin(s.profileDir, source.current, s.taskWriteAdmission.assertWritable),
       hostWriteRefusal: s.hostWriteRefusal, profileHoldReason: s.inputQueue.profileHoldReason,
-      profileHoldGeneration: s.inputQueue.profileHoldGeneration, listProviders,
+      profileHoldGeneration: s.inputQueue.profileHoldGeneration, listProviders, maker,
       codexAuthInjection: source.codexAuthInjection, sessionCreated: source.sessionCreated,
       sendProgress: (payload, ownerStamp) => s.eventHub.publish({ type: 'plugin_push', channel: SESSION_IMPORT_PROGRESS_CHANNEL, payload, ownerStamp }),
     },

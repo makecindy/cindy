@@ -20,6 +20,7 @@ import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts'
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { withPiGoogleAiUltra } from '../../../desktop/src/main/maker-host/pi-google-ai-ultra-catalog.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import {
   accountUsageSnapshots,
@@ -284,7 +285,7 @@ async function setupBatch3Harness(t, opts = {}) {
     assertWritable,
     getCodexHome: () => null,
     getCodexBinaryPath: () => null,
-    getSelectableCatalog: () => ({ ...getActiveCatalog(), providers: allProviders() }),
+    getSelectableCatalog: () => withPiGoogleAiUltra({ ...getActiveCatalog(), providers: allProviders() }),
     resolveContextWindowBounds: input => budgetCore.resolveSessionContextWindowBounds(input),
     listProviderViews: async () => allProviders(),
     assertReviewSettingsUnlocked: async () => {},
@@ -646,9 +647,9 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
   assert.deepEqual(await h.invoke('maker:provider:order:set', {
     dataOwnerId: stamp.dataOwnerId,
     ownerGeneration: stamp.ownerGeneration,
-    providerIds: ['xd', h.nonXdProvider.id],
+    providerIds: ['xd', 'google-ai-ultra', h.nonXdProvider.id],
   }), { ok: true });
-  assert.equal(readProviderOrder()[0], 'xd');
+  assert.deepEqual(readProviderOrder().slice(0, 2), ['xd', 'google-ai-ultra']);
   assert.ok(readProviderOrder().includes(h.nonXdProvider.id));
 
   assert.equal(await h.invoke('maker:provider:presentation:set', {
@@ -861,6 +862,22 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
   assert.ok(Array.isArray(capacity));
 
   h.assertNoResultMismatch();
+});
+
+test('Host usage history preserves cache metadata on the extended contract', async () => {
+  const row = { model: 'acp-model', cacheUsageUnavailable: true, cacheRateBasis: { read: 4, prompt: 8 } };
+  const history = { models: [row], modelDaily: [{ ...row, day: '2026-01-01' }] };
+  const bindings = makerUsageIpcBindings({
+    getUsageService: () => ({ readUsageHistory: async () => history }),
+  });
+  assert.deepEqual(await bindings['maker:usage:history']([]), {
+    models: [{ model: 'acp-model' }],
+    modelDaily: [{ model: 'acp-model', day: '2026-01-01' }],
+  });
+  assert.deepEqual(await bindings['maker:usage:history:v2']([]), {
+    models: [{ model: 'acp-model', cacheUsageUnavailable: true, cacheRateBasis: { read: 4, prompt: 8 } }],
+    modelDaily: [{ model: 'acp-model', day: '2026-01-01', cacheUsageUnavailable: true, cacheRateBasis: { read: 4, prompt: 8 } }],
+  });
 });
 
 test('Host capacity IPC returns the original result shape even when estimates include weighted tokens', () => {
