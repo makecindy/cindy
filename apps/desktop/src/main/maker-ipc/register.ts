@@ -498,6 +498,7 @@ import {
   reconcileResolvedSelectionRoute,
   reconcileScheduledModelRouteBeforeBaseline,
   recordScheduledBoundByokModel,
+  PiModelWindowConfirmationError,
   type ScheduledModelSelection,
   ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
@@ -29951,7 +29952,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (result.contextWindowConfirmationRequired) {
       const targetWindow = result.contextWindowConfirmationRequired;
       const currentWindow = result.currentContextWindowForConfirmation;
-      throw new Error(
+      throw new PiModelWindowConfirmationError(
         typeof currentWindow === 'number' && currentWindow > 0
           ? targetWindow < currentWindow
             ? t('scheduler.piModelSelection.smallerContextWindow')
