@@ -176,7 +176,7 @@ export function createHostEngineLoginPorts(options: {
 }
 
 export function createHostCodexRuntime(options: {
-  profileDir: string; binaryPath: string;
+  profileDir: string; binaryPath: () => string;
   sshCodex?: ReturnType<typeof createHostSshCodex>;
   config: ReturnType<typeof createHostProviderConfig>;
   modelAccess: ReturnType<typeof createHostModelAccess>;
@@ -297,7 +297,7 @@ export function createHostCodexRuntime(options: {
       inbound.track(proxy.getCodexCustomContextProxyEndpoint(key), proxy.isCodexCustomContextProxyHandleReady(key)),
   };
   const prepare = createCodexSpawnConfig({
-    binaryPath: options.binaryPath, proxy: spawnProxy,
+    get binaryPath() { return options.binaryPath(); }, proxy: spawnProxy,
     getCodexHome: () => { check(); return path.join(options.profileDir, 'codex-home'); },
     getCodexExtraSpawnConfig: options.mcp.prepareCodexMcp,
     broadcastCodexRuntimeRoute: async () => publish(MAKER_PUSH.CODEX_RUNTIME_ROUTE_CHANGED, readRoute()),
@@ -315,7 +315,13 @@ export function createHostCodexRuntime(options: {
   const threadStorage = createHostCodexThreadStorage({ profileDir: options.profileDir, accounts, check });
   const deps = {
     ...threadStorage.deps,
-    prepareCodexExtraSpawnConfig: async (...args) => { check(); const value = inbound.withToken(await prepare(...args)); check(); return value; },
+    prepareCodexExtraSpawnConfig: async (...args) => {
+      check();
+      if (!args[1]?.remoteHostId) options.binaryPath();
+      const value = inbound.withToken(await prepare(...args));
+      check();
+      return value;
+    },
     disableCodexPluginRuntime: true,
     onCodexLocalModelsListed: createCodexLocalModelSink(options.config.list),
     resolveCodexSubagentRoutingSignature: createCodexRoutingSignature(() => options.config.publicViews(Boolean(credential()))),

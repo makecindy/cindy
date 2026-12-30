@@ -683,3 +683,144 @@ test('transient native-codec helper failure is treated as unavailable even if a 
   assert.equal(fs.readFileSync(path.join(safeStorageDir, `${AUTH_SESSION_KEY}.enc`), 'utf8'), sessionRaw);
   assert.deepEqual(listBackups(safeStorageDir, AUTH_SESSION_KEY), []);
 });
+
+test('backup-only readable .enc.bak is still recognized as signed in by readDetailed and startup adoption', async (t) => {
+  const { dir, safeStorageDir } = makeTempProfile(t);
+  const key = Buffer.alloc(16, 0x61);
+  await seedEncryptedLogin(dir, key, ['owner-bak-ok'], 'owner-bak-ok');
+  fs.renameSync(
+    path.join(safeStorageDir, `${AUTH_SESSION_KEY}.enc`),
+    path.join(safeStorageDir, `${AUTH_SESSION_KEY}.enc.bak`),
+  );
+  fs.renameSync(
+    path.join(safeStorageDir, `${AUTH_ACCOUNT_VAULT_KEY}.enc`),
+    path.join(safeStorageDir, `${AUTH_ACCOUNT_VAULT_KEY}.enc.bak`),
+  );
+
+  const store = await createCredentialStore({ userDataDir: dir, codec: macCodec(key) });
+  const detailed = store.readDetailed(AUTH_SESSION_KEY);
+  assert.equal(detailed.status, 'ok');
+  assert.equal(store.revision(AUTH_SESSION_KEY)?.startsWith('bak:'), true);
+  assert.deepEqual(projectAdoptedSession(store, dir), { authenticated: true, realm: 'global' });
+  const vault = readAuthAccountVaultFromStore(store);
+  assert.equal(vault.activeAccountKey, accountVaultKey('global', 'owner-bak-ok'));
+});
+
+test('backup-only unreadable .enc.bak is classified unreadable and explicit re-login recovers cleanly without leaving .enc.bak', async (t) => {
+  const { dir, safeStorageDir } = makeTempProfile(t);
+  const oldKey = Buffer.alloc(16, 0x62);
+  const newKey = Buffer.alloc(16, 0x63);
+  const { sessionRaw, vaultRaw } = await seedEncryptedLogin(dir, oldKey, ['owner-old'], 'owner-old');
+  fs.renameSync(
+    path.join(safeStorageDir, `${AUTH_SESSION_KEY}.enc`),
+    path.join(safeStorageDir, `${AUTH_SESSION_KEY}.enc.bak`),
+  );
+  fs.renameSync(
+    path.join(safeStorageDir, `${AUTH_ACCOUNT_VAULT_KEY}.enc`),
+    path.join(safeStorageDir, `${AUTH_ACCOUNT_VAULT_KEY}.enc.bak`),
+  );
+
+  const startupStore = await createCredentialStore({ userDataDir: dir, codec: macCodec(newKey) });
+  let startupError: unknown;
+  try {
+    projectAdoptedSession(startupStore, dir);
+  } catch (error) {
+    startupError = error;
+  }
+  assert.equal(classifyHostStartFailure(startupError), 'HOST_SIGN_IN_UNREADABLE');
+
+  const membership = makeMembership('owner-recovered');
+  const { switcher } = createRecoverySwitcher(dir, () => macCodec(newKey));
+  await switcher.adoptCompletedLogin({
+    outcome: { status: 'ok', accessToken: 'acc-rec', refreshToken: 'ref-rec', membership },
+    realm: 'global',
+    accountRefreshToken: 'pass-rec',
+    memberships: [membership],
+  });
+
+  const liveStore = await createCredentialStore({ userDataDir: dir, codec: macCodec(newKey) });
+  assert.equal(parseAuthSessionRecord(liveStore.read(AUTH_SESSION_KEY))?.refreshToken, 'ref-rec');
+  assert.equal(fs.existsSync(path.join(safeStorageDir, `${AUTH_SESSION_KEY}.enc.bak`)), false);
+  assert.equal(fs.existsSync(path.join(safeStorageDir, `${AUTH_ACCOUNT_VAULT_KEY}.enc.bak`)), false);
+  const sessionBackups = listBackups(safeStorageDir, AUTH_SESSION_KEY);
+  const vaultBackups = listBackups(safeStorageDir, AUTH_ACCOUNT_VAULT_KEY);
+  assert.equal(sessionBackups.length, 1);
+  assert.equal(vaultBackups.length, 1);
+  assert.equal(fs.readFileSync(path.join(safeStorageDir, sessionBackups[0]), 'utf8'), sessionRaw);
+  assert.equal(fs.readFileSync(path.join(safeStorageDir, vaultBackups[0]), 'utf8'), vaultRaw);
+});
+
+test('failed re-login midway rolls back backup-only readable vault and unreadable session without leaving .enc.bak or absent tombstones', async (t) => {
+  const { dir, safeStorageDir } = makeTempProfile(t);
+  const key = Buffer.alloc(16, 0x64);
+  const oldKey = Buffer.alloc(16, 0x65);
+  await seedEncryptedLogin(dir, key, ['owner-keep'], 'owner-keep');
+  const unreadableSessionRaw = macCodec(oldKey).encrypt(serializeHostSession('global', 'ref-old-unreadable', 'dev-old'));
+  fs.rmSync(path.join(safeStorageDir, `${AUTH_SESSION_KEY}.enc`));
+  fs.writeFileSync(path.join(safeStorageDir, `${AUTH_SESSION_KEY}.enc.bak`), unreadableSessionRaw, { mode: 0o600 });
+  fs.renameSync(
+    path.join(safeStorageDir, `${AUTH_ACCOUNT_VAULT_KEY}.enc`),
+    path.join(safeStorageDir, `${AUTH_ACCOUNT_VAULT_KEY}.enc.bak`),
+  );
+
+  const membership = makeMembership('owner-fail');
+  const { switcher } = createRecoverySwitcher(dir, () => macCodec(key), {
+    failActivate: () => new Error('activate_failed_midway'),
+  });
+  await assert.rejects(() =>
+    switcher.adoptCompletedLogin({
+      outcome: { status: 'ok', accessToken: 'acc-fail', refreshToken: 'ref-fail', membership },
+      realm: 'global',
+      accountRefreshToken: 'pass-fail',
+      memberships: [membership],
+    }),
+  );
+
+  const liveStore = await createCredentialStore({ userDataDir: dir, codec: macCodec(key) });
+  const restoredSession = liveStore.readDetailed(AUTH_SESSION_KEY);
+  assert.equal(restoredSession.status, 'decrypt-failed');
+  assert.equal(restoredSession.ciphertext, unreadableSessionRaw);
+  const restoredVault = readAuthAccountVaultFromStore(liveStore);
+  assert.equal(restoredVault.activeAccountKey, accountVaultKey('global', 'owner-keep'));
+  assert.deepEqual(liveStore.readDetailed(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY), { status: 'absent' });
+  assert.equal(fs.existsSync(path.join(safeStorageDir, `${AUTH_SESSION_KEY}.enc.bak`)), false);
+  assert.equal(fs.existsSync(path.join(safeStorageDir, `${AUTH_ACCOUNT_VAULT_KEY}.enc.bak`)), false);
+  assert.equal(fs.existsSync(path.join(safeStorageDir, `${AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY}.enc.bak`)), false);
+  assert.deepEqual(listBackups(safeStorageDir, AUTH_SESSION_KEY), []);
+  assert.deepEqual(listBackups(safeStorageDir, AUTH_ACCOUNT_VAULT_KEY), []);
+});
+
+test('logout clears both .enc.bak and .enc.unreadable-*.bak files from safe-storage', async (t) => {
+  const { dir, safeStorageDir } = makeTempProfile(t);
+  const key = Buffer.alloc(16, 0x66);
+  await seedEncryptedLogin(dir, key, ['owner-logout'], 'owner-logout');
+  const store = await createCredentialStore({ userDataDir: dir, codec: macCodec(key) });
+  store.writeRawBackup(AUTH_SESSION_KEY, 'old-unreadable-session');
+  store.writeRawBackup(AUTH_ACCOUNT_VAULT_KEY, 'old-unreadable-vault');
+  store.writeRawBackup(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, 'old-unreadable-tombstones');
+  fs.renameSync(
+    path.join(safeStorageDir, `${AUTH_SESSION_KEY}.enc`),
+    path.join(safeStorageDir, `${AUTH_SESSION_KEY}.enc.bak`),
+  );
+  fs.copyFileSync(
+    path.join(safeStorageDir, `${AUTH_ACCOUNT_VAULT_KEY}.enc`),
+    path.join(safeStorageDir, `${AUTH_ACCOUNT_VAULT_KEY}.enc.bak`),
+  );
+  fs.writeFileSync(
+    path.join(safeStorageDir, `${AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY}.enc.bak`),
+    store.encrypt(JSON.stringify({ version: 1, accountKeys: [] })),
+    { mode: 0o600 },
+  );
+
+  await logoutHostSession({
+    ownerId: 'owner-logout',
+    passportId: 'passport-owner-logout',
+    store,
+    refresh: async () => ({ accessToken: 'acc-logout' }),
+    logout: async () => undefined,
+  });
+
+  const remaining = fs.readdirSync(safeStorageDir);
+  assert.deepEqual(remaining.filter(name => name.endsWith('.bak')), []);
+  assert.deepEqual(store.readDetailed(AUTH_SESSION_KEY), { status: 'absent' });
+});

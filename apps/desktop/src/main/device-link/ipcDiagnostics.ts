@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { REMOTE_INVOKE_ALLOWLIST, diagnosticResourceCollection } from '@cindy/device-link';
 import type { AgentNetDialEvidence } from './agentNetDialEvidence.js';
 import type { DeviceLinkIpcDeps } from './ipc';
+import { modelCatalogReadKind } from './modelCatalogReadKind.js';
 import {
   classifyLocalSyncFailure,
   isDeviceLinkDiagnosticCode,
@@ -147,7 +148,8 @@ export function createDeviceLinkIpcDiagnostics(
           : 'UNKNOWN'
         : operation;
     const kind = code !== 'OK' && operation === 'invoke' && args
-      ? diagnosticResourceCollection({ channel: safeChannel, args }) : undefined;
+      ? diagnosticResourceCollection({ channel: safeChannel, args }) ?? modelCatalogReadKind(safeChannel, args)
+      : undefined;
     const key = JSON.stringify([windowId, peer, operation, safeChannel, kind, code]);
     const existing = buckets.get(key);
     if (existing) {

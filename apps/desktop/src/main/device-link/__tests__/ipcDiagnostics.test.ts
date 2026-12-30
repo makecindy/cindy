@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DeviceLinkError } from '@cindy/device-link';
+import { DeviceLinkError, PROVIDER_SHARE_GROUP_STATUS_REQUEST } from '@cindy/device-link';
 import { StructuredDiagnosticsReporter } from '@cindy/maker-shared/diagnostic-events';
 import { setStructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
+import { CONTROLLED_MODEL_CATALOG_RETRY_SHARE, LIVE_SHARE_CATALOG_REQUEST, modelCatalogKey } from '../../../shared/controlledModelCatalog';
+import { invokeModelCatalog } from '../../../renderer/lib/invokeModelCatalog';
 import type { DeviceLinkIpcDeps } from '../ipc';
 import { createDeviceLinkIpcDiagnostics } from '../ipcDiagnostics';
 import { noteMetadataScopeChange } from '../metadataScopeChange';
@@ -329,6 +331,69 @@ describe('device-link IPC diagnostics', () => {
     } finally {
       setStructuredDiagnosticRecorder(null);
     }
+  });
+
+  it('reports each model catalog item that fails for one peer without leaking the source', async () => {
+    const onFailure = vi.fn();
+    const emit = vi.fn();
+    const diagnostics = createDeviceLinkIpcDiagnostics(emit, onFailure);
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>().mockResolvedValue({
+      ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] Model source is currently unavailable' },
+    });
+    const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+    const observed = diagnostics.forWindow(deps, 1);
+    const catalog = 'maker:model-catalog:read';
+    const read = (item: string, args: unknown[], source = 'share:private-share') =>
+      invokeModelCatalog({ invoke: (peer, channel, request) => observed.invoke(peer, channel, request) },
+        modelCatalogKey(source, 'private-peer')!, item, args);
+    const items: Array<[string, unknown[], string]> = [
+      ['maker:provider:list', [{ capabilities: ['private-capability'] }], 'providers'],
+      ['maker:provider:list', [LIVE_SHARE_CATALOG_REQUEST], 'providers-live'],
+      ['maker:provider:list', [{ [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: true }], 'providers-group-status'],
+      ['maker:get-capabilities', ['claude-code'], 'capabilities-claude-code'],
+      ['maker:get-capabilities', ['codex'], 'capabilities-codex'],
+      ['maker:get-capabilities', ['pi'], 'capabilities-pi'],
+      ['maker:get-capabilities', ['private-agent'], 'capabilities-other'],
+      ['maker:agent:status', ['pi'], 'agent-status'],
+      ['maker:list-available-agents', [], 'available-agents'],
+      ['maker:list-plugin-engines', [], 'plugin-engines'],
+      ['private-channel', ['private-args'], 'other'],
+    ];
+    for (const [item, args] of items) await read(item, args);
+    for (const [item, args] of items) await read(item, args, 'private-device');
+    await read('maker:provider:list', []);
+    await observed.invoke('private-peer', catalog, [{ op: 'locations' }]);
+    await observed.invoke('private-peer', catalog, [{ op: CONTROLLED_MODEL_CATALOG_RETRY_SHARE, agentDeviceId: 'share:private-share' }]);
+    await observed.invoke('private-peer', catalog, [{ op: 'private-op' }]);
+    await observed.invoke('private-peer', catalog, []);
+    await observed.invoke('private-peer', CHANNEL, [{ op: 'locations' }]);
+
+    expect(onFailure.mock.calls.map(([failure]) => [failure.channel, failure.kind])).toEqual([
+      ...items.map(([, , kind]) => [catalog, `share-${kind}`]),
+      ...items.map(([, , kind]) => [catalog, `device-${kind}`]),
+      [catalog, 'locations'],
+      [catalog, 'retry-share'],
+      [catalog, 'other'],
+      [CHANNEL, undefined],
+    ]);
+    diagnostics.flush();
+    expect(JSON.stringify([emit.mock.calls, onFailure.mock.calls])).not.toMatch(/private/);
+  });
+
+  it('keeps a rejected group status flag from hiding a real group status failure', async () => {
+    const onFailure = vi.fn();
+    const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn(), onFailure);
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>().mockResolvedValue({
+      ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid model catalog arguments' },
+    });
+    const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+    const observed = diagnostics.forWindow(deps, 1);
+    for (const flag of [false, true]) {
+      await invokeModelCatalog({ invoke: (peer, channel, request) => observed.invoke(peer, channel, request) },
+        modelCatalogKey('share:private-share', 'private-peer')!, 'maker:provider:list', [{ [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: flag }]);
+    }
+    expect(onFailure.mock.calls.map(([failure]) => failure.kind)).toEqual(['share-providers', 'share-providers-group-status']);
+    diagnostics.flush();
   });
 
   it('gives every uncoded local failure a closed-set reason, still once per bucket and without its text', async () => {
