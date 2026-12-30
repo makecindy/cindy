@@ -306,23 +306,58 @@ it('keeps WebRTC backoff on native recovery hints until the local addresses chan
   }
 });
 
-it.each(['explicit', 'address change'] as const)('consumes the UDP grace bypass once after a full reset via %s', async mode => {
+it.each([
+  ['explicit', 'poll'],
+  ['address change', 'poll'],
+  ['explicit', 'binary wait'],
+  ['address change', 'binary wait'],
+] as const)('consumes UDP grace bypass on the first fresh path after %s using %s', async (mode, reader) => {
   vi.useFakeTimers();
   const local = generateIdentity('phone'), remote = generateIdentity('desktop');
   const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
   let addresses = ['192.0.2.1'];
   let directUdp = true;
-  const pathState = () => ({ id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
-    remoteKey: remote.transportKey, events: [], data: [], rttUs: 5_000, sent: 0, received: 0, rotations: 0,
-    path: directUdp ? { address: '192.0.2.10', port: 42000 } : { link: 1 } });
+  const binary = reader === 'binary wait';
+  const stalePayload = Uint8Array.of(0x44, 7);
+  const poll = (isDirect = directUdp, incoming = false) => ({ packets: [], connections: [{
+    id: 1, established: true, dead: false, closedByPeer: false, unacked: false, remoteKey: remote.transportKey,
+    events: incoming ? [{ kind: 'open', stream: 9 }] : [],
+    data: incoming ? [{ stream: 9, ...(binary
+      ? { len: stalePayload.length } : { data: Buffer.from(stalePayload).toString('base64url') }) }] : [],
+    rttUs: 5_000, sent: 0, received: 0, rotations: 0,
+    path: isDirect ? { address: '192.0.2.10', port: 42000 } : { link: 1 },
+  }] });
+  let releaseRead: (value: ReturnType<typeof poll>, payload?: Uint8Array[]) => void;
+  let finishMigration: () => void;
+  let holdRead = false;
   const engine: NativeEnginePort = {
     async command<T>(command: Record<string, unknown>) {
       let value: unknown;
-      if (command.op === 'identity') value = { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: 42000 };
-      if (command.op === 'poll') value = { packets: [], connections: [pathState()] };
+      if (command.op === 'identity') value = { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: 42000,
+        features: binary ? ['native-wait', 'binary-io'] : [] };
+      if (command.op === 'migrate') await new Promise<void>(resolve => { finishMigration = resolve; });
+      if (command.op === 'poll') {
+        value = holdRead ? await new Promise<ReturnType<typeof poll>>(resolve => {
+          holdRead = false;
+          releaseRead = resolve;
+        }) : poll();
+      }
       if (command.op === 'openStream') value = 1;
       if (command.op === 'write') value = Buffer.from(command.data as string, 'base64url').length;
       return value as T;
+    },
+    wait: async () => false,
+    kick() {},
+    async io(input, waitMs) {
+      const length = new DataView(input.buffer, input.byteOffset, input.byteLength).getUint32(0, true);
+      const header = JSON.parse(Buffer.from(input.subarray(4, 4 + length)).toString()) as { poll?: boolean; writes?: number[][] };
+      const written = (header.writes ?? []).map(([, , size]) => size);
+      const answer = (value: ReturnType<typeof poll> | null, parts: Uint8Array[] = []) =>
+        encodeNativeIo({ ok: true, value: { written, poll: value } }, parts);
+      if (!waitMs) return answer(header.poll ? poll() : null);
+      return new Promise<Uint8Array>(resolve => {
+        releaseRead = (value, parts) => resolve(answer(value, parts));
+      });
     },
     async destroy() {},
   };
@@ -333,52 +368,67 @@ it.each(['explicit', 'address change'] as const)('consumes the UDP grace bypass 
   }; } };
   let channel: PeerChannel | undefined;
   let transport: NativeTransport | undefined;
+  const received: number[][] = [];
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  const holdPoll = async () => {
+    if (binary) return releaseRead;
+    holdRead = true;
+    transport!.admissionChanged();
+    await vi.advanceTimersByTimeAsync(8);
+    return releaseRead;
+  };
+  const publish = async (isDirect: boolean) => {
+    directUdp = isDirect;
+    if (binary) releaseRead(poll());
+    await vi.advanceTimersByTimeAsync(binary ? 0 : 8);
+  };
   try {
     transport = await NativeTransport.create(engine, {
       admit: () => true,
       admittedPeers: () => [{ id: key, relayId: remote.deviceId }],
       relayIdOf: () => remote.deviceId,
-      onIncoming: (incoming) => { channel = incoming; },
+      onIncoming: (incoming) => {
+        channel = incoming;
+        incoming.onData(bytes => received.push([...bytes]));
+      },
       webrtcRole: 'initiator',
       webrtcRuntime: runtime,
     }, async () => addresses);
-    await vi.advanceTimersByTimeAsync(20);
-    expect(channel).toBeDefined();
-    const nativeChannel = channel as unknown as {
-      webrtcDeviceId: string | null;
-      webrtcPort: AgentNetRtcPeerPort | null;
-      receive(state: never): void;
-    };
-    const port: AgentNetRtcPeerPort = {
-      sendControl() {}, deliverDatagram() {}, relayRttMs: () => 5,
-      isDirectUdp: () => directUdp,
-    };
-    nativeChannel.webrtcDeviceId = remote.deviceId;
-    nativeChannel.webrtcPort = port;
-    transport.webrtcOverlay!.attachPeer(remote.deviceId, port);
+    await vi.advanceTimersByTimeAsync(8);
+    expect(channel?.path?.()).toBe('direct');
+    channel?.onAdopted?.();
     transport.webrtcOverlay!.onControl(remote.deviceId,
-      { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] }, port);
+      { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
 
+    const staleRelay = await holdPoll();
     if (mode === 'address change') addresses = ['192.0.2.2'];
     transport.networkChanged({ resetWebRtcBackoff: mode === 'explicit' });
-    await Promise.resolve();
-    directUdp = true;
-    nativeChannel.receive(pathState() as never);
-    directUdp = false;
-    nativeChannel.receive(pathState() as never);
+    await settle();
+    finishMigration!();
+    await settle();
+    staleRelay(poll(false, true), [stalePayload]);
+    await settle();
+    expect(received).toEqual([[7]]);
+    expect(channel?.path?.()).toBe('direct');
+    expect(offers).toHaveLength(0);
+
+    await publish(false);
     await vi.advanceTimersByTimeAsync(2_499);
     expect(offers).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(1);
     expect(offers).toHaveLength(1);
 
-    directUdp = true;
-    nativeChannel.receive(pathState() as never);
+    await publish(true);
+    expect(channel?.path?.()).toBe('direct');
+    const staleDirect = await holdPoll();
     if (mode === 'address change') addresses = ['192.0.2.3'];
     transport.networkChanged({ resetWebRtcBackoff: mode === 'explicit' });
-    await Promise.resolve();
+    await settle();
     directUdp = false;
-    nativeChannel.receive(pathState() as never);
-    await vi.advanceTimersByTimeAsync(0);
+    finishMigration!();
+    await settle();
+    staleDirect(poll(true));
+    await settle();
     expect(offers).toHaveLength(2);
   } finally {
     await transport?.close();
