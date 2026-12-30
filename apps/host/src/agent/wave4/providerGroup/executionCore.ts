@@ -37,6 +37,10 @@ import { isSharedTaskAuthorizationDenied } from '../../../../../desktop/src/main
 import type { ProviderGroupHostEligibilityContext } from './ownerLoadCore.js';
 import type { ProviderGroupHostRebalance } from './rebalanceCore.js';
 import { moveForRebalance, moveToMember, type ProviderGroupMemberMove, type ProviderGroupRebalanceMove, type ProviderGroupRelocation } from './rebalanceMoveCore.js';
+import {
+  clearProviderGroupBindingAtomic,
+  isProvablyStaleLocalProviderGroupBinding,
+} from './bindingClearCore.js';
 
 type Check = () => void;
 type Lease = DomainAdmissionLease & { assertDeliveryCurrent?(): void };
@@ -46,7 +50,9 @@ type Scheduling = Pick<ProviderGroupRuntimePorts, 'readSubscriptionPoolSchedulin
 export interface ExecutionStorage {
   groups: Pick<ReturnType<typeof createProviderGroupStore>, 'listProviderGroups' | 'readProviderGroup'>;
   bindings: Pick<ReturnType<typeof createProviderGroupBindings>,
-    'readProviderGroupBinding' | 'writeProviderGroupBinding' | 'isProviderGroupReleased' | 'listProviderGroupBindings'>;
+    'readProviderGroupBinding' | 'writeProviderGroupBinding' | 'isProviderGroupReleased' | 'listProviderGroupBindings'>
+    & Partial<Pick<ReturnType<typeof createProviderGroupBindings>, 'listRemoteProviderGroupBindings'>>;
+  withWriter?<T>(task: () => Promise<T>): Promise<T>;
 }
 
 export interface ExecutionRoute {
@@ -292,27 +298,54 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       await verifyRoute(row);
       let confirmed = routeRow(row);
       let original = bindings.readProviderGroupBinding(id);
-      const providerId = original?.providerId ?? row.providerId!;
-      const config = groups.readProviderGroup(providerId);
+      let currentProviderId = original?.providerId ?? row.providerId!;
+      let currentConfig = groups.readProviderGroup(currentProviderId);
+      function adoptable() {
+        write();
+        if (!isDeepStrictEqual(groups.readProviderGroup(currentProviderId), currentConfig)
+          || bindings.isProviderGroupReleased(id, { providerId: currentProviderId })) refused();
+      }
+      if (original && currentConfig && !original.groupDeviceId && !providerGroupBindingMatchesLocation(original, row)
+        && !bindings.isProviderGroupReleased(id, { providerId: currentProviderId })) {
+        const stale = original;
+        const actual = await localGroupMemberKey(ports.locator, currentProviderId, row);
+        adoptable();
+        if (actual && currentConfig.members.some(member => member.key === actual)) {
+          await bindings.writeProviderGroupBinding(id, { providerId: currentProviderId, memberKey: actual }, Date.now(), adoptable, stale);
+          adoptable();
+          original = bindings.readProviderGroupBinding(id);
+          if (original?.providerId !== currentProviderId || original.memberKey !== actual || original.groupDeviceId) refused();
+        }
+      }
+      if (original && isProvablyStaleLocalProviderGroupBinding(original, row, groups.readProviderGroup)) {
+        const stale = original;
+        if (!ports.storage.withWriter) refused();
+        await verifyRoute(row);
+        await ports.storage.withWriter(async () => {
+          write();
+          const current = bindings.readProviderGroupBinding(id);
+          if (!current) return;
+          if (!isDeepStrictEqual(current, stale)) refused();
+          await clearProviderGroupBindingAtomic({
+            readBinding: bindings.readProviderGroupBinding,
+            ...(bindings.listRemoteProviderGroupBindings
+              ? { readRemoteBinding: sessionId => bindings.listRemoteProviderGroupBindings!()[sessionId] ?? null }
+              : {}),
+            writeBinding: bindings.writeProviderGroupBinding,
+          }, id, stale, write, Date.now());
+          write();
+        });
+        write();
+        original = bindings.readProviderGroupBinding(id);
+        if (original) refused();
+        currentProviderId = row.providerId!;
+        currentConfig = groups.readProviderGroup(currentProviderId);
+      }
+      const providerId = currentProviderId;
+      const config = currentConfig;
       function located() {
         if (original?.groupDeviceId || (original && (original.providerId !== providerId || !providerGroupBindingMatchesLocation(original, row)))
           || (!original && row.agentDeviceId)) refused();
-      }
-      function adoptable() {
-        write();
-        if (!isDeepStrictEqual(groups.readProviderGroup(providerId), config) || bindings.isProviderGroupReleased(id, { providerId })) refused();
-      }
-      if (original && config && !original.groupDeviceId && !providerGroupBindingMatchesLocation(original, row)
-        && !bindings.isProviderGroupReleased(id, { providerId })) {
-        const stale = original;
-        const actual = await localGroupMemberKey(ports.locator, providerId, row);
-        adoptable();
-        if (actual && config.members.some(member => member.key === actual)) {
-          await bindings.writeProviderGroupBinding(id, { providerId, memberKey: actual }, Date.now(), adoptable, stale);
-          adoptable();
-          original = bindings.readProviderGroupBinding(id);
-          if (original?.providerId !== providerId || original.memberKey !== actual || original.groupDeviceId) refused();
-        }
       }
       located();
       const mixed = isMixedOpenAiPoolRoute(id, providerId, nativeId);

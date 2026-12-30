@@ -2441,3 +2441,88 @@ test('with the proven route a hold, another account, a replaced database or a ch
     assert.deepEqual([ran.routes, f.ledger.located.length, f.ledger.allocations, f.grant()], [[], 1, [], null], name);
   }
 });
+
+test('stale local binding reconcile inside executionCore holds withWriter across dual-file CONFLICT, refuses concurrent rewrite or missing withWriter, and preserves localAccountIds members', async t => {
+  const { core, turn, row, storage, binding, db, id, ports, bundle, state } = await fixture(t);
+  await storage.groups.writeProviderGroup('other-group', { members: [{ ...LOCAL, providerId: 'other-group' }], autoSwitch: false });
+  await storage.bindings.writeProviderGroupBinding(id, { providerId: 'other-group', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+  const remotePath = ownerScopedUserDataPath('provider-group-remote-bindings.json');
+  const writeRemoteResidue = (providerId: string) => {
+    const existing = fs.existsSync(remotePath) ? JSON.parse(fs.readFileSync(remotePath, 'utf8')) : { version: 1, sessions: {} };
+    existing.sessions ??= {};
+    existing.sessions[id] = { providerId, memberKey: `device:peer-residue:${providerId}`, groupDeviceId: 'peer-residue', at: Date.now() };
+    fs.writeFileSync(remotePath, JSON.stringify(existing, null, 2));
+  };
+  writeRemoteResidue('other-group');
+
+  const dualResult = await core.execute({ ...turn, row: await row() }, async (route, send) => {
+    send();
+    return accepted(`${route.providerId}:${route.memberKey}`);
+  });
+  assert.equal(dualResult, 'anthropic:local');
+  assert.equal(binding()?.providerId, 'anthropic');
+  assert.equal(storage.bindings.listRemoteProviderGroupBindings()[id], undefined);
+
+  await storage.bindings.writeProviderGroupBinding(id, { providerId: 'other-group', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+  writeRemoteResidue('other-group');
+  let injected = false;
+  state.beforeBindingWrite = async () => {
+    if (injected) return;
+    injected = true;
+    const localPath = ownerScopedUserDataPath('provider-group-bindings.json');
+    const disk = JSON.parse(fs.readFileSync(localPath, 'utf8'));
+    disk.sessions[id] = { providerId: 'fresh-concurrent', memberKey: 'local', at: Date.now() + 5 };
+    fs.writeFileSync(localPath, JSON.stringify(disk, null, 2));
+  };
+  await assert.rejects(
+    core.execute({ ...turn, row: await row() }, async (_route, send) => {
+      send();
+      return accepted('unexpected');
+    }),
+    /conflict|UNSUPPORTED_CAPABILITY/i,
+  );
+  state.beforeBindingWrite = () => {};
+  assert.equal(binding()?.providerId, 'fresh-concurrent');
+
+  const noWriterCore = createProviderExecutionCore({
+    ...ports,
+    profileDir: host.profile,
+    admission: () => host.lease,
+    held: () => state.held,
+    holdGeneration: () => state.generation,
+    live: () => true,
+    assertExclusiveWriter: () => {},
+    storage: { groups: storage.groups, bindings: storage.bindings },
+    locator: { resolveImplicitProvider: async () => null, localDeviceId: () => null },
+    isEligible: async () => true,
+    runtime: bundle.runtime,
+    scheduling: bundle.scheduling,
+    rebalance: bundle.rebalance,
+  });
+  t.after(() => noWriterCore.close());
+  await storage.bindings.writeProviderGroupBinding(id, { providerId: 'other-group', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+  await assert.rejects(
+    noWriterCore.execute({ ...turn, row: await row() }, async (_route, send) => {
+      send();
+      return accepted('unexpected');
+    }),
+    /UNSUPPORTED_CAPABILITY/,
+  );
+  assert.equal(binding()?.providerId, 'other-group');
+
+  await storage.groups.writeProviderGroup('multi-owner', {
+    members: [{ ...LOCAL, providerId: 'multi-owner' }],
+    localAccountIds: ['multi-extra'],
+    autoSwitch: false,
+  });
+  await storage.bindings.writeProviderGroupBinding(id, { providerId: 'multi-owner', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+  await db.update(sessions).set({ providerId: 'multi-extra' }).where(eq(sessions.id, id));
+  await assert.rejects(
+    core.execute({ ...turn, row: await row() }, async (_route, send) => {
+      send();
+      return accepted('unexpected');
+    }),
+    /UNSUPPORTED_CAPABILITY/,
+  );
+  assert.equal(binding()?.providerId, 'multi-owner');
+});

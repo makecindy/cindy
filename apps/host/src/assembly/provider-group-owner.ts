@@ -15,6 +15,7 @@ import { refuseApprovalWatch, refuseUntilShareCutover } from '../agent/wave4/pro
 import { createProviderGroupWriterSlot, type ProviderGroupWriterSlot } from '../agent/wave4/providerGroup/hostRuntimeCore.js';
 import type { GroupDeviceAccess, GroupDeviceLink } from '../agent/wave4/providerGroup/deviceDispatchCore.js';
 import type { HostNativeHistoryLink } from '../agent/wave4/nativeHistoryRelocateCore.js';
+import { linkRevocation } from '../device-link/hostShareRevocationCore.js';
 import {
   createHostProviderGroupExecution, HOST_PROVIDER_GROUP_DORMANT_PREREQUISITES, type HostProviderGroupExecutionPrerequisites,
 } from './provider-group-execution.js';
@@ -425,7 +426,10 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
             const link = activeSources.deviceLink();
             return link ? remoteLinks(link) : null;
           },
-          revocation: () => activeSources.deviceLink()?.settingsRevocation ?? null,
+          revocation: () => {
+            const link = activeSources.deviceLink();
+            return link && linkRevocation(link);
+          },
           async readDeviceCatalog(agentDeviceId) {
             const link = activeSources.deviceLink() ?? unreachable();
             return (await readDeviceProviderCatalog(remoteLink(link).invokeRemote, agentDeviceId, { groupMember: true })).views;

@@ -48,7 +48,10 @@ export function hostProviderGroupInputs(
       pluginGroups: null,
       localDeviceName: readHostDeviceName,
       localAppVersion: () => services.layout.version,
-      deviceLinkEndpoint: () => readAuthEndpoints(services.account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl,
+      deviceLinkEndpoint() {
+        const { realm } = services.account;
+        return realm === 'cn' || realm === 'global' ? readAuthEndpoints(realm).deviceLinkApiBaseUrl : undefined;
+      },
       readSubscriptionPoolUsage: readDefaultSubscriptionPoolUsage,
     },
     readProviderGroupBinding: sessionId => bindings.readProviderGroupBinding(sessionId),

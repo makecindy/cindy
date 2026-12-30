@@ -60,7 +60,6 @@ test('provider-group:command stays out of the production Host registry: 读写�
   assert.deepEqual(liveImporters, [], '跨区来宾长连与整链休眠装配在切换包前不得被任何生产模块引用');
   const dormantOwner = new Set([
     path.join('agent', 'wave4', 'providerGroup', 'executionGateCore.ts'),
-    path.join('assembly', 'provider-group-account-facts.ts'),
     path.join('assembly', 'provider-group-account-ports.ts'),
     path.join('assembly', 'provider-group-execution.ts'),
     path.join('assembly', 'provider-group-owner.ts'),
@@ -72,7 +71,11 @@ test('provider-group:command stays out of the production Host registry: 读写�
   const ownerImporters = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support') && !dormantOwner.has(file))
     .filter(file => /(provider-group-owner|provider-group-execution|provider-group-account-facts|provider-group-account-ports|provider-group-session-switch|provider-group-host|provider-group\/provider-group|owner-lifecycle|executionGateCore)(\.[jt]s)?['"]|wireHostProviderGroupOwner|createHostProviderGroupAccountPorts|createHostProviderGroupStore|createHostProviderGroupExecution|createHostProviderGroupHost|wireProviderGroupFamily|registerHostProviderGroupOwner|registerHostOwnerLifecycle|retireHostOwners|closeHostOwners/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
-  assert.deepEqual(ownerImporters, [], '分组属主与执行休眠装配在切换包前不得被任何生产模块引用');
+  assert.deepEqual(ownerImporters, [path.join('assembly', 'provider-group', 'provider-group-cutover.ts')], '分组属主与执行装配只能由分组切换装配引用');
+  const cutoverImporters = fs.readdirSync(hostSrc, { recursive: true }).map(String)
+    .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support'))
+    .filter(file => /provider-group-cutover\.[jt]s['"]/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
+  assert.deepEqual(cutoverImporters, ['main.ts'], '分组切换装配只由 main.ts 建一次');
 });
 
 test('every Host read action answers during a profile hold and writes nothing', async t => {

@@ -3956,6 +3956,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
   } : null;
   const hostShareRevocation = createHostShareRevocation({
+    settingsReadable: () => settings.inspectDeviceLinkSettings().status === 'ready',
     readDisabledControlDeviceIds: () => settings.readDeviceLinkSettings().disabledControlDeviceIds,
     remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
     deviceAccessGeneration: deviceId => access.deviceAccessGeneration(deviceId),
