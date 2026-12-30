@@ -83,7 +83,7 @@ Get-CimInstance Win32_Process |
     }
   }
 
-  const result = runCommand('ps', ['-eo', 'pid=,ppid=,command='], {
+  const result = runCommand('ps', ['-ww', '-eo', 'pid=,ppid=,command='], {
     maxBuffer: PROCESS_TABLE_MAX_BYTES,
   });
   if (result.error || result.status !== 0) {

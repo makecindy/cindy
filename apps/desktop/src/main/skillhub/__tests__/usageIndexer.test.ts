@@ -19,6 +19,7 @@ vi.mock('../../localDb/client/current', () => ({
   getCurrentDbClientSnapshot: currentDbClientMocks.getCurrentDbClientSnapshot,
 }));
 
+import { configureUserDataDir } from '../../userDataPath';
 import { discoverTranscriptSources, localSkillUsageCompletedAt, refreshLocalSkillUsageAnalytics } from '../usageIndexer';
 
 const codexThreadId = '019ed672-e5d3-70b0-a160-8bb7e8f3a0b1';
@@ -375,6 +376,19 @@ describe('discoverTranscriptSources', () => {
     const secondSubagent = sources.find((source) => source.rawFilePath === claudeSecondSubagentFile);
     expect(firstSubagent?.sdkSessionId).not.toBe(secondSubagent?.sdkSessionId);
     expect(firstSubagent?.sessionId).not.toBe(secondSubagent?.sessionId);
+  });
+
+  it('reads the profile in use, not the default folder of the edition, when no folder is given', async () => {
+    const root = await makeTempRoot();
+    const homeDir = path.join(root, 'home');
+    const profile = path.join(homeDir, '.config', 'CindyHost', 'global');
+    const rollout = path.join('codex-home', 'sessions', '2026', '06', '19', `rollout-2026-06-19T01-00-00-${desktopCodexThreadId}.jsonl`);
+    const current = await writeJsonl(path.join(profile, rollout));
+    for (const edition of ['Cindy', 'CindyGlobal', 'CindyDev']) await writeJsonl(path.join(homeDir, '.config', edition, rollout));
+    configureUserDataDir(profile);
+
+    const sources = await discoverTranscriptSources({ homeDir, platform: 'linux', env: {}, nowMs });
+    expect(sources.map((source) => source.rawFilePath)).toEqual([current]);
   });
 
   it('returns discovered transcript sources by recency', async () => {
