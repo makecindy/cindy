@@ -600,7 +600,7 @@ describe("PiAgent native auto-compaction ownership", () => {
         for (let attempt = 0; attempt < 2; attempt++) {
           const error = await handle.send({ type: 'user', content: 'Retry' }).then(() => null, cause => cause);
           expect(error).toMatchObject({
-            diagnostic: 'pi-retry-context-unavailable',
+            diagnostic: mode === 'noop' ? 'pi-retry-context-compaction-noop' : 'pi-retry-context-unavailable',
           });
           expect(error).not.toHaveProperty('cause');
           expect(String(error)).not.toContain('compaction provider unavailable');
@@ -1186,6 +1186,44 @@ describe("PiAgent native auto-compaction ownership", () => {
     expect(knobs.rpcCalls.some((call) => call.type === "set_compaction_reserve_tokens")).toBe(false);
     expect(knobs.rpcCalls.some((call) => call.type === "refresh_models")).toBe(false);
     await handle.close();
+  });
+
+  it("treats null and xd gateway provider aliases as the same verified route in previewModelSwitch", async () => {
+    const defaultGateway = await new PiAgent(buildDeps()).startSession({
+      sessionId: "gw-null",
+      workingDir: cwd,
+      model: "m",
+    });
+    try {
+      expect(await defaultGateway.previewModelSwitch!("m", { providerId: "xd" })).toMatchObject({
+        action: "hot",
+        targetContextWindow: 200_000,
+        windowVerified: true,
+      });
+      expect(await defaultGateway.previewModelSwitch!("n", { providerId: "xd" })).toMatchObject({
+        action: "hot",
+        targetContextWindow: 100_000,
+        windowVerified: false,
+      });
+    } finally {
+      await defaultGateway.close();
+    }
+
+    const explicitGateway = await new PiAgent(buildDeps()).startSession({
+      sessionId: "gw-xd",
+      workingDir: cwd,
+      model: "m",
+      providerId: "xd",
+    });
+    try {
+      expect(await explicitGateway.previewModelSwitch!("m", { providerId: null })).toMatchObject({
+        action: "hot",
+        targetContextWindow: 200_000,
+        windowVerified: true,
+      });
+    } finally {
+      await explicitGateway.close();
+    }
   });
 
   const budgetReserve = (window: number, budget: number): number =>

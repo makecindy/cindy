@@ -52,10 +52,22 @@ export const SKIP_SMOKE_REJECTED = [
   `只想在本地快速打包,可以不传 --version。详见 ${STARTUP_DOC}。`,
 ].join('\n');
 
+export const MANAGED_HOST_STARTUP_PLATFORMS = Object.freeze(['darwin']);
+
+export function managedHostStartupSupported(platform) {
+  return MANAGED_HOST_STARTUP_PLATFORMS.includes(platform);
+}
+
+export function shouldRunStartupInPackageDesktop({ versionSpec, ciArtifact, stage, managedHost, platform }) {
+  const buildStage = stage === 'build';
+  const mustStart = versionSpec !== null && !ciArtifact && !buildStage;
+  const managedHostUnverified = Boolean(managedHost) && !managedHostStartupSupported(platform);
+  return { mustStart, managedHostUnverified, startsHere: mustStart && !managedHostUnverified };
+}
+
 export const MANAGED_HOST_UNVERIFIED = [
-  '内置 Host 的包还不能做启动检查,所以不会标为可发布。',
-  '它第二次启动会把数据交给后台 Host,再由 Host 重新打开 App,现有检查跟不到这一步。',
-  '产物已保留,文件列在 build-info.json 的 unverifiedFiles;要正式发布,先让启动检查支持这个交接过程。',
+  '当前平台的内置 Host 包还不能做启动检查,所以不会标为可发布(目前仅 macOS 支持带 Host 的启动检查)。',
+  '产物已保留,文件列在 build-info.json 的 unverifiedFiles;要正式发布,先在当前平台补齐带 Host 启动检查。',
 ].join('\n');
 
 /**

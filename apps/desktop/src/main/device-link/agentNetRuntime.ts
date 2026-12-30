@@ -159,7 +159,7 @@ const scopedSockets = new Set<AgentNetAppSocket>();
 const MAX_HOST_SHARING_DIAGNOSTICS = 512;
 function sharingDelegationApprover(api: AgentNetClient, assertCurrent: () => void) {
   const diagnostics = new Map<string, ReturnType<typeof createAgentNetSharingDiagnostics>>();
-  const diagnosticFor = (request: { kind: 'provider-share' | 'shared-task'; resourceId: string }) => {
+  const diagnosticFor = (request: { kind: 'provider-share' | 'shared-task' | 'device-share'; resourceId: string }) => {
     const key = `${request.kind}:${request.resourceId}`;
     let emit = diagnostics.get(key);
     if (emit) {
