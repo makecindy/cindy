@@ -135,26 +135,28 @@ export async function admitHostProfile(profile: string, drizzleDir: string, cuto
     try { for (const db of locks) db.close(); } finally { accountDatabases.clear(); indexes.clear(); }
   });
   try {
-    let customVersionsRoot = cutover?.importSource ?? profile;
-    if (!cutover?.importSource && process.platform === 'linux') {
-      try {
-        const region = resolveHostRegion();
-        if (region === 'global' || region === 'cn') {
-          const paths = linuxCutoverPaths(resolveHostAppDataDir(), region);
-          if (
-            linuxDesktopTarget(paths, paths.source) === paths.target &&
-            realpathSync(paths.target) === realpathSync(profile)
-          ) {
-            customVersionsRoot = paths.source;
+    if (occupancy.admission) {
+      let customVersionsRoot = cutover?.importSource ?? profile;
+      if (!cutover?.importSource && process.platform === 'linux') {
+        try {
+          const region = resolveHostRegion();
+          if (region === 'global' || region === 'cn') {
+            const paths = linuxCutoverPaths(resolveHostAppDataDir(), region);
+            if (
+              linuxDesktopTarget(paths, paths.source) === paths.target &&
+              realpathSync(paths.target) === realpathSync(profile)
+            ) {
+              customVersionsRoot = paths.source;
+            }
           }
-        }
-      } catch {}
+        } catch {}
+      }
+      disableHostlessCustomVersions(customVersionsRoot, process.platform, {
+        onWarn: (message, meta) => {
+          process.stderr.write(`[host][handover-admission] ${message}${meta ? ` ${JSON.stringify(meta)}` : ''}\n`);
+        },
+      });
     }
-    disableHostlessCustomVersions(customVersionsRoot, process.platform, {
-      onWarn: (message, meta) => {
-        process.stderr.write(`[host][handover-admission] ${message}${meta ? ` ${JSON.stringify(meta)}` : ''}\n`);
-      },
-    });
   } catch (error) {
     process.stderr.write(
       `[host][handover-admission] hostless custom version disable failed: ${error instanceof Error ? error.message : String(error)}\n`,

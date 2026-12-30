@@ -506,3 +506,21 @@ test('retirement coordinator still rejects tampered symlinks and hardlinks insid
   }
   assert.equal(lstatSync(tmpdir()).isDirectory(), true);
 });
+
+test('standalone Host attach on an unadopted profile leaves hostless custom version executables untouched', async t => {
+  const f = createFixture(t);
+  const versionId = randomUUID();
+  const seeded = seedCustomVersionBundle(f.source, versionId, { directRuntimeExecutable: true });
+  writeFileSync(join(f.source, 'cindy-versions', 'selected.json'), JSON.stringify({ id: versionId }) + '\n');
+
+  const occupancy = await admitHostProfile(f.source, f.drizzle);
+  try {
+    assert.equal(occupancy.admission, null);
+    assert.notEqual(occupancy.attachedAdmission, null);
+    assert.equal(existsSync(seeded.executablePath), true);
+    assert.equal(existsSync(seeded.executablePath + DISABLED_HOSTLESS_EXECUTABLE_SUFFIX), false);
+    assert.deepEqual(JSON.parse(readFileSync(join(f.source, 'cindy-versions', 'selected.json'), 'utf8')), { id: versionId });
+  } finally {
+    occupancy.release();
+  }
+});
