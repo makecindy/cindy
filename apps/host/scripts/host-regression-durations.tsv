@@ -867,7 +867,11 @@ src/ipc-bindings/batch4f3-10-chat-embedding.test.ts	9224	11216	13004
 src/ipc-bindings/batch4f3-2-session-stop.test.ts	17303	19360	26120
 src/ipc-bindings/batch4g1b-billing.test.mjs	9336	11335	13091
 src/ipc-bindings/batch4g3-provider-catalog.test.ts	9470	11455	13309
-src/ipc-bindings/batch4g3b2-provider-custom.test.ts	174900	188360	224936
+src/ipc-bindings/batch4g3b2-provider-custom-delete-hold-a.test.ts	15000	16000	24000
+src/ipc-bindings/batch4g3b2-provider-custom-delete-hold-b.test.ts	15000	16000	24000
+src/ipc-bindings/batch4g3b2-provider-custom-restart-a.test.ts	20000	21500	30000
+src/ipc-bindings/batch4g3b2-provider-custom-restart-b.test.ts	18500	19500	28000
+src/ipc-bindings/batch4g3b2-provider-custom.test.ts	22000	24000	34000
 src/ipc-bindings/batch4g5a-provider-plugin.test.mjs	10107	12144	14218
 src/ipc-bindings/batch4g5b-agent-binaries.test.ts	11004	13430	16692
 src/ipc-bindings/batch4g5c2-auxiliary-models.test.ts	23682	22302	32101
