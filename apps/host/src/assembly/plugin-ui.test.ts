@@ -46,6 +46,7 @@ import { pluginUiFamily } from './plugin-ui.js';
 import { createPluginUiAppInvoker, createPluginUiSubscriber } from './wiring/plugins.js';
 import type { PluginAppWindow } from '../plugins/pluginWindowAppsCore.js';
 import { createHostPluginGateway } from '../plugins/gateway.js';
+import { createHostRemotePluginUi } from '../plugins/remotePluginUiCore.js';
 
 const CHANNEL = 'plugin-ui:native-interest';
 const APP_CHANNEL = 'plugin-ui:views';
@@ -445,7 +446,7 @@ async function createFixture(context: TestContext) {
   }
 
   return {
-    id, manager, runtime, state, delivered, archive, attachPage, published, profile, ownerId, assertWritable,
+    id, db, manager, runtime, state, delivered, archive, attachPage, published, profile, ownerId, assertWritable,
     freeze: () => server.freezeOwnerRequests(),
     get bridge() { return bridge!; },
     openWindow, openDesktop, restartHost, settle, until, hostCalls, appCalls,
@@ -1023,4 +1024,159 @@ test('through the real gateway a hold stops the clock of a question the window h
   pass(3);
   assert.match(await answer(3), /opened/, 'a hold between two checks');
   t.mock.timers.reset();
+});
+
+test('through the real gateway viewer-side remote open-resource runs plugin tools with remote deviceId, never restores a same-id local session, and invalidates on disconnect or account change', async t => {
+  const f = await createFixture(t);
+  const remoteArchive = await writeTestCindyPackage(path.join(f.profile, 'remote-viewer.cindy'), {
+    schemaVersion: 3,
+    minCindyVersion: '0.1.61',
+    id: 'remote-viewer',
+    name: 'Remote Viewer',
+    kind: 'chip',
+    version: '1.0.0',
+    entry: 'main.js',
+    launch: 'resident',
+    sessionContext: true,
+    agent: { hostTools: ['history'] },
+    tools: [{ name: 'inspect', description: 'Inspect remote task', parameters: { type: 'object' } }],
+    mcpApps: {
+      ui: {
+        resources: [{ uri: 'ui://remote-view', file: 'ui/view.html' }],
+        tools: { inspect: { resourceUri: 'ui://remote-view' } },
+      },
+      host: {
+        views: [{ id: 'remote-pop', title: 'Remote Pop', resourceUri: 'ui://remote-view', scope: 'task' }],
+        contributions: [
+          { id: 'remote-btn', title: 'Remote', position: 'statusbar', kind: 'button', view: 'remote-pop', presentation: 'popover', remoteSessions: true },
+        ],
+      },
+    },
+  }, { 'main.js': '', 'ui/view.html': '<p>remote-viewer</p>' });
+  const installed = await f.manager.install(remoteArchive, { namespace: 'local', uiCapabilityApproved: true });
+  assert.ok('ghost' in installed && installed.ghost, JSON.stringify(installed));
+  const viewerId = installedGhostStoragePart(installed.ghost);
+  await f.runtime.reconcile();
+
+  const sharedSessionId = 'same-id-as-local-session';
+  f.db.prepare('INSERT INTO sessions (id, status, source) VALUES (?, ?, ?)').run(sharedSessionId, 'active', 'desktop');
+
+  let restoreCalls = 0;
+  let targetAvailable = true;
+  let closeEpoch = 1;
+  let remoteLinkCurrent = true;
+  const toolRequests: Array<{ ghostId: string; tool: string; sessionId?: string; injectedContext?: { session_id?: string | null; device_id?: string; workdir?: string | null; workdir_is_local?: boolean } }> = [];
+  const origCallGhostTool = f.runtime.dispatcher.callGhostTool.bind(f.runtime.dispatcher);
+  f.runtime.dispatcher.callGhostTool = async (request) => {
+    if (request.ghostId === viewerId) {
+      const injectedContext = (request.args as { session_context?: { session_id?: string | null; device_id?: string; workdir?: string | null; workdir_is_local?: boolean } } | undefined)?.session_context;
+      toolRequests.push({
+        ghostId: request.ghostId,
+        tool: request.tool,
+        sessionId: request.sessionId,
+        injectedContext,
+      });
+      return { ok: true, result: { inspected: request.sessionId, deviceId: injectedContext?.device_id } };
+    }
+    return origCallGhostTool(request);
+  };
+
+  const remoteLink = {
+    isRemotePluginTargetAvailable: (deviceId: string) => targetAvailable && deviceId === 'device-b',
+    getRemoteLinkCloseEpoch: () => closeEpoch,
+    invokeRemoteWorker: async (_peer: string, _channel: string, [sessionId]: unknown[], assertRequestCurrent?: () => void) => {
+      assertRequestCurrent?.();
+      return { ok: true, result: { id: sessionId, status: 'active', remoteHostId: null } };
+    },
+  };
+  const remotePluginUi = createHostRemotePluginUi({
+    link: () => remoteLink,
+    canUseDeviceLink: () => remoteLinkCurrent,
+    isCurrent: () => remoteLinkCurrent && f.runtime.current(),
+  });
+
+  const gateway = createHostPluginGateway({
+    runtime: f.runtime,
+    profileDir: f.profile,
+    ownerId: f.ownerId,
+    version: 'test',
+    assertWritable: f.assertWritable,
+    isProfileHeld: () => f.state.held,
+    credentials: { encrypt: (value: string) => value, decrypt: (value: string) => value, read: () => null },
+    getSession: () => undefined,
+    restoreSession: async () => {
+      restoreCalls += 1;
+      throw new Error('LOCAL_SESSION_MUST_NOT_BE_RESTORED');
+    },
+    remotePluginUi,
+    cards: {},
+  } as never);
+  t.after(() => gateway.close());
+  await gateway.refresh();
+
+  const window: PluginAppWindow = { key: {}, signal: new AbortController().signal, assertCurrent() {}, send: () => true };
+  const call = (input: { op: string } & Record<string, unknown>) => gateway.windowApps.invoke(window, {
+    action: input.op,
+    sessionId: sharedSessionId,
+    input,
+    sideWindow: false,
+    environment: { region: 'global', window: { visible: true, focused: true } },
+  });
+
+  const { viewId } = await call({
+    op: 'open-resource',
+    openId: 'remote-gw-1',
+    source: { instanceId: viewerId, viewId: 'remote-pop' },
+    deviceId: 'device-b',
+  }) as { viewId: string };
+  assert.ok(viewId);
+  assert.equal(restoreCalls, 0);
+
+  const message = (body: Record<string, unknown>) => call({ op: 'message', viewId, message: { jsonrpc: '2.0', ...body } });
+  const waitReply = async (id: number) => {
+    for (let after = 0; ;) {
+      const events = await call({ op: 'poll', viewId, after }) as Array<{ seq: number; message?: { id?: number; method?: string; result?: unknown; error?: unknown } }>;
+      const reply = events.find(event => event.message?.id === id && event.message.method === undefined);
+      if (reply) return reply.message!;
+      after = events.at(-1)?.seq ?? after;
+    }
+  };
+  await message({ id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'Fixture', version: '1' }, appCapabilities: {} } });
+  await message({ method: 'ui/notifications/initialized' });
+  await message({ id: 2, method: 'tools/call', params: { name: 'inspect', arguments: {} } });
+  const toolReply = await waitReply(2);
+  assert.equal(restoreCalls, 0);
+  assert.equal(toolRequests.length, 1);
+  assert.equal(toolRequests[0]!.sessionId, sharedSessionId);
+  assert.equal(toolRequests[0]!.injectedContext?.session_id, sharedSessionId);
+  assert.equal(toolRequests[0]!.injectedContext?.device_id, 'device-b');
+  assert.equal(toolRequests[0]!.injectedContext?.workdir_is_local, false);
+  assert.match(JSON.stringify(toolReply), /same-id-as-local-session/);
+
+  await assert.rejects(call({ op: 'plugin-action', instanceId: viewerId, id: 'remote-btn', deviceId: 'device-b' }), /MCP_APP_REMOTE_DEVICE_UNSUPPORTED/);
+
+  targetAvailable = false;
+  closeEpoch += 1;
+  await message({ id: 3, method: 'tools/call', params: { name: 'inspect', arguments: {} } });
+  await assert.rejects(waitReply(3), /MCP_APP_SESSION_UNAVAILABLE/);
+  assert.equal(toolRequests.length, 1);
+
+  targetAvailable = true;
+  const second = await call({
+    op: 'open-resource',
+    openId: 'remote-gw-2',
+    source: { instanceId: viewerId, viewId: 'remote-pop' },
+    deviceId: 'device-b',
+  }) as { viewId: string };
+  await call({ op: 'message', viewId: second.viewId, message: { jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'Fixture', version: '1' }, appCapabilities: {} } } });
+  await call({ op: 'message', viewId: second.viewId, message: { jsonrpc: '2.0', method: 'ui/notifications/initialized' } });
+
+  commitVolatileAppSession('cloud', 'different-owner', true);
+  remoteLinkCurrent = false;
+  await assert.rejects(
+    call({ op: 'message', viewId: second.viewId, message: { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'inspect', arguments: {} } } }),
+    /PLUGIN_OWNER_CHANGED/,
+  );
+  assert.equal(toolRequests.length, 1);
+  assert.equal(restoreCalls, 0);
 });

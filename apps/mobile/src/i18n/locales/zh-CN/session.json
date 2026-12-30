@@ -371,6 +371,10 @@
         "title": "上下文用量",
         "unavailable": "暂无上下文数据",
         "estimate": {
+          "acpNote": "仅估算 Cindy 下发和可见的文本。不含引擎内置提示词和工具、引擎内部压缩历史及真实分词。与实报输入和上下文总量分开显示。",
+          "engineUsageUnavailable": "引擎未上报上下文用量",
+          "mcpTrimmed": "约 {{tokens}} tokens（已按 12 KB 裁剪）",
+          "mcpUntrimmed": "约 {{tokens}} tokens（完整声明）",
           "title": "文本估算",
           "delivery": "答案交付",
           "host": "Cindy 规则",
@@ -817,6 +821,9 @@
     "unexecutedToolMarkup": "模型把工具调用写成了文本，无法确认执行结果，本轮未完成。",
     "codexCompactionNotConverging": "Codex 反复压缩上下文后，上报的占用仍未明显降低，本轮已自动停止。原因尚未确定。继续前先检查排队消息，以只读方式核对外部操作状态。状态不明时不要重复提交。",
     "codexCompactionNotConvergingModelSwitch": "Codex 反复压缩上下文后已停止本轮。任务中途切换过模型，可考虑切回原模型。继续前先检查排队消息，以只读方式核对外部操作状态。状态不明时不要重复提交。",
+    "remoteRunWaiting": "运行已中断，正在等待运行所在的电脑恢复，之后会接着原对话继续。",
+    "remoteRunEnded": "运行已中断。如果没有自动继续，可以手动接着原对话继续。",
+    "remoteRunManual": "运行已中断，不会自动继续。请先检查已有结果，再手动接着原对话继续。",
     "codexReconnectStalled": "模型连接在 2 分钟内未能恢复。",
     "reconnectAutoResumeDisabled": "自动续跑已关闭。",
     "reconnectAutoResumeExhausted": "自动续跑已达到重试次数上限。",
@@ -860,7 +867,8 @@
     "providerRateLimited": "供应商已限制请求频率。请稍后再试。",
     "providerQuotaExhausted": "模型供应商账户配额或余额不足，请检查供应商账户",
     "providerQuotaExhaustedWithProvider": "{{provider}} 账户配额或余额不足，请检查账户状态",
-    "usageLimitReachedWithProvider": "{{provider}} 账号已达到用量上限"
+    "usageLimitReachedWithProvider": "{{provider}} 账号已达到用量上限",
+    "acpPolicyRefusal": "引擎根据其访问策略拒绝了本轮请求。"
   },
   "row": {
     "markRead": "标为已读",
@@ -961,6 +969,7 @@
     "REMOTE_AGENT_EXPIRED": "这个任务在运行 Agent 的电脑上已经结束。请重新发送。",
     "REMOTE_AGENT_NOT_FOUND": "这个任务在运行 Agent 的电脑上已经结束。请重新发送。",
     "REMOTE_AGENT_BUSY": "那台电脑上同时运行的任务太多。先结束一些任务后再试。",
+    "REMOTE_AGENT_MEMBER_RELAY_RATE": "短时间内新建的共享任务过多。请稍后再试，已有任务可以继续使用。",
     "REMOTE_AGENT_DEVICE_LIMIT": "这台设备保留的远程任务数已达上限。可归档暂时不用的任务，或请远程电脑的拥有者在「远程与分享」中提高上限。",
     "REMOTE_AGENT_TOTAL_LIMIT": "远程电脑保留的任务总数已达上限。请那台电脑的拥有者释放暂时不用的任务，或在「远程与分享」中提高上限。",
     "REMOTE_AGENT_RESUME_LOST": "之前在那台电脑上的对话没能接上，Agent 会在没有之前上下文的情况下继续。",

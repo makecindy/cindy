@@ -289,10 +289,10 @@ export function createLiziMcpProviders(
         sharedHostTools ??= createSshHostTools(opts.ssh!, HOST_TOOLS_ALS_CTX.getSessionContext);
         return bindHostToolRuntime(sharedHostTools, ctx);
       },
-      toClaudeSdkConfig: () => ({
+      toClaudeSdkConfig: (ctx) => ({
         type: 'sdk',
         name: 'cindy_ssh',
-        instance: createSshMcpServer(opts.ssh!),
+        instance: createSshMcpServer(opts.ssh!, ctx),
       }),
     });
   }
@@ -331,7 +331,11 @@ export function createLiziMcpProviders(
       agentKind: ctx.agentKind === 'codex' ? 'codex' : ctx.agentKind === 'pi' ? 'pi' : 'claude-code',
       workingDir: ctx.workingDir,
       ...(ctx.getSessionContext ? { getSessionContext: ctx.getSessionContext } : {}),
-      sessionId: ctx.sessionId, vendorOptions: ctx.vendorOptions, hostCaller: ctx.hostCaller,
+      sessionId: ctx.sessionId,
+      sessionInstanceId: ctx.sessionInstanceId,
+      remoteHostId: ctx.remoteHostId,
+      vendorOptions: ctx.vendorOptions,
+      hostCaller: ctx.hostCaller,
     });
     let sharedHostTools: HostToolRuntime | undefined;
     providers.push({
@@ -349,11 +353,14 @@ export function createLiziMcpProviders(
   }
 
   if (opts.orca && selected(enabled, 'cindy_orca')) {
-    const codexDirectOrcaTools = ['update_worker', 'save_team', 'delete_saved_team'] as const;
+    const compactWhenClaudeToolSearchDisabled = opts.orca.progressiveDisclosure === undefined && !opts.orca.workerOnly;
+    const directOrcaTools = ['update_worker', 'save_team', 'delete_saved_team'] as const;
     providers.push({
       name: 'cindy_orca',
+      compactWhenClaudeToolSearchDisabled,
       toClaudeSdkConfig: (ctx) => {
-        const progressiveDisclosure = opts.orca!.progressiveDisclosure ?? ctx.agentKind === 'codex';
+        const hybrid = (ctx.agentKind === 'codex' && opts.orca!.progressiveDisclosure === undefined)
+          || (ctx.agentKind === 'claude-code' && compactWhenClaudeToolSearchDisabled && ctx.claudeToolSearch === 'false');
         return {
           type: 'sdk',
           name: 'cindy_orca',
@@ -365,10 +372,8 @@ export function createLiziMcpProviders(
             sessionInstanceId: ctx.sessionInstanceId,
             vendorOptions: ctx.vendorOptions,
           }, {
-            progressiveDisclosure,
-            ...(progressiveDisclosure && ctx.agentKind === 'codex' && opts.orca!.progressiveDisclosure === undefined
-              ? { directTools: codexDirectOrcaTools }
-              : {}),
+            progressiveDisclosure: opts.orca!.progressiveDisclosure ?? hybrid,
+            ...(hybrid ? { directTools: directOrcaTools } : {}),
           }),
         };
       },

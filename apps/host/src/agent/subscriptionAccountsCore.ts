@@ -294,7 +294,7 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
     read,
     facts: { facts: facts.facts, known: facts.known, onAccountChange: facts.onAccountChange },
     async belowReserve(kind: SubscriptionProvider, accountId: string, model: string, reservePercent: number): Promise<boolean | undefined> {
-      const info = await facts.facts(kind, accountId, captureCheck(), false, reservePercent);
+      const info = await facts.facts(kind, accountId, captureCheck(), { reservePercent });
       return info?.authenticated && info.usage ? poolBoundBelowReserve(kind, info.usage, model, reservePercent, Date.now()) : undefined;
     },
     captureCheck,

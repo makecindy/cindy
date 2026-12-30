@@ -29,6 +29,13 @@ import { saveAuxiliaryModelSettings } from '../../maker-ipc/auxiliary-model-sett
 vi.mock('../../app-settings/runtime.js', () => ({ registerRuntimeSettingsSection: vi.fn() }));
 vi.mock('../../cindyAiProviderName.js', () => ({ getCindyAiProviderName: () => 'Cindy AI' }));
 vi.mock('../oneshotProviderUsability.js', () => ({ hasOneshotProviderCredential: () => true }));
+const remoteText = vi.hoisted(() => ({
+  request: vi.fn<import('../remoteUtilityText.js').RemoteUtilityText['request']>(),
+  current: true,
+}));
+vi.mock('../remoteUtilityText.js', () => ({
+  remoteUtilityText: { request: remoteText.request, captureRoute: () => () => remoteText.current },
+}));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 const writeChain = vi.hoisted(() => vi.fn());
 vi.mock('../auxiliary-model-settings-store.js', () => ({ writeAuxiliaryModelSettingsPatch: writeChain }));
@@ -1388,14 +1395,77 @@ describe('utility one-shot candidates', () => {
       expect(readCustomKey).not.toHaveBeenCalled();
     });
 
-    it.each(['text', 'review'] as const)('does not reinterpret remote pins for %s', async consumer => {
-      chainState.refs = ['remote-cat:other:cat:review-a:codex:small'];
-      const result = consumer === 'text'
-        ? await requestUtilityText(makerMock(true), prompt)
-        : await createCustomAutoReviewFallback()!(prompt, options);
-      expect(result.ok).toBe(false);
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(readCustomKey).not.toHaveBeenCalled();
+    describe('models on another computer', () => {
+      const REMOTE = 'remote-cat:other:cat:review-a:codex:small';
+      const LOCAL = 'cat:review-b:codex:small';
+
+      beforeEach(() => {
+        remoteText.current = true;
+        remoteText.request.mockReset();
+        chainState.refs = [REMOTE, LOCAL];
+      });
+
+      it('sends the request to that computer and never to the same-named local provider', async () => {
+        remoteText.request.mockImplementation(async (_route, _prompt, opts) => {
+          expect(await opts.beforeDispatch()).toBe(true);
+          return { ok: true, text: ' Remote title ' };
+        });
+        const beforeDispatch = vi.fn(async () => true);
+        const onText = vi.fn();
+        await expect(requestUtilityText(makerMock(true), prompt, { maxTokens: 40, beforeDispatch, onText })).resolves.toMatchObject({
+          ok: true, text: 'Remote title', providerId: 'review-a', model: 'small', auxiliaryRef: REMOTE,
+        });
+        const route = { agentDeviceId: 'other', providerId: 'review-a', agentKind: 'codex', model: 'small' };
+        expect(remoteText.request).toHaveBeenCalledExactlyOnceWith(route, prompt, expect.objectContaining({ maxTokens: 40, disableReasoning: true }));
+        expect(beforeDispatch).toHaveBeenCalledWith(route);
+        expect(onText).toHaveBeenCalledExactlyOnceWith('Remote title');
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(readCustomKey).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['is offline', { ok: false, status: 'skipped', reason: 'agent_unavailable' }, { status: 'skipped', reason: 'agent_unavailable' }],
+        ['no longer offers that engine', { ok: false, status: 'skipped', reason: 'model_unavailable' }, { status: 'skipped', reason: 'model_unavailable' }],
+        ['hits its limit', { ok: false, status: 'failed', reason: 'request_failed', quotaExhausted: true }, { status: 'failed', quotaExhausted: true }],
+        ['returns nothing', { ok: true, text: '  ' }, { status: 'failed', reason: 'empty_response' }],
+      ] as const)('uses the next model when that computer %s', async (_case, reply, attempt) => {
+        remoteText.request.mockResolvedValue(reply);
+        fetchMock.mockResolvedValueOnce(response('Local title'));
+        await expect(requestUtilityText(makerMock(true), prompt)).resolves.toMatchObject({
+          ok: true, text: 'Local title', auxiliaryRef: LOCAL, attempts: [{ ...attempt, auxiliaryRef: REMOTE }],
+        });
+      });
+
+      it('stops waiting at the caller timeout', async () => {
+        vi.useFakeTimers();
+        chainState.refs = [REMOTE];
+        let signal: AbortSignal | undefined;
+        remoteText.request.mockImplementation((_route, _prompt, opts) => {
+          signal = opts.signal;
+          return new Promise(() => {});
+        });
+        const pending = requestUtilityText(makerMock(true), prompt, { timeoutMs: 1_000 });
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(pending).resolves.toMatchObject({ ok: false, reason: 'timeout' });
+        expect(signal?.aborted).toBe(true);
+      });
+
+      it('forgets failures recorded against a share that has since changed', async () => {
+        chainState.refs = [REMOTE];
+        remoteText.request.mockResolvedValue({ ok: false, status: 'failed', reason: 'request_failed', quotaExhausted: true });
+        await requestUtilityText(makerMock(true), prompt);
+        expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ auxiliaryRef: REMOTE, status: 'isolated', reason: 'quota' });
+        remoteText.current = false;
+        expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+      });
+
+      it('keeps Auto-review on this computer', async () => {
+        fetchMock.mockResolvedValueOnce(response('{"verdict":"allow"}'));
+        await expect(createCustomAutoReviewFallback()!(prompt, options)).resolves.toMatchObject({ ok: true, providerId: 'review-b' });
+        chainState.refs = [REMOTE];
+        expect(createCustomAutoReviewFallback()).toBeUndefined();
+        expect(remoteText.request).not.toHaveBeenCalled();
+      });
     });
 
     describe('budgeted auxiliary retries', () => {

@@ -282,7 +282,7 @@ test('with a reserve set, ChatGPT usage is read again after thirty seconds and C
     let now = START;
     const reads: number[] = [];
     const source = usageReads(provider, () => now, async () => { reads.push((now - START) / 1_000); return used; });
-    for (; now <= START + seconds(180); now += seconds(10)) await source.facts(provider, 'acct', ok, false, reservePercent);
+    for (; now <= START + seconds(180); now += seconds(10)) await source.facts(provider, 'acct', ok, { reservePercent });
     assert.deepEqual(reads, expected, `${provider} at ${used}% with reserve ${reservePercent}`);
     source.close();
   }
@@ -298,15 +298,15 @@ test('a check against the reserve does not settle for an older reading another c
   await source.facts('openai', 'acct', ok);
   now += 60_000;
   used = 95;
-  const [ordinary, guarded] = await Promise.all([source.facts('openai', 'acct', ok), source.facts('openai', 'acct', ok, false, 10)]);
+  const [ordinary, guarded] = await Promise.all([source.facts('openai', 'acct', ok), source.facts('openai', 'acct', ok, { reservePercent: 10 })]);
   assert.deepEqual([usedPercent(ordinary), usedPercent(guarded), reads], [50, 95, 2]);
 
   used = undefined;
   now += 30_000;
-  for (let step = 0; step < 3; step++) assert.equal(usedPercent(await source.facts('openai', 'acct', ok, false, 10)), 95);
+  for (let step = 0; step < 3; step++) assert.equal(usedPercent(await source.facts('openai', 'acct', ok, { reservePercent: 10 })), 95);
   assert.equal(reads, 3);
   now += 30_000;
-  await source.facts('openai', 'acct', ok, false, 10);
+  await source.facts('openai', 'acct', ok, { reservePercent: 10 });
   assert.equal(reads, 4);
   source.close();
 });
@@ -337,11 +337,11 @@ test('a check of a linked login never settles for a read that began before anoth
     const background = source.facts(provider, 'acct', ok);
     await asked.promise;
     who = 'b@example.invalid';
-    const checks = [source.facts(provider, 'acct', ok, true), source.facts(provider, 'acct', ok, true)];
+    const checks = [source.facts(provider, 'acct', ok, { fresh: true }), source.facts(provider, 'acct', ok, { fresh: true })];
     quota.resolve(undefined);
     await secondStarted.promise;
     who = 'a@example.invalid';
-    const last = source.facts(provider, 'acct', ok, true);
+    const last = source.facts(provider, 'acct', ok, { fresh: true });
     second.resolve();
 
     assert.equal((await background)?.authenticated, true, provider);
@@ -368,7 +368,7 @@ test('a check waiting its turn starts no login read once the desktop app holds t
 
     const background = assert.rejects(source.facts('openai', 'acct', ok), refused);
     await asked.promise;
-    const waiting = assert.rejects(source.facts('openai', 'acct', ok, fresh, reservePercent), refused);
+    const waiting = assert.rejects(source.facts('openai', 'acct', ok, { fresh, reservePercent }), refused);
     s.held = true;
     s.hold = 1;
     quota.resolve(undefined);
@@ -950,3 +950,76 @@ test('reading facts writes nothing to the profile or account directories', async
     afterLogin.filter(row => !row.startsWith(path.join('logins', 'codex-a'))));
   assert.equal((await f.source.facts('anthropic', claudeId, ok))?.identity, 'new@example.invalid');
 });
+
+test('cacheOnly facts validate local identity without probing live usage, drop stale quota on switch, and let subsequent live reads probe immediately', async t => {
+  const f = await fixture(t, { anthropic: [{}] });
+  const id = f.ids.anthropic0!;
+  const dir = path.join(os.homedir(), `.claude-${id}`);
+  const resetsAt = Math.floor((START + 3_600_000) / 1000);
+  f.state.claude.set(dir, { loggedIn: true, email: 'alice@example.invalid', subscriptionType: 'pro' });
+  f.state.claudeUsage.set(dir, { rateLimits: { five_hour: { utilization: 25, resets_at: resetsAt } } } as unknown as ClaudeUsage);
+
+  const coldCached = await f.source.facts('anthropic', id, ok, { cacheOnly: true });
+  assert.equal(coldCached?.authenticated, true);
+  assert.equal(coldCached?.identity, 'alice@example.invalid');
+  assert.equal(coldCached?.usage, undefined);
+  assert.deepEqual(f.state.usageCalls, []);
+
+  const live = await f.source.facts('anthropic', id, ok);
+  assert.equal(live?.usage?.claudeUsage?.fiveHour?.utilization, 25);
+  assert.equal(f.state.usageCalls.length, 1);
+
+  f.state.now = START + 15 * 60_000;
+  const idleCached = await f.source.facts('anthropic', id, ok, { cacheOnly: true });
+  assert.equal(idleCached?.identity, 'alice@example.invalid');
+  assert.equal(idleCached?.usage?.claudeUsage?.fiveHour?.utilization, 25);
+  assert.equal(f.state.usageCalls.length, 1);
+
+  const secondIdle = await f.source.facts('anthropic', id, ok, { cacheOnly: true });
+  assert.equal(secondIdle?.usage?.claudeUsage?.fiveHour?.utilization, 25);
+  assert.equal(f.state.usageCalls.length, 1);
+
+  const liveAfterIdle = await f.source.facts('anthropic', id, ok);
+  assert.equal(liveAfterIdle?.usage?.claudeUsage?.fiveHour?.utilization, 25);
+  assert.equal(f.state.usageCalls.length, 2);
+
+  f.state.now = START + 30 * 60_000;
+  const gate = deferred<ClaudeStatus>();
+  f.state.claude.set(dir, gate.promise);
+  const inFlightCacheOnly = f.source.facts('anthropic', id, ok, { cacheOnly: true });
+  const concurrentLive = f.source.facts('anthropic', id, ok);
+  gate.resolve({ loggedIn: true, email: 'alice@example.invalid', subscriptionType: 'pro' });
+  f.state.claude.set(dir, { loggedIn: true, email: 'alice@example.invalid', subscriptionType: 'pro' });
+  const [cachedResult, liveResult] = await Promise.all([inFlightCacheOnly, concurrentLive]);
+  assert.equal(cachedResult?.usage?.claudeUsage?.fiveHour?.utilization, 25);
+  assert.equal(liveResult?.usage?.claudeUsage?.fiveHour?.utilization, 25);
+  assert.equal(f.state.usageCalls.length, 3);
+
+  f.state.now = START + 45 * 60_000;
+  f.state.claude.set(dir, { loggedIn: true, email: 'bob@example.invalid', subscriptionType: 'max' });
+  const switched = await f.source.facts('anthropic', id, ok, { cacheOnly: true });
+  assert.equal(switched?.identity, 'bob@example.invalid');
+  assert.equal(switched?.usage, undefined);
+  assert.equal(f.state.usageCalls.length, 3);
+});
+
+for (const [name, options] of [['checks the reserve', { reservePercent: 10 }], ['asks for a fresh answer', { fresh: true }]] as const) {
+  test(`a cacheOnly read never stands in for one that ${name}`, async t => {
+    const f = await fixture(t, { anthropic: [{}] });
+    const id = f.ids.anthropic0!;
+    const dir = path.join(os.homedir(), `.claude-${id}`);
+    f.state.claude.set(dir, { loggedIn: true, email: 'alice@example.invalid', subscriptionType: 'pro' });
+    f.state.claudeUsage.set(dir, { rateLimits: { five_hour: { utilization: 25, resets_at: Math.floor((START + 3_600_000) / 1000) } } } as unknown as ClaudeUsage);
+    const used = (facts: Awaited<ReturnType<typeof f.source.facts>>) => facts?.usage?.claudeUsage?.fiveHour?.utilization;
+
+    assert.equal(used(await f.source.facts('anthropic', id, ok, { cacheOnly: true })), undefined);
+    assert.equal(used(await f.source.facts('anthropic', id, ok, options)), 25);
+    assert.equal(f.state.usageCalls.length, 1);
+
+    f.source.invalidate('anthropic', id, 'login');
+    const [local, live] = await Promise.all([f.source.facts('anthropic', id, ok, { cacheOnly: true }), f.source.facts('anthropic', id, ok, options)]);
+    assert.equal(used(local), undefined);
+    assert.equal(used(live), 25);
+    assert.equal(f.state.usageCalls.length, 2);
+  });
+}
