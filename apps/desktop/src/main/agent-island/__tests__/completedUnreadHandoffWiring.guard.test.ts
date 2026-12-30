@@ -12,17 +12,17 @@ describe('completed unread handoff wiring', () => {
     }
   });
 
-  it('adds restored rows only to the complete active-session list', () => {
+  it('adds publishable activity rows only to the complete active-session list', () => {
     const source = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     const handler = source.slice(source.indexOf('ipcMain.handle(MAKER_INVOKE.LIST_ACTIVE'));
     const complete = handler.indexOf('snapshotVersion === 2');
-    const restored = handler.indexOf('listRestoredActiveSessions()');
+    const publishable = handler.indexOf('listPublishableActiveSessions()');
     const legacy = handler.indexOf('return sessionsList;');
     expect(complete).toBeGreaterThan(0);
-    expect(restored).toBeGreaterThan(complete);
-    expect(restored).toBeLessThan(handler.indexOf("format: 'active-sessions-v2'"));
-    expect(legacy).toBeGreaterThan(restored);
-    expect(handler.indexOf('listRestoredActiveSessions()', restored + 1)).toBe(-1);
+    expect(publishable).toBeGreaterThan(complete);
+    expect(publishable).toBeLessThan(handler.indexOf("format: 'active-sessions-v2'"));
+    expect(legacy).toBeGreaterThan(publishable);
+    expect(handler.indexOf('listPublishableActiveSessions()', publishable + 1)).toBe(-1);
   });
 
   it('tracks only the user\'s own input at the entry and clears it only once the input is accepted', () => {

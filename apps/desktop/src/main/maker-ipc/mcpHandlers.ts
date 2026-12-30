@@ -102,7 +102,7 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
         const initializeIssue = deps.readInitializeIssue?.(server.id);
         return {
           ...server,
-          ...(deps.oauthState ? { oauthState: deps.oauthState(server) } : {}),
+          ...(!server.headersUnreadable && deps.oauthState ? { oauthState: deps.oauthState(server) } : {}),
           ...(initializeIssue ? { initializeIssue } : {}),
         };
       }),
@@ -133,6 +133,9 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     const v = validateCustomMcpConfig(input, deps.getReservedMcpIds?.() ?? []);
     if (!v.ok) throwIpcError(v.code, v.message);
     const config = input as CustomMcpConfig;
+    if (config.headersUnreadable) {
+      throwIpcError('INVALID_PARAMS', 'headersUnreadable cannot be true on create');
+    }
     if (await customMcpServerExists(config.id)) {
       throwIpcError('ALREADY_EXISTS', `custom mcp '${config.id}' already exists`);
     }
@@ -200,7 +203,7 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     const config = input as CustomMcpConfig;
     const updated = await updateCustomMcpServer(config.id, config);
     if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
-    deps.forgetMcpOAuth?.(config.id, config);
+    deps.forgetMcpOAuth?.(config.id, updated);
     await afterChange();
     return { ok: true };
   });

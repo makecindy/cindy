@@ -87,7 +87,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     const now = Date.now();
     const bodyObj = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
     const id = resolveBusinessSessionId(bodyObj.id);
-    const { provisional: provisionalFlag, localPluginWorktree, ...sessionBody } = bodyObj;
+    const { provisional: provisionalFlag, localPluginWorktree, createdBySession: _createdBySession, ...sessionBody } = bodyObj;
     const provisional = provisionalFlag === true;
     if (provisional && (
       bodyObj.remoteHostId || bodyObj.agentDeviceId || bodyObj.orcaRole || bodyObj.source !== undefined
@@ -193,7 +193,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       userData: ports.userDataDir,
     });
     const localUserProject = createBody?.workspaceKind === 'project' && !createBody.remoteHostId &&
-      createBody.projectDir === undefined && !ports.review && !createBody.source && !isDeviceLinkInvoke();
+      createBody.projectDir === undefined && !ports.review && !createBody.source && (!isDeviceLinkInvoke() || !createBody.orcaRole);
     const membership = localUserProject && projectLookupDir
       ? await projectForUserTask(projectLookupDir)
       : requestedKind === 'project' && !createBody?.remoteHostId

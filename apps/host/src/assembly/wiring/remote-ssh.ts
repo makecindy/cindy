@@ -46,6 +46,37 @@ export function captureMountCaller(ports: MountAdmissionServices, ctx: HostIpcHa
 
 const replyScope = new AsyncLocalStorage<ReturnType<typeof captureMountCaller>>();
 
+export function ensureHostSshManagement(
+  ports: Pick<RemoteSshServices, 'hostSsh' | 'ownerBoundary' | 'sessionControlAdmission'>,
+  assertCaller?: () => void,
+) {
+  const runtime = ports.hostSsh;
+  if (!runtime) throwIpcError('PRECONDITION_FAILED', 'SSH runtime is unavailable');
+  if (!runtime.management) {
+    const lease = ports.sessionControlAdmission?.current();
+    if (!lease) throwIpcError('PRECONDITION_FAILED', 'SSH writer retired');
+    const retired = new AbortController();
+    const unsubscribe = ports.ownerBoundary.onStop(() => retired.abort());
+    retired.signal.addEventListener('abort', unsubscribe, { once: true });
+    const startupCaller = new AsyncLocalStorage<() => void>();
+    const scopedLease = { profile: lease.profile, assertCurrent() {
+      const reply = replyScope.getStore();
+      if (reply?.issued === lease) return reply.assertDelivery();
+      lease.assertCurrent();
+      startupCaller.getStore()?.();
+    } };
+    try {
+      const take = () => runtime.takeOwnership(scopedLease, retired.signal);
+      if (assertCaller) startupCaller.run(assertCaller, take);
+      else take();
+    } catch (error) {
+      retired.abort();
+      throw error;
+    }
+  }
+  return runtime.management!;
+}
+
 export function wireRemoteSsh(ports: RemoteSshServices) {
   return {
     remoteSsh: { getSshRuntime: () => ports.hostSsh },
@@ -53,22 +84,7 @@ export function wireRemoteSsh(ports: RemoteSshServices) {
       const caller = captureMountCaller(ports, ctx);
       const runtime = ports.hostSsh;
       if (!runtime) throwIpcError('PRECONDITION_FAILED', 'SSH runtime is unavailable');
-      if (!runtime.management) {
-        const lease = caller.issued;
-        if (!lease) throwIpcError('PRECONDITION_FAILED', 'SSH writer retired');
-        const retired = new AbortController();
-        const unsubscribe = ports.ownerBoundary.onStop(() => retired.abort());
-        retired.signal.addEventListener('abort', unsubscribe, { once: true });
-        const startupCaller = new AsyncLocalStorage<() => void>();
-        const scopedLease = { profile: lease.profile, assertCurrent() {
-          const reply = replyScope.getStore();
-          if (reply?.issued === lease) return reply.assertDelivery();
-          lease.assertCurrent();
-          startupCaller.getStore()?.();
-        } };
-        try { startupCaller.run(caller.assertCurrent, () => runtime.takeOwnership(scopedLease, retired.signal)); }
-        catch (error) { retired.abort(); throw error; }
-      }
+      ensureHostSshManagement(ports, caller.assertCurrent);
       const request: HostIpcHandlerContext = {
         ...ctx,
         assertCallerAuthorized() {

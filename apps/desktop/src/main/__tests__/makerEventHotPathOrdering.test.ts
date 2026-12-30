@@ -692,6 +692,16 @@ describe('maker:event hot path ordering', () => {
     expect(resetSource).toContain('silentStopAutoResumeGuard.noteSessionReset(sessionId);');
     expect(resetSource).toContain('interruptedTurnAutoResumeGuard.noteSessionReset(sessionId);');
     expect(resetSource).toContain('autoResumeBookkeeping.teardown(sessionId);');
+    expect(resetSource).toContain('usageLimitAutoResume.noteUserAction(sessionId);');
+    expect(resetSource).toContain('networkRecoveryAutoResume.noteUserAction(sessionId);');
+
+    const cancelWaitStart = source.indexOf('MAKER_INVOKE.INPUT_CANCEL_USAGE_LIMIT_WAIT');
+    const cancelWaitEnd = source.indexOf('MAKER_INVOKE.PERSIST_TURN_ERROR_DEFERRED', cancelWaitStart);
+    expect(cancelWaitStart).toBeGreaterThanOrEqual(0);
+    expect(cancelWaitEnd).toBeGreaterThan(cancelWaitStart);
+    const cancelWaitSource = source.slice(cancelWaitStart, cancelWaitEnd);
+    expect(cancelWaitSource).toContain('usageLimitAutoResume.noteUserAction(sid);');
+    expect(cancelWaitSource).not.toContain('usageLimitAutoResume.clear(sid);');
     const stopAllStart = source.indexOf(
       'registerStopSessionBackgroundTasksHandler(createElectronIpcHandlerRegistry(), {',
     );

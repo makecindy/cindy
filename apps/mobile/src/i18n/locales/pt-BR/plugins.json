@@ -197,6 +197,8 @@
   "mailAttaching": "Adicionando anexo…",
   "mailAttachFailed": "Não foi possível adicionar o anexo. Verifique sua conexão e tente novamente.",
   "mailAttachTooLarge": "Cada anexo de e-mail deve ter no máximo 16 MB.",
+  "mailBodyTooLong": "A mensagem excede o limite de tamanho. Encurte o texto antes de enviar.",
+  "mailBodyInvalidCharacter": "A mensagem contém caracteres de controle não compatíveis. Remova-os antes de enviar.",
   "mailRemoveAttachment": "Remover {{name}}",
   "management": {
     "checkResult": "Verificar resultado",

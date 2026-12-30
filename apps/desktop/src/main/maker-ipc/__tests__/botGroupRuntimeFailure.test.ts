@@ -20,6 +20,21 @@ describe('group runtime failure diagnostics', () => {
     }
   });
 
+  it('keeps explicit runtime errors ahead of stop statuses and still redacts and bounds the summary', () => {
+    const failure = { stopReason: 'cancelled', message: 'Failed in /home/private/repo ' + 'x'.repeat(500) };
+    const { summary } = buildBotGroupLocalFailureDiagnostic(failure, 'runtime');
+    expect(summary).toMatch(/^Failed in <path> x+…$/);
+    expect(summary).toHaveLength(400);
+    expect(buildBotGroupLocalFailureDiagnostic({ status: 'failed', code: 'NETWORK_ERROR' }, 'runtime').summary).toBe('NETWORK_ERROR');
+  });
+
+  it('never projects arbitrary status text, reply content or non-runtime statuses into a diagnostic', () => {
+    const failure = { stopReason: 'private value', status: 'completed', raw: { status: 'private' }, result: 'partial reply' };
+    expect(buildBotGroupLocalFailureDiagnostic(failure, 'runtime').summary).toBe('Unknown runtime failure');
+    expect(buildBotGroupLocalFailureDiagnostic({ status: 'max_tokens', raw: { status: 'max_turn_requests' } }, 'runtime').summary).toBe('Unknown runtime failure');
+    expect(buildBotGroupLocalFailureDiagnostic({ status: 'cancelled' }, 'dispatch').summary).toBe('Unknown runtime failure');
+  });
+
   it.each([
     ['NO_MODEL', 'MODEL_UNAVAILABLE'],
     ['[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] private preparation details', 'REMOTE_DEVICE_LIMIT'],
@@ -57,6 +72,14 @@ describe('group runtime failure diagnostics', () => {
     [{ message: 'Authorization: [REDACTED]', errorStatus: 429, usageLimit: true }, 'QUOTA_EXCEEDED'],
     [{ sdkError: 'billing_error' }, 'QUOTA_EXCEEDED'],
     [{ reason: 'provider_quota_limit' }, 'QUOTA_EXCEEDED'],
+    [{ status: 429 }, 'RATE_LIMITED'],
+    [{ status: 429, errorStatus: 401 }, 'AUTH_REQUIRED'],
+    [{ status: 402, message: 'HTTP 429' }, 'QUOTA_EXCEEDED'],
+    [{ status: '429' }, 'RUNTIME_ERROR'],
+    [{ status: Number.NaN, message: 'HTTP 401' }, 'AUTH_REQUIRED'],
+    [{ status: 'failed', message: 'HTTP 401' }, 'AUTH_REQUIRED'],
+    [{ status: 429, code: 'NETWORK_ERROR' }, 'NETWORK_ERROR'],
+    [{ status: 403, reason: 'provider-safety-refusal' }, 'RUNTIME_ERROR'],
     [{ errorStatus: 402 }, 'QUOTA_EXCEEDED'],
     [{ errorStatus: 401 }, 'AUTH_REQUIRED'],
     [{ errorStatus: 403 }, 'AUTH_REQUIRED'],

@@ -38,6 +38,7 @@ export default {
   },
   cases: {
     default: { about: 'Topic replies reach the companion row, the topic button and the topic list; reading one topic clears only that topic', timeout: 60000 },
+    upgrade: { about: 'Old topics do not keep the avatar dot lit after reading the private chat. A new reply lights it until read.' },
     many: { about: 'More than 99 unread replies in one topic', data: { route: '/bots/writer/session/writer-main' } },
     'long-title': { about: 'A long topic title gives way to the unread count and the time', data: { route: '/bots/writer/session/writer-main' } },
     'narrow-sidebar': { about: 'Narrowest sidebar keeps the time and the unread count of the row', data: { sidebarWidth: 180 } },
@@ -55,6 +56,30 @@ export default {
     const order = () => page.locator('[data-topic-session]').evaluateAll(rows => rows.map(node => node.dataset.topicSession));
     const unread = async () => Object.fromEntries(await page.locator('[data-topic-session]').evaluateAll(rows => rows
       .map(node => [node.dataset.topicSession, node.querySelector('[data-topic-unread]')?.textContent ?? '']).filter(([, value]) => value)));
+
+    if (ui.case === 'upgrade') {
+      assert.equal(await count(row(page, 'writer')), '1');
+      await row(page, 'writer').click();
+      await settle(counts, { row: '', button: '' }, 'reading the private chat clears the only unread reply');
+      await page.getByRole('button', { name: await ui.t('bots.title'), exact: true }).hover();
+      await page.getByRole('button', { name: await ui.t('ccAgent.sidebar.viewStyle') }).click();
+      await page.getByRole('menuitem', { name: await ui.t('bots.list.viewIcons') }).click();
+      const avatar = page.locator('[data-sidebar-section="teammates"] button[aria-current="page"]');
+      await avatar.waitFor();
+      const dot = () => avatar.evaluate(node => node.querySelector('[data-teammate-status]')?.dataset.teammateStatus ?? null);
+      assert.equal(await dot(), null);
+      await ui.capture('history');
+      companionHost(page).reply('topic-report', '周报里增加了最新数字。');
+      await settle(dot, 'done', 'a completed reply lights the avatar');
+      await ui.capture('new-reply');
+      await button.click();
+      await topic(page, 'topic-report').waitFor();
+      await settle(unread, { 'topic-report': '1' }, 'only the new reply is unread');
+      await topic(page, 'topic-report').click();
+      await settle(dot, null, 'reading the topic clears the avatar dot');
+      await ui.capture('read');
+      return;
+    }
 
     if (ui.case === 'narrow-sidebar') {
       assert.equal(await count(row(page, 'writer')), '4');
@@ -121,6 +146,7 @@ export default {
     await settle(counts, { row: '1', button: '1' }, 'the reply is read once the window is back');
     await ui.capture('back');
     assert.ok(companionHost(page).readPositions()['thread:topic-ideas'] > 0);
-    assert.equal(companionHost(page).readPositions()['thread:topic-minutes'], undefined);
+    assert.equal(companionHost(page).readPositions()['thread:topic-minutes'], 1);
+    assert.equal(companionHost(page).acknowledgedPositions()['thread:topic-minutes'], undefined);
   },
 };

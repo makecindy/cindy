@@ -14,7 +14,7 @@ const registry = new Map<string, Map<string, Map<number, Registration>>>();
 const windowGenerations = new Map<number, number>();
 interface RetiredBatchState {
   batch: WindowGoneSubscriptionBatch;
-  remaining: Set<string>;
+  cleanupByTopic: Map<string, symbol>;
   handoffs: Map<string, Set<symbol>>;
 }
 
@@ -49,7 +49,7 @@ export function recordSubscribe(
     }
     owners.set(windowId, entry);
     for (const state of retiredBatches.values()) {
-      if (state.batch.deviceId !== deviceId || !state.remaining.has(t)) continue;
+      if (state.batch.deviceId !== deviceId || !state.cleanupByTopic.has(t)) continue;
       let handoffs = state.handoffs.get(t);
       if (!handoffs) {
         handoffs = new Set();
@@ -104,7 +104,7 @@ export function recordWindowGone(windowId: number): WindowGoneSubscriptionBatch[
       const batch = { deviceId, topics: zeroed, generation, token };
       retiredBatches.set(token, {
         batch,
-        remaining: new Set(zeroed),
+        cleanupByTopic: new Map(zeroed.map(topic => [topic, token])),
         handoffs: new Map(),
       });
       out.push(batch);
@@ -133,9 +133,17 @@ export function topicsStillUnsubscribable(batch: WindowGoneSubscriptionBatch): s
   const state = retiredBatches.get(batch.token);
   if (!state) return [];
   const byTopic = registry.get(batch.deviceId);
-  return [...state.remaining].filter((topic) =>
+  return [...state.cleanupByTopic.keys()].filter((topic) =>
     (byTopic?.get(topic)?.size ?? 0) === 0 && (state.handoffs.get(topic)?.size ?? 0) === 0,
   );
+}
+
+export function claimRetiredCleanup(batch: WindowGoneSubscriptionBatch): () => string[] {
+  const state = retiredBatches.get(batch.token);
+  if (!state) return () => [];
+  const cleanup = Symbol();
+  for (const topic of topicsStillUnsubscribable(batch)) state.cleanupByTopic.set(topic, cleanup);
+  return () => topicsStillUnsubscribable(batch).filter(topic => state.cleanupByTopic.get(topic) === cleanup);
 }
 
 export function settleRetiredBatch(
@@ -144,8 +152,8 @@ export function settleRetiredBatch(
 ): void {
   const state = retiredBatches.get(batch.token);
   if (!state) return;
-  for (const topic of topics) state.remaining.delete(topic);
-  if (state.remaining.size === 0) retiredBatches.delete(batch.token);
+  for (const topic of topics) state.cleanupByTopic.delete(topic);
+  if (state.cleanupByTopic.size === 0) retiredBatches.delete(batch.token);
 }
 
 export function settleRetiredCleanup(
@@ -163,12 +171,12 @@ export function settleRetiredCleanup(
       if (!handoffs?.delete(registration)) continue;
       if (handoffs.size === 0) state.handoffs.delete(topic);
       if (succeeded && registry.get(deviceId)?.get(topic)?.get(windowId)?.token === registration) {
-        state.remaining.delete(topic);
+        state.cleanupByTopic.delete(topic);
       } else {
         touched.add(token);
       }
     }
-    if (state.remaining.size === 0) retiredBatches.delete(token);
+    if (state.cleanupByTopic.size === 0) retiredBatches.delete(token);
   }
   return [...touched]
     .map((token) => retiredBatches.get(token)?.batch)
