@@ -624,6 +624,8 @@ import { REGIONAL_PUSH_CHANNELS, WECHAT_AUTHORIZATION_PUSH_CHANNEL } from './im/
 import { createFeishuRegistrationPushDelivery, isDocumentScopedImPushChannel } from './im/feishuRegistrationPushDelivery.js';
 import { createHostWechatAuthorizationDelivery } from './im/hostWechatAuthorization.js';
 import { assertTrustedOfficialActionSender, openHostOfficialProviderAction } from './im/hostOfficialActionOpen.js';
+import { openHostOfficialAuthorization } from './im/hostOfficialAuthorizationOpen.js';
+import { HOOK_AUTHORIZATION_OPEN_CHANNEL } from '../shared/hookControlIpc.js';
 import { regionalClientGate } from './im/regionalClientHandoff.js';
 import { createDesktopRegionalClientCoordinator, isRegionalClientCall } from './im/regionalClientProduction.js';
 import { createRegionalClientKeeper } from './im/regionalClientKeeperCore.js';
@@ -3459,6 +3461,14 @@ function installHostClientMode(): boolean {
       }
       if (channel === 'skillhub:install-progress') {
         skillInstallProgress.forward(payload, ownerStamp);
+        return;
+      }
+      if (channel === HOOK_AUTHORIZATION_OPEN_CHANNEL) {
+        void openHostOfficialAuthorization({
+          payload, ownerStamp,
+          activeOwner: isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
+          openExternal: url => shell.openExternal(url),
+        }).catch(() => console.warn('[bootstrap-electron] official IM authorization page could not open'));
         return;
       }
       if (isHostActiveOwnerPush(channel)) {
