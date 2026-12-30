@@ -41,7 +41,7 @@ async function fixture(context: TestContext, { kind = 'anthropic' as Subscriptio
   const prefix = createHash('sha256').update(ownerId).digest('hex').slice(0, 12);
   const rows = accounts.map(account => ({ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id: `cindy-${prefix}-${randomUUID()}`, ...account }));
   if (list) await updatePool(kind, () => ({ ...defaultPool(), accounts: rows, ...pool }));
-  const state = { held: false, holds: 0, keep: false, running: new Map<string, number>(), log: [] as string[] };
+  const state = { held: false, holds: 0, keep: false, checking: undefined as (() => void) | undefined, running: new Map<string, number>(), log: [] as string[] };
   const known = new Map<string, HostSubscriptionAccountFacts>();
   const requests: HostAccountSignIn[] = [];
   const box = { signIn: async (_request: HostAccountSignIn): Promise<{ identity?: string }> => ({ identity: 'new@example.invalid' }) };
@@ -55,7 +55,7 @@ async function fixture(context: TestContext, { kind = 'anthropic' as Subscriptio
     clearCooling: (_kind, id) => { state.log.push(`cooling:${id}`); },
     captureCheck() {
       const generation = state.holds;
-      return () => { if (state.held || state.holds !== generation) throw new Error('Subscription account owner changed'); };
+      return () => { state.checking?.(); if (state.held || state.holds !== generation) throw new Error('Subscription account owner changed'); };
     },
     signIn: request => { requests.push(request); return box.signIn(request); },
     setConnectionPaused: (id, paused) => { state.log.push(`${paused ? 'pause' : 'resume'}:${id}`); },
@@ -130,6 +130,55 @@ for (const [name, stop, reason] of [
     assert.equal(f.commands.signingIn('anthropic'), false);
   });
 }
+
+for (const action of ['create', 'add'] as const) {
+  const what = action === 'create' ? 'its new connection' : 'its place on the connection';
+  test(`cancelling once ${what} is saved, before the account is listed, takes both back`, async t => {
+    const f = await fixture(t, { accounts: [{}] });
+    const connection = await createSubscriptionProvider('anthropic', f.ids[0]!, 'Work', () => 'aaaaaaaa');
+    const before = f.saved();
+    const placed = () => action === 'create' ? Object.keys(readCreatedSubscriptionProviders()).length > 1
+      : f.requests.length > 0 && accountProviderId('anthropic', f.requests[0]!.accountId) === connection;
+    let cancelled = 0;
+    f.state.checking = () => { if (placed() && !cancelled++) void f.run({ action: 'cancel', loginKey: 'one' }); };
+
+    await assert.rejects(f.run({ action, loginKey: 'one', ...(action === 'add' ? { providerId: connection } : {}) }), { message: 'login_cancelled' });
+
+    assert.ok(cancelled > 0);
+    assert.deepEqual(f.saved(), before);
+  });
+}
+
+test('at whatever moment the person cancels, the answer matches what was saved, and a login that already replaced the old one counts', async t => {
+  const f = await fixture(t, { accounts: [{ lastConfirmedIdentity: 'work@example.invalid' }] });
+  const [id] = f.ids;
+  let signedInAgain = false;
+  f.box.signIn = async () => { signedInAgain = true; return { identity: 'work@example.invalid' }; };
+  const attempt = async (command: object, cancelAt: number, later: boolean) => {
+    let checks = 0;
+    signedInAgain = false;
+    const cancel = () => { void f.run({ action: 'cancel', loginKey: 'one' }); };
+    f.state.checking = () => { if (!signedInAgain || ++checks !== cancelAt) return; if (later) queueMicrotask(cancel); else cancel(); };
+    const shown = await f.run({ ...command, loginKey: 'one' }).catch((error: Error) => { assert.equal(error.message, 'login_cancelled'); });
+    f.state.checking = undefined;
+    return { shown, checks };
+  };
+  const outcomes = new Set<boolean>();
+  const saved = () => [f.accountsNow().length, Object.keys(readCreatedSubscriptionProviders()).length];
+  for (const later of [false, true]) for (let at = 1, checks = at; at <= checks; at++) {
+    const { shown, checks: seen } = await attempt({ action: 'create' }, at, later);
+    assert.deepEqual(saved(), shown ? [2, 1] : [1, 0], `cancelled at check ${at}${later ? ', a moment later' : ''}`);
+    outcomes.add(Boolean(shown));
+    if (shown) { checks = seen; await f.run({ action: 'remove-provider', providerId: shown }); } else checks = at + 1;
+  }
+  assert.equal(outcomes.size, 2, 'both a cancelled and a finished sign-in were seen');
+  for (const later of [false, true]) for (let at = 1, checks = at; at <= checks; at++) {
+    const { shown, checks: seen } = await attempt({ action: 'login', accountId: id }, at, later);
+    assert.equal(shown, 'anthropic', `cancelled at check ${at}${later ? ', a moment later' : ''}`);
+    assert.equal(f.accountsNow()[0]!.reloginIdentity, undefined);
+    checks = seen;
+  }
+});
 
 test('a sign-in still waiting for the person is stopped within a second of the desktop app taking over', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });

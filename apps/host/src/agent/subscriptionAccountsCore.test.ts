@@ -336,6 +336,25 @@ test('a main-account task opened before any account was listed stops while its a
   assert.deepEqual(task.sent, ['listed', 'back']);
 });
 
+for (const kind of ['anthropic', 'openai'] as const) test(`a main-account task opened before any ${kind} account was listed stops once that account is paused or removed`, async t => {
+  const f = await fixture(t, [{ id: 'default', facts: { ...signedIn('main'), models: ['gpt-5.4'] } }, { facts: signedIn('b') }], { listed: false, kind });
+  const task = await f.openClaude({ providerId: kind, model: kind === 'openai' ? 'gpt-5.4' : MODEL });
+  await task.send('before the list');
+  await f.list();
+  await task.send('listed');
+
+  const main = (change: Partial<SubscriptionAccountConfig>) =>
+    updatePool(kind, pool => ({ ...pool, accounts: pool.accounts.map(account => account.id === 'default' ? { ...account, ...change } : account) }));
+  await main({ paused: true });
+  await assert.rejects(task.send('paused'), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+  await main({ paused: false });
+  await task.send('resumed');
+  await updatePool(kind, pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id !== 'default') }));
+  await assert.rejects(task.send('removed'), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+
+  assert.deepEqual(task.sent, ['before the list', 'listed', 'resumed']);
+});
+
 for (const listed of [true, false]) test(`${listed ? 'an extra account' : 'a main account without an account list'} stays in use while a finished reply still waits for work that wakes the task`, async t => {
   const f = await fixture(t, [{ ...(listed ? {} : { id: 'default' }), facts: signedIn('me') }], { listed });
   const [id] = f.ids as [string];
