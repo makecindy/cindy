@@ -259,9 +259,21 @@ export default {
     await ui.capture('model-compaction');
     await ui.capture('model-compaction-closeup', { locator: compaction });
     await compaction.getByRole('button', { name: await ui.t('settings.providers.models.advanced.compaction.restoreAria'), exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('[data-model-compaction] span.tabular-nums')?.textContent?.trim() === '90%');
+    const nativeValue = await ui.t('settings.providers.models.advanced.compaction.nativeValue');
+    await page.waitForFunction((text) => document.querySelector('[data-model-compaction] span.tabular-nums')?.textContent?.trim() === text, nativeValue);
     await compaction.scrollIntoViewIfNeeded();
     await ui.capture('default-compaction');
     await ui.capture('default-compaction-closeup', { locator: compaction });
+    const grip = await thumb.boundingBox();
+    const track = await compaction.locator('.cindy-slider').boundingBox();
+    const y = grip.y + grip.height / 2;
+    await page.mouse.move(grip.x + grip.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(track.x + track.width / 2, y, { steps: 4 });
+    await page.mouse.move(track.x + (track.width * 40) / 45, y, { steps: 4 });
+    await page.mouse.up();
+    await compaction.getByText(await ui.t('settings.defaults.customizedBadge'), { exact: true }).waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-model-compaction] span.tabular-nums')?.textContent?.trim() === '90%');
+    await ui.capture('returned-compaction-closeup', { locator: compaction });
   },
 };

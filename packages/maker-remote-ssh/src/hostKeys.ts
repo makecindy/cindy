@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fsSync, { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { loadSsh2 } from './loadSsh2.js';
 
 export interface HostKeyStore {
   readonly filePath?: string;
@@ -12,6 +13,24 @@ export interface HostKeyStore {
 export function hostKeyFingerprint(hostKey: Buffer): string {
   const b64 = createHash('sha256').update(hostKey).digest('base64').replace(/=+$/, '');
   return `SHA256:${b64}`;
+}
+
+export async function probePinnedSshHost(host: string, port: number, fingerprint: string): Promise<boolean> {
+  const { Client } = await loadSsh2();
+  return new Promise<boolean>((resolve) => {
+    const client = new Client();
+    const finish = (matched: boolean) => {
+      client.destroy();
+      resolve(matched);
+    };
+    client.once('handshake', () => finish(true));
+    client.on('error', () => finish(false));
+    client.once('close', () => resolve(false));
+    client.connect({
+      host, port, username: 'probe', authHandler: [], readyTimeout: 1_500,
+      hostVerifier: (key: Buffer) => hostKeyFingerprint(key) === fingerprint,
+    });
+  });
 }
 
 export function hostKeyId(hostname: string, port: number, hostKeyAlias?: string): string {

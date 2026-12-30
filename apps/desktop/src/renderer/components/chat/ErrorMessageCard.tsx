@@ -48,6 +48,7 @@ import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { chatRemoteErrorGuidanceKey, hasAutoReviewRecoveryActions } from '../../lib/autoReviewUnavailableGuidance';
 import { decodeRemoteErrorMessage, remoteErrorI18nKey } from '../../lib/makerChatStore';
 import { errorReasonI18nKey, localizeReconnectStall, localizeSafetyRefusal, requiresDifferentModel } from './errorReasonI18n';
+import { localizePiContextWindowBudget } from './ErrorBanner';
 import { getToolLoopFailureDetails, getToolLoopI18nKey } from './toolLoopI18n';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 
@@ -146,7 +147,7 @@ export function ErrorMessageCard({
       : toolLoopI18nKey && toolLoop
         ? t(toolLoopI18nKey, { count: toolLoop.count })
         : i18nKey
-          ? t(i18nKey)
+          ? localizePiContextWindowBudget(t, reason, decoded) ?? t(i18nKey)
           : undefined;
   const pluginManagedSignIn = usePluginManagedSignIn(
     canOpenPluginSettings && kind === 'reply-error'

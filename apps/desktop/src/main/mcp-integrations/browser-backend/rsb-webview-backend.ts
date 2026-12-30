@@ -359,7 +359,7 @@ export class RsbWebviewBackend implements BrowserBackend {
         const resolved = await this.resolveTabForDirectAction(request, targetId);
         if (!resolved.ok) return resolved.result;
         const scope = JSON.stringify([this.resolveSessionId(request) ?? '', request.profile ?? '', targetId]);
-        return this.withControlledTabPin(request, targetId, async (_retainTabPin, isControlActive) => {
+        return this.withControlledTabPin(request, targetId, resolved.wc, async (_retainTabPin, isControlActive) => {
           if (command.method !== 'Cindy.begin') {
             this.pendingRecipeControlActive = isControlActive;
             let callPromise: Promise<unknown>;
@@ -864,7 +864,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
     const resolved = await this.resolveTabForDirectAction(req, tabId);
     if (!resolved.ok) return resolved.result;
-    return this.withControlledTabPin(req, tabId, async () => {
+    return this.withControlledTabPin(req, tabId, resolved.wc, async () => {
       this.automation.forgetTab(tabId);
       this.opts.registry.clearAutomationCursor?.(tabId);
       await this.tryObservePageSignals(resolved.wc, tabId);
@@ -884,7 +884,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     if (!tabId) return actionFailed(req.action, 'targetId required');
     const resolved = await this.resolveTabForDirectAction(req, tabId);
     if (!resolved.ok) return resolved.result;
-    return this.withControlledTabPin(req, tabId, async () => {
+    return this.withControlledTabPin(req, tabId, resolved.wc, async () => {
       await this.tryObservePageSignals(resolved.wc, tabId);
       const dialog = this.dialogs.pending(resolved.wc);
       if (dialog) {
@@ -916,7 +916,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       typeof req.timeoutMs === 'number' && Number.isFinite(req.timeoutMs) && req.timeoutMs > 0
         ? req.timeoutMs
         : (this.opts.captureTimeoutMs ?? DEFAULT_CAPTURE_PAGE_TIMEOUT_MS);
-    return this.withControlledTabPin(req, tabId, async () => {
+    return this.withControlledTabPin(req, tabId, resolved.wc, async () => {
       const image = await runWebContentsOpWithGuard(
         resolved.wc,
         () => resolved.wc.capturePage(),
@@ -947,7 +947,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       typeof req.timeoutMs === 'number' && Number.isFinite(req.timeoutMs) && req.timeoutMs > 0
         ? req.timeoutMs
         : (this.opts.pdfTimeoutMs ?? DEFAULT_PRINT_TO_PDF_TIMEOUT_MS);
-    return this.withControlledTabPin(req, tabId, async () => {
+    return this.withControlledTabPin(req, tabId, resolved.wc, async () => {
       const pdf = await runWebContentsOpWithGuard(
         resolved.wc,
         () => resolved.wc.printToPDF({}),
@@ -1021,7 +1021,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       this.automation.assertResource(tabId, inner.url);
       const sessionId = this.resolveSessionId(requestWithInnerTarget);
       if (!sessionId) return actionFailed(req.action, 'no active RSB session');
-      return this.withControlledTabPin(req, tabId, async () => {
+      return this.withControlledTabPin(req, tabId, wc, async () => {
         await this.tryObservePageSignals(wc, tabId);
         const captured = await this.artifacts!.capture(
           wc,
@@ -1047,7 +1047,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       if (typeof inner.fn !== 'string' || inner.fn === '') {
         return actionFailed(req.action, 'evaluate.fn (JS expression source) required');
       }
-      return this.withControlledTabPin(req, tabId, async () => {
+      return this.withControlledTabPin(req, tabId, wc, async () => {
         await this.tryObservePageSignals(wc, tabId);
         let captured: { value: unknown; downloads: BrowserArtifact[] };
         try {
@@ -1077,7 +1077,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       });
     }
 
-    return this.withControlledTabPin(req, tabId, async (retainTabPin, isControlActive, retainControl) => {
+    return this.withControlledTabPin(req, tabId, wc, async (retainTabPin, isControlActive, retainControl) => {
       await this.tryObserveNetwork(wc, tabId);
       const opening = await this.tryWatchPageDialog(wc, tabId);
       const pendingDialog = opening ? this.dialogs.pending(wc) : undefined;
@@ -1209,7 +1209,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     if (!tabId) return actionFailed(req.action, 'targetId required');
     const resolved = await this.resolveTabForDirectAction(req, tabId);
     if (!resolved.ok) return resolved.result;
-    return this.withTabPin(tabId, async () => {
+    return this.withTabPin(tabId, resolved.wc, async () => {
       const buffer = ensureConsoleBuffer(resolved.wc, this.opts.logger);
       const messages = buffer.drain();
       return actionOk(req.action, { tabId, messages });
@@ -1223,7 +1223,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     if (!tabId) return actionFailed(req.action, 'targetId required');
     const resolved = await this.resolveTabForDirectAction(req, tabId);
     if (!resolved.ok) return resolved.result;
-    return this.withControlledTabPin(req, tabId, async () => {
+    return this.withControlledTabPin(req, tabId, resolved.wc, async () => {
       const roots = [
         ...(this.opts.artifactRoot
           ? [artifactSessionRoot(this.opts.artifactRoot(), sessionId)]
@@ -1247,7 +1247,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     if (!tabId) return actionFailed(req.action, 'targetId required');
     const resolved = await this.resolveTabForDirectAction(req, tabId);
     if (!resolved.ok) return resolved.result;
-    return this.withControlledTabPin(req, tabId, async () => {
+    return this.withControlledTabPin(req, tabId, resolved.wc, async () => {
       let dialog;
       try {
         dialog = await this.dialogs.respond(resolved.wc, {
@@ -1320,7 +1320,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     if (!tabId) return actionFailed(req.action, 'targetId required');
     const resolved = await this.resolveTabForDirectAction(req, tabId);
     if (!resolved.ok) return resolved.result;
-    return this.withTabPin(tabId, async () => {
+    return this.withTabPin(tabId, resolved.wc, async () => {
       await this.network.observe(resolved.wc);
       const requests = this.network.readRequests(resolved.wc, {
         filter: typeof req.filter === 'string' ? req.filter : undefined,
@@ -1338,7 +1338,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
     const resolved = await this.resolveTabForDirectAction(req, tabId);
     if (!resolved.ok) return resolved.result;
-    return this.withTabPin(tabId, async () => {
+    return this.withTabPin(tabId, resolved.wc, async () => {
       const response = await this.network.readResponseBody(resolved.wc, {
         url: req.url!,
         maxChars: req.maxChars,
@@ -1537,6 +1537,7 @@ export class RsbWebviewBackend implements BrowserBackend {
   private async withControlledTabPin<T>(
     req: BackendRequest,
     tabId: string,
+    wc: WebContents,
     body: (
       retainTabPin: () => (() => void),
       isControlActive: () => boolean,
@@ -1546,16 +1547,17 @@ export class RsbWebviewBackend implements BrowserBackend {
     const control = this.claimTabControl(this.resolveSessionId(req), tabId, true, req);
     let controlRetained = false;
     try {
-      return await this.withTabPin(tabId, (retainTabPin) =>
-        body(
+      return await this.withTabPin(tabId, wc, (retainTabPin) => {
+        if (!control.isActive()) throw new Error('embedded browser control was released before the action started');
+        return body(
           retainTabPin,
           control.isActive,
           () => {
             controlRetained = true;
             return control.release;
           },
-        ),
-      );
+        );
+      });
     } finally {
       if (!controlRetained) control.release();
     }
@@ -1738,6 +1740,7 @@ export class RsbWebviewBackend implements BrowserBackend {
 
   private async withTabPin<T>(
     tabId: string,
+    wc: WebContents,
     body: (retainTabPin: () => (() => void)) => Promise<T>,
   ): Promise<T> {
     this.assertActive();
@@ -1745,6 +1748,20 @@ export class RsbWebviewBackend implements BrowserBackend {
     let retained = false;
     try {
       this.assertActive();
+      const owner = wc.hostWebContents;
+      if (owner) {
+        const ready = await dispatchTabOp(
+          { op: 'confirm-pin', tabId, webContentsId: wc.id },
+          this.opts.bridge,
+          () => this.assertActive(),
+          { ensureHost: false, targetWebContents: owner },
+        );
+        this.assertActive();
+        if (!ready.ok) throw new Error(ready.error);
+        if (this.opts.registry.getWebContentsByTabId(tabId) !== wc || !this.opts.registry.isPinned(tabId)) {
+          throw new Error('browser guest changed before the action started');
+        }
+      }
       const result = await body(() => {
         retained = true;
         return releasePin;

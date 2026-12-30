@@ -110,6 +110,55 @@ afterEach(() => {
   dispatchTabOpSpy.mockReset();
 });
 
+describe('RsbWebviewBackend waits for a pinned guest to resume', () => {
+  it.each(['confirmed', 'timed out', 'replaced', 'released'] as const)(
+    'starts navigation only after a live guest is confirmed (%s)',
+    async (outcome) => {
+      const owner = fakeWc();
+      const guest = Object.assign(fakeWc(), { id: 42, hostWebContents: owner });
+      const guests = new Map<string, WebContents>([['t1', guest]]);
+      const registry = fakeRegistry([{ sessionId: 's1', tabId: 't1', webContentsId: 42 }], guests);
+      const confirmation = Promise.withResolvers<RsbBrowserBridgeTabOpResult>();
+      const requestSent = Promise.withResolvers<void>();
+      dispatchTabOpSpy.mockImplementationOnce(() => {
+        requestSent.resolve();
+        return confirmation.promise;
+      });
+      const log = logger();
+      const backend = new RsbWebviewBackend({
+        registry,
+        getActiveSessionId: () => 's1',
+        bridge: { getHostWebContents: () => null, logger: log },
+        logger: log,
+      });
+      try {
+        const call = backend.call({ action: 'navigate', targetId: 't1', url: 'https://example.com/game' });
+        await requestSent.promise;
+        expect(dispatchTabOpSpy).toHaveBeenCalledWith(
+          { op: 'confirm-pin', tabId: 't1', webContentsId: 42 },
+          expect.anything(),
+          expect.any(Function),
+          { ensureHost: false, targetWebContents: owner },
+        );
+        expect(registry.isPinned('t1')).toBe(true);
+        expect(guest.loadURLMock).not.toHaveBeenCalled();
+
+        if (outcome === 'replaced') guests.set('t1', fakeWc());
+        if (outcome === 'released') backend.clearSessionMarks('s1');
+        if (outcome === 'timed out') confirmation.reject(new Error('pin confirmation timed out'));
+        else confirmation.resolve({ reqId: 'confirm-1', ok: true });
+
+        const shouldNavigate = outcome === 'confirmed';
+        await expect(call).resolves.toMatchObject({ ok: shouldNavigate });
+        expect(guest.loadURLMock).toHaveBeenCalledTimes(shouldNavigate ? 1 : 0);
+        expect(registry.isPinned('t1')).toBe(false);
+      } finally {
+        await backend.dispose();
+      }
+    },
+  );
+});
+
 describe('RsbWebviewBackend — bundled recipe sessions', () => {
   it('preserves existing CDP input transport and binds native key events to the guest', async () => {
     const wc = fakeWc();
