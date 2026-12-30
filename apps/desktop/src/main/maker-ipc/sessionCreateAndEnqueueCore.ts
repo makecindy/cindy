@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import type {
   CreateSessionAndEnqueueModelRoute,
@@ -511,13 +512,16 @@ async function resolveWorktreePlan(
   };
 }
 
-function readBoundWorktreePath(
+function readBoundSessionWorkDir(
   existing: SessionCreateAndEnqueueExistingRow | null | undefined,
 ): string | undefined {
   const boundWorktreePath = asNonEmptyString(existing?.worktreePath);
-  if (!boundWorktreePath) return undefined;
-  return workingDirEquals(asNonEmptyString(existing?.workingDir), boundWorktreePath)
-    ? boundWorktreePath
+  const storedWorkingDir = asNonEmptyString(existing?.workingDir);
+  if (!boundWorktreePath || !storedWorkingDir) return undefined;
+  if (workingDirEquals(storedWorkingDir, boundWorktreePath)) return storedWorkingDir;
+  const boundRelative = path.relative(path.resolve(boundWorktreePath), path.resolve(storedWorkingDir));
+  return boundRelative !== '..' && !boundRelative.startsWith(`..${path.sep}`) && !path.isAbsolute(boundRelative)
+    ? storedWorkingDir
     : undefined;
 }
 
@@ -587,9 +591,9 @@ export async function runSessionCreateAndEnqueue(
       let existingWorktreeFallbackToBaseDir = false;
 
       if (existingRequest.worktree) {
-        const boundWorktreePath = readBoundWorktreePath(existing);
-        if (boundWorktreePath) {
-          existingWorkDir = boundWorktreePath;
+        const boundWorkDir = readBoundSessionWorkDir(existing);
+        if (boundWorkDir) {
+          existingWorkDir = boundWorkDir;
         } else {
           const firstMessageClientId = asNonEmptyString(existingRequest.firstMessage.clientId);
           const alreadyAccepted =
@@ -645,7 +649,7 @@ export async function runSessionCreateAndEnqueue(
                     session: refreshed,
                   };
                 }
-                const refreshedBound = readBoundWorktreePath(refreshed);
+                const refreshedBound = readBoundSessionWorkDir(refreshed);
                 if (refreshedBound) {
                   existingWorkDir = refreshedBound;
                   existingProjectDir = asNonEmptyString(refreshed.projectDir) ?? existingProjectDir;
@@ -676,9 +680,9 @@ export async function runSessionCreateAndEnqueue(
             existingSession = latestExisting;
             existingWorkDir = asNonEmptyString(latestExisting.workingDir) ?? existingWorkDir;
             existingProjectDir = asNonEmptyString(latestExisting.projectDir) ?? existingProjectDir;
-            const latestBoundWorktreePath = readBoundWorktreePath(latestExisting);
-            if (latestBoundWorktreePath) {
-              existingWorkDir = latestBoundWorktreePath;
+            const latestBoundWorkDir = readBoundSessionWorkDir(latestExisting);
+            if (latestBoundWorkDir) {
+              existingWorkDir = latestBoundWorkDir;
             } else if (!alreadyAccepted) {
               if (
                 existingRequest.remoteHostId ||
@@ -737,7 +741,7 @@ export async function runSessionCreateAndEnqueue(
                   existingSession = postPlanExisting;
                   existingWorkDir = asNonEmptyString(postPlanExisting.workingDir) ?? existingWorkDir;
                   existingProjectDir = asNonEmptyString(postPlanExisting.projectDir) ?? existingProjectDir;
-                  const postPlanBound = readBoundWorktreePath(postPlanExisting);
+                  const postPlanBound = readBoundSessionWorkDir(postPlanExisting);
                   if (postPlanBound) {
                     existingWorkDir = postPlanBound;
                   } else if (!postPlanAccepted && !ports.hasLiveSessionInput?.(sessionId)) {
