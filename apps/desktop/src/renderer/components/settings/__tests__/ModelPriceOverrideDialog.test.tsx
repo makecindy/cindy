@@ -429,6 +429,199 @@ describe('ModelPriceOverrideDialog', () => {
     }));
   });
 
+  const priceQuote = (input: number, output: number, view = priceView('model-a')): ModelPriceOverrideView => ({
+    ...view,
+    effective: { ...view.effective!, inputPerMtok: input, outputPerMtok: output },
+  });
+  const pendingQuote = () => {
+    let resolve!: (view: ModelPriceOverrideView) => void;
+    const promise = new Promise<ModelPriceOverrideView>(done => { resolve = done; });
+    return { promise, finish: (view: ModelPriceOverrideView) => act(async () => { resolve(view); }) };
+  };
+  const priceEditor = (initialRow = row('model-a')) => {
+    const props = { provider, open: true, onOpenChange: vi.fn(), presentation: 'inline' as const };
+    const result = render(<ModelPriceOverrideDialog {...props} row={initialRow} />);
+    return Object.assign(result, {
+      refresh(nextRow = row('model-a')) {
+        result.rerender(<ModelPriceOverrideDialog {...props} row={nextRow} />);
+      },
+    });
+  };
+  const changePrice = (input: HTMLInputElement, value: string) => fireEvent.change(input, { target: { value } });
+  const resetPrice = (result: ReturnType<typeof render>) =>
+    result.getByRole('button', { name: 'settings.providers.models.priceOverride.resetShort' });
+
+  it.each([true, false])('uses the latest prices on same-target refresh, retaining only edited fields (%s)', async (edit) => {
+    getModelPriceOverride.mockResolvedValueOnce(priceQuote(2, 4)).mockResolvedValueOnce(priceQuote(3, 8));
+    setModelPriceOverride.mockResolvedValueOnce(priceQuote(7, 8));
+    const result = priceEditor();
+    const input = priceInput(result);
+    await waitFor(() => expect(input.value).toBe('2'));
+    input.focus();
+    if (edit) changePrice(input, '7');
+    result.refresh();
+    await waitFor(() => expect(priceInput(result, 'output').value).toBe('8'));
+    expect(getModelPriceOverride).toHaveBeenCalledTimes(2);
+    expect(input.value).toBe(edit ? '7' : '3');
+    expect(document.activeElement).toBe(input);
+    expect(setModelPriceOverride).not.toHaveBeenCalled();
+    await act(async () => input.blur());
+    if (edit) {
+      expect(setModelPriceOverride).toHaveBeenCalledExactlyOnceWith(priceView('model-a').target,
+        expect.objectContaining({ inputPerMtok: 7, outputPerMtok: 8 }));
+    } else {
+      expect(setModelPriceOverride).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['before', 'after'])('keeps a successful save when a stale refresh resolves %s it', async order => {
+    const read = pendingQuote();
+    const save = pendingQuote();
+    getModelPriceOverride.mockResolvedValueOnce(priceQuote(2, 4)).mockReturnValueOnce(read.promise);
+    setModelPriceOverride.mockReturnValueOnce(save.promise);
+    const result = priceEditor();
+    const input = priceInput(result);
+    await waitFor(() => expect(input.value).toBe('2'));
+    changePrice(input, '7');
+    fireEvent.blur(input);
+    expect(setModelPriceOverride).toHaveBeenCalledOnce();
+    result.refresh();
+    await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledTimes(2));
+    if (order === 'before') await read.finish(priceQuote(2, 4));
+    await save.finish(priceQuote(7, 4));
+    if (order === 'after') await read.finish(priceQuote(2, 4));
+    expect(input.value).toBe('7');
+    expect(input.readOnly).toBe(false);
+    expect(setModelPriceOverride).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the result of a reset when a refresh started during reset resolves later', async () => {
+    const read = pendingQuote();
+    const reset = pendingQuote();
+    const original = priceQuote(2, 4, priceView('model-a', 'codex', true));
+    getModelPriceOverride.mockResolvedValueOnce(original).mockReturnValueOnce(read.promise);
+    resetModelPriceOverride.mockReturnValueOnce(reset.promise);
+    const result = priceEditor();
+    const input = priceInput(result);
+    await waitFor(() => expect(input.value).toBe('2'));
+    fireEvent.click(resetPrice(result));
+    expect(resetModelPriceOverride).toHaveBeenCalledOnce();
+    result.refresh();
+    await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledTimes(2));
+    await reset.finish(priceQuote(1, 4));
+    await read.finish(original);
+    expect(input.value).toBe('1');
+    expect(setModelPriceOverride).not.toHaveBeenCalled();
+  });
+
+  it.each(['allowed currencies', 'quote currency', 'time-of-use schedule'] as const)(
+    'discards the old price draft on a change to %s',
+    async changed => {
+      const initial: ModelPriceOverrideView = {
+        ...priceQuote(2, 4),
+        allowedCurrencies: ['USD', 'CNY'],
+        ...(changed === 'time-of-use schedule' ? { timeOfUseSchedule: 'deepseek-official' } : {}),
+      };
+      const refreshed: ModelPriceOverrideView = {
+        ...priceQuote(3, 8, initial),
+        ...(changed === 'allowed currencies' ? { allowedCurrencies: ['CNY'] } : {}),
+        ...(changed === 'quote currency' ? { effective: { ...initial.effective!, currency: 'CNY', inputPerMtok: 3, outputPerMtok: 8 } } : {}),
+        ...(changed === 'time-of-use schedule' ? { timeOfUseSchedule: undefined } : {}),
+      };
+      getModelPriceOverride.mockResolvedValueOnce(initial).mockResolvedValueOnce(refreshed);
+      const result = priceEditor();
+      const input = priceInput(result);
+      await waitFor(() => expect(input.value).toBe('2'));
+      if (changed === 'time-of-use schedule') {
+        setModelPriceOverride.mockResolvedValueOnce({
+          ...initial,
+          effective: { ...initial.effective!, timeOfUse: {
+            schedule: 'deepseek-official', offPeak: { inputPerMtok: 1, outputPerMtok: 2 },
+          } },
+        });
+        fireEvent.click(result.getByRole('switch', { name: 'settings.providers.models.priceOverride.timeOfUse' }));
+        const offPeakInput = (await result.findByLabelText(
+          'settings.providers.models.priceOverride.offPeakRates · settings.providers.models.priceOverride.input',
+        )) as HTMLInputElement;
+        await waitFor(() => expect(offPeakInput.readOnly).toBe(false));
+        changePrice(offPeakInput, '9');
+        const peakInput = result.getByLabelText(
+          'settings.providers.models.priceOverride.peakRates · settings.providers.models.priceOverride.input',
+        ) as HTMLInputElement;
+        changePrice(peakInput, '7');
+        setModelPriceOverride.mockClear();
+      } else {
+        changePrice(input, '7');
+      }
+      result.refresh();
+      await waitFor(() => expect(priceInput(result, 'output').value).toBe('8'));
+      expect(priceInput(result).value).toBe('3');
+      expect(result.queryByRole('switch', { name: 'settings.providers.models.priceOverride.timeOfUse' })).toBeNull();
+      expect(result.queryByLabelText(
+        'settings.providers.models.priceOverride.offPeakRates · settings.providers.models.priceOverride.input',
+      )).toBeNull();
+      fireEvent.blur(priceInput(result));
+      expect(setModelPriceOverride).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['reset', 'invalid input', 'reverted input'] as const)('does not revive the discarded price after %s', async reason => {
+    const stored = reason === 'reset';
+    getModelPriceOverride.mockResolvedValueOnce(priceQuote(2, 4, priceView('model-a', 'codex', stored)))
+      .mockResolvedValueOnce(priceQuote(3, 8));
+    resetModelPriceOverride.mockResolvedValueOnce(priceQuote(1, 4));
+    const result = priceEditor();
+    const input = priceInput(result);
+    await waitFor(() => expect(input.value).toBe('2'));
+    changePrice(input, '7');
+    if (reason === 'reset') {
+      fireEvent.click(resetPrice(result));
+      await waitFor(() => expect(input.value).toBe('1'));
+    } else if (reason === 'invalid input') {
+      changePrice(input, 'invalid');
+      fireEvent.blur(input);
+      expect(input.value).toBe('2');
+    } else {
+      changePrice(input, '2');
+    }
+    result.refresh();
+    await waitFor(() => expect(priceInput(result, 'output').value).toBe('8'));
+    expect(input.value).toBe('3');
+    fireEvent.blur(input);
+    expect(setModelPriceOverride).not.toHaveBeenCalled();
+  });
+
+  it.each(['read', 'save'] as const)('ignores a late %s after the same model switches engines and returns', async operation => {
+    const old = pendingQuote();
+    const originalRow = row('model-a');
+    const claudeRow: UnionModelRow = {
+      ...originalRow, avail: ['claude-code'], byAgent: { 'claude-code': originalRow.byAgent.codex },
+    };
+    if (operation === 'read') {
+      getModelPriceOverride.mockReturnValueOnce(old.promise);
+    } else {
+      getModelPriceOverride.mockResolvedValueOnce(priceQuote(2, 4));
+      setModelPriceOverride.mockReturnValueOnce(old.promise);
+    }
+    getModelPriceOverride.mockResolvedValueOnce(priceQuote(5, 10, priceView('model-a', 'claude-code')))
+      .mockResolvedValueOnce(priceQuote(6, 12));
+    const result = priceEditor(originalRow);
+    if (operation === 'save') {
+      await waitFor(() => expect(priceInput(result).value).toBe('2'));
+      changePrice(priceInput(result), '7');
+      fireEvent.blur(priceInput(result));
+      expect(setModelPriceOverride).toHaveBeenCalledOnce();
+    }
+    result.refresh(claudeRow);
+    await waitFor(() => expect(priceInput(result).value).toBe('5'));
+    result.refresh(originalRow);
+    await waitFor(() => expect(priceInput(result).value).toBe('6'));
+    expect(getModelPriceOverride.mock.calls.map(([target]) => target.agent)).toEqual(['codex', 'claude-code', 'codex']);
+    await old.finish(priceQuote(7, 4));
+    expect(priceInput(result).value).toBe('6');
+    expect(priceInput(result, 'output').value).toBe('12');
+  });
+
   it.each(['', '-1', 'Infinity'])('restores invalid inline input %j without saving', async (value) => {
     const result = await renderInline();
     fireEvent.change(priceInput(result), { target: { value } });

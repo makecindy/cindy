@@ -168,8 +168,10 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     }
   };
   const pendingRef = useRef(false);
+  const writeRevisionRef = useRef(0);
   const currencyOpenRef = useRef(false);
   const setPending = (pending: boolean) => {
+    if (pending) writeRevisionRef.current += 1;
     pendingRef.current = pending;
     setSaving(pending);
     onPendingChange?.(pending);
@@ -180,9 +182,10 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
   const maker = () => sourceRef.current?.maker ?? window.electronAPI.maker;
 
   const model = row.byAgent[agent];
+  const modelId = model?.id;
   const target = useMemo(
-    () => (model ? { providerId: provider.id, agent, modelId: model.id } : null),
-    [agent, model, provider.id],
+    () => (open && modelId ? { providerId: provider.id, agent, modelId } : null),
+    [agent, modelId, open, provider.id],
   );
 
   const primaryInputRef = useRef<HTMLInputElement | null>(null);
@@ -195,7 +198,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
   useEffect(() => {
     mutationEpochRef.current += 1;
     if (inline) setPending(false);
-  }, [open, target]);
+  }, [open, target, inline ? null : model]);
   useEffect(
     () => () => {
       mutationEpochRef.current += 1;
@@ -212,17 +215,28 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
   useEffect(() => {
     if (!open || !target) return;
     let cancelled = false;
-    setLoading(true);
+    const previous = inline && loadedQuote?.target === target ? loadedQuote.view : null;
+    const writeRevision = pendingRef.current ? null : writeRevisionRef.current;
+    const stale = () => cancelled || (inline && writeRevision !== writeRevisionRef.current);
+    if (!previous) setLoading(true);
     if (!inline) setLoadedQuote(null);
     void maker()
       .getModelPriceOverride(target)
       .then((next) => {
-        if (cancelled) return;
+        if (stale()) return;
         setLoadedQuote({ target, view: next });
-        setForm(formFromView(next));
+        setForm(current => {
+          const fresh = formFromView(next);
+          if (!previous || previous.timeOfUseSchedule !== next.timeOfUseSchedule ||
+              JSON.stringify(previous.allowedCurrencies?.toSorted()) !== JSON.stringify(next.allowedCurrencies?.toSorted())) return fresh;
+          const baseline = formFromView(previous);
+          if (fresh.currency !== baseline.currency || fresh.currency !== current.currency) return fresh;
+          return Object.assign(fresh, Object.fromEntries(Object.entries(current)
+            .filter(([field, value]) => value !== baseline[field as keyof FormState])));
+        });
       })
       .catch(() => {
-        if (cancelled) return;
+        if (stale()) return;
         setLoadedQuote(null);
         toast.error(t('settings.providers.models.priceOverride.loadFailed'));
       })
@@ -232,7 +246,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     return () => {
       cancelled = true;
     };
-  }, [open, target, t, inline]);
+  }, [open, target, model, t, inline]);
 
   const save = async (overrideForm?: FormState) => {
     const activeForm = overrideForm ?? form;
