@@ -12,7 +12,7 @@ import { stripResponsesOnlyEncryptedMarker } from './upstream/adapters/responses
 import { normalizeOpenCodeGoAdditionalTools } from './upstream/adapters/opencode-go-additional-tools';
 import { normalizeUnsupportedCodexWebSearch } from './providers/mimo';
 
-export function normalizeResponsesEndpointRequest(body: unknown, route: CompatibilityRoute): unknown {
+function normalizeResponsesEndpointRequest(body: unknown, route: CompatibilityRoute): unknown {
   if (!isPlainObject(body) || route.protocol !== 'openai-responses') return body;
   let next = normalizeUnsupportedCodexWebSearch(body, route);
   if (route.harness === 'codex') next = normalizeAgnesResponsesSearch(next, route.upstreamBase);
@@ -37,7 +37,7 @@ export function normalizeResponsesEndpointRequest(body: unknown, route: Compatib
   return next;
 }
 
-export function normalizeProviderRequest(body: unknown, route: CompatibilityRoute, options: { reasoningEffortAlreadyMapped?: boolean } = {}): unknown {
+export function normalizeProviderRequest(body: unknown, route: CompatibilityRoute, options: { reasoningEffortAlreadyMapped?: boolean; omitStatelessResponsesContinuation?: boolean } = {}): unknown {
   if (!isPlainObject(body)) return body;
   const profile = resolveProviderCompatibilityProfile(route);
   let next = normalizeUnsupportedCodexWebSearch(body, route);
@@ -83,7 +83,7 @@ export function normalizeProviderRequest(body: unknown, route: CompatibilityRout
         }
         if (JSON.stringify(reasoning) !== JSON.stringify(next.reasoning)) set('reasoning', Object.keys(reasoning).length ? reasoning : undefined);
       }
-      if (profile.statelessResponses === true) {
+      if (profile.statelessResponses === true && options.omitStatelessResponsesContinuation !== true) {
         set('store', false);
         if (typeof next.previous_response_id === 'string') throw new Error('stateless provider requires expanded Responses continuation history');
       }

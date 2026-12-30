@@ -37,7 +37,7 @@ import {
 } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, lunaChatToolPayload, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
-import { compactOversizedCodexExec, deduplicateResponsesToolDeclarations, normalizeProviderRequest, normalizeResponsesEndpointRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
+import { compactOversizedCodexExec, deduplicateResponsesToolDeclarations, normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
 import { createCodexResponsesCompatibilityAdapter, hasResponsesToolAudio, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools, replaceResponsesToolResultImagesWithNotice } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
 import {
@@ -5077,16 +5077,16 @@ async function createCodexProxyHandle(
               if (isPlainObject(transformed)) frameBody = transformed;
             }
           }
-          const endpointNormalized = cancelFrame || !isPlainObject(frameBody)
+          const providerNormalized = cancelFrame || !isPlainObject(frameBody)
             ? frameBody
-            : normalizeResponsesEndpointRequest(frameBody, {
+            : normalizeProviderRequest(frameBody, {
                 harness: 'codex', protocol: 'openai-responses',
                 upstreamBase: bound.routing.upstream,
                 model: String(frameBody.model ?? ''),
-              });
-          const reconciled = isPlainObject(endpointNormalized)
-            ? createCustomProviderReasoningTransform([bound.route])(endpointNormalized, routeCtx) ?? endpointNormalized
-            : endpointNormalized;
+              }, { omitStatelessResponsesContinuation: true });
+          const reconciled = isPlainObject(providerNormalized)
+            ? createCustomProviderReasoningTransform([bound.route])(providerNormalized, routeCtx) ?? providerNormalized
+            : providerNormalized;
           next = isPlainObject(reconciled)
             ? normalizeResponsesToolItemIds(reconciled) ?? reconciled
             : reconciled;
