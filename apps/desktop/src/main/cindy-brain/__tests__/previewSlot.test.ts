@@ -86,12 +86,13 @@ describe('previewSlot · 落点会话与广播', () => {
   it('forwards opt-in reuse, slot and reload through the authorized preview push and validates shape', () => {
     const { slot, pushes } = makeSlot();
     const url = 'https://a.example.dev/build/1';
-    expect(slot.handleRequest('preview-ghost', { url, reuseExisting: true, slot: 'studio', reload: true })).toEqual({ ok: true });
-    expect(pushes[0]).toMatchObject({ ghostId: 'preview-ghost', url, reuseExisting: true, slot: 'studio', reload: true });
-    expect(slot.handleRequest('preview-ghost', { url, reuseExisting: false, reload: false })).toEqual({ ok: true });
+    expect(slot.handleRequest('preview-ghost', { url, reuseExisting: true, slot: 'studio', reload: true, pauseWhenHidden: true })).toEqual({ ok: true });
+    expect(pushes[0]).toMatchObject({ ghostId: 'preview-ghost', url, reuseExisting: true, slot: 'studio', reload: true, pauseWhenHidden: true });
+    expect(slot.handleRequest('preview-ghost', { url, reuseExisting: false, reload: false, pauseWhenHidden: false })).toEqual({ ok: true });
     expect(pushes[1]).not.toHaveProperty('reuseExisting');
     expect(pushes[1]).not.toHaveProperty('slot');
     expect(pushes[1]).not.toHaveProperty('reload');
+    expect(pushes[1]).not.toHaveProperty('pauseWhenHidden');
     expect(slot.handleRequest('preview-ghost', { url, reuseExisting: 'true' })).toMatchObject({
       ok: false, errorCode: 'INVALID_REQUEST',
     });
@@ -99,6 +100,9 @@ describe('previewSlot · 落点会话与广播', () => {
       ok: false, errorCode: 'INVALID_REQUEST',
     });
     expect(slot.handleRequest('preview-ghost', { url, reload: 'yes' })).toMatchObject({
+      ok: false, errorCode: 'INVALID_REQUEST',
+    });
+    expect(slot.handleRequest('preview-ghost', { url, pauseWhenHidden: 'yes' })).toMatchObject({
       ok: false, errorCode: 'INVALID_REQUEST',
     });
     expect(pushes).toHaveLength(2);

@@ -731,7 +731,8 @@
           "amount": "예상 금액"
         },
         "estimateNote": "금액은 로컬 단가로 추정한 값이며 제공자의 실제 청구액이 아닙니다.",
-        "moreAria": "{{name}} 추가 작업"
+        "moreAria": "{{name}} 추가 작업",
+        "statusPendingAcceptance": "활성화 대기"
       },
       "removeConfirm": {
         "title": "{{name}}님과의 공유를 삭제할까요?",
@@ -957,7 +958,10 @@
       "rejectedTitle": "공유 요청 거절됨",
       "rejectedBody": "{{name}}님이 {{provider}} 공유를 거절했습니다",
       "reshareTitle": "새 사용 요청",
-      "reshareBody": "{{name}}님이 {{owner}}님의 컴퓨터 그룹을 통해 내가 공유한 {{provider}}을(를) 사용하려고 합니다"
+      "reshareBody": "{{name}}님이 {{owner}}님의 컴퓨터 그룹을 통해 내가 공유한 {{provider}}을(를) 사용하려고 합니다",
+      "invitationTitle": "{{name}} 님이 {{provider}} 사용에 초대했습니다",
+      "invitationMultipleTitle": "원격 제공자 {{count}}개가 활성화 대기 중입니다",
+      "invitationBody": "클릭하여 ‘설정 → 모델 제공자’에서 활성화하세요"
     },
     "runLimits": {
       "title": "원격 작업 수 제한",
@@ -1016,6 +1020,56 @@
       "updated": "업데이트: {{time}}",
       "usageTitle": "사용량 세부 정보",
       "allowUsageDescription": "켜면 이 공유 제공자의 모든 사용자가 공유자와 다른 모든 사용자의 표시 이름 및 과거 사용량 상세 내역을 볼 수 있습니다."
+    },
+    "custody": {
+      "title": "기업 콘솔 위탁 관리",
+      "rowTitle": "기업 콘솔에 위탁 관리",
+      "disabledHint": "켜면 기본적으로 본인만 콘솔에서 관리할 수 있으며, 조직 구성원을 직접 추가하거나 다른 구성원을 공동 관리자로 초대할 수 있습니다.",
+      "activeSummaryEmpty": "추가된 공동 관리자 없음 · 이 컴퓨터의 잔여 한도만 동기화",
+      "activeSummaryOne": "공동 관리자: {{name}} · 이 컴퓨터의 잔여 한도만 동기화",
+      "activeSummaryMany": "공동 관리자: {{name}} 외 총 {{count}}명 · 이 컴퓨터의 잔여 한도만 동기화",
+      "remoteOnlyHint": "“{{deviceName}}”에서 위탁 관리를 켜거나 끄세요.",
+      "openConsole": "기업 콘솔에서 관리",
+      "enableFailed": "위탁 관리를 켤 수 없습니다. 잠시 후 다시 시도하세요.",
+      "disableFailed": "위탁 관리를 중지할 수 없습니다. 잠시 후 다시 시도하세요.",
+      "openConsoleFailed": "기업 콘솔을 열 수 없습니다. 잠시 후 다시 시도하세요.",
+      "stopConfirm": {
+        "title": "“{{provider}}”의 기업 콘솔 위탁 관리를 중지할까요?",
+        "description": "중지하면 공동 관리자는 더 이상 관리할 수 없으며 콘솔의 한도 스냅샷도 삭제됩니다. 이미 참여 중인 구성원은 유지됩니다. 이 컴퓨터를 더 이상 사용하지 않는다면 먼저 구성원을 제거하세요.",
+        "confirm": "위탁 관리 중지"
+      },
+      "legacyDisabledHint": "현재 연결 모드에서는 기업 콘솔 위탁 관리를 사용할 수 없습니다. 호환 연결을 허용하세요.",
+      "legacyDisabledActiveHint": "현재 연결 모드에서 호환 연결이 꺼져 있어 새 구성원 추가와 새 공유 링크를 사용할 수 없습니다. 위탁 관리를 중지하거나 호환 연결을 허용하세요.",
+      "legacyDisabledError": "현재 연결 모드에서는 기업 콘솔 위탁 관리와 위탁된 제공자의 호환 링크가 차단됩니다. 먼저 호환 연결을 허용하세요.",
+      "desktopDeviceRequired": "등록된 데스크톱 컴퓨터에서 위탁 관리를 켜세요.",
+      "featureDisabled": "이 조직에서는 기업 콘솔 위탁 관리 기능이 켜져 있지 않습니다.",
+      "alreadyStopped": "기업 콘솔 위탁 관리가 이미 중지되었습니다.",
+      "rateLimited": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
+      "permissionDenied": "이 위탁 관리 설정을 변경할 권한이 없습니다.",
+      "unavailable": "위탁 관리 서비스를 지금 사용할 수 없습니다. 잠시 후 다시 시도하세요.",
+      "loadFailed": "기업 콘솔 위탁 관리 상태를 불러오지 못했습니다.",
+      "retry": "다시 시도",
+      "existingMembersHint": "기존 사용자 {{count}}명은 영향을 받지 않으며 관리자 명단에도 함께 표시됩니다."
+    },
+    "invitation": {
+      "title": "{{name}} 님이 {{provider}} 사용을 초대했습니다. 활성화할까요?",
+      "factAutoRoute": "활성화하면 모델 목록에 표시되며 자동 선택될 수 있습니다. 언제든 나갈 수 있습니다",
+      "factAutoRouteDetail": "나중에 선택하면 비활성화 상태로 유지되며 「설정 → 모델 제공자」에서 언제든 켤 수 있습니다.",
+      "ownerPausedHint": "소유자가 현재 이 공유를 일시 중지했습니다. 활성화한 뒤 소유자가 재개하면 사용할 수 있습니다.",
+      "decline": "거절",
+      "later": "나중에",
+      "enable": "활성화",
+      "pendingBadge": "활성화 대기",
+      "detailHeading": "아직 활성화되지 않음",
+      "detailDescription": "활성화하기 전까지 기본으로 비활성화되어 모델 목록에 표시되거나 자동 선택되지 않습니다. 활성화하면 작업이 {{name}} 님의 컴퓨터에서 실행되며 대화 내용과 AI가 읽은 파일 내용이 상대방 컴퓨터를 거쳐 저장됩니다.",
+      "donePausedTitle": "{{name}} 님의 {{provider}} 활성화됨",
+      "donePausedDescription": "소유자가 현재 공유를 일시 중지했습니다. 재개되면 모델 목록에서 사용할 수 있습니다.",
+      "enabledToast": "{{name}} 님의 {{provider}}를 활성화했습니다",
+      "enabledPausedToast": "{{name}} 님의 {{provider}}를 활성화했습니다. 공유가 재개되면 사용할 수 있습니다",
+      "declinedToast": "{{name}} 님의 {{provider}} 초대를 거절했습니다",
+      "toastMultiple": "활성화 대기 중인 원격 제공자가 {{count}}개 있습니다",
+      "toastAction": "확인",
+      "revokedToast": "이 초대는 더 이상 사용할 수 없습니다."
     }
   },
   "providerGroup": {
@@ -12075,6 +12129,8 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "다른 버전이 심사 중입니다. 먼저 해당 심사를 확인하거나 취소하세요.",
           "PLUGIN_PENDING_DELIST_EXISTS": "이 플러그인은 게시 중단 요청이 심사 중입니다. 처리가 완료된 후 새 버전을 제출하세요.",
           "CONTRIBUTION_PACKAGE_CHANGED": "요약을 표시한 뒤 설치된 플러그인이 변경되었습니다. 새로고침하고 다시 확인하세요.",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "이번 제출 결과가 아직 확인되지 않았습니다. 게시 목록에서 심사에 들어갔는지 확인하거나 잠시 후 다시 시도해 주세요.",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "이 플러그인의 다른 버전에 아직 결과가 확인되지 않은 제출이 있습니다. 해당 제출이 끝나길 기다리거나 상태를 확인한 뒤 새 버전을 제출하세요.",
           "PLUGIN_DISABLED_BY_ADMIN": "관리자가 게시를 중단했습니다. 관리자만 다시 게시할 수 있습니다",
           "PLUGIN_REVIEW_REQUIRED": "심사를 통과한 버전이 아직 없어 게시할 수 없습니다.",
           "PLUGIN_REVIEW_FINAL": "이 버전은 이미 심사가 끝나 심사 요청을 취소할 수 없습니다.",
@@ -21432,6 +21488,10 @@
           "freeSpace": "사용 가능"
         },
         "estimate": {
+          "acpNote": "Cindy가 전달한 텍스트와 표시되는 텍스트의 추정치입니다. 엔진 내장 지침과 도구, 내부 압축 기록, 실제 토큰화는 제외됩니다. 보고된 입력 및 컨텍스트 총량과 별도로 표시됩니다.",
+          "engineUsageUnavailable": "엔진에서 보고한 컨텍스트 사용량이 없습니다",
+          "mcpTrimmed": "약 {{tokens}} 토큰(12 KB 제한 적용)",
+          "mcpUntrimmed": "약 {{tokens}} 토큰(전체 선언)",
           "title": "텍스트 추정치",
           "delivery": "답변 표시",
           "host": "Cindy 지침",
@@ -23877,6 +23937,11 @@
     "persistent": "지속"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Pi 모델 선택은 더 작은 컨텍스트 창 때문에 확인이 필요합니다",
+      "highContextUsage": "Pi 모델 선택이 차단되었습니다. 이 작업이 이미 컨텍스트 창의 대부분을 사용하고 있습니다. 컨텍스트를 압축한 후 다시 시도하세요.",
+      "windowUnconfirmed": "Pi 모델 선택은 컨텍스트 창을 확인할 수 없어 확인이 필요합니다. 작업에서 전환을 확인한 후 다시 시도하세요."
+    },
     "feishuConfirm": "이후 결과를 {{name}}에 보내도록 확인",
     "feishuUnavailable": "결과는 이 컴퓨터에 보관됩니다. 기존 Feishu 연결과 대화 연결을 확인하세요.",
     "feishuConfirmChanged": "계획이나 연결이 변경되었습니다. 세부 정보를 다시 열어 확인하세요.",
@@ -26368,7 +26433,7 @@
       "ccBinaryMissingTitle": "Claude Code 구성 요소가 준비되지 않음",
       "ccBinaryMissingDescription": "Claude Code 구성 요소가 아직 설치되지 않아 이 기능을 사용할 수 없습니다. 네트워크에 연결한 후 설정 → 정보를 열면 설치가 시작됩니다.",
       "codexBinaryMissingTitle": "Codex 구성 요소가 준비되지 않음",
-      "codexBinaryMissingDescription": "Codex 구성 요소가 아직 준비되지 않아 이 기능을 사용할 수 없습니다. 잠시 후 다시 시도하거나 설정 → 제공자에서 Codex 연결 상태를 확인하세요.",
+      "codexBinaryMissingDescription": "Codex 구성 요소가 아직 설치되지 않아 이 기능을 사용할 수 없습니다. 네트워크에 연결한 후 설정 → 정보를 열면 설치가 시작됩니다.",
       "piBinaryMissingTitle": "Pi 구성 요소가 준비되지 않음",
       "piBinaryMissingDescription": "Pi 구성 요소가 아직 준비되지 않아 이 기능을 사용할 수 없습니다. 잠시 후 다시 시도하거나 설정 → 정보에서 Pi를 관리하거나 복원하세요.",
       "goToSettings": "설정 열기",

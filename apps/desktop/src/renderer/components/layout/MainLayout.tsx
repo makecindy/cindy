@@ -149,6 +149,7 @@ import {
 import { routeSidebarCommand } from '@/features/right-sidebar/lib/detachedSidebarRouting';
 import { openTerminalFromShortcut } from '@/features/right-sidebar/lib/openTerminalShortcut';
 import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
+import { settleSidebarCommand } from '@/features/right-sidebar/lib/sidebarTabLimit';
 import { openUrlInSidebarBrowser, updatePluginPreviewBrowserTab } from '@/features/right-sidebar/lib/openInSidebarBrowser';
 import { useSidebarResize } from '@/hooks/useSidebarResize';
 import { useSidebarCardMode } from '@/hooks/useSidebarCardMode';
@@ -1439,10 +1440,10 @@ function MainLayoutContent() {
     return window.electronAPI.rightSidebarWindow.onCommand((command) => {
       const pluginPreview = command.type === 'open-web-browser' && command.pluginPreview;
       if (!pluginPreview && command.type !== 'open-plugin-view' && command.sessionId !== rightSidebarSessionIdRef.current) return;
-      void executeSidebarCommand(command, {
+      void settleSidebarCommand(command, executeSidebarCommand(command, {
         sessionId: rightSidebarSessionIdRef.current,
         deviceLinkDeviceId: rightSidebarWorkdirInfoRef.current.deviceLinkDeviceId,
-      }, (sessionId) => rightSidebarSessionIdRef.current === sessionId).catch((err) => {
+      }, (sessionId) => rightSidebarSessionIdRef.current === sessionId)).catch((err) => {
         applicationMenuLog.warn('execute attached sidebar command failed', err);
       });
     });

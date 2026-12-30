@@ -34,32 +34,19 @@ function openDatabase() {
     .replaceAll('--> statement-breakpoint', ''));
   const failures: Error[] = [];
   const postCommitFailures: Error[] = [];
-  let onCommitSettled: (() => void) | undefined;
   const db = fakeDb({
     query: (async (q: string, p: unknown[] = []) => sql.prepare(q).all(...p)) as DbClient['query'],
     queryOne: (async (q: string, p: unknown[] = []) => sql.prepare(q).get(...p)) as DbClient['queryOne'],
     exec: (async (q: string, p: unknown[] = []) => sql.prepare(q).run(...p)) as DbClient['exec'],
     tx: (async (name: string, args: unknown) => {
       if (name !== 'wechatCommitPollBatch') return runTx(sql, { name, args } as never);
-      try {
-        if (failures.length) throw failures.shift();
-        const result = runTx(sql, { name, args } as never);
-        if (postCommitFailures.length) throw postCommitFailures.shift();
-        return result;
-      } finally {
-        const notify = onCommitSettled;
-        onCommitSettled = undefined;
-        notify?.();
-      }
+      if (failures.length) throw failures.shift();
+      const result = runTx(sql, { name, args } as never);
+      if (postCommitFailures.length) throw postCommitFailures.shift();
+      return result;
     }) as DbClient['tx'],
   });
-  return {
-    sql,
-    db,
-    failures,
-    postCommitFailures,
-    waitCommitSettled: () => new Promise<void>((resolve) => { onCommitSettled = resolve; }),
-  };
+  return { sql, db, failures, postCommitFailures };
 }
 
 async function setup() {
@@ -231,7 +218,7 @@ it.each([
 
 async function setupWithRealMedia(downloads: Record<string, Uint8Array>) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-poll-media-'));
-  const { sql, db, failures, postCommitFailures, waitCommitSettled } = openDatabase();
+  const { sql, db, failures, postCommitFailures } = openDatabase();
   const ledgerDb = drizzle(sql, { schema });
   const blobStore = createBlobStore({ getUserDataDir: () => root });
   const mediaIngest = createMediaIngest({
@@ -288,6 +275,9 @@ async function setupWithRealMedia(downloads: Record<string, Uint8Array>) {
   await vi.advanceTimersByTimeAsync(100);
   let sequence = 500;
   let cursor = 0;
+  const nextPollRoundReported = () => new Promise<void>((resolve) => {
+    const unsubscribe = im.onStatusChange(() => { unsubscribe(); resolve(); });
+  });
   return {
     root, sql, ledgerDb, blobStore, failures, postCommitFailures, dispatched,
     message(text: string, mediaRefs: WechatInboundMessage['media'] = []): WechatInboundMessage {
@@ -296,10 +286,10 @@ async function setupWithRealMedia(downloads: Record<string, Uint8Array>) {
     },
     async deliver(messages: WechatInboundMessage[]) {
       cursor += 1;
-      const committed = waitCommitSettled();
+      const roundReported = nextPollRoundReported();
       feed.push({ cursor: `c${cursor}`, messages });
       wake?.();
-      await committed;
+      await roundReported;
       await vi.advanceTimersByTimeAsync(5_000);
     },
     cursor: () => sql.prepare('SELECT sync_cursor FROM wechat_sync_state WHERE is_active=1').pluck().get(),

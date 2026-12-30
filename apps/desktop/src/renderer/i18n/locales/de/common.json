@@ -733,7 +733,8 @@
           "amount": "Geschätzte Kosten"
         },
         "estimateNote": "Die Beträge werden anhand lokaler Einheitspreise geschätzt und spiegeln nicht die tatsächliche Rechnung des Anbieters wider.",
-        "moreAria": "Weitere Aktionen für {{name}}"
+        "moreAria": "Weitere Aktionen für {{name}}",
+        "statusPendingAcceptance": "Ausstehend"
       },
       "removeConfirm": {
         "title": "Freigabe für {{name}} entfernen?",
@@ -961,7 +962,10 @@
       "rejectedTitle": "Freigabeanfrage abgelehnt",
       "rejectedBody": "{{name}} hat die Freigabe von {{provider}} abgelehnt",
       "reshareTitle": "Neue Nutzungsanfrage",
-      "reshareBody": "{{name}} möchte deinen freigegebenen Anbieter {{provider}} über die Computergruppe von {{owner}} nutzen"
+      "reshareBody": "{{name}} möchte deinen freigegebenen Anbieter {{provider}} über die Computergruppe von {{owner}} nutzen",
+      "invitationTitle": "{{name}} hat dich eingeladen, {{provider}} zu nutzen",
+      "invitationMultipleTitle": "{{count}} Remote-Anbieter warten auf Aktivierung",
+      "invitationBody": "Klicken, um Einstellungen → Modellanbieter zum Aktivieren zu öffnen"
     },
     "runLimits": {
       "title": "Limits für Remote-Aufgaben",
@@ -1020,6 +1024,56 @@
       "updated": "Aktualisiert {{time}}",
       "usageTitle": "Nutzungsdetails",
       "allowUsageDescription": "Wenn diese Option aktiviert ist, können alle, die diesen freigegebenen Anbieter nutzen, die Anzeigenamen der freigebenden Person und aller anderen Benutzer sowie deren detaillierten Nutzungsverlauf sehen."
+    },
+    "custody": {
+      "title": "Verwaltung über die Unternehmenskonsole",
+      "rowTitle": "In der Unternehmenskonsole verwalten",
+      "disabledHint": "Standardmäßig kannst nach dem Aktivieren nur du diese Freigabe in der Konsole verwalten. Du kannst Organisationsmitglieder direkt hinzufügen oder Kolleginnen und Kollegen als Mitverwaltende einladen.",
+      "activeSummaryEmpty": "Keine Mitverwaltenden hinzugefügt · Synchronisiert nur das lokal verbleibende Kontingent",
+      "activeSummaryOne": "Mitverwaltend: {{name}} · Synchronisiert nur das lokal verbleibende Kontingent",
+      "activeSummaryMany": "Mitverwaltende: {{name}} ({{count}} insgesamt) · Synchronisiert nur das lokal verbleibende Kontingent",
+      "remoteOnlyHint": "Aktiviere oder deaktiviere die Konsolenverwaltung auf „{{deviceName}}“.",
+      "openConsole": "Unternehmenskonsole öffnen",
+      "enableFailed": "Konsolenverwaltung konnte nicht aktiviert werden. Erneut versuchen.",
+      "disableFailed": "Konsolenverwaltung konnte nicht beendet werden. Erneut versuchen.",
+      "openConsoleFailed": "Unternehmenskonsole konnte nicht geöffnet werden. Erneut versuchen.",
+      "stopConfirm": {
+        "title": "Konsolenverwaltung für „{{provider}}“ beenden?",
+        "description": "Mitverwaltende verlieren den Zugriff und der Kontingent-Schnappschuss in der Konsole wird gelöscht. Bestehende Mitglieder bleiben erhalten. Entferne Mitglieder zuerst, falls dieser Computer nicht mehr verwendet wird.",
+        "confirm": "Verwaltung beenden"
+      },
+      "legacyDisabledHint": "Die Verwaltung über die Unternehmenskonsole ist im aktuellen Verbindungsmodus nicht verfügbar. Erlaube kompatible Verbindungen.",
+      "legacyDisabledActiveHint": "Kompatible Verbindungen sind im aktuellen Verbindungsmodus deaktiviert, daher sind neue Mitglieder und Freigabelinks nicht verfügbar. Beende die Verwaltung oder erlaube kompatible Verbindungen.",
+      "legacyDisabledError": "Dieser Verbindungsmodus blockiert die Verwaltung über die Unternehmenskonsole und kompatible Links für gehostete Anbieter. Erlaube zuerst kompatible Verbindungen.",
+      "desktopDeviceRequired": "Aktiviere die Konsolenverwaltung auf einem registrierten Desktop-Computer.",
+      "featureDisabled": "Die Verwaltung über die Unternehmenskonsole ist für diese Organisation nicht aktiviert.",
+      "alreadyStopped": "Die Verwaltung über die Unternehmenskonsole ist bereits beendet.",
+      "rateLimited": "Zu viele Anfragen. Später erneut versuchen.",
+      "permissionDenied": "Keine Berechtigung zum Ändern dieser Einstellung.",
+      "unavailable": "Der Verwaltungsdienst ist derzeit nicht verfügbar. Erneut versuchen.",
+      "loadFailed": "Status der Konsolenverwaltung konnte nicht geladen werden.",
+      "retry": "Erneut versuchen",
+      "existingMembersHint": "{{count}} bestehende Nutzende bleiben unberührt und erscheinen zusammen in deiner Verwaltungsliste."
+    },
+    "invitation": {
+      "title": "{{name}} hat dich eingeladen, {{provider}} zu nutzen. Aktivieren?",
+      "factAutoRoute": "Nach dem Aktivieren erscheint der Anbieter in der Modellliste und kann automatisch gewählt werden; du kannst jederzeit austreten",
+      "factAutoRouteDetail": "Wenn du jetzt überspringst, bleibt er deaktiviert, bis du ihn unter Einstellungen → Modellanbieter aktivierst.",
+      "ownerPausedHint": "Die Freigabe wurde pausiert. Nach dem Aktivieren steht sie bereit, sobald sie fortgesetzt wird.",
+      "decline": "Ablehnen",
+      "later": "Nicht jetzt",
+      "enable": "Aktivieren",
+      "pendingBadge": "Ausstehend",
+      "detailHeading": "Noch nicht aktiviert",
+      "detailDescription": "Standardmäßig deaktiviert, bis du aktivierst — erscheint nicht in der Modellliste und wird nicht automatisch gewählt. Nach dem Aktivieren laufen Aufgaben auf dem Computer von {{name}}, und Unterhaltungen sowie von der KI gelesene Dateien werden dort verarbeitet und gespeichert.",
+      "donePausedTitle": "{{provider}} von {{name}} aktiviert",
+      "donePausedDescription": "Die Freigabe ist derzeit pausiert. Sobald sie fortgesetzt wird, erscheint sie in der Modellliste.",
+      "enabledToast": "{{provider}} von {{name}} aktiviert",
+      "enabledPausedToast": "{{provider}} von {{name}} aktiviert — verfügbar nach Fortsetzung",
+      "declinedToast": "{{provider}} von {{name}} abgelehnt",
+      "toastMultiple": "{{count}} Remote-Anbieter warten auf Aktivierung",
+      "toastAction": "Ansehen",
+      "revokedToast": "Diese Einladung ist nicht mehr verfügbar."
     }
   },
   "providerGroup": {
@@ -12139,6 +12193,8 @@
           "PLUGIN_PENDING_RELEASE_EXISTS": "Eine andere Version wird gerade geprüft. Sieh dir diese Prüfung zuerst an oder brich sie ab.",
           "PLUGIN_PENDING_DELIST_EXISTS": "Für dieses Plugin wird derzeit ein Antrag auf Entfernung geprüft. Warte, bis er abgeschlossen ist, bevor du eine neue Version einreichst.",
           "CONTRIBUTION_PACKAGE_CHANGED": "Das installierte Plugin hat sich seit der Anzeige der Zusammenfassung geändert. Aktualisiere die Ansicht und prüfe es erneut.",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "Das Ergebnis dieser Einreichung wurde noch nicht bestätigt. Prüfe in deinen Einreichungen, ob sie bereits geprüft wird, oder versuche es später erneut.",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Für eine andere Version dieses Plugins steht das Ergebnis einer früheren Einreichung noch aus. Warte ab, bis diese Einreichung abgeschlossen ist, oder prüfe ihren Status, bevor du eine neue Version einreichst.",
           "PLUGIN_DISABLED_BY_ADMIN": "Von einem Admin zurückgezogen. Nur ein Admin kann es wieder veröffentlichen.",
           "PLUGIN_REVIEW_REQUIRED": "Es gibt noch keine geprüfte Version, daher kann es nicht veröffentlicht werden.",
           "PLUGIN_REVIEW_FINAL": "Diese Version wurde bereits geprüft, die Prüfung kann nicht abgebrochen werden.",
@@ -21536,6 +21592,10 @@
           "freeSpace": "Freier Platz"
         },
         "estimate": {
+          "acpNote": "Schätzung des von Cindy übermittelten und sichtbaren Textes. Engine-Anweisungen und -Werkzeuge, intern komprimierter Verlauf und tatsächliche Tokenisierung sind ausgenommen. Gemeldete Eingabe- und Kontextwerte werden getrennt angezeigt.",
+          "engineUsageUnavailable": "Kontextnutzung der Engine nicht verfügbar",
+          "mcpTrimmed": "≈ {{tokens}} Tokens (auf 12 KB gekürzt)",
+          "mcpUntrimmed": "≈ {{tokens}} Tokens (vollständige Deklarationen)",
           "title": "Textschätzungen",
           "delivery": "Antwortdarstellung",
           "host": "Cindy-Anweisungen",
@@ -24054,6 +24114,11 @@
     "persistent": "Dauerhaft"
   },
   "scheduler": {
+    "piModelSelection": {
+      "smallerContextWindow": "Die Pi-Modellauswahl muss wegen ihres kleineren Kontextfensters bestätigt werden",
+      "highContextUsage": "Die Pi-Modellauswahl wurde blockiert, weil diese Aufgabe bereits den Großteil ihres Kontextfensters belegt. Verdichte den Kontext und versuche es dann erneut.",
+      "windowUnconfirmed": "Die Pi-Modellauswahl muss bestätigt werden, weil das Kontextfenster nicht verifiziert werden konnte. Bestätige den Wechsel in der Aufgabe und versuche es dann erneut."
+    },
     "feishuConfirm": "Künftige Ergebnisse an {{name}} senden",
     "feishuUnavailable": "Ergebnisse bleiben auf diesem Computer. Prüfe die Feishu-Verbindung und den zugeordneten Chat.",
     "feishuConfirmChanged": "Plan oder Zuordnung geändert. Öffne die Details erneut.",
@@ -26547,7 +26612,7 @@
       "ccBinaryMissingTitle": "Claude Code-Komponente nicht bereit",
       "ccBinaryMissingDescription": "Die Claude Code-Komponente ist noch nicht installiert, daher ist diese Funktion nicht verfügbar. Verbinde dich mit dem Netzwerk und öffne dann Einstellungen → Info, um sie zu installieren.",
       "codexBinaryMissingTitle": "Codex-Komponente nicht bereit",
-      "codexBinaryMissingDescription": "Die Codex-Komponente ist noch nicht bereit, daher ist diese Funktion nicht verfügbar. Versuche es später erneut oder prüfe die Codex-Verbindung unter Einstellungen → Anbieter.",
+      "codexBinaryMissingDescription": "Die Codex-Komponente ist noch nicht installiert, daher ist diese Funktion nicht verfügbar. Verbinde dich mit dem Netzwerk und öffne dann Einstellungen → Info, um sie zu installieren.",
       "piBinaryMissingTitle": "Pi-Komponente nicht bereit",
       "piBinaryMissingDescription": "Die Pi-Komponente ist noch nicht bereit, daher ist diese Funktion nicht verfügbar. Versuche es später erneut oder öffne Einstellungen → Info, um Pi zu verwalten oder wiederherzustellen.",
       "goToSettings": "Einstellungen öffnen",
