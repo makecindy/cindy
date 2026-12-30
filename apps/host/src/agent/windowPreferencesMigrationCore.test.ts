@@ -145,7 +145,7 @@ test('both sides populated merges favorites with Host first and merges defaults 
   assert.equal(mergedDraft.snapshot.lastByVendor.cc?.model, 'claude-opus-4-8');
   assert.equal(mergedDraft.snapshot.permissionMode, 'bypassPermissions');
   assert.equal(mergedDraft.snapshot.worktreeEnabled, true);
-  assert.equal(mergedDraft.snapshot.worktreeMode, undefined);
+  assert.equal(mergedDraft.snapshot.worktreeMode, null);
   assert.equal(mergedDraft.snapshot.fastModeByModel['kimi-k3'], true);
   assert.equal(mergedDraft.snapshot.fastModeByModel['claude-opus-4-8'], true);
   assert.equal(mergedDraft.snapshot.providerModelMemory?.['pi:moonshot']?.effortByModel['kimi-k3'], 'max');
@@ -324,7 +324,7 @@ test('non-expanded model group after ACP selection falls back to local built-in 
     modelGroup: { type: 'route', id: 'group-local' },
   });
   const snap = await getHostNewMakerDraftSnapshot();
-  assert.equal(snap.selectedPluginEngine, undefined);
+  assert.equal(snap.selectedPluginEngine, null);
   assert.equal(snap.selectedAppDefaultRoute?.harness, 'claude');
   assert.equal(snap.selectedAppDefaultRoute?.model, 'claude-opus-4-8');
   assert.equal(snap.selectedAppDefaultRoute?.modelGroup, 'group-local');
@@ -426,6 +426,64 @@ test('write hold and pending owner boundary refuse import and sync without writi
   assert.equal(fs.existsSync(draftPath), false);
   endBoundary();
   endBoundary = null;
+});
+
+test('complete Host draft snapshots always carry explicit empty values for every field', async t => {
+  t.after(async () => {
+    await resetOwner('owner-alpha');
+  });
+  await resetOwner('owner-alpha');
+
+  const initial = await getHostNewMakerDraftSnapshot();
+  assert.deepEqual(initial, {
+    selectedRoute: null,
+    selectedAppDefaultRoute: null,
+    selectedOverlay: { modelGroupId: null, pluginModel: null },
+    selectedModelGroup: null,
+    permissionMode: null,
+    selectedPluginEngine: null,
+    lastByVendor: {},
+    modelChosenByVendor: {},
+    fastModeByModel: {},
+    effortByModel: {},
+    providerModelMemory: {},
+    agentDeviceModelMemory: {},
+    worktreeEnabled: true,
+    worktreeMode: 'on-demand',
+    worktreeCustomized: false,
+    windowImported: false,
+  });
+
+  await importHostNewMakerDefaultsFromWindow({
+    agentDeviceModelMemory: {
+      'peer-mac-1': {
+        'codex:openai': { effortByModel: { 'gpt-5-4': 'high' }, fastByModel: {}, thinkingByModel: {} },
+      },
+    },
+  });
+  const imported = await getHostNewMakerDraftSnapshot();
+  assert.equal(imported.agentDeviceModelMemory['peer-mac-1']?.['codex:openai']?.effortByModel['gpt-5-4'], 'high');
+  assert.equal(imported.selectedRoute, null);
+  assert.equal(imported.selectedModelGroup, null);
+  assert.equal(imported.selectedPluginEngine, null);
+
+  const cleared = await syncHostNewMakerDefaultsFromWindow({
+    lastByVendor: {},
+    fastModeByModel: {},
+    effortByModel: {},
+    providerModelMemory: {},
+    agentDeviceModelMemory: {},
+    worktreeEnabled: true,
+    worktreeMode: 'on-demand',
+  });
+  assert.deepEqual(cleared.agentDeviceModelMemory, {});
+  assert.deepEqual(cleared.providerModelMemory, {});
+  assert.equal(cleared.selectedModelGroup, null);
+  assert.equal(cleared.selectedPluginEngine, null);
+  resetHostDraftPreferencesReadCacheForTest();
+  const reloaded = await getHostNewMakerDraftSnapshot();
+  assert.deepEqual(reloaded.agentDeviceModelMemory, {});
+  assert.deepEqual(reloaded.selectedOverlay, { modelGroupId: null, pluginModel: null });
 });
 
 test.after(() => {

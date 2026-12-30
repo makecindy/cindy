@@ -113,8 +113,13 @@ import {
   applyAgentDeviceModelPreference,
   applyAppDefaultModelSelectionAndSyncMemory,
   buildNewMakerDraftMirrorPayload,
-  mergeInterveningWindowDefaults,
 } from '@/state/appDefaultModelMirror';
+import {
+  beginHostDefaultsImportRecording,
+  cancelHostDefaultsImportRecording,
+  consumeHostDefaultsImportActions,
+  runHostDefaultsImportReplay,
+} from '@/state/hostDefaultsImportReplay';
 import { getCachedProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
 import { listenForSessionModelPreferences } from '@/state/sessionModelPreference';
@@ -238,64 +243,48 @@ async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise<boolea
   const stamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
   const primary = isHostDefaultsPrimaryWindow();
   const needsImport = primary && (forceImport || hostDefaultsHydratedKey !== key);
-  if (needsImport && inFlightDefaultsImportKey === key) return false;
+  if (inFlightDefaultsImportKey === key) return false;
   const seq = ++hostDefaultsHydrationSeq;
   const dirtyAtStart = hostDefaultsLocalDirtySeq;
   if (needsImport) inFlightDefaultsImportKey = key;
   else inFlightHostDefaultsRefreshCount += 1;
   try {
     let snapshot: Record<string, unknown>;
-    let preImportPayload: Record<string, unknown> | null = null;
-    let preImportSignature: string | null = null;
     if (needsImport) {
       const built = buildNewMakerDraftMirrorPayload({ ownerStamp: stamp });
       if (!built) return false;
-      preImportPayload = built.payload as unknown as Record<string, unknown>;
-      preImportSignature = serializeHostDefaultsPayload(preImportPayload);
-      lastHostDefaultsPayloadSignature = preImportSignature;
+      const preImportPayload = built.payload as unknown as Record<string, unknown>;
+      lastHostDefaultsPayloadSignature = serializeHostDefaultsPayload(preImportPayload);
+      beginHostDefaultsImportRecording(key);
       snapshot = await hostApi.importFromWindow(preImportPayload);
     } else {
       snapshot = await hostApi.getSnapshot();
     }
-    if (!isDataOwnerPushStampCurrent(stamp)) return false;
-    if (needsImport) {
-      hostDefaultsHydratedKey = key;
-      const postBuilt = buildNewMakerDraftMirrorPayload({ ownerStamp: stamp });
-      const postPayload = postBuilt ? (postBuilt.payload as unknown as Record<string, unknown>) : null;
-      const postImportSignature = postPayload ? serializeHostDefaultsPayload(postPayload) : null;
-      if (hostDefaultsLocalDirtySeq !== dirtyAtStart
-        && preImportPayload
-        && postPayload
-        && postImportSignature !== null
-        && postImportSignature !== preImportSignature) {
-        const mergedSnapshot = mergeInterveningWindowDefaults(snapshot, preImportPayload, postPayload);
-        applyingHostDefaults = true;
-        try {
-          applyHostProviderModelMemory(owner.dataOwnerId, mergedSnapshot.providerModelMemory);
-          applyHostAgentDeviceModelMemory(owner.dataOwnerId, mergedSnapshot.agentDeviceModelMemory);
-          applyHostNewMakerDefaultsSnapshot(owner.dataOwnerId, mergedSnapshot);
-        } finally {
-          applyingHostDefaults = false;
-        }
-        lastHostDefaultsPayloadSignature = null;
-        syncNewMakerPrefs();
-        return true;
-      }
+    if (!isDataOwnerPushStampCurrent(stamp)) {
+      if (needsImport) cancelHostDefaultsImportRecording(key);
+      return false;
     }
-    if (seq !== hostDefaultsHydrationSeq) return false;
-    if (!needsImport && hostDefaultsLocalDirtySeq !== dirtyAtStart) return false;
+    const replayedActions = needsImport ? consumeHostDefaultsImportActions(key) : [];
+    if (needsImport) hostDefaultsHydratedKey = key;
+    if (!needsImport && (seq !== hostDefaultsHydrationSeq || hostDefaultsLocalDirtySeq !== dirtyAtStart)) return false;
     applyingHostDefaults = true;
     try {
       applyHostProviderModelMemory(owner.dataOwnerId, snapshot.providerModelMemory);
       applyHostAgentDeviceModelMemory(owner.dataOwnerId, snapshot.agentDeviceModelMemory);
       applyHostNewMakerDefaultsSnapshot(owner.dataOwnerId, snapshot);
+      if (replayedActions.length > 0) runHostDefaultsImportReplay(replayedActions);
     } finally {
       applyingHostDefaults = false;
     }
+    if (replayedActions.length > 0) {
+      lastHostDefaultsPayloadSignature = null;
+      syncNewMakerPrefs();
+      return true;
+    }
     lastHostDefaultsPayloadSignature = computeCurrentHostDefaultsSignature(owner);
-    if (primary) hostDefaultsHydratedKey = key;
     return true;
   } catch {
+    if (needsImport) cancelHostDefaultsImportRecording(key);
     return false;
   } finally {
     if (needsImport && inFlightDefaultsImportKey === key) inFlightDefaultsImportKey = null;

@@ -190,7 +190,7 @@ export function mergeWindowNewMakerDefaults(
     fastModeByModel: { ...win.fastModeByModel, ...current.fastModeByModel },
     effortByModel: { ...win.effortByModel, ...current.effortByModel },
     providerModelMemory: mergeProviderMemorySnapshots(current.providerModelMemory, win.providerModelMemory),
-    ...(agentDeviceModelMemory ? { agentDeviceModelMemory } : {}),
+    agentDeviceModelMemory: agentDeviceModelMemory ?? {},
     worktreeEnabled,
     ...(worktreeEnabled && worktreeMode === 'on-demand' ? { worktreeMode: 'on-demand' as const } : {}),
     ...(worktreeCustomized ? { worktreeCustomized } : {}),

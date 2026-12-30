@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { recordHostDefaultsImportAction } from './hostDefaultsImportReplay';
 
 import type { ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
@@ -243,6 +244,7 @@ function writeValue<F extends SlotField>(
   const next = applyMutation(map, op);
   if (next === map && !pendingOpsByStorageKey.has(storageKey())) return;
   persist(next, op);
+  recordHostDefaultsImportAction(() => writeValue(deviceId, agent, providerId, model, field, value));
 }
 
 export function getAgentDeviceModelEffort(
@@ -400,8 +402,9 @@ export function setAgentDeviceModelMemoryOwner(ownerId: string | null): void {
 export function applyHostAgentDeviceModelMemory(ownerId: string | null, raw: unknown): void {
   const normalized = typeof ownerId === 'string' && ownerId.trim().length > 0 ? ownerId : null;
   if (activeDataOwnerId !== normalized) return;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-  const next = sanitize(raw);
+  if (raw === undefined) return;
+  if (raw !== null && (typeof raw !== 'object' || Array.isArray(raw))) return;
+  const next = sanitize(raw ?? {});
   const current = load();
   if (JSON.stringify(current) === JSON.stringify(next)) return;
   const key = storageKey();

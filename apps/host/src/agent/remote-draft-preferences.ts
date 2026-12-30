@@ -42,6 +42,8 @@ const emptySnapshot = (): HostNewMakerDraftRecord => ({
   lastByVendor: {},
   fastModeByModel: {},
   effortByModel: {},
+  providerModelMemory: {},
+  agentDeviceModelMemory: {},
 });
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -151,14 +153,12 @@ function normalizeSnapshot(raw: unknown): HostNewMakerDraftRecord {
     }
   }
   const providerModelMemory = normalizeProviderMemory(raw.providerModelMemory);
-  let agentDeviceModelMemory: Record<string, ProviderModelMemorySnapshot> | undefined;
+  const agentDeviceModelMemory: Record<string, ProviderModelMemorySnapshot> = {};
   if (isRecord(raw.agentDeviceModelMemory)) {
-    const map: Record<string, ProviderModelMemorySnapshot> = {};
     for (const [deviceId, entry] of Object.entries(raw.agentDeviceModelMemory)) {
       const parsed = normalizeProviderMemory(entry);
-      if (Object.keys(parsed).length > 0) map[deviceId] = parsed;
+      if (Object.keys(parsed).length > 0) agentDeviceModelMemory[deviceId] = parsed;
     }
-    if (Object.keys(map).length > 0) agentDeviceModelMemory = map;
   }
   const selectedRoute = normalizeBuiltInRoute(raw.selectedRoute);
   const selectedAppDefaultRoute = normalizeCompanionModelRoute(raw.selectedAppDefaultRoute);
@@ -178,7 +178,7 @@ function normalizeSnapshot(raw: unknown): HostNewMakerDraftRecord {
     fastModeByModel: isFastRecord(raw.fastModeByModel) ? raw.fastModeByModel : {},
     effortByModel: isStringRecord(raw.effortByModel) ? raw.effortByModel : {},
     providerModelMemory,
-    ...(agentDeviceModelMemory ? { agentDeviceModelMemory } : {}),
+    agentDeviceModelMemory,
     worktreeEnabled: raw.worktreeEnabled === undefined || raw.worktreeEnabled === true,
     ...(raw.worktreeEnabled === undefined || (raw.worktreeEnabled === true && raw.worktreeMode === 'on-demand')
       ? { worktreeMode: 'on-demand' as const } : {}),
@@ -235,11 +235,51 @@ export async function getHostNewTaskDraftSelection(agent: 'claude-code' | 'codex
   return getNewTaskDraftSelection(currentScope(), agent);
 }
 
-export async function getHostNewMakerDraftSnapshot(): Promise<NewMakerDraftSnapshot> {
+export interface HostWindowDefaultsSnapshot {
+  selectedRoute: NewMakerDraftSnapshot['selectedRoute'] | null;
+  selectedAppDefaultRoute: NewMakerDraftSnapshot['selectedAppDefaultRoute'] | null;
+  selectedOverlay: NonNullable<NewMakerDraftSnapshot['selectedOverlay']>;
+  selectedModelGroup: NewMakerDraftSnapshot['selectedModelGroup'] | null;
+  permissionMode: string | null;
+  selectedPluginEngine: NewMakerDraftSnapshot['selectedPluginEngine'] | null;
+  lastByVendor: NewMakerDraftSnapshot['lastByVendor'];
+  modelChosenByVendor: NonNullable<NewMakerDraftSnapshot['modelChosenByVendor']>;
+  fastModeByModel: NewMakerDraftSnapshot['fastModeByModel'];
+  effortByModel: NewMakerDraftSnapshot['effortByModel'];
+  providerModelMemory: NonNullable<NewMakerDraftSnapshot['providerModelMemory']>;
+  agentDeviceModelMemory: NonNullable<NewMakerDraftSnapshot['agentDeviceModelMemory']>;
+  worktreeEnabled: boolean;
+  worktreeMode: NewMakerDraftSnapshot['worktreeMode'] | null;
+  worktreeCustomized: boolean;
+  windowImported: boolean;
+}
+
+function toWindowDefaultsSnapshot(record: HostNewMakerDraftRecord): HostWindowDefaultsSnapshot {
+  return structuredClone({
+    selectedRoute: record.selectedRoute ?? null,
+    selectedAppDefaultRoute: record.selectedAppDefaultRoute ?? null,
+    selectedOverlay: record.selectedOverlay ?? { modelGroupId: null, pluginModel: null },
+    selectedModelGroup: record.selectedModelGroup ?? null,
+    permissionMode: record.permissionMode ?? null,
+    selectedPluginEngine: record.selectedPluginEngine ?? null,
+    lastByVendor: record.lastByVendor ?? {},
+    modelChosenByVendor: record.modelChosenByVendor ?? {},
+    fastModeByModel: record.fastModeByModel ?? {},
+    effortByModel: record.effortByModel ?? {},
+    providerModelMemory: record.providerModelMemory ?? {},
+    agentDeviceModelMemory: record.agentDeviceModelMemory ?? {},
+    worktreeEnabled: record.worktreeEnabled !== false,
+    worktreeMode: record.worktreeMode ?? null,
+    worktreeCustomized: record.worktreeCustomized === true,
+    windowImported: record.windowImported === true,
+  });
+}
+
+export async function getHostNewMakerDraftSnapshot(): Promise<HostWindowDefaultsSnapshot> {
   const scope = currentScope();
   await loadSnapshot();
   assertScope(scope);
-  return structuredClone(loaded!.snapshot);
+  return toWindowDefaultsSnapshot(loaded!.snapshot);
 }
 
 let updates = Promise.resolve();
@@ -301,7 +341,7 @@ async function updateStoredDraft(
 export async function importHostNewMakerDefaultsFromWindow(
   rawWindowSnapshot: unknown,
   assertWritable?: () => void,
-): Promise<{ snapshot: NewMakerDraftSnapshot; changed: boolean }> {
+): Promise<{ snapshot: HostWindowDefaultsSnapshot; changed: boolean }> {
   if (!isRecord(rawWindowSnapshot)) {
     throwIpcError('INVALID_PARAMS', 'Window new-maker defaults must be an object');
   }
@@ -312,7 +352,7 @@ export async function importHostNewMakerDefaultsFromWindow(
     await loadSnapshot();
     assertScope(scope);
     if (loaded?.scope === scope && loaded.snapshot.windowImported) {
-      return { snapshot: structuredClone(loaded.snapshot), changed: false };
+      return { snapshot: toWindowDefaultsSnapshot(loaded.snapshot), changed: false };
     }
     assertWritable?.();
     const outcome = await store.update(current => {
@@ -324,14 +364,14 @@ export async function importHostNewMakerDefaultsFromWindow(
     }, assertWritable);
     assertScope(scope);
     adopt(scope, outcome.next);
-    return { snapshot: structuredClone(outcome.next), changed: outcome.changed };
+    return { snapshot: toWindowDefaultsSnapshot(outcome.next), changed: outcome.changed };
   });
 }
 
 export async function syncHostNewMakerDefaultsFromWindow(
   rawWindowSnapshot: unknown,
   assertWritable?: () => void,
-): Promise<NewMakerDraftSnapshot> {
+): Promise<HostWindowDefaultsSnapshot> {
   if (!isRecord(rawWindowSnapshot)) {
     throwIpcError('INVALID_PARAMS', 'Window new-maker defaults must be an object');
   }
@@ -362,7 +402,7 @@ export async function syncHostNewMakerDefaultsFromWindow(
     }, assertWritable);
     assertScope(scope);
     adopt(scope, next);
-    return structuredClone(next);
+    return toWindowDefaultsSnapshot(next);
   });
 }
 
