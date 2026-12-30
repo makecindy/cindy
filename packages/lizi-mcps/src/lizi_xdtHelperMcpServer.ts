@@ -1375,8 +1375,9 @@ export function createXdtHelperMcpServer(
   };
 
   const terminal = deps.terminal?.supportsJobs && registry.get('terminal_start');
+  const jobDiscoveryText = '本机后台命令、后台执行、后台运行和后台作业见 terminal 类目。';
   const jobDiscovery = (allowed: HelperSurfaceAllow) => terminal && toolAllowed(allowed, terminal)
-    ? '本机后台命令、后台执行、后台运行和后台作业见 terminal 类目。' : '';
+    ? jobDiscoveryText : '';
 
   const callListing = (allowed: HelperSurfaceAllow): Tool => ({
     name: 'call_tool',
@@ -1430,9 +1431,8 @@ export function createXdtHelperMcpServer(
       { name: 'call_tool', description: '新建普通任务时，list_tools 按工具名或 handoff 类目返回当前可用的 create_options。' + D_CALL_TOOL, inputSchema: PI_CALL_TOOL_JSON_SCHEMA, execution: { taskSupport: 'forbidden' } },
     ];
     server.server.setRequestHandler(ListToolsRequestSchema, async () => runWithXdtHelperSessionContext(sessionCtx, async () => {
-      const allowed = await allowedSurface();
       return { tools: [
-        { ...piEntries[0]!, description: jobDiscovery(allowed) + listToolsText },
+        { ...piEntries[0]!, description: (terminal ? jobDiscovery(await allowedSurface()) : '') + listToolsText },
         ...piEntries.slice(1),
         ...(await ownerInteractionListing()),
         ...(await asyncQuestionListing()),
