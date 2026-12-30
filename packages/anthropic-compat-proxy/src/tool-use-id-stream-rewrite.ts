@@ -4,7 +4,20 @@ const MINTED_TOOL_USE_ID_RE = /^[A-Za-z][A-Za-z0-9_-]*_(\d+)$/;
 
 const SSE_DATA_PREFIX = 'data: ';
 const CONTENT_BLOCK_START_SCAN_WINDOW = 512;
-const MAX_PENDING_LINE_BYTES = 4 * 1024 * 1024;
+const MAX_PENDING_EVENT_BYTES = 4 * 1024 * 1024;
+const MAX_PENDING_LINES = 4096;
+const DATA_FIELD = Buffer.from('data');
+
+function isDataLine(line: Buffer): boolean {
+  if (!line.subarray(0, 4).equals(DATA_FIELD)) return false;
+  return line[4] === 0x3a || line[4] === 0x0a || (line[4] === 0x0d && line[5] === 0x0a) || line.length === 4;
+}
+
+function joinDataLines(data: Buffer[]): Buffer {
+  if (data.length === 1) return data[0];
+  const values = data.map(line => line.subarray(line[4] === 0x3a ? 5 : 4));
+  return Buffer.concat([Buffer.from(SSE_DATA_PREFIX), ...values]);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -80,18 +93,9 @@ export class ToolUseIdDedupeRewriter {
         newline = '\r\n';
       }
     }
-    if (
-      end <= SSE_DATA_PREFIX.length ||
-      line[0] !== 0x64 ||
-      line[1] !== 0x61 ||
-      line[2] !== 0x74 ||
-      line[3] !== 0x61 ||
-      line[4] !== 0x3a
-    ) {
-      return line;
-    }
+    if (end <= SSE_DATA_PREFIX.length || !isDataLine(line)) return line;
     let jsonStart = 5;
-    while (jsonStart < end && (line[jsonStart] === 0x20 || line[jsonStart] === 0x09)) jsonStart += 1;
+    while (jsonStart < end && [0x20, 0x09, 0x0a, 0x0d].includes(line[jsonStart])) jsonStart += 1;
     if (
       jsonStart + 2 < end &&
       line[jsonStart] === 0xef &&
@@ -123,9 +127,57 @@ export class ToolUseIdDedupeRewriter {
 
 export class ToolUseIdRewriteTransform extends Transform {
   private pending: Buffer = Buffer.alloc(0);
+  private event: Buffer[] = [];
+  private eventBytes = 0;
+  private passthrough = false;
+  private forwardingLine = false;
 
   constructor(private readonly rewriter: ToolUseIdDedupeRewriter) {
     super();
+  }
+
+  private emitEvent(): void {
+    if (!this.event.length) return;
+    const lines = this.event;
+    this.event = [];
+    this.eventBytes = 0;
+    if (lines.length === 1) {
+      this.push(this.rewriter.rewriteSseLine(lines[0]));
+      return;
+    }
+    const data = lines.filter(isDataLine);
+    const input = joinDataLines(data);
+    const rewritten = this.rewriter.rewriteSseLine(input);
+    for (const line of lines) {
+      if (rewritten === input || !isDataLine(line)) this.push(line);
+      else if (line === data[data.length - 1]) this.push(rewritten);
+    }
+  }
+
+  private passThroughEvent(): void {
+    for (const line of this.event) this.push(line);
+    this.event = [];
+    this.eventBytes = 0;
+    this.passthrough = true;
+  }
+
+  private processLine(line: Buffer): void {
+    if (this.forwardingLine) {
+      this.push(line);
+      this.forwardingLine = false;
+    } else if (line[0] === 0x0a || (line[0] === 0x0d && line[1] === 0x0a)) {
+      this.emitEvent();
+      this.passthrough = false;
+      this.push(line);
+    } else if (this.passthrough || (!this.event.length && !isDataLine(line))) {
+      this.push(line);
+    } else if (this.eventBytes + line.length > MAX_PENDING_EVENT_BYTES || this.event.length >= MAX_PENDING_LINES) {
+      this.passThroughEvent();
+      this.push(line);
+    } else {
+      this.event.push(line);
+      this.eventBytes += line.length;
+    }
   }
 
   override _transform(chunk: Buffer, _encoding: string, callback: TransformCallback): void {
@@ -134,13 +186,16 @@ export class ToolUseIdRewriteTransform extends Transform {
       let start = 0;
       let nl = buf.indexOf(0x0a, start);
       while (nl !== -1) {
-        this.push(this.rewriter.rewriteSseLine(buf.subarray(start, nl + 1)));
+        this.processLine(buf.subarray(start, nl + 1));
         start = nl + 1;
         nl = buf.indexOf(0x0a, start);
       }
       const rest = buf.subarray(start);
-      if (rest.length > MAX_PENDING_LINE_BYTES) {
+      const partialCRLF = rest.length === 1 && rest[0] === 0x0d;
+      if (this.forwardingLine || (!partialCRLF && this.eventBytes + rest.length > MAX_PENDING_EVENT_BYTES)) {
+        if (!this.forwardingLine && (this.event.length || isDataLine(rest))) this.passThroughEvent();
         this.push(rest);
+        this.forwardingLine = true;
         this.pending = Buffer.alloc(0);
       } else {
         this.pending = rest;
@@ -154,9 +209,10 @@ export class ToolUseIdRewriteTransform extends Transform {
   override _flush(callback: TransformCallback): void {
     try {
       if (this.pending.length > 0) {
-        this.push(this.rewriter.rewriteSseLine(this.pending));
+        this.processLine(this.pending);
         this.pending = Buffer.alloc(0);
       }
+      this.emitEvent();
       callback();
     } catch (err) {
       callback(err as Error);
