@@ -97,6 +97,8 @@ async function isRebuildRejectionWithoutProgress({
   return false;
 }
 
+const liveProviderCheckFailures = new WeakSet<object>();
+
 function errorTextOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err ?? '');
 }
@@ -166,7 +168,7 @@ export async function compactOversizedCompanionSession(
         wrappedBeforeDelivery,
       );
     } catch (err) {
-      if (guardFailed) throw err;
+      if (guardFailed || (typeof err === 'object' && err !== null && liveProviderCheckFailures.has(err))) throw err;
       const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
       if (code === 'SESSION_RUNNING') throw err;
       if (isRequestBodyTooLargeErrorMessage(errorTextOf(err))) {
@@ -357,7 +359,16 @@ export async function tryCompactOversizedCompanionWithPorts(
       if (live.isTurnRunning()) {
         throw createIpcError('SESSION_RUNNING', 'Cannot compact while a turn is running');
       }
-      if (ports.checkLiveProvider) await ports.checkLiveProvider(live);
+      if (ports.checkLiveProvider) {
+        try {
+          await ports.checkLiveProvider(live);
+        } catch (err) {
+          // A provider rejection is not a native-compaction failure: surface it instead of rebuilding.
+          const failure = err instanceof Error ? err : new Error(errorTextOf(err));
+          liveProviderCheckFailures.add(failure);
+          throw failure;
+        }
+      }
       await guardMutation?.();
       liveForDelivery = live;
       return live.compactSession(compactInstructions, guardDelivery);

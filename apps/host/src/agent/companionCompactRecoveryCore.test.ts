@@ -34,6 +34,7 @@ async function createCompanionCompactFixture(t: test.TestContext, opts: {
   compactImpl?: (instructions?: string, beforeDelivery?: () => Promise<void>) => Promise<unknown>;
   manualCompactSupported?: boolean;
   seedPriorRebuildWithoutProgress?: boolean;
+  checkTurnProvider?: (live: unknown) => Promise<void>;
 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-companion-413-'));
   const opened = await openOwnerDatabase({
@@ -205,6 +206,7 @@ async function createCompanionCompactFixture(t: test.TestContext, opts: {
       };
     },
     isContextRecoveryOpen: () => true,
+    checkTurnProvider: opts.checkTurnProvider,
     createContextRecoveryRollover: (runtime: Parameters<typeof createHostContextRecoveryRollover>[1]) =>
       createHostContextRecoveryRollover({
         getMaker: () => maker as unknown as ReturnType<Parameters<typeof createHostContextRecoveryRollover>[0]['getMaker']>,
@@ -323,6 +325,19 @@ test('Host compactControl still fences native compact delivery on the session ow
     /OWNER_CHANGED/,
   );
   assert.equal(fixture.readMessages('context_rebuild').length, 0);
+});
+
+test('Host compactControl surfaces a provider check rejection instead of rebuilding the companion session', async (t) => {
+  const fixture = await createCompanionCompactFixture(t, {
+    checkTurnProvider: async () => { throw new Error('PROVIDER_UNAVAILABLE'); },
+  });
+  await assert.rejects(
+    fixture.queue.compactControl(fixture.sessionId, undefined, async () => {}, async () => {}, () => {}),
+    /PROVIDER_UNAVAILABLE/,
+  );
+  assert.equal(fixture.getCompactCalls(), 0);
+  assert.equal(fixture.readMessages('context_rebuild').length, 0);
+  assert.equal(fixture.readMessages('error').some(row => JSON.parse(row.content).diagnosticOnly === true), false);
 });
 
 test('Host compactControl blocks repeated 413 recovery immediately after a prior rebuild without progress', async (t) => {
