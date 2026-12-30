@@ -17,7 +17,7 @@ import { projectCreationRoot } from '../projectCreation.js';
 import { getActiveDataOwnerPushStamp } from '../appSessionState.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
-import { assertBotHome } from '../workspace-migration/service.js';
+import { assertBotHome, syncDirectory } from '../workspace-migration/service.js';
 import { entry } from '../workspace-migration/tree.js';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 
@@ -112,6 +112,36 @@ const originalDir = (source: string) => `${source}.cindy-moved`;
 const copyDir = ({ target, copyId }: RetainedProject) => path.join(path.dirname(target), `.cindy-moving-${copyId}`);
 const copyMark = (dir: string, { copyId }: RetainedProject) => path.join(dir, `.cindy-moved-${copyId}`);
 
+const UNSUPPORTED_FLUSH = new Set(['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']);
+
+async function flushFile(file: string): Promise<void> {
+  const windows = process.platform === 'win32';
+  const { mode } = await fs.stat(file);
+  const readOnly = windows && !(mode & 0o200);
+  if (readOnly) await fs.chmod(file, 0o600);
+  try {
+    const handle = await fs.open(file, windows ? 'r+' : 'r');
+    try { await handle.sync(); } finally { await handle.close(); }
+  } finally {
+    if (readOnly) await fs.chmod(file, mode);
+  }
+}
+
+async function whereSupported(flush: Promise<void>): Promise<void> {
+  await flush.catch((error: NodeJS.ErrnoException) => {
+    if (!UNSUPPORTED_FLUSH.has(error.code ?? '')) throw error;
+  });
+}
+
+async function flushCopy(dir: string): Promise<void> {
+  for (const item of await fs.readdir(dir, { withFileTypes: true })) {
+    const file = path.join(dir, item.name);
+    if (item.isDirectory()) await flushCopy(file);
+    else if (item.isFile()) await whereSupported(flushFile(file));
+  }
+  await whereSupported(syncDirectory(dir));
+}
+
 async function settleMove(source: string, project: RetainedProject, assertCurrent: () => void): Promise<void> {
   const { target, copyId } = project;
   const original = originalDir(source);
@@ -126,7 +156,9 @@ async function settleMove(source: string, project: RetainedProject, assertCurren
   }
   assertCurrent();
   if (!verified) return;
+  await whereSupported(syncDirectory(path.dirname(source)));
   await fs.rm(original, { recursive: true, force: true });
+  await whereSupported(syncDirectory(path.dirname(source)));
   await fs.rm(copyMark(target, project), { force: true });
 }
 
@@ -156,9 +188,12 @@ async function moveDirectory(
   if (moved) return;
   const project = { target, copyId: randomUUID() }, copy = copyDir(project);
   record(project);
+  await whereSupported(syncDirectory(path.dirname(source)));
   try {
     await fs.cp(source, copy, { recursive: true, verbatimSymlinks: true });
     await fs.writeFile(copyMark(copy, project), '', { flag: 'wx' });
+    await flushCopy(copy);
+    await whereSupported(syncDirectory(path.dirname(copy)));
     assertCurrent();
     if (await entry(target)) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
     await fs.rename(source, originalDir(source));

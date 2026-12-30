@@ -8,6 +8,8 @@ import test, { type TestContext } from 'node:test';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { upsertRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
@@ -42,12 +44,19 @@ import { wireWave4BotRecords, type Wave4BotRecordsServices } from './wiring/wave
 
 const ACTION = 'maker:bot-lifecycle:action';
 
-async function lifecycle(context: TestContext, reopened?: string) {
+interface Profile { root: string; t: { after(step: () => unknown): void } }
+
+async function lifecycle(context: TestContext, reopened?: Profile) {
   const steps: Array<() => unknown> = [];
-  const close = async () => { while (steps.length) await steps.pop()!(); };
+  const close = async () => {
+    let failure: unknown;
+    while (steps.length) try { await steps.pop()!(); } catch (error) { failure ??= error; }
+    if (failure) throw failure;
+  };
   const t = { after(step: () => unknown) { steps.push(step); } };
-  context.after(async () => { await close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 10 }); });
-  const root = reopened ?? fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bot-lifecycle-')));
+  const root = reopened?.root ?? fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bot-lifecycle-')));
+  if (reopened) reopened.t.after(close);
+  else context.after(async () => { try { await close(); } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }); } });
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
   process.env.CINDY_HOST_APP_DATA_DIR = root;
   t.after(() => { if (previous === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR; else process.env.CINDY_HOST_APP_DATA_DIR = previous; });
@@ -175,7 +184,7 @@ async function lifecycle(context: TestContext, reopened?: string) {
     retire: async () => assert.equal((await send('internal:document-lifetime', { operation: 'retire', ticket })).status, 200) };
 }
 
-async function deletable(context: TestContext, reopened?: string, secrets = new Map<string, string>()) {
+async function deletable(context: TestContext, reopened?: Profile, secrets = new Map<string, string>()) {
   const f = await lifecycle(context, reopened);
   const { t, db, lease, state, authority, services, owners, profile, workspace } = f;
   const home = path.dirname(workspace), done: string[] = [];
@@ -245,7 +254,7 @@ test('deleting a companion on the Host removes its files, bots, schedules and ta
   f.addSchedule('own', 'project');
   await addBotImConnectionRecord({ botId: 'example', channel: 'telegram' });
   const other = await addBotImConnectionRecord({ botId: 'other', channel: 'telegram' });
-  f.db.prepare('INSERT INTO recent_workdirs(path,last_used_at) VALUES (?,1)').run(f.workspace);
+  assert.equal(await upsertRecentWorkdir(f.workspace, 1, process.platform, f.client), true);
   const removed = await f.remove({ keepLocalProject: false });
   assert.equal(removed.status, 200, JSON.stringify(removed.body));
   assert.equal(removed.body.result.status, 'deleted');
@@ -367,7 +376,7 @@ for (const [again, history] of [[true, ''], [false, ''], [true, ' after an earli
     const kept = fs.readFileSync(path.join(f.home, '.cindy-retained-project'), 'utf8');
     f.db.exec('DROP TRIGGER power_loss');
     await f.close();
-    const g = await deletable(t, f.root);
+    const g = await deletable(t, f);
     const removed = await g.remove({ keepLocalProject: again });
     assert.equal(removed.status, 200, JSON.stringify(removed.body));
     assert.equal(removed.body.result.status, 'deleted');
@@ -376,7 +385,7 @@ for (const [again, history] of [[true, ''], [false, ''], [true, ' after an earli
     assert.equal(fs.existsSync(g.home), false);
     assert.deepEqual(listBotImConnections(), []);
     assert.equal(fs.readFileSync(path.join(kept, 'notes.md'), 'utf8'), 'kept', 'files already handed over are never deleted');
-    assert.deepEqual(g.schedules().map(row => row.dir), [kept]);
+    assert.deepEqual(g.schedules().map(row => row.dir), [normalizeWorkingDirForStorage(kept)]);
   });
 }
 
@@ -396,7 +405,7 @@ test('losing power while the project moves to another drive never costs the orig
   powered = true;
   fs.mkdirSync(target);
   fs.writeFileSync(path.join(target, 'mine.md'), 'someone else');
-  const g = await deletable(t, f.root);
+  const g = await deletable(t, f);
   assert.notEqual((await g.remove({ keepLocalProject: true })).status, 200);
   assert.equal(g.status(), 'archived');
   assert.equal(fs.readFileSync(path.join(original, 'notes.md'), 'utf8'), 'kept');
@@ -421,7 +430,7 @@ test('losing power right after the delete is saved leaves nothing that runs and 
   assert.ok(fs.existsSync(f.workspace));
   assert.ok(f.secrets.has(companionEnvironmentKey('example')));
   await f.close();
-  const g = await deletable(t, f.root, f.secrets);
+  const g = await deletable(t, f, f.secrets);
   await neverRuns(g, 'own');
   for (const other of ['other', 'example-2']) assert.equal(await g.environment.read(root, other, check), undefined);
   await g.environment.recoverRemovals(root, check, async id => !!g.db.prepare('SELECT 1 FROM bot_profiles WHERE id=?').get(id));
