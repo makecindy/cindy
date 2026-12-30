@@ -382,7 +382,7 @@ function createAppServerProxy(
     return modelToolResult(result);
   };
   server.server.setRequestHandler(CallToolRequestSchema, (request, extra) =>
-    withAppToolCancellation(extra.signal, assertCurrent, signal =>
+    withAppToolCancellation(extra.signal, () => host.assertOwner(owner), signal =>
       callModelTool(request, { ...extra, signal }, extra.signal)));
   const unlisten = connection.listen((message) => {
     try {

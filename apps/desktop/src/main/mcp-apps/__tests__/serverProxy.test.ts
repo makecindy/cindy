@@ -946,6 +946,38 @@ describe('Codex acknowledged user stop', () => {
     expect((await Promise.all(others)).every(result => 'result' in result)).toBe(true);
     await completion;
   });
+
+  it('still cancels an in-flight custom App call after the same-id server is recreated', async () => {
+    const f = await fixture('http', false, undefined, 'custom-mcp');
+    let aborted!: () => void;
+    const abortedPromise = new Promise<void>(resolve => { aborted = resolve; });
+    callTool.mockImplementationOnce((_params, signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => { aborted(); reject(signal.reason); }, { once: true });
+    }));
+    const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+    const proxy = new CustomMcpProvider(
+      { id: f.config.id, name: 'plain', url: f.config.url, transport: f.config.transport, headers: { Authorization: 'Bearer fixture-token' } },
+      () => null, createAppServerProxy, 1,
+    ).toClaudeSdkConfig({ agentKind: 'codex', sessionId: 'task', workingDir: '' }) as { instance: McpServer };
+    const bridge = await startCodexHttpBridge({
+      logger: log, appServerNames: ['plain'], serverFactories: { plain: () => proxy.instance },
+    });
+    cleanup.push(() => bridge.shutdown());
+    const active = { agentKind: 'codex' as const, workingDir: '', sessionId: 'task', sessionInstanceId: 'instance' };
+    bridge.registerThreadContext('thread', active);
+    const client = new Client({ name: 'codex-stop', version: '1' });
+    cleanup.push(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(withMcpRouteIdentity(bridge.url('plain'), {
+      sessionInstanceId: active.sessionInstanceId,
+    })), { requestInit: { headers: { Authorization: 'Bearer ' + bridge.token } } }));
+    const pending = client.callTool({ name: 'plain', arguments: {}, _meta: { threadId: 'thread' } }).then(
+      result => ({ result }), error => ({ error }));
+    await vi.waitFor(() => expect(callTool).toHaveBeenCalledOnce());
+    f.recreateConfig(2);
+    bridge.prepareToolCancellation({ sessionId: 'task', sessionInstanceId: 'instance', threadId: 'thread' })();
+    await abortedPromise;
+    expect(await pending).toMatchObject({ error: expect.any(Error) });
+  });
 });
 
 it('snapshots the configured MCP name and overwrites upstream custom identity', async () => {
