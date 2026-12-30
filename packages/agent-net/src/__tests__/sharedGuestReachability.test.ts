@@ -1,8 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { createDelegation, createPrivateNetwork, generateIdentity, verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
-import { DeviceLinkClient, PROTOCOL_VERSION, REQUEST_NOT_SENT, providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DeviceLinkClient, PEER_NOT_REACHED_UNSENT_MESSAGE, PROTOCOL_VERSION, providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { AgentNetSocket } from '../portableSocket.js';
+import type { PeerChannel } from '../types.js';
 
 type GrantKind = 'shared-task' | 'provider-share';
 
@@ -16,7 +17,28 @@ async function openGuest(kind: GrantKind) {
   const makeUplink = () => Object.assign(new EventEmitter(), { kind: 'agent-net' as const, devices: [device], delegations: [grant],
     send() {}, presence() {}, onDatagram() {}, close() {} });
   let uplink = makeUplink(), relayReachable = true;
-  const dials: Array<(error: Error) => void> = [];
+  const dials: Array<{ resolve(channel: PeerChannel): void; reject(error: Error): void }> = [];
+  const written: string[] = [];
+  let dialFailsAfterMs: number | null = null;
+  const hostChannel = () => {
+    const receive: Array<(bytes: Uint8Array) => void> = [], drops: Array<() => void> = [];
+    const channel: PeerChannel = {
+      remoteId: Buffer.from(host.transportKey, 'base64url').toString('hex'), path: () => 'relay', close() {},
+      onData: handler => { receive.push(handler); }, onClose: handler => { drops.push(handler); },
+      onStreamReset: handler => { drops.push(() => handler([])); },
+      send(bytes) {
+        const frame = JSON.parse(Buffer.from(bytes.subarray(4)).toString()) as { kind: string; id?: string };
+        written.push(frame.kind);
+        if (frame.kind !== 'link-open') return;
+        const body = Buffer.from(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'link-accept', id: frame.id, dst: guest.deviceId,
+          sharedTask: { sharedTaskId: 'resource', target: { role: 'guest', memberId: 'member' } },
+          payload: { appVersion: '1', allowlistHash: 'hash', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'host-stream' } }));
+        const head = Buffer.alloc(4); head.writeUInt32BE(body.length);
+        queueMicrotask(() => { for (const deliver of receive) deliver(Buffer.concat([head, body])); });
+      },
+    };
+    return { channel, drop: () => { for (const drop of drops) drop(); } };
+  };
   const hello = { deviceName: 'Phone', platform: 'ios', appVersion: '1', remoteControlEnabled: false, busy: false };
   const client = new DeviceLinkClient({
     scopedPeersOnly: true, getHello: () => hello, getWsUrl: () => 'wss://relay.example.test', getToken: async () => 'guest',
@@ -26,7 +48,10 @@ async function openGuest(kind: GrantKind) {
         connect: async () => { if (!relayReachable) throw new Error('offline'); return uplink = makeUplink(); } },
       userId: 'guest-account', scoped: true,
       bindings: { verifyCertificate, verifyDelegation, createTransport: async () => ({ id: 'local', dial: {}, close: async () => undefined,
-        connect: () => new Promise((_resolve, reject) => { dials.push(reject); }) }) },
+        connect: () => new Promise((resolve, reject) => {
+          dials.push({ resolve, reject });
+          if (dialFailsAfterMs !== null) setTimeout(() => reject(new Error('NATIVE_CONNECT_TIMEOUT')), dialFailsAfterMs);
+        }) }) },
     }),
   });
   const routes: string[] = [];
@@ -47,11 +72,31 @@ async function openGuest(kind: GrantKind) {
       await vi.advanceTimersByTimeAsync(rejectDialAfterMs);
       return async () => {
         for (let i = 0; i < 40 && code === undefined; i++) {
-          for (const reject of dials.splice(0)) reject(new Error('NATIVE_CONNECT_TIMEOUT'));
+          for (const { reject } of dials.splice(0)) reject(new Error('NATIVE_CONNECT_TIMEOUT'));
           await vi.advanceTimersByTimeAsync(1_000);
         }
-        expect(message.includes(REQUEST_NOT_SENT)).toBe(code === 'NOT_CONNECTED');
+        expect(message === PEER_NOT_REACHED_UNSENT_MESSAGE).toBe(code === 'NOT_CONNECTED');
         return code;
+      };
+    },
+    written,
+    failDialsAfter: (ms: number) => { dialFailsAfterMs = ms; },
+    async connect() {
+      const opened = client.openLink(peer, { controllerName: 'Phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' });
+      await vi.advanceTimersByTimeAsync(10);
+      const live = hostChannel();
+      dials.splice(0).at(-1)!.resolve(live.channel);
+      await vi.advanceTimersByTimeAsync(10);
+      await opened;
+      return live;
+    },
+    send() {
+      const outcome: { error?: { code?: string; message: string } } = {};
+      void client.invoke(peer, { channel: 'maker:input:enqueue', args: ['session', { clientId: 'one' }] }, 180_000)
+        .catch((error: { code?: string; message: string }) => { outcome.error = error; });
+      return async () => {
+        for (let i = 0; i < 150 && !outcome.error; i++) await vi.advanceTimersByTimeAsync(1_000);
+        return outcome.error;
       };
     },
     dispose: () => { client.stop(); vi.useRealTimers(); },
@@ -94,4 +139,35 @@ it('reports the host as offline once the guest is connected again and the direct
 it('still knows the request was not sent when a slow dial fails after the open was repeated', async () => {
   const h = await openGuest('shared-task');
   try { expect(await (await h.open(6_000))()).toBe('NOT_CONNECTED'); } finally { h.dispose(); }
+});
+
+it.each([
+  ['own link down', 500], ['own link down', 3_000], ['own link down', 6_000], ['own link down', 10_000],
+  ['host unreachable', 500], ['host unreachable', 3_000], ['host unreachable', 6_000], ['host unreachable', 10_000],
+] as const)('knows a message never left when %s and each dial takes %i ms to fail', async (situation, dialMs) => {
+  const h = await openGuest('shared-task');
+  try {
+    const live = await h.connect();
+    h.failDialsAfter(dialMs);
+    if (situation === 'own link down') h.loseOwnLink();
+    live.drop();
+    const settled = h.send();
+    expect(await settled()).toMatchObject({ code: 'NOT_CONNECTED', message: PEER_NOT_REACHED_UNSENT_MESSAGE });
+    expect(h.written).not.toContain('invoke');
+  } finally { h.dispose(); }
+});
+
+it.each([500, 3_000, 10_000])('does not claim a message never left once it was written to a channel that then closed (dials take %i ms to fail)', async dialMs => {
+  const h = await openGuest('shared-task');
+  try {
+    const live = await h.connect();
+    const settled = h.send();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(h.written).toContain('invoke');
+    h.failDialsAfter(dialMs);
+    live.drop();
+    const error = await settled();
+    expect(error).toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(error?.message).not.toBe(PEER_NOT_REACHED_UNSENT_MESSAGE);
+  } finally { h.dispose(); }
 });

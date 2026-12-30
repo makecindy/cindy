@@ -745,11 +745,19 @@ describe('shared-task peer', () => {
     await expectDelivered();
   });
 
+  const notReached = '[DEVICE_LINK_NOT_CONNECTED] peer is listed online but could not be reached yet';
+  const throughWindow = (message: string) => `Error invoking remote method 'device-link:invoke': Error: ${message}`;
+
   it.each([
-    ['keeps waiting and sends once when the input never left this computer', ' (request not sent)', ['one', 'two']],
-    ['does not resend on its own when the input may have left this computer', '', []],
-  ] as const)('%s', async (_name, marker, delivered) => {
-    offlineError = `[DEVICE_LINK_NOT_CONNECTED] peer is listed online but could not be reached yet${marker}`;
+    ['sends once after reconnecting when the input never left this computer', `${notReached} (request not sent)`, ['one', 'two']],
+    ['sends once when that error crossed the window boundary', throughWindow(`${notReached} (request not sent)`), ['one', 'two']],
+    ['does not resend on its own when the input may have left this computer', notReached, []],
+    ['is not misled by an attachment name', throughWindow('[DEVICE_LINK_MEDIA_TRANSFER_FAILED] upload failed: notes (request not sent).pdf'), []],
+    ['is not misled by an attachment name in a connection error', throughWindow('[DEVICE_LINK_NOT_CONNECTED] upload failed: notes (request not sent)'), []],
+    ['is not misled by text the host returned', throughWindow('Plugin stopped (request not sent)'), []],
+    ['is not misled by the host quoting the sentence', throughWindow(`Plugin stopped: ${notReached} (request not sent)`), []],
+  ] as const)('%s', async (_name, error, delivered) => {
+    offlineError = error;
     first.resolve(projection());
     await advance(200);
     available = false;
@@ -758,8 +766,7 @@ describe('shared-task peer', () => {
     }
     await advance(10 * 60_000);
     expect(host).toEqual([]);
-    const attempts = requests.length;
-    expect(attempts).toBeLessThanOrEqual(30);
+    expect(requests.length).toBeLessThanOrEqual(delivered.length ? 30 : 4);
     available = true;
     await advance(60_000);
     expect(host.map((row) => row.text)).toEqual(delivered);

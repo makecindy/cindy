@@ -139,6 +139,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private lastRelayConnectMs: number | null = null;
   private pending = new Map<string, { frame: Envelope; bytes: number; resend?: boolean; wireGuard?: WsWireGuard; handoffOnClose?: boolean }[]>();
   private pendingBytes = 0;
+  private writtenRequests = new Set<string>();
   private sentRequests = new Map<string, { peer: string; at: number; dst?: string; sharedTask?: Envelope['sharedTask']; providerShare?: Envelope['providerShare'] }>();
   private lastLinkOpens = new Map<string, { id: string; via?: number }>();
   private connections = 0;
@@ -1356,7 +1357,14 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (frame.id && ['invoke', 'link-open'].includes(frame.kind)) this.sentRequests.delete(frame.id);
     this.deliver({ v: PROTOCOL_VERSION, kind: 'relay-error', ...(frame.id ? { id: frame.id } : {}),
       ...(frame.sharedTask ? { sharedTask: frame.sharedTask } : {}), ...(frame.providerShare ? { providerShare: frame.providerShare } : {}),
-      payload: { code, message: code, ...(frame.dst ? { dst: frame.dst } : {}) } } as Envelope);
+      payload: { code, message: code, ...(frame.dst ? { dst: frame.dst } : {}),
+        ...(code === PEER_UNREACHABLE && frame.id && this.tracksWrites() && !this.writtenRequests.has(frame.id) ? { neverWritten: true } : {}) } } as Envelope);
+  }
+  private tracksWrites(): boolean { return this.options.client.delegation?.kind === 'shared-task'; }
+  private noteWritten(id: string): void {
+    if (!this.tracksWrites() || this.writtenRequests.has(id)) return;
+    if (this.writtenRequests.size >= 10_000) this.writtenRequests.delete(this.writtenRequests.values().next().value!);
+    this.writtenRequests.add(id);
   }
   private trackDrainingChannel(channel: PeerChannel): void {
     if (this.closed || (channel.bufferedAmount ?? 0) === 0 || this.drainingChannels.has(channel)) return;
@@ -1636,6 +1644,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }
       channelGuard = createChannelSendGuard(wireGuard, replacementBytes);
     }
+    if (frame.id) this.noteWritten(frame.id);
     try {
       if (channelGuard || resend || handoffOnClose) peer.channel.send(concatBytes([prefix, body]), channelGuard, resend, handoffOnClose);
       else peer.channel.send(concatBytes([prefix, body]));
@@ -1751,7 +1760,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (this.reconnect) clearTimeout(this.reconnect);
     this.reconnect = null; this.relayConnectAttempts = 0; this.lastRelayConnectMs = null; this.uplink?.close(); this.uplink = null;
     for (const peer of this.peers.values()) { if (peer.presenceWait) clearTimeout(peer.presenceWait); peer.channel.close(); }
-    this.peers.clear(); this.drainingChannels.clear(); this.pending.clear(); this.pendingRedialAttempts.clear(); this.pendingRecoveryPeers.clear(); this.initialDialFailures.clear(); this.pendingInitialRetryPeers.clear(); this.pendingBytes = 0; this.sentRequests.clear();
+    this.peers.clear(); this.drainingChannels.clear(); this.pending.clear(); this.pendingRedialAttempts.clear(); this.pendingRecoveryPeers.clear(); this.initialDialFailures.clear(); this.pendingInitialRetryPeers.clear(); this.pendingBytes = 0; this.sentRequests.clear(); this.writtenRequests.clear();
     const transportClosed = this.transport?.close() ?? Promise.resolve();
     this.observeShutdown(transportClosed, this.dialing.values());
     void Promise.all([transportClosed.catch(() => undefined), code]).then(([, status]) => this.emit('close', status, ''));

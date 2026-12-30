@@ -167,6 +167,21 @@ it.each(['the phone has no link', 'the host does not answer'] as const)('stops s
   expect(context.getPresenceAvailability(peer)).toBe(null);
 });
 
+it('keeps showing a host that is listed offline as offline when the app moves to the background', async () => {
+  const request = async () => {
+    let error: unknown;
+    await act(async () => { void context.openLink(peer).catch(reason => { error = reason; }); await vi.advanceTimersByTimeAsync(0); });
+    await wait(20_000);
+    return error;
+  };
+  await act(async () => { apply('the host is listed offline'); });
+  expect(await request()).toMatchObject({ code: 'DEVICE_OFFLINE' });
+  await act(async () => { app.state = 'background'; app.change('background'); });
+  await wait(60_000);
+  expect(await request()).toMatchObject({ code: 'NOT_CONNECTED' });
+  expect(context.getPresenceAvailability(peer)).toBe(false);
+});
+
 it.each(['the phone has no link', 'the host does not answer'] as const)('keeps retrying an open shared task at a bounded rate while %s', async cause => {
   await act(async () => { apply(cause); });
   await act(async () => { void context.openLink(peer).catch(() => undefined); void context.subscribe('screen', peer, ['session:task']).catch(() => undefined); });

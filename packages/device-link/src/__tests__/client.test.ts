@@ -5,7 +5,7 @@ import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-prot
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, it, expect, vi } from 'vitest';
 import { REMOTE_AGENT_CHANNEL, REMOTE_AGENT_READ_WAIT_MS } from '../remoteAgent.js';
-import { DeviceLinkClient, LINK_OPEN_LOST, PEER_UNREACHABLE, REQUEST_NOT_SENT, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
+import { DeviceLinkClient, LINK_OPEN_LOST, PEER_NOT_REACHED_MESSAGE, PEER_NOT_REACHED_UNSENT_MESSAGE, PEER_UNREACHABLE, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
 import {
   PROTOCOL_VERSION,
   SERVER_CAPABILITY_NOTIFY,
@@ -14642,31 +14642,48 @@ describe('a computer that is listed online but not reached yet', () => {
         fail(PEER_UNREACHABLE);
         const error = await opened as DeviceLinkError;
         expect(error.code).toBe('NOT_CONNECTED');
-        expect(error.message.includes(REQUEST_NOT_SENT)).toBe(notSent);
+        expect(error.message).toBe(notSent ? PEER_NOT_REACHED_UNSENT_MESSAGE : PEER_NOT_REACHED_MESSAGE);
       }
     } finally { h.client.stop(); }
   });
 
-  it.each([[false, true], [true, false]] as const)('treats a shared task message as unsent only before it is replayed (replayed: %s)', async (replayed, notSent) => {
-    const h = makeHarness({ timing: { pingIntervalMs: 60_000, requestTimeoutMs: 5_000, transportRetryIntervalMs: 50 } });
-    h.client.start(); await tick(); h.current().ack([SHARED_TASK_RELAY_CAPABILITY]);
-    const peer = sharedTaskHostPeer('task', 'dev-b');
+  it.each([
+    ['its socket says it was never written', 'task', true, false, true],
+    ['its socket does not vouch for it', 'task', undefined, false, false],
+    ['an earlier socket may have carried it', 'task', true, true, false],
+    ['it went to an own computer', null, true, false, false],
+  ] as const)('reports a message as unsent only when that is certain: %s', async (_name, task, neverWritten, replaced, notSent) => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, requestTimeoutMs: 120_000, transportRetryIntervalMs: 50 } });
+    const peer = task ? sharedTaskHostPeer(task, 'dev-b') : 'dev-b';
+    const scope = task ? { sharedTask: { sharedTaskId: task, source: { role: 'host' as const }, target: { role: 'guest' as const, memberId: 'member' } } } : {};
     const writes = () => h.current().sent.filter(e => e.kind === 'invoke');
-    try {
+    const connect = async () => {
+      await vi.advanceTimersByTimeAsync(1); h.current().ack([SHARED_TASK_RELAY_CAPABILITY]);
       const opened = h.client.openLink(peer, {});
-      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h)[0]!.id, src: 'dev-b', dst: 'dev-self',
-        sharedTask: { sharedTaskId: 'task', source: { role: 'host' }, target: { role: 'guest', memberId: 'member' } },
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h).at(-1)!.id, src: 'dev-b', dst: 'dev-self', ...scope,
         payload: { appVersion: '1', allowlistHash: 'hash', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'remote-stream' } });
       await opened;
+    };
+    try {
+      h.client.start(); await connect();
       const invoke = h.client.invoke(peer, { channel: 'maker:input:enqueue', args: [] }).catch((error: unknown) => error);
-      expect(writes()).toHaveLength(1);
-      if (replayed) await vi.waitFor(() => { expect(writes().length).toBeGreaterThan(1); });
-      h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id: writes()[0]!.id, sharedTask: writes()[0]!.sharedTask,
-        payload: { code: PEER_UNREACHABLE, message: 'dialing', dst: 'dev-b' } } as unknown as Envelope);
-      const error = await invoke as DeviceLinkError;
-      expect(error.code).toBe('NOT_CONNECTED');
-      expect(error.message.includes(REQUEST_NOT_SENT)).toBe(notSent);
-    } finally { h.client.stop(); }
+      await vi.advanceTimersByTimeAsync(500);
+      expect(writes().length).toBeGreaterThan(1);
+      const { id } = writes()[0]!;
+      if (replaced) {
+        const before = h.sockets.length;
+        h.current().close();
+        for (let i = 0; i < 60 && h.sockets.length === before; i++) await vi.advanceTimersByTimeAsync(1_000);
+        expect(h.sockets.length).toBeGreaterThan(before);
+        await connect();
+        await vi.advanceTimersByTimeAsync(500);
+        expect(writes().some(e => e.id === id)).toBe(true);
+      }
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id, ...(task ? { sharedTask: writes()[0]!.sharedTask } : {}),
+        payload: { code: PEER_UNREACHABLE, message: 'dialing', dst: 'dev-b', neverWritten } } as unknown as Envelope);
+      expect(await invoke).toMatchObject({ code: 'NOT_CONNECTED', message: notSent ? PEER_NOT_REACHED_UNSENT_MESSAGE : PEER_NOT_REACHED_MESSAGE });
+    } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
   it('ignores the local-only code when another computer sends it', async () => {

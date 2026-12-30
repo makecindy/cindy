@@ -77,7 +77,7 @@ import {
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
-import { PLUGIN_PREVIEW_OPEN_CHANNEL, REQUEST_NOT_SENT, SESSION_SYNC_CHANNEL, isScopedPeer, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
+import { PEER_NOT_REACHED_UNSENT_MESSAGE, PLUGIN_PREVIEW_OPEN_CHANNEL, SESSION_SYNC_CHANNEL, isScopedPeer, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
 import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
 import { mergeTruncatedToolPresentation, parseMessageToolUse, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
@@ -1133,7 +1133,6 @@ const REMOTE_CLEAR_RETRY_DELAY_MS = 1_500;
 const DEFINITELY_UNDELIVERED_REMOTE_STEER_MARKERS = [
   'DEVICE_LINK_DEVICE_OFFLINE',
   'DEVICE_UNRESPONSIVE',
-  REQUEST_NOT_SENT,
 ] as const;
 const REMOTE_OPTIMISTIC_DATA_OWNER_BOUNDARY_ERROR_CODE = 'REMOTE_OPTIMISTIC_DATA_OWNER_BOUNDARY';
 const REMOTE_OPTIMISTIC_SESSION_PURGED_ERROR_CODE = 'REMOTE_OPTIMISTIC_SESSION_PURGED';
@@ -1796,7 +1795,13 @@ function isRemoteInputClearBoundaryError(error: unknown): boolean {
 
 function isDefinitelyUndeliveredRemoteMutationError(error: unknown): boolean {
   const formatted = formatRemoteError(error);
-  return DEFINITELY_UNDELIVERED_REMOTE_STEER_MARKERS.some((marker) => formatted.includes(marker));
+  return DEFINITELY_UNDELIVERED_REMOTE_STEER_MARKERS.some((marker) => formatted.includes(marker)) || isNeverWrittenRemoteError(error);
+}
+
+function isNeverWrittenRemoteError(error: unknown): boolean {
+  const ipc = extractIpcError(error);
+  return ipc?.code === 'DEVICE_LINK_NOT_CONNECTED'
+    && ipc.message.replace(/^\[DEVICE_LINK_NOT_CONNECTED\] /, '') === PEER_NOT_REACHED_UNSENT_MESSAGE;
 }
 
 function isDefinitelyUndeliveredRemoteSteerError(error: unknown): boolean {
