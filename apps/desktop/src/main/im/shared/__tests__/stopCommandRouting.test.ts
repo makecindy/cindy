@@ -247,24 +247,36 @@ describe('messageHandler !stop routing', () => {
     expect(sendMarkdownText.mock.calls[0][1]).toBe(slackUi.agent.stopDone(0));
   });
 
-  it('stops voice during transport preparation before downloading', async () => {
+  it.each(['resolve', 'reject'])('releases the lane before cancelled preparation can %s', async outcome => {
     const voice = voiceEvent();
+    const started = deferred();
     const release = deferred();
     const read = vi.fn(voice.feishuVoice!.read);
-    const prepare = vi.fn(async () => {
+    voice.feishuVoice = { ...voice.feishuVoice!, read, prepare: async () => {
+      started.resolve();
       await release.promise;
+      if (outcome === 'reject') throw new Error('late reply failure');
       return null;
-    });
-    voice.feishuVoice = { ...voice.feishuVoice!, read, prepare };
+    } };
     const work = deliver(voice);
-    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
-    await deliver({ ...voice, feishuVoice: undefined, messageId: 'stop', text: '!stop' });
-    release.resolve();
+    await started.promise;
+    const input = { ...voice, feishuVoice: undefined };
+    await deliver({ ...input, messageId: 'stop', text: '!stop' });
+    expect(runAgentTurn).not.toHaveBeenCalled();
+    const next = deliver({ ...input, messageId: 'after', text: '继续' });
+    try {
+      await vi.waitFor(() => expect(runAgentTurn).toHaveBeenCalledTimes(1));
+    } finally {
+      release.resolve();
+    }
     await work;
+    await next;
     expect(stopActiveTurn).toHaveBeenCalledTimes(1);
     expect(read).not.toHaveBeenCalled();
     expect(transcribe).not.toHaveBeenCalled();
-    expect(runAgentTurn).not.toHaveBeenCalled();
+    expect(runAgentTurn.mock.calls.map(([turn]) => turn.text)).toEqual(['继续']);
+    expect(sendText).not.toHaveBeenCalled();
+    expect(mocks.logger.warn).not.toHaveBeenCalled();
   });
 
   it('cancels a waiting download without a failure notice or transcription', async () => {

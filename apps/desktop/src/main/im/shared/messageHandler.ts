@@ -1,3 +1,4 @@
+import { aborted } from 'node:util';
 import { findImQuestionReply, imQuestionRespondent } from './questionPresentation';
 
 import type { IMMessageEvent, InteractiveCardSpec, TextChannelIM } from '@cindy/im';
@@ -338,7 +339,7 @@ export function createMessageHandler(
       let text: string;
       try {
         if (voice.prepare) {
-          const reply = await voice.prepare(signal);
+          const reply = await Promise.race([voice.prepare(signal), aborted(signal, pending)]);
           if (!current()) return;
           if (reply) event = { ...event, replyContext: reply.replyContext, feishuReplyAttachments: reply.attachments };
         }
