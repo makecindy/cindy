@@ -12348,6 +12348,7 @@
         "server": "伺服器有誤，稍後再試。",
         "network": "連線未成，請核網路與網址。"
       },
+      "headersUnreadable": "所存標頭於此機不可讀。請修而重填，或刪此伺服器。",
       "editAria": "修",
       "deleteAria": "刪",
       "addCustom": {
@@ -12373,6 +12374,7 @@
         "tokenSaved": "已存",
         "tokenHelp": "Cindy 以 Authorization: Bearer 請求標頭將此 token 傳送至 MCP 服務。",
         "headers": "請求頭(可略)",
+        "headersUnreadableHelp": "所存標頭於此機不可讀。填新標頭存之可覆而復；留空存之則保原密文。",
         "headerNamePlaceholder": "Header 名",
         "headerValuePlaceholder": "值",
         "addHeader": "增請求頭",

@@ -160,6 +160,7 @@ const CUSTOM_MCP_LIST_ENTRY_FIELDS = {
   transport: 'required',
   url: 'required',
   headers: 'required',
+  headersUnreadable: 'optional',
   available: 'optional',
   initializeIssue: 'optional',
 } as const;
@@ -412,6 +413,7 @@ export function legacyCustomMcpList(result: CustomMcpListResult): CustomMcpListR
         transport: server.transport,
         url: server.url,
         headers: server.headers,
+        ...(server.headersUnreadable === undefined ? {} : { headersUnreadable: server.headersUnreadable }),
         ...(server.available === undefined ? {} : { available: server.available }),
         ...(server.initializeIssue === undefined ? {} : { initializeIssue: server.initializeIssue }),
       })),
@@ -473,7 +475,7 @@ export function makerMcpIpcBindings(
       return {
         servers: servers.map((server) => {
           const initializeIssue = customMcp.readInitializeIssue?.(server.id);
-          const oauthState = includeOAuthState ? customMcp.oauthState?.(server) : undefined;
+          const oauthState = includeOAuthState && !server.headersUnreadable ? customMcp.oauthState?.(server) : undefined;
           return {
             ...server,
             ...(oauthState ? { oauthState } : {}),
@@ -537,6 +539,9 @@ export function makerMcpIpcBindings(
       const validation = validateCustomMcpConfig(input, customMcp.getBuiltinMcpServerNames());
       if (!validation.ok) throwIpcError(validation.code, validation.message);
       const config = input as CustomMcpConfig;
+      if (config.headersUnreadable) {
+        throwIpcError('INVALID_PARAMS', 'headersUnreadable cannot be true on create');
+      }
       if (await customMcp.customMcpServerExists(config.id)) {
         throwIpcError('ALREADY_EXISTS', `custom mcp '${config.id}' already exists`);
       }
@@ -577,7 +582,7 @@ export function makerMcpIpcBindings(
       if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
       let forgetError: unknown;
       try {
-        forgetOAuth(customMcp, config.id, config);
+        forgetOAuth(customMcp, config.id, updated);
       } catch (error) {
         forgetError = error;
       }

@@ -12348,6 +12348,7 @@
         "server": "服务器出错，请稍后重试。",
         "network": "连接失败，请检查网络和地址。"
       },
+      "headersUnreadable": "已保存的请求头无法在此设备上读取。请编辑并重新填写请求头，或删除该服务器。",
       "editAria": "编辑",
       "deleteAria": "删除",
       "addCustom": {
@@ -12373,6 +12374,7 @@
         "tokenSaved": "已保存",
         "tokenHelp": "Cindy 通过 Authorization: Bearer 请求头将此 token 发送给 MCP 服务。",
         "headers": "请求头（可选）",
+        "headersUnreadableHelp": "已保存的请求头无法在此设备上读取。填写新请求头并保存可覆盖恢复；留空保存将保留原加密数据。",
         "headerNamePlaceholder": "Header 名",
         "headerValuePlaceholder": "值",
         "addHeader": "添加请求头",

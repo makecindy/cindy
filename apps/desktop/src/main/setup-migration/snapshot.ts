@@ -67,6 +67,7 @@ export interface SourceMcpFact {
   url: string;
   headers: Record<string, string>;
   hasToken: boolean;
+  headersUnreadable?: boolean;
 }
 
 export interface SourceProviderFact {
@@ -125,7 +126,7 @@ export async function collectSetupSnapshot(deps: SetupSnapshotSourceDeps): Promi
   const skills = await guard('skills', [] as SetupSnapshotSkill[], () => deps.readSkills());
   const mcpServers = await guard('mcpServers', [] as SetupSnapshotMcpServer[], async () =>
     (await deps.readMcpServers())
-      .flatMap((server) => projectMcpServer(server) ?? [])
+      .flatMap((server) => (server.headersUnreadable ? [] : projectMcpServer(server) ?? []))
       .slice(0, SETUP_SNAPSHOT_LIMITS.mcpServers),
   );
   const providers = await guard('providers', [] as SetupSnapshotProvider[], async () =>
@@ -279,7 +280,7 @@ export function projectMarketSources(sources: SourceMarketSourceFact[]): SetupSn
 }
 
 function projectMcpServer(server: SourceMcpFact): SetupSnapshotMcpServer | null {
-  if (server.transport === 'stdio') return null;
+  if (server.transport === 'stdio' || server.headersUnreadable) return null;
   try {
     new URL(server.url);
   } catch {

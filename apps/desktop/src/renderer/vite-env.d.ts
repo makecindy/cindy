@@ -1355,6 +1355,7 @@ interface ElectronAPI {
     cb: (material: import('../shared/windowBackdrop').WindowsBackdropMaterial) => void,
   ) => () => void;
   osRelease: string;
+  networkFileKey?: string;
   /** Running application bundle name as it appears in a macOS file picker. */
   macPermissionAppName?: string;
   appVersion: string;

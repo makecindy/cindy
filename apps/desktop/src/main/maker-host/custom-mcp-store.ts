@@ -1,8 +1,8 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 
+import { createLogger } from '../logger.js';
 import { HARNESS_MCP_SERVER_NAMES } from './harnessMcpCatalog.js';
 import { customMcpServers } from '../localDb/schema.js';
-import { createLogger } from '../logger.js';
 import {
   MCP_TRANSPORTS,
   isStdioMcpConfig,
@@ -107,6 +107,18 @@ export function validateCustomMcpConfig(
       }
     }
   }
+  if (c.headersUnreadable !== undefined) {
+    if (typeof c.headersUnreadable !== 'boolean') {
+      return invalid('headersUnreadable must be a boolean');
+    }
+    if (
+      c.headersUnreadable &&
+      c.headers !== undefined &&
+      Object.keys(c.headers as Record<string, unknown>).some((k) => k.trim().length > 0)
+    ) {
+      return invalid('headers must be empty when headersUnreadable is true');
+    }
+  }
   return { ok: true };
 }
 
@@ -151,10 +163,45 @@ export function createCustomMcpStore(ports: {
 }) {
 const { getDbClient, credentials, canUpgradeLegacyHeaders, assertWritable } = ports;
 const ENCRYPTED_HEADERS_PREFIX = 'safe-storage:v1:';
+const log = createLogger('custom-mcp-store');
+type UnreadableHeaderStage = 'availability' | 'decrypt' | 'legacy_upgrade';
+type UnreadableHeaderCode = 'encryption_unavailable' | 'decrypt_failed' | 'legacy_upgrade_failed';
+const unreadableHeaderStates = new Map<string, UnreadableHeaderCode>();
+
+function isOwnerBoundaryError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.message === 'PLUGIN_OWNER_CHANGED' || error.message === 'MCP_APP_OWNER_CHANGED') {
+    return true;
+  }
+  return (error as { code?: unknown }).code === 'OWNER_CHANGED';
+}
+
+function recordUnreadableHeader(
+  serverId: string,
+  stage: UnreadableHeaderStage,
+  code: UnreadableHeaderCode,
+): void {
+  if (unreadableHeaderStates.get(serverId) === code) return;
+  unreadableHeaderStates.set(serverId, code);
+  log.warn('custom mcp header credentials unreadable; isolating server', {
+    operation: 'listCustomMcpServers',
+    stage,
+    code,
+    serverId,
+  });
+}
+
+function clearUnreadableHeader(serverId: string): void {
+  if (!unreadableHeaderStates.delete(serverId)) return;
+  log.info('custom mcp header credentials readable again', {
+    operation: 'listCustomMcpServers',
+    serverId,
+  });
+}
 
 function encodeStdio(config: CustomMcpConfig, operation: 'create' | 'update'): string | null {
   if (config.transport !== 'stdio') return null;
-  requireMcpEncryption();
+  requireHeaderEncryption();
   try {
     return ENCRYPTED_HEADERS_PREFIX + credentials.encrypt(JSON.stringify(config.stdio));
   } catch {
@@ -173,7 +220,7 @@ function logStdioWriteFailure(operation: 'create' | 'update'): void {
 }
 
 function decodeStdio(raw: string | null): CustomMcpConfig['stdio'] {
-  requireMcpEncryption();
+  requireHeaderEncryption();
   let reason = 'stdio_format_failed';
   try {
     if (!raw?.startsWith(ENCRYPTED_HEADERS_PREFIX)) throw new Error();
@@ -203,13 +250,13 @@ function logStdioReadFailure(error: unknown): void {
   log.warn('stdio mcp configuration unreadable', { operation: 'list', stage: 'decode', reason });
 }
 
-function requireMcpEncryption(): void {
+function requireHeaderEncryption(): void {
   credentials.assertAvailable();
 }
 
 function encodeHeaders(headers: Record<string, string>): string {
   if (Object.keys(headers).length === 0) return '{}';
-  requireMcpEncryption();
+  requireHeaderEncryption();
   try {
     return ENCRYPTED_HEADERS_PREFIX + credentials.encrypt(JSON.stringify(headers));
   } catch {
@@ -217,38 +264,95 @@ function encodeHeaders(headers: Record<string, string>): string {
   }
 }
 
+function decodeEncryptedHeaders(raw: string): Record<string, string> {
+  const value: unknown = JSON.parse(credentials.decrypt(raw.slice(ENCRYPTED_HEADERS_PREFIX.length)));
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.values(value).some((v) => typeof v !== 'string')) {
+    throw new Error('MCP header credentials are unreadable');
+  }
+  return value as Record<string, string>;
+}
+
+function isStoredHeadersUnreadable(raw: string): boolean {
+  if (raw.startsWith(ENCRYPTED_HEADERS_PREFIX)) {
+    try {
+      requireHeaderEncryption();
+      decodeEncryptedHeaders(raw);
+      return false;
+    } catch (err) {
+      if (isOwnerBoundaryError(err)) throw err;
+      return true;
+    }
+  }
+  const parsed = parseHeaders(raw);
+  if (Object.keys(parsed).length > 0 && canUpgradeLegacyHeaders?.() !== false) {
+    try {
+      requireHeaderEncryption();
+    } catch (err) {
+      if (isOwnerBoundaryError(err)) throw err;
+      return true;
+    }
+  }
+  return false;
+}
+
 async function rowToConfig(
   row: typeof customMcpServers.$inferSelect,
   db: ReturnType<typeof getDbClient>['drizzle'],
+  options?: { isolateUnreadableHeaders?: boolean },
 ): Promise<CustomMcpConfig> {
-  let headers: Record<string, string>;
-  if (row.headers.startsWith(ENCRYPTED_HEADERS_PREFIX)) {
-    requireMcpEncryption();
-    try {
-      const value: unknown = JSON.parse(credentials.decrypt(row.headers.slice(ENCRYPTED_HEADERS_PREFIX.length)));
-      if (!value || typeof value !== 'object' || Array.isArray(value) ||
-          Object.values(value).some((v) => typeof v !== 'string')) throw new Error();
-      headers = value as Record<string, string>;
-    } catch {
-      throw new Error('MCP header credentials are unreadable');
-    }
-  } else {
-    headers = parseHeaders(row.headers);
-    if (Object.keys(headers).length > 0 && canUpgradeLegacyHeaders?.() !== false) {
-      const encrypted = encodeHeaders(headers);
-      await db.update(customMcpServers).set({ headers: encrypted }).where(and(
-        eq(customMcpServers.id, row.id), eq(customMcpServers.headers, row.headers),
-        eq(customMcpServers.updatedAt, row.updatedAt),
-      ));
-    }
-  }
-  return {
+  const isolate = options?.isolateUnreadableHeaders === true;
+  const base = {
     id: row.id,
     name: row.name,
     transport: (MCP_TRANSPORTS.includes(row.transport as McpTransport)
       ? row.transport
       : 'http') as McpTransport,
     url: row.url,
+  };
+  let headers: Record<string, string>;
+  if (row.headers.startsWith(ENCRYPTED_HEADERS_PREFIX)) {
+    try {
+      requireHeaderEncryption();
+    } catch (err) {
+      if (isOwnerBoundaryError(err) || !isolate) throw err;
+      recordUnreadableHeader(row.id, 'availability', 'encryption_unavailable');
+      return { ...base, headers: {}, headersUnreadable: true };
+    }
+    try {
+      headers = decodeEncryptedHeaders(row.headers);
+    } catch (err) {
+      if (isOwnerBoundaryError(err)) throw err;
+      if (!isolate) throw new Error('MCP header credentials are unreadable');
+      recordUnreadableHeader(row.id, 'decrypt', 'decrypt_failed');
+      return { ...base, headers: {}, headersUnreadable: true };
+    }
+  } else {
+    headers = parseHeaders(row.headers);
+    if (Object.keys(headers).length > 0 && canUpgradeLegacyHeaders?.() !== false) {
+      try {
+        requireHeaderEncryption();
+      } catch (err) {
+        if (isOwnerBoundaryError(err) || !isolate) throw err;
+        recordUnreadableHeader(row.id, 'availability', 'encryption_unavailable');
+        return { ...base, headers: {}, headersUnreadable: true };
+      }
+      try {
+        const encrypted = encodeHeaders(headers);
+        await db.update(customMcpServers).set({ headers: encrypted }).where(and(
+          eq(customMcpServers.id, row.id), eq(customMcpServers.headers, row.headers),
+          eq(customMcpServers.updatedAt, row.updatedAt),
+        ));
+      } catch (err) {
+        if (isOwnerBoundaryError(err) || !isolate) throw err;
+        recordUnreadableHeader(row.id, 'legacy_upgrade', 'legacy_upgrade_failed');
+        return { ...base, headers: {}, headersUnreadable: true };
+      }
+    }
+  }
+  if (isolate) clearUnreadableHeader(row.id);
+  return {
+    ...base,
     headers,
     ...(row.transport === 'stdio' ? { stdio: decodeStdio(row.stdio) } : {}),
   };
@@ -260,9 +364,13 @@ async function listCustomMcpServers(): Promise<CustomMcpConfig[]> {
     .select()
     .from(customMcpServers)
     .orderBy(asc(customMcpServers.sortOrder), asc(customMcpServers.createdAt));
+  const activeIds = new Set(rows.map((row) => row.id));
+  for (const id of unreadableHeaderStates.keys()) {
+    if (!activeIds.has(id)) unreadableHeaderStates.delete(id);
+  }
   return Promise.all(rows.map(async (row): Promise<CustomMcpConfig> => {
     try {
-      return await rowToConfig(row, db);
+      return await rowToConfig(row, db, { isolateUnreadableHeaders: true });
     } catch (error) {
       if (row.transport !== 'stdio') throw error;
       logStdioReadFailure(error);
@@ -309,7 +417,13 @@ async function getCustomMcpServer(id: string): Promise<CustomMcpConfig | null> {
 }
 
 async function customMcpServerExists(id: string): Promise<boolean> {
-  return (await getCustomMcpServer(id)) != null;
+  const db = getDbClient().drizzle;
+  const row = await db
+    .select({ id: customMcpServers.id })
+    .from(customMcpServers)
+    .where(eq(customMcpServers.id, id))
+    .get();
+  return row != null;
 }
 
 async function createCustomMcpServer(
@@ -319,6 +433,9 @@ async function createCustomMcpServer(
 ): Promise<CustomMcpConfig> {
   assertWritable?.();
   admit?.();
+  if (config.headersUnreadable) {
+    throw new Error('Cannot create custom MCP server with unreadable headers');
+  }
   const c = normalizeConfig(config);
   const db = getDbClient().drizzle;
   const agg = await db
@@ -356,6 +473,12 @@ async function updateCustomMcpServer(
     .where(eq(customMcpServers.id, id))
     .get();
   if (!existing) return null;
+  const hasNewHeaders = Object.keys(c.headers).length > 0;
+  const preserveUnreadable =
+    !hasNewHeaders &&
+    (config.headersUnreadable === true ||
+      (config.headersUnreadable === undefined && isStoredHeadersUnreadable(existing.headers)));
+  const nextHeadersRaw = preserveUnreadable ? existing.headers : encodeHeaders(c.headers);
   assertWritable?.();
   await db
     .update(customMcpServers)
@@ -363,18 +486,22 @@ async function updateCustomMcpServer(
       name: c.name,
       transport: c.transport,
       url: c.url,
-      headers: encodeHeaders(c.headers),
+      headers: nextHeadersRaw,
       stdio: encodeStdio(c, 'update'),
       updatedAt: now,
     })
     .where(eq(customMcpServers.id, id));
-  return c;
+  if (!preserveUnreadable) clearUnreadableHeader(id);
+  return preserveUnreadable && existing.headers !== '{}'
+    ? { ...c, headers: {}, headersUnreadable: true }
+    : c;
 }
 
 async function deleteCustomMcpServer(id: string): Promise<void> {
   assertWritable?.();
   const db = getDbClient().drizzle;
   await db.delete(customMcpServers).where(eq(customMcpServers.id, id));
+  unreadableHeaderStates.delete(id);
 }
 
 return { listCustomMcpServers, listCustomMcpNamesForSetup, listCustomMcpRuntimeGenerations, getCustomMcpServer, customMcpServerExists, createCustomMcpServer, updateCustomMcpServer, deleteCustomMcpServer };

@@ -12521,6 +12521,7 @@
         "server": "Erro do servidor. Tente novamente mais tarde.",
         "network": "Falha na ligação. Verifique a rede e o URL."
       },
+      "headersUnreadable": "Não é possível ler os cabeçalhos guardados neste dispositivo. Edite para voltar a introduzir os cabeçalhos ou elimine este servidor.",
       "editAria": "Editar",
       "deleteAria": "Eliminar",
       "addCustom": {
@@ -12546,6 +12547,7 @@
         "tokenSaved": "Guardado",
         "tokenHelp": "A Cindy envia este token ao serviço MCP pelo cabeçalho Authorization: Bearer.",
         "headers": "Cabeçalhos (opcional)",
+        "headersUnreadableHelp": "Não é possível ler os cabeçalhos guardados neste dispositivo. Introduza novos cabeçalhos e guarde para os substituir, ou deixe em branco para manter os dados encriptados existentes.",
         "headerNamePlaceholder": "Nome do cabeçalho",
         "headerValuePlaceholder": "Valor",
         "addHeader": "Adicionar cabeçalho",

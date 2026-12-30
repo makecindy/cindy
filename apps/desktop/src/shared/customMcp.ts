@@ -20,6 +20,7 @@ export interface CustomMcpConfig {
   headers: Record<string, string>;
   stdio?: StdioMcpConfig;
   readError?: 'stdio-unreadable';
+  headersUnreadable?: boolean;
 }
 
 export interface CustomMcpListContext {

@@ -12395,6 +12395,7 @@
         "server": "Kesalahan server. Coba lagi nanti.",
         "network": "Koneksi gagal. Periksa jaringan dan URL."
       },
+      "headersUnreadable": "Header tersimpan tidak dapat dibaca di perangkat ini. Edit untuk memasukkan ulang header, atau hapus server ini.",
       "editAria": "Ubah",
       "deleteAria": "Hapus",
       "addCustom": {
@@ -12420,6 +12421,7 @@
         "tokenSaved": "Tersimpan",
         "tokenHelp": "Cindy mengirim token ini ke layanan MCP sebagai Authorization: Bearer.",
         "headers": "Header (opsional)",
+        "headersUnreadableHelp": "Header tersimpan tidak dapat dibaca di perangkat ini. Masukkan header baru lalu simpan untuk menggantinya, atau biarkan kosong untuk mempertahankan data terenkripsi yang ada.",
         "headerNamePlaceholder": "Nama header",
         "headerValuePlaceholder": "Nilai",
         "addHeader": "Tambah header",
