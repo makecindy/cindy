@@ -1,15 +1,12 @@
-import { createHash, createPrivateKey, randomBytes } from 'node:crypto';
-import fs from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
 import { AgentNetSharingClient, type SharingRequestOptions } from '@cindy/agent-net';
-import { identityFromSeed, publicBytes, signature, verifyCertificate } from '@cindy/agent-net-relay';
-import { AgentNetClient } from '@cindy/agent-net-relay/client';
+import { identityFromSeed, signature } from '@cindy/agent-net-relay';
+import type { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { ProviderShareScopeChangedError } from '@cindy/device-link';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
 import { createAgentNetPoolPublisher, isOwnedAgentNetPoolRoute } from '../../../../desktop/src/main/device-link/agentNetPoolPublishCore.js';
 import { readSharingVault, validSharingRoute, type SharingVaultCodec } from '../../../../desktop/src/main/device-link/agentNetSharingVaultCore.js';
-import { parseRelaySecrets } from '../../../../desktop/src/main/device-link/selfHostedRelayConfigCore.js';
-import { officialAgentNetSecretsPath } from '../../device-link/agent-net-official-identity.js';
 
 export const DEFAULT_AVAILABILITY_REVOCATION_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000, 300_000] as const;
 
@@ -17,7 +14,6 @@ export interface HostAgentNetPoolRevokerPorts {
   profile: string;
   owner(): string | null | undefined;
   deviceId(): string | null | undefined;
-  realm(): 'cn' | 'global';
   codec(): Pick<SharingVaultCodec, 'decrypt'> | null | undefined;
   assertWritable(): void;
   member(route: AgentNetSharingRoute, check: () => void): Promise<AgentNetClient | null>;
@@ -28,36 +24,6 @@ export interface HostAgentNetPoolRevokerPorts {
 
 function vaultReadOnly(): never {
   throw new Error('AGENT_NET_SHARING_VAULT_READ_ONLY');
-}
-
-function isDefinitiveCrossDeviceRejection(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const candidate = error as { statusCode?: unknown; status?: unknown; code?: unknown };
-  const status = typeof candidate.statusCode === 'number'
-    ? candidate.statusCode
-    : typeof candidate.status === 'number'
-      ? candidate.status
-      : undefined;
-  return (status === 403 && candidate.code === 'PERMISSION_DENIED')
-    || (status === 401 && candidate.code === 'DEVICE_REVOKED');
-}
-
-function memberMatchesRoute(
-  member: AgentNetClient | null,
-  route: AgentNetSharingRoute,
-  owner: string,
-  expectedDeviceId: string,
-): member is AgentNetClient {
-  return Boolean(
-    member
-    && !member.delegation
-    && member.base === route.server
-    && member.rootPublicKey === route.rootPublicKey
-    && member.certificate.networkId === route.networkId
-    && member.certificate.deviceId === expectedDeviceId
-    && member.identity.deviceId === expectedDeviceId
-    && member.certificate.subject === owner,
-  );
 }
 
 export function createHostAgentNetPoolRevoker(ports: HostAgentNetPoolRevokerPorts) {
@@ -81,71 +47,6 @@ export function createHostAgentNetPoolRevoker(ports: HostAgentNetPoolRevokerPort
     return { saved, persisted: ciphertext !== null };
   }
 
-  function readPersistedOfficialMember(
-    route: AgentNetSharingRoute,
-    owner: string,
-    check: () => void,
-  ): { client: AgentNetClient | null; reason: string } {
-    check();
-    const decoder = ports.codec();
-    if (!decoder) return { client: null, reason: 'vault-unavailable' };
-    const file = officialAgentNetSecretsPath(ports.profile, owner, ports.realm(), route.server);
-    let ciphertext: string;
-    try {
-      ciphertext = fs.readFileSync(file, 'utf8');
-    } catch (error) {
-      check();
-      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { client: null, reason: 'missing' };
-      return { client: null, reason: 'unreadable' };
-    }
-    check();
-    let parsed: ReturnType<typeof parseRelaySecrets>;
-    try {
-      parsed = parseRelaySecrets(decoder.decrypt(ciphertext));
-    } catch {
-      check();
-      return { client: null, reason: 'unreadable' };
-    }
-    check();
-    const stored = parsed?.agentNet;
-    if (!stored) return { client: null, reason: 'not-enrolled' };
-    const cert = stored.certificate;
-    if (stored.version !== 2) return { client: null, reason: 'identity-mismatch' };
-    if (cert.deviceId !== route.hostDeviceId) return { client: null, reason: 'device-mismatch' };
-    if (cert.expiresAt <= Date.now()) return { client: null, reason: 'expired' };
-    if (
-      cert.subject !== owner
-      || cert.networkId !== route.networkId
-      || stored.rootPublicKey !== route.rootPublicKey
-    ) {
-      return { client: null, reason: 'identity-mismatch' };
-    }
-    try {
-      const signingPrivateKey = createPrivateKey(stored.signingPrivateKey);
-      const transportPrivateKey = createPrivateKey(stored.transportPrivateKey);
-      if (
-        signingPrivateKey.asymmetricKeyType !== 'ed25519'
-        || transportPrivateKey.asymmetricKeyType !== 'x25519'
-        || !verifyCertificate(stored.rootPublicKey, cert, cert.issuedAt)
-        || cert.signingKey !== publicBytes(signingPrivateKey)
-        || cert.transportKey !== publicBytes(transportPrivateKey)
-      ) {
-        return { client: null, reason: 'identity-mismatch' };
-      }
-      const keys = {
-        deviceId: cert.deviceId,
-        signingPrivateKey,
-        transportPrivateKey,
-        signingKey: cert.signingKey,
-        transportKey: cert.transportKey,
-      };
-      return { client: new AgentNetClient(route.server, keys, cert, stored.rootPublicKey), reason: 'ok' };
-    } catch {
-      check();
-      return { client: null, reason: 'identity-mismatch' };
-    }
-  }
-
   function captureScope(): () => void {
     ports.assertWritable();
     const owner = ports.owner();
@@ -157,78 +58,69 @@ export function createHostAgentNetPoolRevoker(ports: HostAgentNetPoolRevokerPort
     };
   }
 
-  async function publishRevocationForDevice(
-    shareId: string,
-    effectiveDeviceId: string,
-    memberOverride: AgentNetClient | null,
-  ): Promise<void> {
-    const publisher = createAgentNetPoolPublisher({
-      deviceId: () => effectiveDeviceId,
-      route(id) {
-        const check = captureScope();
-        const owner = ports.owner()!;
-        const { saved, persisted } = readVaultV2(owner, check);
-        if (!persisted) return null;
-        return saved.routes.find(entry => entry.kind === 'provider-share' && entry.resourceId === id) ?? null;
-      },
-      async request(route, path, options: SharingRequestOptions) {
-        const scope = captureScope();
-        const owner = ports.owner()!;
-        const check = () => {
-          scope();
-          if (options.isCurrent && !options.isCurrent()) throw new ProviderShareScopeChangedError();
-        };
-        check();
-        const { saved, persisted } = readVaultV2(owner, scope);
-        if (!persisted) throw new ProviderShareScopeChangedError();
-        let member = memberOverride;
-        if (!member) {
-          const resolved = await ports.member(route, check);
+  const publisher = createAgentNetPoolPublisher({
+    deviceId: () => ports.deviceId(),
+    route(shareId) {
+      const check = captureScope();
+      const owner = ports.owner()!;
+      const { saved, persisted } = readVaultV2(owner, check);
+      if (!persisted) return null;
+      return saved.routes.find(entry => entry.kind === 'provider-share' && entry.resourceId === shareId) ?? null;
+    },
+    async request(route, path, options: SharingRequestOptions) {
+      const scope = captureScope();
+      const owner = ports.owner()!;
+      const device = ports.deviceId()!;
+      const check = () => {
+        scope();
+        if (options.isCurrent && !options.isCurrent()) throw new ProviderShareScopeChangedError();
+      };
+      check();
+      const { saved, persisted } = readVaultV2(owner, scope);
+      if (!persisted) throw new ProviderShareScopeChangedError();
+      const member = await ports.member(route, check);
+      check();
+      if (
+        !member || member.delegation || member.base !== route.server || member.rootPublicKey !== route.rootPublicKey
+        || member.certificate.networkId !== route.networkId || member.certificate.deviceId !== device
+        || member.identity.deviceId !== device || member.certificate.subject !== owner
+      ) {
+        throw new Error('AGENT_NET_SHARING_MEMBER_UNAVAILABLE');
+      }
+      const signer = identityFromSeed('cindy-agent-net/sharing-business/2', saved.seed, device);
+      const client = new AgentNetSharingClient({
+        base: route.server,
+        networkId: route.networkId,
+        rootPublicKey: route.rootPublicKey,
+        privateSharing: false,
+        ownerPinnedHttp: true,
+        assertCurrent: check,
+        hash: bytes => createHash('sha256').update(bytes).digest(),
+        signer: {
+          identity: signer,
+          random: async () => randomBytes(18).toString('base64url'),
+          sign: async data => signature(signer.signingPrivateKey, data),
+        },
+        fetch: (input, init) => {
           check();
-          member = memberMatchesRoute(resolved, route, owner, effectiveDeviceId)
-            ? resolved
-            : readPersistedOfficialMember(route, owner, check).client;
-        }
-        check();
-        if (!memberMatchesRoute(member, route, owner, effectiveDeviceId)) {
-          throw new Error('AGENT_NET_SHARING_MEMBER_UNAVAILABLE');
-        }
-        const signer = identityFromSeed('cindy-agent-net/sharing-business/2', saved.seed, effectiveDeviceId);
-        const client = new AgentNetSharingClient({
-          base: route.server,
-          networkId: route.networkId,
-          rootPublicKey: route.rootPublicKey,
-          privateSharing: false,
-          ownerPinnedHttp: true,
-          assertCurrent: check,
-          hash: bytes => createHash('sha256').update(bytes).digest(),
-          signer: {
-            identity: signer,
-            random: async () => randomBytes(18).toString('base64url'),
-            sign: async data => signature(signer.signingPrivateKey, data),
-          },
-          fetch: (input, init) => {
-            check();
-            return ports.fetch(input, { ...init, redirect: 'error' }, check);
-          },
-          memberAuthorization: (method, resourcePath, body) => {
-            check();
-            return member.header(method, resourcePath, body);
-          },
-          getIdentityCard: nonce => ports.identityCard(nonce, check),
-        });
-        try {
-          const value = await client.request(path, options);
+          return ports.fetch(input, { ...init, redirect: 'error' }, check);
+        },
+        memberAuthorization: (method, resourcePath, body) => {
           check();
-          return value;
-        } finally {
-          client.close();
-        }
-      },
-      captureScope,
-    });
-    await publisher.disableAgentNetPoolPolicy(shareId);
-  }
+          return member.header(method, resourcePath, body);
+        },
+        getIdentityCard: nonce => ports.identityCard(nonce, check),
+      });
+      try {
+        const value = await client.request(path, options);
+        check();
+        return value;
+      } finally {
+        client.close();
+      }
+    },
+    captureScope,
+  });
 
   async function disableAgentNetPool(shareId: string): Promise<void | 'retained'> {
     const scope = captureScope();
@@ -247,36 +139,16 @@ export function createHostAgentNetPoolRevoker(ports: HostAgentNetPoolRevokerPort
       });
       return 'retained';
     }
-    if (route.hostDeviceId === currentDevice) {
-      await publishRevocationForDevice(shareId, currentDevice, null);
-      return;
-    }
-    const persistedMember = readPersistedOfficialMember(route, owner, scope);
-    if (!persistedMember.client) {
+    if (route.hostDeviceId !== currentDevice) {
       scope();
-      ports.warn?.('cannot revoke stale Agent-Net pool registration from independent Host without original device identity; retaining registration', {
+      ports.warn?.('stale Agent-Net pool registration belongs to another device and cannot be revoked by this Host; retaining registration without blocking settings', {
         shareId,
         routeDeviceId: route.hostDeviceId,
         hostDeviceId: currentDevice,
-        reason: persistedMember.reason,
       });
       return 'retained';
     }
-    try {
-      await publishRevocationForDevice(shareId, route.hostDeviceId, persistedMember.client);
-    } catch (error) {
-      scope();
-      if (isDefinitiveCrossDeviceRejection(error)) {
-        ports.warn?.('relay rejected original Desktop identity during cross-device pool revocation; retaining registration', {
-          shareId,
-          routeDeviceId: route.hostDeviceId,
-          hostDeviceId: currentDevice,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return 'retained';
-      }
-      throw error;
-    }
+    await publisher.disableAgentNetPoolPolicy(shareId);
   }
 
   return { disableAgentNetPool };

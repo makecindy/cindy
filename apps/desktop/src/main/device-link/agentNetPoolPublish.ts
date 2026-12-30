@@ -6,10 +6,10 @@ import { createAgentNetPoolPublisher, type AgentNetPoolPolicyEntry } from './age
 export type { AgentNetPoolPolicyEntry };
 
 const desktopAgentNetPoolPublisher = createAgentNetPoolPublisher({
-  deviceId: getDeviceId,
+  deviceId: () => getDeviceId(),
   route: shareId => agentNetSharingRoute('provider-share', shareId),
-  request: requestAgentNetSharing,
-  captureScope: captureProviderManagementScope,
+  request: (route, path, options) => requestAgentNetSharing(route, path, options),
+  captureScope: () => captureProviderManagementScope(),
 });
 
 export const { ownedAgentNetPoolRoute, publishAgentNetPoolPolicy, disableAgentNetPoolPolicy } = desktopAgentNetPoolPublisher;

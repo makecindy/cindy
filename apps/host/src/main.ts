@@ -43,6 +43,7 @@ import type { createAvailabilityPolicy } from '../../desktop/src/main/device-lin
 import {
   createHostAvailabilityRevocation,
   createHostLegacyShareAvailabilityDisabler,
+  type HostLegacyShareAvailabilityDisableOptions,
 } from './assembly/agent-net-pool-revoke.js';
 import { configureWindowsDirectoryPin } from '../../desktop/src/main/utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from '../../desktop/src/main/windowsAtomicRename.js';
@@ -1574,13 +1575,6 @@ let wave4Confirmations: Wave4ConfirmationsWiring | null = null;
 const nativeEventConnections = new Set<symbol>();
 let availabilityPolicy: ReturnType<typeof createAvailabilityPolicy> | null = null;
 let hostAvailabilityRevocation: ReturnType<typeof createHostAvailabilityRevocation> | null = null;
-const disableShareAvailability = createHostLegacyShareAvailabilityDisabler({
-  serverApi,
-  deviceLinkApiBaseUrl: () => readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl,
-  activeOwnerScopeKey,
-  isAppSessionBoundaryPending,
-  assertWritable: () => assertHostIpcWritable(),
-});
 let remoteProviderAccessStore: ReturnType<typeof createRemoteProviderAccessStore> | null = null;
 let hostUsageService: HostUsageService | null = null;
 let disposeHostUsageRuntime: (() => void) | null = null;
@@ -1803,7 +1797,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     profile: dataDir,
     owner: () => (activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending() && account.authenticated && accountUser?.id === ownerId ? ownerId : null),
     deviceId: () => (activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending() && account.authenticated && accountUser?.id === ownerId ? currentDeviceId : null),
-    realm: () => (account.realm === 'cn' ? 'cn' : 'global'),
     codec: () => (activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending() ? ownerCredentials : null),
     authApiBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').authApiBaseUrl,
     serverApi,
@@ -7412,6 +7405,16 @@ function startDeviceLink(): void {
   refreshCompanionRuntime?.();
   startupResume.start();
   hostAvailabilityRevocation?.attachDeviceLink(deviceLink);
+}
+
+function disableShareAvailability(shareId: string, options?: HostLegacyShareAvailabilityDisableOptions): Promise<void> {
+  return createHostLegacyShareAvailabilityDisabler({
+    serverApi,
+    deviceLinkApiBaseUrl: () => readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl,
+    activeOwnerScopeKey,
+    isAppSessionBoundaryPending,
+    assertWritable: assertHostIpcWritable,
+  })(shareId, options);
 }
 
 server.on('error', (error) => {

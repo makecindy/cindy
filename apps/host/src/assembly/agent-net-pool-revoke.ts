@@ -67,7 +67,6 @@ export interface HostAvailabilityRevocationPorts {
   profile: string;
   owner(): string | null | undefined;
   deviceId(): string | null | undefined;
-  realm(): 'cn' | 'global';
   codec(): Pick<SharingVaultCodec, 'decrypt'> | null | undefined;
   authApiBaseUrl(): string | null | undefined;
   serverApi: ReturnType<typeof createHostServerApi>;
@@ -132,7 +131,6 @@ export function createHostAvailabilityRevocation(ports: HostAvailabilityRevocati
     profile: ports.profile,
     owner: ports.owner,
     deviceId: ports.deviceId,
-    realm: ports.realm,
     codec: ports.codec,
     assertWritable,
     warn: ports.warn,

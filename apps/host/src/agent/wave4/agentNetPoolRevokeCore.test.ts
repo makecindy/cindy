@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import type { IncomingMessage } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { generateIdentity, issueCertificate } from '@cindy/agent-net-relay';
+import { generateIdentity, issueCertificate, verifyCertificate } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
+import { createAgentNetSharingAuth } from '@cindy/agent-net-relay/sharing-auth';
 import { commitVolatileAppSession, activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
@@ -35,17 +38,87 @@ const SHARE_ID = 'share-pool-down';
 const LEGACY_SHARE_ID = 'share-legacy-down';
 const PROVIDER_ID = 'group-alpha';
 
-function fakeJwt(lifetimeSec = 120): string {
-  const now = Math.floor(Date.now() / 1000);
+const IDENTITY_CARD_KEYS = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const RELAY_SHARING_AUTH = createAgentNetSharingAuth(
+  { issuer: AUTH_BASE, region: 'global' },
+  async () => IDENTITY_CARD_KEYS.publicKey,
+);
+
+function signIdentityCard(input: { owner: string; deviceId: string; nonce: string; lifetimeSec?: number }): { card: string; expiresAt: string } {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expSec = nowSec + (input.lifetimeSec ?? 120);
   const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
-  return `${b64({ alg: 'EdDSA' })}.${b64({ iat: now, exp: now + lifetimeSec })}.sig`;
+  const header = b64({ alg: 'RS256', typ: 'JWT' });
+  const payload = b64({
+    iss: AUTH_BASE,
+    aud: 'cindy-agent-net-sharing',
+    sub: input.owner,
+    typ: 'identity-card',
+    purpose: 'network-session',
+    nonce: input.nonce,
+    device: input.deviceId,
+    region: 'global',
+    iat: nowSec,
+    exp: expSec,
+  });
+  const sig = crypto.sign('RSA-SHA256', Buffer.from(`${header}.${payload}`), IDENTITY_CARD_KEYS.privateKey).toString('base64url');
+  return { card: `${header}.${payload}.${sig}`, expiresAt: new Date(expSec * 1000).toISOString() };
+}
+
+async function verifyRelayPoolPublishRequest(input: {
+  url: string;
+  method: string;
+  headers: Headers;
+  bodyText: string;
+  rootPublicKey: string;
+  expectedHostDeviceId: string;
+  expectedOwner: string;
+}): Promise<{ ok: true; actorDeviceId: string } | { ok: false; status: number; code: string }> {
+  const parsedUrl = new URL(input.url);
+  const req = {
+    method: input.method,
+    url: `${parsedUrl.pathname}${parsedUrl.search}`,
+    headers: Object.fromEntries(input.headers.entries()),
+  } as unknown as IncomingMessage;
+  const bodyBytes = Buffer.from(input.bodyText, 'utf8');
+  let actor: { accountId: string; deviceId: string; networkId: string };
+  try {
+    actor = await RELAY_SHARING_AUTH.authenticate(req, bodyBytes, {
+      rootPublicKey: () => input.rootPublicKey,
+      remember: async () => {},
+    });
+  } catch (error) {
+    const candidate = error as { statusCode?: number; code?: string };
+    return {
+      ok: false,
+      status: typeof candidate.statusCode === 'number' ? candidate.statusCode : 401,
+      code: typeof candidate.code === 'string' ? candidate.code : 'ACCOUNT_AUTH_INVALID',
+    };
+  }
+  const memberHeader = input.headers.get('x-agent-net-authorization');
+  if (!memberHeader?.startsWith('AgentNet ')) {
+    return { ok: false, status: 401, code: 'AUTH_REQUIRED' };
+  }
+  const decoded = JSON.parse(Buffer.from(memberHeader.slice('AgentNet '.length), 'base64url').toString('utf8')) as {
+    certificate: Parameters<typeof verifyCertificate>[1];
+  };
+  if (
+    !verifyCertificate(input.rootPublicKey, decoded.certificate, Date.now())
+    || decoded.certificate.deviceId !== actor.deviceId
+    || decoded.certificate.subject !== actor.accountId
+    || actor.accountId !== input.expectedOwner
+    || actor.deviceId !== input.expectedHostDeviceId
+  ) {
+    return { ok: false, status: 403, code: 'PERMISSION_DENIED' };
+  }
+  return { ok: true, actorDeviceId: actor.deviceId };
 }
 
 function makeMemberBundle(
   owner: string,
   deviceId: string,
   root: ReturnType<typeof generateIdentity>,
-  options: { base?: string; lifetimeMs?: number; now?: number } = {},
+  base = RELAY_BASE,
 ) {
   const identity = generateIdentity(deviceId);
   const certificate = issueCertificate(root.signingPrivateKey, {
@@ -53,12 +126,9 @@ function makeMemberBundle(
     subject: owner,
     identity,
     role: 'owner',
-    lifetimeMs: options.lifetimeMs ?? 60 * 60_000,
-    ...(options.now !== undefined ? { now: options.now } : {}),
+    lifetimeMs: 60 * 60_000,
   });
-  const client = certificate.expiresAt > Date.now()
-    ? new AgentNetClient(options.base ?? RELAY_BASE, identity, certificate, root.signingKey)
-    : null;
+  const client = new AgentNetClient(base, identity, certificate, root.signingKey);
   const storedAgentNet = {
     version: 2 as const,
     certificate,
@@ -67,18 +137,6 @@ function makeMemberBundle(
     transportPrivateKey: String(identity.transportPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
   };
   return { identity, certificate, client, storedAgentNet };
-}
-
-function decodeIdentityHeaderDeviceId(header: string | null): string | null {
-  if (!header?.startsWith('AgentNetIdentity ')) return null;
-  const parsed = JSON.parse(Buffer.from(header.slice('AgentNetIdentity '.length), 'base64url').toString('utf8')) as { deviceId?: unknown };
-  return typeof parsed.deviceId === 'string' ? parsed.deviceId : null;
-}
-
-function decodeMemberHeaderDeviceId(header: string | null): string | null {
-  if (!header?.startsWith('AgentNet ')) return null;
-  const parsed = JSON.parse(Buffer.from(header.slice('AgentNet '.length), 'base64url').toString('utf8')) as { certificate?: { deviceId?: unknown } };
-  return typeof parsed.certificate?.deviceId === 'string' ? parsed.certificate.deviceId : null;
 }
 
 function makeCodec(decryptLog: string[]): SharingVaultCodec {
@@ -105,7 +163,6 @@ function setupFixture(t: TestContext, options: {
   seedPoolRegistration?: boolean;
   seedLegacyRegistration?: boolean;
   seedVault?: boolean;
-  seedDesktopOfficialVault?: boolean | 'expired' | 'wrong-device';
   adoptedDesktopDevice?: boolean;
   initialCurrentMember?: boolean;
   desktopDeviceId?: string;
@@ -121,15 +178,11 @@ function setupFixture(t: TestContext, options: {
   commitVolatileAppSession('cloud', OWNER_A, true);
 
   const desktopDeviceId = options.desktopDeviceId ?? DESKTOP_DEVICE_ID;
-  const hostDeviceId = options.adoptedDesktopDevice ? desktopDeviceId : (options.hostDeviceId ?? HOST_DEVICE_ID);
+  const hostDeviceId = options.adoptedDesktopDevice !== false
+    ? desktopDeviceId
+    : (options.hostDeviceId ?? HOST_DEVICE_ID);
   const root = generateIdentity('network-root');
-  const desktopMember = makeMemberBundle(OWNER_A, desktopDeviceId, root,
-    options.seedDesktopOfficialVault === 'expired'
-      ? { now: Date.now() - 120_000, lifetimeMs: 60_000 }
-      : {});
-  const hostMember = options.adoptedDesktopDevice
-    ? desktopMember
-    : makeMemberBundle(OWNER_A, hostDeviceId, root);
+  const memberBundle = makeMemberBundle(OWNER_A, hostDeviceId, root);
   const decryptLog: string[] = [];
   const codec = makeCodec(decryptLog);
 
@@ -155,21 +208,6 @@ function setupFixture(t: TestContext, options: {
     initialVaultCipher = publishSharingVault(profile, vaultFile, saved, codec, () => {});
   }
 
-  const officialVaultFile = officialAgentNetSecretsPath(profile, OWNER_A, 'global', RELAY_BASE);
-  let initialOfficialVaultCipher: string | null = null;
-  if (options.seedDesktopOfficialVault !== false) {
-    const storedForFile = options.seedDesktopOfficialVault === 'wrong-device'
-      ? makeMemberBundle(OWNER_A, 'device-other-unrelated', root).storedAgentNet
-      : desktopMember.storedAgentNet;
-    fs.mkdirSync(path.dirname(officialVaultFile), { recursive: true, mode: 0o700 });
-    initialOfficialVaultCipher = codec.encrypt(JSON.stringify({
-      credential: 'agent-net-only',
-      seed: Buffer.alloc(32, 9).toString('base64url'),
-      agentNet: storedForFile,
-    }));
-    fs.writeFileSync(officialVaultFile, initialOfficialVaultCipher, { encoding: 'utf8', mode: 0o600 });
-  }
-
   const registryPath = (owner = OWNER_A) => ownerScopedPath(profile, owner, 'provider-share-availability.json');
   const lockPath = (owner = OWNER_A) => ownerScopedPath(profile, owner, 'provider-share-availability.lock');
   const seedRegistrations = (shares: Record<string, string>, owner = OWNER_A) => {
@@ -192,6 +230,7 @@ function setupFixture(t: TestContext, options: {
     useCurrentMember: options.initialCurrentMember !== false,
     memberResolveCalls: 0,
     identityCardCalls: 0,
+    verifiedActors: [] as string[],
     legacyApiCalls: [] as CapturedLegacyApiCall[],
     relayRequests: [] as Array<{ url: string; method: string; body: unknown; auth: string | null; memberAuth: string | null; aborted: boolean }>,
     warnings: [] as Array<{ message: string; details?: Record<string, unknown> }>,
@@ -217,7 +256,7 @@ function setupFixture(t: TestContext, options: {
       },
     },
     agentNetSharingNode: () => ({
-      currentMember: () => (state.useCurrentMember ? hostMember.client : null),
+      currentMember: () => (state.useCurrentMember ? memberBundle.client : null),
       onDelegationsChange(listener) {
         delegationListeners.add(listener);
         return () => { delegationListeners.delete(listener); };
@@ -228,7 +267,7 @@ function setupFixture(t: TestContext, options: {
       state.memberResolveCalls += 1;
       await state.onMemberResolve?.(check);
       check();
-      return hostMember.client;
+      return memberBundle.client;
     },
   };
 
@@ -243,6 +282,7 @@ function setupFixture(t: TestContext, options: {
     endpoint: string,
     init: {
       baseUrl?: string;
+      body?: { nonce?: string };
       signal?: AbortSignal;
       skipAutoRefresh?: boolean;
       skipSessionInvalidation?: boolean;
@@ -255,7 +295,11 @@ function setupFixture(t: TestContext, options: {
       state.identityCardCalls += 1;
       await state.onIdentityCard?.(() => init.beforeDispatch?.());
       init.beforeDispatch?.();
-      return { card: fakeJwt(), expiresAt: new Date(Date.now() + 120_000).toISOString() };
+      return signIdentityCard({
+        owner: state.owner!,
+        deviceId: state.deviceId!,
+        nonce: init.body?.nonce ?? '',
+      });
     }
     if (endpoint.startsWith('/api/device-link/provider-shares/availability/')) {
       init.beforeDispatch?.();
@@ -289,7 +333,6 @@ function setupFixture(t: TestContext, options: {
     profile,
     owner: () => state.owner,
     deviceId: () => state.deviceId,
-    realm: () => 'global',
     codec: () => codec,
     authApiBaseUrl: () => AUTH_BASE,
     serverApi,
@@ -297,7 +340,8 @@ function setupFixture(t: TestContext, options: {
       beforeDispatch();
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       const headers = new Headers(init.headers);
-      const parsedBody = typeof init.body === 'string' && init.body ? JSON.parse(init.body) : null;
+      const bodyText = typeof init.body === 'string' ? init.body : '';
+      const parsedBody = bodyText ? JSON.parse(bodyText) : null;
       const entry = {
         url,
         method: init.method ?? 'GET',
@@ -309,6 +353,19 @@ function setupFixture(t: TestContext, options: {
       init.signal?.addEventListener('abort', () => { entry.aborted = true; }, { once: true });
       state.relayRequests.push(entry);
       if (state.onRelayFetch) return state.onRelayFetch(url, init, beforeDispatch);
+      const verified = await verifyRelayPoolPublishRequest({
+        url,
+        method: entry.method,
+        headers,
+        bodyText,
+        rootPublicKey: root.signingKey,
+        expectedHostDeviceId: desktopDeviceId,
+        expectedOwner: OWNER_A,
+      });
+      if (!verified.ok) {
+        return Response.json({ error: { code: verified.code } }, { status: verified.status });
+      }
+      state.verifiedActors.push(verified.actorDeviceId);
       return Response.json({ routes: [] }, { status: 200 });
     },
     disableShareAvailability,
@@ -336,9 +393,7 @@ function setupFixture(t: TestContext, options: {
     desktopDeviceId,
     hostDeviceId,
     vaultFile,
-    officialVaultFile,
     initialVaultCipher,
-    initialOfficialVaultCipher,
     registryPath,
     lockPath,
     readRegistry,
@@ -356,7 +411,7 @@ function setupFixture(t: TestContext, options: {
   };
 }
 
-test('formal Desktop-to-Host cutover (#28831) adopts Desktop device ID and official Agent-Net vault to revoke stale pool registration', async t => {
+test('formal Desktop-to-Host cutover (#28831) adopts Desktop device ID and passes real relay identity-card device verification', async t => {
   const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pool-adopted-')));
   t.after(() => {
     commitVolatileAppSession('signed-out', null, true);
@@ -429,29 +484,37 @@ test('formal Desktop-to-Host cutover (#28831) adopts Desktop device ID and offic
   });
   assert.equal(storedFromAdoptedStore?.agentNet?.certificate.deviceId, desktopDeviceId);
 
-  const relayRequests: Array<{ auth: string | null; memberAuth: string | null; body: unknown }> = [];
-  const serverApi = (async (endpoint: string, init: { beforeDispatch?: () => void }) => {
+  const verifiedActors: string[] = [];
+  const serverApi = (async (endpoint: string, init: { body?: { nonce?: string }; beforeDispatch?: () => void }) => {
     init.beforeDispatch?.();
     assert.equal(endpoint, '/api/me/identity-card');
-    return { card: fakeJwt(), expiresAt: new Date(Date.now() + 120_000).toISOString() };
+    return signIdentityCard({ owner: OWNER_A, deviceId: activeHostDeviceId, nonce: init.body?.nonce ?? '' });
   }) as ReturnType<typeof createHostServerApi>;
 
   const revocation = createHostAvailabilityRevocation({
     profile,
     owner: () => OWNER_A,
     deviceId: () => activeHostDeviceId,
-    realm: () => 'global',
     codec: () => codec,
     authApiBaseUrl: () => AUTH_BASE,
     serverApi,
-    async outboundFetch(_input, init, beforeDispatch) {
+    async outboundFetch(input, init, beforeDispatch) {
       beforeDispatch();
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       const headers = new Headers(init.headers);
-      relayRequests.push({
-        auth: headers.get('authorization'),
-        memberAuth: headers.get('x-agent-net-authorization'),
-        body: typeof init.body === 'string' && init.body ? JSON.parse(init.body) : null,
+      const bodyText = typeof init.body === 'string' ? init.body : '';
+      const verified = await verifyRelayPoolPublishRequest({
+        url,
+        method: init.method ?? 'POST',
+        headers,
+        bodyText,
+        rootPublicKey: root.signingKey,
+        expectedHostDeviceId: desktopDeviceId,
+        expectedOwner: OWNER_A,
       });
+      assert.equal(verified.ok, true);
+      verifiedActors.push(verified.actorDeviceId);
+      assert.deepEqual(JSON.parse(bodyText), { shareId: SHARE_ID, entries: [] });
       return Response.json({ routes: [] }, { status: 200 });
     },
     disableShareAvailability: async () => { throw new Error('legacy transport should not run'); },
@@ -461,8 +524,8 @@ test('formal Desktop-to-Host cutover (#28831) adopts Desktop device ID and offic
     deviceLink: () => ({
       state: () => ({ status: 'online' }),
       relay: { onChanged: () => () => {} },
-      agentNetSharingNode: () => ({ currentMember: () => desktopBundle.client!, onDelegationsChange: () => () => {} }),
-      resolveAgentNetPoolMember: async () => desktopBundle.client!,
+      agentNetSharingNode: () => ({ currentMember: () => desktopBundle.client, onDelegationsChange: () => () => {} }),
+      resolveAgentNetPoolMember: async () => desktopBundle.client,
     }),
     warn: () => {},
   });
@@ -473,19 +536,44 @@ test('formal Desktop-to-Host cutover (#28831) adopts Desktop device ID and offic
     preserveUnreadable: false,
     ...revocation.policy,
   });
+  const remoteModelAccess = createRemoteModelAccessStore({
+    filePath: () => ownerScopedPath(profile, OWNER_A, 'remote-model-access.json'),
+    scopeKey: () => OWNER_A,
+    withMutation: (providerId, work) => revocation.policy.withAvailabilityPolicyMutation(providerId, work),
+  });
+  const groupStore = createProviderGroupStore({
+    withAvailabilityPolicyMutation: (providerId, work) => revocation.policy.withAvailabilityPolicyMutation(providerId, work),
+  });
+
   await settingsStore.updateDeviceLinkSetting('remoteControlEnabled', () => false);
   assert.equal(settingsStore.readDeviceLinkSettings(true).remoteControlEnabled, false);
   assert.deepEqual(JSON.parse(fs.readFileSync(registryFile, 'utf8')), { shares: {} });
-  assert.equal(relayRequests.length, 1);
-  assert.deepEqual(relayRequests[0].body, { shareId: SHARE_ID, entries: [] });
-  assert.equal(decodeIdentityHeaderDeviceId(relayRequests[0].auth), desktopDeviceId);
-  assert.equal(decodeMemberHeaderDeviceId(relayRequests[0].memberAuth), desktopDeviceId);
+
+  fs.writeFileSync(registryFile, JSON.stringify({ shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID } }), 'utf8');
+  await remoteModelAccess.setOwnerTokenLimit(
+    PROVIDER_ID,
+    { basis: 'member-input-output-30d', enabled: true, maxTokens: 50_000 },
+    () => {},
+  );
+  assert.equal(remoteModelAccess.read(PROVIDER_ID).ownerTokenLimit?.enabled, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(registryFile, 'utf8')), { shares: {} });
+
+  fs.writeFileSync(registryFile, JSON.stringify({ shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID } }), 'utf8');
+  await remoteModelAccess.set(PROVIDER_ID, ['model-safe'], undefined, () => {});
+  assert.deepEqual(remoteModelAccess.read(PROVIDER_ID).models, ['model-safe']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(registryFile, 'utf8')), { shares: {} });
+
+  fs.writeFileSync(registryFile, JSON.stringify({ shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID } }), 'utf8');
+  await groupStore.writeProviderGroup(PROVIDER_ID, null);
+  assert.deepEqual(JSON.parse(fs.readFileSync(registryFile, 'utf8')), { shares: {} });
+
+  assert.deepEqual(verifiedActors, [desktopDeviceId, desktopDeviceId, desktopDeviceId, desktopDeviceId]);
   assert.equal(fs.readFileSync(vaultFile, 'utf8'), initialSharing);
   assert.equal(fs.readFileSync(officialFile, 'utf8'), initialOfficial);
 });
 
-test('independent Host with distinct device ID revokes Desktop pool using persisted Desktop identity across settings, model/limit, and group mutations', async t => {
-  const f = setupFixture(t);
+test('independent Host with distinct device ID retains stale Desktop pool registration with warning and never blocks settings or sends mismatched relay requests', async t => {
+  const f = setupFixture(t, { adoptedDesktopDevice: false, seedLegacyRegistration: true });
   assert.notEqual(f.hostDeviceId, f.desktopDeviceId);
   const settingsStore = createDeviceLinkSettingsStore({
     getUserDataDir: () => f.profile,
@@ -501,89 +589,53 @@ test('independent Host with distinct device ID revokes Desktop pool using persis
     withAvailabilityPolicyMutation: (providerId, work) => f.revocation.policy.withAvailabilityPolicyMutation(providerId, work),
   });
 
-  await settingsStore.updateDeviceLinkSetting('remoteControlEnabled', () => false);
-  assert.equal(settingsStore.readDeviceLinkSettings(true).remoteControlEnabled, false);
-  assert.deepEqual(f.readRegistry(), { shares: {} });
-  assert.equal(f.state.relayRequests.length, 1);
-  assert.equal(f.state.relayRequests[0].url, `${RELAY_BASE}/api/agent-net/sharing/provider-shares/pool/publish`);
-  assert.equal(f.state.relayRequests[0].method, 'POST');
-  assert.deepEqual(f.state.relayRequests[0].body, { shareId: SHARE_ID, entries: [] });
-  assert.equal(decodeIdentityHeaderDeviceId(f.state.relayRequests[0].auth), DESKTOP_DEVICE_ID);
-  assert.equal(decodeMemberHeaderDeviceId(f.state.relayRequests[0].memberAuth), DESKTOP_DEVICE_ID);
-  assert.equal(f.state.memberResolveCalls, 0);
+  await settingsStore.updateDeviceLinkSetting('remoteControlEnabled', () => true);
+  assert.equal(settingsStore.readDeviceLinkSettings(true).remoteControlEnabled, true);
+  assert.equal(f.state.identityCardCalls, 0);
+  assert.equal(f.state.relayRequests.length, 0);
+  assert.equal(f.state.legacyApiCalls.length, 1);
+  assert.deepEqual(f.readRegistry(), { shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID } });
+  assert.ok(f.state.warnings.some(w =>
+    w.details?.routeDeviceId === DESKTOP_DEVICE_ID && w.details?.hostDeviceId === HOST_DEVICE_ID));
 
-  f.seedRegistrations({ [`!agent-net:${SHARE_ID}`]: PROVIDER_ID });
   await remoteModelAccess.setOwnerTokenLimit(
     PROVIDER_ID,
     { basis: 'member-input-output-30d', enabled: true, maxTokens: 50_000 },
     () => {},
   );
   assert.equal(remoteModelAccess.read(PROVIDER_ID).ownerTokenLimit?.enabled, true);
-  assert.deepEqual(f.readRegistry(), { shares: {} });
-  assert.equal(f.state.relayRequests.length, 2);
-  assert.equal(decodeMemberHeaderDeviceId(f.state.relayRequests[1].memberAuth), DESKTOP_DEVICE_ID);
 
-  f.seedRegistrations({ [`!agent-net:${SHARE_ID}`]: PROVIDER_ID });
-  await remoteModelAccess.set(PROVIDER_ID, ['model-safe'], undefined, () => {});
-  assert.deepEqual(remoteModelAccess.read(PROVIDER_ID).models, ['model-safe']);
-  assert.deepEqual(f.readRegistry(), { shares: {} });
-  assert.equal(f.state.relayRequests.length, 3);
-
-  f.seedRegistrations({ [`!agent-net:${SHARE_ID}`]: PROVIDER_ID });
   await groupStore.writeProviderGroup(PROVIDER_ID, null);
-  assert.deepEqual(f.readRegistry(), { shares: {} });
-  assert.equal(f.state.relayRequests.length, 4);
+  assert.deepEqual(f.readRegistry(), { shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID } });
+  assert.equal(f.state.relayRequests.length, 0);
 
-  assert.equal(fs.readFileSync(f.vaultFile, 'utf8'), f.initialVaultCipher);
-  assert.equal(fs.readFileSync(f.officialVaultFile, 'utf8'), f.initialOfficialVaultCipher);
-});
+  f.revocation.attachDeviceLink(f.link);
+  await f.revocation.whenIdle();
+  assert.equal(f.state.relayRequests.length, 0);
+  assert.deepEqual(f.readRegistry(), { shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID } });
 
-test('independent Host without valid Desktop official identity retains unrevocable pool record, logs warning, and does not block settings', async t => {
-  const missing = setupFixture(t, { seedLegacyRegistration: true, seedDesktopOfficialVault: false });
-  assert.notEqual(missing.hostDeviceId, missing.desktopDeviceId);
-  const settingsStore = createDeviceLinkSettingsStore({
-    getUserDataDir: () => missing.profile,
-    preserveUnreadable: false,
-    ...missing.revocation.policy,
+  const hostCardForDesktopRequest = signIdentityCard({
+    owner: OWNER_A,
+    deviceId: HOST_DEVICE_ID,
+    nonce: crypto.randomBytes(32).toString('hex'),
   });
-
-  await settingsStore.updateDeviceLinkSetting('remoteControlEnabled', () => true);
-  assert.equal(settingsStore.readDeviceLinkSettings(true).remoteControlEnabled, true);
-  assert.equal(missing.state.relayRequests.length, 0);
-  assert.equal(missing.state.legacyApiCalls.length, 1);
-  assert.deepEqual(missing.readRegistry(), { shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID } });
-  assert.ok(missing.state.warnings.some(w => w.details?.reason === 'missing' && w.details?.routeDeviceId === DESKTOP_DEVICE_ID));
-
-  missing.revocation.attachDeviceLink(missing.link);
-  await missing.revocation.whenIdle();
-  assert.equal(missing.state.relayRequests.length, 0);
-  assert.deepEqual(missing.readRegistry(), { shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID } });
-
-  const expired = setupFixture(t, { seedDesktopOfficialVault: 'expired' });
-  const expiredSettings = createDeviceLinkSettingsStore({
-    getUserDataDir: () => expired.profile,
-    preserveUnreadable: false,
-    ...expired.revocation.policy,
+  const fakeEnvelope = Buffer.from(JSON.stringify({
+    networkId: `account:${OWNER_A}`,
+    deviceId: DESKTOP_DEVICE_ID,
+    card: hostCardForDesktopRequest.card,
+    signingKey: f.root.signingKey,
+    proof: { at: Date.now(), nonce: 'a'.repeat(24), signature: 'sig' },
+  })).toString('base64url');
+  const mismatchResult = await verifyRelayPoolPublishRequest({
+    url: `${RELAY_BASE}/api/agent-net/sharing/provider-shares/pool/publish`,
+    method: 'POST',
+    headers: new Headers({ authorization: `AgentNetIdentity ${fakeEnvelope}` }),
+    bodyText: JSON.stringify({ shareId: SHARE_ID, entries: [] }),
+    rootPublicKey: f.root.signingKey,
+    expectedHostDeviceId: DESKTOP_DEVICE_ID,
+    expectedOwner: OWNER_A,
   });
-  await expiredSettings.updateDeviceLinkSetting('remoteControlEnabled', () => true);
-  assert.equal(expiredSettings.readDeviceLinkSettings(true).remoteControlEnabled, true);
-  assert.equal(expired.state.relayRequests.length, 0);
-  assert.deepEqual(expired.readRegistry(), { shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID } });
-  assert.ok(expired.state.warnings.some(w => w.details?.reason === 'expired'));
-
-  const rejected = setupFixture(t);
-  rejected.state.onRelayFetch = async () => Response.json({ error: { code: 'PERMISSION_DENIED' } }, { status: 403 });
-  const rejectedSettings = createDeviceLinkSettingsStore({
-    getUserDataDir: () => rejected.profile,
-    preserveUnreadable: false,
-    ...rejected.revocation.policy,
-  });
-  await rejectedSettings.updateDeviceLinkSetting('remoteControlEnabled', () => true);
-  assert.equal(rejectedSettings.readDeviceLinkSettings(true).remoteControlEnabled, true);
-  assert.equal(rejected.state.relayRequests.length, 1);
-  assert.equal(decodeMemberHeaderDeviceId(rejected.state.relayRequests[0].memberAuth), DESKTOP_DEVICE_ID);
-  assert.deepEqual(rejected.readRegistry(), { shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID } });
-  assert.ok(rejected.state.warnings.some(w => /relay rejected original Desktop identity/i.test(w.message)));
+  assert.deepEqual(mismatchResult, { ok: false, status: 401, code: 'ACCOUNT_AUTH_INVALID' });
 });
 
 test('relay failure preserves stale registrations, blocks setting write, and retries cleanly on recovery', async t => {
@@ -604,26 +656,28 @@ test('relay failure preserves stale registrations, blocks setting write, and ret
     shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID, [LEGACY_SHARE_ID]: PROVIDER_ID },
   });
 
-  f.state.onRelayFetch = async () => Response.json({ routes: [] }, { status: 200 });
+  f.state.onRelayFetch = async () => Response.json({ error: { code: 'PERMISSION_DENIED' } }, { status: 403 });
+  await assert.rejects(
+    settingsStore.updateDeviceLinkSetting('remoteControlEnabled', () => true),
+    /PERMISSION_DENIED/,
+  );
+  assert.deepEqual(f.readRegistry(), {
+    shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID, [LEGACY_SHARE_ID]: PROVIDER_ID },
+  });
+
+  f.state.onRelayFetch = null;
   await settingsStore.updateDeviceLinkSetting('remoteControlEnabled', () => true);
   assert.equal(settingsStore.readDeviceLinkSettings(true).remoteControlEnabled, true);
   assert.deepEqual(f.readRegistry(), { shares: {} });
+  assert.deepEqual(f.state.verifiedActors, [DESKTOP_DEVICE_ID]);
   assert.equal(f.state.legacyApiCalls.length, 1);
   assert.ok(f.state.legacyApiCalls[0].signal instanceof AbortSignal);
   assert.equal(f.state.legacyApiCalls[0].skipAutoRefresh, undefined);
   assert.equal(f.state.legacyApiCalls[0].skipSessionInvalidation, undefined);
-
-  const adopted = setupFixture(t, { adoptedDesktopDevice: true });
-  adopted.state.onRelayFetch = async () => Response.json({ error: { code: 'PERMISSION_DENIED' } }, { status: 403 });
-  await assert.rejects(
-    adopted.revocation.policy.withAvailabilityPolicyMutation(PROVIDER_ID, async () => 'nope'),
-    /PERMISSION_DENIED/,
-  );
-  assert.deepEqual(adopted.readRegistry(), { shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID } });
 });
 
 test('offline startup sweep does not block, keeps registrations, and clears them once relay reconnects', async t => {
-  const f = setupFixture(t, { seedLegacyRegistration: true, adoptedDesktopDevice: true, initialCurrentMember: false });
+  const f = setupFixture(t, { seedLegacyRegistration: true, initialCurrentMember: false });
   f.state.online = false;
   f.state.onRelayFetch = async () => { throw new Error('ECONNREFUSED'); };
 
@@ -636,13 +690,14 @@ test('offline startup sweep does not block, keeps registrations, and clears them
     shares: { [`!agent-net:${SHARE_ID}`]: PROVIDER_ID, [LEGACY_SHARE_ID]: PROVIDER_ID },
   });
 
-  f.state.onRelayFetch = async () => Response.json({ routes: [] }, { status: 200 });
+  f.state.onRelayFetch = null;
   f.state.online = true;
   f.emitRelayChanged();
   await f.revocation.whenIdle();
 
   assert.deepEqual(f.readRegistry(), { shares: {} });
   assert.equal(f.state.relayRequests.length, 2);
+  assert.deepEqual(f.state.verifiedActors, [DESKTOP_DEVICE_ID]);
 });
 
 test('sweep backoff retries after failure and stops immediately on pause or stop', async () => {
@@ -745,6 +800,7 @@ test('profile hold blocks both requests and disk writes (before and mid-flight),
   f.revocation.trigger();
   await f.revocation.whenIdle();
   assert.deepEqual(f.readRegistry(), { shares: {} });
+  assert.deepEqual(f.state.verifiedActors, [DESKTOP_DEVICE_ID]);
 });
 
 test('account switch before or mid-flight sends no follow-up request and writes neither owner file', async t => {
@@ -764,7 +820,7 @@ test('account switch before or mid-flight sends no follow-up request and writes 
 });
 
 test('when no stale registrations exist, startup and settings mutations perform zero vault reads or relay requests', async t => {
-  const f = setupFixture(t, { seedPoolRegistration: false, seedLegacyRegistration: false, seedVault: false, seedDesktopOfficialVault: false });
+  const f = setupFixture(t, { seedPoolRegistration: false, seedLegacyRegistration: false, seedVault: false });
   const settingsStore = createDeviceLinkSettingsStore({
     getUserDataDir: () => f.profile,
     preserveUnreadable: false,
@@ -809,7 +865,7 @@ test('device-link fallback policy path routes !agent-net entries to disableAgent
   await fallbackPolicy.withAvailabilityPolicyMutation(PROVIDER_ID, async () => { saved = true; });
   assert.equal(saved, true);
   assert.equal(f.state.relayRequests.length, 1);
-  assert.equal(decodeMemberHeaderDeviceId(f.state.relayRequests[0].memberAuth), DESKTOP_DEVICE_ID);
+  assert.deepEqual(f.state.verifiedActors, [DESKTOP_DEVICE_ID]);
   assert.deepEqual(f.readRegistry(), { shares: {} });
 });
 
@@ -849,7 +905,7 @@ test('brief profile hold and release mid-flight aborts stale sweep and preserves
 });
 
 test('background sweep forwards abort signal to legacy disableShareAvailability serverApi request and aborts it on profile hold', async t => {
-  const f = setupFixture(t, { seedPoolRegistration: false, seedLegacyRegistration: true, seedVault: false, seedDesktopOfficialVault: false });
+  const f = setupFixture(t, { seedPoolRegistration: false, seedLegacyRegistration: true, seedVault: false });
   let releaseLegacy!: () => void;
   let captured!: CapturedLegacyApiCall;
   const started = new Promise<void>(resolve => {
@@ -928,10 +984,11 @@ test('interactive availability mutation is fenced by holdGeneration and aborts i
   assert.equal(saved, 'saved');
   assert.equal(workRan, true);
   assert.deepEqual(f.readRegistry(), { shares: {} });
+  assert.deepEqual(f.state.verifiedActors, [DESKTOP_DEVICE_ID]);
 });
 
 test('background sweep sets skipAutoRefresh and skipSessionInvalidation on legacy disableShareAvailability while interactive mutations stay foreground', async t => {
-  const f = setupFixture(t, { seedPoolRegistration: false, seedLegacyRegistration: true, seedVault: false, seedDesktopOfficialVault: false });
+  const f = setupFixture(t, { seedPoolRegistration: false, seedLegacyRegistration: true, seedVault: false });
 
   f.revocation.attachDeviceLink(f.link);
   await f.revocation.whenIdle();
@@ -961,7 +1018,7 @@ test('unauthenticated startup does not permanently drop sweep and clears registr
   f.revocation.trigger();
   await f.revocation.whenIdle();
   assert.equal(f.state.relayRequests.length, 1);
-  assert.equal(decodeMemberHeaderDeviceId(f.state.relayRequests[0].memberAuth), DESKTOP_DEVICE_ID);
+  assert.deepEqual(f.state.verifiedActors, [DESKTOP_DEVICE_ID]);
   assert.deepEqual(f.readRegistry(), { shares: {} });
 });
 
