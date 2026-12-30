@@ -1,6 +1,7 @@
 import './boot-env.js';
 import './boot-settings.js';
 import './boot-cli.js';
+import { createDeviceShareSessionPorts } from '../../desktop/src/main/device-link/deviceShareSessionCore.js';
 import { currentUnattended, serviceStatus } from './unattended/cli.ts';
 import { assertUnattendedDesktopIdle } from './unattended/desktop.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
@@ -476,6 +477,7 @@ import { applySidebarSettingsChange } from './sidebar-settings-change.js';
 import { createHostByokCodexRefresher, createHostByokRuntime, type HostByokRuntime } from './agent/byok-runtime.js';
 import { isExternalOrganizationByokUser } from '../../desktop/src/main/model-access/organizationManaged.js';
 import { createCredentialStore } from './credentials/store.mjs';
+import { adoptDesktopCredentialKey } from './credentials/desktop-key.js';
 import { createHostServer } from './server.mjs';
 import { createHostSshRuntime } from './ssh/runtime.js';
 import { createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
@@ -844,7 +846,8 @@ configureWindowsAtomicRename({
 });
 const managedPhase = process.argv.some(arg => arg.startsWith('--managed-handover='))
   ? await (await import('../../desktop/src/main/profileHandoverLauncher.js')).managedServe(hostRuntimeLayout(),
-    resolveHostAppDataDir(), resolveHostRegion(), profileDir, (await import('./agent/retirement-coordinator.js')).localWriterBoot)
+    resolveHostAppDataDir(), resolveHostRegion(), profileDir, (await import('./agent/retirement-coordinator.js')).localWriterBoot,
+    key => adoptDesktopCredentialKey(profileDir, key))
   : undefined;
 const cutoverStartup = managedPhase && process.platform === 'win32'
   ? await captureCutoverStartup(profileDir, true, { enabled: true })
@@ -2702,6 +2705,17 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       onWorktreeChanged: hibernation.onWorktreeChanged,
       llamaCppPreflight: localModels.forGraph(),
       deviceLink: () => deviceLink,
+      deviceShareSession: createDeviceShareSessionPorts({
+        profile: ownerScopedPath(dataDir, ownerId),
+        getSession: id => agentGraph?.maker.getSession(id),
+        current: () => activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending(),
+        async invoke(shareId, request) {
+          if (!deviceLink) throw new Error('DEVICE_SHARE_UNAVAILABLE');
+          return deviceLink.invokeDeviceShare(shareId, request);
+        },
+        request: (session, request, signal, isCurrent) =>
+          interactionBroker.requestHost(session.id, request, signal, { session, isCurrent }),
+      }),
       sharedModels: {
         source: sharedModelSource,
         realm: hostAccountRealm,
@@ -7186,6 +7200,7 @@ function startDeviceLink(): void {
     unattended: !!unattended,
     maintenance,
     remotePluginCalls: () => pluginGateway,
+    deviceShare: { services: hostWiringServices, endpointDir: layout.configDir },
     providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm, shareSession: () => sharedModelSource.directorySession },
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>

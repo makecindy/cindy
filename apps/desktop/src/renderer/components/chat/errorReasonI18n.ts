@@ -131,6 +131,9 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   if (message.startsWith('provider-rejected-before-dispatch: [ACP_IMAGE_PROMPT_TOO_LARGE] ')) {
     return 'chat.errorBanner.acpImagePromptTooLarge';
   }
+  if (message.startsWith('provider-rejected-before-dispatch: [PI_RETRY_CONTEXT_COMPACTION_NOOP] ')) {
+    return 'chat.errorBanner.piRetryContextCompactionNoop';
+  }
   if (message.startsWith('provider-rejected-before-dispatch: [PI_RETRY_CONTEXT_UNAVAILABLE] ')) {
     return 'chat.errorBanner.piRetryContextUnavailable';
   }

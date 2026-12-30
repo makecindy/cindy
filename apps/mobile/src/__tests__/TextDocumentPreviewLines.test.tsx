@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createElement, forwardRef, act, type ReactNode } from 'react';
+import { createElement, forwardRef, memo, useEffect, useImperativeHandle, useMemo, act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -9,16 +9,78 @@ import {
 } from '@/session/TextDocumentPreview';
 
 const state = vi.hoisted(() => ({
-  list: null as { data?: readonly string[] } | null,
+  list: null as { data?: readonly string[]; extraData?: unknown } | null,
   clipboard: vi.fn<(text: string) => Promise<void>>(),
+  scrollCalls: [] as Array<{ index: number; viewPosition?: number; animated?: boolean }>,
+  listMountCount: 0,
+  renderItemCount: 0,
 }));
 
-vi.mock('@legendapp/list/react-native', () => ({
-  LegendList: forwardRef((props: { data: readonly string[]; renderItem: (info: { item: string; index: number }) => ReactNode }, _ref) => {
-    state.list = props;
-    return createElement('div', null, props.data.map((item, index) => props.renderItem({ item, index })));
-  }),
-}));
+vi.mock('@legendapp/list/react-native', () => {
+  const MemoizedCell = memo(function MemoizedCell({
+    itemKey,
+    data,
+    extraData,
+    renderItem,
+    index,
+    item,
+  }: {
+    itemKey: string;
+    data: readonly string[];
+    extraData: unknown;
+    renderItem: (info: { item: string; index: number }) => ReactNode;
+    index: number;
+    item: string;
+  }) {
+    const rendered = useMemo(() => {
+      state.renderItemCount += 1;
+      return renderItem({ item, index });
+    }, [itemKey, data, extraData]);
+    return createElement('div', { 'data-row': index }, rendered);
+  });
+
+  return {
+    LegendList: forwardRef(
+      (
+        props: {
+          data: readonly string[];
+          extraData?: unknown;
+          keyExtractor?: (item: string, index: number) => string;
+          onLoad?: () => void;
+          renderItem: (info: { item: string; index: number }) => ReactNode;
+        },
+        ref,
+      ) => {
+        state.list = props;
+        useImperativeHandle(ref, () => ({
+          scrollToIndex: (options: { index: number; viewPosition?: number; animated?: boolean }) => {
+            state.scrollCalls.push(options);
+          },
+        }));
+        useEffect(() => {
+          state.listMountCount += 1;
+          props.onLoad?.();
+        }, []);
+        return createElement(
+          'div',
+          null,
+          props.data.map((item, index) => {
+            const itemKey = props.keyExtractor ? props.keyExtractor(item, index) : String(index);
+            return createElement(MemoizedCell, {
+              key: itemKey,
+              itemKey,
+              data: props.data,
+              extraData: props.extraData,
+              renderItem: props.renderItem,
+              index,
+              item,
+            });
+          }),
+        );
+      },
+    ),
+  };
+});
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
@@ -27,10 +89,21 @@ vi.mock('react-native', async () => {
   return {
     View,
     Text: View,
-    TextInput: ({ value, onChangeText }: { value?: string; onChangeText?: (value: string) => void }) =>
+    TextInput: ({
+      value,
+      onChangeText,
+      onSubmitEditing,
+    }: {
+      value?: string;
+      onChangeText?: (value: string) => void;
+      onSubmitEditing?: () => void;
+    }) =>
       createElement('input', {
         value,
         onChange: (event: { target: { value: string } }) => onChangeText?.(event.target.value),
+        onKeyDown: (event: { key: string }) => {
+          if (event.key === 'Enter') onSubmitEditing?.();
+        },
       }),
     ScrollView: View,
     Alert: {},
@@ -68,8 +141,8 @@ vi.mock('@/session/messageActions', () => ({
 
 vi.mock('@/session/PreviewChrome', () => ({
   PreviewToolbar: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
-  PreviewIconButton: ({ label, onPress }: { label?: string; onPress?: () => void }) =>
-    createElement('button', { 'aria-label': label, onClick: onPress }),
+  PreviewIconButton: ({ label, onPress, disabled }: { label?: string; onPress?: () => void; disabled?: boolean }) =>
+    createElement('button', { 'aria-label': label, disabled, onClick: onPress }),
 }));
 
 const LINE_COUNT = 3000;
@@ -82,6 +155,9 @@ let host: HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   state.list = null;
+  state.scrollCalls = [];
+  state.listMountCount = 0;
+  state.renderItemCount = 0;
   state.clipboard.mockReset();
   state.clipboard.mockResolvedValue(undefined);
   host = document.createElement('div');
@@ -92,6 +168,7 @@ afterEach(() => { act(() => root.unmount()); });
 async function renderPreview(props: {
   text: string;
   lines?: readonly string[];
+  initialLine?: number | null;
   lineNumbers?: readonly (number | null)[];
   find?: TextDocumentFindController;
   page?: TextDocumentPage;
@@ -229,5 +306,333 @@ describe('TextDocumentPreview lines contract', () => {
     } finally {
       lower.mockRestore();
     }
+  });
+});
+
+describe('TextDocumentPreview inline find navigation', () => {
+  const FIND_LINES = Array.from({ length: 260 }, (_, index) =>
+    index === 119
+      ? 'first match: needle alpha'
+      : index === 239
+        ? 'second match: needle beta'
+        : `line-${index + 1}`,
+  );
+  const FIND_TEXT = FIND_LINES.join('\n');
+
+  const clickButton = async (label: string) => {
+    const button = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    expect(button).not.toBeNull();
+    await act(async () => { button!.click(); });
+  };
+
+  const setFindQuery = async (value: string) => {
+    const field = host.querySelector<HTMLInputElement>('input');
+    expect(field).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field!, value);
+      field!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  const pressFindEnter = async () => {
+    const field = host.querySelector<HTMLInputElement>('input');
+    expect(field).not.toBeNull();
+    await act(async () => {
+      field!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+  };
+
+  const highlightedRows = () =>
+    Array.from(host.querySelectorAll('[data-bg]'))
+      .map((node) => Number(node.closest('[data-row]')?.getAttribute('data-row')));
+
+  it('scrolls to match 1 on query input, re-scrolls when refined query stays on the same row, and does not scroll on no matches', async () => {
+    await renderPreview({ text: FIND_TEXT, lines: FIND_LINES });
+    state.scrollCalls = [];
+
+    await clickButton('message.attachmentPreview.find');
+    expect(state.scrollCalls).toEqual([]);
+
+    await setFindQuery('needle');
+    expect(host.textContent).toContain('1/2');
+    expect(highlightedRows()).toEqual([119]);
+    expect(state.scrollCalls).toEqual([{ index: 119, viewPosition: 0.3, animated: false }]);
+
+    state.scrollCalls = [];
+    await setFindQuery('needle a');
+    expect(host.textContent).toContain('1/1');
+    expect(highlightedRows()).toEqual([119]);
+    expect(state.scrollCalls).toEqual([{ index: 119, viewPosition: 0.3, animated: false }]);
+
+    state.scrollCalls = [];
+    await setFindQuery('no-such-match');
+    expect(host.textContent).toContain('0/0');
+    expect(highlightedRows()).toEqual([]);
+    expect(state.scrollCalls).toEqual([]);
+  });
+
+  it('advances from match 1 to match 2 on first Enter or Next, and keeps single match stable', async () => {
+    await renderPreview({ text: FIND_TEXT, lines: FIND_LINES });
+    await clickButton('message.attachmentPreview.find');
+    await setFindQuery('needle');
+    expect(host.textContent).toContain('1/2');
+    expect(state.scrollCalls).toEqual([{ index: 119, viewPosition: 0.3, animated: false }]);
+
+    state.scrollCalls = [];
+    await pressFindEnter();
+    expect(host.textContent).toContain('2/2');
+    expect(highlightedRows()).toEqual([239]);
+    expect(state.scrollCalls).toEqual([{ index: 239, viewPosition: 0.3, animated: false }]);
+
+    state.scrollCalls = [];
+    await clickButton('message.attachmentPreview.next');
+    expect(host.textContent).toContain('1/2');
+    expect(highlightedRows()).toEqual([119]);
+    expect(state.scrollCalls).toEqual([{ index: 119, viewPosition: 0.3, animated: false }]);
+
+    state.scrollCalls = [];
+    await clickButton('message.attachmentPreview.previous');
+    expect(host.textContent).toContain('2/2');
+    expect(highlightedRows()).toEqual([239]);
+    expect(state.scrollCalls).toEqual([{ index: 239, viewPosition: 0.3, animated: false }]);
+
+    await setFindQuery('needle alpha');
+    expect(host.textContent).toContain('1/1');
+    state.scrollCalls = [];
+    await pressFindEnter();
+    await clickButton('message.attachmentPreview.next');
+    await clickButton('message.attachmentPreview.previous');
+    expect(host.textContent).toContain('1/1');
+    expect(highlightedRows()).toEqual([119]);
+    expect(state.scrollCalls).toEqual([
+      { index: 119, viewPosition: 0.3, animated: false },
+      { index: 119, viewPosition: 0.3, animated: false },
+      { index: 119, viewPosition: 0.3, animated: false },
+    ]);
+  });
+
+  it('clears highlight when toggled closed and restores saved match position when reopened', async () => {
+    await renderPreview({ text: FIND_TEXT, lines: FIND_LINES });
+    await clickButton('message.attachmentPreview.find');
+    await setFindQuery('needle');
+    await pressFindEnter();
+    expect(host.textContent).toContain('2/2');
+    expect(highlightedRows()).toEqual([239]);
+
+    state.scrollCalls = [];
+    await clickButton('message.attachmentPreview.find');
+    expect(host.querySelector('input')).toBeNull();
+    expect(highlightedRows()).toEqual([]);
+    expect(state.scrollCalls).toEqual([]);
+
+    await clickButton('message.attachmentPreview.find');
+    expect(host.querySelector<HTMLInputElement>('input')?.value).toBe('needle');
+    expect(host.textContent).toContain('2/2');
+    expect(highlightedRows()).toEqual([239]);
+    expect(state.scrollCalls).toEqual([{ index: 239, viewPosition: 0.3, animated: false }]);
+
+    state.scrollCalls = [];
+    await clickButton('message.attachmentPreview.close');
+    expect(host.querySelector('input')).toBeNull();
+    expect(highlightedRows()).toEqual([]);
+    expect(state.scrollCalls).toEqual([]);
+
+    await clickButton('message.attachmentPreview.find');
+    expect(host.querySelector<HTMLInputElement>('input')?.value).toBe('');
+    expect(host.textContent).toContain('0/0');
+    expect(state.scrollCalls).toEqual([]);
+  });
+
+  it('preserves active inline match across word-wrap toggles without jumping back to initialLine', async () => {
+    await renderPreview({ text: FIND_TEXT, lines: FIND_LINES, initialLine: 15 });
+    expect(state.scrollCalls).toEqual([{ index: 14, viewPosition: 0.3, animated: false }]);
+
+    await clickButton('message.attachmentPreview.find');
+    await setFindQuery('needle');
+    await pressFindEnter();
+    expect(highlightedRows()).toEqual([239]);
+
+    const mountsBefore = state.listMountCount;
+    state.scrollCalls = [];
+    await clickButton('message.attachmentPreview.wrap');
+    expect(state.listMountCount).toBe(mountsBefore + 1);
+    expect(state.scrollCalls).toEqual([{ index: 239, viewPosition: 0.3, animated: false }]);
+
+    state.scrollCalls = [];
+    await clickButton('message.attachmentPreview.wrap');
+    expect(state.listMountCount).toBe(mountsBefore + 2);
+    expect(state.scrollCalls).toEqual([{ index: 239, viewPosition: 0.3, animated: false }]);
+  });
+
+  it('keeps initialLine behavior unchanged and never pulls manual scroll back when find is closed', async () => {
+    await renderPreview({ text: FIND_TEXT, lines: FIND_LINES, initialLine: 15 });
+    expect(state.scrollCalls).toEqual([{ index: 14, viewPosition: 0.3, animated: false }]);
+
+    state.scrollCalls = [];
+    await clickButton('message.attachmentPreview.wrap');
+    expect(state.scrollCalls).toEqual([]);
+
+    await renderPreview({ text: FIND_TEXT, lines: [...FIND_LINES], initialLine: 15 });
+    expect(state.scrollCalls).toEqual([]);
+
+    await clickButton('message.attachmentPreview.find');
+    await setFindQuery('needle');
+    await clickButton('message.attachmentPreview.find');
+    state.scrollCalls = [];
+    const updatedLines = ['updated top', ...FIND_LINES.slice(1)];
+    await renderPreview({ text: updatedLines.join('\n'), lines: updatedLines });
+    expect(state.scrollCalls).toEqual([]);
+  });
+
+  it('matches external find scroll behavior on content updates without pulling back unrelated rerenders', async () => {
+    await renderPreview({ text: FIND_TEXT, lines: FIND_LINES });
+    await clickButton('message.attachmentPreview.find');
+    await setFindQuery('needle');
+    await pressFindEnter();
+    expect(host.textContent).toContain('2/2');
+
+    state.scrollCalls = [];
+    await renderPreview({ text: FIND_TEXT, lines: [...FIND_LINES] });
+    expect(state.scrollCalls).toEqual([]);
+
+    const oneMatchLines = Array.from({ length: 80 }, (_, index) =>
+      index === 50 ? 'single updated needle' : `fresh-${index}`,
+    );
+    await renderPreview({ text: oneMatchLines.join('\n'), lines: oneMatchLines });
+    expect(host.textContent).toContain('1/1');
+    expect(highlightedRows()).toEqual([50]);
+    expect(state.scrollCalls).toEqual([{ index: 50, viewPosition: 0.3, animated: false }]);
+
+    state.scrollCalls = [];
+    const noMatchLines = Array.from({ length: 40 }, (_, index) => `plain-${index}`);
+    await renderPreview({ text: noMatchLines.join('\n'), lines: noMatchLines });
+    expect(host.textContent).toContain('0/0');
+    expect(highlightedRows()).toEqual([]);
+    expect(state.scrollCalls).toEqual([]);
+  });
+
+  it('updates same-screen row highlights and line numbers across inline find, Enter, line-number toggle, wrap toggle, toggle-close, reopen, and X close with text-only input', async () => {
+    await renderPreview({ text: 'needle alpha\nneedle beta\nother' });
+    const rowTexts = () =>
+      Array.from(host.querySelectorAll('[data-row]')).map((node) => node.textContent);
+    expect(highlightedRows()).toEqual([]);
+    expect(rowTexts()).toEqual(['1needle alpha', '2needle beta', '3other']);
+
+    await clickButton('message.attachmentPreview.find');
+    await setFindQuery('needle');
+    expect(host.textContent).toContain('1/2');
+    expect(highlightedRows()).toEqual([0]);
+
+    await pressFindEnter();
+    expect(host.textContent).toContain('2/2');
+    expect(highlightedRows()).toEqual([1]);
+
+    await clickButton('message.attachmentPreview.lineNumbers');
+    expect(rowTexts()).toEqual(['needle alpha', 'needle beta', 'other']);
+    expect(highlightedRows()).toEqual([1]);
+
+    await clickButton('message.attachmentPreview.lineNumbers');
+    expect(rowTexts()).toEqual(['1needle alpha', '2needle beta', '3other']);
+    expect(highlightedRows()).toEqual([1]);
+
+    const stableExtraData = state.list?.extraData;
+    state.renderItemCount = 0;
+    await renderPreview({ text: 'needle alpha\nneedle beta\nother' });
+    expect(state.list?.extraData).toBe(stableExtraData);
+    expect(state.renderItemCount).toBe(0);
+
+    await clickButton('message.renderer.copyDetailContent');
+    expect(state.list?.extraData).toBe(stableExtraData);
+    expect(state.renderItemCount).toBe(0);
+
+    await clickButton('message.attachmentPreview.wrap');
+    expect(highlightedRows()).toEqual([1]);
+
+    await clickButton('message.attachmentPreview.find');
+    expect(host.querySelector('input')).toBeNull();
+    expect(highlightedRows()).toEqual([]);
+
+    await clickButton('message.attachmentPreview.find');
+    expect(highlightedRows()).toEqual([1]);
+
+    await clickButton('message.attachmentPreview.close');
+    expect(host.querySelector('input')).toBeNull();
+    expect(highlightedRows()).toEqual([]);
+  });
+
+  it('refreshes paged rows on activeRow and line-number toggles while avoiding redraws on unrelated rerenders', async () => {
+    const makeFind = (activeRow: number | null): TextDocumentFindController => ({
+      open: true,
+      query: 'needle',
+      total: 2,
+      current: activeRow == null ? 0 : activeRow === 40 ? 1 : 2,
+      activeRow,
+      onToggle: vi.fn(),
+      onQueryChange: vi.fn(),
+      onPrevious: vi.fn(),
+      onNext: vi.fn(),
+      onClose: vi.fn(),
+    });
+    const pagedLines = ['needle alpha', 'needle beta', 'other'];
+    const pagedLineNumbers = [101, 102, 103];
+    const pagedText = pagedLines.join('\n');
+    const rowTexts = () =>
+      Array.from(host.querySelectorAll('[data-row]')).map((node) => node.textContent);
+
+    await renderPreview({
+      text: pagedText,
+      lines: pagedLines,
+      lineNumbers: pagedLineNumbers,
+      initialLine: 2,
+      find: makeFind(0),
+    });
+    expect(highlightedRows()).toEqual([0]);
+    expect(rowTexts()).toEqual(['101needle alpha', '102needle beta', '103other']);
+    expect(state.scrollCalls.every((call) => call.index === 0)).toBe(true);
+    expect(state.scrollCalls.length).toBeGreaterThanOrEqual(1);
+
+    const stablePagedExtra = state.list?.extraData;
+    state.renderItemCount = 0;
+    await renderPreview({
+      text: pagedText,
+      lines: pagedLines,
+      lineNumbers: pagedLineNumbers,
+      initialLine: 2,
+      find: makeFind(0),
+    });
+    expect(state.list?.extraData).toBe(stablePagedExtra);
+    expect(state.renderItemCount).toBe(0);
+
+    await renderPreview({
+      text: pagedText,
+      lines: pagedLines,
+      lineNumbers: pagedLineNumbers,
+      initialLine: 2,
+      find: makeFind(1),
+    });
+    expect(highlightedRows()).toEqual([1]);
+
+    await clickButton('message.attachmentPreview.lineNumbers');
+    expect(rowTexts()).toEqual(['needle alpha', 'needle beta', 'other']);
+    expect(highlightedRows()).toEqual([1]);
+
+    await clickButton('message.attachmentPreview.lineNumbers');
+    expect(rowTexts()).toEqual(['101needle alpha', '102needle beta', '103other']);
+    expect(highlightedRows()).toEqual([1]);
+
+    state.scrollCalls = [];
+    await clickButton('message.attachmentPreview.wrap');
+    expect(state.scrollCalls).toEqual([{ index: 1, viewPosition: 0.3, animated: false }]);
+
+    state.scrollCalls = [];
+    const refreshedLines = ['changed', ...pagedLines.slice(1)];
+    await renderPreview({
+      text: refreshedLines.join('\n'),
+      lines: refreshedLines,
+      lineNumbers: pagedLineNumbers,
+      initialLine: 2,
+      find: makeFind(1),
+    });
+    expect(state.scrollCalls).toEqual([{ index: 1, viewPosition: 0.3, animated: false }]);
   });
 });
