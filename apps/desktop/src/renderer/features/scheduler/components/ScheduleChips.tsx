@@ -799,7 +799,7 @@ function TimePicker({
           onChange={(e) => updateDraftPart(e.target.value, 23, setHourDraft, (nextHour) => onChange({ hour: nextHour, minute }))}
           onBlur={() => commitPart('hour')}
           onKeyDown={(e) => {
-            if (/^\d$/.test(e.key)) {
+            if (/^\d$/.test(e.key) && e.currentTarget.selectionStart === e.currentTarget.selectionEnd) {
               e.preventDefault();
               pushDraftDigit(e.key, hourDraft, 23, setHourDraft, (nextHour) => onChange({ hour: nextHour, minute }));
             }
@@ -832,7 +832,7 @@ function TimePicker({
           onChange={(e) => updateDraftPart(e.target.value, 59, setMinuteDraft, (nextMinute) => onChange({ hour, minute: nextMinute }))}
           onBlur={() => commitPart('minute')}
           onKeyDown={(e) => {
-            if (/^\d$/.test(e.key)) {
+            if (/^\d$/.test(e.key) && e.currentTarget.selectionStart === e.currentTarget.selectionEnd) {
               e.preventDefault();
               pushDraftDigit(e.key, minuteDraft, 59, setMinuteDraft, (nextMinute) => onChange({ hour, minute: nextMinute }));
             }
