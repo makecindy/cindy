@@ -30,14 +30,36 @@ const PERSIST_DEBOUNCE_MS = 250;
 const MAX_MEMORY_ENTRIES = 128;
 const MAX_MUTATION_EPOCH_ENTRIES = 256;
 
+interface PendingPersist {
+  timer: ReturnType<typeof setTimeout>;
+  accountKey: string;
+  deviceId: string;
+  sessionKey: string;
+  writeEpoch: number;
+}
+
 const memoryCache = new Map<string, SyncedComposerDraftCacheEntry>();
 const presenceByOwnerSession = new Map<string, Set<string>>();
-const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const persistTimers = new Map<string, PendingPersist>();
 const entryMutationEpochs = new Map<string, number>();
 let mutationCounter = 0;
 let mutationEpochFloor = 0;
-const ownerIndexEdits = new Map<string, Map<string, boolean>>();
+const ownerIndexEdits = new Map<string, { epoch: number; edits: Map<string, boolean> }>();
+const pendingEntryWrites = new Map<string, Promise<void>>();
+const pendingIndexFlushes = new Map<string, Promise<void>>();
+let clearStorageEpoch = 0;
+let activeClearPromise: Promise<void> | null = null;
 let storeResetEpoch = 0;
+
+function clearInMemoryState(): void {
+  for (const pending of persistTimers.values()) clearTimeout(pending.timer);
+  persistTimers.clear();
+  memoryCache.clear();
+  presenceByOwnerSession.clear();
+  entryMutationEpochs.clear();
+  mutationEpochFloor = ++mutationCounter;
+  storeResetEpoch += 1;
+}
 
 function trimMemoryCache(protectedKey?: string): void {
   if (memoryCache.size <= MAX_MEMORY_ENTRIES) return;
@@ -79,12 +101,16 @@ function subscribeMobileAuthOwnerSafe(listener: () => void): () => void {
   }
 }
 
-function currentAccountKey(): string {
+function currentAuthOwner(): authOwnerGeneration.MobileAuthOwnerGeneration | null {
   try {
-    return authOwnerGeneration.getMobileAuthOwner().accountKey;
+    return authOwnerGeneration.getMobileAuthOwner();
   } catch {
-    return '';
+    return null;
   }
+}
+
+function currentAccountKey(): string {
+  return currentAuthOwner()?.accountKey ?? '';
 }
 
 function makeCacheKey(accountKey: string, deviceId: string, sessionKey: string): string {
@@ -198,40 +224,89 @@ function parseStoredEntry(raw: string | null): SyncedComposerDraftCacheEntry | n
   }
 }
 
-async function trackKeyInOwnerIndex(
+function enqueueEntryWrite(
+  sKey: string,
+  writeEpoch: number,
+  task: () => Promise<void>,
+): void {
+  const prev = pendingEntryWrites.get(sKey);
+  const barrier = activeClearPromise
+    ? prev
+      ? Promise.allSettled([activeClearPromise, prev]).then(() => undefined)
+      : activeClearPromise
+    : prev;
+  const execute = async () => {
+    if (clearStorageEpoch !== writeEpoch) return;
+    await task();
+  };
+  let run!: Promise<void>;
+  run = (barrier ? barrier.then(execute) : execute())
+    .catch(() => undefined)
+    .then(() => {
+      if (pendingEntryWrites.get(sKey) === run) {
+        pendingEntryWrites.delete(sKey);
+      }
+    });
+  pendingEntryWrites.set(sKey, run);
+}
+
+function trackKeyInOwnerIndex(
   accountKey: string,
   deviceId: string,
   sessionKey: string,
   present: boolean,
-): Promise<void> {
+  writeEpoch: number,
+): void {
   const member = `${deviceId}\u0000${sessionKey}`;
-  const pending = ownerIndexEdits.get(accountKey);
-  if (pending) {
-    pending.set(member, present);
+  const existing = ownerIndexEdits.get(accountKey);
+  if (existing && existing.epoch === writeEpoch) {
+    existing.edits.set(member, present);
     return;
   }
   const idxKey = makeIndexStorageKey(accountKey);
-  const edits = new Map([[member, present]]);
-  ownerIndexEdits.set(accountKey, edits);
-  while (edits.size) {
-    const batch = new Map(edits);
-    edits.clear();
-    try {
-      const raw = await AsyncStorage.getItem(idxKey);
-      const list: string[] = raw ? (JSON.parse(raw) as string[]) : [];
-      const set = new Set(Array.isArray(list) ? list : []);
-      let changed = false;
-      for (const [key, keep] of batch) {
-        if (set.has(key) === keep) continue;
-        if (keep) set.add(key);
-        else set.delete(key);
-        changed = true;
+  const state = { epoch: writeEpoch, edits: new Map([[member, present]]) };
+  ownerIndexEdits.set(accountKey, state);
+  const prev = pendingIndexFlushes.get(accountKey);
+  const barrier = activeClearPromise
+    ? prev
+      ? Promise.allSettled([activeClearPromise, prev]).then(() => undefined)
+      : activeClearPromise
+    : prev;
+  const execute = async () => {
+    while (state.edits.size > 0 && clearStorageEpoch === writeEpoch) {
+      const batch = new Map(state.edits);
+      state.edits.clear();
+      try {
+        const raw = await AsyncStorage.getItem(idxKey);
+        if (clearStorageEpoch !== writeEpoch) break;
+        const list: string[] = raw ? (JSON.parse(raw) as string[]) : [];
+        const set = new Set(Array.isArray(list) ? list : []);
+        let changed = false;
+        for (const [key, keep] of batch) {
+          if (set.has(key) === keep) continue;
+          if (keep) set.add(key);
+          else set.delete(key);
+          changed = true;
+        }
+        if (changed && clearStorageEpoch === writeEpoch) {
+          await AsyncStorage.setItem(idxKey, JSON.stringify([...set]));
+        }
+      } catch {
       }
-      if (changed) await AsyncStorage.setItem(idxKey, JSON.stringify([...set]));
-    } catch {
     }
-  }
-  ownerIndexEdits.delete(accountKey);
+    if (ownerIndexEdits.get(accountKey) === state) {
+      ownerIndexEdits.delete(accountKey);
+    }
+  };
+  let run!: Promise<void>;
+  run = (barrier ? barrier.then(execute) : execute())
+    .catch(() => undefined)
+    .then(() => {
+      if (pendingIndexFlushes.get(accountKey) === run) {
+        pendingIndexFlushes.delete(accountKey);
+      }
+    });
+  pendingIndexFlushes.set(accountKey, run);
 }
 
 function flushEntryToStorage(
@@ -239,24 +314,38 @@ function flushEntryToStorage(
   deviceId: string,
   sessionKey: string,
   entry: SyncedComposerDraftCacheEntry | undefined,
+  writeEpoch = clearStorageEpoch,
 ): void {
+  if (clearStorageEpoch !== writeEpoch) return;
   const sKey = makeStorageKey(accountKey, deviceId, sessionKey);
   if (!hasRetainedEntryState(entry)) {
-    void AsyncStorage.removeItem(sKey).catch(() => undefined);
-    void trackKeyInOwnerIndex(accountKey, deviceId, sessionKey, false);
+    enqueueEntryWrite(sKey, writeEpoch, () => AsyncStorage.removeItem(sKey));
+    trackKeyInOwnerIndex(accountKey, deviceId, sessionKey, false, writeEpoch);
     return;
   }
-  void AsyncStorage.setItem(sKey, JSON.stringify(entry)).catch(() => undefined);
-  void trackKeyInOwnerIndex(accountKey, deviceId, sessionKey, true);
+  const payload = JSON.stringify(entry);
+  enqueueEntryWrite(sKey, writeEpoch, () => AsyncStorage.setItem(sKey, payload));
+  trackKeyInOwnerIndex(accountKey, deviceId, sessionKey, true, writeEpoch);
 }
 
 subscribeMobileAuthOwnerSafe(() => {
-  for (const timer of persistTimers.values()) clearTimeout(timer);
-  persistTimers.clear();
-  memoryCache.clear();
-  presenceByOwnerSession.clear();
-  entryMutationEpochs.clear();
-  storeResetEpoch += 1;
+  const owner = currentAuthOwner();
+  if (owner?.accountKey || owner?.switching) {
+    for (const [cKey, pending] of persistTimers) {
+      clearTimeout(pending.timer);
+      const latest = memoryCache.get(cKey);
+      if (latest) {
+        flushEntryToStorage(
+          pending.accountKey,
+          pending.deviceId,
+          pending.sessionKey,
+          latest,
+          pending.writeEpoch,
+        );
+      }
+    }
+  }
+  clearInMemoryState();
 });
 
 export function readSyncedComposerDraftSync(
@@ -277,10 +366,25 @@ export async function readSyncedComposerDraft(
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
   const cached = memoryCache.get(cKey);
   if (cached) return cached;
+  const sKey = makeStorageKey(accountKey, deviceId, sessionKey);
   const resetEpochAtRead = storeResetEpoch;
   const entryEpochAtRead = readEntryMutationEpoch(cKey);
   try {
-    const raw = await AsyncStorage.getItem(makeStorageKey(accountKey, deviceId, sessionKey));
+    let pending = activeClearPromise ?? pendingEntryWrites.get(sKey);
+    while (pending) {
+      await pending;
+      if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) {
+        return undefined;
+      }
+      const postWait = memoryCache.get(cKey);
+      if (postWait || readEntryMutationEpoch(cKey) !== entryEpochAtRead) {
+        return postWait;
+      }
+      const nextPending = activeClearPromise ?? pendingEntryWrites.get(sKey);
+      if (nextPending === pending) break;
+      pending = nextPending;
+    }
+    const raw = await AsyncStorage.getItem(sKey);
     if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) {
       return undefined;
     }
@@ -312,9 +416,9 @@ export function writeSyncedComposerDraft(
   entryMutationEpochs.delete(cKey);
   entryMutationEpochs.set(cKey, ++mutationCounter);
   trimMutationEpochs(cKey);
-  const prevTimer = persistTimers.get(cKey);
-  if (prevTimer) {
-    clearTimeout(prevTimer);
+  const prevPending = persistTimers.get(cKey);
+  if (prevPending) {
+    clearTimeout(prevPending.timer);
     persistTimers.delete(cKey);
   }
   if (!entry || !hasRetainedEntryState(entry)) {
@@ -331,12 +435,24 @@ export function writeSyncedComposerDraft(
     trimMemoryCache(cKey);
     return;
   }
+  const scheduledWriteEpoch = clearStorageEpoch;
+  const scheduledResetEpoch = storeResetEpoch;
   const timer = setTimeout(() => {
+    if (persistTimers.get(cKey)?.timer !== timer) return;
     persistTimers.delete(cKey);
+    if (clearStorageEpoch !== scheduledWriteEpoch || storeResetEpoch !== scheduledResetEpoch) {
+      return;
+    }
     const latest = memoryCache.get(cKey);
-    flushEntryToStorage(accountKey, deviceId, sessionKey, latest);
+    flushEntryToStorage(accountKey, deviceId, sessionKey, latest, scheduledWriteEpoch);
   }, PERSIST_DEBOUNCE_MS);
-  persistTimers.set(cKey, timer);
+  persistTimers.set(cKey, {
+    timer,
+    accountKey,
+    deviceId,
+    sessionKey,
+    writeEpoch: scheduledWriteEpoch,
+  });
   trimMemoryCache(cKey);
 }
 
@@ -470,9 +586,21 @@ export async function hasSyncedComposerDraft(
     const entry = await readSyncedComposerDraft(deviceId, sessionKey);
     return hasVisibleDraftContent(entry);
   }
+  const resetEpochAtRead = storeResetEpoch;
   try {
+    let pending = activeClearPromise ?? pendingIndexFlushes.get(accountKey);
+    while (pending) {
+      await pending;
+      if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) {
+        return false;
+      }
+      if (hasSyncedComposerDraftSync(sessionKey)) return true;
+      const nextPending = activeClearPromise ?? pendingIndexFlushes.get(accountKey);
+      if (nextPending === pending) break;
+      pending = nextPending;
+    }
     const raw = await AsyncStorage.getItem(makeIndexStorageKey(accountKey));
-    if (!raw || currentAccountKey() !== accountKey) return false;
+    if (!raw || currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) return false;
     const members = JSON.parse(raw) as unknown;
     if (!Array.isArray(members)) return false;
     for (const member of members) {
@@ -483,6 +611,9 @@ export async function hasSyncedComposerDraft(
       const memberSession = member.slice(sep + 1);
       if (memberSession !== sessionKey) continue;
       const entry = await readSyncedComposerDraft(memberDevice, memberSession);
+      if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) {
+        return false;
+      }
       if (hasVisibleDraftContent(entry)) return true;
     }
   } catch {
@@ -490,11 +621,44 @@ export async function hasSyncedComposerDraft(
   return false;
 }
 
+export async function clearSyncedComposerDrafts(): Promise<void> {
+  clearInMemoryState();
+  clearStorageEpoch += 1;
+  for (const state of ownerIndexEdits.values()) state.edits.clear();
+  ownerIndexEdits.clear();
+  const prevClear = activeClearPromise;
+  const inFlight = [
+    ...pendingEntryWrites.values(),
+    ...pendingIndexFlushes.values(),
+  ];
+  let clearTask!: Promise<void>;
+  clearTask = (async () => {
+    try {
+      if (prevClear) await prevClear;
+      if (inFlight.length > 0) await Promise.allSettled(inFlight);
+      if (typeof AsyncStorage.getAllKeys !== 'function') return;
+      const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
+      const ownedKeys = keys.filter(
+        (key) => key.startsWith(STORAGE_PREFIX) || key.startsWith(STORAGE_INDEX_PREFIX),
+      );
+      if (ownedKeys.length === 0) return;
+      if (typeof AsyncStorage.multiRemove === 'function') {
+        await AsyncStorage.multiRemove(ownedKeys).catch(() => undefined);
+      } else {
+        await Promise.all(
+          ownedKeys.map((key) => AsyncStorage.removeItem(key).catch(() => undefined)),
+        );
+      }
+    } finally {
+      if (activeClearPromise === clearTask) {
+        activeClearPromise = null;
+      }
+    }
+  })();
+  activeClearPromise = clearTask;
+  await clearTask;
+}
+
 export function resetSyncedComposerDraftStoreForTest(): void {
-  for (const timer of persistTimers.values()) clearTimeout(timer);
-  persistTimers.clear();
-  memoryCache.clear();
-  presenceByOwnerSession.clear();
-  entryMutationEpochs.clear();
-  storeResetEpoch += 1;
+  clearInMemoryState();
 }
