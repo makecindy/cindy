@@ -525,6 +525,21 @@ describe('AuxiliaryModelSection', () => {
     expect(h.set).not.toHaveBeenCalled();
   });
 
+  it('does not apply this computer\'s hidden-model choice to the same model on a shared computer', async () => {
+    const shared = { ...SUPPLIER_OPTIONS[0]!, id: `remote-cat:share%3Aalpha:${PREFERRED_PIN}`, group: 'Team AI · Alice' };
+    const enabled = vi.spyOn(visibility, 'isModelEnabled').mockReturnValue(false);
+    try {
+      h.get.mockResolvedValue(state({ models: [shared.id], isCustomized: true, options: [SUPPLIER_OPTIONS[0]!, shared] }));
+      render(<AuxiliaryModelSection />);
+      const option = (id: string) => screen.findByTestId(`settings.auxiliaryModels.preferred.ariaLabel:option:${id}`);
+      expect((await option(shared.id)).dataset.available).toBe('true');
+      expect((await option(PREFERRED_PIN)).dataset.available).toBe('false');
+      expect(screen.getByText('settings.auxiliaryModels.remoteModelsHint')).toBeTruthy();
+    } finally {
+      enabled.mockRestore();
+    }
+  });
+
   it('disables a later slot until its preceding slot has a model', async () => {
     h.get.mockResolvedValue(
       state({

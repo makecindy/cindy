@@ -265,6 +265,148 @@ describe('createRolloutPlanPoller', () => {
     expect(lines).toEqual([]);
   });
 
+  it.each(['stat', 'open'] as const)('abandons a poll when its path changes during %s', async (stage) => {
+    const oldContent = Buffer.from(`${makeUpdatePlanLine('old', 'turn', 'old content'.repeat(20))}\n`);
+    const newLine = makeUpdatePlanLine('new', 'turn', 'new content');
+    const newContent = Buffer.from(`${newLine}\n`);
+    const entered = createDeferred();
+    const release = createDeferred();
+    const pause = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    const oldClose = vi.fn(async () => {});
+    const read = vi.fn(async (filePath: string, buffer: Buffer, offset: number, length: number, position: number) => ({
+      bytesRead: (filePath === 'A' ? oldContent : newContent).copy(buffer, offset, position, position + length),
+    }));
+    const open = vi.fn(async (filePath: string): Promise<RolloutPlanPollerFileHandle> => {
+      if (filePath === 'A' && stage === 'open') await pause();
+      return {
+        read: (buffer, offset, length, position) => read(filePath, buffer, offset, length, position),
+        close: filePath === 'A' ? oldClose : async () => {},
+      };
+    });
+    const onLine = vi.fn();
+    const poller = createRolloutPlanPoller({
+      onLine,
+      fsOps: {
+        stat: async (filePath) => {
+          if (filePath === 'A' && stage === 'stat') await pause();
+          return { size: (filePath === 'A' ? oldContent : newContent).length };
+        },
+        open,
+      },
+    });
+    poller.setPath('A');
+    const first = poller.poll(false);
+    await entered.promise;
+    poller.setPath('B');
+    release.resolve();
+    await first;
+    expect(open.mock.calls).toEqual(stage === 'stat' ? [] : [['A', 'r']]);
+    expect(oldClose).toHaveBeenCalledTimes(stage === 'stat' ? 0 : 1);
+    expect(read).not.toHaveBeenCalled();
+    expect(onLine).not.toHaveBeenCalled();
+
+    await poller.poll(true);
+    expect(read.mock.calls.map(([filePath, , , length, position]) => [filePath, length, position]))
+      .toEqual([['B', newContent.length, 0]]);
+    expect(onLine.mock.calls).toEqual([[newLine, true]]);
+  });
+
+  it('discards a stale read after switching away and back to a replaced file', async () => {
+    const oldLine = makeUpdatePlanLine('old', 'turn', '旧🚀');
+    const newLine = makeUpdatePlanLine('new', 'turn', '新🚀'.repeat(20));
+    const oldContent = Buffer.from(`${oldLine}\n`);
+    const oldPrefixLength = oldContent.indexOf(Buffer.from('🚀')) + 2;
+    let content = oldContent.subarray(0, oldPrefixLength);
+    const entered = createDeferred();
+    const release = createDeferred();
+    const staleClose = vi.fn(async () => {});
+    let opens = 0;
+    const positions: number[] = [];
+    const onLine = vi.fn();
+    const poller = createRolloutPlanPoller({
+      onLine,
+      fsOps: {
+        stat: async () => ({ size: content.length }),
+        open: async () => {
+          const snapshot = content;
+          const stale = ++opens === 2;
+          return {
+            read: async (buffer, offset, length, position) => {
+              positions.push(position);
+              if (stale) {
+                entered.resolve();
+                await release.promise;
+              }
+              return { bytesRead: snapshot.copy(buffer, offset, position, position + length) };
+            },
+            close: stale ? staleClose : async () => {},
+          };
+        },
+      },
+    });
+    poller.setPath('A');
+    await poller.poll(false);
+    expect(onLine).not.toHaveBeenCalled();
+
+    content = oldContent;
+    const stale = poller.poll(false);
+    await entered.promise;
+    poller.setPath('B');
+    poller.setPath('A');
+    content = Buffer.from(`${newLine}\n`);
+    release.resolve();
+    await stale;
+    expect(positions).toEqual([0, oldPrefixLength]);
+    expect(staleClose).toHaveBeenCalledTimes(1);
+    expect(onLine).not.toHaveBeenCalled();
+
+    await poller.poll(true);
+    expect(positions).toEqual([0, oldPrefixLength, 0]);
+    expect(onLine.mock.calls).toEqual([[newLine, true]]);
+  });
+
+  it.each(['setPath', 'stop'] as const)('stops dispatch and reading when onLine calls %s', async (action) => {
+    const first = makeUpdatePlanLine('first', 'turn', 'first');
+    const second = makeUpdatePlanLine('second', 'turn', 'second');
+    const fresh = makeUpdatePlanLine('fresh', 'turn', 'fresh');
+    const firstChunk = `${first}\n${second}\n{"partial":"`;
+    const oldContent = Buffer.from(`${firstChunk}${'a'.repeat(1024)}"}\n`);
+    const newContent = Buffer.from(`${fresh}\n`);
+    const readPaths: string[] = [];
+    const closedPaths: string[] = [];
+    const onLine = vi.fn((line: string) => {
+      if (line !== first) return;
+      if (action === 'setPath') poller.setPath('B');
+      else poller.stop();
+    });
+    const poller = createRolloutPlanPoller({
+      chunkBytes: Buffer.byteLength(firstChunk),
+      onLine,
+      fsOps: {
+        stat: async (filePath) => ({ size: (filePath === 'A' ? oldContent : newContent).length }),
+        open: async (filePath) => ({
+          read: async (buffer, offset, length, position) => {
+            readPaths.push(filePath);
+            return { bytesRead: (filePath === 'A' ? oldContent : newContent).copy(buffer, offset, position, position + length) };
+          },
+          close: async () => { closedPaths.push(filePath); },
+        }),
+      },
+    });
+    poller.setPath('A');
+    await poller.poll(false);
+    expect(onLine.mock.calls).toEqual([[first, false]]);
+    expect(readPaths).toEqual(['A']);
+    expect(closedPaths).toEqual(['A']);
+
+    await poller.poll(true);
+    expect(readPaths).toEqual(action === 'setPath' ? ['A', 'B'] : ['A']);
+    expect(onLine.mock.calls).toEqual(action === 'setPath' ? [[first, false], [fresh, true]] : [[first, false]]);
+  });
+
   it('skips oversized single JSONL lines while preserving parsing of subsequent valid lines', async () => {
     const hugeLine = JSON.stringify({
       type: 'response_item',

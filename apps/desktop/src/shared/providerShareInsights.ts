@@ -9,6 +9,16 @@ export const PROVIDER_SHARE_INSIGHTS_CHANNEL = 'provider-share:insights:v1';
 export const MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS = 512;
 export const PROVIDER_SHARE_CAPACITY_TIER = /^[a-z0-9-]{1,32}$/;
 
+const insightsRequest = z.strictObject({
+  version: z.literal(1),
+  includeUsage: z.boolean(),
+  reshareKey: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+}).refine(request => !request.reshareKey || !request.includeUsage);
+
+export function parseProviderShareInsightsRequest(raw: unknown) {
+  return insightsRequest.safeParse(raw).data ?? null;
+}
+
 export function isOpenAiQuotaShare(providerId: string): boolean {
   return providerId === 'openai' || /^openai-(?:sub-|[0-9a-f]{8}$)/.test(providerId);
 }

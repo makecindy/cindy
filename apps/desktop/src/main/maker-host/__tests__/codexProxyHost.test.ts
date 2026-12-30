@@ -469,6 +469,12 @@ describe('codex gateway config', () => {
     }
   });
 
+  it.each(['oauth-bearer', 'env-key', 'provider-oauth'] as const)('%s 保留 Codex 技能描述', async (mode) => {
+    const { buildCodexProxySpawnArgs } = await import('../codex-gateway-config.desktop.js');
+    const args = buildCodexProxySpawnArgs('http://127.0.0.1:12345', mode);
+    expect(args).toContain('features.omit_skill_descriptions=false');
+  });
+
   it('所有认证模式都开启 update_plan', async () => {
     const { buildCodexProxySpawnArgs } = await import('../codex-gateway-config.desktop.js');
 
@@ -3637,6 +3643,7 @@ describe('codex proxy host', () => {
           expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function),
           expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function),
           expect.any(Function), expect.any(Function), expect.any(Function),
+          expect.any(Function),
           expect.any(Function),
           expect.any(Function),
           expect.any(Function),
@@ -9197,6 +9204,27 @@ describe('codex proxy host', () => {
     setCustomProviders([]);
   });
 
+  it.each([
+    ['https://example.com/v1', true],
+    ['https://api.openai.com/v1', false],
+    ['https://chatgpt.com/backend-api/codex', false],
+  ] as const)('scopes replayed tool deduplication to third-party Codex Responses at %s', async (upstreamBase, deduplicate) => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
+    const tool = { type: 'function', name: 'exec', parameters: { type: 'object' } };
+    const inline = { type: 'additional_tools', role: 'developer', tools: [tool] };
+    const body = { model: 'k3.1-pro', tools: [tool], input: [inline] };
+    const ctx = { method: 'POST', url: '/responses', headers: {}, upstreamBase, reqId: 31 };
+    let current: unknown = body;
+    for (const transform of transforms) current = transform(current, ctx) ?? current;
+    expect(current).toMatchObject({ tools: [tool], input: [{ ...inline, tools: deduplicate ? [] : [tool] }] });
+  });
+
   it('keeps xhigh effort for non-MiniMax custom Responses providers', async () => {
     const host = await freshCodexProxyHost();
     const { buildUserProvider } = await import('@cindy/model-providers');
@@ -9475,7 +9503,7 @@ describe('codex proxy host', () => {
     await host.ensureCodexProxyReady();
 
     const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
-    expect(transforms).toHaveLength(35);
+    expect(transforms).toHaveLength(36);
     const ctx = {
       method: 'POST',
       url: '/v1/responses',
@@ -11634,6 +11662,8 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
     try {
       await host.ensureCodexCustomContextProxyReady('ns-exec-compat', 'env-key', [route]);
       const endpoint = host.getCodexCustomContextProxyEndpoint('ns-exec-compat');
+      const historyOnly = { type: 'function', name: 'inspect', parameters: { type: 'object' } };
+      const replay = { type: 'additional_tools', role: 'developer', id: 'old-tools' };
       const body = {
         model: 'sensenova-6.9-flash',
         vendor_field: { retain: true },
@@ -11644,6 +11674,7 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
         ],
         tool_choice: { type: 'custom', name: 'exec' },
         input: [
+          { ...replay, tools: [{ type: 'custom', name: 'exec', description: 'old schema' }, historyOnly] },
           { type: 'custom_tool_call', id: 'ctc_prev', call_id: 'call_prev', name: 'exec', input: 'text("prev")' },
           { type: 'custom_tool_call_output', id: 'ctco_prev', call_id: 'call_prev', output: 'prev' },
         ],
@@ -11680,6 +11711,7 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
         ],
         tool_choice: { type: 'function', name: 'exec' },
         input: [
+          { ...replay, tools: [historyOnly] },
           expect.objectContaining({
             type: 'function_call',
             id: 'fc_prev',
