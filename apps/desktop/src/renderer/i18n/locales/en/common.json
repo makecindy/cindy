@@ -41,7 +41,10 @@
     "HOST_OFFLINE": "Cindy could not connect to its background service. Start the service on this computer, then open Cindy.",
     "HOST_BUSY": "The Cindy background service is starting or busy. Try again shortly. If it still does not respond, send the code below to support.",
     "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files.",
-    "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support."
+    "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support.",
+    "WINDOW_DATA_COPY_FAILED": "Could not copy your previous window data (built-in browser logins, interface settings, drafts, and window positions). Your original files are untouched. You can retry, or open Cindy without copying them.",
+    "WINDOW_DATA_COPY_RETRY": "Retry",
+    "WINDOW_DATA_COPY_SKIP": "Continue without copying"
   },
   "antigravityVerification": {
     "title": "Verify your Google account",
