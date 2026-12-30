@@ -266,7 +266,7 @@ export function SelfDetail() {
   const loading = signedIn && list === 'loading' && !issue;
   const status = !signedIn
     ? 'signedOut'
-    : loading ? 'issue.connecting.state' : issue ? `issue.${issue}.state` : 'connected';
+    : loading ? 'issue.connecting.state' : issue ? `issue.${issue}.${issue === 'enrollment-untrusted' ? 'line' : 'state'}` : 'connected';
   const system = systemLabel(device?.platform ?? window.electronAPI.platform, info?.osVersion);
   const hardware = hardwareLabel(info);
   const facts = [hardware ? system : null, memoryLabel(info?.memoryGb)].filter(Boolean).join(t('statusDevices.factSeparator'));
