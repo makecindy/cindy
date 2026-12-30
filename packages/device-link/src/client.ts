@@ -646,6 +646,7 @@ interface PendingReliableMessage {
   bytes: number;
   attempts: number;
   lastSentAt: number;
+  lastWriteMonotonicAt?: number;
   sent: boolean;
   enqueuedAt: number;
   relaySigningSession?: object;
@@ -4306,6 +4307,9 @@ export class DeviceLinkClient {
               const resume = this.planReliableSendResume(peer);
               this.commitReliableReceiveReady(env.src, peer);
               this.commitReliableSendResume(env.src, peer, resume);
+              if (resume.duplicateOpen) {
+                this.repairHeadLostBeforeReopen(env.src, peer, p.linkOpenRetry?.firstWriteMonotonicAt());
+              }
               if (
                 Array.isArray(accepted?.capabilities)
                 && accepted.capabilities.includes(DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM)
@@ -5728,6 +5732,7 @@ export class DeviceLinkClient {
     }
     pending.attempts++;
     pending.lastSentAt = Date.now();
+    pending.lastWriteMonotonicAt = this.monotonicNow();
     if (pending.attempts === 1 && pending === peer.pending.values().next().value) {
       this.checkDirectAckProgress(pending.envelope.dst!, peer, pending);
     }
@@ -7555,6 +7560,16 @@ export class DeviceLinkClient {
       || ackSeq !== head.seq - 1 || ackSeq < peer.highestAckSeq
       || now - peer.lastDuplicateOpenRepairAt < normalizeTransportRetryInterval(this.timing.transportRetryIntervalMs)) return;
     this.sendConfirmedGapHead(dst, peer, repair.throughSeq);
+  }
+
+  private repairHeadLostBeforeReopen(dst: string, peer: PeerTransportState, openWrittenAt: number | undefined): void {
+    const head = peer.pending.values().next().value;
+    if (openWrittenAt === undefined || peer.confirmedGapRepair
+      || !head?.sent || head.path !== 'relay' || head.bytes <= RELIABLE_RETRY_BYTES_PER_INTERVAL
+      || head.lastWriteMonotonicAt === undefined || head.lastWriteMonotonicAt > openWrittenAt
+      || this.monotonicNow() - peer.lastDuplicateOpenRepairAt
+        < normalizeTransportRetryInterval(this.timing.transportRetryIntervalMs)) return;
+    this.sendConfirmedGapHead(dst, peer, head.seq);
   }
 
   private sendConfirmedGapHead(dst: string, peer: PeerTransportState, throughSeq: number): void {
