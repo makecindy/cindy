@@ -16,7 +16,7 @@ import {
   createComposerDraftStore,
   sanitizeDraftAttachmentSegment,
 } from '../composerDraftsCore.js';
-import { cleanupDraftStagedFile, copyDraftStagedFile } from '../remoteOutboxStoreCore.js';
+import { cleanupDraftStagedFile, copyDraftStagedFile, draftStagedPathKey } from '../remoteOutboxStoreCore.js';
 
 const BLOB_A = `cindy-media://blobs/${'a'.repeat(64)}.png`;
 const BLOB_B = `cindy-media://blobs/${'b'.repeat(64)}.jpg`;
@@ -2504,5 +2504,14 @@ describe('composerDraftsCore', () => {
     expect(cleared.applied).toBe(true);
     expect(cleared.attachment?.annotationStrokes).toBeUndefined();
     expect((await makeStore().get('sess-annot-persist')).draft?.attachments[0]?.annotationStrokes).toBeUndefined();
+  });
+});
+
+describe('draftStagedPathKey', () => {
+  it('folds case on Windows so reference tracking matches the ownership check', () => {
+    const live = path.join(os.tmpdir(), 'owner', 'chat-attachments', 'drafts', 'a.pdf');
+    const removed = path.join(os.tmpdir(), 'owner', 'CHAT-ATTACHMENTS', 'drafts', 'a.pdf');
+    expect(draftStagedPathKey(removed, 'win32')).toBe(draftStagedPathKey(live, 'win32'));
+    expect(draftStagedPathKey(removed, 'linux')).not.toBe(draftStagedPathKey(live, 'linux'));
   });
 });

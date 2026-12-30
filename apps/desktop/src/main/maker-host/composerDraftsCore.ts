@@ -29,6 +29,7 @@ import {
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   captureDraftStagedFileIdentity,
+  draftStagedPathKey,
   isDraftStagedPathInOwner,
   type FileSystemIdentity,
   type StagedFileIdentity,
@@ -636,28 +637,24 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     const activeStagedPaths = new Set<string>();
     for (const draft of Object.values(state.drafts)) {
       for (const att of draft.attachments) {
-        if (att.stagedPath) activeStagedPaths.add(att.stagedPath);
+        if (att.stagedPath) activeStagedPaths.add(draftStagedPathKey(att.stagedPath));
       }
     }
     const sharedStagedPaths = new Set<string>();
     for (const att of candidates) {
       if (att.stagedPath && att.stagedPathShared === true) {
-        sharedStagedPaths.add(att.stagedPath);
+        sharedStagedPaths.add(draftStagedPathKey(att.stagedPath));
       }
     }
     const seen = new Set<string>();
     for (const att of candidates) {
       if (!isScopeCurrent(target)) return;
-      if (
-        !att.stagedPath ||
-        att.stagedPathShared === true ||
-        sharedStagedPaths.has(att.stagedPath) ||
-        activeStagedPaths.has(att.stagedPath) ||
-        seen.has(att.stagedPath)
-      ) {
+      if (!att.stagedPath || att.stagedPathShared === true) continue;
+      const key = draftStagedPathKey(att.stagedPath);
+      if (sharedStagedPaths.has(key) || activeStagedPaths.has(key) || seen.has(key)) {
         continue;
       }
-      seen.add(att.stagedPath);
+      seen.add(key);
       await cleanupSupersededMaterialized(att, target);
     }
   }
