@@ -1614,6 +1614,8 @@ const EVICT_CONTROLLED_CATALOG_ERROR_CODES = new Set([
   'PRECONDITION_FAILED',
   'PERMISSION_DENIED',
   'NOT_FOUND',
+  'REMOTE_AGENT_SHARE_PAUSED',
+  'REMOTE_AGENT_SHARE_REMOVED',
 ]);
 
 function shouldEvictControlledCatalogError(error: unknown): boolean {

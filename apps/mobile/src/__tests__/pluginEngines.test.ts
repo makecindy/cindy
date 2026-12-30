@@ -1789,6 +1789,26 @@ it('settles an authoritative controlled-source removal as an empty answer', asyn
   }
 });
 
+it.each(['REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_SHARE_REMOVED'])(
+  'settles an authoritative %s rejection as an unavailable source',
+  async (code) => {
+    setMobileAuthOwner('settled-share-owner');
+    try {
+      const host = `share-${code}-host`;
+      const studio = `share-${code}-studio`;
+      expect(hasSettledControlledPluginEngineCatalogue(host, studio)).toBe(false);
+      const invoke = vi.fn(async () => {
+        throw Object.assign(new Error(`[${code}] share unavailable`), { code });
+      }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines(host, studio, invoke, { force: true });
+      expect(getCachedControlledPluginEngines(host, studio)).toEqual([]);
+      expect(hasSettledControlledPluginEngineCatalogue(host, studio)).toBe(true);
+    } finally {
+      setMobileAuthOwner(null);
+    }
+  },
+);
+
 it('settles an authoritative removal that answers an invalidation', async () => {
   setMobileAuthOwner('settled-owner');
   try {
