@@ -702,6 +702,8 @@
       "loadFailed": "分享信息未载，请稍后再试。",
       "gateRemoteControl": "此机尚未许远程控制，既有分享暂不可用，亦不能生新链接。",
       "gateInvocation": "此供方尚未启「允许远程调用」，既有分享暂不可用，亦不能生新链接。",
+      "unavailable": "此供方今不可远程用之，亦不可分享。若未连或已停用，请先返详情处之。",
+      "unavailableReceived": "此供方乃他人分享于君，分享之设由其人掌之。",
       "pending": {
         "title": "待理",
         "applying": "请用",

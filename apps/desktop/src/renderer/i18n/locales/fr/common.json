@@ -710,6 +710,8 @@
       "loadFailed": "Impossible de charger les détails du partage. Réessayez dans un instant.",
       "gateRemoteControl": "Cet ordinateur n'autorise pas le contrôle à distance : les partages existants sont donc en pause et vous ne pouvez pas créer de nouveaux liens.",
       "gateInvocation": "« Autoriser l'utilisation à distance » est désactivé pour ce fournisseur : les partages existants sont donc en pause et vous ne pouvez pas créer de nouveaux liens.",
+      "unavailable": "Ce fournisseur ne peut pas être utilisé à distance ni partagé pour le moment. S’il est déconnecté ou désactivé, revenez d’abord à ses détails pour y remédier.",
+      "unavailableReceived": "Une autre personne a partagé ce fournisseur avec vous ; c’est elle qui gère les paramètres de partage.",
       "pending": {
         "title": "En attente",
         "applying": "a demandé l'accès",

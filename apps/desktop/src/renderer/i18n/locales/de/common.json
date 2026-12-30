@@ -703,6 +703,8 @@
       "loadFailed": "Die Freigabedetails konnten nicht geladen werden. Versuche es gleich erneut.",
       "gateRemoteControl": "Dieser Computer erlaubt keine Fernsteuerung. Daher sind bestehende Freigaben pausiert und du kannst keine neuen Links erstellen.",
       "gateInvocation": "„Remote-Nutzung erlauben“ ist für diesen Anbieter deaktiviert. Daher sind bestehende Freigaben pausiert und du kannst keine neuen Links erstellen.",
+      "unavailable": "Dieser Anbieter kann derzeit weder remote genutzt noch geteilt werden. Falls er nicht verbunden oder deaktiviert ist, behebe das zuerst in den Details.",
+      "unavailableReceived": "Dieser Anbieter wurde von einer anderen Person mit dir geteilt. Sie verwaltet die Freigabeeinstellungen.",
       "pending": {
         "title": "Ausstehend",
         "applying": "hat Zugriff angefragt",

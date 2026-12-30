@@ -710,6 +710,8 @@
       "loadFailed": "Não foi possível carregar os detalhes do compartilhamento. Tente novamente em instantes.",
       "gateRemoteControl": "Este computador não permite controle remoto, então os compartilhamentos existentes estão pausados e você não pode criar novos links.",
       "gateInvocation": "“Permitir uso remoto” está desativado para este provedor, então os compartilhamentos existentes estão pausados e você não pode criar novos links.",
+      "unavailable": "Este provedor não pode ser usado remotamente nem compartilhado no momento. Se estiver desconectado ou desativado, volte aos detalhes para resolver isso primeiro.",
+      "unavailableReceived": "Outra pessoa compartilhou este provedor com você, então ela gerencia as configurações de compartilhamento.",
       "pending": {
         "title": "Pendente",
         "applying": "solicitou acesso",

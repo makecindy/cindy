@@ -703,6 +703,8 @@
       "loadFailed": "Detail berbagi tidak bisa dimuat. Coba lagi sebentar lagi.",
       "gateRemoteControl": "Komputer ini belum mengizinkan kontrol jarak jauh, jadi berbagi yang ada dijeda dan tautan baru tidak bisa dibuat.",
       "gateInvocation": "“Izinkan pemakaian jarak jauh” belum aktif untuk penyedia ini, jadi berbagi yang ada dijeda dan tautan baru tidak bisa dibuat.",
+      "unavailable": "Penyedia ini belum bisa dipakai dari jarak jauh atau dibagikan saat ini. Jika belum terhubung atau dinonaktifkan, kembali ke detailnya untuk mengatasinya dulu.",
+      "unavailableReceived": "Penyedia ini dibagikan kepadamu oleh orang lain, jadi pengaturan berbaginya dikelola oleh orang tersebut.",
       "pending": {
         "title": "Menunggu",
         "applying": "meminta akses",
