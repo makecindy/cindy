@@ -8,6 +8,7 @@ import {
   type RemoteVoiceCallPerMinuteEstimate,
   type RemoteVoiceCallProtocol,
   type RemoteVoiceCallRealtimeTier,
+  type RemoteVoiceCallRequest,
   type RemoteVoiceCallSelection,
   type RemoteVoiceCallSettingsResult,
   type RemoteVoiceCallSpeechModelOption,
@@ -494,6 +495,7 @@ export function parseRemoteVoiceSettingsResult(
   if (typeof record.voiceOverrideFallback === 'boolean') {
     parsed.voiceOverrideFallback = record.voiceOverrideFallback;
   }
+  if (record.voicePreview === true) parsed.voicePreview = true;
   return parsed;
 }
 
@@ -516,4 +518,147 @@ export function parseRemoteVoiceVoicesResult(
     ...(record.truncated ? { truncated: true } : {}),
     ...(record.customVoicesUnavailable ? { customVoicesUnavailable: true } : {}),
   };
+}
+
+export type VoicePreviewSelection = RemoteVoiceCallSelection | RemoteVoiceCallSpeechSelection;
+
+type SetVoiceSettingsRequest = Extract<RemoteVoiceCallRequest, { op: 'set-settings' }>;
+type WithoutOp<T> = T extends unknown ? Omit<T, 'op'> : never;
+
+export type VoiceSettingsChange = WithoutOp<SetVoiceSettingsRequest>;
+export type RemoteVoiceSettingsPatch = Omit<
+  Extract<SetVoiceSettingsRequest, { scope: 'global' }>,
+  'op' | 'scope'
+>;
+export type CompanionVoicePatch =
+  | { override: RemoteVoiceCallCompanionOverride | null }
+  | { selection: RemoteVoiceCallSelection | null };
+
+function realtimeTierDefault(
+  settings: RemoteVoiceCallSettingsResult,
+  tier: RemoteVoiceCallRealtimeTier,
+  preference: RemoteVoiceCallTierVoicePreference | undefined,
+): RemoteVoiceCallSelection | null {
+  const model = findRecommendedRemoteTierModel(settings.models, tier);
+  if (!model) return settings.resolvedDefault;
+  const base = buildSelectionForModel(model, null);
+  const voiceSupported =
+    model.realtimeVoice === undefined ||
+    model.systemVoices.some((voice) => voice.id === preference?.voice);
+  return {
+    ...base,
+    ...(preference?.voice && voiceSupported ? { voice: preference.voice } : {}),
+    ...(preference?.speed !== undefined ? { speed: preference.speed } : {}),
+  };
+}
+
+export function applyVoiceSettingsPatch(
+  settings: RemoteVoiceCallSettingsResult,
+  patch: RemoteVoiceSettingsPatch,
+): RemoteVoiceCallSettingsResult {
+  const next: RemoteVoiceCallSettingsResult = { ...settings };
+  if (patch.mode !== undefined) {
+    next.globalMode = patch.mode ?? (settings.models.length > 0 ? 'realtime' : 'speech');
+    next.globalModeCustomized = patch.mode !== null;
+  }
+  const custom = settings.globalRealtimeSelection ?? null;
+  if (patch.realtimeSelection) {
+    next.globalRealtimeSelection = patch.realtimeSelection;
+    next.previousSelection = null;
+  } else if (
+    patch.realtimeSelection === null ||
+    patch.realtimeTier !== undefined ||
+    patch.realtimeTierVoice !== undefined
+  ) {
+    const reset = patch.realtimeSelection === null || patch.realtimeTier === null;
+    const tier = reset
+      ? 'standard'
+      : patch.realtimeTier ?? settings.globalRealtimeTier ?? 'standard';
+    const preferences = reset ? {} : { ...settings.globalRealtimeTierVoicePreferences };
+    if (!reset && patch.realtimeTierVoice === null) delete preferences[tier];
+    else if (!reset && patch.realtimeTierVoice) {
+      preferences[tier] = { ...preferences[tier], ...patch.realtimeTierVoice };
+    }
+    next.globalRealtimeSelection = null;
+    if (custom) next.previousSelection = custom;
+    if (settings.globalRealtimeTier !== undefined) {
+      next.globalRealtimeTier = tier;
+      next.globalRealtimeTierCustomized = tier !== 'standard';
+      next.globalRealtimeTierVoicePreferences = preferences;
+      next.resolvedDefault = realtimeTierDefault(settings, tier, preferences[tier]);
+    }
+  }
+  if (patch.speechSelection !== undefined) next.globalSpeechSelection = patch.speechSelection;
+  if (patch.sentencePlayback !== undefined) {
+    next.sentencePlayback = patch.sentencePlayback ?? true;
+    next.sentencePlaybackCustomized = patch.sentencePlayback !== null;
+  }
+  if (patch.openingGreeting !== undefined) {
+    next.openingGreeting = patch.openingGreeting ?? true;
+    next.openingGreetingCustomized = patch.openingGreeting !== null;
+  }
+  if (patch.playInteractionSound !== undefined) {
+    next.playInteractionSound = patch.playInteractionSound;
+  }
+  return next;
+}
+
+export function applyVoiceSettingsChange(
+  settings: RemoteVoiceCallSettingsResult,
+  change: VoiceSettingsChange,
+): RemoteVoiceCallSettingsResult {
+  if ('scope' in change) return applyVoiceSettingsPatch(settings, change);
+  if ('override' in change) {
+    const { effectiveMode: _mode, voiceOverrideFallback: _fallback, ...rest } = settings;
+    return { ...rest, companionOverride: change.override };
+  }
+  return {
+    ...settings,
+    selection: change.selection,
+    previousSelection: change.selection ? null : settings.selection ?? settings.previousSelection,
+  };
+}
+
+export function hasVoiceSettingsOverride(settings: RemoteVoiceCallSettingsResult): boolean {
+  return Boolean(
+    settings.globalModeCustomized ||
+      settings.globalRealtimeTierCustomized ||
+      Object.keys(settings.globalRealtimeTierVoicePreferences ?? {}).length > 0 ||
+      settings.globalRealtimeSelection ||
+      settings.globalSpeechSelection ||
+      settings.sentencePlaybackCustomized ||
+      settings.openingGreetingCustomized,
+  );
+}
+
+export interface VoiceChoice {
+  id: string;
+  title: string;
+  detail?: string;
+}
+
+function readableVoice(option: RemoteVoiceCallVoiceOption): VoiceChoice {
+  const name = option.name.trim() || option.id;
+  const split = name.indexOf(' - ');
+  if (split > 0) {
+    return { id: option.id, title: name.slice(0, split), detail: name.slice(split + 3) };
+  }
+  const plain = name.replace(/_v\d+(?:\.\d+)*$/i, '') || name;
+  return {
+    id: option.id,
+    title: /^[a-z]+$/.test(plain) ? plain[0]!.toUpperCase() + plain.slice(1) : plain,
+  };
+}
+
+export function readableVoiceChoices(
+  options: readonly RemoteVoiceCallVoiceOption[],
+): VoiceChoice[] {
+  const choices = options.map(readableVoice);
+  const counts = new Map<string, number>();
+  for (const { title } of choices) counts.set(title, (counts.get(title) ?? 0) + 1);
+  return choices.map((choice, index) =>
+    (counts.get(choice.title) ?? 0) > 1
+      ? { ...choice, title: options[index]!.name.trim() || choice.id }
+      : choice,
+  );
 }

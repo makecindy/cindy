@@ -12,6 +12,8 @@ import type { SshPreviewReaderDeps } from './sshReviewBackendCore.js';
 import { readFileStatus } from './statusReader.js';
 import { readSvnFileDiff } from './svnReader.js';
 import type {
+  DiffChangeKind,
+  DiffFileKind,
   FileDiff,
   GitReviewDeps,
   ReviewCommitDiffData,
@@ -22,6 +24,7 @@ import type {
   ReviewDirtySummary,
   ReviewFileDiffData,
   ReviewFileDiffRequest,
+  ReviewFileDiscardSnapshot,
   ReviewFileTarget,
   ReviewImagePreviewData,
   ReviewImagePreviewRequest,
@@ -417,16 +420,98 @@ function readOptionalSafeGitPath(value: unknown, name: string): string | null {
   return value;
 }
 
+const DIFF_CHANGE_KINDS = new Set<DiffChangeKind>([
+  'added',
+  'modified',
+  'deleted',
+  'renamed',
+  'copied',
+  'typechange',
+  'untracked',
+  'unknown',
+]);
+
+const DIFF_FILE_KINDS = new Set<DiffFileKind>([
+  'text',
+  'binary',
+  'large-text',
+  'too-large',
+  'submodule',
+  'unrenderable',
+]);
+
+function readOptionalNullableOid(value: unknown, name: string): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') throwIpcError('INVALID_PARAMS', `${name} must be a string or null`);
+  const normalized = normalizeGitDiffIndexOid(value);
+  if (!normalized) throwIpcError('INVALID_PARAMS', `${name} is invalid`);
+  return normalized;
+}
+
+function readOptionalNullableSha256(value: unknown, name: string): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string' || !/^[0-9a-f]{64}$/i.test(value)) {
+    throwIpcError('INVALID_PARAMS', `${name} must be a 64-character hex digest or null`);
+  }
+  return value.toLowerCase();
+}
+
+function readOptionalNullableMode(value: unknown, name: string): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string' || value.length > 16 || !/^[0-7]{6}$/.test(value)) {
+    throwIpcError('INVALID_PARAMS', `${name} must be a 6-digit octal mode or null`);
+  }
+  return value;
+}
+
+function parseDiscardSnapshot(value: unknown): ReviewFileDiscardSnapshot {
+  const obj = requireObject(value, 'target.expected');
+  if (typeof obj.status !== 'string' || !DIFF_CHANGE_KINDS.has(obj.status as DiffChangeKind)) {
+    throwIpcError('INVALID_PARAMS', 'target.expected.status is invalid');
+  }
+  if (typeof obj.kind !== 'string' || !DIFF_FILE_KINDS.has(obj.kind as DiffFileKind)) {
+    throwIpcError('INVALID_PARAMS', 'target.expected.kind is invalid');
+  }
+  let size: number | null;
+  if (obj.size === null) {
+    size = null;
+  } else if (typeof obj.size === 'number' && Number.isFinite(obj.size) && Number.isInteger(obj.size) && obj.size >= 0) {
+    size = obj.size;
+  } else {
+    throwIpcError('INVALID_PARAMS', 'target.expected.size must be a non-negative integer or null');
+  }
+  const snapshot: ReviewFileDiscardSnapshot = {
+    status: obj.status as DiffChangeKind,
+    kind: obj.kind as DiffFileKind,
+    size,
+    oldOid: readOptionalNullableOid(obj.oldOid, 'target.expected.oldOid'),
+    newOid: readOptionalNullableOid(obj.newOid, 'target.expected.newOid'),
+  };
+  const rawPatchSha256 = readOptionalNullableSha256(obj.rawPatchSha256, 'target.expected.rawPatchSha256');
+  if (rawPatchSha256 !== undefined) snapshot.rawPatchSha256 = rawPatchSha256;
+  const modeOld = readOptionalNullableMode(obj.modeOld, 'target.expected.modeOld');
+  if (modeOld !== undefined) snapshot.modeOld = modeOld;
+  const modeNew = readOptionalNullableMode(obj.modeNew, 'target.expected.modeNew');
+  if (modeNew !== undefined) snapshot.modeNew = modeNew;
+  return snapshot;
+}
+
 export function parseTarget(value: unknown): ReviewFileTarget {
   const obj = requireObject(value, 'target');
   const source = obj.source === 'staged' || obj.source === 'unstaged'
     ? obj.source
     : throwIpcError('INVALID_PARAMS', 'target.source must be staged or unstaged');
-  return {
+  const parsed: ReviewFileTarget = {
     path: requireSafeGitPath(obj.path, 'target.path'),
     oldPath: readOptionalSafeGitPath(obj.oldPath, 'target.oldPath'),
     source,
   };
+  if (obj.expected !== undefined) {
+    parsed.expected = parseDiscardSnapshot(obj.expected);
+  }
+  return parsed;
 }
 
 export function parseHunkPayload(payload: unknown): { sessionId: string; diff: FileDiff; hunkIndex: number; options: ReviewDiffReadOptions } {

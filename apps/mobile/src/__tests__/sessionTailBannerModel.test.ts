@@ -408,6 +408,17 @@ describe('resolveSessionTailBanner — interrupted', () => {
     expect(state).toEqual({ kind: 'interrupted' });
   });
 
+  it('keeps the unanswered card instead of offering generic continuation, without hiding errors', () => {
+    const session = { ...interrupted, interruptedAwaitingAnswerAt: 2000 };
+    expect(resolveSessionTailBanner(baseInput({ session }))).toBeNull();
+    expect(resolveSessionTailBanner(baseInput({
+      session: { ...session, interruptedAwaitingAnswerAt: 1000 },
+    }))).toEqual({ kind: 'interrupted' });
+    expect(resolveSessionTailBanner(baseInput({
+      session, messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', { message: 'boom' })],
+    }))).toMatchObject({ kind: 'error-tail', clientId: 'e1' });
+  });
+
   it('stays quiet when acked, ended, cleared past, or an error tail exists', () => {
     expect(resolveSessionTailBanner(baseInput({
       session: interrupted,

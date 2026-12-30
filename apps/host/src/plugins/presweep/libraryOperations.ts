@@ -185,7 +185,9 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
       const resolved = await store.resolveSnapshotRoot(id, record);
       current();
       root = resolved.root;
-      previousGrantRoot = resolved.root === null ? path.join(resolved.record.realPathAtGrant, id) : resolved.root;
+      if (command !== 'ghosts:library-unbind' || record !== null) {
+        previousGrantRoot = resolved.root === null ? path.join(resolved.record.realPathAtGrant, id) : resolved.root;
+      }
       if (resolved.root === null) drift = resolved.drift;
       const guards = root ? [pinDirectory(root), directoryChain(path.dirname(root))] : [];
       if (attach) {

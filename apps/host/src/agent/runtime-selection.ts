@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import type { AgentKind, Effort, EngineKind, Maker, Session } from '@cindy/maker-core';
-import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
+import { effectiveSourceIdForModel, type Catalog, type ProviderView } from '@cindy/model-providers';
 import { captureMessageDispatchRoute } from '@cindy/maker-shared/message-source';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
@@ -42,6 +42,7 @@ import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/mai
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import {
   createHandleSetModel,
+  refreshPiModelSettingsUnderLock,
   piModelSelectionUnderLockOptions,
   type InternalRuntimeSelectionOptions,
   type SessionRuntimeSelectionPorts,
@@ -52,7 +53,7 @@ import { resolveDeviceHandoffWindow } from '../../../desktop/src/main/remote-age
 import { assertNoProviderGroupBinding, isDeviceAgentTask } from './send-preflight.js';
 import { REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './remoteTargetCore.js';
 import { storedSessionOptions } from './input-queue.mjs';
-import { activeHostClaudeAccounts } from './claudeAccountsCore.js';
+import { activeHostSubscriptionAccounts } from './subscriptionAccountsCore.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
 import type { HostAgentLocation } from './agent-location.js';
 import {
@@ -253,6 +254,7 @@ export interface HostRuntimeSelectionDeps {
   resolveConfiguredContextWindow: SessionRuntimeSelectionPorts['resolveConfiguredContextWindow'];
   readStoredSessionContextWindowBudget: SessionRuntimeSelectionPorts['readStoredSessionContextWindowBudget'];
   contextWindowBudgetChangesEffectiveWindow: SessionContextWindowBudgetReconcilePorts['contextWindowBudgetChangesEffectiveWindow'];
+  getContextWindowCatalog?(): Pick<Catalog, 'providers'>;
   codexProxyAuthInjectionState(): ReturnType<SessionRuntimeSelectionPorts['getCodexProxyAuthInjectionState']>;
   inputQueue: {
     contextRecoveryRollover(): SessionRuntimeSelectionPorts['contextOverflowRolloverHolder'];
@@ -700,6 +702,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     sessionId => createSharedTaskSettingGuard(undefined, sessionId, { admitted: false });
   const contextWindowBudgetReconcile = createSessionContextWindowBudgetReconcile(explicitPorts<Parameters<typeof createSessionContextWindowBudgetReconcile>[0]>({
     getMakerIfReady: deps.getMakerIfReady,
+    getCatalog: () => deps.getContextWindowCatalog ? deps.getContextWindowCatalog() : getActiveCatalog(),
     readStoredSessionContextWindowBudget: deps.readStoredSessionContextWindowBudget,
     contextWindowBudgetChangesEffectiveWindow: deps.contextWindowBudgetChangesEffectiveWindow,
     getPendingCredentialSwitchTarget: sessionId => getPendingCredentialSwitchTargetWith(accessPorts(), sessionId),
@@ -791,7 +794,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     },
   }));
   const ports = (): SessionRuntimeSelectionPorts => explicitPorts<SessionRuntimeSelectionPorts>({
-    needsSubscriptionAccountHandoff: undefined,
+    needsSubscriptionAccountHandoff: async (sessionId, row) => await activeHostSubscriptionAccounts()?.needsNewSession(sessionId, row) ?? false,
     maker: maker(),
     updateRouteEffort: undefined,
     agentSwitchPending: pendingSwitches,
@@ -1404,13 +1407,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               routeChangeAttribution,
             },
           ),
-        usesLocalSubscriptionAccounts: providerId => activeHostClaudeAccounts()?.serves(providerId) ?? false,
+        usesLocalSubscriptionAccounts: providerId => activeHostSubscriptionAccounts()?.serves(providerId) ?? false,
         performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap,
           routeChangeAttribution, accountId, accountChanges, commitLocalRoute }) => {
           assertRoute?.();
           if (targetAgentKind === 'acp') return { switched: false };
           const localSubscriptionAccount = accountChanges
-            ? activeHostClaudeAccounts()?.routedChange(sid, providerId, accountId, commitLocalRoute) : undefined;
+            ? activeHostSubscriptionAccounts()?.routedChange(sid, providerId, accountId, commitLocalRoute) : undefined;
           return performSessionAgentSwitch(agentSwitchDeps, {
             sessionId: sid,
             targetAgentKind,
@@ -1829,19 +1832,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             targets,
             inferProviderId,
             withSessionLock: withSendToSessionLock,
-            applyPiRefresh: async (sessionId, model, providerId) => {
-              const generation = getSessionRuntimeControlSnapshot(sessionId).generation;
-              const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
-                source: 'agent',
-                sessionLockHeld: true,
-                applyingUserSelectionOnSend: true,
-                expectedGeneration: generation,
-                refreshPiConfiguration: true,
-              });
-              if (result.contextWindowConfirmationRequired) {
-                throw new Error('Pi model settings need a smaller context window; confirm the switch before continuing');
-              }
-            },
+            applyPiRefresh: (sessionId, model, providerId) =>
+              refreshPiModelSettingsUnderLock(handleSetModel, sessionId, model, providerId),
             hasPendingSelection: (sessionId) => {
               const pending = getPendingSessionRuntimeMutation(sessionId);
               return !!pendingSwitches.get(sessionId) ||

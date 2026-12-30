@@ -666,4 +666,46 @@ describe('remote device model groups', () => {
     stopWatch();
     peersHook.unmount();
   });
+
+  it('reloads active remote model groups on a current-owner maker:provider:changed push within the reread window', async () => {
+    let latestRemote = {
+      routes: [{ id: 'initial-route', name: 'Initial', strategy: 'order', candidates: [] }],
+    };
+    rawInvoke.mockImplementation(async () => latestRemote);
+
+    const controlled = await mountHook(() => useDeviceModelGroups('desk-2', true));
+    expect(rawInvoke).toHaveBeenCalledTimes(1);
+    expect(controlled.result.current.config?.routes.map((r) => r.id)).toEqual(['initial-route']);
+
+    latestRemote = {
+      routes: [{ id: 'updated-after-bg-refresh', name: 'Updated', strategy: 'order', candidates: [] }],
+    };
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-other',
+        channel: 'maker:provider:changed',
+        payload: {},
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'maker:provider:changed',
+        payload: {},
+        ownerStamp: { dataOwnerId: 'other-owner', ownerGeneration: 1 },
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'maker:provider:changed',
+        payload: {},
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(2);
+    expect(controlled.result.current.config?.routes.map((r) => r.id)).toEqual(['updated-after-bg-refresh']);
+    controlled.unmount();
+  });
 });

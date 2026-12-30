@@ -21,6 +21,7 @@ import {
   DL_VOICE_CALL_CHANNEL,
   REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
   REMOTE_REPLY_SEGMENT_TIMEOUT_MS,
+  REMOTE_VOICE_PREVIEW_TIMEOUT_MS,
   REMOTE_VOICE_CALL_START_TIMEOUT_MS,
 } from './voiceCall.js';
 import {
@@ -174,7 +175,13 @@ export function resolveInvokePriority(channel: string, backgroundHint?: boolean,
   return (backgroundHint ?? isBackgroundInvoke(channel, args)) ? 'background' : 'foreground';
 }
 
+function isRemoteTextRelease(channel: string, request: unknown): boolean {
+  return channel === REMOTE_AGENT_CHANNEL && !!request && typeof request === 'object' && !Array.isArray(request)
+    && 'op' in request && request.op === 'text' && 'action' in request && request.action === 'release';
+}
+
 export function isBestEffortTeardownInvoke(channel: string, args?: readonly unknown[]): boolean {
+  if (isRemoteTextRelease(channel, args?.[0])) return true;
   if (isSshTunnelCloseInvoke(channel, args) || isWebTunnelTeardownInvoke(channel, args)) return true;
   const request = args?.[0];
   if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
@@ -189,6 +196,7 @@ export function bypassInvokeScheduling(payload: InvokePayload): boolean {
   if (isSshTunnelUnscheduledInvoke(payload.channel, payload.args)) return true;
   if (isWebTunnelReadInvoke(payload.channel, payload.args) || isWebTunnelTeardownInvoke(payload.channel, payload.args)) return true;
   const request = payload.args?.[0];
+  if (isRemoteTextRelease(payload.channel, request)) return true;
   if (payload.channel === DL_VOICE_CALL_CHANNEL && !!request &&
     typeof request === 'object' && 'op' in request && (request.op === 'ping' || request.op === 'interrupt' || request.op === 'end')) {
     return true;
@@ -311,6 +319,7 @@ export function resolveRemoteInvokeTimeoutMs(
   if (channel === DL_VOICE_CALL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
     const op = (request as { op?: unknown }).op;
     if (op === 'read-segment') return REMOTE_REPLY_SEGMENT_TIMEOUT_MS;
+    if (op === 'preview-voice') return REMOTE_VOICE_PREVIEW_TIMEOUT_MS;
     if (op === 'start') return REMOTE_VOICE_CALL_START_TIMEOUT_MS;
     if (op === 'audio' || op === 'ping') return REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS;
     return undefined;

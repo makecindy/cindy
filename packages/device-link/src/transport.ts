@@ -10,6 +10,7 @@ export const DEVICE_LINK_CAPABILITY_COMPACT_MESSAGE_HISTORY_V1 = 'compact-messag
 
 export const DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 = 'history-view-v1';
 export const DEVICE_LINK_CAPABILITY_GITHUB_READ_V1 = 'github-read-v1';
+export const DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1 = 'queue-edit-lock-id-v1';
 
 export const DEVICE_LINK_TRANSPORT_ACK_CHANNEL = '__cindy/device-link/transport-ack';
 

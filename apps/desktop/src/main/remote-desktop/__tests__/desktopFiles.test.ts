@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, truncate, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -580,6 +580,153 @@ it('handles a lost commit acknowledgement exactly once', async () => {
   };
   expect(await transferViewerFiles({ paths: [f.paths[1]], point }, { ...f.options, stream: true, request })).toBe(true);
   expect((await readdir(root)).filter(n => n.startsWith('two'))).toEqual(['two (2).txt', 'two.txt']);
+});
+
+it('succeeds via commit receipt when commit acknowledgement is lost and source is renamed before retry or resume', async () => {
+  const f1 = fixture();
+  const src1 = path.join(folder, 'report.txt');
+  await writeFile(src1, 'payload-one');
+  const actions1: string[] = [];
+  const request1 = async (msg: DesktopFileAction) => {
+    actions1.push(msg.action);
+    const result = await f1.options.request(msg);
+    if (msg.action === 'commit') {
+      await rename(src1, path.join(folder, 'report-renamed.txt'));
+      throw new Error('INVOKE_TIMEOUT');
+    }
+    return result;
+  };
+  expect(await transferViewerFiles({ paths: [src1], point }, { ...f1.options, stream: true, request: request1 })).toBe(true);
+  expect(actions1).toEqual(['begin', 'write', 'commit', 'resume']);
+  expect(actions1).not.toContain('cancel');
+  expect((await readdir(root)).filter(n => n.startsWith('report'))).toEqual(['report.txt']);
+  expect(await readFile(path.join(root, 'report.txt'), 'utf8')).toBe('payload-one');
+
+  const f2 = fixture();
+  const src2 = path.join(folder, 'archive.txt');
+  await writeFile(src2, 'payload-two');
+  let saved: DesktopFileCheckpoint | undefined;
+  const request2 = async (msg: DesktopFileAction) => {
+    const result = await f2.options.request(msg);
+    if (msg.action === 'commit') throw new Error('DEVICE_OFFLINE');
+    return result;
+  };
+  expect(await transferViewerFiles({ paths: [src2], point }, {
+    ...f2.options, stream: true, request: request2, pause: state => { saved = state; },
+  })).toBe('paused');
+  await rename(src2, path.join(folder, 'archive-renamed.txt'));
+  const resumeActions: string[] = [];
+  const resumeRequest = async (msg: DesktopFileAction) => {
+    resumeActions.push(msg.action);
+    return f2.options.request(msg);
+  };
+  expect(await transferViewerFiles('resume', { ...f2.options, stream: true, resume: saved, request: resumeRequest })).toBe(true);
+  expect(resumeActions).toEqual(['resume']);
+  expect((await readdir(root)).filter(n => n.startsWith('archive'))).toEqual(['archive.txt']);
+  expect(await readFile(path.join(root, 'archive.txt'), 'utf8')).toBe('payload-two');
+});
+
+it('verifies source and refuses mixed writes when source is replaced before commit reaches the host', async () => {
+  const f1 = fixture();
+  const { file } = await largeFile();
+  const afterResume1: string[] = [];
+  let sawResume1 = false;
+  let timedOut = false;
+  const request1 = async (msg: DesktopFileAction) => {
+    if (sawResume1) afterResume1.push(msg.action);
+    if (msg.action === 'resume') sawResume1 = true;
+    if (!timedOut && msg.action === 'write' && msg.offset === chunk) {
+      timedOut = true;
+      await writeFile(file, 'replaced-mid-transfer');
+      throw new Error('INVOKE_TIMEOUT');
+    }
+    return f1.options.request(msg);
+  };
+  await expect(transferViewerFiles({ paths: [file], point }, { ...f1.options, stream: true, request: request1 }))
+    .rejects.toThrow('DESKTOP_FILE_CHANGED');
+  expect(sawResume1).toBe(true);
+  expect(afterResume1).toEqual(['cancel']);
+  expect(await readdir(root)).not.toContain('video (2).bin');
+  await vi.waitFor(async () => expect((await readdir(root)).some(n => n.includes('cindy-transfer-'))).toBe(false));
+
+  const f2 = fixture();
+  const src2 = path.join(folder, 'uncommitted.txt');
+  await writeFile(src2, 'original-bytes');
+  const afterResume2: string[] = [];
+  let sawResume2 = false;
+  let droppedCommit = false;
+  const request2 = async (msg: DesktopFileAction) => {
+    if (sawResume2) afterResume2.push(msg.action);
+    if (msg.action === 'resume') sawResume2 = true;
+    if (!droppedCommit && msg.action === 'commit') {
+      droppedCommit = true;
+      await writeFile(src2, 'mutated-before-commit');
+      throw new Error('INVOKE_TIMEOUT');
+    }
+    return f2.options.request(msg);
+  };
+  await expect(transferViewerFiles({ paths: [src2], point }, { ...f2.options, stream: true, request: request2 }))
+    .rejects.toThrow('DESKTOP_FILE_CHANGED');
+  expect(sawResume2).toBe(true);
+  expect(afterResume2).toEqual(['cancel']);
+  expect((await readdir(root)).filter(n => n.startsWith('uncommitted'))).toEqual([]);
+  await vi.waitFor(async () => expect((await readdir(root)).some(n => n.includes('cindy-transfer-'))).toBe(false));
+});
+
+it('rejects expired or other-peer commit receipt when source has disappeared without re-dropping', async () => {
+  const f1 = fixture();
+  const src1 = path.join(folder, 'expiring.txt');
+  await writeFile(src1, 'expiring-payload');
+  let saved1: DesktopFileCheckpoint | undefined;
+  const baseNow = Date.now();
+  const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow);
+  try {
+    const request1 = async (msg: DesktopFileAction) => {
+      const result = await f1.options.request(msg);
+      if (msg.action === 'commit') throw new Error('DEVICE_OFFLINE');
+      return result;
+    };
+    expect(await transferViewerFiles({ paths: [src1], point }, {
+      ...f1.options, stream: true, request: request1, pause: state => { saved1 = state; },
+    })).toBe('paused');
+    await unlink(src1);
+    nowSpy.mockReturnValue(baseNow + FILE_RESUME_MS + 1);
+    const resumeActions1: string[] = [];
+    const resumeRequest1 = async (msg: DesktopFileAction) => {
+      resumeActions1.push(msg.action);
+      return f1.options.request(msg);
+    };
+    await expect(transferViewerFiles('resume', { ...f1.options, stream: true, resume: saved1, request: resumeRequest1 }))
+      .rejects.toThrow('CLIPBOARD_EXPIRED');
+    expect(resumeActions1).toEqual(['resume', 'cancel']);
+    expect((await readdir(root)).filter(n => n.startsWith('expiring'))).toEqual(['expiring.txt']);
+  } finally {
+    nowSpy.mockRestore();
+  }
+
+  const f2 = fixture();
+  const src2 = path.join(folder, 'other-peer.txt');
+  await writeFile(src2, 'peer-payload');
+  let saved2: DesktopFileCheckpoint | undefined;
+  const request2 = async (msg: DesktopFileAction) => {
+    const result = await f2.options.request(msg);
+    if (msg.action === 'commit') throw new Error('DEVICE_OFFLINE');
+    return result;
+  };
+  expect(await transferViewerFiles({ paths: [src2], point }, {
+    ...f2.options, stream: true, request: request2, pause: state => { saved2 = state; },
+  })).toBe('paused');
+  await unlink(src2);
+  f2.reconnect('other');
+  const resumeActions2: string[] = [];
+  const resumeRequest2 = async (msg: DesktopFileAction) => {
+    resumeActions2.push(msg.action);
+    return f2.options.request(msg);
+  };
+  await expect(transferViewerFiles('resume', { ...f2.options, stream: true, resume: saved2, request: resumeRequest2 }))
+    .rejects.toThrow('CLIPBOARD_EXPIRED');
+  expect(resumeActions2).toEqual(['resume', 'cancel']);
+  expect((await readdir(root)).filter(n => n.startsWith('other-peer'))).toEqual(['other-peer.txt']);
 });
 
 it('resumes an upload after reconnect at the contiguous prefix, never accepting another peer or repeating the drop', async () => {

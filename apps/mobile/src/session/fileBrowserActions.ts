@@ -1,4 +1,10 @@
 import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+} from '@/auth/authOwnerGeneration';
+import {
+  composerDraftEditedAt,
+  isComposerDraftResidentSync,
   readComposerDocumentDraftSync,
   readComposerDraftSync,
   saveComposerDocumentDraft,
@@ -12,6 +18,13 @@ import {
 } from '@/session/composerDocument';
 import { serializeAtResource } from '@/session/composerPalette';
 import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
+import {
+  forgetObservedSyncedComposerDraft,
+  isSyncedComposerDraftObserved,
+  readSyncedComposerDraft,
+  readSyncedComposerDraftSync,
+  recordPendingLocalDraftText,
+} from '@/session/syncedComposerDraftStore';
 
 const SHARE_MIME_BY_EXT: Record<string, string> = {
   pdf: 'application/pdf',
@@ -54,10 +67,22 @@ export function mergePathIntoComposerDraft(
   sessionId: string,
   relPath: string,
   kind: 'file' | 'dir' = 'file',
+  deviceId?: string,
 ): string {
+  const resident = isComposerDraftResidentSync(sessionId);
+  const canUpdateSyncedDraft = resident && (!deviceId || isSyncedComposerDraftObserved(deviceId, sessionId));
   const existing = readComposerDraftSync(sessionId) ?? '';
   const token = serializeAtResource({ type: kind, relPath });
   const currentDocument = readComposerDocumentDraftSync(sessionId) ?? textComposerDocument(existing);
+  const currentEditedAt = composerDraftEditedAt(currentDocument);
+  const cachedSynced = deviceId ? readSyncedComposerDraftSync(deviceId, sessionId) : undefined;
+  const matchesResidentDirtyDraft = Boolean(
+    resident
+    && cachedSynced
+    && (cachedSynced.dirtyText || cachedSynced.pendingClear)
+    && existing === cachedSynced.text,
+  );
+  const shouldStampEditedAt = canUpdateSyncedDraft || matchesResidentDirtyDraft;
   if (currentDocument.nodes.some(node =>
     (node.type === 'mention' && node.kind === kind && node.raw === token)
     || (node.type === 'text' && containsPathToken(node.text, token))
@@ -71,9 +96,43 @@ export function mergePathIntoComposerDraft(
   );
   const mergedDocument = appendComposerNode(withMention, { type: 'text', text: ' ' });
   const merged = composerDocumentProjectedText(mergedDocument);
-  saveComposerDocumentDraft(sessionId, mergedDocument);
+  saveComposerDocumentDraft(
+    sessionId,
+    mergedDocument,
+    shouldStampEditedAt
+      ? undefined
+      : { preserveEditedAt: true, ...(currentEditedAt !== undefined ? { editedAt: currentEditedAt } : {}) },
+  );
   saveComposerDraft(sessionId, merged);
+  if (deviceId) {
+    if (canUpdateSyncedDraft) recordPendingLocalDraftText(deviceId, sessionId, merged);
+    else forgetObservedSyncedComposerDraft(deviceId, sessionId);
+  }
   return merged;
+}
+
+export async function mergePathIntoComposerDraftAfterSyncLoad(
+  sessionId: string,
+  relPath: string,
+  kind: 'file' | 'dir' = 'file',
+  deviceId?: string,
+  shouldContinue?: () => boolean,
+): Promise<string | null> {
+  const authOwner = getMobileAuthOwner();
+  if (
+    deviceId
+    && isComposerDraftResidentSync(sessionId)
+    && !isSyncedComposerDraftObserved(deviceId, sessionId)
+    && !readSyncedComposerDraftSync(deviceId, sessionId)
+  ) {
+    try {
+      await readSyncedComposerDraft(deviceId, sessionId);
+    } catch {
+    }
+  }
+  if (!isMobileAuthOwnerCurrent(authOwner)) return null;
+  if (shouldContinue && !shouldContinue()) return null;
+  return mergePathIntoComposerDraft(sessionId, relPath, kind, deviceId);
 }
 
 export { base64ToUint8Array, decodeGzipBase64Text } from '@/utils/gzipBase64';
