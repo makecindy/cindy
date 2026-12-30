@@ -26,6 +26,8 @@ export interface ExtractedStep {
   hiddenFields?: string[];
   hiddenTaken?: number;
   hiddenCandidates?: string[];
+  uncappedControls?: ScreenControl[];
+  awayFieldIds?: ReadonlySet<string>;
 }
 
 export class IncompleteFormError extends Error {
@@ -434,6 +436,8 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
     ...(hiddenFields.length ? { hiddenFields } : {}),
     ...(hiddenNodes.length ? { hiddenTaken: hiddenNodes.length } : {}),
     ...(hiddenCandidates.length ? { hiddenCandidates: hiddenCandidates.map((node) => JSON.stringify([node.domId ?? null, node.fp])) } : {}),
+    ...(capped !== controls ? { uncappedControls: controls } : {}),
+    ...(away.size ? { awayFieldIds: away } : {}),
   };
 }
 
@@ -666,11 +670,13 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
   }
   if (!used.size || used.size !== fields.length) return false;
   const replacementById = new Map(replacements.map((r) => [r.control.id, r.control]));
-  step.controls = step.controls.flatMap((c) => {
+  const replaceControls = (list: ScreenControl[]) => list.flatMap((c) => {
     if (!used.has(c.id)) return [c];
     const replacement = replacementById.get(c.id);
     return replacement ? [replacement] : [];
   });
+  step.controls = replaceControls(step.controls);
+  if (step.uncappedControls) step.uncappedControls = replaceControls(step.uncappedControls);
   step.shown = step.shown.flatMap((c) => {
     if (!used.has(c.id)) return [c];
     const replacement = replacementById.get(c.id);
@@ -681,12 +687,21 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
   step.hasSecure ||= replacements.some((r) => r.control.contentType === 'password');
   if (step.hasSecure || replacements.some((r) => r.control.contentType === 'one-time-code')) step.signIn = true;
   for (const control of step.controls) if (control.kind === 'button') delete control.primary;
+  if (step.uncappedControls) {
+    for (const control of step.uncappedControls) if (control.kind === 'button') delete control.primary;
+  }
+  const fullControls = step.uncappedControls ?? step.controls;
   const shownIds = new Set(step.shown.map((control) => control.id));
-  const away = new Set(
-    step.controls.filter((control) => isOwnerField(control) && !shownIds.has(control.id)).map((control) => control.id),
+  const away = step.awayFieldIds ?? new Set(
+    fullControls.filter((control) => isOwnerField(control) && !shownIds.has(control.id)).map((control) => control.id),
   );
-  const primary = primaryActionIndex(step.controls, away, otpFieldIds);
-  if (primary >= 0) (step.controls[primary] as Extract<ScreenControl, { kind: 'button' }>).primary = true;
+  const primaryIndex = primaryActionIndex(fullControls, away, otpFieldIds);
+  const primaryId = primaryIndex >= 0 ? fullControls[primaryIndex].id : undefined;
+  if (primaryId) {
+    const target = step.controls.find((control): control is Extract<ScreenControl, { kind: 'button' }> =>
+      control.id === primaryId && control.kind === 'button');
+    if (target) target.primary = true;
+  }
   warnForEmbeddedPasswords(step.source, step.controls, step.bindings);
   step.signature = signatureOf(step.source, step.controls);
   return true;
