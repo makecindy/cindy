@@ -80,7 +80,7 @@ function responseEvents(body: Record<string, unknown>, text: string) {
   ];
 }
 
-async function startWsUpstream(allowUpgrade = true, text = 'ws-ok') {
+async function startWsUpstream(allowUpgrade = true, text = 'ws-ok', bindHost = '127.0.0.1') {
   const upgradeRequests: Array<{ url: string; headers: Record<string, string | string[] | undefined> }> = [];
   const httpRequests: Array<{ url: string; headers: Record<string, string | string[] | undefined>; body: Record<string, unknown> }> = [];
   const messages: Array<Record<string, unknown>> = [];
@@ -123,7 +123,7 @@ async function startWsUpstream(allowUpgrade = true, text = 'ws-ok') {
       });
     });
   });
-  server.listen(0, '127.0.0.1');
+  server.listen(0, bindHost);
   await once(server, 'listening');
   const port = (server.address() as AddressInfo).port;
   cleanups.push(async () => {
@@ -132,7 +132,7 @@ async function startWsUpstream(allowUpgrade = true, text = 'ws-ok') {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
-  return { url: `http://127.0.0.1:${port}`, upgradeRequests, httpRequests, messages };
+  return { url: `http://${bindHost}:${port}`, upgradeRequests, httpRequests, messages };
 }
 
 function createHost() {
@@ -327,6 +327,53 @@ describe('custom Provider Codex WebSocket transport', () => {
     expect(upstream.httpRequests[0]!.body.model).toBe('child-chat');
   });
 
+  it('repairs foreign compaction history when a WebSocket-only route falls back to HTTP', async () => {
+    const upstream = await startWsUpstream(true, 'ws-ok', '127.0.0.2');
+    configureProvider(upstream.url, { supportsWebSockets: true });
+    const routes = deriveCodexCustomProviderRoutes(
+      { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, buildUserProvider({
+        id: 'ws-provider', name: 'WebSocket Provider', runtimes: { codex: {
+          baseUrl: `${upstream.url}/v1`, wireProtocol: 'openai-responses', supportsWebSockets: true,
+          models: [{ id: 'chat-text', name: 'Chat Text' }],
+        } },
+      })] },
+    );
+    setCodexAppliedCustomProviderRoutes(routes);
+    const host = createHost();
+    await host.ensureCodexProxyReady();
+    const response = await fetch(
+      `${host.getCodexProxyEndpoint()}/_cindy/custom-provider/${routes[0]!.routeId}/responses`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer codex-placeholder',
+          'content-type': 'application/json',
+          'thread-id': 'ws-compaction-http-fallback',
+        },
+        body: JSON.stringify({
+          model: 'chat-text',
+          stream: true,
+          input: [
+            { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'earlier turn' }] },
+            { type: 'compaction', encrypted_content: 'opaque' },
+          ],
+        }),
+      },
+    );
+    await response.text();
+    expect(response.status).toBe(200);
+    expect(upstream.httpRequests).toHaveLength(1);
+    expect(upstream.httpRequests[0]!.url).toBe('/v1/responses');
+    const httpInput = upstream.httpRequests[0]!.body.input as unknown[];
+    expect(httpInput[0]).toEqual({
+      type: 'message', role: 'user', content: [{ type: 'input_text', text: 'earlier turn' }],
+    });
+    expect(httpInput[1]).toMatchObject({
+      type: 'message', role: 'user',
+      content: [{ type: 'input_text', text: expect.stringContaining('Earlier conversation history was compacted into an encrypted snapshot') }],
+    });
+  });
+
   it('applies configured subagent routing before validating custom provider frames', async () => {
     const upstream = await startWsUpstream();
     configureProvider(upstream.url, { supportsWebSockets: true });
@@ -390,6 +437,45 @@ describe('custom Provider Codex WebSocket transport', () => {
       'editor-version': 'custom-editor',
     });
     expect(explicit?.headerOverride).not.toHaveProperty('Editor-Version');
+  });
+
+  it('repairs foreign compaction history in custom Provider WebSocket frames', async () => {
+    const upstream = await startWsUpstream(true, 'ws-ok', '127.0.0.2');
+    configureProvider(upstream.url, { supportsWebSockets: true });
+    const routes = deriveCodexCustomProviderRoutes(
+      { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, buildUserProvider({
+        id: 'ws-provider', name: 'WebSocket Provider', runtimes: { codex: {
+          baseUrl: `${upstream.url}/v1`, wireProtocol: 'openai-responses', supportsWebSockets: true,
+          models: [{ id: 'chat-text', name: 'Chat Text' }],
+        } },
+      })] },
+    );
+    setCodexAppliedCustomProviderRoutes(routes);
+    const host = createHost();
+    await host.ensureCodexProxyReady();
+    const endpoint = host.getCodexProxyEndpoint().replace(/^http/, 'ws');
+    const client = await openClient(`${endpoint}/_cindy/custom-provider/${routes[0]!.routeId}/responses`, {
+      authorization: 'Bearer codex-placeholder',
+      'thread-id': 'ws-compaction-thread',
+    });
+    const completed = await sendAndReceive(client, {
+      type: 'response.create',
+      model: 'chat-text',
+      input: [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'earlier turn' }] },
+        { type: 'compaction', encrypted_content: 'opaque' },
+      ],
+    });
+    expect(completed).toMatchObject({ type: 'response.completed' });
+    expect(upstream.messages).toHaveLength(1);
+    const frameInput = upstream.messages[0]!.input as unknown[];
+    expect(frameInput[0]).toEqual({
+      type: 'message', role: 'user', content: [{ type: 'input_text', text: 'earlier turn' }],
+    });
+    expect(frameInput[1]).toMatchObject({
+      type: 'message', role: 'user',
+      content: [{ type: 'input_text', text: expect.stringContaining('Earlier conversation history was compacted into an encrypted snapshot') }],
+    });
   });
 
   it('declines upgrades for Routes that are not WebSocket-enabled or have per-model endpoint ambiguity', async () => {

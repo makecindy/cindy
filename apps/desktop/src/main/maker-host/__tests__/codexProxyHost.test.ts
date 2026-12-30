@@ -11579,14 +11579,8 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
           { type: 'compaction', encrypted_content: 'opaque' },
         ],
       };
-      const repaired = { ...body, reasoning: { summary: 'auto', ...(expected ? { effort: expected } : {}) }, input: body.input.map((item, index) => {
-        if (index < 2) return { ...item, id: index === 0 ? 'ctc_legacy' : 'ctco_legacy' };
-        if (index === 3) return {
-          type: 'message', role: 'user',
-          content: [{ type: 'input_text', text: '[context note] Earlier conversation history was compacted into an encrypted snapshot by the previous Codex backend and is not readable on the current model provider. Treat the conversation from this point on as the available context; ask the user if earlier details are needed.' }],
-        };
-        return item;
-      }) };
+      const repaired = { ...body, reasoning: { summary: 'auto', ...(expected ? { effort: expected } : {}) }, input: body.input.map((item, index) => index < 2
+        ? { ...item, id: index === 0 ? 'ctc_legacy' : 'ctco_legacy' } : item) };
       const post = async (path: string, raw: string) => {
         const response = await fetch(`${endpoint}/_cindy/custom-provider/${route.routeId}/${path}`, {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: raw,
@@ -11606,6 +11600,75 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       expect(body.reasoning.effort).toBe(requested);
     } finally {
       await host.releaseCodexCustomContextProxy('frozen-effort');
+      await host.disposeCodexProxy();
+      host.setCodexAppliedCustomProviderRoutes([]);
+      setCustomProviderKeyReader(() => null);
+      setActiveCatalog(BUNDLED_CATALOG);
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  it('repairs foreign compaction history on the namespaced HTTP fallback of WebSocket-enabled text routes', async () => {
+    const received: Array<{ path: string; body: string }> = [];
+    const upstream = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        received.push({ path: req.url ?? '', body: Buffer.concat(chunks).toString('utf8') });
+        res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+      });
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const host = await freshCodexProxyHost();
+    const actualProxy = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>(
+      '@cindy/anthropic-compat-proxy',
+    );
+    mockState.createAnthropicCompatProxy.mockImplementationOnce(actualProxy.createAnthropicCompatProxy);
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const provider = buildUserProvider({
+      id: 'ws-fallback-provider', name: 'WebSocket fallback',
+      runtimes: { codex: {
+        baseUrl: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/v1`,
+        wireProtocol: 'openai-responses', supportsWebSockets: true,
+        models: [{ id: 'ws-fallback/native-model', name: 'WS fallback model', reasoning: true, reasoningEfforts: ['high'] }],
+      } },
+    });
+    const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+    setActiveCatalog(catalog);
+    setCustomProviderKeyReader(() => 'fake-ws-fallback-key');
+    const route = deriveCodexCustomProviderRoutes(catalog)[0]!;
+    host.setCodexAppliedCustomProviderRoutes([route]);
+    try {
+      await host.ensureCodexCustomContextProxyReady('ws-fallback', 'env-key', [route]);
+      const endpoint = host.getCodexCustomContextProxyEndpoint('ws-fallback');
+      const response = await fetch(`${endpoint}/_cindy/custom-provider/${route.routeId}/responses`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'ws-fallback/native-model', stream: false,
+          input: [
+            { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'earlier turn' }] },
+            { type: 'compaction', encrypted_content: 'opaque' },
+          ],
+        }),
+      });
+      expect(response.status).toBe(200);
+      await response.text();
+      expect(received[0]?.path).toBe('/v1/responses');
+      const forwarded = JSON.parse(received[0]!.body);
+      expect(forwarded.input).toHaveLength(2);
+      expect(forwarded.input[0]).toEqual({
+        type: 'message', role: 'user', content: [{ type: 'input_text', text: 'earlier turn' }],
+      });
+      expect(forwarded.input[1]).toMatchObject({
+        type: 'message', role: 'user',
+        content: [{ type: 'input_text', text: expect.stringContaining('Earlier conversation history was compacted into an encrypted snapshot') }],
+      });
+    } finally {
+      await host.releaseCodexCustomContextProxy('ws-fallback');
       await host.disposeCodexProxy();
       host.setCodexAppliedCustomProviderRoutes([]);
       setCustomProviderKeyReader(() => null);
@@ -11954,7 +12017,7 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       expect(received.at(-1)?.body).toEqual(parentBody);
       expect(await post(namespace, parentBody, 'same-provider')).toBe(200);
       expect(received.at(-1)?.body).toEqual(parentBody);
-      expect(mockState.injectionTransform).toHaveBeenCalledTimes(4);
+      expect(mockState.injectionTransform).toHaveBeenCalledTimes(2);
       for (const change of ['mutation', 'unregister'] as const) {
         host.unregister('wire-source'); register();
         let entered!: () => void;
@@ -11970,7 +12033,7 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
         release();
         expect(await pending).toBe(503);
         expect(received).toHaveLength(count);
-        expect(mockState.injectionTransform).toHaveBeenCalledTimes(4);
+        expect(mockState.injectionTransform).toHaveBeenCalledTimes(2);
       }
       host.unregister('wire-source'); register();
       mockState.injectionTransform.mockImplementationOnce(() => {
@@ -11980,7 +12043,7 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       const count = received.length;
       expect(await post(namespace, body, 'transform-race')).toBe(503);
       expect(received).toHaveLength(count);
-      expect(mockState.injectionTransform).toHaveBeenCalledTimes(5);
+      expect(mockState.injectionTransform).toHaveBeenCalledTimes(3);
       expect(readOAuth).toHaveBeenCalledTimes(5);
     } finally {
       release(); host.unregister('wire-source'); sessions.clearSessionProvider('wire-source');

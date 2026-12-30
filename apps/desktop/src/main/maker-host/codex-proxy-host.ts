@@ -4296,7 +4296,7 @@ function resolveCodexCustomProviderRoutingDecision(
   };
 }
 
-const namespacedResponsesExcludedTransforms = new WeakSet<RequestTransform>();
+const namespacedResponsesTransforms = new WeakSet<RequestTransform>();
 
 function createTransformRequestChain(
   frozenAuthInjection?: CodexProxyAuthInjection,
@@ -4361,9 +4361,24 @@ function createTransformRequestChain(
     execAdapter.releaseResponse(requestId);
   };
   const byteDanceSeedResponsesCompatTransform = createByteDanceSeedResponsesCompatTransform();
+  const crossProviderCompactionCompatTransform: RequestTransform = (body, ctx) => {
+    if (isCodexCustomProviderNamespacePath(ctx.url)) {
+      const customPath = parseCodexCustomProviderPath(ctx.url);
+      const route = customPath.kind === 'route'
+        ? customProviderRouteSnapshot(customPath.routeId, frozenCustomProviderRoutes)
+        : undefined;
+      if (route?.capabilities.websockets !== true || route.capabilities.imageGeneration === true) return null;
+    }
+    return createCrossProviderCompactionCompatTransform()(body, ctx);
+  };
   const miniMaxResponsesCompatTransform = createMiniMaxResponsesCompatTransform(frozenCustomProviderRoutes);
   const providerModelRewriteTransform = createProviderModelRewriteTransform(frozenAuthInjection);
-  namespacedResponsesExcludedTransforms.add(providerModelRewriteTransform);
+  namespacedResponsesTransforms.add(providerRequestTransform);
+  namespacedResponsesTransforms.add(execFunctionAdapterTransform);
+  namespacedResponsesTransforms.add(byteDanceSeedResponsesCompatTransform);
+  namespacedResponsesTransforms.add(miniMaxResponsesCompatTransform);
+  namespacedResponsesTransforms.add(replayedToolsTransform);
+  namespacedResponsesTransforms.add(crossProviderCompactionCompatTransform);
   const transforms: RequestTransform[] = [
     createArmedHttpRecoveryStripTransform(),
     createActiveStripTransform({
@@ -4381,7 +4396,7 @@ function createTransformRequestChain(
     createCodexTransform(),
     createLockedSubagentExecGuardTransform(),
     createGatewayNativeWebSearchTransform(frozenAuthInjection),
-    createCrossProviderCompactionCompatTransform(),
+    crossProviderCompactionCompatTransform,
     createActiveStripTransform({
       controller: xaiModelInputStripController,
       enabled: () => true,
@@ -5037,7 +5052,12 @@ async function createCodexProxyHandle(
           const subagentNext = isWebSocketCancelFrame(next)
             ? next
             : createForcedSubagentRequestTransform()(next, routeCtx) ?? next;
-          const reconciled = createCustomProviderReasoningTransform([bound.route])(subagentNext, routeCtx) ?? subagentNext;
+          const historyRepaired = isWebSocketCancelFrame(next)
+            || bound.route.capabilities.websockets !== true
+            || bound.route.capabilities.imageGeneration === true
+            ? subagentNext
+            : createCrossProviderCompactionCompatTransform()(subagentNext, routeCtx) ?? subagentNext;
+          const reconciled = createCustomProviderReasoningTransform([bound.route])(historyRepaired, routeCtx) ?? historyRepaired;
           const searchNormalized = isPlainObject(reconciled)
             ? normalizeAgnesResponsesSearch(reconciled, bound.routing.upstream)
             : reconciled;
@@ -5175,8 +5195,13 @@ async function createCodexProxyHandle(
           if (crossProviderRequests.has(ctx.headers)) {
             return transform(body, { ...ctx, url: '/responses' });
           }
-          if (isCodexCustomProviderNamespacePath(ctx.url)
-            && (!isNamespacedCustomResponsesPath(ctx.url) || namespacedResponsesExcludedTransforms.has(transform))) return null;
+          if (isCodexCustomProviderNamespacePath(ctx.url)) {
+            if (transform === normalizeResponsesToolItemIds) return transform(body, ctx);
+            if (namespacedResponsesTransforms.has(transform) && isNamespacedCustomResponsesPath(ctx.url)) {
+              return transform(body, ctx);
+            }
+            return null;
+          }
           return transform(body, ctx);
         };
         scoped.errorMode = transform.errorMode;
