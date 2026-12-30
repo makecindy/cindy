@@ -6195,7 +6195,7 @@ describe('managed Host update guard', () => {
         expect(await service.checkForUpdate(manifestFor(true))).toBe('ready');
         ipcListeners.get('update-relaunch')?.({}, 'dark');
         await vi.waitFor(() => { expect(spawnProcess).toHaveBeenCalledOnce(); });
-        expect(packageHasManagedHost).toHaveBeenCalledWith(stagedFile(), 'darwin');
+        expect(packageHasManagedHost).toHaveBeenCalledWith(stagedFile(), 'darwin', 'Cindy');
       } finally {
         service.stopUpdateService();
         exitSpy.mockRestore();
@@ -6225,6 +6225,36 @@ describe('managed Host update guard', () => {
         expect(download).toHaveBeenCalledTimes(2);
       } finally {
         service.stopUpdateService();
+      }
+    });
+
+    it('does not install or discard a package that was replaced while the Host check was running', async () => {
+      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const service = await switched();
+      const newer: Manifest = {
+        app: {
+          version: '0.0.66',
+          hotfix: { file: 'app/darwin-arm64/xdt-maker-0.0.66.zip', sha256: 'def', size: 123, managedHost: true },
+        },
+      };
+      const newerFile = path.join(TEST_USER_DATA, 'updates', 'xdt-maker-0.0.66.zip');
+      try {
+        expect(await service.checkForUpdate(manifestFor(true))).toBe('ready');
+        packageHasManagedHost.mockImplementationOnce(async () => {
+          await service.checkForUpdate(newer);
+          return false;
+        });
+        ipcListeners.get('update-relaunch')?.({}, 'dark');
+        await vi.waitFor(() => { expect(packageHasManagedHost).toHaveBeenCalledOnce(); });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(spawnProcess).not.toHaveBeenCalled();
+        expect(service.getUpdateStatus()).toBe('ready');
+        expect(fs.existsSync(newerFile)).toBe(true);
+        expect(await service.checkForUpdate(newer)).toBe('ready');
+        expect(download).toHaveBeenCalledTimes(2);
+      } finally {
+        service.stopUpdateService();
+        exitSpy.mockRestore();
       }
     });
 

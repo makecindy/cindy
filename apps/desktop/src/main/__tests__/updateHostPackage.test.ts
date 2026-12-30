@@ -17,7 +17,7 @@ afterEach(async () => {
 
 const HOST_RELEASE = '{"version":"1.2.3","platform":"darwin","arch":"arm64"}\n';
 
-async function buildPackage(files: Record<string, string>): Promise<string> {
+async function buildPackage(files: Record<string, string>, executableName = 'Cindy'): Promise<string> {
   if (process.platform === 'linux') {
     const file = path.join(root, 'installer.deb');
     const pkg = path.join(root, 'payload');
@@ -27,13 +27,13 @@ async function buildPackage(files: Record<string, string>): Promise<string> {
       'Maintainer: CI <ci@example.com>', 'Description: test', '',
     ].join('\n'));
     for (const [name, content] of Object.entries(files)) {
-      await mkdir(path.dirname(path.join(pkg, 'usr/lib/cindy/resources', name)), { recursive: true });
-      await writeFile(path.join(pkg, 'usr/lib/cindy/resources', name), content);
+      await mkdir(path.dirname(path.join(pkg, `usr/lib/${executableName.toLowerCase()}/resources`, name)), { recursive: true });
+      await writeFile(path.join(pkg, `usr/lib/${executableName.toLowerCase()}/resources`, name), content);
     }
     await promisify(execFile)('dpkg-deb', ['--build', pkg, file]);
     return file;
   }
-  const resources = process.platform === 'darwin' ? 'Cindy.app/Contents/Resources' : 'resources';
+  const resources = process.platform === 'darwin' ? `${executableName}.app/Contents/Resources` : 'resources';
   const zip = new JSZip();
   zip.file(`${resources}/drizzle/meta/_journal.json`, '{"entries":[]}');
   for (const [name, content] of Object.entries(files)) zip.file(`${resources}/${name}`, content);
@@ -42,9 +42,16 @@ async function buildPackage(files: Record<string, string>): Promise<string> {
   return file;
 }
 
+it('finds the Host release record in a development package named after its own build', async () => {
+  const files = { 'cindy-host/release.json': HOST_RELEASE };
+  const dev = await buildPackage(files, 'CindyDev');
+  await expect(packageHasManagedHost(dev, process.platform, 'CindyDev')).resolves.toBe(true);
+  await expect(packageHasManagedHost(dev, process.platform, 'Cindy')).resolves.toBe(false);
+});
+
 it('finds the Host release record in a real package without unpacking it', async () => {
   const file = await buildPackage({ 'cindy-host/release.json': HOST_RELEASE, 'cindy-host/bin/host.mjs': '//' });
-  await expect(packageHasManagedHost(file, process.platform)).resolves.toBe(true);
+  await expect(packageHasManagedHost(file, process.platform, 'Cindy')).resolves.toBe(true);
 });
 
 it.each([
@@ -56,14 +63,14 @@ it.each([
   ['a release record in the wrong place', { 'other/cindy-host/release.json': HOST_RELEASE }],
 ])('reports no Host for %s', async (_name, files) => {
   const file = await buildPackage(files);
-  await expect(packageHasManagedHost(file, process.platform)).resolves.toBe(false);
+  await expect(packageHasManagedHost(file, process.platform, 'Cindy')).resolves.toBe(false);
 });
 
 it('reports no Host for a missing, cut-short or unsupported package instead of throwing', async () => {
   const file = await buildPackage({ 'cindy-host/release.json': HOST_RELEASE });
   const cut = path.join(root, 'cut-short' + path.extname(file));
   await writeFile(cut, (await readFile(file)).subarray(0, 40));
-  await expect(packageHasManagedHost(cut, process.platform)).resolves.toBe(false);
-  await expect(packageHasManagedHost(path.join(root, 'missing.zip'), process.platform)).resolves.toBe(false);
-  await expect(packageHasManagedHost(file, 'freebsd')).resolves.toBe(false);
+  await expect(packageHasManagedHost(cut, process.platform, 'Cindy')).resolves.toBe(false);
+  await expect(packageHasManagedHost(path.join(root, 'missing.zip'), process.platform, 'Cindy')).resolves.toBe(false);
+  await expect(packageHasManagedHost(file, 'freebsd', 'Cindy')).resolves.toBe(false);
 });

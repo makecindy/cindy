@@ -12,7 +12,7 @@ const linuxReader = [
   'fi',
 ].join('\n');
 
-function readerCommand(file: string, platform: NodeJS.Platform): [string, string[]] {
+function readerCommand(file: string, platform: NodeJS.Platform, executableName: string): [string, string[]] {
   switch (platform) {
     case 'win32':
       return [
@@ -20,18 +20,20 @@ function readerCommand(file: string, platform: NodeJS.Platform): [string, string
         ['-xOf', file, `resources/${HOST_RELEASE}`],
       ];
     case 'darwin':
-      return ['/usr/bin/tar', ['-xOf', file, `Cindy.app/Contents/Resources/${HOST_RELEASE}`]];
+      return ['/usr/bin/tar', ['-xOf', file, `${executableName}.app/Contents/Resources/${HOST_RELEASE}`]];
     case 'linux':
       return ['/bin/bash', ['-o', 'pipefail', '-c', linuxReader, 'cindy-release', file,
-        `./usr/lib/cindy/resources/${HOST_RELEASE}`]];
+        `./usr/lib/${executableName.toLowerCase()}/resources/${HOST_RELEASE}`]];
     default:
       throw new Error('unsupported_host_package_platform');
   }
 }
 
-export async function packageHasManagedHost(file: string, platform: NodeJS.Platform): Promise<boolean> {
+export async function packageHasManagedHost(
+  file: string, platform: NodeJS.Platform, executableName: string,
+): Promise<boolean> {
   try {
-    const [command, args] = readerCommand(file, platform);
+    const [command, args] = readerCommand(file, platform, executableName);
     const { stdout } = await run(command, args, {
       windowsHide: true, encoding: 'utf8', maxBuffer: 1024 * 1024, timeout: 120_000,
       env: platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : { PATH: '/usr/bin:/bin' },

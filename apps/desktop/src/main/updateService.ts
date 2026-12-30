@@ -12,7 +12,7 @@ import {
   requestStopAllPiSubagentRunsSync,
   stopAllPiSubagentRunsForExit,
 } from '@cindy/maker-core/pi-subagent-runs';
-import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
+import { BRAND_IDENTITY, brandExecutableName } from '@cindy/maker-shared/brand-identity';
 
 import { supportsBetaUpdateChannel } from '../shared/updateChannelCapability';
 import {
@@ -2089,16 +2089,32 @@ async function executeRelaunchUnguarded(
     return;
   }
 
-  if (requiresManagedHost && readyFilePath && !(await packageHasManagedHost(readyFilePath, process.platform))) {
-    log.error('executeRelaunch() refused staged package without the managed Host: %s', maskPath(readyFilePath));
-    const info = readPatchInfo(getUpdatesDir());
-    if (info?.sha256 && info.fileName === path.basename(readyFilePath)) {
-      hostlessPackageHashes.add(info.sha256.toLowerCase());
+  if (requiresManagedHost) {
+    const inspectedFile = readyFilePath;
+    const inspectedEpoch = readyChannelEpoch;
+    const inspectedInfo = readPatchInfo(getUpdatesDir());
+    const hasHost = await packageHasManagedHost(
+      inspectedFile, process.platform, brandExecutableName(CURRENT_CINDY_REGION),
+    );
+    if (
+      readyFilePath !== inspectedFile || readyChannelEpoch !== inspectedEpoch
+      || readPatchInfo(getUpdatesDir())?.sha256 !== inspectedInfo?.sha256
+    ) {
+      log.warn('executeRelaunch() staged package changed while checking the managed Host; not installing');
+      isRelaunching = false;
+      autoRelaunchInProgress = false;
+      return;
     }
-    isRelaunching = false;
-    autoRelaunchInProgress = false;
-    discardStagedPatchFiles();
-    return;
+    if (!hasHost) {
+      log.error('executeRelaunch() refused staged package without the managed Host: %s', maskPath(inspectedFile));
+      if (inspectedInfo?.sha256 && inspectedInfo.fileName === path.basename(inspectedFile)) {
+        hostlessPackageHashes.add(inspectedInfo.sha256.toLowerCase());
+      }
+      isRelaunching = false;
+      autoRelaunchInProgress = false;
+      discardStagedPatchFiles();
+      return;
+    }
   }
 
   if (!ensureWindowsUpdaterPrerequisites()) return;
