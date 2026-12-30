@@ -30,3 +30,8 @@ export interface HostModelFavoritesApi {
   importFromWindow(items: readonly RemoteModelFavorite[]): Promise<RemoteModelFavorite[]>;
   onChanged(listener: (stamp?: DataOwnerPushStamp) => void): () => void;
 }
+export interface HostNewMakerDefaultsApi {
+  getSnapshot(): Promise<Record<string, unknown>>;
+  importFromWindow(snapshot: Record<string, unknown>): Promise<Record<string, unknown>>;
+  onChanged(listener: (defaults: unknown, stamp?: DataOwnerPushStamp) => void): () => void;
+}

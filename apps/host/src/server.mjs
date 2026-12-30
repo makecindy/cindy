@@ -1125,7 +1125,8 @@ export function createHostServer(input) {
             && CREDENTIAL_SWITCH_PUSH_CHANNELS.has(event.channel);
           const scopedWebEvent = (scopedEvent || credentialSwitchEvent) && !native;
           const preference = (event.type === 'plugin_push' && isHostPreferencePush(event.channel))
-            || event.type === 'new_maker_worktree_branch_changed';
+            || event.type === 'new_maker_worktree_branch_changed'
+            || event.type === 'new_maker_defaults_changed';
           const privateEvent = preference || scopedEvent || credentialSwitchEvent || deps.requiresNativeOwnerEvent?.(event) === true
             || (event.type === 'plugin_push' && event.channel === 'maker:companion-cloud:changed');
           const sessionEvent = event.sessionAction === true && (event.type === 'session_changed' || event.type === 'message_created');

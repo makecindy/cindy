@@ -36,6 +36,8 @@ import {
   type InputDeliveryProjection,
   REMOTE_AGENT_CHANNEL, REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, SESSION_DELETE_STATUS_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_GET_CHANNEL, COMPOSER_DRAFT_LIST_CHANNEL, COMPOSER_DRAFT_MUTATE_CHANNEL,
+  projectComposerDraftChangedEventForRemote, projectComposerDraftGetResultForRemote, projectComposerDraftListResultForRemote, projectComposerDraftMutateResultForRemote,
+  type ComposerDraftChangedEvent,
   MODEL_FAVORITES_CHANGED,
   PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
   DeviceLinkClient, DeviceLinkError, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, isSharedTaskPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
@@ -1054,17 +1056,17 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   };
   registry.register(COMPOSER_DRAFT_GET_CHANNEL, async ([sessionKey]) => {
     assertCurrent();
-    assertSameAccountDraftCaller();
+    const caller = assertSameAccountDraftCaller();
     const result = await getHostComposerDraft(sessionKey);
     assertCurrent();
-    return result;
+    return caller ? projectComposerDraftGetResultForRemote(result) : result;
   });
   registry.register(COMPOSER_DRAFT_LIST_CHANNEL, async () => {
     assertCurrent();
-    assertSameAccountDraftCaller();
+    const caller = assertSameAccountDraftCaller();
     const result = await listHostComposerDrafts();
     assertCurrent();
-    return result;
+    return caller ? projectComposerDraftListResultForRemote(result) : result;
   });
   registry.register(COMPOSER_DRAFT_MUTATE_CHANNEL, async ([mutation]) => {
     refuseWhileHeld();
@@ -1076,7 +1078,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       sourceDeviceId: caller?.controllerDeviceId,
     }, authorize);
     assertCurrent();
-    return result;
+    return caller ? projectComposerDraftMutateResultForRemote(result) : result;
   });
   registry.register(PROJECT_IMPORTS_LIST_CHANNEL, async () => {
     assertCurrent();
@@ -1806,7 +1808,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   registry.register(MAKER_INVOKE.SET_FAST_MODE, ([sessionId, fastMode]) => call('/api/sessions/set-fast-mode', { sessionId, fastMode }));
   registry.register(MAKER_INVOKE.SET_THINKING_ENABLED, ([sessionId, enabled]) => call('/api/sessions/set-thinking-enabled', { sessionId, enabled }));
   const publishDefaults = async () => {
-    deps.publish?.({ type: 'new_maker_defaults_changed', defaults: await getHostNewMakerDefaultsByVendor() });
+    deps.publish?.({
+      type: 'new_maker_defaults_changed',
+      defaults: await getHostNewMakerDefaultsByVendor(),
+      ownerStamp: getActiveDataOwnerPushStamp(),
+    });
   };
   registry.register(MAKER_INVOKE.SET_SESSION_MODEL_PREF, async ([pref]) => {
     refuseWhileHeld();
@@ -1821,14 +1827,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   });
   registry.register(MAKER_INVOKE.APPLY_NEW_MAKER_DRAFT_PREF, async ([pref]) => {
     refuseWhileHeld();
-    const result = await applyHostNewMakerDraftPref(pref);
+    const result = await applyHostNewMakerDraftPref(pref, refuseWhileHeld);
     assertCurrent();
     await publishDefaults();
     return result;
   });
   registry.register(MAKER_INVOKE.APPLY_NEW_MAKER_WORKTREE_PREF, async ([pref]) => {
     refuseWhileHeld();
-    const result = await applyHostNewMakerWorktreePref(pref);
+    const result = await applyHostNewMakerWorktreePref(pref, refuseWhileHeld);
     assertCurrent();
     await publishDefaults();
     return result;
@@ -3533,7 +3539,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         }
         if (event.channel === COMPOSER_DRAFT_CHANGED_CHANNEL && scope.ownerStamp
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
-          emit(COMPOSER_DRAFT_CHANGED_CHANNEL, event.payload);
+          const payload = event.payload && typeof event.payload === 'object' && 'draft' in event.payload
+            ? projectComposerDraftChangedEventForRemote(event.payload as ComposerDraftChangedEvent)
+            : event.payload;
+          emit(COMPOSER_DRAFT_CHANGED_CHANNEL, payload);
         }
         if (event.channel === MAKER_PUSH.NEW_MAKER_WORKTREE_BRANCH_CHANGED && scope.ownerStamp
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
@@ -3562,7 +3571,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           emit(MAKER_PUSH.SESSION_MODEL_PREF_CHANGED, event.pref);
         break;
       case 'new_maker_defaults_changed':
-        emit(MAKER_PUSH.NEW_MAKER_DRAFT_CHANGED, event.defaults);
+        if (!event.ownerStamp || (scope.ownerStamp && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)))
+          emit(MAKER_PUSH.NEW_MAKER_DRAFT_CHANGED, event.defaults);
         break;
       case 'new_maker_worktree_branch_changed':
         if (!event.ownerStamp || (scope.ownerStamp && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)))

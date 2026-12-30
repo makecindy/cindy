@@ -428,6 +428,7 @@ import { listInstalledPlugins } from './plugins.mjs';
 import { createHostGhostManager } from './plugins-installed.ts';
 import { initializeHostPluginRemoteAuthorization } from './plugins/remote-authorization.js';
 import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
+import { createOfficialAuthorizationOpener } from './official-authorization.js';
 import { resolveHostOfficialAccount } from './official-account-identity.js';
 import { createPersistedInboxBinding, registerPersistedInboxBinding } from '../../desktop/src/main/hook-control/persistedInboxBinding.js';
 import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.js';
@@ -2994,6 +2995,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           ownerStamp: getActiveDataOwnerPushStamp(), payload: view,
         }),
         ...officialAccount,
+        openAuthorization: createOfficialAuthorizationOpener({
+          isCurrent: officialCurrent, hasDesktop: () => server.hasNativeClient(),
+          ownerStamp: getActiveDataOwnerPushStamp, publish: event => eventHub.publish(event),
+          hint: message => console.warn(message),
+        }),
+        getSlackUrl: () => readOfficialEndpoints().slackHookWsUrl ?? '',
+        getXUrl: () => readOfficialEndpoints().xHookWsUrl ?? '',
         getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
         getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
         getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',

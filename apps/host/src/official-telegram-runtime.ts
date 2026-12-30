@@ -22,6 +22,7 @@ import { getSharedProjectPref } from '../../desktop/src/main/hook-control/shared
 import {
   createMakerHookSessionRunner, type HookSessionRunnerPorts,
 } from '../../desktop/src/main/hook-control/session-runner.js';
+import { createHookMediaStoreWith } from '../../desktop/src/main/cindy-media/hookOutboxCore.js';
 import { createIntegrationCache } from '../../desktop/src/main/cindy-media/integrationCacheCore.js';
 import { resolveGroupHistoryImageFile } from '../../desktop/src/main/im/shared/groupHistoryImages.js';
 import { createTaskImageDelivery } from '../../desktop/src/main/cindy-media/taskImageDeliveryCore.js';
@@ -70,7 +71,7 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
 
 export function hostOfficialHookConnection(
   id: string, config: SlackHookConfigState,
-  urls: Pick<OfficialTelegramRuntimePorts, 'getTelegramUrl' | 'getFeishuUrl' | 'getDiscordUrl' | 'getWecomUrl' | 'getDingtalkUrl'>,
+  urls: Pick<OfficialTelegramRuntimePorts, 'getTelegramUrl' | 'getSlackUrl' | 'getXUrl' | 'getFeishuUrl' | 'getDiscordUrl' | 'getWecomUrl' | 'getDingtalkUrl'>,
 ): HookConnectionConfig | null {
   let channel: { name: string; url: string; enabled: boolean };
   if (id.endsWith(':discord')) {
@@ -83,6 +84,10 @@ export function hostOfficialHookConnection(
     channel = { name: 'Feishu', url: urls.getFeishuUrl?.() ?? '', enabled: config.feishuEnabled };
   } else if (id.endsWith(':telegram')) {
     channel = { name: 'Telegram', url: urls.getTelegramUrl(), enabled: config.telegramEnabled };
+  } else if (id.endsWith(':slack')) {
+    channel = { name: 'Slack', url: urls.getSlackUrl?.() ?? '', enabled: config.enabled };
+  } else if (id.endsWith(':x')) {
+    channel = { name: 'X', url: urls.getXUrl?.() ?? '', enabled: config.xEnabled };
   } else {
     return null;
   }
@@ -171,7 +176,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
         const active = activeStore();
         if (!active) return null;
         const config = active.get();
-        return config.telegramEnabled || config.feishuEnabled || config.discordEnabled || config.wecomEnabled ||
+        return config.enabled || config.xEnabled || config.telegramEnabled || config.feishuEnabled || config.discordEnabled || config.wecomEnabled ||
           config.dingtalkEnabled ? active : null;
       };
       const workspaceSync = createProjectWorkspaceSync({
@@ -228,6 +233,11 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
         log,
       });
       projectSync = workspaceSync;
+      const ownerScope = `${ports.owner.userId}:${ports.owner.clientEpoch}`;
+      const mediaStore = createHookMediaStoreWith({
+        ...hostBlobStore, ...hostMediaJournal, ingestMedia: hostMediaIngest.ingestMedia,
+        owner: ownerScope, activeOwnerScopeKey: () => { assertCurrent(); return ownerScope; },
+      });
       projectPorts = createHostImProjectPorts({
         workspaces: () => store.get().workspaces,
         removedProjects: () => store.get().removedProjects ?? {},
@@ -250,7 +260,8 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
           resolveCompanionTarget: ports.resolveCompanionTarget,
           getConnection: id => ports.isCurrent() ? hostOfficialHookConnection(id, store.get(), ports) : null,
           bindings: createHookBindingStore({ filePath: path.join(ports.ownerRoot, 'hook-bindings.json'), log }),
-          terminalLedger: createHookRequestLedger({ filePath: path.join(ports.ownerRoot, 'hook-request-ledger.json'), log }),
+          terminalLedger: createHookRequestLedger({ filePath: path.join(ports.ownerRoot, 'hook-request-ledger.json'), releaseMedia: mediaStore.release, log }),
+          mediaStore,
           onDemandWorktree: true,
           isDirectWorkspace: (alias) => (ports.isCurrent() ? getSharedProjectPref(alias).worktreeMode === 'direct' : false),
           runner: createMakerHookSessionRunner({
