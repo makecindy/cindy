@@ -522,6 +522,7 @@ describe('mobile Orca collaboration mutations', () => {
     const unsentErrors = [
       () => Object.assign(new DeviceLinkError('BACKPRESSURE', 'request expired before socket write within 15000ms'), { inFlight: false }),
       () => Object.assign(new DeviceLinkError('NOT_CONNECTED', 'client stopped'), { inFlight: false }),
+      () => Object.assign(new DeviceLinkError('LINK_NOT_OPEN', 'session closed before write'), { inFlight: false }),
       () => Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'request expired before delivery'), { inFlight: true, expiredBeforeDelivery: true }),
     ];
 
