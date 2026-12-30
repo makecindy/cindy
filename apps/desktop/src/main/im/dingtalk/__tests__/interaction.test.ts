@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DingTalkIM } from '@cindy/im';
 
 import { __testing, handleDingTalkTextInteraction } from '../interaction';
+import { beginInteractionRoute, requestHostInteraction } from '../../../maker-ipc/interactionRouter';
 import { createSharedPermission } from '../../../maker-ipc/sharedPermission';
 import { setMainLocale } from '../../../i18n.desktop';
 
@@ -38,6 +39,30 @@ describe('dingtalk text interactions', () => {
       behavior: 'deny',
       reason: 'dingtalk_user_denied',
     });
+  });
+
+  it.each(['拒绝', '取消', 'deny'])('dismisses the plan instead of revising it when the reply is %s', (text) => {
+    expect(__testing.parseInteractionReply({ kind: 'plan_review', requestId: 'plan', plan: 'Plan' }, text)).toEqual({
+      kind: 'plan_review', behavior: 'deny', reason: 'dingtalk_user_denied', dismissed: true,
+    });
+    expect(__testing.parseInteractionReply({ kind: 'plan_review', requestId: 'plan', plan: 'Plan' }, 'timeout')).toBeNull();
+  });
+
+  it.each(['DINGTALK_INTERACTION_TIMEOUT', 'DINGTALK_SEND_FAILED'])('dismisses the plan when the prompt ends with %s', async (code) => {
+    const im = {
+      requestTextReply: vi.fn(async () => { throw new Error(code); }),
+      sendText: vi.fn(async () => {}),
+    } as unknown as DingTalkIM;
+    const session = { id: 'dingtalk-plan-' + code, setInteractionListener: vi.fn() };
+    const lease = beginInteractionRoute(session, {
+      route: { sessionId: session.id, turnId: 'turn', origin: { kind: 'im', channel: 'dingtalk' },
+        interactionSurface: 'channel-card' },
+      handle: (request) => handleDingTalkTextInteraction(im, 'owner', request),
+    });
+    try {
+      await expect(requestHostInteraction(session, { kind: 'plan_review', requestId: 'plan', plan: 'Plan' },
+        new AbortController().signal)).resolves.toMatchObject({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    } finally { lease.release(); }
   });
 
   it('确认提示显示要执行的具体操作和审核原因', () => {

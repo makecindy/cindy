@@ -14,12 +14,13 @@ import type {
   GhostSetupEnsureRequest,
   GhostSetupEnsureResult,
 } from '../../cindy-brain/ghostSetupCoordinator';
-import { t } from '../../i18n.desktop';
+import { getResolvedMainLocale, setMainLocale, t } from '../../i18n.desktop';
 import { Session } from '@cindy/maker-core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { resolveGhostFsSessionSnapshot } from '../../maker-ipc/ghostFsSessionSnapshot';
 import { createIpcError } from '../../../shared/ipc-errors';
+import { registerPendingUpdateReader } from '../../plugin-market/pendingUpdateCore.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { CindyGhostsHostDeps } from '../ghost.desktop';
 import type { startPluginPublish } from '../../plugin-publisher/host.js';
@@ -274,7 +275,7 @@ vi.mock('../../cindy-brain/cardService.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../cindy-brain/cardService.js')>(), withCardToken: (r: unknown) => r,
 }));
 vi.mock('../../cindy-brain/forge.js', () => ({
-  FORGE_GUIDE: 'guide',
+  loadForgeGuide: async () => ({ FORGE_GUIDE: 'guide', FORGE_PAGE_MANUAL: 'pages' }),
   packGhostDir: packGhostDirMock,
   prepareForgePackage: prepareForgePackageMock,
   scaffoldGhostDir: scaffoldGhostDirMock,
@@ -314,9 +315,12 @@ vi.mock('../ghostAttachmentResolve.js', () => ({
 
 const communityReadMock = vi.fn();
 const communitySubmitMock = vi.fn();
+const communityDelistMock = vi.fn();
 const communityPreparedMock = vi.fn();
 vi.mock('../../plugin-contributions/host.js', () => ({
   listMyPlugins: (...args: unknown[]) => communityReadMock(...args),
+  myPluginDetail: (...args: unknown[]) => communityReadMock(...args),
+  delistPlugin: (...args: unknown[]) => communityDelistMock(...args),
   submitContribution: (...args: unknown[]) => communitySubmitMock(...args),
   mapContributionError: (error: unknown) => { throw error; },
 }));
@@ -2502,7 +2506,17 @@ describe('Manual-only Ghost discovery and read gates', () => {
         manual: [{ name: 'workflow-guide', description: 'Build workflow' }],
         setup: { state: 'ready', revision: 0, groups: [] },
       });
-      await expect(deps.getAwakeGhost('workflow-guide')).resolves.toEqual({ ok: true, ghost: ghosts[0] });
+      const unregister = registerPendingUpdateReader((id, approval) =>
+        id === 'workflow-guide' && approval === 'approved:00000000-0000-4000-8000-000000000001'
+          ? { update: { pluginId: 'private-id', releaseId: 'private-release', version: '1.1.0' }, busy: true } : undefined);
+      try {
+        await expect(deps.getAwakeGhost('workflow-guide')).resolves.toEqual({
+          ok: true, ghost: { ...ghosts[0], version: '1.0.0', pendingUpdate: { version: '1.1.0', reason: 'plugin-busy' } },
+        });
+      } finally {
+        unregister();
+      }
+      await expect(deps.getAwakeGhost('workflow-guide')).resolves.toEqual({ ok: true, ghost: { ...ghosts[0], version: '1.0.0' } });
       const prompt = getGhostRosterPrompt({ workingDir: WORKDIR });
       const server = createCindyGhostsMcpServer(deps) as unknown as {
         _registeredTools: Record<string, { description?: string }>;
@@ -3301,6 +3315,87 @@ describe('Cindy media 本机路径揭示', () => {
       errorCode: 'LOCAL_PATH_REVEAL_CONFIRM_UNAVAILABLE',
     });
     expect(noSession).not.toHaveProperty('local_path');
+    expect(callCindyMediaMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects resolve_local_path before media lookup when session authority is stale, scopes guest turns, and blocks symlink reveal', async () => {
+    const url = 'xdt-image://guest-sess/logo.svg';
+    liveGrantStateMock.mockReturnValueOnce({
+      permissionMode: 'ask',
+      remoteHostId: null,
+      isCurrent: () => false,
+    });
+    const stale = await makeDeps('claude-code', 'guest-sess', 'guest-inst').callMedia?.({
+      action: 'resolve_local_path',
+      url,
+    });
+    expect(stale).toMatchObject({ ok: false, errorCode: 'LOCAL_PATH_REVEAL_DENIED' });
+    expect(callCindyMediaMock).not.toHaveBeenCalled();
+
+    liveGrantStateMock.mockReturnValueOnce(null);
+    const expiredInstance = await makeDeps('claude-code', 'guest-sess', 'replaced-inst').callMedia?.({
+      action: 'resolve_local_path',
+      url,
+    });
+    expect(expiredInstance).toMatchObject({ ok: false, errorCode: 'LOCAL_PATH_REVEAL_DENIED' });
+    expect(callCindyMediaMock).not.toHaveBeenCalled();
+    expect(confirmRequestMock).not.toHaveBeenCalled();
+
+    const realFile = path.join(outsideDir, 'real-logo.svg');
+    fs.writeFileSync(realFile, '<svg/>');
+    callCindyMediaMock.mockResolvedValue({
+      ok: true,
+      url,
+      local_path: realFile,
+      mime_type: 'image/svg+xml',
+    });
+
+    const releaseGuest = beginChannelToolScope({
+      sessionId: 'guest-sess',
+      sessionInstanceId: 'guest-inst',
+      scope: {
+        channel: 'wecom',
+        botId: 'bot',
+        laneUserId: 'g/chat',
+        chatId: 'chat',
+        chatKind: 'group',
+        requesterIsOwner: false,
+        companion: true,
+      },
+    });
+    try {
+      await makeDeps('claude-code', 'guest-sess', 'guest-inst').callMedia?.({
+        action: 'resolve_local_path',
+        url,
+      });
+    } finally {
+      releaseGuest();
+    }
+    expect(callCindyMediaMock).toHaveBeenLastCalledWith(
+      { action: 'resolve_local_path', url },
+      undefined,
+      'guest-sess',
+      undefined,
+      undefined,
+      { restrictedToSessionId: 'guest-sess' },
+    );
+
+    if (process.platform !== 'win32') {
+      const linkPath = path.join(outsideDir, 'linked-logo.svg');
+      fs.symlinkSync(realFile, linkPath);
+      callCindyMediaMock.mockResolvedValueOnce({
+        ok: true,
+        url,
+        local_path: linkPath,
+        mime_type: 'image/svg+xml',
+      });
+      const symlinkResult = await makeDeps('claude-code', 'guest-sess', 'guest-inst').callMedia?.({
+        action: 'resolve_local_path',
+        url,
+      });
+      expect(symlinkResult).toMatchObject({ ok: false, errorCode: 'MEDIA_FILE_NOT_FOUND' });
+      expect(symlinkResult).not.toHaveProperty('local_path');
+    }
   });
 });
 
@@ -4737,6 +4832,22 @@ describe('personal contribution account surface', () => {
     await expect(check()).rejects.toThrow('PERMISSION_DENIED');
   });
 
+  it.each(['allow', 'deny'] as const)('requires an owner confirmation even for a security report (%s)', async behavior => {
+    communityDelistMock.mockReset();
+    communityReadMock.mockResolvedValue({ plugin: { name: 'Pending name', pluginId: 'p', market: { name: 'Listed name', version: '1.0.0' }, listingRevision: 'a'.repeat(64) } });
+    const permission = vi.fn().mockResolvedValue({ kind: 'permission', behavior });
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'bypassPermissions', remoteHostId: null,
+      isCurrent: () => true, contributionAccountAllowed: async () => true });
+    await makeDeps('codex', 'author', 'author-instance', {}, undefined, permission).communityContribution!({
+      action: 'delist', pluginId: 'p', reason: '发现安全隐患', expectedListingRevision: 'a'.repeat(64),
+    });
+    expect(permission).toHaveBeenCalledWith('author', 'author-instance', expect.objectContaining({
+      toolName: 'ghost_delist_plugin', description: expect.stringContaining('Listed name\np\n1.0.0'),
+      metadata: { hostOwnedConfirmation: 'plugin_contribution' },
+    }), expect.any(AbortSignal));
+    expect(communityDelistMock).toHaveBeenCalledTimes(behavior === 'allow' ? 1 : 0);
+  });
+
   it.each(['allow', 'block'] as const)('honors Auto %s for the exact public bytes', async (verdict) => {
     const permission = vi.fn();
     const reviewAction = vi.fn<(action: { description: string }) => Promise<{ verdict: typeof verdict; reason: string }>>()
@@ -5103,9 +5214,45 @@ describe('local Agent plugin uninstall', () => {
     });
     expect(f.requestHostPermission).toHaveBeenLastCalledWith('uninstall-task', 'uninstall-instance', expect.objectContaining({
       metadata: { hostOwnedConfirmation: 'ghost-plugin-uninstall' },
+      description: t('settings.ghosts.uninstallConfirm.description'),
       input: { ghost_id: target.ghostId, instance_id: target.instanceId, installed_version: '1.0.0', device: 'desktop-a' },
     }), expect.any(AbortSignal));
     expect(f.commit).toHaveBeenCalledOnce();
+  });
+
+  it('includes permanent data deletion and Library preservation warning in host uninstall confirmation', async () => {
+    const previousLocale = getResolvedMainLocale();
+    try {
+      const f = fixture();
+      liveGrantStateMock.mockReturnValue({ permissionMode: 'bypassPermissions', isCurrent: () => true });
+      const target = { ghostId: f.ghost.manifest.id, instanceId: installedGhostStoragePart(f.ghost) };
+
+      setMainLocale('zh-CN');
+      f.requestHostPermission.mockResolvedValueOnce({ kind: 'permission', behavior: 'deny' });
+      await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({ ok: false, errorCode: 'MUTATION_CANCELLED' });
+      const zhRequest = f.requestHostPermission.mock.calls.at(-1)?.[2];
+      expect(zhRequest?.description).toContain('永久删除');
+      expect(zhRequest?.description).toContain('设置');
+      expect(zhRequest?.description).toContain('登录信息');
+      expect(zhRequest?.description).toContain('文件');
+      expect(zhRequest?.description).toMatch(/无法撤销|不可撤销|不能撤销/);
+      expect(zhRequest?.description).toContain('作品库');
+      expect(zhRequest?.description).not.toContain('原位复活');
+
+      setMainLocale('en');
+      f.requestHostPermission.mockResolvedValueOnce({ kind: 'permission', behavior: 'deny' });
+      await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({ ok: false, errorCode: 'MUTATION_CANCELLED' });
+      const enRequest = f.requestHostPermission.mock.calls.at(-1)?.[2];
+      expect(enRequest?.description).toMatch(/permanently deleted/i);
+      expect(enRequest?.description).toMatch(/settings/i);
+      expect(enRequest?.description).toMatch(/sign-in/i);
+      expect(enRequest?.description).toMatch(/files/i);
+      expect(enRequest?.description).toMatch(/cannot be undone/i);
+      expect(enRequest?.description).toContain('Library');
+      expect(enRequest?.description).not.toContain('restored if you install it again');
+    } finally {
+      setMainLocale(previousLocale);
+    }
   });
 
   it('rejects Plan mode and revocation while waiting for confirmation before commit', async () => {
@@ -5597,4 +5744,100 @@ it('appends the host plugin market discovery policy outside the untrusted ghost-
   const combined = appendPluginMarketDiscoveryPolicy(roster);
   expect(combined.startsWith(roster)).toBe(true);
   expect(combined.indexOf(PLUGIN_MARKET_DISCOVERY_POLICY)).toBeGreaterThan(combined.indexOf('</ghost-roster>'));
+});
+
+describe('SSH task plugin file handoff', async () => {
+  const { classifyLocalAttachmentPath } =
+    await vi.importActual<typeof import('../../cindy-brain/ghostLocalPathGrant')>('../../cindy-brain/ghostLocalPathGrant');
+  const { isPathInsideDir, DirDepositVault, SaveDepositVault } =
+    await vi.importActual<typeof import('../../cindy-brain/dirDeposit')>('../../cindy-brain/dirDeposit');
+  let workdir: string;
+  let image: string;
+  const depsFor = (remoteHostId: string | null) => {
+    alsSessionContextMock.mockReturnValue({ agentKind: 'pi', sessionId: 'ssh-task', sessionInstanceId: 'ssh-task-instance',
+      workingDir: workdir, vendorOptions: {}, ...(remoteHostId ? { remoteHostId } : {}) });
+    return getCindyGhostsMcpDeps(undefined, { getAppVersion: appVersionMock, getLiveSessionGrantState: liveGrantStateMock });
+  };
+  const handoffs = [
+    ['attachments', () => ({ attachments: [image] })],
+    ['grant_only', () => ({ attachments: [image], grantOnly: true })],
+    ['dir', () => ({ dir: workdir })],
+    ['save_dir', () => ({ saveDir: workdir })],
+  ] as const;
+  const call = (remoteHostId: string | null, input: object) =>
+    depsFor(remoteHostId).callGhostTool({ ghostId: 'art', tool: 'run', args: {}, ...input });
+
+  beforeEach(() => {
+    workdir = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpUserData, 'ssh-workdir-')));
+    image = path.join(workdir, 'photo.png');
+    fs.writeFileSync(image, 'controller-bytes');
+    classifyLocalAttachmentPathMock.mockImplementation(classifyLocalAttachmentPath);
+    isPathInsideDirMock.mockImplementation(isPathInsideDir);
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'ask', remoteHostId: 'ssh-1', isCurrent: () => true });
+  });
+  afterEach(() => {
+    isPathInsideDirMock.mockReset();
+    isPathInsideDirMock.mockImplementation(() => false);
+    dirDepositMock.mockReset();
+    dirDepositMock.mockImplementation(() => ({ ok: true, receipt: { token: 'dir-ticket' } }));
+    saveDepositMock.mockReset();
+    saveDepositMock.mockImplementation(() => ({ ok: true, receipt: { token: 'save-ticket' } }));
+  });
+
+  it.each(handoffs)('does not hand over %s when the user denies the controller path', async (_lane, input) => {
+    confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'cancelled' });
+    expect(await call('ssh-1', input())).toMatchObject({ ok: false });
+    expect(confirmRequestMock).toHaveBeenCalledOnce();
+    expect(ledgerRefs).toEqual([]);
+    expect(dirDepositMock).not.toHaveBeenCalled();
+    expect(saveDepositMock).not.toHaveBeenCalled();
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(handoffs)('hands over %s once the user allows the controller path', async (_lane, input) => {
+    expect(await call('ssh-1', input())).toMatchObject({ ok: true });
+    expect(confirmRequestMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(handoffs)('keeps %s inside a local task workdir free of confirmation', async (_lane, input) => {
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'ask', remoteHostId: null, isCurrent: () => true });
+    expect(await call(null, input())).toMatchObject({ ok: true });
+    expect(confirmRequestMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['bypassPermissions', 'auto'] as const)('still asks the user under %s', async (permissionMode) => {
+    const reviewAction = vi.fn(async () => ({ verdict: 'allow' as const }));
+    liveGrantStateMock.mockReturnValue({ permissionMode, remoteHostId: 'ssh-1', isCurrent: () => true,
+      autoReviewOwner: 'native', reviewAction });
+    confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'cancelled' });
+    for (const [, input] of handoffs) expect(await call('ssh-1', input())).toMatchObject({ ok: false });
+    expect(confirmRequestMock).toHaveBeenCalledTimes(handoffs.length);
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it('asks before handing over a non-media conversation file', async () => {
+    const { GhostHandoffStore } = await import('../../cindy-brain/handoffStore');
+    const store = new GhostHandoffStore({ root: () => path.join(tmpUserData, 'ssh-handoff') });
+    handoffHolder.store = store;
+    listMock.mockReturnValue([chipGhost('art', ['tool'], { tools: [{ name: 'run', description: 'd',
+      parameters: { type: 'object', properties: { cindy_handoff_files: { type: 'array' } } } }] })]);
+    const report = path.join(workdir, 'report.csv');
+    fs.writeFileSync(report, 'a,b');
+    confirmRequestMock.mockResolvedValueOnce({ confirmed: false, allowDirs: false, reason: 'cancelled' });
+    expect(await call('ssh-1', { attachments: [report] })).toMatchObject({ ok: false });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(await call('ssh-1', { attachments: [report] })).toMatchObject({ ok: true });
+    expect(confirmRequestMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['dir', 'saveDir'] as const)('explains that a missing %s must be on the controller', async (field) => {
+    dirDepositMock.mockImplementation(((params: Parameters<InstanceType<typeof DirDepositVault>['deposit']>[0]) =>
+      new DirDepositVault().deposit(params)) as never);
+    saveDepositMock.mockImplementation(((params: Parameters<InstanceType<typeof SaveDepositVault>['deposit']>[0]) =>
+      new SaveDepositVault().deposit(params)) as never);
+    expect(await call('ssh-1', { [field]: path.join(workdir, 'only-on-host') })).toMatchObject({
+      ok: false, errorCode: 'DIR_INVALID', message: expect.stringContaining('远程主机') });
+    expect(confirmRequestMock).not.toHaveBeenCalled();
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
 });

@@ -98,6 +98,17 @@ function detailWithRelated(item: PluginMarketDetail, catalog: PluginRelatedCatal
     onOpenRelated={onOpenRelated} onBack={vi.fn()} onIconLoadError={vi.fn()} />;
 }
 
+it('keeps the installed version visible while waiting and removes the notice on completion', () => {
+  const pending = marketDetailElement({ installState: 'update-available', pendingUpdateVersion: '1.3.11' }, '1.2.0');
+  const view = render(<MemoryRouter>{pending}</MemoryRouter>);
+  expect(screen.getByText('v1.2.0')).toBeTruthy();
+  expect(screen.getByText('v1.3.11 settings.ghosts.detail.pendingUpdate')).toBeTruthy();
+  expect(screen.queryByText('settings.ghosts.market.update')).toBeNull();
+  view.rerender(<MemoryRouter>{marketDetailElement({ installState: 'installed', version: '1.3.11' }, '1.3.11')}</MemoryRouter>);
+  expect(screen.queryByText(/pendingUpdate/)).toBeNull();
+  expect(screen.getByText('v1.3.11', { selector: 'dd' })).toBeTruthy();
+});
+
 describe('More plugins', () => {
   const title = 'settings.ghosts.detail.morePlugins';
   const hint = 'settings.ghosts.detail.morePluginsHint';

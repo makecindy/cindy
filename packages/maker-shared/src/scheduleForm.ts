@@ -464,7 +464,7 @@ export function buildMobileScheduleInput(draft: MobileScheduleDraft): RemoteSche
     input.model = draft.model.trim();
     input.providerId = draft.providerId.trim();
     input.effort = draft.effort.trim();
-    input.fastMode = draft.agentKind === 'acp' ? false : draft.fastMode;
+    input.fastMode = draft.fastMode;
   }
 
   if (draft.modelGroup !== undefined) input.modelGroup = draft.modelGroup;

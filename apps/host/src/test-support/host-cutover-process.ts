@@ -142,9 +142,11 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
         });
         const bind = cutover && 'bindSharedTaskRetirement' in cutover && cutover.bindSharedTaskRetirement;
         const lease = occupancy.admission;
+        const runtimeAdmission = lease ?? occupancy.attachedAdmission;
         let opening;
         return {
           admission: lease,
+          runtimeAdmission,
           bindSharedTaskRetirement: bind && lease ? (current) => bind(lease, current) : undefined,
           signal: cutover?.signal,
           clientRegistry(directory) { return occupancy.admission ? join(directory, CLIENT_REGISTRY_DIRECTORY) : directory; },

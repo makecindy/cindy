@@ -388,3 +388,25 @@ it.each([undefined, 0])('keeps identifier-only deduplication when the delivery t
   await receive(tap(`untimed ${date}`, '/sessions/task-3', date));
   expect(openedPaths()).toEqual(['/sessions/task-3']);
 });
+
+it.each(['cold start', 'foreground', 'background'])('opens the topic itself when its notification is tapped (%s)', async entry => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  state.push.mockClear();
+  const query = new URLSearchParams({ deviceId: 'mac', resourceCollectionId: 'teammates', resourceId: 'bot', resourceKind: 'bot',
+    resourceThreadRootSessionId: 'chat', resourceThreadRootClientId: 'root' });
+  const response = { notification: { request: { identifier: `topic ${entry}`, content: { data: { deepLink: `/sessions/topic?${query}` } } } } };
+  state.lastResponse = entry === 'foreground' ? null : response;
+  const root = createRoot(document.createElement('div')); roots.push(root);
+  if (entry === 'background') state.lastResponse = null;
+  await act(async () => { root.render(createElement(PushNotificationsBridge)); });
+  if (entry === 'foreground') await act(async () => { state.respond?.(response); });
+  if (entry === 'background') {
+    state.lastResponse = response;
+    await act(async () => { state.foregroundListeners.forEach(listener => listener('active')); });
+  }
+  state.lastResponse = null;
+  expect(state.push).toHaveBeenCalledOnce();
+  const [pathname, search] = String(state.push.mock.calls[0][0]).split('?');
+  expect(pathname).toBe('/sessions/topic');
+  expect(Object.fromEntries(new URLSearchParams(search))).toEqual({ ...Object.fromEntries(query), notificationResponse: `id:topic ${entry}` });
+});

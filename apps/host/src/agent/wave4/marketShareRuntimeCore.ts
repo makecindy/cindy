@@ -15,6 +15,7 @@ import type { createAccountMarketOwnerBridge } from './accountMarketOwnerBridge.
 import { createMarketShareSessions } from './marketShareSessions.js';
 
 export const MARKET_SHARE_CHANNELS = [
+  'plugin-market:public-share-preview',
   'plugin-market:local-share-detail',
   'plugin-market:prepare-local-share',
   'plugin-market:prepare-share',
@@ -133,6 +134,8 @@ export function createMarketShareRuntimeCore(ports: MarketShareRuntimePorts) {
             args[0] as string,
             args[1] as ShareOptions | undefined,
           );
+        case 'plugin-market:public-share-preview':
+          return sessions['plugin-market:public-share-preview'](request, args[0] as string).catch(() => null);
         case 'plugin-market:local-share-detail':
           try {
             return await sessions['plugin-market:local-share-detail'](request, args[0] as string);

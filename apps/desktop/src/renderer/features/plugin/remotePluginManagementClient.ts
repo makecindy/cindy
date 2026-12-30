@@ -1,4 +1,5 @@
 import {
+  parsePluginAccountReconnect,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   REMOTE_RESOURCE_MANIFEST_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL,
@@ -164,6 +165,10 @@ export function parsePluginManagementSnapshot(value: unknown): PluginManagementS
     throw new Error('INVALID_RESPONSE');
   return {
     ...data,
+    ghosts: data.ghosts.map(({ accountReconnect: received, ...ghost }) => {
+      const accountReconnect = parsePluginAccountReconnect(received);
+      return accountReconnect ? { ...ghost, accountReconnect } : ghost;
+    }),
     market: {
       ...data.market,
       items: data.market.items.map((item) => {

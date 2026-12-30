@@ -388,6 +388,7 @@ export function App() {
                 providerId: resolvedProviderId,
                 modelId: resolvedModelId,
                 effort,
+                ...(fast !== undefined ? { fastMode: fast } : {}),
                 ...(deviceId ? { deviceId } : {}),
               });
             } else {
@@ -395,7 +396,11 @@ export function App() {
                 providerId: resolvedProviderId,
                 modelId: resolvedModelId,
                 effort,
+                ...(fast !== undefined ? { fastMode: fast } : {}),
               });
+            }
+            if (modelGroup !== undefined) {
+              applyRemoteDraftModelGroupPreference(modelGroup);
             }
             if (permissionMode !== undefined) {
               setDraftPermissionMode(permissionMode);
@@ -415,6 +420,9 @@ export function App() {
             fast,
             markModelChoice: active && markModelChoice !== false,
           });
+          if (active && modelGroup !== undefined) {
+            applyRemoteDraftModelGroupPreference(modelGroup);
+          }
           if (active && permissionMode !== undefined) {
             setDraftPermissionMode(permissionMode);
           }

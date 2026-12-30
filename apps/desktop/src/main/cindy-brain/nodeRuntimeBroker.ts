@@ -685,7 +685,7 @@ export class GhostNodeRuntimeBroker {
   async handleRequest(
     ghostId: string,
     payload: unknown,
-    options?: { recordActivity?: boolean; usageFeedback?: UsageRpcFeedback },
+    options?: { recordActivity?: boolean; usageFeedback?: UsageRpcFeedback; onDispatched?: (ghost: InstalledGhost) => void },
   ): Promise<GhostPipeNodeResult> {
     const recordActivity = options?.recordActivity !== false;
     const ghost = this.deps.getGhost(ghostId);
@@ -969,6 +969,7 @@ export class GhostNodeRuntimeBroker {
         signal ? request.callId as string : undefined,
         secretInputCompleted,
         options?.usageFeedback,
+        options?.onDispatched ? () => options.onDispatched?.(ghost) : undefined,
       );
       if (hostSecrets) {
         clearHostSecrets(hostSecrets);
@@ -2606,6 +2607,7 @@ export class GhostNodeRuntimeBroker {
     callId?: string,
     secretInputCompleted = false,
     usageFeedback?: UsageRpcFeedback,
+    onDispatched?: () => void,
   ): Promise<unknown> {
     this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(entry.ghost), ownerScopeSnapshot);
     if (signal?.aborted) return Promise.reject(new NodeRpcError('cancelled', 'The tool call was cancelled'));
@@ -2671,6 +2673,7 @@ export class GhostNodeRuntimeBroker {
               } }
             : {}),
         });
+        try { onDispatched?.(); } catch { }
       } catch (error) {
         entry.pending.delete(id);
         this.clearTimer(pending.timer);

@@ -245,7 +245,12 @@ function fileRevision(root: string, workDir: string, file: string) {
 type Engine = Workspace & { id: string; sdkSessionId?: string; isTurnRunning(): boolean };
 type Guard = () => void;
 
-export async function prepareSessionRewindWorkspace(input: {
+export async function prepareSessionRewindWorkspace(input: Parameters<typeof planSessionRewindWorkspace>[0]) {
+  return await planSessionRewindWorkspace(input) ??
+    (() => { throw rewindError('REWIND_UNSUPPORTED_HISTORY', 'No complete local file restore plan'); })();
+}
+
+export async function planSessionRewindWorkspace(input: {
   original: Engine;
   current(): Engine | undefined;
   ownerRoot: string;
@@ -270,7 +275,8 @@ export async function prepareSessionRewindWorkspace(input: {
   const plan = await withWorktreeGitAdmission(check, () => buildSessionRewindPlan(ownerRoot,
     cwd => detectCwdForHostRead(cwd, {}), id, targetMessageClientId, timeline, original));
   check();
-  if (plan.mode === 'conversation-only' || !plan.currentHead)
+  if (plan.mode === 'conversation-only') return null;
+  if (!plan.currentHead)
     throw rewindError('REWIND_UNSUPPORTED_HISTORY', 'No complete local file restore plan');
   const root = plan.repoRoot;
   const repo = directoryId(root);

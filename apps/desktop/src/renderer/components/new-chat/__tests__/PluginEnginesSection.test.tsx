@@ -30,6 +30,10 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.unified.favoritesGroup': 'Favorites',
         'newChat.modelSelector.unified.favoritesEmpty': 'No favorites yet',
         'newChat.modelSelector.unified.addFavorite': 'Add favorite',
+        'newChat.modelSelector.speed.label': 'Speed',
+        'newChat.modelSelector.speed.standard': 'Standard',
+        'newChat.modelSelector.speed.fast': 'Fast',
+        'newChat.modelSelector.speed.ultrafast': 'Ultrafast',
         'newChat.modelSelector.unified.removeFavorite': 'Remove favorite',
         'newChat.modelSelector.unified.favoriteConfig': 'Favorite configuration',
         'newChat.modelSelector.unified.recommendedConfig': 'Recommended',
@@ -39,6 +43,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.unified.favoritesSaveFailed': 'Failed to save favorites',
         'newChat.modelSelector.unified.railRemoteProvider': `${o.provider} · ${o.device}`,
         'newChat.modelSelector.trigger.aria': `Select model. Current: ${o.model}`,
+        'newChat.modelSelector.trigger.pendingAria': `Select model. Next message: ${o.agent} · ${o.model}`,
+        'newChat.modelSelector.trigger.agent.pending': `Next: ${o.agent}`,
         'newChat.modelSelector.trigger.agent.claudeCode': 'Claude Code',
         'newChat.modelSelector.trigger.unresolved': 'Model details unavailable',
         'pluginUi.settings': 'Plugin settings',
@@ -759,13 +765,13 @@ describe('plugin engines in the new-task picker', () => {
       providerId: 'acp-plugin:dsh-acp:dsh', deviceId: 'share:s1', modelId: 'default',
     });
     expect(pluginEngineSessionCreateFields(shared!)).toEqual({
-      agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', model: 'default', effort: '', agentDeviceId: 'share:s1',
+      agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', model: 'default', effort: '', fastMode: false, agentDeviceId: 'share:s1',
     });
     const remote = resolveActivePluginEngine([dsh, ...choices], {
       providerId: 'acp-plugin:_root__dsh-plugin:dsh', deviceId: 'computer-b', modelId: 'default',
     });
     expect(pluginEngineSessionCreateFields(remote!)).toEqual({
-      agentKind: 'acp', providerId: 'acp-plugin:_root__dsh-plugin:dsh', model: 'default', effort: '', agentDeviceId: 'computer-b',
+      agentKind: 'acp', providerId: 'acp-plugin:_root__dsh-plugin:dsh', model: 'default', effort: '', fastMode: false, agentDeviceId: 'computer-b',
     });
     expect(resolveActivePluginEngine([dsh], {
       providerId: 'acp-plugin:_root__dsh-plugin:dsh', deviceId: 'computer-b', modelId: 'default',
@@ -839,6 +845,101 @@ describe('plugin engines in the new-task picker', () => {
     expect(screen.getByRole('listbox', { name: 'Models' })).toBeTruthy();
   });
 
+  const speedy = engine('dsh-plugin:dsh', 'DeepSeek Harness', {
+    models: [
+      { id: 'two', displayName: 'Two', speeds: ['standard', 'fast'] },
+      { id: 'three', displayName: 'Three', efforts: ['low', 'high'], defaultEffort: 'high', speeds: ['standard', 'fast', 'ultrafast'] },
+      { id: 'skip', displayName: 'Skip', speeds: ['standard', 'ultrafast'] },
+      { id: 'plain', displayName: 'Plain' },
+    ],
+  });
+  const speedRows = () => within(within(screen.getByRole('listbox', { name: 'Models' }))
+    .getByRole('group', { name: 'DeepSeek Harness' })).getAllByRole('option');
+
+  it.each([
+    [0, ['Standard', 'Fast']],
+    [1, ['Standard', 'Fast', 'Ultrafast']],
+    [2, ['Standard', 'Ultrafast']],
+  ] as const)('offers only the speeds row %i declares', async (index, labels) => {
+    renderDraftPicker({ engines: [speedy], active: { providerId: speedy.providerId, modelId: 'plain' }, speedConfigurable: true, onSelect: vi.fn() });
+    await act(async () => fireEvent.click(speedRows()[index]!.querySelector<HTMLElement>('[data-row-quick-config]')!));
+    const speeds = await screen.findByRole('radiogroup', { name: 'Speed', hidden: true });
+    expect(within(speeds).getAllByRole('radio', { hidden: true }).map((item) => item.textContent)).toEqual(labels);
+  });
+
+  it('hides speed where the model has none or the surface cannot carry it', () => {
+    const view = renderDraftPicker({ engines: [speedy], active: { providerId: speedy.providerId, modelId: 'plain' }, speedConfigurable: true, onSelect: vi.fn() });
+    expect(speedRows()[3]!.querySelector('[data-row-quick-config], [data-row-customize]')).toBeNull();
+    view.unmount();
+    renderDraftPicker({ engines: [speedy], active: { providerId: speedy.providerId, modelId: 'two', fastMode: true }, onSelect: vi.fn() });
+    expect(speedRows()[0]!.querySelector('[data-row-quick-config], [data-plugin-engine-speed]')).toBeNull();
+  });
+
+  it('carries a speed to a model that offers it and resets it on one that does not', async () => {
+    const onSelect = vi.fn();
+    renderDraftPicker({
+      engines: [speedy], speedConfigurable: true, onSelect,
+      active: { providerId: speedy.providerId, modelId: 'two', fastMode: true },
+    });
+    expect(speedRows()[0]!.querySelector('[data-plugin-engine-speed]')?.getAttribute('data-plugin-engine-speed')).toBe('fast');
+    await act(async () => fireEvent.click(speedRows()[1]!));
+    expect(onSelect).toHaveBeenLastCalledWith({ providerId: speedy.providerId, modelId: 'three', fastMode: true });
+    await act(async () => fireEvent.click(speedRows()[2]!));
+    expect(onSelect).toHaveBeenLastCalledWith({ providerId: speedy.providerId, modelId: 'skip', fastMode: false });
+    await act(async () => fireEvent.click(speedRows()[3]!));
+    expect(onSelect).toHaveBeenLastCalledWith({ providerId: speedy.providerId, modelId: 'plain' });
+  });
+
+  it('keeps the level when only the speed changes and saves both in a favorite', async () => {
+    const onSelectEffort = vi.fn();
+    renderDraftPicker({
+      engines: [speedy], speedConfigurable: true, onSelect: vi.fn(), onSelectEffort,
+      active: { providerId: speedy.providerId, modelId: 'three', effort: 'low', fastMode: 'ultrafast' },
+    });
+    await act(async () => fireEvent.click(within(speedRows()[1]!).getByRole('button', { name: 'Add favorite' })));
+    expect(listModelFavorites()).toMatchObject([{ modelId: 'three', effort: 'low', fast: 'ultrafast' }]);
+    await act(async () => fireEvent.click(speedRows()[1]!.querySelector<HTMLElement>('[data-row-quick-config]')!));
+    await act(async () => fireEvent.click(await screen.findByRole('radio', { name: 'Fast', hidden: true })));
+    expect(onSelectEffort).toHaveBeenCalledWith({ providerId: speedy.providerId, modelId: 'three', effort: 'low', fastMode: true });
+  });
+
+  it('shows the speed chosen for a source route that takes effect with the next message', () => {
+    const selection = { type: 'route' as const, id: 'src:three' };
+    const parent = { id: 'auto:speedy', name: 'Speedy' };
+    render(React.createElement(ModelSelector, {
+      purpose: 'chat' as const, modelId: 'claude-opus-5', effort: 'high' as const, onModelChange: vi.fn(), onEffortChange: vi.fn(),
+      currentProviderId: 'anthropic', onProviderChange: vi.fn(), onUnifiedSelect: vi.fn(), vendorKey: 'cc' as const, remoteAgent: undefined,
+      actualRoute: true, useMorphPopover: true, showEffortShortcut: true,
+      pluginEngines: { engines: [speedy], speedConfigurable: true, active: null, running: null, onSelect: vi.fn() },
+      modelGroups: {
+        config: { sourceRoutes: [{ id: parent.id, name: 'Speedy', strategy: 'expiring' as const, sources: [{ providerId: speedy.providerId }] }],
+          routes: [{ id: selection.id, name: 'Three', strategy: 'expiring' as const, parent,
+          candidates: [{ agentKind: 'acp' as const, providerId: speedy.providerId, model: 'three' }] }] },
+        active: selection,
+        managedMeta: { selection, routeName: 'Speedy', parentId: parent.id, parentName: parent.name,
+          isSourceRoute: true, autoSwitch: true, pendingSwitch: true, deferredFastMode: 'ultrafast' as const },
+        onSelect: vi.fn(), onPickMerged: vi.fn(async () => true),
+      },
+    }));
+    fireEvent.click(document.querySelector<HTMLElement>('button[aria-haspopup="listbox"]')!);
+    const row = document.querySelector('[data-plugin-engine-model="sroute:auto:speedy#three"]');
+    expect(row?.getAttribute('aria-selected')).toBe('true');
+    expect(row?.querySelector('[data-plugin-engine-speed="ultrafast"]')).toBeTruthy();
+  });
+
+  it('changes only the speed of the running model without selecting the model again', async () => {
+    const onSelect = vi.fn();
+    const onSelectSpeed = vi.fn();
+    renderDraftPicker({
+      engines: [speedy], speedConfigurable: true, onSelect, onSelectSpeed,
+      active: { providerId: speedy.providerId, modelId: 'two' },
+    });
+    await act(async () => fireEvent.click(speedRows()[0]!.querySelector<HTMLElement>('[data-row-quick-config]')!));
+    await act(async () => fireEvent.click(await screen.findByRole('radio', { name: 'Fast', hidden: true })));
+    expect(onSelectSpeed).toHaveBeenCalledExactlyOnceWith(true);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it('restores the saved level when the row quick menu change is rejected', async () => {
     const onSelectEffort = vi.fn(() => false);
     renderDraftPicker({
@@ -863,7 +964,7 @@ describe('plugin engines in the new-task picker', () => {
   ] as const)('creates an acp task from the draft choice: %s', (_label, view, selection, model) => {
     const active = resolveActivePluginEngine([dsh, gemini, known], selection);
     expect(active).not.toBeNull();
-    expect(pluginEngineSessionCreateFields(active!)).toEqual({ agentKind: 'acp', providerId: view.providerId, model, effort: '' });
+    expect(pluginEngineSessionCreateFields(active!)).toEqual({ agentKind: 'acp', providerId: view.providerId, model, effort: '', fastMode: false });
   });
 
   it.each([
@@ -945,6 +1046,50 @@ describe('host-routed plugin engine trigger', () => {
         onSelect: vi.fn(),
       },
     }));
+
+  const agy = engine('fixture:agy', 'Google Gemini', {
+    harnessBrand: 'antigravity', iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL, standaloneProvider: true,
+    hostModelRouting: { protocols: ['google-generative-ai'] },
+    models: [{ id: 'neon', displayName: 'Subscription Neon' }],
+  });
+  const custom: ProviderView = {
+    id: 'custom-host', name: 'Orchid API', source: 'user', agents: ['pi'], connected: true,
+    auth: { method: 'apiKey' },
+    routing: { pi: { wireProtocol: 'google-generative-ai', upstream: 'https://fixture.invalid', authStrategy: 'api-key-header' } },
+    models: { pi: [{ ...row('neon', 'Gemini Neon'), piApi: 'google-generative-ai' }] },
+  };
+
+  it.each(['draft', 'session', 'pending'])('identifies the custom Antigravity source on the %s trigger', state => {
+    const selection = { providerId: pluginEngineHostRoutedProviderId(agy.key, custom.id), modelId: 'neon' };
+    const selected = { ...selection, engine: agy, engineName: agy.name };
+    render(<ModelSelector purpose="chat" modelId="neon" effort="" vendorKey="pi" remoteAgent={undefined}
+      onModelChange={vi.fn()} onEffortChange={vi.fn()}
+      providersOverride={[{ ...custom, id: 'other', name: 'Other API' }, custom]}
+      pluginEngines={state === 'draft' ? { engines: [agy], active: selection, onSelect: vi.fn() } : undefined}
+      pluginEngineSession={state === 'session' ? { ...selected, onSelectModel: vi.fn() } : undefined}
+      pluginEnginePending={state === 'pending' ? selected : undefined}
+    />);
+    const trigger = screen.getByRole('button', { name: /Antigravity · Orchid API.*Gemini Neon/ });
+    expect(trigger.textContent).toContain('Orchid API');
+    expect(trigger.textContent).toContain('Gemini Neon');
+    expect(trigger.title).toContain('Antigravity · Orchid API');
+    expect(trigger.title).not.toMatch(/Google Gemini|Other API|custom-host/);
+  });
+
+  it('does not infer an Antigravity account from a matching model on a different source', () => {
+    renderTrigger(agy, 'removed-provider', 'neon', [custom]);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Antigravity · Model details unavailable' });
+    expect(trigger.textContent).not.toMatch(/Google Gemini|Orchid API|removed-provider/);
+  });
+
+  it('keeps the direct Google Gemini subscription separate from the custom Antigravity source', () => {
+    render(<ModelSelector purpose="chat" modelId="neon" effort="" vendorKey="pi" remoteAgent={undefined}
+      onModelChange={vi.fn()} onEffortChange={vi.fn()} providersOverride={[custom]}
+      pluginEngines={{ engines: [agy], active: { providerId: agy.providerId, modelId: 'neon' }, onSelect: vi.fn() }}
+    />);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Google Gemini · Subscription Neon' });
+    expect(trigger.textContent).toBe('Subscription Neon');
+  });
 
   it('shows the selected model name from the chosen host provider', () => {
     const unrelated = source('other-source', row(grokId, 'Wrong source name'), 'user');

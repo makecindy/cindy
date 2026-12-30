@@ -1,5 +1,7 @@
 import { Transform, type TransformCallback } from "node:stream";
 
+import type { ResponseStreamDiagnostics } from "./types.js";
+
 interface JsonObject {
   [key: string]: unknown;
 }
@@ -248,6 +250,16 @@ class ChainedTransform extends Transform {
   override _read(size: number): void {
     if (this.tail.isPaused()) this.tail.resume();
     super._read(size);
+  }
+
+  responseStreamDiagnostics(): Record<string, unknown> {
+    for (let index = this.stages.length - 1; index >= 0; index -= 1) {
+      const stage = this.stages[index] as Partial<ResponseStreamDiagnostics>;
+      if (typeof stage.responseStreamDiagnostics === "function") {
+        return stage.responseStreamDiagnostics();
+      }
+    }
+    return {};
   }
 
   override _transform(

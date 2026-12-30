@@ -13,6 +13,7 @@ export interface AgentNetNativeModule {
   configureNotifications?(ticket: string, raw: string): Promise<void>;
   startLan?(port: number, txt: string): Promise<string>;
   updateLan?(id: string, txt: string): Promise<void>;
+  withdrawLan?(id: string): Promise<void>;
   stopLan?(id: string): Promise<void>;
   networkInterfaceType?(): string | null;
   localIpAddresses?(): Promise<string[]>;

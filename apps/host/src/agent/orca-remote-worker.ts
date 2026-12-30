@@ -94,13 +94,12 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
       if (selection.agentDeviceId)
         throwIpcError('UNSUPPORTED_CAPABILITY', 'Choose this computer for the Worker Agent');
       try {
-        if (selection.fastMode) throw new Error('Plugin engines do not support Fast');
         const engines = await listPluginEngineViewsForAdmission(selection.providerId, selection.model);
         assertWrite();
         const admitted = admitDispatchedPluginEngineTarget(selection, engines, readModelDisableOverrides());
         if (admitted.permissionMode !== selection.permissionMode)
           throw new Error('The selected plugin engine does not support the Worker permission mode');
-        return { ...selection, model: admitted.model, effort: admitted.effort, fastMode: false };
+        return { ...selection, model: admitted.model, effort: admitted.effort, fastMode: admitted.fastMode };
       } catch (error) {
         throwIpcError('PRECONDITION_FAILED', error instanceof Error ? error.message : 'Plugin engine unavailable');
       }

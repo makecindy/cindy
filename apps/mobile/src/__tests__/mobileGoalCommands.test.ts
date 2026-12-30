@@ -20,7 +20,7 @@ import { reconcileNewSessionSubmitDraft } from '@/session/newSessionRuntimeRecon
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { deviceDisplayName, knownMobileDeviceName } from '@/device-link/deviceName';
 import {
-  applyHostModelGroupResult, applyHostModelGroupRoute, bindHostModelGroupSession, buildHostModelGroupRouteNote, hostModelGroupUnavailableText,
+  applyHostModelGroupResult, applyHostModelGroupRoute, bindHostModelGroupSession, buildHostModelGroupRouteNote, hostModelGroupUnavailableText, isHostModelGroupFallbackBlocked,
   resolveHostModelGroup,
 } from '@/session/hostModelGroups';
 import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
@@ -97,7 +97,7 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     implicitMobileSourceRouteSelection,
     basePillModelSummary: 'test-model',
     resolveHostModelGroup, applyHostModelGroupRoute, applyHostModelGroupResult, bindHostModelGroupSession, buildHostModelGroupRouteNote,
-    hostModelGroupUnavailableText,
+    hostModelGroupUnavailableText, isHostModelGroupFallbackBlocked,
     remoteAgentCatalogs: [], i18nInstance: { language: 'en' },
     confirmAgentUnauthenticated: vi.fn(async () => ({ unauthenticated: false, fresh: null })),
   };
@@ -151,7 +151,7 @@ function existingHarness(args = 'target') {
     commandNeedsRemoteSession: () => false, extractMobileSessionReferences: () => [], selectMobileSessionRefsForHydration: () => [], outboxDispatchBlockedNow: () => false,
     runtimeOptions: { planModeSupported: true }, permissionModeOrAsk: (mode: string) => mode,
     dismissPromptRecommendation: noop, hydrateComposerMessageReferenceBodies: async (doc: unknown) => doc,
-    resolvePastedSessionLinkLabel: noop, requestMessageListFollowLatest: noop, exitQuestionReading: noop, noteLocalSend: noop, hasPastePlaceholders: () => false,
+    resolvePastedSessionLinkLabel: noop, requestMessageListFollowLatest: noop, exitQuestionReading: noop, cancelRouteFocusJump: noop, noteLocalSend: noop, hasPastePlaceholders: () => false,
     beginOutboxAttachmentHandoff: async () => ({ prepare: async () => [], release: noop }),
     attachmentPreviews: {}, incomingShareSlotOrder, buildOutboxItem, trackLateVoiceRefinement, createOutboxClientId: () => 'ordinary-message',
     status: 'online', holdBackgroundConnection: () => noop, beginBackgroundWork: noop,
@@ -251,6 +251,19 @@ describe('new task /goal page callback', () => {
     expect(resolveModelGroup).toHaveBeenCalledTimes(2);
     expect(harness.bindings.maker.createSession).not.toHaveBeenCalled();
     expect(harness.bindings.setGoalError).not.toHaveBeenLastCalledWith(expect.stringContaining('Try again'));
+  });
+  it.each(['openai', null])('blocks a goal when the draft would reuse an excluded credits provider (%s)', async providerId => {
+    const harness = newHarness('/goal target', (bindings) => {
+      Object.assign(bindings, { remoteAgentPick: null, effectiveModelGroupId: 'daily', effectiveModelGroupName: 'Daily' });
+      Object.assign(bindings.draft as object, { agentDeviceId: undefined, agentKind: 'codex', providerId, model: 'gpt-5' });
+      Object.assign(bindings.maker as object, { resolveModelGroup: async () => ({
+        outcome: 'unavailable', groupName: 'Daily', blockedFallbackProviderIds: ['openai'],
+        trace: [{ state: 'skipped', why: 'limited', providerId: 'openai', model: 'gpt-5' }],
+      }) });
+    });
+    await harness.run();
+    expect(harness.bindings.maker.createSession).not.toHaveBeenCalled();
+    expect(harness.bindings.setGoalError).toHaveBeenLastCalledWith('models.modelGroups.picker.switchUnavailableWhy');
   });
   it('hard-stops mobile Goal creation instead of falling back when smart route hits belowReserve', async () => {
     const resolveModelGroup = vi.fn().mockResolvedValueOnce({

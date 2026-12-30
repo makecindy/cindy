@@ -30,7 +30,7 @@ vi.mock('@legendapp/list/react-native', () => ({
 }));
 vi.mock('react-native', () => ({
   Platform: platform,
-  findNodeHandle: (node: HTMLElement) => node.textContent === 'last' ? 43 : 42,
+  findNodeHandle: (node: HTMLElement) => Number(node.dataset.tag ?? (node.textContent === 'last' ? 43 : 42)),
 }));
 vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: () => ({
@@ -43,10 +43,11 @@ vi.mock('expo-modules-core', () => ({
   }),
 }));
 vi.mock('@/components/AppText', () => ({
-  Text: ({ ref, onLayout, selectable, children }: {
+  Text: ({ ref, onLayout, onFocusCapture, selectable, children }: {
+    onFocusCapture?: () => void;
     ref: React.Ref<HTMLSpanElement>; onLayout: (event: unknown) => void; selectable?: boolean; children: React.ReactNode;
   }) => createElement('span', {
-    ref, 'data-selectable': String(selectable), onClick: () => onLayout({ nativeEvent: { target: 42 } }),
+    ref, onFocusCapture, tabIndex: 0, 'data-selectable': String(selectable), onClick: () => onLayout({ nativeEvent: { target: 42 } }),
   }, children),
 }));
 
@@ -319,6 +320,40 @@ describe('SelectionMenuText', () => {
     },
   );
 
+  it.each(['writable', 'read-only'] as const)(
+    'retires the focused Android text before disabling selection in a %s history',
+    (host) => {
+      const commitQuote = vi.fn();
+      const { container, show, text } = mountHistory(true, host === 'read-only' ? null : { commitQuote });
+      act(() => text.focus());
+      expect(container.querySelector('span')).toBe(text);
+      show(false);
+      expect(text.isConnected).toBe(false);
+      expect(text.dataset.selectable).toBe('true');
+      const replacement = container.querySelector('span')!;
+      expect(replacement.dataset.selectable).toBe('false');
+      expect(replacement.textContent).toBe(text.textContent);
+      expect(bridge.listeners.size).toBe(0);
+      show(true);
+      expect(bridge.attach).toHaveBeenCalledTimes(host === 'read-only' ? 0 : 1);
+      replacement.dataset.tag = '44';
+      act(() => replacement.click());
+      expect(replacement.dataset.selectable).toBe('true');
+      if (host === 'read-only') {
+        expect(bridge.attach).not.toHaveBeenCalled();
+        return;
+      }
+      const previous = bridge.attach.mock.calls[0][1];
+      expect(bridge.detach).toHaveBeenCalledWith(previous);
+      const [tag, current] = bridge.attach.mock.calls.at(-1)!;
+      expect(tag).toBe(44);
+      for (const registration of [previous, current]) {
+        bridge.listeners.forEach(listener => listener({ registration, action: 'quote', text: registration }));
+      }
+      expect(commitQuote).toHaveBeenCalledExactlyOnceWith(current);
+    },
+  );
+
   it('keeps streaming text unselectable when its history returns', () => {
     const { show, text } = mountHistory(false);
     show(false);
@@ -329,7 +364,9 @@ describe('SelectionMenuText', () => {
   it('leaves iOS text selectable while its history is hidden', () => {
     platform.OS = 'ios';
     const { show, text } = mountHistory(true);
+    act(() => text.focus());
     show(false);
+    expect(text.isConnected).toBe(true);
     expect(text.dataset.selectable).toBe('true');
   });
 

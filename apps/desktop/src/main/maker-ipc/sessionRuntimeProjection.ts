@@ -95,7 +95,7 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
             model: row.model,
             providerId: row.providerId?.trim() || null,
             effort: row.effort ?? '',
-            fastMode: false as const,
+            fastMode: row.fastMode ?? false,
             ...(row.permissionMode ? { permissionMode: row.permissionMode } : {}),
             runtimeBaseline: null,
             runtimeEffective: null,
@@ -153,7 +153,7 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
         model: saved.model,
         providerId: saved.providerId,
         effort: saved.effort ?? '',
-        fastMode: false as const,
+        fastMode: saved.fastMode,
         ...permissionProjection,
         runtimeBaseline: null,
         runtimeEffective: null,
@@ -247,6 +247,7 @@ export interface SessionRuntimeCleanupPorts {
   cancelWorktreeProvisioning?(sessionId: string): void;
   discardWorkingDirectoryRecovery(sessionId: string): void;
   clearDeferredCredentialSelection(sessionId: string): void;
+  onSessionArchived?: (sessionId: string) => void;
   broadcastSessionRuntimeProjection(sessionId: string): Promise<void>;
   log: { debug(message: string, context?: Record<string, unknown>): void };
 }
@@ -256,6 +257,7 @@ export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): 
   return (sessionId) => {
     ports.cancelDeferredQuietArchive(sessionId);
     cancelPendingRemoteStart(sessionId);
+    ports.onSessionArchived?.(sessionId);
     ports.cancelWorktreeProvisioning?.(sessionId);
     ports.discardWorkingDirectoryRecovery(sessionId);
     ports.clearDeferredCredentialSelection(sessionId);

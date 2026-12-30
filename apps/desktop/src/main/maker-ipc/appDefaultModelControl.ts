@@ -1,3 +1,4 @@
+import { convergeFastMode } from '@cindy/maker-shared/agent-capabilities';
 import { readRemotePluginEngines, readRemoteVisibleProviders } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -278,12 +279,14 @@ export function pluginEngineModelChoices(
         if (current.effort && efforts.includes(current.effort as PluginEngineEffort)) effort = current.effort;
         else if (current.effort === '') effort = '';
       }
+      const fastMode = convergeFastMode(model.speeds,
+        current?.providerId === engine.providerId && current.model === model.id && current.fastMode);
       const route: BotModelRoute = {
         harness: 'acp',
         providerId: engine.providerId,
         model: model.id,
         effort,
-        fastMode: false,
+        fastMode,
         ...(agentDeviceId ? { agentDeviceId } : {}),
       };
       const id = agentDeviceId
@@ -293,8 +296,8 @@ export function pluginEngineModelChoices(
         id,
         route,
         efforts,
-        supportsFastMode: false,
-        supportsUltrafastMode: false,
+        supportsFastMode: model.speeds?.includes('fast') === true,
+        supportsUltrafastMode: model.speeds?.includes('ultrafast') === true,
         engine: engine.name,
         ...(model.displayName && model.displayName !== model.id ? { displayName: model.displayName } : {}),
       };
@@ -673,7 +676,7 @@ export async function resolveTeammateModelSelections(
       : parseAppDefaultModelChoiceId(selection.id)!.agentDeviceId;
     const choice = catalogByLocation.get(targetLocation)?.find(item => item.id === selection.id);
     if (!choice || seen.has(selection.id)
-      || (selection.fastMode && (!choice.supportsFastMode || (selection.fastMode === 'ultrafast' && !choice.supportsUltrafastMode)))) {
+      || !choiceOffersFastMode(choice, selection.fastMode)) {
       return { ok: false, reason: 'unavailable', message: 'Model route or settings are unavailable' };
     }
     const effortError = savedModelChoiceEffortError(choice, selection.effort);
@@ -681,10 +684,16 @@ export async function resolveTeammateModelSelections(
     seen.add(selection.id);
     routes.push({ ...choice.route,
       ...(selection.effort !== undefined ? { effort: selection.effort } : {}),
-      ...(selection.fastMode !== undefined ? { fastMode: choice.route.harness === 'acp' ? false : selection.fastMode } : {}),
+      ...(selection.fastMode !== undefined ? { fastMode: selection.fastMode } : {}),
     });
   }
   return { ok: true, routes };
+}
+
+function choiceOffersFastMode(choice: AppDefaultModelChoice, fastMode: boolean | 'ultrafast' | undefined): boolean {
+  if (!fastMode) return true;
+  if (fastMode === true) return choice.supportsFastMode;
+  return choice.supportsUltrafastMode && (choice.supportsFastMode || choice.route.harness === 'acp');
 }
 
 export interface TaskModelSelection {
@@ -757,7 +766,6 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
       if (picked) return { ...picked, modelGroup: route.modelGroup };
     }
     if (route.harness === 'acp') {
-      if (route.fastMode) return null;
       if (!route.agentDeviceId && pluginEngineHostProviderIdFromProviderId(route.providerId)) {
         const local = await readLocal();
         assertOwner();
@@ -767,7 +775,7 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
           && item.route.model === route.model);
         if (!choice) return null;
         if (route.effort && (!isPluginEngineEffort(route.effort) || !choice.efforts.includes(route.effort))) return null;
-        return route;
+        return { ...route, fastMode: false };
       }
       const engines = route.agentDeviceId
         ? await readEngines(route.agentDeviceId)
@@ -779,7 +787,7 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
       const offered = engine.models.find(model => model.id === route.model);
       if (!offered && (route.model !== PLUGIN_ENGINE_DEFAULT_MODEL || engine.defaultModelAllowed === false)) return null;
       if (route.effort && (!isPluginEngineEffort(route.effort) || !offered?.efforts?.includes(route.effort))) return null;
-      return route;
+      return { ...route, fastMode: convergeFastMode(offered?.speeds, route.fastMode) };
     }
     if (route.agentDeviceId) {
       const { readRemoteProviderRoute } = await import('../remote-agent/controller/deviceCatalog.desktop.js');
@@ -851,12 +859,12 @@ export async function changeAppDefaultModel(
   if (!choice) throw new Error('该模型或思考档不可用，请重新查询已启用模型');
   const effortError = savedModelChoiceEffortError(choice, effort);
   if (effortError) throw new Error(effortError);
-  if (fastMode && (!choice.supportsFastMode || (fastMode === 'ultrafast' && !choice.supportsUltrafastMode)))
+  if (!choiceOffersFastMode(choice, fastMode))
     throw new Error('该模型不支持所选 Fast 档位，请重新查询');
   const route: CompanionModelRoute = {
     ...choice.route,
     ...(effort !== undefined ? { effort } : {}),
-    ...(fastMode !== undefined ? { fastMode: choice.route.harness === 'acp' ? false : fastMode } : {}),
+    ...(fastMode !== undefined ? { fastMode } : {}),
   };
   const targetOverlay: AppDefaultModelOverlay = {
     modelGroupId: route.modelGroup ?? null,
