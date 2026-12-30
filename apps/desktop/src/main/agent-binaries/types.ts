@@ -1,3 +1,4 @@
+import type { RunDownload } from './partial-download.js';
 import type { DownloadProgress } from '../../shared/downloadProgress.js';
 import type { Manifest } from '../manifestService.js';
 
@@ -39,6 +40,7 @@ export interface BinaryProvisioner {
     preserveExistingVersions?: boolean;
     verifyBinary?: (binaryPath: string, signal?: AbortSignal) => Promise<boolean>;
     signal?: AbortSignal;
+    download?: RunDownload;
   }): Promise<{ ready: boolean; binaryPath: string; error?: string }>;
 
   peekNeedsDownload(opts?: { checkForUpdates?: boolean }): Promise<boolean>;
@@ -57,6 +59,7 @@ export interface PrepareOpts {
   broadcastProgress?: boolean;
   broadcastFailure?: boolean;
   signal?: AbortSignal;
+  download?: RunDownload;
 }
 
 export interface PrepareResult {

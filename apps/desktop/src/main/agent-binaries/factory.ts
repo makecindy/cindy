@@ -19,9 +19,10 @@ import {
   prefetchBinaryDownload,
 } from './download-cache.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
-import { download, DownloadError, type DownloadErrorCode, type ProgressEvent } from '../downloader/index.js';
+import { DownloadError, type ProgressEvent } from '../downloader/index.js';
 import { createDownloadProgressReporter } from '../downloader/progressReporter.js';
-import { decideResumeOffset, deleteMeta, deletePart } from '../downloader/resume.js';
+import { decideResumeOffset } from '../downloader/resume.js';
+import { discardPartialDownload, downloadDiscardingRejected } from './partial-download.js';
 import {
   fetchManifest,
   getCachedManifest,
@@ -109,20 +110,11 @@ function cleanupOldVersions(installSubdir: string, keepVersion: string): void {
   } catch { }
 }
 
-const RESUMABLE_DOWNLOAD_ERRORS: ReadonlySet<DownloadErrorCode> = new Set([
-  'NETWORK',
-  'TIMEOUT',
-  'HTTP_5XX',
-  'ABORTED',
-]);
-
 function removePartialDownloads(installSubdir: string, archiveName: string, keepVersion?: string): void {
   const root = getInstallRoot(installSubdir);
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name === keepVersion) continue;
-    const archive = path.join(root, entry.name, archiveName);
-    deletePart(archive);
-    deleteMeta(archive);
+    discardPartialDownload(path.join(root, entry.name, archiveName));
   }
 }
 
@@ -403,7 +395,7 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
           },
         });
         if (!prepared) canResumeDownload = () => decideResumeOffset(downloadDest, url, asset.size, sha256) !== null;
-        if (!prepared) await download({
+        if (!prepared) await downloadDiscardingRejected({
           url,
           targetPath: downloadDest,
           sha256,
@@ -424,7 +416,7 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
           },
           onRetry: reporter.callbacks.onRetry,
           onVerifying: reporter.callbacks.onVerifying,
-        });
+        }, opts?.download);
 
         canResumeDownload = undefined;
 
@@ -473,10 +465,7 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
         return { ready: true, binaryPath: finalBinPath };
 
       } catch (err) {
-        const keepPartialDownload = err instanceof DownloadError
-          && RESUMABLE_DOWNLOAD_ERRORS.has(err.code)
-          && canResumeDownload?.() === true;
-        if (failedInstallDirectory && !keepPartialDownload) {
+        if (failedInstallDirectory && !canResumeDownload?.()) {
           try { fs.rmSync(failedInstallDirectory, { recursive: true, force: true }); } catch { }
         }
         const message = err instanceof Error ? err.message : String(err);

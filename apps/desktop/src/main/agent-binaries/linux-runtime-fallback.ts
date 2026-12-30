@@ -8,7 +8,8 @@ import { app } from 'electron';
 
 import claudeLatest from '../../../../../tools/claude/latest.json';
 import codexLatest from '../../../../../tools/codex/latest.json';
-import { download, type DownloadOptions } from '../downloader/index.js';
+import type { DownloadOptions } from '../downloader/index.js';
+import { downloadDiscardingRejected, type RunDownload } from './partial-download.js';
 
 export type FallbackDownloadCallbacks = Partial<
   Pick<DownloadOptions, 'onProgress' | 'onRetry' | 'onVerifying'>
@@ -442,19 +443,20 @@ export async function extractCodexBinaryFromTarGz(
 async function installClaudeFromOfficialAsset(
   signal?: AbortSignal,
   callbacks: FallbackDownloadCallbacks = {},
+  run?: RunDownload,
 ): Promise<string> {
   const version = CONFIG['claude-code'].version;
   const descriptor = pinnedOfficialAssetDescriptor('claude-code', version, claudeLatest);
   const binaryPath = privateBinaryPath(engineRoot(), 'claude-code');
   fs.mkdirSync(path.dirname(binaryPath), { recursive: true });
-  await download({
+  await downloadDiscardingRejected({
     url: descriptor.url,
     targetPath: binaryPath,
     sha256: descriptor.sha256,
     expectedSize: descriptor.size,
     signal,
     ...callbacks,
-  });
+  }, run);
   fs.chmodSync(binaryPath, 0o755);
   const versionOutput = await readExecutableVersion(binaryPath, signal);
   if (!versionOutput || !runtimeVersionMatchesPin('claude-code', versionOutput)) {
@@ -467,6 +469,7 @@ async function installClaudeFromOfficialAsset(
 async function installCodexFromOfficialAsset(
   signal?: AbortSignal,
   callbacks: FallbackDownloadCallbacks = {},
+  run?: RunDownload,
 ): Promise<string> {
   const version = CONFIG.codex.version;
   const descriptor = pinnedOfficialAssetDescriptor('codex', version, codexLatest);
@@ -475,14 +478,14 @@ async function installCodexFromOfficialAsset(
   const binaryPath = privateBinaryPath(engineRoot(), 'codex');
   fs.mkdirSync(root, { recursive: true });
   try {
-    await download({
+    await downloadDiscardingRejected({
       url: descriptor.url,
       targetPath: archivePath,
       sha256: descriptor.sha256,
       expectedSize: descriptor.size,
       signal,
       ...callbacks,
-    });
+    }, run);
     await extractCodexBinaryFromTarGz(archivePath, binaryPath);
   } finally {
     try { fs.rmSync(archivePath, { force: true }); } catch { }
@@ -510,7 +513,7 @@ export async function findUsableLinuxRuntimeFallbackBinary(
 
 export async function prepareLinuxRuntimeFallback(
   kind: LinuxRuntimeFallbackKind,
-  options: { signal?: AbortSignal } & FallbackDownloadCallbacks = {},
+  options: { signal?: AbortSignal; download?: RunDownload } & FallbackDownloadCallbacks = {},
 ): Promise<{
   ready: boolean;
   binaryPath: string;
@@ -543,7 +546,7 @@ export async function prepareLinuxRuntimeFallback(
     onVerifying: options.onVerifying,
   };
   const binaryPath = kind === 'codex'
-    ? await installCodexFromOfficialAsset(signal, callbacks)
-    : await installClaudeFromOfficialAsset(signal, callbacks);
+    ? await installCodexFromOfficialAsset(signal, callbacks, options.download)
+    : await installClaudeFromOfficialAsset(signal, callbacks, options.download);
   return { ready: true, binaryPath, installed: true, source: 'installed' };
 }

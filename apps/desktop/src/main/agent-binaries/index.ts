@@ -39,7 +39,9 @@ import {
   type Manifest,
 } from '../manifestService.js';
 import { ProgressNormalizer } from '../updateProgressNormalizer.js';
+import { createDownloader } from '../downloader/index.js';
 import { createDownloadProgressReporter } from '../downloader/progressReporter.js';
+import type { RunDownload } from './partial-download.js';
 import { createLogger } from '../logger.js';
 import { consumeStartupBinaryUpdateMarker, type StartupBinaryUpdateScope } from './startup-update.js';
 import { clearPreparedBinaryDownloads, hasPreparedBinaryDownload } from './download-cache.js';
@@ -290,21 +292,33 @@ export function isManagedCliDisabled(kind: AgentBinaryKind): boolean {
 export function setManagedCliDisabled(kind: ManagedCliKind, disabled: boolean): void {
   const userDataDir = app.getPath('userData');
   const next = new Set(readStoredDisabledEngines());
+  if (next.has(kind) !== disabled) {
+    if (disabled) next.add(kind);
+    else next.delete(kind);
+    const persisted = writeDisabledEnginesFile(userDataDir, next);
+    cachedDisabledEngines = { userDataDir, kinds: new Set(persisted) };
+  }
   if (disabled) {
-    next.add(kind);
     lastReadyPath.delete(kind);
     hotUpdatedKinds.delete(kind);
-  } else {
-    next.delete(kind);
   }
-  const persisted = writeDisabledEnginesFile(userDataDir, next);
-  cachedDisabledEngines = { userDataDir, kinds: new Set(persisted) };
 }
 
 const activeManagedCliOps = new Map<
   ManagedCliKind,
   Set<{ controller: AbortController; promise: Promise<unknown> }>
 >();
+const managedCliInstalls = new Set<ManagedCliKind>();
+const managedCliInstallDownloads = new Map<ManagedCliKind, RunDownload>();
+
+function managedCliInstallDownload(kind: ManagedCliKind): RunDownload {
+  let run = managedCliInstallDownloads.get(kind);
+  if (!run) {
+    run = createDownloader();
+    managedCliInstallDownloads.set(kind, run);
+  }
+  return run;
+}
 
 function trackManagedCliOp<T>(
   kind: ManagedCliKind,
@@ -416,25 +430,29 @@ export async function installManagedCli(
   if (isManagedCliEnvDisabled(kind)) {
     return { ready: false, error: 'engine_disabled_by_env', downloaded: false };
   }
+  if (managedCliInstalls.has(kind)) return { ready: false, error: 'install_busy', downloaded: false };
   const wasDisabled = readStoredDisabledEngines().has(kind);
   setManagedCliDisabled(kind, false);
-  let result: PrepareResult;
+  managedCliInstalls.add(kind);
+  const earlier = [...(activeManagedCliOps.get(kind) ?? [])];
+  let ready = false;
   try {
-    result = await prepare(kind, {
-      signal,
-      broadcastProgress: false,
-      broadcastFailure: false,
+    const result = await trackManagedCliOp(kind, signal, async (installSignal) => {
+      for (const entry of earlier) entry.controller.abort(new Error('Managed CLI reinstall started'));
+      await Promise.allSettled(earlier.map((entry) => entry.promise));
+      return prepareInternal(kind, {
+        signal: installSignal,
+        broadcastProgress: false,
+        broadcastFailure: false,
+        download: managedCliInstallDownload(kind),
+      }, signal);
     });
-  } catch (error) {
-    if (wasDisabled) {
-      setManagedCliDisabled(kind, true);
-    }
-    throw error;
+    ready = result.ready;
+    return result;
+  } finally {
+    managedCliInstalls.delete(kind);
+    if (!ready && wasDisabled) setManagedCliDisabled(kind, true);
   }
-  if (!result.ready && wasDisabled) {
-    setManagedCliDisabled(kind, true);
-  }
-  return result;
 }
 
 export function resolveCodexCatalogBinary() {
@@ -705,6 +723,7 @@ export async function prepare(
   if (!isManagedCliKind(kind)) {
     return prepareInternal(kind, opts);
   }
+  if (managedCliInstalls.has(kind)) return { ready: false, error: 'install_busy', downloaded: false };
   return trackManagedCliOp(kind, opts.signal, (signal) => {
     if (isManagedCliDisabled(kind) || signal.aborted) {
       lastReadyPath.delete(kind);
@@ -870,6 +889,7 @@ async function prepareInternal(
         : null;
       const fallback = await prepareLinuxRuntimeFallback(kind, {
         signal: opts.signal,
+        download: opts.download,
         ...(reporter?.callbacks ?? {}),
       });
       if (fallback.ready) {
@@ -923,7 +943,7 @@ async function prepareViaCdn(
   const base = getBase(kind);
 
   if (!broadcastProgress) {
-    const result = await base.prepare({ signal: opts.signal, checkForUpdates: opts.checkForUpdates, allowDownload: opts.allowDownload });
+    const result = await base.prepare({ signal: opts.signal, checkForUpdates: opts.checkForUpdates, allowDownload: opts.allowDownload, download: opts.download });
     if (result.ready) {
       return rememberReadyPath(kind, result.binaryPath);
     }
@@ -978,6 +998,7 @@ async function prepareViaCdn(
       signal: effectiveSignal,
       checkForUpdates: opts.checkForUpdates,
       allowDownload: opts.allowDownload,
+      download: opts.download,
       onProgress: (p: VendorRuntimeState) => {
         if (p.status === 'downloading') {
           didDownload = true;

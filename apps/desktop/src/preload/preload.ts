@@ -5045,7 +5045,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('engine-root:source', kind, action),
     managedCli: (
       kind: 'claude-code' | 'codex',
-      action: 'get' | 'uninstall' | 'install',
+      action: 'get' | 'uninstall' | 'install' | 'cleanup',
     ): Promise<{
       disabled: boolean;
       lockedByEnv: boolean;

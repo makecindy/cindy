@@ -363,6 +363,43 @@ describe('packaged Linux agent binary prepare', () => {
     expect(findCachedLinuxRuntimeFallbackBinary).not.toHaveBeenCalled();
   });
 
+  it('runs a settings reinstall through one fallback download on its own queue', async () => {
+    const finish = Promise.withResolvers<void>();
+    prepareLinuxRuntimeFallback.mockImplementationOnce(async () => {
+      await finish.promise;
+      return { ready: true, binaryPath: '/tmp/xdt-userdata/agent-runtime/claude-code/bin/claude', installed: true, source: 'installed' };
+    });
+    const install = binaries.installManagedCli('claude-code');
+    await vi.waitFor(() => expect(prepareLinuxRuntimeFallback).toHaveBeenCalledOnce());
+
+    await expect(binaries.prepare('claude-code')).resolves.toMatchObject({ ready: false, error: 'install_busy' });
+    finish.resolve();
+    await expect(install).resolves.toMatchObject({ ready: true });
+
+    expect(prepareLinuxRuntimeFallback).toHaveBeenCalledOnce();
+    const { download } = await import('../downloader/index');
+    const reinstallDownload = prepareLinuxRuntimeFallback.mock.calls[0]![1].download;
+    expect(reinstallDownload).toBeTypeOf('function');
+    expect(reinstallDownload).not.toBe(download);
+    expect(cdndProvisioner.prepare).toHaveBeenCalledWith(expect.objectContaining({ download: reinstallDownload }));
+  });
+
+  it('waits for an earlier background fallback to stop before reinstalling', async () => {
+    const events: string[] = [];
+    prepareLinuxRuntimeFallback.mockImplementationOnce((_kind, { signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => { events.push('background stopped'); reject(new Error('cancelled')); }, { once: true });
+    })).mockImplementationOnce(async () => {
+      events.push('reinstall started');
+      return { ready: true, binaryPath: '/tmp/xdt-userdata/agent-runtime/claude-code/bin/claude', installed: true, source: 'installed' };
+    });
+    const background = binaries.prepare('claude-code', { broadcastProgress: false });
+    await vi.waitFor(() => expect(prepareLinuxRuntimeFallback).toHaveBeenCalledOnce());
+
+    await expect(binaries.installManagedCli('claude-code')).resolves.toMatchObject({ ready: true });
+    await expect(background).resolves.toMatchObject({ ready: false });
+    expect(events).toEqual(['background stopped', 'reinstall started']);
+  });
+
   it('gives the CDN leg its own signal and preserves the original one for the fallback', async () => {
     const controller = new AbortController();
     cdndProvisioner.prepare.mockReset().mockRejectedValue(new Error('cdn leg timed out'));

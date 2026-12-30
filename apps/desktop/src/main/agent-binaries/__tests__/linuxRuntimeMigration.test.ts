@@ -154,4 +154,24 @@ describe('legacy managed binary migration', () => {
     expect(result.binaryPath).toBe(fallback.privateBinaryPath(tempDir, 'claude-code'));
     expect(downloadMock).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    ['claude-code', 'HTTP_5XX', false],
+    ['codex', 'HTTP_4XX', false],
+    ['claude-code', 'NETWORK', true],
+    ['codex', 'ABORTED', true],
+  ] as const)('after a failed %s download with %s, keeps the partial file: %s', async (kind, code, kept) => {
+    const { DownloadError } = await import('../../downloader/types');
+    const run = vi.fn(async ({ targetPath }: { targetPath: string }) => {
+      fs.writeFileSync(`${targetPath}.part`, 'partial');
+      fs.writeFileSync(`${targetPath}.meta.json`, '{}');
+      throw new DownloadError(code, 'failed');
+    });
+
+    await expect(fallback.prepareLinuxRuntimeFallback(kind, { download: run })).rejects.toThrow('failed');
+
+    expect(downloadMock).not.toHaveBeenCalled();
+    const target = run.mock.calls[0]![0].targetPath;
+    expect([fs.existsSync(`${target}.part`), fs.existsSync(`${target}.meta.json`)]).toEqual([kept, kept]);
+  });
 });

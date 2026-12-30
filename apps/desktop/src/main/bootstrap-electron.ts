@@ -375,7 +375,6 @@ import {
   readUpdateRelaunchScheduleBusy,
 } from './updateRelaunchSafety';
 import {
-  abortManagedCliOperations,
   cleanupObsoleteVersions as cleanupObsoleteAgentBinaryVersions,
   hasResidualManagedCliFiles,
   installManagedCli,
@@ -9158,11 +9157,11 @@ const registerIpcHandlers = () => {
     }
     const managedCliOperations = createManagedCliOperations({
       isEnvDisabled: isManagedCliEnvDisabled,
+      isDisabled: isManagedCliDisabled,
       setDisabled: setManagedCliDisabled,
       hasResidualFiles: hasResidualManagedCliFiles,
       install: installManagedCli,
       uninstall: uninstallManagedCli,
-      abortInstalls: abortManagedCliOperations,
       abortBackgroundUpdate: abortBinaryBackgroundUpdate,
       stopRuntime: stopLocalManagedCliRuntime,
       clearVersionCache: clearBinaryVersionCache,
@@ -9173,7 +9172,7 @@ const registerIpcHandlers = () => {
     });
     ipcMain.handle('engine-root:managed-cli', async (event, kind: unknown, action: unknown) => {
       assertTrustedAppRendererEvent(event);
-      if (!isManagedCliKind(kind) || (action !== 'get' && action !== 'uninstall' && action !== 'install')) {
+      if (!isManagedCliKind(kind) || (action !== 'get' && action !== 'uninstall' && action !== 'install' && action !== 'cleanup')) {
         throwIpcError('INVALID_PARAMS', 'kind and action required');
       }
       if (action === 'get') {

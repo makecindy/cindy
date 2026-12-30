@@ -252,6 +252,98 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
     expect(toast.success).toHaveBeenCalledTimes(1);
   });
 
+  it('offers to clean up what a failed reinstall left behind without reopening the page', async () => {
+    disabledByKind.codex = true;
+    let residual = false;
+    const respond = managedCli.getMockImplementation()!;
+    managedCli.mockImplementation(async (kind: ManagedKind, action: string) => {
+      if (action === 'install') {
+        residual = true;
+        throw new Error('managed cli install failed');
+      }
+      return { ...(await respond(kind, action)), hasResidualFiles: residual };
+    });
+    renderAbout();
+    await openHarnessMenu('Codex');
+    expect(screen.queryByRole('menuitem', { name: 'settings.about.harnessCleanupResidualButton' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessInstallButton Codex' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('settings.about.harnessInstallFailed Codex'));
+    await waitFor(() => expect(screen.queryByText('settings.about.harnessInstalling')).toBeNull());
+
+    await openHarnessMenu('Codex');
+    expect(screen.getByRole('menuitem', { name: 'settings.about.harnessCleanupResidualButton' })).toBeTruthy();
+  });
+
+  it('drops the cleanup entry and stays uninstalled when another window is already reinstalling', async () => {
+    disabledByKind.codex = true;
+    let reinstalling = false;
+    const respond = managedCli.getMockImplementation()!;
+    managedCli.mockImplementation(async (kind: ManagedKind, action: string) => {
+      if (action === 'cleanup') throw new Error('[PRECONDITION_FAILED] managed cli operation already in progress');
+      return { ...(await respond(kind, action)), hasResidualFiles: !reinstalling };
+    });
+    renderAbout();
+    await openHarnessMenu('Codex');
+    reinstalling = true;
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.about.harnessCleanupResidualButton' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('settings.about.harnessUninstallFailed Codex'));
+    await waitFor(() => expect(screen.queryByText('settings.about.harnessUninstalling')).toBeNull());
+
+    expect(managedCli).not.toHaveBeenCalledWith('codex', 'uninstall');
+    await openHarnessMenu('Codex');
+    expect(screen.queryByRole('menuitem', { name: 'settings.about.harnessCleanupResidualButton' })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'settings.about.harnessInstallButton Codex' })).toBeTruthy();
+  });
+
+  it.each(['before', 'after'] as const)('still reports the install that finishes %s an uninstall fails', async (order) => {
+    disabledByKind.codex = true;
+    let finishInstall!: () => void;
+    let failUninstall!: () => void;
+    const respond = managedCli.getMockImplementation()!;
+    managedCli.mockImplementation((kind: ManagedKind, action: string) => {
+      if (action === 'install') return new Promise((resolve) => { finishInstall = () => resolve(respond(kind, action)); });
+      if (action === 'uninstall') return new Promise((_resolve, reject) => { failUninstall = () => reject(new Error('state could not be saved')); });
+      return respond(kind, action);
+    });
+    renderAbout();
+    await openHarnessMenu('Codex');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessInstallButton Codex' }));
+    await screen.findByText('settings.about.harnessInstalling');
+    await openHarnessMenu('Codex');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessUninstallButton Codex' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.about.harnessUninstallConfirm Codex' }));
+    await waitFor(() => expect(managedCli).toHaveBeenCalledWith('codex', 'uninstall'));
+
+    if (order === 'before') {
+      await act(async () => { finishInstall(); });
+      await act(async () => { failUninstall(); });
+    } else {
+      await act(async () => { failUninstall(); });
+      expect(screen.getByText('settings.about.harnessInstalling')).toBeTruthy();
+      await act(async () => { finishInstall(); });
+    }
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('settings.about.harnessInstalledToast Codex'));
+    expect(toast.error).toHaveBeenCalledWith('settings.about.harnessUninstallFailed Codex');
+    await waitFor(() => expect(screen.queryByText('settings.about.harnessInstalling')).toBeNull());
+  });
+
+  it('asks before cleaning up an engine that is only disabled by the environment', async () => {
+    disabledByKind.codex = true;
+    lockedByEnvByKind.codex = true;
+    const respond = managedCli.getMockImplementation()!;
+    managedCli.mockImplementation(async (kind: ManagedKind, action: string) => ({
+      ...(await respond(kind, action)), hasResidualFiles: true,
+    }));
+    renderAbout();
+    await openHarnessMenu('Codex');
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.about.harnessCleanupResidualButton' }));
+
+    expect(await screen.findByRole('button', { name: 'settings.about.harnessUninstallConfirm Codex' })).toBeTruthy();
+    expect(managedCli).not.toHaveBeenCalledWith('codex', 'uninstall');
+    expect(managedCli).not.toHaveBeenCalledWith('codex', 'cleanup');
+  });
+
   it('disables choose on mount when Codex is already uninstalled', async () => {
     disabledByKind.codex = true;
     localSourceByKind.codex = { path: '', invalid: false };

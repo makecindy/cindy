@@ -365,6 +365,7 @@ function AgentVersionRow({
   const [hasResidualFiles, setHasResidualFiles] = useState(false);
   const preparingRef = useRef(false);
   const latestManagedActionRef = useRef<symbol | null>(null);
+  const installRequestRef = useRef<Promise<unknown> | null>(null);
   const prevExternalRefreshTick = useRef(externalRefresh?.tick ?? 0);
   const wasDisabledRef = useRef(false);
   const active = useRef(true);
@@ -526,12 +527,49 @@ function AgentVersionRow({
     return () => latestManagedActionRef.current === token;
   };
 
-  const runManagedCliUninstall = async () => {
-    if (!managedCliApi || kind === 'pi' || !canUninstall) return;
-    beginManagedAction('uninstalling');
+  const endManagedAction = (isLatestAction: () => boolean) => {
+    if (kind === 'pi' || !isLatestAction()) return;
+    onManagedCliAction?.(kind, false);
+    if (active.current) setManagingAction(null);
+  };
+
+  const refreshResidualFiles = async (isLatestAction: () => boolean) => {
+    if (!managedCliApi || kind === 'pi') return;
+    const current = await managedCliApi(kind, 'get').catch(() => null);
+    if (!current || !active.current || !isLatestAction()) return;
+    setLockedByEnv(current.lockedByEnv);
+    setHasResidualFiles(Boolean(current.hasResidualFiles));
+  };
+
+  const followInstall = async (request: Promise<unknown>) => {
+    if (kind === 'pi') return;
+    const isLatestAction = beginManagedAction('installing');
     onManagedCliAction?.(kind, true);
     try {
-      const result = await managedCliApi(kind, 'uninstall');
+      await request;
+      if (!active.current || !isLatestAction()) return;
+      setLockedByEnv(false);
+      setHasResidualFiles(false);
+      onManagedCliStatusChange?.(kind, { disabled: false, lockedByEnv: false }, true);
+      await onRefresh(true);
+      if (active.current && isLatestAction()) toast.success(t('settings.about.harnessInstalledToast', { name }));
+    } catch {
+      if (!active.current || !isLatestAction()) return;
+      toast.error(t('settings.about.harnessInstallFailed', { name }));
+      await refreshResidualFiles(isLatestAction);
+    } finally {
+      if (isLatestAction()) installRequestRef.current = null;
+      endManagedAction(isLatestAction);
+    }
+  };
+
+  const runManagedCliUninstall = async (action: 'uninstall' | 'cleanup') => {
+    if (!managedCliApi || kind === 'pi' || !canUninstall) return;
+    const isLatestAction = beginManagedAction('uninstalling');
+    onManagedCliAction?.(kind, true);
+    try {
+      const result = await managedCliApi(kind, action);
+      installRequestRef.current = null;
       if (!active.current) return;
       setLockedByEnv(result.lockedByEnv);
       setHasResidualFiles(Boolean(result.hasResidualFiles ?? result.cleanupIncomplete));
@@ -545,9 +583,10 @@ function AgentVersionRow({
       }
     } catch {
       if (active.current) toast.error(t('settings.about.harnessUninstallFailed', { name }));
+      if (installRequestRef.current) void followInstall(installRequestRef.current);
+      else await refreshResidualFiles(isLatestAction);
     } finally {
-      onManagedCliAction?.(kind, false);
-      if (active.current) setManagingAction(null);
+      endManagedAction(isLatestAction);
     }
   };
 
@@ -561,29 +600,14 @@ function AgentVersionRow({
       confirmVariant: 'destructive',
     });
     if (!confirmed || !active.current) return;
-    await runManagedCliUninstall();
+    await runManagedCliUninstall('uninstall');
   };
 
   const handleInstall = async () => {
     if (!managedCliApi || kind === 'pi' || busy || lockedByEnv) return;
-    const isLatestAction = beginManagedAction('installing');
-    onManagedCliAction?.(kind, true);
-    try {
-      await managedCliApi(kind, 'install');
-      if (!active.current || !isLatestAction()) return;
-      setLockedByEnv(false);
-      setHasResidualFiles(false);
-      onManagedCliStatusChange?.(kind, { disabled: false, lockedByEnv: false }, true);
-      await onRefresh(true);
-      if (active.current && isLatestAction()) toast.success(t('settings.about.harnessInstalledToast', { name }));
-    } catch {
-      if (active.current && isLatestAction()) toast.error(t('settings.about.harnessInstallFailed', { name }));
-    } finally {
-      if (isLatestAction()) {
-        onManagedCliAction?.(kind, false);
-        if (active.current) setManagingAction(null);
-      }
-    }
+    const request = managedCliApi(kind, 'install');
+    installRequestRef.current = request;
+    await followInstall(request);
   };
 
   return (
@@ -612,7 +636,7 @@ function AgentVersionRow({
                 variant="danger"
                 className={HARNESS_MENU_ITEM_CLASS}
                 disabled={!canUninstall}
-                onSelect={() => void (installing ? handleUninstall() : runManagedCliUninstall())}
+                onSelect={() => void (installing || lockedByEnv ? handleUninstall() : runManagedCliUninstall('cleanup'))}
               >
                 {managingAction === 'uninstalling'
                   ? t('settings.about.harnessUninstalling')

@@ -52,6 +52,7 @@ import { abortBinaryBackgroundUpdate, startBinaryBackgroundUpdates, stopBinaryBa
 import { selectInitialEngineRoot } from '../managed-root.js';
 import { createManagedCliOperations, type ManagedCliOperationPorts } from '../managedCliOperationsCore.js';
 import { configureDefaultDownloadRequest } from '../../downloader/transport.js';
+import { download } from '../../downloader/index.js';
 
 const originalPlatform = process.platform;
 const kind = 'claude-code';
@@ -70,14 +71,14 @@ function installRootEntries(): string[] {
 }
 
 function serve(
-  send: (controller: ReadableStreamDefaultController<Uint8Array>, bytes: Buffer, attempt: number) => void,
-  { etag = (): string => '"v1"', honorRange = true, rejectRange = false } = {},
+  send: (controller: ReadableStreamDefaultController<Uint8Array>, bytes: Buffer, attempt: number) => void | Promise<void>,
+  { etag = (): string => '"v1"', honorRange = true, rejectRange = 0 } = {},
 ): Array<string | null> {
   const ranges: Array<string | null> = [];
   configureDefaultDownloadRequest(async (_url, init) => {
     const range = new Headers(init.headers).get('range');
     ranges.push(range);
-    if (range && rejectRange) return { response: new Response(null, { status: 403 }) };
+    if (range && rejectRange) return { response: new Response(null, { status: rejectRange }) };
     const attempt = ranges.length;
     const start = range && honorRange ? Number(/bytes=(\d+)-/.exec(range)![1]) : 0;
     const bytes = state.archive.subarray(start);
@@ -87,7 +88,7 @@ function serve(
           try { controller.error(new Error('aborted')); } catch { return; }
         }, { once: true });
       },
-      pull(controller) { send(controller, bytes, attempt); },
+      pull(controller) { return send(controller, bytes, attempt); },
     }, { highWaterMark: 0 });
     return { response: new Response(body, {
       status: start ? 206 : 200,
@@ -119,14 +120,31 @@ function stallAfterHalf(onStall: () => void) {
   };
 }
 
+async function settleWithTimers(work: Promise<unknown>): Promise<void> {
+  let settled = false;
+  void work.finally(() => { settled = true; });
+  while (!settled) {
+    await new Promise((resolve) => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(5_000);
+  }
+}
+
+async function announceBackgroundUpdate(): Promise<void> {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startBinaryBackgroundUpdates();
+  state.announceManifest!({ app: { version: '2.0.0' } });
+  await vi.advanceTimersByTimeAsync(10_001);
+  vi.useRealTimers();
+}
+
 function createOperations(overrides: Partial<ManagedCliOperationPorts> = {}) {
   return createManagedCliOperations({
     isEnvDisabled: binaries.isManagedCliEnvDisabled,
+    isDisabled: binaries.isManagedCliDisabled,
     setDisabled: binaries.setManagedCliDisabled,
     hasResidualFiles: binaries.hasResidualManagedCliFiles,
     install: binaries.installManagedCli,
     uninstall: binaries.uninstallManagedCli,
-    abortInstalls: binaries.abortManagedCliOperations,
     abortBackgroundUpdate: abortBinaryBackgroundUpdate,
     stopRuntime: async () => undefined,
     clearVersionCache: () => undefined,
@@ -144,8 +162,9 @@ describe('reinstalling a managed CLI over a slow connection', () => {
     selectInitialEngineRoot('');
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     stopBinaryBackgroundUpdates();
+    await binaries.abortManagedCliOperations(kind);
     vi.useRealTimers();
     vi.restoreAllMocks();
     Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
@@ -219,14 +238,19 @@ describe('reinstalling a managed CLI over a slow connection', () => {
     expect(ranges[2]).toBeNull();
   });
 
-  it('downloads from the beginning after the server refuses to continue a partial download', async () => {
+  it.each([[403, 'HTTP_4XX'], [502, 'HTTP_5XX']])('downloads from the beginning after the server keeps answering %i to a resumed download', async (status, error) => {
     const interruption = new AbortController();
-    const ranges = serve(stallAfterHalf(() => interruption.abort()), { rejectRange: true });
+    const ranges = serve(stallAfterHalf(() => interruption.abort()), { rejectRange: status });
     await binaries.installManagedCli(kind, interruption.signal);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const refused = binaries.installManagedCli(kind);
+    await settleWithTimers(refused);
+    vi.useRealTimers();
 
-    expect(await binaries.installManagedCli(kind)).toMatchObject({ ready: false, error: 'HTTP_4XX' });
+    expect(await refused).toMatchObject({ ready: false, error });
+    expect(ranges.at(-1)).toMatch(/^bytes=/);
     expect((await binaries.installManagedCli(kind)).ready).toBe(true);
-    expect(ranges).toEqual([null, expect.stringMatching(/^bytes=/), null]);
+    expect(ranges.at(-1)).toBeNull();
   });
 
   it('removes everything when the downloaded archive cannot be extracted', async () => {
@@ -267,22 +291,116 @@ describe('reinstalling a managed CLI over a slow connection', () => {
     expect(fs.existsSync(path.join(state.userData, kind))).toBe(false);
   });
 
-  it('stops the install at once even when a background update is waiting for the same download', async () => {
-    binaries.setManagedCliDisabled('codex', true);
-    const operations = createOperations();
+  it('lets another download finish while a reinstall is still downloading', async () => {
     let stalled!: () => void;
     const stall = new Promise<void>((resolve) => { stalled = resolve; });
     serve(stallAfterHalf(() => stalled()));
-    const installFailure = expect(operations.run(kind, 'install')).rejects.toThrow('managed cli install failed');
+    const install = binaries.installManagedCli(kind);
     await stall;
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    startBinaryBackgroundUpdates();
-    state.announceManifest!({ app: { version: '2.0.0' } });
-    await vi.advanceTimersByTimeAsync(10_001);
-    vi.useRealTimers();
 
-    await expect(operations.run(kind, 'uninstall')).resolves.toMatchObject({ disabled: true, hasResidualFiles: false });
-    await installFailure;
+    const target = path.join(state.userData, 'app-update');
+    await expect(download({ url: 'https://cdn.test/app', targetPath: target, sha256: state.sha256 })).resolves.toBeTruthy();
+    expect(fs.existsSync(target)).toBe(true);
+
+    await binaries.abortManagedCliOperations(kind);
+    expect((await install).ready).toBe(false);
+  });
+
+  it('keeps background updates away from an engine that is being reinstalled', async () => {
+    let stalled!: () => void;
+    const stall = new Promise<void>((resolve) => { stalled = resolve; });
+    const ranges = serve(stallAfterHalf(() => stalled()));
+    const install = binaries.installManagedCli(kind);
+    await stall;
+    await expect(binaries.prepare(kind)).resolves.toMatchObject({ ready: false, error: 'install_busy' });
+    await announceBackgroundUpdate();
+    await abortBinaryBackgroundUpdate(kind);
+    expect(ranges).toHaveLength(1);
+
+    await binaries.abortManagedCliOperations(kind);
+    expect((await install).ready).toBe(false);
+  });
+
+  it('takes over from a background download that started before the reinstall', async () => {
+    let stalled!: () => void;
+    const stall = new Promise<void>((resolve) => { stalled = resolve; });
+    const ranges = serve(stallAfterHalf(() => stalled()));
+    const background = binaries.prepare(kind, { broadcastProgress: false });
+    await stall;
+
+    expect((await binaries.installManagedCli(kind)).ready).toBe(true);
+    expect((await background).ready).toBe(false);
+    expect(ranges).toEqual([null, expect.stringMatching(/^bytes=/)]);
+  });
+
+  it('refuses to clean up leftovers while the engine is being reinstalled or is already back', async () => {
+    const operations = createOperations();
+    let release!: () => void;
+    let stalled!: () => void;
+    const stall = new Promise<void>((resolve) => { stalled = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let sent = 0;
+    serve((controller, bytes) => {
+      if (sent++ === 0) { controller.enqueue(new Uint8Array(bytes.subarray(0, 1024))); return undefined; }
+      stalled();
+      return released.then(() => { controller.enqueue(new Uint8Array(bytes.subarray(1024))); controller.close(); });
+    });
+    binaries.setManagedCliDisabled(kind, true);
+    const install = operations.run(kind, 'install');
+    await stall;
+
+    await expect(operations.run(kind, 'cleanup')).rejects.toThrow('PRECONDITION_FAILED');
+    release();
+    await expect(install).resolves.toMatchObject({ disabled: false });
+    await expect(operations.run(kind, 'cleanup')).rejects.toThrow('PRECONDITION_FAILED');
+    expect(binaries.getReadyBinaryPath(kind)).toBeTruthy();
+  });
+
+  it('cleans up what an unfinished reinstall left behind', async () => {
+    const operations = createOperations();
+    binaries.setManagedCliDisabled(kind, true);
+    const interruption = new AbortController();
+    serve(stallAfterHalf(() => interruption.abort()));
+    await binaries.installManagedCli(kind, interruption.signal);
+    expect(binaries.hasResidualManagedCliFiles(kind)).toBe(true);
+
+    await expect(operations.run(kind, 'cleanup')).resolves.toMatchObject({ disabled: true, hasResidualFiles: false });
+  });
+
+  it('leaves the running install untouched when an uninstall cannot save its state', async () => {
+    let failWrites = false;
+    const operations = createOperations({
+      setDisabled: (target, disabled) => {
+        if (failWrites) throw Object.assign(new Error('ENOSPC: /private/path'), { code: 'ENOSPC' });
+        binaries.setManagedCliDisabled(target, disabled);
+      },
+    });
+    let release!: () => void;
+    let stalled!: () => void;
+    const stall = new Promise<void>((resolve) => { stalled = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    serve((controller, bytes) => {
+      stalled();
+      return released.then(() => { controller.enqueue(new Uint8Array(bytes)); controller.close(); });
+    });
+    const install = operations.run(kind, 'install');
+    await stall;
+    failWrites = true;
+
+    await expect(operations.run(kind, 'uninstall')).rejects.toThrow('managed cli state could not be saved');
+    await expect(operations.run(kind, 'install')).rejects.toThrow('already in progress');
+    release();
+    await expect(install).resolves.toMatchObject({ disabled: false });
+    expect(binaries.getReadyBinaryPath(kind)).toBeTruthy();
+  });
+
+  it('still knows the installed engine when saving the disabled state fails', async () => {
+    serve((controller, bytes) => { controller.enqueue(new Uint8Array(bytes)); controller.close(); });
+    await binaries.installManagedCli(kind);
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('EACCES'); });
+    expect(() => binaries.setManagedCliDisabled(kind, true)).toThrow('EACCES');
+    rename.mockRestore();
+    expect(binaries.getReadyBinaryPath(kind)).toBeTruthy();
   });
 
   it('does not report an install as successful once an uninstall has replaced it', async () => {

@@ -211,8 +211,8 @@ describe('AboutSection agent binary versions', () => {
 
   it('offers retry cleanup in disabled state when residual files remain', async () => {
     let hasResidualFiles = true;
-    const managedCli = vi.fn(async (kind: 'claude-code' | 'codex', action: 'get' | 'uninstall' | 'install') => {
-      if (kind === 'claude-code' && action === 'uninstall') {
+    const managedCli = vi.fn(async (kind: 'claude-code' | 'codex', action: 'get' | 'uninstall' | 'install' | 'cleanup') => {
+      if (kind === 'claude-code' && action === 'cleanup') {
         hasResidualFiles = false;
       }
       return {
@@ -244,7 +244,7 @@ describe('AboutSection agent binary versions', () => {
     await openMenu('Claude Code');
     fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.about.harnessCleanupResidualButton' }));
 
-    await waitFor(() => expect(managedCli).toHaveBeenCalledWith('claude-code', 'uninstall'));
+    await waitFor(() => expect(managedCli).toHaveBeenCalledWith('claude-code', 'cleanup'));
     await openMenu('Claude Code');
     expect(screen.queryByRole('menuitem', { name: 'settings.about.harnessCleanupResidualButton' })).toBeNull();
   });
