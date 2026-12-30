@@ -182,6 +182,82 @@ it.each([
   if (missing) expect(mocks.mkdirP).toHaveBeenCalledWith(expectedPath);
 });
 
+describe('device project paths ending in a space', () => {
+  async function openDevice(initialMode: 'existing' | 'browse') {
+    mocks.devices = [{ deviceId: 'B', name: 'Worker' }];
+    vi.stubGlobal('electronAPI', { remoteSsh: { list: async () => ({ hosts: [] }) }, deviceLink: { invoke: async () => [] } });
+    if (initialMode === 'browse') mocks.listDir.mockResolvedValueOnce({ resolvedPath: '/srv', parent: '/', entries: [
+      { name: 'project', kind: 'dir', childPath: '/srv/project' },
+      { name: 'project ', kind: 'dir', childPath: '/srv/project ' },
+    ] });
+    mocks.statPath.mockImplementation(async (path: string) => ({ kind: 'dir', resolvedPath: path }));
+    const onProjectAdded = vi.fn();
+    render(<AddRemoteProjectDialog open initialDeviceId="B" fixedDeviceId="B" initialMode={initialMode}
+      existingDeviceProjects={{ deviceId: 'B', loading: false, failed: false, onRetry: vi.fn(), rows: [
+        { path: '/srv/project', name: 'project' }, { path: '/srv/project ', name: 'project ' },
+      ] }} onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
+    await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('device:B'));
+    const rows = await screen.findAllByRole('button', { name: /^project/ });
+    const row = rows.find(candidate => initialMode === 'existing'
+      ? candidate.title === '/srv/project ' : candidate.textContent === 'project ');
+    if (!row) throw new Error('The directory ending in a space was not listed');
+    return { row, onProjectAdded };
+  }
+
+  const add = () => fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }));
+  const added = (path: string) => ({ kind: 'device-link', deviceId: 'B', deviceName: 'Worker', path });
+
+  it.each([
+    { mode: 'existing', action: 'select and add' },
+    { mode: 'existing', action: 'double-click' },
+    { mode: 'browse', action: 'select and add' },
+    { mode: 'browse', action: 'open and add' },
+    { mode: 'browse', action: 'select, refresh and add' },
+  ] as const)('keeps the picked path in $mode via $action', async ({ mode, action }) => {
+    const { row, onProjectAdded } = await openDevice(mode);
+    if (action === 'double-click') fireEvent.doubleClick(row);
+    else {
+      if (action !== 'select and add') {
+        mocks.listDir.mockResolvedValueOnce({ resolvedPath: '/srv/project ', parent: '/srv', entries: [] });
+      }
+      if (action === 'open and add') await act(async () => { fireEvent.doubleClick(row); });
+      else fireEvent.click(row);
+      if (action === 'select, refresh and add') {
+        await act(async () => { fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' }); });
+      }
+      if (action !== 'select and add') expect(mocks.listDir).toHaveBeenLastCalledWith('/srv/project ');
+      add();
+    }
+    await waitFor(() => expect(onProjectAdded).toHaveBeenCalledExactlyOnceWith(added('/srv/project ')));
+    expect(mocks.statPath.mock.calls).toEqual([['/srv/project ']]);
+  });
+
+  it.each([false, true])('trims a typed path before using it (Enter first=%s)', async refresh => {
+    const { row, onProjectAdded } = await openDevice('browse');
+    fireEvent.click(row);
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '  /srv/project  ' } });
+    if (refresh) {
+      mocks.listDir.mockResolvedValueOnce({ resolvedPath: '/srv/project', parent: '/srv', entries: [] });
+      await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+      expect(mocks.listDir).toHaveBeenLastCalledWith('/srv/project');
+      expect(input.value).toBe('/srv/project');
+    }
+    add();
+    await waitFor(() => expect(onProjectAdded).toHaveBeenCalledExactlyOnceWith(added('/srv/project')));
+    expect(mocks.statPath.mock.calls).toEqual([['/srv/project']]);
+  });
+
+  it('does not add a blank typed path', async () => {
+    const { onProjectAdded } = await openDevice('browse');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '   ' } });
+    expect(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }).hasAttribute('disabled')).toBe(true);
+    add();
+    expect(mocks.statPath).not.toHaveBeenCalled();
+    expect(onProjectAdded).not.toHaveBeenCalled();
+  });
+});
+
 it('locks the move folder picker to the task host and never falls back to another computer', async () => {
   mocks.devices = [{ deviceId: 'A', name: 'Source Mac' }, { deviceId: 'B', name: 'Other Mac' }];
   vi.stubGlobal('electronAPI', {
@@ -488,6 +564,27 @@ describe('attached SSH links listed above the current directory', () => {
     await submit(root + '/linked');
     expect(statRemotePath.mock.calls).toEqual([['audit', root + '/linked']]);
     expect(listRemoteDir.mock.calls).toEqual([['audit', root + '/linked']]);
+  });
+
+  it('keeps the grant when adding a listed link whose name ends in a space', async () => {
+    const { tree, statRemotePath, listRemoteDir, props } = await browseTree();
+    tree[root]!.push({ name: 'alias ', kind: 'symlink' }, { name: 'alias', kind: 'dir' });
+    await submit(root, 'refresh');
+    const path = root + '/alias ';
+    await submit(path);
+    await submit(path + '/inner', 'refresh');
+    await submit(path, 'add');
+    expect(toast.error).toHaveBeenCalledTimes(3);
+    expect(toast.error).toHaveBeenLastCalledWith('newChat.addRemoteProject.toast.addFailed');
+    expect(statRemotePath.mock.calls).toEqual([['audit', root, 'select-project']]);
+    expect(listRemoteDir).toHaveBeenCalledTimes(2);
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(props.onProjectAdded).not.toHaveBeenCalled();
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe(path);
+    expect(screen.getByText('src')).toBeTruthy();
+    await submit(src);
+    expect(screen.getByText('inner')).toBeTruthy();
+    expect(statRemotePath.mock.calls.slice(1)).toEqual([['audit', src]]);
   });
 
   it('asks the host again once its parent is listed with a regular directory in its place', async () => {

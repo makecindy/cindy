@@ -7,6 +7,7 @@ import { bindRetiredTaskWriter } from './plugin-task-writer.js';
 import type { createHostPluginRuntime } from '../plugins/runtime.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import type { HostPluginTaskExecutionPorts } from '../plugins/pluginTaskCreationCore.js';
+import type { HostOrca } from '../agent/orca.js';
 import { createHostPluginTaskDefaultRoutePorts } from '../plugins/pluginTaskDefaultRouteCore.js';
 import { getHostNewMakerDefaultsByVendor } from '../agent/remote-draft-preferences.js';
 import type { HostAuxiliaryModels } from '../agent/auxiliary-models.js';
@@ -16,7 +17,7 @@ import { buildLocalProviderRoutingContext } from '../../../desktop/src/main/make
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
 
 type PluginTaskRuntime = Partial<Pick<Awaited<ReturnType<typeof createHostPluginRuntime>>,
-  'profileDir' | 'getGhostReadOnly' | 'bindTaskExecutionPorts'>>;
+  'profileDir' | 'getGhostReadOnly' | 'bindTaskExecutionPorts' | 'taskEvents'>>;
 
 interface TaskCreationServices extends Partial<Pick<SharedWiringServices,
   'profileDir' | 'admission' | 'agentGraph' | 'targetedConfirmations' | 'eventHub' | 'listProviders' | 'currentGateway' | 'runtime'>>,
@@ -26,6 +27,7 @@ interface TaskCreationServices extends Partial<Pick<SharedWiringServices,
     schedulePluginTaskTitle?(sessionId: string, text: string, agentKind: unknown): void;
   };
   taskWriteAdmission: HostTaskWriteAdmissionDeps;
+  confirmTimeoutMs?: number;
   inputQueue: Record<string, (id: string) => unknown> & {
     profileHoldGeneration?(): number;
     pluginTaskQueue?: NonNullable<HostPluginTaskExecutionPorts['tasks']>['queue'];
@@ -34,9 +36,16 @@ interface TaskCreationServices extends Partial<Pick<SharedWiringServices,
   };
 }
 
+type PluginTeamOrca = Pick<HostOrca, 'startPluginTeam' | 'archivePluginWorker' | 'readPluginWorkspace' | 'getWorkerFlowStatus' | 'readSettings'>;
+
 export function bindPluginTaskCreation(
   services: TaskCreationServices,
-  input: { plugins(): PluginTaskRuntime | null; current(): boolean; sessionCreated(id: string): void },
+  input: {
+    plugins(): PluginTaskRuntime | null;
+    current(): boolean;
+    sessionCreated(id: string): void;
+    members?: { getOrca?(): PluginTeamOrca | null | undefined };
+  },
 ) {
   const runtime = input.plugins();
   if (!runtime?.bindTaskExecutionPorts) return;
@@ -65,15 +74,18 @@ export function bindPluginTaskCreation(
         profileDir: services.profileDir,
         current: () => input.current() && input.plugins() === runtime && services.inputQueue === inputQueue
           && services.taskWriteAdmission === taskWriteAdmission && services.eventHub === eventHub
-          && services.agentGraph === graph && original === services.targetedConfirmations
+          && services.agentGraph === graph && (!original || original === services.targetedConfirmations)
           && inputQueue.profileHoldGeneration === generation,
         admission: () => services.admission ?? null,
         owner: () => services.taskWriteAdmission.readOwnerStamp(),
         profileHoldGeneration: () => generation.call(inputQueue),
         assertWritable: () => services.taskWriteAdmission.assertWritable(),
+        ...(services.confirmTimeoutMs !== undefined ? { confirmTimeoutMs: services.confirmTimeoutMs } : {}),
         confirmations: {
           captureDocument: (...args) => confirmations().captureDocument(...args),
           confirmDocument: (...args) => confirmations().confirmDocument(...args),
+          canSelectMainPromptDocument: () => typeof services.targetedConfirmations?.selectMainPromptDocument === 'function',
+          selectMainPromptDocument: () => confirmations().selectMainPromptDocument?.() ?? null,
           assertEndorsed(registration) {
             const controller = original ?? confirmations();
             if (!controller.assertEndorsed) throw new Error('PERMISSION_DENIED');
@@ -107,6 +119,7 @@ export function bindPluginTaskCreation(
           if (activeOwnerScopeKey() !== scope) throw ownerChanged();
           return getSelectedNewMakerRoute(scope);
         },
+        readCurrentNewTaskRoute: () => getSelectedNewMakerRoute(activeOwnerScopeKey()),
         availableAgents: () => liveGraph().agents,
         availableModels: agent => liveGraph().maker.getCapabilities(agent).availableModels,
         readProviderRouting: async () => buildLocalProviderRoutingContext(
@@ -116,8 +129,31 @@ export function bindPluginTaskCreation(
         reportAuxiliaryFallback: route => auxiliary.reportPluginTaskAuxiliaryFallback?.(route),
       })
     : undefined;
+  const readOrca = input.members?.getOrca;
+  const requireOrca = (): PluginTeamOrca => {
+    if (!input.current() || input.plugins() !== runtime) {
+      throw new PluginTaskError('PERMISSION_DENIED', 'Plugin task owner changed');
+    }
+    const orca = readOrca?.();
+    if (!orca) throw new PluginTaskError('HOST_NOT_READY', 'Collaboration runtime is unavailable', true);
+    return orca;
+  };
+  const team = readOrca ? {
+    available: () => input.current() && input.plugins() === runtime && Boolean(readOrca()),
+    startPluginTeam: (leadSessionId: string, workerPermissionMode?: Parameters<PluginTeamOrca['startPluginTeam']>[1], assertCurrent?: (activationStarted?: boolean) => Promise<void>) =>
+      requireOrca().startPluginTeam(leadSessionId, workerPermissionMode, assertCurrent),
+    archivePluginWorker: (params: Parameters<PluginTeamOrca['archivePluginWorker']>[0]) =>
+      requireOrca().archivePluginWorker(params),
+    readWorkspace: (leadSessionId: string, options?: { includeArchived?: boolean }) =>
+      requireOrca().readPluginWorkspace(leadSessionId, options),
+    getWorkerFlowStatus: (sessionId: string) =>
+      requireOrca().getWorkerFlowStatus(sessionId),
+    readCollaborationSettings: () =>
+      requireOrca().readSettings(),
+  } : undefined;
   runtime.bindTaskExecutionPorts({
     taskPermissions,
+    ...(team ? { team } : {}),
     ...(services.getWorktreeLifecycle ? {
       worktrees: createHostPluginWorktreePorts(services.getWorktreeLifecycle, () => taskWriteAdmission.readOwnerStamp()),
     } : {}),
@@ -160,7 +196,10 @@ export function bindPluginTaskCreation(
         }
       };
     },
-    sessionCreated: id => input.sessionCreated(id),
+    sessionCreated(id, hidden) {
+      runtime.taskEvents?.sessionCreated({ sessionId: id });
+      if (!hidden) input.sessionCreated(id);
+    },
     ...(eventHub ? {
       sessionPatched: (sessionId: string, patch: Record<string, unknown>) => eventHub.publish({
         type: 'session_changed', action: 'update', sessionId, patch,

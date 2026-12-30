@@ -3,7 +3,7 @@ import { resolveFreshSourceBranch } from '../../../desktop/src/main/worktree/fre
 import { createWorkdirResolver } from '../../../desktop/src/main/scheduler-host/workdirResolverCore.js';
 
 export const resolveScheduledWorkingDir = createWorkdirResolver({
-  detectCwd: (...args) => WorktreeManager.detectCwd(...args),
+  detectCwd: (cwd) => WorktreeManager.detectCwd(cwd, { repairSafeDirectory: false }),
   freshSourceBranch: (...args) => resolveFreshSourceBranch(...args),
   acquireWorktree: req => WorktreeManager.createWorktree(req),
 });

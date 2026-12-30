@@ -41,6 +41,9 @@ export interface ControlledHostStopOptions {
   readonly pollMs?: number;
   readonly requestTimeoutMs?: number;
   readonly upgrade?: boolean;
+  readonly uninstall?: boolean;
+  readonly whenIdle?: boolean;
+  readonly unlessBusy?: boolean;
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
   readonly pidAlive?: (pid: number) => boolean;
@@ -347,15 +350,22 @@ export async function requestControlledHostStop(
       },
       body: JSON.stringify({
         instanceId: endpoint.instanceId,
-        upgrade: options.upgrade !== false,
-        reason: options.upgrade === false ? 'user' : 'upgrade',
+        ...(options.uninstall ? { upgrade: false, reason: 'uninstall' } : {
+          upgrade: options.upgrade !== false,
+          reason: options.upgrade === false ? 'user' : 'upgrade',
+        }),
+        ...(options.whenIdle ? { whenIdle: true } : {}),
+        ...(options.unlessBusy ? { unlessBusy: true } : {}),
       }),
       redirect: 'error',
       signal: AbortSignal.any(requestSignals),
     });
     statusCode = response.status;
     if (response.status === 409) {
-      return { status: 'unconfirmed', reason: 'instance_changed', statusCode };
+      const payload = await response.json().catch(() => null) as { error?: unknown } | null;
+      const reason = payload?.error === 'host_requests_active' ? 'requests_active'
+        : payload?.error === 'host_tasks_running' ? 'tasks_running' : 'instance_changed';
+      return { status: 'unconfirmed', reason, statusCode };
     }
     if (response.status === 401 || response.status === 403) {
       return { status: 'unconfirmed', reason: 'stop_unauthorized', statusCode };

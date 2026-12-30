@@ -1,5 +1,6 @@
-import { historyViewLeaves, renderHistoryView, resolveHistoryReadingTail, type HistoryViewController, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
+import { historyLoadedItems, historyViewLeaves, renderHistoryView, resolveHistoryReadingTail, type HistoryEarlierWindow, type HistoryViewController, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import type { AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
+import { answeredAsyncQuestionRequestId } from '@cindy/maker-shared/interaction';
 import { timedStallWork } from '@/debug/stallWork';
 import { insertMobileForkOriginItem, type MobileForkOrigin, type MobileMessageRenderItem, type MobileWorkChildItem } from './messageRenderModel';
 import type { RemoteMessage, RemoteSession } from './types';
@@ -13,7 +14,7 @@ export function mobileSessionHistoryBoundary(session: Pick<RemoteSession, 'sourc
   return session?.source === 'side-chat' || session?.sideChatPromoted ? Date.parse(session.createdAt) : undefined;
 }
 
-const historyPrefixes = new WeakMap<HistoryViewController<RemoteMessage>, {
+const historyPrefixes = new WeakMap<object, {
   key: string;
   prefix: { current: MobileStreamingRenderPrefixCache | null };
   placeholders: WeakMap<HistoryWorkSummary, RemoteMessage>;
@@ -34,12 +35,15 @@ export function buildMobileHistoryRenderItems(options: {
   localUserClientIds?: ReadonlySet<string>;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   cacheKey?: string;
+  cacheOwner?: object;
+  retainSyntheticTriggers?: boolean;
 }): MobileMessageRenderItem[] {
-  const key = JSON.stringify([options.sessionId, options.sessionSource, options.cacheKey]);
-  let cache = historyPrefixes.get(options.view);
+  const key = JSON.stringify([options.sessionId, options.sessionSource, options.cacheKey, options.retainSyntheticTriggers]);
+  const cacheOwner = options.cacheOwner ?? options.view;
+  let cache = historyPrefixes.get(cacheOwner);
   if (!cache || cache.key !== key) {
     cache = { key, prefix: { current: null }, placeholders: new WeakMap() };
-    historyPrefixes.set(options.view, cache);
+    historyPrefixes.set(cacheOwner, cache);
   }
   const renderCache = cache;
   return renderHistoryView<RemoteMessage, MobileMessageRenderItem>({
@@ -59,6 +63,7 @@ export function buildMobileHistoryRenderItems(options: {
         pendingQuestionIds: options.pendingQuestionIds,
         keepHiddenTurnBoundaries: options.keepHiddenTurnBoundaries,
         preserveSourceOrder: true,
+        retainSyntheticTriggers: options.retainSyntheticTriggers,
         ...(partialWorkBySourceId.size ? { partialWorkBySourceId } : {}),
       }, taskUpdates: options.taskUpdates,
     }).items,
@@ -105,8 +110,88 @@ export function buildMobileHistoryRenderItems(options: {
   });
 }
 
+const earlierWindowItems = new WeakMap<HistoryEarlierWindow<RemoteMessage>, {
+  inputs: readonly unknown[];
+  items: MobileMessageRenderItem[];
+}>();
+
+function buildEarlierWindowItems(
+  history: Parameters<typeof buildMobileHistoryRenderItems>[0],
+  window: HistoryEarlierWindow<RemoteMessage>,
+  updated: RemoteMessage[],
+): MobileMessageRenderItem[] {
+  const { snapshot } = history;
+  const inputs = [history.view, snapshot.details, snapshot.expanded, history.taskUpdates, history.pendingQuestionIds,
+    history.keepHiddenTurnBoundaries, history.sessionId, history.sessionSource, history.cacheKey, ...updated];
+  const cached = earlierWindowItems.get(window);
+  if (cached?.inputs.length === inputs.length && cached.inputs.every((value, index) => value === inputs[index])) {
+    return cached.items;
+  }
+  const items = buildMobileHistoryRenderItems({
+    ...history,
+    snapshot: { ...snapshot, items: window.items, earlier: undefined },
+    messages: updated,
+    staleTail: new Set(updated.map((row) => row.clientId)),
+    streaming: false,
+    pendingHandoff: undefined,
+    localUserClientIds: undefined,
+    onOrderedOverlayTail: undefined,
+    cacheOwner: window,
+  });
+  earlierWindowItems.set(window, { inputs, items });
+  return items;
+}
+
+function buildLoadedHistoryItems(
+  history: Parameters<typeof buildMobileHistoryRenderItems>[0],
+): MobileMessageRenderItem[] {
+  const { earlier } = history.snapshot;
+  if (!earlier) return buildMobileHistoryRenderItems(history);
+  const isUpdated = (row: RemoteMessage) => row.agentMeta?.isStreaming === true
+    || history.pendingHandoff?.has(row.clientId) === true || history.staleTail?.has(row.clientId) === true;
+  const windowIds = earlier.windows.map((window) => new Set(historyViewLeaves(window.items)
+    .flatMap((item) => item.type === 'messages' ? item.messages.map((row) => row.clientId) : [])));
+  let items = buildMobileHistoryRenderItems({
+    ...history, messages: history.messages.filter((row) => !windowIds.some((ids) => ids.has(row.clientId))),
+  });
+  const keys = new Set(items.map((item) => item.key));
+  for (let index = earlier.windows.length - 1; index >= 0; index--) {
+    const window = earlier.windows[index];
+    const kept = buildEarlierWindowItems(history, window,
+      history.messages.filter((row) => windowIds[index].has(row.clientId) && isUpdated(row)))
+      .filter((item) => !keys.has(item.key));
+    if (!kept.length) continue;
+    for (const item of kept) keys.add(item.key);
+    items = [...kept,
+      { type: 'history_gap', key: `history-gap-${kept[kept.length - 1].key}`, loading: earlier.loading },
+      ...items];
+  }
+  return items;
+}
+
+const answeredQuestionIdSets = new WeakMap<ReadonlySet<string>, { key: string; ids: ReadonlySet<string> }>();
+
+function withAnsweredReplyQuestionIds(
+  pending: ReadonlySet<string> | undefined,
+  rows: readonly RemoteMessage[],
+): ReadonlySet<string> | undefined {
+  if (!pending) return pending;
+  const answered = new Set<string>();
+  for (const row of rows) {
+    const requestId = row.role === 'user' ? answeredAsyncQuestionRequestId(row.clientId) : null;
+    if (requestId && !pending.has(requestId)) answered.add(requestId);
+  }
+  if (answered.size === 0) return pending;
+  const key = [...answered].sort().join('\n');
+  const cached = answeredQuestionIdSets.get(pending);
+  if (cached?.key === key) return cached.ids;
+  const ids = new Set([...pending, ...answered]);
+  answeredQuestionIdSets.set(pending, { key, ids });
+  return ids;
+}
+
 export const buildMobileSessionRenderWindow = timedStallWork('messageBuildMs', ({
-  history, raw, previousRenderState, forkOrigin, errorTailClientId, activeError,
+  history: sourceHistory, raw: sourceRaw, previousRenderState, forkOrigin, errorTailClientId, activeError,
 }: {
   history: Parameters<typeof buildMobileHistoryRenderItems>[0];
   raw: Parameters<typeof buildMobileStreamingRenderWindow>[0];
@@ -124,23 +209,27 @@ export const buildMobileSessionRenderWindow = timedStallWork('messageBuildMs', (
     reason?: string | null;
   } | null;
 }) => {
+  const rows = [...sourceHistory.messages, ...sourceRaw.messages];
+  const history = { ...sourceHistory, pendingQuestionIds: withAnsweredReplyQuestionIds(sourceHistory.pendingQuestionIds, rows) };
+  const raw = { ...sourceRaw, options: { ...sourceRaw.options,
+    pendingQuestionIds: withAnsweredReplyQuestionIds(sourceRaw.options.pendingQuestionIds, rows) } };
   if (history.snapshot.ready && raw.prefixCache) raw.prefixCache.current = null;
   const { snapshot } = history;
   const builtWindow = snapshot.ready ? null : buildMobileStreamingRenderWindow({
     ...raw, taskUpdates: resolveUntypedTaskUpdates(raw.taskUpdates, () => [raw.messages]),
   });
   let orderedOverlayTail: RemoteMessage | undefined;
-  const historyItems = builtWindow ? builtWindow.items : buildMobileHistoryRenderItems({
+  const historyItems = builtWindow ? builtWindow.items : buildLoadedHistoryItems({
     ...history, taskUpdates: resolveUntypedTaskUpdates(history.taskUpdates, () => [
       history.messages,
-      ...historyViewLeaves(snapshot.items).flatMap((item) => item.type === 'messages' ? [item.messages] : []),
+      ...historyViewLeaves(historyLoadedItems(snapshot)).flatMap((item) => item.type === 'messages' ? [item.messages] : []),
       ...[...snapshot.details.values()].map((detail) => detail.messages),
     ]),
     cacheKey: raw.cacheKey, keepHiddenTurnBoundaries: raw.options.keepHiddenTurnBoundaries,
     onOrderedOverlayTail: row => { orderedOverlayTail = row; },
   });
   const readingTail = resolveHistoryReadingTail(
-    history.snapshot.ready ? history.snapshot.items : undefined, raw.messages, orderedOverlayTail,
+    history.snapshot.ready ? historyLoadedItems(history.snapshot) : undefined, raw.messages, orderedOverlayTail,
     row => row.id.startsWith('mobile-system-') || row.clientId.startsWith('mobile-system-'),
   );
   let items = insertMobileForkOriginItem(

@@ -25,10 +25,6 @@ export function chatSocketSilenceLimitMs(heartbeatSeconds: unknown): number {
   return seconds * 2_000 + CHAT_SOCKET_SILENCE_GRACE_MS;
 }
 
-export function chatReconnectDelayMs(baseMs: number, random: () => number = Math.random): number {
-  return Math.round(baseMs / 2 + random() * (baseMs / 2));
-}
-
 export function watchChatSocketLiveness(
   socket: ChatSocketLivenessTarget,
   options: { onDead?: (reason: ChatSocketDeadReason) => void } = {},

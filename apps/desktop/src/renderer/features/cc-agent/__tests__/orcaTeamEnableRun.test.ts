@@ -7,7 +7,7 @@ import { readWorkerCreationPrefs, readWorkerRolePrefs, workerPermissionOverride 
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
 import { readNewTaskTeamDraft } from '../newTaskTeamDraft';
-import { requestCreateOrcaMember, type OrcaMemberCreationResult } from '../orcaMemberCreation';
+import { createOrcaEnableRequest, requestCreateOrcaMember, type OrcaMemberCreationResult } from '../orcaMemberCreation';
 import { createOrcaMemberCreationQueue, type OrcaActiveTeamCreationState, type OrcaMemberCreationQueueSnapshot } from '../orcaMemberCreationQueue';
 import { createdTeamWorkerIds, getTeamEnableDisplay, isTeamEnableRunBlocking, orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 import * as creationState from '../orcaMemberCreationState';
@@ -113,6 +113,86 @@ describe('Team member display effort', () => {
 
   it('shows the effort selected for a plugin engine model', () => {
     expect(displayMember({ ...form, agent: 'acp', model: 'fixture-plugin-model', effort: 'high' }).effort).toBe('high');
+  });
+});
+
+describe('Team member display after reconciliation and retry', () => {
+  it.each([
+    { case: 'builtin role', botName: undefined, expectedExisting: [] as const },
+    { case: 'builtin role with initial roster failure', botName: undefined, expectedExisting: [] as const, failRead: 1 },
+    { case: 'builtin role with retry roster failure', botName: undefined, expectedExisting: [] as const, failRead: 2 },
+    { case: 'companion', botName: 'Alice', expectedExisting: [] as const },
+    {
+      case: 'companion alongside an existing namesake',
+      botName: 'Alice',
+      expectedExisting: [{
+        workerId: 'existing-alice', sessionId: 'existing-session', role: 'developer', label: 'developer',
+        bot: { id: 'alice', name: 'Alice', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' as const },
+        status: 'idle' as const,
+      }],
+    },
+  ])('does not collide a reconciled uncertain $case with itself after retrying another member', async ({ botName, expectedExisting, failRead }) => {
+    hostCreation();
+    setDataOwnerGeneration('reconciled-display');
+    const leadSessionId = 'reconciled-display-lead';
+    const appendTeam = {
+      id: 'old-team',
+      existingMembers: expectedExisting.map(worker => ({
+        id: worker.workerId,
+        name: botName ?? worker.role,
+        identity: { workerId: worker.workerId, role: worker.role, label: worker.label, bot: worker.bot },
+        executionDeviceId: null,
+      })),
+      occupiedLabels: expectedExisting.map(worker => worker.label),
+    };
+    const landed = {
+      workerId: 'landed-worker', sessionId: 'landed-session', role: 'reviewer', label: 'reviewer', status: 'idle' as const,
+      ...(botName ? { bot: { id: 'alice', name: botName, avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' as const } } : {}),
+    };
+    const readActiveTeamState = vi.fn<() => Promise<OrcaActiveTeamCreationState>>()
+      .mockResolvedValueOnce({ teamId: appendTeam.id, hardLimit: 5, workers: expectedExisting })
+      .mockResolvedValue({ teamId: appendTeam.id, hardLimit: 5, workers: [...expectedExisting, landed] });
+    const readRoster = vi.fn(async () => ({ teamId: appendTeam.id, workers: [...expectedExisting, landed] }));
+    if (failRead === 2) readRoster.mockResolvedValueOnce({ teamId: appendTeam.id, workers: [...expectedExisting, landed] });
+    if (failRead) readRoster.mockRejectedValueOnce(new Error('Offline'));
+    const append = vi.fn(async ({ label }: { label: string }): Promise<OrcaMemberCreationResult> => (
+      label === 'reviewer'
+        ? { status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause: new Error('Connection dropped before receipt') } }
+        : append.mock.calls.length === 2
+          ? { status: 'not-created', leadSessionId, error: { code: 'OTHER', cause: new Error('Transient error') } }
+          : { status: 'created', leadSessionId, workerId: 'next-worker', workerSessionId: 'next-session', label, dispatched: true }
+    ));
+    const runMembers = [
+      { id: 'first', form: { ...form, role: 'reviewer', ...(botName ? { botId: 'alice' } : {}) }, displayName: botName ?? 'Reviewer', ...(botName ? { botName } : {}) },
+      { id: 'next', form: { ...form, role: 'developer' }, displayName: 'Developer' },
+    ];
+    const run = orcaTeamEnableRuns.start({
+      translate: (key: string) => key,
+      leadSessionId, expectedTeamId: appendTeam.id,
+      members: runMembers, readActiveTeamState, readRoster, append,
+    }, draft, undefined, { viewId, appendTeam })!;
+
+    await run.queue.start();
+    const matches = [{ memberId: 'first', worker: landed }];
+    expect(run.queue.getSnapshot().reconciliation).toEqual(failRead === 1 ? null : matches);
+
+    const names = new Set<string>();
+    const unsubscribe = run.queue.subscribe(() => {
+      names.add(getTeamEnableDisplay(run, run.queue.getSnapshot(), i18n.t, []).members[0].name);
+    });
+    await run.queue.retry(['next']);
+    unsubscribe();
+    expect(run.queue.getSnapshot().reconciliation).toEqual(failRead === 2 ? null : matches);
+    const display = getTeamEnableDisplay(run, run.queue.getSnapshot(), i18n.t, []);
+    const expectedFirst = botName
+      ? (expectedExisting.length ? 'Alice #reviewer' : 'Alice')
+      : i18n.t('orca.createWorker.templates.reviewer.name');
+    expect(display.members[0].name).toBe(expectedFirst);
+    expect([...names]).toEqual([expectedFirst]);
+    expect(display.existingNames.has(landed.workerId)).toBe(false);
+    if (expectedExisting.length) {
+      expect(display.existingNames.get('existing-alice')).toBe('Alice #developer');
+    }
   });
 });
 
@@ -614,6 +694,75 @@ describe('Orca team enable progress', () => {
     }
   });
 
+  it.each([
+    { scenario: 'single uncertain', statuses: ['uncertain'] as const, leadStatus: 'completed', workerStatus: undefined, releases: true },
+    { scenario: 'failed first then uncertain', statuses: ['not-created', 'uncertain'] as const, leadStatus: 'cancelled', workerStatus: undefined, releases: true },
+    { scenario: 'failed first, created second, uncertain third with replacement team', statuses: ['not-created', 'created', 'uncertain'] as const, leadStatus: 'active-replacement', workerStatus: 'failed', releases: true },
+    { scenario: 'team still active', statuses: ['uncertain'] as const, leadStatus: 'active', workerStatus: undefined, releases: false },
+    { scenario: 'wrong team id', statuses: ['uncertain'] as const, leadStatus: 'wrong-team', workerStatus: undefined, releases: false },
+    { scenario: 'wrong lead id', statuses: ['uncertain'] as const, leadStatus: 'wrong-lead', workerStatus: undefined, releases: false },
+    { scenario: 'team record missing', statuses: ['uncertain'] as const, leadStatus: 'missing', workerStatus: undefined, releases: false },
+    { scenario: 'team lookup failed', statuses: ['uncertain'] as const, leadStatus: 'reject', workerStatus: undefined, releases: false },
+  ])('checks whether an append team ended when the first member is not created ($scenario)', async ({
+    statuses, leadStatus, workerStatus, releases,
+  }) => {
+    hostCreation();
+    setDataOwnerGeneration(`append-ended-${leadStatus}-${statuses.join('-')}`);
+    const leadSessionId = `append-lead-${statuses.length}`;
+    const appendTeam = { id: 'old-team', existingMembers: [] };
+    const getByLeadSession = vi.fn(async () => {
+      if (leadStatus === 'reject') throw new Error('Team lookup failed');
+      if (leadStatus === 'missing') return null;
+      return {
+        id: leadStatus === 'wrong-team' || leadStatus === 'active-replacement' ? 'other-team' : appendTeam.id,
+        leadSessionId: leadStatus === 'wrong-lead' ? 'other-lead' : leadSessionId,
+        status: leadStatus === 'active-replacement' ? 'active' : leadStatus === 'wrong-team' || leadStatus === 'wrong-lead' ? 'completed' : leadStatus,
+      };
+    });
+    const getByWorkerSession = vi.fn(async () => ({
+      id: appendTeam.id,
+      leadSessionId,
+      status: workerStatus ?? 'active',
+    }));
+    vi.stubGlobal('window', {
+      electronAPI: { localDb: { orcaWorkflows: { getByLeadSession, getByWorkerSession } } },
+    });
+    const batchMembers = statuses.map((_, index) => ({ id: `m-${index}`, form, displayName: `Reviewer ${index + 1}` }));
+    const seen = new Set<number>();
+    const run = orcaTeamEnableRuns.start({
+      translate: key => key,
+      leadSessionId,
+      expectedTeamId: appendTeam.id,
+      members: batchMembers,
+      readActiveTeamState: async () => teamWithFirst(),
+      readRoster: async () => teamWithFirst(),
+      append: async ({ label }) => {
+        const index = statuses.findIndex((_, i) => !seen.has(i));
+        seen.add(index);
+        const status = statuses[index];
+        if (status === 'created') {
+          return {
+            status: 'created', leadSessionId, workerId: `worker-${index}`,
+            workerSessionId: `session-${index}`, label, dispatched: true,
+          };
+        }
+        return { status, leadSessionId, error: { code: 'OTHER', cause: new Error(status) } };
+      },
+    }, draft, undefined, { viewId, appendTeam })!;
+    await run.queue.start();
+    expect(isTeamEnableRunBlocking(run)).toBe(true);
+
+    await orcaTeamEnableRuns.complete(run, viewId);
+    expect(isTeamEnableRunBlocking(run)).toBe(!releases);
+    if (workerStatus) {
+      expect(getByWorkerSession).toHaveBeenCalledExactlyOnceWith('session-1');
+      expect(getByLeadSession).not.toHaveBeenCalled();
+    } else {
+      expect(getByLeadSession).toHaveBeenCalledExactlyOnceWith(leadSessionId);
+      expect(getByWorkerSession).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['ended', 'replaced'] as const)('keeps an append run on its original team when it is %s', async state => {
     const createWorker = hostCreation();
     const leadSessionId = 'existing-lead';
@@ -702,6 +851,39 @@ describe('Orca team enable progress', () => {
       }
     },
   );
+
+  it.each([
+    { code: 'ORCA_ENABLE_ROLLED_BACK', retryable: true },
+    { code: 'INTERNAL', retryable: false },
+    { code: 'DEVICE_LINK_TIMEOUT', retryable: false },
+  ])('only unlocks first enable after an explicit rollback receipt ($code)', async ({ code, retryable }) => {
+    const append = hostCreation();
+    const leadSessionId = 'local-first-' + code;
+    const enableOrca = vi.fn().mockRejectedValue(new Error(`Error invoking remote method 'maker:session:enable-orca': Error: [${code}] failed`));
+    Object.assign(window.electronAPI, { maker: { enableOrca } });
+    const readActiveTeamState = vi.fn(async () => noTeam);
+    const input = {
+      translate: (key: string) => key, leadSessionId, members, readActiveTeamState,
+      enableFirst: createOrcaEnableRequest(), append: requestCreateOrcaMember,
+    };
+    const run = orcaTeamEnableRuns.start(input, draft, undefined, { viewId })!;
+    await run.queue.start();
+    expect(run.queue.getSnapshot().members.map(member => member.progress.status))
+      .toEqual([retryable ? 'not-created' : 'uncertain', 'not-started']);
+    expect(run.queue.canEditFailedEnable()).toBe(retryable);
+    expect(run.queue.canRetry('first')).toBe(retryable);
+    expect(isTeamEnableRunBlocking(run)).toBe(!retryable);
+    expect(await orcaTeamEnableRuns.complete(run, viewId)).toBe(true);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+    expect(enableOrca).toHaveBeenCalledOnce();
+    expect(append).not.toHaveBeenCalled();
+    readActiveTeamState.mockResolvedValue(teamWithFirst());
+    const reopened = orcaTeamEnableRuns.start({ ...input, single: true, members: members.slice(0, 1) }, draft, undefined, { viewId });
+    expect(!!reopened).toBe(retryable);
+    await reopened?.queue.start();
+    expect(enableOrca).toHaveBeenCalledOnce();
+    expect(append).not.toHaveBeenCalled();
+  });
 
   it.each(['leave', 'reopen', 'switch view', 'switch owner', 'stay'] as const)(
     'only completes the original progress view after the team check (%s)', async (action) => {

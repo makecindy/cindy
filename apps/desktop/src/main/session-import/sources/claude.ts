@@ -22,7 +22,8 @@ import type {
 } from '../types.js';
 import { firstNonEmpty, hasCindyInjection, hasCindyToolCall, isRecord, makeTitle, num, str, stripCindyInjection, stripSystemReminders, toMs, walkFiles } from './common.js';
 
-const HEAD_MAX_BYTES = 384 * 1024;
+const HEAD_FIRST_PASS_BYTES = 384 * 1024;
+const HEAD_MAX_BYTES = 16 * 1024 * 1024;
 const HEAD_MAX_LINES = 400;
 const SESSION_ID = /^[0-9a-fA-F-]{20,}$/;
 const INTERNAL_CLAUDE_ENTRYPOINTS = new Set(['sdk-cli', 'sdk-py']);
@@ -214,7 +215,7 @@ export function parseClaudeLine(obj: Record<string, unknown>, lineNo: number, sd
   return out;
 }
 
-async function headSummary(file: string): Promise<{ title: string; cwd: string; internal: boolean; ok: boolean; cindy: boolean }> {
+async function scanHead(file: string, maxBytes: number): Promise<{ title: string; cwd: string; internal: boolean; ok: boolean; cindy: boolean }> {
   let firstText = '';
   let aiTitle = '';
   let customTitle = '';
@@ -222,7 +223,7 @@ async function headSummary(file: string): Promise<{ title: string; cwd: string; 
   let saw = false;
   let cindy = false;
   let lines = 0;
-  for await (const line of readLines(file, { maxBytes: HEAD_MAX_BYTES })) {
+  for await (const line of readLines(file, { maxBytes })) {
     lines += 1;
     if (lines > HEAD_MAX_LINES && (firstText || aiTitle || customTitle)) break;
     const obj = parseJsonLine(line);
@@ -255,6 +256,12 @@ async function headSummary(file: string): Promise<{ title: string; cwd: string; 
   return { title, cwd, internal: false, ok: saw, cindy };
 }
 
+async function headSummary(file: string, size: number) {
+  const head = await scanHead(file, HEAD_FIRST_PASS_BYTES);
+  if (head.ok || head.internal || size <= HEAD_FIRST_PASS_BYTES) return head;
+  return scanHead(file, HEAD_MAX_BYTES);
+}
+
 async function list(): Promise<SourceListResult> {
   const root = resolveClaudeProjectsRoot();
   const files = await walkFiles(root, (name) => name.endsWith('.jsonl'), {
@@ -267,7 +274,7 @@ async function list(): Promise<SourceListResult> {
   for (const f of files) {
     const id = sessionIdFromFile(f.file);
     if (!SESSION_ID.test(id) || f.size === 0) continue;
-    const head = await headSummary(f.file).catch(() => null);
+    const head = await headSummary(f.file, f.size).catch(() => null);
     if (!head) { unreadableCount += 1; continue; }
     if (head.internal) { internalCount += 1; continue; }
     if (!head.ok) continue;
@@ -321,7 +328,7 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   const cwd = session.cwd || os.homedir();
   const targetDir = path.join(resolveClaudeProjectsRoot(), sanitizeClaudeProjectKey(cwd));
   const target = path.join(targetDir, `${newId}.jsonl`);
-  await writeMigratedTranscript(createReadStream(file), ctx.pathFor?.(target) ?? target, { context, agent: 'cc' }, ctx.assertCurrent);
+  await writeMigratedTranscript(createReadStream(file), ctx.pathFor?.(target) ?? target, { context, agent: 'cc' }, ctx.assertCurrent, { pinned: !!ctx.pathFor });
   const sidecar = path.join(path.dirname(file), oldId);
   for (const f of await walkFiles(sidecar, () => true, { maxDepth: 3 })) {
     const rel = path.relative(sidecar, f.file);
@@ -332,6 +339,7 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
       ctx.pathFor?.(dest) ?? dest,
       f.file.endsWith('.jsonl') ? { context, agent: 'cc' } : null,
       ctx.assertCurrent,
+      { pinned: !!ctx.pathFor },
     );
   }
   return { sdkSessionId: newId };
@@ -344,7 +352,7 @@ async function verify(m: NativeMaterialization, session: SourceSession): Promise
   try {
     for await (const line of readLines(target, { maxBytes: HEAD_MAX_BYTES })) {
       const obj = parseJsonLine(line);
-      if (!obj) continue;
+      if (!obj || obj.isSidechain === true) continue;
       const type = str(obj.type);
       if ((type === 'user' || type === 'assistant') && str(obj.sessionId) === m.sdkSessionId) {
         sawOwnRecord = true;

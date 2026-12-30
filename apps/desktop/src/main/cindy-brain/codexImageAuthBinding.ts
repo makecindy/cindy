@@ -41,12 +41,18 @@ export function createCodexImageAuthAcquirer(ports: {
   acquireSubscriptionAccount: typeof acquireSubscriptionAccount;
   getChatgptBridgeAuthForDispatch: typeof getChatgptBridgeAuthForDispatch;
   invalidateChatgptBridgeAuth: typeof invalidateChatgptBridgeAuth;
+  readRemoteReservePercent?: (providerId: string) => number;
 }): NonNullable<CodexImageAuthBinding['acquireAuth']> {
   return async (providerId, modelId, remote) => {
     const ref = ports.resolveSubscriptionPoolProvider(providerId);
     const created = ref?.kind === 'openai' && ref.created;
     if (remote === created) throw new Error('OpenAI image account is unavailable');
-    const lease = await ports.acquireSubscriptionAccount(providerId, modelId, [], false, { remote, capability: 'image.generate' });
+    const reservePercent = remote ? (ports.readRemoteReservePercent?.(providerId) ?? 0) : 0;
+    const lease = await ports.acquireSubscriptionAccount(providerId, modelId, [], false, {
+      remote,
+      capability: 'image.generate',
+      ...(reservePercent > 0 ? { reservePercent } : {}),
+    });
     if (created && !lease) throw new Error('OpenAI image account is unavailable');
     let proof: (() => boolean) | undefined;
     return {

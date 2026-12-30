@@ -688,6 +688,7 @@ async function setupJointFixture(context: TestContext, options: FixtureOptions =
     catalog: () => ({ providers: [{ id: CLAUDE, models: { chat: [{ id: 'opus' }] } }] }),
     pluginEngines: {
       list: () => [],
+      listForAdmission: async () => [],
       remoteUse: { isPluginEngineOfferedToGuests: () => false },
       remoteModelAccess: createRemoteModelAccessStore({
         filePath: () => ownerScopedUserDataPath('remote-model-access.json'),
@@ -702,6 +703,7 @@ async function setupJointFixture(context: TestContext, options: FixtureOptions =
     serverApi,
     accountFacts: facts,
     providerConfig: () => providerConfig,
+    readProviderGroup: () => null,
     owner: () => OWNER,
     pushes: { providerChanged() {}, catalogChanged() {} },
   });

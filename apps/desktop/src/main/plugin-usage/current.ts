@@ -18,9 +18,11 @@ import type { PluginInstallSource, PluginUsageOperationFact } from '@cindy/plugi
 import type { PluginUsageIdentity } from '../../shared/pluginUsage.js';
 import { createPluginEnabledDayMarks } from './dayMarks.js';
 import { PluginUsageOperations } from './operations.js';
+import { PluginUsageSendScheduler } from './sendScheduler.js';
 import { PluginRosterMetadata } from './rosterBriefsCore.js';
 
 const log = createLogger('plugin-usage');
+const sendScheduler = new PluginUsageSendScheduler();
 let current: { epoch: number; ownerKey: string; service: PluginUsageService } | null = null;
 let rosterOwner: { ownerKey: string; metadata: PluginRosterMetadata } | undefined;
 let closedEpoch: number | null = null;
@@ -69,12 +71,13 @@ function reportingForOwner(ownerKey: string, ownerId: string): ReportingOwner {
   if (reportingOwner?.ownerKey === ownerKey) return reportingOwner;
   reportingOwner?.operations?.invalidate();
   registerReportingListeners();
-  const reporting = createPluginUsageReporting(ownerId);
+  const reporting = createPluginUsageReporting(ownerId, sendScheduler);
   const owner: ReportingOwner = { ownerKey, reporting };
   const operations = reporting.operations;
   if (operations) {
     owner.operations = new PluginUsageOperations({
       ...operations,
+      scheduler: sendScheduler,
       scope: () => !quitting && reportingOwner === owner && !isAppSessionBoundaryPending() &&
         activeOwnerScopeKey() === ownerKey ? operations.scope() : null,
       now: Date.now,
@@ -242,5 +245,5 @@ export async function flushPluginUsageLifecycle(options?: { quitting: true }): P
   current = null;
   rosterOwner?.metadata.close();
   rosterOwner = undefined;
-  await closing?.service.close();
+  await closing?.service.close(undefined, options?.quitting);
 }

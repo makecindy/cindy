@@ -391,6 +391,32 @@ describe('globalMemoryTidy', () => {
     } as unknown as Awaited<ReturnType<Maker['createSession']>>;
   }
 
+  it('distinguishes skipped checks from model calls with no changes and reports the full candidate set', async () => {
+    const bots = [await makeBot('a', 'Alpha'), await makeBot('b', 'Beta')];
+    const quiet = createCompletedSession('quiet', 'NO_CHANGES');
+    const send = vi.spyOn(quiet, 'send');
+    const resources = turnResources(vi.fn<Maker['createSession']>()
+      .mockResolvedValueOnce(quiet)
+      .mockResolvedValueOnce(createCompletedSession('partial', 'Merged duplicate preferences for Alpha only.')));
+    const count = vi.fn(async () => 0);
+    const coordinator = createGlobalMemoryTidyCoordinator({
+      readOwnerRoot: () => root,
+      assertCurrent() {},
+      listLocalTeammates: async () => bots,
+      countHumanMessages: count,
+      executeTidyPrompt: input => executeGlobalTidyPrompt(resources, input),
+    });
+
+    expect((await coordinator.run()).summary).toBe('no-backlog');
+    expect(resources.getMaker().createSession).not.toHaveBeenCalled();
+    count.mockResolvedValue(TIDY_MIN_HUMAN_MESSAGES);
+    expect((await coordinator.run()).outcome).toBe('idle');
+    expect(send).toHaveBeenCalledOnce();
+    expect(await coordinator.run({ manual: true })).toMatchObject({
+      outcome: 'updated', touchedBots: ['Alpha', 'Beta'],
+    });
+  });
+
   it('backs off when the local fallback subscription rejects session creation', async () => {
     const acp = { harness: 'acp' as const, providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false };
     const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };

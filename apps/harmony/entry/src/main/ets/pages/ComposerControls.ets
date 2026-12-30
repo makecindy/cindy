@@ -1,7 +1,7 @@
 import { MessageActionGlyph } from './CompanionMessageActions';
 import { ModelBrandIcon } from './ModelBrandIcon';
 import { PreferenceOption } from '../services/workspace';
-import { effortDisplayLabel } from '../services/unifiedModelPicker';
+import { codexEffortDescription, effortDisplayLabel } from '../services/unifiedModelPicker';
 import { managementText } from '../services/homeManagement';
 
 export const COMPOSER_BUTTON_SIZE: number = 34;
@@ -91,10 +91,17 @@ export struct ComposerModelButton {
     return !this.warning && !!this.effort && (this.option?.efforts?.length || 0) >= 2;
   }
 
+  private effortFooter(): string {
+    return codexEffortDescription(this.option?.agent, this.option?.efforts, this.effort, this.locale);
+  }
+
   @Builder
   effortMenu() {
     Menu() {
-      MenuItemGroup({ header: managementText(this.locale, 'models.options.reasoningEffort') || '推理强度' }) {
+      MenuItemGroup({
+        header: managementText(this.locale, 'models.options.reasoningEffort') || '推理强度',
+        footer: this.effortFooter() || undefined,
+      }) {
         ForEach(this.option?.efforts || [], (level: string) => {
           MenuItem({ content: effortDisplayLabel(level, this.locale, this.option?.effortNames) })
             .selected(level === this.effort)

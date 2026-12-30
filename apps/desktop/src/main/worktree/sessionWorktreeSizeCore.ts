@@ -6,6 +6,7 @@ import { resolveWorktreeGitDirFast } from './conflictSnapshot.js';
 import { isRepositorySubdirectory } from './detectCwd.js';
 import { estimateYieldingDiskBytes } from './idleWorktreeCleanup.js';
 import { WINDOWS_PASSIVE_SIZE_BUDGET_MS } from './worktreeProbeDemand.js';
+import type { WorktreeSizeEstimate } from './worktreeSizeQueue.js';
 import type { WorktreeMeta } from './types.js';
 
 type LocalSessionCheckout = { worktreePath: string | null; workingDir: string | null; projectDir: string | null };
@@ -41,13 +42,17 @@ async function sessionStillOwnsCheckout(owner: CurrentDbClientSnapshot, meta: Wo
   return matchesLocalSessionCheckout(await readLocalSessionCheckout(owner, meta.sessionId), meta);
 }
 
+export function legacySessionWorktreeSize(size: WorktreeSizeEstimate | null) {
+  return size && { bytes: size.bytes, measuredAt: size.measuredAt };
+}
+
 export async function readSessionWorktreeSize(
   owner: CurrentDbClientSnapshot | null,
   sessionId: string,
   signal: AbortSignal,
   readRegistry: () => readonly WorktreeMeta[],
   isCurrent: () => boolean,
-): Promise<{ bytes: number; measuredAt: number } | null> {
+): Promise<WorktreeSizeEstimate | null> {
   if (!owner || signal.aborted || !isCurrent()) return null;
   const ref = await readLocalSessionCheckout(owner, sessionId);
   if (!ref || signal.aborted || !isCurrent()) return null;
@@ -90,7 +95,7 @@ async function readGitMetadataPath(gitDir: string, name: 'gitdir' | 'commondir',
   return target ? fs.realpath(path.resolve(gitDir, target)) : null;
 }
 
-async function matchesRegisteredGitCheckout(directory: string, baseRepo: string, signal: AbortSignal): Promise<boolean> {
+export async function matchesRegisteredGitCheckout(directory: string, baseRepo: string, signal: AbortSignal): Promise<boolean> {
   const base = await fs.realpath(baseRepo);
   const [gitDir, baseGitDir] = await Promise.all([resolveWorktreeGitDirFast(directory), resolveWorktreeGitDirFast(base)]);
   if (!gitDir || !baseGitDir || path.relative(path.join(baseGitDir, 'worktrees'), path.dirname(gitDir)) !== '') return false;
@@ -108,7 +113,7 @@ async function measureSessionWorktree(
   signal: AbortSignal,
   admit: () => Promise<boolean>,
   readRegistration: () => WorktreeMeta | null | undefined,
-): Promise<{ bytes: number; measuredAt: number } | null> {
+): Promise<WorktreeSizeEstimate | null> {
   try {
     signal.throwIfAborted();
     const original = await fs.lstat(meta.path, { bigint: true });
@@ -130,7 +135,7 @@ async function measureSessionWorktree(
       admit: async () => await stillAdmitted() && await matchesRegisteredGitCheckout(directory, meta.baseRepo, signal),
     });
     if (!size || !(await stillAdmitted()) || signal.aborted) return null;
-    return { bytes: size.bytes, measuredAt: size.measuredAt };
+    return { bytes: size.bytes, measuredAt: size.measuredAt, approximate: size.approximate };
   } catch {
     return null;
   }

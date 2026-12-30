@@ -762,3 +762,46 @@
   border-radius: var(--radius-lg);
   background: var(--surface);
 }
+
+.remote-viewer-floating-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-1) 0 var(--space-3);
+  border-bottom: 1px solid var(--border-default);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.remote-viewer-floating-bar .remote-viewer-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-12);
+  font-weight: 500;
+}
+.remote-viewer-floating-bar button,
+.remote-viewer-opacity {
+  -webkit-app-region: no-drag;
+}
+.remote-viewer-opacity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 86px;
+  padding-right: var(--space-1_5);
+  color: var(--text-secondary);
+}
+.remote-viewer-opacity .cindy-slider {
+  --slider-size: 12px;
+  --slider-hover-size: 14px;
+  height: var(--space-7);
+}
+.remote-viewer-floating-surface {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: default;
+}

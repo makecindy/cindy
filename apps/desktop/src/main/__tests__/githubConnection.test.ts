@@ -44,6 +44,29 @@ describe('GitHub account verification', () => {
     ).resolves.toEqual({ status: 'network', source: 'github-app' });
     expect(fetcher).not.toHaveBeenCalled();
   });
+
+  it('reports auth when App grant has an expired pending refresh, while still falling back to backup PAT', async () => {
+    const fetcher = vi.fn(async () => Response.json({ login: 'pat-user' }));
+    await expect(
+      githubConnection({
+        readGh: async () => null,
+        readApp: async () => { throw new Error('GITHUB_AUTHORIZATION_REFRESH_PENDING'); },
+        readFallback: () => 'synthetic-pat',
+        fetch: fetcher,
+      }),
+    ).resolves.toEqual({ status: 'connected', source: 'token', login: 'pat-user' });
+
+    fetcher.mockClear();
+    await expect(
+      githubConnection({
+        readGh: async () => null,
+        readApp: async () => { throw new Error('GITHUB_AUTHORIZATION_REFRESH_PENDING'); },
+        readFallback: () => null,
+        fetch: fetcher,
+      }),
+    ).resolves.toEqual({ status: 'auth', source: 'github-app' });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it('verifies the selected credential without returning secrets or unrelated user data', async () => {
     const fallback = vi.fn(() => 'fake-fallback');
     const fetcher = vi.fn(

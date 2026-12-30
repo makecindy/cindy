@@ -20,6 +20,7 @@ import { AudienceEditor } from './audience/AudienceEditor';
 
 const copy = 'settings.ghosts.publish';
 const audienceCopy = 'settings.ghosts.audience';
+const teamCopy = 'settings.ghosts.contribution.team';
 
 const BLOCKED_REASON_COPY: Record<Extract<PublisherAudienceContext, { kind: 'blocked' }>['reason'], string> = {
   locked: `${audienceCopy}.blockedLocked`,
@@ -42,10 +43,10 @@ function isConfirmRequest(value: unknown): value is PluginPublisherConfirmPayloa
   return (
     typeof facts.orgSlug === 'string' &&
     typeof facts.ghostId === 'string' &&
-    typeof facts.name === 'string' &&
-    typeof facts.version === 'string' &&
-    typeof facts.sizeBytes === 'number' &&
-    (raw.audience === undefined || isAudienceContext(raw.audience))
+    (facts.kind === 'visibility'
+      ? isAudienceContext(raw.audience) && raw.audience.kind === 'editable'
+      : typeof facts.name === 'string' && typeof facts.version === 'string' && typeof facts.sizeBytes === 'number' &&
+        (raw.audience === undefined || isAudienceContext(raw.audience)))
   );
 }
 
@@ -100,6 +101,7 @@ function PublisherConfirmDialog({
 }) {
   const { t } = useTranslation();
   const { facts, audience } = request;
+  const editing = !('version' in facts);
   const [draft, setDraft] = useState<AudienceDraft>(() => initialDraft(audience));
   const settled = useRef(false);
 
@@ -125,8 +127,10 @@ function PublisherConfirmDialog({
     });
   }, [answer, request.ownerStamp]);
 
+  const overLimit = audience.kind === 'editable'
+    ? audienceOverLimit(draft, editing ? audience.write : { sizeBytes: facts.sizeBytes, current: audience.current, ...audience.write }) : null;
   const canConfirm = audience.kind !== 'blocked' && audience.kind !== 'denied' &&
-    (audience.kind !== 'editable' || (audienceOf(draft) !== null && !audienceOverLimit(draft)));
+    (audience.kind !== 'editable' || (audienceOf(draft) !== null && !overLimit));
 
   return (
     <Dialog.Root open onOpenChange={(open) => { if (!open) answer(false); }}>
@@ -134,18 +138,24 @@ function PublisherConfirmDialog({
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
           onInteractOutside={(event) => event.preventDefault()}
-          className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[85vh] w-[calc(100vw-32px)] max-w-[480px] -translate-x-1/2 -translate-y-1/2 flex-col p-6">
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            (event.currentTarget as HTMLElement).focus({ preventScroll: true });
+          }}
+          className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[85vh] w-[calc(100vw-32px)] max-w-[480px] -translate-x-1/2 -translate-y-1/2 flex-col p-6 outline-none">
           <Dialog.Title className="text-18 font-medium text-[var(--confirm-title)]">
-            {t(`${copy}.confirmTitle`, { name: facts.name })}
+            {editing ? t(`${teamCopy}.editAudienceTitle`) : t(`${copy}.confirmTitle`, { name: facts.name })}
           </Dialog.Title>
-          <Dialog.Description className="sr-only">{t(`${copy}.confirmDescription`)}</Dialog.Description>
+          <Dialog.Description className="sr-only">{editing ? facts.ghostId : t(`${copy}.confirmDescription`)}</Dialog.Description>
           <div className="my-4 min-h-0 space-y-4 overflow-y-auto">
             <dl className="space-y-2 text-13 text-[var(--text-secondary)]">
               {([
                 [t(`${copy}.org`), facts.orgName ?? facts.orgSlug],
                 [t(`${copy}.pluginId`), facts.ghostId],
-                [t(`${copy}.version`), facts.version],
-                [t(`${copy}.size`), formatBytes(facts.sizeBytes)],
+                ...(editing ? [] : [
+                  [t(`${copy}.version`), facts.version],
+                  [t(`${copy}.size`), formatBytes(facts.sizeBytes)],
+                ]),
               ] as const).map(([label, value]) => (
                 <div key={label} className="flex justify-between gap-4">
                   <dt>{label}</dt>
@@ -180,6 +190,7 @@ function PublisherConfirmDialog({
               <section aria-label={t(`${audienceCopy}.title`)}>
                 <AudienceEditor
                   draft={draft}
+                  overLimit={overLimit}
                   onChange={setDraft}
                   unresolved={audience.unresolved}
                   api={window.electronAPI.pluginAuthor}
@@ -189,8 +200,8 @@ function PublisherConfirmDialog({
           </div>
           <div className="flex shrink-0 justify-end gap-2">
             <Button variant="secondary" palette="confirmation" size="lg" onClick={() => answer(false)}>{t(`${copy}.cancel`)}</Button>
-            <Button variant="primary" palette="confirmation" size="lg" disabled={!canConfirm} autoFocus onClick={() => answer(true)}>
-              {t(`${copy}.confirm`)}
+            <Button variant="primary" palette="confirmation" size="lg" disabled={!canConfirm} onClick={() => answer(true)}>
+              {t(editing ? `${teamCopy}.save` : `${copy}.confirm`)}
             </Button>
           </div>
         </Dialog.Content>

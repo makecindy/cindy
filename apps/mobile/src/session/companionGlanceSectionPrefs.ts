@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAuth } from '@/auth/AuthContext';
 
-export type CompanionGlanceSectionId = 'active' | 'snoozed' | 'archived' | 'outputs';
+export type CompanionGlanceSectionId = 'active' | 'channels' | 'snoozed' | 'archived' | 'outputs';
 
 const STORAGE_PREFIX = 'cindy.mobile.companion-glance.section.v1';
 

@@ -25,7 +25,9 @@ import { cn } from '@/lib/utils';
 import type { AttachedFile, ImageAnnotationStroke } from '@/lib/fileTypes';
 import { shouldOpenTextLightbox } from '@/lib/filePreview';
 import { isDangerousAttachmentName } from '../../../shared/attachmentSafety';
-import { composerImagePreviewUrl } from '../../../shared/composerImagePreview';
+import { orientedSize, usePreviewDimensions } from '@/components/chat/LargeImageDetail';
+import { composerImagePreviewUrl, isLargeImage, LARGE_IMAGE_THUMB_EDGE } from '../../../shared/composerImagePreview';
+import { isLoadableImageSource } from '../../../shared/imageSourcePolicy';
 
 export function AttachmentRejectionStrip({
   rejections,
@@ -104,7 +106,7 @@ export const ThumbnailStrip = memo(function ThumbnailStrip({
 }) {
   const collection: AttachmentCollectionItem[] = attachments.flatMap((file) => {
     const media = file.category === 'image' && Boolean(file.url || file.base64);
-    const source = media ? (file.url ?? `data:${file.mimeType};base64,${file.base64}`) : file.path;
+    const source = media ? imageSource(file) : file.path;
     return source
       ? [
           {
@@ -143,9 +145,14 @@ export const ThumbnailStrip = memo(function ThumbnailStrip({
   );
 });
 
-function ImagePlaceholder() {
+function imageSource(file: AttachedFile): string | undefined {
+  if (file.url) return isLoadableImageSource(file.url) ? file.url : undefined;
+  return file.base64 ? `data:${file.mimeType};base64,${file.base64}` : undefined;
+}
+
+function ImagePlaceholder({ busy = true }: { busy?: boolean }) {
   return (
-    <span aria-busy="true" className="absolute inset-0 flex items-center justify-center rounded-lg bg-[var(--surface-chip)] text-[var(--text-tertiary)]">
+    <span aria-busy={busy} className="absolute inset-0 flex items-center justify-center rounded-lg bg-[var(--surface-chip)] text-[var(--text-tertiary)]">
       <ImageIcon className="h-5 w-5" aria-hidden />
     </span>
   );
@@ -182,7 +189,7 @@ function ThumbnailItem({
   const thumbRef = useRef<HTMLDivElement>(null);
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number } | null>(null);
 
-  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [lightbox, setLightbox] = useState<{ id: string; src: string } | null>(null);
   const [textLightboxOpen, setTextLightboxOpen] = useState(false);
   const [thumbNaturalSize, setThumbNaturalSize] = useState<{
     src: string;
@@ -207,8 +214,8 @@ function ThumbnailItem({
   const handleOpenPreview = useCallback(async () => {
     setIsHovered(false);
     if (file.category === 'image') {
-      const src = file.url ?? (file.base64 ? `data:${file.mimeType};base64,${file.base64}` : null);
-      if (src) setLightboxSrc(src);
+      const src = imageSource(file);
+      if (src) setLightbox({ id: file.id, src });
       return;
     }
     if (isDownloadOnly) return;
@@ -220,12 +227,19 @@ function ThumbnailItem({
   const isImageThumb = file.category === 'image' && Boolean(file.url || file.base64);
   const annotationSize = file.annotationStrokes?.length ? file.annotationImageSize : undefined;
   const needsOriginalSize = file.annotationStrokes?.length && !annotationSize;
-  const thumbSrc = file.url
-    ? needsOriginalSize ? file.url : composerImagePreviewUrl(file.url)
-    : `data:${file.mimeType};base64,${file.base64}`;
+  const source = imageSource(file);
+  const imageUnavailable = isImageThumb && !source;
+  const previewDisabled = isDownloadOnly || imageUnavailable;
+  const legacy = usePreviewDimensions(needsOriginalSize ? source : undefined);
+  const largeLegacy = legacy && legacy !== 'failed' && isLargeImage(legacy) ? legacy : null;
+  const thumbSrc = legacy === undefined ? undefined :
+    source && (!needsOriginalSize || largeLegacy || legacy === 'failed') ? composerImagePreviewUrl(source, 'thumb') : source;
+  const hoverSrc = source && thumbNaturalSize && thumbNaturalSize.src === thumbSrc &&
+    Math.max(thumbNaturalSize.width, thumbNaturalSize.height) === LARGE_IMAGE_THUMB_EDGE
+    ? composerImagePreviewUrl(source) : thumbSrc;
   const thumbSize =
-    thumbNaturalSize?.src === thumbSrc && thumbNaturalSize.width > 0 && thumbNaturalSize.height > 0
-      ? annotationSize ?? thumbNaturalSize
+    thumbNaturalSize && thumbNaturalSize.src === thumbSrc && thumbNaturalSize.width > 0 && thumbNaturalSize.height > 0
+      ? annotationSize ?? (largeLegacy ? orientedSize(largeLegacy, thumbNaturalSize) : thumbNaturalSize)
       : null;
   const thumbCrop =
     thumbSize && file.annotationStrokes ? cropBox(file.annotationStrokes, thumbSize) : null;
@@ -244,6 +258,7 @@ function ThumbnailItem({
         ref={thumbRef}
         className="group relative shrink-0"
         style={isImageThumb ? { width: 56, height: 56 } : { height: 56, maxWidth: 220 }}
+        title={imageUnavailable ? t('chat.imageMissing.unavailable') : undefined}
         onPointerEnter={() => setIsHovered(true)}
         onPointerLeave={() => setIsHovered(false)}
       >
@@ -251,12 +266,14 @@ function ThumbnailItem({
           type="button"
           className={cn(
             'h-full w-full border-0 bg-transparent p-0 text-left',
-            isDownloadOnly ? 'cursor-default' : 'cursor-pointer',
+            previewDisabled ? 'cursor-default' : 'cursor-pointer',
           )}
           onClick={handleOpenPreview}
-          disabled={isDownloadOnly}
+          disabled={previewDisabled}
           aria-label={
-            isDownloadOnly
+            imageUnavailable
+              ? `${file.name}, ${t('chat.imageMissing.unavailable')}`
+              : isDownloadOnly
               ? t('chat.userMessage.attachmentAttachedAria', { name: file.name })
               : `Preview ${file.name}`
           }
@@ -267,7 +284,7 @@ function ThumbnailItem({
                 className="absolute left-0 top-0 block h-full w-full"
                 style={thumbCrop && thumbSize ? croppedThumbStyle(thumbCrop, thumbSize) : undefined}
               >
-                <img
+                {thumbSrc && <img
                   src={thumbSrc}
                   decoding="async"
                   alt={file.name}
@@ -281,8 +298,8 @@ function ThumbnailItem({
                       height: event.currentTarget.naturalHeight,
                     });
                   }}
-                />
-                {thumbNaturalSize?.src !== thumbSrc && <ImagePlaceholder />}
+                />}
+                {(!thumbSrc || thumbNaturalSize?.src !== thumbSrc || thumbNaturalSize.width === 0) && <ImagePlaceholder busy={Boolean(thumbSrc) && thumbNaturalSize?.src !== thumbSrc} />}
                 {file.annotationStrokes?.length && thumbSize ? (
                   <span className="pointer-events-none absolute inset-0" aria-hidden>
                     <AnnotationStrokesSvg
@@ -336,14 +353,14 @@ function ThumbnailItem({
 
         <RemoveAttachment file={file} onRemove={onRemove} />
 
-        {file.category === 'image' && (file.url || file.base64) ? (
+        {file.category === 'image' && hoverSrc && !(thumbNaturalSize?.src === thumbSrc && thumbNaturalSize?.width === 0) ? (
           <ImageHoverPreview
             open={isHovered}
             anchorRef={thumbRef}
-            src={thumbSrc}
+            src={hoverSrc}
             alt={file.name}
             annotationStrokes={file.annotationStrokes}
-            annotationImageSize={annotationSize}
+            annotationImageSize={annotationSize ?? (largeLegacy ? thumbSize ?? undefined : undefined)}
           />
         ) : null}
         {isHovered &&
@@ -365,10 +382,15 @@ function ThumbnailItem({
             document.body,
           )}
       </div>
-      {lightboxSrc && (
+      {lightbox && lightbox.id === file.id && (
         <ImageLightbox
-          src={lightboxSrc}
-          onClose={() => setLightboxSrc(null)}
+          src={lightbox.src}
+          composerThumbnailSize={
+            source === lightbox.src && thumbNaturalSize && thumbNaturalSize.src === thumbSrc &&
+            thumbNaturalSize.width > 0 && thumbNaturalSize.height > 0 ? thumbNaturalSize : undefined
+          }
+          openingId={file.id}
+          onClose={() => setLightbox(null)}
           annotationEdit={
             file.category === 'image' && (file.url || file.base64)
               ? {

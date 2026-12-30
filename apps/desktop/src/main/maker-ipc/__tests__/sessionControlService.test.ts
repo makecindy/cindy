@@ -37,14 +37,14 @@ it('reads the current live ACP task and a persisted child through get_session_ru
     readQueueBlock: async id => id === 'child'
       ? { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' } : undefined,
     readAcpTask: async id => ['parent', 'child'].includes(id) ? {
-      model: 'saved', effort: 'high', permissionMode: 'ask',
+      model: 'saved', effort: 'high', fastMode: true, permissionMode: 'ask',
       providerId: id === 'parent' ? 'acp-plugin:_root__antigravity:agy' : 'invalid private value',
     } : null,
     readActivity: async id => ({
       ...await deps.getSessionActivitySnapshot(), sessionId: id,
       phase: id === 'parent' ? 'running' : 'completed', source: id === 'parent' ? 'live' : 'persisted',
     }),
-    live: id => id === 'parent' ? { ...live, agentKind: 'acp', model: 'running-model' } : undefined,
+    live: id => id === 'parent' ? { ...live, agentKind: 'acp', model: 'running-model', getFastMode: () => 'ultrafast' } : undefined,
     readControl: async id => ({ runtimeGeneration: 4, fallbackEnabled: true,
       ...(id === 'parent' ? { contextTokens: 49152 } : {}) }),
     ownerGuard: () => () => true, readOther: service.getSessionRuntime,
@@ -59,10 +59,10 @@ it('reads the current live ACP task and a persisted child through get_session_ru
   try {
     expect(await query()).toMatchObject({ ok: true, session_id: 'parent', phase: 'running',
       turn_generation: 3, generation: 4, context_tokens: 49152, fallback_enabled: true, baseline: { model: 'saved' },
-      effective: { harness: 'acp', model: 'running-model', effort: 'high', provider_id: 'acp-plugin:_root__antigravity:agy' } });
+      effective: { harness: 'acp', model: 'running-model', effort: 'high', fast: 'ultrafast', provider_id: 'acp-plugin:_root__antigravity:agy' } });
     const child = await query('child');
     expect(child).toMatchObject({ ok: true, queue_block: { queuedMessageId: 'first' }, phase: 'completed', source: 'persisted',
-      turn_generation: null, effective: { harness: 'acp', model: 'saved', effort: 'high', provider_id: null } });
+      turn_generation: null, effective: { harness: 'acp', model: 'saved', effort: 'high', fast: true, provider_id: null } });
     expect(child).not.toHaveProperty('context_tokens');
     expect(await query('missing')).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
   } finally {
@@ -1009,10 +1009,10 @@ describe('session control domain service', () => {
           last_turn_ended_at INTEGER, cleared_at INTEGER
         );
         CREATE TABLE messages (
-          session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER
+          session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER
         );
         INSERT INTO sessions VALUES ('target', 'deleted', 'Deleted Worker', 100, 200, NULL);
-        INSERT INTO messages VALUES ('target', 'error', '{"message":"historical"}', 200, NULL);
+        INSERT INTO messages VALUES ('target', 'error', '{"message":"historical"}', NULL, 200, NULL);
       `);
       setCurrentDbClient(client, 'test-owner');
 

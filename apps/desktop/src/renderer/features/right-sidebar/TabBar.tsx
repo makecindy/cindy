@@ -18,6 +18,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { AddTabDropdown } from './AddTabDropdown';
+import { subscribeRevealSessionTab } from './globalTabs';
+import { useBrowserTabControlled } from './lib/browserAutomationFeedback';
 import type { TabCreationMenu } from './lib/useTabCreationMenu';
 import { getTabKind, hydrateTabState, isTabKindDetachable } from './registry';
 import { TAB_GROUP_IDS, tabGroupLabelKey, type TabGroupId } from './tabGroups';
@@ -133,7 +135,11 @@ export function labelKeyForTabKind(kind: TabKindId): string {
   );
 }
 
-function scrollTabIntoContainerView(container: HTMLElement | null, tab: HTMLElement | null): void {
+function scrollTabIntoContainerView(
+  container: HTMLElement | null,
+  tab: HTMLElement | null,
+  behavior: ScrollBehavior = 'smooth',
+): void {
   if (!container || !tab) return;
   const containerRect = container.getBoundingClientRect();
   const tabRect = tab.getBoundingClientRect();
@@ -142,14 +148,14 @@ function scrollTabIntoContainerView(container: HTMLElement | null, tab: HTMLElem
   if (tabRect.left < containerRect.left + padding) {
     container.scrollTo({
       left: container.scrollLeft + tabRect.left - containerRect.left - padding,
-      behavior: 'smooth',
+      behavior,
     });
     return;
   }
   if (tabRect.right > containerRect.right - padding) {
     container.scrollTo({
       left: container.scrollLeft + tabRect.right - containerRect.right + padding,
-      behavior: 'smooth',
+      behavior,
     });
   }
 }
@@ -315,14 +321,36 @@ export function TabStrip({
     if (!el) return;
     const frame = requestAnimationFrame(updateEdgeFade);
     el.addEventListener('scroll', updateEdgeFade, { passive: true });
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateEdgeFade) : null;
+    const reveal = (requestedId?: string) => {
+      if (!el.clientWidth || el.scrollWidth <= el.clientWidth) return;
+      const pill = el.querySelector('[data-keep-tab-visible]')?.closest<HTMLElement>('[data-tab-pill]');
+      if (!pill || (requestedId !== undefined && requestedId !== pill.dataset.tabPill)) return;
+      scrollTabIntoContainerView(el, pill, 'instant');
+    };
+    let width = el.clientWidth;
+    let contentWidth = el.scrollWidth;
+    const onResize = () => {
+      const next = el.clientWidth;
+      const nextContentWidth = el.scrollWidth;
+      if (next < width || !width || (next === width && nextContentWidth !== contentWidth)) reveal();
+      width = next;
+      contentWidth = nextContentWidth;
+      updateEdgeFade();
+    };
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
     ro?.observe(el);
+    const tabList = el.lastElementChild;
+    if (tabList) ro?.observe(tabList);
+    const unsubscribe = subscribeRevealSessionTab((target, id) => {
+      if (target === sessionId) reveal(id);
+    });
     return () => {
       cancelAnimationFrame(frame);
       el.removeEventListener('scroll', updateEdgeFade);
       ro?.disconnect();
+      unsubscribe();
     };
-  }, [updateEdgeFade]);
+  }, [sessionId, updateEdgeFade]);
   useEffect(() => {
     const frame = requestAnimationFrame(updateEdgeFade);
     return () => cancelAnimationFrame(frame);
@@ -630,6 +658,7 @@ function TabPill({
   const TitleNode = plugin?.TabPillTitle;
   const IconNode = plugin?.TabPillIcon;
   const hydratedState = hydrateTabState(plugin, tab.state);
+  const agentControlling = useBrowserTabControlled(tab.kind === 'web-browser' ? tab.id : null);
   const pillRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!active) return;
@@ -640,6 +669,7 @@ function TabPill({
       ref={pillRef}
       data-pinned={pinned || undefined}
       data-tab-pill={tab.id}
+      data-agent-controlling={agentControlling ? 'true' : undefined}
       onContextMenu={onContextMenu}
       onAuxClick={(e) => {
         if (e.button !== 1) return;
@@ -659,6 +689,7 @@ function TabPill({
               pillVariant === 'chip' ? 'border' : 'border-l border-r border-t',
             )
           : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]',
+        agentControlling && 'rsb-browser-tab-pill-controlling',
       )}
     >
       <button

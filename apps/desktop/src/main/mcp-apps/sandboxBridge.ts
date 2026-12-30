@@ -163,7 +163,8 @@ window.addEventListener('message',event=>{
    initialToolId=message.id;
    if(firstToolStartUntil!==undefined)toolActivity(true);
   }
-  await invoke({op:'message',message});
+  const receipt=await invoke({op:'message',message});
+  if(receipt?.reply&&!stopped&&generation===current)relay(receipt.reply);
  };
  // Await handshake receipts, not long-running tool calls, before the next document.
  const delivery=handshakeDelivery?handshakeDelivery.then(send):send();

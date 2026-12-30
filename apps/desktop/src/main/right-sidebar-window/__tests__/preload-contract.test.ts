@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { MAKER_PUSH } from '../../maker-ipc/channels';
 import {
@@ -23,10 +23,19 @@ vi.mock('electron', () => ({
   webUtils: { getPathForFile: vi.fn() },
 }));
 
-it('delivers the original member notification generation to the detached sidebar', async () => {
+beforeAll(async () => {
   const previous = process.argv;
-  process.argv = [...previous, '--cindy-host-client-mode'];
+  process.argv = [...previous, '--cindy-host-client-mode', '--cindy-share-base-url=https://share.example.test/site'];
   try { await import('../../../preload/sidebarWindowPreload'); } finally { process.argv = previous; }
+});
+
+it('recognizes group share links in a detached topic without synchronous endpoint IPC', () => {
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.clientEndpoints.shareBaseUrl).toBe('https://share.example.test/site');
+  expect(bridge.sendSync).not.toHaveBeenCalledWith('client-endpoints:get-sync');
+});
+
+it('delivers the original member notification generation to the detached sidebar', () => {
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
   const receive = vi.fn();
   const release = api.localDb.orcaWorkflows.onHostMembersChanged(receive);
@@ -49,6 +58,34 @@ it('routes detached file previews and thumbnails through their dedicated IPCs', 
   expect(bridge.invoke.mock.calls).toEqual([
     ['file:system-preview', filePath], ['file:thumbnail', { path: filePath, size: 128 }],
   ]);
+});
+
+it.each([
+  {
+    method: 'readFileBytes',
+    channel: 'read-file-bytes',
+    params: { filePath: path.resolve('report.pdf'), maxSize: 1024 },
+    result: { bytes: new Uint8Array([37, 80, 68, 70]), size: 4 },
+  },
+  {
+    method: 'readSpreadsheetPreview',
+    channel: 'read-spreadsheet-preview',
+    params: { filePath: path.resolve('report.xlsx'), sheetIndex: 1, maxRows: 50, maxColumns: 20 },
+    result: {
+      sheetNames: ['Summary', 'Details'], sheetIndex: 1, sheetName: 'Details', rows: [['a', 'b']],
+      totalRows: 1, totalColumns: 2, truncatedRows: false, truncatedColumns: false,
+    },
+  },
+])('forwards detached $method to $channel with its result and rejection intact', async ({ method, channel, params, result }) => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api[method]).toBeTypeOf('function');
+  bridge.invoke.mockClear().mockResolvedValueOnce(result);
+  await expect(api[method](params)).resolves.toBe(result);
+  expect(bridge.invoke.mock.calls).toEqual([[channel, params]]);
+  const failure = new Error('[PERMISSION_DENIED] path is not allowed');
+  bridge.invoke.mockRejectedValueOnce(failure);
+  await expect(api[method](params)).rejects.toBe(failure);
 });
 
 it('lists last-turn changes in detached reviews without exposing mutations', async () => {
@@ -136,6 +173,14 @@ it('derives Worker preference scope through the detached preload', async () => {
   expect(api.workerPrefsOwnerScopeKey('detached-owner')).toBe('a'.repeat(20));
   expect(bridge.sendSync).toHaveBeenCalledWith('worker-prefs:owner-scope-key', 'detached-owner');
   expect(topLevel).toContain('workerPrefsOwnerScopeKey');
+});
+
+it('shares composer label copies through the detached preload', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const id = api.composerClipboard.register('mention', 'payload');
+  expect(api.composerClipboard.resolve('mention', id)).toBe('payload');
+  expect(topLevel).toContain('composerClipboard');
 });
 
 it('requests Worker label suggestions through the detached preload', async () => {

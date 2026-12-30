@@ -101,4 +101,23 @@ describe('subscription provider quota isolation', () => {
     await settle();
     expect(broadcast).not.toHaveBeenCalledWith(id, expect.objectContaining({ updatedAt: 4 }));
   });
+  it('xai cacheOnly returns cached snapshot without triggering a live fetch', async () => {
+    const id = 'xai-cache-only';
+    state.tokens.set(id, 'test-token-cache');
+    state.fetchXai.mockResolvedValue({ updatedAt: 9, creditUsagePercent: 18 });
+    expect(await readSubscriptionAccountUsage(id, { cacheOnly: true })).toBeNull();
+    await settle();
+    expect(state.fetchXai).not.toHaveBeenCalled();
+
+    await readSubscriptionAccountUsage(id);
+    await settle();
+    expect(state.fetchXai).toHaveBeenCalledTimes(1);
+    expect(await readSubscriptionAccountUsage(id, { cacheOnly: true })).toMatchObject({ updatedAt: 9 });
+    await settle();
+    expect(state.fetchXai).toHaveBeenCalledTimes(1);
+
+    state.tokens.delete(id);
+    expect(await readSubscriptionAccountUsage(id, { cacheOnly: true })).toBeNull();
+    expect(state.fetchXai).toHaveBeenCalledTimes(1);
+  });
 });

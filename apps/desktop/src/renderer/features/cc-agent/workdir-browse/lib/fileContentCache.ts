@@ -8,6 +8,7 @@ interface CachedText {
   size: number;
   mtimeMs: number;
   truncated: boolean;
+  notUtf8?: boolean;
   resolvedPath?: string;
   byteSize: number;
 }
@@ -49,6 +50,7 @@ export function getCachedFileContent(
     size: hit.size,
     mtimeMs: hit.mtimeMs,
     truncated: hit.truncated,
+    notUtf8: hit.notUtf8,
     resolvedPath: hit.resolvedPath,
   };
 }
@@ -61,6 +63,7 @@ export function setCachedFileContent(
     size: number;
     mtimeMs: number;
     truncated: boolean;
+    notUtf8?: boolean;
     resolvedPath?: string;
   },
 ): void {
@@ -78,6 +81,7 @@ export function setCachedFileContent(
     size: data.size,
     mtimeMs: data.mtimeMs,
     truncated: data.truncated,
+    notUtf8: data.notUtf8,
     resolvedPath: data.resolvedPath,
     byteSize,
   };

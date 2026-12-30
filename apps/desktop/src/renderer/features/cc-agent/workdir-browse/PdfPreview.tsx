@@ -35,6 +35,8 @@ export interface PdfPreviewProps {
   relPath: string;
   size: number;
   mtimeMs: number;
+  cached?: boolean;
+  onRenderStateChange?: (state: 'rendered' | 'error') => void;
 }
 
 type RenderState =
@@ -250,7 +252,17 @@ function PdfPage({
   );
 }
 
-export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps) {
+export function PdfPreview({
+  workdir,
+  relPath,
+  size,
+  mtimeMs,
+  cached,
+  onRenderStateChange,
+}: PdfPreviewProps) {
+  const localVersion = cached ? null : `${size}:${mtimeMs}`;
+  const onRenderStateChangeRef = useRef(onRenderStateChange);
+  onRenderStateChangeRef.current = onRenderStateChange;
   const { t } = useTranslation();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const pagesHostRef = useRef<HTMLDivElement>(null);
@@ -419,6 +431,7 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
         error: String(error),
       });
       setState({ kind: 'error', message: String(error) });
+      onRenderStateChangeRef.current?.('error');
     },
     [relPath],
   );
@@ -455,9 +468,9 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
         if (cancelled) return;
         loadingTask = pdfjs.getDocument({
           data: bytes,
-          cMapUrl: '/pdfjs/cmaps/',
+          cMapUrl: new URL('./pdfjs/cmaps/', document.baseURI).href,
           cMapPacked: true,
-          standardFontDataUrl: '/pdfjs/standard_fonts/',
+          standardFontDataUrl: new URL('./pdfjs/standard_fonts/', document.baseURI).href,
         });
         loadingTask.onPassword = (update: (password: string) => void) => {
           if (!cancelled) {
@@ -474,12 +487,14 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
         setPdfDoc(pdf);
         setPageCount(pdf.numPages);
         setState({ kind: 'rendered', pageCount: pdf.numPages });
+        onRenderStateChangeRef.current?.('rendered');
       } catch (err) {
         if (cancelled) return;
         log.warn('pdf render failed', { relPath, error: String(err) });
         setPdfDoc(null);
         setPageCount(0);
         setState({ kind: 'error', message: String(err) });
+        onRenderStateChangeRef.current?.('error');
       }
     })();
 
@@ -489,7 +504,7 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
       passwordReply.current = null;
       void loadingTask?.destroy();
     };
-  }, [workdir, relPath, size, mtimeMs, retry]);
+  }, [workdir, relPath, localVersion, retry]);
 
   useEffect(() => {
     const host = pagesHostRef.current;

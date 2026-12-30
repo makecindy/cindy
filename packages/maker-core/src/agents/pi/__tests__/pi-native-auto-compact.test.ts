@@ -335,6 +335,46 @@ describe("PiAgent native auto-compaction ownership", () => {
     } finally { await handle.close(); }
   });
 
+  it('diagnoses a send without model request control after a controlled turn', async () => {
+    const info = vi.fn();
+    const deps = buildDeps();
+    const handle = await new PiAgent({
+      ...deps,
+      logger: { ...noopLogger, info },
+    }).startSession({ sessionId: 'control-diagnostic', workingDir: cwd, model: 'm', providerId: 'xd' });
+    try {
+      knobs.rpcCalls.length = 0;
+      await handle.send(
+        { type: 'user', content: 'first prompt' },
+        { [MODEL_REQUEST_CONTROL]: async () => ({}) } as never,
+      );
+      const prompts = () => knobs.rpcCalls
+        .filter((call) => call.type === 'prompt')
+        .map((call) => String(call.message));
+      const firstPrompt = prompts().find((message) => message.includes('first prompt'));
+      expect(firstPrompt).toMatch(/^\[CINDY_MODEL_REQUEST\]:/);
+      info.mockClear();
+      knobs.rpcCalls.length = 0;
+      await handle.send({ type: 'user', content: 'continuation prompt' });
+      const continuationPrompt = prompts().find((message) => message.includes('continuation prompt'));
+      expect(continuationPrompt).toContain('continuation prompt');
+      expect(continuationPrompt).not.toContain('[CINDY_MODEL_REQUEST]');
+      expect(info).toHaveBeenCalledWith('model request plugin diagnostic', {
+        stage: 'send',
+        reason: 'request-control-not-attached',
+      });
+      const diagnostics = info.mock.calls.filter(([event]) => event === 'model request plugin diagnostic');
+      expect(diagnostics).toHaveLength(1);
+      expect(Object.keys(diagnostics[0]![1] as Record<string, unknown>)).toEqual(['stage', 'reason']);
+      expect(JSON.stringify(diagnostics)).not.toContain('control-diagnostic');
+      info.mockClear();
+      await handle.send({ type: 'user', content: 'another continuation' });
+      expect(info.mock.calls.filter(([event]) => event === 'model request plugin diagnostic')).toEqual([]);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('keeps the applied small budget until native settings are reloaded', async () => {
     let budget: number | null = 1_000;
     const deps = buildDeps();
@@ -862,6 +902,102 @@ describe("PiAgent native auto-compaction ownership", () => {
     }
   });
 
+  it("refreshes model limits on message-only reconciliation instead of reusing the prior 32k context window", async () => {
+    const collectTurnError = async (
+      handle: AgentSessionHandle,
+      provider: string,
+      driftedModel: string,
+    ): Promise<unknown> => {
+      const eventsPromise = (async () => {
+        const collected: Array<{ type: string; data?: unknown }> = [];
+        for await (const event of handle.events()) {
+          collected.push(event);
+          if (event.type === "done") return collected;
+        }
+        return collected;
+      })();
+      knobs.onEvent?.({ type: "agent_start" });
+      knobs.onEvent?.({
+        type: "message_start",
+        message: { role: "assistant", provider, model: driftedModel, api: "openai-completions" },
+      });
+      knobs.onEvent?.({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          provider,
+          model: driftedModel,
+          api: "openai-completions",
+          stopReason: "length",
+          content: [{ type: "text", text: "partial drifted reply" }],
+          usage: { input: 32_256, output: 1_024, reasoning: 0 },
+        },
+      });
+      knobs.onEvent?.({ type: "agent_settled" });
+      const events = await eventsPromise;
+      return events.find((event) => event.type === "error")?.data;
+    };
+
+    const deps = buildDeps();
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{
+        id: "pi-drift",
+        sourceProviderId: "drift-account",
+        name: "Drift",
+        baseUrl: "http://a.test",
+        api: "openai-completions",
+        inheritModels: true,
+        models: [
+          { id: "small-32k", contextWindow: 32_768, maxTokens: 8_192, api: "openai-completions" },
+          { id: "large-128k-1k", contextWindow: 128_000, maxTokens: 1_024, api: "openai-completions" },
+        ],
+      }],
+      env: {},
+    });
+    knobs.runtimeProvider = "pi-drift";
+    knobs.runtimeModel = "small-32k";
+    knobs.runtimeContextWindow = 32_768;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "message-only-reconcile-limits-known",
+      workingDir: cwd,
+      model: "small-32k",
+      providerId: "drift-account",
+    });
+    try {
+      const knownError = await collectTurnError(handle, "pi-drift", "large-128k-1k");
+      expect(handle.model).toBe("large-128k-1k");
+      expect(knownError).toMatchObject({
+        reason: "output-limit",
+        isTerminal: true,
+        outputLimit: { outputTokens: 1_024, reasoningTokens: 0 },
+      });
+      expect(handle.getUsageSnapshot().contextWindow).toBe(128_000);
+    } finally {
+      await handle.close();
+    }
+
+    knobs.runtimeProvider = "pi-drift";
+    knobs.runtimeModel = "small-32k";
+    knobs.runtimeContextWindow = 32_768;
+    const unknownHandle = await new PiAgent(deps).startSession({
+      sessionId: "message-only-reconcile-limits-unknown",
+      workingDir: cwd,
+      model: "small-32k",
+      providerId: "drift-account",
+    });
+    try {
+      const unknownError = await collectTurnError(unknownHandle, "pi-drift", "inherited-unlisted-model");
+      expect(unknownHandle.model).toBe("inherited-unlisted-model");
+      expect(unknownError).toMatchObject({
+        reason: "output-limit",
+        isTerminal: true,
+        outputLimit: { outputTokens: 1_024, reasoningTokens: 0 },
+      });
+    } finally {
+      await unknownHandle.close();
+    }
+  });
+
   it.each(["threshold", "overflow"])(
     "latches a deterministic native %s compaction failure for local rollover",
     async (reason) => {
@@ -1076,6 +1212,22 @@ describe("PiAgent native auto-compaction ownership", () => {
       expect(overrides?.['cindy/m']).toEqual({ reserveTokens: 180_340, keepRecentTokens: 9_830 });
       expect(overrides?.['cindy/n']).toEqual({ reserveTokens: 25_000 });
       expect(knobs.compactCalls).toHaveLength(0);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("bounds keepRecentTokens to half the compaction threshold when threshold is between 20k and 40k", async () => {
+    const deps = buildDeps();
+    deps.resolveModelContextLimit = (_provider, model) => model === 'm' ? 30_000 : null;
+    deps.resolveModelCompactionPct = (_provider, model) => model === 'm' ? 90 : null;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'local-30k-budget', workingDir: cwd, model: 'm',
+    });
+    try {
+      const overrides = readLatestPiSettings().compaction?.modelOverrides;
+      expect(overrides?.['cindy/m']).toEqual({ reserveTokens: 173_000, keepRecentTokens: 13_500 });
+      expect(overrides?.['cindy/n']).toEqual({ reserveTokens: 25_000 });
     } finally {
       await handle.close();
     }

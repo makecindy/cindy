@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
-import type { ImExistingTask } from '../../../shared/imExistingTasks';
+import type { ImExistingTask, ImProjectUse } from '../../../shared/imExistingTasks';
 import { useSettingsTarget } from './settingsTarget';
 
 function existingTasksApi() {
@@ -19,7 +19,9 @@ export function imExistingTasksSupported(): boolean {
 
 export interface ImExistingTasksState {
   tasks: readonly ImExistingTask[];
+  projectUses: readonly ImProjectUse[];
   pending: boolean;
+  reload: () => void;
   follow: (sessionIds: string[]) => Promise<void>;
 }
 
@@ -27,28 +29,35 @@ export function useImExistingTasks(): ImExistingTasksState {
   const { t } = useTranslation();
   const { deviceId } = useSettingsTarget();
   const [tasks, setTasks] = useState<readonly ImExistingTask[]>([]);
+  const [projectUses, setProjectUses] = useState<readonly ImProjectUse[]>([]);
   const [pending, setPending] = useState(false);
   const revision = useRef(0);
 
-  useEffect(() => {
+  const reload = useCallback(() => {
+    const current = ++revision.current;
     const api = deviceId ? null : existingTasksApi();
     if (!api) {
       setTasks([]);
+      setProjectUses([]);
       return;
     }
-    const load = () => {
-      const current = ++revision.current;
-      void api.imExistingTasksList()
-        .then((view) => { if (current === revision.current) setTasks(view.tasks); })
-        .catch(() => {});
-    };
-    load();
-    window.addEventListener('focus', load);
+    void api.imExistingTasksList()
+      .then((view) => {
+        if (current !== revision.current) return;
+        setTasks(view.tasks);
+        setProjectUses(view.projectUses ?? []);
+      })
+      .catch(() => {});
+  }, [deviceId]);
+
+  useEffect(() => {
+    reload();
+    window.addEventListener('focus', reload);
     return () => {
       revision.current += 1;
-      window.removeEventListener('focus', load);
+      window.removeEventListener('focus', reload);
     };
-  }, [deviceId]);
+  }, [reload]);
 
   const follow = useCallback(async (sessionIds: string[]) => {
     const api = existingTasksApi();
@@ -66,7 +75,7 @@ export function useImExistingTasks(): ImExistingTasksState {
     }
   }, [t]);
 
-  return { tasks, pending, follow };
+  return { tasks, projectUses, pending, reload, follow };
 }
 
 export function ImExistingTasksNote({ state, covers, className }: {

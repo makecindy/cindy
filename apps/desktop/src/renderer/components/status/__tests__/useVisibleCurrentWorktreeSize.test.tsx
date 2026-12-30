@@ -22,6 +22,42 @@ describe('visible current worktree size', () => {
     setDataOwnerGeneration(null, 0);
   });
 
+  it('falls back only for unsupported hosts and cancels the active version', async () => {
+    const preferred = vi.fn().mockRejectedValueOnce(new Error('UNSUPPORTED_CAPABILITY'));
+    Object.assign(window.electronAPI, { worktreeCurrentSizeV2: preferred });
+    const pending = Promise.withResolvers<null>();
+    read.mockReturnValueOnce(pending.promise);
+    const { unmount } = renderHook(() => useVisibleCurrentWorktreeSize('task', '/repo/task'));
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    expect(read).toHaveBeenCalledExactlyOnceWith(preferred.mock.calls[0][0]);
+    unmount();
+    expect(read).toHaveBeenNthCalledWith(2, { ...preferred.mock.calls[0][0], cancel: true });
+    expect(preferred).toHaveBeenCalledOnce();
+    await act(async () => pending.resolve(null));
+  });
+
+  it.each(['rejection', 'null'] as const)('does not retry a v2 %s as an older read', async outcome => {
+    const preferred = outcome === 'null' ? vi.fn().mockResolvedValue(null) : vi.fn().mockRejectedValue(new Error('OWNER_CHANGED'));
+    Object.assign(window.electronAPI, { worktreeCurrentSizeV2: preferred });
+    const { result } = renderHook(() => useVisibleCurrentWorktreeSize('task', '/repo/task'));
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    expect(preferred).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+    expect(result.current).toEqual({ size: null, measuring: false });
+  });
+
+  it('does not restart a cancelled request when the older host replies late', async () => {
+    const pending = Promise.withResolvers<null>();
+    const preferred = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(null);
+    Object.assign(window.electronAPI, { worktreeCurrentSizeV2: preferred });
+    const { unmount } = renderHook(() => useVisibleCurrentWorktreeSize('task', '/repo/task'));
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    unmount();
+    expect(preferred).toHaveBeenNthCalledWith(2, { ...preferred.mock.calls[0][0], cancel: true });
+    await act(async () => pending.reject(new Error('UNSUPPORTED_CAPABILITY')));
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('starts no requests without a visible worktree task even after ten minutes', async () => {
     const { rerender } = renderHook(({ id, enabled }) => useVisibleCurrentWorktreeSize(id, enabled ? '/repo/task' : null), {
       initialProps: { id: null as string | null, enabled: true },

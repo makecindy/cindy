@@ -406,7 +406,7 @@ export function formatWin32ProcessTableForAgentScan(
     );
     const cpu = row.cpuTime100ns === null ? '' : String(row.cpuTime100ns);
     const created = row.creationTimeTicks ?? '';
-    lines.push(`${row.pid}|${row.ppid}|${row.workingSetBytes}|${cpu}|${created}|${cmd}`);
+    lines.push(`${row.pid}|${row.ppid}|${row.workingSetBytes}|${cpu}|${created}|${row.executablePath ?? ''}|${cmd}`);
   }
   return lines.join('\n');
 }

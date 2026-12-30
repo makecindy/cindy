@@ -11,6 +11,9 @@ android {
   defaultConfig {
     minSdkVersion 24
   }
+  testOptions {
+    unitTests.returnDefaultValues = true
+  }
 }
 
 dependencies {

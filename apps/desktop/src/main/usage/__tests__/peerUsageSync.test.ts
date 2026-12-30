@@ -398,6 +398,7 @@ describe('createPeerUsageSync', () => {
           device({ deviceId: 'self', isSelf: true, name: 'Studio' }),
           device({ deviceId: 'laptop', name: 'Laptop' }),
           device({ deviceId: 'phone', platform: 'ios' }),
+          device({ deviceId: 'harmony-phone', platform: 'harmonyos', remoteControlEnabled: false }),
           device({ deviceId: 'sleeping', online: false }),
           device({ deviceId: 'locked', remoteControlEnabled: false }),
           device({ deviceId: 'old' }),
