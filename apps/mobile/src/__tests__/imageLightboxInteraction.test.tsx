@@ -52,6 +52,7 @@ const runtime = vi.hoisted(() => ({
   insets: { top: 40, bottom: 20, left: 0, right: 0 },
   gesture: null as GestureNode | null,
   backdrop: null as { current: { opacity: number } } | null,
+  styles: new WeakMap<Element, any>(),
   alerts: [] as Array<[string, string, Array<{ text: string; style?: string; onPress?: () => void }>]>,
   savePreviewImage: vi.fn(),
   scrollToOffset: vi.fn(),
@@ -117,8 +118,9 @@ vi.mock("react-native", async () => {
   const { createElement, useImperativeHandle } = await import("react");
   const view = (name: string) => (props: any) => {
     runtime.nodes.set(props.testID ?? name, props);
-    if (props.pointerEvents === "none" && props.style?.[1]?.current) runtime.backdrop = props.style[1];
-    return createElement("div", { 'data-testid': props.testID, 'data-native-name': name }, props.children as ReactNode);
+    if (props.pointerEvents === "none" && !props.children && props.style?.[1]?.current) runtime.backdrop = props.style[1];
+    const ref = (node: HTMLElement | null) => { if (node) runtime.styles.set(node, props.style); };
+    return createElement("div", { 'data-testid': props.testID, 'data-native-name': name, ref }, props.children as ReactNode);
   };
   return {
     View: view("View"),
@@ -1720,6 +1722,57 @@ describe("dragging the image away", () => {
     expect(transform().y).toBe(50);
     finishAnimations();
     expect(transform().y).toBe(0);
+  });
+
+  it("lets go instead of closing when a second finger takes the drag over", () => {
+    const { props } = mount();
+    pull(100, 0);
+    advanceAnimationsHalfway();
+    touch();
+    fire(drag(), "onStart");
+    move(80);
+    fire(drag(), "onEnd", { translationY: 80, velocityY: 0 }, false);
+    fire(drag(), "onFinalize", {}, false);
+    advanceAnimationsHalfway();
+    expect(transform().y).toBe(65);
+    fire(pinch(), "onStart", { focalX: 200, focalY: 400, numberOfPointers: 2 });
+    expect(transform().y).toBe(65);
+    finishAnimations();
+    expect(transform().y).toBe(0);
+    expect(backdrop()).toBe(1);
+    expect(runtime.nodes.get("message.imageLightbox").pointerEvents).toBe("auto");
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it.each(["loading", "failed", "cached"])("fades the %s message together with the controls", async (state) => {
+    const url = "xdt-image://cache/away.png";
+    const file = { url: "file:///away.png", previewable: true, mimeType: "image/png", cachedOriginalFallback: state === "cached" };
+    await act(async () => { mount({
+      images: [{ key: "away", url, payload: { kind: "media", media: { kind: "image", url, previewable: false } } } as never],
+      initialUrl: url,
+      onResolveRemoteMedia: ((media: { thumbnail?: boolean }) => {
+        if (state === "loading") return new Promise(() => undefined);
+        if (state === "failed" && !media.thumbnail) return Promise.reject(new Error("offline"));
+        return Promise.resolve(file);
+      }) as never,
+    }); });
+    if (state === "cached") act(() => runtime.nodes.get("Image").onLoad({ source: { width: 400, height: 800 } }));
+    const shown = () => {
+      const message = state === "cached"
+        ? [...container.querySelectorAll("div")].findLast((node) => node.textContent === "message.lightbox.cachedOriginal")!
+        : container.querySelector(`[data-testid="message.imageLightbox${state === "failed" ? "OriginalNotice" : "Loading"}"]`)!;
+      let opacity = 1;
+      for (let node: Element | null = message; node; node = node.parentElement) {
+        for (const style of [runtime.styles.get(node)].flat()) opacity *= style?.current?.opacity ?? 1;
+      }
+      return opacity;
+    };
+    expect(shown()).toBe(1);
+    pull(180, 300);
+    advanceAnimationsHalfway();
+    expect(shown()).toBe(0.5);
+    finishAnimations();
+    expect(shown()).toBe(0);
   });
 
   it("closes in place with reduced motion", () => {

@@ -1603,8 +1603,6 @@ const LightboxPage = memo(function LightboxPage({
         stopTransformAnimation();
         hideChrome();
         runOnJS(reportZoomed)(true);
-        dragY.value = 0;
-        dismissY.value = 0;
         anchorPinch(event.focalX, event.focalY, 1);
         pinchPointers.value = event.numberOfPointers ?? 2;
         lastFocalX.value = event.focalX;
@@ -1746,7 +1744,8 @@ const LightboxPage = memo(function LightboxPage({
         dragY.value = next;
         dismissY.value = next;
       })
-      .onEnd((event) => {
+      .onEnd((event, success) => {
+        if (!success) return;
         const releasedY = dragStartY.value + event.translationY;
         if (!shouldDismissLightbox(releasedY, event.velocityY, scale.value)) {
           settleDismiss(event.velocityY);
@@ -1870,7 +1869,7 @@ const LightboxPage = memo(function LightboxPage({
       { translateY: -originY.value },
     ],
   }));
-
+  const noticeStyle = useAnimatedStyle(() => ({ opacity: 1 - dismissing.value }));
 
   const annotationBase = useMemo(
     () =>
@@ -1964,10 +1963,10 @@ const LightboxPage = memo(function LightboxPage({
               ) : null}
             </Animated.View>
             {layers.showSpinner ? (
-              <View pointerEvents="none" style={styles.pageSpinnerLayer}>
+              <Animated.View pointerEvents="none" style={[styles.pageSpinnerLayer, noticeStyle]}>
                 <ActivityIndicator color={colors.textSecondary}
                   testID="message.imageLightboxLoading" />
-              </View>
+              </Animated.View>
             ) : null}
             {overlayVisible ? (
               <Animated.View
@@ -2049,16 +2048,16 @@ const LightboxPage = memo(function LightboxPage({
         </Pressable>
       )}
       {active && chromeVisible && fullLoaded && resolveState?.media?.cachedOriginalFallback ? (
-        <View pointerEvents="none" style={[styles.originalNotice, styles.cachedNotice, {
+        <Animated.View pointerEvents="none" style={[styles.originalNotice, styles.cachedNotice, {
           top: insets.top + 64, left: insets.left + 16, right: insets.right + 16,
-        }]}>
+        }, noticeStyle]}>
           <Text accessibilityLiveRegion="polite" style={styles.stateText}>{t('message.lightbox.cachedOriginal')}</Text>
-        </View>
+        </Animated.View>
       ) : null}
       {showOriginalNotice ? (
-        <View pointerEvents="box-none" style={[styles.originalNotice, {
+        <Animated.View pointerEvents="box-none" style={[styles.originalNotice, {
           top: insets.top + 64, left: insets.left + 16, right: insets.right + 16,
-        }]}>
+        }, noticeStyle]}>
           <ErrorNotice
             message={t(originalFailed ? 'message.lightbox.originalUnavailable' : 'message.lightbox.loadingOriginal')}
             description={originalFailed ? t(mediaLoadFailureKey(resolveState?.status === 'error' ? resolveState.error : undefined)) : undefined}
@@ -2073,7 +2072,7 @@ const LightboxPage = memo(function LightboxPage({
               />
             ) : undefined}
           />
-        </View>
+        </Animated.View>
       ) : null}
     </View>
   );
