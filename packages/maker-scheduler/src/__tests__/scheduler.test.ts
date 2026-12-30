@@ -13377,3 +13377,617 @@ describe('webhook dispatch when run records cannot be written', () => {
     internal.webhookDeferredFailureLogs.delete = originalDelete;
   });
 });
+
+class RevisionedStorage extends InMemoryStorage {
+  override async update(id: string, patch: Partial<Schedule>, expected?: Schedule): Promise<Schedule | null> {
+    const current = await this.get(id);
+    if (!current) return null;
+    const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone', 'intervalMs', 'expireAt',
+      'lastFiredAt', 'nextFireAt', 'preRunHook', 'preRunPlugin', 'workingDir', 'targetSessionId', 'prTrigger',
+      'webhookTrigger', 'executionMode', 'scriptConfig'].some((key) => Object.hasOwn(patch, key));
+    const nextPatch = changesScheduling && patch.scheduleRevision === undefined
+      ? { ...patch, scheduleRevision: (current.scheduleRevision ?? 0) + 1 }
+      : patch;
+    return super.update(id, nextPatch, expected);
+  }
+  override async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
+    const ex = this.schedules.get(id);
+    if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt
+      || (expectedUpdatedAt !== undefined && ex.updatedAt !== expectedUpdatedAt)) return null;
+    ex.nextFireAt = undefined;
+    ex.scheduleRevision = (ex.scheduleRevision ?? 0) + 1;
+    return { ...ex };
+  }
+}
+
+describe('deferred retry keeps edited fire times', () => {
+  function makeDeferredRun(options?: { storage?: InMemoryStorage; retryMs?: number }) {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+    const h = makeHarness({
+      storage: options?.storage,
+      runnerImpl: async (s) => {
+        calls += 1;
+        if (calls === 1) {
+          started.resolve();
+          await gate.promise;
+          return {
+            sessionId: '', deferred: true, deferRetryMs: options?.retryMs ?? 90_000, deferReason: 'concurrency-gate',
+          };
+        }
+        return { sessionId: `done-${s.id}` };
+      },
+    });
+    return { h, started: started.promise, release: () => gate.resolve() };
+  }
+
+  it('keeps a one-shot time edited during a deferred run and fires it once', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    const deferredEvents: Array<Extract<SchedulerEvent, { type: 'deferred' }>> = [];
+    h.scheduler.on('deferred', (event) => deferredEvents.push(event));
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      const editedNextAt = Date.UTC(2026, 0, 1, 1, 45);
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      await h.scheduler.update(sch.id, { cronExpr: '45 1 * * *' });
+      release();
+      await firing;
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', cronExpr: '45 1 * * *', nextFireAt: editedNextAt,
+      });
+      expect(deferredEvents).toHaveLength(1);
+      h.clock.setTo(Date.UTC(2026, 0, 1, 1, 16, 30));
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+      h.clock.setTo(editedNextAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: editedNextAt },
+      ]);
+      expect(await h.scheduler.get(sch.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('keeps a pause made during a deferred one-shot', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      await h.storage.update(sch.id, { status: 'paused' });
+      release();
+      await firing;
+      expect(await h.storage.get(sch.id)).toMatchObject({
+        status: 'paused',
+      });
+      h.clock.setTo(Date.UTC(2026, 0, 1, 1, 16, 30));
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('keeps a switch to manual made during a deferred one-shot', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      await h.scheduler.update(sch.id, { manual: true });
+      release();
+      await firing;
+      expect(await h.storage.get(sch.id)).toMatchObject({
+        status: 'active', manual: true,
+      });
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('deletes during a deferred one-shot without throwing', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      const runId = h.fireCalls[0]!.ctx.runId;
+      await h.scheduler.delete(sch.id, { exemptRunId: runId });
+      release();
+      await firing;
+      expect(await h.storage.get(sch.id)).toBeNull();
+      expect(await h.storage.listRuns(sch.id)).toEqual([]);
+      h.clock.setTo(Date.UTC(2026, 0, 1, 1, 16, 30));
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('keeps the retry after a same-time title edit and updatedAt change', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      h.clock.advance(1_000);
+      await h.scheduler.update(sch.id, { name: 'renamed' });
+      release();
+      await firing;
+      const retryAt = h.clock.now() + 90_000;
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        name: 'renamed', status: 'active', nextFireAt: retryAt,
+      });
+      h.clock.setTo(retryAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: retryAt },
+      ]);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('keeps the retry after a deadline extension that bumps scheduleRevision', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      const extended = Date.UTC(2026, 0, 1, 1, 25);
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      await h.scheduler.update(sch.id, { expireAt: extended });
+      release();
+      await firing;
+      const retryAt = h.clock.now() + 90_000;
+      expect(retryAt).toBeLessThan(extended);
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', expireAt: extended, nextFireAt: retryAt,
+      });
+      h.clock.setTo(retryAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: retryAt },
+      ]);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('honors a shortened deadline edit that bumps scheduleRevision instead of keeping a stale retry', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      const shortened = Date.UTC(2026, 0, 1, 1, 15, 30);
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      await h.scheduler.update(sch.id, { expireAt: shortened });
+      release();
+      await firing;
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', expireAt: shortened, nextFireAt: undefined,
+      });
+      h.clock.setTo(shortened);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+      expect(await h.scheduler.get(sch.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('keeps the retry after a same-value cron edit that bumps scheduleRevision', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      await h.scheduler.update(sch.id, { cronExpr: sch.cronExpr });
+      release();
+      await firing;
+      const retryAt = h.clock.now() + 90_000;
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', nextFireAt: retryAt,
+      });
+      h.clock.setTo(retryAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: retryAt },
+      ]);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+
+  it('still logs a webhook keepTiming reschedule failure when the user edited the time', async () => {
+    const warn = vi.fn();
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const h = makeHarness({
+      logger: { warn },
+      runnerImpl: async () => {
+        started.resolve();
+        await gate.promise;
+        return { sessionId: '', deferred: true };
+      },
+    });
+    try {
+      const sch = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+      const editedNextAt = Date.UTC(2026, 0, 1, 1, 45);
+      let failReschedule = false;
+      const update = h.storage.update.bind(h.storage);
+      h.storage.update = async (id, patch, expected) => {
+        if (failReschedule && expected && Object.hasOwn(patch, 'lastFiredAt')) {
+          throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY', errno: 5 });
+        }
+        return update(id, patch, expected);
+      };
+      const dispatch = h.scheduler.dispatchEvent(sch.id, {
+        kind: 'webhook', webhook: { events: [], omitted: 0 }, onRunCreated: async () => undefined,
+      });
+      await started;
+      failReschedule = true;
+      await h.scheduler.update(sch.id, { cronExpr: '45 1 * * *' });
+      gate.resolve();
+      const result = await dispatch;
+      expect(result.deferred).toBe(true);
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', cronExpr: '45 1 * * *', nextFireAt: editedNextAt,
+      });
+      const calls = warn.mock.calls.filter(([message]) => message === 'webhook run deferred, reschedule not saved');
+      expect(calls).toHaveLength(1);
+      expect(calls[0]![1]).toMatchObject({ scheduleId: sch.id, runId: result.runId, stage: 'reschedule' });
+      expect(h.storage.runs.size).toBe(0);
+    } finally {
+      gate.resolve();
+      await h.scheduler.stop();
+    }
+  });
+
+  for (const recurring of [true, false]) {
+    it('keeps a retry after a recurrence-only edit from ' + recurring, async () => {
+      const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+      let firing: Promise<void> | undefined;
+      try {
+        await h.scheduler.start();
+        const sch = await h.scheduler.create({ ...baseInput, recurring, cronExpr: '15 1 * * *', timezone: 'UTC' });
+        h.clock.setTo(sch.nextFireAt!);
+        firing = h.scheduler.tick();
+        await started;
+        const edit = await h.scheduler.update(sch.id, { recurring: !recurring });
+        release();
+        await firing;
+        const result = (await h.storage.get(sch.id))!;
+        const samples = [90_000, 24 * 3600_000, 2 * 24 * 3600_000];
+        for (const elapsed of samples) {
+          h.clock.setTo(sch.nextFireAt! + elapsed);
+          await h.scheduler.tick();
+        }
+        expect(edit.recurring).toBe(!recurring);
+        expect(result.status).toBe('active');
+        expect(h.fireCalls.length).toBeGreaterThan(1);
+      } finally {
+        release();
+        if (firing) await firing;
+        await h.scheduler.stop();
+      }
+    });
+  }
+
+
+  for (const mode of ['unchanged-recurring', 'deadline-only', 'claimed-then-expired'] as const) {
+    it('handles a deferred schedule edit: ' + mode, async () => {
+      const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+      let firing: Promise<unknown> | undefined;
+      try {
+        await h.scheduler.start();
+        const sch = await h.scheduler.create({
+          ...baseInput,
+          recurring: mode === 'unchanged-recurring',
+          cronExpr: mode === 'deadline-only' ? '45 1 * * *' : '15 1 * * *',
+          timezone: 'UTC',
+        });
+        h.clock.setTo(Date.UTC(2026, 0, 1, 1, 15));
+        firing = mode === 'deadline-only' ? h.scheduler.runNow(sch.id) : h.scheduler.tick();
+        await started;
+        const edit = await h.scheduler.update(
+          sch.id,
+          mode === 'unchanged-recurring'
+            ? { cronExpr: sch.cronExpr }
+            : mode === 'deadline-only'
+              ? { expireAt: Date.UTC(2026, 0, 1, 1, 25) }
+              : { cronExpr: '17 1 * * *', expireAt: Date.UTC(2026, 0, 1, 1, 18) },
+        );
+        if (mode === 'unchanged-recurring') expect(edit.nextFireAt).toBe(Date.UTC(2026, 0, 2, 1, 15));
+        if (mode === 'deadline-only') expect(edit.nextFireAt).toBeUndefined();
+        if (mode === 'claimed-then-expired') expect(edit.nextFireAt).toBe(Date.UTC(2026, 0, 1, 1, 17));
+        if (mode === 'claimed-then-expired') h.clock.setTo(Date.UTC(2026, 0, 1, 1, 19));
+        release();
+        await firing;
+        const after = await h.storage.get(sch.id);
+        if (mode === 'claimed-then-expired') {
+          expect(after).toMatchObject({ status: 'expired', nextFireAt: undefined });
+          h.clock.advance(90_000);
+          await h.scheduler.tick();
+          expect(h.fireCalls).toHaveLength(1);
+        } else {
+          expect(after).toMatchObject({ status: 'active', nextFireAt: Date.UTC(2026, 0, 1, 1, 16, 30) });
+          h.clock.advance(90_000);
+          await h.scheduler.tick();
+          expect(h.fireCalls).toHaveLength(2);
+        }
+      } finally {
+        release();
+        if (firing) await firing;
+        await h.scheduler.stop();
+      }
+    });
+  }
+
+  it('keeps a time edited by changing the timezone during a deferred run', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      const editedNextAt = Date.UTC(2026, 0, 1, 17, 15);
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      const edited = await h.scheduler.update(sch.id, { timezone: 'Asia/Shanghai' });
+      expect(edited.nextFireAt).toBe(editedNextAt);
+      release();
+      await firing;
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', timezone: 'Asia/Shanghai', nextFireAt: editedNextAt,
+      });
+      h.clock.setTo(Date.UTC(2026, 0, 1, 1, 16, 30));
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+      h.clock.setTo(editedNextAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: editedNextAt },
+      ]);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+  it('keeps a time edited by changing the interval during a deferred run', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({ ...baseInput, recurring: false, intervalMs: 3_600_000 });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      const editedNextAt = h.clock.now() + 1_800_000;
+      const edited = await h.scheduler.update(sch.id, { intervalMs: 1_800_000 });
+      expect(edited.nextFireAt).toBe(editedNextAt);
+      release();
+      await firing;
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', intervalMs: 1_800_000, nextFireAt: editedNextAt,
+      });
+      h.clock.setTo(sch.nextFireAt! + 90_000);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+      h.clock.setTo(editedNextAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: editedNextAt },
+      ]);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+  it('keeps a time edited between the deferred check and the write', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      const editedNextAt = Date.UTC(2026, 0, 1, 1, 45);
+      const update = h.storage.update.bind(h.storage);
+      let raced = false;
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (!raced && expected && Object.hasOwn(patch, 'nextFireAt') && !('cronExpr' in patch)) {
+          raced = true;
+          await h.scheduler.update(id, { cronExpr: '45 1 * * *' });
+        }
+        return update(id, patch, expected);
+      });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      release();
+      await firing;
+      expect(raced).toBe(true);
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', cronExpr: '45 1 * * *', nextFireAt: editedNextAt,
+      });
+      h.clock.setTo(Date.UTC(2026, 0, 1, 1, 16, 30));
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+      h.clock.setTo(editedNextAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: editedNextAt },
+      ]);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+  it('keeps a time edited by the user when the deferred write conflicts and rereads', async () => {
+    const { h, started, release } = makeDeferredRun({ storage: new RevisionedStorage() });
+    let firing: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({
+        ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC',
+      });
+      const editedNextAt = Date.UTC(2026, 0, 1, 1, 45);
+      const update = h.storage.update.bind(h.storage);
+      let conflicted = false;
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (!conflicted && expected && Object.hasOwn(patch, 'nextFireAt') && !('cronExpr' in patch)) {
+          conflicted = true;
+          await h.scheduler.update(id, { cronExpr: '45 1 * * *' });
+          return null;
+        }
+        return update(id, patch, expected);
+      });
+      h.clock.setTo(sch.nextFireAt!);
+      firing = h.scheduler.tick();
+      await started;
+      release();
+      await firing;
+      expect(conflicted).toBe(true);
+      expect(await h.scheduler.get(sch.id)).toMatchObject({
+        status: 'active', cronExpr: '45 1 * * *', nextFireAt: editedNextAt,
+      });
+      h.clock.setTo(Date.UTC(2026, 0, 1, 1, 16, 30));
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(1);
+      h.clock.setTo(editedNextAt);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(2);
+      expect((await h.storage.listRuns(sch.id)).map((run) => ({ status: run.status, firedAt: run.firedAt }))).toEqual([
+        { status: 'success', firedAt: editedNextAt },
+      ]);
+    } finally {
+      release();
+      if (firing) await firing;
+      await h.scheduler.stop();
+    }
+  });
+
+  it('keeps a time edited during a deferred run when a newer run-now overlaps', async () => {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+    const h = makeHarness({
+      storage: new RevisionedStorage(),
+      runnerImpl: async () => {
+        const first = ++calls === 1;
+        if (first) {
+          started.resolve();
+          await gate.promise;
+        }
+        return { sessionId: '', deferred: true, deferRetryMs: first ? 90_000 : 150_000, deferReason: first ? 'older' : 'newer' };
+      },
+    });
+    let pending: Promise<void> | undefined;
+    try {
+      await h.scheduler.start();
+      const sch = await h.scheduler.create({ ...baseInput, recurring: false, cronExpr: '15 1 * * *', timezone: 'UTC' });
+      h.clock.setTo(sch.nextFireAt!);
+      pending = h.scheduler.tick();
+      await started.promise;
+      await h.scheduler.update(sch.id, { cronExpr: '45 1 * * *' });
+      h.clock.advance(1_000);
+      const newer = await h.scheduler.runNow(sch.id);
+      expect(newer.deferred).toBe(true);
+      const planBefore = (await h.storage.get(sch.id))?.nextFireAt;
+      expect(planBefore).toBeDefined();
+      gate.resolve();
+      await pending;
+      const planAfter = (await h.storage.get(sch.id))?.nextFireAt;
+      expect(planAfter).toEqual(planBefore);
+    } finally {
+      gate.resolve();
+      if (pending) await pending;
+      await h.scheduler.stop();
+    }
+  });
+
+});

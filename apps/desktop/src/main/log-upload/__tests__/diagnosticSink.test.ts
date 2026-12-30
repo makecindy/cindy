@@ -115,6 +115,9 @@ describe('diagnosticSink', () => {
     ['DbClient not ready: /Users/alice/.cindy/db?token=secret', 'IPC_ERROR', 'DB_NOT_READY'],
     ['PRIVATE_ALICE failed at /Users/alice?token=secret', 'IPC_ERROR', 'OTHER'],
     ['[INVALID_PARAMS] PRIVATE_ALICE /Users/alice', 'INVALID_PARAMS', 'OTHER'],
+    ["[NOT_FOUND] no local IPC handler for channel 'private:alice'", 'NOT_FOUND', 'NO_LOCAL_HANDLER'],
+    ['[NOT_FOUND] Session does not exist', 'NOT_FOUND', 'SESSION_NOT_FOUND'],
+    ['[NOT_FOUND] Session does not exist PRIVATE_ALICE', 'NOT_FOUND', 'OTHER'],
     ['PRIVATE_SERVICE_ERROR_ALICE', 'IPC_ERROR', 'OTHER'],
     ['privateSERVICE_ERRORalice', 'IPC_ERROR', 'OTHER'],
     [`${'private '.repeat(18)}xy SERVICE_ERROR_ALICE`, 'IPC_ERROR', 'OTHER'],
@@ -214,7 +217,8 @@ describe('diagnosticSink', () => {
     const recorder = vi.fn();
     setStructuredDiagnosticRecorder(recorder);
     const dial = { reason: 'NATIVE_CONNECT_TIMEOUT', attempt: 37, relay: 'udp', otherPeerLinked: true } as const;
-    for (const rawError of [UNREACHABLE, `[DEVICE_LINK_NOT_CONNECTED] ${UNREACHABLE}`, 'not connected to relay', `${UNREACHABLE} /Users/alice`]) {
+    for (const rawError of [UNREACHABLE, `[DEVICE_LINK_NOT_CONNECTED] ${UNREACHABLE}`,
+      `[DEVICE_LINK_NOT_CONNECTED] ${UNREACHABLE} (request not sent)`, 'not connected to relay', `${UNREACHABLE} /Users/alice`]) {
       recordSyncDiagnostic({ operation: 'subscribe', channel: 'subscribe', code: 'NOT_CONNECTED', rawError, dial });
     }
     const metas = recorder.mock.calls.map(([event]) => event.meta);
@@ -223,7 +227,7 @@ describe('diagnosticSink', () => {
       ...base, code: 'PEER_UNREACHABLE', phase: 'NATIVE_CONNECT_TIMEOUT', disposition: 'relay-udp',
       connection: 'other-peer-linked', attempt: 20,
     };
-    expect(metas).toEqual([unreachable, unreachable, { ...base, code: 'LOCAL_LINK_DOWN' }, { ...base, code: 'OTHER' }]);
+    expect(metas).toEqual([unreachable, unreachable, unreachable, { ...base, code: 'LOCAL_LINK_DOWN' }, { ...base, code: 'OTHER' }]);
   });
 
   it.each([

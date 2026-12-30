@@ -35,7 +35,7 @@ describe('mobile cross-device quote wiring', () => {
     expect(source).toContain('saveComposerDocumentDraft(\n        draftSessionId,\n        recovery.document,');
     expect(source).toContain('createQueueEditTextState(item)');
     expect(source).toContain('resolveQueueEditTextSubmission(queueEditAtSendStart.textState, documentAtSend)');
-    expect(source).toContain('const document = restored ?? textState.document;');
+    expect(source).toContain('const document = restored?.document ?? textState.document;');
     expect(source).toContain('applyComposerDocument(document, { persist: false })');
     expect(source).toContain('quotesEncoded: queueEditPreservesEncodedQuotes');
   });

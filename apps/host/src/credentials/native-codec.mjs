@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { invokeSnapshotCodec } from './snapshot-codec.ts';
 import { spawnSync } from 'node:child_process';
@@ -24,6 +25,10 @@ export function createNativeCredentialCodec(options) {
   const run = options.run ?? spawnSync;
   const layout = hostRuntimeLayout();
   const script = layout.credentialScript;
+  if (layout.packaged && !fs.existsSync(script)) {
+    throw Object.assign(new Error('Open Cindy to use this profile. The bundled Host reads its sign-in through the desktop app.'),
+      { code: 'CREDENTIAL_STORE_UNAVAILABLE' });
+  }
   function command() {
     const binary = options.electronBinary
       ?? (layout.packaged ? layout.electronBinary : resolveSourceElectronBinary());

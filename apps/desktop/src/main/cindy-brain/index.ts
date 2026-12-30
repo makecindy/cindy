@@ -780,6 +780,7 @@ import { sanitizeGhostCardHtml } from './cardSanitizer.js';
 import {
   getGhostCard,
   listGhostCardsBySession,
+  listTaskPrCards,
   listTaskArchiveCards,
   reassignGhostCards,
   RENAMED_BUILTIN_GHOSTS,
@@ -10046,6 +10047,7 @@ export function registerGhostIpc(
             'card.liveSlots': true,
             'card.taskArchive': true,
             'card.copyLink': true,
+            'card.taskPr': ghost?.manifest.card?.externalLinks === true,
           },
           manifest: ghost?.manifest ?? null,
           catalogServices: hostServiceCatalog.projectForCapabilities(),
@@ -10460,7 +10462,11 @@ export function registerGhostIpc(
     if (typeof id !== 'string' || !id || id.length > 128) throwIpcError('INVALID_PARAMS', 'Invalid task');
     return readTaskArchiveStatus(id);
   });
-  ipcMain.handle('ghosts:card:list-by-session', async (_event, sessionId: unknown) => {
+  ipcMain.handle('ghosts:card:list-by-session', async (event, sessionId: unknown) => {
+    if (typeof sessionId === 'object') {
+      assertTrustedAppRendererEvent(event);
+      return listTaskPrCards(sessionId);
+    }
     if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 128) {
       throwIpcError('INVALID_PARAMS', 'sessionId must be a non-empty string');
     }

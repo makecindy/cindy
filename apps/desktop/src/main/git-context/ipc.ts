@@ -384,13 +384,14 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
         throwIpcError('PERMISSION_DENIED', 'Account changed');
     }, remote?.assertGithubPluginWriteAccess);
   });
-  setPrRefsChangedListener((sessionId, client) => {
-    broadcastToAllWindows(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId });
+  setPrRefsChangedListener((sessionId, client, pluginTaskPrOnly) => {
+    if (!pluginTaskPrOnly) broadcastToAllWindows(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId });
     if (isAppSessionBoundaryPending()) return;
     const ownerStamp = getActiveDataOwnerPushStamp();
     const current = getCurrentDbClientSnapshot();
     if (ownerStamp.dataOwnerId === null || current?.client !== client || current.userId !== ownerStamp.dataOwnerId) return;
-    tapWindowBroadcast(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId }, ownerStamp);
+    if (pluginTaskPrOnly) broadcastToAllWindows(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId, pluginTaskPrOnly });
+    else tapWindowBroadcast(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId }, ownerStamp);
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.GET, async (_e, workdir: unknown) => {
