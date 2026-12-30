@@ -74,7 +74,6 @@ describe('group execution project', () => {
     const findRegistered = vi.fn(async (repo: { kind: 'github'; repo: string } | { kind: 'git'; host: string; path: string }) => {
       if (repo.kind === 'github' && repo.repo === 'makecindy/cindy') return ['/work/cindy'];
       if (repo.kind === 'github' && repo.repo === 'integrations/terraform-provider-github') return ['/work/terraform-provider-github'];
-      if (repo.kind === 'github' && repo.repo === 'customer-stories/test') return ['/work/customer-stories-test'];
       if (repo.kind === 'github' && repo.repo === 'watching/demo') return ['/work/watching-demo'];
       if (repo.kind === 'git' && repo.host === 'gitlab.example.com' && repo.path === 'team/app') return ['/work/app'];
       return [];
@@ -120,6 +119,8 @@ describe('group execution project', () => {
       '对话 https://github.com/copilot/c/12345678-1234-4123-8123-1234567890ab',
       '对话 https://github.com/copilot/c/12345678-1234-4123-8123-1234567890ab 和 https://docs.google.com/document/d/abc/edit',
       '模型 https://github.com/models/catalog 和 https://docs.google.com/document/d/abc/edit',
+      '案例 https://github.com/customer-stories/duolingo',
+      '案例 https://github.com/customer-stories/duolingo 和 https://docs.google.com/document/d/abc/edit',
       '继续',
     ]) {
       const next = await follow(text);
@@ -135,16 +136,12 @@ describe('group execution project', () => {
     expect(switchedIntegrations.sessionId).toBe('task-3');
     expect(records['g:thread:topic']?.projectDir).toBe('/work/terraform-provider-github');
 
-    const switchedCustomerStories = await follow('改看 https://github.com/customer-stories/test');
-    expect(switchedCustomerStories.sessionId).toBe('task-4');
-    expect(records['g:thread:topic']?.projectDir).toBe('/work/customer-stories-test');
-
     const switchedWatching = await follow('改看 https://github.com/watching/demo');
-    expect(switchedWatching.sessionId).toBe('task-5');
+    expect(switchedWatching.sessionId).toBe('task-4');
     expect(records['g:thread:topic']?.projectDir).toBe('/work/watching-demo');
 
     const unregisteredGithub = await follow('再看 https://github.com/other/unregistered/pull/9');
-    expect(unregisteredGithub.sessionId).toBe('task-6');
+    expect(unregisteredGithub.sessionId).toBe('task-5');
     expect(records['g:thread:topic']?.projectDir).toBeNull();
   });
 
@@ -153,7 +150,6 @@ describe('group execution project', () => {
       if (repo.kind === 'github' && repo.repo === 'makecindy/cindy') return ['/work/cindy'];
       if (repo.kind === 'github' && repo.repo === 'actions/checkout') return ['/work/checkout'];
       if (repo.kind === 'github' && repo.repo === 'integrations/terraform-provider-github') return ['/work/terraform-provider-github'];
-      if (repo.kind === 'github' && repo.repo === 'customer-stories/test') return ['/work/customer-stories-test'];
       if (repo.kind === 'github' && repo.repo === 'watching/demo') return ['/work/watching-demo'];
       if (repo.kind === 'git' && repo.host === 'gitlab.example.com' && repo.path === 'team/app') return ['/work/app'];
       if (repo.kind === 'git' && repo.host === 'gitlab.example.com' && repo.path === 'team/dup') return ['/work/dup-a', '/work/dup-b'];
@@ -173,14 +169,14 @@ describe('group execution project', () => {
       .toEqual({ dir: '/work/checkout', auto: true, continueConversation: false });
     expect(await run('看一下 https://github.com/integrations/terraform-provider-github 参考 https://docs.google.com/document/d/abc/edit'))
       .toEqual({ dir: '/work/terraform-provider-github', auto: true, continueConversation: false });
-    expect(await run('看一下 https://github.com/customer-stories/test'))
-      .toEqual({ dir: '/work/customer-stories-test', auto: true, continueConversation: false });
     expect(await run('看一下 https://github.com/watching/demo'))
       .toEqual({ dir: '/work/watching-demo', auto: true, continueConversation: false });
 
     expect(await run('按这个改 https://docs.google.com/document/d/abc/edit'))
       .toEqual({ dir: '/buddy', auto: true, continueConversation: true });
     expect(await run('检查 https://github.com/settings/tokens'))
+      .toEqual({ dir: '/buddy', auto: true, continueConversation: true });
+    expect(await run('参考 https://github.com/customer-stories/duolingo 和 https://docs.google.com/document/d/abc/edit'))
       .toEqual({ dir: '/buddy', auto: true, continueConversation: true });
     expect(await run('看下多副本自建仓 https://gitlab.example.com/team/dup/-/merge_requests/3'))
       .toEqual({ dir: '/buddy', auto: true, continueConversation: false });
@@ -199,6 +195,7 @@ describe('group execution project', () => {
     expect(requestRepository('https://github.com/events/universe')).toBeNull();
     expect(requestRepository('https://github.com/user-attachments/assets/11111111-2222-4333-8444-555555555555')).toBeNull();
     expect(requestRepository('https://github.com/copilot/c/12345678-1234-4123-8123-1234567890ab')).toBeNull();
+    expect(requestRepository('https://github.com/customer-stories/duolingo')).toBeNull();
     expect(requestRepository('https://github.com/makecindy/cindy/pull/42 https://github.com/settings/tokens')).toEqual(cindyRepo);
   });
 
