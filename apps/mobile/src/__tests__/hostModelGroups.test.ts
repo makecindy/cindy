@@ -1404,7 +1404,12 @@ it.each([
     const names = ['runControlAction', 'selectComposerPluginEngine', 'refreshSessionGroupBinding', 'switchSessionByModelGroup'];
     function collect(node: ts.Node) {
       if (ts.isVariableDeclaration(node) && names.includes(node.name.getText(ast))) {
-        extracted.set(node.name.getText(ast), (node.initializer as ts.CallExpression).arguments[0].getText(ast));
+        const init = node.initializer;
+        const fn = init && ts.isCallExpression(init) && init.expression.getText(ast) === 'useCallback'
+          ? init.arguments[0]
+          : init;
+        if (!fn || !ts.isArrowFunction(fn)) throw new Error(`Expected arrow function for ${node.name.getText(ast)}`);
+        extracted.set(node.name.getText(ast), fn.getText(ast));
       }
       ts.forEachChild(node, collect);
     }
@@ -1843,8 +1848,8 @@ it('preserves custom automatic smart provider names on mobile without scrubbing 
 
 it('clears staged safety-refusal model state when detaching a mobile Smart Routing route', async () => {
   const source = readFileSync(new URL('../../app/sessions/[sessionId].tsx', import.meta.url), 'utf8');
-  const stageStart = source.indexOf('  const switchSessionByModelGroup = useCallback(');
-  const detachStart = source.indexOf('  const detachSessionModelGroup = useCallback(');
+  const stageStart = source.indexOf('  const switchSessionByModelGroup = async (');
+  const detachStart = source.indexOf('  const detachSessionModelGroup = async (');
   const detachEnd = source.indexOf('  const updatePendingRouteDeferredEffort =', detachStart);
   const snippet = [
     source.slice(stageStart, detachStart),
