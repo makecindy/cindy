@@ -142,6 +142,7 @@ export function MessageActionBar({
   const barVisible = simplifiedBotConversation || menuOpen || forking || reactionAction?.open;
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyMountedRef = useRef(false);
+  const canCopy = copyText.trim().length > 0;
 
   useEffect(() => {
     copyMountedRef.current = true;
@@ -168,6 +169,7 @@ export function MessageActionBar({
   const handleCopy = useCallback(
     async (e: React.MouseEvent) => {
       e.stopPropagation();
+      if (!canCopy) return;
       try {
         await navigator.clipboard.writeText(copyText);
         if (!copyMountedRef.current) return;
@@ -180,7 +182,7 @@ export function MessageActionBar({
       } catch {
       }
     },
-    [copyText],
+    [canCopy, copyText],
   );
 
   const handleFork = useCallback(
@@ -213,12 +215,13 @@ export function MessageActionBar({
   );
 
   const handleCopyFromMenu = useCallback(async () => {
+    if (!canCopy) return;
     try {
       await navigator.clipboard.writeText(copyText);
       toast.success(t('chat.messageActionBar.copied'));
     } catch {
     }
-  }, [copyText, t]);
+  }, [canCopy, copyText, t]);
 
   const handleDelete = useCallback(async () => {
     if (!onDelete || menuActionPending) return;
@@ -242,7 +245,7 @@ export function MessageActionBar({
   const absText = formatAbsolute(createdAt);
   const Icon = copied ? Check : Copy;
 
-  const copyBtn = (
+  const copyBtn = canCopy && (
     <Tooltip.Root key="copy">
       <Tooltip.Trigger asChild>
         <button
@@ -682,7 +685,7 @@ export function MessageActionBar({
           </DropdownMenuItem>
         )}
         {hasFoldedSecondaryMenuItems && <DropdownMenuSeparator />}
-        {compact && (
+        {compact && canCopy && (
           <DropdownMenuItem
             onSelect={(event) => {
               event.stopPropagation();
