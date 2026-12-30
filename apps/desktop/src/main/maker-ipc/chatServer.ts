@@ -4080,7 +4080,6 @@ function createChatServer(
         mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()) }), division: z.boolean().optional(),
         quote: z.object({ messageId: z.string() }).optional(), pluginCard: z.custom(isBotGroupPluginCard).optional() }).safeParse(input);
       if (!identity.success) return sendMessage(input, origin);
-      // Keep one send per operation even before the journal has saved the first intent.
       const { pluginCard, ...message } = identity.data;
       const key = createHash('sha256').update(JSON.stringify([message, origin?.controllerDeviceId ?? null])).digest('hex');
       const card = pluginCard ? createHash('sha256').update(JSON.stringify(pluginCard)).digest('hex') : undefined;
