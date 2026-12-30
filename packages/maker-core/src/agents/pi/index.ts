@@ -7162,6 +7162,19 @@ export class PiAgent extends BaseAgent {
     const nativeAuthRebuildReason = 'Pi must restart to use the selected provider credentials';
     const findNativeAuthFile = (providers: readonly PiNativeProviderSpec[], sourceId: string | null | undefined) =>
       providers.find(provider => (provider.sourceProviderId ?? provider.id) === sourceId)?.nativeAuth?.file;
+    const samePiRouteSource = (
+      requestedModel: string,
+      requestedProvider: string | null | undefined,
+    ): boolean => {
+      if (requestedModel !== mutableModel) return false;
+      const normalize = (providerId: string | null | undefined, routeModel: string) => {
+        const resolved = providerId === undefined
+          ? (routeModel.startsWith('xai/') ? 'xai' : routeModel.startsWith('chatgpt/') ? 'openai' : null)
+          : providerId;
+        return !resolved || resolved === 'xd' || resolved === PI_PROVIDER_ID ? PI_PROVIDER_ID : resolved;
+      };
+      return normalize(requestedProvider, requestedModel) === normalize(mutableProviderId, mutableModel);
+    };
     const previewPiModelSwitch = async (
       model: string,
       target?: { providerId?: string | null; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
@@ -7175,7 +7188,7 @@ export class PiAgent extends BaseAgent {
       const requestedProviderId = target && Object.hasOwn(target, 'providerId')
         ? target.providerId
         : mutableProviderId;
-      const sameRoute = model === mutableModel && requestedProviderId === mutableProviderId;
+      const sameRoute = samePiRouteSource(model, requestedProviderId);
       let latestProviders = nativeProviders;
       let latestEnv = nativeEnv;
       const resolveLatestNativeProviders = sessionNativeProviderResolver();
@@ -7371,7 +7384,7 @@ export class PiAgent extends BaseAgent {
       });
       let nextProviders = live?.providers ?? nativeProviders;
       let nextEnv = live?.env ?? nativeEnv;
-      const sameRoute = model === mutableModel && requestedProviderId === mutableProviderId;
+      const sameRoute = samePiRouteSource(model, requestedProviderId);
       const sourceId = requestedProviderId === undefined
         ? (model.startsWith('xai/') ? 'xai' : model.startsWith('chatgpt/') ? 'openai' : null)
         : requestedProviderId;
@@ -8431,7 +8444,12 @@ export class PiAgent extends BaseAgent {
                 logPromptResponse(false);
                 throw error;
               });
-              if ((resp.success || managedPackageRoute.accepted) && requestedPlanTurn && armedPlanMode) {
+              if (
+                (resp.success || managedPackageRoute.accepted) &&
+                requestedPlanTurn &&
+                armedPlanMode &&
+                !sendOpts?.preservePlanMode
+              ) {
                 armedPlanMode = false;
                 queue.push({ type: 'plan_mode_changed', data: { enabled: false }, source: 'pi' });
               }

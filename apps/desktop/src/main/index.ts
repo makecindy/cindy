@@ -26,9 +26,18 @@ import { acquirePendingBetaProfile } from './betaRecoveryAdmission.js';
 import { attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope } from './host-cutover-launch.js';
 import {
   applyAttachedClientElectronPaths,
+  ensureAttachedClientDataDirs,
   prepareAttachedClientDataDir,
+  resolveAttachedClientDataPlan,
   type AttachedClientDataLayout,
 } from './attachedClientDataCore.js';
+import {
+  formatWindowDataCopyErrorCode,
+  runAttachedWindowDataStartupCopy,
+  stripHandoverResultArg,
+} from './attachedWindowDataCopyCore.js';
+import { promptAttachedWindowDataCopyFailure } from './attachedWindowDataCopyPrompt.js';
+import { isUnattendedCloudGuest } from './unattendedCloudGuest.js';
 import { readPackagedDesktopExpectedRelease, type CutoverReleaseIdentity } from './hostAttachConsistencyCore.js';
 import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
@@ -214,15 +223,67 @@ async function startDesktop(): Promise<void> {
         app.setPath('userData', linuxTarget);
       } else {
         handover.checking('attached-client-directory');
-        attachedClientData = prepareAttachedClientDataDir({
+        const attachedInput = {
           appDataDir: app.getPath('appData'),
           profileDir: businessProfile,
           region: CURRENT_CINDY_REGION,
           platform: process.platform,
           sameDirectoryCutover: !service,
-          ...(service ? { unattendedService: true } : {}),
+          ...(service ? { unattendedService: true as const } : {}),
           expectedScope: attachedScope ?? cutoverScope(businessProfile),
-        });
+        };
+        if (!service) {
+          const plan = resolveAttachedClientDataPlan(attachedInput);
+          if (plan) {
+            let copyOutcome: 'continue' | 'relaunch' | 'abort' = 'continue';
+            try {
+              copyOutcome = await runAttachedWindowDataStartupCopy({
+                plan,
+                platform: process.platform,
+                isCloudGuest: () => isUnattendedCloudGuest(),
+                onWarn: (message, error) => {
+                  stderr.write(`[cindy] ${message}: code=${formatWindowDataCopyErrorCode(error)}\n`);
+                },
+                prepareDialog: async () => {
+                  let promptDir: string;
+                  try {
+                    promptDir = originalFs.mkdtempSync(path.join(plan.parent, `.${plan.name}.prompt-${process.pid}-`));
+                  } catch {
+                    promptDir = originalFs.mkdtempSync(path.join(os.tmpdir(), `cindy-window-copy-prompt-${process.pid}-`));
+                  }
+                  app.setPath('userData', promptDir);
+                  app.setPath('sessionData', path.join(promptDir, 'session'));
+                  app.setPath('crashDumps', path.join(promptDir, 'Crashpad'));
+                  await app.whenReady();
+                  return () => originalFs.rmSync(promptDir, { recursive: true, force: true });
+                },
+                promptChoice: async () => {
+                  const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+                  return promptAttachedWindowDataCopyFailure(dialog, t);
+                },
+                createEmptyTarget: () => {
+                  ensureAttachedClientDataDirs(plan, process.platform);
+                },
+              });
+            } catch (error) {
+              if (error instanceof AdmissionError) throw error;
+              const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+              await showStartupErrorBox(app, dialog, t('profileHandover.WINDOW_DATA_COPY_FAILED'));
+              app.exit(1);
+              return;
+            }
+            if (copyOutcome === 'relaunch') {
+              app.relaunch({ args: stripHandoverResultArg(process.argv.slice(1)) });
+              app.exit(0);
+              return;
+            }
+            if (copyOutcome === 'abort') {
+              app.exit(0);
+              return;
+            }
+          }
+        }
+        attachedClientData = prepareAttachedClientDataDir(attachedInput);
         if (attachedClientData && readPersistedGpuRenderingPolicy(attachedClientData.root, false)) {
           earlyGpuPolicy = configureGpu(false, attachedClientData.root);
         }

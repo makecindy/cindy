@@ -1188,6 +1188,44 @@ describe("PiAgent native auto-compaction ownership", () => {
     await handle.close();
   });
 
+  it("treats null and xd gateway provider aliases as the same verified route in previewModelSwitch", async () => {
+    const defaultGateway = await new PiAgent(buildDeps()).startSession({
+      sessionId: "gw-null",
+      workingDir: cwd,
+      model: "m",
+    });
+    try {
+      expect(await defaultGateway.previewModelSwitch!("m", { providerId: "xd" })).toMatchObject({
+        action: "hot",
+        targetContextWindow: 200_000,
+        windowVerified: true,
+      });
+      expect(await defaultGateway.previewModelSwitch!("n", { providerId: "xd" })).toMatchObject({
+        action: "hot",
+        targetContextWindow: 100_000,
+        windowVerified: false,
+      });
+    } finally {
+      await defaultGateway.close();
+    }
+
+    const explicitGateway = await new PiAgent(buildDeps()).startSession({
+      sessionId: "gw-xd",
+      workingDir: cwd,
+      model: "m",
+      providerId: "xd",
+    });
+    try {
+      expect(await explicitGateway.previewModelSwitch!("m", { providerId: null })).toMatchObject({
+        action: "hot",
+        targetContextWindow: 200_000,
+        windowVerified: true,
+      });
+    } finally {
+      await explicitGateway.close();
+    }
+  });
+
   const budgetReserve = (window: number, budget: number): number =>
     Math.ceil(window - budget * 0.75);
 

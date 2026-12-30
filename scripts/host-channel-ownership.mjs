@@ -119,7 +119,18 @@ const twoPhaseInvokes = [
     { onlyModule: 'mcp-apps/ipc.ts' }],
 ];
 
-const localOnlyContracts = ['maker:orca-saved-teams:get', 'maker:orca-saved-teams:apply'];
+const localOnlyContracts = [
+  'maker:orca-saved-teams:get',
+  'maker:orca-saved-teams:apply',
+  'maker:orca-peer-collab:get-board-live-queue',
+  'maker:orca-peer-collab:get-board-snapshot',
+  'maker:orca-peer-collab:get-message-detail',
+  'maker:orca-peer-collab:get-settings',
+  'maker:orca-peer-collab:list-pending-reviews',
+  'maker:orca-peer-collab:set-settings',
+  'maker:orca-peer-collab:set-team-links',
+  'maker:orca-peer-collab:sync-board-delta',
+];
 
 export const invokeOwnership = [
   ...legacyInvokes.map(([key, reason, sites, options]) => ({ key, owner: 'legacy', reason, sites, ...options })),

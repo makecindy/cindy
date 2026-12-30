@@ -41,7 +41,11 @@
     "HOST_OFFLINE": "Cindy 백그라운드 서비스에 연결할 수 없습니다. 이 컴퓨터에서 서비스를 시작한 후 Cindy를 여세요.",
     "HOST_BUSY": "Cindy 백그라운드 서비스가 시작 중이거나 사용 중입니다. 잠시 후 다시 시도하세요. 계속 응답이 없으면 아래 코드를 지원팀에 보내세요.",
     "HANDOVER_PENDING": "프로필 인계가 완료되지 않았습니다. 같거나 더 최신 버전의 Cindy 백그라운드 서비스를 시작해 계속하세요. 이전 버전으로 돌아가거나 파일을 직접 삭제하지 마세요.",
-    "ROUTINES_WAITING": "일부 동반자의 이전 루틴이 아직 자동화로 전환되지 않아 Cindy가 백그라운드 서비스로 전환하지 않았습니다. 루틴과 데이터는 그대로 남아 있습니다. Cindy를 다시 열어 한 번 더 시도하세요. 이 메시지가 다시 표시되면 아래 동반자 이름을 지원팀에 보내세요."
+    "ROUTINES_WAITING": "일부 동반자의 이전 루틴이 아직 자동화로 전환되지 않아 Cindy가 백그라운드 서비스로 전환하지 않았습니다. 루틴과 데이터는 그대로 남아 있습니다. Cindy를 다시 열어 한 번 더 시도하세요. 이 메시지가 다시 표시되면 아래 동반자 이름을 지원팀에 보내세요.",
+    "WINDOW_DATA_COPY_FAILED": "이전 창 데이터(내장 브라우저 로그인, 화면 설정, 임시 저장, 창 위치 등)를 복사하지 못했습니다. 원래 폴더의 데이터는 그대로 남아 있습니다. 다시 시도하거나 복사하지 않고 Cindy를 열 수 있습니다.",
+    "WINDOW_DATA_COPY_RETRY": "다시 시도",
+    "WINDOW_DATA_COPY_SKIP": "복사하지 않고 계속",
+    "WINDOW_DATA_COPY_CANCEL": "종료"
   },
   "antigravityVerification": {
     "title": "Google 계정 확인",
@@ -19555,6 +19559,15 @@
       "progressCheckout": "체크아웃 중",
       "progressRefreshingIndex": "인덱스 새로고침 중"
     },
+    "repositoryTrust": {
+      "title": "이 git 저장소를 신뢰할까요?",
+      "description": "이 폴더는 다른 시스템 계정이 소유한 git 저장소 안에 있습니다. 관리자가 만든 폴더나 외장 드라이브, 네트워크 드라이브의 폴더에서 흔히 있는 일입니다.",
+      "effect": "신뢰하면 저장소 안의 설정이 이 컴퓨터에서 프로그램을 실행할 수 있습니다. 이 선택은 git 전역 설정에 저장되어 터미널과 다른 도구도 이 저장소를 신뢰하게 됩니다. 출처를 아는 저장소만 신뢰하세요.",
+      "declineHint": "신뢰하지 않아도 git 기능 없이 일반 폴더로 사용할 수 있습니다.",
+      "confirm": "저장소 신뢰",
+      "decline": "신뢰하지 않음",
+      "failed": "선택을 저장하지 못했습니다. 일반 폴더로 엽니다."
+    },
     "worktree": {
       "detecting": "환경 감지 중…",
       "detectFailed": "환경 감지에 실패하여 worktree를 당분간 사용할 수 없습니다",
@@ -19790,6 +19803,7 @@
       "credentialSwitchDeferred": "모델 제공자를 전환했습니다. 현재 작업이 끝난 후 적용됩니다.",
       "effortRuntimeDirty": "추론 강도를 업데이트하고 있습니다. 잠시 후 다시 전송해 주세요.",
       "steerNotSent": "전송되지 않았습니다. 지금은 끼어들기를 사용할 수 없습니다. 초안은 유지됩니다.",
+      "clearNotDelivered": "대화가 지워지지 않았습니다. /clear를 다시 실행해 주세요.",
       "credentialSwitchApplied": "모델 제공자 전환이 적용되었습니다.",
       "credentialSwitchFailed": "모델 제공자 전환에 실패했습니다. 모델을 다시 선택해 주세요.",
       "credentialSwitchKeptSettings": "전환이 완료되지 않았습니다. 작업에는 이전 설정이 계속 적용됩니다.",
@@ -21191,6 +21205,7 @@
       "openModelFailed": "모델을 열지 못했습니다",
       "modelLoading": "3D 모델 로딩 중…",
       "modelLoadFailed": "3D 모델을 불러오지 못했습니다",
+      "modelRemoteOnly": "3D 모델은 현재 작업이 있는 컴퓨터에서만 돌려 볼 수 있습니다.",
       "videoCopied": "동영상을 복사했습니다",
       "copyVideo": "동영상 복사",
       "revealVideo": "동영상 폴더 열기",
@@ -21200,6 +21215,11 @@
       "audioDescriptionCopied": "설명을 복사했습니다",
       "revealAudio": "오디오 폴더 열기",
       "audioUnavailable": "오디오를 사용할 수 없음",
+      "audioLoading": "오디오를 불러오는 중. 클릭하면 취소됩니다",
+      "audioSlow": "네트워크가 느립니다. 계속 불러오는 중…",
+      "audioUnreachable": "작업이 있는 컴퓨터에 연결할 수 없습니다. 온라인이 되면 다시 시도하세요.",
+      "audioMissing": "작업이 있는 컴퓨터에 이 오디오 파일이 더 이상 없습니다.",
+      "audioLoadFailed": "오디오를 불러오지 못했습니다.",
       "audioUntitled": "제목 없음",
       "soundEffectUntitled": "제목 없는 효과음",
       "revealSoundEffect": "효과음 폴더 열기"
@@ -26533,7 +26553,7 @@
       "title": {
         "permissionDenied": "worktree 디렉터리에 접근할 수 없음",
         "gitCryptLocked": "git-crypt 저장소가 잠금 해제되지 않음",
-        "dubiousOwnership": "git 저장소 소유권이 의심됨",
+        "dubiousOwnership": "이 git 저장소는 다른 시스템 계정의 소유입니다",
         "lfsError": "git-lfs 동기화 실패",
         "notAGitRepo": "현재 디렉터리는 git 저장소가 아닙니다",
         "gitNotInstalled": "git이 감지되지 않음",
@@ -26542,7 +26562,7 @@
       "hint": {
         "permissionDenied": "디렉터리 권한을 확인하거나 다른 작업 디렉터리로 다시 시도하세요.",
         "gitCryptLocked": "터미널에서 `git-crypt unlock`을 실행한 후 다시 시도하세요.",
-        "dubiousOwnership": "safe.directory를 자동으로 추가하려 했으나 실패했습니다. git 전역 설정을 직접 확인하세요.",
+        "dubiousOwnership": "저장소가 있는 컴퓨터에서 Cindy를 열고 이 폴더를 다시 선택한 다음 신뢰 여부를 확인하세요.",
         "lfsError": "git-lfs가 설치되어 있고 원격에 접근할 수 있는지 확인하거나 `git lfs pull`을 실행하세요.",
         "notAGitRepo": "작업 디렉터리를 git 저장소 루트로 전환하세요.",
         "gitNotInstalled": "git을 설치하고 시스템 PATH에 포함되어 있는지 확인하세요.",

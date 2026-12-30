@@ -41,7 +41,11 @@
     "HOST_OFFLINE": "Der Cindy-Hintergrunddienst ist nicht erreichbar. Starte ihn auf diesem Computer und öffne dann Cindy.",
     "HOST_BUSY": "Der Cindy-Hintergrunddienst startet gerade oder ist beschäftigt. Versuche es später erneut. Bleibt die Antwort aus, sende den Code unten an den Support.",
     "HANDOVER_PENDING": "Die Profilübergabe ist unvollständig. Starte dieselbe oder eine neuere Version des Cindy-Hintergrunddienstes, um fortzufahren. Verwende keine ältere Version und lösche keine Dateien manuell.",
-    "ROUTINES_WAITING": "Einige Freunde haben noch ältere Routinen, die nicht in Automatisierungen umgewandelt wurden. Cindy hat daher noch nicht zum Hintergrunddienst gewechselt. Deine Routinen und Daten sind unverändert. Öffne Cindy erneut, um es noch einmal zu versuchen. Erscheint die Meldung wieder, sende die unten genannten Freunde an den Support."
+    "ROUTINES_WAITING": "Einige Freunde haben noch ältere Routinen, die nicht in Automatisierungen umgewandelt wurden. Cindy hat daher noch nicht zum Hintergrunddienst gewechselt. Deine Routinen und Daten sind unverändert. Öffne Cindy erneut, um es noch einmal zu versuchen. Erscheint die Meldung wieder, sende die unten genannten Freunde an den Support.",
+    "WINDOW_DATA_COPY_FAILED": "Die bisherigen Fensterdaten (Anmeldungen im integrierten Browser, Oberflächeneinstellungen, Entwürfe und Fensterpositionen) konnten nicht kopiert werden. Die Originaldateien bleiben unverändert. Du kannst es erneut versuchen oder Cindy ohne Kopieren öffnen.",
+    "WINDOW_DATA_COPY_RETRY": "Erneut versuchen",
+    "WINDOW_DATA_COPY_SKIP": "Ohne Kopieren fortfahren",
+    "WINDOW_DATA_COPY_CANCEL": "Beenden"
   },
   "antigravityVerification": {
     "title": "Google-Konto bestätigen",
@@ -19682,6 +19686,15 @@
       "progressCheckout": "Checkout wird ausgeführt",
       "progressRefreshingIndex": "Index wird aktualisiert"
     },
+    "repositoryTrust": {
+      "title": "Diesem Git-Repository vertrauen?",
+      "description": "Dieser Ordner liegt in einem Git-Repository, das einem anderen Systemkonto gehört. Das kommt bei Ordnern, die ein Administrator erstellt hat, sowie auf externen Laufwerken und Netzlaufwerken häufig vor.",
+      "effect": "Einstellungen in einem vertrauenswürdigen Repository können Programme auf diesem Computer ausführen. Deine Auswahl wird in den globalen Git-Einstellungen gespeichert, sodass auch Terminals und andere Tools diesem Repository vertrauen. Vertraue ihm nur, wenn du weißt, woher es stammt.",
+      "declineHint": "Auch ohne Vertrauen kannst du es als normalen Ordner verwenden, nur ohne Git-Funktionen.",
+      "confirm": "Repository vertrauen",
+      "decline": "Nicht vertrauen",
+      "failed": "Deine Auswahl konnte nicht gespeichert werden. Der Ordner wird als normaler Ordner geöffnet."
+    },
     "worktree": {
       "detecting": "Umgebung wird erkannt…",
       "detectFailed": "Umgebungserkennung fehlgeschlagen; Worktree derzeit nicht verfügbar",
@@ -19917,6 +19930,7 @@
       "credentialSwitchDeferred": "Modellanbieter gewechselt — wird nach Abschluss der aktuellen Aufgabe wirksam.",
       "effortRuntimeDirty": "Die Denkintensität wird noch aktualisiert. Warte kurz und sende dann erneut.",
       "steerNotSent": "Nachricht nicht gesendet. Das Einbringen ist vorübergehend nicht verfügbar; dein Entwurf wurde beibehalten.",
+      "clearNotDelivered": "Die Unterhaltung wurde nicht geleert. Führe /clear erneut aus.",
       "credentialSwitchApplied": "Der Wechsel des Modellanbieters ist jetzt wirksam.",
       "credentialSwitchFailed": "Wechsel des Modellanbieters fehlgeschlagen. Wähle das Modell erneut.",
       "credentialSwitchKeptSettings": "Dieser Wechsel konnte nicht abgeschlossen werden. Die Aufgabe verwendet weiterhin die bisherigen Einstellungen.",
@@ -21294,6 +21308,7 @@
       "openModelFailed": "Modell konnte nicht geöffnet werden",
       "modelLoading": "3D-Modell wird geladen…",
       "modelLoadFailed": "3D-Modell konnte nicht geladen werden",
+      "modelRemoteOnly": "3D-Modelle lassen sich derzeit nur auf dem Computer der Aufgabe drehen.",
       "videoCopied": "Video kopiert",
       "copyVideo": "Video kopieren",
       "revealVideo": "Video im Ordner anzeigen",
@@ -21303,6 +21318,11 @@
       "audioDescriptionCopied": "Beschreibung kopiert",
       "revealAudio": "Audio im Ordner anzeigen",
       "audioUnavailable": "Audio nicht verfügbar",
+      "audioLoading": "Audio wird geladen. Zum Abbrechen klicken",
+      "audioSlow": "Das Netzwerk ist langsam. Wird weiter geladen…",
+      "audioUnreachable": "Der Computer der Aufgabe ist nicht erreichbar. Versuche es erneut, sobald er online ist.",
+      "audioMissing": "Diese Audiodatei ist auf dem Computer der Aufgabe nicht mehr vorhanden.",
+      "audioLoadFailed": "Audio konnte nicht geladen werden.",
       "audioUntitled": "Ohne Titel",
       "soundEffectUntitled": "Soundeffekt ohne Titel",
       "revealSoundEffect": "Soundeffekt im Ordner anzeigen"
@@ -26715,7 +26735,7 @@
       "title": {
         "permissionDenied": "Kein Zugriff auf das Worktree-Verzeichnis",
         "gitCryptLocked": "git-crypt-Repository ist nicht entsperrt",
-        "dubiousOwnership": "Fragwürdige Eigentumsverhältnisse beim Git-Repository",
+        "dubiousOwnership": "Dieses Git-Repository gehört einem anderen Systemkonto",
         "lfsError": "git-lfs-Synchronisierung fehlgeschlagen",
         "notAGitRepo": "Das aktuelle Verzeichnis ist kein Git-Repository",
         "gitNotInstalled": "git nicht erkannt",
@@ -26724,7 +26744,7 @@
       "hint": {
         "permissionDenied": "Prüfe die Verzeichnisberechtigungen oder wähle ein anderes Arbeitsverzeichnis und versuche es erneut.",
         "gitCryptLocked": "Führe `git-crypt unlock` in einem Terminal aus und versuche es erneut.",
-        "dubiousOwnership": "Auch das automatische Hinzufügen von safe.directory ist fehlgeschlagen. Prüfe deine globale Git-Konfiguration manuell.",
+        "dubiousOwnership": "Öffne Cindy auf dem Computer, auf dem das Repository liegt, wähle den Ordner erneut aus und bestätige, dass du ihm vertraust.",
         "lfsError": "Stelle sicher, dass git-lfs installiert ist und das Remote-Repository erreichen kann, oder führe `git lfs pull` aus.",
         "notAGitRepo": "Wechsle als Arbeitsverzeichnis zum Stammverzeichnis eines Git-Repositorys.",
         "gitNotInstalled": "Installiere git und stelle sicher, dass es im System-PATH enthalten ist.",
