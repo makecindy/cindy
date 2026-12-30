@@ -978,11 +978,13 @@ async function requestDefaultUtilityText(
   const attempts: UtilityTextAttempt[] = [];
   const settle = (result: UtilityTextResult): UtilityTextResult => {
     if (callerCancelled || opts?.signal?.aborted || !requestSnapshotStillCurrent()) return result;
-    const predictionAnswered = opts?.source === 'prompt-prediction' && attempts.some(attempt => attempt.outputRejected);
+    const failures = result.ok ? [] : result.attempts.filter((attempt) => attempt.status === 'failed');
+    const predictionAnswered = opts?.source === 'prompt-prediction' && attempts.some((attempt) => attempt.outputRejected);
+    if (failures.length > 0 && failures.every((attempt) => attempt.outputRejected) && !predictionAnswered) return result;
     reportAuxiliaryChainOutcome?.(
       result.ok || predictionAnswered
         ? 'success'
-        : result.attempts.some((attempt) => attempt.status === 'failed') ? 'failed' : 'no_candidate',
+        : failures.length > 0 ? 'failed' : 'no_candidate',
     );
     return result;
   };
