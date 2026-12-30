@@ -988,6 +988,8 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
         input.onPluginPush?.('maker:bot-group:changed', { groupId: payload.groupId, change: 'updated' }, payload.ownerStamp);
       } else if (payload?.type === 'new_maker_worktree_branch_changed') {
         input.onPluginPush?.('maker:new-maker-worktree-branch:changed', payload.snapshot, payload.ownerStamp);
+      } else if (payload?.type === 'new_maker_defaults_changed') {
+        input.onPluginPush?.('maker:new-maker-draft:changed', payload.defaults, payload.ownerStamp);
       } else if (payload?.type === 'terminal_data') {
         input.onTerminalData?.({ id: payload.id, chunk: payload.chunk, generation: payload.generation, sequence: payload.sequence }, payload.ownerStamp);
       } else if (payload?.type === 'terminal_exit') {

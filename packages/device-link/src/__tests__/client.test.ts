@@ -14597,7 +14597,9 @@ describe('a computer that is listed online but not reached yet', () => {
     try {
       const first = h.client.openLink('dev-b', {});
       unreachable(h, opens(h)[0]!.id!);
-      await expect(first).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      await expect(first).rejects.toMatchObject({
+        code: 'NOT_CONNECTED', message: expect.stringContaining('peer is listed online but could not be reached yet'),
+      });
       const second = h.client.openLink('dev-b', {});
       expect(opens(h)).toHaveLength(2);
       h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h)[1]!.id, src: 'dev-b', payload: { appVersion: '1', allowlistHash: 'hash' } });

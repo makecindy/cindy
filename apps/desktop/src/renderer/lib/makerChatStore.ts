@@ -14754,7 +14754,9 @@ function createRemoteHistoryView(sessionId: string) {
     }
     if (!snapshot.ready) return;
     const available = historyViewLeaves(snapshot.items).flatMap((item) => item.type === 'messages' ? item.messages : []);
-    for (const detail of snapshot.details.values()) available.push(...detail.messages);
+    for (const detail of snapshot.details.values()) {
+      for (const message of detail.messages) available.push(message);
+    }
     const borrowed = deviceId && snapshot.stale ? available.map(message => ({ ...message,
       cacheHydrated: true as const, cacheReceipt: snapshot.readReceipt })) : available;
     setState(sessionId, (state) => {
