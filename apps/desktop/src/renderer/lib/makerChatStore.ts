@@ -6255,6 +6255,7 @@ function upsertToolResultMessage(
   content: string,
   toolUseId: string | undefined,
   toolResultIsError?: boolean,
+  createdAt?: string,
 ): SessionChatState {
   const idx = state.messages.findIndex((m) => m.clientId === persistId && m.role === 'tool_result');
   if (idx >= 0) {
@@ -6281,7 +6282,7 @@ function upsertToolResultMessage(
         toolUseId,
         ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
         isStreaming: false,
-        createdAt: new Date().toISOString(),
+        createdAt: createdAt ?? new Date().toISOString(),
       },
     ],
   };
@@ -6817,7 +6818,7 @@ export function handleStreamEvent(
             role: 'assistant',
             content,
             isStreaming: !isFinal || (existing?.isStreaming === true && !isFullText),
-            createdAt: snapshot?.createdAt ?? existing?.createdAt ?? new Date().toISOString(),
+            createdAt: snapshot?.createdAt ?? existing?.createdAt ?? resolveRemoteLiveCreatedAt(event.sessionId, state.messages),
             ...getAssistantMetaFields(),
           };
           return {
@@ -6903,7 +6904,7 @@ export function handleStreamEvent(
               role: 'assistant',
               content: text,
               isStreaming: false,
-              createdAt: new Date().toISOString(),
+              createdAt: resolveRemoteLiveCreatedAt(event.sessionId, textState.messages),
               ...assistantMetaFields,
             }),
           };
@@ -6953,7 +6954,7 @@ export function handleStreamEvent(
             role: 'assistant',
             content: text,
             isStreaming: true,
-            createdAt: snapshot?.createdAt ?? new Date().toISOString(),
+            createdAt: snapshot?.createdAt ?? resolveRemoteLiveCreatedAt(event.sessionId, textState.messages),
             ...getAssistantMetaFields(),
           }),
         };
@@ -7000,7 +7001,7 @@ export function handleStreamEvent(
             content: '',
             isStreaming: true,
             thinkingStartedAt: data.startedAt,
-            createdAt: isoFromEpochMs(data.startedAt),
+            createdAt: isoFromEpochMs(data.startedAt, resolveRemoteLiveCreatedAtMs(event.sessionId, state.messages)),
             ...getAssistantMetaFields(),
           }),
         };
@@ -7030,6 +7031,7 @@ export function handleStreamEvent(
           if (isOmittedThinkingPlaceholder(data.text, data.durationMs)) {
             return state;
           }
+          const thinkingCreatedAtMs = resolveRemoteLiveCreatedAtMs(event.sessionId, state.messages);
           return {
             ...state,
             messages: appendMessage(state.messages, {
@@ -7038,8 +7040,8 @@ export function handleStreamEvent(
               content: data.text,
               isStreaming: false,
               thinkingDurationMs: data.durationMs,
-              thinkingStartedAt: Date.now() - data.durationMs,
-              createdAt: new Date().toISOString(),
+              thinkingStartedAt: thinkingCreatedAtMs - data.durationMs,
+              createdAt: new Date(thinkingCreatedAtMs).toISOString(),
               ...assistantMetaFields,
             }),
           };
@@ -7228,7 +7230,7 @@ export function handleStreamEvent(
           ...(assistantMetaFields.replyToClientId ? { replyToClientId: assistantMetaFields.replyToClientId } : {}),
           ...(toolName === 'update_plan' ? { planUpdatedAtMs: Date.now() } : {}),
           isStreaming: false,
-          createdAt: new Date().toISOString(),
+          createdAt: resolveRemoteLiveCreatedAt(event.sessionId, finalized.messages),
           ...(typeof incomingMeta?.model === 'string' && incomingMeta.model
             ? { model: incomingMeta.model }
             : {}),
@@ -7251,6 +7253,7 @@ export function handleStreamEvent(
         typeof event.resolvedContent === 'string' ? event.resolvedContent : '',
         primaryToolUseId,
         typeof event.toolResultIsError === 'boolean' ? event.toolResultIsError : undefined,
+        resolveRemoteLiveCreatedAt(event.sessionId, state.messages),
       );
     }
 
@@ -7266,6 +7269,7 @@ export function handleStreamEvent(
         typeof event.resolvedContent === 'string' ? event.resolvedContent : '',
         typeof data.toolUseId === 'string' ? data.toolUseId : undefined,
         toolResultIsError,
+        resolveRemoteLiveCreatedAt(event.sessionId, state.messages),
       );
     }
 
@@ -7829,7 +7833,7 @@ export function handleStreamEvent(
                 askUserReply: null,
                 askUserQuestions: data.questions,
                 ...(data.fromPendingSnapshot && state.hasMoreMessages ? { syntheticPendingSnapshot: true } : {}),
-                createdAt: new Date().toISOString(),
+                createdAt: resolveRemoteLiveCreatedAt(event.sessionId, finalized.messages),
               },
             ];
 
@@ -7896,7 +7900,7 @@ export function handleStreamEvent(
                 planReviewRequestId: data.requestId,
                 planReviewPlan: pendingPlan.plan,
                 planReviewFilePath: pendingPlan.planFilePath,
-                createdAt: new Date().toISOString(),
+                createdAt: resolveRemoteLiveCreatedAt(event.sessionId, finalized.messages),
               },
             ];
 
@@ -7945,6 +7949,7 @@ export function handleStreamEvent(
       ) {
         nextState = applyBackgroundStatus(state, { contextTokens: postTokens, contextWindow });
       }
+      const createdAt = resolveCompactBoundaryCreatedAt(event.sessionId, nextState.messages);
       return {
         ...nextState,
         messages: [
@@ -7957,7 +7962,7 @@ export function handleStreamEvent(
             systemCardType: 'compact',
             isLocalSystemCard: true,
             systemCardData: data as unknown as Record<string, unknown>,
-            createdAt: new Date().toISOString(),
+            createdAt,
           },
         ],
       };
@@ -7975,6 +7980,125 @@ export function handleStreamEvent(
     return clearCompactingAgentStatus(reduced, compactingFallbackStatus);
   }
   return reduced;
+}
+
+function hostTimestampMsForCompactBoundary(row: ChatMessage): number {
+  if (row.isLocalSystemCard || row.isPendingPersist || row.remoteToolReceipt) {
+    return Number.NaN;
+  }
+  if (row.role === 'thinking' && typeof row.thinkingStartedAt === 'number' && Number.isFinite(row.thinkingStartedAt)) {
+    const durationMs =
+      typeof row.thinkingDurationMs === 'number' && Number.isFinite(row.thinkingDurationMs)
+        ? Math.max(0, row.thinkingDurationMs)
+        : 0;
+    return row.thinkingStartedAt + durationMs;
+  }
+  return row.id ? messageTime(row.createdAt) : Number.NaN;
+}
+
+function latestRemoteHostMs(
+  sessionId: string,
+  messages: readonly ChatMessage[],
+): number {
+  let latestHostMs = 0;
+  const snapshot = getRemoteHistoryView(sessionId)?.getSnapshot();
+  if (snapshot?.ready) {
+    const snapshotEndMs = historyViewEndMs({ items: snapshot.items });
+    if (Number.isFinite(snapshotEndMs) && snapshotEndMs > latestHostMs) {
+      latestHostMs = snapshotEndMs;
+    }
+  }
+  for (const row of messages) {
+    const hostTimestampMs = hostTimestampMsForCompactBoundary(row);
+    if (Number.isFinite(hostTimestampMs) && hostTimestampMs > latestHostMs) {
+      latestHostMs = hostTimestampMs;
+    }
+  }
+  return latestHostMs;
+}
+
+function resolveRemoteLiveCreatedAtMs(
+  sessionId: string,
+  messages: readonly ChatMessage[],
+  nowMs = Date.now(),
+): number {
+  if (!isRemoteSession(sessionId) && !isRemoteSessionSticky(sessionId)) {
+    return nowMs;
+  }
+  let floorMs = latestRemoteHostMs(sessionId, messages);
+  for (const row of messages) {
+    const rowMs = messageTime(row.createdAt);
+    if (Number.isFinite(rowMs) && rowMs > floorMs) {
+      floorMs = rowMs;
+    }
+  }
+  return floorMs > 0 ? Math.max(nowMs, floorMs + 1) : nowMs;
+}
+
+function resolveRemoteLiveCreatedAt(
+  sessionId: string,
+  messages: readonly ChatMessage[],
+  nowMs = Date.now(),
+): string {
+  return new Date(resolveRemoteLiveCreatedAtMs(sessionId, messages, nowMs)).toISOString();
+}
+
+function isUnpersistedNonCardRow(row: ChatMessage): boolean {
+  if (row.isLocalSystemCard || Number.isFinite(hostTimestampMsForCompactBoundary(row))) {
+    return false;
+  }
+  return (
+    row.role === 'tool_use' ||
+    row.role === 'tool_result' ||
+    row.role === 'thinking' ||
+    row.role === 'ask_user' ||
+    row.role === 'plan_review' ||
+    (row.role === 'assistant' && !row.systemCardType && row.content.trim().length > 0) ||
+    (row.role === 'user' && !row.blockedByGhost)
+  );
+}
+
+function resolveCompactBoundaryCreatedAt(
+  sessionId: string,
+  messages: readonly ChatMessage[],
+): string {
+  if (!isRemoteSession(sessionId) && !isRemoteSessionSticky(sessionId)) {
+    return new Date().toISOString();
+  }
+  let latestMessageMs = 0;
+  let unpersistedFloorMs = Number.NaN;
+  let hasUnpersistedWithoutTimestamp = false;
+  for (const row of messages) {
+    const rowMs = messageTime(row.createdAt);
+    if (Number.isFinite(rowMs) && rowMs > latestMessageMs) {
+      latestMessageMs = rowMs;
+    }
+    if (isUnpersistedNonCardRow(row)) {
+      if (Number.isFinite(rowMs)) {
+        const candidateMs = rowMs + 1;
+        unpersistedFloorMs = Number.isFinite(unpersistedFloorMs)
+          ? Math.max(unpersistedFloorMs, candidateMs)
+          : candidateMs;
+      } else {
+        hasUnpersistedWithoutTimestamp = true;
+      }
+    }
+  }
+  const latestHostMs = latestRemoteHostMs(sessionId, messages);
+  if (latestHostMs <= 0) {
+    return new Date(
+      latestMessageMs > 0 ? Math.max(Date.now(), latestMessageMs + 1) : Date.now(),
+    ).toISOString();
+  }
+  const hostFloorMs = latestHostMs + 1;
+  const minCompactMs = Math.max(hostFloorMs, latestMessageMs > 0 ? latestMessageMs + 1 : 0);
+  if (
+    hasUnpersistedWithoutTimestamp ||
+    (Number.isFinite(unpersistedFloorMs) && unpersistedFloorMs >= hostFloorMs)
+  ) {
+    return new Date(Math.max(Date.now(), minCompactMs)).toISOString();
+  }
+  return new Date(minCompactMs).toISOString();
 }
 
 function matchesFallbackCompactClientId(clientId: string, fallbackPrefix: string): boolean {
