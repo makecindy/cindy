@@ -21,6 +21,7 @@ export interface ListAllFilesArgs {
   excludeCaseInsensitive?: boolean;
   accepts?(relPath: string): boolean;
   projectRootOnly?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface ListAllFilesResult {
@@ -30,6 +31,9 @@ export interface ListAllFilesResult {
 }
 
 export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult> {
+  if (args.signal?.aborted) {
+    return Promise.reject(new Error('listAllFiles aborted'));
+  }
   const cap = args.cap ?? LIST_ALL_FILES_CAP;
   const start = Date.now();
 
@@ -59,6 +63,7 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
 
     const files: string[] = [];
     let truncated = false;
+    let aborted = false;
     let killed = false;
     let pending = '';
     const stderr = createRipgrepStderrTracker();
@@ -79,9 +84,21 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
       }, KILL_GRACE_MS).unref();
     }
 
+    const onAbort = () => {
+      aborted = true;
+      killRg('aborted');
+    };
+    const cleanupAbort = () => {
+      args.signal?.removeEventListener('abort', onAbort);
+    };
+    if (args.signal) {
+      args.signal.addEventListener('abort', onAbort, { once: true });
+      if (args.signal.aborted) onAbort();
+    }
+
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
-      if (truncated) return;
+      if (truncated || aborted) return;
       const paths = (pending + chunk).split('\0');
       pending = paths.pop()!;
       for (const raw of paths) {
@@ -100,12 +117,18 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
     child.stderr.on('data', (chunk: string) => stderr.push(chunk));
 
     child.on('error', (err) => {
+      cleanupAbort();
       log.error('rg process error', { error: String(err) });
       reject(err);
     });
 
     child.on('close', (code, signal) => {
+      cleanupAbort();
       const elapsedMs = Date.now() - start;
+      if (aborted) {
+        reject(new Error('listAllFiles aborted'));
+        return;
+      }
       if (!truncated && signal !== null) {
         log.warn('rg killed by signal', { signal, elapsedMs, files: files.length });
         reject(new Error(`ripgrep killed by signal ${signal}`));

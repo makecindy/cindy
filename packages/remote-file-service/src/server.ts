@@ -36,6 +36,7 @@ export interface FileServiceOptions {
   logger?: CoreLogger;
   homeDir?: string;
   sensitiveBlocklist?: readonly string[];
+  signal?: AbortSignal;
 }
 
 function stderrLogger(scope: string): CoreLogger {
@@ -43,7 +44,10 @@ function stderrLogger(scope: string): CoreLogger {
     const text = args
       .map((a) => (typeof a === 'string' ? a : JSON.stringify(a)))
       .join(' ');
-    process.stderr.write(`[${new Date().toISOString()}] ${level} ${scope} ${text}\n`);
+    try {
+      process.stderr.write(`[${new Date().toISOString()}] ${level} ${scope} ${text}\n`);
+    } catch {
+    }
   };
   return {
     debug: (...a) => line('DEBUG', a),
@@ -81,8 +85,15 @@ export function runFileService(
   const logger = opts.logger ?? stderrLogger('file-service');
   setFileBrowserCoreLoggerFactory((scope) => opts.logger ?? stderrLogger(scope));
 
+  const shutdownController = new AbortController();
+  let closing = false;
+
   const send = (frame: unknown): void => {
-    output.write(encodeNdjsonFrame(frame));
+    if (output.destroyed || output.writableEnded) return;
+    try {
+      output.write(encodeNdjsonFrame(frame));
+    } catch {
+    }
   };
 
   const watchManager = new WorkdirWatchManager((event) => send({ event: 'fileTree', data: event }));
@@ -126,8 +137,14 @@ export function runFileService(
     inspectSlackFile: p => inspectSlackFile(requireString(p?.workdir, 'workdir'), requireString(p?.file, 'file')),
     postSlackFile: async p => {
       try {
-        await postSlackFile(requireString(p?.workdir, 'workdir'), requireString(p?.file, 'file'),
-          p.snapshot, requireString(p?.url, 'url'), () => {});
+        await postSlackFile(
+          requireString(p?.workdir, 'workdir'),
+          requireString(p?.file, 'file'),
+          p.snapshot,
+          requireString(p?.url, 'url'),
+          () => {},
+          shutdownController.signal,
+        );
         return { uploaded: true };
       } catch { throw new Error('Slack file upload did not complete'); }
     },
@@ -202,7 +219,12 @@ export function runFileService(
     listAllFiles: (p) => {
       const workdir = requireString(p?.workdir, 'workdir');
       if (!opts.rgPath) return listAllFilesWalk({ workdir, cap: p?.cap });
-      return listAllFiles({ workdir, rgPath: opts.rgPath, cap: p?.cap });
+      return listAllFiles({
+        workdir,
+        rgPath: opts.rgPath,
+        cap: p?.cap,
+        signal: shutdownController.signal,
+      });
     },
     searchStart: (p) => {
       const searchId = getSearcher().start({
@@ -249,6 +271,7 @@ export function runFileService(
   const inflight = new Set<Promise<void>>();
 
   const dispatch = (req: FsRpcRequest): void => {
+    if (closing) return;
     const handler = handlers[req.method as keyof FsRpcMethods] as
       | ((params: unknown) => unknown)
       | undefined;
@@ -277,8 +300,36 @@ export function runFileService(
   });
 
   return new Promise<void>((resolve) => {
+    let shutdownPromise: Promise<void> | null = null;
+    const onExternalAbort = (): void => {
+      shutdown();
+    };
+    const shutdown = (): void => {
+      if (shutdownPromise) return;
+      closing = true;
+      opts.signal?.removeEventListener('abort', onExternalAbort);
+      shutdownController.abort();
+      searcher?.cancelAll();
+      watchManager.stopAll();
+      shutdownPromise = Promise.allSettled([...inflight]).then(() => {
+        searcher?.cancelAll();
+        watchManager.stopAll();
+        resolve();
+      });
+    };
+
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        shutdown();
+        return;
+      }
+      opts.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
     input.on('data', (chunk: Buffer | string) => {
+      if (closing) return;
       for (const frame of decoder.push(chunk)) {
+        if (closing) return;
         if (isFsRpcRequest(frame)) {
           dispatch(frame);
         } else {
@@ -287,17 +338,20 @@ export function runFileService(
       }
     });
     input.on('end', () => {
-      void Promise.allSettled([...inflight]).then(() => {
-        searcher?.cancelAll();
-        watchManager.stopAll();
-        resolve();
-      });
+      shutdown();
+    });
+    input.on('close', () => {
+      shutdown();
     });
     input.on('error', (err) => {
       logger.error('input stream error', String(err));
-      searcher?.cancelAll();
-      watchManager.stopAll();
-      resolve();
+      shutdown();
+    });
+    output.on('close', () => {
+      shutdown();
+    });
+    output.on('error', () => {
+      shutdown();
     });
   });
 }
