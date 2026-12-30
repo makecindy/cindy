@@ -17,7 +17,7 @@ vi.mock('../../logger', async (importOriginal) => {
   return { ...original, createLogger: (scope: string) => ({ ...original.createLogger(scope), warn: logger.warn }) };
 });
 
-import { skillNamesInToolCall, skillNamesInUserText } from '../idleSkillEvidence';
+import { skillNameKey, skillNamesInToolCall, skillNamesInUserText } from '../idleSkillEvidence';
 import { findIdleSkills, type IdleSkillRecord } from '../idleSkillsCore';
 
 const DAY_MS = 86_400_000;
@@ -231,6 +231,12 @@ describe('Skill names in transcripts', () => {
     expect(skillNamesInToolCall('{"cmd":"sed -n 1,80p \'C:\\\\Users\\\\sample\\\\.codex\\\\skills\\\\photo-notes\\\\SKILL.md\'"}'))
       .toContain('photo-notes');
     expect(skillNamesInToolCall('{"command":"node /home/sample/.agents/skills/recipe-helper/scripts/run.js"}')).toContain('recipe-helper');
+    expect(skillNamesInToolCall('photo-notes/SKILL.md')).toContain('photo-notes');
+    expect(skillNamesInToolCall('alpha/SKILL.md/beta/SKILL.md')).toEqual(['alpha', 'beta']);
+    expect(skillNamesInToolCall('alpha/SKILL.md beta/SKILL.md').map(skillNameKey)).toEqual(['alpha', 'beta']);
+    expect(skillNamesInToolCall('read a/SKILL.md\tb/SKILL.md\u2028c/SKILL.md').map(skillNameKey)).toEqual(['read a', 'b', 'c']);
+    expect(skillNamesInToolCall(`{"path":"/home/sample/.pi/agent/skills/photo-notes/SKILL.md","note":"${'p'.repeat(150_000)}"}`))
+      .toContain('photo-notes');
     expect(skillNamesInToolCall('{"command":"ls /home/sample"}')).toEqual([]);
   });
 

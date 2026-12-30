@@ -52,7 +52,7 @@ describe('instance retirement', () => {
     const taskOrigins = { reset: vi.fn<(enabled: boolean) => void>() };
     const resumeHeldDeliveries = vi.fn();
     const invalidateReporting = vi.fn();
-    const changeChecks = { dispose: vi.fn(() => { order.push('changeChecks.dispose'); }) };
+    const changeChecks = { dispose: vi.fn(() => { order.push('changeChecks.dispose'); }), cancelFor: vi.fn() };
     const deviceSync = { refresh: vi.fn(), invalidate: vi.fn() };
     const pluginPipe = {
       pause: vi.fn(() => {
@@ -122,6 +122,7 @@ describe('instance retirement', () => {
     old.release();
     await vi.waitFor(() => expect(pluginPipe.drain).toHaveBeenCalledWith(undefined, 3_000));
     expect(cancelMediaPreferences).toHaveBeenCalledWith('anonymous');
+    expect(changeChecks.cancelFor).toHaveBeenCalledWith('anonymous');
     if (scenario !== 'owner-changed') {
       expect(resumeSettled).toBe(false);
     }
@@ -164,7 +165,7 @@ describe('instance retirement', () => {
       pause: vi.fn(),
       drain: vi.fn(async () => false),
     };
-    const changeChecks = { dispose: vi.fn() };
+    const changeChecks = { dispose: vi.fn(), cancelFor: vi.fn() };
     const deviceSync = { refresh: vi.fn(), invalidate: vi.fn() };
     const fixture = createGhostProductionCallbacks<{
       retirement: PluginRetirement;
@@ -227,6 +228,7 @@ describe('instance retirement', () => {
     const pipeDrain = deferred();
     const cancelMediaPreferences = vi.fn();
     const invalidatePlugin = vi.fn();
+    const cancelChangeChecks = vi.fn();
     const order: string[] = [];
     const sandbox = {
       revokeStale: vi.fn(async () => {
@@ -244,9 +246,13 @@ describe('instance retirement', () => {
     };
     const deviceSync = { refresh: vi.fn(), invalidate: vi.fn() };
     const currentGhost = () => ({ ...ghost, enabled: !suspended.has('anonymous'), approval: { state: 'approved', revision } });
-    const fixture = createGhostProductionCallbacks<{ retirement: PluginRetirement; stopInstallation(id: string): Promise<void> }>({
+    const fixture = createGhostProductionCallbacks<{
+      retirement: PluginRetirement;
+      activeControlChecks: Set<{ key: string }>;
+      stopInstallation(id: string): Promise<void>;
+    }>({
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
-      variables: ['retirement'], functions: ['stopInstallation'], initialize: 'let installationStops = 0;',
+      variables: ['retirement', 'activeControlChecks'], functions: ['stopInstallation'],
     })({
       PluginRetirement, suspended, owner: 'owner', current: () => true, getGhost: currentGhost, pausedReason: () => undefined,
       options: { invalidateFileConfirmations() {}, manager: { list: () => [ghost] } },
@@ -255,12 +261,16 @@ describe('instance retirement', () => {
       browserExtensions: { reconcile() {} }, reconcilePluginHarnesses() {},
       library: { disposeGhost: async () => {} }, sandbox, pluginPipe, deviceSync,
       cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences, invalidatePlugin },
+      changeChecks: { cancelFor: cancelChangeChecks },
       log: { warn() {} },
     });
     const old = fixture.retirement.begin('anonymous'); old.release();
+    const unrelated = { key: 'other' };
+    fixture.activeControlChecks.add({ key: 'anonymous' }).add(unrelated).add({ key: 'anonymous' });
     let stopSettled = false;
     const stop = fixture.stopInstallation('anonymous').then(() => { stopSettled = true; });
     await vi.waitFor(() => expect(pluginPipe.drain).toHaveBeenCalledWith('anonymous'));
+    expect([...fixture.activeControlChecks]).toEqual([unrelated]);
     expect(deviceSync.invalidate).toHaveBeenCalledExactlyOnceWith('anonymous');
     expect(deviceSync.invalidate.mock.invocationCallOrder[0]).toBeLessThan(sandbox.revokeStale.mock.invocationCallOrder[0]!);
     expect(deviceSync.refresh).not.toHaveBeenCalled();
@@ -268,6 +278,8 @@ describe('instance retirement', () => {
     expect(cancelMediaPreferences).toHaveBeenCalledBefore(pluginPipe.drain);
     expect(invalidatePlugin).toHaveBeenCalledExactlyOnceWith('anonymous');
     expect(invalidatePlugin).toHaveBeenCalledBefore(pluginPipe.drain);
+    expect(cancelChangeChecks).toHaveBeenCalledWith('anonymous');
+    expect(cancelChangeChecks).toHaveBeenCalledBefore(pluginPipe.drain);
     expect(stopSettled).toBe(false);
     expect(sandbox.revokeStale).toHaveBeenCalledTimes(1);
     expect(fixture.retirement.admit('anonymous')).not.toBeNull();
@@ -289,28 +301,34 @@ describe('instance retirement', () => {
     const persist = vi.fn(async () => ({}));
     const fixture = createGhostProductionCallbacks<{
       retirement: PluginRetirement;
+      activeControlChecks: Set<{ key: string }>;
       stopInstallation(id: string, reason?: 'plugin-update'): Promise<void>;
       setEnabled(id: string, enabled: boolean): Promise<unknown>;
     }>({
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
-      variables: ['retirement'], functions: ['stopInstallation', 'setEnabled', 'captureManagementMutation', 'scheduleInstallationChange'],
+      variables: ['retirement', 'activeControlChecks'],
+      functions: ['stopInstallation', 'setEnabled', 'captureManagementMutation', 'scheduleInstallationChange', 'restoreAfterRejectedChange'],
       initialize: 'let installationStops = 0, installationChangesInFlight = 0, installationChanges = Promise.resolve(); const delivery = new AbortController();',
     })({
       PluginRetirement, setPluginEnabled, suspended: new Set(), owner: 'owner', current: () => true, getGhost: () => ghost, findGhost: () => ghost,
       pausedReason: () => undefined, assertPluginAvailable() {}, pauseForHeldLease() {}, canWritePluginProjection: () => false,
       reconcile: async () => {}, mutation: { acquire: () => () => {} },
       options: { invalidateFileConfirmations() {}, manager: { list: () => [ghost], setEnabled: persist } },
-      runtime: { stop() {} }, node: { stopAndWait },
+      runtime: { stop() {}, resetFuse() {} }, node: { stopAndWait },
       taskPlugins: { dropGhost() {} }, network: { disposeGhost() {} },
       browserExtensions: { reconcile() {} }, reconcilePluginHarnesses() {},
       library: { disposeGhost: async () => {} }, sandbox: { revokeStale: async () => {} }, pluginPipe: { drain: async () => true },
       deviceSync: { refresh() {}, invalidate() {} },
       cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences() {}, invalidatePlugin },
+      changeChecks: { cancelFor: vi.fn() },
       log: { warn() {} },
     });
     fixture.retirement.begin('anonymous').release();
+    const unrelatedControlCheck = { key: 'other' };
+    fixture.activeControlChecks.add({ key: 'anonymous' }).add(unrelatedControlCheck).add({ key: 'anonymous' });
     if (scenario === 'disabled') await fixture.setEnabled('anonymous', false);
     else await fixture.stopInstallation('anonymous', scenario === 'updated' ? 'plugin-update' : undefined);
+    expect([...fixture.activeControlChecks]).toEqual([unrelatedControlCheck]);
     expect(invalidatePlugin).toHaveBeenCalledExactlyOnceWith('anonymous');
     expect(invalidatePlugin).toHaveBeenCalledBefore(stopAndWait);
     expect(persist).toHaveBeenCalledTimes(scenario === 'disabled' ? 1 : 0);
@@ -325,7 +343,7 @@ describe('instance retirement', () => {
     })({
       PluginRetirement, suspended: new Set(), owner: 'owner', current: () => current, getGhost: () => ghost, pausedReason: () => undefined,
       options: { invalidateFileConfirmations() {} }, runtime: { stop() {} }, node: { stopAndWait: async () => {} },
-      onAppSessionInvalidated: (run: () => void) => run, changeChecks: { dispose() {} }, track: (p: Promise<unknown>) => p,
+      onAppSessionInvalidated: (run: () => void) => run, changeChecks: { dispose() {}, cancelFor: vi.fn() }, track: (p: Promise<unknown>) => p,
       marketInstalls: { clear: async () => {} }, githubSetup: { cancel: async () => {} },
       agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences() {}, invalidatePlugin }, log: { warn() {} },
     });

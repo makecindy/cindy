@@ -89,6 +89,7 @@ export type WorkGroupChild =
       startedAtMs?: number;
       childItems: WorkGroupChild[];
       deferred?: import('@cindy/maker-shared/message-window').DeferredHistoryWork;
+      expandRequestKey?: string;
     }
   | {
       kind: 'rendered';
@@ -474,11 +475,19 @@ export function WorkGroupBlock(props: WorkGroupBlockProps) {
 
 const InspectTeammateProcess = createContext<(() => void) | null>(null);
 
-function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journalTitle, deferred, durationMs, startedAtMs, pluginUi, autoExpand = true, expandable = true }: WorkGroupBlockProps) {
+function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journalTitle, deferred, durationMs, startedAtMs, pluginUi, autoExpand = true, expandable = true, expandRequestKey }: WorkGroupBlockProps) {
   const { t } = useTranslation();
   const memory = useExpandedBlockMemory(blockId);
   const manual = useExpandedBlockMemory(`${blockId}:manual`);
-  const expanded = expandable && (manual.expanded ? memory.expanded : isStreaming && autoExpand);
+  const appliedRevealRef = useRef<string | undefined>(undefined);
+  const reveal = Boolean(expandable && expandRequestKey !== undefined && appliedRevealRef.current !== expandRequestKey);
+  useLayoutEffect(() => {
+    if (!reveal) return;
+    appliedRevealRef.current = expandRequestKey;
+    memory.setExpanded(true);
+    manual.setExpanded(true);
+  }, [reveal, expandRequestKey, memory, manual]);
+  const expanded = expandable && (reveal || (manual.expanded ? memory.expanded : isStreaming && autoExpand));
   const flattened = useMemo(() => {
     const leaves: WorkGroupChild[] = [];
     const loaders: NonNullable<WorkGroupBlockProps['deferred']>[] = [];
@@ -1227,7 +1236,11 @@ function ActivityWorkGroupBlock({
                     child={child}
                     compact={compact}
                     timeline={timeline}
-                    expandRequestKey={child.key === phaseReveal?.key ? phaseReveal.requestKey : undefined}
+                    expandRequestKey={
+                      child.kind === 'group' && child.expandRequestKey
+                        ? child.expandRequestKey
+                        : (child.key === phaseReveal?.key ? phaseReveal.requestKey : undefined)
+                    }
                     highlightClientId={highlightClientId}
                     toolActivities={
                       child.kind === 'tools'
