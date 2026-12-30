@@ -260,6 +260,72 @@ export function createRemoteSkillCache(cacheRoot: string, now: () => number = Da
     }
   }
 
+  async function readValidPersonalBlob(
+    scopeDir: string,
+    key: string,
+    digest: string,
+  ): Promise<StoredBlobFile[] | null> {
+    let parsed: StoredBlobFile[] | null;
+    try {
+      parsed = parseStoredBlob(
+        JSON.parse(await fsp.readFile(blobPath(scopeDir, 'p', digest), 'utf8')),
+        REMOTE_AGENT_MAX_PERSONAL_FILES,
+        REMOTE_AGENT_SYNC_TOTAL_BYTES,
+      );
+    } catch {
+      return null;
+    }
+    if (!parsed) return null;
+    if (!parsed.every((file) => personalBundleKey(file.path) === key)) return null;
+    if (computePersonalBundleDigest(parsed) !== digest) return null;
+    return parsed;
+  }
+
+  async function readValidManagedBlob(
+    scopeDir: string,
+    digest: string,
+  ): Promise<Array<{ relative: string; data: string }> | null> {
+    let parsed: StoredBlobFile[] | null;
+    try {
+      parsed = parseStoredBlob(
+        JSON.parse(await fsp.readFile(blobPath(scopeDir, 'm', digest), 'utf8')),
+        MAX_MANAGED_SKILL_FILES,
+        MAX_MANAGED_SKILL_BYTES,
+      );
+    } catch {
+      return null;
+    }
+    if (!parsed) return null;
+    const hash = createHash('sha256');
+    const sorted = [...parsed].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    for (const file of sorted) {
+      const bytes = Buffer.from(file.data, 'base64');
+      hash.update(`${file.path}\0${bytes.length}\0`);
+      hash.update(bytes);
+    }
+    if (hash.digest('hex') !== digest) return null;
+    return sorted.map((file) => ({ relative: file.path, data: file.data }));
+  }
+
+  async function invalidateCorruptEntry(
+    scopeDir: string,
+    kind: 'personal' | 'managed',
+    key: string,
+    digest: string,
+  ): Promise<void> {
+    await serialize(scopeDir, async () => {
+      const index = await readIndex(scopeDir);
+      const bucket = kind === 'personal' ? index?.personal : index?.managed;
+      if (!index || bucket?.[key]?.digest !== digest) return;
+      const valid = kind === 'personal'
+        ? await readValidPersonalBlob(scopeDir, key, digest)
+        : await readValidManagedBlob(scopeDir, digest);
+      if (valid) return;
+      delete bucket[key];
+      await saveIndexAndPrune(scopeDir, index);
+    }).catch(() => undefined);
+  }
+
   return {
     async listDigests(scopeDir) {
       const index = await readIndex(scopeDir);
@@ -275,19 +341,11 @@ export function createRemoteSkillCache(cacheRoot: string, now: () => number = Da
       if (!isPersonalBundleKey(key) || !SHA256_HEX.test(digest)) return null;
       const index = await readIndex(scopeDir);
       if (!index || index.personal[key]?.digest !== digest) return null;
-      let parsed: StoredBlobFile[] | null;
-      try {
-        parsed = parseStoredBlob(
-          JSON.parse(await fsp.readFile(blobPath(scopeDir, 'p', digest), 'utf8')),
-          REMOTE_AGENT_MAX_PERSONAL_FILES,
-          REMOTE_AGENT_SYNC_TOTAL_BYTES,
-        );
-      } catch {
+      const parsed = await readValidPersonalBlob(scopeDir, key, digest);
+      if (!parsed) {
+        await invalidateCorruptEntry(scopeDir, 'personal', key, digest);
         return null;
       }
-      if (!parsed) return null;
-      if (!parsed.every((file) => personalBundleKey(file.path) === key)) return null;
-      if (computePersonalBundleDigest(parsed) !== digest) return null;
       return parsed;
     },
 
@@ -295,26 +353,12 @@ export function createRemoteSkillCache(cacheRoot: string, now: () => number = Da
       if (!parseManagedSkillCommand(command) || !SHA256_HEX.test(digest)) return null;
       const index = await readIndex(scopeDir);
       if (!index || index.managed[command]?.digest !== digest) return null;
-      let parsed: StoredBlobFile[] | null;
-      try {
-        parsed = parseStoredBlob(
-          JSON.parse(await fsp.readFile(blobPath(scopeDir, 'm', digest), 'utf8')),
-          MAX_MANAGED_SKILL_FILES,
-          MAX_MANAGED_SKILL_BYTES,
-        );
-      } catch {
+      const parsed = await readValidManagedBlob(scopeDir, digest);
+      if (!parsed) {
+        await invalidateCorruptEntry(scopeDir, 'managed', command, digest);
         return null;
       }
-      if (!parsed) return null;
-      const hash = createHash('sha256');
-      const sorted = [...parsed].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-      for (const file of sorted) {
-        const bytes = Buffer.from(file.data, 'base64');
-        hash.update(`${file.path}\0${bytes.length}\0`);
-        hash.update(bytes);
-      }
-      if (hash.digest('hex') !== digest) return null;
-      return sorted.map((file) => ({ relative: file.path, data: file.data }));
+      return parsed;
     },
 
     async store(scopeDir, controller, input) {
@@ -345,7 +389,7 @@ export function createRemoteSkillCache(cacheRoot: string, now: () => number = Da
           if (bytes > MAX_CACHE_BYTES_PER_CONTROLLER) continue;
           const digest = computePersonalBundleDigest(group);
           const prev = index.personal[key];
-          if (prev?.digest === digest) {
+          if (prev?.digest === digest && await readValidPersonalBlob(scopeDir, key, digest)) {
             prev.usedAt = timestamp;
             dirty = true;
             continue;
@@ -372,7 +416,7 @@ export function createRemoteSkillCache(cacheRoot: string, now: () => number = Da
             const bytes = group.reduce((sum, file) => sum + Buffer.byteLength(file.data, 'base64'), 0);
             if (bytes > MAX_CACHE_BYTES_PER_CONTROLLER) continue;
             const prev = index.managed[skill.command];
-            if (prev?.digest === skill.digest) {
+            if (prev?.digest === skill.digest && await readValidManagedBlob(scopeDir, skill.digest)) {
               prev.usedAt = timestamp;
               dirty = true;
               continue;

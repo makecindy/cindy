@@ -11,6 +11,7 @@ import { collectPersonalConfig, collectProjectInstructionFiles } from '../contro
 import { startRemoteAgentSession } from '../controller/startRemote';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 import { listManagedSkillFiles } from '../managedSkillDigest';
+import { computeManagedFilesDigest, computePersonalBundleDigest, createRemoteSkillCache } from '../personalFileCache';
 import { decodeOpenPayload } from '../wire';
 
 let root: string;
@@ -346,6 +347,104 @@ describe('remote-agent personal and managed skill cache', () => {
       await host.purgeControllers((controller) => controller === guestA);
       const capsAAfterPurge = (await host.handle(guestA, { op: 'caps' })) as { personalFileCache?: { digests: Record<string, string> } };
       expect(capsAAfterPurge.personalFileCache?.digests).toEqual({});
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('repairs missing or corrupted personal and managed blobs with unchanged digests on full-upload fallback and direct store', async () => {
+    const cacheRoot = path.join(root, 'unit-cache');
+    const cache = createRemoteSkillCache(cacheRoot);
+    const personalFiles = [{ path: '.agents/skills/alpha/SKILL.md', data: Buffer.from('alpha body').toString('base64') }];
+    const managedFiles = [{ path: '.agents/skills/cindy-creator/SKILL.md', data: Buffer.from('managed body').toString('base64') }];
+    const personalDigest = computePersonalBundleDigest(personalFiles);
+    const managedDigest = computeManagedFilesDigest('.agents/skills/cindy-creator', managedFiles)!;
+    const managedSkills = [{ command: 'cindy:creator', dir: '.agents/skills/cindy-creator', digest: managedDigest }];
+
+    await cache.store('scope-1', 'controller-1', { personalFiles, managedSkills, managedFiles });
+    const personalBlob = path.join(cacheRoot, 'scope-1', 'blobs', `p-${personalDigest}.json`);
+    const managedBlob = path.join(cacheRoot, 'scope-1', 'blobs', `m-${managedDigest}.json`);
+    fs.writeFileSync(personalBlob, '{"corrupted":true}');
+    fs.rmSync(managedBlob);
+
+    await cache.store('scope-1', 'controller-1', { personalFiles, managedSkills, managedFiles });
+    expect(await cache.readPersonalBundle('scope-1', '.agents/skills/alpha', personalDigest)).toEqual(personalFiles);
+    expect(await cache.readManagedSkill('scope-1', 'cindy:creator', managedDigest)).toEqual([
+      { relative: 'SKILL.md', data: managedFiles[0]!.data },
+    ]);
+
+    fs.writeFileSync(personalBlob, 'not-json');
+    fs.rmSync(managedBlob);
+    expect(await cache.readPersonalBundle('scope-1', '.agents/skills/alpha', personalDigest)).toBeNull();
+    expect(await cache.readManagedSkill('scope-1', 'cindy:creator', managedDigest)).toBeNull();
+    expect(await cache.listDigests('scope-1')).toEqual({ personal: {}, managed: {} });
+
+    const home = path.join(root, 'home-heal');
+    const project = path.join(root, 'project-heal');
+    const runsRoot = path.join(root, 'runs-heal');
+    const managedSkillDir = path.join(root, 'managed-heal', 'cindy-creator');
+    write(path.join(project, 'README.md'), 'hello');
+    write(path.join(home, '.agents', 'skills', 'alpha', 'SKILL.md'), 'alpha body');
+    write(path.join(managedSkillDir, 'SKILL.md'), 'managed body');
+
+    const host = createRemoteAgentHost({
+      checkHostedReserve: async () => 'ok' as const,
+      runsRoot,
+      isAgentAvailable: () => true,
+      startHosted: async (input) => idleHandle(input),
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      managedSkills: async () => [],
+    });
+
+    const openPayloads: Array<ReturnType<typeof decodeOpenPayload>> = [];
+    const invoke = async (args: unknown[]) => {
+      const request = args[0] as RemoteAgentRequest;
+      if (request.op === 'open' && 'json' in request.payload) {
+        openPayloads.push(decodeOpenPayload(request.payload.json));
+      }
+      return host.handle('controller-heal', request);
+    };
+
+    const openOnce = async (sessionId: string) => {
+      const handle = await startRemoteAgentSession(
+        'codex',
+        { sessionId, workingDir: project, model: 'gpt-5' },
+        {
+          ...baseStartDeps(project, home, invoke),
+          collectPersonal: (kind, projectFiles, extra) =>
+            collectPersonalConfig(kind, projectFiles, {
+              env: {},
+              home,
+              managedSkills: [{ command: 'cindy:creator', dir: managedSkillDir }],
+              ...(extra?.managedSkillDigests ? { agentDigests: extra.managedSkillDigests } : {}),
+            }),
+        },
+      );
+      await handle.close();
+    };
+
+    try {
+      await openOnce('heal-1');
+      const [scopeDir] = fs.readdirSync(path.join(runsRoot, 'skill-cache'));
+      const blobsDir = path.join(runsRoot, 'skill-cache', scopeDir!, 'blobs');
+      for (const name of fs.readdirSync(blobsDir)) {
+        if (name.startsWith('p-')) fs.writeFileSync(path.join(blobsDir, name), '{"corrupted":true}');
+        if (name.startsWith('m-')) fs.rmSync(path.join(blobsDir, name));
+      }
+
+      await openOnce('heal-2');
+      expect(openPayloads).toHaveLength(3);
+      expect(openPayloads[1]!.acceptsCacheMiss).toBe(true);
+      expect(openPayloads[2]!.acceptsCacheMiss).toBeUndefined();
+
+      await openOnce('heal-3');
+      expect(openPayloads).toHaveLength(4);
+      expect(openPayloads[3]!.personal.files).toEqual([]);
+      expect(openPayloads[3]!.personal.cachedBundles?.map((b) => b.key)).toEqual(['.agents/skills/alpha']);
+      expect(openPayloads[3]!.personal.managedFiles).toBeUndefined();
+      expect(openPayloads[3]!.personal.managedSkills?.[0]?.reuse).toBe(true);
     } finally {
       await host.dispose();
     }

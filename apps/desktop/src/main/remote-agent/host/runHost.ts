@@ -5061,8 +5061,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const prefix = controllerDir(controller);
       if (!otherRelay) {
         directPaths.push(path.join(deps.runsRoot, 'workspaces', prefix),
-          path.join(deps.runsRoot, 'attachments', prefix),
-          path.join(deps.runsRoot, 'skill-cache', prefix));
+          path.join(deps.runsRoot, 'attachments', prefix));
         continue;
       }
       const workspaceIds = new Set([
@@ -5080,17 +5079,24 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       directPaths.push(...[...workspaceIds].map((id) => path.join(deps.runsRoot, 'workspaces', prefix, id)),
         ...[...attachmentIds].map((id) => path.join(deps.runsRoot, 'attachments', prefix, id)));
     }
+    const skillCacheScopes = new Set([
+      ...[...controllers].map((controller) => controllerDir(controller)),
+      ...[...directControllers].map((controller) => controllerDir(controller)),
+    ]);
     const targets = [
-      ...[...controllers].flatMap((controller) => ['workspaces', 'attachments', 'skill-cache'].map((dir) => path.join(deps.runsRoot, dir, controllerDir(controller)))),
+      ...[...controllers].flatMap((controller) => ['workspaces', 'attachments'].map((dir) => path.join(deps.runsRoot, dir, controllerDir(controller)))),
       ...directPaths,
       ...[...scopes].map((scope) => guestHomeFor(scope)),
       ...[...scopes].map((scope) => workspaceLayouts.forget(controllerDir(scope))),
     ];
     guard?.();
-    const removals = targets.map((target) => {
-      const removal = fsp.rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-      return strict ? removal : removal.catch(() => undefined);
-    });
+    const removals = [
+      ...targets.map((target) => {
+        const removal = fsp.rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        return strict ? removal : removal.catch(() => undefined);
+      }),
+      ...[...skillCacheScopes].map((scopeDir) => skillCache.forget(scopeDir, strict)),
+    ];
     if (guard) {
       const failed = (await Promise.allSettled(removals)).find((result) => result.status === 'rejected');
       if (failed) throw failed.reason;
@@ -5910,7 +5916,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             } catch (error) {
               if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
             }
-            deps.directGuestExecution.forget(controller, peer, request.directGuest.cleanupEpoch);
+            if (deps.directGuestExecution.forget(controller, peer, request.directGuest.cleanupEpoch)) {
+              await skillCache.forget(controllerDir(peer), true);
+            }
             return {};
           }
           if (record.controller !== peer || record.relay || record.directOwnerDeviceId !== controller
