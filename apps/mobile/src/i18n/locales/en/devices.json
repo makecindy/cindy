@@ -837,6 +837,7 @@
         "automations": "Automation sessions",
         "taskCreated": "Sessions from other sessions",
         "teammates": "Buddy sessions",
+        "groupChat": "Group chat sessions",
         "im": "IM sessions",
         "taskSuggestions": "Session suggestions",
         "inboxClearedHint": "Inbox clear message"

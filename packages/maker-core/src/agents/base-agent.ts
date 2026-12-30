@@ -146,7 +146,10 @@ export interface McpToolResultQuery {
 
 export type TakeMcpToolResult = (query: McpToolResultQuery) => McpToolResultReceipt | null;
 
+export type ReadMcpCatalogFootprint = (serverNames: readonly string[]) => { bytes: number; trimmed: boolean } | undefined;
+
 export interface PiExtraSpawnConfig {
+  readMcpCatalogFootprint?: ReadMcpCatalogFootprint;
   mcpBridge?: {
     token: string;
     servers: PiMcpServerRef[];
@@ -265,6 +268,13 @@ export class PiByomRouteAbsentError extends Error {
   constructor(readonly providerId: string, message: string) {
     super(message);
     this.name = 'PiByomRouteAbsentError';
+  }
+}
+
+export class PiByomModelAbsentError extends Error {
+  constructor(readonly providerId: string, readonly modelId: string, message: string) {
+    super(message);
+    this.name = 'PiByomModelAbsentError';
   }
 }
 
@@ -774,6 +784,7 @@ export interface AgentDeps {
   resolveModelContextLimit?: (
     providerId: string | null | undefined,
     modelId: string,
+    options?: { hostedGuest: true },
   ) => number | null;
 
   resolveModelMaxOutputTokens?: (

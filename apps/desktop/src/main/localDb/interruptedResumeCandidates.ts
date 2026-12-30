@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
 
 import { getDbClient } from './client/current';
 import type { DbClient } from './client/DbClient';
@@ -47,61 +47,53 @@ function readAskResolvedAt(agentMeta: string | null): number | null {
   return typeof acceptedAt === 'number' ? acceptedAt : null;
 }
 
-async function hasAgentWorkAfter(db: DbClient['drizzle'], sessionId: string, after: number): Promise<boolean> {
-  const rows = await db
-    .select({ role: messages.role, content: messages.content })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        isNull(messages.rewindAt),
-        gt(messages.createdAt, after),
-        inArray(messages.role, ['assistant', 'thinking', 'tool_use', 'ask_user', 'plan_review']),
-      ),
-    )
-    .orderBy(desc(messages.createdAt), desc(messageRowid))
-    .limit(4);
-  return rows.some((row) => row.role !== 'tool_use'
-    || !isBlockingAskUserToolName(parseJsonRecord(row.content).toolName));
-}
-
 export async function findInterruptedAwaitingAnswerCards(
   rows: readonly { sessionId: string; startedAt: number }[],
   client?: DbClient,
 ): Promise<Map<string, string>> {
-  if (rows.length === 0) return new Map();
-  const db = (client ?? getDbClient()).drizzle;
-  const isBlockingAskCard = sql`CASE WHEN json_valid(${messages.content}) THEN
-    COALESCE(json_extract(${messages.content}, '$.delivery') <> 'async', 1)
-    AND COALESCE(json_extract(${messages.content}, '$.requestId') NOT GLOB 'async-question:*', 1)
-    AND COALESCE(json_extract(${messages.content}, '$.requestId') NOT GLOB 'codex:*:async:*', 1)
-    ELSE 0 END`;
-  const matches = await Promise.all(
-    rows.map(async ({ sessionId, startedAt }) => {
-      const [card] = await db
-        .select({ clientId: messages.clientId, content: messages.content, agentMeta: messages.agentMeta })
-        .from(messages)
-        .where(
-          and(
-            eq(messages.sessionId, sessionId),
-            isNull(messages.rewindAt),
-            gte(messages.createdAt, startedAt),
-            eq(messages.role, 'ask_user'),
-            isBlockingAskCard,
-          ),
-        )
-        .orderBy(desc(messages.createdAt), desc(messageRowid))
-        .limit(1);
-      if (!card) return null;
-      const state = interruptedAskCardState(parseJsonRecord(card.content));
-      if (state === 'settled') return null;
-      if (state === 'open') return [sessionId, card.clientId] as const;
-      const resolvedAt = readAskResolvedAt(card.agentMeta);
-      if (resolvedAt !== null && (await hasAgentWorkAfter(db, sessionId, resolvedAt))) return null;
-      return [sessionId, card.clientId] as const;
-    }),
-  );
-  return new Map(matches.filter((match) => match !== null));
+  const matches = new Map<string, string>();
+  if (!rows.length) return matches;
+  const db = client ?? getDbClient();
+  const cards = await db.query<{ sessionId: string; clientId: string; content: string; agentMeta: string | null }>(`
+    SELECT card.session_id AS sessionId, card.client_id AS clientId, card.content, card.agent_meta AS agentMeta
+    FROM json_each(?) AS turn CROSS JOIN messages AS card
+    WHERE card.rowid = (
+      SELECT m.rowid FROM messages AS m
+      WHERE m.session_id = json_extract(turn.value, '$.sessionId')
+        AND m.created_at >= json_extract(turn.value, '$.startedAt')
+        AND m.rewind_at IS NULL AND m.role = 'ask_user'
+        AND CASE WHEN json_valid(m.content) THEN
+          COALESCE(json_extract(m.content, '$.delivery') <> 'async', 1)
+          AND COALESCE(json_extract(m.content, '$.requestId') NOT GLOB 'async-question:*', 1)
+          AND COALESCE(json_extract(m.content, '$.requestId') NOT GLOB 'codex:*:async:*', 1)
+          ELSE 0 END
+      ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1
+    )`, [JSON.stringify(rows.map(({ sessionId, startedAt }) => ({ sessionId, startedAt })))]);
+  const closed: { sessionId: string; resolvedAt: number }[] = [];
+  for (const card of cards) {
+    const state = interruptedAskCardState(parseJsonRecord(card.content));
+    if (state === 'settled') continue;
+    matches.set(card.sessionId, card.clientId);
+    const resolvedAt = state === 'closed' ? readAskResolvedAt(card.agentMeta) : null;
+    if (resolvedAt !== null) closed.push({ sessionId: card.sessionId, resolvedAt });
+  }
+  if (!closed.length) return matches;
+  const work = await db.query<{ sessionId: string; role: string; content: string | null }>(`
+    SELECT work.session_id AS sessionId, work.role, CASE WHEN work.role = 'tool_use' THEN work.content END AS content
+    FROM json_each(?) AS card CROSS JOIN messages AS work
+    WHERE work.rowid IN (
+      SELECT m.rowid FROM messages AS m
+      WHERE m.session_id = json_extract(card.value, '$.sessionId')
+        AND m.created_at > json_extract(card.value, '$.resolvedAt')
+        AND m.rewind_at IS NULL AND m.role IN ('assistant', 'thinking', 'tool_use', 'ask_user', 'plan_review')
+      ORDER BY m.created_at DESC, m.rowid DESC LIMIT 4
+    )`, [JSON.stringify(closed)]);
+  for (const row of work) {
+    if (row.role !== 'tool_use' || !isBlockingAskUserToolName(parseJsonRecord(row.content).toolName)) {
+      matches.delete(row.sessionId);
+    }
+  }
+  return matches;
 }
 
 export async function listInterruptedAwaitingAnswer(client: DbClient): Promise<InterruptedAwaitingAnswer[]> {

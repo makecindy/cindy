@@ -111,7 +111,15 @@ export interface GuestDetail { id: string; title: string; guest: boolean; owner:
 export interface GuestApproval { id: string; title: string; detail: string; risk?: string; approvalKey?: string }
 export interface GuestPage {title:string; rows:Row[]; before?:string; guest?:boolean}
 export interface CallTurn { id: string; role: string; text: string; at: number; failed?: boolean }
-export interface ViewState {savedAccounts?:Row[]; callPhase?:string;callMuted?:boolean;callError?:string;callText?:string;callTurns?:CallTurn[];callModelName?:string;callVoice?:string; invitationRevision?:number; guestLost?:number; guestRevision?:number; goalTitle?:string; goalStatus?:string; collabActive?:boolean; queue?:import('./taskActions').QueuedRow[]; taskError?: TaskError; taskItem?: Row; sideAvailable?: boolean; canMove?: boolean; canEditHistory?: boolean; planEnabled?: boolean; sideParent?: string; metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
+export interface HomeGuideDevice { deviceId: string; name: string; statusDetail: string }
+export interface HomeGuide {
+  reason: 'firstRun' | 'offline' | 'remoteDisabled' | 'accessRevoked';
+  title: string; copy: string; section: string; devices: HomeGuideDevice[];
+}
+export interface ViewState {
+  homeGuide?: HomeGuide;
+  directoryStatus?: 'loading' | 'ready' | 'failed';
+  savedAccounts?:Row[]; callPhase?:string;callMuted?:boolean;callError?:string;callText?:string;callTurns?:CallTurn[];callModelName?:string;callVoice?:string; invitationRevision?:number; guestLost?:number; guestRevision?:number; goalTitle?:string; goalStatus?:string; collabActive?:boolean; queue?:import('./taskActions').QueuedRow[]; taskError?: TaskError; taskItem?: Row; sideAvailable?: boolean; canMove?: boolean; canEditHistory?: boolean; planEnabled?: boolean; sideParent?: string; metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
   taskDirectory?: string; extraDirs?: string[]; taskMark?: ProjectMark; dialogue?: boolean; taskTools?: boolean;
   relayInvitationRevision?: number;
   notificationRevision?: number;
@@ -139,6 +147,7 @@ export class Workspace {
   invitation?:string;
   guestTasks:{list():Promise<Row[]>;join(input:string):Promise<string>;open(id:string):Promise<GuestPage>;history(before?:string):Promise<GuestPage>;detail(id?:string):Promise<GuestDetail>;leave(id?:string):Promise<void>;stopSharing(id?:string):Promise<void>;removeMember(id:string,memberId:string):Promise<void>;createInvite(id?:string):Promise<string>;stop():Promise<void>;pendingApprovals():Promise<GuestApproval[]>;resolveApproval(requestId:string,approved:boolean,confirmedKey?:string):Promise<void>;pickAttachments(kind:string,existing?:Attachment[]):Promise<Attachment[]>;followUp(task:string,id:string,drafts:FollowUpAnswer[]):Promise<void>;send(text:string,followUp?:Object,attachments?:Attachment[]):Promise<void>;close():void};
   refreshHome():Promise<void>;
+  checkHomeAccess():Promise<void>;
   voiceDictionary(): Promise<DictionaryView>;
   loadComposerModel(): void;
   constructor(changed: (state: ViewState) => void, taskHome?: boolean);
