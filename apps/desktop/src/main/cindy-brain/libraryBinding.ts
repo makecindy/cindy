@@ -395,15 +395,17 @@ export async function isLibraryTargetInsideCurrent(
   if (isInsideDir(currentLibraryRoot, candidate) || isInsideDir(currentLibraryRoot, libraryRoot)) {
     return true;
   }
-  const [realCurrent, realCandidate] = await Promise.all([
+  const [realCurrent, realCandidate, canonicalWriteRoot] = await Promise.all([
     resolveCanonicalPath(currentLibraryRoot),
     resolveCanonicalPath(candidate),
+    resolveCanonicalPath(libraryRoot),
   ]);
   const realLibraryRoot = await resolveCanonicalPath(path.join(realCandidate, ghostId));
   return (
     isInsideDir(realCurrent, realCandidate) ||
     isInsideDir(realCurrent, path.join(realCandidate, ghostId)) ||
-    isInsideDir(realCurrent, realLibraryRoot)
+    isInsideDir(realCurrent, realLibraryRoot) ||
+    isInsideDir(realCurrent, canonicalWriteRoot)
   );
 }
 
@@ -424,13 +426,17 @@ export async function validateLibraryCandidateLocation(req: {
   }
   const libraryRoot = path.join(candidate, ghostId);
   if (req.allowInsideManagedRoot !== true) {
-    const realCandidate = await resolveCanonicalPath(candidate);
+    const [realCandidate, canonicalWriteRoot] = await Promise.all([
+      resolveCanonicalPath(candidate),
+      resolveCanonicalPath(libraryRoot),
+    ]);
     const realLibraryRoot = await resolveCanonicalPath(path.join(realCandidate, ghostId));
     for (const managed of deps.getManagedRoots()) {
       const realManaged = await resolveCanonicalPath(managed);
       if (
         isInsideDir(realManaged, realCandidate) ||
         isInsideDir(realManaged, realLibraryRoot) ||
+        isInsideDir(realManaged, canonicalWriteRoot) ||
         isInsideDir(managed, libraryRoot)
       ) {
         return { ok: false, errorCode: 'PATH_INVALID', message: '所选目录位于 Cindy 管理的数据区内;请选择其它位置' };

@@ -264,4 +264,39 @@ describe('migrateGhostLibrary', () => {
     const siblings = await fs.promises.readdir(path.dirname(fromRoot));
     expect(siblings.some((entry) => entry.startsWith(`${GHOST_ID}.migrated-`))).toBe(false);
   });
+
+  it('受管目录为符号链接别名且目标含链接/.. 落回受管目录时 → precheck 拒且不动原目录与受管目录；普通符号链接迁移正常', async () => {
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const realManaged = path.join(tmp, 'real-managed');
+    const managedAlias = path.join(tmp, 'user-data-alias');
+    const managedNew = path.join(realManaged, 'new');
+    const externalDir = path.join(tmp, 'external-dest');
+    const externalSub = path.join(externalDir, 'sub');
+    await fs.promises.mkdir(managedNew, { recursive: true });
+    await fs.promises.mkdir(externalSub, { recursive: true });
+    await fs.promises.symlink(realManaged, managedAlias, linkType);
+
+    const linkInManaged = path.join(realManaged, 'link');
+    await fs.promises.symlink(externalSub, linkInManaged, linkType);
+    deps.getManagedRoots = () => [managedAlias];
+
+    candidate = `${linkInManaged}${path.sep}..${path.sep}new`;
+    const rejected = await run();
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) expect(rejected.phase).toBe('precheck');
+    expect(appliedBindings).toEqual([]);
+    expect(fs.existsSync(path.join(managedNew, GHOST_ID))).toBe(false);
+    expect(fs.existsSync(path.join(externalDir, 'new'))).toBe(false);
+    expect(await fs.promises.readFile(path.join(fromRoot, 'canvases', 'c1', 'a.png'), 'utf8')).toBe('asset-bytes');
+    const siblingsBefore = await fs.promises.readdir(path.dirname(fromRoot));
+    expect(siblingsBefore.some((entry) => entry.startsWith(`${GHOST_ID}.migrated-`))).toBe(false);
+
+    const normalLink = path.join(tmp, 'normal-dest-link');
+    await fs.promises.symlink(externalSub, normalLink, linkType);
+    candidate = normalLink;
+    const okRes = await run();
+    if (!okRes.ok) throw new Error(okRes.message);
+    expect(appliedBindings).toEqual([normalLink]);
+    expect(await fs.promises.readFile(path.join(externalSub, GHOST_ID, 'canvases', 'c1', 'a.png'), 'utf8')).toBe('asset-bytes');
+  });
 });

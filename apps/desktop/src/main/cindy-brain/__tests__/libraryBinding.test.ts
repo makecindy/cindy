@@ -1371,4 +1371,43 @@ describe('validateLibraryCandidateLocation', () => {
     expect(fs.existsSync(path.join(managedRoot, 'newdir'))).toBe(false);
     expect(fs.existsSync(path.join(currentLibraryRoot, 'newdir'))).toBe(false);
   });
+
+  it('受管目录为符号链接别名且候选路径含链接/.. 写回受管目录时 → PATH_INVALID；普通符号链接目标放行', async () => {
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const realManaged = path.join(tmp, 'real-managed');
+    const managedAlias = path.join(tmp, 'user-data-alias');
+    const managedNew = path.join(realManaged, 'new');
+    const externalDir = path.join(tmp, 'external-target');
+    const externalSub = path.join(externalDir, 'sub');
+    await fs.promises.mkdir(managedNew, { recursive: true });
+    await fs.promises.mkdir(externalSub, { recursive: true });
+    await fs.promises.symlink(realManaged, managedAlias, linkType);
+
+    const linkInManaged = path.join(realManaged, 'link');
+    await fs.promises.symlink(externalSub, linkInManaged, linkType);
+
+    const aliasedDeps: LibraryBindingDeps = {
+      ...deps,
+      getManagedRoots: () => [managedAlias],
+    };
+
+    const bad = `${linkInManaged}${path.sep}..${path.sep}new`;
+    const rejected = await validateLibraryCandidateLocation({
+      candidate: bad,
+      ghostId: GHOST_ID,
+      deps: aliasedDeps,
+    });
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) expect(rejected.errorCode).toBe('PATH_INVALID');
+    expect(fs.existsSync(path.join(externalDir, 'new'))).toBe(false);
+
+    const normalLink = path.join(tmp, 'normal-external-link');
+    await fs.promises.symlink(externalSub, normalLink, linkType);
+    const allowed = await validateLibraryCandidateLocation({
+      candidate: normalLink,
+      ghostId: GHOST_ID,
+      deps: aliasedDeps,
+    });
+    expect(allowed.ok).toBe(true);
+  });
 });
