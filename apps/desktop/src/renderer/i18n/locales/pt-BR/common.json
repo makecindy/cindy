@@ -741,7 +741,8 @@
         },
         "estimateNote": "Os valores são estimados com base nos preços unitários locais e não refletem a cobrança real do provedor.",
         "moreAria": "Mais ações para {{name}}",
-        "statusRunning_many": "Ativo · {{count}} tarefas em execução"
+        "statusRunning_many": "Ativo · {{count}} tarefas em execução",
+        "statusPendingAcceptance": "Pendente"
       },
       "removeConfirm": {
         "title": "Remover compartilhamento com {{name}}?",
@@ -971,7 +972,10 @@
       "rejectedTitle": "Solicitação de compartilhamento recusada",
       "rejectedBody": "{{name}} recusou compartilhar {{provider}}",
       "reshareTitle": "Nova solicitação de uso",
-      "reshareBody": "{{name}} quer usar seu {{provider}} compartilhado pelo grupo de computadores de {{owner}}"
+      "reshareBody": "{{name}} quer usar seu {{provider}} compartilhado pelo grupo de computadores de {{owner}}",
+      "invitationTitle": "{{name}} convidou você para usar {{provider}}",
+      "invitationMultipleTitle": "{{count}} provedores remotos aguardando ativação",
+      "invitationBody": "Clique para abrir Configurações → Provedores de modelo e ativar"
     },
     "runLimits": {
       "title": "Limites de tarefas remotas",
@@ -1030,6 +1034,56 @@
       "updated": "Atualizada {{time}}",
       "usageTitle": "Detalhes de uso",
       "allowUsageDescription": "Quando ativado, todos que usam este provedor compartilhado podem ver os nomes de exibição e o histórico detalhado de uso de quem compartilhou e de todos os outros usuários."
+    },
+    "custody": {
+      "title": "Gerenciamento no Console Empresarial",
+      "rowTitle": "Gerenciar no Console Empresarial",
+      "disabledHint": "Ao ativar, somente você pode gerenciar este compartilhamento no console por padrão. Você pode adicionar membros da organização diretamente ou convidar outros membros como colaboradores.",
+      "activeSummaryEmpty": "Nenhum colaborador adicionado · Sincroniza apenas o limite restante local",
+      "activeSummaryOne": "Colaborador: {{name}} · Sincroniza apenas o limite restante local",
+      "activeSummaryMany": "Colaboradores: {{name}} ({{count}} no total) · Sincroniza apenas o limite restante local",
+      "remoteOnlyHint": "Ative ou desative o gerenciamento em “{{deviceName}}”.",
+      "openConsole": "Abrir Console Empresarial",
+      "enableFailed": "Não foi possível ativar o gerenciamento. Tente novamente.",
+      "disableFailed": "Não foi possível interromper o gerenciamento. Tente novamente.",
+      "openConsoleFailed": "Não foi possível abrir o Console Empresarial. Tente novamente.",
+      "stopConfirm": {
+        "title": "Interromper o gerenciamento no console empresarial para “{{provider}}”?",
+        "description": "Os colaboradores perderão o acesso e o instantâneo de limite do console será apagado. Os membros já adicionados permanecerão. Remova os membros antes se este computador não estiver mais em uso.",
+        "confirm": "Interromper gerenciamento"
+      },
+      "legacyDisabledHint": "O gerenciamento no Console Empresarial não está disponível no modo de conexão atual. Permita conexões compatíveis para ativá-lo.",
+      "legacyDisabledActiveHint": "Conexões compatíveis estão desativadas no modo atual, portanto novos membros e links de compartilhamento ficam indisponíveis. Interrompa o gerenciamento ou permita conexões compatíveis.",
+      "legacyDisabledError": "Este modo de conexão bloqueia o gerenciamento no Console Empresarial e links compatíveis para provedores hospedados. Permita conexões compatíveis primeiro.",
+      "desktopDeviceRequired": "Ative o gerenciamento em um computador desktop registrado.",
+      "featureDisabled": "O gerenciamento no Console Empresarial não está ativado para esta organização.",
+      "alreadyStopped": "O gerenciamento no Console Empresarial já está interrompido.",
+      "rateLimited": "Muitas solicitações. Tente novamente mais tarde.",
+      "permissionDenied": "Você não tem permissão para alterar esta configuração.",
+      "unavailable": "O serviço de gerenciamento está indisponível no momento. Tente novamente.",
+      "loadFailed": "Não foi possível carregar o status do gerenciamento no Console Empresarial.",
+      "retry": "Tentar novamente",
+      "existingMembersHint": "{{count}} usuários existentes não são afetados e aparecem juntos na sua lista do painel."
+    },
+    "invitation": {
+      "title": "{{name}} convidou você para usar {{provider}}. Ativar?",
+      "factAutoRoute": "Após ativar, aparece na lista de modelos e pode ser escolhido automaticamente; você pode sair quando quiser",
+      "factAutoRouteDetail": "Se pular agora, permanece desativado até você ativar em Configurações → Provedores de modelos.",
+      "ownerPausedHint": "Este compartilhamento está pausado. Após ativar, ficará disponível assim que for retomado.",
+      "decline": "Recusar",
+      "later": "Agora não",
+      "enable": "Ativar",
+      "pendingBadge": "Pendente",
+      "detailHeading": "Ainda não ativado",
+      "detailDescription": "Desativado por padrão até ser ativado — não aparece na lista de modelos nem é selecionado automaticamente. Após ativar, as tarefas rodam no computador de {{name}}, e as conversas e arquivos lidos pela IA passam e ficam salvos lá.",
+      "donePausedTitle": "{{provider}} de {{name}} ativado",
+      "donePausedDescription": "Este compartilhamento está pausado. Aparecerá na lista de modelos assim que for retomado.",
+      "enabledToast": "{{provider}} de {{name}} ativado",
+      "enabledPausedToast": "{{provider}} de {{name}} ativado — disponível quando for retomado",
+      "declinedToast": "Convite para {{provider}} de {{name}} recusado",
+      "toastMultiple": "{{count}} provedores remotos aguardando ativação",
+      "toastAction": "Ver",
+      "revokedToast": "Este convite não está mais disponível."
     }
   },
   "providerGroup": {
@@ -1768,6 +1822,8 @@
     "PRECONDITION_FAILED": "Esta ação está indisponível no estado atual. Tente novamente.",
     "PROVIDER_GROUP_CHANGED": "O grupo de computadores foi alterado em outro lugar, então esta ação não foi aplicada. Revise as configurações mais recentes e tente novamente.",
     "MODEL_CONTEXT_USAGE_UNKNOWN": "Modelo não alterado. A Cindy não consegue medir o contexto usado e, por isso, não pode confirmar se ele cabe no modelo de destino. Mantenha o modelo atual ou inicie uma nova tarefa.",
+    "MODEL_CONTEXT_LIMIT_SMALLER_WINDOW": "Não foi possível salvar. Uma tarefa com este modelo está perto do novo limite de contexto ou já o ultrapassou. Compacte o contexto dessa tarefa e tente de novo.",
+    "MODEL_CONTEXT_LIMIT_HIGH_USAGE": "Não foi possível salvar. Uma tarefa com este modelo já usa quase toda a janela de contexto. Compacte o contexto dessa tarefa e tente de novo.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo atual. Verifique a configuração da janela de um modelo personalizado. Se não for possível alterá-la, mantenha o modelo atual ou inicie uma nova tarefa.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo de destino. Se for um modelo personalizado, no computador onde a conexão está configurada, acesse “Configurações → Provedores”, selecione a conexão, abra “Configurações avançadas” do modelo e informe a janela real em “Limite de contexto”. Depois, selecione o modelo novamente. Se não for possível alterá-la, escolha outro modelo ou inicie uma nova tarefa.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modelo não alterado: esta tarefa remota não consegue preparar seu contexto com segurança para a janela menor. Mantenha o modelo atual ou escolha o modelo de destino em uma nova tarefa.",
@@ -5127,6 +5183,7 @@
         "errors": {
           "nameRequired": "O nome de exibição é obrigatório",
           "runtimeRequired": "Configure pelo menos um ambiente de execução (URL base e modelos)",
+          "noAuthLoopbackOnly": "Sem autenticação, só são permitidos endereços de loopback. Para um serviço na rede local, configure o encaminhamento de porta local e insira o endereço local (por exemplo, http://127.0.0.1:11434).",
           "baseUrlInvalid": "A URL base deve ser um endereço http(s) válido",
           "contextWindowInvalid": "A janela de contexto deve ser um número inteiro positivo válido (separadores entre grupos de dígitos são permitidos)",
           "requestPathInvalid": "Comece o caminho exato da requisição com uma única /. Não use fragmentos nem segmentos de caminho . e ..; codifique espaços e caracteres inseguros com codificação percentual.",
@@ -5190,7 +5247,7 @@
           "apiKey": "Chave de API",
           "oauth": "Conta de assinatura",
           "none": "Sem autenticação",
-          "noneHelp": "Para proxies locais ou próprios confiáveis. A Cindy remove as credenciais de assinatura e os cabeçalhos de conta da CLI antes de encaminhar as requisições.",
+          "noneHelp": "Sem autenticação, só são permitidos endereços de loopback. A Cindy remove as credenciais de assinatura e os cabeçalhos de conta da CLI antes de encaminhar as requisições.",
           "oauthHelp": "Para provedores que permitem entrar com OAuth. Escolha um fluxo pelo navegador ou por código de dispositivo e, após salvar, entre pela lista de provedores. As credenciais ficam neste dispositivo.",
           "flowLabel": "Fluxo OAuth",
           "flow": {
@@ -10783,7 +10840,7 @@
         },
         "emptyFiltered": "Nenhum plugin correspondente",
         "useAria": "Usar {{name}}",
-        "usePanelAction": "Usar",
+        "usePanelAction": "Abrir painel",
         "chatAction": "Conversar",
         "chatAria": "Conversar com {{name}}",
         "manageAction": "Gerenciar",
@@ -11610,6 +11667,8 @@
         "readmeTitle": "Sobre",
         "useAction": "Usar plugin",
         "chatAction": "Conversa",
+        "openPanelAction": "Abrir painel",
+        "closePanelAction": "Fechar painel",
         "enabledLabel": "Ativado",
         "disabledLabel": "Desativado",
         "useDisabled": "Ative este plugin antes de usá-lo",
@@ -22185,6 +22244,7 @@
       "REMOTE_AGENT_EXPIRED": "Esta tarefa já foi encerrada no computador que executa o Agent. Envie sua mensagem novamente.",
       "REMOTE_AGENT_NOT_FOUND": "Esta tarefa já foi encerrada no computador que executa o Agent. Envie sua mensagem novamente.",
       "REMOTE_AGENT_BUSY": "Há tarefas demais em execução no outro computador. Encerre algumas e tente novamente.",
+      "REMOTE_AGENT_MEMBER_RELAY_RATE": "Muitas tarefas compartilhadas foram iniciadas em pouco tempo. Tente novamente mais tarde. Você pode continuar usando as tarefas existentes.",
       "REMOTE_AGENT_UNSUPPORTED": "Este Agent não está disponível no outro computador. Instale-o ou entre na conta dele lá, ou escolha outro Agent.",
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "Este computador não consegue restaurar o estado anterior da tarefa. Selecione um modelo de outro computador ou provedor para continuar com uma transferência de contexto. As mensagens existentes são mantidas.",
       "REMOTE_AGENT_INVALID": "Ocorreu um erro na comunicação com o computador que executa o Agent. Tente novamente; se o problema persistir, atualize o Cindy nos dois computadores.",
@@ -22470,6 +22530,11 @@
         }
       },
       "failed_many": "{{count}} chamadas falharam"
+    },
+    "silentTurns": {
+      "title_one": "{{count}} troca em segundo plano concluída",
+      "title_many": "{{count}} trocas em segundo plano concluídas",
+      "title_other": "{{count}} trocas em segundo plano concluídas"
     },
     "botStartedTasks": {
       "started": "Tarefas iniciadas",
