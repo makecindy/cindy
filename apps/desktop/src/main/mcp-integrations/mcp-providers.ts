@@ -148,6 +148,7 @@ import {
   type CindyGhostsHostDeps,
 } from './ghost.desktop.js';
 import { createGroupHistoryMcpServer } from './groupHistoryMcpServer.js';
+import { readGroupHistoryImage } from '../im/shared/groupHistoryImages.desktop.js';
 import {
   createImOutboundCallerAuthorizer,
   createImOutboundMcpServer,
@@ -3155,6 +3156,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       name: 'cindy_group_history',
       instance: createGroupHistoryMcpServer({
         getSessionContext: () => resolveLiziMcpSessionContext(ctx),
+        readImage: readGroupHistoryImage,
       }),
     }),
   });

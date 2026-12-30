@@ -75,7 +75,7 @@ function readWechatPeerId(ctx: LiziMcpSessionContext): string | null {
   return typeof raw === 'string' && raw.length > 0 ? raw : null;
 }
 
-async function isOutsideWorkingDir(absPath: string, workingDir: string | undefined): Promise<boolean> {
+export async function isOutsideWorkingDir(absPath: string, workingDir: string | undefined): Promise<boolean> {
   if (!workingDir) return true;
   try {
     const [rootReal, fileReal] = await Promise.all([fs.realpath(workingDir), fs.realpath(absPath)]);

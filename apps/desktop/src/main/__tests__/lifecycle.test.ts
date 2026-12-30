@@ -218,7 +218,7 @@ describe('runQuitDisposers', () => {
     return imRegistration;
   }
 
-  it.each(['recheck', 'both', 'mismatch', 'legacy', 'routines', 'success', 'retire', 'launch'])(
+  it.each(['recheck', 'both', 'mismatch', 'legacy', 'routines', 'custom-version', 'success', 'retire', 'launch'])(
     'settles IM once before post-async cleanup during handover (%s)', async mode => {
       vi.useFakeTimers();
       const { onQuit, runQuitDisposers, observeQuitSteps } = await freshLifecycle();
@@ -226,13 +226,17 @@ describe('runQuitDisposers', () => {
       observeQuitSteps({ fault, completed: vi.fn() });
       const refused = new Error('Invalid managed Host release');
       const disconnectError = new Error('IM disconnect failed');
-      const proceed = vi.fn(async () => {
-        if (mode === 'launch') throw refused;
-        launch();
-      });
+      const restoreSelection = vi.fn();
+      const proceed = Object.assign(
+        vi.fn(async () => {
+          if (mode === 'launch') throw refused;
+          launch();
+        }),
+        { restoreCustomVersionSelection: restoreSelection },
+      );
       const pendingManagedRetirement = vi.fn(() => {
         if (mode === 'recheck' || mode === 'both') throw refused;
-        return ['mismatch', 'legacy', 'routines'].includes(mode) ? undefined : proceed;
+        return ['mismatch', 'legacy', 'routines', 'custom-version'].includes(mode) ? undefined : proceed;
       });
       let finish!: () => void;
       const closed = new Promise<void>(resolve => { finish = resolve; });
@@ -244,19 +248,28 @@ describe('runQuitDisposers', () => {
         await close();
         if (mode === 'retire') throw refused;
       });
+      const cliRestoreSelection = vi.fn();
       const deps = {
         onQuit, resolveBusinessUserDataDir, pendingManagedRetirement, stopImConnection, retireDesktopTransports,
-        hasManagedRetirement: () => mode !== 'legacy' && mode !== 'routines',
+        hasManagedRetirement: () => mode !== 'legacy' && mode !== 'routines' && mode !== 'custom-version',
+        prepareCustomVersionForHandoverWithRollback: () => ({
+          ready: mode !== 'custom-version',
+          restoreIfAborted: cliRestoreSelection,
+        }),
         routineHandover: { blocked: async () => mode === 'routines' },
         process: { platform: 'darwin', argv: ['--handover-to-host'], env: {} },
         app: { isPackaged: true, getPath: () => watchdogTmpDir },
         getActiveAppSession: () => ({ dataOwnerId: 'synthetic', generation: 1 }),
+        fs: { existsSync: () => mode === 'launch' },
+        path: { join },
+        CURRENT_CINDY_REGION: 'global',
+        linuxCutoverPaths: () => ({ receipt: join(watchdogTmpDir, 'linux-receipt') }),
       };
       new Function(...Object.keys(deps), imQuitRegistration())(...Object.values(deps));
       onQuit('after-im', after, 'post-async');
       const quitting = runQuitDisposers();
       await vi.advanceTimersByTimeAsync(0);
-      const ordinary = ['recheck', 'both', 'mismatch', 'routines'].includes(mode);
+      const ordinary = ['recheck', 'both', 'mismatch', 'routines', 'custom-version'].includes(mode);
       expect(stopImConnection.mock.calls).toEqual([[ordinary ? 'quit' : 'profile-handover']]);
       expect(after).not.toHaveBeenCalled();
       expect(proceed).not.toHaveBeenCalled();
@@ -267,6 +280,8 @@ describe('runQuitDisposers', () => {
       expect(retireDesktopTransports).toHaveBeenCalledTimes(ordinary ? 0 : 1);
       expect(proceed).toHaveBeenCalledTimes(mode === 'success' || mode === 'launch' ? 1 : 0);
       expect(launch).toHaveBeenCalledTimes(mode === 'success' ? 1 : 0);
+      expect(restoreSelection).toHaveBeenCalledTimes(mode === 'retire' ? 1 : 0);
+      expect(cliRestoreSelection).not.toHaveBeenCalled();
       expect(fault).toHaveBeenCalledTimes(['recheck', 'both', 'retire', 'launch'].includes(mode) ? 1 : 0);
       if (mode === 'both') expect(mocks.logger.error.mock.calls[0]?.[1].errors).toEqual([refused, disconnectError]);
       else if (mode === 'recheck') expect(mocks.logger.error.mock.calls[0]?.[1]).toBe(refused);

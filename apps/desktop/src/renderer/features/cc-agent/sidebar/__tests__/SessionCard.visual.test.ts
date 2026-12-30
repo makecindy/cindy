@@ -2414,7 +2414,9 @@ describe('pinned card bottom-bar status indicator', () => {
         } else {
           const glyph = kind === 'running' ? indicator! : indicator!.querySelector('svg');
           expect(glyph?.getAttribute('class')).toContain(
-            state.isActive ? 'text-sidebar-item-active-foreground' : 'text-sidebar-action-icon',
+            kind === 'running'
+              ? 'text-[var(--status-bar-accent)]'
+              : state.isActive ? 'text-sidebar-item-active-foreground' : 'text-sidebar-action-icon',
           );
           expect(card.querySelectorAll(`[data-sidebar-right-status="${kind}"]`)).toHaveLength(1);
         }
