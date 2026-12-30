@@ -148,6 +148,15 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
     else ports.credentials.remove!(key, assertCommit);
   }
 
+  function readStoredRaw(key: string): string | null {
+    try {
+      return ports.credentials.read(key);
+    } catch {
+      log.warn('MCP_OAUTH_CORRUPT_RECORD');
+      return null;
+    }
+  }
+
   function forgetMcpOAuth(id: string, next?: CustomMcpConfig): void {
     const capturedGeneration = ports.profileHoldGeneration();
     assertOperational(capturedGeneration);
@@ -155,7 +164,7 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
     if (!storageAvailable()) return;
     const key = hostCustomMcpOAuthStorageKey(ports.ownerId, id);
     if (next) {
-      const stored = parseStoredOAuth(ports.credentials.read(key));
+      const stored = parseStoredOAuth(readStoredRaw(key));
       const previous = entries.get(id)?.binding ?? stored?.binding;
       if (!previous || previous === JSON.stringify([next.url, next.transport])) {
         if (hasAuthorizationHeader(next.headers) || ports.readCustomMcpToken(id)) {
@@ -191,7 +200,7 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
     };
     const readRecord = (): StoredOAuth | undefined => {
       assertEntryOwnerCurrent();
-      const record = parseStoredOAuth(ports.credentials.read(key));
+      const record = parseStoredOAuth(readStoredRaw(key));
       return record?.binding === binding ? record : undefined;
     };
     const oauth: HostMcpOAuth = {

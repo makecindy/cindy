@@ -8,6 +8,7 @@ if (isMainThread) {
 }
 
 const nativeCodecModule = new URL('../credentials/native-codec.mjs', import.meta.url).href;
+const credentialStoreModule = new URL('../credentials/store.mjs', import.meta.url).href;
 const browserOpenModule = new URL('../browser-open.mjs', import.meta.url).href;
 const cutoverModule = new URL('../agent/production-cutover.ts', import.meta.url).href;
 const handoverAdmissionModule = new URL('../agent/handover-admission.ts', import.meta.url).href;
@@ -15,6 +16,8 @@ const gatewayModule = new URL('../plugins/gateway.ts', import.meta.url).href;
 const probeModule = new URL('./real-host-custom-mcp-oauth-probe.ts', import.meta.url).href;
 
 const virtualNativeCodec = 'cindy:real-host-custom-mcp-oauth-native-codec';
+const virtualCredentialStore = 'cindy:real-host-custom-mcp-oauth-credential-store';
+const realCredentialStoreToken = 'cindy:real-host-custom-mcp-oauth-credential-store-real';
 const virtualBrowserOpen = 'cindy:real-host-custom-mcp-oauth-browser-open';
 const virtualCutover = 'cindy:real-host-custom-mcp-oauth-cutover';
 const virtualGateway = 'cindy:real-host-custom-mcp-oauth-gateway';
@@ -32,11 +35,17 @@ export function resolve(
   if (specifier === realGatewayToken) {
     return next(gatewayModule, { ...context, parentURL: import.meta.url });
   }
+  if (specifier === realCredentialStoreToken) {
+    return next(credentialStoreModule, { ...context, parentURL: import.meta.url });
+  }
   if (context.parentURL && specifier.startsWith('.')) {
     const requested = new URL(specifier, context.parentURL).href;
     const bare = stripExt(requested);
     if (requested === nativeCodecModule || bare === stripExt(nativeCodecModule)) {
       return { url: virtualNativeCodec, shortCircuit: true };
+    }
+    if (requested === credentialStoreModule || bare === stripExt(credentialStoreModule)) {
+      return { url: virtualCredentialStore, shortCircuit: true };
     }
     if (requested === browserOpenModule || bare === stripExt(browserOpenModule)) {
       return { url: virtualBrowserOpen, shortCircuit: true };
@@ -67,6 +76,26 @@ export function load(
             decrypt: (ciphertext) => Buffer.from(String(ciphertext), 'base64').toString('utf8'),
             decryptSnapshot: async (ciphertext) => Buffer.from(String(ciphertext), 'base64').toString('utf8'),
           };
+        }
+      `,
+    };
+  }
+  if (url === virtualCredentialStore) {
+    return {
+      format: 'module',
+      shortCircuit: true,
+      source: `
+        import * as realStore from ${JSON.stringify(realCredentialStoreToken)};
+        export * from ${JSON.stringify(realCredentialStoreToken)};
+        export function createCredentialStore(options) {
+          return realStore.createCredentialStore({
+            ...options,
+            codec: options?.codec ?? {
+              encrypt: (plaintext) => Buffer.from(String(plaintext), 'utf8').toString('base64'),
+              decrypt: (ciphertext) => Buffer.from(String(ciphertext), 'base64').toString('utf8'),
+              decryptSnapshot: async (ciphertext) => Buffer.from(String(ciphertext), 'base64').toString('utf8'),
+            },
+          });
         }
       `,
     };

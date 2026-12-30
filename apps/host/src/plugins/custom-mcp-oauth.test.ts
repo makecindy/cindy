@@ -711,3 +711,57 @@ test('A cancelled authorization does not fail or discard the refresh a backgroun
   assert.equal(hostOAuth.oauthState(config), 'connected');
   assert.match(background.read(), /refreshed-refresh-/);
 });
+
+test('a single corrupt OAuth .enc file degrades to available without breaking other MCP servers or forgetMcpOAuth', async (context) => {
+  const t = lifoCleanup(context);
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-mcp-oauth-corrupt-'));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+
+  const healthy: CustomMcpConfig = {
+    id: 'healthy_mcp',
+    name: 'Healthy MCP',
+    transport: 'http',
+    url: 'https://healthy.example.test/mcp',
+    headers: {},
+  };
+  const corrupt: CustomMcpConfig = {
+    id: 'corrupt_mcp',
+    name: 'Corrupt MCP',
+    transport: 'http',
+    url: 'https://corrupt.example.test/mcp',
+    headers: {},
+  };
+  const healthyKey = hostCustomMcpOAuthStorageKey(OWNER_ID, healthy.id);
+  const corruptKey = hostCustomMcpOAuthStorageKey(OWNER_ID, corrupt.id);
+  const baseStore = await createDiskCredentials(profileDir);
+  seedDesktopOAuthFile(
+    profileDir,
+    OWNER_ID,
+    healthy,
+    desktopGrant('https://healthy.example.test', 'healthy-token', 'healthy-refresh', Date.now() + 3600_000),
+  );
+  const credentials = {
+    ...baseStore,
+    read(key: string) {
+      if (key === corruptKey) throw new Error('SAFE_STORAGE_DECRYPT_FAILED:raw-ciphertext-secret');
+      return baseStore.read(key);
+    },
+  };
+  const hostOAuth = createHostCustomMcpOAuth({
+    ownerId: OWNER_ID,
+    credentials,
+    readCustomMcpToken: () => null,
+    getCustomMcpServer: async (id) => (id === healthy.id ? healthy : id === corrupt.id ? corrupt : null),
+    isCurrent: () => true,
+    assertCurrent: () => {},
+    isProfileHeld: () => false,
+    profileHoldGeneration: () => 0,
+    assertWritable: () => {},
+  });
+  t.after(() => hostOAuth.close());
+
+  assert.equal(hostOAuth.oauthState(corrupt), 'available');
+  assert.equal(hostOAuth.oauthState(healthy), 'connected');
+  assert.equal(baseStore.read(healthyKey) !== null, true);
+  assert.doesNotThrow(() => hostOAuth.forgetMcpOAuth(corrupt.id, { ...corrupt, url: 'https://corrupt-new.example.test/mcp' }));
+});

@@ -315,8 +315,11 @@ test('real Host process executes cutover custom MCP OAuth, refreshes expired tok
   const expiredEncPath = seedDesktopOAuth(profileDir, LOCAL_OWNER, 'oauth_expired', mcpUrl, makeGrant(fakeOrigin, 'desktop-expired-access-1', 'desktop-expired-refresh-1', Date.now() - 60_000));
   const reauthEncPath = path.join(profileDir, 'safe-storage', `${hostCustomMcpOAuthStorageKey(LOCAL_OWNER, 'oauth_reauth')}.enc`);
 
+  const legacyImportDir = path.join(root, 'legacy-import');
+  fs.mkdirSync(legacyImportDir, { recursive: true, mode: 0o700 });
   const env = {
     ...buildIsolatedHostEnv(profileDir),
+    CINDY_TEST_MAINT_IMPORT_SOURCE: legacyImportDir,
     CINDY_TEST_OAUTH_BROWSER_WEBHOOK: `${fakeOrigin}/browser-webhook`,
     CINDY_TEST_OAUTH_PROBE_PORT_FILE: probePortFile,
   };
