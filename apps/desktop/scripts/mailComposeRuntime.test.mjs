@@ -4638,7 +4638,8 @@ test('a rejected waiting-card render rolls back the unsaved pick', async () => {
       if (failWaiting && card.type === 'mail-draft-update' &&
           JSON.stringify(card.draft?.fields ?? []).includes('cid-throw-waiting')) {
         failWaiting = false;
-        throw new Error('waiting card unavailable');
+        f.cards.push(copy(card));
+        throw new Error('waiting card reply lost');
       }
     },
   });

@@ -1706,6 +1706,21 @@ var cindyMail = (function () {
             discardUnsavedAttachment();
             if (!edit.syncing && edit.savedRevision !== edit.revision && !edit.error)
               scheduleMailSave(key, record.callId, copy.failed);
+            try {
+              await showMailDraft(
+                { callId: record.callId },
+                selected,
+                edit.readBack,
+                copy.failed,
+                key,
+                edit.fields,
+                true,
+                false,
+                undefined,
+                () => liveForAttachment(),
+                copy,
+              );
+            } catch {}
           }
           return { ok: false, execution: 'not_executed', message: copy.failed };
         }
