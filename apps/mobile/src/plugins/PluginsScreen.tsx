@@ -1,4 +1,6 @@
+import { isValidPluginResourceId } from "@cindy/plugin-protocol";
 import { pluginUiApprovalNotice } from "./pluginUiApprovalNotice";
+import { groupPluginShareUrl, readPublicGroupPlugin } from "./groupPluginShare";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -6,6 +8,7 @@ import {
   BackHandler,
   Image,
   Keyboard,
+  Linking,
   Pressable,
   Platform,
   RefreshControl,
@@ -113,13 +116,41 @@ export default function PluginsScreen() {
   const auth = useAuth();
   return <PluginDirectory key={auth.accountGeneration} />;
 }
+function PublicGroupPluginDetails({ pluginId }: { pluginId: string }) {
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const [plugin, setPlugin] = useState<Awaited<ReturnType<typeof readPublicGroupPlugin>> | null>();
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let current = true;
+    void readPublicGroupPlugin(pluginId).then(
+      item => { if (current) setPlugin(item); },
+      () => { if (current) setPlugin(null); },
+    );
+    return () => { current = false; };
+  }, [pluginId, attempt]);
+  if (plugin === undefined) return <ActivityIndicator />;
+  if (!plugin) return <Pressable accessibilityRole="button" style={styles.button}
+    onPress={() => { setPlugin(undefined); setAttempt(value => value + 1); }}>
+    <Text style={styles.controlText}>{t("plugins.market.readFailed")} · {t("plugins.retry")}</Text>
+  </Pressable>;
+  return <View style={styles.publicPlugin}>
+    <Text style={styles.controlText} numberOfLines={2}>{plugin.name}</Text>
+    <Text style={styles.note} numberOfLines={1}>{[plugin.displayAuthor || plugin.author, plugin.currentRelease.version].filter(Boolean).join(" · ")}</Text>
+    {plugin.description ? <Text style={styles.preview} numberOfLines={5}>{plugin.description}</Text> : null}
+  </View>;
+}
+
 function PluginDirectory() {
   const auth = useAuth(),
     router = useRouter(),
     focused = useIsFocused();
   const push = useGuardedPush();
   const { t, i18n } = useTranslation();
-  const { preview, market: marketPreview, checks: checksPreview } = useLocalSearchParams<{
+  const { preview, market: marketPreview, checks: checksPreview, sharedPlugin, sharedPluginShareId, sharedOrganizationPlugin } = useLocalSearchParams<{
+    sharedPlugin?: string;
+    sharedPluginShareId?: string;
+    sharedOrganizationPlugin?: string;
     preview?: string;
     market?: string;
     checks?: string;
@@ -156,7 +187,9 @@ function PluginDirectory() {
     && targets.some(host => !list.errorForDevice(host.deviceId));
   const directoryLoading = Boolean(devices.loading || list.loading);
   const [query, setQuery] = useState("");
-  const [segment, setSegment] = useState<PluginDirectorySegment>("installed");
+  const organizationShare = isValidPluginResourceId(sharedOrganizationPlugin);
+  const initialPlugin = organizationShare ? sharedOrganizationPlugin : isValidPluginResourceId(sharedPlugin) ? sharedPlugin : undefined;
+  const [segment, setSegment] = useState<PluginDirectorySegment>(initialPlugin ? "market" : "installed");
   useEffect(() => {
     if (setPluginMarketVisualScenario(marketPreview, pluginVisualDemosEnabled()))
       setSegment("market");
@@ -236,6 +269,9 @@ function PluginDirectory() {
     deviceId: row.host.deviceId, deviceName: row.host.deviceName, instanceKey: row.item.ref.id, rowKey: row.key,
     ...(row.key === selected?.row.key && managed ? { ghostId: managed.manifest.id } : {}) });
   const market = usePluginMarket({
+    initialPlugin,
+    organizationShare,
+    onInitialPluginError: () => showSettingsNotice(t("plugins.market.readFailed")),
     visible: focused && (segment === "market" || !!query.trim()) && (wide || !selected),
     focused,
     targets,
@@ -251,6 +287,9 @@ function PluginDirectory() {
     !!management.state.snapshot &&
     management.state.online;
   const managementAvailable = managementReady && !managementLocked;
+  const publicPlugin = initialPlugin && !organizationShare && !devices.loading
+    && ["noComputer", "offline", "outdated", "failed"].includes(market.status) ? initialPlugin : undefined;
+  const publicShareUrl = publicPlugin ? groupPluginShareUrl(sharedPluginShareId) : undefined;
   const marketDetail = selected ? null : market.detail;
   const marketView = {
     ...market,
@@ -734,6 +773,12 @@ function PluginDirectory() {
   const pageNotice = noticeInList ? holderNoticeProps : undefined;
   const showInstalled = !!query.trim() || segment === "installed";
   const showMarket = !!query.trim() || segment === "market";
+  const publicShareLink = !showMarket || !publicPlugin || !focused ? null : publicShareUrl ? (
+    <Pressable testID="plugins.openGroupShare" accessibilityRole="link" style={styles.button}
+      onPress={() => void Linking.openURL(publicShareUrl).catch(() => showSettingsNotice(t("plugins.settingsLinkUnavailable")))}>
+      <Text style={styles.controlText}>{t("plugins.openLinkHost", { host: new URL(publicShareUrl).host })}</Text>
+    </Pressable>
+  ) : <PublicGroupPluginDetails key={publicPlugin} pluginId={publicPlugin} />;
   const installedDirectory = (
     <>
       {androidDirectoryLoading && !items.length ? (
@@ -795,6 +840,7 @@ function PluginDirectory() {
   const directory =
     Platform.OS === "ios" ? (
       <View style={[styles.directory, wide && styles.sidebar]}>
+        {publicShareLink}
         <PluginDirectoryView
           targets={targets}
           deviceId={deviceId}
@@ -887,6 +933,7 @@ function PluginDirectory() {
             ) : null}
           </View>
           {showInstalled ? installedDirectory : null}
+          {publicShareLink}
           {showMarket ? (
             <PluginMarketSection
               market={marketView}
@@ -1561,6 +1608,7 @@ const makeStyles = (c: ThemeColors) =>
       fontWeight: fontWeight.medium,
       color: c.textPrimary,
     },
+    publicPlugin: { padding: spacing.md, gap: spacing.xs },
     preview: {
       fontSize: typeScale.bodySmall,
       lineHeight: lineHeight.bodySmall,

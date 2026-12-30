@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), error: vi.fn() } }));
+vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
 vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => []),
@@ -366,7 +366,7 @@ describe('ask_user 与 done 的时序', () => {
     expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull();
   });
 
-  it.each(['close', 'stop', 'execution-pause', 'accepted-elsewhere', 'unknown'] as const)('handles protected reply boundaries: %s', async (action) => {
+  it.each(['close', 'stop', 'execution-pause', 'accepted-here', 'accepted-elsewhere', 'unknown'] as const)('handles protected reply boundaries: %s', async (action) => {
     emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
     makerChatStore.setAskUserDraft(SESSION_ID, { requestId: 'async-1', currentIndex: 0, answers: {}, started: true });
     if (action === 'stop' || action === 'execution-pause') {
@@ -379,20 +379,26 @@ describe('ask_user 与 done 的时序', () => {
     } else {
       onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-1', reason: 'turn_completed' });
     }
-    vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValueOnce({ accepted: false });
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValueOnce({ accepted: action === 'accepted-here' });
     if (action === 'accepted-elsewhere' || action === 'unknown') {
       vi.mocked(aroundClientId).mockResolvedValueOnce([{
         clientId: 'persist-async-1', role: 'ask_user', content: {
           requestId: 'async-1', status: action === 'unknown' ? 'pending' : 'answered',
+          answers: { 'Original?': 'Other window answer' },
         },
       }] as never);
     }
-    makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', action === 'close' ? {} : { 'Original?': 'Finished' });
+    const onOutcome = vi.fn();
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', action === 'close' ? {} : { 'Original?': 'Finished' }, { onOutcome });
     if (action === 'unknown') {
       await vi.waitFor(() => expect(aroundClientId).toHaveBeenCalled());
       expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-1');
     } else {
       await vi.waitFor(() => expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull());
+    }
+    if (action !== 'close') {
+      const expected = action === 'accepted-elsewhere' ? 'ended' : action === 'unknown' ? 'unconfirmed' : 'accepted';
+      await vi.waitFor(() => expect(onOutcome.mock.calls).toEqual([[expected]]));
     }
     expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledTimes(action === 'stop' || action === 'execution-pause' ? 1 : 0);
     expect(window.electronAPI.maker.input.resume).toHaveBeenCalledTimes(action === 'stop' ? 1 : 0);
@@ -833,6 +839,26 @@ describe('ask_user 与 done 的时序', () => {
     expect(queued.text).toContain('<cindy_question_context>');
     expect(queued.text).toContain('Yes, please continue');
     expect(queued.chatMessage.content).toBe('> Keep alive?\n\nYes, please continue');
+  });
+
+  it.each([
+    ['from the restored bar after the other device answered first', true, '[PRECONDITION_FAILED] RESTORED_QUESTION_ALREADY_ANSWERED', 'stale'],
+    ['from the restored bar for any other refusal', true, '[PRECONDITION_FAILED] Account is changing', 'failed'],
+    ['from the history even when the card was answered elsewhere', false, '[PRECONDITION_FAILED] RESTORED_QUESTION_ALREADY_ANSWERED', 'failed'],
+  ] as const)('tells the user what happened to a follow-up sent %s', async (_case, restored, message, shown) => {
+    vi.mocked(window.electronAPI.maker.input.enqueue).mockRejectedValueOnce(
+      new Error(`Error invoking remote method 'maker:input:enqueue': Error: ${message}`));
+    const sent = await makerChatStore.followUpExpiredAskUser(SESSION_ID, {
+      requestId: 'async-restored', questions: [{ question: 'Keep it?' }], answers: { 'Keep it?': 'Yes' }, restored,
+    });
+    expect(sent).toBe(false);
+    if (shown === 'stale') {
+      expect(toast.info).toHaveBeenCalledExactlyOnceWith(i18n.t('chat.askUserQuestion.restoredStale'));
+      expect(toast.warning).not.toHaveBeenCalled();
+    } else {
+      expect(toast.warning).toHaveBeenCalledExactlyOnceWith(i18n.t('newChat.permissionPrompt.submissionFailed'));
+      expect(toast.info).not.toHaveBeenCalled();
+    }
   });
 
   it('releases protected draft image URLs when interaction_dismissed or session purge discards the draft', () => {

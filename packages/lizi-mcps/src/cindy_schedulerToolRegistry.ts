@@ -31,7 +31,15 @@ export interface SchedulerToolSummary {
   name: string;
   category: SchedulerToolCategory;
   description: string;
+  params: string[];
   rules?: string[];
+}
+
+function summarizeInputParams(inputShape: z.ZodRawShape): string[] {
+  return Object.entries(inputShape).map(([key, schema]) => {
+    const optional = schema instanceof z.ZodType && schema.isOptional();
+    return optional ? `${key}?` : key;
+  });
 }
 
 export class SchedulerToolRegistry {
@@ -71,6 +79,7 @@ export class SchedulerToolRegistry {
         name: t.name,
         category: t.category,
         description: t.description,
+        params: summarizeInputParams(t.inputShape),
         ...(t.rules && t.rules.length > 0 ? { rules: t.rules } : {}),
       });
     }

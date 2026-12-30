@@ -104,25 +104,36 @@ export function setupSkillLookup(list: () => Promise<readonly Skill[]>, busy: (n
   };
 }
 
+export type SetupSkillWrite = SetupWriter | ((write: (writer: SetupWriter) => Promise<void>) => Promise<void>);
+
+export function runSetupSkillWrite(scope: SetupSkillWrite | undefined, write: (writer?: SetupWriter) => Promise<void>) {
+  return typeof scope === 'function' ? scope(write) : write(scope);
+}
+
 export function setupSkillEnabledSetter(ports: {
   acquire(name: string): (() => void) | null;
   setEnabled(absolutePath: string, enabled: boolean, canMutate: () => boolean, discoveryPaths: readonly string[],
     publishLocked?: SetupWriter['publishLocked']): Promise<void>;
   changed(): void;
 }) {
-  return async (absolutePath: string, enabled: boolean, writer?: SetupWriter): Promise<void> => {
+  return async (absolutePath: string, enabled: boolean, scope?: SetupSkillWrite): Promise<void> => {
     const name = absolutePath.split(/[\\/]/).filter(Boolean).pop() ?? absolutePath;
     const release = ports.acquire(name);
     if (!release) throw Object.assign(new Error('Skill busy'), { code: 'SKILL_BUSY' });
+    let held = true;
     try {
-      await ports.setEnabled(absolutePath, enabled, () => {
-        writer?.assertCurrent();
-        return true;
-      }, [], writer?.publishLocked);
+      await runSetupSkillWrite(scope, async writer => {
+        await ports.setEnabled(absolutePath, enabled, () => {
+          writer?.assertCurrent();
+          return true;
+        }, [], writer?.publishLocked);
+        held = false;
+        release();
+        ports.changed();
+      });
     } finally {
-      release();
+      if (held) release();
     }
-    ports.changed();
   };
 }
 

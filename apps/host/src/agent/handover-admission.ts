@@ -133,6 +133,7 @@ export async function admitHostProfile(profile: string, drizzleDir: string, cuto
     try { for (const db of locks) db.close(); } finally { accountDatabases.clear(); indexes.clear(); }
   });
   const lease = occupancy.admission;
+  const attached = occupancy.attachedAdmission;
   return {
     release: occupancy.release,
     admission: lease && {
@@ -141,6 +142,15 @@ export async function admitHostProfile(profile: string, drizzleDir: string, cuto
       assertDeliveryCurrent: lease.assertCurrent,
       assertCurrent() {
         lease.assertCurrent();
+        if (held?.()) throw new AdmissionError('WRITER_STILL_RUNNING');
+      },
+    },
+    attachedAdmission: attached && {
+      profile: attached.profile,
+      release: attached.release,
+      assertDeliveryCurrent: attached.assertCurrent,
+      assertCurrent() {
+        attached.assertCurrent();
         if (held?.()) throw new AdmissionError('WRITER_STILL_RUNNING');
       },
     },

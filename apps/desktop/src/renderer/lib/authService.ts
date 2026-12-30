@@ -85,6 +85,12 @@ export interface AuthService extends AuthStateObserver {
 const log = createLogger('auth-service');
 let rendererService: AuthService | null = null;
 
+export function getDataOwnerAuthMode(owner: { dataOwnerId: string | null; generation: number }) {
+  const state = rendererService?.getSnapshot();
+  if (!state || state.ownerBoundaryPending || state.dataOwnerId !== owner.dataOwnerId || state.ownerGeneration !== owner.generation) return;
+  return state.mode;
+}
+
 function normalizeAuthState(raw: Awaited<ReturnType<typeof window.electronAPI.authInitialize>>): AuthState {
   return {
     user: raw.user as User | null,
