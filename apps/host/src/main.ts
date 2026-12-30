@@ -530,7 +530,7 @@ import { configureBotCanonicalReplacementCoordinator } from '../../desktop/src/m
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
-import { wireHelperSessionTools } from './assembly/wiring/helper-session-tools.js';
+import { wireHelperSessionTools } from './assembly/helper-session-tools.js';
 import { setSessionActivityProvisioningLookup, setSessionActivityTurnRunningLookup } from '../../desktop/src/main/maker-ipc/sessionActivityProjection.js';
 import { createHandoffProvisioningService, type HandoffProvisioningService } from '../../desktop/src/main/worktree/handoffProvisioning.js';
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';

@@ -1,7 +1,7 @@
-import type { HostHelperSessionToolsPorts } from '../../agent/hostHelperSessionToolsCore.js';
-import { completeHostInboxSessions } from '../../agent/inbox-completion.js';
-import { withScheduleTemplate } from '../maintenance-schedule-mount.js';
-import type { HostWorktreeLifecycle } from '../../agent/worktree-lifecycle.js';
+import type { HostHelperSessionToolsPorts } from '../agent/hostHelperSessionToolsCore.js';
+import { completeHostInboxSessions } from '../agent/inbox-completion.js';
+import { withScheduleTemplate } from './maintenance-schedule-mount.js';
+import type { HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 
 export interface WireHelperSessionToolsInput {
   isSharedGuestTurnActive(id: string): boolean;
