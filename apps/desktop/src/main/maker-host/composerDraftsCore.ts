@@ -18,6 +18,7 @@ import {
   utf16ByteLength,
   type ComposerDraftAttachment,
   type ComposerDraftAttachmentInput,
+  type ComposerDraftBrowserComment,
   type ComposerDraftChangedEvent,
   type ComposerDraftClearReason,
   type ComposerDraftGetResult,
@@ -126,7 +127,7 @@ function normalizePersistedFile(raw: unknown, nowMs: number): {
       dirty = true;
       continue;
     }
-    if (parsed.text.trim().length === 0 && parsed.attachments.length === 0) {
+    if (parsed.text.trim().length === 0 && parsed.attachments.length === 0 && !parsed.browserComments?.length) {
       dirty = true;
       continue;
     }
@@ -209,7 +210,14 @@ export function composerDraftMediaUrls(raw: unknown): Set<string> {
     const draft = parseComposerDraftRecord(value);
     if (!draft || draft.sessionKey !== key || !isPlainObject(value) || !Array.isArray(value.attachments)
       || draft.attachments.length !== value.attachments.length) throw Error('Unreadable composer draft');
+    if (value.browserComments !== undefined && (!Array.isArray(value.browserComments)
+      || (draft.browserComments?.length ?? 0) !== value.browserComments.length)) {
+      throw Error('Unreadable composer draft');
+    }
     for (const attachment of draft.attachments) if (attachment.mediaUrl) urls.add(attachment.mediaUrl);
+    for (const comment of draft.browserComments ?? []) {
+      if (comment.screenshot.mediaUrl) urls.add(comment.screenshot.mediaUrl);
+    }
   }
   return urls;
 }
@@ -226,8 +234,12 @@ function composerDraftProtectedEntries(raw: unknown): ProtectedDraftEntry[] {
     const draft = parseComposerDraftRecord(value);
     if (!draft || draft.sessionKey !== key || !isPlainObject(value) || !Array.isArray(value.attachments)
       || draft.attachments.length !== value.attachments.length) throw Error('Unreadable composer draft');
+    if (value.browserComments !== undefined && (!Array.isArray(value.browserComments)
+      || (draft.browserComments?.length ?? 0) !== value.browserComments.length)) {
+      throw Error('Unreadable composer draft');
+    }
     if (draft.sessionKey === COMPOSER_DRAFT_NEW_SESSION_KEY) continue;
-    if (draft.text.trim().length === 0 && draft.attachments.length === 0) continue;
+    if (draft.text.trim().length === 0 && draft.attachments.length === 0 && !draft.browserComments?.length) continue;
     entries.push({ sessionKey: draft.sessionKey, updatedAt: draft.updatedAt });
   }
   return entries;
@@ -302,6 +314,9 @@ function cloneRecord(record: ComposerDraftRecord): ComposerDraftRecord {
     ...record,
     ...(record.richDoc ? { richDoc: structuredClone(record.richDoc) } : {}),
     attachments: record.attachments.map(cloneAttachment),
+    ...(record.browserComments?.length
+      ? { browserComments: structuredClone(record.browserComments) }
+      : {}),
   };
 }
 
@@ -419,9 +434,12 @@ async function readDraftFile(target: DraftScope, nowMs: number) {
   return { ...normalizePersistedFile(raw, nowMs), file };
 }
 
-function projectList(state: PersistedDraftFile): ComposerDraftListResult {
+function projectList(
+  state: PersistedDraftFile,
+  mapRecord: (record: ComposerDraftRecord) => ComposerDraftRecord = cloneRecord,
+): ComposerDraftListResult {
   return {
-    drafts: Object.values(state.drafts).sort((a, b) => b.updatedAt - a.updatedAt).map(cloneRecord),
+    drafts: Object.values(state.drafts).sort((a, b) => b.updatedAt - a.updatedAt).map(mapRecord),
     revision: Math.max(0, state.nextRevision - 1),
     clearedBySessionKey: { ...state.clearedAt },
   };
@@ -447,7 +465,38 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
 
   const clearEpochByScopeSession = new Map<string, number>();
   const lastTextWriteByScopeSession = new Map<string, WriteCursor>();
+  const lastBrowserCommentsWriteByScopeSession = new Map<string, WriteCursor>();
   const lastAnyWriteByScopeSession = new Map<string, WriteCursor>();
+
+  function isMediaAvailable(url: string): boolean {
+    if (!deps.assertMediaAvailable) return true;
+    try {
+      deps.assertMediaAvailable(url);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function sanitizeBrowserCommentsMedia(
+    comments: readonly ComposerDraftBrowserComment[],
+  ): ComposerDraftBrowserComment[] {
+    return comments.map((comment) => {
+      const cloned = structuredClone(comment);
+      if (cloned.screenshot.mediaUrl && !isMediaAvailable(cloned.screenshot.mediaUrl)) {
+        delete cloned.screenshot.mediaUrl;
+      }
+      return cloned;
+    });
+  }
+
+  function cloneRecordForRead(record: ComposerDraftRecord): ComposerDraftRecord {
+    const cloned = cloneRecord(record);
+    if (cloned.browserComments?.length) {
+      cloned.browserComments = sanitizeBrowserCommentsMedia(cloned.browserComments);
+    }
+    return cloned;
+  }
 
   function clearEpochKey(scope: string, sessionKey: string): string {
     return `${scope}\u0000${sessionKey}`;
@@ -457,6 +506,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     const key = clearEpochKey(scope, sessionKey);
     clearEpochByScopeSession.set(key, (clearEpochByScopeSession.get(key) ?? 0) + 1);
     lastTextWriteByScopeSession.delete(key);
+    lastBrowserCommentsWriteByScopeSession.delete(key);
     lastAnyWriteByScopeSession.delete(key);
   }
 
@@ -807,7 +857,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       const clearedAt = state.clearedAt[rawSessionKey];
       return {
         sessionKey: rawSessionKey,
-        draft: draft ? cloneRecord(draft) : null,
+        draft: draft ? cloneRecordForRead(draft) : null,
         revision: draft ? draft.revision : Math.max(0, state.nextRevision - 1),
         ...(clearedAt !== undefined ? { clearedAt } : {}),
       };
@@ -820,14 +870,14 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     return writeSerial(target, async () => {
       assertScopeCurrent(target);
       const state = adoptRead(target, await loadLocked(target));
-      return projectList(state);
+      return projectList(state, cloneRecordForRead);
     });
   }
 
   async function listSnapshot(): Promise<ComposerDraftListResult> {
     const target = currentScope();
     const state = adoptRead(target, await readDraftFile(target, now()));
-    return projectList(state);
+    return projectList(state, cloneRecordForRead);
   }
 
   async function materializeIncomingAttachment(
@@ -941,6 +991,9 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     }
     if (parsed.op === 'importLegacy' && context.caller !== 'local') {
       throwIpcError('PERMISSION_DENIED', 'importLegacy is only allowed locally');
+    }
+    if (parsed.op === 'setBrowserComments' && context.caller !== 'local') {
+      throwIpcError('PERMISSION_DENIED', 'setBrowserComments is only allowed locally');
     }
 
     const target = currentScope();
@@ -1082,7 +1135,8 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         }
         const trimmedEmpty = parsed.text.trim().length === 0;
         const attachments = existing ? existing.attachments : [];
-        if (trimmedEmpty && attachments.length === 0) {
+        const browserComments = existing?.browserComments;
+        if (trimmedEmpty && attachments.length === 0 && !browserComments?.length) {
           if (!existing) {
             return {
               applied: false,
@@ -1159,6 +1213,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           text: parsed.text,
           ...(nextRichDoc ? { richDoc: nextRichDoc, richDocText: nextRichDocText } : {}),
           attachments: attachments.map(cloneAttachment),
+          ...(browserComments?.length ? { browserComments: structuredClone(browserComments) } : {}),
           revision,
           updatedAt: Math.max(currentNow, opUpdatedAt),
           ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
@@ -1185,7 +1240,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         const pruned = pruneInPlace(state, currentNow);
         await atomicWriteJson(target, read);
         await reclaimUnreferencedAttachments(target, state, pruned.evictedAttachments);
-        const snapshot = cloneRecord(nextRecord);
+        const snapshot = cloneRecordForRead(nextRecord);
         emittedEvent = {
           sessionKey,
           op: 'setText',
@@ -1247,6 +1302,9 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             ? { richDoc: structuredClone(existing.richDoc), richDocText: existing.richDocText }
             : {}),
           attachments: nextAttachments,
+          ...(existing?.browserComments?.length
+            ? { browserComments: structuredClone(existing.browserComments) }
+            : {}),
           revision,
           updatedAt: nextUpdatedAt,
           ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
@@ -1269,7 +1327,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           ...replacedAttachments,
           ...pruned.evictedAttachments,
         ]);
-        const snapshot = cloneRecord(nextRecord);
+        const snapshot = cloneRecordForRead(nextRecord);
         emittedEvent = {
           sessionKey,
           op: 'addAttachment',
@@ -1307,7 +1365,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           };
         }
         const revision = state.nextRevision++;
-        if (existing.text.trim().length === 0 && nextAttachments.length === 0) {
+        if (existing.text.trim().length === 0 && nextAttachments.length === 0 && !existing.browserComments?.length) {
           preserveTextWriteCursor(scopeSessionKey, existing);
           delete state.drafts[sessionKey];
           state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
@@ -1350,6 +1408,9 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             ? { richDoc: structuredClone(existing.richDoc), richDocText: existing.richDocText }
             : {}),
           attachments: nextAttachments.map(cloneAttachment),
+          ...(existing.browserComments?.length
+            ? { browserComments: structuredClone(existing.browserComments) }
+            : {}),
           revision,
           updatedAt: Math.max(currentNow, opUpdatedAt),
           ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
@@ -1369,10 +1430,177 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           ...removedAttachments,
           ...pruned.evictedAttachments,
         ]);
-        const snapshot = cloneRecord(nextRecord);
+        const snapshot = cloneRecordForRead(nextRecord);
         emittedEvent = {
           sessionKey,
           op: 'removeAttachment',
+          draft: snapshot,
+          revision,
+          updatedAt: nextRecord.updatedAt,
+          ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
+        };
+        return {
+          applied: true,
+          draft: snapshot,
+          revision,
+        };
+      }
+
+      if (parsed.op === 'setBrowserComments') {
+        if (existing) {
+          const commentsCursor = lastBrowserCommentsWriteByScopeSession.get(scopeSessionKey);
+          if (
+            commentsCursor &&
+            isStaleAgainstCursor(
+              commentsCursor,
+              sourceKey,
+              parsed.baseRevision,
+              parsed.updatedAt,
+              opUpdatedAt,
+            )
+          ) {
+            return {
+              applied: false,
+              draft: cloneRecordForRead(existing),
+              revision: existing.revision,
+            };
+          }
+        }
+        if (!existing && existingClearedRevision !== undefined) {
+          const supersededByClear =
+            parsed.baseRevision !== undefined
+              ? parsed.baseRevision < existingClearedRevision
+              : existingClearedAt !== undefined &&
+                parsed.updatedAt !== undefined &&
+                parsed.updatedAt <= existingClearedAt;
+          if (supersededByClear) {
+            return {
+              applied: false,
+              draft: null,
+              revision: existingClearedRevision,
+              ...(existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
+            };
+          }
+        }
+        if (!existing && parsed.updatedAt !== undefined) {
+          const lastCommentsWrite = lastBrowserCommentsWriteByScopeSession.get(scopeSessionKey);
+          if (
+            lastCommentsWrite?.sourceKey === sourceKey &&
+            lastCommentsWrite.clientUpdatedAt !== undefined &&
+            parsed.updatedAt < lastCommentsWrite.clientUpdatedAt
+          ) {
+            return {
+              applied: false,
+              draft: null,
+              revision: Math.max(0, state.nextRevision - 1),
+              ...(existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
+            };
+          }
+        }
+        const nextComments = sanitizeBrowserCommentsMedia(parsed.browserComments);
+        const existingAttachments = existing ? existing.attachments : [];
+        const existingTextEmpty = !existing || existing.text.trim().length === 0;
+        if (existingTextEmpty && existingAttachments.length === 0 && nextComments.length === 0) {
+          if (!existing) {
+            return {
+              applied: false,
+              draft: null,
+              revision: existingClearedRevision ?? Math.max(0, state.nextRevision - 1),
+              ...(existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
+            };
+          }
+          const revision = state.nextRevision++;
+          preserveTextWriteCursor(scopeSessionKey, existing);
+          delete state.drafts[sessionKey];
+          state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
+          delete state.clearedRevision[sessionKey];
+          recordWriteCursor(
+            lastBrowserCommentsWriteByScopeSession,
+            scopeSessionKey,
+            revision,
+            state.clearedAt[sessionKey],
+            sourceKey,
+            parsed.updatedAt,
+          );
+          recordWriteCursor(
+            lastAnyWriteByScopeSession,
+            scopeSessionKey,
+            revision,
+            state.clearedAt[sessionKey],
+            sourceKey,
+            parsed.updatedAt,
+          );
+          const pruned = pruneInPlace(state, currentNow);
+          await atomicWriteJson(target, read);
+          await reclaimUnreferencedAttachments(target, state, pruned.evictedAttachments);
+          emittedEvent = {
+            sessionKey,
+            op: 'removeAttachment',
+            draft: null,
+            revision,
+            updatedAt: state.clearedAt[sessionKey],
+            clearedAt: state.clearedAt[sessionKey],
+            ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
+          };
+          return {
+            applied: true,
+            draft: null,
+            revision,
+            clearedAt: state.clearedAt[sessionKey],
+          };
+        }
+
+        const existingComments = existing?.browserComments ?? [];
+        if (existing && JSON.stringify(existingComments) === JSON.stringify(nextComments)) {
+          return {
+            applied: false,
+            draft: cloneRecordForRead(existing),
+            revision: existing.revision,
+          };
+        }
+
+        const revision = state.nextRevision++;
+        const nextUpdatedAt = Math.max(currentNow, opUpdatedAt, existing?.updatedAt ?? 0);
+        const nextRecord: ComposerDraftRecord = {
+          sessionKey,
+          text: existing?.text ?? '',
+          ...(existing?.richDoc
+            ? { richDoc: structuredClone(existing.richDoc), richDocText: existing.richDocText }
+            : {}),
+          attachments: existingAttachments.map(cloneAttachment),
+          ...(nextComments.length > 0 ? { browserComments: nextComments } : {}),
+          revision,
+          updatedAt: nextUpdatedAt,
+          ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
+        };
+        preserveTextWriteCursor(scopeSessionKey, existing);
+        state.drafts[sessionKey] = nextRecord;
+        delete state.clearedAt[sessionKey];
+        delete state.clearedRevision[sessionKey];
+        recordWriteCursor(
+          lastBrowserCommentsWriteByScopeSession,
+          scopeSessionKey,
+          revision,
+          nextRecord.updatedAt,
+          sourceKey,
+          parsed.updatedAt,
+        );
+        recordWriteCursor(
+          lastAnyWriteByScopeSession,
+          scopeSessionKey,
+          revision,
+          nextRecord.updatedAt,
+          sourceKey,
+          parsed.updatedAt,
+        );
+        const pruned = pruneInPlace(state, currentNow);
+        await atomicWriteJson(target, read);
+        await reclaimUnreferencedAttachments(target, state, pruned.evictedAttachments);
+        const snapshot = cloneRecordForRead(nextRecord);
+        const eventOp = nextComments.length < existingComments.length ? 'removeAttachment' : 'addAttachment';
+        emittedEvent = {
+          sessionKey,
+          op: eventOp,
           draft: snapshot,
           revision,
           updatedAt: nextRecord.updatedAt,
@@ -1602,6 +1830,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     protectedDraftsCache = null;
     clearEpochByScopeSession.clear();
     lastTextWriteByScopeSession.clear();
+    lastBrowserCommentsWriteByScopeSession.clear();
     lastAnyWriteByScopeSession.clear();
   }
 

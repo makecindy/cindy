@@ -1865,4 +1865,94 @@ describe('composerDraftsCore', () => {
     expect(cleared.attachment?.annotationStrokes).toBeUndefined();
     expect((await makeStore().get('sess-annot-persist')).draft?.attachments[0]?.annotationStrokes).toBeUndefined();
   });
+
+  it('persists browserComments locally, rejects remote callers, enforces tombstones, and degrades missing screenshots', async () => {
+    const availableBlobs = new Set([BLOB_A]);
+    const store = makeStore({
+      assertMediaAvailable: (url) => {
+        if (!availableBlobs.has(url)) throw new Error('Outbox attachment is unavailable');
+      },
+    });
+    const comment = {
+      id: 'bc-core-1',
+      markerNumber: 1,
+      pageUrl: 'https://example.com/page',
+      target: {
+        kind: 'element' as const,
+        point: { x: 10, y: 20 },
+        viewport: { width: 1280, height: 720 },
+        region: null,
+        selectedText: null,
+        immediate: false,
+        targetTag: 'button',
+        targetLabel: 'Save',
+        targetRole: 'button',
+        targetSelector: '#save',
+        targetPath: 'html > body > button',
+        nearbyText: null,
+        themeVariant: 'light' as const,
+        designBaseline: null,
+        markerNumber: 1,
+      },
+      comment: 'fix margin',
+      screenshot: {
+        id: 'shot-1',
+        name: 'browser-comment-1.png',
+        mimeType: 'image/png',
+        size: 1024,
+        ext: '.png',
+        category: 'image' as const,
+        mediaUrl: BLOB_A,
+        addedAt: 1000,
+      },
+    };
+
+    await expect(
+      store.mutate(
+        { op: 'setBrowserComments', sessionKey: 'sess-bc-core', browserComments: [comment] },
+        { caller: 'remote', sourceDeviceId: 'phone-1' },
+      ),
+    ).rejects.toThrow('setBrowserComments is only allowed locally');
+
+    const saved = await store.mutate(
+      { op: 'setBrowserComments', sessionKey: 'sess-bc-core', browserComments: [comment] },
+      { caller: 'local' },
+    );
+    expect(saved.applied).toBe(true);
+    expect(saved.draft?.browserComments).toEqual([comment]);
+    expect(store.getAllProtectedMediaUrlsSync()).toEqual([BLOB_A]);
+    expect(store.getProtectedDraftSessionKeysSync()).toEqual(['sess-bc-core']);
+
+    const withText = await store.mutate(
+      { op: 'setText', sessionKey: 'sess-bc-core', text: 'check this' },
+      { caller: 'local' },
+    );
+    expect(withText.draft?.browserComments).toEqual([comment]);
+
+    availableBlobs.delete(BLOB_A);
+    const reloaded = makeStore({
+      assertMediaAvailable: (url) => {
+        if (!availableBlobs.has(url)) throw new Error('Outbox attachment is unavailable');
+      },
+    });
+    const afterMissingBlob = await reloaded.get('sess-bc-core');
+    expect(afterMissingBlob.draft?.text).toBe('check this');
+    expect(afterMissingBlob.draft?.browserComments).toHaveLength(1);
+    expect(afterMissingBlob.draft?.browserComments?.[0]?.comment).toBe('fix margin');
+    expect(afterMissingBlob.draft?.browserComments?.[0]?.screenshot.mediaUrl).toBeUndefined();
+
+    const cleared = await reloaded.clearForLifecycle('sess-bc-core', 'sent');
+    expect(cleared?.applied).toBe(true);
+    const staleWrite = await reloaded.mutate(
+      {
+        op: 'setBrowserComments',
+        sessionKey: 'sess-bc-core',
+        browserComments: [comment],
+        baseRevision: saved.revision,
+      },
+      { caller: 'local' },
+    );
+    expect(staleWrite.applied).toBe(false);
+    expect((await reloaded.get('sess-bc-core')).draft).toBeNull();
+  });
 });
