@@ -12044,11 +12044,15 @@ async function accountNetworkFixture(t) {
   const encrypted = [desktop(desk), desktop(keys.generateIdentity('removed'))];
   const probes = [];
   const secrets = new Map(), cache = new Map(), enrollments = [], sockets = [];
-  let rejectDirectory = false, rejectAgentNet = false, pending;
+  let rejectDirectory = false, rejectAgentNet = false, pending, rosterGate;
   globalThis.harmonyPorts = {
     directoryUrl: '/devices', relayUrl: 'ws://fixture.invalid', async saveSession() {},
     request: async url => {
       if (url !== '/devices') return [];
+      if (rosterGate) {
+        rosterGate.started.resolve();
+        await rosterGate.promise;
+      }
       if (rejectDirectory) throw Object.assign(Error('busy'), { httpStatus: 503 });
       return { devices: structuredClone(roster) };
     },
@@ -12133,6 +12137,7 @@ async function accountNetworkFixture(t) {
   t.after(() => { app.closeNetworks(); app.client?.stop(); delete globalThis.harmonyPorts; });
   return { app, roster, encrypted, secrets, cache, enrollments, sockets, probes,
     failLegacy: value => { rejectDirectory = value; }, failAgent: value => { rejectAgentNet = value; },
+    holdRoster() { rosterGate = { ...Promise.withResolvers(), started: Promise.withResolvers() }; return rosterGate; },
     holdEnrollment() { pending = Promise.withResolvers(); return pending; } };
 }
 
@@ -12170,6 +12175,60 @@ test('Harmony enrolls once, merges authorized Agent-Net computers and routes Dev
   roster.splice(1, 1);
   await app.devices();
   assert.deepEqual(app.state.devices.map(row => row.id), ['old']);
+});
+
+test('Harmony blocks restored Agent-Net credentials on roster failure and retries without reenrolling', async t => {
+  const { app, sockets, enrollments, failLegacy } = await accountNetworkFixture(t);
+  app.start();
+  await until(() => app.available('desk') && app.client.getStatus() === 'online');
+  failLegacy(true);
+  app.start();
+  await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(app.accountNetwork.directory(), { httpStatus: 503 });
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].readyState, 3);
+  failLegacy(false);
+  app.accountNetwork.resume();
+  await until(() => sockets.length === 2 && app.client.getStatus() === 'online');
+  const { devices } = await app.accountNetwork.directory();
+  assert.equal(devices.find(row => row.deviceId === 'desk').online, true);
+  assert.equal(devices.some(row => row.deviceId === 'removed'), false);
+  assert.equal(enrollments.length, 1);
+});
+
+test('Harmony waits beyond one second for a positive roster before restoring Agent-Net', async t => {
+  const { app, sockets, holdRoster, enrollments } = await accountNetworkFixture(t);
+  app.start();
+  await until(() => app.available('desk') && app.client.getStatus() === 'online');
+  app.closeNetworks();
+  app.client.stop();
+  const gate = holdRoster();
+  t.after(() => gate.resolve());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  app.start();
+  await gate.started.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(1100);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].readyState, 3);
+  t.mock.timers.reset();
+  gate.resolve();
+  await until(() => sockets.length === 2 && app.client.getStatus() === 'online');
+  assert.equal(enrollments.length, 1);
+});
+
+test('Harmony refuses to restore Agent-Net for a phone removed from the roster', async t => {
+  const { app, sockets, roster, enrollments } = await accountNetworkFixture(t);
+  app.start();
+  await until(() => app.available('desk') && app.client.getStatus() === 'online');
+  roster.shift();
+  app.start();
+  await until(() => app.client.getConnectionIssue()?.kind === 'device-removed');
+  const { devices } = await app.accountNetwork.directory();
+  assert.equal(devices.find(row => row.deviceId === 'desk').online, false);
+  assert.equal(sockets.length, 1);
+  assert.equal(enrollments.length, 1);
 });
 
 test('Harmony requires signed confirmation when an Agent-Net computer switches to Device Link', async t => {

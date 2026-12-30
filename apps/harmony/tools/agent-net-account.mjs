@@ -84,15 +84,11 @@ export function createAgentNetAccount(official, readLegacy, changed) {
     const enrollment = { deviceId: ports.id, deviceName: official.getHello().deviceName, getAccessToken: official.getToken };
     const registered = await hasStoredMobileOfficialAgentNetIdentity();
     check();
-    if (!registered) {
-      await membership.refresh();
-      check();
-      if (membership.lists(ports.id) !== true) throw Error('AGENT_NET_DEVICE_REGISTRATION_PENDING');
-    } else if (!membership.hasDeviceList()) {
-      await waitForDirectory(membership.prime(), 1000);
-      check();
-      if (membership.lists(ports.id) === false) throw new DeviceLinkRegistrationRemovedError();
-    }
+    await readDevices();
+    check();
+    const listed = membership.lists(ports.id);
+    if (registered && listed === false) throw new DeviceLinkRegistrationRemovedError();
+    if (listed !== true) throw Error('AGENT_NET_DEVICE_REGISTRATION_PENDING');
     let identity;
     try {
       identity = await ensureMobileAgentNetIdentity(enrollment);
@@ -107,7 +103,7 @@ export function createAgentNetAccount(official, readLegacy, changed) {
     check();
     const cached = await readMobileAgentNetDirectory(identity).catch(() => null);
     check();
-    if (membership.lists(ports.id) === false) throw new DeviceLinkRegistrationRemovedError();
+    if (membership.lists(ports.id) !== true) throw new DeviceLinkRegistrationRemovedError();
     const initial = cached?.devices ?? [];
     remember(initial);
     const next = await AgentNetSocket.openWithBindings({
@@ -148,7 +144,7 @@ export function createAgentNetAccount(official, readLegacy, changed) {
     });
     try {
       check();
-      if (membership.lists(ports.id) === false || ports.refused) throw new DeviceLinkRegistrationRemovedError();
+      if (membership.lists(ports.id) !== true || ports.refused) throw new DeviceLinkRegistrationRemovedError();
       next.restrictPeers(membership.rule());
     } catch (error) { next.close(); throw error; }
     socket = next;
@@ -228,7 +224,7 @@ export function createAgentNetAccount(official, readLegacy, changed) {
       };
       const [legacyResult, encrypted] = await Promise.allSettled([read, refresh()]);
       guard();
-      const active = socket?.relayConnected() && !ports.refused;
+      const active = socket?.relayConnected() && !ports.refused && membership.lists(ports.id) === true;
       if (legacyResult.status === 'rejected') {
         const error = legacyResult.reason;
         const status = error.httpStatus;
@@ -241,7 +237,7 @@ export function createAgentNetAccount(official, readLegacy, changed) {
       const result = legacyResult.status === 'fulfilled' ? legacyResult.value : { devices: [] };
       const devices = new Map(result.devices.map(row => [row.deviceId, row]));
       if (active) for (const row of directory ?? []) {
-        if (membership.lists(row.deviceId) === false) continue;
+        if (membership.lists(row.deviceId) !== true) continue;
         devices.set(row.deviceId, mergeAgentNetDeviceRow(devices.get(row.deviceId), row).device);
       }
       return { ...result, devices: [...devices.values()], legacyUnavailable: legacyResult.status === 'rejected',
