@@ -23,6 +23,7 @@ import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore
 import { captureClientWritablePick, recordClientWritablePick } from '../../../desktop/src/main/maker-ipc/clientWritableDirectoryPickCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { getForSession, type CreateWorktreeOptions } from '../../../desktop/src/main/worktree/WorktreeManager.js';
+import { assertGitDirectoryReady } from '../../../desktop/src/main/utils/operationBudget.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import type { HostRuntimeSessionCreatePorts } from '../agent/create-runtime-session.js';
@@ -101,8 +102,10 @@ async function fixture(context: TestContext) {
   };
   const hooks: { created?: (options: CreateWorktreeOptions) => Promise<void> } = {};
   const lifecycle = createHostWorktreeLifecycle(profile);
+  const outcomes: unknown[] = [];
   const observed = { ...lifecycle, async createWorktree(...args: Parameters<typeof lifecycle.createWorktree>) {
     const result = await lifecycle.createWorktree(...args);
+    outcomes.push(result.ok ? { ok: true } : { ok: false, error: result.error, recoverable: result.recoverable === true, receipt: result.meta?.path });
     await hooks.created?.(args[1]!);
     return result;
   } };
@@ -185,7 +188,7 @@ async function fixture(context: TestContext) {
     directories: fs.existsSync(path.join(repo, '.cindy-worktrees')) ? fs.readdirSync(path.join(repo, '.cindy-worktrees')) : [],
     branches: git('branch', '--format=%(refname:short)').trim(),
   });
-  return { root, repo, git, db: db.db, state, hooks, route, createSession, connect, post, folder, rows, residue, published, attempts,
+  return { root, repo, git, db: db.db, state, hooks, outcomes, route, createSession, connect, post, folder, rows, residue, published, attempts,
     reclaim: () => reclaimUnfinishedWindowTasks(worktreeWrites),
     hold() { state.held = true; state.generation++; },
     resume() { state.held = false; for (const listener of writable) listener(); } };
@@ -343,7 +346,9 @@ for (const failure of ['a missing branch', 'a refused row', 'a page closed after
     await refused;
     assert.equal(f.attempts.length, 1);
     await assert.rejects(f.attempts[0]);
-    assert.deepEqual(trees, [failure === 'a refused row' || failure === 'a page closed after checkout' ? 1 : 0]);
+    const quarantined = (() => { try { assertGitDirectoryReady(f.repo); return false; } catch { return true; } })();
+    const left = { outcomes: f.outcomes, quarantined, ...f.residue(id), list: f.git('worktree', 'list', '--porcelain') };
+    assert.deepEqual(trees, [failure === 'a refused row' || failure === 'a page closed after checkout' ? 1 : 0], JSON.stringify(left));
     assert.deepEqual(f.residue(id), CLEAN);
     assert.deepEqual(f.published, []);
   });
