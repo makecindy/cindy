@@ -27,13 +27,17 @@ function formatReset(ms: number, locale: string): string {
 }
 
 export function modelGroupWhyText(
-  entry: Pick<ModelGroupTraceEntry, 'why' | 'quota' | 'limitedUntilMs' | 'reservePercent'> & { sourceName?: string },
+  entry: Pick<ModelGroupTraceEntry, 'why' | 'quota' | 'limitedUntilMs' | 'reservePercent' | 'coolingUntilMs' | 'cooldownKind' | 'cooldownScope'> & { sourceName?: string },
   t: ModelGroupTranslate,
   locale: string,
   picked?: Pick<ModelGroupTraceEntry, 'why' | 'quota'> | null,
 ): string {
   const left = entry.quota ? Math.max(0, Math.round(100 - entry.quota.usedPercent)) : null;
   const reset = entry.quota?.resetAtMs ? formatReset(entry.quota.resetAtMs, locale) : null;
+  if (entry.why === 'cooldown' && typeof entry.coolingUntilMs === 'number') {
+    const details = [entry.cooldownKind ? t(`modelGroups.cooldownKind.${entry.cooldownKind}`) : '', entry.cooldownScope ? t(`modelGroups.cooldownScope.${entry.cooldownScope}`) : ''].filter(Boolean).join(' · ');
+    return [details, t('modelGroups.why.cooldownUntil', { seconds: Math.max(0, Math.ceil((entry.coolingUntilMs - Date.now()) / 1000)) })].filter(Boolean).join(' · ');
+  }
   if (entry.why === 'belowReserve') {
     return typeof entry.reservePercent === 'number' && entry.reservePercent > 0
       ? t('modelGroups.why.belowReservePercent', { percent: entry.reservePercent })
@@ -110,7 +114,7 @@ export function modelGroupSkippedSourcesText(
   locationName: ModelGroupLocationName,
 ): string {
   return (trace ?? []).filter((entry) => entry.state === 'skipped').map((entry) => t('modelGroups.picker.skippedSource', {
-    source: modelGroupSwitchOfferModelLabel(entry, locationName, t),
+    source: entry.why === 'cooldown' ? entry.modelName : modelGroupSwitchOfferModelLabel(entry, locationName, t),
     reason: modelGroupWhyText(entry, t, locale),
   })).join(t('modelGroups.why.separator'));
 }
@@ -138,6 +142,7 @@ export function buildModelGroupRouteNote(
     ...(result.route.effort ? { effort: result.route.effort } : {}),
     reason: [
       modelGroupExceptionText(result.exceptions, t),
+      modelGroupSkippedSourcesText(result.trace.filter(entry => entry.why === 'cooldown'), t, locale, locationName),
       modelGroupWhyText({
         why: result.why, quota: result.quota, sourceName: result.sourceName,
         limitedUntilMs: result.trace.find((entry) => entry.state === 'picked')?.limitedUntilMs,

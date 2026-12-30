@@ -1,3 +1,4 @@
+import { modelGroupWhyText } from '../../../shared/modelGroupRouteNoteText';
 import i18next, { type TFunction } from 'i18next';
 import { isAntigravityEngine, isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { modelGroupCandidateBaseKey, modelGroupCandidateKey, modelGroupSourceKey,
@@ -470,6 +471,9 @@ export function candidateStatus(
   const now = Date.now();
   const reasons = entries.map(entry => {
     if (runsOnLocalCredits(options, entry)) return undefined;
+    if (entry.why === 'cooldown' && typeof entry.coolingUntilMs === 'number' && entry.coolingUntilMs > now) {
+      return modelGroupWhyText(entry, t, 'en');
+    }
     const window = entry.quota;
     const limited = entry.why === 'limited' || (entry.state === 'picked' && 'limitedUntilMs' in entry);
     if (limited && window && window.usedPercent >= 100 && window.resetAtMs != null && window.resetAtMs > now) {

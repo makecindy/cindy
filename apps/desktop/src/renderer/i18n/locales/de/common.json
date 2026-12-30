@@ -30409,7 +30409,10 @@
       "refused": "Das Modell hat die Anfrage abgelehnt",
       "location": "Dieser Speicherort ist für diese Aufgabe nicht verfügbar"
     },
+    "cooldownKind": {"connection": "Verbindungsfehler", "billing": "Abrechnungsfehler", "model": "Modellfehler", "device": "Gerätefehler"},
+    "cooldownScope": {"device": "Gerät", "provider": "Anbieter", "account": "Konto", "model": "Modell"},
     "why": {
+      "cooldownUntil": "Nach einem kürzlichen Fehler vorübergehend übersprungen; die Wartezeit gilt für alle Aufgaben. Bei der Auswahl verblieben etwa {{seconds}} Sekunden bis zum erneuten Versuch.",
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",
       "expiring": "Nach Kontingent an erster Stelle",
       "order": "Die erste verfügbare Quelle",
