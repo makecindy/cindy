@@ -50,6 +50,7 @@ const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
   ],
 };
 const nativeAliases: Record<string, readonly string[] | undefined> = {
+  list_worktree_sparse_profiles: ['稀疏检出', '稀疏档位', '工作树档位', 'sparse checkout', 'worktree profiles'],
   get_task_digest: [
     '任务摘要', '当前动作', '排队数', '队列数', '有几条排队', '多少条排队', '排队多少',
   ],

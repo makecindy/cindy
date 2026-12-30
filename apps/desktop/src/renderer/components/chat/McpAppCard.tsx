@@ -656,7 +656,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
             }
           }
         }
-        if (initialized && resultDelivered && sizeDelivered && !revealedFrame) reveal();
+        if (initialized && resultDelivered && (sizeDelivered || petSurface) && !revealedFrame) reveal();
         if (initialized && resultDelivered && !revealedFrame && revealTimer === undefined)
           revealTimer = setTimeout(reveal, 150);
         if (message.method === mcpAppSandboxNotice.escape) setMode('inline');

@@ -104,6 +104,7 @@ import { createMoveSession } from './moveSession.js';
 import { createTaskWorktreeHost } from './createTaskWorktree.js';
 import { createHibernateTaskWorktreeHost } from './hibernateTaskWorktree.js';
 import { createDedicatedScheduleSessionProvisioner } from '../maker-ipc/dedicatedScheduleSession.js';
+import { readRecycleRecord } from '../worktree/recycleJournal.js';
 import { WorktreeManager } from '../worktree/index.js';
 import { handoffSourceResolvers } from '../maker-ipc/handoffSourceResolvers.js';
 import { broadcastSessionCreated } from '../im/shared/sessionBroadcast.js';
@@ -1085,6 +1086,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           };
         },
         assertActionCurrent: () => assertTaskActionCurrent(),
+        readRecycleRecord: (worktreePath, sessionId) => readRecycleRecord(worktreePath, sessionId),
         worktree: {
           getForSession: WorktreeManager.getForSession,
           listAll: WorktreeManager.listAll,
@@ -1715,7 +1717,9 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             return runRemoteControl(callerSessionId, (remote) =>
               remote.listSessionQueue(target.deviceId, target.sessionId)) as ReturnType<NonNullable<XdtHelperMcpDeps['sessionQueue']>['listSessionQueue']>;
           }
-          return wrap((service, id: string) => service.listSessionQueue(id))(target.sessionId);
+          return callerSessionId !== undefined
+            ? wrap((service, id: string, caller: string) => service.listSessionQueue(id, caller))(target.sessionId, callerSessionId)
+            : wrap((service, id: string) => service.listSessionQueue(id))(target.sessionId);
         },
         listSessionQueuedCounts: wrap((service, sessionIds: string[]) =>
           service.listSessionQueuedCounts(sessionIds)),
@@ -2265,6 +2269,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         title,
         useWorktree,
         baseRef,
+        sparseProfile,
         workingDir,
         projectDir,
         agentKind,
@@ -2322,6 +2327,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               recordCreation = await captureBotCreatedTaskResponsibility(dispatcherSessionId, { remoteDeviceId: device });
               return { title: title?.trim() || undefined, projectDir, workingDir,
                 useWorktree, ...(baseRef !== undefined ? { baseRef } : {}),
+                ...(sparseProfile !== undefined ? { sparseProfile } : {}),
                 ...(modelGroup !== undefined ? { modelGroup } : {}),
                 agentKind, ...(agentKind === 'acp' && providerId ? { providerId } : {}), model, effort, fast, agentDeviceId,
                 permissionMode: permissionModeOrAsk(source.permissionMode) };
@@ -2413,6 +2419,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             title,
             useWorktree,
             ...(baseRef !== undefined ? { baseRef } : {}),
+            ...(sparseProfile !== undefined ? { sparseProfile } : {}),
             workingDir,
             projectDir,
             ...(hasExecutionOverrides

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createDefaultLayout,
+  ensureTabGroupPane,
+  swapRootSplitChildrenByKind,
   tabGroupPanelKind,
   type Layout,
   type TabGroupId,
@@ -158,7 +160,7 @@ function renderWithProbes(
 ) {
   const bridge: BuiltinPanelBridge = {
     sessionList: <div data-testid="p-sessions" />,
-    chatMain: <StatefulPaneProbe name="chat" counts={counts} />,
+    chatMain: <StatefulPaneProbe name="chat" counts={counts} withEditor />,
     rightTabs: <StatefulPaneProbe name="right" counts={counts} withEditor />,
   };
   const renderTree = (collapsed: boolean, maximized: boolean) => (
@@ -189,6 +191,149 @@ afterEach(() => {
 });
 
 describe('LayoutRoot · 最大化停靠标签组时保留其他面板实例与未保存编辑状态', () => {
+  it.each(['top', 'bottom'] as const)(
+    '右侧栏最大化时收起含 %s 标签组的整个聊天列，还原后保留布局与编辑状态',
+    (groupId) => {
+      const counts = createCounts();
+      registerMaximizableTabGroup(groupId, counts);
+      const group = {
+        fraction: 0.35,
+        node: { type: 'pane' as const, id: `tab-group-${groupId}`, panelKind: tabGroupPanelKind(groupId) },
+      };
+      const chat = {
+        fraction: 0.65,
+        node: { type: 'pane' as const, id: 'chat', panelKind: 'chat-main', minWidth: 400 },
+      };
+      currentLayout = {
+        ...createDefaultLayout(),
+        content: {
+          type: 'split',
+          id: 'root',
+          direction: 'row',
+          children: [
+            {
+              fraction: 0.7,
+              node: {
+                type: 'split',
+                id: 'chat-column',
+                direction: 'column',
+                children: groupId === 'top' ? [group, chat] : [chat, group],
+              },
+            },
+            { fraction: 0.3, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+          ],
+        },
+      };
+
+      const { rerenderState } = renderWithProbes(counts);
+      const chatPane = screen.getByTestId('pane-chat');
+      const groupPane = screen.getByTestId(`group-${groupId}`);
+      const editor = screen.getByLabelText<HTMLTextAreaElement>('right-editor');
+      const chatColumn = chatPane.closest('[data-layout-root-child-id="chat-column"]')!;
+      const rightColumn = editor.closest('[data-layout-root-child-id="right"]')!;
+      const chatCell = chatPane.closest<HTMLElement>('[data-layout-node-id="chat"]')!;
+      expect(chatCell.style.flexBasis).toBe('65%');
+      fireEvent.change(editor, { target: { value: 'unsaved edit' } });
+
+      rerenderState(false, true);
+
+      expect(chatColumn.getAttribute('aria-hidden')).toBe('true');
+      expect(chatColumn.hasAttribute('inert')).toBe(true);
+      expect(chatColumn.classList.contains('w-0')).toBe(true);
+      expect(rightColumn.classList.contains('flex-1')).toBe(true);
+      expect(rightColumn.hasAttribute('inert')).toBe(false);
+
+      rerenderState(false, false);
+
+      expect(chatColumn.hasAttribute('inert')).toBe(false);
+      expect(chatColumn.hasAttribute('aria-hidden')).toBe(false);
+      expect(chatCell.style.flexBasis).toBe('65%');
+      expect(rightColumn.className).toBe('contents');
+      expect(screen.getByTestId('pane-chat')).toBe(chatPane);
+      expect(screen.getByTestId(`group-${groupId}`)).toBe(groupPane);
+      expect(screen.getByLabelText('right-editor')).toBe(editor);
+      expect(editor.value).toBe('unsaved edit');
+      expect(counts.unmounts).toEqual({});
+    },
+  );
+
+  it.each([
+    { bottom: false, swapped: false },
+    { bottom: false, swapped: true },
+    { bottom: true, swapped: false },
+    { bottom: true, swapped: true },
+  ])('横向根布局中右栏最大化独占内容区，恢复时保留草稿与布局（底栏 $bottom，换边 $swapped）', ({ bottom, swapped }) => {
+    const counts = createCounts();
+    if (bottom) {
+      registerMaximizableTabGroup('bottom', counts);
+      currentLayout = ensureTabGroupPane(currentLayout, 'bottom').layout;
+    }
+    if (swapped) {
+      currentLayout = swapRootSplitChildrenByKind(currentLayout, 'chat-main', 'right-tabs').layout;
+    }
+    const { rerenderState } = renderWithProbes(counts);
+    const root = screen.getByTestId('layout-root-content');
+    const chat = screen.getByTestId('pane-chat').closest<HTMLElement>('[data-layout-root-child-id]')!;
+    const right = screen.getByTestId('pane-right').closest<HTMLElement>('[data-layout-root-child-id]')!;
+    const draft = screen.getByLabelText<HTMLTextAreaElement>('chat-editor');
+    const editor = screen.getByLabelText<HTMLTextAreaElement>('right-editor');
+    const initialClass = chat.className;
+    const chatBasis = () => chat.querySelector<HTMLElement>('[data-layout-node-id="chat"]')?.style.flexBasis;
+    const initialBasis = chatBasis();
+    if (bottom) expect(initialBasis).toMatch(/%$/);
+    expect(root.firstElementChild).toBe(swapped ? right : chat);
+    expect(screen.getAllByTestId('layout-divider')).toHaveLength(bottom ? 2 : 1);
+    fireEvent.change(draft, { target: { value: 'unsent' } });
+    fireEvent.change(editor, { target: { value: 'unsaved' } });
+
+    rerenderState(false, true);
+
+    expect(root.querySelector(':scope > [data-testid="layout-divider"]')).toBeNull();
+    expect(chat.getAttribute('aria-hidden')).toBe('true');
+    expect(chat.hasAttribute('inert')).toBe(true);
+    expect(chat.classList.contains('w-0')).toBe(true);
+    expect(right.classList.contains('flex-1')).toBe(true);
+    expect(right.hasAttribute('inert')).toBe(false);
+    expect(screen.getByTestId('pane-right').getAttribute('data-window-left')).toBe('true');
+    if (bottom) expect(chat.contains(screen.getByTestId('group-bottom'))).toBe(true);
+
+    rerenderState(false, false);
+
+    expect(chat.hasAttribute('inert')).toBe(false);
+    expect(chat.hasAttribute('aria-hidden')).toBe(false);
+    expect(chat.className).toBe(initialClass);
+    expect(chatBasis()).toBe(initialBasis);
+    expect(right.className).toBe('contents');
+    expect(screen.getAllByTestId('layout-divider')).toHaveLength(bottom ? 2 : 1);
+    expect(screen.getByLabelText('chat-editor')).toBe(draft);
+    expect(screen.getByLabelText('right-editor')).toBe(editor);
+    expect(draft.value).toBe('unsent');
+    expect(editor.value).toBe('unsaved');
+    expect(counts.unmounts).toEqual({});
+    expect(setLayoutMock).not.toHaveBeenCalled();
+  });
+
+  it('右栏收起时忽略残留的最大化请求，已最大化的停靠组优先于右栏', () => {
+    const counts = createCounts();
+    registerMaximizableTabGroup('left', counts);
+    currentLayout = ensureTabGroupPane(currentLayout, 'left').layout;
+    const { rerenderState } = renderWithProbes(counts, true, true);
+    const chat = screen.getByTestId('pane-chat');
+    const left = screen.getByTestId('group-left');
+    const right = screen.getByTestId('pane-right');
+    expect(chat.closest('[inert]')).toBeNull();
+    expect(left.closest('[inert]')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('toggle-max-left'));
+    rerenderState(false, true);
+    expect(left.closest('[inert]')).toBeNull();
+    expect(right.closest('[inert]')).not.toBeNull();
+    fireEvent.click(screen.getByTestId('toggle-max-left'));
+    expect(left.closest('[inert]')).not.toBeNull();
+    expect(right.closest('[inert]')).toBeNull();
+    expect(counts.unmounts).toEqual({});
+  });
+
   it('最大化并还原左侧标签组时，右侧栏与聊天面板零卸载且保留未保存编辑，收起态带 aria-hidden 与 inert', () => {
     const counts = createCounts();
     registerMaximizableTabGroup('left', counts);

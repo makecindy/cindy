@@ -77,7 +77,6 @@ test('Host scheduler MCP exposes plugin event sources and webhook status through
   };
   const confirmations = createHostConfirmations({ current: () => true });
   const service = createHostToolService({
-    readProviderAccountUsage: async () => ({ status: 'unavailable', accounts: [] }),
     profileDir: '/fixture',
     ownerId: OWNER,
     current: () => true,

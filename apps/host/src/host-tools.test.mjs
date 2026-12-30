@@ -199,7 +199,13 @@ test('Node history provider reads the current owner database and refuses a stale
   } finally { service.close(); confirmations.close(); clearCurrentDbClient(database); }
 });
 
-test('Node usage tools read local and authorized remote provider quota for owner tasks and approved plugins', async () => {
+test('Node usage tools read local and authorized remote provider quota for owner tasks and approved plugins', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'host-provider-account-usage-'));
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner' });
+  t.after(async () => {
+    commitVolatileAppSession('signed-out', null, true);
+    await fs.rm(profile, { recursive: true, force: true });
+  });
   const sqlite = new Database(':memory:');
   for (const table of [sessions, botSessionLinks, botProfiles]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
@@ -212,16 +218,19 @@ test('Node usage tools read local and authorized remote provider quota for owner
   const calls = [];
   let ownerCurrent = true;
   const confirmations = createHostConfirmations({ current: () => ownerCurrent });
-  const service = createHostToolService({ profileDir: '/fixture', ownerId: 'owner', current: () => ownerCurrent,
+  const service = createHostToolService({ profileDir: profile, ownerId: 'owner', current: () => ownerCurrent,
     deviceId: () => 'self', owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), getGhost: () => ghost,
     getSession: () => undefined, confirmations, t: key => key,
     taskActions: { input: () => ({ key: 'owner-turn', ownerInput: true, boundary: 'fixture' }) },
-    readProviderAccountUsage: async id => { calls.push(['local', id]); return { accounts: [], status: 'stale' }; },
-    invokeRemoteSubscriptionUsage: async (peer, channel, args, preSend) => {
-      preSend();
-      calls.push([peer, channel, args]);
-      if (peer === 'switch') ownerCurrent = false;
-      return { ok: true, result: { accounts: [], status: 'unavailable', identity: 'private' } };
+    subscriptionUsage: {
+      readLocal: async () => ({ scope: 'local', accounts: [] }),
+      readProviderAccountUsage: async id => { calls.push(['local', id]); return { accounts: [], status: 'stale' }; },
+      remoteProviderAccountUsage: async (peer, channel, payload, preSend) => {
+        preSend();
+        calls.push([peer, channel, payload]);
+        if (peer === 'switch') ownerCurrent = false;
+        return { ok: true, result: { accounts: [], status: 'unavailable', identity: 'private' } };
+      },
     },
   });
   const agent = service.providers.find(p => p.name === 'cindy_helper').toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'task' });
@@ -234,7 +243,7 @@ test('Node usage tools read local and authorized remote provider quota for owner
       { ok: true, accounts: [], status: 'stale' });
     assert.deepEqual(await plugin({ providerId: 'acp-plugin:demo:cli', device: 'paired' }),
       { ok: true, scope: 'remote', device: 'paired', accounts: [], status: 'unavailable' });
-    assert.deepEqual(calls, [['local', 'kimi-code'], ['paired', PROVIDER_ACCOUNT_USAGE_CHANNEL, [{ providerId: 'acp-plugin:demo:cli' }]]]);
+    assert.deepEqual(calls, [['local', 'kimi-code'], ['paired', PROVIDER_ACCOUNT_USAGE_CHANNEL, { providerId: 'acp-plugin:demo:cli' }]]);
     ghost.manifest.agent.hostTools = [];
     assert.equal((await plugin({})).errorCode, 'PERMISSION_DENIED');
     assert.equal(calls.length, 2);

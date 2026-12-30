@@ -103,7 +103,10 @@ function fixture(t: TestContext) {
     cleanup.after(() => confirmations.close());
     const service = createHostToolService({
       ...context, profileDir, confirmations, getGhost: () => null, getSession: () => undefined, t: key => key,
-      readProviderAccountUsage: async () => ({ status: 'unavailable', accounts: [] }),
+      subscriptionUsage: {
+        readLocal: async () => ({ scope: 'local', accounts: [] }),
+        readProviderAccountUsage: async () => ({ status: 'unavailable', accounts: [] }),
+      },
       taskActions: { input: () => ({ key: 'input', ownerInput: true, boundary: 'input' }) },
       ...(installed ? { providerSettings: ports } : {}),
     });

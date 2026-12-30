@@ -60,6 +60,7 @@ vi.mock('@/lib/customProviders', () => ({
 import {
   ProviderConnectionDialog,
 } from '@/components/settings/ProviderConnectionDialog';
+import { toast } from '@/lib/toast';
 import { createCustomProvider, readCustomProviderKey, updateCustomProvider } from '@/lib/customProviders';
 
 const localizedPreset: ProviderPreset = {
@@ -591,7 +592,9 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     expect((provider.imageModels ?? []).map(m => m.id)).toEqual(phase === 'timeout' ? ['fixture/prism'] : []);
     const prism = config.runtimes.pi!.models.find(m => m.id === 'fixture/prism')!;
     expect(prism.defaultEnabled).toBe(false);
-    expect(prism.discoveredMetadata?.mode).toBe(phase === 'timeout' ? 'image_generation' : undefined);
+    expect(prism.discoveredMetadata?.mode).toBe(phase === 'timeout' ? 'image_generation' : 'chat');
+    expect(provider.models.pi!.find(model => model.id === prism.id)?.mode)
+      .toBe(phase === 'timeout' ? 'image_generation' : 'chat');
     expect(prism.discoveredMetadata?.modalities?.output).toEqual(phase === 'timeout' ? ['text', 'image'] : ['text']);
   });
 
@@ -883,5 +886,63 @@ describe('ProviderConnectionDialog realtime voice URL guidance', () => {
       { id: 'speech', name: 'Speech', mode: 'audio_speech' },
     ]);
     expect(screen.queryByText(hint)).toBeNull();
+  });
+});
+
+describe.each(['add', 'edit'])('ProviderConnectionDialog no-auth URLs (%s)', mode => {
+  const prefix = 'settings.providers.custom.';
+  const local = 'http://127.0.0.1:11434';
+  const click = (action: string) => fireEvent.click(screen.getByRole('button', { name: prefix + action }));
+
+  async function open(baseUrl: string) {
+    const maker = window.electronAPI.maker;
+    maker.testProviderConnection = vi.fn(async () => ({ ok: false, latencyMs: 1, detail: 'unreachable' }));
+    const runtimes = { codex: { baseUrl, models: [{ id: 'model-a', name: 'Model A' }] } };
+    if (mode === 'add') {
+      i18nState.language = 'en';
+      vi.mocked(maker.listProviderPresets).mockResolvedValue({ presets: [{ ...localizedPreset, runtimes }] });
+      renderDialog();
+      fireEvent.click(await findReadyPresetTrigger());
+      fireEvent.click(await screen.findByRole('option', { name: 'English Provider' }));
+    } else {
+      const initial: CustomProviderConfig = {
+        id: 'local', name: 'Local', auth: { method: 'none' },
+        runtimes: { codex: { ...runtimes.codex, baseUrl: 'http://localhost:4000' } },
+      };
+      render(<ProviderConnectionDialog initial={initial} focusAgent="codex" onSaved={vi.fn()} onClose={vi.fn()} />);
+    }
+    fireEvent.click(await screen.findByRole('tab', { name: prefix + 'protocol.codex' }));
+    const input = screen.getByLabelText(prefix + 'fields.baseUrl');
+    if (mode === 'edit') fireEvent.change(input, { target: { value: baseUrl } });
+    expect((input as HTMLInputElement).value).toBe(baseUrl);
+    return maker;
+  }
+
+  it.each([
+    ['http://192.168.1.20:11434', 'noAuthLoopbackOnly'],
+    ['http://', 'baseUrlInvalid'],
+    ['ftp://example.org', 'baseUrlInvalid'],
+  ])('explains why %s is blocked before any request or write', async (baseUrl, reason) => {
+    const maker = await open(baseUrl);
+    const message = prefix + 'errors.' + reason;
+    click('test.button');
+    expect(toast.error).toHaveBeenNthCalledWith(1, message);
+    click('fetch.button');
+    expect(toast.error).toHaveBeenNthCalledWith(2, message);
+    click('save');
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(maker.testProviderConnection).not.toHaveBeenCalled();
+    expect(maker.fetchProviderModels).not.toHaveBeenCalled();
+    expect(createCustomProvider).not.toHaveBeenCalled();
+    expect(updateCustomProvider).not.toHaveBeenCalled();
+  });
+
+  it.each(['test.button', 'fetch.button', 'save'])('allows loopback for %s', async action => {
+    const maker = await open(local);
+    click(action);
+    const save = mode === 'add' ? createCustomProvider : updateCustomProvider;
+    const expected = action === 'save' ? save : action === 'test.button' ? maker.testProviderConnection : maker.fetchProviderModels;
+    await waitFor(() => expect(expected).toHaveBeenCalledTimes(1));
+    expect(toast.error).not.toHaveBeenCalledWith(prefix + 'errors.noAuthLoopbackOnly');
   });
 });

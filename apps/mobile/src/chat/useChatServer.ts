@@ -1,7 +1,7 @@
 import { randomUUID } from 'expo-crypto';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AppState } from 'react-native';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { useFocusEffect, useIsFocused } from 'expo-router';
 import type { RemoteActionInvokeResponse } from '@cindy/device-link';
 import { normalizeBotGroupTopicTitle, resolveBotGroupSlowmodeScope, type BotGroupAttachment, type BotGroupRemoteActionId } from '@cindy/maker-shared/botGroupChat';
@@ -379,10 +379,14 @@ export function useChatServerRoster(enabled: boolean) {
         && Date.now() - visit.lastFullSync < FULL_READ_REUSE_MS;
       const refreshMetadata = fullMetadata && !connectedOnly;
       if (refreshMetadata) visit.lastFullSync = undefined;
-      await api.client.syncListState(refreshMetadata);
+      const self = await api.client.me();
       if (!current()) return;
-      const [rooms, self] = await Promise.all([api.client.list(), api.client.me()]);
+      const [, rawRooms] = await Promise.all([
+        api.client.syncListState(refreshMetadata),
+        api.client.list({ includeHidden: true }),
+      ]);
       if (!current()) return;
+      const rooms = rawRooms.filter(room => !api.client.personalList.hidden(room.id));
       selfIdRef.current = { owner: api.owner, id: self };
       if (api.optimisticReads.hasPending()) {
         void api.flushOptimisticReads();
@@ -392,51 +396,67 @@ export function useChatServerRoster(enabled: boolean) {
       const visibleRooms = rooms.filter(room => !room.archived);
       let partial = false;
       const now = Date.now();
+      const cachedById = new Map(cached.items.map(row => [row.item.ref.id, row]));
       const fallbackRow = (room: (typeof visibleRooms)[number]) => {
-        const previous = cached.items.find(row => row.item.ref.id === room.id);
+        const previous = cachedById.get(room.id);
         const row = chatRoomRow(room);
         return previous ? { ...previous, item: { ...row.item,
           display: { ...previous.item.display, title: row.item.display.title, badges: row.item.display.badges },
           links: previous.item.links } } : row;
       };
-      for (let offset = 0; offset < visibleRooms.length; offset += 4) {
-        await Promise.all(visibleRooms.slice(offset, offset + 4).map(async (room, index) => {
+      const roomPriorityAt = (room: (typeof visibleRooms)[number]) => {
+        const cachedAt = cachedById.get(room.id)?.item.display.timestamp ?? 0;
+        const updatedAt = Date.parse(room.updated_at);
+        return Math.max(cachedAt, Number.isFinite(updatedAt) ? updatedAt : 0);
+      };
+      const orderedEntries = visibleRooms
+        .map((room, index) => ({ room, index, priorityAt: roomPriorityAt(room) }))
+        .sort((a, b) => b.priorityAt - a.priorityAt || a.index - b.index);
+      const pollOnly = !fullMetadata && !run.reasons.includes('changed') && !run.reasons.includes('read-markers');
+      const settled = new Set<string>();
+      for (let offset = 0; offset < orderedEntries.length; offset += 4) {
+        await Promise.all(orderedEntries.slice(offset, offset + 4).map(async ({ room, index }) => {
           const prev = invalidated.has(room.id) ? undefined : snapshots.current.get(room.id);
           const sameOwner = prev?.owner === api.owner;
           const headUnchanged = sameOwner && room.head !== undefined && prev.head === room.head;
           const reuseRecentConnected = connectedOnly && sameOwner && now - prev.at < FULL_READ_REUSE_MS
             && (room.head === undefined || prev.head === room.head);
-          if (!explicitRefresh && api.rateLimitRemainingMs() > 0 && (sameOwner || cached.items.some(row => row.item.ref.id === room.id))) {
+          if (!explicitRefresh && api.rateLimitRemainingMs() > 0 && (sameOwner || cachedById.has(room.id))) {
             partial = true;
             if (sameOwner) {
               fresh.set(room.id, { ...prev, room });
-              if (!prev.value.room.archived) rows[offset + index] = chatRosterRow(room, api.applyOptimisticReads(room.id, prev.value), self, prev.activity, prev.mainChat);
+              if (!prev.value.room.archived) rows[index] = chatRosterRow(room, api.applyOptimisticReads(room.id, prev.value), self, prev.activity, prev.mainChat);
             } else {
-              rows[offset + index] = fallbackRow(room);
+              rows[index] = fallbackRow(room);
             }
+            settled.add(room.id);
             return;
           }
+          let prefetchedActivity: ReturnType<typeof api.client.prefetchRosterActivity> | undefined;
           try {
             const reuseSnapshot = reuseRecentConnected || (headUnchanged && (
               readMarkersOnly ? now - prev.at < FULL_READ_REUSE_MS
                 : !fullMetadata && !run.reasons.includes('changed') && !run.reasons.includes('read-markers')
             ));
+            const prevActivityIdle = prev?.activity?.phase === 'idle';
+            const reuseActivity = reuseRecentConnected
+              || (pollOnly && reuseSnapshot && prevActivityIdle)
+              || (!readMarkersOnly && reuseSnapshot && prevActivityIdle && now - prev!.at < FULL_READ_REUSE_MS)
+              || (!explicitRefresh && api.rateLimitRemainingMs() > 0 && sameOwner);
+            prefetchedActivity = reuseActivity ? undefined : api.client.prefetchRosterActivity(room.id);
             const value = reuseSnapshot
               ? prev!.value
-              : await api.client.snapshot(room.id, room.head === undefined || fullMetadata || invalidated.has(room.id));
+              : await api.client.snapshot(room.id, room.head === undefined || fullMetadata || invalidated.has(room.id), room.head);
             if (!current()) return;
             if (!reuseSnapshot) api.optimisticReads.reconcileReads(room.id, value.reads);
             let activity: TeammateActivity | undefined;
             let mainChat: ChatMessage[] | undefined;
             if (!value.room.archived) {
-              const reuseActivity = reuseRecentConnected
-                || (!readMarkersOnly && reuseSnapshot && !prev!.activity && now - prev!.at < FULL_READ_REUSE_MS)
-                || (!explicitRefresh && api.rateLimitRemainingMs() > 0 && sameOwner);
-              activity = reuseActivity ? prev?.activity : await api.client.rosterActivity(room.id, value);
+              activity = reuseActivity ? prev?.activity : await api.client.rosterActivity(room.id, value, prefetchedActivity);
               if (activity === undefined && sameOwner && api.rateLimitRemainingMs() > 0) activity = prev.activity;
               if (!current()) return;
               mainChat = await api.client.rowMainChat(room.id, value).catch(() => undefined);
-              rows[offset + index] = chatRosterRow(room, api.applyOptimisticReads(room.id, value), self, activity, mainChat);
+              rows[index] = chatRosterRow(room, api.applyOptimisticReads(room.id, value), self, activity, mainChat);
             }
             fresh.set(room.id, { owner: api.owner, head: room.head, room, value, activity, mainChat, at: reuseSnapshot ? prev!.at : Date.now() });
           } catch (error) {
@@ -446,11 +466,28 @@ export function useChatServerRoster(enabled: boolean) {
             } else {
               mobileDebugLog('warn', 'recovery', 'companion-roster-refresh', { source: 'group-detail', status: (error as { status?: number })?.status });
               partial = true;
-              rows[offset + index] = fallbackRow(room);
+              rows[index] = fallbackRow(room);
             }
+          } finally {
+            settled.add(room.id);
+            if (current()) await prefetchedActivity;
           }
         }));
         if (!current()) return;
+        if (offset + 4 < orderedEntries.length) {
+          const progressive = visibleRooms.flatMap((room, idx) => {
+            if (api.client.personalList.hidden(room.id)) return [];
+            const row = rows[idx] ?? (settled.has(room.id) ? undefined : fallbackRow(room));
+            return row ? [row] : [];
+          });
+          setState(old => ({
+            owner: api.owner,
+            rooms: progressive,
+            loading: false,
+            refreshing: old.refreshing || run.reasons.includes('visible'),
+            error: old.error,
+          }));
+        }
       }
       if (current()) {
         const marks: Promise<void>[] = [];
@@ -488,7 +525,7 @@ export function useChatServerRoster(enabled: boolean) {
     let lastActorHead: string | undefined;
     let poll: ReturnType<typeof setInterval> | undefined;
     const start = () => {
-      if (AppState.currentState !== 'active') return;
+      if (getEffectiveAppState() !== 'active') return;
       activeVisit.current ??= {};
       stopSocket?.();
       socketState = 'connecting';
@@ -543,7 +580,7 @@ export function useChatServerRoster(enabled: boolean) {
       stopSocket = undefined;
     };
     start();
-    const foreground = AppState.addEventListener('change', value => { if (value === 'active') start(); else stop(); });
+    const foreground = subscribeAppForegroundState(value => { if (value === 'active') start(); else stop(); });
     return () => { stop(); foreground.remove(); };
   }, [api, enabled, read]));
   useEffect(() => api.client.personalList.subscribe(({ conversationId, hidden }) => {
@@ -899,9 +936,35 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     void readChatMessages(groupId, threadRootId).then(saved => {
       if (cancelled || !saved || !valid() || generation !== accessGeneration.current
         || page.current !== before) return;
-      page.current = { identity, ...saved };
+      const liveSnap = api.client.peekSnapshot(groupId);
+      const preferredSnap = before && BigInt(before.page.snapshot.cursor) >= BigInt(saved.page.snapshot.cursor)
+        ? before.page.snapshot
+        : liveSnap && liveSnap.room.id === groupId && BigInt(liveSnap.cursor) >= BigInt(saved.page.snapshot.cursor)
+          ? liveSnap
+          : null;
+      const hydrated = preferredSnap
+        ? {
+            self: before?.self ?? saved.self,
+            actors: saved.actors.length ? saved.actors : (before?.actors ?? []),
+            page: {
+              ...saved.page,
+              snapshot: preferredSnap,
+              messages: mergeTimelineMessages(
+                saved.page.messages,
+                before ? before.page.messages : preferredSnap.messages,
+                threadRootId,
+                saved.page.before,
+              ),
+              historyRevision: (preferredSnap as { cacheGeneration?: string }).cacheGeneration
+                ?? before?.page.historyRevision
+                ?? saved.page.historyRevision,
+              ...(threadRootId ? { threadRootId } : {}),
+            },
+          }
+        : saved;
+      page.current = { identity, ...hydrated };
       if (opening.current.identity === identity && opening.current.shownMs < 0) { opening.current.shownMs = Date.now() - opening.current.at; opening.current.source = 'disk'; }
-      setState(old => ({ identity, value: { kind: 'ready', group: view(saved.page, saved.self, saved.actors) },
+      setState(old => ({ identity, value: { kind: 'ready', group: view(hydrated.page, hydrated.self, hydrated.actors) },
         online: old.identity === identity ? old.online : true, verified: false, loadingOlder: false }));
     });
     return () => { cancelled = true; };
@@ -1074,14 +1137,14 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       clear: clearBackoff,
       reset: () => { backoffAttempts = 0; clearBackoff(); },
       schedule: (retryAt?: number) => {
-        if (AppState.currentState !== 'active' || active.current !== identity) return;
+        if (getEffectiveAppState() !== 'active' || active.current !== identity) return;
         clearBackoff();
         const step = GROUP_RECOVERY_BACKOFF_MS[Math.min(backoffAttempts, GROUP_RECOVERY_BACKOFF_MS.length - 1)]!;
         backoffAttempts++;
         const waitMs = Math.max(step, chatRetryWaitMs(retryAt), api.rateLimitRemainingMs());
         const retry = () => {
           backoffTimer = undefined;
-          if (active.current !== identity || AppState.currentState !== 'active' || freshRead.current) return;
+          if (active.current !== identity || getEffectiveAppState() !== 'active' || freshRead.current) return;
           const remaining = api.rateLimitRemainingMs();
           if (remaining > 0) backoffTimer = setTimeout(retry, remaining);
           else void request({ reason: 'changed' });
@@ -1126,7 +1189,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     };
     const start = (opened = false) => {
       stop?.(); socketState = 'endpoint'; clearInterval(recovery); control.reset();
-      if (AppState.currentState !== 'active') return;
+      if (getEffectiveAppState() !== 'active') return;
       if (opened) void request({ reason: 'changed' }); else reload();
       recovery = setInterval(() => {
         if (api.optimisticReads.hasPending(groupId)) void api.flushOptimisticReads(groupId);
@@ -1139,7 +1202,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       let cancelled = false;
       let disposeSocket: (() => void) | undefined;
       stop = () => { cancelled = true; stop = undefined; disposeSocket?.(); };
-      const current = () => !cancelled && valid() && AppState.currentState === 'active';
+      const current = () => !cancelled && valid() && getEffectiveAppState() === 'active';
       void api.endpoint().then(baseUrl => {
         if (!current()) return;
         disposeSocket = subscribeChatServer({ baseUrl, token: api.token, current,
@@ -1319,12 +1382,12 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       }).catch(() => {});
     };
     start(true);
-    const foreground = AppState.addEventListener('change', value => { if (value === 'active') start(); else { stop?.(); clearInterval(recovery); control.clear(); flushChatMessageCache(); } });
+    const foreground = subscribeAppForegroundState(value => { if (value === 'active') start(); else { stop?.(); clearInterval(recovery); control.clear(); flushChatMessageCache(); } });
     return () => { stop?.(); clearInterval(recovery); control.clear(); if (recoveryControl.current === control) recoveryControl.current = null; foreground.remove(); flushChatMessageCache(); };
   }, [api, enabled, groupId, hydrate, identity, loseAccess, recordReadingUpdates, reload, request, threadRootId, valid, view]));
   useEffect(() => {
     if (!enabled || !api.enabled || !groupId || !focused || !notificationKey) return;
-    if (notificationRef.current.triggeredKey === notificationKey || AppState.currentState !== 'active') return;
+    if (notificationRef.current.triggeredKey === notificationKey || getEffectiveAppState() !== 'active') return;
     notificationRef.current.triggeredKey = notificationKey;
     reload();
   }, [enabled, api.enabled, groupId, focused, notificationKey, reload]);
@@ -1448,7 +1511,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   }, [api, groupId, identity, valid, view, loseAccess, request]);
   const loadOlder = useCallback((options?: { commit?: () => boolean; stale?: () => void }) => {
     const previous = page.current;
-    if (!previous || previous.identity !== identity || olderPending.current) return Promise.resolve();
+    if (!previous || previous.identity !== identity) return Promise.resolve();
+    if (olderPending.current) return olderPending.current;
     setState(old => ({ ...old, loadingOlder: true }));
     olderPending.current = (async () => {
       try {
@@ -1907,8 +1971,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const latest = page.current?.identity === identity ? page.current : null;
   const retryAt = latest?.page.threadRetryAt;
   useEffect(() => {
-    if (!enabled || !focused || retryAt === undefined || AppState.currentState !== 'active') return;
-    const timer = setTimeout(() => { if (valid() && AppState.currentState === 'active') void request({ reason: 'changed' }); }, Math.max(0, retryAt - Date.now()));
+    if (!enabled || !focused || retryAt === undefined || getEffectiveAppState() !== 'active') return;
+    const timer = setTimeout(() => { if (valid() && getEffectiveAppState() === 'active') void request({ reason: 'changed' }); }, Math.max(0, retryAt - Date.now()));
     return () => clearTimeout(timer);
   }, [identity, enabled, focused, retryAt, request]);
   const resolveMessage = useCallback(async (messageId: string): Promise<Pick<ChatMessage, 'id' | 'threadRootId' | 'deleted'> | null> => {

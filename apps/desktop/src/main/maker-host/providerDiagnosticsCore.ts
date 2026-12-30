@@ -28,6 +28,7 @@ import {
   type ProviderErrorCode,
 } from '../../shared/providerErrors.js';
 import { getActiveCatalog } from './active-catalog.js';
+import { withCopilotInferenceHeaders } from './copilot-account-url.js';
 import { getModelVisibilityOverride } from './model-visibility-mirror.js';
 import { withOpenCodeGoSessionHeader } from './opencode-go-session.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
@@ -652,10 +653,12 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
           requireResponsesGeneration: true,
         };
       }
+      const destination = buildRouteDecision(modelRouting, null, agent, null, oauthToken)?.upstreamOverride ?? baseUrl;
+      const headers = withoutCredentialHeaders(routing.headerOverride);
       return {
         providerId,
         agent,
-        baseUrl: buildRouteDecision(modelRouting, null, agent, null, oauthToken)?.upstreamOverride ?? baseUrl,
+        baseUrl: destination,
         modelId: model.id,
         ...native,
         ...(catalogPresetId ? { catalogPresetId } : {}),
@@ -663,7 +666,7 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
         requestPath,
         apiKey: null,
         headers: {
-          ...withoutCredentialHeaders(routing.headerOverride),
+          ...(catalogPresetId === 'github-copilot' ? withCopilotInferenceHeaders(destination, headers) : headers),
           ...(oauthToken ? { authorization: `Bearer ${oauthToken}` } : {}),
         },
       };
