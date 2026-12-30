@@ -24,18 +24,24 @@ import { captureSessionCreationCancellation, cleanupSessionRuntimeForTerminalSta
 import { invalidateSessionGetFlight } from './sessionGetSingleFlight.js';
 import { withWorktreeMutation } from './createUserSession.js';
 import { readSessionWorktreeResources } from './sessionWorkingDirMove.js';
-import { physicalWorktreeKey } from '../../worktree/resourceLock.js';
+import { physicalWorktreeKey, withRetainedWorktreeLocks } from '../../worktree/resourceLock.js';
 import { notifyWorktreeRecycleOpportunity } from '../../worktree/recycleEvents.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { createLogger } from '../../logger.js';
 
 const log = createLogger('sessions');
 type Check = () => void;
+type RetainedWorktree = Parameters<AccountRecordPorts['patch']>[2]['retainedWorktree'];
 type Lock = AccountRecordPorts['withSessionLock'];
 type Status = 'archived' | 'active' | 'deleted' | undefined;
 type Updated = ReturnType<typeof sessionToCamel>;
 type Children = SessionsSetTerminalStatusResult['deletedSideChats'];
 type Recycle = (id: string, resources: readonly string[], disposition?: true | 'keep', guard?: Check) => Promise<void>;
+
+function notifyTerminalCommitted(callback: ((children: Children) => void) | undefined, children: Children): void {
+  if (!callback) return;
+  try { callback(children); } catch (error) { log.warn('terminal commit callback failed', error); }
+}
 const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'inboxHandled', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
 
 type SharedTaskClosurePreparation = {
@@ -78,11 +84,16 @@ export function createStatusWriteLock(requestWorktreeRecycle: Recycle, withSessi
     deleteTarget?: SessionDeleteTarget,
     resumingLinkedClose = false,
     delivery?: Check,
+    retainedWorktree?: RetainedWorktree,
   ): Promise<T> {
     const write = async () => {
       const resources = status === undefined ? [] : await readSessionWorktreeResources(db, sessionId);
       if (requireNoWorktree && resources.length > 0) throwIpcError('PRECONDITION_FAILED', 'Task has a worktree');
-      const physicalResources = await Promise.all(resources.map(physicalWorktreeKey));
+      if (retainedWorktree && (status !== 'archived' && status !== 'deleted'))
+        throwIpcError('PRECONDITION_FAILED', 'Worktree registration changed');
+      if (retainedWorktree?.path && resources.some(value => value !== retainedWorktree.path))
+        throwIpcError('PRECONDITION_FAILED', 'Worktree registration changed');
+      const physicalResources = retainedWorktree?.path ? [] : await Promise.all(resources.map(physicalWorktreeKey));
       const mutate = async () => {
         beforeWrite?.();
         if (status === 'deleted') await assertDeleteTargetInDb(db, sessionId, deleteTarget);
@@ -129,6 +140,26 @@ export function createStatusWriteLock(requestWorktreeRecycle: Recycle, withSessi
         for (const resource of physicalResources) notifyWorktreeRecycleOpportunity(resource);
         return result;
       };
+      if (retainedWorktree) {
+        const retainedPaths = [
+          ...(retainedWorktree.path ? [retainedWorktree.path] : []),
+          ...(retainedWorktree.extraPaths ?? []),
+        ];
+        const normalPaths = retainedWorktree.path ? [] : resources;
+        try {
+          return await withRetainedWorktreeLocks(retainedPaths, async () => {
+            await retainedWorktree.verify();
+            return mutate();
+          }, normalPaths);
+        } catch (error) {
+          const code = (error as { code?: string })?.code;
+          if (code && error instanceof Error && error.message.startsWith(`[${code}]`)) throw error;
+          if (error instanceof Error && error.message === 'Worktree resource changed')
+            throwIpcError('PRECONDITION_FAILED', 'Worktree registration changed');
+          log.warn('worktree mutation postponed', { code: code ?? 'unavailable' });
+          throwIpcError('PRECONDITION_FAILED', 'Worktree is busy or its recovery record could not be saved');
+        }
+      }
       return withWorktreeMutation(resources, mutate);
     };
     if (status === undefined || alreadyLocked) return write();
@@ -191,6 +222,7 @@ export async function setTerminalSessionStatus(
   } = {},
   guard?: () => void,
   metadata?: ReturnType<typeof sessionPatchToRow>,
+  onCommitted?: (deletedSideChats: Children) => void,
 ): Promise<SessionsSetTerminalStatusResult['deletedSideChats']> {
   try {
     const args: SessionsSetTerminalStatusArgs = { sessionId, status,
@@ -202,21 +234,26 @@ export async function setTerminalSessionStatus(
       ...(unusedOnly ? { unusedOnly: true as const } : {}) };
     if (metadata && guard) {
       if (!dbClient.withMemberDatabase) throwIpcError('PRECONDITION_FAILED', 'Atomic session metadata writer unavailable');
-      return dbClient.withMemberDatabase(handle => handle.transaction(() => {
-        const check = () => {
-          guard();
-          const fence = memberWriter.getStore();
-          if (fence) assertMemberFence(handle, fence);
-        };
-        check();
-        const result = executeTransaction(handle, { name: 'sessions.setTerminalStatus', args }, check) as SessionsSetTerminalStatusResult;
-        drizzle(handle).update(sessions).set(metadata).where(eq(sessions.id, sessionId)).run();
-        check();
-        return result.deletedSideChats;
-      }).immediate());
+      return dbClient.withMemberDatabase(handle => {
+        const deleted = handle.transaction(() => {
+          const check = () => {
+            guard();
+            const fence = memberWriter.getStore();
+            if (fence) assertMemberFence(handle, fence);
+          };
+          check();
+          const result = executeTransaction(handle, { name: 'sessions.setTerminalStatus', args }, check) as SessionsSetTerminalStatusResult;
+          drizzle(handle).update(sessions).set(metadata).where(eq(sessions.id, sessionId)).run();
+          check();
+          return result.deletedSideChats;
+        }).immediate();
+        notifyTerminalCommitted(onCommitted, deleted);
+        return deleted;
+      });
     }
     const result = guard ? await dbClient.tx('sessions.setTerminalStatus', args, undefined, guard)
       : await dbClient.tx('sessions.setTerminalStatus', args);
+    notifyTerminalCommitted(onCommitted, result.deletedSideChats);
     return result.deletedSideChats;
   } catch (error) {
     const code = (error as { code?: string }).code;
@@ -346,7 +383,11 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
   async function archiveLinkedSideChatInDb(
     sessionId: string,
     parentId: string,
-    options: { signal?: AbortSignal; beforeWrite?: () => void; delivery?: Check },
+    options: {
+      signal?: AbortSignal; beforeWrite?: () => void; delivery?: Check; retainedWorktree?: RetainedWorktree;
+      terminalCommitted?(id: string, status: 'archived' | 'deleted', preserveFiles: boolean,
+        deletedSideChats: ReadonlyArray<{ sessionId: string }>): void;
+    },
   ): Promise<ReturnType<typeof sessionToCamel>> {
     const cleanup = effects.linkedCleanup();
     if (!cleanup) throwIpcError('UNSUPPORTED_CAPABILITY', 'Linked follow-up archive is unavailable');
@@ -409,6 +450,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       }
       return patchSessionMetaInDb(sessionId, { status: 'archived', pinnedAt: null }, {
         routeLockHeld: true, beforeWrite: assertCurrent, delivery: options.delivery,
+        retainedWorktree: options.retainedWorktree, terminalCommitted: options.terminalCommitted,
         linkedArchive: { parentId, finish },
       });
     });
@@ -440,7 +482,10 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       projectGuard?: ProjectArchiveGuard;
       markHandledSilent?: boolean;
       preserveFiles?: boolean;
+      retainedWorktree?: RetainedWorktree;
       linkedArchive?: { parentId: string; finish: () => Promise<boolean | void> };
+      terminalCommitted?(id: string, status: 'archived' | 'deleted', preserveFiles: boolean,
+        deletedSideChats: ReadonlyArray<{ sessionId: string }>): void;
     } = {},
   ): Promise<ReturnType<typeof sessionToCamel>> {
     const ownerScope = captureOwnerScope();
@@ -558,7 +603,8 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
               deleteTarget,
               sideChatCloseParentId: options.linkedArchive?.parentId,
             }, guardedTerminal || options.beforeWrite ? assertPatchCurrent : undefined,
-            guardedTerminal && Object.keys(metadata).length ? metadata : undefined);
+            guardedTerminal && Object.keys(metadata).length ? metadata : undefined,
+            children => options.terminalCommitted?.(sessionId, patch.status as 'archived' | 'deleted', !!options.preserveFiles, children));
             if (guardedTerminal) {
               options.delivery!();
               let writable = true;
@@ -625,7 +671,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
           await effects.closeShared(sessionId, dbClient, options.beforeWrite);
         }
         return sessionToCamel(row);
-      }, options.routeLockHeld, beforeWrite, options.idleArchiveCutoff !== undefined, options.unusedOnly, discardWorktreeChanges, options.preserveFiles, deleteTarget, Boolean(options.linkedArchive), options.delivery);
+      }, options.routeLockHeld, beforeWrite, options.idleArchiveCutoff !== undefined, options.unusedOnly, discardWorktreeChanges, options.preserveFiles, deleteTarget, Boolean(options.linkedArchive), options.delivery, options.retainedWorktree);
       options.delivery?.();
       if (pinOnly && !pinChanged) return updated;
       const linkedClosed = options.linkedArchive && await options.linkedArchive.finish() !== false;

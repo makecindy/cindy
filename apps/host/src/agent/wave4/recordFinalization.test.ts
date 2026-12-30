@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { set as registerWorktree, getForRead } from '../../../../desktop/src/main/worktree/worktreeStore.js';
-import { readRecycleRecord } from '../../../../desktop/src/main/worktree/recycleJournal.js';
+import { physicalWorktreeKey, withRetainedWorktreeLock, withWorktreeResourceLocks } from '../../../../desktop/src/main/worktree/resourceLock.js';
+import { newRecycleRecord, readRecycleRecord, recycleJournalRoot, writeRecycleRecord } from '../../../../desktop/src/main/worktree/recycleJournal.js';
 import { bindHostedSessionProvider, getHostedSessionSignal } from '../../../../desktop/src/main/maker-host/session-provider-store.js';
 import { createSessionRuntimeCleanup } from '../../../../desktop/src/main/maker-ipc/sessionRuntimeProjection.js';
 import { bindHostSessionRuntimeHooks } from '../runtime-selection.js';
@@ -13,6 +14,7 @@ import { createRecordFinalization, type RecordFinalizationSources } from './reco
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { AsyncResource } from 'node:async_hooks';
 import test, { type TestContext } from 'node:test';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { configureAppDataDir } from '../../../../desktop/src/main/userDataPath.js';
@@ -123,11 +125,35 @@ async function fixture(context: TestContext) {
     const db = new DatabaseSync(file, { readOnly: true });
     try { return read(db); } finally { db.close(); }
   }
-  return { root, ownerId, hub, ports, profile, accountDirectory, raw, client, state, events, effects, attach, replies, cold, controller, release: gate.release,
+  return { root, ownerId, hub, ports, profile, accountDirectory, raw, client, state, events, effects, capture, attach, replies, cold, controller, release: gate.release,
     hold() { state.held = true; state.generation++; },
     switchOwner: () => configureHostOwner({ userDataDir: profile, ownerId: 'other' }),
     reinstall: () => setCurrentDbClient(client, ownerId) };
 }
+
+test('a throwing terminal commit callback is logged and does not fail archive or skip delivery', async t => {
+  const f = await fixture(t);
+  const binding = f.capture(key, {
+    document: {}, origin: 'document', signal: f.controller.signal, sharedTask: false,
+    registerReplyCheck() {}, assertAuthorized() {},
+  });
+  let calls = 0;
+  const options = {
+    routeLockHeld: false,
+    beforeWrite() {},
+    terminalCommitted() { calls += 1; throw new Error('terminal callback exploded'); },
+  };
+  await binding.records.patch('s', { status: 'archived', title: 'renamed' }, options);
+  assert.equal(calls, 1);
+  assert.deepEqual({ ...f.cold(db => db.prepare("SELECT status,title FROM sessions WHERE id='s'").get()) },
+    { status: 'archived', title: 'renamed' });
+  assert.deepEqual(f.effects.filter(kind => kind === 'status' || kind === 'finish'), ['status', 'finish']);
+  f.effects.length = 0;
+  await binding.records.patch('plain', { status: 'archived' }, options);
+  assert.equal(calls, 2);
+  assert.equal(f.cold(db => db.prepare("SELECT status FROM sessions WHERE id='plain'").get()?.status), 'archived');
+  assert.deepEqual(f.effects.filter(kind => kind === 'status' || kind === 'finish'), ['status', 'finish']);
+});
 
 test('a rejected terminal write rolls back the title and leaves the original creation and worktree alone', async t => {
   const f = await fixture(t);
@@ -180,6 +206,39 @@ test('a committed linked archive survives hold and two fresh windows settle it o
   assert.deepEqual({ ...state() }, { status: 'archived', side_chat_close_pending: 0, orca_role: null });
   assert.deepEqual(f.effects, ['linked']);
   assert.equal(f.cold(db => db.prepare("SELECT count(*) AS n FROM transitions WHERE id='plain'").get()?.n), 1);
+});
+
+test('a linked archive retried after post-commit cleanup failure notifies only once', async t => {
+  const f = await fixture(t);
+  f.raw.exec("UPDATE sessions SET source='side-chat',side_chat_promoted=1,parent_session_id='s',orca_role='lead' WHERE id='plain'");
+  const attempts: string[] = [];
+  let failCleanup = true;
+  f.ports.linkedCleanup = () => async () => {
+    attempts.push('cleanup');
+    if (failCleanup) {
+      failCleanup = false;
+      throw new Error('linked cleanup failed');
+    }
+  };
+  const binding = f.capture(key, {
+    document: {}, origin: 'document', signal: f.controller.signal, sharedTask: false,
+    registerReplyCheck() {}, assertAuthorized() {},
+  });
+  let committed = 0;
+  const options = {
+    routeLockHeld: false,
+    beforeWrite() {},
+    terminalCommitted() { committed += 1; },
+  };
+  const archive = { status: 'archived' as const, archiveSideChatParentId: 's' };
+  const row = () => f.cold(db => ({ ...db.prepare("SELECT status,side_chat_close_pending,orca_role FROM sessions WHERE id='plain'").get() }));
+  await assert.rejects(binding.records.patch('plain', archive, options), /linked cleanup failed/);
+  assert.equal(committed, 1);
+  assert.deepEqual(row(), { status: 'archived', side_chat_close_pending: 1, orca_role: 'lead' });
+  await binding.records.patch('plain', archive, options);
+  assert.equal(committed, 1);
+  assert.deepEqual(row(), { status: 'archived', side_chat_close_pending: 0, orca_role: null });
+  assert.deepEqual(attempts, ['cleanup', 'cleanup']);
 });
 
 test('a hold before admission leaves the session unchanged and loss after commit refuses delivery', async t => {
@@ -316,10 +375,10 @@ test('committed task finalization reconciles shared access, checkouts, tool resu
     fs.writeFileSync(path.join(f.root, 'base.txt'), 'original');
     git('add', 'base.txt');
     git('commit', '-m', 'fixture');
-    async function checkout(id: string) {
-      const directory = path.join(f.root, '.cindy-worktrees', id);
-      git('worktree', 'add', '-b', 'cindy/' + id, directory, 'main');
-      await registerWorktree(id, { sessionId: id, generation: 'first-' + id, name: id, baseRepo: f.root, path: directory,
+    async function checkout(id: string, baseRepo = f.root, parent = path.join(baseRepo, '.cindy-worktrees')) {
+      const directory = path.join(parent, id);
+      git('-C', baseRepo, 'worktree', 'add', '-b', 'cindy/' + id, directory, 'main');
+      await registerWorktree(id, { sessionId: id, generation: 'first-' + id, name: id, baseRepo, path: directory,
         sourceBranch: 'main', branch: 'cindy/' + id, createdAt: new Date().toISOString(), ownerStamp: { dataOwnerId: f.ownerId } },
       undefined, { syncDb: false });
       f.raw.prepare('UPDATE sessions SET worktree_path=? WHERE id=?').run(directory, id);
@@ -365,5 +424,374 @@ test('committed task finalization reconciles shared access, checkouts, tool resu
     assert.equal(f.events.filter(e => e.sessionId === 'child' && e.status === 'deleted').length, 1);
     assert.equal(f.cold(db => db.prepare("SELECT terminal FROM shared_task_events WHERE shared_task_id='share' AND kind='local-close'").get()?.terminal), 1);
     assert.ok(closed.includes('share'));
+
+    const createTask = (id: string) => f.raw.prepare("INSERT INTO sessions(id,title,status,source,created_at,updated_at) VALUES(?,?,'active','desktop',1,1)").run(id, id);
+    const createLinkedSide = (id: string, parentId: string) => f.raw.prepare("INSERT INTO sessions(id,title,status,source,created_at,updated_at,parent_session_id,side_chat_promoted) VALUES(?,?,'active','side-chat',1,1,?,1)").run(id, id, parentId);
+    const status = (id: string) => f.raw.prepare('SELECT status FROM sessions WHERE id=?').pluck().get(id);
+    for (const issue of ['EBUSY', 'truncated']) await t.test('offline checkout rejects journal failure: ' + issue, async child => {
+      const id = 'journal-' + issue;
+      createTask(id);
+      const parent = path.join(f.root, id + '-parent');
+      const directory = await checkout(id, f.root, parent);
+      const meta = getForRead(id);
+      assert.ok(meta);
+      const record = await newRecycleRecord(meta);
+      await writeRecycleRecord(record);
+      assert.equal((await readRecycleRecord(directory))?.phase, 'pending');
+      const file = path.join(recycleJournalRoot(), record.id + '.json');
+      const read = fs.promises.readFile;
+      fs.writeFileSync(path.join(directory, 'draft.txt'), 'journal draft');
+      fs.renameSync(parent, parent + '-offline');
+      try {
+        let failures = 0;
+        const original = fs.readFileSync(file);
+        if (issue === 'truncated') fs.truncateSync(file, 8);
+        const fault = issue === 'truncated' ? null : child.mock.method(fs.promises, 'readFile', async (target: unknown, ...options: unknown[]) => {
+          if (target === file) {
+            failures++;
+            throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+          }
+          return Reflect.apply(read, fs.promises, [target, ...options]);
+        });
+        try {
+          for (const next of ['archived', 'deleted'] as const) {
+            await assert.rejects(patch()(id, { status: next }), /Worktree recycle journal unavailable/);
+            assert.equal(status(id), 'active');
+          }
+          if (fault) assert.ok(failures >= 2);
+        } finally {
+          fault?.mock.restore();
+          if (issue === 'truncated') fs.writeFileSync(file, original);
+        }
+        for (const next of ['archived', 'deleted'] as const) {
+          await patch()(id, { status: next });
+          assert.equal(status(id), next);
+          assert.equal(getForRead(id)?.generation, record.generation);
+          const stored = await readRecycleRecord(directory);
+          assert.equal(stored?.retryPolicy?.state, 'kept');
+          assert.equal(stored?.reason, 'user-kept');
+        }
+      } finally { fs.renameSync(parent + '-offline', parent); }
+      assert.equal(fs.readFileSync(path.join(directory, 'base.txt'), 'utf8'), 'original');
+      assert.equal(fs.readFileSync(path.join(directory, 'draft.txt'), 'utf8'), 'journal draft');
+    });
+    await t.test('deleting after reconnect protects the uncommitted draft', async () => {
+      createTask('reconnect');
+      const directory = await checkout('reconnect');
+      const parent = path.dirname(directory);
+      const draft = path.join(directory, 'draft.txt');
+      fs.writeFileSync(draft, 'uncommitted');
+      fs.renameSync(parent, parent + '-offline');
+      try {
+        await patch()('reconnect', { status: 'archived' });
+        assert.equal(status('reconnect'), 'archived');
+        assert.equal(getForRead('reconnect')?.generation, 'first-reconnect');
+      } finally { fs.renameSync(parent + '-offline', parent); }
+      assert.equal(git('-C', directory, 'branch', '--show-current').toString().trim(), 'cindy/reconnect');
+      assert.equal(fs.readFileSync(draft, 'utf8'), 'uncommitted');
+      await patch()('reconnect', { status: 'deleted' });
+      assert.equal(status('reconnect'), 'deleted');
+      const record = await readRecycleRecord(directory);
+      if (record?.phase === 'removed') {
+        assert.ok(record.snapshot);
+        assert.equal(git('show', record.snapshot.commit + ':draft.txt').toString(), 'uncommitted');
+      } else assert.equal(fs.readFileSync(draft, 'utf8'), 'uncommitted');
+    });
+    await t.test('a missing base leaves the separate checkout and its registration intact', async () => {
+      createTask('external');
+      const base = path.join(f.root, 'separate');
+      git('clone', '--local', f.root, base);
+      const directory = await checkout('external', base, path.join(f.root, '.cindy-worktrees'));
+      const draft = path.join(directory, 'draft.txt');
+      fs.writeFileSync(draft, 'external draft');
+      fs.renameSync(base, base + '-offline');
+      try {
+        for (const next of ['archived', 'deleted'] as const) {
+          await patch()('external', { status: next });
+          assert.equal(status('external'), next);
+          assert.equal(getForRead('external')?.generation, 'first-external');
+          assert.equal(fs.readFileSync(draft, 'utf8'), 'external draft');
+        }
+      } finally { fs.renameSync(base + '-offline', base); }
+    });
+    await t.test('a missing parent does not block concurrent cleanup in the same repository', async () => {
+      createTask('offline');
+      createTask('online');
+      const parent = path.join(f.root, 'detached');
+      const offline = await checkout('offline', f.root, parent);
+      const online = await checkout('online');
+      fs.renameSync(parent, parent + '-offline');
+      try {
+        await Promise.all(['offline', 'online'].map(id => patch()(id, { status: 'archived' })));
+        assert.equal(status('offline'), 'archived');
+        assert.equal(status('online'), 'archived');
+        assert.equal(getForRead('offline')?.path, offline);
+        assert.equal(getForRead('online'), null);
+        assert.equal(fs.existsSync(online), false);
+        assert.equal((await readRecycleRecord(online))?.phase, 'removed');
+      } finally { fs.renameSync(parent + '-offline', parent); }
+      await patch()('offline', { status: 'active' });
+      assert.equal(status('offline'), 'active');
+      assert.equal(fs.readFileSync(path.join(offline, 'base.txt'), 'utf8'), 'original');
+    });
+    await t.test('an inaccessible checkout keeps the original branch and changes through reactivation', async child => {
+      createTask('denied');
+      const directory = await checkout('denied');
+      const draft = path.join(directory, 'base.txt');
+      fs.writeFileSync(draft, 'edited while offline');
+      const realpath = fs.realpathSync.native;
+      const fault = child.mock.method(fs.realpathSync, 'native', (file: fs.PathLike, ...options: unknown[]) => {
+        if (file === directory) throw Object.assign(new Error('access denied'), { code: 'EPERM' });
+        return Reflect.apply(realpath, fs.realpathSync, [file, ...options]);
+      });
+      try {
+        await patch()('denied', { status: 'archived' });
+        assert.equal(status('denied'), 'archived');
+      } finally { fault.mock.restore(); }
+      assert.equal(await readRecycleRecord(directory), null);
+      await patch()('denied', { status: 'active' });
+      assert.equal(status('denied'), 'active');
+      assert.equal(getForRead('denied')?.path, directory);
+      assert.equal(git('-C', directory, 'branch', '--show-current').toString().trim(), 'cindy/denied');
+      assert.equal(fs.readFileSync(draft, 'utf8'), 'edited while offline');
+    });
+    await t.test('linked follow-ups keep their own unreachable checkout on EACCES and EPERM', async child => {
+      const originalCloseRuntime = sources.closeRuntime;
+      const originalOrca = sources.orca;
+      const linkedCleanup: string[] = [];
+      sources.closeRuntime = async id => { linkedCleanup.push('runtime:' + id); };
+      sources.orca = { endTeam: async (id, check) => { await check?.(); linkedCleanup.push('team:' + id); return { ok: true }; } };
+      try {
+        createTask('linked-parent');
+        const parentDirectory = await checkout('linked-parent');
+        fs.writeFileSync(path.join(parentDirectory, 'parent-draft.txt'), 'parent draft');
+        for (const [id, code] of [['linked-eacces', 'EACCES'], ['linked-eperm', 'EPERM']] as const) {
+          createLinkedSide(id, 'linked-parent');
+          const directory = await checkout(id);
+          fs.writeFileSync(path.join(directory, 'draft.txt'), 'side draft');
+          const realpath = fs.realpathSync.native;
+          const asyncRealpath = fs.promises.realpath;
+          const deny = (file: fs.PathLike): void => {
+            if (String(file) === directory) throw Object.assign(new Error('access denied'), { code, syscall: 'realpath' });
+          };
+          const syncFault = child.mock.method(fs.realpathSync, 'native', (file: fs.PathLike, ...options: unknown[]) => {
+            deny(file);
+            return Reflect.apply(realpath, fs.realpathSync, [file, ...options]);
+          });
+          const asyncFault = child.mock.method(fs.promises, 'realpath', async (file: fs.PathLike, ...options: unknown[]) => {
+            deny(file);
+            return Reflect.apply(asyncRealpath, fs.promises, [file, ...options]);
+          });
+          try {
+            await patch()(id, { status: 'archived', archiveSideChatParentId: 'linked-parent' });
+          } finally {
+            asyncFault.mock.restore();
+            syncFault.mock.restore();
+          }
+          assert.equal(status(id), 'archived');
+          assert.equal(status('linked-parent'), 'active');
+          const sideRow = f.cold(db => ({ ...db.prepare('SELECT side_chat_close_pending,orca_role FROM sessions WHERE id=?').get(id) }));
+          assert.deepEqual(sideRow, { side_chat_close_pending: 0, orca_role: null });
+          assert.equal(getForRead(id)?.path, directory);
+          assert.equal(fs.readFileSync(path.join(directory, 'draft.txt'), 'utf8'), 'side draft');
+          assert.equal(getForRead('linked-parent')?.path, parentDirectory);
+          assert.equal(fs.readFileSync(path.join(parentDirectory, 'parent-draft.txt'), 'utf8'), 'parent draft');
+        }
+        assert.deepEqual(linkedCleanup, [
+          'runtime:linked-eacces', 'team:linked-eacces',
+          'runtime:linked-eperm', 'team:linked-eperm',
+        ]);
+      } finally {
+        sources.closeRuntime = originalCloseRuntime;
+        sources.orca = originalOrca;
+      }
+    });
+    await t.test('an accessible linked follow-up keeps normal cleanup when its parent checkout is unreachable', async () => {
+      const originalCloseRuntime = sources.closeRuntime;
+      const originalOrca = sources.orca;
+      const linkedCleanup: string[] = [];
+      sources.closeRuntime = async id => { linkedCleanup.push(id); };
+      sources.orca = { endTeam: async (id, check) => { await check?.(); linkedCleanup.push(id); return { ok: true }; } };
+      try {
+        createTask('unreachable-parent');
+        const parentDirectory = await checkout('unreachable-parent');
+        const parentOffline = parentDirectory + '-offline';
+        fs.writeFileSync(path.join(parentDirectory, 'parent-draft.txt'), 'parent draft');
+        createLinkedSide('reachable-side', 'unreachable-parent');
+        const sideDirectory = await checkout('reachable-side');
+        fs.renameSync(parentDirectory, parentOffline);
+        try {
+          await patch()('reachable-side', { status: 'archived', archiveSideChatParentId: 'unreachable-parent' });
+        } finally {
+          fs.renameSync(parentOffline, parentDirectory);
+        }
+        assert.equal(status('reachable-side'), 'archived');
+        assert.equal(status('unreachable-parent'), 'active');
+        assert.equal(getForRead('reachable-side'), null);
+        assert.equal(fs.existsSync(sideDirectory), false);
+        assert.deepEqual(linkedCleanup, ['reachable-side', 'reachable-side']);
+        assert.equal(getForRead('unreachable-parent')?.path, parentDirectory);
+        assert.equal(fs.readFileSync(path.join(parentDirectory, 'parent-draft.txt'), 'utf8'), 'parent draft');
+      } finally {
+        sources.closeRuntime = originalCloseRuntime;
+        sources.orca = originalOrca;
+      }
+    });
+    await t.test('a linked close rejects a retained follow-up registration replaced before its lock', async child => {
+      createTask('stale-parent');
+      await checkout('stale-parent');
+      for (const mode of ['generation', 'path'] as const) {
+        const id = 'stale-side-' + mode;
+        createLinkedSide(id, 'stale-parent');
+        const directory = await checkout(id);
+        const original = getForRead(id);
+        assert.ok(original);
+        const replacementPath = mode === 'path' ? directory + '-replacement' : directory;
+        const realpath = fs.realpathSync.native;
+        const asyncRealpath = fs.promises.realpath;
+        let lockAttempted = 0;
+        const deny = (file: fs.PathLike): void => {
+          if (String(file) === directory) throw Object.assign(new Error('access denied'), { code: 'EACCES', syscall: 'realpath' });
+        };
+        const syncFault = child.mock.method(fs.realpathSync, 'native', (file: fs.PathLike, ...options: unknown[]) => {
+          deny(file);
+          return Reflect.apply(realpath, fs.realpathSync, [file, ...options]);
+        });
+        const asyncFault = child.mock.method(fs.promises, 'realpath', async (file: fs.PathLike, ...options: unknown[]) => {
+          if (String(file) === directory) lockAttempted++;
+          deny(file);
+          return Reflect.apply(asyncRealpath, fs.promises, [file, ...options]);
+        });
+        try {
+          const runner = new AsyncResource('linked-close-lock-test');
+          let outcome: Promise<unknown> | undefined;
+          await withRetainedWorktreeLock(directory, async () => {
+            lockAttempted = 0;
+            const pending = runner.runInAsyncScope(() => patch()(id, { status: 'archived', archiveSideChatParentId: 'stale-parent' }));
+            outcome = pending.then(() => null, (error: unknown) => error);
+            const deadline = Date.now() + 5_000;
+            // real-wait: waiting for the archive flow to reach its worktree lock so the registration can be replaced before the lock is taken
+            while (lockAttempted === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+            assert.ok(lockAttempted > 0, 'linked close did not reach its worktree lock');
+            await registerWorktree(id, {
+              ...original,
+              generation: mode === 'generation' ? original.generation + '-replacement' : original.generation,
+              path: replacementPath,
+            }, undefined, { syncDb: false });
+            if (mode === 'path') f.raw.prepare('UPDATE sessions SET worktree_path=? WHERE id=?').run(replacementPath, id);
+          });
+          assert.match(String(await outcome), /Worktree registration changed/);
+        } finally {
+          asyncFault.mock.restore();
+          syncFault.mock.restore();
+        }
+        assert.equal(status(id), 'active');
+        assert.deepEqual(getForRead(id), {
+          ...original,
+          generation: mode === 'generation' ? original.generation + '-replacement' : original.generation,
+          path: replacementPath,
+        });
+      }
+    });
+    await t.test('legacy keep-sentinel records allow archive and delete while explicit active policies stay blocked', async () => {
+      createTask('legacy-keep');
+      const keepDirectory = await checkout('legacy-keep');
+      const keepAway = keepDirectory + '-away';
+      fs.writeFileSync(path.join(keepDirectory, 'draft.txt'), 'keep draft');
+      const keepMeta = getForRead('legacy-keep');
+      assert.ok(keepMeta);
+      const keepRecord = await newRecycleRecord(keepMeta);
+      const legacy = { ...keepRecord, reason: 'keep-sentinel' };
+      delete legacy.retryPolicy;
+      await writeRecycleRecord(legacy);
+      fs.renameSync(keepDirectory, keepAway);
+      try {
+        for (const next of ['archived', 'deleted'] as const) {
+          await patch()('legacy-keep', { status: next });
+          assert.equal(status('legacy-keep'), next);
+          const record = await readRecycleRecord(keepDirectory);
+          assert.equal(record?.reason, 'keep-sentinel');
+          assert.equal(record?.retryPolicy, undefined);
+          assert.equal(record?.phase, 'pending');
+          assert.equal(getForRead('legacy-keep')?.path, keepDirectory);
+          assert.equal(fs.readFileSync(path.join(keepAway, 'draft.txt'), 'utf8'), 'keep draft');
+        }
+      } finally {
+        fs.renameSync(keepAway, keepDirectory);
+      }
+      for (const state of ['waiting', 'retrying', 'paused'] as const) {
+        const id = 'legacy-' + state;
+        createTask(id);
+        const directory = await checkout(id);
+        const away = directory + '-away';
+        fs.writeFileSync(path.join(directory, 'draft.txt'), 'draft ' + state);
+        const meta = getForRead(id);
+        assert.ok(meta);
+        const record = await newRecycleRecord(meta);
+        const policy = { state, failures: 0, failedWorkMs: 0 };
+        await writeRecycleRecord({ ...record, reason: 'keep-sentinel', retryPolicy: policy });
+        fs.renameSync(directory, away);
+        try {
+          for (const next of ['archived', 'deleted'] as const) {
+            await patch()(id, { status: next });
+            assert.equal(status(id), next);
+            assert.equal(getForRead(id)?.path, directory);
+            const stored = await readRecycleRecord(directory);
+            assert.deepEqual(stored?.retryPolicy, { state: 'kept', failures: 0, failedWorkMs: 0 });
+            assert.equal(stored?.reason, 'user-kept');
+            assert.equal(stored?.attempts, 0);
+            assert.equal(stored?.nextAttemptAt, 0);
+            assert.equal(stored?.discardRecovery, undefined);
+            assert.equal(stored?.discardUnmerged, undefined);
+            assert.equal(fs.readFileSync(path.join(away, 'draft.txt'), 'utf8'), 'draft ' + state);
+          }
+        } finally {
+          fs.renameSync(away, directory);
+        }
+      }
+      for (const phase of ['removing', 'restoring'] as const) {
+        const id = 'legacy-phase-' + phase;
+        createTask(id);
+        const directory = await checkout(id);
+        const away = directory + '-away';
+        const meta = getForRead(id);
+        assert.ok(meta);
+        const record = await newRecycleRecord(meta);
+        await writeRecycleRecord({ ...record, phase });
+        fs.renameSync(directory, away);
+        try {
+          for (const next of ['archived', 'deleted'] as const) {
+            await assert.rejects(patch()(id, { status: next }), /Worktree registration changed/);
+            assert.equal(status(id), 'active');
+            assert.equal(getForRead(id)?.path, directory);
+          }
+        } finally {
+          fs.renameSync(away, directory);
+        }
+      }
+    });
+    if (process.platform === 'win32') await t.test('a disconnected drive leaves its registration untouched', async () => {
+      const root = Array.from('ZYXWVUTSRQPONMLKJIHGFEDCBA', letter => letter + ':/').find(value => !fs.existsSync(value));
+      assert.ok(root);
+      createTask('unmounted');
+      const baseRepo = path.join(root, path.basename(f.root));
+      const directory = path.join(baseRepo, '.cindy-worktrees', 'unmounted');
+      await assert.rejects(physicalWorktreeKey(directory), { code: 'ENOENT' });
+      await withRetainedWorktreeLock(directory, async () => {
+        await withWorktreeResourceLocks([], async held => assert.equal(held(directory.toLowerCase()), true));
+        await withRetainedWorktreeLock(directory.toLowerCase(), async () => {
+          await withWorktreeResourceLocks([], async held => assert.equal(held(directory.toLowerCase()), true));
+        });
+      });
+      await registerWorktree('unmounted', { sessionId: 'unmounted', generation: 'first-unmounted', name: 'unmounted',
+        baseRepo, path: directory, sourceBranch: 'main', branch: 'cindy/unmounted', createdAt: new Date().toISOString(),
+        ownerStamp: { dataOwnerId: f.ownerId } }, undefined, { syncDb: false });
+      f.raw.prepare('UPDATE sessions SET worktree_path=? WHERE id=?').run(directory, 'unmounted');
+      for (const next of ['archived', 'deleted'] as const) {
+        await patch()('unmounted', { status: next });
+        assert.equal(status('unmounted'), next);
+        assert.equal(getForRead('unmounted')?.path, directory);
+      }
+    });
   } finally { await shared.stop(); }
 });

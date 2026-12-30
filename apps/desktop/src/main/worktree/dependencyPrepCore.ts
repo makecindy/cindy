@@ -261,6 +261,21 @@ export async function removeWorktreeDependencyPrep(worktreePath: string): Promis
   await done;
 }
 
+export function cancelWorktreeDependencyPrep(
+  worktreePath: string,
+  expected: { ownerId: string; generation: string },
+): Promise<void> | undefined {
+  const key = pathKey(worktreePath);
+  const record = key ? records.get(key) : undefined;
+  if (!key || !record || !expected.ownerId || !expected.generation ||
+      record.ownerId !== expected.ownerId || record.generation !== expected.generation ||
+      records.get(key) !== record) return;
+  forget(record);
+  const done = record.run?.done;
+  record.removed.abort();
+  return done;
+}
+
 function recordForSession(sessionId: string): PrepRecord | null {
   if (isAppSessionBoundaryPending()) return null;
   const meta = store.getForRead(sessionId);

@@ -430,7 +430,7 @@ export async function listRecycleRecordsWithHistory(): Promise<WorktreeRecycleRe
   return records;
 }
 
-export async function listRecycleRecords(): Promise<WorktreeRecycleRecord[]> {
+export async function listRecycleRecords(mode: 'best-effort' | 'strict' = 'best-effort'): Promise<WorktreeRecycleRecord[]> {
   let names: string[];
   try {
     names = await fs.readdir(recycleJournalRoot());
@@ -443,6 +443,7 @@ export async function listRecycleRecords(): Promise<WorktreeRecycleRecord[]> {
     try {
       records.push(parseRecord(await fs.readFile(path.join(recycleJournalRoot(), name), 'utf8'), name.slice(0, -5)));
     } catch {
+      if (mode === 'strict') throw new Error('Incomplete worktree recycle journal');
       log.warn('invalid worktree recycle request preserved', { resourceId: name.slice(0, -5) });
     }
   }

@@ -6,9 +6,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { WorktreeDependencyStatus } from '../../../shared/worktreeDependencies';
 import { dependencyInstallEnvironment, runDependencyInstall } from '../dependencyInstallCore';
 import {
-  _resetWorktreeDependencyPrepForTests, controlWorktreeDependencies, readWorktreeDependencyStatus,
-  removeWorktreeDependencyPrep, scheduleWorktreeDependencyPrep,
+  _resetWorktreeDependencyPrepForTests, cancelWorktreeDependencyPrep, controlWorktreeDependencies,
+  readWorktreeDependencyStatus, removeWorktreeDependencyPrep, scheduleWorktreeDependencyPrep,
 } from '../dependencyPrepCore';
+import { withWorktreeResourceLock } from '../resourceLock';
 import type { WorktreeMeta } from '../types';
 
 const host = vi.hoisted(() => ({
@@ -208,6 +209,72 @@ it('stops the install when canceled or when the worktree is removed', async () =
   await removeWorktreeDependencyPrep(meta.path);
   expect(host.leases.size).toBe(0);
   expect(await readWorktreeDependencyStatus('first')).toEqual({ state: 'none' });
+}, 30_000);
+
+it('cancels only the registered generation without waiting for done while the worktree lock is held', async () => {
+  const meta = await createWorktree('first');
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  scheduleWorktreeDependencyPrep(meta, async () => {
+    entered.resolve();
+    await gate.promise;
+  });
+  await entered.promise;
+  expect(await readWorktreeDependencyStatus('first')).toMatchObject({ state: 'checking' });
+
+  expect(cancelWorktreeDependencyPrep(meta.path, { ownerId: 'owner-b', generation: meta.generation! })).toBeUndefined();
+  expect(cancelWorktreeDependencyPrep(meta.path, { ownerId: 'owner-a', generation: 'other' })).toBeUndefined();
+  expect(cancelWorktreeDependencyPrep(meta.path, { ownerId: 'owner-a', generation: '' })).toBeUndefined();
+  expect(await readWorktreeDependencyStatus('first')).toMatchObject({ state: 'checking' });
+
+  const locked = await withWorktreeResourceLock(meta.path, async () => ({
+    done: cancelWorktreeDependencyPrep(meta.path, { ownerId: 'owner-a', generation: meta.generation! }),
+  }));
+  expect(locked.done).toBeInstanceOf(Promise);
+  expect(await readWorktreeDependencyStatus('first')).toEqual({ state: 'none' });
+  gate.resolve();
+  await locked.done;
+  expect(host.leases.size).toBe(0);
+  await _resetWorktreeDependencyPrepForTests();
+}, 30_000);
+
+it('releases an install slot and leaves a new generation on the same path unaffected by the old cancel', async () => {
+  const first = await createWorktree('first', { 'mode.txt': 'hang' });
+  const second = await createWorktree('second', { 'mode.txt': 'hang' });
+  const third = await createWorktree('third');
+  scheduleWorktreeDependencyPrep(first, ready);
+  await approve('first');
+  await vi.waitFor(async () => expect(await runs(first)).toHaveLength(1), { timeout: 15_000 });
+  expect(host.leases.size).toBe(1);
+  scheduleWorktreeDependencyPrep(second, ready);
+  await vi.waitFor(async () => expect(await runs(second)).toHaveLength(1), { timeout: 15_000 });
+  expect(await readWorktreeDependencyStatus('second')).toMatchObject({ state: 'running' });
+  expect(host.leases.size).toBe(2);
+  scheduleWorktreeDependencyPrep(third, ready);
+  expect(await waitFor('third', 'queued')).toMatchObject({ state: 'queued' });
+  expect(await runs(third)).toEqual([]);
+
+  expect(cancelWorktreeDependencyPrep(first.path, { ownerId: 'owner-a', generation: 'stale' })).toBeUndefined();
+  const stopped = cancelWorktreeDependencyPrep(first.path, { ownerId: 'owner-a', generation: first.generation! });
+  expect(stopped).toBeInstanceOf(Promise);
+  await stopped;
+  await waitFor('third', 'done');
+  expect(await runs(third)).toEqual(['ci']);
+
+  const next = { ...first, generation: 'generation-first-next' };
+  await fs.rm(path.join(next.path, 'node_modules'), { recursive: true, force: true });
+  await fs.writeFile(path.join(next.path, 'mode.txt'), 'ok');
+  host.metas.set('first', next);
+  scheduleWorktreeDependencyPrep(next, ready);
+  await waitFor('first', 'done');
+  expect(await runs(next)).toHaveLength(2);
+  expect(await readWorktreeDependencyStatus('first')).toMatchObject({ state: 'done' });
+
+  const secondDone = cancelWorktreeDependencyPrep(second.path, { ownerId: 'owner-a', generation: second.generation! });
+  expect(secondDone).toBeInstanceOf(Promise);
+  await secondDone;
+  expect(await readWorktreeDependencyStatus('second')).toEqual({ state: 'none' });
+  expect(host.leases.size).toBe(0);
 }, 30_000);
 
 it('steps aside when dependencies appear while waiting for an answer', async () => {

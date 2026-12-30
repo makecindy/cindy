@@ -35,7 +35,44 @@ export async function withWorktreeResourceLock<T>(
   signal?: AbortSignal,
   assertWriteAllowed?: () => void,
 ): Promise<T> {
-  const key = await physicalWorktreeKey(value);
+  return withResourceKeyLock(await physicalWorktreeKey(value), task, signal, assertWriteAllowed);
+}
+
+export async function resolveRetainedWorktreeKey(value: string): Promise<string> {
+  return physicalWorktreeKey(value).catch((error: NodeJS.ErrnoException) => {
+    if (error.syscall !== 'realpath' || !['ENOENT', 'EACCES', 'EPERM'].includes(error.code ?? '')) throw error;
+    const absolute = path.resolve(value);
+    return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+  });
+}
+
+export async function withRetainedWorktreeLocks<T>(
+  retainedValues: readonly string[],
+  task: () => Promise<T>,
+  normalValues: readonly string[] = [],
+): Promise<T> {
+  const retainedEntries = await Promise.all(retainedValues.map(async (value) => ({
+    value,
+    key: await resolveRetainedWorktreeKey(value),
+  })));
+  const normalKeys = await Promise.all(normalValues.map(physicalWorktreeKey));
+  const keys = [...new Set([...retainedEntries.map((entry) => entry.key), ...normalKeys])].sort();
+  const acquire = (index: number): Promise<T> => keys[index]
+    ? withResourceKeyLock(keys[index], () => acquire(index + 1))
+    : (async () => {
+      for (const { value, key } of retainedEntries) {
+        if (await resolveRetainedWorktreeKey(value) !== key) throw new Error('Worktree resource changed');
+      }
+      return task();
+    })();
+  return acquire(0);
+}
+
+export async function withRetainedWorktreeLock<T>(value: string, task: () => Promise<T>): Promise<T> {
+  return withRetainedWorktreeLocks([value], task);
+}
+
+async function withResourceKeyLock<T>(key: string, task: () => Promise<T>, signal?: AbortSignal, assertWriteAllowed?: () => void): Promise<T> {
   signal?.throwIfAborted();
   assertWriteAllowed?.();
   const inherited = heldResources.getStore();
