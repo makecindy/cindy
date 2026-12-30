@@ -41,7 +41,11 @@
     "HOST_OFFLINE": "Não foi possível ligar ao serviço em segundo plano do Cindy. Inicia o serviço neste computador e abre o Cindy.",
     "HOST_BUSY": "O serviço em segundo plano do Cindy está a iniciar ou ocupado. Tenta novamente dentro de instantes. Se continuar sem responder, envia o código abaixo ao suporte.",
     "HANDOVER_PENDING": "A transferência do perfil ficou incompleta. Inicia a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não voltes à versão anterior nem apagues ficheiros manualmente.",
-    "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automatizações, por isso o Cindy não mudou para o serviço em segundo plano. As tuas rotinas e dados continuam intactos. Abre o Cindy de novo para tentar outra vez. Se a mensagem voltar a aparecer, envia ao suporte os nomes dos Amigos indicados abaixo."
+    "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automatizações, por isso o Cindy não mudou para o serviço em segundo plano. As tuas rotinas e dados continuam intactos. Abre o Cindy de novo para tentar outra vez. Se a mensagem voltar a aparecer, envia ao suporte os nomes dos Amigos indicados abaixo.",
+    "WINDOW_DATA_COPY_FAILED": "Não foi possível copiar os dados anteriores da janela (sessões do navegador integrado, definições da interface, rascunhos e posições de janela). Os ficheiros originais continuam intactos. Podes tentar novamente ou abrir a Cindy sem os copiar.",
+    "WINDOW_DATA_COPY_RETRY": "Tentar novamente",
+    "WINDOW_DATA_COPY_SKIP": "Continuar sem copiar",
+    "WINDOW_DATA_COPY_CANCEL": "Sair"
   },
   "antigravityVerification": {
     "title": "Valide a sua Conta Google",
