@@ -286,6 +286,10 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 插件引擎上报的 `windows` 超过 24 条时，本机只保留前 24 条并标记 `windowsTruncated: true`，仅供本机显示，不用于选择、限制或停用账号。旧版本会忽略这个标记并按残缺的列表调度，因此 `maker:get-plugin-engine-usage` 与 `maker:subscription-accounts` 的跨设备响应、供应商分享额度和本机保存的用量快照都不带这些窗口，只保留余额。控制端除余额外看到的结果与旧版整份拒绝时一致。Desktop 与 Node Host 共用同一处响应投影，不新增通道、字段协商或往返。
 
+## 供应商组转分享的匿名额度
+
+`provider-share:insights:v1` 的请求可在 `includeUsage: false` 时携带 `reshareKey`，沿用任务转分享授权的 32 位小写十六进制标识。组所在电脑按当前受邀者查验授权，上游按连接身份再次验证转分享许可和额度查看权限，只读取本机执行账号，禁止递归查询其他组。组所在电脑只转发匿名额度，不跨受邀者复用转分享结果。旧端拒绝扩展请求时保留其他来源的额度，标记结果不完整，不回退到普通受邀者查询。普通查询和响应格式保持不变。
+
 ## 跨账号供应商分享插件配额窗口的模型范围
 
 - `provider-share:insights:v1` 的 `quota.accounts[].windows[]` 追加可选 append-only 字段 `models?: string[]`（最多 200 项、每项 1–256 字符、去重清洗；缺省表示不限模型，空数组表示不匹配任何模型），供多配额池插件引擎（如 Antigravity）在跨账号分享时保留各窗口所属模型 ID。
@@ -403,10 +407,22 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - 决策列表追加 `execution_mode` 和 `capabilities`。旧宿主缺字段时控制端按纯文本模拟处理。新控制端仅在选中远端已声明支持原生决策的模型时给 `start` 追加 `executionMode: 'native'`。宿主重新核对实际路由类型，组中转只选择支持原生决策的成员。缺该字段时仍使用旧请求的题数和体积上限。
 - 原生请求最多 400 题，题目 JSON 上限继续为 65536 字符，`state` 上限为 768 KiB。控制端按现有权限读取并缩放图片，宿主只接受内嵌 PNG 或 JPEG 并重新校验。成功的原生结果可追加 `nativeUsage`，老客户端忽略此字段，既有 `usage` 仍用于主机和共享预算归因。
 
+## 远程辅助模型（`maker:remote-agent:v1` 的 `utility-text`）
+
+- 沿用 `maker:remote-agent:v1` 通道与版本，不新增 channel 或 relay frame，自建中转原样透传。
+- 执行端在 `caps` 追加可选字段 `utilityText: true`，表示支持 `{ op: 'utility-text', action: 'list' | 'start' | 'read' | 'release' }`。旧端缺位时，控制端不列出它的模型，也不发出提示词；已保存的选择按不可用处理，继续尝试下一个辅助模型。
+- `start` 携带 `providerId`、`agentKind`、`model`、`prompt`，可选 `systemPrompt`、`responseInstructions`、`maxTokens`、`timeoutMs`、`reasoningEffort`、`disableReasoning`。`prompt` 上限 200000 字符，两段指令各 32768 字符，`timeoutMs` 上限 60 秒。结果一次返回，不做流式。
+- 执行端每次都按自己当前的可见模型、停用设置与凭证重新核对，不信任控制端给出的模型。授权、成员预算、供应商组转发、作业隔离与用量归因和 `decisions` 共用同一套实现。共享访客看不到执行端内部的供应商名称；Cindy AI 不经此通道提供。
+- 失败只回传原因代码、HTTP 状态和是否额度耗尽，不回传上游原文。
+- 目前由 Desktop 提供和使用，Node Host 不声明 `utilityText`。
+
 ## Worktree 仓库声明式稀疏检出配置
 
 - 同账号 Device Link 与本机 Host IPC 新增只读通道 `worktree:list-sparse-profiles`（入参 `{ baseRepo }`，返回 `{ profiles: Array<{ id, label?, summary?, pathCount }>, defaultProfile? }`），用于读取仓库根目录 `.cindy/worktree-profiles.json`（支持内联 `profiles` 或仓内相对路径 `profiles_file` 委托，严格校验路径不出仓）声明的 cone 模式稀疏检出档位；仓库无配置文件时返回空数组。
 - `worktree:create` 请求追加可选字段 `sparseProfile?: string`（匹配 `/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/`），`WorktreeMeta` 追加可选字段 `sparseProfile?: string`。选中档位时，被控端跳过 Multibox 整仓克隆，改用 `git worktree add --no-checkout` 加工作树级 `config.worktree`（`lfs.fetchinclude`、`lfs.fetchexclude` 与 `git sparse-checkout set --cone`）完成轻量检出，不影响主仓库与其他工作树。
+- Agent 查询沿用同账号 Device Link 的 `worktree:list-sparse-profiles`。仅传 `includeDetails: true` 时，Desktop 和 Node Host 按创建规则定位基础仓库，返回的档位追加规范化目录 `sparsePaths` 和跳过 LFS smudge 的标志 `skipLfsSmudge`。旧端可只回摘要，缺少详情代表未知。原 UI 请求及本机 Host IPC 合同不变。工具 `list_worktree_sparse_profiles` 将详情映射为 `sparse_paths` 和 `skip_lfs_smudge`，跨电脑必须传目标仓库的 `repo_dir`。
+- `send_to_session` 仅在新建且 `use_worktree=true` 时接受 `sparse_profile`。远程创建先探测 `task-action-capability`，只有 `ordinaryCreateSparseProfile: 1` 才发送 `create.sparseProfile` 并将其纳入创建授权回执，否则在写入前返回 `REMOTE_UNSUPPORTED`。目标端校验 ID 和仓库配置，找不到档位返回 `WORKTREE_UNAVAILABLE`。回包 `worktreeSparseProfile` 对应工具的 `worktree_sparse_profile`，准备中表示已选定，完成时来自工作树元数据。创建后回执不匹配时按结果未知处理，禁止自动重发。
+- `create_task_worktree` 与 `send_to_session` 省略档位时，新建工作树仍完整检出。仓库的 `default_profile` 仅作推荐，不保留特殊 ID。前者已绑定工作树时返回实际 `sparse_profile`，显式选择与已有工作树不符则拒绝复用。
 - 旧被控端未注册 `worktree:list-sparse-profiles` 时，新控制端静默降级为空列表、不展示档位选择器、也不在 `worktree:create` 上附带 `sparseProfile`；旧控制端不发送 `sparseProfile` 时，新宿主照旧执行完整检出。自建中转（`@cindy/device-link-relay`）经原通道透传，无需修改中转帧格式。
 
 ## 超大群消息已读名单（关键相关人）

@@ -1,3 +1,4 @@
+import { logicalPoolShare, poolTargetByResourceId, poolTargetFor, receivedHostPeer } from '../../device-link/agentNetPoolTarget.js';
 import { remoteReadShareIdentity, remoteRunResume, type RemoteRunEndedClaim, type RemoteRunReadCheckpoint } from './readRecovery';
 import type { SharedAccessTeardown } from './proxyHandle';
 import type { RemoteEventProjection } from './eventProjection';
@@ -51,6 +52,7 @@ import type { GuardedFetch } from '../executor/webFetch';
 import { RemoteConnectionPool } from './connectionPool';
 import { createDirectStatusBatcher } from './directStatusBatch.js';
 import { clearAgentNetStandbyPlacement, readAgentNetStandbyPlacement, rememberAgentNetStandbyPlacement, type AgentNetStandbyPlacement } from './agentNetStandbyPlacement.js';
+import { readAgentNetPoolPlacement, rememberAgentNetPoolPlacement } from './agentNetPoolPlacement.js';
 import { isRetryableLinkError, isSharedTaskAuthorizationDenied, remoteAgentErrorFrom, type RemoteAgentInvoke } from './poller';
 import { remoteAgentEventMapper } from './eventMap';
 import {
@@ -252,12 +254,57 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const initialEndpoint = getClientEndpoint('deviceLinkApiBaseUrl');
     const initialRouteCloseEpoch = getRemoteLinkCloseEpoch(input.deviceId);
     const initialOwner = initialShareId ? findReceivedShareForExecution(initialShareId) : null;
-    const shareIdentity = initialOwner ? remoteReadShareIdentity(initialOwner) : undefined;
+    const projectedPoolTarget = initialOwner ? poolTargetFor(initialOwner) : undefined;
+    const originalShareHost = projectedPoolTarget?.shareHostDeviceId ?? initialOwner?.hostDeviceId;
+    const originalShareProvider = projectedPoolTarget?.shareProviderId ?? initialOwner?.providerId;
     const initialOwnerPeer = initialShareId && initialOwner?.hostDeviceId
-      ? providerShareHostPeer(initialShareId, initialOwner.hostDeviceId) : undefined;
+      ? receivedHostPeer(initialOwner) : undefined;
     const initialOwnerCloseEpoch = initialOwnerPeer ? getRemoteLinkCloseEpoch(initialOwnerPeer) : undefined;
+    const standbyPlacement = input.agentKind !== 'acp' && initialShareId && input.options.sessionId
+      ? await readAgentNetStandbyPlacement(initialShareId, input.options.sessionId) : undefined;
+    const poolPlacement = initialShareId && input.options.sessionId
+      ? readAgentNetPoolPlacement(initialShareId, input.options.sessionId) : undefined;
+    const placementMatches = !!poolPlacement && !!initialOwner
+      && poolPlacement.memberId === initialOwner.memberId
+      && poolPlacement.shareHostDeviceId === originalShareHost && poolPlacement.shareProviderId === originalShareProvider;
+    const placedTarget = placementMatches ? poolTargetByResourceId(poolPlacement!.resourceId) : undefined;
+    const placementTarget = placedTarget && placedTarget.hostDeviceId === poolPlacement!.hostDeviceId
+      && placedTarget.memberId === poolPlacement!.memberId
+      && providerShareHostPeer(placedTarget.resourceId, placedTarget.hostDeviceId) === poolPlacement!.target
+      ? placedTarget : undefined;
+    const placementIdentity = placementMatches ? poolPlacement : undefined;
+    const poolTarget = placementTarget ?? (placementIdentity ? undefined
+      : (input.options.resumeSessionId || standbyPlacement ? undefined : projectedPoolTarget));
+    const poolPeer = placementIdentity ? placementIdentity.target
+      : (poolTarget && initialOwner ? initialOwnerPeer : undefined);
+    const initialPoolCloseEpoch = poolPeer ? getRemoteLinkCloseEpoch(poolPeer) : undefined;
+    const poolIdentity = poolTarget ?? placementIdentity;
+    const shareIdentity = initialOwner ? remoteReadShareIdentity(poolIdentity && initialOwner
+      ? { ...initialOwner, hostDeviceId: poolIdentity.hostDeviceId, providerId: poolIdentity.providerId, status: 'active' }
+      : initialOwner) : undefined;
     const initialAccessEpoch = initialShareId && initialOwner?.status === 'active'
       ? providerShareAccessEpoch(initialShareId) : undefined;
+    const poolUnavailable = () => {
+      if (!poolPeer || !poolIdentity || !initialShareId || !initialOwner) return false;
+      if (poolTargetByResourceId(poolIdentity.resourceId)) return false;
+      const live = findReceivedShareForExecution(initialShareId);
+      if (!live || live.status !== 'active' || live.memberId !== initialOwner.memberId) return false;
+      const projected = poolTargetFor(live);
+      if (projected) return projected.shareHostDeviceId === originalShareHost && projected.shareProviderId === originalShareProvider;
+      return live.hostDeviceId === originalShareHost && live.providerId === originalShareProvider;
+    };
+    const poolCurrent = () => {
+      if (!poolPeer || !poolIdentity || !initialShareId || !initialOwner) return false;
+      const live = findReceivedShareForExecution(initialShareId);
+      if (!live || live.status !== 'active' || live.memberId !== initialOwner.memberId) return false;
+      const current = poolTargetByResourceId(poolIdentity.resourceId);
+      if (!current || current.hostDeviceId !== poolIdentity.hostDeviceId || current.memberId !== initialOwner.memberId
+        || current.shareHostDeviceId !== originalShareHost || current.shareProviderId !== originalShareProvider) return false;
+      if (providerShareHostPeer(current.resourceId, current.hostDeviceId) !== poolPeer) return false;
+      const projected = poolTargetFor(live);
+      if (projected) return projected.shareHostDeviceId === originalShareHost && projected.shareProviderId === originalShareProvider;
+      return live.hostDeviceId === originalShareHost && live.providerId === originalShareProvider;
+    };
     let assertOwnerLinkCurrent: (() => void) | undefined;
     let startupOwnerPeer: string | undefined;
     let inheritsProjectMemory = false;
@@ -274,8 +321,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         throw new Error('[REMOTE_AGENT_UNAVAILABLE] Project memory access changed during startup');
       }
       if (initialShareId && initialAccessEpoch !== undefined && (findReceivedShareForExecution(initialShareId)?.status !== 'active'
-        || providerShareAccessEpoch(initialShareId) !== initialAccessEpoch || activeOwnerScopeKey() !== ownerScope
-        || isAppSessionBoundaryPending())) {
+        || (poolPeer ? !poolCurrent() : providerShareAccessEpoch(initialShareId) !== initialAccessEpoch)
+        || activeOwnerScopeKey() !== ownerScope || isAppSessionBoundaryPending())) {
+        if (poolUnavailable()) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Shared pool executor is unavailable');
         throw new Error('[REMOTE_AGENT_UNAVAILABLE] shared provider permission changed during startup');
       }
     };
@@ -380,7 +428,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         log.warn('shared provider failed direct allocation release will expire', { error: String(error) });
       }
     };
-    const standbyPlacement = input.agentKind !== 'acp' && shareId && sessionId ? await readAgentNetStandbyPlacement(shareId, sessionId) : undefined;
     const handoffPlacement = switchToken ? standbyPlacement : undefined;
     const registerHistoricalRestoreSwitchRecovery = (error: unknown): void => {
       if (!opts.resumeSessionId || standbyPlacement || !shareId || !sessionId || !groupSwitch
@@ -457,6 +504,17 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         await renewSharedLink(initialOwnerPeer);
         requireCurrent();
       }
+    } else if (poolPeer && initialOwner) {
+      target = poolPeer;
+      startupOwnerPeer = target;
+      assertOwnerLinkCurrent = () => {
+        if (poolUnavailable()) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Shared pool executor is unavailable');
+        if (!poolCurrent() || getRemoteLinkCloseEpoch(poolPeer) !== initialPoolCloseEpoch)
+          throw new Error('[ACCESS_REVOKED] Shared pool route changed during startup');
+      };
+      requireCurrent();
+      await renewSharedLink(poolPeer);
+      requireCurrent();
     } else if (shareId && (opts.resumeSessionId || (standbyPlacement && !switchToken))) {
       if (!sessionId) throw new Error('[REMOTE_AGENT_INVALID] shared history requires its task identity');
       const allocationStartedAt = Date.now();
@@ -606,7 +664,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           if (!await usePreparedExecutor()) throw new Error('[REMOTE_AGENT_UNAVAILABLE] No prepared shared executor is reachable');
         }
         if (target === input.deviceId && !cloudAllocation && owner?.hostDeviceId && (owner.hostDeviceOnline ?? owner.hostOnline)) {
-          const ownerPeer = providerShareHostPeer(shareId, owner.hostDeviceId);
+          const ownerPeer = receivedHostPeer(owner);
           const closeEpoch = getRemoteLinkCloseEpoch(ownerPeer);
           startupOwnerPeer = ownerPeer;
           assertOwnerLinkCurrent = () => {
@@ -851,7 +909,15 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           if (shared) {
             const sameOwner = activeOwnerScopeKey() === ownerScope && !isAppSessionBoundaryPending();
             const currentShare = shareId && sameOwner ? findReceivedShare(shareId, { retainUnavailable: true }) : null;
-            const currentIdentity = currentShare ? remoteReadShareIdentity(currentShare) : undefined;
+            const currentPoolTarget = poolIdentity ? poolTargetByResourceId(poolIdentity.resourceId) : undefined;
+            const poolIdentityCurrent = !!currentPoolTarget && !!currentShare && !!initialOwner
+              && currentPoolTarget.hostDeviceId === poolIdentity!.hostDeviceId && currentPoolTarget.memberId === poolIdentity!.memberId
+              && currentShare.status === 'active' && currentShare.memberId === initialOwner.memberId
+              && (poolTargetFor(currentShare)?.shareHostDeviceId ?? currentShare.hostDeviceId) === currentPoolTarget.shareHostDeviceId
+              && (poolTargetFor(currentShare)?.shareProviderId ?? currentShare.providerId) === currentPoolTarget.shareProviderId;
+            const currentIdentity = currentShare ? remoteReadShareIdentity(poolIdentity && poolIdentityCurrent
+              ? { ...currentShare, hostDeviceId: poolIdentity.hostDeviceId, providerId: poolIdentity.providerId, status: 'active' }
+              : currentShare) : undefined;
             const currentAccessEpoch = shareId && sameOwner ? providerShareAccessEpoch(shareId) : undefined;
             const executor = parseProviderSharePeer(runTarget);
             let removed = false;
@@ -861,7 +927,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
                 || (currentShare === null && getConfirmedReceivedShareIds()?.has(shareId) === false);
             }
             let reason: string | undefined;
-            if (!shareId || !initialOwner || !shareIdentity || executor?.role !== 'host' || executor.shareId !== shareId) {
+            if (!shareId || !initialOwner || !shareIdentity || executor?.role !== 'host' || logicalPoolShare(executor.shareId) !== shareId) {
               reason = 'unverified-share-route';
             } else if (!sameOwner) {
               reason = 'account-changed';
@@ -903,6 +969,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         onReadRestored: (runId: string) => deps.onRemoteReadRestored?.(sessionId, runId),
       }),
       recoverSharedReconnect: shared && target === input.deviceId,
+      ...(shared ? { commandShareId: input.deviceId } : {}),
       sendDiagnosticHop: shared
         ? (selectedDirectRoute ? 'local-to-executor' : 'local-to-host')
         : undefined,
@@ -1093,7 +1160,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       const ownsDirectIdentity = !!sessionId
         && liveDirectGuestSessions.get(sessionId)?.identity === directIdentity;
       if (pinned) throw error;
-      if (target !== input.deviceId && shareId && sessionId) {
+      if (target !== input.deviceId && shareId && sessionId && !poolPeer) {
         if ((opts.resumeSessionId || standbyPlacement) && recoverLostHistoryGrant && !startupAbort.signal.aborted
           && isSharedTaskAuthorizationDenied(error)) {
           const original = parseProviderSharePeer(target);
@@ -1203,7 +1270,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       throw attempt.signal.reason;
     }
     if (restartedHistory) return handle;
-    if (shareId && sessionId && target !== input.deviceId) {
+    if (shareId && sessionId && target !== input.deviceId && !poolPeer) {
       const taskKey = `${shareId}:${sessionId}`;
       const targetDeviceId = parseProviderSharePeer(target)?.deviceId;
       const reportOwner = activeOwnerScopeKey();
@@ -1620,6 +1687,42 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
             throw error;
           }
         }
+      }
+    } else if (poolPeer && sessionId && shareId && initialOwner && poolIdentity) {
+      const identity = liveDirectGuestSessions.get(sessionId)?.identity;
+      const close = handle.close.bind(handle);
+      let closed = false;
+      let stopPoolWatch = () => {};
+      const clearLiveTarget = trackLiveSharedTaskTarget(sessionId, input.deviceId, poolPeer, () => !closed && poolCurrent());
+      const cleanup = () => {
+        closed = true;
+        stopPoolWatch();
+        clearLiveTarget();
+        if (identity && liveDirectGuestSessions.get(sessionId)?.identity === identity) liveDirectGuestSessions.delete(sessionId);
+      };
+      stopPoolWatch = onProviderShareReceivedChanged(() => {
+        if (closed) return;
+        if (poolCurrent()) return;
+        cleanup();
+        const teardown: SharedAccessTeardown = { reason: 'account-boundary', sharedAccessEnd: 'shared-permission-changed' };
+        void close(teardown).catch((error: unknown) => {
+          log.warn('shared pool task close notification failed', { error: String(error) });
+        });
+      });
+      try {
+        await rememberAgentNetPoolPlacement({ shareId, memberId: initialOwner.memberId, resourceId: poolIdentity.resourceId,
+          hostDeviceId: poolIdentity.hostDeviceId, providerId: poolIdentity.providerId,
+          shareHostDeviceId: originalShareHost ?? initialOwner.hostDeviceId,
+          shareProviderId: originalShareProvider ?? initialOwner.providerId, target: poolPeer }, sessionId, () => {
+            if (closed || !poolCurrent()) throw new Error('AGENT_NET_OWNER_CHANGED');
+          });
+      } catch (error) {
+        log.warn('shared pool placement could not be saved', { error: String(error) });
+      }
+      handle.close = async (options) => { cleanup(); await close(options); };
+      if (handle.detach) {
+        const detach = handle.detach.bind(handle);
+        handle.detach = async (options) => { cleanup(); await detach(options); };
       }
     }
     try {

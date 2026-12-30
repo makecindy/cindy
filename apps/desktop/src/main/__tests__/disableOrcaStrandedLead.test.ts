@@ -54,7 +54,9 @@ describe('disableOrcaInternal stranded-lead recovery', () => {
   });
 
   it('schedules full removed-session cleanup after archiving one worker without awaiting it', () => {
-    const archiveIndex = registerSource.indexOf('await archiveSingleWorkerSession(sessionId, beforeMutation);');
+    const archiveIndex = registerSource.indexOf(
+      'await archiveSingleWorkerSession(sessionId, beforeMutation, assertCurrent);',
+    );
     const blockEnd = registerSource.indexOf('getManualInterrupt,', archiveIndex);
     const block = registerSource.slice(archiveIndex, blockEnd);
     const scopeIndex = registerSource.lastIndexOf(
