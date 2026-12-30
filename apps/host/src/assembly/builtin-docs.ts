@@ -26,6 +26,11 @@ import type { createPlatformClientBridge } from '../platform/client-bridge.js';
 import { createHostReviewPdf } from './review/pdf.js';
 
 const DOCS_WRITE_TOOLS = new Set(['make_docx', 'make_pptx', 'make_xlsx', 'render_pdf']);
+const DEFAULT_WRITER_DRAIN_TIMEOUT_MS = 5_000;
+
+export interface HostDocsOutputWriterChildLike extends DocsOutputWriterChildLike {
+  kill(signal?: NodeJS.Signals): boolean;
+}
 
 const DOCS_PDF_DESKTOP_REQUIRED_MESSAGE =
   'render_pdf 需要打开并连接 Cindy 桌面版窗口来渲染 PDF；当前未连接到桌面版，请打开 Cindy 桌面版后重试（make_docx、make_pptx、make_xlsx、read_sheet、inspect_pdf 可在无桌面时直接使用）。';
@@ -37,7 +42,7 @@ const docsOutputWorkerEntry = new URL(
   import.meta.url,
 );
 
-function forkHostDocsOutputWriter(rootDir: string): DocsOutputWriterChildLike {
+function forkHostDocsOutputWriter(rootDir: string): HostDocsOutputWriterChildLike {
   const env: NodeJS.ProcessEnv = {};
   for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL'] as const) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
@@ -59,8 +64,8 @@ function forkHostDocsOutputWriter(rootDir: string): DocsOutputWriterChildLike {
     on(event: 'message' | 'exit' | 'error', listener: (...args: any[]) => void) {
       child.on(event, listener);
     },
-    kill() {
-      return child.kill();
+    kill(signal?: NodeJS.Signals) {
+      return child.kill(signal);
     },
     stderr: child.stderr,
   };
@@ -76,6 +81,8 @@ export interface HostBuiltinDocsPorts {
   platformClient(): Pick<ReturnType<typeof createPlatformClientBridge>, 'renderDocsPdf'> | null;
   reviewPdf?: Pick<ReturnType<typeof createHostReviewPdf>, 'inspector'>;
   writeDocsOutput?: WriteDocsOutputFn;
+  forkDocsOutputWriter?: (rootDir: string) => HostDocsOutputWriterChildLike;
+  writerDrainTimeoutMs?: number;
   getPluginRegistry?: () => PluginRegistry;
 }
 
@@ -89,7 +96,45 @@ export function createHostBuiltinDocsProvider(ports: HostBuiltinDocsPorts): {
   const active = () => !closed && !lifetime.signal.aborted && ports.current();
   const isBlockedCaller = (sessionId: string | undefined) =>
     Boolean(sessionId && (ports.isSharedGuest(sessionId) || ports.isCallerBlocked?.(sessionId)));
-  const baseWriteDocsOutput = ports.writeDocsOutput ?? createDocsOutputWriter(forkHostDocsOutputWriter);
+  const activeWriters = new Set<{
+    kill(signal?: NodeJS.Signals): boolean;
+    exited: Promise<void>;
+  }>();
+  const baseForkWriter = ports.forkDocsOutputWriter ?? forkHostDocsOutputWriter;
+  const writerDrainTimeoutMs = Math.max(1, ports.writerDrainTimeoutMs ?? DEFAULT_WRITER_DRAIN_TIMEOUT_MS);
+  const trackedForkWriter = (rootDir: string): HostDocsOutputWriterChildLike => {
+    if (closed || lifetime.signal.aborted) {
+      throw new Error('OWNER_SCOPE_CHANGED');
+    }
+    const child = baseForkWriter(rootDir);
+    let settled = false;
+    let resolveExit!: () => void;
+    const exited = new Promise<void>((resolve) => {
+      resolveExit = resolve;
+    });
+    const entry = {
+      kill: (signal?: NodeJS.Signals) => child.kill(signal),
+      exited,
+    };
+    const markExited = () => {
+      if (settled) return;
+      settled = true;
+      activeWriters.delete(entry);
+      resolveExit();
+    };
+    activeWriters.add(entry);
+    child.on('exit', markExited);
+    child.on('error', markExited);
+    if (closed || lifetime.signal.aborted) {
+      try {
+        child.kill();
+      } catch {
+      }
+      throw new Error('OWNER_SCOPE_CHANGED');
+    }
+    return child;
+  };
+  const baseWriteDocsOutput = ports.writeDocsOutput ?? createDocsOutputWriter(trackedForkWriter);
   const getPluginRegistry = ports.getPluginRegistry ?? createPluginRegistry;
   const ownedPdfRuntime = ports.reviewPdf ? null : createHostReviewPdf();
   const pdfRuntime = ports.reviewPdf ?? ownedPdfRuntime!;
@@ -256,7 +301,7 @@ export function createHostBuiltinDocsProvider(ports: HostBuiltinDocsPorts): {
     };
   });
 
-  let disposingPdf: Promise<void> | null = null;
+  let closing: Promise<void> | null = null;
   return {
     providers,
     close() {
@@ -264,9 +309,39 @@ export function createHostBuiltinDocsProvider(ports: HostBuiltinDocsPorts): {
         closed = true;
         lifetime.abort(new Error('OWNER_SCOPE_CHANGED'));
       }
-      if (!ownedPdfRuntime) return Promise.resolve();
-      disposingPdf ??= ownedPdfRuntime.dispose();
-      return disposingPdf;
+      closing ??= (async () => {
+        const pdfDispose = ownedPdfRuntime ? ownedPdfRuntime.dispose() : Promise.resolve();
+        const writers = [...activeWriters];
+        for (const writer of writers) {
+          if (!activeWriters.has(writer)) continue;
+          try {
+            writer.kill();
+          } catch {
+          }
+        }
+        if (writers.length > 0) {
+          const allExited = Promise.allSettled(writers.map((writer) => writer.exited));
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const timedOut = await Promise.race([
+            allExited.then(() => false),
+            new Promise<boolean>((resolve) => {
+              timer = setTimeout(() => resolve(true), writerDrainTimeoutMs);
+            }),
+          ]);
+          if (timer) clearTimeout(timer);
+          if (timedOut) {
+            for (const writer of writers) {
+              if (!activeWriters.has(writer)) continue;
+              try {
+                writer.kill('SIGKILL');
+              } catch {
+              }
+            }
+          }
+        }
+        await pdfDispose;
+      })();
+      return closing;
     },
   };
 }

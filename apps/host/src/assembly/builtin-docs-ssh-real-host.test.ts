@@ -88,7 +88,10 @@ test('real Host process mounts, lists, and executes cindy_docs and cindy_ssh aga
 
   const clientPub = ssh2.utils.parseKey(CLIENT_KEY.publicKey);
   const sshCommands: string[] = [];
+  const sshConnections = new Set<any>();
   const sshServer = new ssh2.Server({ hostKeys: [HOST_KEY.privateKey] }, (sshClient: any) => {
+    sshConnections.add(sshClient);
+    sshClient.once('close', () => sshConnections.delete(sshClient));
     sshClient.on('error', () => {});
     sshClient.on('authentication', (ctx: any) => {
       if (
@@ -114,7 +117,10 @@ test('real Host process mounts, lists, and executes cindy_docs and cindy_ssh aga
   });
   sshServer.listen(0, '127.0.0.1');
   await once(sshServer, 'listening');
-  t.after(() => new Promise<void>((resolve) => sshServer.close(() => resolve())));
+  t.after(() => new Promise<void>((resolve) => {
+    for (const connection of sshConnections) connection.end();
+    sshServer.close(() => resolve());
+  }));
   const sshPort = (sshServer.address() as { port: number }).port;
   const fingerprint = `SHA256:${createHash('sha256').update(ssh2.utils.parseKey(HOST_KEY.publicKey).getPublicSSH()).digest('base64').replace(/=+$/, '')}`;
 

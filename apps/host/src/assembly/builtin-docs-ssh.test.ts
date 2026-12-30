@@ -18,10 +18,11 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createProfileHoldNotifier, holdError, type ProfileHold } from '../agent/profile-hold.js';
 import { createPlatformClientBridge } from '../platform/client-bridge.js';
 import { createHostSshRuntime } from '../ssh/runtime.js';
-import { createHostBuiltinDocsProvider } from './builtin-docs.js';
+import { createHostBuiltinDocsProvider, type HostDocsOutputWriterChildLike } from './builtin-docs.js';
 import { createHostBuiltinSshProvider } from './builtin-ssh.js';
 import { hostReviewPdf } from './review/pdf.js';
 import { collectRetiredPdfWorkspaces } from './review/pdf-workspace.js';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { reviewPdfFixture } from '../../scripts/host-package-pdf.js';
 
 const mcpsRequire = createRequire(new URL('../../../packages/lizi-mcps/package.json', import.meta.url));
@@ -142,7 +143,8 @@ async function connectFakePlatformDesktop(
   return { socket, rpc };
 }
 
-test('Host cindy_docs lists all 6 tools, executes 5 natively in Node, and bridges render_pdf through platformClient', async (t) => {
+test('Host cindy_docs lists all 6 tools, executes 5 natively in Node, and bridges render_pdf through platformClient', async (context) => {
+  const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-docs-')));
   const profileDir = path.join(root, 'profile');
   const workDir = path.join(root, 'workspace');
@@ -392,8 +394,15 @@ test('Host cindy_docs lists all 6 tools, executes 5 natively in Node, and bridge
   assert.equal(afterSwitch.errorCode, 'OWNER_SCOPE_CHANGED');
 });
 
-test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/account-switch guards', async (t) => {
+test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/account-switch guards', async (context) => {
+  const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-ssh-')));
+  t.after(async () => {
+    clearCurrentDbClient();
+    commitVolatileAppSession('signed-out', null, true);
+    resetPluginRegistry();
+    await fs.rm(root, { recursive: true, force: true });
+  });
   const profileDir = path.join(root, 'profile');
   const homeDir = path.join(root, 'home');
   const sshDir = path.join(homeDir, '.ssh');
@@ -548,10 +557,6 @@ test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/acc
     phase('closing the fake SSH server');
     for (const connection of sshConnections) connection.end();
     await new Promise<void>((resolve) => sshServer.close(() => resolve()));
-    clearCurrentDbClient();
-    commitVolatileAppSession('signed-out', null, true);
-    resetPluginRegistry();
-    await fs.rm(root, { recursive: true, force: true });
   });
 
   assert.equal(sshBundle.providers.length, 1);
@@ -702,7 +707,8 @@ test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/acc
   assert.equal(afterSwitch.errorCode, 'OWNER_SCOPE_CHANGED');
 });
 
-test('Host cindy_ssh delivers completed ssh_exec result faithfully even if hold fires as exec finishes', async (t) => {
+test('Host cindy_ssh delivers completed ssh_exec result faithfully even if hold fires as exec finishes', async (context) => {
+  const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-ssh-complete-')));
   const profileDir = path.join(root, 'profile');
   await fs.mkdir(profileDir, { recursive: true });
@@ -787,7 +793,8 @@ test('Host cindy_ssh delivers completed ssh_exec result faithfully even if hold 
   assert.equal(res.stdout, 'completed-before-hold');
 });
 
-test('Host cindy_docs aborts in-flight writeDocsOutput child process and inspect_pdf immediately on profile hold', async (t) => {
+test('Host cindy_docs aborts in-flight writeDocsOutput child process and inspect_pdf immediately on profile hold', async (context) => {
+  const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-docs-hold-')));
   const profileDir = path.join(root, 'profile');
   const workDir = path.join(root, 'workspace');
@@ -901,7 +908,8 @@ test('Host cindy_docs aborts in-flight writeDocsOutput child process and inspect
   assert.equal(inspectAborted, true);
 });
 
-test('Host cindy_ssh distinguishes pre-dispatch abort from post-dispatch RESULT_UNKNOWN', async (t) => {
+test('Host cindy_ssh distinguishes pre-dispatch abort from post-dispatch RESULT_UNKNOWN', async (context) => {
+  const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-ssh-dispatch-')));
   const profileDir = path.join(root, 'profile');
   await fs.mkdir(profileDir, { recursive: true });
@@ -1065,7 +1073,8 @@ test('Host cindy_ssh distinguishes pre-dispatch abort from post-dispatch RESULT_
   assert.equal(executedCount, 3);
 });
 
-test('Host cindy_docs inspect_pdf uses a dedicated PDF runtime isolated from hostReviewPdf', async (t) => {
+test('Host cindy_docs inspect_pdf uses a dedicated PDF runtime isolated from hostReviewPdf', async (context) => {
+  const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-docs-pdf-iso-')));
   const profileDir = path.join(root, 'profile');
   const workDir = path.join(root, 'workspace');
@@ -1140,7 +1149,8 @@ test('Host cindy_docs inspect_pdf uses a dedicated PDF runtime isolated from hos
   await docsBundle.close();
 });
 
-test('Host cindy_docs delivers completed writes faithfully on late hold while still blocking post-read account switch', async (t) => {
+test('Host cindy_docs delivers completed writes faithfully on late hold while still blocking post-read account switch', async (context) => {
+  const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-docs-post-')));
   const profileDir = path.join(root, 'profile');
   const workDir = path.join(root, 'workspace');
@@ -1215,4 +1225,168 @@ test('Host cindy_docs delivers completed writes faithfully on late hold while st
   assert.equal(readRes.ok, false, JSON.stringify(readRes));
   assert.equal(readRes.errorCode, 'OWNER_SCOPE_CHANGED', JSON.stringify(readRes));
   assert.doesNotMatch(JSON.stringify(readRes), /top-secret-42/);
+});
+
+test('Host cindy_docs close() waits for spawned writer child exit, blocks post-close spawns, and is idempotent', async (context) => {
+  const t = lifoCleanup(context);
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-docs-drain-')));
+  const profileDir = path.join(root, 'profile');
+  const workDir = path.join(root, 'workspace');
+  await fs.mkdir(profileDir, { recursive: true });
+  await fs.mkdir(workDir, { recursive: true });
+  t.after(async () => {
+    clearCurrentDbClient();
+    commitVolatileAppSession('signed-out', null, true);
+    resetPluginRegistry();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  const ownerId = 'docs-drain-owner';
+  configureHostOwner({ userDataDir: profileDir, ownerId });
+  resetPluginRegistry();
+  setCurrentDbClient({ userId: ownerId } as any, ownerId);
+
+  let forkCount = 0;
+  const emitters: EventEmitter[] = [];
+  const killSignals: Array<NodeJS.Signals | undefined> = [];
+  const docsBundle = createHostBuiltinDocsProvider({
+    current: () => true,
+    profileHold: () => null,
+    profileHoldGeneration: () => 0,
+    isSharedGuest: () => false,
+    platformClient: () => null,
+    writerDrainTimeoutMs: 5_000,
+    forkDocsOutputWriter: (): HostDocsOutputWriterChildLike => {
+      forkCount += 1;
+      const emitter = new EventEmitter();
+      emitters.push(emitter);
+      queueMicrotask(() => emitter.emit('message', { type: 'ready' }));
+      return {
+        postMessage(message) {
+          if (message && typeof message === 'object' && (message as { type?: unknown }).type === 'write') {
+            queueMicrotask(() => emitter.emit('message', { ok: true }));
+          }
+        },
+        on(event, listener) {
+          emitter.on(event, listener);
+        },
+        kill(signal) {
+          killSignals.push(signal);
+          return true;
+        },
+        stderr: null,
+      };
+    },
+    getPluginRegistry: createPluginRegistry,
+  });
+  t.after(() => docsBundle.close());
+
+  const server = (docsBundle.providers[0]!.toClaudeSdkConfig({
+    sessionId: 'sess-drain',
+    sessionInstanceId: 'inst-drain',
+    agentKind: 'claude-code',
+    workingDir: workDir,
+  }) as { instance: any }).instance;
+  const client = await connectMcpServer(t, server);
+
+  const writeRes = parseToolText(await client.callTool({
+    name: 'make_docx',
+    arguments: { outPath: 'documents/drain.docx', markdown: '# Drain' },
+  }));
+  assert.equal(writeRes.ok, true, JSON.stringify(writeRes));
+  assert.equal(forkCount, 1);
+  assert.equal(emitters.length, 1);
+
+  let closeResolved = false;
+  const closeFirst = docsBundle.close();
+  const closeSecond = docsBundle.close();
+  assert.strictEqual(closeFirst, closeSecond);
+  void closeFirst.then(() => { closeResolved = true; });
+
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(closeResolved, false);
+
+  const afterCloseWrite = parseToolText(await client.callTool({
+    name: 'make_docx',
+    arguments: { outPath: 'documents/after-close.docx', markdown: '# Blocked' },
+  }));
+  assert.equal(afterCloseWrite.ok, false, JSON.stringify(afterCloseWrite));
+  assert.equal(forkCount, 1);
+  assert.equal(closeResolved, false);
+
+  emitters[0]!.emit('exit', 0);
+  await closeFirst;
+  await closeSecond;
+  assert.equal(closeResolved, true);
+  assert.equal(killSignals.includes('SIGKILL'), false);
+});
+
+test('Host cindy_docs close() force-kills an unresponsive writer child after writerDrainTimeoutMs', async (context) => {
+  const t = lifoCleanup(context);
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-docs-stuck-')));
+  const profileDir = path.join(root, 'profile');
+  const workDir = path.join(root, 'workspace');
+  await fs.mkdir(profileDir, { recursive: true });
+  await fs.mkdir(workDir, { recursive: true });
+  t.after(async () => {
+    clearCurrentDbClient();
+    commitVolatileAppSession('signed-out', null, true);
+    resetPluginRegistry();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  const ownerId = 'docs-stuck-owner';
+  configureHostOwner({ userDataDir: profileDir, ownerId });
+  resetPluginRegistry();
+  setCurrentDbClient({ userId: ownerId } as any, ownerId);
+
+  const killSignals: Array<NodeJS.Signals | undefined> = [];
+  const docsBundle = createHostBuiltinDocsProvider({
+    current: () => true,
+    profileHold: () => null,
+    profileHoldGeneration: () => 0,
+    isSharedGuest: () => false,
+    platformClient: () => null,
+    writerDrainTimeoutMs: 25,
+    forkDocsOutputWriter: (): HostDocsOutputWriterChildLike => {
+      const emitter = new EventEmitter();
+      queueMicrotask(() => emitter.emit('message', { type: 'ready' }));
+      return {
+        postMessage(message) {
+          if (message && typeof message === 'object' && (message as { type?: unknown }).type === 'write') {
+            queueMicrotask(() => emitter.emit('message', { ok: true }));
+          }
+        },
+        on(event, listener) {
+          emitter.on(event, listener);
+        },
+        kill(signal) {
+          killSignals.push(signal);
+          return true;
+        },
+        stderr: null,
+      };
+    },
+    getPluginRegistry: createPluginRegistry,
+  });
+  t.after(() => docsBundle.close());
+
+  const server = (docsBundle.providers[0]!.toClaudeSdkConfig({
+    sessionId: 'sess-stuck',
+    sessionInstanceId: 'inst-stuck',
+    agentKind: 'claude-code',
+    workingDir: workDir,
+  }) as { instance: any }).instance;
+  const client = await connectMcpServer(t, server);
+
+  const writeRes = parseToolText(await client.callTool({
+    name: 'make_docx',
+    arguments: { outPath: 'documents/stuck.docx', markdown: '# Stuck' },
+  }));
+  assert.equal(writeRes.ok, true, JSON.stringify(writeRes));
+
+  await docsBundle.close();
+  assert.equal(killSignals.includes('SIGKILL'), true, JSON.stringify(killSignals));
+  await docsBundle.close();
 });
