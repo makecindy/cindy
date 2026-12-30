@@ -1604,6 +1604,36 @@ describe('ContextWindowBudgetChip — Greptile 2026-10-17 三条 P2', () => {
     const popoverB = document.getElementById(triggerB.getAttribute('aria-controls')!)!;
     expect(checkedOf(popoverB, '1000000')).not.toBe(true);
   });
+
+  it('does not steal focus back to the superseded trigger when another status card takes over', async () => {
+    installElectronApi(vi.fn(async () => boundsView({ budget: null, defaultEffectiveWindow: 1_000_000 })));
+    const shellA = render(<ContextWindowBudgetChip children={<span>12%</span>} sessionId={SESSION_ID} contextTokens={0}
+      model="grok-4.6" providerId="xd" agentKind="cc" providers={null} />);
+    const shellB = render(<ContextWindowBudgetChip children={<span>12%</span>} sessionId={SESSION_ID} contextTokens={0}
+      model="grok-4.6" providerId="xd" agentKind="cc" providers={null} />);
+
+    const triggerA = shellA.container.querySelector('[data-context-window-budget-chip]') as HTMLElement;
+    const triggerB = shellB.container.querySelector('[data-context-window-budget-chip]') as HTMLElement;
+
+    // Open A via non-pointer click (focus path), then open B so the status-bar coordinator closes A
+    fireEvent.click(triggerA);
+    await waitFor(() => {
+      expect(document.getElementById(triggerA.getAttribute('aria-controls')!)).not.toBeNull();
+    });
+
+    fireEvent.click(triggerB);
+    await waitFor(() => {
+      expect(document.getElementById(triggerA.getAttribute('aria-controls')!)).toBeNull();
+      expect(document.getElementById(triggerB.getAttribute('aria-controls')!)).not.toBeNull();
+    });
+
+    // Wait a tick for Radix onCloseAutoFocus microtask/timeout to flush; B must remain open and focus must not bounce back to A
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 20));
+    });
+    expect(document.activeElement).not.toBe(triggerA);
+    expect(document.getElementById(triggerB.getAttribute('aria-controls')!)).not.toBeNull();
+  });
 });
 
 
