@@ -26,6 +26,7 @@ import { Download, Maximize, MessageSquarePlus, Pen, Share as ShareIcon, Undo2,
 } from 'lucide-react-native';
 import Svg, { Path } from 'react-native-svg';
 import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale } from '@/theme';
+import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { Gesture, GestureDetector, GestureHandlerRootView } from '@/platform/gestureHandler';
 import Animated, {
@@ -77,6 +78,7 @@ import {
   isLightboxZoomed,
   lightboxBackgroundOpacity,
   lightboxContainedSize,
+  lightboxDismissTarget,
   lightboxDoubleTapTranslate,
   lightboxImageLayers,
   lightboxInitialIndex,
@@ -250,6 +252,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   const [loadedImageKeys, setLoadedImageKeys] = useState<ReadonlySet<string>>(new Set());
   const [previewMap, setPreviewMap] = useState<Record<string, string>>({});
   const dismissY = useSharedValue(0);
+  const dismissing = useSharedValue(0);
   const chromeHidden = useSharedValue(0);
   const handleChromeBusy = useCallback((busy: boolean) => {
     setChromeInteractive(!busy);
@@ -656,8 +659,9 @@ export const ImageLightbox = memo(function ImageLightbox({
   }, [previewMap, displayUriFor]);
 
   const backdropStyle = useAnimatedStyle(() => ({
-    opacity: lightboxBackgroundOpacity(dismissY.value, height),
+    opacity: lightboxBackgroundOpacity(dismissY.value, height) * (1 - dismissing.value),
   }));
+  const chromeStyle = useAnimatedStyle(() => ({ opacity: 1 - dismissing.value }));
   const activeImage = activeImageForDraw ?? null;
   const activeIsVideo = activeImage?.payload.media.kind === 'video';
   const videoChrome = useVideoPreviewChrome();
@@ -954,6 +958,7 @@ export const ImageLightbox = memo(function ImageLightbox({
               chromeHidden={chromeHidden}
               chromeVisible={chromeShown && chromeInteractive}
               dismissY={dismissY}
+              dismissing={dismissing}
               height={height}
               image={item}
               interactionDisabled={annotationSubmitting || index !== activeIndex}
@@ -986,10 +991,10 @@ export const ImageLightbox = memo(function ImageLightbox({
           windowSize={3}
         />
         {activeImage && chromeShown ? (
-          <View pointerEvents={videoControlsHidden ? 'none' : 'box-none'}
+          <Animated.View pointerEvents={videoControlsHidden ? 'none' : 'box-none'}
             accessibilityElementsHidden={videoControlsHidden}
             importantForAccessibility={videoControlsHidden ? 'no-hide-descendants' : 'auto'}
-            style={[StyleSheet.absoluteFill, videoControlsHidden && styles.hidden]}>
+            style={[StyleSheet.absoluteFill, chromeStyle, videoControlsHidden && styles.hidden]}>
           <PreviewHeader
             accessory={activeIsVideo ? (
               <VideoDownloadButton key={activeImage?.key} source={activeVideoSource} mimeType={activeMimeType}
@@ -1081,9 +1086,10 @@ export const ImageLightbox = memo(function ImageLightbox({
               })),
             ]}
           />
-        </View>
+        </Animated.View>
         ) : null}
         {activeImage && chromeShown && !activeIsVideo ? (
+          <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, chromeStyle]}>
           <PreviewFooter
             loading={activeLoading ? t("message.lightbox.loadingOriginal") : undefined}
             loadingTestID="message.imageLightboxLoadingBar"
@@ -1187,6 +1193,7 @@ export const ImageLightbox = memo(function ImageLightbox({
               </>
             )}
         </PreviewFooter>
+          </Animated.View>
         ) : null}
       </GestureHandlerRootView>
     </PreviewNavigationContext.Provider>
@@ -1217,6 +1224,7 @@ const LightboxPage = memo(function LightboxPage({
   chromeHidden,
   chromeVisible,
   dismissY,
+  dismissing,
   height,
   image,
   interactionDisabled,
@@ -1246,6 +1254,7 @@ const LightboxPage = memo(function LightboxPage({
   chromeHidden: SharedValue<number>;
   chromeVisible: boolean;
   dismissY: SharedValue<number>;
+  dismissing: SharedValue<number>;
   height: number;
   image: MobileMessageGalleryImage;
   naturalSize: { width: number; height: number } | null;
@@ -1303,6 +1312,7 @@ const LightboxPage = memo(function LightboxPage({
   const panSettling = useSharedValue(0);
   const panCaught = useSharedValue(0);
   const zoomSettling = useSharedValue(0);
+  const dragStartY = useSharedValue(0);
   const dragY = useSharedValue(0);
   const [loadedUri, setLoadedUri] = useState<string | null>(null);
   const [failedPreviewUri, setFailedPreviewUri] = useState<string | null>(null);
@@ -1341,6 +1351,7 @@ const LightboxPage = memo(function LightboxPage({
     }
   };
 
+  const reduceMotion = useReduceMotionEnabled();
   const reportZoomed = useStableCallback(onZoomChange);
 
   const springToTransform = useCallback((target: { scale: number; x: number; y: number }) => {
@@ -1701,38 +1712,56 @@ const LightboxPage = memo(function LightboxPage({
         maybeShowChrome();
       });
 
+    const settleDismiss = (velocity: number) => {
+      'worklet';
+      dragY.value = withSpring(0, { ...LIGHTBOX_SETTLE_SPRING, velocity });
+      dismissY.value = withSpring(0, { ...LIGHTBOX_SETTLE_SPRING, velocity });
+    };
     const panDismiss = Gesture.Pan()
       .enabled(!annotating && !interactionDisabled)
       .maxPointers(1)
       .onTouchesDown((_event, state) => {
-        if (isLightboxZoomed(scale.value)) state.fail();
+        if (dismissing.value || isLightboxZoomed(scale.value)) {
+          state.fail();
+          return;
+        }
+        cancelAnimation(dragY);
+        cancelAnimation(dismissY);
       })
       .onTouchesMove((_event, state) => {
         if (isLightboxZoomed(scale.value)) state.fail();
       })
       .activeOffsetY([-16, 16])
       .failOffsetX([-12, 12])
+      .onStart(() => {
+        dragStartY.value = dragY.value;
+      })
       .onUpdate((event) => {
-        if (isLightboxZoomed(scale.value)) {
-          dragY.value = 0;
-          dismissY.value = 0;
-          return;
-        }
-        dragY.value = event.translationY;
-        dismissY.value = event.translationY;
+        const next = isLightboxZoomed(scale.value) ? 0 : dragStartY.value + event.translationY;
+        dragY.value = next;
+        dismissY.value = next;
       })
       .onEnd((event) => {
-        if (shouldDismissLightbox(event.translationY, event.velocityY, scale.value)) {
+        if (!shouldDismissLightbox(dragY.value, event.velocityY, scale.value)) {
+          settleDismiss(event.velocityY);
+          return;
+        }
+        if (reduceMotion) {
           runOnJS(onRequestClose)();
           return;
         }
-        dragY.value = withSpring(0, { damping: 20, stiffness: 240 });
-        dismissY.value = withSpring(0, { damping: 20, stiffness: 240 });
+        dismissing.value = withTiming(1, { duration: motionDuration.enter }, (finished) => {
+          'worklet';
+          if (finished) runOnJS(onRequestClose)();
+        });
+        dragY.value = withSpring(
+          lightboxDismissTarget(dragY.value, event.velocityY, height, displayedH.value),
+          { ...LIGHTBOX_SETTLE_SPRING, velocity: event.velocityY },
+        );
       })
       .onFinalize((_event, success) => {
-        if (success) return;
-        dragY.value = 0;
-        dismissY.value = 0;
+        if (success || dismissing.value || !dragY.value) return;
+        settleDismiss(0);
       });
 
     const doubleTap = Gesture.Tap()
@@ -1819,6 +1848,7 @@ const LightboxPage = memo(function LightboxPage({
     onChromeBusy,
     onToggleChrome,
     springToTransform,
+    reduceMotion,
   ]);
 
   const imageStyle = useAnimatedStyle(() => ({

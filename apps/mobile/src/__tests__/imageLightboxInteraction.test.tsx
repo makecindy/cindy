@@ -37,6 +37,7 @@ type GestureNode = {
 type Animation = {
   target: number;
   done?: (finished: boolean) => void;
+  velocity?: number;
   decay?: { velocity: number; clamp: [number, number]; rubberBandEffect?: boolean;
   };
 };
@@ -46,9 +47,11 @@ const runtime = vi.hoisted(() => ({
   nodes: new Map<string, any>(),
   values: [] as Value[],
   immediate: false,
+  reduceMotion: false,
   dimensions: { width: 400, height: 800 },
   insets: { top: 40, bottom: 20, left: 0, right: 0 },
   gesture: null as GestureNode | null,
+  backdrop: null as { current: { opacity: number } } | null,
   alerts: [] as Array<[string, string, Array<{ text: string; style?: string; onPress?: () => void }>]>,
   savePreviewImage: vi.fn(),
   scrollToOffset: vi.fn(),
@@ -64,6 +67,10 @@ vi.mock('@/session/useLiquidGlassAvailable', () => ({ useLiquidGlassAvailable: (
 vi.mock('@/platform/chrome', () => ({
   NativePullDownMenu: (props: any) => { runtime.nodes.set('preview.menu', props); return props.children; },
   usesNativePullDownMenu: () => false,
+}));
+vi.mock('@/hooks/useReduceMotion', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useReduceMotion')>()),
+  useReduceMotionEnabled: () => runtime.reduceMotion,
 }));
 vi.mock('@/session/savePreviewImage', () => ({ savePreviewImage: runtime.savePreviewImage }));
 vi.mock("@/session/SheetModal", () => ({
@@ -110,6 +117,7 @@ vi.mock("react-native", async () => {
   const { createElement, useImperativeHandle } = await import("react");
   const view = (name: string) => (props: any) => {
     runtime.nodes.set(props.testID ?? name, props);
+    if (props.pointerEvents === "none" && props.style?.[1]?.current) runtime.backdrop = props.style[1];
     return createElement("div", { 'data-testid': props.testID, 'data-native-name': name }, props.children as ReactNode);
   };
   return {
@@ -250,7 +258,8 @@ vi.mock("react-native-reanimated", async () => {
     runOnJS: (fn: Handler) => fn,
     cancelAnimation: cancel,
     withTiming: timing,
-    withSpring: timing,
+    withSpring: (target: number, config?: { velocity?: number }, done?: Animation['done']) =>
+      ({ target, done, velocity: config?.velocity }),
     withDecay: (decay: NonNullable<Animation["decay"]>, done?: Animation["done"]) => ({
       target: decay.velocity > 0 ? decay.clamp[1] : decay.clamp[0],
       done,
@@ -273,6 +282,7 @@ beforeEach(() => {
   runtime.nodes.clear();
   runtime.values = [];
   runtime.immediate = false;
+  runtime.reduceMotion = false;
   runtime.dimensions = { width: 400, height: 800 };
   runtime.insets = { top: 40, bottom: 20, left: 0, right: 0 };
   runtime.alerts = [];
@@ -1618,6 +1628,90 @@ function visual() {
 const press = (id: string) =>
   act(() => runtime.nodes.get(id).onPress({ stopPropagation: vi.fn() }));
 const doubleTapAtCorner = () => fire(doubleTap(), "onEnd", { x: 330, y: 650 });
+
+describe("dragging the image away", () => {
+  const drag = () => gestures().find((g) => g.kind === "Pan" && "activeOffsetY" in g.options)!;
+  const touch = () => {
+    const state = { fail: vi.fn() };
+    act(() => drag().handlers.onTouchesDown({}, state));
+    return state.fail;
+  };
+  const move = (translationY: number) => fire(drag(), "onUpdate", { translationY });
+  const release = (velocityY: number) => {
+    fire(drag(), "onEnd", { translationY: 0, velocityY });
+    fire(drag(), "onFinalize", {}, true);
+  };
+  const pull = (translationY: number, velocityY: number) => {
+    touch();
+    fire(drag(), "onStart");
+    move(translationY);
+    release(velocityY);
+  };
+  const backdrop = () => runtime.backdrop!.current.opacity;
+  const flight = () => runtime.values.find((v) => v.animation?.velocity !== undefined)?.animation;
+
+  it.each([
+    ["down", 180, 300, 1000],
+    ["up", -180, -300, -1000],
+    ["down on a short flick", 30, 1200, 1000],
+    ["up when flicked back past the start", 150, -1200, -1000],
+  ])("keeps going %s at the speed of the hand and closes once it is gone", (_name, y, velocity, target) => {
+    const { props } = mount();
+    pull(y, velocity);
+    expect(transform().y).toBe(y);
+    expect(flight()).toMatchObject({ velocity, target });
+    expect(props.onClose).not.toHaveBeenCalled();
+    advanceAnimationsHalfway();
+    const opacity = backdrop();
+    expect(touch()).toHaveBeenCalledOnce();
+    fire(drag(), "onFinalize", {}, false);
+    expect(flight()?.target).toBe(target);
+    finishAnimations();
+    expect(props.onClose).toHaveBeenCalledOnce();
+    expect(backdrop()).toBe(0);
+    expect(opacity).toBeGreaterThan(0);
+    expect(opacity).toBeLessThan(1);
+  });
+
+  it("springs back with the speed of the hand, and can be caught on the way", () => {
+    const { props } = mount();
+    pull(100, 400);
+    expect(flight()).toMatchObject({ velocity: 400, target: 0 });
+    advanceAnimationsHalfway();
+    touch();
+    expect(transform().y).toBe(50);
+    fire(drag(), "onStart");
+    move(0);
+    expect(transform().y).toBe(50);
+    move(30);
+    expect(transform().y).toBe(80);
+    release(0);
+    finishAnimations();
+    expect(transform().y).toBe(0);
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it("finishes the way back when the catching touch turns out not to be a drag", () => {
+    mount();
+    pull(100, 0);
+    advanceAnimationsHalfway();
+    touch();
+    expect(flight()).toBeUndefined();
+    fire(drag(), "onFinalize", {}, false);
+    expect(transform().y).toBe(50);
+    finishAnimations();
+    expect(transform().y).toBe(0);
+  });
+
+  it("closes in place with reduced motion", () => {
+    runtime.reduceMotion = true;
+    const { props } = mount();
+    pull(180, 300);
+    expect(transform().y).toBe(180);
+    expect(flight()).toBeUndefined();
+    expect(props.onClose).toHaveBeenCalledOnce();
+  });
+});
 
 describe("image viewer gesture lifecycle", () => {
   it.each(["before", "after"])(
