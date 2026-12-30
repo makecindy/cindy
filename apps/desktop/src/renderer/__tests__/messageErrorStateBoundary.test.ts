@@ -674,4 +674,43 @@ describe('desktop message error state boundaries', () => {
       errorPersistId: null,
     });
   });
+
+  it('preserves sanitized acp-policy-refusal message verbatim without retry or usage-limit recovery state', () => {
+    const refusalMessage = 'Policy declined guest turn: quota and rate limit words stay verbatim.';
+    onEvent?.({
+      sessionId: SESSION_ID,
+      persistId: 'persisted-policy-refusal',
+      event: {
+        type: 'error',
+        source: 'acp',
+        data: {
+          isTerminal: true,
+          reason: 'acp-policy-refusal',
+          message: refusalMessage,
+        },
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+      error: refusalMessage,
+      errorReason: 'acp-policy-refusal',
+      errorRetryText: null,
+      usageLimitRecovery: null,
+    });
+
+    onInputProjection?.(
+      emptyProjection(SESSION_ID, {
+        error: refusalMessage,
+        errorReason: 'acp-policy-refusal',
+        errorRetryText: 'should not be retryable',
+        errorCanContinue: true,
+      }),
+    );
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+      error: refusalMessage,
+      errorReason: 'acp-policy-refusal',
+      errorRetryText: null,
+      errorCanContinue: false,
+      usageLimitRecovery: null,
+    });
+  });
 });

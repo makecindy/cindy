@@ -7,9 +7,9 @@
 import { cli, Strategy } from '@jackwener/opencli/registry';
 import { ArgumentError, CommandExecutionError, EmptyResultError } from '@jackwener/opencli/errors';
 import { parseSpaceMidUrl, fetchRelationAttribute, waitForRelation } from './relation.js';
-import { apiPost, getSelfUid, requireOkPayload, resolveUid } from './utils.js';
+import { apiPost, getSelfUid, requireOkPayload, resolveUser } from './utils.js';
 
-async function resolveTargetMid(page, raw) {
+async function resolveTargetUser(page, raw) {
     const trimmed = String(raw ?? '').trim();
     if (!trimmed) {
         throw new ArgumentError('bilibili unfollow target cannot be empty');
@@ -19,12 +19,12 @@ async function resolveTargetMid(page, raw) {
         if (!mid) {
             throw new ArgumentError('bilibili unfollow target must be a valid space.bilibili.com/<uid> URL');
         }
-        return mid;
+        return { mid, name: '' };
     }
     try {
-        return await resolveUid(page, trimmed);
+        return await resolveUser(page, trimmed);
     } catch (error) {
-        if (error instanceof EmptyResultError) throw error;
+        if (error instanceof EmptyResultError || error instanceof ArgumentError) throw error;
         throw new ArgumentError(
             `Cannot resolve Bilibili target from input: ${trimmed}`,
             error instanceof Error ? error.message : String(error),
@@ -52,7 +52,7 @@ cli({
         if (!page) {
             throw new CommandExecutionError('Browser session required for bilibili unfollow');
         }
-        const mid = await resolveTargetMid(page, kwargs.target);
+        const { mid, name } = await resolveTargetUser(page, kwargs.target);
         const self = await getSelfUid(page);
         if (mid === self) {
             throw new ArgumentError('Cannot unfollow yourself');
@@ -62,13 +62,13 @@ cli({
         // attribute 2=following, 6=mutual. Anything else means the viewer isn't
         // currently following — skip the POST and return idempotent status.
         if (attribute !== 2 && attribute !== 6) {
-            return [{ mid, name: '', status: 'not-following', url }];
+            return [{ mid, name, status: 'not-following', url }];
         }
         const payload = await apiPost(page, '/x/relation/modify', {
             params: { fid: mid, act: 2, re_src: 11 },
         });
         requireOkPayload(payload, 'relation modify');
         await waitForRelation(page, mid, (nextAttribute) => nextAttribute !== 2 && nextAttribute !== 6, 'not following');
-        return [{ mid, name: '', status: 'unfollowed', url }];
+        return [{ mid, name, status: 'unfollowed', url }];
     },
 });

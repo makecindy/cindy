@@ -374,6 +374,10 @@
         "title": "Utilização do contexto",
         "unavailable": "Sem dados de contexto",
         "estimate": {
+          "acpNote": "Estimativa do texto enviado pela Cindy e visível. Exclui instruções e ferramentas do motor, histórico interno comprimido e tokenização real. É apresentada separadamente dos totais de entrada e contexto comunicados.",
+          "engineUsageUnavailable": "Utilização do contexto do motor indisponível",
+          "mcpTrimmed": "≈ {{tokens}} tokens (limite de 12 KB aplicado)",
+          "mcpUntrimmed": "≈ {{tokens}} tokens (declarações completas)",
           "title": "Estimativas de texto",
           "delivery": "Apresentação das respostas",
           "host": "Instruções da Cindy",
@@ -869,7 +873,8 @@
     "providerRateLimited": "O fornecedor está a limitar a frequência dos pedidos. Aguarde um momento e tente novamente.",
     "providerQuotaExhausted": "Quota ou saldo insuficiente na conta do fornecedor de modelos. Verifica a conta do fornecedor.",
     "providerQuotaExhaustedWithProvider": "A tua conta {{provider}} não tem quota ou saldo suficiente. Verifica o estado da conta.",
-    "usageLimitReachedWithProvider": "A tua conta {{provider}} atingiu o limite de utilização"
+    "usageLimitReachedWithProvider": "A tua conta {{provider}} atingiu o limite de utilização",
+    "acpPolicyRefusal": "O motor recusou este pedido de acordo com a sua política de acesso."
   },
   "row": {
     "markRead": "Marcar como lida",

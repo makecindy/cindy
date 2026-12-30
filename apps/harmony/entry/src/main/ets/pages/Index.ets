@@ -20,6 +20,7 @@ import { AccountSwitcher } from './AccountSwitcher';
 import { HomeManagementPage } from './HomeManagementPage';
 import { HomeConnectionAvatar, HomeDrawerMenu } from './HomeDrawerMenu';
 import { HomeConnectionNotice } from './HomeConnectionNotice';
+import { HomeRemoteGuide } from './HomeRemoteGuide';
 import { homeConnectionNotice, HomeNoticeView } from '../services/homeConnection';
 import { HomeNetwork } from '../services/homeNetwork';
 import { managementText } from '../services/homeManagement';
@@ -2262,6 +2263,10 @@ struct Index {
     }, this.interfaceLocale);
   }
 
+  private showsRemoteGuide(): boolean {
+    return !!this.directoryData.homeGuide && !this.showSearch && !this.query.trim();
+  }
+
   @Builder
   homeBar() {
     Row({ space: 4 }) {
@@ -2273,16 +2278,22 @@ struct Index {
       }.id('navigation').width(44).height(44).padding(0).backgroundColor(Color.Transparent)
         .accessibilityText($r('app.string.navigation')).accessibilityDescription(managementText(this.interfaceLocale,'connection.'+(this.view.avatarConnection || 'connecting')))
         .onClick(()=>{this.drawerOpen=true;})
-      Button({ type: ButtonType.Normal }) {
-        Row({ space: 4 }) {
-          Text(this.scope ? this.hostName(this.scope) : $r('app.string.all_hosts')).fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium)
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.ink')).constraintSize({ maxWidth: '85%' })
-          SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(13).fontColor([$r('app.color.muted')])
-        }
-      }.id('header-title').height(44).layoutWeight(1).backgroundColor(Color.Transparent).bindMenu(this.homeHostMenu)
-      IconAction({ icon: $r('sys.symbol.slider_horizontal_2'), controlId: 'account-menu', label: $r('app.string.display_options'),
-        reminder: this.statusFilter === 'archived' ? this.getUIContext().getHostContext()?.resourceManager.getStringSync($r('app.string.archived_filter_hint').id) || '' : '',
-        onTap: () => { this.panel = 'display'; } })
+      if (this.showsRemoteGuide()) {
+        Text($r('app.string.app_name')).fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.ink')).textAlign(TextAlign.Center).layoutWeight(1)
+        Blank().width(44)
+      } else {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 4 }) {
+            Text(this.scope ? this.hostName(this.scope) : $r('app.string.all_hosts')).fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.ink')).constraintSize({ maxWidth: '85%' })
+            SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(13).fontColor([$r('app.color.muted')])
+          }
+        }.id('header-title').height(44).layoutWeight(1).backgroundColor(Color.Transparent).bindMenu(this.homeHostMenu)
+        IconAction({ icon: $r('sys.symbol.slider_horizontal_2'), controlId: 'account-menu', label: $r('app.string.display_options'),
+          reminder: this.statusFilter === 'archived' ? this.getUIContext().getHostContext()?.resourceManager.getStringSync($r('app.string.archived_filter_hint').id) || '' : '',
+          onTap: () => { this.panel = 'display'; } })
+      }
     }.width('100%').padding({ left: 12, right: 12 })
   }
 
@@ -3360,15 +3371,36 @@ struct Index {
     Stack({ alignContent: Alignment.Top }) {
       Stack({ alignContent: Alignment.BottomEnd }) {
         List({ space: 0, scroller: page === 'project' || page === 'automation' ? this.projectScroller : page === 'share' ? this.shareScroller : this.homeScroller }) {
-          if (page === 'home' && this.showsBuddies()) {
-            this.companionSection()
+          if (page === 'home' && this.showsRemoteGuide()) {
+            ListItem() {
+              HomeRemoteGuide({ guide: this.directoryData.homeGuide!, locale: this.interfaceLocale,
+                checking: this.busy, onCheck: () => this.run(() => this.workspace.checkHomeAccess()) })
+            }
+          } else if (page === 'home' && !this.query.trim() && this.directoryData.directoryStatus && this.directoryData.directoryStatus !== 'ready') {
+            ListItem() {
+              Column({ space: 12 }) {
+                if (this.directoryData.directoryStatus === 'offline') {
+                  Text($r('app.string.feedback_network_offline')).fontSize(15 * this.uiScale).fontColor($r('app.color.muted'))
+                } else if (this.directoryData.directoryStatus === 'failed') {
+                  Text(managementText(this.interfaceLocale, 'connectionNotice.syncFailed')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink'))
+                  PillAction({ label: $r('app.string.retry'), available: !this.busy, onTap: () => this.run(() => this.workspace.checkHomeAccess()) })
+                } else {
+                  LoadingProgress().width(24).height(24).color($r('app.color.muted'))
+                  Text(managementText(this.interfaceLocale, 'remoteGuide.loading')).fontSize(15 * this.uiScale).fontColor($r('app.color.muted'))
+                }
+              }.width('100%').padding(32)
+            }
+          } else {
+            if (page === 'home' && this.showsBuddies()) {
+              this.companionSection()
+            }
+            LazyForEach(this.directorySource(page), (row: DirectoryItem<DirectoryEntry>) => {
+              this.directoryItem(page, row.entry)
+            }, (row: DirectoryItem<DirectoryEntry>) => row.key)
           }
-          LazyForEach(this.directorySource(page), (row: DirectoryItem<DirectoryEntry>) => {
-            this.directoryItem(page, row.entry)
-          }, (row: DirectoryItem<DirectoryEntry>) => row.key)
       }.width('100%').height('100%').cachedCount(3).contentEndOffset(76)
         .onScrollStart(() => { this.homeMoving = true; }).onScrollStop(() => { this.homeMoving = false; })
-      if (page === 'home' && this.directoryData.devices.length) {
+      if (page === 'home' && !this.showsRemoteGuide() && this.directoryData.devices.length) {
         Button({ type: ButtonType.Circle }) { SymbolGlyph($r('sys.symbol.square_and_pencil')).fontSize(23).fontColor([$r('app.color.on_action')]) }
           .id('new-task').width(55).height(55).margin({ right: 16, bottom: 8 }).backgroundColor($r('app.color.action'))
           .accessibilityText($r('app.string.create_new')).onClick(() => this.startNew())

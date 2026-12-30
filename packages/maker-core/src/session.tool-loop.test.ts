@@ -559,6 +559,34 @@ it('does not count a Codex call repeated in a script burst, but still stops a mo
   expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 4 } } });
 });
 
+it.each([
+  { scenario: 'successive script polls', codeMode: true, failed: false, gapMs: 150, count: 30, stops: false },
+  { scenario: 'model calls', codeMode: false, failed: false, gapMs: 150, count: 30, stops: true },
+  { scenario: 'script calls with gaps', codeMode: true, failed: false, gapMs: 3_000, count: 30, stops: true },
+  { scenario: 'failed script calls', codeMode: true, failed: true, gapMs: 150, count: 4, stops: true },
+  { scenario: 'script polls with an hour of unchanged results', codeMode: true, failed: false, gapMs: 150, count: 151, stops: true },
+])('detects loops during long Codex commands: $scenario', async ({ codeMode, failed, gapMs, count, stops }) => {
+  const t = setup('codex', false, async () => 'no_candidate');
+  const context = { rt: newCodexRuntimeState(), log: t.logger };
+  const turn = { threadId: 'thread', turnId: 'turn' };
+  await t.session.send('Monitor the status of the background job.');
+  for (let i = 0; i < count; i++) {
+    const id = codeMode ? `exec-00000000-0000-4000-8000-${String(i).padStart(12, '0')}` : `call_${i}`;
+    const item = { type: 'commandExecution', id, command: 'check-status --wait', cwd: '/test', commandActions: [] };
+    translateItemNotification('started', { ...turn, item: { ...item, status: 'inProgress' } }, t.queue, context);
+    await vi.advanceTimersByTimeAsync(24_000);
+    translateItemNotification('completed', { ...turn, item: {
+      ...item, status: failed ? 'failed' : 'completed', exitCode: failed ? 1 : 0,
+      aggregatedOutput: failed ? 'status check failed' : 'running',
+    } }, t.queue, context);
+    await vi.advanceTimersByTimeAsync(gapMs);
+  }
+  expect(t.seen.filter(event => event.type === 'tool_result')).toHaveLength(count);
+  expect(t.handle.abort).toHaveBeenCalledTimes(stops ? 1 : 0);
+  expect(t.errors()).toHaveLength(stops ? 1 : 0);
+  if (stops) expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count } } });
+});
+
 it('stops identical failing Codex calls on the fourth repeat while a script burst runs between them', async () => {
   const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
   const t = setup('codex', false, reviewer);

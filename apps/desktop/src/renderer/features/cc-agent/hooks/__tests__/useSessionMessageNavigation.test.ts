@@ -393,3 +393,37 @@ it.each([true, false])('restores the cloud question timeline only for a current 
   expect(result.current.readingLocation).toBe(current ? null : location);
   expect(error).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['not-found', false],
+  ['error', false],
+  ['error', true],
+  ['loaded', true],
+] as const)('only exits the historical section on ordinary task focus once the target is ready (%s, available=%s)', async (outcome, available) => {
+  const { result, snapshot, location, error } = await readingSession();
+  snapshot.messages = [];
+  let release!: () => void;
+  vi.spyOn(makerChatStore, 'loadAroundMessageClientId').mockImplementation(
+    () => new Promise((resolve, reject) => {
+      release = () => {
+        if (outcome === 'loaded') {
+          resolve({ ...target, clientId: 'resolved' });
+          return;
+        }
+        if (available) snapshot.messages = [target];
+        if (outcome === 'error') reject(new Error('offline'));
+        else resolve(null);
+      };
+    }),
+  );
+  await act(async () => { requestChatTaskFocus(sessionId, target.clientId); });
+  expect(result.current.readingLocation).toBe(location);
+  expect(location.section.isActive()).toBe(true);
+  await act(async () => { release(); });
+  expect(result.current.readingLocation).toBe(available ? null : location);
+  expect(location.section.isActive()).toBe(!available);
+  expect(result.current.focusedMessageTarget?.clientId).toBe(
+    outcome === 'loaded' ? 'resolved' : available ? target.clientId : 'old',
+  );
+  expect(error).toHaveBeenCalledTimes(available ? 0 : 1);
+});

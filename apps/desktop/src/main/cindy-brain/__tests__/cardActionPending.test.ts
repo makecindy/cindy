@@ -471,6 +471,20 @@ describe('buttons that need the task workspace', () => {
     }
   });
 
+  it('does not forward a click to a new plugin revision approved during restore', async () => {
+    const ready = Promise.withResolvers<boolean>();
+    let revision = 'original';
+    const { tracker, dispatcher, sendToGhost } = setup(PLAY, {
+      ...restoring(() => ready.promise),
+      getGhost: id => ({ ...ghost(id), approval: { state: 'approved', revision } }),
+    });
+    expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: true });
+    revision = 'replacement';
+    ready.resolve(true);
+    await vi.waitFor(() => expect(tracker.view('call')?.phase).toBe('rejected'));
+    expect(sendToGhost).not.toHaveBeenCalled();
+  });
+
   it('switches from restoring text back to the button’s own processing text once the workspace is back', async () => {
     const { tracker, dispatcher, sendToGhost } = setup(PLAY, restoring(async () => true));
     expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: true });

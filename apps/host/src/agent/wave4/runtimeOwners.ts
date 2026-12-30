@@ -1655,7 +1655,7 @@ type RoomAction = Parameters<ReturnType<typeof createGroupRoomsExecutionRuntime>
 
 type GroupEntryPort = () => (NonNullable<ReturnType<Rooms['groupEntry']>> & Partial<Pick<
   ReturnType<typeof createHostGroupEntry>,
-  'knownPersonalMask' | 'personalList' | 'emitChanged' | 'subscribeRoom' | 'cleanupDetachedRoom'
+  'knownPersonalMask' | 'personalList' | 'emitChanged' | 'noteReadState' | 'subscribeRoom' | 'cleanupDetachedRoom'
   | 'cancelMessageEdits' | 'checkRoomLeases' | 'companionCanClaim' | 'retryAttachment'
 >>) | null;
 type CloudChatGrantChannel = Exclude<CloudChatServerChannel, 'maker:chat-server:status'>;
@@ -2015,6 +2015,11 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       return entry?.retryAttachment ? entry.retryAttachment(groupId, mediaId, name, check) : Promise.resolve(null);
     },
     onChanged: groupId => { input.groupEntry()?.emitChanged?.(groupId); },
+    onReadStateChanged: (groupId, body, reply, shouldPublish, options) => {
+      const entry = input.groupEntry();
+      if (entry?.noteReadState) return entry.noteReadState(groupId, body, reply, shouldPublish, options);
+      if (!options?.emitOnlyIfChanged && shouldPublish?.() !== false) entry?.emitChanged?.(groupId);
+    },
     onAttachmentsChanged: (groupId, attachments) => { input.cloudChat?.publishAttachments?.(groupId, attachments); },
     onCleanupDetachedRoom: async groupId => { await input.groupEntry()?.cleanupDetachedRoom?.(groupId); },
     onCancelMessageEdits: (groupId, messageId) => { input.groupEntry()?.cancelMessageEdits?.(groupId, messageId); },
@@ -2208,7 +2213,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       };
     }
     if (area === 'plugins') {
-      if (name === 'plugin-contributions:cancel-review' || name === 'plugin-contributions:mark-review-read' ||
+      if (name === 'plugin-contributions:delist' || name === 'plugin-contributions:cancel-review' || name === 'plugin-contributions:mark-review-read' ||
           name === 'plugin-contributions:review-updates' || name === 'plugin-author:review-updates') {
         const review = reviews ??= createPluginReviewSource({ ...pluginSource(), profileDir: profile, runtime: publisher,
           admission: () => { verify(); return reviewLease; }, isHeldForDesktop: () => !!ports.heldReason(),
@@ -2243,6 +2248,10 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         case 'local-db:session-import:scan': return raw => sessions().scan(req, z.object({ force: z.boolean().optional() }).nullish().parse(raw)?.force);
         case 'local-db:session-import:cancel': return raw => sessions().cancel(req, z.object({ requestId: z.string() }).parse(raw).requestId);
         case 'local-db:session-import:start': return raw => sessions().start(req, z.object({ keys: z.array(z.string()) }).parse(raw).keys);
+        case 'local-db:session-import:list-original': return raw =>
+          sessions().listOriginal(req, z.object({ providerId: z.string(), cwd: z.string().optional() }).parse(raw));
+        case 'local-db:session-import:open-original': return raw =>
+          sessions().openOriginal(req, z.object({ providerId: z.string(), id: z.string() }).parse(raw));
         case 'local-db:session-import:relocate': return raw => {
           const { sessionId, workingDir } = z.object({ sessionId: z.string(), workingDir: z.string() }).parse(raw);
           return sessions().relocate(req, sessionId, workingDir);

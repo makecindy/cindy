@@ -1362,6 +1362,10 @@ export class Session {
     }
   }
 
+  wasStopRejected(): boolean {
+    return this.handle.wasStopRejected?.() ?? false;
+  }
+
   getTurnControlSnapshot(): SessionTurnControlSnapshot {
     const control = this.turnControlState;
     if (!control) {
@@ -1837,7 +1841,11 @@ export class Session {
   private emitUnfinishedTurn(message: string, reason: string, interruptedCompaction = false): void {
     const usage = this.handle.getPendingTurnUsage?.();
     if (interruptedCompaction || this.abortRecoveryScheduledFor === this.turnGeneration) {
-      this.fanOutEvent({ type: 'done', data: { status: 'cancelled', ...(usage ? { usage } : {}) }, source: this.eventSource });
+      this.fanOutEvent({ type: 'done', data: {
+        status: 'cancelled',
+        ...(interruptedCompaction ? { replyDelivered: true } : {}),
+        ...(usage ? { usage } : {}),
+      }, source: this.eventSource });
     } else {
       this.fanOutEvent({ type: 'error', data: {
         message, isTerminal: true, reason,

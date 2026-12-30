@@ -194,7 +194,7 @@ describe('sharedTask dispatch scope', () => {
       args: ['permission-1', { kind: 'permission', behavior: 'allow', permissionUpdates: [permissionSuggestion] }],
     })).not.toThrow();
   });
-  it.each(['cindy.app.update', 'cindy.app.auto_update', 'ghost_contribution_submit', 'ghost_cancel_plugin_review'])('keeps the owner-only %s card away from guests', (toolName) => {
+  it.each(['cindy.app.update', 'cindy.app.auto_update', 'ghost_contribution_submit', 'ghost_cancel_plugin_review', 'ghost_reply_to_review', 'ghost_mark_review_read'])('keeps the owner-only %s card away from guests', (toolName) => {
     setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'permission', toolName }));
     for (const behavior of ['allow', 'deny']) {
       const args = ['app-update-1', { kind: 'permission', behavior }];
@@ -214,8 +214,8 @@ describe('sharedTask dispatch scope', () => {
     expect(() => assertSharedTaskInvoke(capture(), { channel: 'maker:resolve-interaction', args })).toThrow('PERMISSION_DENIED');
     expect(() => assertSharedTaskInteractionResolveCurrent(capture(), args)).toThrow('PERMISSION_DENIED');
   });
-  it('accepts the host-provided Codex session approval, but rejects an unsolicited one', () => {
-    const update = { type: 'codexSessionApproval', destination: 'session' };
+  it.each(['codexSessionApproval', 'acpSessionApproval'] as const)('accepts the host-provided %s, but rejects an unsolicited one', (type) => {
+    const update = { type, destination: 'session' };
     const request: SharedTaskInteractionCapture = { sessionId: 'task', kind: 'permission', toolName: 'Shell', suggestions: [update] };
     setSharedTaskInteractionReader(() => request);
     const args = ['permission-1', { kind: 'permission', behavior: 'allow', permissionUpdates: [update] }];
@@ -229,6 +229,8 @@ describe('sharedTask dispatch scope', () => {
     { type: 'codexSessionApproval', destination: 'userSettings' },
     { type: 'codexSessionApproval', destination: 'session', mode: 'bypassPermissions' },
     { type: 'codexSessionApproval', destination: 'session', rules: [{ toolName: 'Write' }] },
+    { type: 'acpSessionApproval', destination: 'userSettings' },
+    { type: 'acpSessionApproval', destination: 'session', rules: [{ toolName: 'Write' }] },
     { type: 'setMode', destination: 'session', mode: 'bypassPermissions' },
   ])('rejects unsafe session approval shapes even when suggested: %j', (update) => {
     setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'permission', toolName: 'Shell', suggestions: [update] }));

@@ -371,6 +371,10 @@
         "title": "上下文耗用",
         "unavailable": "暫無上下文之資料",
         "estimate": {
+          "acpNote": "僅估 Cindy 所發及所見之文。不計引擎內置諸令及器具、內壓之舊事與實分詞。與實報輸入及上下文總數分列。",
+          "engineUsageUnavailable": "引擎未報上下文用量",
+          "mcpTrimmed": "約 {{tokens}} tokens（已依 12 KB 裁節）",
+          "mcpUntrimmed": "約 {{tokens}} tokens（全宣告）",
           "title": "文字估數",
           "delivery": "答覆呈式",
           "host": "Cindy 規約",
@@ -863,7 +867,8 @@
     "providerRateLimited": "供方今限請求之頻。請稍後再試。",
     "providerQuotaExhausted": "模型供方帳中限額或餘資不足，請察供方帳戶",
     "providerQuotaExhaustedWithProvider": "{{provider}} 帳中限額或餘資不足，請察帳戶",
-    "usageLimitReachedWithProvider": "{{provider}} 帳號已屆用量上限"
+    "usageLimitReachedWithProvider": "{{provider}} 帳號已屆用量上限",
+    "acpPolicyRefusal": "引擎依其准入之規，拒此一輪之請。"
   },
   "row": {
     "markRead": "已閱",

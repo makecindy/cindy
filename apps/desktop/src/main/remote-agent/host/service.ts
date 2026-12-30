@@ -1,3 +1,4 @@
+import { agentNetPoolGuest, beginPoolTurn, capturePoolExecution, isAgentNetPoolGuest, poolModelAllowed } from '../../device-link/agentNetPoolGuest.js';
 import { recordStandbyUsage, flushStandbyUsage } from '../../device-link/providerShareAvailabilityUsage.js';
 import { prepareShareAvailability, acceptShareAvailability, beginShareAvailabilityTurn } from '../../device-link/providerShareAvailability.js';
 import {
@@ -13,6 +14,8 @@ import { generateSharedSubscriptionImage } from '../../cindy-media/providerMedia
 import { listHostedDecisionModels, runHostedDecision } from '../../cindy-evaluate/remoteDecisionHost.js';
 import { listRemoteHostedDecisions, type RemoteHostedDecisionModel } from '../../cindy-evaluate/remoteDecisionClient.js';
 import { decisionsNativeFirst, unprefixDecisionModelId } from '../../cindy-evaluate/decisionModelExecution.js';
+import { listRemoteHostedUtilityModels, pickHostedUtilityModel, type RemoteHostedUtilityModel } from '../../utility-model/remoteUtilityTextClient.js';
+import { listHostedUtilityModels, runHostedUtilityText } from '../../utility-model/remoteUtilityTextHost.js';
 import { onRemoteAgentLimitsChanged, readRemoteAgentLimitsState } from './limitsStore.js';
 import { createGuestHomeRetentionSweeper, type GuestHomeRetentionSweeper } from './guestHomeRetention.js';
 import { effectiveGuestHomeRetentionDays } from '../../../shared/remoteAgentLimits.js';
@@ -24,7 +27,7 @@ import { createProviderShareMemberPurger } from './providerShareMemberPurgeCore.
 export { createProviderShareMemberPurger } from './providerShareMemberPurgeCore.js';
 import { randomUUID } from 'node:crypto';
 
-import { isProviderSharePeer, parseProviderSharePeer, providerShareGuestPeer, REMOTE_AGENT_KINDS, REMOTE_AGENT_PLUGIN_ENGINE_KIND, type RemoteAgentRequest } from '@cindy/device-link';
+import { isProviderSharePeer, parseProviderSharePeer, providerShareGuestPeer, REMOTE_AGENT_KINDS, REMOTE_AGENT_PLUGIN_ENGINE_KIND, type RemoteAgentCaps, type RemoteAgentRequest } from '@cindy/device-link';
 import {
   isPluginEngineModelTurnedOff,
   isPluginEngineOfferedRemotely,
@@ -127,6 +130,7 @@ function guestAllows(controller: string, providerId: string, sessionId?: string)
 
 function shareTaskModelAllowed(controller: string, model: string, sessionId?: string): boolean {
   if (!isProviderSharePeer(controller)) return true;
+  if (isAgentNetPoolGuest(controller)) return poolModelAllowed(controller, model);
   if (delegatedProviderShareGuestAccess(controller)) {
     return delegatedProviderShareModelAllowed(controller, model, sessionId);
   }
@@ -913,6 +917,52 @@ export function installRemoteAgentHost(options: {
   }, 60_000);
   (directRouteSweep as { unref?: () => void }).unref?.();
   const runsRoot = path.join(options.userDataDir, 'remote-agent');
+  const listGuestHostedModels = async <Model extends { id: string; providerId: string }>(
+    controller: string,
+    isAllowed: (providerId: string, model: string) => boolean,
+    options: { relay?: string } | undefined,
+    source: {
+      listLocal(providerId: string, isAllowed: (providerId: string, model: string) => boolean): Model[];
+      supportsMember(caps: RemoteAgentCaps): boolean;
+      listMember(invoke: (command: RemoteAgentRequest) => Promise<unknown>, options: { relay: string; reshareKey?: string }): Promise<Model[]>;
+    },
+  ): Promise<Model[]> => {
+    const access = guestAccessForTask(controller);
+    if (!access) return [];
+    const group = !options?.relay ? readProviderGroup(access.providerId) : null;
+    if (!group) return source.listLocal(access.providerId, isAllowed);
+    const reshareKey = reshareKeyForGuest(controller);
+    const relay = relayKeyFor(controller);
+    const memberResults = await Promise.all(group.members.map(async (member): Promise<Model[]> => {
+      if (member.paused) return [];
+      if (member.kind === 'local' || !member.agentDeviceId) {
+        return source.listLocal(member.providerId, (_providerId, model) => isAllowed(access.providerId, model));
+      }
+      if (member.kind === 'share' && !providerGroupReshare.allows(member.agentDeviceId, reshareKey)) return [];
+      const { invoke } = groupRelay.connect(member.agentDeviceId);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const listed = await Promise.race([
+          RemoteAgentRunClient.caps(invoke).then(caps => source.supportsMember(caps)
+            ? source.listMember(command => invoke([command]), {
+              relay,
+              ...(member.kind === 'share' && reshareKey ? { reshareKey } : {}),
+            })
+            : []),
+          new Promise<Model[]>(resolve => { timer = setTimeout(() => resolve([]), 4_000); }),
+        ]);
+        return listed.filter(item => item.providerId === member.providerId);
+      } catch {
+        return [];
+      } finally {
+        clearTimeout(timer);
+      }
+    }));
+    return memberResults.flat()
+      .filter(model => isAllowed(access.providerId, model.id))
+      .map(model => ({ ...model, providerId: access.providerId }));
+  };
+
   host = createRemoteAgentHost({
     runtimeSelectionDeviceId: getSelfDeviceId,
     nativeHistory: createNativeHistoryTransfer(path.join(options.userDataDir, 'native-history-transfers'), nativeHistoryStorage(options.userDataDir)),
@@ -987,7 +1037,7 @@ export function installRemoteAgentHost(options: {
       },
       restricted: (providerId, controller, sessionId) => {
         try {
-          if (delegatedProviderShareGuestAccess(controller)) return true;
+          if (isAgentNetPoolGuest(controller) || delegatedProviderShareGuestAccess(controller)) return true;
           const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;
           const rule = remoteModelAccess.read(providerId, access?.memberId);
           return rule.models !== null || rule.providerModels !== null || hasActiveMemberBudgetRestriction(rule);
@@ -1013,7 +1063,7 @@ export function installRemoteAgentHost(options: {
             },
             kind,
             model,
-            delegated ? undefined : providerId,
+            delegated || isAgentNetPoolGuest(controller) ? undefined : providerId,
             context,
           );
         }
@@ -1035,7 +1085,7 @@ export function installRemoteAgentHost(options: {
       readProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
       guestAccess: guestAccessForTask,
       modelAllowed: shareTaskModelAllowed,
-      modelRestricted: (controller, sessionId) => delegatedProviderShareTaskAccess(controller, sessionId) !== null,
+      modelRestricted: (controller, sessionId) => isAgentNetPoolGuest(controller) || delegatedProviderShareTaskAccess(controller, sessionId) !== null,
       ownerAllowed: isControllerAuthorized,
       providerAllowed: isRemoteProviderInvocationAllowed,
       modelAccess: remoteModelAccess,
@@ -1043,7 +1093,9 @@ export function installRemoteAgentHost(options: {
       memberBudgetDenial,
       receiptMeteringAllowed: (controller, sessionId) => delegatedProviderShareTaskAccess(controller, sessionId) === null,
       recordRequestUsage: (controller, providerId, kind, sample) => {
-        const peer = parseProviderSharePeer(controller);
+        const pool = agentNetPoolGuest(controller);
+        const peer = parseProviderSharePeer(pool?.grant.upstream ?? controller);
+        if (isAgentNetPoolGuest(controller) && !pool) return;
         if (peer?.role === 'guest' && peer.memberId) usage.record(peer.shareId, peer.memberId,
           { providerId, kind, memberKey: 'local', samples: [{ ...sample, turns: 0, sdkCostUsd: 0 }] });
       },
@@ -1059,11 +1111,15 @@ export function installRemoteAgentHost(options: {
       await purgePiHostedSubagentRuns(hostSessionIds, path.join(options.userDataDir, 'pi-agent-home'));
       await groupFastPolicyStore.forgetSessions(hostSessionIds, assertCurrent);
     },
+    capturePoolGuestExecution: controller => capturePoolExecution(controller,
+      (shareId, memberId, sample) => usage.record(shareId, memberId, sample)),
     recordGuestUsage: (controller, sample, sessionId) => {
       const peer = parseProviderSharePeer(controller);
       if (peer?.role === 'guest' && peer.memberId) {
         const authority = sessionId ? delegatedProviderShareReceiptAuthority(controller, sessionId) : null;
         if (authority?.availability && sessionId) {
+          const upstream = authority.upstream && parseProviderSharePeer(authority.upstream);
+          if (upstream && upstream.role === 'guest') usage.record(upstream.shareId, upstream.memberId, sample);
           void recordStandbyUsage({ shareId: peer.shareId, memberId: peer.memberId, guestDeviceId: peer.deviceId,
             sessionId, generation: authority.generation }, sample.samples).then(flushStandbyUsage)
             .catch(error => log.warn('standby usage persistence/upload unavailable', { error: String(error) }));
@@ -1105,52 +1161,17 @@ export function installRemoteAgentHost(options: {
     decisions: {
       list: async (controller, isGuest, isAllowed, options) => {
         if (!isGuest) return listHostedDecisionModels({ isGuest: false, isAllowed });
-        const access = guestAccessForTask(controller);
-        if (!access) return [];
-        const group = !options?.relay ? readProviderGroup(access.providerId) : null;
-        if (!group) return listHostedDecisionModels({ isGuest: true, guestProviderId: access.providerId, isAllowed });
-        const reshareKey = reshareKeyForGuest(controller);
-        const relay = relayKeyFor(controller);
         const merged = new Map<string, RemoteHostedDecisionModel>();
-        const addModel = (model: RemoteHostedDecisionModel) => {
-          if (!isAllowed(access.providerId, model.id)) return;
+        for (const model of await listGuestHostedModels(controller, isAllowed, options, {
+          listLocal: (guestProviderId, allowed) => listHostedDecisionModels({ isGuest: true, guestProviderId, isAllowed: allowed }),
+          supportsMember: caps => caps.decisions === true,
+          listMember: listRemoteHostedDecisions,
+        })) {
           const key = unprefixDecisionModelId(model.id);
           const previous = merged.get(key);
           if (previous && (decisionsNativeFirst(previous, model) < 0
-            || (previous.execution_mode === model.execution_mode && (previous.id === key || model.id !== key)))) return;
-          merged.set(key, { ...model, providerId: access.providerId, name: model.modelName });
-        };
-        const memberResults = await Promise.all(group.members.map(async member => {
-          if (member.paused) return [] as RemoteHostedDecisionModel[];
-          if (member.kind === 'local' || !member.agentDeviceId) {
-            return listHostedDecisionModels({
-              isGuest: true,
-              guestProviderId: member.providerId,
-              isAllowed: (_providerId, model) => isAllowed(access.providerId, model),
-            });
-          }
-          if (member.kind === 'share' && !providerGroupReshare.allows(member.agentDeviceId, reshareKey)) return [];
-          const { invoke } = groupRelay.connect(member.agentDeviceId);
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          try {
-            const listed = await Promise.race([
-              RemoteAgentRunClient.caps(invoke).then(caps => caps.decisions === true
-                ? listRemoteHostedDecisions(command => invoke([command]), {
-                  relay,
-                  ...(member.kind === 'share' && reshareKey ? { reshareKey } : {}),
-                })
-                : []),
-              new Promise<RemoteHostedDecisionModel[]>(resolve => { timer = setTimeout(() => resolve([]), 4_000); }),
-            ]);
-            return listed.filter(item => item.providerId === member.providerId);
-          } catch {
-            return [];
-          } finally {
-            clearTimeout(timer);
-          }
-        }));
-        for (const list of memberResults) {
-          for (const model of list) addModel(model);
+            || (previous.execution_mode === model.execution_mode && (previous.id === key || model.id !== key)))) continue;
+          merged.set(key, { ...model, name: model.modelName });
         }
         return [...merged.values()].sort(decisionsNativeFirst);
       },
@@ -1162,6 +1183,27 @@ export function installRemoteAgentHost(options: {
         && (!executionMode || item.execution_mode === executionMode)),
       run: (request, assertAllowed, signal, onUsage, ownComputer) =>
         runHostedDecision({ ...request, assertAllowed, signal, onUsage, ownComputer }),
+    },
+    utilityText: {
+      list: async (controller, isGuest, isAllowed, options) => {
+        if (!isGuest) return listHostedUtilityModels({ isGuest: false, isAllowed });
+        const merged = new Map<string, RemoteHostedUtilityModel>();
+        for (const { providerName: _providerName, ...model } of await listGuestHostedModels(controller, isAllowed, options, {
+          listLocal: (guestProviderId, allowed) => listHostedUtilityModels({ isGuest: true, guestProviderId, isAllowed: allowed }),
+          supportsMember: caps => caps.utilityText === true,
+          listMember: listRemoteHostedUtilityModels,
+        })) {
+          const key = `${model.agentKind}\n${unprefixDecisionModelId(model.id)}`;
+          if (!merged.has(key)) merged.set(key, model);
+        }
+        return [...merged.values()];
+      },
+      supportsLocalModel: (providerId, model, agentKind) => !!pickHostedUtilityModel(
+        listHostedUtilityModels({ isGuest: true, guestProviderId: providerId, isAllowed: () => true }),
+        { model, agentKind },
+      ),
+      run: (request, assertAllowed, signal, onUsage, ownComputer) =>
+        runHostedUtilityText({ request, assertAllowed, signal, onUsage, ownComputer }),
     },
     decisionMemberAllowed: (providerId, member, reshareKey) => {
       const current = readProviderGroup(providerId)?.members.find(candidate => candidate.key === member.memberKey);
@@ -1180,7 +1222,7 @@ export function installRemoteAgentHost(options: {
         return canSwitchHostedPluginEngineAccount(providerId, hostSessionId, model, nativeSessionId, reservePercent);
       }
       if (readProviderGroup(providerId)?.autoSwitch === false) return false;
-      return await canSwitchHostedSubscriptionAccount(providerId, hostSessionId, model, reservePercent)
+      return await canSwitchHostedSubscriptionAccount(providerId, hostSessionId, model, reservePercent, nativeSessionId)
         && readProviderGroup(providerId)?.autoSwitch !== false;
     },
     checkHostedReserve: async ({ trust, providerId, hostSessionId, model, nativeSessionId, controllerReservePercent }) => {
@@ -1209,6 +1251,7 @@ export function installRemoteAgentHost(options: {
       },
       acceptDelegated: acceptShareAvailability,
       async beginDelegatedTurn(controller, sessionId, executionId, complete) {
+        if (isAgentNetPoolGuest(controller)) return beginPoolTurn(controller, complete);
         await beginShareAvailabilityTurn(controller, sessionId, executionId, complete);
         await beginAgentNetStandbyTurn(controller, sessionId, readProviderRunningTurnsByProvider, complete);
       },
@@ -1227,10 +1270,13 @@ export function installRemoteAgentHost(options: {
         let finish!: () => void;
         const turn = new Promise<void>((resolve) => { finish = resolve; });
         allocations.set(key, turn);
+        let releaseLocation: (() => void) | null = null;
         try {
           const { identity, location } = directTaskContext(controller, sessionId);
           if (!location) return;
           if (hasNativeHistory) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Native history belongs to its original executor');
+          releaseLocation = await usage.reserveDirectTaskLocation(location);
+          if (!releaseLocation) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Provider share assignment changed');
           await withDelegationGrant(JSON.stringify([identity.shareId, identity.memberId,
             identity.guestDeviceId, location.executorDeviceId]), async () => {
             const current = directTaskContext(controller, sessionId);
@@ -1250,6 +1296,7 @@ export function installRemoteAgentHost(options: {
             void revokeRetiredDirectReceiptRoutes(key, routes);
           });
         } finally {
+          releaseLocation?.();
           if (allocations.get(key) === turn) allocations.delete(key);
           finish();
         }
@@ -1288,6 +1335,7 @@ export function installRemoteAgentHost(options: {
           }
           return { total: liveTotal + standbyPreparations, liveTotal, counts };
         };
+        let releaseLocation: (() => void) | null = null;
         let reservedRouteSlot = false;
         const releaseDirectRouteReservation = () => {
           if (!reservedRouteSlot) return;
@@ -1426,6 +1474,10 @@ export function installRemoteAgentHost(options: {
               .map((member) => member.key)
             : [];
         };
+        if (location) {
+          releaseLocation = await usage.reserveDirectTaskLocation(location);
+          if (!releaseLocation) return unavailable('history');
+        }
         const maxAttempts = canFallbackExecutor ? DIRECT_ALLOCATION_MAX_ATTEMPTS : 1;
         const planSelected = async () => {
           if (location) {
@@ -1740,6 +1792,7 @@ export function installRemoteAgentHost(options: {
           }
           throw error;
         } finally {
+          releaseLocation?.();
           releaseDirectRouteReservation();
           releaseStandbyReservation();
           if (preparing) standbyPreparations--;
@@ -1832,6 +1885,7 @@ export function installRemoteAgentHost(options: {
             && route.executorDeviceId !== loc.executorDeviceId)) return null;
           return {
             kind: 'historical' as const,
+            location: loc,
             ownerScope: ctx.identity.ownerScope,
             ownerDeviceId: ctx.identity.ownerDeviceId,
             joinedAt: ctx.joinedAt,
@@ -1869,6 +1923,7 @@ export function installRemoteAgentHost(options: {
           if (Date.now() - at >= 2 * 60_000) directSwitchAttempts.delete(id);
         }
         if (directSwitchAttempts.size > 512) directSwitchAttempts.delete(directSwitchAttempts.keys().next().value!);
+        let releaseLocation: (() => void) | null = null;
         const work = (async (): Promise<{ token?: string; generation?: string }> => {
           const peer = parseProviderSharePeer(controller);
           const target = resolveSwitchTarget();
@@ -1912,6 +1967,10 @@ export function installRemoteAgentHost(options: {
             if (Date.now() - item.at >= (item.confirmed ? 10 : 2) * 60_000) directSwitchIssued.delete(id);
           }
           if (directSwitchIssued.size >= 512) return {};
+          if (target.kind === 'historical') {
+            releaseLocation = await usage.reserveDirectTaskLocation(target.location);
+            if (!releaseLocation || !valid()) return {};
+          }
           const group = readProviderGroup(target.groupProviderId);
           const matchedKeys = group?.members.filter((member) => member.kind === 'device'
             && member.agentDeviceId === target.executorDeviceId).map((member) => member.key) ?? [];
@@ -1943,10 +2002,14 @@ export function installRemoteAgentHost(options: {
           const plan = (avoid: ReadonlySet<string>) => groupRelay.plan({ kind: target.agentKind as 'claude-code' | 'codex' | 'pi',
             model: target.model, providerId: target.groupProviderId,
             exclude: avoid, reshareKey: reshareKeyForGuest(controller) }).catch(() => null);
+          const protectSwitch = () => usage.protectDirectTaskSwitch(
+            directTaskContext(controller, request.sessionId).identity, target.generation);
           let next = await plan(canChangeAccount ? new Set() : exclude);
           if (canChangeAccount) {
             if (!valid()) return {};
             if (next?.kind === 'member' && next.agentDeviceId === target.executorDeviceId) {
+              const issueBy = await protectSwitch();
+              if (!valid() || Date.now() >= issueBy) return {};
               const token = target.kind === 'live' && next.providerId === target.providerId && liveDirectTargetAllowed(target.route)
                 ? host?.issueDirectGroupSwitchToken(controller, request.sessionId, exclude, true)
                 : undefined;
@@ -1961,13 +2024,17 @@ export function installRemoteAgentHost(options: {
           const canMove = next?.kind === 'member' || (next?.kind === 'local'
             && options.getMaker().listAvailableAgents().includes(target.agentKind as 'claude-code' | 'codex' | 'pi'));
           if (!valid() || !next || !canMove || (next.kind === 'member' && exclude.has(next.memberKey))) return {};
-          const token = host?.issueDirectGroupSwitchToken(controller, request.sessionId,
-            exclude);
+          const issueBy = await protectSwitch();
+          if (!valid() || Date.now() >= issueBy) return {};
+          const token = host?.issueDirectGroupSwitchToken(controller, request.sessionId, exclude);
           if (!token) return {};
           directSwitchIssued.set(key, { generation: target.generation,
             executorDeviceId: target.executorDeviceId, at: Date.now(), token, ownerScope: providerShareOwnerKey() });
           return { token, generation: target.generation };
-        })().finally(() => { directSwitchPending.delete(key); });
+        })().finally(() => {
+          releaseLocation?.();
+          directSwitchPending.delete(key);
+        });
         directSwitchPending.set(key, work);
         return work;
       },
@@ -2024,9 +2091,9 @@ export function installRemoteAgentHost(options: {
           finish();
         }
       },
-      sessionAllowed: (controller, sessionId, agentKind) => ownedProviderShareGuestAccess(controller) !== null
+      sessionAllowed: (controller, sessionId, agentKind) => !!agentNetPoolGuest(controller) || ownedProviderShareGuestAccess(controller) !== null
         || delegatedProviderShareSessionAllowed(controller, sessionId, agentKind),
-      sessionDelegated: (controller, sessionId) => delegatedProviderShareTaskAccess(controller, sessionId) !== null,
+      sessionDelegated: (controller, sessionId) => isAgentNetPoolGuest(controller) || delegatedProviderShareTaskAccess(controller, sessionId) !== null,
       async usage(controller, request) {
         const ownerDeviceId = getSelfDeviceId();
         if (!ownerDeviceId) throw new Error('REMOTE_AGENT_INVALID');
@@ -2036,7 +2103,7 @@ export function installRemoteAgentHost(options: {
       forget: revokeDelegatedProviderShareGuest,
     },
     reshare: { canUse: (controller) => ownedProviderShareGuestAccess(controller) !== null,
-      sync: handleProviderShareReshare, allows: providerShareReshareAllows },
+      sync: handleProviderShareReshare, allows: (controller, key) => !isAgentNetPoolGuest(controller) && providerShareReshareAllows(controller, key) },
     captureOwner: captureDataOwnerBroadcastScope,
     isOwnerCurrent: (owner) => isDataOwnerBroadcastScopeCurrent(owner as DataOwnerBroadcastScope),
     runsRoot,
@@ -2067,12 +2134,21 @@ export function installRemoteAgentHost(options: {
     handle: async (controller, raw) => {
       await previousHostDisposal;
       if (host !== current) throw new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent host has been replaced');
+      if (isAgentNetPoolGuest(controller)) {
+        const op = (raw as { op?: unknown } | null)?.op;
+        if (!agentNetPoolGuest(controller) || typeof op !== 'string'
+          || !['caps', 'open', 'call', 'close', 'poll', 'reply', 'push', 'upload', 'images',
+            'worker-archive', 'company-reporting-challenge', 'company-reporting-grant'].includes(op)) {
+          throw new Error('[REMOTE_AGENT_UNAVAILABLE] Pool request not authorized');
+        }
+      }
       return current.handle(controller, raw);
     },
     abortAll: (reason) => {
       void current.abortAll(reason);
     },
     abortControllers: (match) => current.abortControllers(match),
+    abortSessions: sessions => current.abortSessions(sessions),
     revalidateModelAccess: () => current.revalidateModelAccess(),
     abortReshare: (match, reshareKey) => current.abortReshare(match, reshareKey),
     purgeControllers: purgeMemberControllers,

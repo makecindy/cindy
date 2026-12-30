@@ -13,9 +13,25 @@ export default {
     default: { about: 'A 422 on first save leaves automatic selection active' },
     modified: { about: 'A 422 from a backup leaves the previous custom chain active' },
     testing: { about: 'A pending test keeps the draft inactive' },
+    shared: { viewport: { width: 880, height: 640 }, about: 'A model shared by someone else is selected, saved and labelled with its source' },
   },
   async check(page, ui) {
     const key = suffix => ui.t('settings.auxiliaryModels.' + suffix);
+    const picker = page.getByRole('button', { name: await key('preferred.ariaLabel') });
+    if (ui.case === 'shared') {
+      await page.getByRole('combobox', { name: await key('title') }).click();
+      await page.getByRole('option', { name: await key('customize') }).click();
+      await page.getByText(await key('remoteModelsHint'), { exact: true }).waitFor();
+      await picker.click();
+      const source = page.getByText('Team AI · Alice', { exact: true }).last();
+      await page.getByPlaceholder(await ui.t('newChat.modelSelector.search.placeholderAll')).fill('Luna');
+      await source.scrollIntoViewIfNeeded();
+      await ui.capture('sources');
+      await source.click();
+      await page.getByRole('button', { name: await key('save'), exact: true }).click();
+      await picker.getByText('GPT-6 Luna', { exact: true }).waitFor();
+      return;
+    }
     const subscriptionHint = page.getByText(await key('claudeSubscriptionHint'), { exact: true });
     if (ui.case !== 'modified') await subscriptionHint.waitFor({ state: 'hidden' });
     if (ui.case === 'modified') {
@@ -29,7 +45,6 @@ export default {
     await page.getByRole('button', { name: await key('save'), exact: true }).click();
     const feedback = page.locator('[data-auxiliary-save-feedback]');
     await feedback.getByText(await key(ui.case === 'testing' ? 'testingHint' : ui.case === 'modified' ? 'failedKeep' : 'failedAuto')).waitFor();
-    const picker = page.getByRole('button', { name: await key('preferred.ariaLabel') });
     assert.ok((await feedback.boundingBox()).y < (await picker.boundingBox()).y);
     if (ui.case === 'modified') {
       const detail = feedback.getByRole('button', { name: await ui.t('chat.errorBanner.networkShowRaw') });

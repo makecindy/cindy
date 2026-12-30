@@ -31,6 +31,7 @@ overrides:
   fast-uri: ^3.1.9
   sharp: ^0.35.6
   "@esbuild-kit/core-utils>esbuild": ^0.25.0
+  "tsup@8.5.1>esbuild": 0.28.1
   builder-util-runtime: ^9.7.0
   tinypool: ^2.2.0
   proxy-addr@^2.0.0: ^2.0.8
@@ -41,7 +42,7 @@ overrides:
   cross-spawn@^7.0.0: ^7.1.2
   undici@^6.0.0: ^6.29.2
   undici@^7.0.0: ^7.30.5
-  node-forge@^1.0.0: ^1.4.4
+  node-forge@^1.0.0: ^1.5.0
   dompurify@^3.0.0: ^3.5.1
   terser@^5.0.0: ^5.51.3
   exceljs>uuid: ^11.1.1
