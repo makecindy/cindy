@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import '@/i18n';
+import { createAutoReviewAskText } from '../../main/maker-host/autoReviewAskText';
 import i18n from '@/i18n';
 import { PermissionPrompt } from '@/components/new-chat/PermissionPrompt';
 import { McpAppPermissionPrompt } from '@/components/chat/McpAppPermissionPrompt';
@@ -19,6 +19,23 @@ afterEach(async () => {
 });
 
 describe('PermissionPrompt i18n', () => {
+  it.each(['noRequest', 'guestNoRequest', 'guestMemory'] as const)(
+    'translates %s from the execution host when the UI language changes',
+    async ask => {
+      const en = createAutoReviewAskText(key => i18n.t(key, { lng: 'en' }))(ask);
+      const zh = createAutoReviewAskText(key => i18n.t(key, { lng: 'zh-CN' }))(ask);
+      expect(en).not.toBe(zh);
+      for (const reason of [en, zh]) {
+        render(<PermissionPrompt permission={{
+          requestId: reason, toolName: 'Bash', input: { command: 'pwd' }, autoReviewReason: reason,
+        }} onRespond={vi.fn()} />);
+      }
+      expect(screen.getAllByText(`自动审批需要你决定：${zh}`)).toHaveLength(2);
+      await act(async () => { await i18n.changeLanguage('en'); });
+      expect(screen.getAllByText(`Auto review needs your decision: ${en}`)).toHaveLength(2);
+    },
+  );
+
   it.each([
     ['No verified user request authorizes this action; confirm to proceed.', '未找到可核实的用户请求来授权此操作，请确认是否继续。'],
     ['This action is too large for automatic review in full, so it needs your confirmation.', '操作内容过长，自动审批无法完整检查，请确认是否继续。'],
