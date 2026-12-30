@@ -648,9 +648,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const queue = this.pending.get(deviceId);
     if (!queue) return;
     this.pending.delete(deviceId);
+    const neverWritten = this.neverWrittenFrames(queue);
     for (const item of queue) {
       this.pendingBytes -= item.bytes;
-      if (!item.resend) this.reject(item.frame, code);
+      if (!item.resend) this.reject(item.frame, code, neverWritten);
     }
   }
   private onPendingDialFailure(deviceId: string): void {
@@ -1355,20 +1356,25 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (this.dialing.has(id) || ((this.pendingRecoveryPeers.has(id) || this.pendingInitialRetryPeers.has(id)) && this.redials.has(id))) return;
     void this.dial(id).catch(() => undefined);
   }
-  private reject(frame: Envelope, code: string): void {
+  private reject(frame: Envelope, code: string, neverWritten?: Record<string, number>): void {
     if (frame.id && ['invoke', 'link-open'].includes(frame.kind)) this.sentRequests.delete(frame.id);
     this.deliver({ v: PROTOCOL_VERSION, kind: 'relay-error', ...(frame.id ? { id: frame.id } : {}),
       ...(frame.sharedTask ? { sharedTask: frame.sharedTask } : {}), ...(frame.providerShare ? { providerShare: frame.providerShare } : {}),
       ...(frame.deviceShare ? { deviceShare: frame.deviceShare } : {}),
       payload: { code, message: code, ...(frame.dst ? { dst: frame.dst } : {}),
-        ...(code === PEER_UNREACHABLE && frame.id && this.neverWritten(frame.id) ? { neverWritten: true } : {}) } } as Envelope);
+        ...(neverWritten ? { neverWritten } : {}) } } as Envelope);
   }
   private tracksWrites(): boolean { return this.options.client.delegation?.kind === 'shared-task'; }
   private noteWritten(id: string): void {
     if (this.tracksWrites() && this.writtenRequests.size < MAX_WRITTEN_REQUESTS) this.writtenRequests.add(id);
   }
-  private neverWritten(id: string): boolean {
-    return this.tracksWrites() && this.writtenRequests.size < MAX_WRITTEN_REQUESTS && !this.writtenRequests.has(id);
+  private neverWrittenFrames(queue: readonly { frame: Envelope }[]): Record<string, number> | undefined {
+    if (!this.tracksWrites() || this.writtenRequests.size >= MAX_WRITTEN_REQUESTS) return undefined;
+    const frames: Record<string, number> = {};
+    for (const { frame } of queue) {
+      if (frame.kind === 'invoke' && frame.id && !this.writtenRequests.has(frame.id)) frames[frame.id] = (frames[frame.id] ?? 0) + 1;
+    }
+    return frames;
   }
   private trackDrainingChannel(channel: PeerChannel): void {
     if (this.closed || (channel.bufferedAmount ?? 0) === 0 || this.drainingChannels.has(channel)) return;
