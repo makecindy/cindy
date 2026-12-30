@@ -43,8 +43,14 @@ export function useVoicePreview(deviceId: string | undefined) {
     if (!deviceId) return;
     active.current?.stop();
     const callId = randomUUID();
+    const queued = new AbortController();
     const request = (op: 'preview-voice' | 'end', fields: object = {}) =>
-      transport.current.invoke(deviceId, DL_VOICE_CALL_CHANNEL, [{ op, callId, ...fields }]);
+      transport.current.invoke(
+        deviceId,
+        DL_VOICE_CALL_CHANNEL,
+        [{ op, callId, ...fields }],
+        op === 'preview-voice' ? { cancelWhileQueued: queued.signal } : undefined,
+      );
     let cancel = () => {};
     let requested = false;
     let received = false;
@@ -52,6 +58,7 @@ export function useVoicePreview(deviceId: string | undefined) {
       stop() {
         if (active.current !== run) return;
         active.current = null;
+        queued.abort(new Error('cancelled'));
         cancel();
         if (requested && !received) void request('end').catch(() => undefined);
       },

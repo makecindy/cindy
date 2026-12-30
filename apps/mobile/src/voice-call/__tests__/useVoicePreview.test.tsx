@@ -186,6 +186,24 @@ it('still plays when the audio mode cannot be changed', async () => {
   expect(h.players[0]!.play).toHaveBeenCalledOnce();
 });
 
+it('withdraws a preview that is still queued when it is stopped', async () => {
+  const { result } = await start();
+  const signal = h.invoke.mock.calls[0]![3].cancelWhileQueued as AbortSignal;
+  expect(signal.aborted).toBe(false);
+  act(() => result.current.stop());
+  expect(signal.aborted).toBe(true);
+  expect(requests().at(-1)).toEqual({ op: 'end', callId: 'preview-1' });
+  expect(h.invoke.mock.calls.at(-1)![3]).toBeUndefined();
+});
+
+it('keeps a preview that finished playing from being withdrawn', async () => {
+  await start();
+  const signal = h.invoke.mock.calls[0]![3].cancelWhileQueued as AbortSignal;
+  await push('preview-1');
+  await finishPlayback(0);
+  expect(signal.aborted).toBe(false);
+});
+
 it('silences a playing preview at once without another request', async () => {
   const { result } = await start();
   await push('preview-1');
