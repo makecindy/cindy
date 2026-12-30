@@ -67,7 +67,7 @@ import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibili
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from './draftDirectoryRecovery';
 import { DraftDirectoryRecoveryNotice } from './DraftDirectoryRecoveryNotice';
-import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from './newMakerDraftKeys';
+import { NEW_MAKER_DRAFT_KEY, pluginQuestionKey, remoteNewMakerDraftKey } from './newMakerDraftKeys';
 import { captureNewTaskDraftSubmission, markDraftSelectionEdited } from './newTaskDraftSubmission';
 import { CreateWorkerPopover, type CreateWorkerForm } from './CreateWorkerPopover';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
@@ -865,8 +865,9 @@ export function NewMakerDraftRoute() {
   const id = state?.remoteCreationRecoveryId;
   const recoveryKey = typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)
     ? `remote-create-draft-${id}` : null;
-  const routeKey = recoveryKey ?? NEW_MAKER_DRAFT_KEY;
-  const composerKey = recoveryKey
+  const specificKey = recoveryKey ?? pluginQuestionKey(state?.pluginQuestionKey);
+  const routeKey = specificKey ?? NEW_MAKER_DRAFT_KEY;
+  const composerKey = specificKey
     ?? (savedDraft.deviceLinkDeviceId
       ? remoteNewMakerDraftKey(savedDraft.deviceLinkDeviceId)
       : NEW_MAKER_DRAFT_KEY);

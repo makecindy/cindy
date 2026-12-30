@@ -515,6 +515,10 @@ export function parseModelsListResponse(
           ? inputModalities.includes("audio")
           : undefined),
     }) };
+    if (discoveredMetadata.contextWindow === undefined) {
+      const maxModelLen = contextTokens(record.max_model_len);
+      if (maxModelLen !== undefined) discoveredMetadata.contextWindow = maxModelLen;
+    }
     if (discoveredMetadata.contextWindowMax !== undefined &&
       discoveredMetadata.contextWindow !== undefined &&
       discoveredMetadata.contextWindowMax < discoveredMetadata.contextWindow) {
