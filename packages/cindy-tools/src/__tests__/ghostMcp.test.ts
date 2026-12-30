@@ -5,6 +5,7 @@ import { GHOST_MANIFEST_SUMMARY_MAX_CHARS } from "@cindy/plugin-protocol";
 import {
   createCindyGhostsMcpServer,
   extractAgentToolUseId,
+  ghostForgeAudienceInputSchema,
   ghostForgePublishInputSchema,
   ghostSetupPlanInputSchema,
   handleForgeGuide,
@@ -2077,6 +2078,23 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
     ]) {
       expect(ghostForgePublishInputSchema.safeParse({ token: "t", audience_hint }).success).toBe(false);
     }
+  });
+
+  it("accepts a bounded file or email list and forwards only the preview token for publication", async () => {
+    const input = { ghost_id: "demo", action: "preview", mode: "append" };
+    expect(ghostForgeAudienceInputSchema.safeParse({ ...input, email_file: "名单.xlsx" }).success).toBe(true);
+    const emails = Array.from({ length: 5000 }, (_, i) => i + "@example.test");
+    expect(ghostForgeAudienceInputSchema.safeParse({ ...input, emails }).success).toBe(true);
+    expect(ghostForgeAudienceInputSchema.safeParse({ ...input, emails: [...emails, "more@example.test"] }).success).toBe(false);
+    expect(ghostForgeAudienceInputSchema.safeParse({ ...input, visibilityAudience: { type: "all" } }).success).toBe(false);
+    const forgePublish = vi.fn(async () => ({ ok: true as const, transferId: "t", uploadId: null, note: "" }));
+    const deps = fakeDeps({ forgePublish });
+    const preview = ghostForgePublishInputSchema.parse({ token: "package", audience_token: "audience" });
+    await handleForgePublish(deps, preview);
+    expect(forgePublish).toHaveBeenCalledWith({ token: "package", audienceToken: "audience" });
+    const mixed = await handleForgePublish(deps, { ...preview, audience_hint: { emails: ["a@example.test"] } });
+    expect(mixed.isError).toBe(true);
+    expect(forgePublish).toHaveBeenCalledTimes(1);
   });
 
   it("registered forge_publish schema rejects file paths and accepts token only", () => {

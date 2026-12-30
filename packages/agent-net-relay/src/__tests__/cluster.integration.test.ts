@@ -367,7 +367,7 @@ describe('replicated official relay', () => {
     let closed = [once(x, 'close'), once(y, 'close')];
     const joinerId = set.joinerTakingOver('replica-new-');
     const joiner = await set.start(joinerId);
-    expect((await Promise.all(closed)).map(([code]) => code)).toEqual([1012, 1012]);
+    expect(await Promise.all(closed)).toEqual(Array(2).fill([1012, 'network moved', undefined]));
     x = await owner.connect(); y = await member.connect(); set.uplinks.push(x, y);
     expect(set.roles().homeId).toBe(joinerId);
     await exchange(x, y);
@@ -376,7 +376,7 @@ describe('replicated official relay', () => {
 
     closed = [once(x, 'close'), once(y, 'close')];
     await joiner.close();
-    expect((await Promise.all(closed)).map(([code]) => code)).toEqual([1012, 1012]);
+    expect(await Promise.all(closed)).toEqual(Array(2).fill([1012, 'replica leaving', undefined]));
     x = await owner.connect(); y = await member.connect(); set.uplinks.push(x, y);
     await exchange(x, y);
     expect((await member.directory()).find(d => d.certificate.deviceId === 'owner')).toMatchObject({

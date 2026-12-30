@@ -407,6 +407,9 @@
       "moved": "{{from}} から {{to}} に移動しました",
       "modelChanged": "ここでは {{from}} を使えないため、{{to}} で続けます",
       "anotherComputer": "別のコンピューター"
+    },
+    "headerChip": {
+      "waiting": "{{name}} へ移動待機"
     }
   },
   "taskMigration": {
@@ -12269,6 +12272,9 @@
         "keepCurrent": "現在の公開範囲を維持",
         "requireOne": "部門またはメンバーを 1 つ以上選択してください",
         "tooMany": "{{kind}}は最大 {{max}} 件です（現在 {{count}} 件）。先に減らしてください。",
+        "payloadTooLarge": "公開範囲のリストが 512 KiB を超えています。選択を減らしてもう一度お試しください。",
+        "previousPage": "前のページ",
+        "nextPage": "次のページ",
         "notFound": "見つかりません",
         "ambiguous": "同名のメンバーが複数います。選択画面で選んでください",
         "unresolvedLabel": "一致しなかった名前",
@@ -13151,6 +13157,9 @@
           "line": "接続が何度も切れています",
           "title": "接続が切れては再接続を繰り返しています",
           "body": "まずネットワークを確認してください。続く場合は Cindy を再起動してください。"
+        },
+        "enrollment-untrusted": {
+          "line": "Agent-Net の登録を確認できませんでした"
         },
         "relay-down": {
           "state": "このパソコン、直接接続のみ",
@@ -20856,6 +20865,7 @@
       "contextOverflow": "今回のリクエストはモデルのコンテキスト上限を超えています。新しいタスクを作成し、目的と続行に必要な情報を入力してください。入力や添付ファイルが大きい場合は、分割して送信してください。",
       "piContextWindowEstimate": "ローカルでの見積もりでは、ツールの結果を含めるとモデルのコンテキスト上限を超える可能性があるため、今回のリクエストはモデルに送信されませんでした。コンテキストを圧縮して再試行するか、入力を短くして新しいタスクを開始してください。",
       "piContextWindowBudget": "ツールの結果を短くした後の入力は、ローカルでの見積もりで約 {{estimatedInput, number}} トークンです。入力の上限は {{availableInput, number}} トークンです（全体で {{contextWindow, number}} トークン、うち {{outputReserve, number}} トークンは出力用）。今回のリクエストはモデルに送信されませんでした。コンテキストを圧縮して再試行するか、入力を短くして新しいタスクを開始してください。",
+      "piOllamaContextNearLimit": "コンテキストが上限に近づいている可能性があり、ローカルモデルがテンプレートエラーを返しました。コンテキストを圧縮して再試行するか、1 回のツール出力を小さくし、必要なら新しいタスクを作成して続行に必要な情報を入力してください。",
       "attachmentAccessDeniedTitle": "Cindy が元の添付ファイルを読み取れないため、メッセージは送信されていません。",
       "attachmentSourceUnavailableNamed": "添付ファイル「{{name}}」は利用できなくなりました",
       "attachmentSourceUnavailable": "利用できなくなった添付ファイルがあります",
@@ -23945,6 +23955,17 @@
     "max": "最高",
     "ultra": "究極",
     "persistent": "持続"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "素早い応答と軽い推論",
+      "medium": "速度と推論の深さのバランス",
+      "high": "難しいタスク向けのより深い推論",
+      "xhigh": "複雑な問題向けの拡張推論",
+      "max": "単一 Agent での最深推論（サブエージェントを自動分割しません）",
+      "ultra": "サブエージェントを自動分割して並列処理（複雑な多段階タスク向け）",
+      "persistent": "長時間の自律実行（サブエージェントを自動分割しません）"
+    }
   },
   "scheduler": {
     "piModelSelection": {
