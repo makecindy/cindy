@@ -657,7 +657,7 @@ export function formatAbnormalExitDiagnosis(
   const beatIntervalSec = marker.heartbeatIntervalMs > 0 ? Math.round(marker.heartbeatIntervalMs / 1000) : null;
   const evidenceHint =
     platform === 'win32'
-      ? 'A matching Windows WER (AppHang) report confirms the app stopped responding'
+      ? 'Windows WER (AppHang) was not queried. Check for a matching report'
       : 'Check the crash dumps listed below and OS crash/system logs';
   const timestampHint =
     'align timestamps against lastHeartbeatAt and freeze/disappearance time rather than the restart time. ';
