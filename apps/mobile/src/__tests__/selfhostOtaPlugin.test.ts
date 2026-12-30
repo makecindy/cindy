@@ -47,6 +47,17 @@ describe('self-host native OTA build contract', () => {
     expect(patched.get(android + 'errorrecovery/ErrorRecoveryHandler.kt')).toContain('if (cindyActive) super.dispatchMessage(msg)');
     expect(patched.get('ios/EXUpdates/Procedures/StartupProcedure.swift')).toContain('errorRecovery.cindyRetire()');
   });
+  it('queues iOS download completion without synchronously re-entering the database queue', () => {
+    const { patched } = plugin.resolveSources(process.cwd());
+    const source = patched.get('ios/EXUpdates/Procedures/FetchUpdateProcedure.swift') as string;
+    const branch = source.slice(source.indexOf('        if let update = updateToLaunch {'), source.indexOf('        self.successBlock(FetchUpdateResult.failure)'));
+    expect(branch).toContain('self.database.databaseQueue.async {');
+    expect(branch).not.toContain('databaseQueue.sync');
+    expect(branch.indexOf('self.database.update(withId:')).toBeGreaterThan(branch.indexOf('databaseQueue.async'));
+    expect(branch.indexOf('CindyOtaJournal.downloaded')).toBeLessThan(branch.indexOf('FetchUpdateResult.success'));
+    expect(branch).toContain('FetchUpdateResult.error(error: error)');
+    expect(branch).toContain('procedureContext.onComplete()');
+  });
   it('assembles an isolated source dependency without changing shared node_modules', () => {
     const directory = mkdtempSync(join(tmpdir(), 'cindy-ota-adapter-'));
     directories.push(directory);

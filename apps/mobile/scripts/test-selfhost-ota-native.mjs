@@ -20,6 +20,17 @@ try {
   execFileSync(executable, [directory], { stdio: 'inherit' });
   for (const [file, source] of patchSources((file) => readFileSync(join(expo, file), 'utf8'))) {
     if (!file.endsWith('.swift')) continue;
+    if (file.endsWith('/FetchUpdateProcedure.swift')) {
+      const start = source.indexOf('        if let update = updateToLaunch {');
+      const end = source.indexOf('        self.successBlock(FetchUpdateResult.failure)', start);
+      if (start < 0 || end < 0) throw new Error('Missing fetch completion branch');
+      const fixture = readFileSync(join(mobile, 'scripts/fixtures/selfhost-ota-fetch.swift'), 'utf8');
+      const harness = join(directory, 'fetch-tests.swift');
+      writeFileSync(harness, fixture.replace('// FETCH_COMPLETION_BRANCH', source.slice(start, end)));
+      const fetchExecutable = join(directory, 'fetch-tests');
+      execFileSync('swiftc', ['-parse-as-library', harness, '-o', fetchExecutable], { stdio: 'inherit' });
+      execFileSync(fetchExecutable, [], { stdio: 'inherit' });
+    }
     const temporarySource = join(directory, file.split('/').pop());
     writeFileSync(temporarySource, source);
     execFileSync('swiftc', ['-parse', temporarySource], { stdio: 'inherit' });

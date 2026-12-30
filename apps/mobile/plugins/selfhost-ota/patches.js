@@ -135,17 +135,22 @@ function patches() {
       '            self.successBlock(FetchUpdateResult.error(error: error))\n' +
       '            procedureContext.onComplete()\n            return\n          }'],
     [ios + 'Procedures/FetchUpdateProcedure.swift',
-      '        if let update = updateToLaunch {\n          self.successBlock(FetchUpdateResult.success(manifest: update.manifest.rawManifestJSON()))',
+      '        if let update = updateToLaunch {\n          self.successBlock(FetchUpdateResult.success(manifest: update.manifest.rawManifestJSON()))\n          procedureContext.processStateEvent(.downloadCompleteWithUpdate(manifest: update.manifest.rawManifestJSON()))\n          procedureContext.onComplete()\n          return',
       '        if let update = updateToLaunch {\n' +
-      '          do {\n' +
-      '            let stored = try self.database.databaseQueue.sync { try self.database.update(withId: update.updateId, config: self.config) }\n' +
-      '            guard let stored else { throw NSError(domain: "CindySelfHostOTA", code: 2) }\n' +
-      '            try CindyOtaJournal.downloaded(stored, config: self.config)\n' +
-      '          } catch {\n' +
-      '            self.successBlock(FetchUpdateResult.error(error: error))\n' +
-      '            procedureContext.processStateEvent(.downloadError(errorMessage: "Self-host OTA journal commit failed"))\n' +
-      '            procedureContext.onComplete()\n            return\n          }\n' +
-      '          self.successBlock(FetchUpdateResult.success(manifest: update.manifest.rawManifestJSON()))'],
+      '          self.database.databaseQueue.async {\n' +
+      '            do {\n' +
+      '              let stored = try self.database.update(withId: update.updateId, config: self.config)\n' +
+      '              guard let stored else { throw NSError(domain: "CindySelfHostOTA", code: 2) }\n' +
+      '              try CindyOtaJournal.downloaded(stored, config: self.config)\n' +
+      '            } catch {\n' +
+      '              self.successBlock(FetchUpdateResult.error(error: error))\n' +
+      '              procedureContext.processStateEvent(.downloadError(errorMessage: "Self-host OTA journal commit failed"))\n' +
+      '              procedureContext.onComplete()\n              return\n            }\n' +
+      '            self.successBlock(FetchUpdateResult.success(manifest: update.manifest.rawManifestJSON()))\n' +
+      '            procedureContext.processStateEvent(.downloadCompleteWithUpdate(manifest: update.manifest.rawManifestJSON()))\n' +
+      '            procedureContext.onComplete()\n' +
+      '          }\n' +
+      '          return'],
     [ios + 'SelectionPolicy/LauncherSelectionPolicyFilterAware.swift',
       '  public func launchableUpdate(fromUpdates updates: [Update], filters: [String: Any]?) -> Update? {\n    return updates',
       '  public func launchableUpdate(fromUpdates updates: [Update], filters: [String: Any]?) -> Update? {\n' +
