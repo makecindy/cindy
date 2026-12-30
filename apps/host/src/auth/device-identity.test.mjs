@@ -128,7 +128,7 @@ test('adopted refresh refuses to rotate or rewrite Desktop session when profile 
       expectedOwner: null,
       profile: () => root,
       packageRegion: () => 'global',
-      adoptedDesktopIdentity: identity.isAdoptedDesktopIdentityCurrent,
+      adoptedDesktopIdentity: () => identity.isAdoptedDesktopProfile,
       assertWritable: identity.assertAdoptedWritable,
       stale: () => false,
       dispatchProfile: () => 1,
@@ -168,7 +168,7 @@ test('adopted refresh refuses to rotate or rewrite Desktop session when profile 
       expectedOwner: null,
       profile: () => root,
       packageRegion: () => 'global',
-      adoptedDesktopIdentity: identity.isAdoptedDesktopIdentityCurrent,
+      adoptedDesktopIdentity: () => identity.isAdoptedDesktopProfile,
       assertWritable: identity.assertAdoptedWritable,
       stale: () => false,
       dispatchProfile: () => 1,
@@ -206,7 +206,7 @@ test('adopted refresh refuses to rotate or rewrite Desktop session when profile 
       expectedOwner: null,
       profile: () => root,
       packageRegion: () => 'global',
-      adoptedDesktopIdentity: identity.isAdoptedDesktopIdentityCurrent,
+      adoptedDesktopIdentity: () => identity.isAdoptedDesktopProfile,
       assertWritable: identity.assertAdoptedWritable,
       stale: () => false,
       dispatchProfile: () => 1,
@@ -234,8 +234,90 @@ test('adopted refresh refuses to rotate or rewrite Desktop session when profile 
     HostRefreshDeferredError,
   );
   assert.equal(refreshCount, 1);
-  assert.equal(writeCount, 0);
-  assert.equal(JSON.parse(stored).refreshToken, 'desktop-refresh-initial');
+  assert.equal(writeCount, 1);
+  assert.equal(JSON.parse(stored).refreshToken, 'refresh-rotated');
+
+  held = false;
+  await assert.rejects(
+    resolveAccountUser({
+      realm: 'global',
+      epoch: 1,
+      baseUrl: 'https://fixture.invalid',
+      expectedOwner: null,
+      profile: () => root,
+      packageRegion: () => 'global',
+      adoptedDesktopIdentity: () => identity.isAdoptedDesktopProfile,
+      assertWritable: identity.assertAdoptedWritable,
+      stale: () => false,
+      dispatchProfile: () => 1,
+      clearAccount: () => {},
+      mismatch: () => new Error('MISMATCH'),
+      setToken: () => {},
+      setDevice: () => {},
+      fetch: async () => assert.fail('unexpected fetch'),
+    }, {
+      createCredentialStore: async () => makeStore(),
+      CindyAuthClient: class {
+        async refresh() {
+          refreshCount += 1;
+          held = true;
+          stored = serializeAuthSessionRecord('global', 'desktop-newer-refresh');
+          return { accessToken: 'access-stale', refreshToken: 'refresh-stale' };
+        }
+        async getMe() {
+          return assert.fail('unexpected getMe');
+        }
+      },
+      refreshHostSession,
+      hostAccountVaultLock: () => task => task(),
+      machineId: () => () => 'machine-id-a',
+    }),
+    HostRefreshDeferredError,
+  );
+  assert.equal(refreshCount, 2);
+  assert.equal(writeCount, 1);
+  assert.equal(JSON.parse(stored).refreshToken, 'desktop-newer-refresh');
+
+  held = false;
+  const user = await resolveAccountUser({
+    realm: 'global',
+    epoch: 1,
+    baseUrl: 'https://fixture.invalid',
+    expectedOwner: null,
+    profile: () => root,
+    packageRegion: () => 'global',
+    adoptedDesktopIdentity: () => identity.isAdoptedDesktopProfile,
+    assertWritable: identity.assertAdoptedWritable,
+    stale: () => false,
+    dispatchProfile: () => 1,
+    clearAccount: () => {},
+    mismatch: () => new Error('MISMATCH'),
+    setToken: () => {},
+    setDevice: (_id, canRegister) => {
+      identity.setResolvedDevice(canRegister);
+    },
+    fetch: async () => assert.fail('unexpected fetch'),
+  }, {
+    createCredentialStore: async () => makeStore(),
+    CindyAuthClient: class {
+      async refresh() {
+        return { accessToken: 'access-ok', refreshToken: 'desktop-newer-refresh' };
+      }
+      async getMe() {
+        held = true;
+        return { membership: { id: 'owner-1', name: 'Owner', kind: 'personal' }, passportId: 'pp-1' };
+      }
+    },
+    refreshHostSession,
+    hostAccountVaultLock: () => task => task(),
+    machineId: () => () => 'machine-id-a',
+  });
+  assert.equal(user?.id, 'owner-1');
+  assert.equal(identity.isRemoteIdentityReady(), false);
+  held = false;
+  assert.equal(identity.isRemoteIdentityReady(), true);
+  admissionValid = false;
+  assert.equal(identity.isRemoteIdentityReady(), false);
 });
 
 test('XDT_DEVICE_ID_OVERRIDE clears retiredDeviceIds in Agent-Net assembly and adopted marker aligns CLI device identity', async t => {

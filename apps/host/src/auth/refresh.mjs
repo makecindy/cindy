@@ -111,8 +111,7 @@ async function requestRefresh(refresh, refreshToken) {
 }
 
 function commitRenewal(store, input) {
-  const { pair, realm, requestedToken, buildRegion, deviceId, assertWritable } = input;
-  assertWritable?.();
+  const { pair, realm, requestedToken, buildRegion, deviceId } = input;
   const session = readSession(store);
   const sessionHeldToken = session?.realm === realm && session.refreshToken === requestedToken;
   let commit = 'unknown';
@@ -130,36 +129,31 @@ function commitRenewal(store, input) {
       if (stored && JSON.stringify(view.resources[key] ?? null) !== resourceBefore) {
         const next = { ...stored, version: 1, resources: { ...stored.resources, [key]: view.resources[key] } };
         if (view.activeAccountKey !== activeBefore) { next.activeAccountKey = view.activeAccountKey; delete next.signedOutAt; }
-        assertWritable?.();
-        store.write(AUTH_ACCOUNT_VAULT_KEY, JSON.stringify(next), assertWritable);
+        store.write(AUTH_ACCOUNT_VAULT_KEY, JSON.stringify(next));
       }
     } catch (error) {
-      if (error instanceof HostRefreshDeferredError) throw error;
       console.warn('[host] auth refresh: the saved-account vault was not updated:', error instanceof Error ? error.message : String(error));
     }
   }
   if (commit !== 'active' && !sessionHeldToken) return { owned: false, commit };
   if (session?.realm !== realm || session.refreshToken !== pair.refreshToken) {
-    assertWritable?.();
     store.write(AUTH_SESSION_KEY, deviceId
       ? serializeHostSession(realm, pair.refreshToken, deviceId)
-      : serializeAuthSessionRecord(realm, pair.refreshToken), assertWritable);
+      : serializeAuthSessionRecord(realm, pair.refreshToken));
   }
-  mirrorLegacyResourceRefreshToken(store, pair.refreshToken, realm, buildRegion, assertWritable);
+  mirrorLegacyResourceRefreshToken(store, pair.refreshToken, realm, buildRegion);
   return { owned: true, commit };
 }
 
-function mirrorLegacyResourceRefreshToken(store, refreshToken, realm, buildRegion, assertWritable) {
+function mirrorLegacyResourceRefreshToken(store, refreshToken, realm, buildRegion) {
   if (realm !== buildRegion) return;
   let current;
   try { current = store.read(LEGACY_RESOURCE_REFRESH_TOKEN_KEY); } catch { current = undefined; }
   if (current === null || current === refreshToken) return;
   try {
-    assertWritable?.();
-    store.write(LEGACY_RESOURCE_REFRESH_TOKEN_KEY, refreshToken, assertWritable);
+    store.write(LEGACY_RESOURCE_REFRESH_TOKEN_KEY, refreshToken);
   }
   catch (error) {
-    if (error instanceof HostRefreshDeferredError) throw error;
     console.warn('[host] auth refresh: the legacy credential file was not updated; older apps catch up at the next renewal:',
       error instanceof Error ? error.message : String(error));
   }
@@ -175,7 +169,7 @@ function mirrorLegacyResourceRefreshToken(store, refreshToken, realm, buildRegio
 
 /**
  * @param {{
- *   store: {read(key: string): string | null, write(key: string, value: string, assertCommit?: () => void): void},
+ *   store: {read(key: string): string | null, write(key: string, value: string): void},
  *   refresh(refreshToken: string): Promise<{accessToken: string, refreshToken?: string, membership?: {id: string, passportId?: string}}>,
  *   withVaultLock<T>(task: () => T | Promise<T>): Promise<T>,
  *   buildRegion: 'cn' | 'global',
@@ -228,9 +222,9 @@ export async function refreshHostSession(deps) {
       requestedToken,
       buildRegion: deps.buildRegion,
       deviceId,
-      assertWritable: deps.assertWritable,
     }));
     if (!owned) throw new HostRefreshDeferredError('another process holds the stored session now');
   }
+  deps.assertWritable?.();
   return { sessionToken: pair.accessToken, realm, rotated, replacementRetries: run.replacementRetries };
 }

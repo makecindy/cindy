@@ -993,7 +993,7 @@ async function resolveAccountUser(
   const endpoints = readAuthEndpoints(realm);
   return readHostAccountUser({
     realm, epoch, baseUrl: endpoints.authApiBaseUrl, expectedOwner, profile: resolveHostDataDir, packageRegion: hostPackageRegion,
-    adoptedDesktopIdentity: hostDeviceIdentity.isAdoptedDesktopIdentityCurrent,
+    adoptedDesktopIdentity: () => hostDeviceIdentity.isAdoptedDesktopProfile,
     assertWritable: hostDeviceIdentity.assertAdoptedWritable,
     stale: () => authClosed || epoch !== authRefreshEpoch,
     dispatchProfile: () => hostProfile.dispatchProjection(),
