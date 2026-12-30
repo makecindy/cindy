@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { GhostComposerPet } from '@cindy/plugin-protocol';
 import type { InstalledGhost } from '../../shared/ghost';
@@ -9,28 +10,41 @@ import { createPetSurface } from './composerPetSurface';
 import { editorTyping, fieldTyping } from './composerTyping';
 import type { PetTarget } from './ComposerPetSlot';
 
-export default function ComposerPet({ ghost, pet, editor, field, anchor, activity }: PetTarget & {
+export default function ComposerPet({ scope, ghost, pet, editor, field, anchor, activity }: PetTarget & {
+  scope: string;
   ghost: InstalledGhost;
   pet: GhostComposerPet;
 }) {
   const { t } = useTranslation();
   const root = useRef<HTMLDivElement>(null);
+  const scopeRef = useRef(scope);
   const [failed, setFailed] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const hasMenu = !!pet.menu?.length;
+  const requireAnchor = field !== undefined;
   const surface = useMemo(() => createPetSurface(root, {
-    overhang: pet.overhang, onMenu: hasMenu ? setMenu : undefined,
-  }), [hasMenu, pet.overhang]);
+    requireAnchor, overhang: pet.overhang, onMenu: hasMenu ? setMenu : undefined,
+  }), [requireAnchor, hasMenu, pet.overhang]);
   const typing = useMemo(() => editor ? editorTyping(editor) : field ? fieldTyping(field) : null, [editor, field]);
   useLayoutEffect(() => surface.anchor(anchor ?? null), [surface, anchor]);
-  useLayoutEffect(() => surface.activity(activity), [surface, activity]);
+  useLayoutEffect(() => {
+    if (scopeRef.current !== scope) {
+      scopeRef.current = scope;
+      setFailed(false);
+      setMenu(null);
+      surface.switchScope(activity);
+      return;
+    }
+    surface.activity(activity);
+  }, [surface, scope, activity]);
   useLayoutEffect(() => failed ? undefined : typing?.listen(() => surface.typing(typing.caretLeft())), [surface, typing, failed]);
-  if (failed) return (
-    <div role="alert" className="absolute bottom-full right-0 z-page-float mb-1 flex max-w-full items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 text-12 text-[var(--text-secondary)]">
+  if (failed) {
+    const notice = <div role="alert" className="absolute bottom-full right-0 z-page-float mb-1 flex max-w-full items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 text-12 text-[var(--text-secondary)]">
       <span className="truncate" title={ghost.manifest.name}>{ghost.manifest.name} · {t('mcpApps.loadFailed')}</span>
       <Button variant="secondary" size="sm" onClick={() => setFailed(false)}>{t('mcpApps.retry')}</Button>
-    </div>
-  );
+    </div>;
+    return field ? createPortal(notice, field) : notice;
+  }
   return <>
     <div ref={root} aria-hidden="true" className="pointer-events-none absolute bottom-full left-0 z-page-float flex select-none overflow-hidden"
       style={{ width: pet.width, height: pet.height }}>

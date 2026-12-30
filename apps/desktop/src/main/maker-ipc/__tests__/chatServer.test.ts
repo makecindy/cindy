@@ -3308,7 +3308,7 @@ describe('Chat Server result delivery and refresh', () => {
     ];
     const posts: Array<{ operationId: string; threadRootId?: string; mentions: string[]; content: unknown[] }> = [];
     deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
-    deps.readInputSenderTask = vi.fn(async (_id, clientId) => clientId === 'return-input' ? 'task-1' : null);
+    deps.readInputSenderTask = vi.fn(async (_id, clientId) => clientId === 'return-input' ? 'task-1' : clientId === 'child-input' ? 'lane' : null);
     fixture.handle.mockImplementation((route, method, body) => {
       if (route === '/executions/claim') { const next = claimed ? null : { ...execution, ...(threadRootId === execution.source_message_id ? { target_thread_root_id: threadRootId } : {}), requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
       if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
@@ -3430,6 +3430,7 @@ describe('Chat Server result delivery and refresh', () => {
     const posted: Array<{ operationId: string }> = [];
     const edits: Array<Record<string, unknown>> = [];
     let state: 'running' | 'idle' = 'running';
+    deps.readInputSenderTask = vi.fn(async (_id, input) => input === 'created-with' ? 'lane' : null);
     deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state }));
     fixture.handle.mockImplementation((route, method, body) => {
       if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
@@ -3501,6 +3502,7 @@ describe('Chat Server result delivery and refresh', () => {
       if (method === 'PATCH' && route === `/conversations/${roomId}/messages/${replyId}`) return { body: { revision: 2 } };
       return response(route);
     });
+    deps.readInputSenderTask = vi.fn(async (_id, input) => input === 'created-with' ? 'lane' : null);
     await start();
     reportGroupTaskCreated('lane', { taskId: 'task-1', deviceId: null, title: 'Fix login' });
     await vi.advanceTimersByTimeAsync(0);
@@ -3701,7 +3703,7 @@ describe('Chat Server result delivery and refresh', () => {
   it.each([
     ['a card in the main group', null],
     ['a card inside a Thread', '70000000-0000-4000-8000-000000000009'],
-  ] as const)('posts each turn of a card task into its Thread and reports no result itself (%s)', async (_case, inThread) => {
+  ] as const)('posts only opener turns of a card task into its Thread and reports no result itself (%s)', async (_case, inThread) => {
     const cardId = '70000000-0000-4000-8000-000000000001';
     taskCardStore.value = { [cardId]: { roomId, botId, threadRootId: inThread, taskId: 'task-1', openerTaskId: 'opener', deviceId: null, title: 'Fix login',
       requesterName: 'Owner', botName: 'Bot (Owner)', state: 'running', revision: 1, createdAt: Date.now(), requesterId: selfId, quote: request } };
@@ -3709,7 +3711,7 @@ describe('Chat Server result delivery and refresh', () => {
     const cards: Array<Record<string, unknown>> = [];
     let unavailable = true;
     deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
-    deps.readInputSenderTask = vi.fn(async () => null);
+    deps.readInputSenderTask = vi.fn(async (_id, input) => input === 'created-with' ? 'opener' : null);
     fixture.handle.mockImplementation((route, method, body) => {
       if (route === `/conversations/${roomId}/messages` && method === 'POST') {
         if (unavailable) { unavailable = false; return { status: 429, headers: { 'retry-after': '40' }, body: { error: { code: 'RATE_LIMITED' } } }; }
@@ -3734,12 +3736,18 @@ describe('Chat Server result delivery and refresh', () => {
     await service.settleLaneTurn({ ...ended, activeInputClientId: 'quiet', resultMessageClientId: 'reply-2', resultText: 'NO_REPLY' });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(posts).toHaveLength(1);
-    const asked = 'Should I bump Pi to 1.5.2?';
-    await service.settleLaneTurn({ ...ended, activeInputClientId: 'owner-typed', resultMessageClientId: 'reply-3', resultText: asked });
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(posts.slice(1).map(post => [post.threadRootId ?? null, post.content.at(-1)?.text])).toEqual([[thread, asked]]);
-    expect(new Set(posts.map(post => post.operationId)).size).toBe(posts.length);
-    expect(cards.at(-1)).toMatchObject({ summary: asked });
+    for (const state of ['running', 'waiting', 'failed', 'idle'] as const) {
+      deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state }));
+      await service.settleLaneTurn({ ...ended, activeInputClientId: 'owner-typed-' + state, outcome: state === 'failed' ? 'error' : 'done',
+        resultMessageClientId: 'reply-' + state, resultText: 'MARKER_DIRECT_' + state });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(taskCardStore.value[cardId]).toMatchObject({ state, lastLine: 'Preflight failed', summary: 'Preflight failed', outbox: [], turns: ['created-with:reply-1'] });
+    }
+    service.dispose();
+    service = startServer();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(posts).toHaveLength(1);
+    expect(cards.every(card => card.summary === 'Preflight failed')).toBe(true);
   });
 
   it.each([
@@ -3870,14 +3878,20 @@ describe('Chat Server result delivery and refresh', () => {
     if (!onlyImage) expect(verifiedOwnerRequestText(input.autoReviewUserText)).toBe(words);
     expect(buildMessageSourceNote(messageSourceSenderFromMeta({ origin: input.origin })))
       .toContain(`在群聊「Room」(group_id: ${roomId})的话题里发送`);
-    expect(await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'owner-typed', resultText: 'Owner turn' })).toBe(false);
+    for (let i = 1; i <= 4; i++) {
+      expect(await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'owner-typed-' + i,
+        resultText: 'MARKER_DIRECT_' + i, outcome: i === 3 ? 'error' : 'done' })).toBe(false);
+      await vi.advanceTimersByTimeAsync(0);
+    }
     expect(await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'steer', activeInputClientIds: [input.clientId, 'steer'], resultText: 'Docs updated' })).toBe(true);
     expect(deliveries()).toHaveLength(1);
     expect(deliveries()[0][2].content[0]).toEqual({ type: 'text', text: 'Docs updated' });
     expect(deps.abortLane).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(15_000);
     expect(fixture.handle.mock.calls.filter(([route, method]) => method === 'POST' && route === `/conversations/${roomId}/messages`)
-      .map(([, , body]) => [body.threadRootId ?? null, body.content.at(-1).text])).toEqual([[rootId, 'Owner turn']]);
+      .map(([, , body]) => [body.threadRootId ?? null, body.content.at(-1).text])).toEqual([]);
+    expect(taskCardStore.value[rootId]).toMatchObject({ lastLine: 'Docs updated' });
+    expect(deliveries()).toHaveLength(1);
   });
 
   it('delivers a recent task-thread attachment even when its text is omitted, without repeating it or downloading excluded files', async () => {

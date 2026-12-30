@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import '@/lib/recentWorkdirsStore';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import React from 'react';
@@ -41,7 +42,7 @@ vi.mock('@/hooks/useCodexRateLimits', spyModule(['useCodexRateLimits']));
 vi.mock('@/hooks/useCodexRateLimitReset', spyModule(['useCodexRateLimitReset']));
 vi.mock('@/components/settings/OpenAiAccountGroupSection', spyModule(['useOpenAiAccountGroup']));
 vi.mock('@/features/provider-share/providerShareStore', spyModule([
-  'useProviderSharePendingRequests', 'useProviderSharePendingReshares', 'useProviderShareReceived',
+  'useProviderSharePendingRequests', 'useProviderSharePendingReshares', 'useProviderShareReceived', 'useProviderShareInvitations',
 ]));
 vi.mock('@/lib/remoteProviderDisable', spyModule(['useRemoteProviderDisable']));
 vi.mock('@/hooks/useProviderOAuthDeviceCode', spyModule(['useProviderOAuthDeviceCode']));
