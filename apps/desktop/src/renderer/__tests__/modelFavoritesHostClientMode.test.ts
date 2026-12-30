@@ -1148,4 +1148,57 @@ describe('hostClientMode modelFavorites & newMakerDraft mirror sync', () => {
     expect(draft.getDraft().pluginModel).toEqual({ pluginId: 'acme.router', modelId: 'auto-acp' });
     expect(draft.getDraft().pluginEngine?.providerId).toBe('acp-plugin:cindy-codex-acp:codex');
   });
+
+  it('preserves another window newer workspace and remote target fields in shared storage when hydrating Host defaults', () => {
+    draft.setNewMakerDraftOwner('owner-a');
+    draft.patchDraft({
+      workingDir: '/Users/dash/old-window-dir',
+      extraDirs: ['/Users/dash/old-extra'],
+      writableDirs: ['/Users/dash/old-writable'],
+    });
+    const storageKey = 'xdt:newMakerDraft:v1:owner-a';
+    const raw = memStorage.getItem(storageKey);
+    expect(raw).not.toBeNull();
+    const otherWindowRecord = {
+      ...(JSON.parse(raw!) as Record<string, unknown>),
+      workingDir: '/Users/dash/newer-window-dir',
+      extraDirs: ['/Users/dash/newer-extra'],
+      writableDirs: ['/Users/dash/newer-writable'],
+      deviceLinkDeviceId: 'peer-mac-newer',
+      deviceLinkDeviceName: 'Newer Mac',
+    };
+    memStorage.setItem(storageKey, JSON.stringify(otherWindowRecord));
+
+    draft.applyHostNewMakerDefaultsSnapshot('owner-a', {
+      selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'high', fastMode: true },
+      selectedAppDefaultRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'high', fastMode: true },
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      selectedModelGroup: null,
+      permissionMode: 'bypassPermissions',
+      selectedPluginEngine: null,
+      lastByVendor: {
+        codex: { model: 'gpt-5-4', effort: 'high', permissionMode: 'bypassPermissions', providerId: 'openai' },
+      },
+      modelChosenByVendor: { codex: true },
+      fastModeByModel: { 'gpt-5-4': true },
+      effortByModel: { 'gpt-5-4': 'high' },
+      worktreeEnabled: false,
+      worktreeMode: null,
+      worktreeCustomized: true,
+      windowImported: true,
+    });
+
+    expect(draft.getDraft().workingDir).toBe('/Users/dash/old-window-dir');
+    expect(draft.getDraft().permissionMode).toBe('bypassPermissions');
+    expect(draft.getDraft().worktreeEnabled).toBe(false);
+
+    const persisted = JSON.parse(memStorage.getItem(storageKey)!) as Record<string, unknown>;
+    expect(persisted.workingDir).toBe('/Users/dash/newer-window-dir');
+    expect(persisted.extraDirs).toEqual(['/Users/dash/newer-extra']);
+    expect(persisted.writableDirs).toEqual(['/Users/dash/newer-writable']);
+    expect(persisted.deviceLinkDeviceId).toBe('peer-mac-newer');
+    expect(persisted.deviceLinkDeviceName).toBe('Newer Mac');
+    expect(persisted.permissionMode).toBe('bypassPermissions');
+    expect(persisted.worktreeEnabled).toBe(false);
+  });
 });

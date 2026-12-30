@@ -1334,7 +1334,23 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
   if (typeof window !== 'undefined') {
     try {
       const { remoteTargetSourcePinned: _windowLocalPinned, ...persistedDraft } = next;
-      writeLegacyDraft({ ...persistedDraft, vendor: persistedDraftVendor(activeDataOwnerId, next.vendor) });
+      const stored = readStoredDraftRecord();
+      const persistedRecord: Record<string, unknown> = {
+        ...(stored ?? persistedDraft),
+        ...defaultTuplePreferenceOf(next),
+        vendor: persistedDraftVendor(activeDataOwnerId, next.vendor),
+        worktreeEnabled: next.worktreeEnabled,
+        worktreePreferenceCustomized: next.worktreePreferenceCustomized,
+      };
+      if (next.worktreeMode !== undefined) persistedRecord.worktreeMode = next.worktreeMode;
+      else delete persistedRecord.worktreeMode;
+      if (!next.localBuiltinVendor) delete persistedRecord.localBuiltinVendor;
+      if (next.remoteModelChoice === undefined) delete persistedRecord.remoteModelChoice;
+      if (hasField('selectedAppDefaultRoute') && !stored?.remoteHostId && !stored?.deviceLinkDeviceId) {
+        persistedRecord.agentDeviceId = next.remoteModelChoice?.deviceId ?? null;
+        persistedRecord.agentDeviceName = next.remoteModelChoice?.deviceName ?? null;
+      }
+      writeLegacyDraft(persistedRecord);
     } catch {
     }
   }
