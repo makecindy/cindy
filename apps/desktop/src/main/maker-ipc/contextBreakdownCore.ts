@@ -31,10 +31,8 @@ const CJK_REGEX = /[\u3400-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]/g;
 const DATA_IMAGE_REGEX = /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g;
 
 const DATA_URL_PARAMETERS = /(?:;[\w!#$%&'*+.^`|~-]+=[\w!#$%&'*+.^`|~-]+)*/.source;
-const BASE64_DATA_URL_HEADER = /^data:(image\/)?(?:"(?:[^"\\]|\\.)*"|;[ \t]+|[^\s",])*;base64,/i;
 const MAX_DATA_URL_HEADER_LENGTH = 1024;
 const ARRAY_DATA_IMAGE_REGEX = new RegExp(`data:image/[a-z0-9.+-]+${DATA_URL_PARAMETERS};base64,[a-z0-9+/=_-]+`, 'gi');
-const INLINE_NON_IMAGE_DATA_REGEX = new RegExp(`(?<!\\w)data:(?!image/)(?:[a-z0-9.+-]+/[a-z0-9.+-]+)?${DATA_URL_PARAMETERS};base64,[a-z0-9+/=_-]+`, 'gi');
 
 export const TOKENS_PER_IMAGE = 1600;
 
@@ -58,10 +56,187 @@ const MEDIA_BLOCK_TYPES = new Set([
 const MEDIA_DATA_FIELDS = new Set(['data', 'base64', 'b64_json']);
 const MAX_MEDIA_STRIP_DEPTH = 64;
 
+function isWordChar(ch: number): boolean {
+  return (
+    (ch >= 65 && ch <= 90) ||
+    (ch >= 97 && ch <= 122) ||
+    (ch >= 48 && ch <= 57) ||
+    ch === 95
+  );
+}
+
+function isMediaTokenChar(ch: number): boolean {
+  return (
+    (ch >= 97 && ch <= 122) ||
+    (ch >= 65 && ch <= 90) ||
+    (ch >= 48 && ch <= 57) ||
+    ch === 33 ||
+    (ch >= 35 && ch <= 39) ||
+    ch === 42 ||
+    ch === 43 ||
+    ch === 45 ||
+    ch === 46 ||
+    (ch >= 94 && ch <= 96) ||
+    ch === 124 ||
+    ch === 126
+  );
+}
+
+function isBase64BodyChar(ch: number): boolean {
+  return (
+    (ch >= 65 && ch <= 90) ||
+    (ch >= 97 && ch <= 122) ||
+    (ch >= 48 && ch <= 57) ||
+    ch === 43 ||
+    ch === 47 ||
+    ch === 95 ||
+    ch === 45
+  );
+}
+
+function isBase64OrPadChar(ch: number): boolean {
+  return isBase64BodyChar(ch) || ch === 61;
+}
+
+function parseBase64DataUrlHeader(text: string, start: number): { end: number; isImage: boolean } | null {
+  if (start + 13 > text.length) return null;
+  if (start > 0 && isWordChar(text.charCodeAt(start - 1))) return null;
+  if (
+    (text.charCodeAt(start) | 32) !== 100 ||
+    (text.charCodeAt(start + 1) | 32) !== 97 ||
+    (text.charCodeAt(start + 2) | 32) !== 116 ||
+    (text.charCodeAt(start + 3) | 32) !== 97 ||
+    text.charCodeAt(start + 4) !== 58
+  ) {
+    return null;
+  }
+  const limit = Math.min(text.length, start + MAX_DATA_URL_HEADER_LENGTH);
+  let i = start + 5;
+  let isImage = false;
+  if (i >= limit) return null;
+  if (text.charCodeAt(i) !== 59) {
+    const typeStart = i;
+    while (i < limit && isMediaTokenChar(text.charCodeAt(i))) i += 1;
+    if (i === typeStart || i >= limit || text.charCodeAt(i) !== 47) return null;
+    isImage = i - typeStart === 5 && text.slice(typeStart, i).toLowerCase() === 'image';
+    i += 1;
+    const subStart = i;
+    while (i < limit && isMediaTokenChar(text.charCodeAt(i))) i += 1;
+    if (i === subStart || i >= limit || text.charCodeAt(i) !== 59) return null;
+  }
+  while (i < limit && text.charCodeAt(i) === 59) {
+    i += 1;
+    while (i < limit && (text.charCodeAt(i) === 32 || text.charCodeAt(i) === 9)) i += 1;
+    if (i + 7 <= limit && text.slice(i, i + 7).toLowerCase() === 'base64,') {
+      return { end: i + 7, isImage };
+    }
+    while (i < limit) {
+      const ch = text.charCodeAt(i);
+      if (ch === 59) break;
+      if (ch === 34) {
+        i += 1;
+        let closed = false;
+        while (i < limit) {
+          const q = text.charCodeAt(i);
+          if (q === 92) {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          if (q === 34) {
+            closed = true;
+            break;
+          }
+        }
+        if (!closed) return null;
+        continue;
+      }
+      if (ch === 32 || ch === 9) {
+        while (i < limit && (text.charCodeAt(i) === 32 || text.charCodeAt(i) === 9)) i += 1;
+        if (i < limit && text.charCodeAt(i) === 59) break;
+        return null;
+      }
+      if (ch === 44 || ch < 32) return null;
+      i += 1;
+    }
+  }
+  return null;
+}
+
+function isPureWrappedBase64(text: string, start: number): boolean {
+  let i = start;
+  const len = text.length;
+  while (i < len) {
+    const ch = text.charCodeAt(i);
+    if (isBase64BodyChar(ch) || ch === 10 || ch === 13) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  let pads = 0;
+  while (i < len && text.charCodeAt(i) === 61 && pads < 2) {
+    i += 1;
+    pads += 1;
+  }
+  while (i < len && (text.charCodeAt(i) === 10 || text.charCodeAt(i) === 13)) {
+    i += 1;
+  }
+  return i === len;
+}
+
+function scanBase64SegmentEnd(text: string, start: number): number {
+  let i = start;
+  const len = text.length;
+  while (i < len && isBase64BodyChar(text.charCodeAt(i))) {
+    i += 1;
+  }
+  let pads = 0;
+  while (i < len && text.charCodeAt(i) === 61 && pads < 2) {
+    i += 1;
+    pads += 1;
+  }
+  return i;
+}
+
 function normalizeDataUrl(value: string): string {
-  const match = BASE64_DATA_URL_HEADER.exec(value.slice(0, MAX_DATA_URL_HEADER_LENGTH));
-  if (!match) return value.replace(INLINE_NON_IMAGE_DATA_REGEX, '');
-  return match[1] ? 'data:image/png;base64,A' : '';
+  const len = value.length;
+  if (len < 13) return value;
+  const leading = parseBase64DataUrlHeader(value, 0);
+  if (leading && isPureWrappedBase64(value, leading.end)) {
+    return leading.isImage ? 'data:image/png;base64,A' : '';
+  }
+  let pos = 0;
+  let lastCopied = 0;
+  let parts: string[] | null = null;
+  while (pos < len) {
+    const ch = value.charCodeAt(pos);
+    if (ch !== 100 && ch !== 68) {
+      pos += 1;
+      continue;
+    }
+    const header = parseBase64DataUrlHeader(value, pos);
+    if (!header) {
+      pos += 1;
+      continue;
+    }
+    const payloadEnd = scanBase64SegmentEnd(value, header.end);
+    if (pos > 0 && payloadEnd === header.end) {
+      pos = header.end;
+      continue;
+    }
+    if (!parts) parts = [];
+    if (pos > lastCopied) parts.push(value.slice(lastCopied, pos));
+    if (header.isImage) {
+      const needsSeparator = payloadEnd < len && isBase64OrPadChar(value.charCodeAt(payloadEnd));
+      parts.push(needsSeparator ? 'data:image/png;base64,A ' : 'data:image/png;base64,A');
+    }
+    lastCopied = payloadEnd;
+    pos = payloadEnd;
+  }
+  if (!parts) return value;
+  if (lastCopied < len) parts.push(value.slice(lastCopied));
+  return parts.join('');
 }
 
 function stripMediaBlockData(value: unknown, insideMediaBlock = false, nestedFile = false, depth = 0): unknown {
@@ -73,10 +248,11 @@ function stripMediaBlockData(value: unknown, insideMediaBlock = false, nestedFil
   if (Array.isArray(value)) return value.map((entry) => stripMediaBlockData(entry, insideMediaBlock, false, depth + 1));
   if (!value || typeof value !== 'object') return value;
   const record = value as Record<string, unknown>;
-  const inMediaBlock =
-    insideMediaBlock || (typeof record.type === 'string' && MEDIA_BLOCK_TYPES.has(record.type));
-  const sanitized: Record<string, unknown> = {};
   const isTextRecord = record.type === 'text';
+  const inMediaBlock = isTextRecord
+    ? false
+    : insideMediaBlock || (typeof record.type === 'string' && MEDIA_BLOCK_TYPES.has(record.type));
+  const sanitized: Record<string, unknown> = {};
   const isResourceRecord = record.type === 'resource';
   const isFileRecord = record.type === 'file' || record.type === 'input_file';
   for (const [key, entry] of Object.entries(record)) {

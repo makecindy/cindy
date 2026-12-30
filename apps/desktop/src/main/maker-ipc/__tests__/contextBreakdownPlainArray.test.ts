@@ -545,6 +545,7 @@ describe('contextBreakdownCore data-prefixed strings', () => {
   it.each([
     'report metadata:status;base64,pending changes',
     'field data:status;base64,pending review',
+    'data:status;base64,pending review',
     'metadata:text/plain;base64,pending changes',
   ])('keeps ordinary text that resembles a data URL: %s', text => {
     const bare = breakdown(text);
@@ -552,5 +553,218 @@ describe('contextBreakdownCore data-prefixed strings', () => {
     expect(inArray.toolsTokens).toBe(bare.toolsTokens);
     expect(inArray.result.topItems[0]?.preview).toBe(text);
     expect(breakdown(JSON.stringify([{ note: text }])).result.topItems[0]?.preview).toContain(text);
+  });
+
+  it('retains prose after a leading non-image or image base64 data URL in array strings and object fields', () => {
+    const prose = 'Report: ' + 'word '.repeat(800);
+    const nonImageStr = breakdown(JSON.stringify([`data:application/pdf;base64,AA==\n${prose}`]));
+    expect(nonImageStr.mediaTokens).toBe(0);
+    expect(nonImageStr.toolsTokens).toBeGreaterThan(950);
+    expect(nonImageStr.result.topItems[0]?.preview).toContain('Report: word');
+    expect(nonImageStr.result.topItems[0]?.preview).not.toContain('AA==');
+
+    const nonImageObj = breakdown(JSON.stringify([{ body: `data:application/pdf;base64,AA==\n${prose}` }]));
+    expect(nonImageObj.mediaTokens).toBe(0);
+    expect(nonImageObj.toolsTokens).toBeGreaterThan(950);
+    expect(nonImageObj.result.topItems[0]?.preview).toContain('Report: word');
+
+    const imageStr = breakdown(JSON.stringify([`data:image/png;base64,AA==\n${prose}`]));
+    expect(imageStr.mediaTokens).toBe(TOKENS_PER_IMAGE);
+    expect(imageStr.toolsTokens).toBeGreaterThan(950);
+    expect(imageStr.result.topItems[0]?.preview).toContain('[Image]');
+    expect(imageStr.result.topItems[0]?.preview).toContain('Report: word');
+
+    const withSecondInline = breakdown(
+      JSON.stringify([`data:application/pdf;base64,AA==\n${prose} data:application/octet-stream;base64,${'Z'.repeat(4000)} tail`]),
+    );
+    expect(withSecondInline.mediaTokens).toBe(0);
+    expect(withSecondInline.toolsTokens).toBeGreaterThan(950);
+    expect(withSecondInline.toolsTokens).toBeLessThan(1100);
+    expect(withSecondInline.result.topItems[0]?.preview).not.toContain('ZZZZ');
+  });
+
+  it('retains prose immediately after padded base64 without a newline or space', () => {
+    const prose = 'Report: 正文 ' + 'word '.repeat(800);
+    const paddedNonImage = breakdown(JSON.stringify([`data:application/pdf;base64,AA==${prose}`]));
+    expect(paddedNonImage.mediaTokens).toBe(0);
+    expect(paddedNonImage.toolsTokens).toBeGreaterThan(950);
+    expect(paddedNonImage.result.topItems[0]?.preview).toContain('Report: 正文');
+
+    const paddedImage = breakdown(JSON.stringify([`data:image/png;base64,AA==${prose}`]));
+    expect(paddedImage.mediaTokens).toBe(TOKENS_PER_IMAGE);
+    expect(paddedImage.toolsTokens).toBeGreaterThan(950);
+    expect(paddedImage.result.topItems[0]?.preview).toContain('[Image] Report: 正文');
+
+    const sha256AfterPadding = 'a'.repeat(64);
+    const hashLine = breakdown(JSON.stringify([`data:application/pdf;base64,AA==\n${sha256AfterPadding}`]));
+    expect(hashLine.toolsTokens).toBeGreaterThanOrEqual(16);
+    expect(hashLine.result.topItems[0]?.preview).toContain(sha256AfterPadding);
+  });
+
+  it('folds pure wrapped base64 including alphanumeric line DONE while keeping prose after wrapped base64', () => {
+    const pureAlnumWrap = breakdown(JSON.stringify(['data:image/png;base64,AAAA\nDONE']));
+    expect(pureAlnumWrap.mediaTokens).toBe(TOKENS_PER_IMAGE);
+    expect(pureAlnumWrap.toolsTokens).toBe(1);
+    expect(pureAlnumWrap.result.topItems[0]?.preview).toBe('[Image]');
+
+    const shortProse = 'Report: short';
+    const longProse = 'Report: ' + 'word '.repeat(800);
+    const shortWrapped = breakdown(
+      JSON.stringify([`data:image/png;base64,AAAA\r\n${'A'.repeat(4000)}\n${shortProse}`]),
+    );
+    const longWrapped = breakdown(
+      JSON.stringify([`data:image/png;base64,AAAA\r\n${'A'.repeat(4000)}\n${longProse}`]),
+    );
+    expect(longWrapped.mediaTokens).toBe(TOKENS_PER_IMAGE);
+    expect(longWrapped.toolsTokens - shortWrapped.toolsTokens).toBeGreaterThan(950);
+    expect(longWrapped.result.topItems[0]?.preview).toContain('[Image]');
+  });
+
+  it('uses unified header parsing for quoted parameters, escapes, 1024-char cap, and multiple inline images', () => {
+    const quotedPdf = breakdown(
+      JSON.stringify(['data:application/pdf; name="Q 1, v2.pdf";base64,AA==\nReport: 正文']),
+    );
+    expect(quotedPdf.mediaTokens).toBe(0);
+    expect(quotedPdf.toolsTokens).toBeGreaterThan(0);
+    expect(quotedPdf.result.topItems[0]?.preview).toBe('Report: 正文');
+
+    const escapedParam = breakdown(
+      JSON.stringify([
+        `Intro data:application/pdf; name="Q \\"1\\", v2;a.pdf";base64,${'C'.repeat(4000)}\nReport: ok`,
+      ]),
+    );
+    expect(escapedParam.mediaTokens).toBe(0);
+    expect(escapedParam.toolsTokens).toBeLessThan(20);
+    expect(escapedParam.result.topItems[0]?.preview).toBe('Intro Report: ok');
+
+    const twoImages = breakdown(
+      JSON.stringify([
+        `data:image/png;base64,AA==Report: 正文 data:image/png; name="Q 1, v2.png";base64,${'B'.repeat(4000)} tail`,
+      ]),
+    );
+    expect(twoImages.mediaTokens).toBe(2 * TOKENS_PER_IMAGE);
+    expect(twoImages.toolsTokens).toBeGreaterThan(3);
+    expect(twoImages.toolsTokens).toBeLessThan(30);
+    expect(twoImages.result.topItems[0]?.preview).toBe('[Image] Report: 正文 [Image] tail');
+
+    const overCapHeader = `data:application/pdf;${'k=v;'.repeat(300)}base64,AA==\nReport: ok`;
+    const overCap = breakdown(JSON.stringify([overCapHeader]));
+    expect(overCap.toolsTokens).toBeGreaterThan(300);
+  });
+
+  it.each([
+    ['omitted type with charset', `data:;charset=utf-8;base64,${payload}`, 0],
+    ['uppercase image/svg+xml', `DATA:IMAGE/SVG+XML;BASE64,${payload}`, 1],
+    ['mixed-case pdf with charset and name', `Data:Application/PDF;Charset=UTF-8;Name="doc, 1.pdf";Base64,${payload}`, 0],
+    ['image/svg+xml with charset', `data:image/svg+xml;charset=utf-8;base64,${payload}`, 1],
+    ['empty parameter between semicolons', `data:image/png;;base64,${payload}`, 1],
+    ['token punctuation in subtype', `data:application/vnd.test_1!#$%&'*+-.^_\`|~;base64,${payload}`, 0],
+  ])('still strips tightened real base64 data URL header form: %s', (_, url, images) => {
+    const inArray = breakdown(JSON.stringify([url]));
+    expect(inArray.mediaTokens).toBe(images * TOKENS_PER_IMAGE);
+    expect(inArray.toolsTokens).toBe(images);
+    expect(inArray.result.topItems[0]?.preview ?? '').not.toContain('AAAA');
+  });
+
+  it.each(['application/clue_info+xml', 'audio/tetra_acelp'])(
+    'strips underscored IANA media type %s in arrays, objects, and before trailing prose',
+    mediaType => {
+      const pureUrl = `data:${mediaType};base64,${payload}`;
+      const shortUrl = `data:${mediaType};base64,AAAA`;
+
+      const inArray = breakdown(JSON.stringify([pureUrl]));
+      expect(inArray.toolsTokens).toBe(0);
+      expect(inArray.mediaTokens).toBe(0);
+      expect(inArray.result.topItems).toHaveLength(0);
+
+      const inObject = breakdown(JSON.stringify([{ note: pureUrl }]));
+      const inObjectShort = breakdown(JSON.stringify([{ note: shortUrl }]));
+      expect(inObject.toolsTokens).toBe(inObjectShort.toolsTokens);
+      expect(inObject.mediaTokens).toBe(0);
+      expect(inObject.result.topItems[0]?.preview ?? '').not.toContain('AAAA');
+
+      const withProse = breakdown(JSON.stringify([`${pureUrl}\nReport: ok`]));
+      expect(withProse.mediaTokens).toBe(0);
+      expect(withProse.toolsTokens).toBe(3);
+      expect(withProse.result.topItems[0]?.preview).toBe('Report: ok');
+    },
+  );
+
+  it('preserves explicit text document sources starting with data: while stripping nested media blocks', () => {
+    const sseBody = 'data: ' + 'word '.repeat(800);
+    const textDoc = breakdown(
+      JSON.stringify([{ type: 'document', source: { type: 'text', data: sseBody } }]),
+    );
+    expect(textDoc.mediaTokens).toBe(0);
+    expect(textDoc.toolsTokens).toBeGreaterThan(950);
+    expect(textDoc.result.topItems[0]?.preview).toContain('data: word');
+
+    const dataStatusText = 'data:status;base64,pending review';
+    const dataStatusTextDoc = breakdown(
+      JSON.stringify([{ type: 'document', source: { type: 'text', data: dataStatusText } }]),
+    );
+    const sameLenPlainTextDoc = breakdown(
+      JSON.stringify([{ type: 'document', source: { type: 'text', data: 'x'.repeat(dataStatusText.length) } }]),
+    );
+    expect(dataStatusTextDoc.mediaTokens).toBe(0);
+    expect(dataStatusTextDoc.toolsTokens).toBe(sameLenPlainTextDoc.toolsTokens);
+    expect(dataStatusTextDoc.result.topItems[0]?.preview).toContain('data:status;base64,pe');
+
+    const textDocWithNestedImageBlock = breakdown(
+      JSON.stringify([
+        {
+          type: 'document',
+          source: {
+            type: 'text',
+            data: dataStatusText,
+            nested: { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(4000) } },
+          },
+        },
+      ]),
+    );
+    expect(textDocWithNestedImageBlock.toolsTokens).toBeLessThan(80);
+    expect(textDocWithNestedImageBlock.result.topItems[0]?.preview).toContain('data:status;base64,pe');
+    expect(textDocWithNestedImageBlock.result.topItems[0]?.preview).not.toContain('AAAA');
+
+    const base64Doc = breakdown(
+      JSON.stringify([{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'A'.repeat(4000) } }]),
+    );
+    expect(base64Doc.mediaTokens).toBe(0);
+    expect(base64Doc.toolsTokens).toBeLessThan(30);
+    expect(base64Doc.result.topItems[0]?.preview).not.toContain('AAAA');
+
+    const textDocWithRealDataUrl = breakdown(
+      JSON.stringify([
+        {
+          type: 'document',
+          source: { type: 'text', data: `data:application/pdf;base64,${'B'.repeat(4000)}\nSummary: ok` },
+        },
+      ]),
+    );
+    expect(textDocWithRealDataUrl.mediaTokens).toBe(0);
+    expect(textDocWithRealDataUrl.toolsTokens).toBeLessThan(50);
+    expect(textDocWithRealDataUrl.result.topItems[0]?.preview).toContain('Summary: ok');
+    expect(textDocWithRealDataUrl.result.topItems[0]?.preview).not.toContain('BBBB');
+  });
+
+  it('scales linearly on large prose and adversarial non-matching data headers without catastrophic backtracking', () => {
+    const buildInput = (repeats: number) =>
+      JSON.stringify([
+        `data:application/pdf;base64,AA==\n${'data:status;base64,pending '.repeat(repeats)}${'\n'.repeat(repeats)}!`,
+      ]);
+    const small = buildInput(1_000);
+    const large = buildInput(8_000);
+
+    breakdown(small);
+    const t0 = performance.now();
+    const smallRes = breakdown(small);
+    const smallMs = performance.now() - t0;
+
+    const t1 = performance.now();
+    const largeRes = breakdown(large);
+    const largeMs = performance.now() - t1;
+
+    expect(largeRes.toolsTokens).toBeGreaterThan(smallRes.toolsTokens * 6);
+    expect(largeMs).toBeLessThan(Math.max(smallMs * 30, 500));
   });
 });
