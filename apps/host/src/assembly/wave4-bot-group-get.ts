@@ -15,7 +15,7 @@ import {
 
 type GroupEntry = Pick<ReturnType<typeof createHostGroupEntry>, 'readGroupDetail' | 'isHiddenGroup' | 'hasChatWorkspace'>
   & Partial<Pick<ReturnType<typeof createHostGroupEntry>, 'upgradedRoom' | 'firstGroupPage' | 'watchDepartures' | 'useHistoryStore'>>;
-type History = BotGroupDisplayHistory & { dispose(): void };
+type History = BotGroupDisplayHistory & { dispose(): void; saveRead?: ReturnType<typeof chatLocalHistory>['saveRead'] };
 export type HostBotGroupRoomRead = <T>(room: string, options: BotGroupGetOptions, read: (check: () => void) => Promise<T>) => Promise<T>;
 type ReadAuthority = Pick<RoomAuthority, 'assertReadable' | 'assertWritable'> & {
   retainWriter?(room?: string): () => boolean;
@@ -90,7 +90,20 @@ export function createHostBotGroupReads(ports: HostBotGroupReadPorts) {
       access.read();
       if (!entry || !db || !scope) return { ok: false, errorCode: 'HOST_NOT_READY', message: 'HOST_NOT_READY' };
       watch(entry);
-      if (ports.chatHistoryStore) entry.useHistoryStore?.(ports.chatHistoryStore);
+      if (ports.chatHistoryStore) entry.useHistoryStore?.(ports.chatHistoryStore, (id, current) => {
+        const cached = history;
+        if (!cached || cached.key !== scopeKey() || watched?.entry !== entry || entry.isHiddenGroup(id)) return;
+        const known = cached.live.read(id);
+        if (known.departed || (!known.group && known.stale)) return;
+        const saved = known.group ?? cached.value.read(id, { repair: false });
+        if (!saved?.historyRevision || !/^\d{1,30}$/.test(saved.readSequence ?? '0')) return;
+        const page = entry.firstGroupPage?.(id, saved);
+        if (!page?.readSequence || page.historyRevision !== saved.historyRevision || page.selfActorId !== saved.selfActorId
+          || BigInt(page.readSequence) <= BigInt(saved.readSequence ?? '0')) return;
+        const updated = { ...saved, readSequence: page.readSequence, serverUnread: page.serverUnread };
+        cached.live.updatePage(id, updated);
+        cached.value.saveRead?.(id, saved, updated, current);
+      });
       return createBotGroupGetCore({
         async hasLocalGroup(id) {
           const drizzle = db.client.drizzle;

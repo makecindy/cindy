@@ -647,6 +647,45 @@ test("database CI gates sources outside localDb that DB-tier tests import direct
 	assert.ok(discordRuns[2].pnpmArgs.includes("src/main/im/discord/context.ts"));
 });
 
+test("database CI gates desktop files and shared packages imported directly by localDb sources", () => {
+	const files = readAllFiles(path.join(ROOT, "apps/desktop")).map(file => `apps/desktop/${file}`);
+	const entrypoints = databaseEntrypoints(files, ROOT);
+	const fullDbFiles = databaseTestRuns(ROOT, files, os.tmpdir())[1].selected;
+
+	const sharedPkgSource = "packages/maker-shared/src/agentCapabilities.ts";
+	assert.equal(classifyCiChanges([sharedPkgSource]).database_maybe, true);
+	assert.equal(needsDatabaseTests([sharedPkgSource], entrypoints), true);
+	const sharedPkgRuns = databaseTestRuns(ROOT, files, os.tmpdir(), [sharedPkgSource]);
+	assert.deepEqual(sharedPkgRuns.map(run => run.tier), ["migration", "db"]);
+	assert.deepEqual(sharedPkgRuns[1].selected, fullDbFiles);
+
+	const aliasedPkgSource = "packages/lizi-mcps/src/index.ts";
+	assert.equal(classifyCiChanges([aliasedPkgSource]).database_maybe, true);
+	assert.equal(needsDatabaseTests([aliasedPkgSource], entrypoints), true);
+
+	const sharedPkgTest = "packages/maker-shared/src/__tests__/agentCapabilities.test.ts";
+	assert.equal(classifyCiChanges([sharedPkgTest]).database_maybe, false);
+
+	const unrelatedPkgSource = "packages/frontmatter/src/index.ts";
+	assert.equal(classifyCiChanges([unrelatedPkgSource]).database_maybe, true);
+	assert.equal(needsDatabaseTests([unrelatedPkgSource], entrypoints), false);
+	assert.equal(needsDatabaseTests(["packages/maker-shared-other/src/index.ts"], entrypoints), false);
+
+	const localDbDep = "apps/desktop/src/shared/botProjectMode.ts";
+	assert.equal(classifyCiChanges([localDbDep]).database_maybe, true);
+	assert.equal(needsDatabaseTests([localDbDep], entrypoints), true);
+	const localDbDepRuns = databaseTestRuns(ROOT, files, os.tmpdir(), [localDbDep]);
+	assert.deepEqual(localDbDepRuns.map(run => run.tier), ["migration", "db", "db-related"]);
+	assert.ok(localDbDepRuns[2].pnpmArgs.includes("src/shared/botProjectMode.ts"));
+
+	const localDbSource = "apps/desktop/src/main/localDb/conversationSearch.ts";
+	assert.equal(classifyCiChanges([localDbSource]).database_maybe, true);
+	assert.equal(needsDatabaseTests([localDbSource], entrypoints), true);
+
+	const rendererEntry = "apps/desktop/src/renderer/main.tsx";
+	assert.equal(needsDatabaseTests([rendererEntry], entrypoints), false);
+});
+
 test("database CI compares each event base to the checked-out head and preserves removed paths", () => {
 	const base = "a".repeat(40);
 	const head = "b".repeat(40);

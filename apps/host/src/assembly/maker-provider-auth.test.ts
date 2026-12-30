@@ -668,6 +668,31 @@ test('OAuth import requires fresh confirmation from the logout window for the sa
   assert.equal(f.connected(), true);
 });
 
+test('Codex OAuth distinguishes unavailable CLI, failed retries and cancellation in the original window', async t => {
+  const f = await fixture(t);
+  const a = f.openWindow('main');
+  const id = 'openai-extra';
+  await createCustomProvider({ id, name: 'Extra account', auth: { method: 'oauth', native: 'codex' },
+    runtimes: { codex: { baseUrl: 'https://chatgpt.com/backend-api/codex', wireProtocol: 'openai-responses', models: [] } } });
+  await f.providerConfig.list({ migrate: false });
+  const attempt = () => a.send(login, [id, { ownerId: randomUUID() }]);
+  const unavailable = await attempt();
+  let reason = 'login_failed';
+  t.mock.method(f.providerConfig.codexAccounts, 'loginCodexAccount', async () => ({ ok: false, reason }));
+  const failed = await attempt();
+  reason = 'invalid_account';
+  const invalid = await attempt();
+  reason = 'login_cancelled';
+  const cancelled = await attempt();
+  assert.deepEqual([unavailable, failed, invalid, cancelled], [
+    { ok: false, reason: 'login_failed' },
+    { ok: false, reason: 'login_failed' },
+    { ok: false, reason: 'login_failed' },
+    { ok: false, reason: 'login_cancelled' },
+  ]);
+  assert.equal(f.state.changes, 0);
+});
+
 test('OAuth import rolls back Codex credentials when the capabilities transaction fails', async t => {
   const f = await fixture(t);
   const a = f.openWindow('main');

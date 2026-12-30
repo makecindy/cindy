@@ -96,7 +96,7 @@ import type {
   UsageSnapshot,
 } from '../../types/events.js';
 import { isTerminalAgentErrorEvent, isTurnWatchdogLivenessEvent } from '../../types/events.js';
-import type { AuthState, Effort, PermissionMode, UserMessage } from '../../types/common.js';
+import type { AuthState, Effort, PermissionMode, ReasoningDisplay, UserMessage } from '../../types/common.js';
 import type {
   AgentBuiltinCommand,
   ListAgentSkillsOptions,
@@ -337,6 +337,7 @@ import {
   type CodexMcpServerStatusListResponse,
   type PermissionsRequestApprovalParams,
   type PermissionsRequestApprovalResponse,
+  type ReasoningSummary,
   type ServerRequestResolvedNotification,
   type SandboxMode,
   type SandboxPolicy,
@@ -426,6 +427,10 @@ export function clampEffortForCodex(
   if (e === 'minimal' && !CODEX_MINIMAL_EFFORT_MODELS.has(model)) return 'low';
   if (e === 'persistent' && options?.supportsPersistent === false) return 'ultra';
   return e;
+}
+
+export function resolveCodexReasoningSummary(displayReasoning?: ReasoningDisplay): ReasoningSummary {
+  return displayReasoning === 'off' ? 'none' : 'detailed';
 }
 
 function isStoredCodexEffort(value: unknown): value is Effort {
@@ -7081,6 +7086,7 @@ assertRouteCurrent();
             { supportsPersistent: persistentEffortSupported },
           ) ?? 'none',
         } : {}),
+        model_reasoning_summary: resolveCodexReasoningSummary(opts.displayReasoning),
         ...nativeContinuationConfig,
         'features.goals': false,
         ...taskShellEnvConfig,
@@ -14127,7 +14133,7 @@ assertRouteCurrent();
           input: turnInput,
           ...turnWorkspaceConfig,
           effort: currentWireEffort(),
-          summary: 'auto',
+          summary: resolveCodexReasoningSummary(opts.displayReasoning),
           ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
           ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
           ...(collaborationMode ? { collaborationMode } : {}),
@@ -16159,6 +16165,36 @@ assertRouteCurrent();
   async disposeLocalHostForCredentialChange(reason = 'CodexAgent local credential state changed'): Promise<void> {
     const switchGuard = await this.beginLocalHostCredentialChange(reason);
     await switchGuard.finalize();
+  }
+
+  async disposeAllLocalHosts(reason = 'CodexAgent local runtime stopped'): Promise<void> {
+    const keys = new Set<string>();
+    for (const key of this.hosts.keys()) {
+      if (!key.startsWith('remote:')) keys.add(key);
+    }
+    for (const key of this.hostPromises.keys()) {
+      if (!key.startsWith('remote:')) keys.add(key);
+    }
+    for (const key of this.retiringHosts.keys()) {
+      if (!key.startsWith('remote:')) keys.add(key);
+    }
+    const retirements: Promise<unknown>[] = Array.from(keys, (key) =>
+      this.retireHostKey(key, reason, {
+        failIfActive: false,
+        logPrefix: 'codex local runtime stop',
+      }),
+    );
+    for (const host of Array.from(this.skillDiscoveryHosts)) {
+      retirements.push(
+        host.retire(reason, { throwOnTransportError: true }).finally(() => {
+          this.skillDiscoveryHosts.delete(host);
+        }),
+      );
+    }
+    if (retirements.length > 0) {
+      await Promise.allSettled(retirements);
+    }
+    this.codexHome = null;
   }
 
   async forceDisposeLocalHostForAuthChange(

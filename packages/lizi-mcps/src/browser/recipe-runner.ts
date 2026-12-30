@@ -216,6 +216,12 @@ function expectationError(expectation: RecipeStep['expect'], value: unknown): st
   return undefined;
 }
 
+function isAdapterArgumentError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const candidate = error as { code?: unknown; exitCode?: unknown };
+  return candidate.code === 'ARGUMENT' && candidate.exitCode === 2;
+}
+
 export async function runRecipe(
   recipe: Recipe,
   inputs: Record<string, unknown> | undefined,
@@ -235,9 +241,15 @@ export async function runRecipe(
       });
       return { ok: true, recipe: recipe.id, steps: [{ action: 'adapter', ok: true }], output };
     } catch (error) {
-      return { ok: false, recipe: recipe.id, steps: started ? [{ action: 'adapter', ok: false }] : [],
-        ...(started ? { failedStep: 0, failedAction: 'adapter' } : {}),
-        failureKind: started ? 'action' : 'input', message: error instanceof Error ? error.message : String(error) };
+      const inputFailure = !started || isAdapterArgumentError(error);
+      return {
+        ok: false,
+        recipe: recipe.id,
+        steps: inputFailure ? [] : [{ action: 'adapter', ok: false }],
+        ...(inputFailure ? {} : { failedStep: 0, failedAction: 'adapter' }),
+        failureKind: inputFailure ? 'input' : 'action',
+        message: error instanceof Error ? error.message : String(error),
+      };
     }
   }
   const vars: Record<string, unknown> = { ...(inputs ?? {}) };

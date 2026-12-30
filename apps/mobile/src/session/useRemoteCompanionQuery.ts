@@ -16,20 +16,30 @@ import {
   getSelfHostedRelayRouteGeneration,
   subscribeSelfHostedRelayRoute,
 } from '@/device-link/selfHostedRelayRouting';
+import { clearCompanionChatMemory } from './companionChatMemory';
 import { readCompanionTask, subscribeCompanionTaskRefresh } from './companionTaskReads';
 import { coldStartRelayKey } from './mobileColdStartCache';
-import { clearHistoryDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from './remoteHistoryDiskCache';
+import {
+  clearHistoryDisk,
+  historyDiskAuthority,
+  isConversationDiskResident,
+  readConversationDiskWithResidency,
+  writeConversationDiskWithResidency,
+  type ConversationDiskResidency,
+} from './remoteHistoryDiskCache';
 import { reuseJsonSnapshot } from '@/utils/reuseJsonSnapshot';
 
 const pending = new Map<string, { promise: Promise<unknown>; invalidated: boolean; consumers: Set<() => boolean> }>();
 const MAX_PERSISTED_QUERY_MEMORY = 16;
 const MAX_PERSISTED_QUERY_VERSIONS = 256;
 const MAX_SWR_QUERY_MEMORY = 128;
+const TASK_CHANNEL = 'local-db:sessions:get';
 let persistedMemoryOwner: MobileAuthOwnerGeneration = getMobileAuthOwner();
 let persistedMemoryRelayKey = coldStartRelayKey(getActiveSelfHostedRelay());
 let persistedMemoryRelayGen = getSelfHostedRelayRouteGeneration();
 const persistedMemory = new Map<string, unknown>();
 const persistedMemoryVersions = new Map<string, number>();
+const persistedOnDisk = new WeakMap<object, ConversationDiskResidency>();
 const swrQueryMemory = new Map<string, unknown>();
 
 export function clearRemoteCompanionQueryCache(): void {
@@ -39,6 +49,7 @@ export function clearRemoteCompanionQueryCache(): void {
   persistedMemory.clear();
   persistedMemoryVersions.clear();
   swrQueryMemory.clear();
+  clearCompanionChatMemory();
 }
 
 function syncPersistedMemoryOwner() {
@@ -85,6 +96,41 @@ function readSwrQuery<T>(key: string): { hit: true; value: T } | { hit: false } 
   swrQueryMemory.delete(key);
   swrQueryMemory.set(key, value);
   return { hit: true, value };
+}
+
+type TaskTitleListener = (deviceId: string, taskId: string, title: string) => void;
+const taskTitleListeners = new Set<TaskTitleListener>();
+let taskTitlePushBound = false;
+
+export function applyCompanionTaskTitle(deviceId: string, taskId: string, title: string): void {
+  syncPersistedMemoryOwner();
+  const argsKey = JSON.stringify([taskId]);
+  const readsTask = (key: string) => {
+    const [keyDevice, channel, keyArgs] = (JSON.parse(key) as unknown[]).slice(-3);
+    return keyDevice === deviceId && channel === TASK_CHANNEL && keyArgs === argsKey;
+  };
+  for (const [key, value] of swrQueryMemory) {
+    if (readsTask(key)) swrQueryMemory.set(key, { ...(value as object), title });
+  }
+  for (const [key, entry] of pending) {
+    if (readsTask(key)) entry.invalidated = true;
+  }
+  for (const listener of taskTitleListeners) listener(deviceId, taskId, title);
+}
+
+function subscribeTaskTitle(listener: TaskTitleListener): () => void {
+  if (!taskTitlePushBound) {
+    taskTitlePushBound = true;
+    subscribeRemoteBotChanges((source, channel, payload) => {
+      if (channel !== 'local-db:sessions:patched') return;
+      const { sessionId, patch } = (payload ?? {}) as { sessionId?: unknown; patch?: { title?: unknown } };
+      if (typeof sessionId === 'string' && typeof patch?.title === 'string') {
+        applyCompanionTaskTitle(source, sessionId, patch.title);
+      }
+    });
+  }
+  taskTitleListeners.add(listener);
+  return () => { taskTitleListeners.delete(listener); };
 }
 
 subscribeMobileAuthOwner(() => {
@@ -237,15 +283,17 @@ export function useRemoteCompanionQuery<T>(
     const validate =
       persistValidateRef.current
       ?? ((value: unknown): value is T => value !== null && value !== undefined);
-    void readConversationDisk(authority, validate).then((cached) => {
+    void readConversationDiskWithResidency(authority, validate).then((stored) => {
       if (
         cancelled
-        || cached === null
+        || stored === null
         || !authority.current()
         || !isMobileAuthOwnerCurrent(ownerAtRead)
         || coldStartRelayKey(getActiveSelfHostedRelay()) !== relayKeyAtRead
         || getSelfHostedRelayRouteGeneration() !== relayGenAtRead
       ) return;
+      const cached = stored.value;
+      if (cached && typeof cached === 'object') persistedOnDisk.set(cached, stored.residency);
       syncPersistedMemoryOwner();
       if (persistedMemory.has(persistMemKey) || (persistedMemoryVersions.get(persistMemKey) ?? 0) !== versionAtRead) return;
       rememberPersistedMemory(persistMemKey, cached);
@@ -257,6 +305,15 @@ export function useRemoteCompanionQuery<T>(
     });
     return () => { cancelled = true; };
   }, [binding, deviceId, identity, options.enabled, persistDiskId, persistMemKey, swrKey]);
+
+  useEffect(() => {
+    if (channel !== TASK_CHANNEL || options.enabled === false) return;
+    return subscribeTaskTitle((source, taskId, title) => {
+      if (source !== deviceId || taskId !== JSON.parse(argsKey)[0]) return;
+      setState((current) => current.identity === identity && current.value !== null
+        ? { ...current, value: { ...current.value, title } } : current);
+    });
+  }, [argsKey, channel, deviceId, identity, options.enabled]);
 
   useFocusEffect(
     useCallback(() => {
@@ -339,8 +396,14 @@ export function useRemoteCompanionQuery<T>(
                   && coldStartRelayKey(getActiveSelfHostedRelay()) === relayKeyAtStart
                   && getSelfHostedRelayRouteGeneration() === relayGenAtStart
                 ) {
-                  rememberPersistedMemory(persistMemKey, value);
-                  void writeConversationDisk(persistAuthority, value);
+                  const saved = persistedMemory.get(persistMemKey);
+                  const next = reuseJsonSnapshot(saved, value);
+                  rememberPersistedMemory(persistMemKey, next);
+                  if (next !== saved || typeof next !== 'object' || !isConversationDiskResident(persistedOnDisk.get(next))) {
+                    void writeConversationDiskWithResidency(persistAuthority, next).then((residency) => {
+                      if (residency && typeof next === 'object') persistedOnDisk.set(next, residency);
+                    });
+                  }
                 } else if (failed) {
                   syncPersistedMemoryOwner();
                   bumpPersistedMemoryVersion(persistMemKey);
@@ -396,6 +459,15 @@ export function useRemoteCompanionQuery<T>(
       const interval = !taskRefresh && options.refreshIntervalMs
         ? setInterval(load, options.refreshIntervalMs)
         : undefined;
+      const reload = () => {
+        const entry = pending.get(binding);
+        if (entry) entry.invalidated = true;
+        if (timer) return;
+        timer = setTimeout(() => {
+          timer = undefined;
+          load();
+        }, 300);
+      };
       const unsubscribe = subscribeRemoteBotChanges((source, changedChannel, payload) => {
         if (source !== deviceId || !payload || typeof payload !== 'object') return;
         const row = payload as {
@@ -413,15 +485,13 @@ export function useRemoteCompanionQuery<T>(
               : channel === 'maker:bot-direct-message-thread:get' &&
               changedChannel === 'maker:bot-direct-message:changed' &&
               row.threadId === JSON.parse(argsKey)[0];
-        if (!relevant) return;
-        const entry = pending.get(binding);
-        if (entry) entry.invalidated = true;
-        if (timer) return;
-        timer = setTimeout(() => {
-          timer = undefined;
-          load();
-        }, 300);
+        if (relevant) reload();
       });
+      const unsubscribeTitle = channel === TASK_CHANNEL ? subscribeTaskTitle((source, taskId) => {
+        if (source !== deviceId || taskId !== JSON.parse(argsKey)[0]) return;
+        generation += 1;
+        reload();
+      }) : undefined;
       const appState = subscribeAppForegroundState((state) => {
         generation += 1;
         if (state === 'active') load();
@@ -429,6 +499,7 @@ export function useRemoteCompanionQuery<T>(
       return () => {
         disposed = true;
         unsubscribe();
+        unsubscribeTitle?.();
         appState.remove();
         if (timer) clearTimeout(timer);
         if (interval) clearInterval(interval);

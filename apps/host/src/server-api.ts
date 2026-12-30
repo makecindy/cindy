@@ -24,7 +24,9 @@ export async function limitHostApiResponse(response: Response, maxBytes: number)
   }
 }
 
-export type GithubRotationReceipt = { ok: true; value: unknown } | { ok: false; error: unknown };
+export type GithubRotationReceipt =
+  | { ok: true; value: unknown }
+  | { ok: false; error: unknown; transportError?: unknown };
 
 export function createHostServerApi(options: {
   token(): string | null;
@@ -44,6 +46,8 @@ export function createHostServerApi(options: {
       throw new Error('INVALID_GITHUB_ROTATION_REQUEST');
     }
     let dispatched = false;
+    let transportError: unknown;
+    let responseReceived = false;
     const owner = activeOwnerScopeKey();
     const check = () => {
       if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('ACCOUNT_CHANGED');
@@ -52,12 +56,21 @@ export function createHostServerApi(options: {
     const client = createServerApiClient({ log, locale: options.locale,
       fetch: async (url, request) => {
         check();
+        transportError = undefined;
+        responseReceived = false;
         const admit = (request as RequestInit & { beforeDispatch?: () => void }).beforeDispatch;
         const beforeDispatch = admit ? () => {
           try { request?.signal?.throwIfAborted(); admit(); check(); dispatched = true; }
           catch (error) { throw new RequestNotSentError(error); }
         } : check;
-        const response = await hostOutbound.outboundFetch(url, { ...request, redirect: 'error' }, beforeDispatch);
+        let response: Response;
+        try {
+          response = await hostOutbound.outboundFetch(url, { ...request, redirect: 'error' }, beforeDispatch);
+        } catch (error) {
+          if (dispatched && !(error instanceof RequestNotSentError)) transportError = error;
+          throw error;
+        }
+        responseReceived = true;
         if (!settle || !dispatched) check();
         return init.maxResponseBytes === undefined ? response : limitHostApiResponse(response, init.maxResponseBytes);
       },
@@ -81,7 +94,7 @@ export function createHostServerApi(options: {
     let result: T;
     try { result = await client<T>(path, init); }
     catch (error) {
-      settleReceipt({ ok: false, error });
+      settleReceipt({ ok: false, error, ...(responseReceived ? {} : { transportError }) });
       throw error;
     }
     settleReceipt({ ok: true, value: result });

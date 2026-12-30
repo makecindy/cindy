@@ -5,6 +5,7 @@ import { createContributionDocuments, type ContributionRequestScope } from './co
 import { z } from 'zod';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { delistRequest } from '../../shared/pluginContributionContract.js';
 import * as host from './host.js';
 import { reviewUpdates, markReviewRead } from './reviewUpdates.js';
 
@@ -80,6 +81,7 @@ export function registerPluginContributionsIpc(): void {
       .strict(),
     ({ pluginId, release }, scope) => host.cancelPluginReview(pluginId, release, undefined, scope),
   );
+  handle('delist', delistRequest, (input, scope) => host.delistPlugin(input, undefined, scope));
   handle('set-anonymity', z.object({ pluginId: id, anonymous: z.boolean() }).strict(),
     ({ pluginId, anonymous }, scope) => host.setPluginAnonymity(pluginId, anonymous, scope));
   handle('discard', id, host.discardContribution);

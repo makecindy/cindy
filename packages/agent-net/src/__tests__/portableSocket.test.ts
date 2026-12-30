@@ -1156,6 +1156,105 @@ it('dials remembered UDP candidates before the relay finishes, suppresses false 
   }
 });
 
+it.each([
+  ['network moved', 0, 500],
+  ['replica leaving', 0.5, 375],
+  ['service restart', 0.999, 250],
+] as const)('jitters 1012 %s without replacing direct peers or stranding queued frames', async (reason, random, delay) => {
+  const local = generateIdentity('a-local'), direct = generateIdentity('b-direct'), queued = generateIdentity('c-queued');
+  const { root, bootstrap } = createPrivateNetwork('Relay handoff', local);
+  const devices = [direct, queued].map(identity => ({
+    certificate: issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity, role: 'member' }),
+    name: identity.deviceId, online: true, remoteControlEnabled: true, capabilities: [],
+  }));
+  const uplink = () => Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices, delegations: [], send() {}, presence() {}, onDatagram() {}, close() {},
+  });
+  const first = uplink();
+  const connect = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(uplink());
+  const onIdentityRefused = vi.fn(), onRelayReplaced = vi.fn(), networkChanged = vi.fn(), close = vi.fn();
+  const writes: string[] = [];
+  let finishDial!: () => void;
+  const dial = async (entry: RosterEntry): Promise<PeerChannel> => {
+    if (entry.id === Buffer.from(queued.transportKey, 'base64url').toString('hex')) {
+      await new Promise<void>(resolve => { finishDial = resolve; });
+    }
+    return {
+      remoteId: entry.id, path: () => 'direct', onData() {}, onClose() {}, close,
+      send(bytes) {
+        const frame = JSON.parse(Buffer.from(bytes).subarray(4).toString());
+        if (frame.kind === 'link-open') writes.push(frame.id);
+      },
+    };
+  };
+  vi.useFakeTimers();
+  const socket = await AgentNetSocket.openWithBindings({
+    client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local, connect },
+    userId: bootstrap.ownerCertificate.subject, onIdentityRefused, onRelayReplaced,
+    bindings: { verifyCertificate, createTransport: async () => ({ id: 'local', dial: {}, connect: dial, networkChanged, close: async () => undefined }) },
+  });
+  const rng = vi.spyOn(Math, 'random');
+  try {
+    socket.setDuplicateIdentityCooldown(true);
+    socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
+    await socket.dial(direct.deviceId);
+    rng.mockReturnValueOnce(random);
+    first.emit('close', 1012, reason);
+    expect(socket.relayConnected()).toBe(false);
+    expect(socket.pathTo(direct.deviceId)).toBe('direct');
+    for (const peer of [direct, queued]) {
+      socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'link-open', id: peer.deviceId, dst: peer.deviceId, payload: {} }));
+    }
+    expect(writes).toEqual([direct.deviceId]);
+    expect(socket.bufferedAmount).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(connect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(socket.relayConnected()).toBe(true);
+    finishDial();
+    await socket.dial(queued.deviceId);
+    expect(writes).toEqual([direct.deviceId, queued.deviceId]);
+    expect(socket.bufferedAmount).toBe(0);
+    expect(socket.pathTo(direct.deviceId)).toBe('direct');
+    expect(close).not.toHaveBeenCalled();
+    expect(networkChanged).not.toHaveBeenCalled();
+    expect(onIdentityRefused).not.toHaveBeenCalled();
+    expect(onRelayReplaced).not.toHaveBeenCalled();
+  } finally { rng.mockRestore(); socket.close(); vi.useRealTimers(); }
+});
+
+it('uses the reported jittered delay when 1012 interrupts the directory handshake', async () => {
+  const local = generateIdentity('local');
+  const { bootstrap } = createPrivateNetwork('Relay handshake', local);
+  const device = { certificate: bootstrap.ownerCertificate, name: 'Local', online: true, remoteControlEnabled: false, capabilities: [] };
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices: [device], delegations: [], send() {}, presence() {}, onDatagram() {}, close() {},
+  });
+  const connect = vi.fn().mockRejectedValueOnce(new Error('AGENT_NET_CLOSED_1012')).mockResolvedValueOnce(uplink);
+  const onRelayConnectFailed = vi.fn();
+  vi.useFakeTimers();
+  const rng = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  try {
+    const socket = await AgentNetSocket.openWithBindings({
+      client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local, connect },
+      userId: bootstrap.ownerCertificate.subject, cachedDirectory: [device], directoryExpiresAt: Date.now() + 60_000, onRelayConnectFailed,
+      bindings: { verifyCertificate, createTransport: async () => ({ id: 'local', dial: {}, connect: async () => { throw new Error('unused'); }, close: async () => undefined }) },
+    });
+    try {
+      expect(onRelayConnectFailed).toHaveBeenCalledWith('AGENT_NET_CLOSED_1012', 1, 375);
+      await vi.advanceTimersByTimeAsync(374);
+      expect(connect).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(socket.relayConnected()).toBe(true);
+      uplink.emit('close', 1012);
+      socket.close();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(connect).toHaveBeenCalledTimes(2);
+    } finally { socket.close(); }
+  } finally { rng.mockRestore(); vi.useRealTimers(); }
+});
+
 it('refreshes transport after unexpected 1006, avoids renegotiation on 1012, and syncs discovery after UDP rebind', async () => {
   const local = generateIdentity('local');
   const { bootstrap } = createPrivateNetwork('Relay 1006 and rebind', local);
@@ -2687,15 +2786,21 @@ it('clears tracked sentRequests on relay-error and evicts expired entries monoto
 });
 
 it.each([
-  { refusalCode: 'PROOF_INVALID', callbackMode: 'absent', expectedClose: 1006, expectedCallbackReason: null },
-  { refusalCode: 'CERTIFICATE_INVALID', callbackMode: 'false', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_UPGRADE_403' },
-  { refusalCode: 'DEVICE_UNKNOWN', callbackMode: 'true', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_UPGRADE_403' },
-  { refusalCode: 'DEVICE_REVOKED', callbackMode: 'absent', expectedClose: 4410, expectedCallbackReason: null },
-  { refusalCode: 'DEVICE_REVOKED', callbackMode: 'false', expectedClose: 4410, expectedCallbackReason: 'AGENT_NET_CLOSED_4410' },
-  { refusalCode: 'DEVICE_REVOKED', callbackMode: 'true', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_CLOSED_4410' },
+  { status: 401, refusalCode: null, callbackMode: 'absent', expectedClose: 1006, expectedCallbackReason: null },
+  { status: 403, refusalCode: null, callbackMode: 'false', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_UPGRADE_403' },
+  { status: 4401, refusalCode: null, callbackMode: 'absent', expectedClose: 1006, expectedCallbackReason: null },
+  { status: 4403, refusalCode: null, callbackMode: 'false', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_CLOSED_4403' },
+  { status: 4410, refusalCode: null, callbackMode: 'absent', expectedClose: 4410, expectedCallbackReason: null },
+  { status: 401, refusalCode: 'PROOF_INVALID', callbackMode: 'absent', expectedClose: 1006, expectedCallbackReason: null },
+  { status: 403, refusalCode: 'PROOF_INVALID', callbackMode: 'absent', expectedClose: 1006, expectedCallbackReason: null },
+  { status: 403, refusalCode: 'CERTIFICATE_INVALID', callbackMode: 'false', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_UPGRADE_403' },
+  { status: 403, refusalCode: 'DEVICE_UNKNOWN', callbackMode: 'true', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_UPGRADE_403' },
+  { status: 403, refusalCode: 'DEVICE_REVOKED', callbackMode: 'absent', expectedClose: 4410, expectedCallbackReason: null },
+  { status: 403, refusalCode: 'DEVICE_REVOKED', callbackMode: 'false', expectedClose: 4410, expectedCallbackReason: 'AGENT_NET_CLOSED_4410' },
+  { status: 403, refusalCode: 'DEVICE_REVOKED', callbackMode: 'true', expectedClose: 1006, expectedCallbackReason: 'AGENT_NET_CLOSED_4410' },
 ] as const)(
-  'reserves close code 4410 for confirmed revocation on verified upgrade refusal ($refusalCode, callback=$callbackMode)',
-  async ({ refusalCode, callbackMode, expectedClose, expectedCallbackReason }) => {
+  'reserves close code 4410 for confirmed revocation ($status, directory=$refusalCode, callback=$callbackMode)',
+  async ({ status, refusalCode, callbackMode, expectedClose, expectedCallbackReason }) => {
     vi.useFakeTimers();
     const local = generateIdentity('a-host');
     const { bootstrap } = createPrivateNetwork('Refusal close code', local);
@@ -2712,6 +2817,11 @@ it.each([
     const onIdentityRefused = callbackMode === 'absent'
       ? undefined
       : vi.fn((_reason: string) => callbackMode === 'true');
+    const directory = vi.fn(async () => {
+      if (refusalCode === null) return [];
+      throw Object.assign(new Error(refusalCode), { code: refusalCode });
+    });
+    const reconnect = status === 401 || status === 403;
     const socket = await AgentNetSocket.openWithBindings({
       client: {
         base: 'https://relay.example.test',
@@ -2721,14 +2831,12 @@ it.each([
         connect: async () => {
           connects += 1;
           if (connects === 1) return uplink;
-          throw new Error('AGENT_NET_UPGRADE_403');
+          throw new Error('AGENT_NET_UPGRADE_' + status);
         },
-        directory: async () => {
-          throw Object.assign(new Error(refusalCode), { code: refusalCode });
-        },
+        directory,
       },
       userId: bootstrap.ownerCertificate.subject,
-      verifyUpgradeRefusal: true,
+      verifyUpgradeRefusal: !reconnect || refusalCode !== null,
       ...(onIdentityRefused ? { onIdentityRefused } : {}),
       bindings: {
         verifyCertificate,
@@ -2743,9 +2851,10 @@ it.each([
     const closed: number[] = [];
     socket.on('close', (code: number) => closed.push(code));
     try {
-      uplink.emit('close', 1006, '');
+      uplink.emit('close', reconnect ? 1006 : status, '');
       await vi.advanceTimersByTimeAsync(1_500);
       expect(closed).toEqual([expectedClose]);
+      expect(directory).toHaveBeenCalledTimes(refusalCode === null ? 0 : 1);
       if (onIdentityRefused) {
         expect(onIdentityRefused).toHaveBeenCalledExactlyOnceWith(expectedCallbackReason);
       }

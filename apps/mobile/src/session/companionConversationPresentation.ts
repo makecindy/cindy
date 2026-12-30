@@ -185,7 +185,11 @@ function itemEnd(item: MobileMessageRenderItem, start: number | null): number | 
   return recordedEnd ?? childLatest;
 }
 
-export function companionProcessItems(items: readonly MobileMessageRenderItem[], isStreaming: boolean): MobileMessageRenderItem[] {
+export function companionProcessItems(
+  items: readonly MobileMessageRenderItem[],
+  isStreaming: boolean,
+  onHiddenTurnStart?: (first: MobileMessageRenderItem) => void,
+): MobileMessageRenderItem[] {
   const visible = companionConversationItems(items, true);
   const addressed = new Set<MobileMessageRenderItem>();
   let sealed = false;
@@ -211,6 +215,7 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
     end: item => itemEnd(item, itemStart(item)),
     isReply: item => item.type === 'message' && item.message.kind === 'assistant' && !item.message.systemCardType,
     isHiddenBoundary: isHiddenTurnBoundary,
+    onHiddenTurnStart,
     isBoundaryStart: item => item.type === 'message' && item.message.kind === 'user'
       && !isSteerUserRow(item.message.source) && !item.message.systemCardType,
     streaming: item => item.type === 'work_group' ? item.isStreaming === true : liveItems.has(item),

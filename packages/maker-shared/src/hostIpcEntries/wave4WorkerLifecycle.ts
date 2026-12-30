@@ -57,6 +57,27 @@ const gitPath = { ...text, maxLength: 4096 };
 const files = object({ sessionId: id, targets: list(object({
   path: gitPath, oldPath: { ...gitPath, nullable: true }, source: { ...text, enum: ['staged', 'unstaged'] },
 })) });
+const discardSnapshot = object({
+  status: choice('added', 'modified', 'deleted', 'renamed', 'copied', 'typechange', 'untracked', 'unknown'),
+  kind: choice('text', 'binary', 'large-text', 'too-large', 'submodule', 'unrenderable'),
+  size: nullable(number),
+  oldOid: nullable(text),
+  newOid: nullable(text),
+  rawPatchSha256: optional(nullable(text)),
+  modeOld: optional(nullable(text)),
+  modeNew: optional(nullable(text)),
+});
+const discardFilesV2 = object({
+  sessionId: id,
+  targets: list(object({
+    path: gitPath,
+    oldPath: { ...gitPath, nullable: true },
+    source: { ...text, enum: ['staged', 'unstaged'] },
+    expected: optional(discardSnapshot),
+  })),
+  expectedRepoRoot: optional(nullable(gitPath)),
+  ignoreWhitespace: optional(flag),
+});
 const discarded = object({
   data: GIT_REVIEW_IPC.find(entry => entry.channel === 'git-review:get')!.result,
   operation: object({ action: { ...text, enum: ['discard'] }, succeeded: list(text),
@@ -172,7 +193,9 @@ const workerCreateResult = object({
 
 export const WAVE4_WORKER_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
   { ...native, channel: 'git-review:discard-all', params: [files], result: discarded },
+  { ...native, channel: 'git-review:discard-all:v2', params: [discardFilesV2], result: discarded },
   { ...native, channel: 'git-review:discard-file', params: [files], result: discarded },
+  { ...native, channel: 'git-review:discard-file:v2', params: [discardFilesV2], result: discarded },
   { ...native, channel: 'git-review:discard-hunk', params: [object({
     sessionId: id, diff: json, hunkIndex: integer, ignoreWhitespace: optional(flag),
   })], result: discarded },
