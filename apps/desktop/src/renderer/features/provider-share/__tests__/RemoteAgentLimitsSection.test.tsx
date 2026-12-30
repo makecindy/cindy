@@ -21,9 +21,9 @@ const view = (perDevice = 16, total = 64, isCustomized = false) => ({
 const input = (key: 'perDevice' | 'total') => screen.getByTestId(`remote-agent-limit-${key}`) as HTMLInputElement;
 const button = (key: 'save' | 'reset') => screen.getByRole('button', { name: `providerShare.runLimits.${key}` }) as HTMLButtonElement;
 
-function SwitchingLimits({ provider, deviceId }: { provider: string; deviceId?: string }) {
+function SwitchingLimits({ provider, deviceId, remoteInvocationEnabled }: { provider: string; deviceId?: string; remoteInvocationEnabled?: boolean }) {
   const drafts = useState<RemoteAgentLimitsDrafts>({});
-  return <RemoteAgentLimitsSection key={provider} deviceId={deviceId} drafts={drafts} />;
+  return <RemoteAgentLimitsSection key={provider} deviceId={deviceId} drafts={drafts} remoteInvocationEnabled={remoteInvocationEnabled} />;
 }
 
 beforeEach(() => {
@@ -113,6 +113,32 @@ describe('RemoteAgentLimitsSection', () => {
     expect(input('total').value).toBe('80');
     fireEvent.click(button('save'));
     await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'set-run-limits', limits: { total: 80 } }, undefined));
+  });
+
+  it.each([
+    { action: 'save', enabled: true, days: '14' },
+    { action: 'reset', enabled: false, days: '-1' },
+  ] as const)('$action on a provider without retention settings only clears what it wrote', async ({ action, enabled, days }) => {
+    const base = view(20, 64, true);
+    command.mockResolvedValue({ ...base, value: { ...base.value, guestHomeRetentionEnabled: false, guestHomeRetentionDays: -1 } });
+    const page = render(<SwitchingLimits provider="plugin" />);
+    const checkbox = () => screen.getByTestId('remote-agent-limit-guestHomeRetentionEnabled') as HTMLInputElement;
+    const daysInput = () => screen.getByTestId('remote-agent-limit-guestHomeRetentionDays') as HTMLInputElement;
+    await waitFor(() => expect(checkbox().checked).toBe(false));
+    fireEvent.click(checkbox());
+    fireEvent.change(daysInput(), { target: { value: '14' } });
+
+    page.rerender(<SwitchingLimits provider="builtin" remoteInvocationEnabled={false} />);
+    await waitFor(() => expect(input('perDevice').value).toBe('20'));
+    fireEvent.change(input('total'), { target: { value: '80' } });
+    fireEvent.click(button(action));
+    await waitFor(() => expect(command).toHaveBeenCalledWith(action === 'save'
+      ? { action: 'set-run-limits', limits: { total: 80 } } : { action: 'reset-run-limits' }, undefined));
+    await waitFor(() => expect(input('total').value).toBe('64'));
+
+    page.rerender(<SwitchingLimits provider="plugin" />);
+    await waitFor(() => expect(checkbox().checked).toBe(enabled));
+    expect(daysInput().value).toBe(days);
   });
 
   it('keeps the edit when a save fails after switching providers', async () => {

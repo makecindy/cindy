@@ -34,8 +34,8 @@ interface LimitsDraft {
 export type RemoteAgentLimitsDrafts = Readonly<Record<string, LimitsDraft | undefined>>;
 export type RemoteAgentLimitsDraftsState = [RemoteAgentLimitsDrafts, Dispatch<SetStateAction<RemoteAgentLimitsDrafts>>];
 
-function withoutSubmitted(current: LimitsDraft | undefined, submitted: LimitsDraft): LimitsDraft | undefined {
-  const left = Object.entries(current ?? {}).filter(([key, value]) => submitted[key as keyof LimitsDraft] !== value);
+function withoutWritten(current: LimitsDraft | undefined, sent: LimitsDraft, written: (key: string) => boolean): LimitsDraft | undefined {
+  const left = Object.entries(current ?? {}).filter(([key, value]) => !written(key) || sent[key as keyof LimitsDraft] !== value);
   return left.length > 0 ? Object.fromEntries(left) : undefined;
 }
 
@@ -129,7 +129,7 @@ export function RemoteAgentLimitsSection({
     setBusy(true);
     const seq = ++sequence.current;
     const owner = getDataOwnerGeneration();
-    const submitted = draft ?? {};
+    const sent = draft ?? {};
     try {
       const patch: Partial<RemoteAgentLimits> = {};
       if (!reset) {
@@ -144,7 +144,7 @@ export function RemoteAgentLimitsSection({
       const next = await providerShareManagementCommand(reset
         ? { action: 'reset-run-limits' } : { action: 'set-run-limits', limits: patch }, deviceId);
       if (!isDataOwnerGenerationCurrent(owner)) return;
-      setDraft(current => withoutSubmitted(current, submitted));
+      setDraft(current => withoutWritten(current, sent, key => reset || key in patch));
       if (seq !== sequence.current) return;
       setView(next);
       setErrorKey(null);
