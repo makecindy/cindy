@@ -1200,7 +1200,7 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
     if (!routeVendor) return;
     vendor = routeVendor;
     localBuiltinVendor = routeVendor;
-    sourcePinned = !modelGroup;
+    sourcePinned = !modelGroup && nextModelChosen[routeVendor] === true;
     if (typeof route.model === 'string' && route.model.length > 0) {
       nextLastByVendor[routeVendor] = {
         ...nextLastByVendor[routeVendor],
@@ -1274,11 +1274,10 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
     sourcePinned = false;
   }
   const hasExplicitHostSelection = Boolean(
-    snap.selectedRoute
-    || snap.selectedAppDefaultRoute
-    || pluginEngine
+    pluginEngine
     || pluginModel
     || modelGroup
+    || remoteModelChoice
     || Object.values(nextModelChosen).some(Boolean)
     || Object.keys(effortByModel).length > 0
     || Object.keys(fastModeByModel).length > 0,

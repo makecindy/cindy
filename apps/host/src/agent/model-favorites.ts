@@ -11,15 +11,14 @@ import { isOwnerBoundaryPending, ownerScopedPath } from '../../../desktop/src/ma
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createAsyncJsonSettings } from './async-json-settings.js';
-import {
-  favoriteConfigIdentity,
-  HOST_FAVORITES_MAX,
-  mergeWindowModelFavorites,
-  type HostFavoritesState,
-} from './windowPreferencesMigrationCore.js';
+
+interface HostFavoritesState {
+  uidSeq: number;
+  items: RemoteModelFavorite[];
+}
 
 const UID_PREFIX = 'fav-';
-const MAX_FAVORITES = HOST_FAVORITES_MAX;
+const MAX_FAVORITES = 4096;
 
 function emptyState(): HostFavoritesState {
   return { uidSeq: 1, items: [] };
@@ -37,9 +36,19 @@ function seqOfUid(uid: string): number | null {
   return Number.isSafeInteger(value) ? value : null;
 }
 
+function configIdentity(item: Omit<RemoteModelFavorite, 'uid'>): string {
+  return JSON.stringify([
+    item.providerId,
+    item.modelId,
+    item.agent,
+    item.effort ?? '',
+    item.fast ?? false,
+  ]);
+}
+
 function normalizeState(raw: unknown): HostFavoritesState {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return emptyState();
-  const obj = raw as { uidSeq?: unknown; items?: unknown; windowImported?: unknown };
+  const obj = raw as { uidSeq?: unknown; items?: unknown };
   const rawItems = Array.isArray(obj.items) ? obj.items : [];
   let uidSeq = typeof obj.uidSeq === 'number' && Number.isSafeInteger(obj.uidSeq) && obj.uidSeq > 0
     ? obj.uidSeq : 1;
@@ -72,7 +81,7 @@ function normalizeState(raw: unknown): HostFavoritesState {
     seenUids.add(nextUid);
     return { uid: nextUid, ...item };
   });
-  return { uidSeq, items, ...(obj.windowImported === true ? { windowImported: true as const } : {}) };
+  return { uidSeq, items };
 }
 
 const store = createAsyncJsonSettings<HostFavoritesState>({
@@ -94,126 +103,74 @@ function assertScope(scope: string): void {
   }
 }
 
-function projectItems(
-  items: readonly RemoteModelFavorite[],
-  maxProviderIdLength: number = MODEL_FAVORITE_TEXT_MAX_LENGTH,
-): RemoteModelFavorite[] {
-  return items.filter(item => item.providerId.length <= maxProviderIdLength);
+function projectWireItems(items: readonly RemoteModelFavorite[]): RemoteModelFavorite[] {
+  return items.filter(item => item.providerId.length <= MODEL_FAVORITE_TEXT_MAX_LENGTH);
 }
 
-let favoritesQueue: Promise<unknown> = Promise.resolve();
-
-function serializeFavoritesUpdate<T>(work: () => Promise<T>): Promise<T> {
-  const run = favoritesQueue.then(work, work);
-  favoritesQueue = run.then(() => undefined, () => undefined);
-  return run;
-}
-
-export async function getHostModelFavorites(
-  options?: { maxProviderIdLength?: number },
-): Promise<RemoteModelFavorite[]> {
+export async function getHostModelFavorites(): Promise<RemoteModelFavorite[]> {
   const scope = currentScope();
   const state = await store.read();
   assertScope(scope);
-  return projectItems(state.items, options?.maxProviderIdLength);
+  return projectWireItems(state.items);
 }
 
 export async function applyHostModelFavorite(
   mutation: unknown,
   assertWritable?: () => void,
-  options?: { maxProviderIdLength?: number },
 ): Promise<RemoteModelFavorite[]> {
   if (mutation === undefined) throwIpcError('INVALID_PARAMS', 'Favorite operation required');
   const scope = currentScope();
   let operation;
   try {
-    operation = parseModelFavoriteMutation(mutation, PROVIDER_SHARE_FAVORITE_SOURCE_MAX_LENGTH);
+    operation = parseModelFavoriteMutation(mutation);
   } catch {
     throwIpcError('INVALID_PARAMS', 'Invalid favorite operation');
   }
-  return serializeFavoritesUpdate(async () => {
-    const assertFence = () => {
-      assertScope(scope);
-      assertWritable?.();
-    };
-    const next = await store.update(current => {
-      assertFence();
-      const imported = current.windowImported ? { windowImported: true as const } : {};
-      if (operation.kind === 'add') {
-        const config = operation.item;
-        const identity = favoriteConfigIdentity(config);
-        if (current.items.some(item => favoriteConfigIdentity(item) === identity)) {
-          return { next: current, result: current };
-        }
-        if (current.items.length >= MAX_FAVORITES) {
-          throwIpcError('PRECONDITION_FAILED', 'Favorites were not confirmed; refresh before retrying');
-        }
-        const taken = new Set(current.items.map(item => item.uid));
-        let seq = current.uidSeq;
-        let uid = uidOfSeq(seq);
-        while (taken.has(uid)) {
-          seq += 1;
-          uid = uidOfSeq(seq);
-        }
-        const updated: HostFavoritesState = {
-          uidSeq: seq + 1,
-          items: [...current.items, { ...config, uid }],
-          ...imported,
-        };
-        return { next: updated, result: updated };
+  const next = await store.update(current => {
+    assertScope(scope);
+    assertWritable?.();
+    if (operation.kind === 'add') {
+      const config = operation.item;
+      const identity = configIdentity(config);
+      if (current.items.some(item => configIdentity(item) === identity)) {
+        return { next: current, result: current };
       }
-      const index = current.items.findIndex(item => item.uid === operation.expected.uid);
-      const existing = index >= 0 ? current.items[index] : undefined;
-      if (!existing || !sameModelFavorite(existing, operation.expected)) {
+      if (current.items.length >= MAX_FAVORITES) {
         throwIpcError('PRECONDITION_FAILED', 'Favorites were not confirmed; refresh before retrying');
       }
-      if (operation.kind === 'remove') {
-        const updated: HostFavoritesState = {
-          uidSeq: current.uidSeq,
-          items: current.items.filter(item => item.uid !== operation.expected.uid),
-          ...imported,
-        };
-        return { next: updated, result: updated };
+      const taken = new Set(current.items.map(item => item.uid));
+      let seq = current.uidSeq;
+      let uid = uidOfSeq(seq);
+      while (taken.has(uid)) {
+        seq += 1;
+        uid = uidOfSeq(seq);
       }
-      const config = operation.item;
-      const items = [...current.items];
-      items[index] = { ...config, uid: existing.uid };
-      const updated: HostFavoritesState = { uidSeq: current.uidSeq, items, ...imported };
+      const updated: HostFavoritesState = {
+        uidSeq: seq + 1,
+        items: [...current.items, { ...config, uid }],
+      };
       return { next: updated, result: updated };
-    }, assertFence);
-    assertScope(scope);
-    return projectItems(next.items, options?.maxProviderIdLength);
-  });
-}
-
-export async function importHostModelFavoritesFromWindow(
-  rawWindowItems: unknown,
-  assertWritable?: () => void,
-): Promise<{ items: RemoteModelFavorite[]; changed: boolean }> {
-  if (!Array.isArray(rawWindowItems)) {
-    throwIpcError('INVALID_PARAMS', 'Window favorites must be an array');
-  }
-  const scope = currentScope();
-  return serializeFavoritesUpdate(async () => {
-    assertScope(scope);
-    const existing = await store.read();
-    assertScope(scope);
-    if (existing.windowImported) {
-      return { items: projectItems(existing.items, PROVIDER_SHARE_FAVORITE_SOURCE_MAX_LENGTH), changed: false };
     }
-    const assertFence = () => {
-      assertScope(scope);
-      assertWritable?.();
-    };
-    assertFence();
-    const result = await store.update(current => {
-      assertFence();
-      const merged = mergeWindowModelFavorites(current, rawWindowItems);
-      return { next: merged.next, result: merged };
-    }, assertFence);
-    assertScope(scope);
-    return { items: projectItems(result.next.items, PROVIDER_SHARE_FAVORITE_SOURCE_MAX_LENGTH), changed: result.changed };
+    const index = current.items.findIndex(item => item.uid === operation.expected.uid);
+    const existing = index >= 0 ? current.items[index] : undefined;
+    if (!existing || !sameModelFavorite(existing, operation.expected)) {
+      throwIpcError('PRECONDITION_FAILED', 'Favorites were not confirmed; refresh before retrying');
+    }
+    if (operation.kind === 'remove') {
+      const updated: HostFavoritesState = {
+        uidSeq: current.uidSeq,
+        items: current.items.filter(item => item.uid !== operation.expected.uid),
+      };
+      return { next: updated, result: updated };
+    }
+    const config = operation.item;
+    const items = [...current.items];
+    items[index] = { ...config, uid: existing.uid };
+    const updated: HostFavoritesState = { uidSeq: current.uidSeq, items };
+    return { next: updated, result: updated };
   });
+  assertScope(scope);
+  return projectWireItems(next.items);
 }
 
 export async function resetHostModelFavoritesForTest(): Promise<void> {

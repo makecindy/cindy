@@ -341,7 +341,6 @@ import { createSessionPreferenceWriter } from './sessionModelPreferenceCore.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { createSessionPreferenceWindow } from '../host-platform/session-model-preference.desktop.js';
 import { registerModelFavoritesSync } from './modelFavoritesSync.js';
-import { isHostClientMode } from '../host-client-mode.js';
 import { advanceRuntimeRecoveryNotice } from '../im/shared/runtimeRecoveryNotice.js';
 import { removeBotImConnectionsForBot } from '../im/shared/botImConnectionRuntime.js';
 import { clearPersonalChannelsForCompanion } from '../im/shared/personalChannelIpc.js';
@@ -9097,7 +9096,7 @@ export function applyNewMakerDraftRoute(route: BotModelRoute): void {
 
 export function registerModelVisibilitySyncIpc(): void {
   registerPreferenceControlIpc();
-  if (!isHostClientMode()) registerModelFavoritesSync(broadcastToAllWindows);
+  registerModelFavoritesSync(broadcastToAllWindows);
   configureAppDefaultModelLocations({
     listLocations: listWorkerAgentLocations,
     getSelfDeviceId,

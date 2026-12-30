@@ -4929,9 +4929,8 @@ const ipcRoute = createSkillhubHostIpcRoute({
       return agentGraph.applyCodexSpawnConfigChangeWithRestart(persist, stillValid);
     },
     broadcastModelFavoritesChanged: () => {
-      const ownerStamp = getActiveDataOwnerPushStamp();
-      eventHub.publish({ type: 'plugin_push', channel: MODEL_FAVORITES_CHANGED, payload: {}, ownerStamp });
-      tapWindowBroadcast(MODEL_FAVORITES_CHANGED, {}, ownerStamp);
+      eventHub.publish({ type: 'plugin_push', channel: MODEL_FAVORITES_CHANGED, payload: {} });
+      tapWindowBroadcast(MODEL_FAVORITES_CHANGED, {}, getActiveDataOwnerPushStamp());
     },
     getUsageService: () => hostUsageService,
     isProfileHeld: () => inputQueue.isHeldForDesktop(),

@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { __testing as dataOwnerGenerationTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import * as favs from '@/state/modelFavorites';
 import * as draft from '@/state/newMakerDraft';
 import * as memory from '@/state/providerModelMemory';
 import * as deviceMemory from '@/state/agentDeviceModelMemory';
@@ -42,7 +41,6 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', memStorage);
   dataOwnerGenerationTesting.reset();
   __resetHostNewMakerDefaultsSyncForTests();
-  favs.__resetForTest();
   draft.__resetForTest();
   memory.__resetForTest();
   deviceMemory.__resetForTest();
@@ -51,86 +49,12 @@ beforeEach(() => {
 afterEach(() => {
   dataOwnerGenerationTesting.reset();
   __resetHostNewMakerDefaultsSyncForTests();
-  favs.__resetForTest();
   draft.__resetForTest();
   memory.__resetForTest();
   deviceMemory.__resetForTest();
 });
 
-describe('hostClientMode modelFavorites & newMakerDraft mirror sync', () => {
-  it('forwards favorites mutations to Host, adopts Host truth, and never resurrects deleted favorites on seed', async () => {
-    let hostItems: favs.ModelFavoriteItem[] = [
-      { uid: 'fav-10', providerId: 'anthropic', modelId: 'claude-opus-4-8', agent: 'cc', effort: 'high' },
-    ];
-    const applied: unknown[] = [];
-    const hostModelFavorites = {
-      get: vi.fn(async () => hostItems),
-      apply: vi.fn(async (mutation: { kind: string; item?: favs.ModelFavoriteConfig; expected?: { uid: string } }) => {
-        applied.push(mutation);
-        if (mutation.kind === 'add' && mutation.item) {
-          hostItems = [...hostItems, { uid: 'fav-11', ...mutation.item }];
-        } else if (mutation.kind === 'remove' && mutation.expected) {
-          hostItems = hostItems.filter(item => item.uid !== mutation.expected!.uid);
-        }
-        return hostItems;
-      }),
-      importFromWindow: vi.fn(async () => hostItems),
-      onChanged: vi.fn(() => () => {}),
-    };
-    vi.stubGlobal('window', {
-      localStorage: memStorage,
-      electronAPI: { hostClientMode: true, hostModelFavorites },
-    });
-
-    favs.setModelFavoritesOwner('owner-a');
-    favs.seedDefaultFavorite({ providerId: 'openai', modelId: 'gpt-5-4', agent: 'codex' });
-    expect(favs.listModelFavorites()).toEqual([]);
-    expect(applied).toHaveLength(0);
-
-    favs.replaceModelFavoritesFromHost('owner-a', hostItems);
-    favs.setModelFavoritesHostSynced('owner-a', true);
-    expect(favs.listModelFavorites()).toEqual(hostItems);
-
-    favs.removeModelFavorite('fav-10');
-    await vi.waitFor(() => expect(hostModelFavorites.apply).toHaveBeenCalledTimes(1));
-    expect(favs.listModelFavorites()).toEqual([]);
-
-    favs.seedDefaultFavorite({ providerId: 'openai', modelId: 'gpt-5-4', agent: 'codex' });
-    expect(favs.listModelFavorites()).toEqual([]);
-    expect(hostModelFavorites.apply).toHaveBeenCalledTimes(1);
-
-    favs.replaceModelFavoritesFromHost('owner-b', [
-      { uid: 'fav-99', providerId: 'openai', modelId: 'stale-owner-model', agent: 'codex' },
-    ]);
-    expect(favs.listModelFavorites()).toEqual([]);
-  });
-
-  it('reconciles back to Host truth when Host refuses a favorite write', async () => {
-    const serverItems = [
-      { uid: 'fav-1', providerId: 'anthropic', modelId: 'claude-opus-4-8', agent: 'cc' as const },
-    ];
-    const hostModelFavorites = {
-      get: vi.fn(async () => serverItems),
-      apply: vi.fn(async () => {
-        throw new Error('PROFILE_HELD');
-      }),
-      importFromWindow: vi.fn(async () => serverItems),
-      onChanged: vi.fn(() => () => {}),
-    };
-    vi.stubGlobal('window', {
-      localStorage: memStorage,
-      electronAPI: { hostClientMode: true, hostModelFavorites },
-    });
-
-    favs.setModelFavoritesOwner('owner-a');
-    favs.replaceModelFavoritesFromHost('owner-a', serverItems);
-    favs.setModelFavoritesHostSynced('owner-a', true);
-
-    favs.removeModelFavorite('fav-1');
-    await vi.waitFor(() => expect(hostModelFavorites.get).toHaveBeenCalledTimes(1));
-    expect(favs.listModelFavorites()).toEqual(serverItems);
-  });
-
+describe('hostClientMode newMakerDraft defaults sync', () => {
   it('adopts Host new-maker defaults snapshot and provider memory without clobbering local workingDir or leaking across owners', () => {
     vi.stubGlobal('window', { localStorage: memStorage, electronAPI: { hostClientMode: true } });
 
@@ -243,125 +167,6 @@ describe('hostClientMode modelFavorites & newMakerDraft mirror sync', () => {
     expect(deviceMemory.snapshotAllAgentDeviceModelMemoryForOwner('owner-a')?.['peer-mac-1']?.['codex:openai']?.effortByModel['gpt-5-4']).toBe('max');
   });
 
-  it('reconciles optimistic local UID to Host-assigned UID before executing a dependent remove mutation', async () => {
-    let hostItems: favs.ModelFavoriteItem[] = [];
-    let releaseAdd: (() => void) | null = null;
-    const seenExpectedUids: string[] = [];
-    const hostModelFavorites = {
-      get: vi.fn(async () => hostItems),
-      importFromWindow: vi.fn(async () => hostItems),
-      apply: vi.fn(async (mutation: { kind: string; item?: favs.ModelFavoriteConfig; expected?: favs.ModelFavoriteItem }) => {
-        if (mutation.kind === 'add' && mutation.item) {
-          await new Promise<void>(resolve => { releaseAdd = resolve; });
-          hostItems = [{ uid: 'fav-99', ...mutation.item }];
-          return hostItems;
-        }
-        if (mutation.kind === 'remove' && mutation.expected) {
-          seenExpectedUids.push(mutation.expected.uid);
-          const match = hostItems.find(item => item.uid === mutation.expected!.uid);
-          if (!match) throw new Error('PRECONDITION_FAILED');
-          hostItems = hostItems.filter(item => item.uid !== match.uid);
-          return hostItems;
-        }
-        return hostItems;
-      }),
-      onChanged: vi.fn(() => () => {}),
-    };
-    vi.stubGlobal('window', {
-      localStorage: memStorage,
-      electronAPI: { hostClientMode: true, hostModelFavorites },
-    });
-
-    favs.setModelFavoritesOwner('owner-a');
-    favs.replaceModelFavoritesFromHost('owner-a', []);
-    favs.setModelFavoritesHostSynced('owner-a', true);
-
-    const optimisticUid = favs.addModelFavorite({ providerId: 'anthropic', modelId: 'claude-opus-4-8', agent: 'cc', effort: 'high' });
-    expect(optimisticUid).toBe('fav-1');
-    await vi.waitFor(() => expect(releaseAdd).not.toBeNull());
-
-    favs.removeModelFavorite(optimisticUid);
-    releaseAdd!();
-    await vi.waitFor(() => expect(seenExpectedUids).toEqual(['fav-99']));
-    expect(favs.listModelFavorites()).toEqual([]);
-  });
-
-  it('preserves both back-to-back pre-import favorite mutations when a second op queues during importFromWindow', async () => {
-    const preLocal: favs.ModelFavoriteItem[] = [
-      { uid: 'fav-1', providerId: 'anthropic', modelId: 'claude-opus-4-8', agent: 'cc' },
-      { uid: 'fav-2', providerId: 'openai', modelId: 'gpt-5-4', agent: 'codex' },
-    ];
-    memStorage.setItem(`${favs.__STORAGE_KEY}:owner-a`, JSON.stringify({ uidSeq: 3, items: preLocal }));
-    let hostItems: favs.ModelFavoriteItem[] = [];
-    let releaseImport: (() => void) | null = null;
-    const appliedKinds: string[] = [];
-    const hostModelFavorites = {
-      get: vi.fn(async () => hostItems),
-      importFromWindow: vi.fn(async (items: readonly favs.ModelFavoriteItem[]) => {
-        await new Promise<void>(resolve => { releaseImport = resolve; });
-        hostItems = [...items];
-        return hostItems;
-      }),
-      apply: vi.fn(async (mutation: { kind: string; item?: favs.ModelFavoriteConfig; expected?: { uid: string } }) => {
-        appliedKinds.push(mutation.kind);
-        if (mutation.kind === 'remove' && mutation.expected) {
-          hostItems = hostItems.filter(item => item.uid !== mutation.expected!.uid);
-        } else if (mutation.kind === 'add' && mutation.item) {
-          hostItems = [...hostItems, { uid: 'fav-3', ...mutation.item }];
-        }
-        return hostItems;
-      }),
-      onChanged: vi.fn(() => () => {}),
-    };
-    vi.stubGlobal('window', {
-      localStorage: memStorage,
-      electronAPI: { hostClientMode: true, hostModelFavorites },
-    });
-
-    favs.setModelFavoritesOwner('owner-a');
-    favs.removeModelFavorite('fav-1');
-    await vi.waitFor(() => expect(releaseImport).not.toBeNull());
-    favs.addModelFavorite({ providerId: 'moonshot', modelId: 'kimi-k3', agent: 'pi' });
-    releaseImport!();
-    await vi.waitFor(() => expect(appliedKinds).toEqual(['remove', 'add']));
-    expect(favs.listModelFavorites().map(item => item.modelId)).toEqual(['gpt-5-4', 'kimi-k3']);
-  });
-
-  it('runs importFromWindow before applying pre-import favorite edits and preserves local favorites if import fails', async () => {
-    const preLocal: favs.ModelFavoriteItem[] = [
-      { uid: 'fav-1', providerId: 'anthropic', modelId: 'claude-opus-4-8', agent: 'cc' },
-      { uid: 'fav-2', providerId: 'openai', modelId: 'gpt-5-4', agent: 'codex' },
-    ];
-    memStorage.setItem(`${favs.__STORAGE_KEY}:owner-a`, JSON.stringify({ uidSeq: 3, items: preLocal }));
-    const calls: string[] = [];
-    const hostModelFavorites = {
-      get: vi.fn(async () => {
-        calls.push('get');
-        return [];
-      }),
-      apply: vi.fn(async () => {
-        calls.push('apply');
-        return [preLocal[1]!];
-      }),
-      importFromWindow: vi.fn(async () => {
-        calls.push('import');
-        throw new Error('PROFILE_HELD');
-      }),
-      onChanged: vi.fn(() => () => {}),
-    };
-    vi.stubGlobal('window', {
-      localStorage: memStorage,
-      electronAPI: { hostClientMode: true, hostModelFavorites },
-    });
-
-    favs.setModelFavoritesOwner('owner-a');
-    favs.removeModelFavorite('fav-1');
-    await vi.waitFor(() => expect(hostModelFavorites.importFromWindow).toHaveBeenCalledTimes(1));
-    expect(calls).toEqual(['import']);
-    expect(hostModelFavorites.get).not.toHaveBeenCalled();
-    expect(favs.listModelFavorites().map(i => i.uid)).toEqual(['fav-2']);
-  });
-
   it('Rule 1a: adopts Host values when Host is populated and window has no prior values', () => {
     draft.setNewMakerDraftOwner('owner-a');
     memory.setProviderModelMemoryOwner('owner-a');
@@ -447,7 +252,7 @@ describe('hostClientMode modelFavorites & newMakerDraft mirror sync', () => {
     expect(draft.getDraft().modelGroup).toBeNull();
     expect(draft.getDraft().pluginModel).toBeNull();
     expect(draft.getDraft().pluginEngine).toBeNull();
-    expect(draft.getDraft().sourcePinned).toBe(true);
+    expect(draft.getDraft().sourcePinned).toBe(false);
     expect(draft.getDraft().pluginEngineSourcePinned).toBe(false);
     expect(memory.snapshotForSeed('owner-a')).toEqual({});
     expect(deviceMemory.snapshotAllAgentDeviceModelMemoryForOwner('owner-a')).toEqual({});
@@ -1202,88 +1007,173 @@ describe('hostClientMode modelFavorites & newMakerDraft mirror sync', () => {
     expect(persisted.worktreeEnabled).toBe(false);
   });
 
-  it('does not remap a previously confirmed favorite UID to a sibling favorite with the same config, while still remapping pending optimistic additions', async () => {
-    const configA: favs.ModelFavoriteConfig = {
-      providerId: 'openai',
-      modelId: 'gpt-5-4',
-      agent: 'codex',
-      effort: 'medium',
-    };
-    const configB: favs.ModelFavoriteConfig = {
-      providerId: 'openai',
-      modelId: 'gpt-5-4',
-      agent: 'codex',
-      effort: 'high',
-    };
-    let hostItems: favs.ModelFavoriteItem[] = [
-      { uid: 'fav-1', ...configB },
-      { uid: 'fav-2', ...configA },
-    ];
-    const applyCalls: Array<{ kind: string; expected?: favs.ModelFavoriteItem; item?: favs.ModelFavoriteConfig }> = [];
-    const hostModelFavorites = {
-      get: vi.fn(async () => hostItems),
-      apply: vi.fn(async (mutation: { kind: string; expected?: favs.ModelFavoriteItem; item?: favs.ModelFavoriteConfig }) => {
-        applyCalls.push(mutation);
-        if (mutation.kind === 'remove' && mutation.expected) {
-          const target = hostItems.find(item => item.uid === mutation.expected!.uid);
-          if (!target || target.effort !== mutation.expected.effort) {
-            throw new Error('Favorite changed; refresh before retrying');
-          }
-          hostItems = hostItems.filter(item => item.uid !== target.uid);
-          return hostItems;
-        }
-        if (mutation.kind === 'add' && mutation.item) {
-          hostItems = [...hostItems, { uid: 'fav-99', ...mutation.item }];
-          return hostItems;
-        }
-        if (mutation.kind === 'update' && mutation.expected && mutation.item) {
-          const target = hostItems.find(item => item.uid === mutation.expected!.uid);
-          if (!target || target.effort !== mutation.expected.effort) {
-            throw new Error('Favorite changed; refresh before retrying');
-          }
-          hostItems = hostItems.map(item => (item.uid === target.uid ? { uid: target.uid, ...mutation.item! } : item));
-          return hostItems;
-        }
-        return hostItems;
-      }),
-      importFromWindow: vi.fn(async () => hostItems),
-      onChanged: vi.fn(() => () => {}),
-    };
+  it('preserves automatic selection for an untouched user after importing built-in fallback route so applySuggestedDefaultTuple still succeeds', async () => {
+    const syncNewMakerDraft = vi.fn();
+    const syncDesktopCcPrefs = vi.fn();
+    const importFromWindow = vi.fn(async (payload: Record<string, unknown>) => ({
+      ...payload,
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      selectedModelGroup: null,
+      selectedPluginEngine: null,
+      worktreeCustomized: false,
+      windowImported: true,
+    }));
     vi.stubGlobal('window', {
       localStorage: memStorage,
       location: { search: '' },
-      electronAPI: { hostClientMode: true, hostModelFavorites },
+      electronAPI: {
+        hostClientMode: true,
+        hostNewMakerDefaults: {
+          importFromWindow,
+          getSnapshot: vi.fn(async () => ({})),
+          onChanged: vi.fn(() => () => {}),
+        },
+        syncNewMakerDraft,
+        syncDesktopCcPrefs,
+      },
     });
 
-    favs.setModelFavoritesOwner('owner-a');
+    draft.setNewMakerDraftOwner('brand-new-owner');
+    memory.setProviderModelMemoryOwner('brand-new-owner');
+    deviceMemory.setAgentDeviceModelMemoryOwner('brand-new-owner');
+    setDataOwnerGeneration('brand-new-owner', 1);
+
+    expect(draft.getDraft().defaultTupleCustomized).toBe(false);
+    expect(await hydrateHostNewMakerDefaults(true)).toBe(true);
+    expect(importFromWindow).toHaveBeenCalledTimes(1);
+    expect(draft.getDraft().defaultTupleCustomized).toBe(false);
+    expect(draft.getDraft().defaultTupleSelectionCustomized).toBe(false);
+    expect(draft.getDraft().sourcePinned).toBe(false);
+
+    expect(
+      draft.applySuggestedDefaultTuple({
+        vendor: 'codex',
+        model: 'gpt-5-4',
+        providerId: 'openai',
+        effort: 'high',
+      }),
+    ).toBe(true);
+    expect(draft.getDraft().vendor).toBe('codex');
+    expect(draft.getDraft().lastByVendor.codex.model).toBe('gpt-5-4');
+    expect(draft.getDraft().lastByVendor.codex.providerId).toBe('openai');
+  });
+
+  it('keeps and applies successful importFromWindow snapshot when a concurrent follow-up getSnapshot refresh fails', async () => {
+    let resolveImport: ((snap: Record<string, unknown>) => void) | null = null;
+    const importedSnapshot = {
+      selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'high', fastMode: false },
+      selectedAppDefaultRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'high', fastMode: false },
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      selectedModelGroup: null,
+      permissionMode: 'bypassPermissions',
+      selectedPluginEngine: null,
+      lastByVendor: {
+        codex: { model: 'gpt-5-4', effort: 'high', permissionMode: 'bypassPermissions', providerId: 'openai' },
+      },
+      modelChosenByVendor: { codex: true },
+      fastModeByModel: {},
+      effortByModel: { 'gpt-5-4': 'high' },
+      providerModelMemory: {},
+      agentDeviceModelMemory: {},
+      worktreeEnabled: false,
+      worktreeMode: null,
+      worktreeCustomized: true,
+      windowImported: true,
+    };
+    const importFromWindow = vi.fn(() => new Promise<Record<string, unknown>>((resolve) => {
+      resolveImport = resolve;
+    }));
+    const getSnapshot = vi.fn(async () => {
+      throw new Error('transient refresh error');
+    });
+    const syncNewMakerDraft = vi.fn();
+    const syncDesktopCcPrefs = vi.fn();
+    vi.stubGlobal('window', {
+      localStorage: memStorage,
+      location: { search: '' },
+      electronAPI: {
+        hostClientMode: true,
+        hostNewMakerDefaults: { importFromWindow, getSnapshot, onChanged: vi.fn(() => () => {}) },
+        syncNewMakerDraft,
+        syncDesktopCcPrefs,
+      },
+    });
+
+    draft.setNewMakerDraftOwner('owner-a');
+    memory.setProviderModelMemoryOwner('owner-a');
+    deviceMemory.setAgentDeviceModelMemoryOwner('owner-a');
     setDataOwnerGeneration('owner-a', 1);
-    favs.replaceModelFavoritesFromHost('owner-a', [{ uid: 'fav-1', ...configA }]);
-    favs.setModelFavoritesHostSynced('owner-a', true, 1);
 
-    favs.recordHostConfirmedFavorites('owner-a', 1, hostItems);
-    favs.removeModelFavorite('fav-1');
-    await vi.waitFor(() => expect(hostModelFavorites.get).toHaveBeenCalledTimes(1));
-    expect(applyCalls[0]?.kind).toBe('remove');
-    expect(applyCalls[0]?.expected?.uid).toBe('fav-1');
-    expect(favs.listModelFavorites()).toEqual(hostItems);
+    const importPromise = hydrateHostNewMakerDefaults(true);
+    expect(await hydrateHostNewMakerDefaults(false)).toBe(false);
+    resolveImport!(importedSnapshot);
 
-    const optimisticUid = favs.addModelFavorite({
-      providerId: 'anthropic',
-      modelId: 'claude-sonnet-4-6',
-      agent: 'cc',
-      effort: 'low',
+    expect(await importPromise).toBe(true);
+    expect(getSnapshot).toHaveBeenCalledTimes(1);
+    expect(canSendHostDefaultsSync({ dataOwnerId: 'owner-a', generation: 1 })).toBe(true);
+    expect(draft.getDraft().permissionMode).toBe('bypassPermissions');
+    expect(draft.getDraft().worktreeEnabled).toBe(false);
+  });
+
+  it('does not schedule a deferred pre-persist refresh that overwrites replayed edits after import syncs them to Host', async () => {
+    let resolveImport: ((snap: Record<string, unknown>) => void) | null = null;
+    const staleHostSnapshot = {
+      selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'low', fastMode: false },
+      selectedAppDefaultRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'low', fastMode: false },
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      selectedModelGroup: null,
+      permissionMode: 'auto',
+      selectedPluginEngine: null,
+      lastByVendor: {
+        codex: { model: 'gpt-5-4', effort: 'low', permissionMode: 'auto', providerId: 'openai' },
+      },
+      modelChosenByVendor: { codex: true },
+      fastModeByModel: {},
+      effortByModel: { 'gpt-5-4': 'low' },
+      providerModelMemory: {},
+      agentDeviceModelMemory: {},
+      worktreeEnabled: true,
+      worktreeMode: 'on-demand',
+      worktreeCustomized: true,
+      windowImported: true,
+    };
+    const importFromWindow = vi.fn(() => new Promise<Record<string, unknown>>((resolve) => {
+      resolveImport = resolve;
+    }));
+    const getSnapshot = vi.fn(async () => {
+      void hydrateHostNewMakerDefaults(false);
+      return staleHostSnapshot;
     });
-    expect(optimisticUid).not.toBe('fav-99');
-    favs.updateModelFavorite(optimisticUid, { effort: 'high' });
-    favs.removeModelFavorite(optimisticUid);
-    await vi.waitFor(() => expect(applyCalls).toHaveLength(4));
-    expect(applyCalls[2]?.kind).toBe('update');
-    expect(applyCalls[2]?.expected?.uid).toBe('fav-99');
-    expect(applyCalls[3]?.kind).toBe('remove');
-    expect(applyCalls[3]?.expected?.uid).toBe('fav-99');
-    expect(favs.listModelFavorites()).toEqual([
-      { uid: 'fav-1', ...configB },
-      { uid: 'fav-2', ...configA },
-    ]);
+    const syncNewMakerDraft = vi.fn();
+    const syncDesktopCcPrefs = vi.fn();
+    vi.stubGlobal('window', {
+      localStorage: memStorage,
+      location: { search: '' },
+      electronAPI: {
+        hostClientMode: true,
+        hostNewMakerDefaults: { importFromWindow, getSnapshot, onChanged: vi.fn(() => () => {}) },
+        syncNewMakerDraft,
+        syncDesktopCcPrefs,
+      },
+    });
+
+    draft.setNewMakerDraftOwner('owner-a');
+    memory.setProviderModelMemoryOwner('owner-a');
+    deviceMemory.setAgentDeviceModelMemoryOwner('owner-a');
+    setDataOwnerGeneration('owner-a', 1);
+
+    const importPromise = hydrateHostNewMakerDefaults(true);
+    expect(await hydrateHostNewMakerDefaults(false)).toBe(false);
+    draft.setWorktreePreference(false);
+    draft.setDraftPermissionMode('bypassPermissions');
+    resolveImport!(staleHostSnapshot);
+
+    expect(await importPromise).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getSnapshot).toHaveBeenCalledTimes(4);
+    expect(syncNewMakerDraft).toHaveBeenCalledTimes(1);
+    expect(draft.getDraft().worktreeEnabled).toBe(false);
+    expect(draft.getDraft().permissionMode).toBe('bypassPermissions');
   });
 });

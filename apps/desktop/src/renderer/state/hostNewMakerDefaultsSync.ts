@@ -118,6 +118,7 @@ export async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise
   if (needsImport) inFlightDefaultsImportKey = key;
   else inFlightHostDefaultsRefreshCount += 1;
   if (trackReplay) beginHostDefaultsImportRecording(key);
+  let syncedReplayedEdits = false;
   try {
     let snapshot: Record<string, unknown>;
     if (needsImport) {
@@ -133,7 +134,11 @@ export async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise
           if (trackReplay) cancelHostDefaultsImportRecording(key);
           return false;
         }
-        snapshot = await hostApi.getSnapshot();
+        try {
+          snapshot = await hostApi.getSnapshot();
+        } catch {
+          break;
+        }
         refreshPasses += 1;
       }
     } else {
@@ -160,6 +165,7 @@ export async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise
     if (replayedActions.length > 0) {
       lastHostDefaultsPayloadSignature = null;
       syncNewMakerPrefs();
+      syncedReplayedEdits = true;
       return true;
     }
     lastHostDefaultsPayloadSignature = computeCurrentHostDefaultsSignature(owner);
@@ -174,7 +180,7 @@ export async function hydrateHostNewMakerDefaults(forceImport: boolean): Promise
       inFlightDefaultsImportKey = null;
       const retryRefresh = pendingRefreshAfterImportKey === key;
       if (retryRefresh) pendingRefreshAfterImportKey = null;
-      if (retryRefresh && isDataOwnerPushStampCurrent(stamp)) {
+      if (!syncedReplayedEdits && retryRefresh && isDataOwnerPushStampCurrent(stamp)) {
         queueMicrotask(() => {
           void hydrateHostNewMakerDefaults(false);
         });

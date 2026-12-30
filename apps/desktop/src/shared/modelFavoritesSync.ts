@@ -24,12 +24,6 @@ export interface ModelFavoritesHostApi {
   reply(reply: FavoriteHostReply): void;
   onRequest(listener: (request: FavoriteHostRequest) => void): () => void;
 }
-export interface HostModelFavoritesApi {
-  get(): Promise<RemoteModelFavorite[]>;
-  apply(mutation: ModelFavoriteMutation): Promise<RemoteModelFavorite[]>;
-  importFromWindow(items: readonly RemoteModelFavorite[]): Promise<RemoteModelFavorite[]>;
-  onChanged(listener: (stamp?: DataOwnerPushStamp) => void): () => void;
-}
 export interface HostNewMakerDefaultsApi {
   getSnapshot(): Promise<Record<string, unknown>>;
   importFromWindow(snapshot: Record<string, unknown>): Promise<Record<string, unknown>>;

@@ -1,6 +1,0 @@
-{
-  "kind": "invoke",
-  "channel": "maker:model-favorites:import-window",
-  "row": "| `maker:model-favorites:import-window` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
-  "retiredDebt": false
-}
