@@ -102,9 +102,11 @@ const wire = vi.hoisted(() => {
 });
 vi.mock('@/device-link/rnWebSocket', () => ({ createRnWebSocket: () => wire.open('relay') }));
 
-import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '../auth/authOwnerGeneration';
+import { getMobileAuthOwner, invalidateMobileAuthOwnerForSwitch, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import { setMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from '../device-link/agentNetPreferences';
 import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
+import { markDeviceAccessRevoked } from '../device-link/accessRevoked';
+import { withTransientRemoteRetry } from '../device-link/remoteRetry';
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { resetDeviceResponsivenessTracking, settleDeviceSend } from '../device-link/unresponsiveDevicesStore';
 
@@ -428,4 +430,133 @@ it.each([false, true])('checks again when the encrypted session becomes ready du
   await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
   expect([opens(), sessionOpens()]).toEqual(closed ? [1, 0] : [1, 1]);
   expect(open.result()).toMatchObject(closed ? { error: { code: 'LINK_NOT_OPEN' } } : { value: { appVersion: 'test' } });
+});
+
+describe('waiting for a computer that is reconnecting', () => {
+  beforeEach(async () => {
+    await mount();
+    await act(async () => { presence(true); presence(false); await vi.advanceTimersByTimeAsync(0); });
+  });
+  const invokes = () => wire.sent.filter(env => env.kind === 'invoke' && env.dst === 'host').length;
+  const requests = {
+    'link-open': () => context.openLink('host'),
+    invoke: () => context.invoke('host', 'maker:send', ['session', 'message']),
+  };
+  const written = (kind: keyof typeof requests) => kind === 'invoke' ? invokes() : opens();
+  const computerReturns = async () => {
+    await act(async () => { presence(true); await vi.advanceTimersByTimeAsync(0); });
+    await finishDial('relay');
+    await finishDial('relay');
+  };
+
+  it.each(['link-open', 'invoke'] as const)('sends the waiting %s in the background while the connection is held', async kind => {
+    const release = context.holdBackgroundConnection!();
+    const waiting = await start(requests[kind]);
+    await act(async () => { background(); await vi.advanceTimersByTimeAsync(0); });
+    expect(waiting.result()).toBeUndefined();
+    await computerReturns();
+    expect(waiting.result()?.error).toBeUndefined();
+    expect(written(kind)).toBe(1);
+    release();
+  });
+
+  it.each(['link-open', 'invoke'] as const)('sends the waiting %s after a quick trip to the background', async kind => {
+    const waiting = await start(requests[kind]);
+    await act(async () => { background(); await vi.advanceTimersByTimeAsync(100); foreground(); await vi.advanceTimersByTimeAsync(0); });
+    expect(waiting.result()).toBeUndefined();
+    await computerReturns();
+    expect(waiting.result()?.error).toBeUndefined();
+    expect(written(kind)).toBe(1);
+  });
+
+  it.each([
+    ['the app stays in the background', background, 'NOT_CONNECTED', 'NOT_CONNECTED'],
+    ['the user closes the link', () => context.closeLink('host'), 'LINK_NOT_OPEN', 'LINK_NOT_OPEN'],
+    ['access is revoked', revoke, 'NOT_CONNECTED', 'DEVICE_OFFLINE'],
+    ['the account changes', () => { setMobileAuthOwner('owner-b'); auth.accountGeneration += 1; render(); }, 'NOT_CONNECTED', 'NOT_CONNECTED'],
+  ] as const)('refuses the waiting requests when %s', async (_name, change, openCode, invokeCode) => {
+    const open = await start(requests['link-open']);
+    const invoke = await start(requests.invoke);
+    await act(async () => { change(); await vi.advanceTimersByTimeAsync(0); });
+    await computerReturns();
+    expect(open.result()).toMatchObject({ error: { code: openCode } });
+    expect(invoke.result()).toMatchObject({ error: { code: invokeCode } });
+    expect([opens(), invokes()]).toEqual([0, 0]);
+  });
+
+  it('does not write an invoke whose app moved to the background after the computer returned', async () => {
+    const invoke = await start(requests.invoke);
+    await act(async () => { presence(true); await vi.advanceTimersByTimeAsync(0); });
+    expect([net.dials.length > 0, invoke.result()]).toEqual([true, undefined]);
+    await act(async () => { background(); await vi.advanceTimersByTimeAsync(0); });
+    await finishDial('relay');
+    await finishDial('relay');
+    expect(invoke.result()).toMatchObject({ error: { code: 'NOT_CONNECTED' } });
+    expect(invokes()).toBe(0);
+  });
+});
+
+describe('retrying a request that was refused on the phone', () => {
+  beforeEach(mount);
+  const retried = (peer = 'host') => {
+    const attempt = vi.fn(() => context.openLink(peer));
+    return { attempt, run: () => withTransientRemoteRetry(attempt, { maxAttempts: 3 }) };
+  };
+  const passBackoff = async () => {
+    for (let i = 0; i < 12; i++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      await finishDial('relay');
+    }
+  };
+  const ends = [
+    ['access is revoked', revoke],
+    ['the user closes the link', () => context.closeLink('host')],
+    ['the user leaves the share', () => { markDeviceAccessRevoked('host'); context.closeLink('host'); }],
+    ['the account changes', () => { setMobileAuthOwner('owner-b'); auth.accountGeneration += 1; render(); }],
+    ['the account starts switching', () => { invalidateMobileAuthOwnerForSwitch(); }],
+  ] as const;
+
+  it.each(ends)('stops before the backoff when %s', async (_name, change) => {
+    const { attempt, run } = retried();
+    const open = await openWhileDialing(run);
+    await act(async () => { change(); await vi.advanceTimersByTimeAsync(0); });
+    await finishDial('relay');
+    await passBackoff();
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(opens()).toBe(0);
+    expect(['NOT_CONNECTED', 'LINK_NOT_OPEN']).toContain(open.result()?.error?.code);
+  });
+
+  it.each(ends)('stops during the backoff when %s', async (_name, change) => {
+    await act(async () => { presence(false); await vi.advanceTimersByTimeAsync(60_000); });
+    const { attempt, run } = retried();
+    const open = await start(run);
+    expect([attempt.mock.calls.length, open.result()]).toEqual([1, undefined]);
+    await act(async () => { change(); await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { presence(true); await vi.advanceTimersByTimeAsync(0); });
+    await passBackoff();
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(opens()).toBe(0);
+    expect(open.result()?.error).toBeDefined();
+  });
+
+  it('keeps retrying when only another computer is closed', async () => {
+    const { attempt, run } = retried();
+    const open = await openWhileDialing(run);
+    await act(async () => { background(); context.closeLink('other'); await vi.advanceTimersByTimeAsync(0); });
+    await finishDial('relay');
+    await act(async () => { foreground(); await vi.advanceTimersByTimeAsync(0); });
+    await passBackoff();
+    expect(attempt).toHaveBeenCalledTimes(2);
+    expect(open.result()).toMatchObject({ value: { appVersion: 'test' } });
+  });
+
+  it('does not reach the computer again once the background connection has stopped', async () => {
+    const { run } = retried();
+    await openWhileDialing(run);
+    await act(async () => { background(); await vi.advanceTimersByTimeAsync(120_000); });
+    const before = opens();
+    await passBackoff();
+    expect(opens()).toBe(before);
+  });
 });
