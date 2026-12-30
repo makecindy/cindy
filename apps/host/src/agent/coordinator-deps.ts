@@ -167,7 +167,7 @@ export interface HostCoordinatorContext {
   flushed: NonNullable<Deps['awaitQueuePersistence']>;
   loadQueueSnapshot: Deps['loadQueueSnapshot'];
   restoreQueueAttachments: Deps['restoreQueueAttachments'];
-  sealDiscardedInput(sessionId: string, item: AgentInputQueuedMessage): void;
+  sealDiscardedInput(sessionId: string, item: AgentInputQueuedMessage): Promise<string[]> | void;
   afterSnapshot(sessionId: string, action: () => unknown): void;
   attachmentOwnership: QueuedAttachmentOwnershipRegistry;
   acceptedCallbacks: ReturnType<typeof createQueuedAcceptedCallbacks>;
@@ -450,13 +450,29 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         discardPeerInboxQueuedInput(id, item.peerInbox, item.clientId);
       }
       const sealPeer = isOrcaPeerDeliveryItem(item) && !opts?.mergedInto && !opts?.admissionFailed;
-      if (sealPeer || ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed)) {
-        ctx.sealDiscardedInput(id, item);
-      }
+      const sealPromise =
+        sealPeer || ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed)
+          ? ctx.sealDiscardedInput(id, item)
+          : undefined;
       void settleTaskActionInput(item).catch(() => undefined);
       ctx.afterSnapshot(id, () => ctx.attachmentOwnership.discardClient(id, item.clientId));
       ctx.acceptedCallbacks.discard(item.clientId);
       deps.getOrca?.()?.discardQueued(id, item);
+      if (!opts?.mergedInto && !opts?.admissionFailed) {
+        const peerHub = deps.getOrca?.()?.peerCollabHub;
+        if (peerHub) {
+          if (sealPeer && sealPromise) {
+            void Promise.resolve(sealPromise)
+              .then((sealedIds) => {
+                if (Array.isArray(sealedIds) && sealedIds.length > 0) {
+                  return peerHub.reconcileDiscardedPeerMessage({ sessionId: id, item, messageIds: sealedIds });
+                }
+              })
+              .catch(() => undefined);
+          }
+          void peerHub.reconcileDiscardedReviewNotice({ sessionId: id, item }).catch(() => undefined);
+        }
+      }
       ctx.schedulePreparations.delete(item.clientId);
       const discarded = ctx.scheduleDiscardWatchers.get(item.clientId);
       ctx.scheduleDiscardWatchers.delete(item.clientId);
@@ -532,6 +548,10 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (isOrcaPeerDeliveryItem(item)) {
         await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'reconcile' }).catch(() => undefined);
       }
+    },
+    onQueueRestored: (id) => {
+      const peerHub = deps.getOrca?.()?.peerCollabHub;
+      if (peerHub?.isEnabled()) void peerHub.notifyQueueSessionChanged(id).catch(() => undefined);
     },
     onPeerSteerReclaimed: async (id, item) => {
       if (isOrcaPeerDeliveryItem(item)) {

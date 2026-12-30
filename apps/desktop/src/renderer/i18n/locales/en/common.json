@@ -41,7 +41,11 @@
     "HOST_OFFLINE": "Cindy could not connect to its background service. Start the service on this computer, then open Cindy.",
     "HOST_BUSY": "The Cindy background service is starting or busy. Try again shortly. If it still does not respond, send the code below to support.",
     "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files.",
-    "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support."
+    "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support.",
+    "WINDOW_DATA_COPY_FAILED": "Could not copy your previous window data (built-in browser logins, interface settings, drafts, and window positions). Your original files are untouched. You can retry, or open Cindy without copying them.",
+    "WINDOW_DATA_COPY_RETRY": "Retry",
+    "WINDOW_DATA_COPY_SKIP": "Continue without copying",
+    "WINDOW_DATA_COPY_CANCEL": "Quit"
   },
   "antigravityVerification": {
     "title": "Verify your Google account",
@@ -19680,6 +19684,15 @@
       "progressCheckout": "Checking out",
       "progressRefreshingIndex": "Refreshing index"
     },
+    "repositoryTrust": {
+      "title": "Trust this git repository?",
+      "description": "This folder is in a git repository that belongs to another system account. This is common for folders created by an administrator, on external drives or on network drives.",
+      "effect": "Settings inside a trusted repository can run programs on this computer. Your choice is saved in your global git settings, so terminals and other tools will trust this repository too. Only trust it if you know where it came from.",
+      "declineHint": "If you don’t trust it, you can still use it as a regular folder, without git features.",
+      "confirm": "Trust Repository",
+      "decline": "Don’t Trust",
+      "failed": "Couldn’t save your choice. The folder will open as a regular folder."
+    },
     "worktree": {
       "detecting": "Detecting environment…",
       "detectFailed": "Environment detection failed; worktree unavailable for now",
@@ -19915,6 +19928,7 @@
       "credentialSwitchDeferred": "Model provider switched — it takes effect after the current session finishes.",
       "effortRuntimeDirty": "Reasoning effort is still updating. Wait a moment, then send again.",
       "steerNotSent": "Message not sent. Steer is temporarily unavailable; your draft has been kept.",
+      "clearNotDelivered": "Conversation wasn’t cleared. Run /clear again.",
       "credentialSwitchApplied": "Model provider switch is now in effect.",
       "credentialSwitchFailed": "Model provider switch failed. Choose the model again.",
       "credentialSwitchKeptSettings": "The switch didn’t complete. The session will keep using its previous settings.",
@@ -26719,7 +26733,7 @@
       "title": {
         "permissionDenied": "Cannot access worktree directory",
         "gitCryptLocked": "git-crypt repository is not unlocked",
-        "dubiousOwnership": "Dubious git repository ownership",
+        "dubiousOwnership": "This git repository belongs to another system account",
         "lfsError": "git-lfs sync failed",
         "notAGitRepo": "Current directory is not a git repository",
         "gitNotInstalled": "git not detected",
@@ -26728,7 +26742,7 @@
       "hint": {
         "permissionDenied": "Check directory permissions or pick a different working directory and retry.",
         "gitCryptLocked": "Run `git-crypt unlock` in a terminal and try again.",
-        "dubiousOwnership": "Auto-adding safe.directory didn't fix it. Check your global git config manually.",
+        "dubiousOwnership": "Open Cindy on the computer that has this repository, choose the folder again and confirm that you trust it.",
         "lfsError": "Make sure git-lfs is installed and can reach the remote, or run `git lfs pull`.",
         "notAGitRepo": "Switch the working directory to a git repository root.",
         "gitNotInstalled": "Install git and ensure it is on the system PATH.",

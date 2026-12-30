@@ -41,7 +41,11 @@
     "HOST_OFFLINE": "Não foi possível conectar ao serviço em segundo plano do Cindy. Inicie o serviço neste computador e abra o Cindy.",
     "HOST_BUSY": "O serviço em segundo plano do Cindy está iniciando ou ocupado. Tente novamente em instantes. Se continuar sem resposta, envie o código abaixo ao suporte.",
     "HANDOVER_PENDING": "A transferência do perfil está incompleta. Inicie a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não volte à versão anterior nem exclua arquivos manualmente.",
-    "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automações, por isso o Cindy não mudou para o serviço em segundo plano. Suas rotinas e seus dados continuam intactos. Abra o Cindy novamente para tentar outra vez. Se a mensagem voltar a aparecer, envie ao suporte os nomes dos Amigos abaixo."
+    "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automações, por isso o Cindy não mudou para o serviço em segundo plano. Suas rotinas e seus dados continuam intactos. Abra o Cindy novamente para tentar outra vez. Se a mensagem voltar a aparecer, envie ao suporte os nomes dos Amigos abaixo.",
+    "WINDOW_DATA_COPY_FAILED": "Não foi possível copiar os dados anteriores da janela (logins do navegador integrado, ajustes da interface, rascunhos e posições de janela). Os arquivos originais continuam intactos. Você pode tentar novamente ou abrir a Cindy sem copiá-los.",
+    "WINDOW_DATA_COPY_RETRY": "Tentar novamente",
+    "WINDOW_DATA_COPY_SKIP": "Continuar sem copiar",
+    "WINDOW_DATA_COPY_CANCEL": "Sair"
   },
   "antigravityVerification": {
     "title": "Verifique sua Conta do Google",
@@ -19892,6 +19896,15 @@
       "progressCheckout": "Fazendo checkout",
       "progressRefreshingIndex": "Atualizando o índice"
     },
+    "repositoryTrust": {
+      "title": "Confiar neste repositório git?",
+      "description": "Esta pasta está em um repositório git que pertence a outra conta do sistema. Isso é comum em pastas criadas por um administrador e em unidades externas ou de rede.",
+      "effect": "As configurações de um repositório confiável podem executar programas neste computador. Sua escolha fica salva na configuração global do git, então terminais e outras ferramentas também vão confiar nele. Confie apenas se você souber de onde ele veio.",
+      "declineHint": "Se não confiar, você ainda pode usá-lo como uma pasta comum, sem recursos do git.",
+      "confirm": "Confiar no repositório",
+      "decline": "Não confiar",
+      "failed": "Não foi possível salvar sua escolha. A pasta será aberta como uma pasta comum."
+    },
     "worktree": {
       "detecting": "Detectando ambiente…",
       "detectFailed": "Falha na detecção do ambiente; worktree indisponível por enquanto",
@@ -20128,6 +20141,7 @@
       "credentialSwitchDeferred": "Provedor de modelos alterado — a mudança entra em vigor quando a tarefa atual terminar.",
       "effortRuntimeDirty": "O esforço de raciocínio ainda está sendo atualizado. Aguarde um momento e envie novamente.",
       "steerNotSent": "Mensagem não enviada. O encaminhamento está temporariamente indisponível; seu rascunho foi mantido.",
+      "clearNotDelivered": "A conversa não foi limpa. Execute /clear novamente.",
       "credentialSwitchApplied": "A troca de provedor de modelo entrou em vigor.",
       "credentialSwitchFailed": "Falha ao trocar o provedor de modelo. Escolha o modelo novamente.",
       "credentialSwitchKeptSettings": "A troca não foi concluída. A tarefa continuará usando as configurações anteriores.",
@@ -27052,7 +27066,7 @@
       "title": {
         "permissionDenied": "Não foi possível acessar o diretório do worktree",
         "gitCryptLocked": "O repositório git-crypt não está desbloqueado",
-        "dubiousOwnership": "Propriedade duvidosa do repositório git",
+        "dubiousOwnership": "Este repositório git pertence a outra conta do sistema",
         "lfsError": "Falha na sincronização do git-lfs",
         "notAGitRepo": "O diretório atual não é um repositório git",
         "gitNotInstalled": "git não detectado",
@@ -27061,7 +27075,7 @@
       "hint": {
         "permissionDenied": "Verifique as permissões do diretório ou escolha outro diretório de trabalho e tente novamente.",
         "gitCryptLocked": "Execute `git-crypt unlock` em um terminal e tente novamente.",
-        "dubiousOwnership": "A adição automática de safe.directory ainda falhou; verifique manualmente sua configuração global do git.",
+        "dubiousOwnership": "Abra o Cindy no computador onde está o repositório, escolha a pasta novamente e confirme que confia nele.",
         "lfsError": "Certifique-se de que o git-lfs esteja instalado e consiga acessar o remoto, ou execute `git lfs pull`.",
         "notAGitRepo": "Altere o diretório de trabalho para a raiz de um repositório git.",
         "gitNotInstalled": "Instale o git e certifique-se de que ele esteja no PATH do sistema.",
