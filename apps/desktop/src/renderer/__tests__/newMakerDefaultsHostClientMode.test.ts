@@ -1176,4 +1176,80 @@ describe('hostClientMode newMakerDraft defaults sync', () => {
     expect(draft.getDraft().worktreeEnabled).toBe(false);
     expect(draft.getDraft().permissionMode).toBe('bypassPermissions');
   });
+
+  it('re-hydrating after mobile changes the selected harness model keeps model B and writes model B back to Host', async () => {
+    const afterDesktopImportA = {
+      selectedRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false },
+      selectedAppDefaultRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false },
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      selectedModelGroup: null,
+      permissionMode: 'auto',
+      selectedPluginEngine: null,
+      lastByVendor: {
+        cc: { model: 'claude-sonnet-4-6', effort: 'medium', permissionMode: 'auto', providerId: 'anthropic' },
+      },
+      modelChosenByVendor: { cc: true },
+      fastModeByModel: { 'claude-sonnet-4-6': false },
+      effortByModel: { 'claude-sonnet-4-6': 'medium' },
+      providerModelMemory: {},
+      agentDeviceModelMemory: {},
+      worktreeEnabled: true,
+      worktreeMode: 'on-demand',
+      worktreeCustomized: true,
+      windowImported: true,
+    };
+    const afterMobileSelectsB = {
+      ...afterDesktopImportA,
+      selectedRoute: { harness: 'claude', providerId: 'openrouter', model: 'claude-opus-4-6', effort: 'high', fastMode: true },
+      selectedAppDefaultRoute: { harness: 'claude', providerId: 'openrouter', model: 'claude-opus-4-6', effort: 'high', fastMode: true },
+      lastByVendor: {
+        cc: { model: 'claude-opus-4-6', effort: 'high', permissionMode: 'auto', providerId: 'openrouter' },
+      },
+      fastModeByModel: { 'claude-sonnet-4-6': false, 'claude-opus-4-6': true },
+      effortByModel: { 'claude-sonnet-4-6': 'medium', 'claude-opus-4-6': 'high' },
+    };
+    let currentHostSnapshot = afterDesktopImportA;
+    const importFromWindow = vi.fn(async () => currentHostSnapshot);
+    const getSnapshot = vi.fn(async () => currentHostSnapshot);
+    const syncNewMakerDraft = vi.fn();
+    const syncDesktopCcPrefs = vi.fn();
+    vi.stubGlobal('window', {
+      localStorage: memStorage,
+      location: { search: '' },
+      electronAPI: {
+        hostClientMode: true,
+        hostNewMakerDefaults: { importFromWindow, getSnapshot, onChanged: vi.fn(() => () => {}) },
+        syncNewMakerDraft,
+        syncDesktopCcPrefs,
+      },
+    });
+
+    draft.setNewMakerDraftOwner('owner-a');
+    memory.setProviderModelMemoryOwner('owner-a');
+    deviceMemory.setAgentDeviceModelMemoryOwner('owner-a');
+    draft.switchVendor('cc');
+    draft.patchVendorPrefs('cc', { model: 'claude-sonnet-4-6', effort: 'medium', providerId: 'anthropic' });
+    setDataOwnerGeneration('owner-a', 1);
+
+    expect(await hydrateHostNewMakerDefaults(true)).toBe(true);
+    expect(draft.getDraft().lastByVendor.cc.model).toBe('claude-sonnet-4-6');
+
+    currentHostSnapshot = afterMobileSelectsB;
+    __resetHostNewMakerDefaultsSyncForTests();
+    setDataOwnerGeneration('owner-a', 1);
+
+    expect(await hydrateHostNewMakerDefaults(true)).toBe(true);
+    expect(draft.getDraft().lastByVendor.cc.model).toBe('claude-opus-4-6');
+    expect(draft.getDraft().lastByVendor.cc.providerId).toBe('openrouter');
+    expect(draft.getDraft().lastByVendor.cc.effort).toBe('high');
+    expect(draft.getDraft().fastModeByModel['claude-opus-4-6']).toBe(true);
+
+    draft.setWorktreePreference(false);
+    syncNewMakerPrefs(undefined, true);
+    expect(syncNewMakerDraft).toHaveBeenCalledTimes(1);
+    const writtenBack = syncNewMakerDraft.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect((writtenBack.lastByVendor as Record<string, Record<string, unknown>>).cc.model).toBe('claude-opus-4-6');
+    expect((writtenBack.selectedRoute as Record<string, unknown>).model).toBe('claude-opus-4-6');
+    expect((writtenBack.selectedAppDefaultRoute as Record<string, unknown>).model).toBe('claude-opus-4-6');
+  });
 });

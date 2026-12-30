@@ -460,3 +460,202 @@ test('explicit built-in draft agent selection clears imported selectedOverlay.pl
   assert.equal(updated.selectedRoute?.model, 'gpt-5.4');
   assert.equal(updated.selectedOverlay?.pluginModel, null);
 });
+
+test('explicit model change on the selected built-in harness updates both routes without selectDraftAgent', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(() => resetHostDraftPreferencesForTest());
+
+  await importHostNewMakerDefaultsFromWindow({
+    selectedRoute: {
+      harness: 'claude',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      fastMode: false,
+    },
+    selectedAppDefaultRoute: {
+      harness: 'claude',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      fastMode: false,
+    },
+    lastByVendor: {
+      cc: { model: 'claude-sonnet-4-6', effort: 'medium', providerId: 'anthropic' },
+    },
+    modelChosenByVendor: { cc: true },
+  });
+
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    providerId: 'openrouter',
+    modelId: 'claude-opus-4-6',
+    active: true,
+    markModelChoice: true,
+    effort: 'high',
+    fast: true,
+    modelGroup: null,
+  });
+
+  const updated = await getHostNewMakerDraftSnapshot();
+  assert.equal(updated.lastByVendor.cc?.model, 'claude-opus-4-6');
+  assert.equal(updated.selectedRoute?.harness, 'claude');
+  assert.equal(updated.selectedRoute?.model, 'claude-opus-4-6');
+  assert.equal(updated.selectedRoute?.providerId, 'openrouter');
+  assert.equal(updated.selectedRoute?.effort, 'high');
+  assert.equal(updated.selectedRoute?.fastMode, true);
+  assert.equal(updated.selectedAppDefaultRoute?.harness, 'claude');
+  assert.equal(updated.selectedAppDefaultRoute?.model, 'claude-opus-4-6');
+  assert.equal(updated.selectedAppDefaultRoute?.providerId, 'openrouter');
+  assert.equal(updated.selectedAppDefaultRoute?.effort, 'high');
+  assert.equal(updated.selectedAppDefaultRoute?.fastMode, true);
+
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    modelId: 'claude-haiku-4-5',
+    active: true,
+    markModelChoice: true,
+    effort: 'low',
+    fast: false,
+  });
+
+  const official = await getHostNewMakerDraftSnapshot();
+  assert.equal(official.selectedRoute?.model, 'claude-haiku-4-5');
+  assert.equal(official.selectedRoute?.providerId ?? null, null);
+  assert.equal(official.selectedRoute?.effort, 'low');
+  assert.equal(official.selectedRoute?.fastMode ?? false, false);
+  assert.equal(official.selectedAppDefaultRoute?.model, 'claude-haiku-4-5');
+  assert.equal(official.selectedAppDefaultRoute?.providerId ?? null, null);
+});
+
+test('model updates without selectDraftAgent leave routes untouched for other harness, remote device, taskProviderId, or plugin engine', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(() => resetHostDraftPreferencesForTest());
+
+  await importHostNewMakerDefaultsFromWindow({
+    selectedRoute: {
+      harness: 'codex',
+      providerId: 'openai',
+      model: 'gpt-5.4',
+      effort: 'medium',
+      fastMode: false,
+    },
+    selectedAppDefaultRoute: {
+      harness: 'codex',
+      providerId: 'openai',
+      model: 'gpt-5.4',
+      effort: 'medium',
+      fastMode: false,
+    },
+    lastByVendor: {
+      cc: { model: 'claude-sonnet-4-6', effort: 'medium', providerId: 'anthropic' },
+      codex: { model: 'gpt-5.4', effort: 'medium', providerId: 'openai' },
+    },
+    modelChosenByVendor: { cc: true, codex: true },
+  });
+
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    providerId: 'openrouter',
+    modelId: 'claude-opus-4-6',
+    active: true,
+    markModelChoice: true,
+    effort: 'high',
+    fast: true,
+  });
+  const afterOtherHarness = await getHostNewMakerDraftSnapshot();
+  assert.equal(afterOtherHarness.lastByVendor.cc?.model, 'claude-opus-4-6');
+  assert.equal(afterOtherHarness.selectedRoute?.harness, 'codex');
+  assert.equal(afterOtherHarness.selectedRoute?.model, 'gpt-5.4');
+  assert.equal(afterOtherHarness.selectedAppDefaultRoute?.harness, 'codex');
+  assert.equal(afterOtherHarness.selectedAppDefaultRoute?.model, 'gpt-5.4');
+
+  await applyHostNewMakerDraftPref({
+    agent: 'codex',
+    providerId: 'openai-alt',
+    modelId: 'gpt-5.4-mini',
+    active: true,
+    markModelChoice: true,
+    taskProviderId: 'task-only-provider',
+    effort: 'low',
+  });
+  const afterTaskProvider = await getHostNewMakerDraftSnapshot();
+  assert.equal(afterTaskProvider.selectedRoute?.model, 'gpt-5.4');
+  assert.equal(afterTaskProvider.selectedAppDefaultRoute?.model, 'gpt-5.4');
+
+  await resetHostDraftPreferencesForTest();
+  await importHostNewMakerDefaultsFromWindow({
+    selectedRoute: {
+      harness: 'claude',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      fastMode: false,
+    },
+    selectedAppDefaultRoute: {
+      harness: 'claude',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      agentDeviceId: 'peer-mac-1',
+      effort: 'medium',
+      fastMode: false,
+    },
+    lastByVendor: {
+      cc: { model: 'claude-sonnet-4-6', effort: 'medium', providerId: 'anthropic' },
+    },
+    modelChosenByVendor: { cc: true },
+  });
+
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    providerId: 'openrouter',
+    modelId: 'claude-opus-4-6',
+    active: true,
+    markModelChoice: true,
+    effort: 'high',
+    fast: true,
+  });
+  const afterRemoteDevice = await getHostNewMakerDraftSnapshot();
+  assert.equal(afterRemoteDevice.selectedRoute?.model, 'claude-sonnet-4-6');
+  assert.equal(afterRemoteDevice.selectedAppDefaultRoute?.agentDeviceId, 'peer-mac-1');
+  assert.equal(afterRemoteDevice.selectedAppDefaultRoute?.model, 'claude-sonnet-4-6');
+
+  await resetHostDraftPreferencesForTest();
+  await importHostNewMakerDefaultsFromWindow({
+    selectedRoute: {
+      harness: 'claude',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      fastMode: false,
+    },
+    selectedPluginEngine: {
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+    },
+    selectedAppDefaultRoute: {
+      harness: 'acp',
+      providerId: 'acp-plugin:agy-plugin:agy',
+      model: 'gemini-3-pro',
+    },
+    lastByVendor: {
+      cc: { model: 'claude-sonnet-4-6', effort: 'medium', providerId: 'anthropic' },
+    },
+    modelChosenByVendor: { cc: true },
+  });
+
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    providerId: 'openrouter',
+    modelId: 'claude-opus-4-6',
+    active: true,
+    markModelChoice: true,
+    effort: 'high',
+    fast: true,
+  });
+  const afterPluginEngine = await getHostNewMakerDraftSnapshot();
+  assert.equal(afterPluginEngine.selectedPluginEngine?.modelId, 'gemini-3-pro');
+  assert.equal(afterPluginEngine.selectedRoute?.model, 'claude-sonnet-4-6');
+  assert.equal(afterPluginEngine.selectedAppDefaultRoute?.harness, 'acp');
+  assert.equal(afterPluginEngine.selectedAppDefaultRoute?.model, 'gemini-3-pro');
+});

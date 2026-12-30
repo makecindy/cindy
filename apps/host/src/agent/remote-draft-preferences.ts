@@ -632,9 +632,10 @@ export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: 
     }
     next.providerModelMemory = memory;
 
+    const harness = agent === 'claude-code' ? 'claude' : agent;
     if (pref.selectDraftAgent === true && pref.active === true && pref.markModelChoice === true && !taskProviderId) {
       next.selectedRoute = normalizeBuiltInRoute({
-        harness: agent === 'claude-code' ? 'claude' : agent,
+        harness,
         model: modelId,
         providerId: providerId ?? null,
         effort,
@@ -652,8 +653,32 @@ export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: 
       } else {
         delete next.selectedAppDefaultRoute;
       }
+    } else if (pref.active === true && pref.markModelChoice !== false && !taskProviderId
+      && !next.selectedPluginEngine
+      && !next.selectedAppDefaultRoute?.agentDeviceId
+      && next.selectedAppDefaultRoute?.harness !== 'acp'
+      && next.selectedRoute?.harness === harness
+      && (!next.selectedAppDefaultRoute || next.selectedAppDefaultRoute.harness === harness)) {
+      const nextEffort = effort !== undefined ? effort : next.effortByModel[modelId];
+      const nextFast = pref.fast !== undefined ? pref.fast : next.fastModeByModel[modelId];
+      const nextRoute = normalizeBuiltInRoute({
+        harness,
+        model: modelId,
+        providerId: providerId ?? null,
+        ...(nextEffort !== undefined ? { effort: nextEffort } : {}),
+        ...(nextFast !== undefined ? { fastMode: nextFast } : {}),
+      });
+      if (nextRoute) {
+        next.selectedRoute = nextRoute;
+        if (next.selectedAppDefaultRoute) {
+          next.selectedAppDefaultRoute = {
+            ...nextRoute,
+            ...(next.selectedAppDefaultRoute.modelGroup ? { modelGroup: next.selectedAppDefaultRoute.modelGroup } : {}),
+          };
+        }
+      }
     } else if (pref.active === true && !taskProviderId && (effort !== undefined || pref.fast !== undefined)
-      && next.selectedRoute?.harness === (agent === 'claude-code' ? 'claude' : agent)
+      && next.selectedRoute?.harness === harness
       && next.selectedRoute.model === modelId) {
       next.selectedRoute = normalizeBuiltInRoute({
         ...next.selectedRoute,
