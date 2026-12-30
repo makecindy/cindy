@@ -12,14 +12,17 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const cleanups: Array<() => void> = [];
 let ownerSeq = 0;
 
-function fixture(options: { imagesKey?: string | null; signedIn?: boolean; status?: number } = {}) {
+function fixture(options: { imagesKey?: string | null; signedIn?: boolean; status?: number; holdXai?: Promise<void> } = {}) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'media-discovery-')));
   configureUserDataDir(dir);
   configureHostOwner({ userDataDir: dir, ownerId: `owner-media-${process.pid}-${++ownerSeq}` });
   cleanups.push(() => { configureHostOwner({ userDataDir: dir, ownerId: null }); fs.rmSync(dir, { recursive: true, force: true }); });
   const urls: Array<{ url: string; auth: string }> = [];
+  const applied: Array<{ providerId: string; snapshot: unknown }> = [];
+  const keyFlags: boolean[] = [];
   const fetchImpl = (async (url: string, init?: { headers?: Record<string, string> }) => {
     urls.push({ url, auth: String(init?.headers?.Authorization ?? '') });
+    if (options.holdXai && url.includes('x.ai')) await options.holdXai;
     if (options.status && options.status !== 200) return json({}, options.status);
     if (url.includes('api.openai.com')) return json({ data: [{ id: 'gpt-image-1' }, { id: 'gpt-4o' }] });
     if (url.includes('image-generation-models')) return json({ models: [{ id: 'grok-imagine-image', input_modalities: ['text', 'image'], output_modalities: ['image'] }] });
@@ -37,8 +40,10 @@ function fixture(options: { imagesKey?: string | null; signedIn?: boolean; statu
     readImagesApiKey: () => options.imagesKey === undefined ? 'sk-images' : options.imagesKey,
     fetchImpl,
     isCurrent: () => true,
+    applyMedia: (providerId, snapshot) => { applied.push({ providerId, snapshot }); },
+    setImagesKeyConfigured: configured => { keyFlags.push(configured); },
   });
-  return { discovery, urls };
+  return { discovery, urls, applied, keyFlags };
 }
 
 const scope = (ended = () => false) => ({ signal: new AbortController().signal, assertBeforeCommit() { if (ended()) throw new Error('ended'); } });
@@ -81,4 +86,44 @@ test('a media refresh whose operation has already ended publishes nothing', asyn
   const pending = f.discovery.discoverXaiMediaScoped(scope(() => ended));
   ended = true;
   await assert.rejects(pending);
+});
+
+test('an OpenAI refresh that finishes first does not let an ended Grok refresh publish', async () => {
+  let release!: () => void;
+  const f = fixture({ holdXai: new Promise<void>(resolve => { release = resolve; }) });
+  let xaiEnded = false;
+  const xaiPending = f.discovery.discoverXaiMediaScoped(scope(() => xaiEnded));
+  const xaiSettled = xaiPending.then(() => 'resolved', () => 'rejected');
+  await f.discovery.discoverOpenAiMediaScoped(scope());
+  xaiEnded = true;
+  release();
+  assert.equal(await xaiSettled, 'rejected');
+  assert.ok(!f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
+  assert.ok(f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null));
+});
+
+test('a Grok refresh that ends does not stop a still valid ChatGPT refresh from publishing', async () => {
+  let release!: () => void;
+  const f = fixture({ holdXai: new Promise<void>(resolve => { release = resolve; }) });
+  let xaiEnded = false;
+  const xaiSettled = f.discovery.discoverXaiMediaScoped(scope(() => xaiEnded)).then(() => 'resolved', () => 'rejected');
+  xaiEnded = true;
+  assert.equal((await f.discovery.discoverOpenAiMediaScoped(scope()))(), true);
+  release();
+  assert.equal(await xaiSettled, 'rejected');
+  assert.ok(f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null));
+});
+
+test('closing the Host clears the published Grok and ChatGPT media lists and the images key flag', async () => {
+  const f = fixture();
+  await f.discovery.discoverXaiMediaScoped(scope());
+  await f.discovery.discoverOpenAiMediaScoped(scope());
+  f.applied.length = 0;
+  f.keyFlags.length = 0;
+  f.discovery.close();
+  assert.deepEqual(f.applied, [{ providerId: 'xai', snapshot: null }, { providerId: 'openai', snapshot: null }]);
+  assert.deepEqual(f.keyFlags, [false]);
+  const after = f.applied.length;
+  await f.discovery.discoverXaiMediaScoped(scope());
+  assert.equal(f.applied.length, after);
 });

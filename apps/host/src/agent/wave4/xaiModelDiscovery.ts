@@ -18,6 +18,7 @@ export interface HostXaiModelDiscoveryPorts {
   accountIds(): readonly string[];
   isCurrent(): boolean;
   apply?(models: readonly XaiDiscoveredModel[], providerId: string): void;
+  clear?(providerId: string): void;
   overrides?: Partial<XaiModelDiscoveryDeps>;
 }
 
@@ -26,6 +27,9 @@ const log = createLogger('host-xai-model-discovery');
 export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
   const invalidation = createXaiAuthInvalidationHost(ports.grok);
   const apply = ports.apply ?? ((models, providerId) => setXaiDiscoveredModels(models, providerId));
+  const clear = ports.clear ?? ((providerId: string) => setXaiDiscoveredModels(null, providerId));
+  const touched = new Set<string>();
+  let closed = false;
 
   const deps = (providerId: string, assertCurrent?: () => void): XaiModelDiscoveryDeps => ({
     fetchImpl: ports.fetchImpl,
@@ -36,7 +40,7 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
     cacheFilePath: () => ownerScopedUserDataPath('model-discovery', `${providerId}-models.json`),
     applySnapshot: models => {
       assertCurrent?.();
-      if (ports.isCurrent()) apply(models, providerId);
+      if (!closed && ports.isCurrent()) { touched.add(providerId); apply(models, providerId); }
     },
     invalidateAuth: failure => invalidation.invalidateXaiBridgeAuth(failure, providerId),
     getConnectionSource: () => providerId !== 'xai' || getNativeProviderAuthSource('xai') === 'explicit-provider-oauth'
@@ -58,6 +62,11 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
       const applied = await refreshXaiModelsFromHttp(deps('xai', scope.assertBeforeCommit));
       scope.assertBeforeCommit();
       return () => applied;
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      for (const id of new Set(['xai', ...touched, ...ports.accountIds()])) clear(id);
     },
   };
 }

@@ -15,18 +15,25 @@ export interface HostMediaModelDiscoveryPorts {
   readImagesApiKey(): string | null;
   fetchImpl: typeof fetch;
   isCurrent(): boolean;
+  applyMedia?(providerId: 'xai' | 'openai', snapshot: MediaSnapshot | null): void;
+  setImagesKeyConfigured?(configured: boolean): void;
 }
+
+type MediaSnapshot = Parameters<typeof setDiscoveredProviderMediaModels>[1] & object;
 
 const log = createLogger('host-media-model-discovery');
 
 export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPorts) {
   const invalidation = createXaiAuthInvalidationHost(ports.grok);
-  let activeScope: CredentialsRotationScope | null = null;
+  const applyMedia = ports.applyMedia ?? setDiscoveredProviderMediaModels;
+  const setImagesKeyConfigured = ports.setImagesKeyConfigured ?? setOpenAiImagesApiKeyConfigured;
+  const activeScopes = { xai: new Set<CredentialsRotationScope>(), openai: new Set<CredentialsRotationScope>() };
+  let closed = false;
   let openAiCredentialGeneration = 0;
   let openAiCredentialSeen = '';
-  const guardedApply = <T>(apply: (snapshot: T | null) => void) => (snapshot: T | null) => {
-    if (snapshot !== null) activeScope?.assertBeforeCommit();
-    if (ports.isCurrent()) apply(snapshot);
+  const guardedApply = (kind: 'xai' | 'openai') => (snapshot: MediaSnapshot | null) => {
+    if (snapshot !== null) for (const scope of activeScopes[kind]) scope.assertBeforeCommit();
+    if (!closed && ports.isCurrent()) applyMedia(kind, snapshot);
   };
   const imagesApiKey = () => ports.readImagesApiKey()?.trim() ?? '';
   const common = {
@@ -40,7 +47,7 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
     hasOAuthLogin: () => ports.isCurrent() && ports.grok.hasGrokOAuthLogin('xai'),
     getAccessToken: () => ports.grok.getGrokAccessToken('xai'),
     getCredentialGeneration: () => ports.grok.getGrokOAuthCredentialGeneration('xai'),
-    applySnapshot: guardedApply(snapshot => setDiscoveredProviderMediaModels('xai', snapshot)),
+    applySnapshot: guardedApply('xai'),
     onAuthRejected: failure => invalidation.invalidateXaiBridgeAuth(failure),
   });
   const openai = createOpenAiMediaDiscovery({
@@ -55,27 +62,34 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
       if (key !== openAiCredentialSeen) { openAiCredentialSeen = key; openAiCredentialGeneration += 1; }
       return openAiCredentialGeneration;
     },
-    applySnapshot: guardedApply(snapshot => setDiscoveredProviderMediaModels('openai', snapshot)),
+    applySnapshot: guardedApply('openai'),
   });
 
-  async function scoped(scope: CredentialsRotationScope, refresh: () => Promise<boolean>): Promise<() => boolean> {
+  async function scoped(kind: 'xai' | 'openai', scope: CredentialsRotationScope, refresh: () => Promise<boolean>): Promise<() => boolean> {
     scope.assertBeforeCommit();
-    activeScope = scope;
+    activeScopes[kind].add(scope);
     try {
       const applied = await refresh();
       scope.assertBeforeCommit();
       return () => applied;
     } finally {
-      if (activeScope === scope) activeScope = null;
+      activeScopes[kind].delete(scope);
     }
   }
 
   return {
-    discoverXaiMediaScoped: (scope: CredentialsRotationScope) => scoped(scope, () => xai.refresh()),
-    discoverOpenAiMediaScoped: (scope: CredentialsRotationScope) => scoped(scope, () => {
-      setOpenAiImagesApiKeyConfigured(Boolean(imagesApiKey()));
+    discoverXaiMediaScoped: (scope: CredentialsRotationScope) => scoped('xai', scope, () => xai.refresh()),
+    discoverOpenAiMediaScoped: (scope: CredentialsRotationScope) => scoped('openai', scope, () => {
+      setImagesKeyConfigured(Boolean(imagesApiKey()));
       return openai.refresh();
     }),
+    close() {
+      if (closed) return;
+      closed = true;
+      applyMedia('xai', null);
+      applyMedia('openai', null);
+      setImagesKeyConfigured(false);
+    },
   };
 }
 

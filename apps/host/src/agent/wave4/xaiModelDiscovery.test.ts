@@ -18,6 +18,7 @@ const cacheFile = (providerId: string) => ownerScopedUserDataPath('model-discove
 const signInAs = (profileDir: string, ownerId: string | null) => configureHostOwner({ userDataDir: profileDir, ownerId });
 
 function fixture(options: { accounts?: string[]; tokens?: Record<string, string> } = {}) {
+  const cleared: string[] = [];
   const profileDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'xai-discovery-')));
   configureUserDataDir(profileDir);
   signInAs(profileDir, `owner-xai-${process.pid}-${++ownerSeq}`);
@@ -50,9 +51,10 @@ function fixture(options: { accounts?: string[]; tokens?: Record<string, string>
     accountIds: () => options.accounts ?? ['grok-work'],
     isCurrent: () => true,
     apply: (models: readonly XaiDiscoveredModel[], providerId) => { applied.push({ providerId, ids: models.map(model => model.id) }); },
+    clear: providerId => { cleared.push(providerId); },
     overrides: { getConnectionSource: () => 'explicit-provider-oauth', getScopeKey: () => 'owner', hasLogin: () => true },
   });
-  return { discovery, applied, calls, served, failing, profileDir, tokens };
+  return { discovery, applied, cleared, calls, served, failing, profileDir, tokens };
 }
 
 test.afterEach(async () => {
@@ -134,5 +136,16 @@ test('another Cindy account never reads the previous account\'s saved list', asy
   f.applied.length = 0;
   signInAs(f.profileDir, `owner-other-${process.pid}-${++ownerSeq}`);
   await f.discovery.hydrateFromCache();
+  assert.deepEqual(f.applied, []);
+});
+
+test('closing the Host clears the published list of every Grok account and publishes nothing afterwards', async () => {
+  const f = fixture();
+  await f.discovery.refreshAccount('xai');
+  await f.discovery.refreshAccount('grok-work');
+  f.applied.length = 0;
+  f.discovery.close();
+  assert.deepEqual([...f.cleared].sort(), ['grok-work', 'xai']);
+  await f.discovery.refreshAccount('xai');
   assert.deepEqual(f.applied, []);
 });

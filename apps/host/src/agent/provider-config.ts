@@ -412,6 +412,8 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     async close() {
       closed = true;
       nativeModelDiscovery.close();
+      xaiModelDiscovery.close();
+      mediaModelDiscovery.close();
       await Promise.all([subscriptionAccounts.close(), cancelLogins()]);
     },
     remoteBridgeToken() {
