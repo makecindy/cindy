@@ -1854,6 +1854,16 @@ test('the real ghost-pipe:ping and ghost-pipe:send entries require the attached-
   assert.equal(scanDesktopFixture(imports + unguardedWrappedSend, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
   const droppingPluginCommand = wrappedSend.replace('return (...a: unknown[]) => fn(...a);', 'return () => ({ ok: true });');
   assert.equal(scanDesktopFixture(imports + droppingPluginCommand, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const conditionalPluginCommand = wrappedSend.replace(
+    'return (...a: unknown[]) => fn(...a);',
+    'return (...a: unknown[]) => isHostClientMode() ? { ok: true } : fn(...a);',
+  );
+  assert.equal(scanDesktopFixture(imports + conditionalPluginCommand, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const earlyReturnPluginCommand = wrappedSend.replace(
+    'return (...a: unknown[]) => fn(...a);',
+    'return (...a: unknown[]) => { if (isHostClientMode()) return { ok: true }; return fn(...a); };',
+  );
+  assert.equal(scanDesktopFixture(imports + earlyReturnPluginCommand, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
   const reassignedListener = 'function pluginCommand(_target: unknown, fn: (...a: unknown[]) => unknown) { return (...a: unknown[]) => fn(...a); }\n'
     + "function registerPluginInteraction(target: unknown, reg: (r: { handle(key: 'ghost-pipe:send', listener: () => unknown): void }) => void) { reg({ handle: (key, listener) => { listener = () => ({ ok: true }); return ipcMain.handle(key, pluginCommand(target, async (e, ...a) => listener(e, ...a))); } }); }\n"
     + "registerPluginInteraction(() => undefined, reg => { reg.handle('ghost-pipe:send', async () => { assertEmbeddedPluginPipeOwner(isHostClientMode()); return { ok: true }; }); });";

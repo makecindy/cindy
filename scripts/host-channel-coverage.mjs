@@ -1176,8 +1176,7 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
       && /^\.\.\/host-client-mode(?:\.js)?$/.test(modeDecl.parent.parent.parent.moduleSpecifier.text));
   }
 
-  function invokesParameterWithoutReassignment(rootNode, paramSymbol) {
-    let called = false;
+  function hasReassignment(rootNode, paramSymbol) {
     let reassigned = false;
     const visit = (node) => {
       if (reassigned) return;
@@ -1189,14 +1188,49 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
         reassigned = true;
         return;
       }
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)
-        && checker.getSymbolAtLocation(node.expression) === paramSymbol) {
-        called = true;
-      }
       ts.forEachChild(node, visit);
     };
     visit(rootNode);
-    return called && !reassigned;
+    return reassigned;
+  }
+
+  function isDirectCallToSymbol(expr, sym) {
+    const unwrapped = unwrapExpr(expr);
+    return Boolean(unwrapped && ts.isCallExpression(unwrapped) && ts.isIdentifier(unwrapped.expression)
+      && checker.getSymbolAtLocation(unwrapped.expression) === sym);
+  }
+
+  function isUnconditionalCommandExpr(expr, commandSymbol) {
+    const unwrapped = unwrapExpr(expr);
+    if (!unwrapped) return false;
+    if (isDirectCallToSymbol(unwrapped, commandSymbol)) return true;
+    if (!ts.isCallExpression(unwrapped) || !ts.isIdentifier(unwrapped.expression) || unwrapped.arguments.length < 2) {
+      return false;
+    }
+    const runnerDecl = checker.getSymbolAtLocation(unwrapped.expression)?.declarations?.[0];
+    if (!runnerDecl || !ts.isImportSpecifier(runnerDecl)
+      || (runnerDecl.propertyName ?? runnerDecl.name).text !== 'runPluginInteraction'
+      || !/^\.\/pluginInteractionCommandsCore(?:\.js)?$/.test(runnerDecl.parent.parent.parent.moduleSpecifier.text)) {
+      return false;
+    }
+    const thunk = functionBody(unwrapped.arguments[1]);
+    if (!thunk) return false;
+    return isUnconditionalCommandBody(thunk.body, commandSymbol);
+  }
+
+  function isUnconditionalCommandBody(body, commandSymbol) {
+    if (!ts.isBlock(body)) return isUnconditionalCommandExpr(body, commandSymbol);
+    if (body.statements.length === 0) return false;
+    const returns = [];
+    const collectReturns = (node) => {
+      if (ts.isFunctionLike(node)) return;
+      if (ts.isReturnStatement(node)) returns.push(node);
+      ts.forEachChild(node, collectReturns);
+    };
+    collectReturns(body);
+    const last = body.statements[body.statements.length - 1];
+    if (returns.length !== 1 || returns[0] !== last || !last.expression) return false;
+    return isUnconditionalCommandExpr(last.expression, commandSymbol);
   }
 
   function pluginCommandInvokesCallback(calleeIdent) {
@@ -1206,19 +1240,19 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
     const commandParam = decl.parameters[1];
     if (!ts.isIdentifier(commandParam.name)) return false;
     const commandSymbol = checker.getSymbolAtLocation(commandParam.name);
-    if (!commandSymbol) return false;
+    if (!commandSymbol || hasReassignment(decl.body, commandSymbol)) return false;
     const returns = [];
     const collectReturns = (node) => {
       if (ts.isFunctionLike(node) && node !== decl) return;
-      if (ts.isReturnStatement(node)) returns.push(node.expression);
+      if (ts.isReturnStatement(node)) returns.push(node);
       ts.forEachChild(node, collectReturns);
     };
     collectReturns(decl.body);
-    if (returns.length !== 1 || !returns[0]) return false;
-    const returnedFn = functionBody(returns[0]);
+    const last = decl.body.statements[decl.body.statements.length - 1];
+    if (returns.length !== 1 || returns[0] !== last || !last.expression) return false;
+    const returnedFn = functionBody(last.expression);
     if (!returnedFn) return false;
-    return invokesParameterWithoutReassignment(decl.body, commandSymbol)
-      && invokesParameterWithoutReassignment(returnedFn.body, commandSymbol);
+    return isUnconditionalCommandBody(returnedFn.body, commandSymbol);
   }
 
   function forwardsEmbeddedPluginPipeHandler(call, channel) {
@@ -1252,7 +1286,7 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
       || checker.getSymbolAtLocation(forwarded.expression) !== listenerSymbol) {
       return false;
     }
-    if (!invokesParameterWithoutReassignment(wrapperFn.body, listenerSymbol)) return false;
+    if (hasReassignment(wrapperFn.body, listenerSymbol)) return false;
     const prop = wrapperFn.parent;
     if (!prop || !ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) return false;
     const handleMethodName = prop.name.text;
