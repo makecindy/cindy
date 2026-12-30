@@ -5,7 +5,8 @@ import { InvokeScheduler } from '../../../../../../../packages/device-link/src/i
 import { copyRenderedSelection } from '../../../../test/vitest/rendererSelectionStyles';
 
 import { useBotGroupQuoteDraft } from '../useBotGroupQuoteDraft';
-import { useLayoutEffect, useState } from 'react';
+import type { ComposerPetSurface } from '@/components/chat/McpAppCard';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -57,7 +58,7 @@ vi.mock('@/components/chat/FileLightbox', () => ({
 
 const mocks = vi.hoisted(() => ({
   pet: vi.fn(),
-  petTyping: vi.fn(),
+  petEvent: vi.fn(),
   mountPet: vi.fn(),
   releasePet: vi.fn(),
   renderGroupMentions: false,
@@ -125,12 +126,12 @@ vi.mock('@/cindy-brain/PluginUiContributions', async importOriginal => ({
   useComposerPet: mocks.pet,
 }));
 vi.mock('@/cindy-brain/PluginUiView', () => ({
-  PluginUiView: ({ petSurface }: { petSurface: { typing: (caret: number | null) => void } }) => {
-    useLayoutEffect(() => {
-      vi.spyOn(petSurface, 'typing').mockImplementation(mocks.petTyping);
+  PluginUiView: ({ petSurface }: { petSurface: ComposerPetSurface }) => {
+    useEffect(() => {
+      const disconnect = petSurface.connect(mocks.petEvent);
       mocks.mountPet();
-      return () => { mocks.releasePet(); };
-    }, []);
+      return () => { disconnect(); mocks.releasePet(); };
+    }, [petSurface]);
     return <iframe title="group pet" />;
   },
 }));
@@ -3491,9 +3492,20 @@ describe('BotGroupChatView', () => {
     function enableGroupPet() {
       mocks.pet.mockReturnValue({ instanceId: 'pet', ghost: { approval: { state: 'approved', revision: 'one' },
         manifest: { name: 'Buddy' } }, pet: { view: 'buddy', width: 48, height: 60, overhang: 12 } });
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+      mocks.petEvent.mockClear();
       mocks.mountPet.mockClear();
       mocks.releasePet.mockClear();
-      onTestFinished(() => { mocks.pet.mockReset(); });
+      onTestFinished(() => { visibility.mockRestore(); mocks.pet.mockReset(); });
+    }
+
+    async function moveAcrossFrame(target: Element) {
+      fireEvent.pointerMove(target, { clientX: 50, clientY: 60 });
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    }
+
+    function pointerEvents() {
+      return mocks.petEvent.mock.calls.filter(([event]) => event.kind === 'pointer');
     }
 
     it('hides the pet when the topic field detaches and reuses it on reopening', async () => {
@@ -3502,16 +3514,35 @@ describe('BotGroupChatView', () => {
       const view = renderView();
       fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
       const frame = await screen.findByTitle('group pet');
+      const timeline = screen.getByTestId('bot-group-timeline');
+      fireEvent.pointerMove(timeline);
       fireEvent.click(screen.getByTestId('bot-group-topic-composer-close'));
+      await moveAcrossFrame(timeline);
+      expect(pointerEvents()).toHaveLength(0);
       expect(frame.closest('[inert]')).toBeTruthy();
       expect(screen.queryByTestId('bot-group-topic-title-input')).toBeNull();
       fireEvent.click(screen.getByTestId('bot-group-new-topic-button'));
+      await moveAcrossFrame(timeline);
+      expect(pointerEvents()).toHaveLength(1);
       expect(screen.getByTitle('group pet')).toBe(frame);
       expect(frame.closest('[inert]')).toBeNull();
       expect(mocks.mountPet).toHaveBeenCalledOnce();
       expect(mocks.releasePet).not.toHaveBeenCalled();
       view.unmount();
       expect(mocks.releasePet).toHaveBeenCalledOnce();
+    });
+
+    it('only forwards pointer movement from the main chat while a thread is open', async () => {
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true }) });
+      enableGroupPet();
+      const view = renderView();
+      await screen.findByTitle('group pet');
+      fireEvent.click(screen.getAllByRole('button', { name: 'bots.groupChat.server.startTopic' })[0]!);
+      await moveAcrossFrame(await screen.findByRole('complementary', { name: 'bots.groupChat.server.topic' }));
+      expect(pointerEvents()).toHaveLength(0);
+      await moveAcrossFrame(screen.getByTestId('bot-group-timeline'));
+      expect(pointerEvents()).toHaveLength(1);
+      view.unmount();
     });
 
     it('keeps the pet mounted while switching groups and reconnects it to the new composer', async () => {
@@ -3527,12 +3558,14 @@ describe('BotGroupChatView', () => {
       expect(frame.isConnected).toBe(true);
       expect(frame.closest('[inert]')).toBeTruthy();
       expect(mocks.releasePet).not.toHaveBeenCalled();
+      await moveAcrossFrame(frame.closest('[data-pet-bounds]')!);
+      expect(pointerEvents()).toHaveLength(0);
       await act(async () => second.resolve({ ok: true, group: detail({ id: 'g2' }) }));
       const secondInput = await screen.findByRole('textbox');
       expect(secondInput).not.toBe(firstInput);
-      mocks.petTyping.mockClear();
+      mocks.petEvent.mockClear();
       fireEvent(secondInput, new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
-      expect(mocks.petTyping).toHaveBeenCalledOnce();
+      expect(mocks.petEvent).toHaveBeenCalledWith(expect.objectContaining({ kind: 'typing' }));
       expect(screen.getByTitle('group pet')).toBe(frame);
       expect(frame.closest('[inert]')).toBeNull();
       expect(mocks.mountPet).toHaveBeenCalledOnce();

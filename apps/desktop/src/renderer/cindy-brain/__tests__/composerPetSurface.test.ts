@@ -81,7 +81,7 @@ it('only sends relative coordinates and coalesces pointer moves without exposing
 });
 
 it('uses the current group pane for drag bounds when the pet lives outside the keyed chat', () => {
-  const { pet, surface, send, disconnect, observers } = fixture();
+  const { pet, surface, send, disconnect, observers, pointer } = fixture();
   const pane = document.createElement('main');
   pane.dataset.petBounds = '';
   pane.getBoundingClientRect = () => new DOMRect(100, 20, 480, 480);
@@ -95,6 +95,11 @@ it('uses the current group pane for drag bounds when the pet lives outside the k
   field.getBoundingClientRect = () => new DOMRect(140, 420, 320, 80);
   observers.get(pane)?.();
   expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'layout', minDragLeft: -40, maxDragLeft: 320 }));
+  pointer('down', 290, 390);
+  pointer('move', 320, 390);
+  vi.advanceTimersByTime(20);
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'drag' }));
+  pointer('up', 320, 390);
   const nextPane = pane.cloneNode(true) as HTMLElement;
   pane.replaceWith(nextPane);
   surface.anchor(nextPane.firstElementChild as HTMLElement);
@@ -150,6 +155,9 @@ it('keeps the same surface and perch when the composer is replaced by a confirma
   surface.anchor(null);
   expect(send).toHaveBeenCalledWith({ kind: 'activity', state: 'waiting' });
   expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'layout', activity: 'waiting', maxLift: 372, left: 360 * .28 }));
+  pet.closest('[data-pet-bounds]')!.dispatchEvent(new MouseEvent('pointermove', { clientX: 300, clientY: 395 }));
+  vi.advanceTimersByTime(20);
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'pointer', x: 20, y: 15 }));
   pet.dispatchEvent(new MouseEvent('contextmenu', { clientX: 300, clientY: 395 }));
   expect(onMenu).toHaveBeenCalledWith({ x: 300, y: 395 });
   expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'contextmenu', x: 20, y: 15 }));

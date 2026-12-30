@@ -21,9 +21,10 @@ export default function ComposerPet({ scope, ghost, pet, editor, field, anchor, 
   const [failed, setFailed] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const hasMenu = !!pet.menu?.length;
+  const requireAnchor = field !== undefined;
   const surface = useMemo(() => createPetSurface(root, {
-    overhang: pet.overhang, onMenu: hasMenu ? setMenu : undefined,
-  }), [hasMenu, pet.overhang]);
+    requireAnchor, overhang: pet.overhang, onMenu: hasMenu ? setMenu : undefined,
+  }), [requireAnchor, hasMenu, pet.overhang]);
   const typing = useMemo(() => editor ? editorTyping(editor) : field ? fieldTyping(field) : null, [editor, field]);
   useLayoutEffect(() => surface.anchor(anchor ?? null), [surface, anchor]);
   useLayoutEffect(() => {

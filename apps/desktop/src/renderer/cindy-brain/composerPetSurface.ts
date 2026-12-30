@@ -28,6 +28,7 @@ function readStatus(label: HTMLElement | null, box: DOMRect) {
 }
 
 export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
+  requireAnchor?: boolean;
   overhang?: number;
   onMenu?(point: { x: number; y: number } | null): void;
 } = {}): PetSurface {
@@ -58,7 +59,8 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       const stack = element?.parentElement;
       const area = stack?.closest<HTMLElement>('[data-pet-bounds]');
       if (!element || !stack || !area) return () => {};
-      let anchor = input ?? stack;
+      const resolveAnchor = (next: HTMLElement | null) => next ?? (options.requireAnchor ? null : stack);
+      let anchor = resolveAnchor(input);
       let boundsArea = area;
       let offset = 0;
       const hit = element.querySelector<HTMLElement>('[data-pet-hit]') ?? element;
@@ -83,7 +85,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         if (motion.reduced() && moving) land();
         layout();
       });
-      const live = () => visible && !signal.aborted && shown.shown() && element.isConnected && isDataOwnerGenerationCurrent(owner);
+      const live = () => visible && anchor?.isConnected && !signal.aborted && shown.shown() && element.isConnected && isDataOwnerGenerationCurrent(owner);
       const emit = (kind: string, data?: Record<string, unknown>) => {
         if (live()) send({ kind, ...data });
       };
@@ -100,7 +102,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       let label: HTMLElement | null = null;
       let status: ReturnType<typeof readStatus> = null;
       const syncStatus = (box?: DOMRect) => {
-        if (!strip || !live() || !anchor.isConnected) return;
+        if (!strip || !live() || !anchor) return;
         const next = strip.querySelector<HTMLElement>('[data-running-status-label][aria-hidden="false"] [data-pet-status]');
         if (next !== label) {
           if (label) statusSize.unobserve(label);
@@ -119,7 +121,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         changes.observe(strip, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-hidden', 'data-pet-status'] });
       }
       const layout = () => {
-        if (!live() || !anchor.isConnected) return;
+        if (!live() || !anchor) return;
         const box = anchor.getBoundingClientRect(), bounds = boundsArea.getBoundingClientRect();
         const { width, height } = element.getBoundingClientRect();
         const parent = anchor === stack ? box : stack.getBoundingClientRect();
@@ -149,12 +151,17 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         typingTimer = undefined;
         emit('typingend');
       };
+      const clearPointer = () => {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        pointer = undefined;
+      };
       const reset = () => {
         options.onMenu?.(null);
         if (press && hit.hasPointerCapture(press.id)) hit.releasePointerCapture(press.id);
         const airborne = press || moving;
         press = undefined;
-        pointer = undefined;
+        clearPointer();
         requested = undefined;
         lastTap = undefined;
         endTyping();
@@ -224,9 +231,17 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         emit('contextmenu', point(e));
         options.onMenu?.({ x: e.clientX, y: e.clientY });
       };
+      const leave = () => {
+        if (press) return;
+        clearPointer();
+        emit('leave');
+      };
       const size = new ResizeObserver(layout);
       const observeLayout = () => {
+        if (!anchor) return;
         boundsArea = anchor.closest<HTMLElement>('[data-pet-bounds]') ?? area;
+        boundsArea.addEventListener('pointermove', track, { passive: true, signal });
+        boundsArea.addEventListener('pointerleave', leave, { signal });
         size.observe(stack);
         size.observe(area);
         size.observe(anchor);
@@ -236,8 +251,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
         }
       };
       observeLayout();
-      area.addEventListener('pointermove', track, { passive: true, signal });
-      area.addEventListener('pointerleave', () => { if (!press) { pointer = undefined; emit('leave'); } }, { signal });
+      hit.addEventListener('pointermove', e => { if (press && !boundsArea.contains(hit)) track(e); }, { passive: true, signal });
       hit.addEventListener('pointerenter', e => emit('enter', point(e)), { signal });
       hit.addEventListener('pointerleave', () => { if (!press) emit('exit'); }, { signal });
       hit.addEventListener('pointerdown', down, { signal });
@@ -250,11 +264,13 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       window.addEventListener('blur', reset, { signal });
       connection = {
         anchor(next) {
-          if ((next ?? stack) === anchor) return;
-          size.disconnect();
-          anchor = next ?? stack;
-          observeLayout();
+          if (resolveAnchor(next) === anchor) return;
           reset();
+          boundsArea.removeEventListener('pointermove', track);
+          boundsArea.removeEventListener('pointerleave', leave);
+          size.disconnect();
+          anchor = resolveAnchor(next);
+          observeLayout();
           layout();
         },
         menu: id => emit('menu', { id }),
@@ -265,7 +281,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
           syncStatus();
         },
         typing(caret) {
-          if (!live()) return;
+          if (!live() || !anchor) return;
           const box = anchor.getBoundingClientRect();
           emit('typing', { caret: caret === null ? null : Math.round(clamp(caret - box.left, box.width)) });
           window.clearTimeout(typingTimer);
@@ -296,7 +312,7 @@ export function createPetSurface(root: RefObject<HTMLElement | null>, options: {
       return () => {
         abort.abort(); reset(); connection = undefined;
         changes.disconnect(); statusSize.disconnect();
-        cancelAnimationFrame(frame); cancelAnimationFrame(positionFrame);
+        cancelAnimationFrame(positionFrame);
         size.disconnect(); shown.dispose(); motion.dispose();
         hit.style.pointerEvents = 'none';
       };
