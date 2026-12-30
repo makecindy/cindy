@@ -16483,15 +16483,18 @@ describe('composerDraftSyncBridge', () => {
   );
 
   it.each([
-    ['older-retyped-loses-to-peer', 10, false],
-    ['newer-retyped-beats-peer', 30, true],
+    ['rejection', 10, false],
+    ['rejection', 30, true],
+    ['addAttachment', 10, false],
+    ['removeAttachment', 30, true],
+    ['setText', 10, false],
   ] as const)(
-    'preserves queued remote edit baseline across non-empty stale rejection: %s',
-    async (_label, retypeOffsetMs, retypeShouldWin) => {
+    'preserves queued remote edit baseline across %s at offset %i',
+    async (event, retypeOffsetMs, retypeShouldWin) => {
       setDataOwnerGeneration(ownerId, 1);
       Object.assign(window.electronAPI!, { hostClientMode: true });
       const targetDeviceId = 'mac-mini';
-      const sessionKey = `queued-baseline-nonempty-reject-${retypeOffsetMs}`;
+      const sessionKey = `queued-baseline-${event}-${retypeOffsetMs}`;
       const baseTime = 1_700_000_000_000;
       const docInitial = plainTextToComposerDocument('initial');
       const docA = plainTextToComposerDocument('draft A');
@@ -16573,11 +16576,28 @@ describe('composerDraftSyncBridge', () => {
         text: 'peer draft B',
         richDoc: docB,
         richDocText: 'peer draft B',
-        attachments: [],
-        revision: 2,
+        attachments: event === 'addAttachment' ? [hostImage()] : [],
+        revision: event === 'rejection' ? 2 : 4,
         updatedAt: baseTime + 20,
       };
-      releaseFirst({ applied: false, draft: hostDraft, revision: 2 });
+      const peerRevision = hostDraft.revision;
+      if (event === 'rejection') {
+        releaseFirst({ applied: false, draft: hostDraft, revision: peerRevision });
+      } else {
+        remotePushCb?.({
+          deviceId: targetDeviceId,
+          channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+          payload: { sessionKey, op: event, revision: peerRevision, updatedAt: hostDraft.updatedAt, draft: hostDraft },
+        });
+        releaseFirst({
+          applied: true,
+          revision: 2,
+          draft: {
+            sessionKey, text: 'draft A', richDoc: docA, richDocText: 'draft A',
+            attachments: [], revision: 2, updatedAt: baseTime + 5,
+          },
+        });
+      }
       await firstPush;
       await vi.waitFor(() => expect(setTextMutations).toHaveLength(2));
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -16596,11 +16616,11 @@ describe('composerDraftSyncBridge', () => {
       }));
       if (retypeShouldWin) {
         expect(hostDraft.text).toBe('draft A');
-        expect(hostDraft.revision).toBe(3);
+        expect(hostDraft.revision).toBe(peerRevision + 1);
         expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('draft A');
       } else {
         expect(hostDraft.text).toBe('peer draft B');
-        expect(hostDraft.revision).toBe(2);
+        expect(hostDraft.revision).toBe(peerRevision);
         expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('peer draft B');
       }
       bridge.resetForTest();
@@ -16671,6 +16691,54 @@ describe('composerDraftSyncBridge', () => {
     expect(remainingLegacy?.gestureAt).toBe(now - 1_000);
     bridge.resetForTest();
   });
+
+  it.each(['ack', 'push', 'ack then push', 'push then ack'] as const)(
+    'keeps a later window edit across a delayed Host confirmation and restart: %s',
+    async (confirmation) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = 'remote-sess-delayed-confirmation';
+      const key = ownerPrefix + sessionKey;
+      const editAt = Date.now() - 50;
+      const text = plainTextToComposerDocument('first');
+      const later = plainTextToComposerDocument('later');
+      const draft = {
+        sessionKey, text: 'first', richDoc: text, richDocText: 'first',
+        revision: 1, attachments: [], updatedAt: editAt + 50,
+      };
+      const push = () => remotePushCb?.({
+        deviceId: 'mac-mini',
+        channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: { sessionKey, op: 'setText', revision: 1, draft, updatedAt: draft.updatedAt },
+      });
+      const bridge = createBridge();
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      activeText.set(sessionKey, text);
+      const reply = Promise.withResolvers<ComposerDraftMutateResult>();
+      remoteInvoke.mockReturnValueOnce(reply.promise);
+      const sent = bridge.pushText(sessionKey, text, { gestureAt: editAt });
+      expect(writePersistedComposerDraft(key, later, editAt + 20)).toBe(true);
+      if (confirmation === 'push' || confirmation === 'push then ack') push();
+      if (confirmation === 'push') {
+        reply.reject(new Error('[NOT_CONNECTED] response lost'));
+      } else {
+        reply.resolve({ applied: true, revision: 1, draft });
+      }
+      await sent;
+      if (confirmation === 'ack then push') push();
+      const [entry] = readPersistedRemoteComposerDrafts(ownerPrefix);
+      expect(entry?.snapshot).toMatchObject({ updatedAt: draft.updatedAt, textUpdatedAt: editAt });
+      expect(entry?.snapshot.dirtyText).toBeUndefined();
+      bridge.resetForTest();
+      activeText.clear();
+      const restarted = createBridge();
+      await restarted.hydrateOwner(ownerId, ownerPrefix);
+      expect(activeText.get(sessionKey)).toEqual(later);
+      expect(readPersistedRemoteComposerDrafts(ownerPrefix)[0]?.snapshot).toMatchObject({
+        text: later, dirtyText: true, revision: 1, updatedAt: editAt + 20,
+      });
+    },
+  );
 
   it('guards remote ACK snapshot writes against equal-watermark competing edits after clock rollback', async () => {
     setDataOwnerGeneration(ownerId, 1);
