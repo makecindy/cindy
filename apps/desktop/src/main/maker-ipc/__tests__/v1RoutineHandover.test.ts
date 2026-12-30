@@ -29,6 +29,7 @@ it.each(['signedIn', 'upgraded'] as const)('a switch turned off while Cindy is o
   const gate = createDesktopRoutineHandover(() => null, () => false);
   mocks.withdrawn.mockReturnValue(true);
   await gate[event]();
+  expect(mocks.buddies).not.toHaveBeenCalled();
   expect(mocks.retire).not.toHaveBeenCalled();
   expect(mocks.app.quit).not.toHaveBeenCalled();
   mocks.withdrawn.mockReturnValue(false);
