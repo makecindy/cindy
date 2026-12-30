@@ -173,6 +173,7 @@ async function nativeEntryFixture(t, readSession) {
       },
       off(event, cb) { pushCalls.push(['off', event, callbacks.delete(cb)]); }
     },
+    sessionKeys: async prefix => [...store.keys()].filter(key => key.startsWith(prefix)),
     readSession: readSession ?? (async key => store.get(key)),
     saveSession: async (value, key) => store.set(key, value),
     request:async(url,body,token,method)=>{
@@ -357,6 +358,79 @@ test('a replacement cannot reuse the same token while the former account is stil
   assert.equal(store.get('cn.push.other').token, 'one');
   assert.equal(await ws.native.restorePush('owner'), 'disabled');
   assert.equal(await replacement.native.restorePush('other'), 'enabled');
+});
+
+for (const automatic of [false, true]) {
+  test('legacy push upgrade isolates a signed-out account during ' + (automatic ? 'restore' : 'manual opt-in'), async t => {
+    const { ws, store, calls, notification, callbacks, rotations, pushCalls } = await nativeEntryFixture(t);
+    notification.allowed = true;
+    ws.session = { id: 'B' };
+    const old = { enabled: true, confirmed: true, token: 'one', preview: true };
+    store.set('cn.push.A', old);
+    if (automatic) store.set('cn.push.B', { enabled: true, token: 'previous' });
+    globalThis.nativeInputTest.push.getToken = async () => pushCalls.includes('deleteToken') ? 'fresh' : 'one';
+    assert.equal(await ws.native.enablePush(ws, 'B', !automatic), 'push_enabled');
+    assert.deepEqual(calls.map(c => [c.method, c.body.token]), [['PUT', 'fresh'], ['PUT', 'fresh']]);
+    assert.equal(pushCalls.filter(op => op === 'deleteToken').length, 1);
+    assert.deepEqual(store.get('cn.push-device'), { owner: 'B', token: 'fresh' });
+    assert.deepEqual(store.get('cn.push.A'), old);
+    assert.equal(store.get('cn.push.B').token, 'fresh');
+    const [rotate] = callbacks;
+    rotate('one');
+    rotate('next');
+    assert.deepEqual(rotations, ['next']);
+  });
+}
+
+test('legacy push upgrade blocks stale and pending tokens through deletion failure and restart', async t => {
+  const { ws, store, calls, notification, cleanup, callbacks } = await nativeEntryFixture(t);
+  notification.allowed = true;
+  ws.session = { id: 'B' };
+  store.set('cn.push.A', { enabled: true, token: 'one' });
+  store.set('cn.push.C', { enabled: false, confirmed: false, token: 'pending' });
+  cleanup.failToken = true;
+  await assert.rejects(ws.native.enablePush(ws, 'B', true), { feedbackKey: 'push_retry' });
+  cleanup.failToken = false;
+  const { installInputs } = await nativeInputs('legacy-push-after-restart');
+  installInputs(ws);
+  await assert.rejects(ws.native.enablePush(ws, 'B', true), { feedbackKey: 'push_retry' });
+  const results = ['one', 'pending'];
+  globalThis.nativeInputTest.push.getToken = async () => results.shift();
+  await assert.rejects(ws.native.enablePush(ws, 'B', true), { feedbackKey: 'push_retry' });
+  assert.deepEqual(calls, []);
+  assert.equal(callbacks.size, 0);
+  assert.equal(store.has('cn.push.B'), false);
+  globalThis.nativeInputTest.push.getToken = async () => 'fresh';
+  await ws.native.enablePush(ws, 'B', true);
+  assert.deepEqual(calls.map(c => c.body.token), ['fresh', 'fresh']);
+});
+
+test('legacy push lookup fails closed on unreadable storage and discards a late result after switching accounts', async t => {
+  const started = Promise.withResolvers(), pending = Promise.withResolvers();
+  let locked = true;
+  const { ws, store, calls, callbacks, pushCalls, notification } = await nativeEntryFixture(t, async key => {
+    if (key !== 'cn.push.A') return store.get(key);
+    if (locked) throw new Error('locked');
+    started.resolve();
+    return pending.promise;
+  });
+  store.set('cn.push.A', { enabled: true, token: 'one' });
+  notification.allowed = true;
+  ws.session = { id: 'B' };
+  await assert.rejects(ws.native.enablePush(ws, 'B', true), { feedbackKey: 'push_retry' });
+  assert.equal(callbacks.size, 0);
+  locked = false;
+  const obsolete = ws.native.enablePush(ws, 'B', true);
+  await started.promise;
+  ws.native.invalidateExternal();
+  ws.authEpoch++;
+  ws.session = { id: 'C' };
+  pending.resolve(store.get('cn.push.A'));
+  await obsolete;
+  assert.equal(pushCalls.includes('deleteToken'), false);
+  assert.deepEqual(calls, []);
+  assert.equal(callbacks.size, 0);
+  assert.deepEqual([...store.keys()], ['cn.push.A']);
 });
 
 test('an uncleared token stays blocked across restarts, failed deletion and stale SDK results until a fresh token arrives', async t => {
@@ -579,6 +653,7 @@ test('register, rotate and unbind one device and import only granted share URIs'
     notification:{isNotificationEnabled:async()=>permission,requestEnableNotification:async()=>{}},
     push:{getToken:async()=>{ if (tokenError) throw Object.assign(new Error(), {code:1000900010}); return 'one'; },
       deleteToken:async()=>{if(failDelete)throw new Error();deleted++;},on:(event,obj,cb)=>{rotate=cb;}},
+    sessionKeys: async prefix => [...store.keys()].filter(key => key.startsWith(prefix)),
     readSession:async key=>store.get(key),saveSession:async(value,key)=>store.set(key,value),
     request:async(url,body,token,method)=>{
       assert.ok(url.endsWith('/push-token'));assert.equal(token,'access');
@@ -733,6 +808,7 @@ async function legacyPushFixture(t, name, preview = true) {
     notificationPreferences: () => ({ getSync: () => preview }),
     notification: { isNotificationEnabled: async () => true },
     push: { getToken: async () => 'legacy', deleteToken: async () => calls.push('invalidate'), on() {} },
+    sessionKeys: async prefix => [...records.keys()].filter(key => key.startsWith(prefix)),
     readSession: async key => records.get(key),
     saveSession: async (value, key) => records.set(key, value),
     request: async (url, body, access, method) => {

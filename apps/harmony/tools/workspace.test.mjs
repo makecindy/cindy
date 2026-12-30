@@ -5865,6 +5865,7 @@ for (const automatic of [false, true]) {
     let deletions = 0, rotate, subscriptions = 0;
     globalThis.nativeInputTest = {
       ...sessions, notificationPreferences: () => ({ getSync: () => true }),
+      sessionKeys: async prefix => [...vault.keys()].filter(key => key.startsWith(prefix)),
       notification: { isNotificationEnabled: async () => true, requestEnableNotification: async () => {} },
       push: {
         on(event, ability, callback) {

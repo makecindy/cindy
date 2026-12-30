@@ -8,7 +8,7 @@ import { receiveWant } from './sso';
 import { cleanStaging, cleanExpiredShares, pickFile, uploadFile, uploadPublicAvatarFile, stageFilePreview, readPreviewBytes, downloadFilePreview } from './nativeMedia';
 import { callAudio, callPermission } from './callAudio';
 import { dictation } from './dictation';
-import { readSession, saveSession, request, notificationPreferences } from './platform';
+import { readSession, saveSession, sessionKeys, request, notificationPreferences } from './platform';
 import { parseSharedTaskInvitationIntent, parseAgentNetSharingInvitation, deviceLinkApiBaseUrl, chatApiBaseUrl } from './protocol.generated';
 
 let ability, listener, queued, sequence = 0;
@@ -121,6 +121,21 @@ function invalidatePushToken() {
   tokenDeletion ??= deleteDeviceToken().finally(() => { tokenDeletion = undefined; });
   return tokenDeletion;
 }
+async function otherPushTokens(owner, binding, current) {
+  const tokens = new Set();
+  if (binding && binding.owner !== owner) tokens.add(binding.token);
+  try {
+    for (const key of await sessionKeys(setting(''))) {
+      if (!current()) break;
+      if (key === setting(owner)) continue;
+      const stored = await readSession(key);
+      if (validPushToken(stored?.token)) tokens.add(stored.token);
+    }
+  } catch {
+    throw feedbackError('push_retry');
+  }
+  return tokens;
+}
 async function registrationToken(owner, rotatedToken, current) {
   let token = typeof rotatedToken === 'string' && rotatedToken ? rotatedToken : await pushService.getToken();
   if (!current()) return;
@@ -130,18 +145,19 @@ async function registrationToken(owner, rotatedToken, current) {
   const result = await updateDeviceBinding(async binding => {
     if (!current()) return binding;
     if (binding?.owner === owner && binding.token === token) return binding;
-    const foreignToken = binding?.owner !== owner ? binding?.token : undefined;
-    if (foreignToken && rotation?.owner === owner) rotation.retiredToken = foreignToken;
-    if (rotatedToken && token === foreignToken) token = await pushService.getToken();
+    const foreign = await otherPushTokens(owner, binding, current);
     if (!current()) return binding;
-    if (token === foreignToken) {
+    if (rotation?.owner === owner && foreign.size) rotation.retiredTokens = foreign;
+    if (rotatedToken && foreign.has(token)) token = await pushService.getToken();
+    if (!current()) return binding;
+    if (foreign.has(token)) {
       const deleted = await invalidatePushToken();
       if (!current()) return binding;
       if (!deleted) throw feedbackError('push_retry');
       token = await pushService.getToken();
     }
     if (!validPushToken(token)) throw feedbackError('push_token');
-    if (token === foreignToken || token === rotation?.retiredToken) throw feedbackError('push_retry');
+    if (foreign.has(token) || rotation?.retiredTokens?.has(token)) throw feedbackError('push_retry');
     return current() ? { owner, token } : binding;
   });
   return result?.token;
@@ -166,7 +182,7 @@ function watchRotation(workspace, owner) {
   if (rotation?.owner === owner && rotation.epoch === epoch) return;
   stopRotation();
   const callback = token => {
-    if (rotation?.callback === callback && token !== rotation.retiredToken &&
+    if (rotation?.callback === callback && !rotation.retiredTokens?.has(token) &&
       workspace.session?.id === owner && workspace.authEpoch === epoch) {
       workspace.refreshPush(token);
     }
@@ -219,7 +235,7 @@ export function installInputs(workspace) {
       const epoch = ws.authEpoch;
       const current = () => activeWorkspace === ws && ws.native === this && ws.session?.id === owner && ws.authEpoch === epoch;
       if (!owner || !current()) return;
-      if (rotatedToken && rotation?.owner === owner && rotatedToken === rotation.retiredToken) return;
+      if (rotatedToken && rotation?.owner === owner && rotation.retiredTokens?.has(rotatedToken)) return;
       if (tokenDeletion) {
         await tokenDeletion;
         if (!current()) return;

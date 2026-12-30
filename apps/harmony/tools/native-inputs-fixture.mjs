@@ -7,7 +7,7 @@ export async function nativeInputs(name) {
     '@hms.core.push.pushService': 'export default globalThis.nativeInputTest.push;',
     '@ohos.notificationManager': 'export default globalThis.nativeInputTest.notification;',
     '@hms.collaboration.systemShare': 'export default {getSharedData:async want=>({getRecords:()=>want.records})};',
-    './platform': 'export const { request, readSession, saveSession, notificationPreferences }=globalThis.nativeInputTest;',
+    './platform': 'export const { request, readSession, saveSession, sessionKeys, notificationPreferences }=globalThis.nativeInputTest;',
     './nativeMedia': 'export let cleanStaging,cleanExpiredShares,pickFile,uploadFile,uploadPublicAvatarFile,stageFilePreview,readPreviewBytes,downloadFilePreview;',
     './dictation': 'export let dictation;',
     './callAudio': 'export let callAudio, callPermission;',
