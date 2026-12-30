@@ -28,7 +28,7 @@ import {
   diffMcpFingerprints,
 } from '../../mcp-hot-mount.js';
 
-type PiErrorLayer = { name: string; code?: string };
+type PiErrorLayer = { name: string; code?: string; errno?: number };
 
 function controlledPiErrorField(value: unknown, fallback: string): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 64 || !/^[A-Za-z0-9_.:-]+$/.test(value)) return fallback;
@@ -40,10 +40,11 @@ function summarizePiError(error: unknown): Record<string, unknown> {
   const aggregateErrors: PiErrorLayer[] = [];
   const seen = new Set<unknown>();
   const readLayer = (value: unknown): PiErrorLayer => {
-    const record = value && typeof value === 'object' ? value as { name?: unknown; code?: unknown } : undefined;
+    const record = value && typeof value === 'object' ? value as { name?: unknown; code?: unknown; errno?: unknown } : undefined;
     return {
       name: controlledPiErrorField(record?.name, value instanceof Error ? 'Error' : 'UnknownError'),
       ...(record?.code !== undefined ? { code: controlledPiErrorField(record.code, 'UNKNOWN') } : {}),
+      ...(typeof record?.errno === 'number' && Number.isSafeInteger(record.errno) ? { errno: record.errno } : {}),
     };
   };
   const visit = (value: unknown, target: PiErrorLayer[]): void => {
@@ -64,6 +65,7 @@ function summarizePiError(error: unknown): Record<string, unknown> {
   return {
     errorName: first.name,
     ...(first.code ? { errorCode: first.code } : {}),
+    ...(first.errno !== undefined ? { errno: first.errno } : {}),
     ...(layers.length > 1 ? { causeChain: layers.slice(1) } : {}),
     ...(aggregateErrors.length ? { aggregateErrors } : {}),
   };
@@ -5206,9 +5208,7 @@ export class PiAgent extends BaseAgent {
         try {
           listener(route);
         } catch (error) {
-          deps.logger.warn('pi: model route reconciliation listener failed', {
-            message: error instanceof Error ? error.message : String(error),
-          });
+          deps.logger.warn('pi: model route reconciliation listener failed', summarizePiError(error));
         }
       }
     };
