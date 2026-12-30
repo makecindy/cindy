@@ -637,8 +637,10 @@ export function batchOneSources(s: BatchSource, source: {
   const xaiDiscovery = (source.config as {
     xaiModelDiscovery?: Pick<import('../../agent/wave4/xaiModelDiscovery.js').HostXaiModelDiscovery, 'discoverScoped'>;
   } | undefined)?.xaiModelDiscovery;
-  const discovery = (kind: keyof BatchModels['discovery']): BatchModels['discovery']['anthropic'] =>
-    scope => (source.discovery?.[kind] ?? missing())(scope);
+  const mediaDiscovery = (source.config as {
+    mediaModelDiscovery?: Pick<import('../../agent/wave4/mediaModelDiscovery.js').HostMediaModelDiscovery,
+      'discoverXaiMediaScoped' | 'discoverOpenAiMediaScoped'>;
+  } | undefined)?.mediaModelDiscovery;
   const profilePorts = s.companionProfilePorts;
   const botUpdate: NonNullable<BatchOnePorts['records']>['botUpdate'] = profilePorts && {
     readEffectiveBotModelChain: profilePorts.readEffectiveBotModelChain,
@@ -780,8 +782,10 @@ export function batchOneSources(s: BatchSource, source: {
           : nativeDiscovery ? nativeDiscovery.discoverAnthropicScoped(scope) : missing(),
         xai: scope => source.discovery?.xai ? source.discovery.xai(scope)
           : xaiDiscovery ? xaiDiscovery.discoverScoped(scope) : missing(),
-        openaiMedia: discovery('openaiMedia'),
-        xaiMedia: discovery('xaiMedia'),
+        openaiMedia: scope => source.discovery?.openaiMedia ? source.discovery.openaiMedia(scope)
+          : mediaDiscovery ? mediaDiscovery.discoverOpenAiMediaScoped(scope) : missing(),
+        xaiMedia: scope => source.discovery?.xaiMedia ? source.discovery.xaiMedia(scope)
+          : mediaDiscovery ? mediaDiscovery.discoverXaiMediaScoped(scope) : missing(),
       },
       async catalog(scope) {
         const result = await loadCatalogWithSource({

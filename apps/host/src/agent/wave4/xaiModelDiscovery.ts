@@ -1,9 +1,8 @@
-import path from 'node:path';
 import { loadXaiModelsFromDiskCache, refreshXaiModelsFromHttp, type XaiModelDiscoveryDeps } from '../../../../desktop/src/main/maker-host/model-discovery/xaiDiscoveryCore.js';
 import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { getNativeProviderAuthSource } from '../../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { setXaiDiscoveredModels, type XaiDiscoveredModel } from '../../../../desktop/src/main/maker-host/active-catalog.js';
-import { activeOwnerScopeKey } from '../../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { subscriptionAccountKind } from '../../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { createXaiAuthInvalidationHost } from '../../../../desktop/src/main/maker-host/xaiAuthInvalidationCore.js';
 import type { CredentialsRotationScope } from '../../../../desktop/src/main/model-access/credentialsSync.js';
@@ -11,7 +10,6 @@ import type { CredentialsRotationScope } from '../../../../desktop/src/main/mode
 type XaiAuthPorts = Parameters<typeof createXaiAuthInvalidationHost>[0];
 
 export interface HostXaiModelDiscoveryPorts {
-  profileDir: string;
   grok: XaiAuthPorts & {
     hasGrokOAuthLogin(providerId?: string): boolean;
     getGrokAccessToken(providerId?: string): Promise<string>;
@@ -35,7 +33,7 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
     peekAccessToken: () => ports.grok.peekGrokAccessToken(providerId),
     hasLogin: () => ports.isCurrent() && ports.grok.hasGrokOAuthLogin(providerId)
       && (providerId === 'xai' || subscriptionAccountKind(providerId) === 'xai'),
-    cacheFilePath: () => path.join(ports.profileDir, 'model-discovery', `${providerId}-models.json`),
+    cacheFilePath: () => ownerScopedUserDataPath('model-discovery', `${providerId}-models.json`),
     applySnapshot: models => {
       assertCurrent?.();
       if (ports.isCurrent()) apply(models, providerId);

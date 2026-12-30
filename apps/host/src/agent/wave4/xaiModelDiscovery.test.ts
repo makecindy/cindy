@@ -5,12 +5,23 @@ import path from 'node:path';
 import test from 'node:test';
 import { resetXaiDiscoveryForTest, waitForXaiDiscoveryIdleForTest } from '../../../../desktop/src/main/maker-host/model-discovery/xaiDiscoveryCore.ts';
 import type { XaiDiscoveredModel } from '../../../../desktop/src/main/maker-host/active-catalog.ts';
+import { ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.ts';
+import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.ts';
+import { configureHostOwner } from '../claude-auth.mjs';
 import { createHostXaiModelDiscovery } from './xaiModelDiscovery.ts';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
+let ownerSeq = 0;
+const cleanups: Array<() => void> = [];
+const cacheFile = (providerId: string) => ownerScopedUserDataPath('model-discovery', `${providerId}-models.json`);
+const signInAs = (profileDir: string, ownerId: string | null) => configureHostOwner({ userDataDir: profileDir, ownerId });
+
 function fixture(options: { accounts?: string[]; tokens?: Record<string, string> } = {}) {
-  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xai-discovery-'));
+  const profileDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'xai-discovery-')));
+  configureUserDataDir(profileDir);
+  signInAs(profileDir, `owner-xai-${process.pid}-${++ownerSeq}`);
+  cleanups.push(() => { signInAs(profileDir, null); fs.rmSync(profileDir, { recursive: true, force: true }); });
   const tokens = { xai: 'token-xai', 'grok-work': 'token-work', ...options.tokens };
   const served: Record<string, string[]> = { 'token-xai': ['grok-4.5'], 'token-work': ['grok-work-only'] };
   const failing = new Set<string>();
@@ -24,7 +35,6 @@ function fixture(options: { accounts?: string[]; tokens?: Record<string, string>
     return json({ data: (served[token] ?? []).map(model => ({ model })) });
   }) as typeof fetch;
   const discovery = createHostXaiModelDiscovery({
-    profileDir,
     grok: {
       hasGrokOAuthLogin: (id: string) => Boolean(tokens[id as keyof typeof tokens]),
       getGrokAccessToken: async (id: string) => {
@@ -46,6 +56,7 @@ function fixture(options: { accounts?: string[]; tokens?: Record<string, string>
 }
 
 test.afterEach(async () => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
   resetXaiDiscoveryForTest();
   await waitForXaiDiscoveryIdleForTest();
 });
@@ -63,19 +74,18 @@ test('an extra Grok account such as grok-work is discovered with its own sign-in
   assert.equal(await f.discovery.refreshAccount('grok-work'), true);
   assert.deepEqual(f.applied, [{ providerId: 'grok-work', ids: ['xai/grok-work-only'] }]);
   assert.ok(f.calls.length > 0 && f.calls.every(call => call.token === 'token-work'));
-  assert.ok(fs.existsSync(path.join(f.profileDir, 'model-discovery', 'grok-work-models.json')));
-  assert.ok(!fs.existsSync(path.join(f.profileDir, 'model-discovery', 'xai-models.json')));
+  assert.ok(fs.existsSync(cacheFile('grok-work')));
+  assert.ok(!fs.existsSync(cacheFile('xai')));
 });
 
 test('a failed query keeps the last discovered list instead of clearing it', async () => {
   const f = fixture();
   await f.discovery.refreshAccount('xai');
-  const cacheFile = path.join(f.profileDir, 'model-discovery', 'xai-models.json');
-  const before = fs.readFileSync(cacheFile, 'utf8');
+  const before = fs.readFileSync(cacheFile('xai'), 'utf8');
   f.failing.add('token-xai');
   assert.equal(await f.discovery.refreshAccount('xai'), false);
   assert.equal(f.applied.length, 1);
-  assert.equal(fs.readFileSync(cacheFile, 'utf8'), before);
+  assert.equal(fs.readFileSync(cacheFile('xai'), 'utf8'), before);
 });
 
 test('an expired sign-in whose token cannot be renewed keeps the last discovered list', async () => {
@@ -105,14 +115,24 @@ test('a refresh whose operation has already ended publishes nothing', async () =
   assert.deepEqual(f.applied, []);
 });
 
-test('the saved lists of every Grok account are restored from disk at start-up', async () => {
+test('the lists the desktop app left on disk are restored at start-up for every Grok account', async () => {
+  const f = fixture();
+  for (const [id, model] of [['xai', 'grok-4.5'], ['grok-work', 'grok-work-only']] as const) {
+    fs.mkdirSync(path.dirname(cacheFile(id)), { recursive: true });
+    fs.writeFileSync(cacheFile(id), JSON.stringify({ fetchedAt: new Date().toISOString(), models: [{ id: 'xai/' + model }] }));
+  }
+  await f.discovery.hydrateFromCache();
+  const byAccount = Object.fromEntries(f.applied.map(entry => [entry.providerId, entry.ids]));
+  assert.deepEqual(byAccount, { xai: ['xai/grok-4.5'], 'grok-work': ['xai/grok-work-only'] });
+});
+
+test('another Cindy account never reads the previous account\'s saved list', async () => {
   const f = fixture();
   await f.discovery.refreshAccount('xai');
-  await f.discovery.refreshAccount('grok-work');
   await waitForXaiDiscoveryIdleForTest();
-  const second = fixture();
-  fs.cpSync(path.join(f.profileDir, 'model-discovery'), path.join(second.profileDir, 'model-discovery'), { recursive: true });
-  await second.discovery.hydrateFromCache();
-  const byAccount = Object.fromEntries(second.applied.map(entry => [entry.providerId, entry.ids]));
-  assert.deepEqual(byAccount, { xai: ['xai/grok-4.5'], 'grok-work': ['xai/grok-work-only'] });
+  assert.ok(fs.existsSync(cacheFile('xai')));
+  f.applied.length = 0;
+  signInAs(f.profileDir, `owner-other-${process.pid}-${++ownerSeq}`);
+  await f.discovery.hydrateFromCache();
+  assert.deepEqual(f.applied, []);
 });

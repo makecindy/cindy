@@ -38,6 +38,7 @@ import {
 import { readPool, readProviderBoundAccountIds } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { createHostNativeModelDiscovery } from '../assembly/native-model-discovery.js';
 import { createHostXaiModelDiscovery } from './wave4/xaiModelDiscovery.js';
+import { createHostMediaModelDiscovery } from './wave4/mediaModelDiscovery.js';
 import { isXaiSubscriptionProviderId } from '../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createCatalogCache } from '../../../desktop/src/main/maker-host/catalogCache.js';
@@ -209,10 +210,15 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     },
   });
   const xaiModelDiscovery = createHostXaiModelDiscovery({
-    profileDir: options.profileDir,
     grok,
     fetchImpl: hostOutbound.outboundFetch,
     accountIds: () => getActiveCatalog().providers.map(provider => provider.id).filter(id => id !== 'xai' && isXaiSubscriptionProviderId(id)),
+    isCurrent,
+  });
+  const mediaModelDiscovery = createHostMediaModelDiscovery({
+    grok,
+    readImagesApiKey: () => builtinStore.get('openai-images'),
+    fetchImpl: hostOutbound.outboundFetch,
     isCurrent,
   });
   const captureMigrationGuard = (): (() => void) => {
@@ -372,7 +378,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     }
   };
   const api = {
-    piGoogleAiUltra, nativeModelDiscovery, xaiModelDiscovery, onNativeOAuthCommitted,
+    piGoogleAiUltra, nativeModelDiscovery, xaiModelDiscovery, mediaModelDiscovery, onNativeOAuthCommitted,
     list, readKey, readHeaders, oauth, grok, readStoredXaiLogin: grokStorage.readStrict, builtinStore, mutationSecrets, customProviderHeaders: headers,
     hasBuiltinApiKey(id: ProviderSecretId) {
       try {

@@ -23,3 +23,16 @@ test('refreshing the Grok provider reaches the Host xAI account model discovery'
   assert.equal(await models.discovery.xai(scope), publish);
   assert.deepEqual(seen, [scope]);
 });
+
+test('refreshing the Grok and ChatGPT providers reaches the Host media model discovery', async () => {
+  const scope = { signal: new AbortController().signal, assertBeforeCommit() {} };
+  const seen: string[] = [];
+  const publish = () => true;
+  const models = modelsPort({ mediaModelDiscovery: {
+    discoverXaiMediaScoped: async () => { seen.push('xai'); return publish; },
+    discoverOpenAiMediaScoped: async () => { seen.push('openai'); return publish; },
+  } });
+  assert.equal(await models.discovery.xaiMedia(scope), publish);
+  assert.equal(await models.discovery.openaiMedia(scope), publish);
+  assert.deepEqual(seen, ['xai', 'openai']);
+});
