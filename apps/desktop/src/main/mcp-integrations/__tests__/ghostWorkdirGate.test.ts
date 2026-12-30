@@ -1094,6 +1094,8 @@ describe('Forge session workdir gate', () => {
     });
     expect(preview).toMatchObject({ ok: true, after: { emails: 1 } });
     if (!preview.ok) throw new Error('preview failed');
+    expect(await deps.forgeAudience!({ ghost_id: 'demo', action: 'apply', preview_token: preview.previewToken }))
+      .toMatchObject({ ok: false, message: expect.stringContaining('ghost_forge_publish') });
     const result = await makeDeps().forgePublish({ token: 'publish-token-1', audienceToken: preview.previewToken });
     expect(result).toMatchObject({ ok: true, transferId: 'transfer-1' });
     expect(startPluginPublishMock).toHaveBeenCalledWith(expect.anything(), null, expect.objectContaining({

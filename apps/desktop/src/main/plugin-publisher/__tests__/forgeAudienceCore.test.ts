@@ -105,11 +105,14 @@ describe('agent visibility management', () => {
 
   it('does not save until the user confirms and uses the edited selection', async () => {
     const preview = await store.run({ ...append, emails: ['a@example.test'] }, scope());
+    const publish = store.prepareForPublish(preview.previewToken!, 'demo', 'task-owner');
     const chosen = { type: 'matchAny' as const, emails: ['edited@example.test'] };
     let finish!: (result: Awaited<ReturnType<typeof confirm>>) => void;
     confirm.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const applying = store.run({ action: 'apply', ghost_id: 'demo', preview_token: preview.previewToken }, scope());
     await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    expect(publish).toThrow(/预览/);
+    await expect(store.run({ action: 'apply', ghost_id: 'demo', preview_token: preview.previewToken }, scope())).rejects.toThrow(/预览/);
     expect(api.updateVisibility).not.toHaveBeenCalled();
     finish({ confirmed: true, visibilityAudience: chosen });
     expect(await applying).toMatchObject({ verified: true, after: { emails: 1 } });
@@ -158,6 +161,20 @@ describe('agent visibility management', () => {
     api.publishContext.mockResolvedValueOnce({ exists: true, canEdit: false, pluginId: 'p1', status: 'active' });
     await expect(store.run({ ...append, mode: 'all' }, scope())).rejects.toThrow(/权限/);
     expect(api.updateVisibility).not.toHaveBeenCalled();
+  });
+
+  it('keeps a first-publish preview after apply rejects it, then uses it exactly once', async () => {
+    api.publishContext.mockResolvedValueOnce({ exists: false });
+    const emails = ['first@example.test'];
+    const preview = await store.run({ ...append, mode: 'replace', emails }, scope());
+    const apply = { action: 'apply' as const, ghost_id: 'demo', preview_token: preview.previewToken };
+    await expect(store.run(apply, scope())).rejects.toThrow(/ghost_forge_publish/);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(api.updateVisibility).not.toHaveBeenCalled();
+    const publish = store.prepareForPublish(preview.previewToken!, 'demo', 'task-owner');
+    expect(publish()).toMatchObject({ expectedVisibilityRevision: 'new', context: { isNew: true, initial: { emails } } });
+    expect(publish).toThrow(/预览/);
+    await expect(store.run(apply, scope())).rejects.toThrow(/预览已失效/);
   });
 
   it('reuses a legacy audience unchanged without re-submitting its roles', async () => {

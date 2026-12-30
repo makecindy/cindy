@@ -151,10 +151,14 @@ export class ForgeAudiencePreviews {
     return plan;
   }
 
+  private consume(token: string) {
+    if (!this.previews.delete(token)) throw new ForgeAudienceError('预览已使用，请重新预览。');
+  }
+
   prepareForPublish(token: string, ghostId: string, key: string) {
     const plan = this.lookup(token, ghostId, key);
     return () => {
-      if (!this.previews.delete(token)) throw new ForgeAudienceError('预览已使用，请重新预览。');
+      this.consume(token);
       return { context: plan.context, ...plan.context.write };
     };
   }
@@ -173,8 +177,8 @@ export class ForgeAudiencePreviews {
     }
     if (action === 'apply') {
       const plan = this.lookup(token!, ghostId, scope.key);
-      this.previews.delete(token!);
       if (!plan.pluginId || !plan.authority) throw new ForgeAudienceError('首次发布请将预览票据交给 ghost_forge_publish。');
+      this.consume(token!);
       const decision = await scope.confirm(ghostId, plan.context, scope.signal);
       scope.assertCurrent();
       if (!decision.confirmed || !decision.visibilityAudience) {
