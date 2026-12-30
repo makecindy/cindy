@@ -118,7 +118,7 @@ async function setup(context: TestContext) {
   };
 
   const host = { current: true, hold: null as ProfileHold | null, generation: 0, accountScoped: true, sharedTask: false,
-    official: null as HostOfficialImConnection | null };
+    official: null as HostOfficialImConnection | null, officialRefused: false };
   const pathRequests: SessionPathAuthorizationRequest[] = [];
   const allowedPaths = new Set<string>();
   const provider = createHostImOutboundProvider({
@@ -134,7 +134,10 @@ async function setup(context: TestContext) {
       pathRequests.push(request);
       return allowedPaths.has(request.path) ? { allowed: true } : { allowed: false, reason: 'not granted' };
     },
-    officialConnection: () => host.official,
+    officialConnection: () => {
+      if (host.officialRefused) throw new Error('Official IM settings are not ready');
+      return host.official;
+    },
     slackBridge: () => null,
     peerInbox: () => null,
     outboundFetch: async () => { throw new Error('unexpected network request'); },
@@ -168,7 +171,7 @@ test('the owner lists connected bots and sends through the bot Host already runs
   ]);
   const offline = await f.call('send_message', { target_id: OWNER_DM, text: 'offline' });
   assert.equal(offline.errorCode, 'BOT_NOT_CONNECTED', JSON.stringify(offline));
-  assert.deepEqual(f.telegram.calls, []);
+  assert.equal(f.telegram.calls.length, 0);
 
   const orchestrator = f.connect();
   const listed = await f.call('list_targets', { channel: 'telegram', transport: 'personal' });
@@ -235,7 +238,9 @@ test('guests, group members and turns outside the account cannot list or send', 
   await refused('foreign input');
   f.host.accountScoped = true;
   f.host.sharedTask = true;
-  assert.equal((await f.call('send_message', { target_id: OWNER_DM, text: 'owner turn in a shared task' })).ok, true);
+  await refused('any turn while the task is shared');
+  f.host.sharedTask = false;
+  assert.equal((await f.call('send_message', { target_id: OWNER_DM, text: 'owner again' })).ok, true);
 });
 
 test('files outside the task folder need the existing path grant', async context => {
@@ -285,6 +290,12 @@ test('official bots go through the connection Host already holds and stop with i
   assert.equal(sent.ok, true, JSON.stringify(sent));
   assert.deepEqual(calls.map(([provider, tool, args]) => [provider, tool, args.chatId, args.text]),
     [['telegram', 'im.send_message', '222', 'official hello']]);
+  f.connect();
+  f.host.officialRefused = true;
+  const all = await f.call('list_targets');
+  assert.deepEqual(all.targets?.map(target => target.target_id), [OWNER_DM], JSON.stringify(all));
+  assert.notEqual((await f.call('send_message', { target_id: OFFICIAL_DM, text: 'not ready' })).ok, true);
+  f.host.officialRefused = false;
   live = false;
   assert.notEqual((await f.call('send_message', { target_id: OFFICIAL_DM, text: 'late' })).ok, true);
   f.host.official = null;

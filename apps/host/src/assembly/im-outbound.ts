@@ -104,18 +104,19 @@ function officialBridgeOf(connection: HostOfficialImConnection | null): ImOutbou
 
 export function createHostImOutboundProvider(ports: HostImOutboundPorts): LiziMcpProvider {
   const caller = createHostImChannelCaller(ports);
+  const officialConnection = () => {
+    try { return ports.officialConnection(); }
+    catch { return null; }
+  };
   const adapter = createImOutboundAdapter({
     personal,
-    officialBridge: () => officialBridgeOf(ports.officialConnection()),
+    officialBridge: () => officialBridgeOf(officialConnection()),
     slackBridge: () => ports.slackBridge(),
     outboundFetch: ports.outboundFetch,
   });
-  const authorizeCaller = createImOutboundCallerAuthorizer({
-    ...caller.createImOutboundAuthorizerDeps({
-      resolveFeishuPlacement: context => feishuOutboundPlacementOf(readChannelToolScope(context)),
-    }),
-    isSharedGuestTurnActive: id => ports.isSharedGuestTurnActive(id),
-  });
+  const authorizeCaller = createImOutboundCallerAuthorizer(caller.createImOutboundAuthorizerDeps({
+    resolveFeishuPlacement: context => feishuOutboundPlacementOf(readChannelToolScope(context)),
+  }));
   const peer = createPeerOutbound(() => ports.peerInbox());
   return {
     name: 'cindy_im',
