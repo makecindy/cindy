@@ -5,6 +5,52 @@ import { expect, it, vi } from 'vitest';
 import { captureProjectRoot, scanProjectAtResources, scanWorkspaceFileResources } from './palette-scanner.js';
 import { WorkspaceDirectoryCache } from './workspace-directory-cache.js';
 
+it('reuses the scan prefix when a breadth-first search outgrows the directory cache', async ({ onTestFinished }) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-dir-overflow-')));
+  onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+  const library = path.join(root, 'Library');
+  const src = path.join(root, 'src');
+  await fs.mkdir(src);
+  await fs.mkdir(path.join(library, 'a'), { recursive: true });
+  await fs.writeFile(path.join(src, 'answer.ts'), '');
+  let now = 0;
+  const cached = { key: root, directories: new WorkspaceDirectoryCache(() => now, 4) };
+  const scan = (query: string) => scanWorkspaceFileResources(root, 10, { cached, query });
+  const read = vi.spyOn(fs, 'readdir');
+  onTestFinished(() => read.mockRestore());
+  await scan('absent');
+  expect(read).toHaveBeenCalledTimes(4);
+  read.mockClear();
+  expect((await scan('answer')).items.map(item => item.relPath)).toEqual(['src/answer.ts']);
+  expect(read).not.toHaveBeenCalled();
+
+  await fs.mkdir(path.join(library, 'b'));
+  await fs.writeFile(path.join(library, 'b', 'answer.txt'), '');
+  now = 10_000;
+  const expected = await scanWorkspaceFileResources(root, 10, { query: 'answer' });
+  expect(expected.items.map(item => item.relPath)).toEqual(['src/answer.ts', 'Library/b/answer.txt']);
+  await scan('absent');
+  read.mockClear();
+  expect(await scan('answer')).toEqual(expected);
+  expect(read.mock.calls.map(([dir]) => dir)).toEqual([path.join(library, 'a'), path.join(library, 'b')]);
+});
+
+it('shares overflow reads within one root and retries a failed page without evicting the prefix', async () => {
+  const directories = new WorkspaceDirectoryCache(() => 0, 2);
+  const read = vi.fn(async () => []);
+  await directories.read('one', 'root', read).entries;
+  await directories.read('one', 'a', read).entries;
+  const pending = Promise.withResolvers<never>();
+  const first = directories.read('one', 'b', () => pending.promise);
+  expect(directories.read('one', 'b', read).entries).toBe(first.entries);
+  expect(directories.read('two', 'b', read).entries).not.toBe(first.entries);
+  pending.reject(new Error('unavailable'));
+  await expect(first.entries).rejects.toThrow('unavailable');
+  expect(directories.read('one', 'b', read).reused).toBe(false);
+  expect(directories.read('one', 'root', read).reused).toBe(true);
+  expect(read).toHaveBeenCalledTimes(4);
+});
+
 it('reuses ordered directory pages across caps and queries without hiding rare files after expiry', async ({ onTestFinished }) => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-dir-pages-')));
   onTestFinished(() => fs.rm(root, { recursive: true, force: true }));

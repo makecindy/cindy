@@ -1,4 +1,5 @@
 import { chatGroupNotificationMode } from '@cindy/maker-shared/botGroupChat';
+import { isUnreadGroupMentionForSelf } from '@cindy/maker-shared/teammate-status';
 
 export interface ChatMessageNotification {
   groupId: string;
@@ -20,6 +21,7 @@ export interface ChatNotificationMessage {
 export interface ChatAttentionSnapshot<M extends ChatNotificationMessage> {
   room: { name: string; default_notification_scope?: 'all' | 'mentions'; kind?: string; archived?: boolean; dissolved_at?: string | null };
   messages: M[];
+  mentionReadIds?: readonly string[];
   reads?: Array<{ thread_key: string; read_seq: string; muted?: boolean; following?: boolean; notification_scope?: 'all' | 'mentions' | null }>;
 }
 
@@ -27,7 +29,7 @@ export function isChatMessageAttention<M extends ChatNotificationMessage>(snapsh
   const main = snapshot.reads?.find(read => read.thread_key === 'main');
   if (!snapshot.reads || snapshot.room.archived || snapshot.room.dissolved_at || main?.muted
     || message.deleted || message.origin === 'system' || message.origin === 'import' || message.authorId === selfId) return false;
-  const mentioned = message.mentions?.includes(selfId) === true;
+  const mentioned = isUnreadGroupMentionForSelf(message, selfId, snapshot.mentionReadIds);
   if (snapshot.room.kind !== 'direct' && chatGroupNotificationMode(snapshot.room, main) === 'mentions' && !mentioned) return false;
   const read = snapshot.reads.find(read => read.thread_key === (message.threadRootId ?? 'main'));
   if (read?.muted || BigInt(message.seq) <= BigInt(read?.read_seq ?? '0')) return false;
@@ -36,11 +38,14 @@ export function isChatMessageAttention<M extends ChatNotificationMessage>(snapsh
 
 export function selectChatAttentionMessage<M extends ChatNotificationMessage>(snapshot: ChatAttentionSnapshot<M>, selfId: string): M | null {
   let selected: M | null = null;
+  let selectedMentioned = false;
   for (const message of snapshot.messages) {
     if (!isChatMessageAttention(snapshot, message, selfId)) continue;
-    const mention = message.mentions?.includes(selfId) === true;
-    const previousMention = selected?.mentions?.includes(selfId) === true;
-    if (!selected || (mention && !previousMention) || (mention === previousMention && BigInt(message.seq) > BigInt(selected.seq))) selected = message;
+    const mention = isUnreadGroupMentionForSelf(message, selfId, snapshot.mentionReadIds);
+    if (!selected || (mention && !selectedMentioned) || (mention === selectedMentioned && BigInt(message.seq) > BigInt(selected.seq))) {
+      selected = message;
+      selectedMentioned = mention;
+    }
   }
   return selected;
 }

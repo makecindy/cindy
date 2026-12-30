@@ -38,7 +38,7 @@ describe('native package Host tools', () => {
       }),
       inspectShare: vi.fn(async () => ({ draftId: 'draft', encrypted: false as const, preview })),
       commitShare: vi.fn(async () => ({ sessionId: 'imported', fidelity: 'full' as const, notes: [], orcaWorkers: 0 })),
-      cancelDraft: vi.fn(), chooseExportPath: vi.fn(async () => path.join(directory, 'chosen.cshare')),
+      cancelDraft: vi.fn(), chooseExportPath: vi.fn(async () => ({ targetPath: path.join(directory, 'chosen.cshare'), targetIdentity: null })),
       presetExportDestination: vi.fn(async (): Promise<{ directory: string; fileName: string } | null> => null),
       openImportWizard: vi.fn(), handoff: () => handoff,
     };
@@ -74,6 +74,7 @@ describe('native package Host tools', () => {
     if (exported.type === 'text') expect(JSON.parse(exported.text))
       .toMatchObject({ ok: true, file_path: path.join(directory, 'chosen.cshare') });
     expect(f.ports.chooseExportPath).toHaveBeenCalledWith('task');
+    expect(f.ports.exportShare).toHaveBeenCalledWith(expect.objectContaining({ targetIdentity: null }));
     expect(await fs.readFile(path.join(directory, 'chosen.cshare'), 'utf8')).toBe('package');
     await expect(fs.stat(supplied)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await f.callbacks.import({ filePath: 'source.cshare', overwrite: false, useWorktree: false }, context))

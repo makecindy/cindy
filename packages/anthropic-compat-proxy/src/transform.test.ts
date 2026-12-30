@@ -1113,7 +1113,30 @@ describe('Responses tool audio recovery', () => {
     expect(stripResponsesToolAudioFromBody(rewritten)).toBeNull();
   });
 
-  it('matches only the observed rejection and leaves non-tool or malformed content alone', () => {
+  it('recognizes unsupported audio input without treating other unsupported parameters as audio failures', () => {
+    const rule = createResponsesToolAudioRecoveryRule();
+    const message = 'Audio input is not supported for this request.';
+    const error = { type: 'invalid_request_error', param: 'input', code: 'unsupported_parameter', message };
+    const frame = JSON.stringify({ type: 'error', status: 400, error });
+    expect(rule.matches(frame)).toBe(true);
+    expect(rule.matches(message)).toBe(true);
+    expect(rule.matches(`Bad request\n${frame}`)).toBe(true);
+    expect(rule.matches([error.code, error.type, message].join('\n'))).toBe(true);
+    for (const other of [
+      { ...error, message: 'Audio output is not supported for this request.' },
+      { ...error, message: 'Invalid audio format.' },
+      { ...error, message: 'Unsupported parameter.', detail: message },
+      { ...error, param: 'temperature' },
+      { ...error, code: 'rate_limit_exceeded' },
+      { ...error, type: 'authentication_error' },
+    ]) {
+      expect(rule.matches(JSON.stringify({ error: other }))).toBe(false);
+    }
+    expect(rule.matches(JSON.stringify({ status: 429, error }))).toBe(false);
+    expect(rule.matches(`Previous error: ${message}`)).toBe(false);
+  });
+
+  it('recognizes unavailable audio input and leaves non-tool or malformed content alone', () => {
     const rule = createResponsesToolAudioRecoveryRule();
     expect(rule.matches(JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', message: 'Audio input is not available.' } }))).toBe(true);
     for (const error of ['Invalid audio format.', 'Audio output is not available.', 'invalid_encrypted_content', 'rate limit exceeded']) {
@@ -1330,11 +1353,34 @@ describe('recovery rule factories', () => {
     const rule = createEncryptedContentRecoveryRule({ enabled: () => true });
     expect(rule.id).toBe('encrypted_content');
     expect(rule.matches('... code invalid_encrypted_content ...')).toBe(true);
+    expect(rule.matches('The encrypted content for item amsg_01a2c5af-b534-75b0-92cd-f0c127908dad could not be verified.')).toBe(true);
     expect(rule.matches('Could not decrypt the provided encrypted_content. Ensure the value is the unmodified encrypted_content from a previous response.')).toBe(true);
     expect(rule.matches(JSON.stringify({ code: 'invalid-argument', error: 'Could not decrypt the provided encrypted_content.' }))).toBe(true);
     expect(rule.matches(JSON.stringify({ code: 'invalid-argument', field: 'encrypted_content' }, null, 2))).toBe(true);
     expect(rule.matches('each thinking block must contain thinking')).toBe(false);
     expect(rule.strip(buf({ input: [{ encrypted_content: 'x' }] }))).not.toBeNull();
+    const strippedAgentMessage = rule.strip(buf({
+      input: [{
+        type: 'agent_message',
+        id: 'amsg_01a2c5af-b534-75b0-92cd-f0c127908dad',
+        author: '/root/app_size_analysis',
+        recipient: '/root',
+        content: [
+          { type: 'input_text', text: 'Message Type: MESSAGE' },
+          { type: 'encrypted_content', encrypted_content: 'gAAAAABrNKfa' },
+        ],
+      }],
+    }));
+    expect(strippedAgentMessage).not.toBeNull();
+    expect(JSON.parse(strippedAgentMessage!.toString('utf8'))).toEqual({
+      input: [{
+        type: 'agent_message',
+        id: 'amsg_01a2c5af-b534-75b0-92cd-f0c127908dad',
+        author: '/root/app_size_analysis',
+        recipient: '/root',
+        content: [{ type: 'input_text', text: 'Message Type: MESSAGE' }],
+      }],
+    });
   });
 
   it('responses item id prefix rule matches OpenAI msg/rs prefix errors and strips non-canonical ids (issue #4738)', () => {

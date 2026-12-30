@@ -662,6 +662,46 @@ describe('plugin data, tables and call actions', () => {
     expect(richTableRows(table, {})).toEqual([{ [longest]: 1, '项目_id-1': 1 }]);
   });
 
+  it.each(['Unit price', '金额(元)', '完成率%', 'Q1/Q2', 'カタカナ', '프로젝트', 'Größe', 'Имя', 'عمر', '😀'])('keeps the %s column and its values', async (key) => {
+    const { richTableMarkdown } = await import('../richAnswer');
+    const doc = parse({ op: 'create', id: 't', kind: 'table', props: {
+      columns: [{ key }, { key: 'double', value: { op: 'mul', args: [{ ref: `row.${key}` }, 2] } }], rows: [{ [key]: 7 }],
+    } });
+    expect(richTableMarkdown(doc.nodes.get('t')!, richResolvedValues(doc))).toBe(`| ${key} | double |\n| --- | --- |\n| 7 | 14 |`);
+    expect(doc).toMatchObject({ issues: 0, rejectedLines: [], rejectedCount: 0 });
+  });
+
+  it('totals edited columns whose names contain spaces and symbols', async () => {
+    const doc = parse(
+      { op: 'create', id: 'items', kind: 'table', props: { bind: 'rows', columns: [
+        { key: 'Unit price', input: 'number' },
+        { key: '金额(元)', value: { op: 'mul', args: [{ ref: 'row.Unit price' }, 3] } },
+      ] } },
+      { op: 'create', id: 'total', kind: 'stat', props: { value: { op: 'sum', args: [{ ref: 'rows' }, '金额(元)'] } } },
+    );
+    const values = richResolvedValues(doc, { rows: [{ 'Unit price': 2 }, { 'Unit price': 5 }] });
+    expect(values.rows).toEqual([{ 'Unit price': 2, '金额(元)': 6 }, { 'Unit price': 5, '金额(元)': 15 }]);
+    expect(values.total).toBe(21);
+  });
+
+  it('records omitted table columns without marking the answer as malformed', () => {
+    const columns = [{ key: 'ok' }, { key: 'No.' }, { label: 'Missing key' }];
+    const doc = parse(
+      { op: 'create', id: 't', kind: 'table', props: { columns: [{ key: 'ok' }] } },
+      { op: 'patch', id: 't', props: { label: 'Unchanged columns' } },
+      { op: 'patch', id: 't', props: { columns } },
+      { op: 'create', id: 'box', kind: 'stack', props: { children: [{ id: 'inner', kind: 'table', props: { columns } }] } },
+      { op: 'create', id: 'other', kind: 'table', props: { columns } },
+    );
+    const omitted = { reason: 'invalid', field: 'columns[1].key, columns[2].key' };
+    expect(doc.rejectedLines).toEqual([
+      { line: 3, seq: 3, id: 't', ...omitted },
+      { line: 4, seq: 4, id: 'inner', ...omitted },
+      { line: 5, seq: 5, id: 'other', ...omitted },
+    ]);
+    expect(doc).toMatchObject({ issues: 0, rejectedCount: 3 });
+  });
+
   it('exports only own cells and link targets from dynamic rows', async () => {
     const { richTableMarkdown } = await import('../richAnswer');
     const doc = parse({ op: 'create', id: 't', kind: 'table', props: {
@@ -1002,10 +1042,14 @@ describe('rich answer delivery guide', () => {
     for (const [prompt, budget] of [[ANSWER_DELIVERY_PROMPT, 3353], [PI_ANSWER_DELIVERY_PROMPT, 3453], [RICH_ANSWER_GUIDE, 15449]] as const) {
       expect(new TextEncoder().encode(prompt).byteLength).toBeLessThan(budget);
       expect(prompt).toContain('last [客户端说明]');
+      expect(prompt).toContain('progress updates and concise results');
+      expect(prompt).toMatch(/plugin card or view already shows the status or data/i);
+      expect(prompt).toMatch(/do not duplicate it in cindy-ui/i);
     }
     for (const prompt of [ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT]) {
       expect(prompt).toContain('button: {label,send}');
       expect(prompt).toContain('rich-answers');
+      expect(prompt).toContain('wrap plain prose in text/markdown');
       expect(prompt).not.toContain(RICH_ANSWER_GUIDE);
       expect(prompt.length).toBeLessThan(4_000);
     }

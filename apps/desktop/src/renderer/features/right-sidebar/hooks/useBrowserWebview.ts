@@ -10,6 +10,7 @@ import {
   parseInvalidGuestInstanceId,
 } from '@/lib/webviewCall';
 import { browserWebviewPool } from '../lib/browserWebviewPool';
+import { clearBrowserAutomationCursor } from '../lib/browserAutomationFeedback';
 import { cancelBrowserTabNavigation } from '../lib/browserTabNavigation';
 import {
   consumePendingKillCause,
@@ -241,6 +242,7 @@ export function useBrowserWebview(
       return true;
     };
     const onDidNavigate = (e: Electron.DidNavigateEvent) => {
+      clearBrowserAutomationCursor(tabId);
       const previousUrl = displayedUrlRef.current;
       if (observeGuestCommit(e.url) && previousUrl && !isSameNavigationUrl(previousUrl, e.url)) {
         setFavicon('');
@@ -287,6 +289,7 @@ export function useBrowserWebview(
       setIsAudible(audible === true);
     };
     const onRenderProcessGone = (e: Electron.RenderProcessGoneEvent) => {
+      clearBrowserAutomationCursor(tabId);
       finishNavigation();
       setIsAudible(false);
       setResourceAlert(null);

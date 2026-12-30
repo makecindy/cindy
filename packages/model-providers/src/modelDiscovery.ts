@@ -413,7 +413,11 @@ export function parseModelsListResponse(
     const openRouterSpeech = outputs.includes('speech');
     const openRouterImage = discoverOpenRouterImages && outputs.includes('image');
     const openRouterMode = openRouterSpeech ? 'audio_speech' : openRouterImage ? 'image_generation' : undefined;
-    const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
+    const nativeApi = record.nativeApi !== undefined ? record.nativeApi
+      : record.native_api !== undefined ? record.native_api
+      : copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
+    const inferCopilotChat = copilot && nativeApi === undefined && record.supported_endpoints === undefined
+      && record.vendor === 'Azure OpenAI' && capabilities.type === 'chat';
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const liveRealtime = glmRealtime || googleLive;
     const openCodeGroup = openCode && typeof record.type === 'string'
@@ -465,8 +469,7 @@ export function parseModelsListResponse(
       }
     }
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
-      nativeApi: record.nativeApi !== undefined ? record.nativeApi
-        : record.native_api !== undefined ? record.native_api : copilotApi,
+      nativeApi: inferCopilotChat ? 'openai-completions' : nativeApi,
       ...([rec?.display_name, rec?.name, google?.displayName].some(
         (value) => typeof value === "string" && value.trim().length > 0,
       )
@@ -515,6 +518,10 @@ export function parseModelsListResponse(
           ? inputModalities.includes("audio")
           : undefined),
     }) };
+    if (discoveredMetadata.contextWindow === undefined) {
+      const maxModelLen = contextTokens(record.max_model_len);
+      if (maxModelLen !== undefined) discoveredMetadata.contextWindow = maxModelLen;
+    }
     if (discoveredMetadata.contextWindowMax !== undefined &&
       discoveredMetadata.contextWindow !== undefined &&
       discoveredMetadata.contextWindowMax < discoveredMetadata.contextWindow) {
@@ -557,6 +564,7 @@ export function parseModelsListResponse(
     const discoveredSource = discoveredMagpieSource(record);
     out.push({
       id,
+      ...(inferCopilotChat ? { nativeApiInferred: true as const } : {}),
       ...(discoverOpenRouterImages && isOpenRouter && !discoveredMetadata.mode && outputs.length === 1 && outputs[0] === 'text'
         ? { openRouterTextOnly: true as const } : {}),
       ...(discoveredSource ? { discoveredSource } : {}),
