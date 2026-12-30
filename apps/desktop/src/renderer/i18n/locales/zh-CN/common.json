@@ -407,6 +407,9 @@
       "moved": "已从 {{from}} 移到 {{to}}",
       "modelChanged": "这里没有 {{from}}，改用 {{to}} 继续",
       "anotherComputer": "另一台电脑"
+    },
+    "headerChip": {
+      "waiting": "待移至 {{name}}"
     }
   },
   "taskMigration": {
@@ -12269,6 +12272,9 @@
         "keepCurrent": "沿用当前范围",
         "requireOne": "请至少选择一个部门或成员",
         "tooMany": "{{kind}}最多 {{max}} 项，当前 {{count}} 项，请先删减。",
+        "payloadTooLarge": "可见范围超过 512 KiB，请减少选择后重试。",
+        "previousPage": "上一页",
+        "nextPage": "下一页",
         "notFound": "没找到",
         "ambiguous": "有多个同名，请在选择器里选",
         "unresolvedLabel": "没对上的名字",
@@ -13151,6 +13157,9 @@
           "line": "连接反复断开",
           "title": "连接反复断开又重连",
           "body": "先检查网络。一直这样的话，重启 Cindy。"
+        },
+        "enrollment-untrusted": {
+          "line": "Agent-Net 注册未通过验证"
         },
         "relay-down": {
           "state": "这台电脑，只剩直连",
@@ -20856,6 +20865,7 @@
       "contextOverflow": "本次请求超过了模型的上下文上限。可以新建任务，写明目标和继续所需的信息。如果输入或附件较大，可以分段发送。",
       "piContextWindowEstimate": "本地预估，加入工具结果后可能超过模型的上下文上限，因此未向模型发送这次请求。可以先压缩上下文再试，或新建任务并精简输入。",
       "piContextWindowBudget": "本地预估，缩短工具结果后，本次输入仍需约 {{estimatedInput, number}} tokens，可用输入上限为 {{availableInput, number}} tokens（总窗口 {{contextWindow, number}}，为输出预留 {{outputReserve, number}}）。这次请求未向模型发送。可以先压缩上下文再试，或新建任务并精简输入。",
+      "piOllamaContextNearLimit": "上下文可能接近上限，本地模型返回了模板错误。可以先压缩上下文再试，或缩小单次工具输出，必要时新建任务并写明继续所需的信息。",
       "attachmentAccessDeniedTitle": "Cindy 无法读取源附件，消息未发送。",
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
@@ -23945,6 +23955,17 @@
     "max": "最高",
     "ultra": "极致",
     "persistent": "持久"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "快速响应，轻度推理",
+      "medium": "速度与思考质量均衡",
+      "high": "更深推理，适合较复杂任务",
+      "xhigh": "大幅加深推理，适合高难度问题",
+      "max": "单 Agent 最深思考，不主动拆分 Subagent",
+      "ultra": "自动拆分 Subagent 并行分工，适合复杂多步任务",
+      "persistent": "超长自主推进复杂任务，不主动拆分 Subagent"
+    }
   },
   "scheduler": {
     "piModelSelection": {

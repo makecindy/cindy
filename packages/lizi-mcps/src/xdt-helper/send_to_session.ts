@@ -1,3 +1,5 @@
+import { checkWorktreeSparseProfileArg } from '@cindy/maker-shared/worktree-paths';
+import { sparseProfileInput } from './list_worktree_sparse_profiles.js';
 import { BRAND_NAME } from "@cindy/maker-shared/branding";
 import { z } from "zod";
 
@@ -43,6 +45,7 @@ export type SendToSessionCallback = (params: {
   title?: string;
   useWorktree?: boolean;
   baseRef?: string;
+  sparseProfile?: string;
   workingDir?: string;
   projectDir?: string | null;
   agentKind?: ControlWorkerEngine;
@@ -70,6 +73,7 @@ export type SendToSessionCallback = (params: {
       steerFallbackReason?: SessionSteerFallbackReason;
       worktreePath?: string | null;
       worktreeBaseRef?: string;
+      worktreeSparseProfile?: string;
       worktreeBaseStaleReason?: string;
       worktreeTemporaryLocation?: true;
       worktreeMultiboxWarnings?: string[];
@@ -251,6 +255,7 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   "【working_dir(仅 create 模式)】可选执行目录，缺省为选中或继承的项目目录；不绑项目时分配独立的托管目录。可以指定已有仓库、子目录或临时 worktree；必须为存在的绝对目录。它不改变已指定或继承的项目归属，也不登记项目。不绑项目且 use_worktree=true 时必须显式指定 working_dir 作为 Git 仓库。jump 模式忽略。",
   "",
   "【use_worktree(仅 create 模式)】use_worktree=true 时,host 会先从**新 session 的 workingDir**(即 working_dir 覆盖后的目录;未覆盖时为选中或继承的项目目录)解析出 base git 仓库,为新 session 预建一个正规 session worktree(<baseRepo>/.cindy-worktrees/<自动名> + cindy/<自动名> 分支,UI 有徽标,session 关闭时自动 stash 未提交改动后回收),新 session 的 workingDir 即该 worktree 路径,返回里带 worktree_path，项目归属保持不变，包括不绑项目的任务。历史 xdt/<自动名> 分支仍可恢复与回收。大型或 Multibox 仓库创建耗时较长时,host 会先建任务并将首条消息入队,立即返回 wake_kind=provisioning、worktree_status=provisioning、worktree_path=null 与 target_session_id,后台建好 worktree 后自动在其中启动首轮(无需重发或重复新建;可用 get_task_digest 查看准备进展,失败时任务保持阻断不降级到 base 仓库)。适用:新 session 要改代码 / checkout 分支,不能污染当前工作树时(如 PR 修复跟进)。workingDir 不是 git 仓库 / git 未装 / 同步预检或创建失败 → 返 WORKTREE_UNAVAILABLE(不静默降级);调用方可视情况去掉该参数重试(新 session 将直接使用 working_dir 或默认执行目录)。jump 模式忽略此参数。",
+  "【sparse_profile】仅限新建且 use_worktree=true。先用 list_worktree_sparse_profiles 查询同一电脑和仓库，按所需目录选择档位 ID。省略时完整检出，不自动采用 defaultProfile。非法或不存在返 WORKTREE_UNAVAILABLE，旧目标端不支持返 REMOTE_UNSUPPORTED。回执 worktree_sparse_profile 在 provisioning 时表示已选定、仍待检出。",
   "【base_ref(仅 create + use_worktree=true)】worktree 从哪里切出。省略时:本机创建且当前任务自己在 worktree 里、没换 working_dir → 跟随它当前检出的分支；其余情况" + (supportsRemote ? "(含在另一台电脑上创建)" : "") + " → 刚拉取的远端默认分支。项目的工作分支不是默认分支时(例如长期在 release/2.x 上开发)要显式传 base_ref，否则新任务从默认分支起步、还得自己再切一次分支。写法与 create_task_worktree 的 base_ref 相同:远端分支写 \"origin/release/2.x\"(创建前先向远端拉取这一条分支，另一台电脑刚 push 的提交也能拿到)，本地分支写 \"release/2.x\"(按任务所在电脑上现有的状态，不联网)，也可以是提交 SHA。引用解析不了 → WORKTREE_UNAVAILABLE，不回退默认分支；没传 use_worktree=true → INVALID_ARGS" + (supportsRemote ? "；远程创建时目标电脑版本不支持 → REMOTE_UNSUPPORTED" : "") + "；以上情况都不创建任务。回执的 worktree_base_ref 是实际切出的基线；远端分支没能拉取时仍用任务所在电脑上已有的副本创建，并返回 worktree_base_fetched=false 与 worktree_warning，要转告用户。jump 模式忽略此参数。",
   "当前 dispatcher session 不会被本工具关闭或改写,消息投递成功后立即返回。",
   "【等待回复】若发完消息后需要等目标任务回报结果，请直接结束本轮，不要在同一轮里用 sleep + get_chat_history 循环轮询：当前轮未结束时，对方回传的消息会被排在队列里无法投递；结束本轮后，对方回复会自动唤醒本任务。确需定时复查时改用 cindy_scheduler。",
@@ -512,6 +517,7 @@ export function registerSendToSessionTool(
         .describe(
           "仅 create 模式可选:true = 为新 session 预建独立 git worktree(自动从新 session 的 workingDir 解析 base 仓库)并以其为 workingDir,返回带 worktree_path;失败返 WORKTREE_UNAVAILABLE 不静默降级。新 session 要改代码 / checkout 分支时建议开。jump 模式忽略。",
         ),
+      sparse_profile: sparseProfileInput,
       base_ref: z
         .string()
         .trim()
@@ -600,6 +606,7 @@ export function registerSendToSessionTool(
       title,
       use_worktree,
       base_ref,
+      sparse_profile,
       working_dir,
       project_path,
       agent_kind,
@@ -618,6 +625,8 @@ export function registerSendToSessionTool(
         return errorPayload("INVALID_ARGS", "已有目标请只传 target_session_id；device 仅用于新建任务。");
       if (!target_session_id && delivery === "steer")
         return errorPayload("INVALID_ARGS", 'delivery="steer" 仅用于向已有任务发送消息（需传 target_session_id）；新建任务不能插话。');
+      const profileFailure = checkWorktreeSparseProfileArg(sparse_profile, !target_session_id && use_worktree);
+      if (profileFailure) return errorPayload(profileFailure.errorCode, profileFailure.message);
       if (!target_session_id && base_ref !== undefined && use_worktree !== true)
         return errorPayload("INVALID_ARGS", "base_ref 只在 use_worktree=true 时有效；请同时传 use_worktree=true，或去掉 base_ref。");
       if (!target_session_id && provider_device_id !== undefined && agent_device_id !== undefined
@@ -726,6 +735,7 @@ export function registerSendToSessionTool(
         dispatcherSessionId: ctx.sessionId,
         title,
         useWorktree: use_worktree,
+        ...(sparse_profile !== undefined ? { sparseProfile: sparse_profile } : {}),
         ...(localTargetId === undefined && base_ref !== undefined ? { baseRef: base_ref } : {}),
         workingDir: working_dir,
         ...(project_path !== undefined ? { projectDir: project_path } : {}),
@@ -815,6 +825,12 @@ export function registerSendToSessionTool(
       }
 
       const isCreated = result.wakeKind === "created" || result.wakeKind === "provisioning";
+      if (sparse_profile !== undefined && result.worktreeSparseProfile !== sparse_profile) {
+        return errorPayload("DELIVERY_UNKNOWN", "任务回执未确认所选稀疏档位，请检查目标任务，勿重复创建。", {
+          target_session_id: result.targetSessionId,
+          ...buildTargetSessionUrl(deps.sessionUrl, result.targetSessionId, result.targetDeviceId),
+        });
+      }
       const localQueueLookupRemote = Boolean(result.targetDeviceId && result.targetDeviceId !== LOCAL_AGENT_DEVICE);
       const localQueueLookupId = localQueueLookupRemote && !parseQualifiedSessionId(result.targetSessionId)
         ? `${result.targetDeviceId}::${result.targetSessionId}`
@@ -848,6 +864,7 @@ export function registerSendToSessionTool(
         ...(result.queuedMessageId ? { queued_message_id: result.queuedMessageId } : {}),
         ...queuedContext,
         worktree_path: result.worktreePath ?? null,
+        ...(isCreated && result.worktreeSparseProfile ? { worktree_sparse_profile: result.worktreeSparseProfile } : {}),
         ...(isCreated
           ? worktreeBaseReceipt({
               baseRef: result.worktreeBaseRef,

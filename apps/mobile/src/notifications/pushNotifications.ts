@@ -105,6 +105,7 @@ let eventRegistration: {
   taskBadgeVersion: 0 | 1;
 } | null = null;
 let activePushRegistrations = 0;
+type DevicePushToken = Awaited<ReturnType<typeof Notifications.getDevicePushTokenAsync>>;
 type PushTokenRead = { generation: number; owner: MobileAuthOwnerGeneration; token?: string };
 let activeTokenRead: PushTokenRead | undefined;
 
@@ -146,12 +147,15 @@ const PERSISTENT_PUSH_CONFIG_FAILURE_CODES = new Set([
   'AGENT_NET_NOTIFICATION_SERVER_UPDATE_REQUIRED',
   'NOTIFICATION_PROVIDER_NOT_CONFIGURED',
 ]);
-let persistentConfigFailure: {
+type RefusedPushToken = {
+  token: string;
   generation: number;
   owner: MobileAuthOwnerGeneration;
-  code: string;
+  agentNetScope: string | null;
   until: number;
-} | null = null;
+};
+let refusedPushTokens: RefusedPushToken[] = [];
+let deferredTokenReadFailed = false;
 
 const AGENT_NET_NOTIFICATION_DIAGNOSTIC_CODE_RE =
   /(?:^|\s)(AGENT_NET_NOTIFICATION_(?:CONFIG_INVALID:[A-Z0-9_]{1,32}|KEYCHAIN_FAILED:(?:ADD|UPDATE|UPDATE_RETRY):-?\d{1,10}|STORE_FAILED))(?=$|\s)/;
@@ -168,25 +172,81 @@ function extractAllowedPushFailureCode(error: unknown): string | undefined {
   return undefined;
 }
 
-function rememberPersistentPushConfigFailure(error: unknown, generation: number, owner: MobileAuthOwnerGeneration): void {
+function isRefusalCurrent(refusal: RefusedPushToken): boolean {
+  return refusal.generation === pushLifecycleGeneration
+    && isMobileAuthOwnerCurrent(refusal.owner)
+    && Date.now() < refusal.until;
+}
+
+function withoutRefusal(token: string, agentNetScope: string | null): RefusedPushToken[] {
+  return refusedPushTokens.filter(refusal => refusal.token !== token || refusal.agentNetScope !== agentNetScope);
+}
+
+function rememberRefusedPushToken(
+  error: unknown,
+  token: string,
+  agentNetScope: string | null,
+  generation: number,
+  owner: MobileAuthOwnerGeneration,
+): void {
   const code = extractAllowedPushFailureCode(error);
-  if (code && PERSISTENT_PUSH_CONFIG_FAILURE_CODES.has(code)
-    && generation === pushLifecycleGeneration && isMobileAuthOwnerCurrent(owner)) {
-    persistentConfigFailure = {
-      generation, owner, code, until: Date.now() + PERSISTENT_PUSH_CONFIG_FAILURE_COOLDOWN_MS,
-    };
+  if (!code || !PERSISTENT_PUSH_CONFIG_FAILURE_CODES.has(code)
+    || generation !== pushLifecycleGeneration || !isMobileAuthOwnerCurrent(owner)) return;
+  refusedPushTokens = [
+    ...withoutRefusal(token, agentNetScope).filter(isRefusalCurrent),
+    { token, generation, owner, agentNetScope, until: Date.now() + PERSISTENT_PUSH_CONFIG_FAILURE_COOLDOWN_MS },
+  ];
+}
+
+function currentRefusedPushTokens(): RefusedPushToken[] {
+  const agentNetScope = mobileAgentNetPushScope();
+  return refusedPushTokens.filter(refusal => refusal.agentNetScope === agentNetScope && isRefusalCurrent(refusal));
+}
+
+export function isPushTokenRefused(token: string): boolean {
+  return currentRefusedPushTokens().some(refusal => refusal.token === token.trim());
+}
+
+async function readQueuedDeviceToken(generation: number, owner: MobileAuthOwnerGeneration): Promise<DevicePushToken> {
+  const read: PushTokenRead = { generation, owner };
+  activeTokenRead = read;
+  try {
+    const deviceToken = await Notifications.getDevicePushTokenAsync();
+    if (typeof deviceToken?.data === 'string' && deviceToken.data) read.token = deviceToken.data;
+    return deviceToken;
+  } finally {
+    if (activeTokenRead === read) activeTokenRead = undefined;
   }
 }
 
-export function shouldDeferAutomaticPushRegistration(): boolean {
-  return !!persistentConfigFailure
-    && persistentConfigFailure.generation === pushLifecycleGeneration
-    && isMobileAuthOwnerCurrent(persistentConfigFailure.owner)
-    && Date.now() < persistentConfigFailure.until;
+async function checkAutomaticPushRegistration(
+  readDeviceToken: () => Promise<DevicePushToken>,
+  eventToken?: DevicePushToken,
+): Promise<{ deferred: boolean; deviceToken?: DevicePushToken }> {
+  let deviceToken = eventToken;
+  if (currentRefusedPushTokens().length === 0) return { deferred: false, deviceToken };
+  if (!deviceToken) {
+    try {
+      deviceToken = await readDeviceToken();
+      deferredTokenReadFailed = false;
+    } catch (error) {
+      if (!deferredTokenReadFailed) {
+        const code = extractAllowedPushFailureCode(error);
+        mobileDebugLog('warn', 'network', 'push registration', { stage: 'deferred', failedAt: 'device-token', ...(code ? { code } : {}) });
+      }
+      deferredTokenReadFailed = true;
+      return { deferred: true };
+    }
+  }
+  return { deferred: typeof deviceToken?.data !== 'string' || isPushTokenRefused(deviceToken.data), deviceToken };
 }
 
-export function noteAutomaticPushRegistrationFailure(error: unknown): void {
-  rememberPersistentPushConfigFailure(error, pushLifecycleGeneration, getMobileAuthOwner());
+export async function shouldDeferAutomaticPushRegistration(): Promise<boolean> {
+  return (await checkAutomaticPushRegistration(() => Notifications.getDevicePushTokenAsync())).deferred;
+}
+
+export function noteAutomaticPushRegistrationFailure(error: unknown, token: string, agentNetScope: string | null): void {
+  rememberRefusedPushToken(error, token, agentNetScope, pushLifecycleGeneration, getMobileAuthOwner());
 }
 
 export function isPushRegistrationInFlight(): boolean {
@@ -487,8 +547,9 @@ export type AuthedApiFetch = <T>(
 async function syncPushRegistrationInternal(
   opts: {
     enabled: boolean;
+    automatic: boolean;
     apiFetch: AuthedApiFetch;
-    deviceToken?: Awaited<ReturnType<typeof Notifications.getDevicePushTokenAsync>>;
+    deviceToken?: DevicePushToken;
     onPermissionGranted?: () => Promise<void>;
   },
   lifecycleGeneration: number,
@@ -555,20 +616,7 @@ async function syncPushRegistrationInternal(
   let deviceToken;
   registration.stage = 'device-token';
   try {
-    if (opts.deviceToken) {
-      deviceToken = opts.deviceToken;
-    } else {
-      const read: PushTokenRead = { generation: lifecycleGeneration, owner };
-      activeTokenRead = read;
-      try {
-        deviceToken = await Notifications.getDevicePushTokenAsync();
-        if (typeof deviceToken?.data === 'string' && deviceToken.data) {
-          read.token = deviceToken.data;
-        }
-      } finally {
-        if (activeTokenRead === read) activeTokenRead = undefined;
-      }
-    }
+    deviceToken = opts.deviceToken ?? await readQueuedDeviceToken(lifecycleGeneration, owner);
   }
   catch (error) {
     if (!registrationCurrent()) return 'skipped';
@@ -597,7 +645,7 @@ async function syncPushRegistrationInternal(
     return 'skipped';
   }
   let delivery: { task: boolean; chat: boolean };
-  let agentNetScope: string | null;
+  let agentNetScope: string | null = null;
   let taskBadgeVersion: 0 | 1;
   try {
     const preview = await readPushPreviewEnabled();
@@ -607,8 +655,10 @@ async function syncPushRegistrationInternal(
     );
     if (!registrationCurrent()) return 'skipped';
     agentNetScope = mobileAgentNetPushScope();
+    if (opts.automatic && isPushTokenRefused(body.token)) return 'skipped';
     delivery = await mutatePushTokens(opts.apiFetch, realm, 'PUT', { ...body, preview }, registration, taskBadgeVersion);
   } catch (error) {
+    rememberRefusedPushToken(error, body.token, agentNetScope, lifecycleGeneration, owner);
     if (registrationCurrent() && Platform.OS === 'android') {
       setAndroidPushAvailability('unavailable');
       return 'local-only';
@@ -634,7 +684,7 @@ async function syncPushRegistrationInternal(
   }
   await removePushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
   eventRegistration = { generation: lifecycleGeneration, owner, agentNetScope, token: body.token, taskBadgeVersion };
-  persistentConfigFailure = null;
+  refusedPushTokens = withoutRefusal(body.token, agentNetScope);
   if (Platform.OS === 'android') setAndroidPushAvailability(delivery.task && delivery.chat ? 'available' : 'unavailable');
   mobileDebugLog('info', 'network', 'push registration', { stage: 'registered', realm,
     appVariant: body.appVariant, apnsEnv: body.apnsEnv });
@@ -644,7 +694,7 @@ async function syncPushRegistrationInternal(
 export function syncPushRegistration(opts: {
   enabled: boolean;
   apiFetch: AuthedApiFetch;
-  deviceToken?: Awaited<ReturnType<typeof Notifications.getDevicePushTokenAsync>>;
+  deviceToken?: DevicePushToken;
   tokenRead?: Readonly<PushTokenRead>;
   skipConfirmed?: boolean;
   onPermissionGranted?: () => Promise<void>;
@@ -663,7 +713,9 @@ export function syncPushRegistration(opts: {
       ) {
         return 'skipped';
       }
-      if (opts.enabled && (opts.skipConfirmed || opts.deviceToken)) {
+      const automatic = opts.enabled && !!(opts.skipConfirmed || opts.deviceToken);
+      let deviceToken = opts.deviceToken;
+      if (automatic) {
         if (opts.skipConfirmed && !await readPushEnabled()) return 'skipped';
         const desiredTaskBadgeVersion = opts.skipConfirmed
           ? await resolveDesiredTaskBadgeVersion(pushTaskBadgePreferenceOwner, owner.accountKey)
@@ -673,9 +725,10 @@ export function syncPushRegistration(opts: {
           && hasConfirmedPushRegistration(desiredTaskBadgeVersion)) {
           return 'registered';
         }
-        if (shouldDeferAutomaticPushRegistration()) {
-          return 'skipped';
-        }
+        const check = await checkAutomaticPushRegistration(
+          () => readQueuedDeviceToken(lifecycleGeneration, owner), deviceToken);
+        if (check.deferred) return 'skipped';
+        deviceToken = check.deviceToken;
       }
       const scope = capturePushStateScope(getActiveMobileSessionRealm());
       const registration: PushRegistrationStatus = { version: 1, at: Date.now(), realm: scope.legacyRealm, stage: 'starting' };
@@ -683,17 +736,16 @@ export function syncPushRegistration(opts: {
       let advanced = !fromTokenEvent;
       if (opts.enabled && !fromTokenEvent) await saveRegistrationStatus(registration, scope);
       try {
-        const result = await syncPushRegistrationInternal(opts, lifecycleGeneration, registration, scope, owner);
+        const result = await syncPushRegistrationInternal({ ...opts, automatic, deviceToken }, lifecycleGeneration, registration, scope, owner);
         advanced ||= registration.stage !== 'starting';
         registration.stage = result;
-        if (!opts.enabled) persistentConfigFailure = null;
+        if (!opts.enabled) refusedPushTokens = [];
         return result;
       } catch (error: unknown) {
         advanced ||= registration.stage !== 'starting';
         const status = httpErrorStatus(error);
         const code = extractAllowedPushFailureCode(error);
         const failureStage = registration.stage;
-        if (opts.enabled) rememberPersistentPushConfigFailure(error, lifecycleGeneration, owner);
         registration.stage = `failed:${failureStage}`;
         mobileDebugLog('warn', 'network', 'push registration', { stage: 'failed',
           ...(typeof status === 'number' ? { status } : {}),
@@ -760,7 +812,7 @@ export function unregisterPushTokenBestEffort(
   if (isPushSupported()) void clearNotificationBadge().catch(() => undefined);
   clearMobileAgentNetPush();
   eventRegistration = null;
-  persistentConfigFailure = null;
+  refusedPushTokens = [];
   activeTokenRead = undefined;
   if (Platform.OS === 'android') setAndroidPushAvailability('unknown');
   for (const listener of pushPreferenceListeners) listener(true);

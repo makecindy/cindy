@@ -234,6 +234,161 @@ describe("bundled OpenCLI recipes", () => {
     })));
   });
 
+  it('interprets endoflife boolean eol flags without inverting lts or support fields', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-15T00:00:00.000Z'));
+    const cycles = [
+      {
+        cycle: '4.0',
+        releaseDate: '2026-01-10',
+        latest: '4.0.2',
+        latestReleaseDate: '2026-06-01',
+        lts: true,
+        support: true,
+        eol: false,
+        extendedSupport: false,
+      },
+      {
+        cycle: '3.0',
+        releaseDate: '2025-01-10',
+        latest: '3.0.5',
+        latestReleaseDate: '2026-05-01',
+        lts: '2025-10-01',
+        support: '2026-10-01',
+        eol: '2027-04-30',
+        extendedSupport: true,
+      },
+      {
+        cycle: '2.5',
+        releaseDate: '2024-06-15',
+        latest: '2.5.1',
+        latestReleaseDate: '2025-12-01',
+        lts: false,
+        support: false,
+        eol: '2026-06-15',
+        extendedSupport: false,
+      },
+      {
+        cycle: '2.0',
+        releaseDate: '2023-01-10',
+        latest: '2.0.9',
+        latestReleaseDate: '2025-04-01',
+        lts: false,
+        support: false,
+        eol: '2025-04-30',
+        extendedSupport: '2028-04-30',
+      },
+      {
+        cycle: '1.0',
+        releaseDate: '2021-01-10',
+        latest: '1.0.4',
+        latestReleaseDate: '2022-01-10',
+        lts: false,
+        support: false,
+        eol: true,
+        extendedSupport: false,
+      },
+      {
+        cycle: '0.9',
+        releaseDate: '2020-01-10',
+        latest: '0.9.1',
+        latestReleaseDate: '2020-06-01',
+        lts: false,
+        support: false,
+        eol: null,
+        extendedSupport: false,
+      },
+    ];
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(cycles), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await executeAdapter('endoflife/product', { product: 'fixture-app' }, {} as IPage);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://endoflife.date/api/fixture-app.json');
+    expect(result).toEqual([
+      {
+        product: 'fixture-app',
+        cycle: '4.0',
+        releaseDate: '2026-01-10',
+        latest: '4.0.2',
+        latestReleaseDate: '2026-06-01',
+        lts: 'ongoing',
+        support: 'ongoing',
+        eol: null,
+        extendedSupport: null,
+        eolStatus: 'ongoing',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '3.0',
+        releaseDate: '2025-01-10',
+        latest: '3.0.5',
+        latestReleaseDate: '2026-05-01',
+        lts: '2025-10-01',
+        support: '2026-10-01',
+        eol: '2027-04-30',
+        extendedSupport: 'ongoing',
+        eolStatus: 'active',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '2.5',
+        releaseDate: '2024-06-15',
+        latest: '2.5.1',
+        latestReleaseDate: '2025-12-01',
+        lts: null,
+        support: null,
+        eol: '2026-06-15',
+        extendedSupport: null,
+        eolStatus: 'active',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '2.0',
+        releaseDate: '2023-01-10',
+        latest: '2.0.9',
+        latestReleaseDate: '2025-04-01',
+        lts: null,
+        support: null,
+        eol: '2025-04-30',
+        extendedSupport: '2028-04-30',
+        eolStatus: 'eol',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '1.0',
+        releaseDate: '2021-01-10',
+        latest: '1.0.4',
+        latestReleaseDate: '2022-01-10',
+        lts: null,
+        support: null,
+        eol: 'ended',
+        extendedSupport: null,
+        eolStatus: 'eol',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '0.9',
+        releaseDate: '2020-01-10',
+        latest: '0.9.1',
+        latestReleaseDate: '2020-06-01',
+        lts: null,
+        support: null,
+        eol: null,
+        extendedSupport: null,
+        eolStatus: null,
+        url: 'https://endoflife.date/fixture-app',
+      },
+    ]);
+  });
+
   function createFakeBilibiliPage(
     searchResults: Array<{ mid: number | string; uname: string }>,
     initialRelations: Record<string, number> = {},
@@ -2298,6 +2453,82 @@ describe("bundled OpenCLI recipes", () => {
       await client.close();
       await server.close();
     }
+  });
+
+  it.each([
+    {
+      market: 'hk',
+      key: '09988',
+      suggestUrl: 'https://suggest3.sinajs.cn/suggest/type=31&key=09988',
+      suggestBody: 'var suggestvalue="09988,31,09988,09988,Alibaba,,Alibaba,99,1,,,;";',
+      hqUrl: 'https://hq.sinajs.cn/list=hk09988',
+      hqBody: 'var hq_str_hk09988="BABA-W,Alibaba,82.300,81.200,82.400,81.550,82.000,0.800,0.985,82.00000,82.05000,1434001449,17493014,0.000,0.000,172.671,79.500,2026/12/29,13:16";',
+      expected: {
+        Symbol: '09988',
+        Name: 'Alibaba',
+        Price: '82.000',
+        Change: '0.800',
+        ChangePercent: '0.985%',
+        Open: '82.300',
+        High: '82.400',
+        Low: '81.550',
+        Volume: '17493014',
+        MarketCap: '',
+      },
+    },
+    {
+      market: 'us',
+      key: 'AAPL',
+      suggestUrl: 'https://suggest3.sinajs.cn/suggest/type=41&key=AAPL',
+      suggestBody: 'var suggestvalue="aapl,41,aapl,aapl,Apple,,Apple,99,1,,,;";',
+      hqUrl: 'https://hq.sinajs.cn/list=gb_aapl',
+      hqBody: 'var hq_str_gb_aapl="Apple,343.7600,-0.55,2026-12-29 13:35:13,-1.9100,346.9200,347.9900,342.7000,360.8300,242.3500,22997826,50106782,4995609353840,9.01,38.150000,0.00,0.00,0.00,0.00,14532259000,63,343.6400,-0.03,-0.12,Dec 29 12:35AM EST,Dec 28 04:00PM EST,345.6700,0,1,2026,7916218284.7369,345.7400,342.9600,10788277.4741,343.9750,343.7600,31401,1798522513";',
+      expected: {
+        Symbol: 'AAPL',
+        Name: 'Apple',
+        Price: '343.7600',
+        Change: '-1.9100',
+        ChangePercent: '-0.55%',
+        Open: '346.9200',
+        High: '347.9900',
+        Low: '342.7000',
+        Volume: '22997826',
+        MarketCap: '5.00T',
+      },
+    },
+    {
+      market: 'cn',
+      key: '600519',
+      suggestUrl: 'https://suggest3.sinajs.cn/suggest/type=11&key=600519',
+      suggestBody: 'var suggestvalue="600519,11,600519,sh600519,Moutai,,Moutai,99,1,,,;";',
+      hqUrl: 'https://hq.sinajs.cn/list=sh600519',
+      hqBody: 'var hq_str_sh600519="Moutai,1528.000,1528.000,1535.010,1538.000,1523.000,1535.010,1535.570,1602264,2453636203.000,100,1535.010,220,1535.000,900,1534.600,700,1534.140,100,1534.110,200,1535.570,200,1535.600,100,1535.610,100,1535.680,400,1535.700,2026-12-29,13:36:46,00,";',
+      expected: {
+        Symbol: 'SH600519',
+        Name: 'Moutai',
+        Price: '1535.010',
+        Change: '7.01',
+        ChangePercent: '0.46%',
+        Open: '1528.000',
+        High: '1538.000',
+        Low: '1523.000',
+        Volume: '1602264',
+        MarketCap: '',
+      },
+    },
+  ])('maps Sinafinance $market quote fields to the right columns', async ({ market, key, suggestUrl, suggestBody, hqUrl, hqBody, expected }) => {
+    const responses = new Map<string, string>([
+      [suggestUrl, suggestBody],
+      [hqUrl, hqBody],
+    ]);
+    const fetch = vi.fn(async (url: string | URL) => {
+      const body = responses.get(String(url));
+      if (!body) throw new Error(`Unexpected Sina quote URL: ${String(url)}`);
+      return new Response(Buffer.from(body, 'ascii'));
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    expect(await executeAdapter('sinafinance/stock', { key, market }, {} as IPage)).toEqual([expected]);
   });
 
   it("propagates explicit non-positional option sources to deepseek/ask model selection", async () => {

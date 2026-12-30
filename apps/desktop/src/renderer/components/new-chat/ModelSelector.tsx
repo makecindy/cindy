@@ -69,6 +69,7 @@ import { Tip, TooltipShortcutKbd } from '@/components/ui/tooltip';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { MorphPopover } from '@/components/ui/morph-popover';
 import { ComposerEffortTrigger, type ComposerEffortShortcut } from './ComposerEffortTrigger';
+import { codexEffortDescription, hasCodexSubagentEffortDistinction } from './EffortQuickMenu';
 import { Select } from '@/components/ui/select';
 import { currentFocusedRow } from '@/components/ui/dropdown-menu-highlight';
 import {
@@ -5798,6 +5799,11 @@ export function ModelSelector({
       recommended: triggerProviderModel?.defaultEffort ?? null,
       labelOf,
       compactLabelOf: (value: Effort) => modelCompactEffortLabel(lang, t, currentModel, value, effortMeta.get(value)),
+      ...(hasCodexSubagentEffortDistinction(currentAgentKind, shortcutEfforts)
+        ? {
+            descriptionOf: (value: Effort) => codexEffortDescription(t, currentAgentKind, shortcutEfforts, value),
+          }
+        : {}),
       onEffortChange: (level: Effort) => onEffortChange(level),
       speed: shortcutSpeedCapable && onFastModeChange
         ? {

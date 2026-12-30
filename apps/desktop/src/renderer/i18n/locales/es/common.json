@@ -412,6 +412,9 @@
       "moved": "Movida de {{from}} a {{to}}",
       "modelChanged": "{{from}} no está disponible aquí, así que continúa con {{to}}",
       "anotherComputer": "otra computadora"
+    },
+    "headerChip": {
+      "waiting": "Se moverá a {{name}}"
     }
   },
   "taskMigration": {
@@ -12442,6 +12445,9 @@
         "keepCurrent": "Mantener la visibilidad actual",
         "requireOne": "Elige al menos un departamento o miembro",
         "tooMany": "{{kind}}: máximo {{max}}, {{count}} seleccionados. Quita algunos primero.",
+        "payloadTooLarge": "La lista de visibilidad supera los 512 KiB. Elimina algunas entradas e inténtalo de nuevo.",
+        "previousPage": "Página anterior",
+        "nextPage": "Página siguiente",
         "notFound": "No encontrado",
         "ambiguous": "Varias personas tienen este nombre. Elige en el selector.",
         "unresolvedLabel": "Nombres sin coincidencia",
@@ -13340,6 +13346,9 @@
           "line": "Se desconecta una y otra vez",
           "title": "La conexión se corta una y otra vez",
           "body": "Revisa primero la red. Si sigue igual, reinicia Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "No se pudo verificar el registro en Agent-Net"
         },
         "relay-down": {
           "state": "Este equipo, solo directa",
@@ -21189,6 +21198,7 @@
       "contextOverflow": "Esta solicitud supera el límite de contexto del modelo. Crea una tarea con tu objetivo y los datos necesarios para continuar. Si el texto o los archivos adjuntos son grandes, envíalos por partes.",
       "piContextWindowEstimate": "Según la estimación local, incluir los resultados de las herramientas podría superar el límite de contexto del modelo. Por eso, esta solicitud no se envió al modelo. Compacta el contexto y vuelve a intentarlo o crea una tarea con menos contenido.",
       "piContextWindowBudget": "Tras acortar los resultados de las herramientas, la comprobación local estima que esta solicitud requiere {{estimatedInput, number}} tokens. Hay {{availableInput, number}} tokens disponibles para la entrada ({{contextWindow, number}} en total, con {{outputReserve, number}} reservados para la salida). La solicitud no se envió al modelo. Compacta el contexto y vuelve a intentarlo o crea una tarea con menos contenido.",
+      "piOllamaContextNearLimit": "Es posible que el contexto esté cerca del límite de ejecución del modelo y el modelo local devolvió un error de plantilla. Compacta el contexto y vuelve a intentarlo, reduce el tamaño de un resultado de herramienta o crea una tarea nueva con los datos necesarios para continuar.",
       "attachmentAccessDeniedTitle": "Cindy no puede leer el archivo adjunto original; el mensaje no se envió.",
       "attachmentSourceUnavailableNamed": "El archivo adjunto «{{name}}» ya no está disponible",
       "attachmentSourceUnavailable": "Hay un archivo adjunto que ya no está disponible",
@@ -24428,6 +24438,17 @@
     "max": "Máximo",
     "ultra": "Ultra",
     "persistent": "Persistente"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Respuestas rápidas con razonamiento ligero",
+      "medium": "Equilibrio entre velocidad y profundidad",
+      "high": "Razonamiento más profundo para tareas difíciles",
+      "xhigh": "Razonamiento extendido para problemas complejos",
+      "max": "Máximo razonamiento en un solo Agent; no lanza Subagents automáticamente",
+      "ultra": "Lanza Subagents en paralelo automáticamente para tareas complejas",
+      "persistent": "Trabajo autónomo prolongado; no lanza Subagents automáticamente"
+    }
   },
   "scheduler": {
     "piModelSelection": {
