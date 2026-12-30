@@ -4629,3 +4629,102 @@ test('a saved pick wins before the recovery liveness rollback', async () => {
   await f.advance(2000);
   assert.equal(f.current().attachments.filter((file) => file.filename === 'saved-before-liveness.txt').length, 1);
 });
+
+test('a rejected waiting-card render rolls back the unsaved pick', async () => {
+  let failWaiting = false;
+  const f = fixture({
+    richText: true,
+    sendCard: async (card) => {
+      if (failWaiting && card.type === 'mail-draft-update' &&
+          JSON.stringify(card.draft?.fields ?? []).includes('cid-throw-waiting')) {
+        failWaiting = false;
+        throw new Error('waiting card unavailable');
+      }
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  failWaiting = true;
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:image:' + key,
+    callId: 'card-call',
+    clickId: 'attach-throw-waiting',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'throw-waiting.png', bytes: 7, contentId: 'cid-throw-waiting' },
+  });
+  const first = f.receipts.find((item) => item.clickId === 'attach-throw-waiting');
+  assert.equal(first?.status, 'rejected');
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:image:' + key,
+    callId: 'card-call',
+    clickId: 'attach-throw-waiting-retry',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'throw-waiting.png', bytes: 7, contentId: 'cid-throw-waiting-retry' },
+  });
+  await f.advance(2000);
+  assert.equal(f.current().attachments.filter((file) => file.filename === 'throw-waiting.png').length, 1);
+  assert.equal(f.current().editor.bodyHtml.includes('src="cid:cid-throw-waiting"'), false);
+});
+
+test('an in-flight upload settles before an inactive pick is discarded', async () => {
+  const waitingHeld = Promise.withResolvers();
+  const releaseWaiting = Promise.withResolvers();
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const deleteRequested = Promise.withResolvers();
+  let key;
+  let heldWaiting = false;
+  let f;
+  f = fixture({
+    richText: true,
+    remove: async () => ({ ok: false, execution: 'not_executed', message: '删除未执行' }),
+    beforeLock: async (name, fn) => {
+      if (name === 'mail-compose:' + key && String(fn).includes('deleteStarted')) deleteRequested.resolve();
+    },
+    write: async (request) => {
+      if (request.attachments.some((file) => file.filename === 'inflight.png')) {
+        writeStarted.resolve();
+        await releaseWrite.promise;
+      }
+    },
+    sendCard: async (card) => {
+      if (!heldWaiting && card.type === 'mail-draft-update' &&
+          JSON.stringify(card.draft?.fields ?? []).includes('cid-inflight')) {
+        heldWaiting = true;
+        waitingHeld.resolve();
+        await releaseWaiting.promise;
+        return { ok: true };
+      }
+    },
+  });
+  await f.present();
+  key = f.cards.at(-1).draft.key;
+  const attaching = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:image:' + key,
+    callId: 'card-call',
+    clickId: 'attach-inflight',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'inflight.png', bytes: 7, contentId: 'cid-inflight' },
+  });
+  await waitingHeld.promise;
+  const getting = f.tool('get');
+  await writeStarted.promise;
+  const deleting = f.tool('delete', { sourceCallId: 'delete-inflight' });
+  await deleteRequested.promise;
+  releaseWaiting.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  releaseWrite.resolve();
+  await attaching;
+  await getting;
+  await deleting;
+  const receipt = f.receipts.find((item) => item.clickId === 'attach-inflight');
+  assert.equal(receipt?.status, 'accepted');
+  await f.advance(2000);
+  assert.equal(f.current().attachments.filter((file) => file.filename === 'inflight.png').length, 1);
+});

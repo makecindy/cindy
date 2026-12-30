@@ -1681,21 +1681,40 @@ var cindyMail = (function () {
           edit.error = recordFailure('pending');
           return edit.error;
         };
-        const waitingShown = await showMailDraft(
-          { callId: record.callId },
-          selected,
-          edit.readBack,
-          copy.waiting,
-          key,
-          edit.fields,
-          true,
-          false,
-          undefined,
-          () => liveForAttachment() && !edit.error && edit.revision === attachmentRevision,
-        );
+        const settleComposeWrites = async () => {
+          await navigator.locks.request("mail-compose:" + key, async () => {}).catch(() => {});
+        };
+        let waitingShown = false;
+        try {
+          waitingShown = await showMailDraft(
+            { callId: record.callId },
+            selected,
+            edit.readBack,
+            copy.waiting,
+            key,
+            edit.fields,
+            true,
+            false,
+            undefined,
+            () => liveForAttachment() && !edit.error && edit.revision === attachmentRevision,
+          );
+        } catch {
+          await settleComposeWrites();
+          if (edit.savedAttachments?.has(message.mailAttachment))
+            return { ok: true, accepted: true };
+          if (liveForAttachment()) {
+            discardUnsavedAttachment();
+            if (!edit.syncing && edit.savedRevision !== edit.revision && !edit.error)
+              scheduleMailSave(key, record.callId, copy.failed);
+          }
+          return { ok: false, execution: 'not_executed', message: copy.failed };
+        }
         if (edit.savedAttachments?.has(message.mailAttachment))
           return { ok: true, accepted: true };
         if (!liveForAttachment()) {
+          await settleComposeWrites();
+          if (edit.savedAttachments?.has(message.mailAttachment))
+            return { ok: true, accepted: true };
           discardUnsavedAttachment();
           return { ok: false, execution: 'not_executed', message: copy.failed };
         }
