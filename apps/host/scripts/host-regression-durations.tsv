@@ -114,7 +114,7 @@ src/agent/m7/providerFetchSources.test.ts	6064	7079	8481
 src/agent/m7/providerShareOwner.test.ts	2240	2464	2965
 src/agent/m7/taskRecoveryOwner.test.ts	4696	5492	6748
 src/agent/m8/accountLifecycleFlows.test.ts	990	1168	1807
-src/agent/m8/botLifecycleResources.test.ts	5474	5221	7502
+src/agent/m8/botLifecycleResources.test.ts	12000	11400	23600
 src/agent/m8/botMemoryAndState.test.ts	13133	15085	17778
 src/agent/m8/chatInviteReceipts.test.ts	686	811	1151
 src/agent/m8/chatRoomOwner.test.ts	1254	1537	1639
@@ -413,7 +413,7 @@ src/agent/wave4/providerShareWatchCore.test.ts	475	828	702
 src/agent/wave4/providerShareWriteAuthorityCore.test.ts	982	1192	1388
 src/agent/wave4/providerShareWriterCore.test.ts	1245	1804	1773
 src/agent/wave4/recordEffects.test.ts	6534	7551	9245
-src/agent/wave4/recordFinalization.test.ts	10398	11037	16431
+src/agent/wave4/recordFinalization.test.ts	14100	15000	16431
 src/agent/wave4/recordRecycle.test.ts	10779	11778	37935
 src/agent/wave4/restoreWorkspace.test.ts	15413	24569	72972
 src/agent/wave4/restoredNoticeOwner.test.ts	4829	5830	7219
@@ -709,8 +709,8 @@ src/assembly/wave4-bot-group-get-history.test.ts	31694	32056	35391
 src/assembly/wave4-bot-group-get-route.test.ts	36971	40068	45123
 src/assembly/wave4-bot-group-get.test.ts	7932	7833	14782
 src/assembly/wave4-bot-group-topic-lock.test.ts	3584	4460	5713
-src/assembly/wave4-bot-lifecycle.test.ts	11518	13122	16630
-src/assembly/wave4-bot-official-assignments.test.ts	5242	6365	7397
+src/assembly/wave4-bot-lifecycle.test.ts	21400	24400	21000
+src/assembly/wave4-bot-official-assignments.test.ts	7800	9500	13500
 src/assembly/wave4-bot-profiles.test.ts	12718	15149	20033
 src/assembly/wave4-bot-records.test.ts	14961	17437	20767
 src/assembly/wave4-chat-attachments-clear.test.ts	12642	15186	17776
