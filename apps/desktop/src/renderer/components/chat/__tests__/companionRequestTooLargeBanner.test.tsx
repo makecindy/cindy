@@ -26,6 +26,12 @@ async function makeI18n(lng: 'zh-CN' | 'en' = 'zh-CN') {
 
 describe('companion 413 request_too_large ErrorBanner recovery action', () => {
   it.each([
+    'Upstream rejected this request as too large.',
+    'Request body too large',
+    'Payload Too Large',
+    'Failed to buffer the request body: length limit exceeded',
+    'request body too large: >73166403 bytes exceeds proxy limit of 33554432 bytes',
+    'request body too large: 73170662 bytes exceeds proxy limit of 33554432 bytes',
     '413 {"error":{"type":"request_too_large","message":"request body exceeds limit"}}',
     '413 {"error":{"type":"proxy_error","reason":"request_body_too_large","message":"request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes"}}',
     '413 {"error":{"type":"proxy_error","reason":"recovered_body_too_large","message":"request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes"}}',

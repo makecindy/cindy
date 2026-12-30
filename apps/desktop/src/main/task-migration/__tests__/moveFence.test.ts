@@ -4,11 +4,11 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { MigrationRecord } from '../journal';
 
-const state = vi.hoisted(() => ({ root: '', owner: 'owner' as string | null }));
+const state = vi.hoisted(() => ({ root: '', owner: 'owner' as string | null, generation: 1 }));
 vi.mock('../../ownerContext', () => ({
   ownerScopedPath: (...parts: string[]) => path.join(state.root, ...parts),
   activeDataOwnerId: () => state.owner,
-  ownerGeneration: () => 1,
+  ownerGeneration: () => state.generation,
 }));
 import {
   assertTaskAcceptsInput,
@@ -38,8 +38,8 @@ const record = (patch: Partial<Outgoing> = {}): Outgoing =>
 function writeRecord(sessionId: string, contents: string) {
   const dir = path.join(state.root, 'task-copies', 'records');
   fs.mkdirSync(dir, { recursive: true });
+  const stamp = new Date(Math.max(Date.now(), fs.statSync(dir).mtimeMs) + 1_000);
   fs.writeFileSync(path.join(dir, `${sessionId}.json`), contents);
-  const stamp = new Date(fs.statSync(dir).mtimeMs + 1_000);
   fs.utimesSync(dir, stamp, stamp);
 }
 
@@ -50,9 +50,11 @@ function save(value: Outgoing) {
 beforeEach(() => {
   state.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-move-fence-'));
   state.owner = 'owner';
+  state.generation = 1;
   resetTaskMoveFenceForTest();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   fs.rmSync(state.root, { recursive: true, force: true });
 });
 
@@ -126,4 +128,73 @@ it('fences nothing without an account or with an unreadable record', () => {
   state.owner = 'owner';
   writeRecord('lead', '{not json');
   expect(() => assertTaskAcceptsInput('lead')).not.toThrow();
+});
+
+function failReads(sessionId: string, ...codes: string[]) {
+  const read = fs.readFileSync.bind(fs);
+  const target = path.join(state.root, 'task-copies', 'records', `${sessionId}.json`);
+  return vi.spyOn(fs, 'readFileSync').mockImplementation(((file, options) => {
+    const code = String(file) === target ? codes.shift() : undefined;
+    if (code) throw Object.assign(new Error(code), { code });
+    return read(file, options);
+  }) as typeof fs.readFileSync);
+}
+
+it.each(['EIO', 'EMFILE', 'EBUSY'])('retries an incomplete index without disk changes after %s', code => {
+  save(record({ stage: 'complete', workers: [
+    { sessionId: 'w1', targetSessionId: 'target1', workingDir: '/w1' },
+    { sessionId: 'w2', targetSessionId: 'target2', workingDir: '/w2' },
+  ] }));
+  save(record({ sessionId: 'other', stage: 'transferring' }));
+  const dir = path.join(state.root, 'task-copies', 'records');
+  const stamp = fs.statSync(dir).mtimeMs;
+  failReads('lead', code);
+  expect(readTaskMoveState('other')?.state).toBe('moving');
+  for (const [id, target] of [['lead', 'moved-lead'], ['w1', 'target1'], ['w2', 'target2']]) {
+    expect(readTaskMoveState(id)).toMatchObject({ state: 'moved', sessionId: target });
+    expect(() => assertTaskAcceptsInput(id)).toThrow(/TASK_MOVED/);
+  }
+  expect(fs.statSync(dir).mtimeMs).toBe(stamp);
+});
+
+it('retries a failed index rebuild and clears a cancelled move', () => {
+  save(record({ stage: 'transferring' }));
+  expect(readTaskMoveState('lead')?.state).toBe('moving');
+  save(record({ sessionId: 'other', stage: 'complete' }));
+  failReads('lead', 'EIO');
+  expect(readTaskMoveState('lead')).toBeNull();
+  expect(readTaskMoveState('lead')?.state).toBe('moving');
+  save(record({ stage: 'cancelled' }));
+  expect(readTaskMoveState('lead')).toBeNull();
+});
+
+it('keeps readable records during a read fault and scopes the rebuilt index', () => {
+  save(record({ stage: 'complete' }));
+  save(record({ sessionId: 'other', stage: 'transferring' }));
+  save(record({ sessionId: 'gone', stage: 'complete' }));
+  writeRecord('broken', '{not json');
+  const dir = path.join(state.root, 'task-copies', 'records');
+  const gone = path.join(dir, 'gone.json');
+  const list = fs.readdirSync.bind(fs);
+  vi.spyOn(fs, 'readdirSync').mockImplementationOnce(((file: fs.PathLike) => {
+    const names = list(file);
+    fs.unlinkSync(gone);
+    return names;
+  }) as typeof fs.readdirSync);
+  const reads = failReads('lead', 'EACCES', 'EACCES', 'EACCES', 'EACCES');
+  expect(readTaskMoveState('other')?.state).toBe('moving');
+  expect(readTaskMoveState('broken')).toBeNull();
+  expect(readTaskMoveState('gone')).toBeNull();
+  expect(() => assertTaskAcceptsInput('lead')).not.toThrow();
+  reads.mockRestore();
+  expect(readTaskMoveState('lead')?.state).toBe('moved');
+  const lead = path.join(dir, 'lead.json');
+  fs.writeFileSync(lead, JSON.stringify(record({ stage: 'cancelled' })));
+  state.generation++;
+  expect(readTaskMoveState('lead')).toBeNull();
+  fs.writeFileSync(lead, JSON.stringify(record({ stage: 'complete' })));
+  state.owner = 'different-owner';
+  expect(readTaskMoveState('lead')?.state).toBe('moved');
+  state.owner = null;
+  expect(readTaskMoveState('lead')).toBeNull();
 });

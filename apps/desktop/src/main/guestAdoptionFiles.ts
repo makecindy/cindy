@@ -92,11 +92,14 @@ class CopyJournal {
   private constructor(
     private readonly handle: fs.promises.FileHandle,
     private readonly stagingDir: string,
+    private readonly assertWritable?: () => void,
   ) {}
 
-  static async open(userDataDir: string, ownerId: string): Promise<CopyJournal> {
+  static async open(userDataDir: string, ownerId: string, assertWritable?: () => void): Promise<CopyJournal> {
+    assertWritable?.();
     const stagingDir = copyStagingDir(userDataDir, ownerId);
     await fs.promises.mkdir(stagingDir, { recursive: true });
+    assertWritable?.();
     const handle = await fs.promises.open(copyJournalPath(userDataDir, ownerId), 'a+');
     try {
       await sealUnfinishedRecord(handle);
@@ -104,14 +107,19 @@ class CopyJournal {
       await handle.close();
       throw error;
     }
-    return new CopyJournal(handle, stagingDir);
+    return new CopyJournal(handle, stagingDir, assertWritable);
   }
 
   nextStage(): string {
     return path.join(this.stagingDir, randomUUID());
   }
 
+  checkWritable(): void {
+    this.assertWritable?.();
+  }
+
   async record(entry: CopyJournalEntry): Promise<void> {
+    this.assertWritable?.();
     await this.handle.appendFile(`${JSON.stringify(entry)}\n`);
     await this.handle.datasync();
   }
@@ -149,7 +157,9 @@ async function removeIfStill(file: string, created: fs.BigIntStats): Promise<voi
 }
 
 async function copyExclusively(stage: string, target: string, journal: CopyJournal): Promise<void> {
+  journal.checkWritable();
   await journal.record({ copy: target, stage, mode: 'creating' });
+  journal.checkWritable();
   let handle: fs.promises.FileHandle;
   try {
     handle = await fs.promises.open(target, 'wx');
@@ -162,17 +172,26 @@ async function copyExclusively(stage: string, target: string, journal: CopyJourn
     unrecorded = await handle.stat({ bigint: true });
     await journal.record({ copy: target, stage, mode: 'copy' });
     unrecorded = null;
+    journal.checkWritable();
     await handle.writeFile(await fs.promises.readFile(stage));
     await handle.datasync();
   } finally {
     await handle.close();
-    if (unrecorded) await removeIfStill(target, unrecorded).catch(() => undefined);
+    if (unrecorded) {
+      try {
+        journal.checkWritable();
+        await removeIfStill(target, unrecorded);
+      } catch {
+      }
+    }
   }
 }
 
 async function copyFileIfAbsent(source: string, target: string, journal: CopyJournal): Promise<void> {
+  journal.checkWritable();
   if (!(await pathExists(source)) || (await pathExists(target))) return;
   const stage = journal.nextStage();
+  journal.checkWritable();
   try {
     await fs.promises.copyFile(source, stage, fs.constants.COPYFILE_EXCL);
   } catch (error) {
@@ -180,8 +199,10 @@ async function copyFileIfAbsent(source: string, target: string, journal: CopyJou
     throw error;
   }
   await flushFile(stage);
+  journal.checkWritable();
   await fs.promises.mkdir(path.dirname(target), { recursive: true });
   await journal.record({ copy: target, stage });
+  journal.checkWritable();
   try {
     await fs.promises.link(stage, target);
   } catch (error) {
@@ -215,11 +236,13 @@ export async function copyGuestOwnerFiles(
   fromOwnerId: string,
   toOwnerId: string,
   selection: GuestAdoptionFileSelection,
+  assertWritable?: () => void,
 ): Promise<void> {
+  assertWritable?.();
   const from = (...parts: string[]) => ownerScopedPath(userDataDir, fromOwnerId, ...parts);
   const to = (...parts: string[]) => ownerScopedPath(userDataDir, toOwnerId, ...parts);
-  await discardGuestOwnerFileCopies(userDataDir, toOwnerId);
-  const journal = await CopyJournal.open(userDataDir, toOwnerId);
+  await discardGuestOwnerFileCopies(userDataDir, toOwnerId, assertWritable);
+  const journal = await CopyJournal.open(userDataDir, toOwnerId, assertWritable);
   try {
     const files: string[] = [...GUEST_ADOPTION_SETTINGS_FILES];
     if (selection.projects) files.push(...GUEST_ADOPTION_PROJECT_FILES);
@@ -322,18 +345,40 @@ async function readJournal(file: string): Promise<string> {
   }
 }
 
-export async function discardGuestOwnerFileCopies(userDataDir: string, ownerId: string): Promise<void> {
+export async function discardGuestOwnerFileCopies(
+  userDataDir: string,
+  ownerId: string,
+  assertWritable?: () => void,
+): Promise<void> {
   const journal = copyJournalPath(userDataDir, ownerId);
   const stagingDir = path.resolve(copyStagingDir(userDataDir, ownerId));
   const ownerRoot = path.resolve(ownerScopedPath(userDataDir, ownerId));
-  for (const entry of journalEntries(await readJournal(journal), ownerRoot, stagingDir)) {
-    if (await isOwnCopy(entry)) await removeIfPresent(entry.copy);
+  const entries = journalEntries(await readJournal(journal), ownerRoot, stagingDir);
+  if (entries.length === 0 && !(await pathExists(stagingDir)) && !(await pathExists(journal))) return;
+  assertWritable?.();
+  for (const entry of entries) {
+    assertWritable?.();
+    if (await isOwnCopy(entry)) {
+      assertWritable?.();
+      await removeIfPresent(entry.copy);
+    }
   }
+  assertWritable?.();
   await fs.promises.rm(stagingDir, { recursive: true, force: true });
+  assertWritable?.();
   await removeIfPresent(journal);
 }
 
-export async function forgetGuestOwnerFileCopies(userDataDir: string, ownerId: string): Promise<void> {
-  await fs.promises.rm(copyStagingDir(userDataDir, ownerId), { recursive: true, force: true });
-  await removeIfPresent(copyJournalPath(userDataDir, ownerId));
+export async function forgetGuestOwnerFileCopies(
+  userDataDir: string,
+  ownerId: string,
+  assertWritable?: () => void,
+): Promise<void> {
+  const stagingDir = copyStagingDir(userDataDir, ownerId);
+  const journal = copyJournalPath(userDataDir, ownerId);
+  if (!(await pathExists(stagingDir)) && !(await pathExists(journal))) return;
+  assertWritable?.();
+  await fs.promises.rm(stagingDir, { recursive: true, force: true });
+  assertWritable?.();
+  await removeIfPresent(journal);
 }

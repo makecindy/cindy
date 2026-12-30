@@ -1086,7 +1086,14 @@ it('keeps an open chat through a transient unreachable read error and returns it
     { id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'home' }] };
   const { rerender } = render(<RemoteBotSessionView />);
   await screen.findByText('remote-conversation');
-  h.invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] timed out'));
+  const invoke = h.invoke.getMockImplementation()!;
+  h.invoke.mockImplementation(async (device, channel, args) => {
+    if (device === 'home' && channel === 'maker:remote-resources:get') {
+      h.invoke.mockImplementation(invoke);
+      throw new Error('[DEVICE_LINK_TIMEOUT] timed out');
+    }
+    return invoke(device, channel, args);
+  });
   vi.useFakeTimers();
   try {
     h.rosterSessionId = 'new-canonical';

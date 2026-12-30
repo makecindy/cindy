@@ -22,7 +22,7 @@ import {
 import type { RemoteControlAccessScope } from '../../../desktop/src/main/device-link/remoteControlAccessCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
-import { PROVIDER_SHARE_INSIGHTS_CHANNEL } from '../../../desktop/src/shared/providerShareInsights.js';
+import { parseProviderShareInsightsRequest, PROVIDER_SHARE_INSIGHTS_CHANNEL } from '../../../desktop/src/shared/providerShareInsights.js';
 import type { GuardedDeviceRead } from './guarded-read.js';
 
 export const RECEIVED_CATALOG_SHARE_CHANNEL = 'maker:provider:list';
@@ -247,12 +247,9 @@ export function isValidReceivedCatalogReply(result: InvokeResultPayload): boolea
 }
 
 function parseReceivedInsightsReadArgs(args: unknown): unknown[] {
-  const request = Array.isArray(args) && args.length === 1 ? args[0] as { version?: unknown; includeUsage?: unknown } | null : null;
-  if (!request || typeof request !== 'object' || Object.keys(request).length !== 2
-    || request.version !== 1 || typeof request.includeUsage !== 'boolean') {
-    throwIpcError('INVALID_PARAMS', 'Invalid received share insights query');
-  }
-  return [{ version: 1, includeUsage: request.includeUsage }];
+  const request = Array.isArray(args) && args.length === 1 ? parseProviderShareInsightsRequest(args[0]) : null;
+  if (!request) throwIpcError('INVALID_PARAMS', 'Invalid received share insights query');
+  return [request];
 }
 
 export type ReceivedShareReadKind = 'catalog' | 'insights';

@@ -142,6 +142,52 @@ async function makeTempDir(): Promise<string> {
   return dir;
 }
 
+function createToolServer() {
+  let closed = false;
+  return {
+    close: vi.fn(() => { closed = true; }),
+    listTools: () => closed ? [] : ['ping'],
+    callTool(name: string) {
+      if (closed || name !== 'ping') throw new Error('tool unavailable');
+      return 'pong';
+    },
+  };
+}
+
+async function startMcpSession(fingerprinted = true, writableDirs: string[] = []) {
+  process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+  process.env.XDT_CC_SSE_IDLE_TIMEOUT_MS = '0';
+  const create = vi.fn(() => ({ type: 'sdk', name: 'custom', instance: createToolServer() }));
+  const queries: Array<{
+    server: ReturnType<typeof createToolServer>;
+    setMcpServers: ReturnType<typeof vi.fn>;
+  }> = [];
+  sdkMock.query.mockImplementation(({ options }) => {
+    const server: ReturnType<typeof createToolServer> = options.mcpServers.custom.instance;
+    const query = createFakeQuery();
+    const close = query.close;
+    query.close = vi.fn(() => {
+      server.close();
+      close();
+    });
+    const mounted = { ...query, server, setMcpServers: vi.fn() };
+    queries.push(mounted);
+    return mounted;
+  });
+  const provider = {
+    name: 'custom',
+    getConfigFingerprint: fingerprinted ? () => 'stable' : undefined,
+    toClaudeSdkConfig: create,
+  };
+  const handle = await new ClaudeCodeAgent({ ...createDeps(), mcpProviders: [provider] }).startSession({
+    sessionId: 'session-mcp-directories',
+    model: 'claude-opus-4-6',
+    workingDir: await makeTempDir(),
+    writableDirs,
+  });
+  return { handle, queries, create, provider };
+}
+
 afterEach(async () => {
   sdkMock.forkSession.mockReset();
   sdkMock.query.mockReset();
@@ -153,6 +199,72 @@ afterEach(async () => {
 });
 
 describe('Claude extraDirs mid-session rebuild', () => {
+  it.each(['setExtraDirs', 'setWritableDirs'] as const)('keeps tools callable across a %s rebuild', async setter => {
+    const dir = await makeTempDir();
+    const adding = setter === 'setExtraDirs';
+    const { handle, queries, create } = await startMcpSession(adding, adding ? [] : [dir]);
+    try {
+      await handle[setter]?.(adding ? [] : [dir]);
+      await handle.send({ type: 'user', content: 'before' });
+      expect(queries).toHaveLength(1);
+      const first = queries[0].server;
+      expect(first.listTools()).toEqual(['ping']);
+      expect(first.callTool('ping')).toBe('pong');
+      await handle[setter]?.(adding ? [dir] : []);
+      await handle.send({ type: 'user', content: 'after' });
+      expect(queries).toHaveLength(2);
+      expect(first.listTools()).toEqual([]);
+      const second = queries[1].server;
+      expect(second.listTools()).toEqual(['ping']);
+      expect(second.callTool('ping')).toBe('pong');
+      await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
+      expect(queries[1].setMcpServers).not.toHaveBeenCalled();
+      expect(create).toHaveBeenCalledTimes(2);
+    } finally {
+      await handle.close();
+    }
+    expect(queries[1].server.listTools()).toEqual([]);
+  });
+
+  it('releases an unstarted SDK server and creates a fresh one on rebuild retry', async () => {
+    const { handle, queries, create } = await startMcpSession();
+    try {
+      await handle.setExtraDirs?.([await makeTempDir()]);
+      sdkMock.query.mockImplementationOnce(() => { throw new Error('query start failed'); });
+      await expect(handle.send({ type: 'user', content: 'fail' })).rejects.toThrow('query start failed');
+      expect(create).toHaveBeenCalledTimes(2);
+      expect(create.mock.results[1].value.instance.close).toHaveBeenCalledOnce();
+      await handle.send({ type: 'user', content: 'retry' });
+      expect(queries[1].server.callTool('ping')).toBe('pong');
+      expect(create).toHaveBeenCalledTimes(3);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('discards a late hot-mount result without retiring the rebuilt server', async () => {
+    const { handle, queries, create, provider } = await startMcpSession();
+    const pending = Promise.withResolvers<void>();
+    try {
+      provider.getConfigFingerprint = () => 'updated';
+      queries[0].setMcpServers.mockReturnValueOnce(pending.promise);
+      const sync = handle.syncMcpServers!();
+      expect(queries[0].setMcpServers).toHaveBeenCalledOnce();
+      const candidate = create.mock.results[1].value.instance;
+      await handle.setExtraDirs?.([await makeTempDir()]);
+      await handle.send({ type: 'user', content: 'rebuild' });
+      pending.resolve();
+      await expect(sync).resolves.toEqual({ status: 'unchanged' });
+      expect(candidate.close).toHaveBeenCalledOnce();
+      expect(queries[1].server.callTool('ping')).toBe('pong');
+      await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
+      expect(create).toHaveBeenCalledTimes(3);
+    } finally {
+      pending.resolve();
+      await handle.close();
+    }
+  });
+
   it.each((['setExtraDirs', 'setWritableDirs'] as const).flatMap((setter) =>
     (['virtual', 'mixed', 'missing-root'] as const).map((scope) => ({ setter, scope })),
   ))('hosted $setter rebuild only exposes virtual directories: $scope', async ({ setter, scope }) => {

@@ -49,6 +49,12 @@ export function managementText(locale, key, values = {}) {
   const template = lookup(managementMessages[directoryLanguage(locale)]) ?? lookup(managementMessages.en);
   return typeof template === 'string' ? template.replace(/\{\{(\w+)\}\}/g, (match, name) => String(values[name] ?? match)) : '';
 }
+export function deviceLocalizer(locale) {
+  return {
+    translate: (key, fallback, values) => managementText(locale, key.replace('devices.presentation.deviceList.', ''), values) || fallback,
+    formatDate: date => date.toLocaleDateString(locale),
+  };
+}
 export function taskErrorTitle(locale, reason, rawError = '', waitingForComputer = false) {
   const remoteRunKey = remoteRunInterruptionKey(reason, rawError, waitingForComputer ? { reason: 'remote-device' } : null);
   if (remoteRunKey) return managementText(locale, 'taskDetail.' + remoteRunKey);
@@ -129,10 +135,7 @@ class ManagementView {
     const roster = await this.readDirectory();
     const now = Date.now(), locale = this.app.locale || 'zh-CN';
     const label = (key, values) => managementText(locale, key, values);
-    const localizer = {
-      translate: (key, fallback, values) => label(key.replace('devices.presentation.deviceList.', ''), values) || fallback,
-      formatDate: date => date.toLocaleDateString(locale),
-    };
+    const localizer = deviceLocalizer(locale);
     const revoked = this.app.directoryRead || new Set();
     const computers = toDeviceListItems(roster, now, revoked, localizer);
     const sections = buildDeviceManagementSections(computers);

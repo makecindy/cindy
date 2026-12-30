@@ -159,6 +159,17 @@ const TAB_META: Record<
 
 const PI_DEFAULT_WIRE: ProviderWireProtocol = 'openai-chat';
 
+function providerUrlErrorKey(authMode: CustomProviderAuthMode, baseUrl: string, modelsUrl?: string) {
+  if (areProviderRequestUrlsAllowed(authMode, baseUrl, modelsUrl)) return null;
+  for (const value of modelsUrl?.trim() ? [baseUrl, modelsUrl] : [baseUrl]) {
+    const url = URL.parse(value);
+    if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      return 'settings.providers.custom.errors.baseUrlInvalid';
+    }
+  }
+  return 'settings.providers.custom.errors.noAuthLoopbackOnly';
+}
+
 function defaultWireFor(agent: DialogAgentKind): ProviderWireProtocol {
   if (agent === 'claude-code') return 'anthropic-messages';
   if (agent === 'pi') return PI_DEFAULT_WIRE;
@@ -1168,7 +1179,10 @@ export function ProviderConnectionDialog({
             ...prev[agent].models.filter(m => m.id.trim()).map(model => {
               const fresh = catalog.models!.find(m => m.id === model.id);
               return fresh ? { ...model,
-                discoveredMetadata: fresh.discoveredMetadata ?? { contextWindow: fresh.contextWindow },
+                discoveredMetadata: fresh.nativeApiInferred
+                  ? mergeDiscoveredModelMetadata({ nativeApi: model.discoveredMetadata?.nativeApi },
+                    fresh.discoveredMetadata ?? {}, { openRouterCatalog: false, nativeApiInferred: true })
+                  : fresh.discoveredMetadata ?? { contextWindow: fresh.contextWindow },
                 discoveredCost: fresh.discoveredCost,
                 discoveredSource: fresh.discoveredSource,
                 discoverySnapshotId: fresh.discoverySnapshotId,
@@ -1549,8 +1563,9 @@ export function ProviderConnectionDialog({
       return;
     }
     const { baseUrl, wireProtocol: probeWireProtocol, requestPath: probeRequestPath } = probeRoute;
-    if (!areProviderRequestUrlsAllowed(authMode, baseUrl)) {
-      toast.error(t('settings.providers.custom.errors.baseUrlInvalid'));
+    const urlError = providerUrlErrorKey(authMode, baseUrl);
+    if (urlError) {
+      toast.error(t(urlError));
       return;
     }
     const headers: Record<string, string> = {};
@@ -1699,9 +1714,12 @@ export function ProviderConnectionDialog({
       toast.error(t('settings.providers.custom.fetch.needBaseUrl'));
       return;
     }
-    if (!matchesEndpointTemplate(agent, rf) || !areProviderRequestUrlsAllowed(authMode, baseUrl, rf.modelsUrl)) {
+    const urlError = matchesEndpointTemplate(agent, rf)
+      ? providerUrlErrorKey(authMode, baseUrl, rf.modelsUrl)
+      : 'settings.providers.custom.errors.baseUrlInvalid';
+    if (urlError) {
       showFetchError();
-      toast.error(t('settings.providers.custom.errors.baseUrlInvalid'));
+      toast.error(t(urlError));
       return;
     }
     const headers: Record<string, string> = {};
@@ -1796,7 +1814,8 @@ export function ProviderConnectionDialog({
               name: cur?.name || m.name,
               discoveredMetadata: mergeDiscoveredModelMetadata(cur?.discoveredMetadata,
                 m.discoveredMetadata ?? { contextWindow: m.contextWindow },
-                { openRouterCatalog: sameCatalog, openRouterTextOnly: openRouterCatalog ? m.openRouterTextOnly : undefined }),
+                { openRouterCatalog: sameCatalog, openRouterTextOnly: openRouterCatalog ? m.openRouterTextOnly : undefined,
+                  nativeApiInferred: m.nativeApiInferred }),
               discoveredCost: m.discoveredCost,
               discoveredSource: m.discoveredSource,
               discoverySnapshotId: m.discoverySnapshotId,
@@ -2002,9 +2021,10 @@ export function ProviderConnectionDialog({
         reportFieldError(`${a}:baseUrl`, t('settings.providers.custom.errors.baseUrlInvalid'));
         return;
       }
-      if (!areProviderRequestUrlsAllowed(authMode, rf.baseUrl, rf.modelsUrl)) {
+      const urlError = providerUrlErrorKey(authMode, rf.baseUrl, rf.modelsUrl);
+      if (urlError) {
         setActiveTab(a);
-        reportFieldError(`${a}:baseUrl`, t('settings.providers.custom.errors.baseUrlInvalid'));
+        reportFieldError(`${a}:baseUrl`, t(urlError));
         return;
       }
       if (!matchesEndpointTemplate(a, rf)) {

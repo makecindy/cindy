@@ -36,6 +36,8 @@ vi.mock('react-native', async () => {
     constructor(public value: number) {}
     interpolate() { return 0; }
     setValue(value: number) { this.value = value; }
+    addListener() { return ''; }
+    removeListener() {}
     stopAnimation() {}
   }
   const idle = () => ({ start() {}, stop() {} });
@@ -79,6 +81,7 @@ vi.mock('react-native', async () => {
   };
 });
 const sim = vi.hoisted(() => ({
+  holdListSize: () => {},
   viewport: 640,
   width: 320,
   offset: 0,
@@ -227,7 +230,9 @@ function simRelease() {
   sim.queued = null;
   run?.();
 }
+const holdSimListSize = () => sim.holdListSize();
 vi.mock("@legendapp/list/react-native", () => ({
+  useSyncLayout: () => holdSimListSize,
   LegendList: ({ data, renderItem, ref, ...props }: any) => {
     const previous = useRef<{ keys: string[]; positions: number[]; top: number } | null>(null);
     const reported = useRef<number | null>(null);
@@ -307,8 +312,8 @@ vi.mock("@legendapp/list/react-native", () => ({
       if (sim.sizeLag) sim.reports.push({ due: sim.frames + sim.sizeLag, deliver });
       else deliver();
     }, [layout.contentLength]);
-    return data.map((item: any, index: number) =>
-      createElement("section", { key: item.key, "data-row": item.key }, renderItem({ item, index })));
+    return [createElement("header", { key: "list-header" }, props.ListHeaderComponent), ...data.map((item: any, index: number) =>
+      createElement("section", { key: item.key, "data-row": item.key }, renderItem({ item, index })))];
   },
   useRecyclingState: (initial: any) => useState(initial),
   useViewabilityAmount: () => {},
@@ -366,13 +371,19 @@ for (const [module, name] of [
 ] as const) vi.doMock(module, () => ({ [name]: () => null }));
 
 const { MessageRenderer } = await import("@/session/MessageRenderer");
+const { SessionMessageHistory } = await import("@/session/SessionMessageHistory");
 import { spacing } from "@/theme/tokens";
 import { ProcessDisclosureViewport } from "@/session/useProcessDisclosureViewport";
 import { MessageListRevealContext } from "@/session/messageListReveal";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
 import { messageReadingPosition, clearMessageReadingPositions } from "@/session/messageReadingPosition";
-import { MessageHistoryActive, MessageHistoryPositioning } from "@/session/messageHistoryActivity";
+import { MessageHistoryActive, MessageHistoryPositioning, MessageHistoryVisible } from "@/session/messageHistoryActivity";
 import { companionEntryUsesReadMark, COMPANION_UNREAD_BACKFILL_PAGES, useCompanionEntry } from "@/session/companionEntryPosition";
+import { companionProcessItems } from "@/session/companionConversationPresentation";
+import { useCompanionSilentTurns } from "@/session/useCompanionSilentTurns";
+import { projectCompanionSilentTurns } from "@/session/companionSilentTurns";
+import { createSilentTurnGate } from "@cindy/maker-shared/silent-turn-fold";
+import { __test_internals as expandedBlocks } from "@/session/expandedBlockMemory";
 import type { RemoteMessage } from "@/session/types";
 
 const BASE = Date.parse('2026-03-02T08:00:00Z');
@@ -1097,6 +1108,164 @@ describe('late information while opening a companion chat', () => {
     expect(r.top('m32')).toBe(TOP_BAR + 64);
     expect(r.view().atLatest).toBe(false);
     r.unmount();
+  });
+});
+
+describe('silent collaboration turns in a companion chat', () => {
+  const NO_STARTS = new Set<string>();
+  const withTurn = (id: string, silenced: boolean) => {
+    const messages = conversation(14);
+    const at = messages.findIndex(message => message.clientId === id);
+    messages[at] = { ...messages[at]!, agentMeta: {
+      origin: { kind: 'session', senderSessionId: 'peer' }, ...(silenced ? { turnSilenced: true } : {}),
+    } };
+    return messages;
+  };
+  const rows = (messages: RemoteMessage[]) => companionProcessItems(buildMobileMessageRenderItems(messages, {}), false);
+  function SilentTurnsChat({ messages, ...props }: Record<string, unknown> & { messages: RemoteMessage[] }) {
+    const { items, control } = useCompanionSilentTurns({ items: rows(messages), hiddenTurnStarts: NO_STARTS, enabled: true,
+      scope: 'companion-dm', onScreen: true, detached: false, accountGeneration: 1, deviceId: 'desk' });
+    return <MessageRenderer {...(props as any)} items={items} silentTurns={control} />;
+  }
+  const openChat = (messages: RemoteMessage[], props: Record<string, unknown> = {}) =>
+    open(messages, { ...entry(at('m14')), messages, ...props }, {}, 0, 20, value => <SilentTurnsChat {...(value as any)} />);
+  const rowKeys = () => sim.data.map(item => item.key as string);
+
+  beforeEach(() => { expandedBlocks.reset(); sim.holdListSize = () => {}; });
+
+  it('lists a marked turn as one row and opens it around the message a search jumps to', () => {
+    const messages = withTurn('m07', true);
+    const r = openChat(messages);
+    expect(rowKeys()).toContain('silent-turns-m07');
+    expect(rowKeys()).not.toContain(key('m08'));
+    expect(r.host.querySelector('[data-row="silent-turns-m07"]')!.textContent).not.toContain('Question m07');
+    r.rerender({ focusedItemKey: key('m08'), focusedRequestKey: 'search-1' });
+    expect(r.host.querySelector('[data-row="silent-turns-m07"]')!.textContent).toContain('Question m07');
+    r.unmount();
+  });
+
+  it('loads no earlier messages when a row is opened, until the reader scrolls', () => {
+    const messages = withTurn('m13', true);
+    const onLoadEarlier = vi.fn();
+    const r = openChat(messages, { canLoadEarlier: true, onLoadEarlier, loadEarlierProgressKey: 'page-1' });
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+    act(() => r.host.querySelector<HTMLElement>('[data-testid="message.silentTurns"]')!.click());
+    sim.heights.set('silent-turns-m13', 700);
+    r.rerender({});
+    sim.offset = Math.min(sim.offset + 200, simLayout().maxOffset);
+    act(() => simEmit());
+    r.settle(40);
+    expect(r.host.querySelector('[data-row="silent-turns-m13"]')!.textContent).toContain('Question m13');
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+    drag(r, [-300]);
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+    r.unmount();
+  });
+
+  it('folds a turn that was read open only after the reader is back at the latest message and has let go', () => {
+    const r = openChat(withTurn('m13', false));
+    r.settle();
+    expect(rowKeys()).toContain(key('m13'));
+    drag(r, [-600]);
+    r.rerender({ messages: withTurn('m13', true) });
+    expect(rowKeys()).toContain(key('m13'));
+    const metrics = () => ({ contentOffset: { y: sim.offset }, contentSize: { height: simLayout().contentLength }, layoutMeasurement: { height: sim.viewport } });
+    act(() => { sim.props.onScrollBeginDrag?.({ nativeEvent: metrics() }); });
+    sim.offset = simLayout().maxOffset;
+    act(() => simEmit());
+    r.settle();
+    expect(rowKeys()).toContain(key('m13'));
+    act(() => { sim.props.onScrollEndDrag?.({ nativeEvent: { ...metrics(), velocity: { y: 0 } } }); });
+    r.settle();
+    expect(rowKeys()).toContain('silent-turns-m13');
+    expect(rowKeys()).not.toContain(key('m13'));
+    r.unmount();
+  });
+
+  it('folds a turn that was read open at the latest message without waiting for a gesture', () => {
+    const r = openChat(withTurn('m13', false));
+    r.settle();
+    const rowsWhenHeld: string[][] = [];
+    sim.holdListSize = () => { rowsWhenHeld.push(rowKeys()); };
+    r.rerender({ messages: withTurn('m13', true) });
+    expect(rowKeys()).toContain('silent-turns-m13');
+    expect(rowsWhenHeld).toHaveLength(1);
+    expect(rowsWhenHeld[0]).toContain(key('m13'));
+    r.unmount();
+  });
+
+  describe('folded while the reader is on another page', () => {
+    const ROW = 'silent-turns-m07';
+    const STAMPED_ROW = 62;
+    const ROW_HEIGHT = 24;
+    const openResident = () => {
+      const messages = withTurn('m07', true);
+      const opened = rows(messages);
+      const silentTurns = {
+        gate: createSilentTurnGate(), held: false, setRevealedAt() {}, release() {},
+        leave: () => projectCompanionSilentTurns(opened, createSilentTurnGate()).items,
+      };
+      const r = open(messages, entry(at('m14')), {}, 0, 20, ({ visible = true, ...props }) => (
+        <MessageHistoryVisible.Provider value={visible as boolean}>
+          <SessionMessageHistory {...(props as any)} items={opened} silentTurns={silentTurns} companionThreadOptions={{ enabled: false }} />
+        </MessageHistoryVisible.Provider>
+      ));
+      expect(rowKeys()).toContain(key('m07'));
+      sim.heights.set(ROW, STAMPED_ROW);
+      return r;
+    };
+    const away = { active: false, visible: false };
+    const measureFoldedRow = (r: ReturnType<typeof open>, heightFirst: boolean) => {
+      expect(rowKeys()).toContain(ROW);
+      sim.heights.set(ROW, ROW_HEIGHT);
+      if (heightFirst) r.rerender(away);
+      sim.offset = simLayout().maxOffset - (STAMPED_ROW - ROW_HEIGHT);
+      if (!heightFirst) r.paint(away);
+      act(() => simEmit());
+    };
+
+    it.each([
+      ['ios', 'with', false], ['android', 'with', false], ['ios', 'after', true], ['android', 'after', true],
+    ] as const)('is at the latest message before the reader is back on %s when the list moves back %s its new height', (native, _order, heightFirst) => {
+      const os = Platform.OS;
+      (Platform as { OS: string }).OS = native;
+      try {
+        const r = openResident();
+        expect(r.view().atLatest).toBe(true);
+        r.rerender(away);
+        measureFoldedRow(r, heightFirst);
+        r.settle();
+        expect(sim.offset).toBe(simLayout().maxOffset);
+        r.paint({ active: false, visible: true });
+        r.paint(entry(at('m14'), 'visit-2'));
+        for (let frame = 0; frame < 60; frame++) {
+          r.frame();
+          expect(sim.offset).toBe(simLayout().maxOffset);
+        }
+        r.unmount();
+      } finally {
+        (Platform as { OS: string }).OS = os;
+      }
+    });
+
+    it('stays at the message that was being read', () => {
+      const r = openResident();
+      drag(r, [-300]);
+      const reading = r.view().firstVisible!.replace('message-', '');
+      const top = r.top(reading);
+      r.rerender(away);
+      expect(rowKeys()).toContain(ROW);
+      expect(r.top(reading)).toBe(top);
+      const sent = sim.log.length;
+      sim.heights.set(ROW, ROW_HEIGHT);
+      r.rerender(away);
+      act(() => simEmit());
+      r.settle();
+      r.rerender({});
+      expect(sim.log.slice(sent)).toEqual([]);
+      expect(r.view().atLatest).toBe(false);
+      r.unmount();
+    });
   });
 });
 
