@@ -1745,6 +1745,7 @@ function MainLayoutContent() {
     openTerminalShortcutAbortRef.current = abortController;
     const focusGeneration = terminalFocusGenerationRef.current;
     const focused = document.activeElement;
+    const canRefocus = () => terminalFocusGenerationRef.current === focusGeneration && document.activeElement === focused;
     const isCurrentSession = () => rightSidebarSessionIdRef.current === sessionId;
     void openTerminalFromShortcut({
       signal: abortController.signal,
@@ -1757,9 +1758,10 @@ function MainLayoutContent() {
         requestRightSidebarVisibility('open', { sessionId });
         const tab = await addOrFocusSingletonTab(sessionId, 'terminal');
         if (!refocus || abortController.signal.aborted || !isCurrentSession() || rightSidebarWorkdirInfo.remoteHostId || rightSidebarWorkdirInfo.deviceLinkDeviceId) return;
+        if (!canRefocus()) return;
         requestRevealSessionTab(sessionId, tab.id);
         const frame = requestAnimationFrame(() => {
-          if (abortController.signal.aborted || !isCurrentSession() || terminalFocusGenerationRef.current !== focusGeneration || document.activeElement !== focused) return;
+          if (abortController.signal.aborted || !isCurrentSession() || !canRefocus()) return;
           const terminal = xtermEntries.get(tab.id)?.terminal;
           const slot = terminal?.element?.parentElement;
           if (slot?.isConnected && slot.dataset.terminalShortcut === tab.id && slot.clientWidth && slot.clientHeight) terminal?.focus();

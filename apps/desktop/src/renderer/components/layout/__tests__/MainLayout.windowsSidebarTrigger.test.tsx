@@ -862,12 +862,7 @@ it('refocuses the existing terminal once under StrictMode', async () => {
   expect(api.terminal.write).not.toHaveBeenCalled();
 });
 
-it('reveals the terminal in its own group before the shortcut frame checks visibility', async () => {
-  const { chat, shortcut, sessionId } = await mountTerminalShortcut();
-  await act(async () => { shortcut(); });
-  const terminal = await screen.findByRole('textbox', { name: 'terminal input' });
-  await waitFor(() => expect(document.activeElement).toBe(terminal));
-  const terminalId = getBucket(sessionId).activeTabId!;
+async function coverTerminalWithPinnedTab() {
   const ghost: InstalledGhost = {
     dir: '/fixture/pinned', enabled: true, approval: { state: 'legacy-unapproved' },
     manifest: { schemaVersion: 2, id: 'terminal-pinned', name: 'Pinned panel', version: '1.0.0', kind: 'chip', entry: 'index.js', mainView: { html: 'index.html' } },
@@ -877,9 +872,19 @@ it('reveals the terminal in its own group before the shortcut frame checks visib
   await act(async () => {
     pinnedId = addGlobalPluginTab(installedGhostStoragePart(ghost), { groupId: 'right', ghost })!.id;
     setActiveGlobalTabId(pinnedId);
-    setGroupActiveTabId('left', sessionId, 'other-group-tab');
   });
   expect(getActiveGlobalTabId()).toBe(pinnedId);
+  return pinnedId;
+}
+
+it('reveals the terminal in its own group before the shortcut frame checks visibility', async () => {
+  const { chat, shortcut, sessionId } = await mountTerminalShortcut();
+  await act(async () => { shortcut(); });
+  const terminal = await screen.findByRole('textbox', { name: 'terminal input' });
+  await waitFor(() => expect(document.activeElement).toBe(terminal));
+  const terminalId = getBucket(sessionId).activeTabId!;
+  const pinnedId = await coverTerminalWithPinnedTab();
+  await act(async () => { setGroupActiveTabId('left', sessionId, 'other-group-tab'); });
   const isFocusable = () => xtermEntries.get(terminalId)?.terminal.element?.parentElement?.dataset.terminalShortcut === terminalId;
   expect(isFocusable()).toBe(false);
   const visibleAtReveal = vi.fn(() => isFocusable());
@@ -897,6 +902,43 @@ it('reveals the terminal in its own group before the shortcut frame checks visib
     unsubscribe();
   }
 });
+
+it.each(['waiting for the route', 'retrying a busy route'])(
+  'keeps the pin and user focus when clicking elsewhere while %s',
+  async mode => {
+    const { api, chat, shortcut, sessionId } = await mountTerminalShortcut();
+    await act(async () => { shortcut(); });
+    const terminal = await screen.findByRole('textbox', { name: 'terminal input' });
+    await waitFor(() => expect(document.activeElement).toBe(terminal));
+    const terminalId = getBucket(sessionId).activeTabId!;
+    const pinnedId = await coverTerminalWithPinnedTab();
+    chat.focus();
+    terminalHarness.focus.mockClear();
+    api.rightSidebarWindow.sendCommand.mockClear();
+    const route = Promise.withResolvers<string>();
+    if (mode === 'retrying a busy route') api.rightSidebarWindow.sendCommand.mockResolvedValueOnce('busy');
+    api.rightSidebarWindow.sendCommand.mockReturnValueOnce(route.promise);
+
+    await act(async () => { shortcut(); });
+    expect(api.rightSidebarWindow.sendCommand).toHaveBeenCalledOnce();
+    const other = screen.getByRole('button', { name: 'Other control' });
+    fireEvent.pointerDown(other);
+    other.focus();
+    fireEvent.click(other);
+    expect(document.activeElement).toBe(other);
+    await act(async () => { route.resolve('attached'); });
+    await waitFor(() => expect(api.rightSidebarWindow.sendCommand).toHaveBeenCalledTimes(mode === 'retrying a busy route' ? 2 : 1));
+    for (let frame = 0; frame < 3; frame++) {
+      await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+    }
+
+    expect(getActiveGlobalTabId()).toBe(pinnedId);
+    expect(document.activeElement).toBe(other);
+    expect(terminalHarness.focus).not.toHaveBeenCalled();
+    expect(api.terminal.create).toHaveBeenCalledOnce();
+    expect(getBucket(sessionId).tabs.filter(tab => tab.kind === 'terminal').map(tab => tab.id)).toEqual([terminalId]);
+  },
+);
 
 it('ignores generic reveal notifications and retains the restart control after exit', async () => {
   const { api, chat, shortcut, sessionId } = await mountTerminalShortcut();
