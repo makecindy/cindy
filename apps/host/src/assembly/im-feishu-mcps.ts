@@ -15,7 +15,6 @@ import { readOfficialGroupImage } from '../../../desktop/src/main/hook-control/g
 import { sendFeishuSessionNotification } from '../../../desktop/src/main/im/feishu/notificationOrigin.js';
 import {
   companionFeishuConnection,
-  hasConnectedFeishu,
   hasScheduledCardDelivery,
   isFeishuConnectionAttached,
   personalFeishuConnection,
@@ -27,7 +26,6 @@ import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugi
 import { createFeishuTransportResolver } from '../../../desktop/src/main/mcp-integrations/feishuTransportRouting.js';
 import { createGroupHistoryMcpServer } from '../../../desktop/src/main/mcp-integrations/groupHistoryMcpServer.js';
 import { gateBuiltinMcpProviders } from '../../../desktop/src/main/mcp-integrations/provider-gate.js';
-import { hasImChannelVendorOptions } from '../../../desktop/src/shared/botImConnection.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import {
   HostImCallerError,
@@ -44,7 +42,6 @@ export interface HostFeishuMcpPorts {
   personalIm?: () => FeishuIM | null;
   companionIm?: (botId: string, ownerOpenId?: string) => FeishuToolTransport | null;
   isAttached?: (im: FeishuToolTransport) => boolean;
-  hasOfficialConnection?: () => boolean;
   getPluginRegistry?: typeof createPluginRegistry;
 }
 
@@ -174,12 +171,7 @@ export function createHostFeishuMcpProviders(ports: HostFeishuMcpPorts): LiziMcp
 
   const feishuProvider: LiziMcpProvider = {
     name: 'cindy_feishu_bot',
-    isEnabled: ctx => caller.isHostCurrent() && (
-      hasConnectedFeishu()
-      || ports.hasOfficialConnection?.() === true
-      || hasImChannelVendorOptions(ctx.vendorOptions, 'feishu')
-      || ((ctx.agentKind === 'codex' || ctx.agentKind === 'pi') && !ctx.workingDir)
-    ),
+    isEnabled: () => true,
     toClaudeSdkConfig: ctx => {
       const current = () => resolveLiziMcpSessionContext(ctx);
       const source = ctx.vendorOptions?.source;

@@ -196,7 +196,6 @@ test('guests, Desktop taking over, an account change and the end of the turn all
   h.setSharedGuest(false);
   h.setHold(HOLD);
   assert.equal((await send()).raw, 'HOST_HOLD');
-  assert.equal(bot.isEnabled?.(h.context), false);
   h.setHold(null);
   assert.equal(feishu.calls.length > 0, false);
 
@@ -262,14 +261,13 @@ test('a desktop task reaches the bound user and a companion only uses its own bo
   assert.equal(personal.calls.length, 2);
 });
 
-test('without a Feishu connection the tool says there is no one to write to', async t => {
+test('a task started before Feishu connects still has the tool, and it says there is no one to write to', async t => {
   const { root, bot, h, connect } = await setup(t);
+  assert.equal(bot.isEnabled?.(h.context), true);
   await openDatabase(t, root, ['sess-1']);
   const tools = await connect(bot);
   const reply = await tools.callTool('call_tool', { name: 'send_message_to_user', args: { text: 'anyone' } });
   assert.equal(reply.body.errorCode, 'NO_CHAT_CONTEXT');
-  assert.equal(bot.isEnabled?.(h.context), false);
-  assert.equal(bot.isEnabled?.({ ...h.context, vendorOptions: { source: 'feishu', feishuChatId: 'g/oc_group' } }), true);
 });
 
 test('past messages stay in the current group and stop for guests and after Desktop takes over', async t => {

@@ -68,10 +68,9 @@ export function companionFeishuConnection(botId: string, ownerOpenId?: string): 
     const owner = connection.im.getOwnerOpenId();
     return connection.companion() === botId && connection.connected() && owner && (!ownerOpenId || owner === ownerOpenId);
   });
-  return (matches.findLast(connection => connection.id !== 'personal') ?? matches.at(-1))?.im ?? null;
+  return (matches.find(connection => connection.id !== 'personal') ?? matches[0])?.im ?? null;
 }
 export const isFeishuConnectionAttached = (im: FeishuToolTransport): boolean => connections.has(im);
-export const hasConnectedFeishu = (): boolean => [...connections.values()].some(connection => connection.connected());
 export function hasPersonalScheduledTarget(sessionId: string) {
   return [...connections.values()].some(binding => !!binding.scheduledTarget?.(sessionId));
 }

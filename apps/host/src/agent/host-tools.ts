@@ -495,7 +495,6 @@ export function createHostToolService(options: Options) {
       ...createHostFeishuMcpProviders({
         caller: imChannelMcps.caller,
         interactiveCard: feishuInteractiveCard,
-        hasOfficialConnection: () => options.hasFeishuConnection?.() === true,
         getPluginRegistry: options.imChannels?.getPluginRegistry,
       }),
     );
