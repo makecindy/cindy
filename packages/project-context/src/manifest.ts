@@ -3,7 +3,7 @@ import path from 'node:path';
 import yaml from 'js-yaml';
 import micromatch from 'micromatch';
 import { SCHEMA_VERSION, type Manifest, type ManifestEntry } from './types.js';
-import { readKnowledgeFile } from './knowledge.js';
+import { readKnowledgeFile, writeFileAtomically } from './knowledge.js';
 import { CONCERNS_SUBDIR, MODULES_SUBDIR, type ResolvedPaths } from './config.js';
 
 export function readManifest(manifestPath: string): Manifest {
@@ -20,20 +20,40 @@ export function readManifest(manifestPath: string): Manifest {
 }
 
 export function writeManifest(manifestPath: string, entries: ManifestEntry[]): void {
-  const sorted = entries.sort((a, b) => a.id.localeCompare(b.id));
+  const sorted = [...entries].sort((a, b) => a.id.localeCompare(b.id));
 
   let generatedAt = new Date().toISOString();
-  if (fs.existsSync(manifestPath)) {
-    const old = readManifest(manifestPath);
-    const entriesEqual =
-      old.entries.length === sorted.length &&
-      old.entries.every(
-        (o, i) =>
-          o.id === sorted[i]!.id &&
-          o.stale === sorted[i]!.stale &&
-          o.last_synced_commit === sorted[i]!.last_synced_commit,
-      );
-    if (entriesEqual) generatedAt = old.generated_at;
+  let rawOld: string | null = null;
+  try {
+    rawOld = fs.readFileSync(manifestPath, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  if (rawOld !== null) {
+    try {
+      const parsed = yaml.load(rawOld);
+      const old =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Partial<Manifest>)
+          : null;
+      const oldEntries = old?.entries;
+      const entriesEqual =
+        Array.isArray(oldEntries) &&
+        oldEntries.length === sorted.length &&
+        oldEntries.every(
+          (o, i) =>
+            o &&
+            typeof o === 'object' &&
+            o.id === sorted[i]!.id &&
+            o.stale === sorted[i]!.stale &&
+            o.last_synced_commit === sorted[i]!.last_synced_commit,
+        );
+      if (entriesEqual && typeof old?.generated_at === 'string' && old.generated_at) {
+        generatedAt = old.generated_at;
+      }
+    } catch {
+      void 0;
+    }
   }
 
   const manifest: Manifest = {
@@ -42,8 +62,7 @@ export function writeManifest(manifestPath: string, entries: ManifestEntry[]): v
     entries: sorted,
   };
   const yamlText = yaml.dump(manifest, { lineWidth: 200, noRefs: true });
-  fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
-  fs.writeFileSync(manifestPath, yamlText, 'utf8');
+  writeFileAtomically(manifestPath, yamlText);
 }
 
 export function rebuildManifestFromDisk(paths: ResolvedPaths): ManifestEntry[] {

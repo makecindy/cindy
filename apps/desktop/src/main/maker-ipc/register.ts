@@ -1044,7 +1044,7 @@ import { modelDisplayNames } from '../menubar/collect.js';
 import { usageModelIdentity } from '../../shared/usageModelLabel.js';
 import { botGroupMembersVisibleRemotely, registerBotGroupRemoteResourceProvider } from './botGroupRemoteResourceProvider.js';
 import { broadcastBotGroupRemoteResourceChanged } from './botGroupRemoteResourceInvalidation.js';
-import { getBotGroupStepNotificationBody, getInputHandoffNotificationBody } from '../sessionNotificationCopy.js';
+import { getBotGroupStepNotificationBody, getInputHandoffNotificationBody, getSessionNotificationBody, getSessionNotificationUntitled } from '../sessionNotificationCopy.js';
 import { readSessionTitle } from '../im/shared/controlProjects.js';
 import { readBotNotificationIdentity, readSessionNotificationPreview } from '../localDb/sessionNotificationPreview.js';
 import { botGroupFolderPath, createBotGroupWorkDir } from './botGroupWorkDir.js';
@@ -5742,6 +5742,14 @@ function noteAsyncQuestionReplyClientId(requestId: string, clientId: string): vo
 const desktopConfirmImNotifier = createFeishuDesktopConfirmNotifier();
 
 const issueConfirmBridge = new IssueConfirmBridge({
+  activity: {
+    service: sessionId => shouldNotifyAgentIslandForSession(sessionId) ? getAgentIslandService() : null,
+    muted: isSessionNotificationsMutedSync,
+    generation: () => getMobileNotifyGeneration(),
+    send: payload => sendMobileSessionNotify(payload),
+    title: () => getSessionNotificationUntitled(),
+    detail: () => getSessionNotificationBody('needs-reply'),
+  },
   broadcast: (channel, payload) => broadcastToAllWindows(channel, payload),
   logger: log,
   onDesktopOnlyConfirmPending: (sessionId) =>
@@ -29901,14 +29909,29 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const result = await handleSetModel(sessionId, model, providerId, undefined, undefined,
       piModelSelectionUnderLockOptions(previousRoute, options));
     if (options?.scheduledQueuePreparation && (result.superseded || runtimeSelectionRequiresModelWindowConfirmation(result))) {
+      const targetWindow = result.contextWindowConfirmationRequired;
+      const currentWindow = result.currentContextWindowForConfirmation;
       throw new ScheduledModelSelectionApplyError(
         { model, providerId: providerId ?? null },
-        result.superseded ? 'superseded' : 'context-window-confirmation',
+        result.superseded
+          ? 'superseded'
+          : typeof targetWindow === 'number' && typeof currentWindow === 'number' && currentWindow > 0 &&
+            targetWindow >= currentWindow
+            ? 'context-window-high-usage'
+            : 'context-window-confirmation',
       );
     }
     if (result.superseded) throw new Error('Pi model selection was superseded');
     if (result.contextWindowConfirmationRequired) {
-      throw new Error('Pi model selection needs confirmation for its smaller context window');
+      const targetWindow = result.contextWindowConfirmationRequired;
+      const currentWindow = result.currentContextWindowForConfirmation;
+      throw new Error(
+        typeof currentWindow === 'number' && currentWindow > 0
+          ? targetWindow < currentWindow
+            ? t('scheduler.piModelSelection.smallerContextWindow')
+            : t('scheduler.piModelSelection.highContextUsage')
+          : t('scheduler.piModelSelection.windowUnconfirmed'),
+      );
     }
     return {
       status: result.deferred ? 'deferred' : 'applied',

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
+import { displayedHistorySnapshot, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { getRemoteHistoryView, mountRemoteHistoryView } from './remoteHistoryViews';
 export { buildRemoteHistoryFreshnessKey, findRemoteHistoryView } from './remoteHistoryViews';
@@ -9,7 +9,9 @@ export function useRemoteHistoryView(deviceId: string | null | undefined, sessio
   activeRef.current = isActive;
   const entry = useMemo(() => getRemoteHistoryView(deviceId ?? '', sessionId, maker), [deviceId, sessionId, maker]);
   const view = entry.view;
-  const snapshot = useSyncExternalStore(view.subscribe, view.getSnapshot, view.getSnapshot);
+  const current = useSyncExternalStore(view.subscribe, view.getSnapshot, view.getSnapshot);
+  const snapshot = useMemo(() => displayedHistorySnapshot(current), [current]);
+  const needsRawHistory = current.retained !== undefined || /UNSUPPORTED_CAPABILITY/.test(String(current.error));
   const [cacheCheckedEntry, setCacheCheckedEntry] = useState<typeof entry | null>(null);
   useEffect(() => { view.setNetworkAvailable(networkAvailable); }, [view, networkAvailable]);
   useEffect(() => {
@@ -24,5 +26,5 @@ export function useRemoteHistoryView(deviceId: string | null | undefined, sessio
     && !snapshot.ready
     && !isHistoryViewUnavailable(snapshot.error)
     && cacheCheckedEntry !== entry;
-  return { view, snapshot, cacheRestoring, resets: entry.resets };
+  return { view, snapshot, needsRawHistory, cacheRestoring, resets: entry.resets };
 }
