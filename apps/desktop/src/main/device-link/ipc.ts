@@ -197,7 +197,7 @@ import {
   setDeviceControlEnabled,
   setPeerPathPreference,
 } from './settings-store.desktop';
-import { setAgentNetPeerPathPreference } from './agentNetRuntime.js';
+import { agentNetDialEvidence, setAgentNetPeerPathPreference } from './agentNetRuntime.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState';
 import { setDirectoryThrottleOwnerSource } from './directoryThrottle.js';
 
@@ -2332,7 +2332,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
   const diagnosticsLog = createLogger('device-link:ipc-diagnostics');
   const diagnostics = createDeviceLinkIpcDiagnostics((event, fields, level) =>
     level === 'debug' ? diagnosticsLog.debug(event, fields) : diagnosticsLog.info(event, fields),
-  );
+  undefined, agentNetDialEvidence);
   onQuit('device-link-ipc-diagnostics', diagnostics.flush, 'sync');
   const deviceCodes = new LocalDeviceCodeSessions();
   const deviceCodeScope = (event: import('electron').IpcMainInvokeEvent): string => {

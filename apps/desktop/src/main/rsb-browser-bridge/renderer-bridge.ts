@@ -14,6 +14,7 @@ interface BridgeLogger {
 }
 
 interface PendingRequest {
+  sender: WebContents;
   resolve: (result: RsbBrowserBridgeTabOpResult) => void;
   reject: (err: Error) => void;
   timeout: NodeJS.Timeout;
@@ -40,7 +41,7 @@ export function registerTabOpResultHandler(opts: RendererBridgeOptions): void {
   if (registered) return;
   registered = true;
 
-  ipcMain.handle(RSB_BROWSER_BRIDGE_TAB_OP_RESULT_CHANNEL, (_e, payload: unknown) => {
+  ipcMain.handle(RSB_BROWSER_BRIDGE_TAB_OP_RESULT_CHANNEL, (event, payload: unknown) => {
     if (!payload || typeof payload !== 'object') {
       return { ok: false, error: 'invalid result payload' };
     }
@@ -52,6 +53,9 @@ export function registerTabOpResultHandler(opts: RendererBridgeOptions): void {
     if (!entry) {
       opts.logger.warn('tab-op result for unknown reqId', { reqId: result.reqId });
       return { ok: true };
+    }
+    if (event.sender !== entry.sender) {
+      return { ok: false, error: 'tab-op result sender does not match the request' };
     }
     pending.delete(result.reqId);
     clearTimeout(entry.timeout);
@@ -87,7 +91,7 @@ export async function dispatchTabOp(
         reject(new Error(`tab-op '${op.op}' timed out after ${timeoutMs}ms`));
       }
     }, timeoutMs);
-    pending.set(reqId, { resolve, reject, timeout });
+    pending.set(reqId, { sender: wc, resolve, reject, timeout });
     try {
       assertActive?.();
       wc.send(RSB_BROWSER_BRIDGE_TAB_OP_REQUEST_CHANNEL, fullReq);

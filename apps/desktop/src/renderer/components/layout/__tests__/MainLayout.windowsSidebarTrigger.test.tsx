@@ -106,6 +106,12 @@ vi.mock('@/cindy-brain/useRemoteTaskShortcuts', () => ({
       refresh: vi.fn(),
     } : undefined,
 }));
+vi.mock('@/cindy-brain/useLocalTaskShortcuts', () => ({
+  useLocalTaskShortcuts: (sessionId: string | null) => sessionId === 'local-task' ? {
+    items: [{ deviceId: null, sessionId, pluginId: 'studio', callId: 'card', actionId: 'play', label: 'Play · Orbit', icon: 'gamepad' }],
+    isCurrent: () => true,
+  } : undefined,
+}));
 vi.mock('@/features/remote-desktop/TaskRemoteDesktopButton', () => ({
   TaskRemoteDesktopButton: ({ deviceId }: { deviceId: string }) => (
     <button type="button" data-testid="mock-remote-desktop-button" data-device-id={deviceId}>
@@ -212,8 +218,11 @@ import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import { MainLayout } from '../MainLayout';
 import { InvisibleWindowDragStrip } from '../windowDrag';
 import { _resetRsbWindowStateForTests } from '@/lib/rightSidebarWindowState';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { __resetRsbFractionMigrationForTests } from '@/hooks/useRightSidebarResize';
-import { _resetStore, ensureHydrated, patchTabState } from '@/features/right-sidebar/store';
+import { _resetStore, ensureHydrated, getBucket, patchTabState } from '@/features/right-sidebar/store';
+import { toast } from '@/lib/toast';
+import type { RsbWindowCommand } from '../../../../shared/rightSidebarWindow';
 
 interface OutletContextShape {
   setRightSidebarSessionId: (id: string | null) => void;
@@ -313,6 +322,7 @@ function installElectronApi(platform: 'win32' | 'darwin', layout: Layout = creat
       onStateChanged: vi.fn(noopUnsubscribe),
       onTabHandoff: vi.fn(noopUnsubscribe),
       onCommand: vi.fn(noopUnsubscribe),
+      sendCommand: vi.fn(async () => 'attached'),
       setContext: vi.fn(async () => {}),
       open: vi.fn(async () => {}),
       close: vi.fn(async () => {}),
@@ -486,6 +496,27 @@ describe('MainLayout Windows new-chat right-sidebar fixed trigger DOM order', ()
       const main = shortcut.closest<HTMLElement>('[data-panel-drag-root="chat-main"]');
       expect(main?.style.getPropertyValue('--content-top-right-actions-inset')).toBe('96px');
     }
+  });
+
+  it.each(['darwin', 'win32'] as const)('shows the shortcut for a task on this computer without remote controls on %s', async platform => {
+    const { trigger } = await mountDraftRoute({ platform, sessionId: 'local-task' });
+    const shortcut = await screen.findByRole('button', { name: 'Play · Orbit' });
+    expect(screen.queryByTestId('mock-remote-desktop-button')).toBeNull();
+    expect(getAppRegion(shortcut)).toBe('no-drag');
+    if (platform === 'darwin') {
+      expect(shortcut.closest('header')).not.toBeNull();
+    } else {
+      expect(trigger.contains(shortcut)).toBe(true);
+      expect(trigger.querySelectorAll('button').length).toBe(2);
+      const main = shortcut.closest<HTMLElement>('[data-panel-drag-root="chat-main"]');
+      expect(main?.style.getPropertyValue('--content-top-right-actions-inset')).toBe('64px');
+    }
+  });
+
+  it.each(['remote-device-1', sharedTaskHostPeer('shared', 'host')])('never offers local cards for a task opened from %s', async deviceLinkDeviceId => {
+    await mountDraftRoute({ platform: 'darwin', deviceLinkDeviceId, sessionId: 'local-task' });
+    await act(async () => {});
+    expect(screen.queryByRole('button', { name: 'Play · Orbit' })).toBeNull();
   });
 
   it('keeps companion Windows remote-desktop controls inside the same post-route no-drag container', async () => {
@@ -694,4 +725,44 @@ describe('MainLayout session notifications across settings routes', () => {
     expect(show).toHaveBeenCalledTimes(2);
     expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'error' }));
   });
+});
+
+it('surfaces the tab limit when a returned sidebar command cannot add a file tab in the main window', async () => {
+  const sessionId = 'limit-task';
+  const { api } = await mountDraftRoute({ platform: 'win32', sessionId });
+  const tabs = [
+    { id: 'tab-a', kind: 'file-browser', state: { selectedFilePath: 'drafts/report.pdf' } },
+    ...Array.from({ length: 18 }, (_, index) => ({
+      id: `other-${index}`,
+      kind: 'file-browser',
+      state: { selectedFilePath: `other-${index}.pdf` },
+    })),
+    { id: 'follow-up', kind: 'side-chat', state: { sessionId: 'child' } },
+  ];
+  window.electronAPI.localDb = {
+    rightSidebarTabs: {
+      list: async () => ({ tabs, activeTabId: 'follow-up' }),
+      upsert: vi.fn(async () => ({ ok: true })),
+      setActive: vi.fn(async () => ({ ok: true })),
+    },
+  } as unknown as Window['electronAPI']['localDb'];
+  await act(() => ensureHydrated(sessionId));
+  const onCommandCalls = api.rightSidebarWindow.onCommand.mock.calls as unknown as Array<
+    [(command: RsbWindowCommand) => void]
+  >;
+  const listener = onCommandCalls[0]?.[0];
+  expect(listener).toBeTypeOf('function');
+  const errorSpy = vi.spyOn(toast, 'error');
+  await act(async () => {
+    listener({
+      type: 'open-file-browser',
+      sessionId,
+      relPath: 'reference/report.pdf',
+      targetKind: 'file',
+    });
+  });
+  await waitFor(() => expect(errorSpy).toHaveBeenCalledTimes(1));
+  expect(String(errorSpy.mock.calls[0][0])).toMatch(/RIGHT_SIDEBAR_TOO_MANY_TABS|tab limit|标签/);
+  expect(getBucket(sessionId).tabs).toEqual(tabs);
+  expect(getBucket(sessionId).activeTabId).toBe('follow-up');
 });

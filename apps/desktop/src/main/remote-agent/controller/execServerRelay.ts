@@ -44,6 +44,7 @@ const SLOW_FIRST_REPLY_MS = 2_000;
 
 export interface ExecServerRelayDeps {
   codexPath: string;
+  onLocalProcess?(child: ChildProcessWithoutNullStreams): void;
   cwd: string;
   workspace: ExecutorWorkspace;
   httpServers?: readonly ConfiguredHttpServer[];
@@ -572,6 +573,7 @@ export class ExecServerRelay {
       this.send({ connId, kind: 'close' });
       return;
     }
+    this.deps.onLocalProcess?.(child);
     const connection: Connection = {
       abort: new AbortController(),
       child,

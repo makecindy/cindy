@@ -23,9 +23,10 @@ const release = object({
 });
 const local = { instanceId: text, version: text, origin: choice('local', 'public'), enabled: bool };
 const plugin = object({
-  pluginId: text, name: text, description: optional(nt), displayAuthor: optional(nt), iconUrl: nt, updatedAt: text,
+  delistRequest: optional(object({ status: choice('pending', 'rejected'), decisionReason: optional(text) })),
+  listingRevision: optional(text), pluginId: text, name: text, description: optional(nt), displayAuthor: optional(nt), iconUrl: nt, updatedAt: text,
   authorSettings: optional(nullable(object({ anonymous: bool, canEdit: bool }))), publisherKind: optional(nullable(choice('official', 'personal'))),
-  market: object({ state: choice('available', 'not_listed', 'disabled', 'archived', 'release_unavailable'), version: nt, releaseId: nt, reason: nt }),
+  market: object({ name: optional(text), state: choice('available', 'not_listed', 'disabled', 'archived', 'release_unavailable'), version: nt, releaseId: nt, reason: nt }),
   latestSubmission: nullable(release), actions: object({ submitUpdate: bool, viewMarket: bool }), localInstanceId: nt, localVersion: optional(nt),
   localInstallation: optional({ type: 'oneOf', variants: [object({ state: choice('installed'), ...local }),
     object({ state: choice('missing', 'unavailable'), candidates: optional(array(object(local))) })] }),
@@ -190,6 +191,10 @@ export const WAVE4_PLUGIN_LIFECYCLE_IPC = [
     result: installedGhostResult },
   { ...write, channel: 'plugin-contributions:cancel-review',
     params: [object({ pluginId: id, release: object({ releaseId: id, sha256: text, revision: text }) })], result: release },
+  { ...write, channel: 'plugin-contributions:delist',
+    params: [object({ pluginId: id, expectedListingRevision: packageSha256, idempotencyKey: id,
+      reason: { ...text, nonBlank: true, maxLength: 500 } })],
+    result: object({ status: choice('pending', 'approved', 'rejected'), eventId: id, version: text, submittedAt: text }) },
   { ...read, channel: 'plugin-contributions:detail',
     params: [page], result: object({ plugin, history: array(history), ...paging }) },
   { ...write, channel: 'plugin-contributions:handoff-accept', params: [handoffReceipt], result: object({ accepted: bool }) },
