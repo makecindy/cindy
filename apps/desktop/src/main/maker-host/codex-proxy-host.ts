@@ -2454,16 +2454,20 @@ function rejectAmbiguousDeepSeekReplay(): RoutingDecision {
   };
 }
 
-function createByteDanceSeedResponsesCompatTransform(): RequestTransform {
+function createByteDanceSeedResponsesCompatTransform(
+  options: { preserveNativeTools?: boolean } = {},
+): RequestTransform {
   return (body, ctx) => {
     if (!isPlainObject(body)) return null;
     if (!isByteDanceSeedRequest(body, ctx)) return null;
     let changed = false;
     let current = body;
-    const withSanitizedTools = sanitizeByteDanceSeedTools(current);
-    if (withSanitizedTools) {
-      current = withSanitizedTools;
-      changed = true;
+    if (!options.preserveNativeTools) {
+      const withSanitizedTools = sanitizeByteDanceSeedTools(current);
+      if (withSanitizedTools) {
+        current = withSanitizedTools;
+        changed = true;
+      }
     }
     const withNormalizedInput = normalizeByteDanceSeedInput(current);
     if (withNormalizedInput) {
@@ -4297,7 +4301,6 @@ function resolveCodexCustomProviderRoutingDecision(
 }
 
 const namespacedResponsesTransforms = new WeakSet<RequestTransform>();
-const customProviderWebSocketTransformSet = new WeakSet<RequestTransform>();
 
 function createTransformRequestChain(
   frozenAuthInjection?: CodexProxyAuthInjection,
@@ -4306,7 +4309,7 @@ function createTransformRequestChain(
   guest = false,
   onPlaintextResponse?: (ctx: RequestTransformCtx) => void,
   frozenCustomProviderRoutes?: readonly CodexCustomProviderRoute[],
-): RequestTransform[] {
+): { transforms: RequestTransform[]; frameTransforms: RequestTransform[] } {
   const execFunctionAdapterTransform: RequestTransform = (body, ctx) => {
     if (!isPlainObject(body)) return null;
     const { providerId, routing } = responsesCompatibilityRoute(
@@ -4362,6 +4365,7 @@ function createTransformRequestChain(
     execAdapter.releaseResponse(requestId);
   };
   const byteDanceSeedResponsesCompatTransform = createByteDanceSeedResponsesCompatTransform();
+  const byteDanceSeedFrameTransform = createByteDanceSeedResponsesCompatTransform({ preserveNativeTools: true });
   const crossProviderCompactionCompatTransform: RequestTransform = (body, ctx) => {
     if (isCodexCustomProviderNamespacePath(ctx.url)) {
       const customPath = parseCodexCustomProviderPath(ctx.url);
@@ -4380,10 +4384,6 @@ function createTransformRequestChain(
   namespacedResponsesTransforms.add(miniMaxResponsesCompatTransform);
   namespacedResponsesTransforms.add(replayedToolsTransform);
   namespacedResponsesTransforms.add(crossProviderCompactionCompatTransform);
-  customProviderWebSocketTransformSet.add(byteDanceSeedResponsesCompatTransform);
-  customProviderWebSocketTransformSet.add(miniMaxResponsesCompatTransform);
-  customProviderWebSocketTransformSet.add(replayedToolsTransform);
-  customProviderWebSocketTransformSet.add(crossProviderCompactionCompatTransform);
   const transforms: RequestTransform[] = [
     createArmedHttpRecoveryStripTransform(),
     createActiveStripTransform({
@@ -4461,7 +4461,15 @@ function createTransformRequestChain(
     transforms.push(createDumpTransform());
   }
   transforms.push(createObservedSubagentIdentityTransform());
-  return transforms;
+  return {
+    transforms,
+    frameTransforms: [
+      byteDanceSeedFrameTransform,
+      miniMaxResponsesCompatTransform,
+      replayedToolsTransform,
+      crossProviderCompactionCompatTransform,
+    ],
+  };
 }
 
 const codexThreadUpstreamOrigin = new Map<string, string>();
@@ -4888,9 +4896,9 @@ async function createCodexProxyHandle(
         access: NonNullable<ReturnType<typeof captureHostedSessionModelAccess>>;
         account: ReturnType<typeof getSessionSubscriptionAccount>;
       };
-  const requestTransforms = createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
+  const { transforms: requestTransforms, frameTransforms: customProviderFrameTransforms } = createTransformRequestChain(
+    frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
     ctx => { plaintextCollaborationResponses.add(ctx.headers); }, frozenCustomProviderRoutes);
-  const customProviderFrameTransforms = requestTransforms.filter(transform => customProviderWebSocketTransformSet.has(transform));
   const buildWebSocketTransforms = (
     ctx: Pick<RequestTransformCtx, 'url' | 'headers' | 'upstreamBase'>,
     bound?: BoundWebSocketAccess,

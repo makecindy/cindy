@@ -11653,6 +11653,80 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
     }
   });
 
+  it('preserves native tool declarations on ByteDance Seed provider WebSocket frames', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const provider = buildUserProvider({
+      id: 'ws-seed-tools-provider', name: 'WebSocket Seed tools provider',
+      runtimes: { codex: {
+        baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+        wireProtocol: 'openai-responses', supportsWebSockets: true,
+        models: [{ id: 'doubao-seed-2.0-pro', name: 'doubao-seed-2.0-pro', reasoning: true, reasoningEfforts: ['high'] }],
+      } },
+    });
+    const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+    setActiveCatalog(catalog);
+    setCustomProviderKeyReader(() => 'fake-seed-key');
+    const route = deriveCodexCustomProviderRoutes(catalog)[0]!;
+    host.setCodexAppliedCustomProviderRoutes([route]);
+    try {
+      await host.ensureCodexProxyReady();
+      const proxyOpts = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0] as {
+        prepareWebSocketRequest: (ctx: { url: string; headers: Record<string, string> }) => Promise<{
+          transforms?: () => { outbound: Transform };
+        }>;
+      };
+      const prepared = await proxyOpts.prepareWebSocketRequest({
+        url: `/_cindy/custom-provider/${route.routeId}/responses`,
+        headers: { 'thread-id': 'seed-tools-thread' },
+      });
+      const transforms = prepared.transforms?.();
+      if (!transforms) throw new Error('expected custom Provider WebSocket transforms');
+      const { createWebSocketMessageTransform } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+      const execTool = { type: 'custom', name: 'exec', format: { type: 'text' } };
+      const namespaceTool = {
+        type: 'namespace', name: 'collaboration',
+        tools: [{ type: 'function', name: 'followup_task', parameters: { type: 'object' } }],
+      };
+      const waitTool = { type: 'function', name: 'wait', parameters: { type: 'object' } };
+      const payload = Buffer.from(JSON.stringify({
+        type: 'response.create', model: 'doubao-seed-2.0-pro',
+        reasoning: { effort: 'high', summary: 'auto' },
+        tools: [execTool, namespaceTool, waitTool],
+        tool_choice: { type: 'custom', name: 'exec' },
+        input: [{ role: 'user', content: 'hello' }],
+      }));
+      const header = Buffer.alloc(14);
+      header[0] = 129; header[1] = 128 | 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
+      const forwarded: Buffer[] = [];
+      transforms.outbound.on('data', (chunk: Buffer) => forwarded.push(chunk));
+      const ended = once(transforms.outbound, 'end');
+      transforms.outbound.end(Buffer.concat([header, payload]));
+      await ended;
+      let message: Buffer = Buffer.alloc(0);
+      const reader = createWebSocketMessageTransform(true, decoded => { message = decoded; return decoded; });
+      reader.resume();
+      const read = once(reader, 'end');
+      reader.end(Buffer.concat(forwarded));
+      await read;
+      const frame = JSON.parse(message.toString('utf8'));
+      expect(frame.tools).toEqual([execTool, namespaceTool, waitTool]);
+      expect(frame.tool_choice).toEqual({ type: 'custom', name: 'exec' });
+      expect(frame.reasoning).toEqual({ effort: 'high' });
+    } finally {
+      host.setCodexAppliedCustomProviderRoutes([]);
+      setCustomProviderKeyReader(() => null);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
   it('keeps custom Provider WebSocket frames free of stateless-provider continuation errors', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
