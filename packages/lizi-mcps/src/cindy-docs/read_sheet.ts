@@ -288,21 +288,26 @@ export const _testHooks = {
   MAX_QUEUED_XLSX_TASKS,
 };
 
-function terminateActiveWorker(): void {
+function releaseWorker(worker: Worker): void {
+  if (activeWorker !== worker) return;
+  activeWorker = null;
   if (workerIdleTimer) {
     clearTimeout(workerIdleTimer);
     workerIdleTimer = undefined;
   }
-  if (activeWorker) {
-    void activeWorker.terminate();
-    activeWorker = null;
-  }
+}
+
+function terminateActiveWorker(): void {
+  const worker = activeWorker;
+  if (!worker) return;
+  releaseWorker(worker);
+  void Promise.resolve().then(() => worker.terminate()).catch(() => {});
 }
 
 function getActiveWorker(): Worker {
   if (!activeWorker) {
     const requireFromHere = createRequire(import.meta.url);
-    activeWorker = new Worker(XLSX_WORKER_SOURCE, {
+    const worker = new Worker(XLSX_WORKER_SOURCE, {
       eval: true,
       workerData: {
         jszipPath: requireFromHere.resolve(READ_SHEET_RUNTIME_PACKAGES[0]),
@@ -310,7 +315,10 @@ function getActiveWorker(): Worker {
       },
       resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 16 },
     });
-    activeWorker.unref();
+    worker.on('error', () => releaseWorker(worker));
+    worker.once('exit', () => releaseWorker(worker));
+    worker.unref();
+    activeWorker = worker;
   }
   return activeWorker;
 }
@@ -352,16 +360,15 @@ function executeXlsxInWorker(
       if (settled) return;
       settled = true;
       cleanup();
+      fn();
       if (terminate) {
         terminateActiveWorker();
-      } else {
-        if (workerIdleTimer) clearTimeout(workerIdleTimer);
+      } else if (activeWorker === worker) {
         workerIdleTimer = setTimeout(() => {
           terminateActiveWorker();
         }, 15_000);
         workerIdleTimer.unref?.();
       }
-      fn();
     };
 
     timer = setTimeout(() => {
@@ -397,27 +404,31 @@ function executeXlsxInWorker(
       finish(() => resolve(message));
     };
 
-    const onError = (error: Error) => finish(() => reject(error), true);
+    const onError = (error: Error) => finish(() => reject(error));
     const onExit = (code: number) => {
-      if (code !== 0) finish(() => reject(new Error(`工作簿解析进程退出(${code})`)), true);
+      finish(() => reject(new Error(`工作簿解析进程退出(${code})`)));
     };
 
     worker.on('message', onMessage);
     worker.on('error', onError);
     worker.on('exit', onExit);
 
-    worker.postMessage(
-      {
-        id: taskId,
-        archive: archiveView,
-        sheetSelector,
-        startRow,
-        maxRows,
-        startColumn,
-        maxColumns,
-      },
-      [archiveBuffer],
-    );
+    try {
+      worker.postMessage(
+        {
+          id: taskId,
+          archive: archiveView,
+          sheetSelector,
+          startRow,
+          maxRows,
+          startColumn,
+          maxColumns,
+        },
+        [archiveBuffer],
+      );
+    } catch (error) {
+      finish(() => reject(error), true);
+    }
   });
 }
 
