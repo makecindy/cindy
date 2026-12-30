@@ -985,11 +985,11 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     freshRead.current = false;
     const started = Date.now();
     let stopTrackingPosts: (() => void) | undefined;
+    let loadSettled = false;
     try {
       const forceListSync = run.reasons.some(reason => ['focus', 'visible', 'connected'].includes(reason))
         || api.client.personalList.hidden(groupId);
       let listSyncDone = false;
-      let loadSettled = false;
       const listSync = waitForRemoteSync(run.signal, () => api.client.syncListState(forceListSync, { signal: run.signal }))
         .then(() => { listSyncDone = true; });
       if (api.client.personalList.hidden(groupId)) {
@@ -1133,7 +1133,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
           recoveryControl.current.schedule(api.noteRateLimit(error));
         }
       }
-    } finally { stopTrackingPosts?.(); }
+    } finally { loadSettled = true; stopTrackingPosts?.(); }
   }, identity);
   const reload = useCallback(() => { api.client.invalidateHistory(groupId, true); void request({ reason: 'changed' }); }, [api, groupId, request]);
   useFocusEffect(useCallback(() => {

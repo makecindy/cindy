@@ -4567,6 +4567,7 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
   });
 
   it('keeps a restored hidden group when /conversations finishes before /conversation-list-state and before opening the group', async () => {
+    h.auth.accountGeneration = 106;
     let hidden = true;
     let listRevision = 1;
     let holdListState: Promise<void> | null = null;
@@ -4645,5 +4646,41 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('ignores deferred partial onMessages updates after group load fails before list sync finishes', async () => {
+    h.auth.accountGeneration = 107;
+    let releaseListState!: () => void;
+    const holdListState = new Promise<void>(resolve => { releaseListState = resolve; });
+    const msg = { id: '00000000-0000-4000-8000-000000000831', seq: '1', authorId: self, author: { kind: 'human' as const, name: 'Me' }, content: [{ type: 'text' as const, text: 'Hello' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
+    const snap = { room: { ...room, head: '1' }, members: [], messages: [msg], cursor: '1', reads: [] };
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' }, capabilities: { conversationListStateVersion: 1 } };
+      if (path.startsWith('/v1/conversation-list-state?')) {
+        await holdListState;
+        return [];
+      }
+      if (path === `/v1/conversations/${id}/snapshot`) return snap;
+      if (path.startsWith(`/v1/conversations/${id}/messages?`)) return [msg];
+      if (path === `/v1/conversations/${id}/executions`) {
+        throw Object.assign(new Error('INTERNAL_SERVER_ERROR'), { status: 500 });
+      }
+      return original(path, options);
+    });
+
+    showChat = true;
+    await render();
+    await vi.waitFor(() => {
+      expect(chat.state.kind).toBe('error');
+      expect(chat.online).toBe(false);
+    });
+
+    releaseListState();
+    await act(async () => {
+      for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+    });
+    expect(chat.state.kind).toBe('error');
+    expect(chat.online).toBe(false);
   });
 });
