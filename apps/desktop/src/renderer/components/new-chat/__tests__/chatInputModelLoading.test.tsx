@@ -498,8 +498,8 @@ it.each(['reopen', 'browser comment', 'confirmed edit', 'rejected edit', 'remote
     const previousOwner = getDataOwnerGeneration();
     const hostRecord = { sessionKey: key, text: 'A', attachments: [], revision: 5, updatedAt: 100 };
     const list = vi.fn(async () => ({ drafts: [hostRecord], revision: 5 }));
-    const mutate = vi.fn(async (mutation: { text: string; richDoc: object }) => action === 'confirmed edit'
-      ? { applied: true, revision: 6, draft: { ...hostRecord, text: mutation.text, richDocText: mutation.text, richDoc: mutation.richDoc, revision: 6 } }
+    const mutate = vi.fn(async (mutation: { op?: string; text?: string; richDoc?: object }) => action === 'confirmed edit'
+      ? { applied: true, revision: 6, draft: { ...hostRecord, text: mutation.text ?? '', richDocText: mutation.text ?? '', richDoc: mutation.richDoc, revision: 6 } }
       : { applied: false, revision: 5, draft: hostRecord });
     let changed: ((event: unknown) => void) | undefined;
     const composerDraft = { list, mutate, onChanged(listener: (event: unknown) => void) { changed = listener; return noOp; } };
@@ -532,6 +532,12 @@ it.each(['reopen', 'browser comment', 'confirmed edit', 'rejected edit', 'remote
       if (action === 'confirmed edit' || action === 'rejected edit') {
         expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: 'C', baseRevision: 5 }),
           { dataOwnerId: owner, ownerGeneration: getDataOwnerGeneration().generation });
+      } else if (action === 'browser comment') {
+        expect(mutate).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ op: 'setBrowserComments', sessionKey: key }),
+          { dataOwnerId: owner, ownerGeneration: getDataOwnerGeneration().generation },
+        );
+        expect(mutate.mock.calls.some(([call]) => call.op === 'setText')).toBe(false);
       } else {
         expect(mutate).not.toHaveBeenCalled();
       }

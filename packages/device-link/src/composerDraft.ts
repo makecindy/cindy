@@ -9,6 +9,8 @@ export const COMPOSER_DRAFT_CHANGED_CHANNEL = 'maker:composer-draft:changed';
 
 export const COMPOSER_DRAFT_MAX_TEXT_BYTES = 512 * 1024;
 export const COMPOSER_DRAFT_MAX_ANNOTATION_BYTES = 512 * 1024;
+export const COMPOSER_DRAFT_MAX_BROWSER_COMMENTS = 50;
+export const COMPOSER_DRAFT_MAX_BROWSER_COMMENTS_BYTES = 512 * 1024;
 export const COMPOSER_DRAFT_MAX_ATTACHMENTS = 20;
 export const COMPOSER_DRAFT_MAX_ENTRIES = 200;
 export const COMPOSER_DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -139,12 +141,68 @@ export interface ComposerDraftAttachmentInput {
   addedAt?: number;
 }
 
+export type ComposerDraftBrowserCommentKind = 'element' | 'region' | 'text';
+
+export interface ComposerDraftBrowserCommentDesignBaseline {
+  styles: Record<string, string>;
+  editableText: string | null;
+  provenance: Record<string, string>;
+}
+
+export interface ComposerDraftBrowserCommentStyleChange {
+  property: string;
+  previousValue: string;
+  value: string;
+}
+
+export interface ComposerDraftBrowserCommentTarget {
+  kind: ComposerDraftBrowserCommentKind;
+  point: { x: number; y: number };
+  viewport: { width: number; height: number };
+  region: { x: number; y: number; width: number; height: number } | null;
+  selectedText: string | null;
+  immediate: boolean;
+  targetTag: string | null;
+  targetLabel: string | null;
+  targetRole: string | null;
+  targetSelector: string | null;
+  targetPath: string | null;
+  nearbyText: string | null;
+  themeVariant: 'light' | 'dark' | null;
+  designBaseline: ComposerDraftBrowserCommentDesignBaseline | null;
+  markerNumber: number;
+}
+
+export interface ComposerDraftBrowserCommentScreenshot {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  ext: string;
+  category: 'image';
+  mediaUrl?: string;
+  originalName?: string;
+  cacheUrlShared?: boolean;
+  addedAt: number;
+}
+
+export interface ComposerDraftBrowserComment {
+  id: string;
+  markerNumber: number;
+  pageUrl: string;
+  target: ComposerDraftBrowserCommentTarget;
+  comment: string;
+  screenshot: ComposerDraftBrowserCommentScreenshot;
+  styleChanges?: ComposerDraftBrowserCommentStyleChange[];
+}
+
 export interface ComposerDraftRecord {
   sessionKey: string;
   text: string;
   richDoc?: Record<string, unknown> | null;
   richDocText?: string;
   attachments: ComposerDraftAttachment[];
+  browserComments?: ComposerDraftBrowserComment[];
   revision: number;
   updatedAt: number;
   sourceDeviceId?: string;
@@ -194,6 +252,14 @@ export type ComposerDraftMutation =
       op: 'removeAttachment';
       sessionKey: string;
       attachmentId: string;
+      baseRevision?: number;
+      updatedAt?: number;
+      sourceDeviceId?: string;
+    }
+  | {
+      op: 'setBrowserComments';
+      sessionKey: string;
+      browserComments: ComposerDraftBrowserComment[];
       baseRevision?: number;
       updatedAt?: number;
       sourceDeviceId?: string;
@@ -459,6 +525,278 @@ export function parseComposerDraftAttachmentInput(value: unknown): ComposerDraft
   };
 }
 
+const BROWSER_COMMENT_KINDS = new Set<ComposerDraftBrowserCommentKind>([
+  'element',
+  'region',
+  'text',
+]);
+
+const MAX_BROWSER_COMMENT_STYLE_CHANGES = 64;
+const MAX_BROWSER_COMMENT_BASELINE_ENTRIES = 64;
+export const COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PAGE_URL_LENGTH = 32_768;
+export const COMPOSER_DRAFT_BROWSER_COMMENT_MAX_EDITABLE_TEXT_LENGTH = 32_768;
+export const COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PROVENANCE_LENGTH = 8_192;
+export const COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH = 32_768;
+export const COMPOSER_DRAFT_BROWSER_COMMENT_MAX_SELECTOR_LENGTH = 4_096;
+export const COMPOSER_DRAFT_BROWSER_COMMENT_MAX_ROLE_LENGTH = 128;
+
+function readNullableString(value: unknown, maxLen: number): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== 'string' || value.length > maxLen) return undefined;
+  return value;
+}
+
+function readStringRecord(
+  value: unknown,
+  maxEntries: number,
+  maxKeyLen: number,
+  maxValueLen: number,
+): Record<string, string> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.length > maxEntries) return null;
+  const out: Record<string, string> = {};
+  for (const [k, v] of entries) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    if (k.length === 0 || k.length > maxKeyLen || typeof v !== 'string' || v.length > maxValueLen) {
+      return null;
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+function parseBrowserCommentDesignBaseline(
+  value: unknown,
+): ComposerDraftBrowserCommentDesignBaseline | null | undefined {
+  if (value === null) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const styles = readStringRecord(raw.styles, MAX_BROWSER_COMMENT_BASELINE_ENTRIES, 128, 2048);
+  const provenance = readStringRecord(
+    raw.provenance,
+    MAX_BROWSER_COMMENT_BASELINE_ENTRIES,
+    128,
+    COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PROVENANCE_LENGTH,
+  );
+  const editableText = readNullableString(
+    raw.editableText,
+    COMPOSER_DRAFT_BROWSER_COMMENT_MAX_EDITABLE_TEXT_LENGTH,
+  );
+  if (!styles || !provenance || editableText === undefined) return undefined;
+  return { styles, editableText, provenance };
+}
+
+function parseBrowserCommentTarget(value: unknown): ComposerDraftBrowserCommentTarget | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.kind !== 'string' || !BROWSER_COMMENT_KINDS.has(raw.kind as ComposerDraftBrowserCommentKind)) {
+    return null;
+  }
+  if (!raw.point || typeof raw.point !== 'object' || Array.isArray(raw.point)) return null;
+  const pointRaw = raw.point as { x?: unknown; y?: unknown };
+  if (
+    typeof pointRaw.x !== 'number' ||
+    typeof pointRaw.y !== 'number' ||
+    !Number.isFinite(pointRaw.x) ||
+    !Number.isFinite(pointRaw.y)
+  ) {
+    return null;
+  }
+  if (!raw.viewport || typeof raw.viewport !== 'object' || Array.isArray(raw.viewport)) return null;
+  const viewportRaw = raw.viewport as { width?: unknown; height?: unknown };
+  if (
+    typeof viewportRaw.width !== 'number' ||
+    typeof viewportRaw.height !== 'number' ||
+    !Number.isFinite(viewportRaw.width) ||
+    !Number.isFinite(viewportRaw.height) ||
+    viewportRaw.width < 0 ||
+    viewportRaw.height < 0
+  ) {
+    return null;
+  }
+  let region: { x: number; y: number; width: number; height: number } | null;
+  if (raw.region === null) {
+    region = null;
+  } else if (raw.region && typeof raw.region === 'object' && !Array.isArray(raw.region)) {
+    const r = raw.region as { x?: unknown; y?: unknown; width?: unknown; height?: unknown };
+    if (
+      typeof r.x !== 'number' ||
+      typeof r.y !== 'number' ||
+      typeof r.width !== 'number' ||
+      typeof r.height !== 'number' ||
+      !Number.isFinite(r.x) ||
+      !Number.isFinite(r.y) ||
+      !Number.isFinite(r.width) ||
+      !Number.isFinite(r.height) ||
+      r.width < 0 ||
+      r.height < 0
+    ) {
+      return null;
+    }
+    region = { x: r.x, y: r.y, width: r.width, height: r.height };
+  } else {
+    return null;
+  }
+  if (typeof raw.immediate !== 'boolean') return null;
+  const selectedText = readNullableString(raw.selectedText, 32_768);
+  const targetTag = readNullableString(raw.targetTag, 128);
+  const targetLabel = readNullableString(raw.targetLabel, 2048);
+  const targetRole = readNullableString(raw.targetRole, 128);
+  const targetSelector = readNullableString(raw.targetSelector, 4096);
+  const targetPath = readNullableString(raw.targetPath, 4096);
+  const nearbyText = readNullableString(raw.nearbyText, 4096);
+  const themeVariant =
+    raw.themeVariant === null
+      ? null
+      : raw.themeVariant === 'light' || raw.themeVariant === 'dark'
+        ? raw.themeVariant
+        : undefined;
+  const designBaseline = parseBrowserCommentDesignBaseline(raw.designBaseline);
+  const markerNumber = readFiniteNonNegativeInt(raw.markerNumber);
+  if (
+    selectedText === undefined ||
+    targetTag === undefined ||
+    targetLabel === undefined ||
+    targetRole === undefined ||
+    targetSelector === undefined ||
+    targetPath === undefined ||
+    nearbyText === undefined ||
+    themeVariant === undefined ||
+    designBaseline === undefined ||
+    markerNumber === undefined ||
+    markerNumber < 1
+  ) {
+    return null;
+  }
+  return {
+    kind: raw.kind as ComposerDraftBrowserCommentKind,
+    point: { x: pointRaw.x, y: pointRaw.y },
+    viewport: { width: viewportRaw.width, height: viewportRaw.height },
+    region,
+    selectedText,
+    immediate: raw.immediate,
+    targetTag,
+    targetLabel,
+    targetRole,
+    targetSelector,
+    targetPath,
+    nearbyText,
+    themeVariant,
+    designBaseline,
+    markerNumber,
+  };
+}
+
+function parseBrowserCommentScreenshot(value: unknown): ComposerDraftBrowserCommentScreenshot | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const id = readOptionalShortString(raw.id, 128);
+  const name = readOptionalShortString(raw.name, 512);
+  const mimeType = readOptionalShortString(raw.mimeType, 160) ?? 'image/png';
+  const size = readFiniteNonNegativeInt(raw.size);
+  const ext = typeof raw.ext === 'string' && raw.ext.length <= 32 ? raw.ext : '.png';
+  const addedAt = readFiniteNonNegativeInt(raw.addedAt) ?? 0;
+  if (!id || !name || size === undefined || raw.category !== 'image') return null;
+  const mediaUrl = isValidComposerDraftBlobUrl(raw.mediaUrl) ? raw.mediaUrl : undefined;
+  const originalName = readOptionalShortString(raw.originalName, 512);
+  const cacheUrlShared = raw.cacheUrlShared === true ? (true as const) : undefined;
+  return {
+    id,
+    name,
+    mimeType,
+    size,
+    ext,
+    category: 'image',
+    ...(mediaUrl ? { mediaUrl } : {}),
+    ...(originalName ? { originalName } : {}),
+    ...(cacheUrlShared ? { cacheUrlShared } : {}),
+    addedAt,
+  };
+}
+
+function parseBrowserCommentStyleChanges(
+  value: unknown,
+): ComposerDraftBrowserCommentStyleChange[] | null | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > MAX_BROWSER_COMMENT_STYLE_CHANGES) return null;
+  const changes: ComposerDraftBrowserCommentStyleChange[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const raw = item as Record<string, unknown>;
+    const property = readOptionalShortString(raw.property, 128);
+    if (
+      !property ||
+      typeof raw.previousValue !== 'string' ||
+      raw.previousValue.length > COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH ||
+      typeof raw.value !== 'string' ||
+      raw.value.length > COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH
+    ) {
+      return null;
+    }
+    changes.push({ property, previousValue: raw.previousValue, value: raw.value });
+  }
+  return changes.length > 0 ? changes : undefined;
+}
+
+export function parseComposerDraftBrowserComment(value: unknown): ComposerDraftBrowserComment | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const id = readOptionalShortString(raw.id, 128);
+  const markerNumber = readFiniteNonNegativeInt(raw.markerNumber);
+  const pageUrl =
+    typeof raw.pageUrl === 'string' &&
+    raw.pageUrl.length <= COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PAGE_URL_LENGTH
+      ? raw.pageUrl
+      : null;
+  const target = parseBrowserCommentTarget(raw.target);
+  const comment = typeof raw.comment === 'string' ? raw.comment : null;
+  const screenshot = parseBrowserCommentScreenshot(raw.screenshot);
+  const styleChanges = parseBrowserCommentStyleChanges(raw.styleChanges);
+  if (
+    !id ||
+    markerNumber === undefined ||
+    markerNumber < 1 ||
+    pageUrl === null ||
+    !target ||
+    comment === null ||
+    !screenshot ||
+    styleChanges === null
+  ) {
+    return null;
+  }
+  return {
+    id,
+    markerNumber,
+    pageUrl,
+    target,
+    comment,
+    screenshot,
+    ...(styleChanges ? { styleChanges } : {}),
+  };
+}
+
+export function parseComposerDraftBrowserComments(
+  value: unknown,
+): ComposerDraftBrowserComment[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const comments: ComposerDraftBrowserComment[] = [];
+  for (const item of value) {
+    if (comments.length >= COMPOSER_DRAFT_MAX_BROWSER_COMMENTS) break;
+    const parsed = parseComposerDraftBrowserComment(item);
+    if (parsed) comments.push(parsed);
+  }
+  if (comments.length === 0) return undefined;
+  try {
+    if (utf16ByteLength(JSON.stringify(comments)) > COMPOSER_DRAFT_MAX_BROWSER_COMMENTS_BYTES) {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return comments;
+}
+
 export function parseComposerDraftRecord(value: unknown): ComposerDraftRecord | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
@@ -476,6 +814,7 @@ export function parseComposerDraftRecord(value: unknown): ComposerDraftRecord | 
     const parsed = parseComposerDraftAttachment(item);
     if (parsed) attachments.push(parsed);
   }
+  const browserComments = parseComposerDraftBrowserComments(raw.browserComments);
   const richDoc = readRichDoc(raw.richDoc);
   const richDocText = typeof raw.richDocText === 'string' ? raw.richDocText : undefined;
   const sourceDeviceId = readOptionalShortString(raw.sourceDeviceId, 160);
@@ -485,6 +824,7 @@ export function parseComposerDraftRecord(value: unknown): ComposerDraftRecord | 
     ...(richDoc ? { richDoc } : {}),
     ...(richDoc && richDocText !== undefined ? { richDocText } : {}),
     attachments,
+    ...(browserComments ? { browserComments } : {}),
     revision,
     updatedAt,
     ...(sourceDeviceId ? { sourceDeviceId } : {}),
@@ -538,6 +878,34 @@ export function parseComposerDraftMutation(value: unknown): ComposerDraftMutatio
       op,
       sessionKey: raw.sessionKey,
       attachmentId,
+      ...(baseRevision !== undefined ? { baseRevision } : {}),
+      ...(updatedAt !== undefined ? { updatedAt } : {}),
+      ...(sourceDeviceId ? { sourceDeviceId } : {}),
+    };
+  }
+
+  if (op === 'setBrowserComments') {
+    if (!isValidComposerDraftSessionKey(raw.sessionKey)) return null;
+    if (!Array.isArray(raw.browserComments) || raw.browserComments.length > COMPOSER_DRAFT_MAX_BROWSER_COMMENTS) {
+      return null;
+    }
+    const browserComments: ComposerDraftBrowserComment[] = [];
+    for (const item of raw.browserComments) {
+      const parsed = parseComposerDraftBrowserComment(item);
+      if (!parsed) return null;
+      browserComments.push(parsed);
+    }
+    try {
+      if (utf16ByteLength(JSON.stringify(browserComments)) > COMPOSER_DRAFT_MAX_BROWSER_COMMENTS_BYTES) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+    return {
+      op,
+      sessionKey: raw.sessionKey,
+      browserComments,
       ...(baseRevision !== undefined ? { baseRevision } : {}),
       ...(updatedAt !== undefined ? { updatedAt } : {}),
       ...(sourceDeviceId ? { sourceDeviceId } : {}),
@@ -656,6 +1024,52 @@ export function parseComposerDraftMutateResult(value: unknown): ComposerDraftMut
     ...(clearedAt !== undefined ? { clearedAt } : {}),
     ...(attachment ? { attachment } : {}),
   };
+}
+
+export function projectComposerDraftRecordForRemote(
+  record: ComposerDraftRecord | null,
+): ComposerDraftRecord | null {
+  if (!record || typeof record !== 'object') return null;
+  const hasText = typeof record.text === 'string' && record.text.trim().length > 0;
+  const hasAttachments = Array.isArray(record.attachments) && record.attachments.length > 0;
+  if (!hasText && !hasAttachments) return null;
+  if (!('browserComments' in record)) return record;
+  const { browserComments: _omitted, ...shared } = record;
+  return shared;
+}
+
+export function projectComposerDraftGetResultForRemote(
+  result: ComposerDraftGetResult,
+): ComposerDraftGetResult {
+  const draft = projectComposerDraftRecordForRemote(result.draft);
+  return draft === result.draft ? result : { ...result, draft };
+}
+
+export function projectComposerDraftListResultForRemote(
+  result: ComposerDraftListResult,
+): ComposerDraftListResult {
+  let changed = false;
+  const drafts: ComposerDraftRecord[] = [];
+  for (const record of result.drafts) {
+    const projected = projectComposerDraftRecordForRemote(record);
+    if (projected !== record) changed = true;
+    if (projected) drafts.push(projected);
+  }
+  return changed ? { ...result, drafts } : result;
+}
+
+export function projectComposerDraftMutateResultForRemote(
+  result: ComposerDraftMutateResult,
+): ComposerDraftMutateResult {
+  const draft = projectComposerDraftRecordForRemote(result.draft);
+  return draft === result.draft ? result : { ...result, draft };
+}
+
+export function projectComposerDraftChangedEventForRemote(
+  event: ComposerDraftChangedEvent,
+): ComposerDraftChangedEvent {
+  const draft = projectComposerDraftRecordForRemote(event.draft);
+  return draft === event.draft ? event : { ...event, draft };
 }
 
 export const COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS = 15 * 60_000;

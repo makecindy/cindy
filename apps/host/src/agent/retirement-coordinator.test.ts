@@ -136,6 +136,27 @@ test('business writes invalidate reboot evidence and a retired read-only registr
   await assert.rejects(clean.verifyRetirement(root), { code: 'WRITER_RESTART_REQUIRED' });
 });
 
+test('a start after takeover cannot finish before the profile was read a second time', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-second-read-')));
+  const witness = openRebootWitness(root);
+  t.after(() => { witness.close(); rmSync(root, { recursive: true, force: true }); });
+  const proof = (boot: string) => prepareRetirementCutover({
+    target: root, witness, readBoot: async () => ({ boot, machine: 'local' }),
+    barrier: {
+      assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
+      writers: async () => ({ complete: true, pids: [] }),
+      transports: async () => ({ telegram: 'unused', discord: 'closed', feishu: 'closed' }),
+    },
+  });
+  const noIndex = () => undefined;
+  await assert.rejects((await proof('first')).verifyRetirement(root, noIndex, true), { code: 'WRITER_RESTART_REQUIRED' });
+  const restarted = await proof('second');
+  await restarted.verifyRetirement(root, noIndex, true);
+  assert.throws(() => restarted.sealRetirement!(), { code: 'HANDOVER_UNVERIFIED' });
+  await restarted.verifyRetirement(root, noIndex, true);
+  restarted.sealRetirement!();
+});
+
 test('only the two legacy maintenance files leave the shared profile reboot witness valid', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-legacy-')));
   const versions = join(root, 'cindy-versions');
