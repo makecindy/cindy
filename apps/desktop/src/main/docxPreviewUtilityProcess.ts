@@ -323,6 +323,15 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
     if (xml.startsWith('<![CDATA[', start)) {
       const end = xml.indexOf(']]>', start + 9);
       if (end < 0) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
+      if (!skipDepth) {
+        const text = xml
+          .slice(start + 9, end)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+        output += xml.slice(cursor, start) + text;
+        cursor = end + 3;
+      }
       start = xml.indexOf('<', end + 3);
       continue;
     }
@@ -960,6 +969,11 @@ interface ParagraphStyle {
   ilvl?: string;
 }
 
+interface RawParagraphStyle extends ParagraphStyle {
+  id: string;
+  basedOn?: string;
+}
+
 function paragraphProperties(properties: string): ParagraphStyle {
   const outline = /<w:outlineLvl\b[^>]*\bw:val=(["'])(\d+)\1/.exec(properties)?.[2];
   const numPr = firstElementContent(properties, 'numPr') ?? '';
@@ -976,8 +990,19 @@ function namedHeadingLevel(name: string): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
+function mergeParagraphStyle(own: ParagraphStyle, base: ParagraphStyle): ParagraphStyle {
+  const headingLevel = own.headingLevel ?? base.headingLevel;
+  const numId = own.numId ?? base.numId;
+  const ilvl = own.ilvl ?? base.ilvl;
+  return {
+    ...(headingLevel !== undefined ? { headingLevel } : {}),
+    ...(numId !== undefined ? { numId } : {}),
+    ...(ilvl !== undefined ? { ilvl } : {}),
+  };
+}
+
 function parseParagraphStyles(xml: string): Map<string, ParagraphStyle> {
-  const styles = new Map<string, ParagraphStyle>();
+  const rawStyles = new Map<string, RawParagraphStyle>();
   iterateElements(xml, 'style', (openTag, content) => {
     const id = readAttr(openTag, 'styleId');
     const type = readAttr(openTag, 'type');
@@ -985,8 +1010,45 @@ function parseParagraphStyles(xml: string): Map<string, ParagraphStyle> {
     const style = paragraphProperties(currentParagraphProperties(content, false));
     const name = /<w:name\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(content)?.[2];
     if (name) style.headingLevel ??= namedHeadingLevel(name.trim());
-    styles.set(id, style);
+    const basedOn = /<w:basedOn\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(content)?.[2];
+    rawStyles.set(id, { id, ...style, ...(basedOn !== undefined ? { basedOn } : {}) });
   });
+  const styles = new Map<string, ParagraphStyle>();
+  for (const startId of rawStyles.keys()) {
+    if (styles.has(startId)) continue;
+    const chain: RawParagraphStyle[] = [];
+    const seen = new Set<string>();
+    let currentId: string | undefined = startId;
+    let cachedBase: ParagraphStyle | undefined;
+    while (currentId && !seen.has(currentId)) {
+      const cached = styles.get(currentId);
+      if (cached) {
+        cachedBase = cached;
+        break;
+      }
+      seen.add(currentId);
+      const current = rawStyles.get(currentId);
+      if (!current) {
+        currentId = undefined;
+        break;
+      }
+      chain.push(current);
+      currentId = current.basedOn;
+    }
+    const cyclic = currentId !== undefined && seen.has(currentId);
+    let style: ParagraphStyle = cachedBase ?? {};
+    for (let index = chain.length - 1; index >= 0; index -= 1) {
+      style = mergeParagraphStyle(chain[index], style);
+    }
+    styles.set(startId, style);
+    if (!cyclic) {
+      style = cachedBase ?? {};
+      for (let index = chain.length - 1; index >= 0; index -= 1) {
+        style = mergeParagraphStyle(chain[index], style);
+        styles.set(chain[index].id, style);
+      }
+    }
+  }
   return styles;
 }
 

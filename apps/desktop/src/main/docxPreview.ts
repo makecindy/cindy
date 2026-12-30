@@ -20,15 +20,21 @@ import { throwIpcError } from './utils/ipcValidate.js';
 const log = createLogger('docx-preview');
 const FORK_ERROR_CODES = new Set(['EACCES', 'EAGAIN', 'EMFILE', 'ENFILE', 'ENOENT', 'ENOMEM', 'EPERM']);
 const SEND_ERROR_CODES = new Set(['EPIPE', 'ERR_IPC_CHANNEL_CLOSED', 'ERR_IPC_DISCONNECTED']);
+const WORKER_ERROR_TYPES = new Set(['FatalError']);
 const DOCX_READ_TIMEOUT_MS = 10_000;
 const MAX_QUEUED_TASKS = 4;
 
-function logProcessFailure(stage: 'fork' | 'send', error: unknown): void {
-  const code = (error as NodeJS.ErrnoException | null)?.code;
-  const allowed = stage === 'fork' ? FORK_ERROR_CODES : SEND_ERROR_CODES;
+function logProcessFailure(stage: 'fork' | 'send' | 'error', diagnostic: unknown): void {
+  const allowed =
+    stage === 'fork'
+      ? FORK_ERROR_CODES
+      : stage === 'send'
+        ? SEND_ERROR_CODES
+        : WORKER_ERROR_TYPES;
+  const code = stage === 'error' ? diagnostic : (diagnostic as NodeJS.ErrnoException | null)?.code;
   log.warn('docx preview failed', {
     stage,
-    code: code && allowed.has(code) ? code : 'UNKNOWN',
+    code: typeof code === 'string' && allowed.has(code) ? code : 'UNKNOWN',
   });
 }
 
@@ -167,7 +173,9 @@ export async function parseDocxBufferInWorker(
         finish(() => resolve(response.data!));
       });
 
-      child.on('error', () => {
+      child.on('error', (type) => {
+        if (settled) return;
+        logProcessFailure('error', type);
         fail('INTERNAL', 'document preview process failed');
       });
 

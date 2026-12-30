@@ -332,6 +332,38 @@ describe('readDocxPreview', () => {
   );
 
   it.each([
+    ['FatalError', 'FatalError'],
+    ['private-category', 'UNKNOWN'],
+  ])(
+    'logs only one controlled diagnostic when the child errors with %s',
+    async (type, expected) => {
+      warn.mockClear();
+      const buffer = await buildSampleDocx();
+      const child = new FakeChild(false);
+      const pending = parseDocxBufferInWorker(new Uint8Array(buffer), {
+        fork: () => asChild(child),
+      });
+      await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+      child.emit('error', type, `${ABS} secret-location`, `${ABS} private report content`);
+      await expect(pending).rejects.toMatchObject({
+        code: 'INTERNAL',
+        message: '[INTERNAL] document preview process failed',
+      });
+      expect(child.killCalls).toBe(1);
+      expect(warn.mock.calls).toEqual([
+        ['docx preview failed', { stage: 'error', code: expected }],
+      ]);
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain('report.docx');
+      expect(logged).not.toContain('secret-location');
+      expect(logged).not.toContain('private report content');
+      expect(logged).not.toContain('private-category');
+      child.emit('error', type, 'late secret-location', 'late private report content');
+      expect(warn).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
     ['ERR_IPC_CHANNEL_CLOSED', 'ERR_IPC_CHANNEL_CLOSED'],
     ['EPIPE', 'EPIPE'],
     ['private-detail', 'UNKNOWN'],
@@ -355,6 +387,18 @@ describe('readDocxPreview', () => {
       expect(logged).not.toContain('private document text');
     },
   );
+
+  it('previews CDATA as literal character data mixed with text without decoding it twice', async () => {
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        <w:p><w:r><w:t>A &amp; <![CDATA[<w:p>&amp;B]]> C <![CDATA[&lt;D&gt;]]></w:t></w:r></w:p>
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'paragraph', text: 'A & <w:p>&amp;B C &lt;D&gt;' },
+    ]);
+  });
 
   it('preserves ordered clause numbering across paragraphs and nested levels from markdownToDocxBuffer', async () => {
     const buffer = Buffer.from(
@@ -863,6 +907,68 @@ describe('readDocxPreview', () => {
       { kind: 'heading', level: 2, text: '3. 附件' },
     ]);
     expect(data.numberingIncomplete).toBeFalsy();
+  });
+
+  it('inherits numbering through basedOn styles while preserving local overrides', async () => {
+    const paragraph = (id: string, text: string) =>
+      `<w:p><w:pPr><w:pStyle w:val="${id}"/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="paragraph" w:styleId="Base"><w:pPr><w:numPr><w:numId w:val="1"/><w:ilvl w:val="0"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Derived"><w:basedOn w:val="Base"/></w:style>
+        <w:style w:type="paragraph" w:styleId="LevelOverride"><w:basedOn w:val="Base"/><w:pPr><w:numPr><w:ilvl w:val="1"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="NumberingOverride"><w:basedOn w:val="Base"/><w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Cleared"><w:basedOn w:val="Base"/><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr></w:style>
+      </w:styles>`,
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="0">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:lvlText w:val="%1."/></w:lvl>
+          <w:lvl w:ilvl="1"><w:start w:val="1"/><w:lvlText w:val="%1.%2."/></w:lvl>
+        </w:abstractNum>
+        <w:abstractNum w:abstractNumId="1">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:lvlText w:val="%1)"/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+        <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+      </w:numbering>`,
+      'word/document.xml': `<w:document><w:body>
+        ${paragraph('Derived', '继承')}${paragraph('Derived', '再继承')}
+        ${paragraph('LevelOverride', '覆盖层级')}${paragraph('NumberingOverride', '覆盖编号')}
+        ${paragraph('Cleared', '清除编号')}
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>显式</w:t></w:r></w:p>
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: '继承', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '再继承', marker: '2.' },
+      { kind: 'listItem', ordered: true, level: 1, text: '覆盖层级', marker: '2.1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '覆盖编号', marker: '1)' },
+      { kind: 'paragraph', text: '清除编号' },
+      { kind: 'listItem', ordered: true, level: 0, text: '显式', marker: '3.' },
+    ]);
+  });
+
+  it('handles missing and cyclic basedOn styles without dropping their own numbering', async () => {
+    const paragraph = (id: string, text: string) =>
+      `<w:p><w:pPr><w:pStyle w:val="${id}"/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="paragraph" w:styleId="MissingBase"><w:basedOn w:val="Absent"/><w:pPr><w:numPr><w:numId w:val="1"/><w:ilvl w:val="0"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="CycleA"><w:basedOn w:val="CycleB"/><w:pPr><w:numPr><w:numId w:val="1"/><w:ilvl w:val="0"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="CycleB"><w:basedOn w:val="CycleA"/></w:style>
+      </w:styles>`,
+      'word/numbering.xml': orderedNumbering,
+      'word/document.xml': `<w:document><w:body>
+        ${paragraph('MissingBase', '未定义基样式')}${paragraph('CycleA', '环样式')}${paragraph('CycleB', '环继承')}
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: '未定义基样式', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '环样式', marker: '2.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '环继承', marker: '3.' },
+    ]);
   });
 
   it('resolves numeric heading styles and style-only numbering without guessing from IDs', async () => {
