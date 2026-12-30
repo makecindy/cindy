@@ -12272,6 +12272,9 @@
         "keepCurrent": "仍旧域",
         "requireOne": "请至少择一部或一人",
         "tooMany": "{{kind}}至多 {{max}} 项，今有 {{count}} 项，请先删之。",
+        "payloadTooLarge": "所选逾 512 KiB，请删减再试。",
+        "previousPage": "前页",
+        "nextPage": "后页",
         "notFound": "未寻得",
         "ambiguous": "同名者众，请于择器中择之",
         "unresolvedLabel": "未合之名",
@@ -13154,6 +13157,9 @@
           "line": "连接屡断",
           "title": "连接屡断屡续",
           "body": "请先察网络。若久而不愈，则重启 Cindy。"
+        },
+        "enrollment-untrusted": {
+          "line": "Agent-Net 注册未验讫"
         },
         "relay-down": {
           "state": "此机，唯余直连",
@@ -23949,6 +23955,17 @@
     "max": "至深",
     "ultra": "穷极",
     "persistent": "恒久"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "疾应浅思",
+      "medium": "速与思兼顾",
+      "high": "深思熟虑，宜于繁务",
+      "xhigh": "极意深研，宜于难题",
+      "max": "单 Agent 至深筹思，不自遣 Subagent 并作",
+      "ultra": "自遣 Subagent 并行分治，宜于繁复重务",
+      "persistent": "长时自进重务，不自遣 Subagent"
+    }
   },
   "scheduler": {
     "piModelSelection": {

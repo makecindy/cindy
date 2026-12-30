@@ -12335,6 +12335,9 @@
         "keepCurrent": "Keep current visibility",
         "requireOne": "Choose at least one department or member",
         "tooMany": "{{kind}}: up to {{max}}, {{count}} selected. Remove some first.",
+        "payloadTooLarge": "The visibility list exceeds 512 KiB. Remove some entries and try again.",
+        "previousPage": "Previous page",
+        "nextPage": "Next page",
         "notFound": "Not found",
         "ambiguous": "Several people share this name. Choose in the picker.",
         "unresolvedLabel": "Unmatched names",
@@ -13225,6 +13228,9 @@
           "line": "Keeps disconnecting",
           "title": "The connection keeps dropping",
           "body": "Check your network first. If it keeps happening, restart Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "Agent-Net enrollment could not be verified"
         },
         "relay-down": {
           "state": "This computer, direct only",
@@ -24125,6 +24131,17 @@
     "max": "Maximum",
     "ultra": "Ultra",
     "persistent": "Persistent"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Fast responses with light reasoning",
+      "medium": "Balanced speed and reasoning depth",
+      "high": "Deeper reasoning for harder work",
+      "xhigh": "Extended reasoning for complex problems",
+      "max": "Deepest single-Agent reasoning; does not proactively spawn Subagents",
+      "ultra": "Automatically spawns parallel Subagents for complex multi-step work",
+      "persistent": "Long-running autonomous work; does not proactively spawn Subagents"
+    }
   },
   "scheduler": {
     "piModelSelection": {

@@ -12272,6 +12272,9 @@
         "keepCurrent": "現在の公開範囲を維持",
         "requireOne": "部門またはメンバーを 1 つ以上選択してください",
         "tooMany": "{{kind}}は最大 {{max}} 件です（現在 {{count}} 件）。先に減らしてください。",
+        "payloadTooLarge": "公開範囲のリストが 512 KiB を超えています。選択を減らしてもう一度お試しください。",
+        "previousPage": "前のページ",
+        "nextPage": "次のページ",
         "notFound": "見つかりません",
         "ambiguous": "同名のメンバーが複数います。選択画面で選んでください",
         "unresolvedLabel": "一致しなかった名前",
@@ -13154,6 +13157,9 @@
           "line": "接続が何度も切れています",
           "title": "接続が切れては再接続を繰り返しています",
           "body": "まずネットワークを確認してください。続く場合は Cindy を再起動してください。"
+        },
+        "enrollment-untrusted": {
+          "line": "Agent-Net の登録を確認できませんでした"
         },
         "relay-down": {
           "state": "このパソコン、直接接続のみ",
@@ -23949,6 +23955,17 @@
     "max": "最高",
     "ultra": "究極",
     "persistent": "持続"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "素早い応答と軽い推論",
+      "medium": "速度と推論の深さのバランス",
+      "high": "難しいタスク向けのより深い推論",
+      "xhigh": "複雑な問題向けの拡張推論",
+      "max": "単一 Agent での最深推論（サブエージェントを自動分割しません）",
+      "ultra": "サブエージェントを自動分割して並列処理（複雑な多段階タスク向け）",
+      "persistent": "長時間の自律実行（サブエージェントを自動分割しません）"
+    }
   },
   "scheduler": {
     "piModelSelection": {

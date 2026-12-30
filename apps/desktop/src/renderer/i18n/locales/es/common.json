@@ -12445,6 +12445,9 @@
         "keepCurrent": "Mantener la visibilidad actual",
         "requireOne": "Elige al menos un departamento o miembro",
         "tooMany": "{{kind}}: máximo {{max}}, {{count}} seleccionados. Quita algunos primero.",
+        "payloadTooLarge": "La lista de visibilidad supera los 512 KiB. Elimina algunas entradas e inténtalo de nuevo.",
+        "previousPage": "Página anterior",
+        "nextPage": "Página siguiente",
         "notFound": "No encontrado",
         "ambiguous": "Varias personas tienen este nombre. Elige en el selector.",
         "unresolvedLabel": "Nombres sin coincidencia",
@@ -13343,6 +13346,9 @@
           "line": "Se desconecta una y otra vez",
           "title": "La conexión se corta una y otra vez",
           "body": "Revisa primero la red. Si sigue igual, reinicia Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "No se pudo verificar el registro en Agent-Net"
         },
         "relay-down": {
           "state": "Este equipo, solo directa",
@@ -24432,6 +24438,17 @@
     "max": "Máximo",
     "ultra": "Ultra",
     "persistent": "Persistente"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Respuestas rápidas con razonamiento ligero",
+      "medium": "Equilibrio entre velocidad y profundidad",
+      "high": "Razonamiento más profundo para tareas difíciles",
+      "xhigh": "Razonamiento extendido para problemas complejos",
+      "max": "Máximo razonamiento en un solo Agent; no lanza Subagents automáticamente",
+      "ultra": "Lanza Subagents en paralelo automáticamente para tareas complejas",
+      "persistent": "Trabajo autónomo prolongado; no lanza Subagents automáticamente"
+    }
   },
   "scheduler": {
     "piModelSelection": {

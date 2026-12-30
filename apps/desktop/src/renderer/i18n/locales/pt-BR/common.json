@@ -12445,6 +12445,9 @@
         "keepCurrent": "Manter a visibilidade atual",
         "requireOne": "Escolha pelo menos um departamento ou membro",
         "tooMany": "{{kind}}: no máximo {{max}}, {{count}} selecionados. Remova alguns primeiro.",
+        "payloadTooLarge": "A lista de visibilidade ultrapassa 512 KiB. Remova alguns itens e tente novamente.",
+        "previousPage": "Página anterior",
+        "nextPage": "Próxima página",
         "notFound": "Não encontrado",
         "ambiguous": "Várias pessoas têm esse nome. Escolha no seletor.",
         "unresolvedLabel": "Nomes não encontrados",
@@ -13343,6 +13346,9 @@
           "line": "Desconecta toda hora",
           "title": "A conexão cai toda hora",
           "body": "Verifique a rede primeiro. Se continuar assim, reinicie o Cindy."
+        },
+        "enrollment-untrusted": {
+          "line": "Não foi possível verificar o registro no Agent-Net"
         },
         "relay-down": {
           "state": "Este computador, só direto",
@@ -24432,6 +24438,17 @@
     "max": "Máximo",
     "ultra": "Ultra",
     "persistent": "Persistente"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Respostas rápidas com raciocínio leve",
+      "medium": "Equilíbrio entre velocidade e profundidade",
+      "high": "Raciocínio mais profundo para tarefas difíceis",
+      "xhigh": "Raciocínio estendido para problemas complexos",
+      "max": "Raciocínio máximo em um único Agent; não cria Subagents automaticamente",
+      "ultra": "Cria Subagents em paralelo automaticamente para tarefas complexas",
+      "persistent": "Trabalho autônomo prolongado; não cria Subagents automaticamente"
+    }
   },
   "scheduler": {
     "piModelSelection": {

@@ -12336,6 +12336,9 @@
         "keepCurrent": "Aktuelle Sichtbarkeit beibehalten",
         "requireOne": "Wähle mindestens eine Abteilung oder ein Mitglied",
         "tooMany": "{{kind}}: höchstens {{max}}, {{count}} ausgewählt. Entferne zuerst einige.",
+        "payloadTooLarge": "Die Sichtbarkeitsliste ist größer als 512 KiB. Entferne einige Einträge und versuche es erneut.",
+        "previousPage": "Vorherige Seite",
+        "nextPage": "Nächste Seite",
         "notFound": "Nicht gefunden",
         "ambiguous": "Mehrere Personen haben diesen Namen. Wähle in der Auswahl.",
         "unresolvedLabel": "Nicht zugeordnete Namen",
@@ -13226,6 +13229,9 @@
           "line": "Bricht immer wieder ab",
           "title": "Die Verbindung bricht immer wieder ab",
           "body": "Prüfe zuerst dein Netzwerk. Bleibt es so, starte Cindy neu."
+        },
+        "enrollment-untrusted": {
+          "line": "Die Agent-Net-Registrierung konnte nicht verifiziert werden"
         },
         "relay-down": {
           "state": "Dieser Computer, nur direkt",
@@ -24127,6 +24133,17 @@
     "max": "Maximal",
     "ultra": "Ultra",
     "persistent": "Dauerhaft"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "Schnelle Antworten mit leichter Argumentation",
+      "medium": "Ausgewogene Geschwindigkeit und Tiefe",
+      "high": "Tiefere Argumentation für anspruchsvollere Aufgaben",
+      "xhigh": "Erweiterte Argumentation für komplexe Probleme",
+      "max": "Tiefste Einzel-Agent-Argumentation; startet keine Subagents automatisch",
+      "ultra": "Startet automatisch parallele Subagents für komplexe mehrstufige Aufgaben",
+      "persistent": "Langlaufende autonome Arbeit; startet keine Subagents automatisch"
+    }
   },
   "scheduler": {
     "piModelSelection": {
