@@ -2963,10 +2963,10 @@ export function MessageRenderer(incomingProps: {
   const keyboardCoverRef = useRef(0);
   const bottomAligned = !conversationHeader && processLeadingSpace === null;
   const measureSpaceBelowMessages = useCallback(() => {
-    if (!chatKeyboard || chatKeyboard.coveredHeight.current > 0) return;
+    if (!chatKeyboard) return;
     const state = bottomAligned ? undefined : listRef.current?.getState();
     chatKeyboard.emptyBelow.value = state && state.scrollLength > 0 && state.contentLength > 0
-      ? Math.max(0, state.scrollLength - state.contentLength + spacing.lg) : 0;
+      ? Math.max(0, state.scrollLength + keyboardCoverRef.current - state.contentLength + spacing.lg) : 0;
   }, [bottomAligned, chatKeyboard]);
   useLayoutEffect(() => {
     if (!chatKeyboard) return;

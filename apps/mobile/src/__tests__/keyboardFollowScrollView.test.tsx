@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { act, useImperativeHandle, type ReactNode, type Ref } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { ScrollViewInstance, ScrollViewProps } from 'react-native';
+import * as ts from 'typescript';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ChatKeyboardFollow } from '@/session/chatKeyboardFollow';
 import { KeyboardFollowScrollView } from '@/session/KeyboardFollowScrollView';
+import { spacing } from '@/theme/tokens';
 
 const native = vi.hoisted(() => ({
   window: 800,
@@ -129,6 +132,25 @@ function touch(event: 'BeginDrag' | 'MomentumEnd') {
   native.touch!({ eventName: event === 'BeginDrag' ? '1onScrollBeginDrag' : '1onMomentumScrollEnd' });
   if (JSON.stringify(now()) !== before) run();
 }
+function measureSpaceBelow() {
+  const source = readFileSync('src/session/MessageRenderer.tsx', 'utf8');
+  const callback = source.match(/const measureSpaceBelowMessages = useCallback\((.*?), \[bottomAligned/s)![1]!;
+  const cover = { current: 0 };
+  const list = { scrollLength: viewport() };
+  const environment = {
+    spacing, bottomAligned: false, keyboardCoverRef: cover, chatKeyboard: keyboard,
+    listRef: { current: { getState: () => ({ ...list, contentLength: native.rows + spacing.lg }) } },
+  };
+  const update = new Function(...Object.keys(environment), ts.transpileModule(`return ${callback}`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText)(...Object.values(environment)) as () => void;
+  layouts.mockImplementation((length: number) => {
+    list.scrollLength = length;
+    cover.current = keyboard.coveredHeight.current;
+    update();
+  });
+  return update;
+}
 function takeOver() {
   for (let count = 0; count < 4; count += 1) frame();
 }
@@ -221,6 +243,39 @@ it.each([['short', 400], ['medium', 700]])('keeps the last message of a %s conve
     expect(lastRow()).toBe(rest - value);
   }
 });
+
+it.each([['all', 900, [510, 650, 800]], ['part', 600, [510, 600, 600]]])(
+  'closes from the same place after a reply filled %s of the empty space behind the keyboard', (_name, rows, seen) => {
+    keyboard.bottomAligned.value = false;
+    native.rows = 400;
+    const last = () => native.rows - native.offset - native.lift;
+    const update = measureSpaceBelow();
+    update();
+    setKeyboard(300, true);
+    native.frames.splice(0).forEach(run => run());
+    update();
+    expect([keyboard.coveredHeight.current, keyboard.emptyBelow.value]).toEqual([300, 400]);
+    draw();
+    takeOver();
+    expect([native.margin, keyboard.emptyBelow.value, last()]).toEqual([300, 400, 400]);
+    native.rows = rows;
+    update();
+    frame();
+    expect([native.offset, native.lift, keyboard.emptyBelow.value]).toEqual([0, 0, Math.max(0, 800 - rows)]);
+    scrollNative(rows - 500);
+    expect(last()).toBe(500);
+    height.value = 290;
+    native.reactions[0]!.run();
+    update();
+    expect(keyboard.emptyBelow.value).toBe(Math.max(0, 800 - rows));
+    draw();
+    const positions = [last()];
+    for (const value of [150, 0]) {
+      setKeyboard(value);
+      positions.push(last());
+    }
+    expect(positions).toEqual(seen);
+  });
 
 it('uses the real size after the window changes behind an open keyboard', () => {
   native.offset = 1200;
