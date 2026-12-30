@@ -635,6 +635,97 @@ describe('createFreshSession 按配置切换目录并保留 /project 临时项�
     });
   });
 
+  it('未配置默认项目的群路由（laneWorkingDirFor 返回 null）通过 /project 手动选项目后连续发 /new 保留该项目', async () => {
+    initRotateTables();
+    const { resolveImSessionDefaults } = await import('../../defaultSessionSettings');
+    const { parseImDefaultRouteRecord } = await import('../channelDefaultRoute');
+    const withFingerprint = {
+      agentKind: 'claude-code' as const,
+      model: 'claude-opus-4-8',
+      effort: 'high' as const,
+      permissionMode: 'auto' as const,
+      fastMode: false,
+      providerId: null,
+      fingerprint: 'fp-group-default',
+    };
+    const origResolve = vi.mocked(resolveImSessionDefaults).getMockImplementation();
+    vi.mocked(resolveImSessionDefaults).mockResolvedValue(withFingerprint);
+    try {
+      let groupDir: string | null = null;
+      const groupRepo = createImSessionRepo(
+        { agentKind: 'claude-code' } as ImOrchestratorConfig,
+        {
+          ...ns,
+          laneWorkingDirFor: async (_bot: string, user: string) => (user.startsWith('g/') ? groupDir : undefined),
+          laneProjectDefaultsFor: (_bot: string, _user: string, dir: string) =>
+            dir === PROJECT_DIR
+              ? makeProjectDefaults(PROJECT_DIR, 'claude-opus-group', 'bypassPermissions', 'telegram-group-project:g1')
+              : null,
+        } as unknown as ImSessionNamespace,
+        { projectSwitching: true },
+      );
+
+      const unconfigured = await groupRepo.createSession('bot1', 'g/oc_manual');
+      expect(unconfigured.workingDir).toBe(MANAGED_DIR);
+      await switchSessionWorkingDir(unconfigured.id, PROJECT_DIR, 'project');
+
+      const firstNew = await groupRepo.createFreshSession!(
+        'bot1',
+        'g/oc_manual',
+        undefined,
+        await groupRepo.prepareNewSession('bot1', 'g/oc_manual'),
+      );
+      expect(firstNew.current).toMatchObject({
+        workingDir: PROJECT_DIR,
+        workspaceKind: 'project',
+      });
+      expect(await kindOf(firstNew.current.id)).toBe('project');
+      const firstStored = (await db.select({ imDefaultRoute: sessions.imDefaultRoute }).from(sessions).where(eq(sessions.id, firstNew.current.id)))[0]!;
+      expect(parseImDefaultRouteRecord(firstStored.imDefaultRoute)?.laneWorkingDir).toBeUndefined();
+
+      const secondNew = await groupRepo.createFreshSession!(
+        'bot1',
+        'g/oc_manual',
+        undefined,
+        await groupRepo.prepareNewSession('bot1', 'g/oc_manual'),
+      );
+      expect(secondNew.current).toMatchObject({
+        workingDir: PROJECT_DIR,
+        workspaceKind: 'project',
+      });
+      expect(await kindOf(secondNew.current.id)).toBe('project');
+
+      groupDir = PROJECT_DIR;
+      const fromConfigured = await groupRepo.createSession('bot1', 'g/oc_override');
+      expect(fromConfigured.workingDir).toBe(PROJECT_DIR);
+      await switchSessionWorkingDir(fromConfigured.id, PROJECT_DIR_B, 'project');
+      groupDir = null;
+
+      const keptOverride = await groupRepo.createFreshSession!(
+        'bot1',
+        'g/oc_override',
+        undefined,
+        await groupRepo.prepareNewSession('bot1', 'g/oc_override'),
+      );
+      expect(keptOverride.current).toMatchObject({
+        workingDir: PROJECT_DIR_B,
+        workspaceKind: 'project',
+      });
+      const keptOverrideAgain = await groupRepo.createFreshSession!(
+        'bot1',
+        'g/oc_override',
+        undefined,
+        await groupRepo.prepareNewSession('bot1', 'g/oc_override'),
+      );
+      expect(keptOverrideAgain.current).toMatchObject({
+        workingDir: PROJECT_DIR_B,
+        workspaceKind: 'project',
+      });
+    } finally {
+      if (origResolve) vi.mocked(resolveImSessionDefaults).mockImplementation(origResolve);
+    }
+  });
+
   it('从默认项目进入后即便手动改过模型，清掉默认项目再发 /new 仍回到对话目录', async () => {
     initRotateTables();
     const { buildImManualRouteOverrideRecord, parseImDefaultRouteRecord } = await import('../channelDefaultRoute');

@@ -443,8 +443,10 @@ export function createImSessionRepo(
       return withSessionRouteLock(routeId, async () => {
         const previous = await this.peekSession(botContextId, userId, scopeKey);
         const defaults = prepared ?? (await this.prepareNewSession(botContextId, userId, scopeKey));
+        const hasConfiguredLaneProject =
+          defaults.laneWorkingDir === true && defaults.workspaceKind === 'project';
         const useDefaultsWorkspace =
-          defaults.laneWorkingDir === true ||
+          hasConfiguredLaneProject ||
           !pathImpliesProject ||
           previous?.laneWorkingDir === true;
         const fresh: ImSessionRow = {
@@ -456,6 +458,7 @@ export function createImSessionRepo(
           workspaceKind: useDefaultsWorkspace
             ? (defaults.workspaceKind ?? ns.workspaceKind)
             : (previous?.workspaceKind ?? defaults.workspaceKind ?? ns.workspaceKind),
+          laneWorkingDir: hasConfiguredLaneProject ? true : undefined,
           sdkSessionId: null,
         };
         const rotateAdmitted = async (): Promise<{
