@@ -115,6 +115,13 @@
 - `attempt`：那次失败时未成功拨号的累计次数，取分档下界（1、5、20、100），不是严格的连续失败次数：拨号途中已由其他连接接通的也计入；连接建立或目录不再显示对方在线时清零。
 - 10 秒内相邻的同类记录会合并，只更新时间和 `repeatCount`，`attempt` 和 `connection` 沿用第一条的取值；`phase` 或 `disposition` 不同的不会合并。
 
+电脑的 `SYNC_BACKPRESSURE` 看 `meta.code` 区分卡在哪一层，取值来自固定清单，没有这个字段的是旧版本：
+
+- 本机请求队列：`LOCAL_QUEUE_EXPIRED` 排队到期仍未轮到，`LOCAL_QUEUE_FULL` 队列已满，`SYSTEM_SUSPEND` 排队时电脑休眠，`RELAY_PROBE_PAUSE` 正在核对中继是否连通，`SESSION_QUEUE_EXPIRED` 等待直连会话时到期。
+- 本机发送：`EXPIRED_BEFORE_WRITE` 已轮到但没能写出，`PEER_SEND_BUFFER_FULL` 发给这台设备的未确认数据已满，`SOCKET_SEND_BUFFER_FULL` 共享连接的发送缓冲或突发额度已满，`SESSION_SEND_BUFFER_FULL` 直连会话的发送缓冲已满。
+- 对端：`REMOTE_EXECUTION_QUEUE_FULL` 对方的执行队列已满。
+- `OTHER` 是其余情况，包括对方数据库繁忙。`LOCAL_QUEUE_EXPIRED` 只说明本机没有轮到它，占住名额的可能是对端不确认或某个慢请求，不能据此断定是本机的问题。
+
 手机的 `sync phase failed` 先看 `reason`，外层错误码会把多种原因并在一起：`SYNC_FAILED` 可能是 `SYNC_NOT_FOUND`（电脑上没有这个任务）、`SYNC_UNRESPONSIVE` 等，只有 `reason` 也是 `SYNC_FAILED` 才是未识别的错误。这类事件按错误码、阶段和 `reason` 的组合限频，通常每种组合每分钟最多一条；限频表只保留最近记录的 32 种组合，超出后最早的会被淘汰，同一分钟内可能再记一次。原因分得更细后，条数也会变，不能直接和旧版本比。外层为 `SYNC_CHANNEL_NOT_ALLOWED` 时，`reason` 只按固定文案区分来源：
 
 - `SYNC_ENCRYPTION_REQUIRED`：电脑要求使用加密连接，拒绝了从旧连接发来的请求；不代表加密连接已经建好。
