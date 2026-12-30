@@ -374,6 +374,10 @@
         "title": "Uso del contexto",
         "unavailable": "Sin datos de contexto",
         "estimate": {
+          "acpNote": "Estimación del texto enviado por Cindy y visible. Excluye las instrucciones y herramientas del motor, el historial interno comprimido y la tokenización real. Se muestra por separado de la entrada y el contexto informados.",
+          "engineUsageUnavailable": "Uso del contexto del motor no disponible",
+          "mcpTrimmed": "≈ {{tokens}} tokens (recorte de 12 KB aplicado)",
+          "mcpUntrimmed": "≈ {{tokens}} tokens (declaraciones completas)",
           "title": "Estimaciones de texto",
           "delivery": "Entrega de respuestas",
           "host": "Instrucciones de Cindy",
@@ -971,6 +975,7 @@
     "REMOTE_AGENT_EXPIRED": "Esta tarea ya finalizó en la computadora que ejecuta Agent. Envía tu mensaje nuevamente.",
     "REMOTE_AGENT_NOT_FOUND": "Esta tarea ya finalizó en la computadora que ejecuta Agent. Envía tu mensaje nuevamente.",
     "REMOTE_AGENT_BUSY": "Se están ejecutando demasiadas tareas en la otra computadora. Termina algunas y vuelve a intentarlo.",
+    "REMOTE_AGENT_MEMBER_RELAY_RATE": "Se iniciaron demasiadas tareas compartidas en poco tiempo. Inténtalo más tarde. Puedes seguir usando las tareas existentes.",
     "REMOTE_AGENT_DEVICE_LIMIT": "Este dispositivo alcanzó su límite de tareas remotas. Archiva las tareas que no uses o pide al propietario del proveedor que aumente el límite en Remoto y compartido.",
     "REMOTE_AGENT_TOTAL_LIMIT": "La computadora del proveedor alcanzó su límite total de tareas remotas. Pídele al propietario que libere las tareas que no use o que aumente el límite en Remoto y compartido.",
     "REMOTE_AGENT_RESUME_LOST": "No se pudo reconectar con la conversación anterior en la otra computadora. El Agent continúa sin ese contexto.",

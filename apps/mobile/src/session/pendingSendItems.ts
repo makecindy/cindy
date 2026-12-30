@@ -197,6 +197,8 @@ function renderItemTimelineOrder(item: MobileMessageRenderItem): OutboxTimelineO
       return renderHistoryGroupTimelineOrder(item.children, item.deferred);
     case 'subagent_group':
       return renderHistoryGroupTimelineOrder(item.childItems, item.deferred);
+    case 'silent_turns':
+      return renderGroupTimelineOrder(item.turns.flatMap(turn => turn.items.map(renderItemTimelineOrder)));
     case 'pending_send':
       return item.historyAnchor ? timelineOrderAt(Date.parse(item.historyAnchor.createdAt), item.historyAnchor.rowid) : undefined;
     case 'fork_origin':
@@ -232,6 +234,10 @@ function renderItemMatchesClientIds(
       const lastChild = (item.type === 'work_group' ? item.children : item.childItems).at(-1);
       return lastChild !== undefined ? renderItemMatchesClientIds(lastChild, targets)
         : item.type === 'subagent_group' && item.sourceClientId !== undefined && targets.has(item.sourceClientId);
+    }
+    case 'silent_turns': {
+      const lastChild = item.turns.at(-1)?.items.at(-1);
+      return lastChild !== undefined && renderItemMatchesClientIds(lastChild, targets);
     }
     case 'pending_send':
       return Boolean(item.historyAnchor) && targets.has(item.clientId);

@@ -1331,6 +1331,7 @@ export function MyPluginsPage({
                         const local = listInstallationRead === JSON.stringify([ownerKey, installedRevision]) && navigator.onLine
                           ? entry.localInstallation : undefined;
                         const review = reviewUpdates.updates.find(item => item.pluginId === entry.pluginId && item.unread);
+                        const hasFeedback = Boolean(reviewUpdates.feedback?.some(f => f.kind === 'review' && f.pluginId === entry.pluginId));
                         const release = entry.latestSubmission;
                         const status = release ? pluginSubmissionStatus(release, entry.market) : null;
                         const rejected = status === 'rejected';
@@ -1364,10 +1365,10 @@ export function MyPluginsPage({
                                 />
                               </span>
                               <span className="plugin-publish-list-info grid min-w-0 gap-px">
-                                <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-15 font-medium leading-[1.4] text-[var(--text-primary)]">
+                                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-15 font-medium leading-[1.4] text-[var(--text-primary)]">
                                   <span className="min-w-0 [overflow-wrap:anywhere]">{entry.name}</span>
+                                  {!review && hasFeedback ? <AttentionDot tone="done" /> : null}
                                   <PluginPublisherBadge kind={entry.publisherKind} />
-                                  {review ? <span role="img" className="inline-flex" aria-label={t(`${copy}.unreadReview`)}><AttentionDot tone={review.status === 'approved' || review.status === 'enabled' ? 'done' : 'error'} /></span> : null}
                                 </span>
                                 {description ? (
                                   <span className="truncate text-13 leading-[1.54] text-[var(--text-secondary)]">
@@ -1387,6 +1388,7 @@ export function MyPluginsPage({
                                 <span className={`flex min-w-0 items-center gap-1.5 text-13 leading-[1.54] ${rejected ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}>
                                   {status ? <VersionStatusIcon status={status} size={16} className={rejected ? undefined : 'text-[var(--text-tertiary)]'} /> : null}
                                   <span className="min-w-0">{t(status ? `${copy}.review.${status}` : `${copy}.noSubmission`)}</span>
+                                  {review ? <span role="img" className="inline-flex" aria-label={t(`${copy}.unreadReview`)}><AttentionDot tone={review.status === 'approved' || review.status === 'enabled' ? 'done' : 'error'} /></span> : null}
                                 </span>
                                 {release ? (
                                   <span className="plugin-publish-list-revision-meta min-w-0 text-12 leading-normal tabular-nums text-[var(--text-tertiary)]">
@@ -1448,8 +1450,9 @@ export function MyPluginsPage({
                   {marketNotice}
                   {notice}
                   {canPreview && listedVersion ? <PluginAuthorOverview key={JSON.stringify(['overview', ownerKey, plugin.pluginId])}
-                    pluginId={plugin.pluginId} publishedAt={listedDetail?.publishedAt} version={listedVersion}
+                    pluginId={plugin.pluginId} published={listedDetail} version={listedVersion}
                     refresh={currentDetail.queriedAt} preferences={saved.preferences}
+                    hasFeedback={Boolean(reviewUpdates.feedback?.some(f => f.kind === 'review' && f.pluginId === plugin.pluginId))}
                     onChange={next => { cache.preferences = next; }}
                     onViewReviews={onViewPlugin && (() => onViewPlugin(plugin.pluginId, viewInstance?.instanceId, 'reviews'))}
                     versionKeys={releaseKeys} onVersion={key => chooseRelease(key, true)} /> : null}

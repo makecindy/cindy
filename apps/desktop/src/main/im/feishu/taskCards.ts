@@ -146,7 +146,7 @@ export async function operateTaskCard(sessionId: string, caller: CardCaller, inp
       started = true;
       await caller.apply(record, req, save);
     } catch (error) {
-      if (req.op === 'update' && !retrying && (!started || definitelyRefused(error))) {
+      if (req.op !== 'create' && !retrying && (!started || definitelyRefused(error))) {
         delete record.pending;
         await save();
       }

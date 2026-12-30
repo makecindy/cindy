@@ -432,6 +432,7 @@
     "codexResumeNotReady": "Codex ne peut pas reprendre cette tâche pour le moment. Réessayez dans un instant.",
     "targetModelWindowUnverified": "Impossible de vérifier la fenêtre de contexte du modèle cible. Choisissez le modèle précédent ou un modèle dont la fenêtre a été vérifiée, puis réessayez l’envoi.",
     "remoteModelCatalogStale": "Le catalogue de modèles distant est obsolète. Choisissez le modèle précédent ou attendez la mise à jour du catalogue, puis réessayez l’envoi.",
+    "remoteModelVersions": "Les versions de Cindy diffèrent. L’ordinateur de la tâche utilise la version {{host}} et celui qui fournit le modèle utilise la version {{supplier}}.",
     "remoteModelCatalogUnchecked": "Impossible de consulter le catalogue de modèles distant. Choisissez le modèle précédent ou un modèle dont la fenêtre de contexte a été vérifiée, puis réessayez l’envoi.",
     "acpModelNotOffered": "Le moteur du plugin n’a pas proposé le modèle sélectionné. Le propriétaire de la tâche peut essayer de choisir un autre modèle à côté du champ de saisie, puis réessayer. Si aucun modèle n’est disponible, vérifiez la connexion du moteur.",
     "workdirMissing": "Le répertoire de travail de cette tâche n’existe plus, ton message n’a donc pas été envoyé. Restaure le répertoire et réessaie, ou démarre une nouvelle tâche.",

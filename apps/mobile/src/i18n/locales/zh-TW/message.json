@@ -431,6 +431,7 @@
     "codexResumeNotReady": "Codex 暫時無法恢復這個任務，請稍後重試",
     "targetModelWindowUnverified": "無法確認目標型號的視窗大小。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
     "remoteModelCatalogStale": "遠端模型目錄已過期。請選回原型號，或等目錄更新後再重試傳送。",
+    "remoteModelVersions": "Cindy 版本不同。任務電腦 {{host}}，提供模型的電腦 {{supplier}}。",
     "remoteModelCatalogUnchecked": "無法檢查遠端模型目錄。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
     "acpModelNotOffered": "插件引擎未提供所選型號。任務擁有者可嘗試在輸入框旁改選其他型號後重試。若沒有可用型號，請檢查引擎連線。",
     "workdirMissing": "該任務的工作目錄已不存在，訊息未送出。恢復原目錄後重試，或新建任務繼續。",

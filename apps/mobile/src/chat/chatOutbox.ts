@@ -1,5 +1,5 @@
 import { beginOutboxUpload } from '@/session/outboxUploadProgress';
-import { resolveBotGroupSlowmodeScope, type BotGroupChatMode, type BotGroupMessageView, type BotGroupQuoteView, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
+import { botGroupThreadShareOperationId, resolveBotGroupSlowmodeScope, type BotGroupChatMode, type BotGroupMessageView, type BotGroupQuoteView, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
 import {
   persistDurableUploadResult,
   type DurableOutboxRecord,
@@ -10,6 +10,7 @@ import {
 import { finishDurableUploadTransfer } from '@/session/durableOutboxUpload';
 import { durableOutboxUploadUri, removeOutboxFiles } from '@/session/durableOutboxFiles';
 import { cancelAdoptedInFlightUploads, claimAdoptedInFlightUpload, outboxUploadAdoptionKey } from '@/session/inFlightUploadAdoption';
+import { rememberLocalMessageIdentity } from '@/session/localSendMotion';
 import { buildOutboxItem, outboxItemAttachments, type MobileOutboxItem } from '@/session/sessionOutbox';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { waitForRemoteSync } from '@/device-link/remoteSyncTask';
@@ -222,6 +223,10 @@ const unsavedReceipts = new WeakMap<MobileOutboxItem, UnsavedReceipt>();
 
 export function hasUnsavedChatReceipt(row: DurableOutboxRecord): boolean {
   return !row.chat?.messageId && unsavedReceipts.has(row.item);
+}
+
+export function peekUnsavedChatReceiptId(row: DurableOutboxRecord): string | undefined {
+  return unsavedReceipts.get(row.item)?.messageId;
 }
 
 function postedMessageFromReceipt(
@@ -686,6 +691,9 @@ export function createChatOutboxDelivery(deps: {
         const receiptId = receipt && typeof receipt.id === 'string' ? receipt.id : '';
         if (receiptId) {
           stage = 'receipt';
+          if (row.item.clientId !== botGroupThreadShareOperationId(receiptId)) {
+            rememberLocalMessageIdentity(receiptId, row.item.clientId);
+          }
           if (!unsavedReceipts.has(row.item)) unsavedReceipts.set(row.item, { messageId: receiptId, attempts: 0, nextAttemptAt: 0 });
         }
         try { guard(); }
