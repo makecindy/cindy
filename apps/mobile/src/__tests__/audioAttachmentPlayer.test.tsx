@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, useImperativeHandle, type ReactNode, type Ref } from 'react';
+import { act, useEffect, useImperativeHandle, type ReactNode, type Ref } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AudioAttachmentPlayer } from '@/session/AudioAttachmentPlayer';
+import type { AudioPlayerScrubberProps } from '@/session/AudioPlayerScrubber';
 import { RemoteAttachmentPreview } from '@/session/RemoteAttachmentPreview';
 import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
 import type { AudioPlaybackControls } from '@/session/mediaPlayerWebView';
@@ -17,6 +18,15 @@ const runtime = vi.hoisted(() => ({
   statusBar: vi.fn(),
   share: vi.fn(),
   shareCopy: vi.fn(),
+  nativeTimeline: false,
+  screenReader: false,
+  slider: null as null | {
+    enabled?: boolean;
+    onEditingChanged?(active: boolean): void;
+    onValueChange(value: number): void;
+    onValueChangeFinished?(): void;
+  },
+  sliderMounted: vi.fn(),
 }));
 
 vi.mock('@/theme', async () => {
@@ -91,6 +101,32 @@ vi.mock('@/session/mediaPlayerWebView', () => ({
   },
 }));
 
+vi.mock('@/hooks/useScreenReaderEnabled', () => ({ useScreenReaderEnabled: () => runtime.screenReader }));
+vi.mock('@/session/AudioPlayerScrubber', async (importOriginal) => {
+  const fallback = (await importOriginal<typeof import('@/session/AudioPlayerScrubber')>()).AudioPlayerScrubber;
+  const { AudioPlayerScrubber: android } = await import('@/session/AudioPlayerScrubber.android');
+  const { AudioPlayerScrubber: ios } = await import('@/session/AudioPlayerScrubber.ios');
+  return {
+    AudioPlayerScrubber: (props: AudioPlayerScrubberProps) => {
+      const Scrubber = runtime.nativeTimeline ? (runtime.os === 'android' ? android : ios) : fallback;
+      return <Scrubber {...props} />;
+    },
+  };
+});
+vi.mock('@expo/ui/jetpack-compose', () => ({
+  Host: ({ children }: { children: ReactNode }) => children,
+  Slider: (props: NonNullable<typeof runtime.slider>) => {
+    useEffect(() => { runtime.sliderMounted(); }, []);
+    runtime.slider = props;
+    return null;
+  },
+}));
+vi.mock('@expo/ui/swift-ui', async () => await import('@expo/ui/jetpack-compose'));
+vi.mock('@expo/ui/jetpack-compose/modifiers', () => ({ fillMaxWidth: vi.fn(), semantics: vi.fn(), testID: vi.fn() }));
+vi.mock('@expo/ui/swift-ui/modifiers', () => ({
+  accessibilityLabel: vi.fn(), accessibilityValue: vi.fn(), disabled: vi.fn(), frame: vi.fn(), tint: vi.fn(),
+}));
+
 const tone = { url: 'data:audio/wav;base64,AA==', mimeType: 'audio/wav' };
 const touch = (locationX: number) => ({ nativeEvent: { locationX } });
 const node = (name: string) => runtime.nodes.get(`message.${name}`)!;
@@ -112,6 +148,9 @@ describe('full-screen audio attachment controls', () => {
     vi.clearAllMocks();
     runtime.mode = 'light';
     runtime.os = 'ios';
+    runtime.nativeTimeline = false;
+    runtime.screenReader = false;
+    runtime.slider = null;
     runtime.nodes.clear();
     container = document.createElement('div');
     root = createRoot(container);
@@ -183,6 +222,94 @@ describe('full-screen audio attachment controls', () => {
     expect(runtime.player.seek).toHaveBeenCalledTimes(2);
     act(() => node('audioProgress').onAccessibilityAction({ nativeEvent: { actionName: 'increment' } }));
     expect(runtime.player.seek).toHaveBeenNthCalledWith(3, 10);
+  });
+
+  it.each([
+    { os: 'android', lateValue: false }, { os: 'android', lateValue: true },
+    { os: 'ios', lateValue: false }, { os: 'ios', lateValue: true },
+  ])('cancels a $os native drag in one loss and recovery batch (extra value: $lateValue)', async ({ os, lateValue }) => {
+    runtime.nativeTimeline = true;
+    runtime.os = os;
+    await act(async () => root.render(<RemoteAttachmentPreview name="Short.wav" mediaKind="audio"
+      resolve={async () => tone} onClose={vi.fn()} />));
+    const report = (canSeek: boolean) => runtime.status?.({
+      type: 'xdt-media-player/status', state: 'paused', canSeek, currentTime: 20, duration: 100,
+    });
+    const start = () => runtime.slider!.onEditingChanged?.(true);
+    const finish = () => os === 'android'
+      ? runtime.slider!.onValueChangeFinished?.() : runtime.slider!.onEditingChanged?.(false);
+    act(() => report(true));
+    act(() => { start(); runtime.slider!.onValueChange(80); });
+    expect(node('audioElapsed').children).toBe('01:20');
+    act(() => {
+      report(false);
+      if (lateValue) runtime.slider!.onValueChange(85);
+      report(true);
+    });
+    expect(runtime.sliderMounted).toHaveBeenCalledTimes(1);
+    act(finish);
+    expect(runtime.player.seek).not.toHaveBeenCalled();
+    expect(node('audioElapsed').children).toBe('00:20');
+    act(() => { start(); runtime.slider!.onValueChange(45); finish(); });
+    expect(runtime.player.seek).toHaveBeenCalledExactlyOnceWith(45);
+    expect(node('audioElapsed').children).toBe('00:45');
+    act(() => node('audioBackTen').onPress());
+    act(() => node('audioForwardTen').onPress());
+    expect(runtime.player.skip.mock.calls).toEqual([[-10], [10]]);
+    expect(runtime.player.seek).toHaveBeenCalledExactlyOnceWith(45);
+  });
+
+  it('accepts an iOS accessibility adjustment immediately after a batched drag interruption', () => {
+    runtime.nativeTimeline = true;
+    runtime.screenReader = true;
+    render();
+    const status = { type: 'xdt-media-player/status', state: 'paused', currentTime: 20, duration: 100 } as const;
+    emit('paused', { ...status, canSeek: true });
+    act(() => { runtime.slider!.onEditingChanged?.(true); runtime.slider!.onValueChange(80); });
+    act(() => {
+      runtime.status?.({ ...status, canSeek: false });
+      runtime.status?.({ ...status, canSeek: true });
+    });
+    act(() => { runtime.slider!.onValueChange(20); runtime.slider!.onValueChange(22); });
+    expect(runtime.player.seek).toHaveBeenCalledExactlyOnceWith(22);
+    act(() => runtime.slider!.onEditingChanged?.(false));
+    expect(runtime.player.seek).toHaveBeenCalledExactlyOnceWith(22);
+    expect(runtime.sliderMounted).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops optimistic time if seekability vanishes in the same batch as a valid release', () => {
+    runtime.nativeTimeline = true;
+    runtime.os = 'android';
+    render();
+    const status = { type: 'xdt-media-player/status', state: 'paused', currentTime: 20, duration: 100 } as const;
+    emit('paused', { ...status, canSeek: true });
+    act(() => {
+      runtime.slider!.onValueChange(45);
+      runtime.slider!.onValueChangeFinished?.();
+      runtime.status?.({ ...status, canSeek: false });
+      runtime.status?.({ ...status, canSeek: true });
+    });
+    expect(runtime.player.seek).toHaveBeenCalledExactlyOnceWith(45);
+    expect(node('audioElapsed').children).toBe('00:20');
+  });
+
+  it('drops an interrupted responder release and still accepts a fresh responder gesture', () => {
+    render();
+    act(() => node('audioProgress').onLayout({ nativeEvent: { layout: { width: 212 } } }));
+    const status = { type: 'xdt-media-player/status', state: 'paused', currentTime: 20, duration: 100 } as const;
+    emit('paused', { ...status, canSeek: true });
+    act(() => node('audioProgress').onResponderGrant(touch(156)));
+    act(() => {
+      runtime.status?.({ ...status, canSeek: false });
+      runtime.status?.({ ...status, canSeek: true });
+    });
+    act(() => node('audioProgress').onResponderRelease(touch(156)));
+    expect(runtime.player.seek).not.toHaveBeenCalled();
+    act(() => {
+      node('audioProgress').onResponderGrant(touch(96));
+      node('audioProgress').onResponderRelease(touch(96));
+    });
+    expect(runtime.player.seek).toHaveBeenCalledExactlyOnceWith(45);
   });
 
   it('drops the requested position when a skip button is pressed before the transport reports it', () => {
