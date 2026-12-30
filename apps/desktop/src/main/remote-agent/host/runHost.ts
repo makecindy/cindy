@@ -123,6 +123,7 @@ import { poolFailuresAfterOutput } from '../../subscription-accounts/session.js'
 import { isAccountUsageLimitError } from '../../maker-ipc/usageLimitAutoResume';
 import { projectPathText, type ExecutorPathAlias } from '../executor/workspace';
 import { listManagedSkillFiles, managedSkillDigest } from '../managedSkillDigest';
+import { createRemoteSkillCache } from '../personalFileCache';
 import {
   MAX_ANCESTOR_LEVELS,
   PROJECT_INSTRUCTION_FILES,
@@ -1237,6 +1238,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const guestHomeFor = (scope: string) => path.join(deps.runsRoot, 'guest-homes', controllerDir(scope));
   const workspaceLayouts = createWorkspaceLayoutStore(path.join(deps.runsRoot, 'workspace-layouts'),
     (message, details) => deps.log?.warn(message, details));
+  const skillCache = createRemoteSkillCache(path.join(deps.runsRoot, 'skill-cache'), now);
 
   interface GuestSessionRecord {
     controller: string;
@@ -3437,11 +3439,98 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return next;
   }
 
+  async function hydrateSkillCache(
+    controller: string,
+    payload: RemoteAgentOpenPayload,
+  ): Promise<{
+    payload: RemoteAgentOpenPayload;
+    usedPersonalKeys: string[];
+    usedManagedCommands: string[];
+  }> {
+    const scopeDir = controllerDir(controller);
+    const files = [...payload.personal.files];
+    let totalFileBytes = files.reduce((sum, file) => sum + Buffer.byteLength(file.data, 'base64'), 0);
+    const usedPersonalKeys: string[] = [];
+    const usedManagedCommands: string[] = [];
+    if (payload.personal.cachedBundles?.length) {
+      for (const bundle of payload.personal.cachedBundles) {
+        const cached = await skillCache.readPersonalBundle(scopeDir, bundle.key, bundle.digest);
+        if (!cached) {
+          fail('REMOTE_AGENT_CACHE_MISS', 'cached personal files are no longer available');
+        }
+        usedPersonalKeys.push(bundle.key);
+        const addBytes = cached.reduce((sum, file) => sum + Buffer.byteLength(file.data, 'base64'), 0);
+        if (files.length + cached.length > REMOTE_AGENT_MAX_PERSONAL_FILES
+          || totalFileBytes + addBytes > REMOTE_AGENT_SYNC_TOTAL_BYTES) {
+          if (payload.acceptsCacheMiss === true) {
+            fail('REMOTE_AGENT_CACHE_MISS', 'cached personal files exceed sync budget');
+          }
+          continue;
+        }
+        files.push(...cached);
+        totalFileBytes += addBytes;
+      }
+    }
+    let managedSkills = payload.personal.managedSkills;
+    const managedFiles = payload.personal.managedFiles ? [...payload.personal.managedFiles] : [];
+    if (managedSkills?.some((skill) => skill.reuse)) {
+      const own = await ownManagedSkills(false);
+      let managedBytes = managedFiles.reduce((sum, file) => sum + Buffer.byteLength(file.data, 'base64'), 0);
+      const nextManagedSkills: RemoteAgentWireManagedSkill[] = [];
+      for (const skill of managedSkills) {
+        if (!skill.reuse) {
+          nextManagedSkills.push(skill);
+          continue;
+        }
+        const ownDir = own.get(skill.command);
+        const ownMatches = ownDir && skill.digest ? (await managedSkillDigest(ownDir)) === skill.digest : false;
+        if (ownMatches) {
+          nextManagedSkills.push(skill);
+          continue;
+        }
+        const cachedManaged = skill.digest ? await skillCache.readManagedSkill(scopeDir, skill.command, skill.digest) : null;
+        if (!cachedManaged) {
+          if (payload.acceptsCacheMiss === true) {
+            fail('REMOTE_AGENT_CACHE_MISS', 'cached managed skill is no longer available');
+          }
+          nextManagedSkills.push(skill);
+          continue;
+        }
+        usedManagedCommands.push(skill.command);
+        const expanded: RemoteAgentWireFile[] = cachedManaged.map((entry) => ({
+          path: `${skill.dir}/${entry.relative}`,
+          data: entry.data,
+        }));
+        const addBytes = expanded.reduce((sum, file) => sum + Buffer.byteLength(file.data, 'base64'), 0);
+        if (managedFiles.length + expanded.length <= MAX_MANAGED_SKILL_FILES
+          && managedBytes + addBytes <= MAX_MANAGED_SKILL_BYTES) {
+          managedFiles.push(...expanded);
+          managedBytes += addBytes;
+          nextManagedSkills.push({ command: skill.command, dir: skill.dir, ...(skill.digest ? { digest: skill.digest } : {}) });
+        } else if (payload.acceptsCacheMiss === true) {
+          fail('REMOTE_AGENT_CACHE_MISS', 'cached managed skills exceed sync budget');
+        }
+      }
+      managedSkills = nextManagedSkills;
+    }
+    const nextPersonal: RemoteAgentWirePersonal = { ...payload.personal, files };
+    delete nextPersonal.cachedBundles;
+    if (managedSkills !== undefined) nextPersonal.managedSkills = managedSkills;
+    delete nextPersonal.managedFiles;
+    if (managedFiles.length) nextPersonal.managedFiles = managedFiles;
+    return {
+      payload: { ...payload, personal: nextPersonal },
+      usedPersonalKeys,
+      usedManagedCommands,
+    };
+  }
+
   function relayedOpenPayload(run: Run, payload: RemoteAgentOpenPayload, member: GroupRelayMember): RemoteAgentOpenPayload {
     const rest = { ...payload };
     delete rest.acceptsGroupSwitch;
     delete rest.groupSwitchToken;
     delete rest.requireGroupSwitchToken;
+    delete rest.acceptsCacheMiss;
     delete rest.reshareKey;
     delete rest.relayModelAccess;
     const reshareKey = member.sameAccount ? undefined : reshareKeyForGuest(run.controller);
@@ -5763,6 +5852,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const guest = trustOf(controller) === 'guest';
         const poolGuest = isAgentNetPoolGuest(controller);
         const managedSkillDigests = await ownManagedSkillDigests(guest);
+        const cachedSkillDigests = guest ? null : await skillCache.listDigests(controllerDir(controller));
         const limits = deps.readLimits?.() ?? DEFAULT_REMOTE_AGENT_LIMITS;
         const caps: RemoteAgentCaps = {
           ...(companyExecutionReporting()?.available() && { companyTokenReporting: true as const }),
@@ -5801,6 +5891,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(guest && deps.reshare && (deps.reshare.canUse?.(controller) ?? true) ? { reshareConsent: true } : {}),
           ...(guest && deps.reshare && (deps.reshare.canUse?.(controller) ?? true) ? { reshareBatch: true } : {}),
           managedSkills: { digests: managedSkillDigests },
+          ...(cachedSkillDigests ? {
+            personalFileCache: {
+              digests: cachedSkillDigests.personal,
+              ...(Object.keys(cachedSkillDigests.managed).length ? { managedDigests: cachedSkillDigests.managed } : {}),
+            },
+          } : {}),
         };
         return caps;
       }
@@ -5973,6 +6069,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (reshareKey) fail('REMOTE_AGENT_RESHARE_NOT_ALLOWED', 'the owner of this computer has not agreed to this user');
           failProviderNotAllowed();
         }
+        const rawPersonalForCache = trust === 'owner' && !relayKey ? payload.personal : null;
         if (trust === 'guest') {
           if (payload.virtualWorkspace !== true) {
             fail('REMOTE_AGENT_UNSUPPORTED', 'shared users need the virtual workspace; update Cindy on the other computer');
@@ -6021,6 +6118,28 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           }
           providerId = resolved;
           payload = { ...payload, options: { ...payload.options, providerId: resolved } };
+        }
+        let skillCachePersist: {
+          personalFiles: readonly RemoteAgentWireFile[];
+          usedPersonalKeys: readonly string[];
+          managedSkills?: readonly RemoteAgentWireManagedSkill[];
+          managedFiles?: readonly RemoteAgentWireFile[];
+          usedManagedCommands: readonly string[];
+        } | null = null;
+        if (trust !== 'owner' || relayKey) {
+          if (payload.personal.cachedBundles?.length) {
+            fail('REMOTE_AGENT_INVALID', 'cached personal bundles are only supported for direct owner sessions');
+          }
+        } else if (rawPersonalForCache) {
+          const hydrated = await hydrateSkillCache(controller, payload);
+          payload = hydrated.payload;
+          skillCachePersist = {
+            personalFiles: rawPersonalForCache.files,
+            usedPersonalKeys: hydrated.usedPersonalKeys,
+            managedSkills: rawPersonalForCache.managedSkills,
+            managedFiles: rawPersonalForCache.managedFiles,
+            usedManagedCommands: hydrated.usedManagedCommands,
+          };
         }
         let relayTo: GroupRelayMember | null = null;
         let groupOpen: 'new' | 'continuation' | undefined;
@@ -6178,6 +6297,28 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             });
             if (runs.has(key(controller, request.runId))) {
               await clearArchiveMarker(archiveMarker);
+              reserved?.release();
+              return {};
+            }
+          }
+          if (skillCachePersist) {
+            assertOpenAllowed();
+            const isCachePersistAllowed = () => {
+              try {
+                assertOpenAllowed();
+                return true;
+              } catch {
+                return false;
+              }
+            };
+            await skillCache.store(controllerDir(controller), controller, {
+              ...skillCachePersist,
+              shouldPersist: isCachePersistAllowed,
+            }).catch((error) => {
+              deps.log?.warn('remote agent: failed to persist skill cache', { error: String(error) });
+            });
+            if (runs.has(key(controller, request.runId))) {
+              if (archiveMarker) await clearArchiveMarker(archiveMarker);
               reserved?.release();
               return {};
             }
