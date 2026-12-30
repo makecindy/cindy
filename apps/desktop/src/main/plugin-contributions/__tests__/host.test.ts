@@ -48,6 +48,7 @@ const harness = vi.hoisted(() => ({
   releases: vi.fn(),
   history: vi.fn(),
   put: vi.fn(),
+  warn: vi.fn(),
   orgId: null as string | null,
   orgChanges: vi.fn(),
   orgList: vi.fn(),
@@ -89,7 +90,9 @@ vi.mock('../../plugin-author/host', async importOriginal => ({
     markReviewReads: harness.orgMarkReviewReads,
   }),
 }));
-vi.mock('../../logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
+vi.mock('../../logger', () => ({
+  createLogger: (scope: string) => ({ warn: (...args: unknown[]) => harness.warn(scope, ...args) }),
+}));
 vi.mock('../../cindy-brain/index', () => ({
   getGhostManager: () => ({
     list: () => harness.ghosts,
@@ -196,6 +199,16 @@ function uploadResponse() {
       expiresAt: '2099-10-15T00:00:00.000Z',
     },
   };
+}
+function uploadDiagnostic() {
+  expect(harness.warn).toHaveBeenCalledTimes(1);
+  const [scope, message, ...extra] = harness.warn.mock.calls[0];
+  expect(scope).toBe('plugin-contributions:upload');
+  expect(extra).toEqual([]);
+  const prefix = 'Plugin contribution upload did not complete ';
+  expect(message.startsWith(prefix)).toBe(true);
+  expect(message).not.toContain('\n');
+  return JSON.parse(message.slice(prefix.length));
 }
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -494,9 +507,39 @@ describe('community submission', () => {
     expect(harness.put).toHaveBeenCalledTimes(1);
     expect(result.errorCode).toBe('CONTRIBUTION_UPLOAD_UNCONFIRMED');
     expect(result.operation?.status).toBe('awaiting_upload');
+    expect(uploadDiagnostic()).toEqual({
+      operationHash: crypto.createHash('sha256').update('operation-1').digest('hex').slice(0, 12),
+      disposition, status, reason: status ? 'HTTP' : 'OTHER',
+    });
     expect(harness.commit).not.toHaveBeenCalled();
     expect(harness.operation).not.toHaveBeenCalled();
     expect(pendingRows()).toEqual([]);
+  });
+  it.each([
+    ['ECONNREFUSED', 'ECONNREFUSED'],
+    ['UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT'],
+    ['ECONNRESET?signature=private', 'OTHER'],
+  ])('logs only safe fields for a wrapped upload error with code %s', async (code, reason) => {
+    const response = uploadResponse();
+    response.upload.putUrl += '?signature=private';
+    response.upload.headers = { 'x-test': 'private-header' };
+    harness.prepare.mockResolvedValueOnce(response);
+    const put = createPutLocalFile(async () => undefined);
+    harness.put.mockImplementationOnce((handle, options) => put(handle, {
+      ...options,
+      requestImpl: async (url, init) => {
+        const cause = Object.assign(new Error(url), { code });
+        throw new Error(`${url} ${init.headers['x-test']} ${harness.entry!.filePath}`, { cause });
+      },
+    }));
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    expect((await finished()).errorCode).toBe('CONTRIBUTION_UPLOAD_UNCONFIRMED');
+    expect(uploadDiagnostic()).toEqual({
+      operationHash: crypto.createHash('sha256').update('operation-1').digest('hex').slice(0, 12),
+      disposition: 'commit_same_upload', status: 0, reason,
+    });
+    expect(harness.commit).not.toHaveBeenCalled();
   });
   it('resolves a lost commit through the normal submit action without re-uploading or saving terminal history', async () => {
     harness.commit.mockRejectedValueOnce(new Error('commit response lost'));
@@ -516,7 +559,7 @@ describe('community submission', () => {
     expect(harness.commit).toHaveBeenCalledTimes(1);
     expect(pendingRows()).toEqual([]);
   });
-  it.each(['validating', 'publishing'] as const)('confirms the same %s commit without a separate resume capability', async status => {
+  it.each(['validating', 'publishing'] as const)('replays the same %s commit without a separate resume capability', async status => {
     harness.commit.mockRejectedValueOnce(new Error('commit response lost'));
     await host.prepareContribution('hello', 'manual');
     await host.submitContribution('prepared-1');
@@ -527,11 +570,140 @@ describe('community submission', () => {
     await prepareAgain();
     await host.submitContribution('prepared-2');
     expect((await finished('prepared-2')).operation?.status).toBe('succeeded');
-    expect(calls).toEqual(['get']);
+    expect(calls).toEqual(['get', 'commit']);
     expect(harness.operation.mock.calls).toEqual([['operation-1'], ['operation-1']]);
     expect(harness.prepare).toHaveBeenCalledTimes(1);
     expect(harness.put).toHaveBeenCalledTimes(1);
-    expect(harness.commit).toHaveBeenCalledTimes(1);
+    expect(harness.commit.mock.calls).toEqual([['operation-1'], ['operation-1']]);
+    expect(pendingRows()).toEqual([]);
+  });
+  it('replays commit for an awaiting_upload operation whose first commit never reached the server', async () => {
+    let serverStatus: ContributionOperation['status'] = 'awaiting_upload';
+    harness.commit.mockImplementationOnce(async () => { throw new Error('network unreachable'); });
+    harness.commit.mockImplementationOnce(async () => {
+      serverStatus = 'succeeded';
+      return { subject, operationId: 'operation-1', status: 'validating' };
+    });
+    harness.operation.mockImplementation(async () => operation(serverStatus));
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    expect((await finished()).errorCode).toBe('CONTRIBUTION_RESULT_UNCONFIRMED');
+    expect(pendingRows()).toEqual([expect.objectContaining({ operationId: 'operation-1' })]);
+    await prepareAgain();
+    await host.submitContribution('prepared-2');
+    const result = await finished('prepared-2');
+    expect(result.operation?.status).toBe('succeeded');
+    expect(result.errorCode).toBeNull();
+    expect(harness.prepare).toHaveBeenCalledTimes(1);
+    expect(harness.put).toHaveBeenCalledTimes(1);
+    expect(harness.commit.mock.calls).toEqual([['operation-1'], ['operation-1']]);
+    expect(pendingRows()).toEqual([]);
+  });
+  it('replays commit to recover a stuck validating operation and unblocks submitting a newer version', async () => {
+    let serverStatus: ContributionOperation['status'] = 'awaiting_upload';
+    harness.commit.mockImplementationOnce(async () => {
+      serverStatus = 'validating';
+      throw new Error('temporary server failure');
+    });
+    harness.commit.mockImplementationOnce(async () => {
+      serverStatus = 'succeeded';
+      return { subject, operationId: 'operation-1', status: 'validating' };
+    });
+    harness.operation.mockImplementation(async () => operation(serverStatus));
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    expect((await finished()).errorCode).toBe('CONTRIBUTION_RESULT_UNCONFIRMED');
+    expect(pendingRows()).toHaveLength(1);
+    await prepareAgain();
+    await host.submitContribution('prepared-2');
+    expect((await finished('prepared-2')).operation?.status).toBe('succeeded');
+    expect(harness.prepare).toHaveBeenCalledTimes(1);
+    expect(harness.put).toHaveBeenCalledTimes(1);
+    expect(harness.commit.mock.calls).toEqual([['operation-1'], ['operation-1']]);
+    expect(pendingRows()).toEqual([]);
+
+    const nextBytes = Buffer.from('updated package version 1.0.1');
+    const nextSha = crypto.createHash('sha256').update(nextBytes).digest('hex');
+    const nextDir = await fsp.mkdtemp(path.join(harness.root, 'cindy-contribution-v2-'));
+    await fsp.writeFile(path.join(nextDir, 'plugin.cindy'), nextBytes);
+    harness.ghosts[0] = { ...harness.ghosts[0], manifest: { ...harness.ghosts[0].manifest, version: '1.0.1' } };
+    harness.entry = {
+      ...harness.entry!,
+      owner: harness.owner,
+      directory: nextDir,
+      filePath: path.join(nextDir, 'plugin.cindy'),
+      pinned: false,
+      contentSha256: nextSha,
+      idempotencyKey: '00000000-0000-4000-8000-000000000004',
+      summary: {
+        ...harness.entry!.summary,
+        preparedId: 'prepared-3',
+        version: '1.0.1',
+        sha256: nextSha,
+        sizeBytes: nextBytes.length,
+      },
+    };
+    harness.preflight.mockResolvedValueOnce({
+      subject, queriedAt: at, policyVersion: 2,
+      target: { pluginId: 'canonical-plugin', ghostId: 'hello', version: '1.0.1', expectedRelease: null },
+      pendingRelease: null, blockers: [], actions: { canSubmit: true },
+    });
+    harness.prepare.mockResolvedValueOnce({
+      ...uploadResponse(),
+      operationId: 'operation-2',
+    });
+    harness.put.mockResolvedValueOnce(undefined);
+    harness.commit.mockResolvedValueOnce({ subject, operationId: 'operation-2', status: 'validating' });
+    harness.operation.mockResolvedValueOnce({
+      ...operation('succeeded'),
+      operationId: 'operation-2',
+      receipt: {
+        ...operation('succeeded').receipt!,
+        operationId: 'operation-2',
+        version: '1.0.1',
+        uploadedPackage: { sha256: nextSha, sizeBytes: nextBytes.length },
+      },
+    });
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-3');
+    const nextResult = await finished('prepared-3');
+    expect(nextResult.operation?.operationId).toBe('operation-2');
+    expect(nextResult.operation?.status).toBe('succeeded');
+    expect(harness.prepare).toHaveBeenCalledTimes(2);
+    expect(harness.put).toHaveBeenCalledTimes(2);
+    expect(harness.commit.mock.calls).toEqual([['operation-1'], ['operation-1'], ['operation-2']]);
+    expect(pendingRows()).toEqual([]);
+  });
+  it('keeps pending commit when replay fails transiently and clears it once replay settles to terminal failed', async () => {
+    let serverStatus: ContributionOperation['status'] = 'awaiting_upload';
+    let failure: ContributionOperation['failure'] = null;
+    harness.commit.mockRejectedValueOnce(new Error('first network drop'));
+    harness.commit.mockRejectedValueOnce(new Error('second network drop'));
+    harness.commit.mockImplementationOnce(async () => {
+      serverStatus = 'failed';
+      failure = { code: 'UPLOAD_OBJECT_MISSING', message: 'Upload object missing' };
+      return { subject, operationId: 'operation-1', status: 'validating' };
+    });
+    harness.operation.mockImplementation(async () => ({ ...operation(serverStatus), failure }));
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    expect((await finished()).errorCode).toBe('CONTRIBUTION_RESULT_UNCONFIRMED');
+    expect(pendingRows()).toHaveLength(1);
+
+    await prepareAgain('prepared-2');
+    await host.submitContribution('prepared-2');
+    expect((await finished('prepared-2')).errorCode).toBe('CONTRIBUTION_RESULT_UNCONFIRMED');
+    expect(pendingRows()).toHaveLength(1);
+
+    await prepareAgain('prepared-3');
+    await host.submitContribution('prepared-3');
+    const result = await finished('prepared-3');
+    expect(result.operation?.status).toBe('failed');
+    expect(result.errorCode).toBe('UPLOAD_OBJECT_MISSING');
+    expect(harness.prepare).toHaveBeenCalledTimes(1);
+    expect(harness.put).toHaveBeenCalledTimes(1);
+    expect(harness.commit.mock.calls).toEqual([['operation-1'], ['operation-1'], ['operation-1']]);
+    expect(pendingRows()).toEqual([]);
   });
   it.each(['revoked', 'official'] as const)('refuses another write when the pending target becomes %s', async condition => {
     harness.preflight.mockResolvedValue({ ...(await harness.preflight()), target: {
@@ -625,6 +797,7 @@ describe('community submission', () => {
     await host.submitContribution('prepared-1');
     expect((await finished()).errorCode).toBe('MUTATION_CANCELLED');
     expect(callbackReturned && uploadAborted).toBe(true);
+    expect(harness.warn).not.toHaveBeenCalled();
     expect(harness.commit).not.toHaveBeenCalled();
   });
   it('rechecks the accepted AI permission before commit after an asynchronous upload', async () => {
