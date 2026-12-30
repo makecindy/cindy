@@ -26,6 +26,9 @@ import type { createAuxiliaryModelSettingsStore } from '../utility-model/auxilia
 import type { buildAuxiliaryRouteOptions } from '../utility-model/auxiliaryRouteRefsCore.js';
 import { trustedHttpError } from '../utility-model/auxiliaryUpstreamError.js';
 import type { createOneShotCandidates } from '../utility-model/oneShotCandidatesCore.js';
+import {
+  isRemoteUtilityRoute, type RemoteUtilityRoute, type RemoteUtilityRouteDescription,
+} from '../utility-model/remoteUtilityTextTypes.js';
 import type { EffectiveAuxiliaryModelChain } from '../utility-model/resolveAuxiliaryModelChainCore.js';
 import {
   buildTextOneshotPinOptions,
@@ -67,6 +70,12 @@ export interface AuxiliaryModelSettingsPorts {
   retainRoutes(chain: EffectiveAuxiliaryModelChain, saved: boolean): void;
   dismissNotice(sessionId: string, noticeId: number): void;
   refreshHealth(): void;
+  remote?: {
+    options(): AuxiliaryModelOption[];
+    describe(route: RemoteUtilityRoute): RemoteUtilityRouteDescription;
+    refresh(): Promise<unknown>;
+    refreshInBackground(): void;
+  };
   log: { warn(message: string, details: { error: unknown }): void };
 }
 
@@ -162,6 +171,10 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     );
     const availableIds = new Set(available.map((option) => option.id));
     const result = available.map((option) => toWireOption(option, true));
+    for (const option of ports.remote?.options() ?? []) {
+      availableIds.add(option.id);
+      result.push(option);
+    }
 
     const allRoutable = buildTextOneshotPinOptions(
       args.catalog,
@@ -189,19 +202,22 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
       }
       const decoded = decodeCatalogModelPin(pin);
       if (!decoded) continue;
+      const remote = isRemoteUtilityRoute(decoded) ? ports.remote?.describe(decoded) : undefined;
+      const agentSuffix = decoded.agentKind === 'codex' ? 'Codex' : decoded.agentKind === 'pi' ? 'Pi' : 'Claude Code';
+      const modelName = remote?.modelName ?? decoded.model;
+      const group = remote?.sourceName ?? decoded.providerId;
       result.push({
         id: pin,
-        label: `${decoded.agentKind === 'codex' ? 'Codex' : decoded.agentKind === 'pi' ? 'Pi' : 'Claude Code'} · ${decoded.model} · ${decoded.providerId}`,
-        group: decoded.providerId,
+        label: `${agentSuffix} · ${modelName} · ${group}`,
+        group,
         providerId: decoded.providerId,
         agentKind: decoded.agentKind,
         modelId: decoded.model,
-        modelName: decoded.model,
+        modelName,
         budget: false,
         subscription: false,
-        agentSuffix:
-          decoded.agentKind === 'codex' ? 'Codex' : decoded.agentKind === 'pi' ? 'Pi' : 'Claude Code',
-        available: false,
+        agentSuffix,
+        available: remote?.status === 'ready' || remote?.status === 'unknown',
       });
     }
     return result;
@@ -229,7 +245,7 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
       if (expanded && expanded.length === 0) return { ok: false, model: ref, reason: 'model_unavailable' };
       const parsed = parseAuxiliaryModelRef(expanded ? expanded[0]! : ref);
       if (!parsed || !current()) return { ok: false, model: ref, reason: 'request_failed' };
-      if (parsed.kind === 'catalog' && parsed.route.agentDeviceId) return { ok: false, model: ref, reason: 'unsupported_transport' };
+      if (parsed.kind === 'catalog' && parsed.route.agentDeviceId && !ports.remote) return { ok: false, model: ref, reason: 'unsupported_transport' };
       const route = parsed.kind === 'profile' ? { pinnedProfileId: parsed.id } : parsed.route;
       const result = await requestText(maker, AUXILIARY_MODEL_TEST_PROMPT, {
         ...route,
@@ -259,10 +275,11 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     persistedPins: ReadonlySet<string> = new Set(),
     deps?: Parameters<typeof testAuxiliaryModelSettings>[3],
     guard?: AppSettingsWriteGuard,
+    reservedRevision?: number,
   ): Promise<AuxiliaryModelSettingsTestResult> {
     const owner = ports.ownerScopeKey();
     const patch = parseAuxiliaryModelSettingsPatch(rawPatch, allowedPins, persistedPins);
-    const revision = ++latestSave;
+    const revision = reservedRevision ?? ++latestSave;
     const models = patch.models ?? [];
     const routesCurrent = ports.captureRoutes(models);
     if (models.length > 0) {
@@ -327,12 +344,29 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
         ports.readProviderOrder(),
         undefined,
         'auxiliary',
-      ).map((option) => option.id).concat(routeRefIds()),
+      ).map((option) => option.id).concat(routeRefIds(), (ports.remote?.options() ?? []).map((option) => option.id)),
     );
+  }
+
+  function requestsUnknownRemotePin(rawPatch: unknown): boolean {
+    const models = (rawPatch as { models?: unknown } | null | undefined)?.models;
+    if (!ports.remote || !Array.isArray(models)) return false;
+    const known = new Set(ports.remote.options().map((option) => option.id));
+    return models.some((ref: unknown) => {
+      const route = typeof ref === 'string' && !known.has(ref) ? decodeCatalogModelPin(ref) : null;
+      return !!route && isRemoteUtilityRoute(route);
+    });
+  }
+
+  async function loadRemotePins(): Promise<void> {
+    const owner = ports.ownerScopeKey();
+    await ports.remote?.refresh();
+    if (ports.isSessionBoundaryPending() || ports.ownerScopeKey() !== owner) throwIpcError('INVALID_PARAMS', 'Session changed');
   }
 
   async function readSettingsForWindow(): Promise<AuxiliaryModelSettingsState> {
     try {
+      ports.remote?.refreshInBackground();
       await ports.refreshModelGroups()?.catch(() => undefined);
       return settingsWire();
     } catch (error) {
@@ -344,9 +378,14 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
 
   async function updateAuxiliarySettings(rawPatch: unknown, guard?: AppSettingsWriteGuard) {
     try {
+      const reservedRevision = requestsUnknownRemotePin(rawPatch) ? ++latestSave : undefined;
+      if (reservedRevision !== undefined) {
+        await loadRemotePins();
+        if (reservedRevision !== latestSave) throwIpcError('INVALID_PARAMS', 'A newer auxiliary model configuration was requested');
+      }
       const allowed = allowedPins();
       const persistedPins = new Set(ports.readSettings().models);
-      const result = await saveAuxiliaryModelSettings(rawPatch, allowed, persistedPins, undefined, guard);
+      const result = await saveAuxiliaryModelSettings(rawPatch, allowed, persistedPins, undefined, guard, reservedRevision);
       if (!result.ok) return result;
       ports.refreshHealth();
       return settingsWire();
@@ -393,6 +432,7 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
 
   async function testAuxiliarySettings(rawPatch: unknown): Promise<AuxiliaryModelSettingsTestResult> {
     try {
+      if (requestsUnknownRemotePin(rawPatch)) await loadRemotePins();
       const allowed = allowedPins();
       return await testAuxiliaryModelSettings(
         rawPatch,
@@ -423,7 +463,7 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     description: '辅助任务的模型候选顺序。models 使用当前 options 的 id；空数组恢复自动选择。',
     effective: 'next-request',
     schema: z.strictObject({ models: z.array(z.string().min(1).max(1024)).max(3).optional() }),
-    read: settingsWire,
+    read: () => ports.remote ? ports.remote.refresh().then(settingsWire) : settingsWire(),
     update: runtimeUpdate,
     reset: guard => runtimeUpdate({ models: [] }, guard),
   };

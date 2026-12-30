@@ -109,6 +109,7 @@ vi.mock('@/session/PendingSendBubble', () => ({ PendingSendBubble: () => null })
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { MessageRenderer } from '@/session/MessageRenderer';
+import { urlsShownOutsideCard } from '@/session/PluginCardImageGrid';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
 import { MessageHistoryActive, MessageHistoryPositioning } from '@/session/messageHistoryActivity';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -272,6 +273,94 @@ it.each([false, true])('renders discovered action results once (child already an
     expect(html.split('Action result')).toHaveLength(2);
     expect(html.indexOf('Parent card')).toBeLessThan(html.indexOf('Action result'));
   } finally { cardHarness.read.mockImplementation(() => ({})); }
+});
+
+describe('images placed in a plugin card', () => {
+  const blob = (digit: string) => `cindy-media://blobs/${digit.repeat(64)}.png`;
+  const image = (digit: string) => ({ id: `image-${digit}`, primitive: 'image', fallbackMarkdown: blob(digit), data: { url: blob(digit) } });
+  const show = (card: Record<string, unknown>, inCard: boolean, digits: string[]) => {
+    cardHarness.read.mockImplementation(() => ({ spawnCallIds: [], ...card }));
+    try {
+      const items = buildMobileMessageRenderItems([
+        msg('call', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call' }),
+        msg('result', 'tool_result', JSON.stringify({ ok: true, result: {
+          xdt_image_urls: digits.map(blob), xdt_anchor_card_id: 'card', ...(inCard ? { xdt_images_in_card: true } : {}),
+        } }), { toolUseId: 'call' }),
+      ]);
+      const host = document.createElement('div');
+      host.innerHTML = renderToStaticMarkup(<MessageRenderer items={items} remoteDeviceId="mac" />);
+      const tiles = host.querySelectorAll('[data-testid="message.pluginCardImageGrid"] [role="button"]');
+      const outside = [...host.querySelectorAll('[role="button"][aria-label*=".png"]')]
+        .map((node) => /([0-9])\1{63}\.png/.exec(node.getAttribute('aria-label')!)![1]);
+      return { inside: tiles.length, outside };
+    } finally { cardHarness.read.mockImplementation(() => ({})); }
+  };
+  const blocks = [{ id: 'text', primitive: 'markdown', fallbackMarkdown: '4 张图片' }, ...['1', '2', '3', '4'].map(image)];
+
+  it('groups them into one grid and does not repeat them below the card', () => {
+    expect(show({ blocks }, true, ['1', '2', '3', '4'])).toEqual({ inside: 4, outside: [] });
+  });
+  it('still shows an image that the card does not contain', () => {
+    expect(show({ blocks }, true, ['1', '5'])).toEqual({ inside: 4, outside: ['5'] });
+  });
+  it.each([{ hidden: true, blocks }, { error: true }, { offline: true }])('falls back to the message when the card cannot be shown: %j', (card) => {
+    expect(show(card, true, ['1', '2'])).toEqual({ inside: 0, outside: ['1', '2'] });
+  });
+  it('keeps undeclared result images outside the card', () => {
+    expect(show({ blocks }, false, ['1', '2'])).toEqual({ inside: 2, outside: ['1', '2'] });
+  });
+  it('reads the card from the session of the tool that anchors it', () => {
+    cardHarness.read.mockImplementation((...args: unknown[]) => args[1] === 'second' && args[2] === 'card'
+      ? { spawnCallIds: [], blocks }
+      : { spawnCallIds: [], error: true });
+    try {
+      const result = (digit: string, anchor: string, inCard: boolean) => JSON.stringify({ ok: true, result: {
+        xdt_image_urls: [blob(digit)], xdt_anchor_card_id: anchor, ...(inCard ? { xdt_images_in_card: true } : {}),
+      } });
+      const items = buildMobileMessageRenderItems([
+        msg('call-a', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call-a' }, { sessionId: 'first' }),
+        msg('result-a', 'tool_result', result('5', 'other', false), { toolUseId: 'call-a', sessionId: 'first' }),
+        msg('call-b', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call-b' }, { sessionId: 'second' }),
+        msg('result-b', 'tool_result', result('1', 'card', true), { toolUseId: 'call-b', sessionId: 'second' }),
+      ]);
+      const host = document.createElement('div');
+      host.innerHTML = renderToStaticMarkup(<MessageRenderer items={items} remoteDeviceId="mac" />);
+      const outside = [...host.querySelectorAll('[role="button"][aria-label*=".png"]')]
+        .filter((node) => !node.closest('[data-testid="message.pluginCardImageGrid"]'))
+        .map((node) => /([0-9])\1{63}\.png/.exec(node.getAttribute('aria-label')!)![1]);
+      expect(outside).toEqual(['5']);
+    } finally { cardHarness.read.mockImplementation(() => ({})); }
+  });
+  it('lists the images shown outside cards from the results alone, first result deciding', () => {
+    const result = (urls: string[], inCard: boolean) => JSON.stringify({ ok: true, result: {
+      xdt_image_urls: urls.map(blob), xdt_anchor_card_id: 'card', ...(inCard ? { xdt_images_in_card: true } : {}),
+    } });
+    expect(urlsShownOutsideCard([result(['1', '2'], false), result(['2', '3'], true), 'no media', result(['3', '4'], false)]))
+      .toEqual([blob('1'), blob('2'), blob('4')]);
+  });
+  it.each([
+    { firstInCard: true, secondInCard: false, expected: { inside: 4, outside: [] } },
+    { firstInCard: false, secondInCard: true, expected: { inside: 3, outside: ['1'] } },
+  ])('shows a repeated image exactly once when the results disagree: $firstInCard/$secondInCard', ({ firstInCard, secondInCard, expected }) => {
+    cardHarness.read.mockImplementation(() => ({ spawnCallIds: [], blocks }));
+    try {
+      const result = (inCard: boolean) => JSON.stringify({ ok: true, result: {
+        xdt_image_urls: [blob('1')], xdt_anchor_card_id: 'card', ...(inCard ? { xdt_images_in_card: true } : {}),
+      } });
+      const items = buildMobileMessageRenderItems([
+        msg('call-a', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call-a' }),
+        msg('result-a', 'tool_result', result(firstInCard), { toolUseId: 'call-a' }),
+        msg('call-b', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call-b' }),
+        msg('result-b', 'tool_result', result(secondInCard), { toolUseId: 'call-b' }),
+      ]);
+      const host = document.createElement('div');
+      host.innerHTML = renderToStaticMarkup(<MessageRenderer items={items} remoteDeviceId="mac" />);
+      const inside = host.querySelectorAll('[data-testid="message.pluginCardImageGrid"] [role="button"]').length;
+      const outside = [...host.querySelectorAll('[role="button"][aria-label*=".png"]')]
+        .map((node) => /([0-9])\1{63}\.png/.exec(node.getAttribute('aria-label')!)![1]);
+      expect({ inside, outside }).toEqual(expected);
+    } finally { cardHarness.read.mockImplementation(() => ({})); }
+  });
 });
 
 function render(companion = false, settled = false, withCall = true, kind: 'file' | 'image' = 'file') {

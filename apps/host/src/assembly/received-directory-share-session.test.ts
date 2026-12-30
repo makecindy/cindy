@@ -703,6 +703,7 @@ async function setupJointFixture(context: TestContext, options: FixtureOptions =
     serverApi,
     accountFacts: facts,
     providerConfig: () => providerConfig,
+    readProviderGroup: () => null,
     owner: () => OWNER,
     pushes: { providerChanged() {}, catalogChanged() {} },
   });

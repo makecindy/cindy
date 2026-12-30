@@ -781,6 +781,7 @@ async function setupDirectoryHostFixture(tc: TestContext) {
       serverApi,
       accountFacts: facts,
       providerConfig: () => providerConfig,
+      readProviderGroup: () => null,
       owner: () => options.ownerId,
       pushes: { providerChanged() {}, catalogChanged() {} },
     });
