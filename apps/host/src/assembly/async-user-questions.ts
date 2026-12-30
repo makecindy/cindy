@@ -1,10 +1,10 @@
 import type { Session } from '@cindy/maker-core';
-import type { createInputQueue } from '../../agent/input-queue.mjs';
+import type { createInputQueue } from '../agent/input-queue.mjs';
 import {
   createHostAsyncQuestionController,
   type HostAsyncQuestionPendingEntry,
   type HostAsyncQuestionPorts,
-} from '../../agent/asyncUserQuestionsCore.js';
+} from '../agent/asyncUserQuestionsCore.js';
 
 export interface WireAsyncUserQuestionsInput {
   isReady(): boolean;

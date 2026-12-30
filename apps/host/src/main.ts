@@ -544,7 +544,7 @@ import { shouldKeepSilentDispatchOpen, type QuietArchiveAttempt } from '../../de
 import { createHostQuietRunArchive } from './agent/scheduler-quiet-archive.js';
 import { requireBuiltinAgentKind } from '../../desktop/src/main/maker-host/engineKind.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
-import { wireAsyncUserQuestions } from './assembly/wiring/async-user-questions.js';
+import { wireAsyncUserQuestions } from './assembly/async-user-questions.js';
 import { createHostSchedulerScriptUsage } from './assembly/scheduler-script-usage.js';
 import { hostChatAttachments } from './media-store.js';
 import { messageToCamel, sessionToCamel } from '../../desktop/src/main/localDb/mapper.ts';
