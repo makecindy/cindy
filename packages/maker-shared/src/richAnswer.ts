@@ -1610,6 +1610,7 @@ export class RichInteractionMemory {
   private activeRead?: Promise<void>;
   private readSeq = 0;
   private syncVersion = 0;
+  private syncWriteSeq = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private writes = Promise.resolve();
   private pendingWrites = 0;
@@ -1793,6 +1794,7 @@ export class RichInteractionMemory {
       this.readSeq += 1;
       const serialized = this.serializeEntries(next);
       this.storage.writeSync(serialized);
+      this.syncWriteSeq += 1;
       if (serialized !== this.serialize()) {
         if (stored) this.recordExternalChanges(stored, next, pending);
         this.entries = next;
@@ -1809,24 +1811,43 @@ export class RichInteractionMemory {
     this.writes = this.writes
       .then(async () => {
         if (!this.storage || this.dirty.size === 0) return;
-        const raw = await this.storage.read();
-        if (this.dirty.size === 0) return;
-        const stored = this.parse(raw) ?? new Map<string, RichValues>();
+        let stored: Map<string, RichValues> | undefined;
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          const syncSeq = this.syncWriteSeq;
+          const raw = await this.storage.read();
+          if (this.dirty.size === 0) return;
+          if (this.syncWriteSeq === syncSeq) {
+            stored = this.parse(raw) ?? new Map<string, RichValues>();
+            break;
+          }
+        }
+        if (!stored) {
+          if (!this.storage.readSync) {
+            clearTimeout(this.timer);
+            this.timer = setTimeout(() => {
+              void this.flush();
+            }, 200);
+            return;
+          }
+          stored = this.parse(this.storage.readSync()) ?? new Map<string, RichValues>();
+        }
         const pending = this.dirty;
         this.dirty = new Map();
+        let changed = false;
         try {
           const next = this.merge(stored, pending);
           this.readSeq += 1;
           const serialized = this.serializeEntries(next);
-          if (serialized !== this.serialize()) {
+          changed = serialized !== this.serialize();
+          if (changed) {
             this.recordExternalChanges(stored, next, pending);
             this.entries = next;
-            this.notify();
           }
           await this.storage.write(serialized);
         } catch {
           this.restoreDirty(pending);
         }
+        if (changed) this.notify();
       })
       .catch(() => undefined)
       .finally(() => {

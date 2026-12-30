@@ -1121,6 +1121,105 @@ describe('plugin data, tables and call actions', () => {
     });
   });
 
+  it('preserves form input, send receipt and later plugin patches when flushSync interleaves with an async flush read', async () => {
+    const { RichCallController, RichSubmissionController } = await import('../richAnswer');
+    let persisted: string | null = null;
+    const storage = {
+      async read() {
+        return persisted;
+      },
+      readSync() {
+        return persisted;
+      },
+      writeSync(value: string) {
+        persisted = value;
+      },
+      async write(value: string) {
+        persisted = value;
+      },
+    };
+    const memory = new RichInteractionMemory(storage);
+    const submissions = new RichSubmissionController(memory);
+    const calls = new RichCallController(memory);
+    await memory.load();
+
+    let resolveSend!: (accepted: boolean) => void;
+    let markSendStarted!: () => void;
+    const sendStarted = new Promise<void>((resolve) => { markSendStarted = resolve; });
+    let resolveCall!: (outcome: { ok: true; result: unknown }) => void;
+    let markCallStarted!: () => void;
+    const callStarted = new Promise<void>((resolve) => { markCallStarted = resolve; });
+
+    const request = { plugin: 'p', tool: 'approve', args: { id: '9' } };
+    const submitting = submissions.submit('task:sent:send', 'Confirm order', () => {
+      markSendStarted();
+      return new Promise<boolean>((resolve) => { resolveSend = resolve; });
+    });
+    const calling = calls.call(
+      'task:call:run',
+      { stateKey: 'task', result: 'receipt', once: true },
+      request,
+      () => {
+        markCallStarted();
+        return new Promise<{ ok: true; result: unknown }>((resolve) => { resolveCall = resolve; });
+      },
+    );
+    await Promise.all([sendStarted, callStarted]);
+
+    memory.set('task', { note: 'keep-me' });
+    const autoFlush = memory.flush();
+    resolveSend(true);
+    resolveCall({ ok: true, result: { id: 'R-9' } });
+    await Promise.all([autoFlush, submitting, calling]);
+
+    expect(memory.get('task')).toEqual({ note: 'keep-me', receipt: { id: 'R-9' } });
+    expect(submissions.status('task:sent:send', 'Confirm order')).toBe('sent');
+    expect(calls.state('task:call:run', request).status).toBe('done');
+
+    const reopened = new RichInteractionMemory(storage);
+    await reopened.load();
+    expect(reopened.get('task')).toEqual({ note: 'keep-me', receipt: { id: 'R-9' } });
+    expect(new RichSubmissionController(reopened).status('task:sent:send', 'Confirm order')).toBe('sent');
+    expect(new RichCallController(reopened).state('task:call:run', request).status).toBe('done');
+  });
+
+  it('bounds async flush retries when synchronous flushes keep intervening during read', async () => {
+    let persisted: string | null = null;
+    let readCount = 0;
+    let memory!: RichInteractionMemory;
+    const storage = {
+      async read() {
+        readCount += 1;
+        const snapshot = persisted;
+        await Promise.resolve();
+        memory.set('sync-task', { step: readCount });
+        memory.flushSync();
+        memory.set('async-task', { step: readCount });
+        return snapshot;
+      },
+      readSync() {
+        return persisted;
+      },
+      writeSync(value: string) {
+        persisted = value;
+      },
+      async write(value: string) {
+        persisted = value;
+      },
+    };
+    memory = new RichInteractionMemory(storage);
+    memory.set('async-task', { step: 0 });
+    await memory.flush();
+    expect(readCount).toBeLessThanOrEqual(4);
+    const reopened = new RichInteractionMemory({
+      read: async () => persisted,
+      write: async () => {},
+    });
+    await reopened.load();
+    expect(reopened.get('sync-task')).toEqual({ step: readCount });
+    expect(reopened.get('async-task')).toEqual({ step: readCount });
+  });
+
   it('projects tables, steps and badges into readable text for channels without components', async () => {
     const { richAnswerText } = await import('../richAnswer');
     const source = '```cindy-ui\n' + [
