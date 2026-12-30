@@ -7,6 +7,7 @@ import { buildBotGroupCapabilityNotice, BOT_GROUP_RUNTIME_FAILURE_CODES, type Bo
 import { CHAT_LOAD_MAX_BACKFILL_PAGES, chatGroupView, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { enqueueChatShare, settleChatOutbox } from '@/chat/chatOutbox';
+import { rememberLocalMessageIdentity, resetLocalSendMotionForTests } from '@/session/localSendMotion';
 import { createDurableOutbox } from '@/session/durableOutbox';
 import { shareSelectionStore } from '@/session/shareSelectionStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -65,6 +66,7 @@ const h = vi.hoisted(() => ({
   }>(),
   inputFocus: vi.fn(),
   inputBlur: vi.fn(),
+  inputClear: vi.fn(),
   keyboardDismiss: vi.fn(),
   inputFocused: false,
   keyboardVisible: false,
@@ -503,7 +505,7 @@ vi.mock('@/session/MobileComposerInputRow', () => ({
   ComposerResizeGrabber: ({ onAdjust }: any) => el('button', { 'data-testid': 'fixture.resize', onClick: () => onAdjust(1) }),
   MobileComposerInputRow: (props: any) => {
     h.row = props;
-    if (props.inputRef) props.inputRef.current = { focus: h.inputFocus, blur: h.inputBlur, isFocused: () => h.inputFocused };
+    if (props.inputRef) props.inputRef.current = { focus: h.inputFocus, blur: h.inputBlur, clear: h.inputClear, isFocused: () => h.inputFocused };
     return el('div', { 'data-testid': 'composer-row', 'data-card': props.cardActive ? 'true' : 'false' },
       props.resizeHandle, props.cardActive ? props.accessoryAbove : props.leading,
       el('span', { 'data-testid': 'placeholder' }, props.placeholder),
@@ -4866,7 +4868,12 @@ describe('direct server group presentation', () => {
     await render(group({ messages: [message('other', 1, { authorKind: 'user', authorName: 'Other member', isSelf: false, content: 'hello' })], plans: [], openPlan: null, hasMoreBefore: true }));
     expect(all('botGroup.message.user')).toHaveLength(0);
     expect(node.textContent).toContain('Other member');
+    expect(h.scroll.maintainVisibleContentPosition).toBe(false);
+    h.chat.loadingOlder = true;
+    await render(group({ messages: [message('other', 1, { authorKind: 'user', authorName: 'Other member', isSelf: false, content: 'hello' })], plans: [], openPlan: null, hasMoreBefore: true }));
     expect(h.scroll.maintainVisibleContentPosition).toEqual({ data: true, size: true });
+    h.chat.loadingOlder = false;
+    await render(group({ messages: [message('other', 1, { authorKind: 'user', authorName: 'Other member', isSelf: false, content: 'hello' })], plans: [], openPlan: null, hasMoreBefore: true }));
     await click('botGroup.loadOlder'); expect(h.chat.loadOlder).toHaveBeenCalledOnce();
     await click('botGroup.settingsButton');
     expect(byId('botGroup.settings.delete')?.disabled).toBe(true);
@@ -11365,5 +11372,213 @@ describe('group tail read receipts when content changes without a size or scroll
     await render(data(10), 'ready', undefined, '');
     await frames();
     expect(h.chat.markRead).not.toHaveBeenCalled();
+  });
+});
+
+describe('group entry and send motion stability', () => {
+  afterEach(() => {
+    resetLocalSendMotionForTests();
+    vi.useRealTimers();
+  });
+
+  it('opens a main group with no unread messages using initialScrollAtEnd', async () => {
+    h.chat = { ...h.chat, server: true, verified: true, threadMeta: { shares: {}, readSeq: '7' } };
+    await render(group({ serverBacked: true }), 'ready', undefined, '');
+    expect(h.scroll.initialScrollAtEnd).toBe(true);
+    expect(h.scroll.initialScrollIndex).toBeUndefined();
+  });
+
+  it('delays the transient queued status row on a fresh online send and reveals it only if still pending', async () => {
+    vi.useFakeTimers();
+    const sentClientIds: string[] = [];
+    h.chat = {
+      ...h.chat,
+      server: true,
+      online: true,
+      verified: true,
+      pending: [],
+      act: vi.fn(async (_action: string, input?: Record<string, unknown>) => {
+        if (typeof input?.clientId === 'string') sentClientIds.push(input.clientId);
+        return {};
+      }),
+    };
+    const base = group({ serverBacked: true });
+    await render(base, 'ready', undefined, '');
+    await act(async () => {
+      h.row.onChangeText('smooth hello');
+    });
+    await click('botGroup.composer.send');
+    expect(sentClientIds).toHaveLength(1);
+    const clientId = sentClientIds[0]!;
+    h.chat = {
+      ...h.chat,
+      pending: [{
+        accountId: 'acc',
+        createdAt: Date.now(),
+        item: { clientId, text: 'smooth hello', createdAt: Date.now() },
+        state: 'queued' as const,
+        chat: { roomId: 'g1', after: 8, input: { text: 'smooth hello', mentions: { all: false, botIds: [] } } },
+      }],
+    };
+    await render(base, 'ready', undefined, '');
+    expect(byId(`botGroup.row.local:${clientId}`)).not.toBeNull();
+    expect(byId(`botGroup.pending.${clientId}`)).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_990); });
+    expect(byId(`botGroup.pending.${clientId}`)).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+    expect(byId(`botGroup.pending.${clientId}`)?.textContent).toContain('message.queue.queued');
+  });
+
+  it('preserves the local row identity when an outbox send settles directly into the canonical server message', async () => {
+    const clientId = 'fast-settle-1';
+    const base = group({ serverBacked: true });
+    h.chat = {
+      ...h.chat,
+      server: true,
+      online: true,
+      verified: true,
+      pending: [{
+        accountId: 'acc',
+        createdAt: Date.now(),
+        item: { clientId, text: 'instant confirm', createdAt: Date.now() },
+        state: 'sending' as const,
+        enqueueStarted: true,
+        chat: { roomId: 'g1', after: 8, input: { text: 'instant confirm', mentions: { all: false, botIds: [] } } },
+      }],
+    };
+    await render(base, 'ready', undefined, '');
+    expect(h.scroll.keyExtractor({ kind: 'message', value: { id: `local:${clientId}` } }, 0)).toBe(`local:${clientId}`);
+
+    rememberLocalMessageIdentity('srv-fast-1', clientId);
+    h.chat = { ...h.chat, pending: [] };
+    await render({
+      ...base,
+      messages: [
+        ...base.messages,
+        message('srv-fast-1', 8, { authorKind: 'user', isSelf: true, content: 'instant confirm', serverSequence: '8' }),
+      ],
+    }, 'ready', undefined, '');
+    expect(h.scroll.keyExtractor({ kind: 'message', value: { id: 'srv-fast-1' } }, 0)).toBe(`local:${clientId}`);
+    expect(byId('botGroup.row.srv-fast-1')).not.toBeNull();
+  });
+
+  it('clears the native input before blurring on iOS send and never dismisses an immediate refocus when onSend resolves', async () => {
+    h.platform.OS = 'ios';
+    h.chat.server = true;
+    h.chat.online = true;
+    let finishSend: () => void = () => {};
+    h.chat.act.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finishSend = resolve;
+    }));
+    await render(group({ serverBacked: true }), 'ready', undefined, '');
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('Hi');
+    });
+    h.inputClear.mockClear();
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+
+    await click('botGroup.composer.send');
+
+    expect(h.inputClear).toHaveBeenCalledTimes(1);
+    expect(h.inputBlur).toHaveBeenCalledTimes(1);
+    expect(h.keyboardDismiss).toHaveBeenCalledTimes(1);
+    expect(h.inputClear.mock.invocationCallOrder[0]).toBeLessThan(h.inputBlur.mock.invocationCallOrder[0]!);
+    expect(h.row.value).toBe('');
+
+    await act(async () => {
+      h.row.onChangeText('hi');
+      h.row.onBlur();
+    });
+    expect(h.row.value).toBe('');
+
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+    await act(async () => {
+      h.row.onFocus();
+    });
+    expect(byId('composer-row')?.getAttribute('data-card')).toBe('true');
+
+    await act(async () => {
+      finishSend();
+    });
+
+    expect(h.inputBlur).not.toHaveBeenCalled();
+    expect(h.keyboardDismiss).not.toHaveBeenCalled();
+    expect(byId('composer-row')?.getAttribute('data-card')).toBe('true');
+
+    await act(async () => {
+      h.row.onChangeText('next');
+    });
+    expect(h.row.value).toBe('next');
+  });
+
+  it('cancels pending iOS pill-open focus timers on focus and send', async () => {
+    vi.useFakeTimers();
+    h.platform.OS = 'ios';
+    h.reduceMotion = false;
+    h.chat.server = true;
+    h.chat.online = true;
+    await render(group({ serverBacked: true }), 'ready', undefined, '');
+
+    await act(async () => {
+      h.row.onCollapsedPress?.();
+    });
+    expect(byId('composer-row')?.getAttribute('data-card')).toBe('true');
+
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('quick');
+    });
+    h.inputFocus.mockClear();
+    await click('botGroup.composer.send');
+
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(h.inputFocus).not.toHaveBeenCalled();
+    expect(byId('composer-row')?.getAttribute('data-card')).toBe('false');
+  });
+
+  it('keeps the entry fade running when rows arrive mid-fade after onLoad', async () => {
+    vi.useFakeTimers();
+    const { Animated } = await import('react-native');
+    const stop = vi.fn();
+    let finishFade: ((result: { finished: boolean }) => void) | undefined;
+    const timing = vi.spyOn(Animated, 'timing').mockImplementationOnce((_value, _config) => ({
+      start: (cb?: (result: { finished: boolean }) => void) => {
+        finishFade = cb;
+      },
+      stop,
+      reset: vi.fn(),
+    }));
+    try {
+      h.reduceMotion = false;
+      h.chat = { ...h.chat, server: true, verified: true, threadMeta: { shares: {}, readSeq: '7' } };
+      const initial = group({ serverBacked: true });
+      await render(initial, 'ready', undefined, '');
+
+      await act(async () => {
+        h.scroll.onLoad();
+        vi.advanceTimersByTime(20);
+      });
+      expect(timing).toHaveBeenCalledTimes(1);
+      expect(stop).not.toHaveBeenCalled();
+
+      await render({
+        ...initial,
+        messages: [
+          ...initial.messages,
+          message('m-new', 8, { authorKind: 'user', isSelf: false, content: 'arrived mid-fade', serverSequence: '8' }),
+        ],
+      }, 'ready', undefined, '');
+      expect(stop).not.toHaveBeenCalled();
+      expect(byId('botGroup.row.m-new')).not.toBeNull();
+
+      finishFade?.({ finished: true });
+    } finally {
+      timing.mockRestore();
+    }
   });
 });
