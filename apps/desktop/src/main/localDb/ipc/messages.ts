@@ -6,6 +6,7 @@ import { patchMessageAgentMetaWithResultRow, findVisibleToolUseMessageByAliasesR
 import { cancelPendingAsyncAskUserByRequestId } from '../staleAsyncAskUserReconcile.js';
 import type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
 export type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
+import { isDeletedUserHeadTombstone } from '../messageTombstoneEvidence.js';
 import { broadcastSubagentRunsInvalidated } from './subagentRuns.js';
 import { invalidateSessionGetFlight } from './sessionGetSingleFlight.js';
 import type { GoalEdit } from '../../goal-host/goalEditCore.js';
@@ -1371,24 +1372,6 @@ function readMessageText(content: string): string {
 function isHiddenContinuationUserMessage(agentMeta: string | null, content: string): boolean {
   return isAutoResumeUserMessage(agentMeta) || isSyntheticTriggerText(readMessageText(content));
 }
-
-function isDeletedUserHeadTombstone(id: string, agentMeta: string | null): boolean {
-  if (!agentMeta) return false;
-  let meta: Record<string, unknown>;
-  try {
-    const parsed: unknown = JSON.parse(agentMeta);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
-    meta = parsed as Record<string, unknown>;
-  } catch {
-    return false;
-  }
-  return meta.deleteEvidence === 1
-    && meta.messageId === id
-    && meta.head === true
-    && meta.round === id
-    && (meta.tool === null || (typeof meta.tool === 'string' && /^[a-f0-9]{64}$/.test(meta.tool)));
-}
-
 
 export type { ParkedEngineSession } from '../agentSwitchRows.js';
 export { findParkedEngineSession } from '../agentSwitchRows.js';
