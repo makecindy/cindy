@@ -3158,6 +3158,49 @@ export async function softCloseCcSessionsForHost(
   }
 }
 
+export async function stopLocalManagedCliRuntime(kind: 'claude-code' | 'codex'): Promise<void> {
+  const maker = _maker;
+  if (maker) {
+    const closeActiveLocal = async (): Promise<void> => {
+      const active = maker
+        .listActiveSessions()
+        .filter((s) => s.agentKind === kind && !s.remoteHostId && !s.agentDeviceId);
+      for (const session of active) {
+        try {
+          await withRehydrateCloseSuppressed(session.id, async () => {
+            await maker.closeSession(session.id);
+          });
+        } catch (e) {
+          desktopMakerLogger.warn('stopLocalManagedCliRuntime: close session failed', {
+            kind,
+            sessionId: session.id,
+            error: e instanceof Error ? e.message : String(e),
+          });
+        }
+      }
+    };
+    await closeActiveLocal();
+    try {
+      await maker.closeLocalAgentSessionsForEngine(kind);
+    } catch (e) {
+      desktopMakerLogger.warn('stopLocalManagedCliRuntime: close local app sessions failed', {
+        kind,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+    await closeActiveLocal();
+  }
+  if (kind === 'codex' && _codexAgent) {
+    try {
+      await _codexAgent.disposeAllLocalHosts('Managed Codex CLI uninstalled');
+    } catch (e) {
+      desktopMakerLogger.warn('stopLocalManagedCliRuntime: dispose codex hosts failed', {
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
+}
+
 export async function shutdownLspServerPool(): Promise<void> {
   await lspPool?.shutdown();
   lspPool = null;

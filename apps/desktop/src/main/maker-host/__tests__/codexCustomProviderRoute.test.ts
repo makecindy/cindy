@@ -13,6 +13,7 @@ import {
   crossesCodexAppliedCustomProviderIdentity,
   deriveCodexCustomProviderRoutes,
   hasCodexAppliedCustomProviderCapability,
+  isAppliedCodexCustomProviderIdentity,
   isCodexCustomProviderNamespacePath,
   parseCodexCustomProviderPath,
   relativeProviderRequestPath,
@@ -451,6 +452,29 @@ describe('scoped Host capabilities', () => {
       expect(hasCodexAppliedCustomProviderCapability('provider-alpha', 'imageGeneration')).toBe(true);
       releaseNew();
       expect(hasCodexAppliedCustomProviderCapability('provider-alpha', 'imageGeneration')).toBe(false);
+    } finally {
+      releaseOld();
+      releaseNew();
+    }
+  });
+
+  it('recognizes scoped-only applied custom Provider identities until their Host retires', () => {
+    const routes = deriveCodexCustomProviderRoutes(catalog());
+    const identity = routes[0]!.modelProviderId;
+    const releaseOld = registerCodexScopedCustomProviderRoutes('scoped:1', routes);
+    const releaseNew = registerCodexScopedCustomProviderRoutes('scoped:2', routes);
+    try {
+      setCodexAppliedCustomProviderRoutes([]);
+      expect(isAppliedCodexCustomProviderIdentity(identity)).toBe(true);
+      expect(isAppliedCodexCustomProviderIdentity('cindy_gateway')).toBe(false);
+      expect(isAppliedCodexCustomProviderIdentity(null)).toBe(false);
+      releaseOld();
+      expect(isAppliedCodexCustomProviderIdentity(identity)).toBe(true);
+      releaseNew();
+      expect(isAppliedCodexCustomProviderIdentity(identity)).toBe(false);
+
+      setCodexAppliedCustomProviderRoutes(routes);
+      expect(isAppliedCodexCustomProviderIdentity(identity)).toBe(true);
     } finally {
       releaseOld();
       releaseNew();

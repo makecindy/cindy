@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { CONTEXT_OVERFLOW_REASON, PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE } from '@cindy/maker-shared/context-overflow-error';
 import { ErrorBanner } from '../../../src/renderer/components/chat/ErrorBanner';
 import { ErrorMessageCard } from '../../../src/renderer/components/chat/ErrorMessageCard';
 import { ErrorTailErrorBanner } from '../../../src/renderer/components/chat/InterruptedTurnBanner';
@@ -25,6 +26,10 @@ function Fixture({ kind }: { kind: string }) {
       <ErrorTailErrorBanner errorText="API Error: 400 Invalid input: Maximum of 256 items allowed in input."
         agentKind="pi" onContinue={() => setRetries(retries + 1)} onDismiss={() => {}} />
     </div>;
+  }
+  if (kind === 'pi-estimate') {
+    return <div className="p-4"><ErrorTailErrorBanner errorText={PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE}
+      errorReason={CONTEXT_OVERFLOW_REASON} agentKind="pi" onContinue={() => setRetries(retries + 1)} onDismiss={() => {}} /></div>;
   }
   if (kind === 'overflow-tail') {
     return <div className="p-4"><ErrorTailErrorBanner errorText="API Error: 400 maximum context length exceeded"

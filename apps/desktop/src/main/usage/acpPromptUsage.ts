@@ -5,25 +5,30 @@ function isTokenCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
-function readUsageDelta(raw: unknown) {
+function readUsageDelta(raw: unknown, allowMissingCacheTokens: boolean) {
   if (!raw || typeof raw !== 'object') return;
   const data = raw as { usage?: Record<string, unknown>; usageModel?: unknown; usagePrice?: unknown };
   if (!data.usage) return;
   const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = data.usage;
+  if (!allowMissingCacheTokens && (cacheReadTokens === undefined || cacheCreationTokens === undefined)) return;
   if (!isTokenCount(inputTokens) || !isTokenCount(outputTokens) ||
-      !isTokenCount(cacheReadTokens) || !isTokenCount(cacheCreationTokens)) return;
+      (cacheReadTokens !== undefined && !isTokenCount(cacheReadTokens)) ||
+      (cacheCreationTokens !== undefined && !isTokenCount(cacheCreationTokens))) return;
+  const cacheUsageUnavailable = data.usage.cacheUsageUnavailable === true ||
+    cacheReadTokens === undefined || cacheCreationTokens === undefined;
   const model = typeof data.usageModel === 'string' ? data.usageModel.trim() : '';
   return {
     model: model || 'unknown',
     explicitPrice: data.usagePrice,
     inputTokensDelta: inputTokens,
     outputTokensDelta: outputTokens,
-    cacheReadTokensDelta: cacheReadTokens,
-    cacheCreateTokensDelta: cacheCreationTokens,
+    ...(cacheUsageUnavailable ? { cacheUsageUnavailable: true as const } : {}),
+    cacheReadTokensDelta: cacheReadTokens ?? 0,
+    cacheCreateTokensDelta: cacheCreationTokens ?? 0,
   };
 }
 
-export function parseAcpTurnUsage(event: AgentEvent) {
+export function parseAcpTurnUsage(event: AgentEvent, { allowMissingCacheTokens = false } = {}) {
   if (event.runtimeRecovery) return;
   const data = event.data as { type?: string; usageParts?: unknown } | undefined;
   const isCompactReceipt = event.type === 'account_usage' && data?.type === 'acp/compact_usage';
@@ -32,13 +37,14 @@ export function parseAcpTurnUsage(event: AgentEvent) {
     event.turnScope !== 'background' &&
     data?.type === 'acp/prompt_end';
   if ((!isCompactReceipt && !isPromptEnd) || !data) return;
-  const total = readUsageDelta(data);
+  const total = readUsageDelta(data, allowMissingCacheTokens);
   if (!total) return;
   let usageDeltas = [total];
   if (Array.isArray(data.usageParts) && data.usageParts.length > 0) {
-    const parsed = Array.from(data.usageParts, readUsageDelta);
+    const parsed = Array.from(data.usageParts, part => readUsageDelta(part, allowMissingCacheTokens));
     if (
       parsed.every((part): part is NonNullable<typeof part> => Boolean(part)) &&
+      parsed.some(part => part.cacheUsageUnavailable) === Boolean(total.cacheUsageUnavailable) &&
       (['inputTokensDelta', 'outputTokensDelta', 'cacheReadTokensDelta', 'cacheCreateTokensDelta'] as const).every(
         key => parsed.reduce((sum, part) => sum + part[key], 0) === total[key],
       )
