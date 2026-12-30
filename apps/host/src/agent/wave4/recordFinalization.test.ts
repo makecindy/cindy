@@ -383,6 +383,7 @@ test('committed task finalization reconciles shared access, checkouts, tool resu
       assert.equal((await readRecycleRecord(directory))?.phase, 'pending');
       const file = path.join(recycleJournalRoot(), record.id + '.json');
       const read = fs.promises.readFile;
+      fs.writeFileSync(path.join(directory, 'draft.txt'), 'journal draft');
       fs.renameSync(parent, parent + '-offline');
       try {
         let failures = 0;
@@ -405,16 +406,17 @@ test('committed task finalization reconciles shared access, checkouts, tool resu
           fault?.mock.restore();
           if (issue === 'truncated') fs.writeFileSync(file, original);
         }
-        await assert.rejects(patch()(id, { status: 'archived' }), /Worktree registration changed/);
-        assert.equal(status(id), 'active');
-        await writeRecycleRecord({ ...record, phase: 'restored' });
         for (const next of ['archived', 'deleted'] as const) {
           await patch()(id, { status: next });
           assert.equal(status(id), next);
           assert.equal(getForRead(id)?.generation, record.generation);
+          const stored = await readRecycleRecord(directory);
+          assert.equal(stored?.retryPolicy?.state, 'kept');
+          assert.equal(stored?.reason, 'user-kept');
         }
       } finally { fs.renameSync(parent + '-offline', parent); }
       assert.equal(fs.readFileSync(path.join(directory, 'base.txt'), 'utf8'), 'original');
+      assert.equal(fs.readFileSync(path.join(directory, 'draft.txt'), 'utf8'), 'journal draft');
     });
     await t.test('deleting after reconnect protects the uncommitted draft', async () => {
       createTask('reconnect');
@@ -674,13 +676,37 @@ test('committed task finalization reconciles shared access, checkouts, tool resu
         fs.renameSync(directory, away);
         try {
           for (const next of ['archived', 'deleted'] as const) {
+            await patch()(id, { status: next });
+            assert.equal(status(id), next);
+            assert.equal(getForRead(id)?.path, directory);
+            const stored = await readRecycleRecord(directory);
+            assert.deepEqual(stored?.retryPolicy, { state: 'kept', failures: 0, failedWorkMs: 0 });
+            assert.equal(stored?.reason, 'user-kept');
+            assert.equal(stored?.attempts, 0);
+            assert.equal(stored?.nextAttemptAt, 0);
+            assert.equal(stored?.discardRecovery, undefined);
+            assert.equal(stored?.discardUnmerged, undefined);
+            assert.equal(fs.readFileSync(path.join(away, 'draft.txt'), 'utf8'), 'draft ' + state);
+          }
+        } finally {
+          fs.renameSync(away, directory);
+        }
+      }
+      for (const phase of ['removing', 'restoring'] as const) {
+        const id = 'legacy-phase-' + phase;
+        createTask(id);
+        const directory = await checkout(id);
+        const away = directory + '-away';
+        const meta = getForRead(id);
+        assert.ok(meta);
+        const record = await newRecycleRecord(meta);
+        await writeRecycleRecord({ ...record, phase });
+        fs.renameSync(directory, away);
+        try {
+          for (const next of ['archived', 'deleted'] as const) {
             await assert.rejects(patch()(id, { status: next }), /Worktree registration changed/);
             assert.equal(status(id), 'active');
             assert.equal(getForRead(id)?.path, directory);
-            assert.equal(fs.readFileSync(path.join(away, 'draft.txt'), 'utf8'), 'draft ' + state);
-            const stored = await readRecycleRecord(directory);
-            assert.equal(stored?.reason, 'keep-sentinel');
-            assert.deepEqual(stored?.retryPolicy, policy);
           }
         } finally {
           fs.renameSync(away, directory);

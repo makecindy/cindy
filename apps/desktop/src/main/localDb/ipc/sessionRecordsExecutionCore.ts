@@ -25,7 +25,7 @@ import { captureSessionCreationCancellation, cleanupSessionRuntimeForTerminalSta
 import { invalidateSessionGetFlight } from './sessionGetSingleFlight.js';
 import { withWorktreeMutation } from './createUserSession.js';
 import { readSessionWorktreeResources } from './sessionWorkingDirMove.js';
-import { physicalWorktreeKey, withRetainedWorktreeLock } from '../../worktree/resourceLock.js';
+import { physicalWorktreeKey, withRetainedWorktreeLocks } from '../../worktree/resourceLock.js';
 import { notifyWorktreeRecycleOpportunity } from '../../worktree/recycleEvents.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { createLogger } from '../../logger.js';
@@ -85,9 +85,11 @@ export function createStatusWriteLock(requestWorktreeRecycle: Recycle, withSessi
     const write = async () => {
       const resources = status === undefined ? [] : await readSessionWorktreeResources(db, sessionId);
       if (requireNoWorktree && resources.length > 0) throwIpcError('PRECONDITION_FAILED', 'Task has a worktree');
-      if (retainedWorktree && (resources.some(value => value !== retainedWorktree.path) || (status !== 'archived' && status !== 'deleted')))
+      if (retainedWorktree && (status !== 'archived' && status !== 'deleted'))
         throwIpcError('PRECONDITION_FAILED', 'Worktree registration changed');
-      const physicalResources = retainedWorktree ? [] : await Promise.all(resources.map(physicalWorktreeKey));
+      if (retainedWorktree?.path && resources.some(value => value !== retainedWorktree.path))
+        throwIpcError('PRECONDITION_FAILED', 'Worktree registration changed');
+      const physicalResources = retainedWorktree?.path ? [] : await Promise.all(resources.map(physicalWorktreeKey));
       const mutate = async () => {
         beforeWrite?.();
         if (status === 'deleted') await assertDeleteTargetInDb(db, sessionId, deleteTarget);
@@ -134,10 +136,26 @@ export function createStatusWriteLock(requestWorktreeRecycle: Recycle, withSessi
         for (const resource of physicalResources) notifyWorktreeRecycleOpportunity(resource);
         return result;
       };
-      if (retainedWorktree) return withRetainedWorktreeLock(retainedWorktree.path, async () => {
-        await retainedWorktree.verify();
-        return mutate();
-      });
+      if (retainedWorktree) {
+        const retainedPaths = [
+          ...(retainedWorktree.path ? [retainedWorktree.path] : []),
+          ...(retainedWorktree.extraPaths ?? []),
+        ];
+        const normalPaths = retainedWorktree.path ? [] : resources;
+        try {
+          return await withRetainedWorktreeLocks(retainedPaths, async () => {
+            await retainedWorktree.verify();
+            return mutate();
+          }, normalPaths);
+        } catch (error) {
+          const code = (error as { code?: string })?.code;
+          if (code && error instanceof Error && error.message.startsWith(`[${code}]`)) throw error;
+          if (error instanceof Error && error.message === 'Worktree resource changed')
+            throwIpcError('PRECONDITION_FAILED', 'Worktree registration changed');
+          log.warn('worktree mutation postponed', { code: code ?? 'unavailable' });
+          throwIpcError('PRECONDITION_FAILED', 'Worktree is busy or its recovery record could not be saved');
+        }
+      }
       return withWorktreeMutation(resources, mutate);
     };
     if (status === undefined || alreadyLocked) return write();

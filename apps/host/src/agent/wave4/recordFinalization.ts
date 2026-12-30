@@ -1,10 +1,17 @@
+import { resolve as resolvePath } from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import { sessions } from '../../../../desktop/src/main/localDb/schema.js';
 import { compactSessionToolResults } from '../../../../desktop/src/main/localDb/toolResultCompactionCore.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../../../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
 import { readSessionWorktreeResources } from '../../../../desktop/src/main/localDb/ipc/sessionWorkingDirMove.js';
-import { listRecycleRecords } from '../../../../desktop/src/main/worktree/recycleJournal.js';
+import {
+  listRecycleRecords,
+  worktreeGeneration,
+  writeRecycleRecord,
+  type WorktreeRecycleRecord,
+} from '../../../../desktop/src/main/worktree/recycleJournal.js';
 import { recyclePolicy } from '../../../../desktop/src/main/worktree/recyclePolicy.js';
+import { resolveRetainedWorktreeKey, worktreeResourceId } from '../../../../desktop/src/main/worktree/resourceLock.js';
 import { getForRead } from '../../../../desktop/src/main/worktree/worktreeStore.js';
 import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { withSendToSessionLock } from '../../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
@@ -21,7 +28,13 @@ type Check = () => void;
 type Channel = Parameters<typeof captureRecordRecycle>[3];
 type Request = Parameters<ReturnType<typeof createSessionRecordExecutionRuntime>>[1];
 type Checkout = NonNullable<ReturnType<ReturnType<typeof captureRecordRecycle>['prepare']>>;
+type RetainedEntry = { path: string; verify(): Promise<() => Promise<void>> };
 const log = createLogger('host-record-finalization');
+
+function normalizedAbsoluteKey(value: string): string {
+  const absolute = resolvePath(value);
+  return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+}
 
 export interface RecordFinalizationSources extends RecordEffectSources, Pick<SessionRecordRuntimePorts, 'current' | 'busy'> {
   worktrees: Pick<ReturnType<typeof createHostWorktreeLifecycle>, 'captureRecordRecycle'>;
@@ -51,7 +64,7 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
       if (sources.current()?.holdGeneration !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Record writer changed');
       lease.assertCurrent();
     }
-    async function prepare(id: string, check: Check) {
+    async function prepare(id: string, check: Check, preserveFiles = false, childOfParent?: string): Promise<RetainedEntry | undefined> {
       check();
       await sources.shared.assertClosable?.(id, check);
       check();
@@ -61,18 +74,90 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
       const retained = !checkout && getForRead(id);
       checkouts.set(id, { resources, checkout });
       if (!retained) return;
-      const verify = async () => {
+      const inspect = async () => {
         const records = await listRecycleRecords('strict').catch(() => null);
         if (!records) throwIpcError('PRECONDITION_FAILED', 'Worktree recycle journal unavailable');
         check();
+        const currentResources = await readSessionWorktreeResources(db.drizzle, id);
+        check();
         const row = getForRead(id);
         if (!row || row.generation !== retained.generation || row.path !== retained.path || row.baseRepo !== retained.baseRepo ||
-          recycler.prepare(id, resources, check, true) || records.some(record =>
-          record.meta.sessionId === id && record.generation === retained.generation &&
-          !['removed', 'restored'].includes(record.phase) && recyclePolicy(record).state !== 'kept'))
+          currentResources.length !== resources.length || currentResources.some((value, index) => value !== resources[index]) ||
+          recycler.prepare(id, resources, check, true))
           throwIpcError('PRECONDITION_FAILED', 'Worktree registration changed');
+        const key = await resolveRetainedWorktreeKey(row.path).catch(() => normalizedAbsoluteKey(row.path));
+        check();
+        const targetId = worktreeResourceId(key);
+        const generation = worktreeGeneration(row);
+        const relevant = records.filter(record => record.id === targetId ||
+          (record.meta.sessionId === id && record.generation === generation &&
+            record.phase !== 'removed' && record.phase !== 'restored'));
+        for (const record of relevant) {
+          const completedRestore = record.phase === 'restored' && record.restoredGeneration === generation;
+          if (!row.ownerStamp?.dataOwnerId || row.ownerStamp.dataOwnerId !== ownerId ||
+            !record.meta.ownerStamp?.dataOwnerId || record.meta.ownerStamp.dataOwnerId !== ownerId ||
+            record.id !== targetId || record.meta.sessionId !== id ||
+            normalizedAbsoluteKey(record.meta.path) !== normalizedAbsoluteKey(row.path) ||
+            normalizedAbsoluteKey(record.meta.baseRepo) !== normalizedAbsoluteKey(row.baseRepo) ||
+            worktreeGeneration(record.meta) !== record.generation ||
+            (record.generation !== generation && !completedRestore) ||
+            record.phase === 'removing' || record.phase === 'restoring' ||
+            (record.phase === 'removed' && record.restoredGeneration !== undefined))
+            throwIpcError('PRECONDITION_FAILED', 'Worktree registration changed');
+        }
+        if (preserveFiles && (!row.ownerStamp?.dataOwnerId || row.ownerStamp.dataOwnerId !== ownerId))
+          throwIpcError('PRECONDITION_FAILED', 'Worktree registration changed');
+        const matching = relevant.filter(record => record.id === targetId);
+        const active = matching.filter(record => !['removed', 'restored'].includes(record.phase));
+        return { row, matching, active, key };
       };
-      await verify();
+      await inspect();
+      const verify = async () => {
+        if (childOfParent) {
+          const [childRow] = await db.drizzle.select({
+            parent: sessions.parentSessionId, source: sessions.source, promoted: sessions.sideChatPromoted, status: sessions.status,
+          }).from(sessions).where(eq(sessions.id, id)).limit(1);
+          check();
+          if (!childRow || childRow.parent !== childOfParent || childRow.source !== 'side-chat' || childRow.promoted || childRow.status === 'deleted') return async () => {};
+        } else {
+          const [sessionRow] = await db.drizzle.select({ status: sessions.status })
+            .from(sessions).where(eq(sessions.id, id)).limit(1);
+          check();
+          if (!sessionRow || sessionRow.status === 'deleted') return async () => {};
+        }
+        const { row, matching, active, key } = await inspect();
+        const toKeep = active.filter(record =>
+          recyclePolicy(record).state !== 'kept' || (preserveFiles && record.retryPolicy?.state !== 'kept'));
+        return async () => {
+          for (const record of toKeep) {
+            const next: WorktreeRecycleRecord = {
+              ...record,
+              retryPolicy: { state: 'kept', failures: 0, failedWorkMs: 0 },
+              reason: 'user-kept',
+              attempts: 0,
+              nextAttemptAt: 0,
+            };
+            delete next.discardRecovery;
+            delete next.discardUnmerged;
+            await writeRecycleRecord(next, undefined, check, check);
+          }
+          if (preserveFiles && active.length === 0 && !matching.some(record => record.phase === 'removed')) {
+            const record: WorktreeRecycleRecord = {
+              version: 1,
+              id: worktreeResourceId(key),
+              generation: worktreeGeneration(row),
+              meta: row,
+              requestedAt: new Date().toISOString(),
+              phase: 'pending',
+              attempts: 0,
+              nextAttemptAt: 0,
+              reason: 'user-kept',
+              retryPolicy: { state: 'kept', failures: 0, failedWorkMs: 0 },
+            };
+            await writeRecycleRecord(record, undefined, check, check);
+          }
+        };
+      };
       return { path: retained.path, verify };
     }
     function recycleFailed(id: string, check: Check) {
@@ -168,12 +253,26 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
       return withSendToSessionLock(id, async () => {
         const check = () => { write(); options.beforeWrite(); };
         check();
-        const retainedWorktree = await prepare(id, check);
+        const parentRetained = await prepare(id, check, Boolean(options.preserveFiles));
+        const childRetained: RetainedEntry[] = [];
         if (changes.status === 'deleted') {
           const children = await db.drizzle.select({ id: sessions.id }).from(sessions)
             .where(and(eq(sessions.parentSessionId, id), eq(sessions.source, 'side-chat'), eq(sessions.sideChatPromoted, false)));
-          for (const child of children) await prepare(child.id, check);
+          for (const child of children) {
+            const entry = await prepare(child.id, check, false, id);
+            if (entry) childRetained.push(entry);
+          }
         }
+        const retainedWorktree = parentRetained || childRetained.length > 0 ? {
+          path: parentRetained?.path,
+          extraPaths: childRetained.length > 0 ? childRetained.map(entry => entry.path) : undefined,
+          verify: async () => {
+            const writes: Array<() => Promise<void>> = [];
+            if (parentRetained) writes.push(await parentRetained.verify());
+            for (const entry of childRetained) writes.push(await entry.verify());
+            for (const writeRetained of writes) await writeRetained();
+          },
+        } : undefined;
         check();
         return patch(id, changes, { ...options, routeLockHeld: true, retainedWorktree });
       });
