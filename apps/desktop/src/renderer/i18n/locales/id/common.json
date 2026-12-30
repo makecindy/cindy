@@ -3076,6 +3076,9 @@
       "sessionDoneLabel": "Notifikasi sistem",
       "sessionDoneHint": "Beri tahu ketika tugas selesai, error, atau butuh balasan. Tugas biasa hanya memberi tahu ketika jendela berada di latar belakang. Ketika Agent Notch atau Dynamic Island aktif, fitur tersebut yang mengingatkan; jika hanya Dynamic Island aktif, error tetap dikirim sebagai notifikasi sistem.",
       "sessionDoneAria": "Alihkan notifikasi sistem untuk tugas",
+      "strongReminderLabel": "Pengingat kuat",
+      "strongReminderHint": "Ketika tugas selesai, error, atau butuh balasan, baris tugas di daftar dan bingkai percakapannya berkedip sebentar, lalu tetap disorot sampai kamu melihatnya. Berguna saat membuka beberapa panel atau jendela.",
+      "strongReminderAria": "Alihkan pengingat kuat",
       "feishuLabel": "Kirim pesan Feishu / Lark ketika tugas selesai atau butuh balasan",
       "feishuHint": "Mengirim pesan pribadi lewat bot Feishu atau Lark yang tertaut; hanya ketika jendela tidak fokus.",
       "feishuDisabledHint": "Atur dulu bot di “Feishu / Lark Bot”, lalu kirim satu pesan ke bot untuk menyelesaikan penautan.",
@@ -22976,6 +22979,8 @@
         "needsAttention": "Menunggu tindakanmu",
         "done": "Selesai — klik untuk melihat",
         "error": "Gagal — klik untuk melihat",
+        "needsAttentionShort": "Perlu balasan",
+        "errorShort": "Gagal",
         "autoContinuePending": "Menunggu dilanjutkan otomatis"
       },
       "scheduleBinding": {
