@@ -698,7 +698,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     cool(providerId, memberKey, cause, resetAt, model) {
       if (!isAccountCause(cause)) return;
       router.markCooling(providerId, memberKey, coolUntil(cause, resetAt),
-        cause === 'usage-limit' || cause === 'overload' ? model : undefined);
+        cause === 'usage-limit' || cause === 'overload' ? model : undefined, cause);
     },
     async isKnownDown(providerId, memberKey, model) {
       return router.coolingUntil(providerId, memberKey, model) !== null;

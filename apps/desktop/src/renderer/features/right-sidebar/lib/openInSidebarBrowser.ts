@@ -116,7 +116,8 @@ export async function updatePluginPreviewBrowserTab(
   const currentSlot = state.pluginPreview?.slot;
   if (typeof currentSlot === 'string' && currentSlot !== pluginPreview.slot) return;
   const previousUrl = state.url ?? '';
-  const urlChanged = (previewUrlKey(previousUrl) ?? previousUrl) !== (previewUrlKey(url) ?? url);
+  const shownUrl = pluginPreview.pageUrl ?? url;
+  const urlChanged = (previewUrlKey(previousUrl) ?? previousUrl) !== (previewUrlKey(shownUrl) ?? shownUrl);
   if (!pluginPreview.slot && urlChanged) return;
   const pauseOrigin = previewPauseOrigin(pluginPreview, url);
   const needsIdentityUpdate = Boolean(pluginPreview.slot && currentSlot !== pluginPreview.slot) ||
@@ -184,7 +185,7 @@ export async function openUrlInSidebarBrowser(
     ...(pauseOrigin ? { pauseOrigin } : {}),
   };
   const slotKey = pluginPreview?.slot;
-  const urlKey = !slotKey && pluginPreview?.reuseExisting ? previewUrlKey(url) : undefined;
+  const urlKey = !slotKey && pluginPreview?.reuseExisting ? previewUrlKey(pluginPreview.pageUrl ?? url) : undefined;
   if (pluginPreview && (slotKey || urlKey)) {
     await ensureSidebarTabWindowsStateReady();
     if (!isCurrent()) return 'stale-context';

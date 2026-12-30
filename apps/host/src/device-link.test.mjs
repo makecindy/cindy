@@ -5046,7 +5046,16 @@ test('Host runs built-in engines for a same-account computer only on providers o
     },
     forkSdkSession: async () => { throw new Error('unused'); },
   };
+  let draining = false;
+  const maintenance = {
+    get closed() { return draining; },
+    assertAccepting() { if (draining) throw new Error('maintenance'); },
+    invalidate() {},
+  };
+  let generating;
+  const finish = Promise.withResolvers();
   host = createHostDeviceLink({
+    maintenance,
     profileDir: profile,
     worktree: createHostWorktreeLifecycle(profile),
     version: 'test',
@@ -5065,6 +5074,14 @@ test('Host runs built-in engines for a same-account computer only on providers o
       getMaker: () => maker,
     },
     remoteAgentBuiltinHosting: createHostBuiltinRemoteHosting({
+      textAdmission: { holdGeneration: () => 0, assertWritable() {}, assertAccepting: maintenance.assertAccepting },
+      getOneShot: () => ({
+        async requestExplicitUtilityText(_prompt, options) {
+          if (!await options.beforeDispatch()) return { ok: false };
+          generating = options;
+          return finish.promise;
+        },
+      }),
       getMaker: () => maker,
       readProviders: async () => [providerView('provider-open'), providerView('provider-closed')],
       isRemoteProviderInvocationAllowed: providerId => providerId === 'provider-open',
@@ -5097,6 +5114,31 @@ test('Host runs built-in engines for a same-account computer only on providers o
     { kind: 'pi', available: false },
   ]);
   assert.equal(caps.result.nativeFork, true);
+
+  await t.test('maintenance drains accepted text but rejects a new start', async () => {
+    const requestId = randomUUID();
+    const send = payload => controller.invoke('host', {
+      channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'text', requestId, ...payload }],
+    });
+    const start = {
+      action: 'start', providerId: 'provider-open', agentKind: 'claude-code', model: 'model-a',
+      prompt: 'sample', maxTokens: 128,
+    };
+    try {
+      assert.deepEqual(await send(start), { ok: true, result: { accepted: true } });
+      await waitFor(() => !!generating);
+      draining = true;
+      assert.equal((await send({ ...start, requestId: randomUUID() })).ok, false);
+      generating.onText('one');
+      assert.deepEqual(await send({ action: 'read', offset: 0 }), { ok: true, result: { text: 'one', done: false } });
+      finish.resolve({ ok: true, text: 'one two' });
+      assert.deepEqual(await send({ action: 'read', offset: 3 }), { ok: true, result: { text: ' two', done: true } });
+      assert.deepEqual(await send({ action: 'release' }), { ok: true, result: { released: true } });
+    } finally {
+      draining = false;
+      finish.resolve({ ok: false });
+    }
+  });
 
   const open = (sessionId, providerId) => controller.invoke('host', {
     channel: REMOTE_AGENT_CHANNEL,
