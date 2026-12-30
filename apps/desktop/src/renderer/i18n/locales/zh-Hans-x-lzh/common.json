@@ -70,7 +70,8 @@
     "SERVICE_CONNECTED": "已接本机 Cindy 后台",
     "SERVICE_HISTORY": "桌面与远端共用诸务。虽退桌面，后台仍行。旧录另存，停用开机服务，重启 Cindy 即可阅之。",
     "SERVICE_UPDATE": "桌面与后台版本有异。请同其区与构建版本，复启 Cindy。",
-    "WRITER_RESTART_REQUIRED": "交接已记。请重启电脑一次，再启 Cindy 后台服务。若已重启，勿再重启，请以下码告客服。",
+    "WRITER_RESTART_REQUIRED": "切换已始。请重启此电脑一次，重启后先启 Cindy。初启或须候一二分钟，其间不见窗，勿复启之。若已重启，勿再重启，请以下码告客服。",
+    "HOST_RESTART_REQUIRED": "Cindy 后台服务此番未能启，须重启电脑一次。请重启后复启 Cindy。若已重启，勿再重启，请以下码告客服。",
     "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重开此配置。",
     "HOST_PROFILE_ADOPTED": "此配置已转由 Cindy 后台服务承载。请关闭旧版桌面，开启新版 Cindy 客户端。",
     "WRITER_STILL_RUNNING": "旧版或他处 Cindy 尚用此配置。请尽退之，再试。",
@@ -5966,6 +5967,16 @@
         "disabled": "LSP 已阖，新开 Agent 会话后生效",
         "toggleFailed": "LSP 开关切换未成"
       }
+    },
+    "hostSwitch": {
+      "title": "转由 Cindy 后台服务",
+      "description": "差事改由后台服务行之，虽退 Cindy，其事不辍。下次启时始转，既转则不可复归旧版。",
+      "confirmTitle": "转由 Cindy 后台服务乎？",
+      "confirmDescription": "Cindy 将先重启而后转，其间请重启电脑一次。既转，则不可复归旧版 Cindy，此机诸账号皆同转。",
+      "confirmAction": "启之并重启 Cindy",
+      "notStarted": "前次未能始转，此设已自闭，Cindy 如常可用。可再试之。",
+      "disabled": "已闭，此机不转",
+      "failed": "此设未能存，请再试"
     },
     "betaChannel": {
       "title": "Beta 试行之道",
@@ -30196,7 +30207,10 @@
       "refused": "模型拒此请",
       "location": "此务不可用此处"
     },
+    "cooldownKind": {"connection": "连接失败", "billing": "计费失败", "model": "模型失败", "device": "设备失败"},
+    "cooldownScope": {"device": "设备范围", "provider": "供应商范围", "account": "账号范围", "model": "模型范围"},
     "why": {
+      "cooldownUntil": "近因失败暂跳过，冷却诸差事共享；选择时距可重试约 {{seconds}} 秒。",
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",
       "expiring": "依限额居首",
       "order": "居首之可用者",

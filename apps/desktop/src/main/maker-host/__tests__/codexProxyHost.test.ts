@@ -12653,6 +12653,82 @@ describe('Codex HTTP 429 budget responses', () => {
     expect(requests).toBe(1);
   });
 
+  it('uses the remaining seconds when the reset clock names the current minute', async () => {
+    const host = await freshCodexProxyHost();
+    const { buildUserProvider } = await import('@cindy/model-providers');
+    const { setCustomProviders } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const model = 'synthetic-model';
+    const upstream = 'https://synthetic.example/v1';
+    setCustomProviders([buildUserProvider({ id: 'reset-provider', name: 'Synthetic', runtimes: {
+      codex: { baseUrl: upstream, wireProtocol: 'openai-responses', models: [{ id: model, name: model }] },
+    } })]);
+    setCustomProviderKeyReader(() => 'synthetic-key');
+    setSessionProvider('reset-session', 'reset-provider');
+    host.registerComposed('reset-session', 'reset-thread', '');
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43210', dispose: vi.fn() });
+    const now = new Date(2026, 0, 1, 19, 50, 5).getTime();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      await host.ensureCodexProxyReady();
+      const proxy = mockState.createAnthropicCompatProxy.mock.calls[0][0];
+      const headers = { 'thread-id': 'reset-thread' };
+      await proxy.routingTransform({ model, input: [] }, { reqId: 1, method: 'POST', url: '/v1/responses', headers });
+      const rewrite = proxy.rewriteErrorResponse({ reqId: 1, method: 'POST', url: '/v1/responses', upstreamBase: upstream,
+        status: 429, requestHeaders: headers, responseHeaders: { 'content-type': 'application/json' }, requestBody: Buffer.alloc(0) });
+      const cases: Array<{ now: number; message: string; seconds?: unknown; absolute?: number; expected?: number }> = [
+        { now, message: 'Try again at 7:50 PM.', seconds: 25, expected: (now + 25_000) / 1000 },
+        { now, message: 'Try again at 7:50 PM.', seconds: 0 },
+        { now, message: 'Try again at 7:50 PM.' },
+        { now, message: 'Try again at 7:50 PM.', seconds: -1 },
+        { now, message: 'Try again at 7:50 PM.', seconds: '25' },
+        { now, message: 'Try again at 7:50 PM.', seconds: 90 },
+        { now, message: 'Try again at 7:51 PM.', seconds: 0, expected: (now + 55_000) / 1000 },
+        { now, message: 'Try again at 7:50 PM.', seconds: 25, absolute: (now + 300_000) / 1000 },
+        { now: new Date(2026, 0, 1, 23, 59, 5).getTime(), message: 'Try again at 12:01 AM.',
+          expected: new Date(2026, 0, 2, 0, 1).getTime() / 1000 },
+      ];
+      for (const entry of cases) {
+        clock.mockReturnValue(entry.now);
+        const error = { type: 'usage_limit_reached', message: entry.message,
+          ...(entry.seconds !== undefined ? { resets_in_seconds: entry.seconds } : {}),
+          ...(entry.absolute !== undefined ? { resets_at: entry.absolute } : {}) };
+        const result = rewrite(Buffer.from(JSON.stringify({ error })));
+        if (entry.expected === undefined) expect(result).toBeNull();
+        else expect(JSON.parse(result.toString())).toEqual({ error: { ...error, resets_at: entry.expected } });
+      }
+    } finally {
+      clock.mockRestore();
+      clearSessionProvider('reset-session');
+      setCustomProviders([]);
+      host.unregister('reset-session');
+      await host.disposeCodexProxy();
+    }
+  });
+
+  it('does not add a reset time for a text-only usage limit outside local custom Responses', async () => {
+    const error = {
+      type: 'usage_limit_reached', code: 'usage_limit_reached',
+      message: 'The usage limit has been reached. Try again at 7:50 PM.',
+    };
+    const requests = await withGateway(error, async (url, host) => {
+      host.registerComposed('budget-session', 'budget-thread', '');
+      const response = await fetch(url + '/v1/responses', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'thread-id': 'budget-thread',
+          'x-codex-turn-metadata': JSON.stringify({ thread_id: 'budget-thread', turn_id: 'budget-turn', request_kind: 'turn' }),
+        },
+        body: JSON.stringify({ model: 'gpt-5.4', input: 'hello' }),
+      });
+      expect(response.status).toBe(429);
+      expect(await response.json()).toEqual({ error });
+    });
+    expect(requests).toBe(1);
+  });
+
 });
 
 it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 responses without leaking bodies', async () => {

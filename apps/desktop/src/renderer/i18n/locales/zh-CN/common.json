@@ -70,7 +70,8 @@
     "SERVICE_CONNECTED": "已连接本机的 Cindy 后台服务",
     "SERVICE_HISTORY": "桌面和远程设备现在使用同一批任务。退出桌面后，后台任务会继续运行。原桌面历史已单独保留，停用开机服务并重新打开 Cindy 即可查看。",
     "SERVICE_UPDATE": "桌面版与后台服务的版本不一致。请将两者更新到同一区域的同一构建版本，再打开 Cindy。",
-    "WRITER_RESTART_REQUIRED": "系统已记录交接状态。请重启电脑一次，再启动 Cindy 后台服务。若已重启，请将下方代码发给支持团队，无需再次重启。",
+    "WRITER_RESTART_REQUIRED": "切换已经开始。请重启这台电脑一次，重启后先打开 Cindy。第一次打开可能要等一两分钟，期间看不到窗口，请不要重复打开。如果已经重启过，请把下方代码发给支持团队，不用再重启。",
+    "HOST_RESTART_REQUIRED": "Cindy 后台服务这次没能启动，需要重启一次电脑。请重启后再打开 Cindy。如果已经重启过，请把下方代码发给支持团队，不用再重启。",
     "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重新打开这份资料。",
     "HOST_PROFILE_ADOPTED": "这份资料已切换到本机 Cindy 后台服务。请关闭旧版桌面，打开新版 Cindy 客户端。",
     "WRITER_STILL_RUNNING": "旧版或另一个 Cindy 进程仍在使用这份资料。请完全退出旧版和其他实例，包括托盘中的程序，再试一次。",
@@ -5966,6 +5967,16 @@
         "disabled": "LSP 已关闭，新建 Agent 会话后生效",
         "toggleFailed": "切换 LSP 开关失败"
       }
+    },
+    "hostSwitch": {
+      "title": "切换到 Cindy 后台服务",
+      "description": "任务改由后台服务运行，退出 Cindy 后也会继续。下次启动时开始切换，切换后不能退回旧版。",
+      "confirmTitle": "切换到 Cindy 后台服务？",
+      "confirmDescription": "Cindy 会先重启，然后开始切换，中途会提示你重启一次电脑。切换后不能退回旧版 Cindy，这台电脑上的所有账号会一起切换。",
+      "confirmAction": "开启并重启 Cindy",
+      "notStarted": "上次没能开始切换，开关已自动关闭，Cindy 可以照常使用。你可以再试一次。",
+      "disabled": "已关闭，这台电脑不会切换",
+      "failed": "没能保存这项设置，请重试"
     },
     "betaChannel": {
       "title": "Beta 测试渠道",
@@ -30198,7 +30209,10 @@
       "refused": "模型拒绝了请求",
       "location": "当前任务无法使用此位置"
     },
+    "cooldownKind": {"connection": "连接失败", "billing": "计费失败", "model": "模型失败", "device": "设备失败"},
+    "cooldownScope": {"device": "设备范围", "provider": "供应商范围", "account": "账号范围", "model": "模型范围"},
     "why": {
+      "cooldownUntil": "近期失败后暂时跳过，冷却在任务间共享；选择时距可重试约 {{seconds}} 秒。",
       "expiringQuota": "还剩 {{left}}% 配额，{{reset}} 重置，先用它",
       "expiring": "按配额排在最前",
       "order": "排在最前面的可用来源",

@@ -70,7 +70,8 @@
     "SERVICE_CONNECTED": "已連接本機的 Cindy 背景服務",
     "SERVICE_HISTORY": "桌面和遠端裝置現在使用同一批任務。退出桌面後，背景任務會繼續執行。原桌面記錄已另外保留，停用開機服務並重新開啟 Cindy 即可查看。",
     "SERVICE_UPDATE": "桌面版與背景服務的版本不一致。請將兩者更新至同一區域的相同組建版本，再開啟 Cindy。",
-    "WRITER_RESTART_REQUIRED": "系統已記錄交接狀態。請重新啟動電腦一次，再啟動 Cindy 背景服務。若已重新啟動，請將下方代碼提供給支援團隊，無需再次重啟。",
+    "WRITER_RESTART_REQUIRED": "切換已經開始。請重新啟動這台電腦一次，重新啟動後先開啟 Cindy。第一次開啟可能要等一兩分鐘，期間看不到視窗，請不要重複開啟。如果已經重新啟動過，請把下方代碼提供給支援團隊，不用再重新啟動。",
+    "HOST_RESTART_REQUIRED": "Cindy 背景服務這次未能啟動，需要重新啟動一次電腦。請重新啟動後再開啟 Cindy。如果已經重新啟動過，請把下方代碼提供給支援團隊，不用再重新啟動。",
     "WRITER_UPGRADE_REQUIRED": "請更新 Cindy，再重新開啟這份設定檔。",
     "HOST_PROFILE_ADOPTED": "這份設定檔已切換到 Cindy 背景服務。請關閉舊版桌面應用程式，並開啟新版 Cindy 用戶端。",
     "WRITER_STILL_RUNNING": "舊版或其他 Cindy 程序仍在使用這份設定檔。請完全結束所有舊版及其他執行個體，包括系統匣中的程式，再試一次。",
@@ -5966,6 +5967,16 @@
         "disabled": "LSP 已關閉，新建 Agent 會話後生效",
         "toggleFailed": "切換 LSP 開關失敗"
       }
+    },
+    "hostSwitch": {
+      "title": "切換到 Cindy 背景服務",
+      "description": "任務改由背景服務執行，結束 Cindy 後也會繼續。下次啟動時開始切換，切換後無法退回舊版。",
+      "confirmTitle": "切換到 Cindy 背景服務？",
+      "confirmDescription": "Cindy 會先重新啟動，然後開始切換，過程中會提示你重新啟動一次電腦。切換後無法退回舊版 Cindy，這台電腦上的所有帳號會一起切換。",
+      "confirmAction": "開啟並重新啟動 Cindy",
+      "notStarted": "上次未能開始切換，開關已自動關閉，Cindy 可以照常使用。你可以再試一次。",
+      "disabled": "已關閉，這台電腦不會切換",
+      "failed": "無法儲存這項設定，請再試一次"
     },
     "betaChannel": {
       "title": "Beta 測試管道",
@@ -30195,7 +30206,10 @@
       "refused": "模型拒絕了請求",
       "location": "目前的任務無法使用此位置"
     },
+    "cooldownKind": {"connection": "連線失敗", "billing": "計費失敗", "model": "模型失敗", "device": "裝置失敗"},
+    "cooldownScope": {"device": "裝置範圍", "provider": "供應商範圍", "account": "帳號範圍", "model": "模型範圍"},
     "why": {
+      "cooldownUntil": "近期失敗後暫時略過，冷卻在任務間共用；選擇時距可重試約 {{seconds}} 秒。",
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",
       "expiring": "按配額排在最前",
       "order": "排在最前面的可用來源",

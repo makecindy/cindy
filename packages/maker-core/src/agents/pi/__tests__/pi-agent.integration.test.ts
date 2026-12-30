@@ -2670,7 +2670,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const before = seenRequests.length;
       if (mode === 'no-history') {
         const tree = await handle.getSessionTree!();
-        await expect(handle.send({ type: 'user', content: 'Continue the incomplete task' })).rejects.toThrow(/could not free enough context/);
+        await expect(handle.send({ type: 'user', content: 'Continue the incomplete task' })).rejects.toThrow('Pi had no history it could compact before retrying');
         expect(seenRequests).toHaveLength(before);
         expect(await handle.getSessionTree!()).toEqual(tree);
         return;

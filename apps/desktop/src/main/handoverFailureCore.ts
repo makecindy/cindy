@@ -19,10 +19,10 @@ export function recoveryStage(error: unknown): Stage | undefined {
   return error instanceof AdmissionError ? stages.get(error) : undefined;
 }
 
-export function recoveryMessage(error: AdmissionError, t: (key: string) => string): string {
+export function recoveryMessage(error: AdmissionError, t: (key: string) => string, switched = false): string {
   const stage = stages.get(error) ?? (error.code === 'WRITER_STILL_RUNNING' ? 'WRITER'
     : error.code === 'WRITER_RESTART_REQUIRED' ? 'REBOOT'
     : error.code === 'WRITER_UPGRADE_REQUIRED' ? 'UPDATE'
     : error.code === 'HOST_PROFILE_ADOPTED' ? 'CLIENT' : 'VERIFY');
-  return t('profileHandover.' + guidance[stage]) + '\n\n[PH-' + stage + ']';
+  return t('profileHandover.' + (stage === 'REBOOT' && switched ? 'HOST_RESTART_REQUIRED' : guidance[stage])) + '\n\n[PH-' + stage + ']';
 }

@@ -41,7 +41,8 @@ import { isUnattendedCloudGuest } from './unattendedCloudGuest.js';
 import { readPackagedDesktopExpectedRelease, type CutoverReleaseIdentity } from './hostAttachConsistencyCore.js';
 import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
-import { enterManagedDesktop } from './profileHandoverLauncher.js';
+import { enterManagedDesktop, managedHandoverStarted } from './profileHandoverLauncher.js';
+import { installHandoverSwitch } from './hostHandoverSwitchCore.js';
 import { createProfileStartupDiagnostics, type StartupDiagnostic } from './profileStartupDiagnostics.js';
 import { recoveryFailure, recoveryStage } from './handoverFailureCore.js';
 import { desktopCredentialKey } from './desktopCredentialKey.js';
@@ -168,6 +169,12 @@ async function startDesktop(): Promise<void> {
         resetId, result, handover: process.argv.includes('--handover-to-host'),
       });
     }
+    const appData = app.getPath('appData');
+    const handoverSwitch = installHandoverSwitch({
+      packaged: typeof __CINDY_PACKAGED_HANDOVER__ === 'undefined' ? null : __CINDY_PACKAGED_HANDOVER__,
+      appData, region: CURRENT_CINDY_REGION, argv: process.argv,
+      started: () => managedHandoverStarted({ source, appData, region: CURRENT_CINDY_REGION, platform: process.platform }),
+    });
     const pin = typeof __CINDY_MANAGED_RELEASE__ === 'undefined' ? null : __CINDY_MANAGED_RELEASE__;
     const verify = coldStartVerifier(originalFs, pin, {
       platform: process.platform, arch: process.arch, region: CURRENT_CINDY_REGION, version: app.getVersion(),
@@ -178,19 +185,28 @@ async function startDesktop(): Promise<void> {
     service = findService(handover.record);
     let expectedRelease: CutoverReleaseIdentity | undefined;
     if (!service && verify && CURRENT_CINDY_REGION !== 'dev') {
-      handover.select('managed');
-      handover.checking('managed-route');
-      const route = await enterManagedDesktop({ source, region: CURRENT_CINDY_REGION, version: app.getVersion(),
-        appData: app.getPath('appData'), platform: process.platform }, process.resourcesPath, async () => {
-        const check = await verify();
-        expectedRelease = check.release;
-        return check;
-      }, result, handover.record, desktopCredentialKey(app.getName(), async () => {
-        await app.whenReady();
-        safeStorage.isEncryptionAvailable();
-      }));
-      if (route === 'coordinate') exit(0);
-      managedAttach = route === 'attach';
+      const switching = result !== undefined || managedHandoverStarted({
+        source, appData, region: CURRENT_CINDY_REGION, platform: process.platform,
+      }, handover.record);
+      if (switching || handoverSwitch.open()) {
+        handover.select('managed');
+        handover.checking('managed-route');
+        const route = await enterManagedDesktop({ source, region: CURRENT_CINDY_REGION, version: app.getVersion(),
+          appData, platform: process.platform }, process.resourcesPath, async () => {
+          const check = await verify();
+          expectedRelease = check.release;
+          return check;
+        }, result, handover.record, desktopCredentialKey(app.getName(), async () => {
+          await app.whenReady();
+          safeStorage.isEncryptionAvailable();
+        })).catch((error: unknown) => {
+          if (switching || handoverSwitch.abandon() === 'refused') throw error;
+          handover.reject(error);
+          return 'legacy' as const;
+        });
+        if (route === 'coordinate') exit(0);
+        managedAttach = route === 'attach';
+      }
     }
     handover.checking('linux-target');
     const linuxTarget = linuxPaths && linuxDesktopTarget(linuxPaths, source, resetId);
@@ -299,7 +315,7 @@ async function startDesktop(): Promise<void> {
     const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
     const message = service && recoveryStage(error) === 'UPDATE'
       ? t('profileHandover.SERVICE_UPDATE')
-      : recoveryMessage(await resolveRestart(error, linuxPaths), t);
+      : recoveryMessage(await resolveRestart(error, linuxPaths), t, recoveryStage(error) === 'REBOOT' && isHostProfileAdopted(source));
     await showStartupErrorBox(app, dialog, message);
     exit(1);
   }
