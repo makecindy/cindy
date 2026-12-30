@@ -601,6 +601,9 @@ export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: 
         fastMode: pref.fast,
       });
       delete next.selectedPluginEngine;
+      if (next.selectedOverlay) {
+        next.selectedOverlay = { ...next.selectedOverlay, pluginModel: null };
+      }
       if (next.selectedRoute) {
         next.selectedAppDefaultRoute = {
           ...next.selectedRoute,

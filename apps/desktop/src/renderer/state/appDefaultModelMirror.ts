@@ -227,20 +227,19 @@ function stripPluginEnginePermission(value: unknown): unknown {
   return rest;
 }
 
-function routeIdentity(value: unknown): unknown {
+function routeBaseIdentity(value: unknown): unknown {
   if (!isPlainRecord(value)) return value ?? null;
   return {
     harness: value.harness ?? null,
     providerId: value.providerId ?? null,
     model: value.model ?? null,
     agentDeviceId: value.agentDeviceId ?? null,
-    modelGroup: value.modelGroup ?? null,
   };
 }
 
 function mergeRouteTuning(hostRoute: unknown, preRoute: unknown, postRoute: unknown): unknown {
   if (!isPlainRecord(hostRoute) || !isPlainRecord(preRoute) || !isPlainRecord(postRoute)) return hostRoute;
-  if (!sameJsonValue(routeIdentity(hostRoute), routeIdentity(postRoute))) return hostRoute;
+  if (!sameJsonValue(routeBaseIdentity(hostRoute), routeBaseIdentity(postRoute))) return hostRoute;
   const next = structuredClone(hostRoute);
   for (const field of ['effort', 'fastMode'] as const) {
     if (sameJsonValue(preRoute[field], postRoute[field])) continue;
@@ -256,31 +255,74 @@ export function mergeInterveningWindowDefaults(
   postWindow: Record<string, unknown>,
 ): Record<string, unknown> {
   const merged: Record<string, unknown> = structuredClone(hostSnapshot);
-  const selectionChanged = !sameJsonValue(routeIdentity(preWindow.selectedRoute), routeIdentity(postWindow.selectedRoute))
-    || !sameJsonValue(routeIdentity(preWindow.selectedAppDefaultRoute), routeIdentity(postWindow.selectedAppDefaultRoute))
-    || !sameJsonValue(preWindow.selectedOverlay, postWindow.selectedOverlay)
-    || !sameJsonValue(preWindow.selectedModelGroup, postWindow.selectedModelGroup)
-    || !sameJsonValue(
-      stripPluginEnginePermission(preWindow.selectedPluginEngine),
-      stripPluginEnginePermission(postWindow.selectedPluginEngine),
+  const routeChanged = !sameJsonValue(routeBaseIdentity(preWindow.selectedRoute), routeBaseIdentity(postWindow.selectedRoute));
+  const appRouteChanged = !sameJsonValue(
+    routeBaseIdentity(preWindow.selectedAppDefaultRoute),
+    routeBaseIdentity(postWindow.selectedAppDefaultRoute),
+  );
+  const overlayChanged = !sameJsonValue(preWindow.selectedOverlay, postWindow.selectedOverlay);
+  const modelGroupChanged = !sameJsonValue(preWindow.selectedModelGroup, postWindow.selectedModelGroup);
+  const pluginEngineChanged = !sameJsonValue(
+    stripPluginEnginePermission(preWindow.selectedPluginEngine),
+    stripPluginEnginePermission(postWindow.selectedPluginEngine),
+  );
+
+  if (routeChanged) {
+    if (postWindow.selectedRoute !== undefined) merged.selectedRoute = structuredClone(postWindow.selectedRoute);
+    else delete merged.selectedRoute;
+  } else if (merged.selectedRoute !== undefined) {
+    merged.selectedRoute = mergeRouteTuning(merged.selectedRoute, preWindow.selectedRoute, postWindow.selectedRoute);
+  }
+
+  if (appRouteChanged) {
+    if (postWindow.selectedAppDefaultRoute !== undefined) {
+      merged.selectedAppDefaultRoute = structuredClone(postWindow.selectedAppDefaultRoute);
+    } else {
+      delete merged.selectedAppDefaultRoute;
+    }
+  } else if (merged.selectedAppDefaultRoute !== undefined) {
+    merged.selectedAppDefaultRoute = mergeRouteTuning(
+      merged.selectedAppDefaultRoute,
+      preWindow.selectedAppDefaultRoute,
+      postWindow.selectedAppDefaultRoute,
     );
-  if (selectionChanged) {
-    for (const key of ['selectedRoute', 'selectedAppDefaultRoute', 'selectedOverlay', 'selectedModelGroup', 'selectedPluginEngine'] as const) {
-      if (postWindow[key] !== undefined) merged[key] = structuredClone(postWindow[key]);
-      else delete merged[key];
+  }
+
+  if (overlayChanged) {
+    if (postWindow.selectedOverlay !== undefined) merged.selectedOverlay = structuredClone(postWindow.selectedOverlay);
+    else delete merged.selectedOverlay;
+  }
+
+  if (modelGroupChanged) {
+    if (postWindow.selectedModelGroup !== undefined) {
+      merged.selectedModelGroup = structuredClone(postWindow.selectedModelGroup);
+    } else {
+      delete merged.selectedModelGroup;
     }
-  } else {
-    if (merged.selectedRoute !== undefined) {
-      merged.selectedRoute = mergeRouteTuning(merged.selectedRoute, preWindow.selectedRoute, postWindow.selectedRoute);
-    }
-    if (merged.selectedAppDefaultRoute !== undefined) {
-      merged.selectedAppDefaultRoute = mergeRouteTuning(
-        merged.selectedAppDefaultRoute,
-        preWindow.selectedAppDefaultRoute,
-        postWindow.selectedAppDefaultRoute,
-      );
+    if (isPlainRecord(merged.selectedAppDefaultRoute)) {
+      const nextGroupId = isPlainRecord(postWindow.selectedModelGroup) && typeof postWindow.selectedModelGroup.id === 'string'
+        ? postWindow.selectedModelGroup.id
+        : undefined;
+      if (nextGroupId) {
+        merged.selectedAppDefaultRoute = { ...merged.selectedAppDefaultRoute, modelGroup: nextGroupId };
+      } else if ('modelGroup' in merged.selectedAppDefaultRoute) {
+        const { modelGroup: _mg, ...rest } = merged.selectedAppDefaultRoute;
+        merged.selectedAppDefaultRoute = rest;
+      }
     }
   }
+
+  if (pluginEngineChanged) {
+    if (postWindow.selectedPluginEngine !== undefined) {
+      merged.selectedPluginEngine = structuredClone(postWindow.selectedPluginEngine);
+    } else {
+      delete merged.selectedPluginEngine;
+    }
+  } else if (appRouteChanged && postWindow.selectedPluginEngine === undefined) {
+    delete merged.selectedPluginEngine;
+  }
+
+  const selectionChanged = routeChanged || appRouteChanged || pluginEngineChanged;
   if (!sameJsonValue(preWindow.permissionMode, postWindow.permissionMode)) {
     if (postWindow.permissionMode !== undefined) merged.permissionMode = postWindow.permissionMode;
     else delete merged.permissionMode;

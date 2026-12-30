@@ -384,6 +384,105 @@ describe('hostClientMode modelFavorites & newMakerDraft mirror sync', () => {
     });
     expect(draft.getDraft().vendor).toBe('codex');
     expect(draft.getDraft().pluginModel).toBeNull();
+    expect(draft.getDraft().sourcePinned).toBe(true);
+    expect(draft.getDraft().pluginEngineSourcePinned).toBe(false);
+
+    draft.applyHostNewMakerDefaultsSnapshot('owner-a', {
+      selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'high', fastMode: false },
+      selectedModelGroup: { type: 'route', id: 'group-auto' },
+      selectedOverlay: { modelGroupId: 'group-auto', pluginModel: null },
+      lastByVendor: {
+        codex: { model: 'gpt-5-4', effort: 'high', providerId: 'openai' },
+      },
+      worktreeEnabled: true,
+    });
+    expect(draft.getDraft().sourcePinned).toBe(false);
+
+    draft.applyHostNewMakerDefaultsSnapshot('owner-a', {
+      selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'high', fastMode: false },
+      selectedAppDefaultRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'high', fastMode: false },
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      lastByVendor: {
+        codex: { model: 'gpt-5-4', effort: 'high', providerId: 'openai' },
+      },
+      worktreeEnabled: true,
+    });
+    expect(draft.getDraft().sourcePinned).toBe(true);
+
+    draft.applyHostNewMakerDefaultsSnapshot('owner-a', {
+      selectedPluginEngine: { providerId: 'acp-plugin:cindy-codex-acp:codex', modelId: 'gpt-5-4' },
+      selectedAppDefaultRoute: {
+        harness: 'acp',
+        providerId: 'acp-plugin:cindy-codex-acp:codex',
+        model: 'gpt-5-4',
+        fastMode: false,
+      },
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      worktreeEnabled: true,
+    });
+    expect(draft.getDraft().pluginEngineSourcePinned).toBe(true);
+  });
+
+  it('keeps Host route intact when intervening local edit only changes overlay or modelGroup', () => {
+    const preWindow = {
+      selectedRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false },
+      selectedAppDefaultRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false },
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      lastByVendor: {
+        cc: { model: 'claude-sonnet-4-6', effort: 'medium', permissionMode: 'ask', providerId: 'anthropic' },
+      },
+      providerModelMemory: {},
+      agentDeviceModelMemory: {},
+      worktreeEnabled: true,
+      worktreeMode: 'on-demand',
+    };
+    const hostSnapshot = {
+      selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'high', fastMode: true },
+      selectedAppDefaultRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5-4', effort: 'high', fastMode: true },
+      selectedOverlay: { modelGroupId: null, pluginModel: null },
+      lastByVendor: {
+        codex: { model: 'gpt-5-4', effort: 'high', permissionMode: 'auto', providerId: 'openai' },
+      },
+      providerModelMemory: {},
+      worktreeEnabled: false,
+      windowImported: true,
+    };
+    const postPluginOverlay = {
+      ...structuredClone(preWindow),
+      selectedOverlay: {
+        modelGroupId: null,
+        pluginModel: { pluginId: 'plugin-beta', modelId: 'beta-1' },
+      },
+    };
+    const mergedOverlay = mergeInterveningWindowDefaults(hostSnapshot, preWindow, postPluginOverlay);
+    expect((mergedOverlay.selectedRoute as { harness?: string }).harness).toBe('codex');
+    expect((mergedOverlay.selectedAppDefaultRoute as { harness?: string }).harness).toBe('codex');
+    expect(mergedOverlay.selectedOverlay).toEqual({
+      modelGroupId: null,
+      pluginModel: { pluginId: 'plugin-beta', modelId: 'beta-1' },
+    });
+
+    const postGroup = {
+      ...structuredClone(preWindow),
+      selectedModelGroup: { type: 'route', id: 'group-fast' },
+      selectedOverlay: { modelGroupId: 'group-fast', pluginModel: null },
+      selectedAppDefaultRoute: {
+        harness: 'claude',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        effort: 'medium',
+        fastMode: false,
+        modelGroup: 'group-fast',
+      },
+    };
+    const mergedGroup = mergeInterveningWindowDefaults(hostSnapshot, preWindow, postGroup);
+    expect((mergedGroup.selectedRoute as { harness?: string }).harness).toBe('codex');
+    expect((mergedGroup.selectedAppDefaultRoute as { harness?: string; modelGroup?: string })).toMatchObject({
+      harness: 'codex',
+      model: 'gpt-5-4',
+      modelGroup: 'group-fast',
+    });
+    expect(mergedGroup.selectedModelGroup).toEqual({ type: 'route', id: 'group-fast' });
   });
 
   it('merges imported Host defaults with intervening local edits without erasing Host-only preferences', () => {

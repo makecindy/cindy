@@ -15,6 +15,8 @@ import {
   applyHostNewMakerDraftPref,
   applyHostNewMakerWorktreePref,
   getHostNewMakerDefaults,
+  getHostNewMakerDraftSnapshot,
+  importHostNewMakerDefaultsFromWindow,
   resetHostDraftPreferencesForTest,
   resetHostDraftPreferencesReadCacheForTest,
 } from './remote-draft-preferences.ts';
@@ -426,4 +428,35 @@ test('worktree branch preferences keep trailing-space POSIX repositories apart',
   assert.equal(applied.baseRepo, path.resolve(spaced));
   assert.equal((await getNewMakerWorktreeBranchPreference(plain)).sourceBranch, 'main');
   assert.equal((await getNewMakerWorktreeBranchPreference(spaced)).sourceBranch, 'release/space');
+});
+
+test('explicit built-in draft agent selection clears imported selectedOverlay.pluginModel', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(() => resetHostDraftPreferencesForTest());
+
+  await importHostNewMakerDefaultsFromWindow({
+    selectedRoute: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false },
+    selectedOverlay: {
+      modelGroupId: null,
+      pluginModel: { pluginId: 'plugin-alpha', modelId: 'alpha-1' },
+    },
+    lastByVendor: {
+      cc: { model: 'claude-sonnet-4-6', effort: 'medium', providerId: 'anthropic' },
+    },
+  });
+  const imported = await getHostNewMakerDraftSnapshot();
+  assert.deepEqual(imported.selectedOverlay?.pluginModel, { pluginId: 'plugin-alpha', modelId: 'alpha-1' });
+
+  await applyHostNewMakerDraftPref({
+    agent: 'codex',
+    providerId: 'openai',
+    modelId: 'gpt-5.4',
+    active: true,
+    markModelChoice: true,
+    selectDraftAgent: true,
+  });
+  const updated = await getHostNewMakerDraftSnapshot();
+  assert.equal(updated.selectedRoute?.harness, 'codex');
+  assert.equal(updated.selectedRoute?.model, 'gpt-5.4');
+  assert.equal(updated.selectedOverlay?.pluginModel, null);
 });

@@ -1129,6 +1129,8 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
   let pluginEngine = sanitizePluginEngine(snap.selectedPluginEngine);
   let vendor: MakerVendor = base.vendor;
   let localBuiltinVendor = base.localBuiltinVendor;
+  let sourcePinned = base.sourcePinned;
+  let pluginEngineSourcePinned = base.pluginEngineSourcePinned ?? false;
   let remoteModelChoice: NewMakerDraft['remoteModelChoice'] = undefined;
   let agentDeviceId: string | null = null;
   let agentDeviceName: string | null = null;
@@ -1139,6 +1141,7 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
     if (!routeVendor) return;
     vendor = routeVendor;
     localBuiltinVendor = routeVendor;
+    sourcePinned = !modelGroup;
     if (typeof route.model === 'string' && route.model.length > 0) {
       nextLastByVendor[routeVendor] = {
         ...nextLastByVendor[routeVendor],
@@ -1199,6 +1202,14 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
       applyLocalBuiltInRoute(effectiveRoute);
     }
   }
+  if (pluginEngine) {
+    pluginEngineSourcePinned = !modelGroup;
+  } else {
+    pluginEngineSourcePinned = false;
+  }
+  if (modelGroup) {
+    sourcePinned = false;
+  }
   const hasExplicitHostSelection = Boolean(
     snap.selectedRoute
     || snap.selectedAppDefaultRoute
@@ -1246,6 +1257,8 @@ export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: u
     modelGroup,
     pluginModel,
     pluginEngine,
+    sourcePinned,
+    pluginEngineSourcePinned,
     remoteModelChoice,
     agentDeviceId,
     agentDeviceName,
