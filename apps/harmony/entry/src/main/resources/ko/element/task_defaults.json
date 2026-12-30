@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "permission_default",
+      "value": "새 작업의 기본 권한"
+    },
+    {
+      "name": "permission_last",
+      "value": "이전 선택 사용"
+    },
+    {
+      "name": "keep_phone_draft",
+      "value": "휴대폰 초안 유지"
+    },
+    {
+      "name": "use_host_draft",
+      "value": "컴퓨터 초안 사용"
+    }
+  ]
+}

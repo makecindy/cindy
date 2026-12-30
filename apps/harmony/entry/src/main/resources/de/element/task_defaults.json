@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "permission_default",
+      "value": "Standardberechtigung für neue Aufgaben"
+    },
+    {
+      "name": "permission_last",
+      "value": "Letzte Auswahl verwenden"
+    },
+    {
+      "name": "keep_phone_draft",
+      "value": "Handyentwurf behalten"
+    },
+    {
+      "name": "use_host_draft",
+      "value": "Computerentwurf verwenden"
+    }
+  ]
+}

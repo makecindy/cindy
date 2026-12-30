@@ -644,6 +644,9 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
                 rows.push({id:args[1].clientId,sessionId:'task',content:args[1].persistedContent});
                 socket.close();
                 return;
+              case 'maker:composer-draft:get':
+                assert.deepEqual(args,[host.id]);
+                return reply('invoke-result',{ok:false,error:{code:'CHANNEL_NOT_ALLOWED',message:'unsupported'}});
               default: assert.fail('Unexpected invoke ' + channel);
             }
             reply('invoke-result',{ok:true,result:result ?? null});
@@ -5276,6 +5279,275 @@ test('preserve queued attachments and the composer draft while respecting host l
   resolveRead(projection());await refreshing;
   assert.equal(ws.state.queue[0].synthetic,true);assert.equal(ws.state.queue[0].title,'');
   await assert.rejects(actions.editQueue('q'));
+});
+
+test('same-owner drafts import clean changes, reject stale pushes and keep local edits on conflict', async t => {
+  globalThis.harmonyPorts={}; t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#composerSync');
+  const app=new Workspace(()=>{});
+  const store=new Map(), mutations=[];
+  app.cache={read:async key=>store.get(JSON.stringify(key)),write:async(key,value)=>store.set(JSON.stringify(key),value)};
+  app.session={id:'account'};app.id='phone';
+  app.show({account:'account',device:'desk',task:'task',linked:true});
+  const record=(text,revision)=>({sessionKey:'task',revision,op:'setText',updatedAt:1,draft:{sessionKey:'task',text,revision,updatedAt:1,attachments:[]}});
+  let remote=record('from computer',1);
+  app.invoke=async(channel,[request])=>{
+    if(channel==='maker:composer-draft:get')return remote;
+    assert.equal(channel,'maker:composer-draft:mutate');
+    mutations.push(request);
+    if(request.baseRevision!==remote.revision)return {...remote,applied:false};
+    remote=record(request.text || '',remote.revision+1);
+    return {...remote,applied:true};
+  };
+  await app.syncComposer('task');
+  assert.equal(app.state.draft,'from computer');
+  const sync=app.composerSync;
+  sync.receive(remote=record('more',2));
+  sync.receive(record('stale',1));
+  sync.receive({...record('other task',5),sessionKey:'elsewhere'});
+  await sync.chain;
+  assert.equal(app.state.draft,'more');
+  app.editDraft('edited here');
+  await app.flushDraft();await sync.chain;
+  assert.equal(mutations[0].baseRevision,2);
+  assert.equal(remote.draft.text,'edited here');
+  app.editDraft('pending');
+  remote=record('competing',5);
+  await app.flushDraft();await sync.chain;
+  assert.equal(app.state.draft,'pending');
+  assert.equal(app.state.draftConflict,true);
+  await app.resolveDraft(true);
+  assert.equal(app.state.draft,'competing');
+  app.editDraft('keep local');
+  sync.receive(remote=record('remote',6));
+  await sync.chain;
+  assert.equal(app.state.draftConflict,true);
+  await app.resolveDraft(false);
+  assert.equal(remote.draft.text,'keep local');
+  assert.equal(app.state.draftConflict,false);
+  await app.flushDraft(); await sync.chain;
+  app.editDraft('converged');
+  sync.receive(remote=record('different',10));
+  await sync.chain;
+  assert.equal(app.state.draftConflict,true);
+  sync.receive(remote=record('converged',11));
+  await sync.chain;
+  assert.equal(app.state.draftConflict,false);
+  assert.equal(app.state.remotePreview,'');
+  app.editDraft('keep local');
+  await app.flushDraft();await sync.chain;
+  assert.equal(mutations.at(-1).baseRevision,11);
+  assert.equal(remote.draft.text,'keep local');
+  sync.receive(record('wrong login',20));
+  app.session={id:'another'};
+  await sync.chain;
+  assert.equal(app.state.draft,'keep local');
+  assert.equal(store.get(JSON.stringify(['account','desk','task','draft'])),'keep local');
+});
+
+test('a host edit during a phone send stays visible and blocks stale saves until resolved', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const app = await roomFixture('composer-send-conflict');
+  app.show({ device:'desk', task:'task', linked:true });
+  const snapshot = (text, revision) => ({ sessionKey:'task', revision, op:'setText', updatedAt:1,
+    draft:{ sessionKey:'task', text, revision, updatedAt:1, attachments:[] } });
+  const writes = [];
+  app.invoke = async (channel, args) => {
+    if (channel === 'maker:composer-draft:get') return snapshot('original', 1);
+    writes.push(args);
+  };
+  await app.syncComposer('task');
+  const sync = app.composerSync;
+  app.sending = Promise.resolve();
+  sync.receive(snapshot('host edit', 2));
+  await sync.chain;
+  assert.equal(app.state.draft, 'original');
+  assert.equal(app.state.draftConflict, true);
+  assert.equal(app.state.remotePreview, 'host edit');
+  await assert.rejects(app.resolveDraft(true));
+  app.sending = null;
+  app.editDraft('local edit');
+  await app.flushDraft();
+  await sync.chain;
+  assert.deepEqual(writes, []);
+  await app.resolveDraft(true);
+  assert.equal(app.state.draft, 'host edit');
+  assert.equal(app.state.draftConflict, false);
+});
+
+test('ACP plan and default selections replace prior full access only after successful creation', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const app = await roomFixture('acp-last-permission');
+  app.show({ device:'desk', linked:true });
+  app.ready = true;
+  const providerId = 'acp-plugin:demo:engine', created = [];
+  app.readProviderCatalog = async () => ({ providers:[] });
+  app.openTask = async id => app.show({ task:id });
+  app.invoke = async (channel, args) => {
+    if (channel === 'maker:get-new-maker-defaults') return { selectedAgentKind:'acp', permissionMode:'bypassPermissions', model:'m', providerId };
+    if (channel === 'maker:list-plugin-engines') return [{ providerId, permissionModes:[{ id:'default' }, { id:'plan' }, { id:'bypassPermissions' }] }];
+    if (channel === 'local-db:sessions:get-many') return [];
+    if (channel === 'maker:create-session') {
+      created.push(args[0].permissionMode);
+      return { sessionId:args[0].id };
+    }
+    assert.fail(channel);
+  };
+  const start = async () => {
+    app.show({ task:'' });
+    app.beginNew();
+    await app.configureNew('acp');
+  };
+  for (const mode of ['plan', 'default']) {
+    await app.settings.rememberPermission('bypassPermissions');
+    await start();
+    assert.equal(app.state.permission, 'bypassPermissions');
+    await app.preferences('permission');
+    await app.applyPreference('permission', mode);
+    assert.equal(await app.settings.startingPermission('ask'), 'bypassPermissions');
+    await app.create('', '', '', 'acp', true);
+    assert.equal(created.at(-1), mode);
+    assert.equal(await app.settings.startingPermission('ask'), mode);
+    await start();
+    assert.equal(app.state.permission, mode);
+  }
+});
+
+test('only an explicit choice on the new task updates the last selected permission after creation', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#permission-origin');
+  const app = new Workspace(() => {});
+  const saved = new Map(), created = [];
+  app.cache = {
+    read: async key => saved.get(JSON.stringify(key)),
+    write: async (key, value) => saved.set(JSON.stringify(key), structuredClone(value)),
+  };
+  app.session = { id: 'owner' };
+  app.ready = true;
+  app.show({ device: 'desk', linked: true });
+  app.readProviderCatalog = async () => ({ providers: [] });
+  app.openTask = async id => app.show({ task: id });
+  app.invoke = async (channel, args) => {
+    if (channel === 'maker:get-new-maker-defaults') return { selectedAgentKind: 'codex', permissionMode: 'ask', model: 'sample' };
+    if (channel === 'maker:list-available-agents') return ['codex', 'claude-code'];
+    if (channel === 'maker:get-capabilities') return { permissionModes: [
+      { id: 'auto' }, { id: 'ask' }, { id: 'bypassPermissions' }, ...(args[0] === 'claude-code' ? [{ id: 'acceptEdits' }] : []),
+    ] };
+    if (channel === 'local-db:sessions:get-many') return [];
+    if (channel === 'maker:create-session') {
+      created.push(args[0].permissionMode);
+      return { sessionId: args[0].id };
+    }
+    assert.fail(channel);
+  };
+  const start = async () => {
+    app.show({ task: '' });
+    app.beginNew();
+    await app.configureNew();
+  };
+  await app.settings.rememberPermission('acceptEdits');
+  await app.settings.setDefaultPermission('bypassPermissions');
+  await start();
+  await app.create('', '', '', '', true);
+  await app.settings.setDefaultPermission('');
+  await start();
+  assert.equal(app.state.permission, 'ask');
+  assert.equal(app.newDraft.permission, 'ask');
+  await app.create('', '', '', '', true);
+  assert.equal(await app.settings.startingPermission('ask'), 'acceptEdits');
+  await start();
+  await app.configureNew('claude-code');
+  assert.equal(app.state.permission, 'acceptEdits');
+  assert.equal(app.newDraft.permission, 'acceptEdits');
+  const pickModel = async agent => {
+    const id = agent + '-model';
+    app.preferenceList = { v:app.version, kind:'model', draft:app.newDraft, task:app.state.task, agent:app.state.agent,
+      options:[{id, kind:'model', model:id, agent}] };
+    await app.applyPreference('model', id);
+  };
+  await pickModel('codex');
+  assert.equal(app.state.permission, 'ask');
+  assert.equal(app.newDraft.permission, 'ask');
+  await pickModel('claude-code');
+  assert.equal(app.state.permission, 'acceptEdits');
+  await app.configureNew('codex');
+  assert.equal(app.state.permission, 'ask');
+  await app.preferences('permission');
+  await app.applyPreference('permission', 'auto');
+  await app.create('', '', '', '', true);
+  await start();
+  assert.equal(app.state.permission, 'auto');
+  await app.preferences('permission');
+  await app.applyPreference('permission', 'ask');
+  await app.settings.setDefaultPermission('bypassPermissions');
+  await app.configureNew();
+  await app.create('', '', '', '', true);
+  await app.settings.setDefaultPermission('');
+  assert.equal(await app.settings.startingPermission('ask'), 'auto');
+  assert.deepEqual(created, ['bypassPermissions', 'ask', 'auto', 'bypassPermissions']);
+});
+
+test('remembered permissions use engine capabilities and ignore late responses after switching engine', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#supported-permissions');
+  const app = new Workspace(() => {});
+  app.cache = { read: async () => undefined };
+  app.session = {id:'owner'};
+  app.show({device:'desk',linked:true});
+  app.readProviderCatalog = async () => ({providers:[]});
+  app.settings.startingPermission = async () => 'acceptEdits';
+  const response = Promise.withResolvers(), started = Promise.withResolvers();
+  app.invoke = async (channel, [agent]) => {
+    if (channel === 'maker:get-new-maker-defaults') return { model:'sample', permissionMode:'bypassPermissions' };
+    if (channel === 'maker:get-capabilities') {
+      if (agent === 'claude-code') { started.resolve(); return response.promise; }
+      return { permissionModes:[{id:'ask'},{id:'auto'},{id:'bypassPermissions'}] };
+    }
+    assert.fail(channel);
+  };
+  app.beginNew();
+  const stale = app.configureNew('claude-code');
+  await started.promise;
+  await app.configureNew('pi');
+  response.resolve({permissionModes:[{id:'ask'},{id:'acceptEdits'}]});
+  await stale;
+  assert.equal(app.state.agent, 'pi');
+  assert.equal(app.state.permission, 'ask');
+  assert.equal(app.newDraft.permission, 'ask');
+  app.settings.startingPermission = async () => 'bypassPermissions';
+  app.invoke = async channel => channel === 'maker:get-capabilities'
+    ? {permissionModes:[{id:'default'},{id:'auto'}]} : {model:'sample',permissionMode:'bypassPermissions'};
+  await app.configureNew('codex');
+  assert.equal(app.newDraft.permission, 'default');
+});
+
+test('new task permission is explicit, follows last selection per account and fails closed on unreadable state',async t=>{
+  globalThis.harmonyPorts={}; t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#permissionDefault');
+  const app=new Workspace(()=>{});
+  const store=new Map();
+  app.cache={read:async key=>store.get(JSON.stringify(key)),write:async(key,value)=>store.set(JSON.stringify(key),value)};
+  app.session={id:'a'};
+  app.show({device:'desk',linked:true});
+  app.invoke=async()=>({selectedAgentKind:'codex',permissionMode:'ask',model:'sample'});
+  app.readProviderCatalog=async()=>({providers:[]});
+  await app.settings.setDefaultPermission('auto');
+  app.beginNew(); await app.configureNew();
+  assert.equal(app.newDraft.permission,'auto');
+  assert.equal(app.state.permission,'auto');
+  await app.settings.rememberPermission('bypassPermissions');
+  assert.equal(await app.settings.startingPermission('ask'),'auto');
+  await app.settings.setDefaultPermission('');
+  assert.equal(await app.settings.startingPermission('ask'),'bypassPermissions');
+  await app.settings.rememberPermission('acceptEdits');
+  assert.equal(await app.settings.startingPermission('bypassPermissions'),'acceptEdits');
+  await assert.rejects(app.settings.setDefaultPermission('unknown'));
+  app.session={id:'b'};
+  assert.equal(await app.settings.startingPermission('ask'),'');
+  app.cache.read=async()=>{throw Error('disk');};
+  assert.equal(await app.settings.startingPermission('bypassPermissions'),'auto');
 });
 
 test('freeze the shared task identity and the Codex offer before confirming changes',async t=>{
@@ -12157,6 +12429,53 @@ test('new task refreshes displayed default permission on engine switches unless 
     await app.create('', '', 'hello', '');
     assert.equal(created[0].agentKind, 'claude-code');
     assert.equal(created[0].permissionMode, 'ask');
+  }
+
+  {
+    const { app, created, pick } = await createHarness('claude-code', 'remembered-and-restored');
+    await app.settings.rememberPermission('acceptEdits');
+    await app.configureNew();
+    const snap = await app.loadModelPicker();
+    const claude = snap.options.find(o => o.kind === 'model' && o.model === 'claude-x');
+    await app.setModelParameter(claude.id, { agent: 'codex' });
+    assert.equal(app.state.permission, 'ask');
+    assert.equal(app.newDraft.permission, 'ask');
+    await app.restoreModelRecommended(claude.id);
+    assert.equal(app.state.permission, 'acceptEdits');
+    await pick(o => o.kind === 'group' && o.modelGroupId === 'grp-auto');
+    assert.equal(app.state.permission, 'ask');
+    await pick(o => o.kind === 'model' && o.model === 'claude-x');
+    await app.create('', '', 'hello', '');
+    assert.equal(created[0].permissionMode, 'acceptEdits');
+  }
+
+  {
+    const started = Promise.withResolvers();
+    const reply = Promise.withResolvers();
+    const { app, created } = await createHarness('codex', 'stale-remembered-permission');
+    await app.settings.rememberPermission('acceptEdits');
+    await app.configureNew();
+    const snap = await app.loadModelPicker();
+    const claude = snap.options.find(o => o.kind === 'model' && o.model === 'claude-x');
+    const codex = snap.options.find(o => o.kind === 'model' && o.model === 'gpt-x');
+    const modes = app.permissionModes.bind(app);
+    app.permissionModes = async (agent, ...args) => {
+      if (agent !== 'claude-code') return modes(agent, ...args);
+      started.resolve();
+      return reply.promise;
+    };
+    const pending = app.applyPreference('model', claude.id);
+    await started.promise;
+    await assert.rejects(app.create('', '', 'hello', ''));
+    assert.equal(created.length, 0);
+    await app.applyPreference('model', codex.id);
+    reply.resolve([{ id: 'ask' }, { id: 'acceptEdits' }]);
+    await pending;
+    assert.equal(app.state.permission, 'ask');
+    assert.equal(app.newDraft.permission, 'ask');
+    await app.create('', '', 'hello', '');
+    assert.equal(created[0].permissionMode, 'ask');
+    assert.equal(await app.settings.startingPermission('ask'), 'acceptEdits');
   }
 
   {

@@ -124,6 +124,7 @@ export interface ViewState {
   taskDirectory?: string; extraDirs?: string[]; taskMark?: ProjectMark; dialogue?: boolean; taskTools?: boolean;
   relayInvitationRevision?: number;
   focusContext?: Row[]; focusClientId?: string; focusRevision?: number;
+  draftConflict?: boolean; remotePreview?: string;
   notificationRevision?: number;
   cloudRoot?: Row; cloudThread?: string; cloudPending?: RoomPending; homeMove?: string; homeTarget?: string; companionQuote?: ReplyQuote;
   editingMessage?: string; editSubmitting?: boolean; editFileCount?: number; editRecoverable?: boolean;
@@ -231,6 +232,7 @@ export class Workspace {
   searchHistory(query: string, scope: string, status: string, task?: string): Promise<Row[]>;
   openSearchResult(hit: Row): Promise<void>;
   focusHistory(message: string, current?: () => boolean): Promise<void>;
+  resolveDraft(useRemote:boolean): Promise<void>;
   searchTask(query: string): string[];
   toggleWork(id: string): void;
   openTask(id: string): Promise<void>;

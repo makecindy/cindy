@@ -212,6 +212,9 @@ const bundle = await build({
       export { readChatReplyQuote } from './packages/maker-shared/src/chatReplyQuote.ts';
       export { isSyntheticTriggerText } from './packages/maker-shared/src/syntheticTrigger.ts';
       export { buildTaskDeepLink } from './packages/maker-shared/src/brandIdentity.ts';
+      export { COMPOSER_DRAFT_GET_CHANNEL, COMPOSER_DRAFT_MUTATE_CHANNEL, COMPOSER_DRAFT_CHANGED_CHANNEL,
+        parseComposerDraftGetResult, parseComposerDraftChangedEvent, parseComposerDraftMutateResult, isValidComposerDraftRemoteRef }
+        from './packages/device-link/src/composerDraft.ts';
       export { isSharedTaskPeer } from './packages/device-link/src/sharedTaskPeer.ts';
       export { hasBotGroupCollection, botGroupMemberLinks, botGroupResourceRef, botGroupChatDataFromResource, BOT_GROUP_CLIENT_PRIMITIVES } from './apps/mobile/src/session/botGroupRemote.ts';
       export { createConversationListState } from './packages/maker-shared/src/chatConversationList.ts';
@@ -268,7 +271,7 @@ const bundle = await build({
         RELAY_ACCOUNT_ACK_WAIT_MS, RELAY_JOIN_PREFERENCE, RELAY_OFFERS_PREFERENCE } from './packages/device-link/src/relayAccountDirectory.ts';
       export { RoutedDeviceLinkClient } from './packages/device-link/src/routedClient.ts';
       export { DeviceLinkClient } from './packages/device-link/src/client.ts';
-      export { permissionModeOrAsk } from './packages/maker-shared/src/permissionMode.ts';
+      export { permissionModeOrAsk, resolvePermissionModeForOptions } from './packages/maker-shared/src/permissionMode.ts';
       export { questionToolImageRefs } from './packages/maker-shared/src/payloadSummary.ts';
       export { findAskQuestionContextTarget, buildAskUserFollowUpIndex, formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId, asyncQuestionReplyDisplayText, normalizeAskQuestions, normalizeAskSkippedKeys, classifyAskUserCard, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer, selectionFromAnswer, buildPermissionReviewPresentation } from './packages/maker-shared/src/interaction.ts';
       export { readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from './packages/maker-shared/src/remoteTextStream.ts';

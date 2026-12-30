@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "permission_default",
+      "value": "新任務預設權限"
+    },
+    {
+      "name": "permission_last",
+      "value": "沿用上次選擇"
+    },
+    {
+      "name": "keep_phone_draft",
+      "value": "保留手機草稿"
+    },
+    {
+      "name": "use_host_draft",
+      "value": "使用電腦草稿"
+    }
+  ]
+}

@@ -127,6 +127,8 @@ export interface DiagnosticRow {
 export class SettingsService {
   readonly relays: RelaySettings;
   computerSettings(): ComputerSettings;
+  defaultPermission(): Promise<string>;
+  setDefaultPermission(mode:string): Promise<void>;
   onlineHosts(): OnlineHostItem[];
   pairedDesktopVersions(): OnlineHostItem[];
   mutateVoiceDictionary(hostId: string, input: DictionaryMutation): Promise<DictionaryView>;

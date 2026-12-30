@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "permission_default",
+      "value": "Default Permission for New Sessions"
+    },
+    {
+      "name": "permission_last",
+      "value": "Use last selection"
+    },
+    {
+      "name": "keep_phone_draft",
+      "value": "Keep phone draft"
+    },
+    {
+      "name": "use_host_draft",
+      "value": "Use computer draft"
+    }
+  ]
+}

@@ -66,6 +66,26 @@ export struct SettingsPage {
   @StorageProp('interfaceTextSize') private uiSize: TextSizeChoice = 'system';
   @StorageProp('messageTextSize') private messageSize: TextSizeChoice = 'interface';
   @State private picker: string = '';
+  @State private defaultPermission: string = '';
+  private permissionRevision: number = 0;
+
+  private permissionName(mode: string): Resource {
+    return mode === 'auto' ? $r('app.string.composer_perm_auto') : mode === 'bypassPermissions' ?
+      $r('app.string.composer_perm_bypass') : $r('app.string.permission_last');
+  }
+
+  private async setPermission(mode: string): Promise<void> {
+    if (!this.settingsService || this.saving) return;
+    this.permissionRevision++;
+    this.saving = true;
+    try {
+      await this.settingsService.setDefaultPermission(mode);
+      this.defaultPermission = mode;
+      this.picker = '';
+    } catch {
+      this.getUIContext().getPromptAction().showToast({message:$r('app.string.settings_save_failed')});
+    } finally { this.saving = false; }
+  }
   @State private saving: boolean = false;
   private modes: DisplayMode[] = ['system', 'light', 'dark'];
 
@@ -87,6 +107,10 @@ export struct SettingsPage {
   }
 
   aboutToAppear(): void {
+    const revision = ++this.permissionRevision;
+    this.settingsService?.defaultPermission().then((value: string) => {
+      if (revision === this.permissionRevision) this.defaultPermission = value;
+    }).catch(() => { if (revision === this.permissionRevision) this.defaultPermission = 'unreadable'; });
     this.relayName = this.settingsService?.relays.name() || '';
     this.incomingRelay();
     bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
@@ -352,6 +376,15 @@ export struct SettingsPage {
     else if (this.picker === 'gift-card') { GiftCardSheet({ service: this.settingsService, close: () => { this.picker = ''; } }) }
     else if (this.picker === 'account-deletion') { AccountDeletionSheet({ service: this.settingsService, close: () => { this.picker = ''; } }) }
     else if (this.picker === 'developer') { DeveloperSettingsSheet({ service: this.settingsService }) }
+    else if (this.picker === 'default-permission') {
+      Column({space:4}) {
+        Text($r('app.string.permission_default')).fontSize(18*this.uiScale).fontColor($r('app.color.ink'))
+        ForEach(['','auto','bypassPermissions'], (mode:string) => {
+          ChoiceRow({ label:this.permissionName(mode), group:'default-permission', control:'default-permission-'+(mode || 'last'),
+            selected:this.defaultPermission === mode, action:()=>{this.setPermission(mode);} })
+        }, (mode:string)=>mode || 'last')
+      }.width('100%').padding(16)
+    }
     else if (this.picker === 'classical') {
       Column({ space: 4 }) {
         Text($r('app.string.settings_classical_style')).fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).margin({ bottom: 8 })
@@ -440,6 +473,9 @@ export struct SettingsPage {
       }
       ListItem() {
         SettingsGroup({ title: $r('app.string.task_composer_preferences'), footer: $r('app.string.settings_prompt_hint') }) {
+          OptionRow({settingsRow:true,label:$r('app.string.permission_default'), control:'new-permission',
+            value:this.defaultPermission === 'unreadable' ? $r('app.string.retry') : this.permissionName(this.defaultPermission),
+            action:()=>{this.picker='default-permission';} })
           Row() {
             Text($r('app.string.task_prompt_setting')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
             ForEach([this.promptRevision], (_rev: number) => {

@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "permission_default",
+      "value": "新差事预设权柄"
+    },
+    {
+      "name": "permission_last",
+      "value": "沿用前选"
+    },
+    {
+      "name": "keep_phone_draft",
+      "value": "存手机之稿"
+    },
+    {
+      "name": "use_host_draft",
+      "value": "用电脑之稿"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "permission_default",
+      "value": "新任务默认权限"
+    },
+    {
+      "name": "permission_last",
+      "value": "跟随上一次选择"
+    },
+    {
+      "name": "keep_phone_draft",
+      "value": "保留手机草稿"
+    },
+    {
+      "name": "use_host_draft",
+      "value": "使用电脑草稿"
+    }
+  ]
+}
