@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { SENSITIVE_ANTHROPIC_ENV_KEYS } from '@cindy/maker-core';
 import { ensureBackgroundHost } from './background.mjs';
 
 const HOST_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -45,10 +46,13 @@ async function occupyLoopbackPort(t: TestContext): Promise<number> {
   return address.port;
 }
 
+const SENSITIVE_HOST_ENV_KEYS = new Set(SENSITIVE_ANTHROPIC_ENV_KEYS.map(key => key.toUpperCase()));
+
 function cleanHostEnv(profileDir: string, port: number, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (key.startsWith('ANTHROPIC_') || key.startsWith('CINDY_CLI_PROXY_BRIDGE')) delete env[key];
+    const upper = key.toUpperCase();
+    if (upper.startsWith('ANTHROPIC_') || upper.startsWith('CINDY_CLI_PROXY_BRIDGE') || SENSITIVE_HOST_ENV_KEYS.has(upper)) delete env[key];
   }
   for (const key of [
     'CINDY_HOST_API', 'CINDY_HOST_INSTANCE', 'CINDY_HOST_OWNER', 'CINDY_HOST_OWNER_KEY',
