@@ -377,10 +377,6 @@ export function useChatServerRoster(enabled: boolean) {
       const connectedOnly = run.reasons.every(reason => reason === 'connected')
         && visit.lastFullSync !== undefined
         && Date.now() - visit.lastFullSync < FULL_READ_REUSE_MS;
-      if (connectedOnly && invalidated.size === 0 && snapshots.current.size > 0) {
-        setState(old => old.refreshing ? { ...old, refreshing: false } : old);
-        return;
-      }
       const refreshMetadata = fullMetadata && !connectedOnly;
       if (refreshMetadata) visit.lastFullSync = undefined;
       const self = await api.client.me();
@@ -434,6 +430,7 @@ export function useChatServerRoster(enabled: boolean) {
             }
             return;
           }
+          let prefetchedActivity: ReturnType<typeof api.client.prefetchRosterActivity> | undefined;
           try {
             const reuseSnapshot = reuseRecentConnected || (headUnchanged && (
               readMarkersOnly ? now - prev.at < FULL_READ_REUSE_MS
@@ -444,7 +441,7 @@ export function useChatServerRoster(enabled: boolean) {
               || (pollOnly && reuseSnapshot && prevActivityIdle)
               || (!readMarkersOnly && reuseSnapshot && prevActivityIdle && now - prev!.at < FULL_READ_REUSE_MS)
               || (!explicitRefresh && api.rateLimitRemainingMs() > 0 && sameOwner);
-            const prefetchedActivity = reuseActivity ? undefined : api.client.prefetchRosterActivity(room.id);
+            prefetchedActivity = reuseActivity ? undefined : api.client.prefetchRosterActivity(room.id);
             const value = reuseSnapshot
               ? prev!.value
               : await api.client.snapshot(room.id, room.head === undefined || fullMetadata || invalidated.has(room.id), room.head);
@@ -469,6 +466,8 @@ export function useChatServerRoster(enabled: boolean) {
               partial = true;
               rows[index] = fallbackRow(room);
             }
+          } finally {
+            if (current()) await prefetchedActivity;
           }
         }));
         if (!current()) return;
