@@ -13,6 +13,7 @@ import {
   createProductionLocalProfileDataMigrationDeps,
   LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX,
   localProfileDatabasePath,
+  reserveLocalProfileDataOwnerDetailed,
 } from '../../../desktop/src/main/localProfileDataMigration.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/profileRegistryModel.js';
 import { readPublishedProviderKeyBatch } from '../../../desktop/src/main/localDb/modelVisibilityAdoption.js';
@@ -736,4 +737,97 @@ test('a failed cloud-mode write after activation unwinds the login and keeps app
   assert.ok(disposeCalls >= 1, 'the activated runtime is disposed');
   assert.ok(errorState, 'the Host enters its error state instead of staying half-committed');
   assert.deepEqual(JSON.parse(fs.readFileSync(sessionPath, 'utf8')), { activeMode: 'local' });
+});
+
+test('an interrupted adoption into a schema-only cloud database resumes instead of leaving it empty', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-resume-empty-');
+  seedLocalProfileData(profileDir);
+  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-resume');
+  const db = createBetterSqliteDatabase(target);
+  try {
+    db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL);');
+  } finally {
+    db.close();
+  }
+  // The earlier attempt reserved the owner marker, then crashed before publishing anything.
+  assert.equal(
+    reserveLocalProfileDataOwnerDetailed('cloud-resume', profileDir, 'cindy', true).status,
+    'claimed',
+  );
+
+  const result = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-resume',
+    assertWritable: () => {},
+  });
+  assert.equal(result.status, 'adopted');
+  assert.deepEqual(readSessions(target), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
+  const record = JSON.parse(
+    fs.readFileSync(ownerScopedPath(profileDir, 'cloud-resume', 'guest-adoption.json'), 'utf8'),
+  );
+  assert.equal(record.status, 'adopted');
+});
+
+test('a cloud account that already had data records the skip, so emptying it later cannot refill it', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-skip-record-');
+  seedLocalProfileData(profileDir);
+  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-has-data');
+  const db = createBetterSqliteDatabase(target);
+  try {
+    db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL); INSERT INTO sessions (id, title) VALUES ('cloud-1', 'Existing Cloud');");
+  } finally {
+    db.close();
+  }
+  const first = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-has-data',
+    assertWritable: () => {},
+  });
+  assert.equal(first.status, 'target-exists');
+
+  const reopen = createBetterSqliteDatabase(target);
+  try {
+    reopen.exec('DELETE FROM sessions;');
+  } finally {
+    reopen.close();
+  }
+  const second = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-has-data',
+    assertWritable: () => {},
+  });
+  assert.equal(second.status, 'skipped-by-record');
+  assert.deepEqual(readSessions(target), []);
+});
+
+test('a failing staged provider-key recovery never stops an adopted account from starting', async (t) => {
+  const profileDir = makeTempDir(t, 'cindy-host-local-key-recovery-fail-');
+  seedLocalProfileData(profileDir);
+  const first = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-keys-fail',
+    assertWritable: () => {},
+  });
+  assert.equal(first.status, 'adopted');
+  const target = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, 'cloud-keys-fail');
+  const batch = readPublishedProviderKeyBatch(target);
+  assert.ok(batch);
+  fs.mkdirSync(
+    path.join(profileDir, 'safe-storage', `.provider-key-adoption-${dataOwnerStorageKey('cloud-keys-fail')}-${batch}`),
+    { recursive: true },
+  );
+  const realFs = createProductionLocalProfileDataMigrationDeps(profileDir, 'cindy').fs;
+  const second = await adoptHostLocalProfileForCloudOwner({
+    userDataDir: profileDir,
+    ownerId: 'cloud-keys-fail',
+    assertWritable: () => {},
+    migrationFs: {
+      ...realFs,
+      pathExists: async (file) => {
+        if (file === `${target}-wal`) throw new Error('EIO: recovery probe failed');
+        return realFs.pathExists(file);
+      },
+    },
+  });
+  assert.equal(second.status, 'target-exists');
 });
