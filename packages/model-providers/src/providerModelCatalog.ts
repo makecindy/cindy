@@ -218,7 +218,11 @@ export function providerPresetModelRecord(presetId: string | undefined, modelId:
     : row;
 }
 
-export function providerModelAdapterId(row: ProviderModelRecord, presetId?: string): string | undefined {
+export function providerModelAdapterId(
+  row: ProviderModelRecord,
+  presetId?: string,
+  identity?: CatalogModelIdentity,
+): string | undefined {
   const presetProvider = presetId ? sourceProviderForPreset(presetId) : undefined;
   const catalogEndpoint = copilotCatalogEndpoint(normalize(row.upstream));
   const matches = Object.entries(PROVIDER_MODEL_CATALOG.providers).filter(([provider, rows]) => {
@@ -227,7 +231,7 @@ export function providerModelAdapterId(row: ProviderModelRecord, presetId?: stri
         (candidate.upstream.includes('{') && providerEndpointBindings(candidate.upstream, row.upstream) !== null) ||
         (row.inheritedFrom !== undefined && provider === presetProvider)));
     return connectionRows.some(candidate => candidate.id === row.id) ||
-      (row.inheritedFrom !== undefined && previousModelGenerations(row.id, connectionRows, candidate => candidate.id).length > 0);
+      (row.inheritedFrom !== undefined && previousModelGenerations(row.id, connectionRows, candidate => candidate.id, identity).length > 0);
   });
   return matches.length === 1 ? matches[0][0] : undefined;
 }

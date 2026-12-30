@@ -764,6 +764,57 @@ describe('Host and desktop Pi native providers', () => {
     }
   });
 
+  it('uses published catalog model identity for native Pi generation and adapter lookups', async () => {
+    const model = 'deepseek-v4.1-flash-1214';
+    const cfg = {
+      id: 'token-plan-exact-1214', name: 'Token Plan', auth: { method: 'none' as const },
+      runtimes: { pi: {
+        catalogPresetId: 'aliyun-bailian-token-plan-cn', wireProtocol: 'openai-chat' as const,
+        baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        models: [{ id: model, name: 'DeepSeek V4.1 Flash 1214', contextWindow: 128_000 }],
+      } },
+    };
+    const previous = h.customs;
+    const base = getBaseOfficialCatalog();
+    const published = {
+      ...base,
+      modelRegistry: {
+        ...base.modelRegistry!,
+        modelIdentity: {
+          ...base.modelRegistry!.modelIdentity,
+          families: [
+            ...(base.modelRegistry!.modelIdentity?.families ?? []),
+            { id: model, label: 'DeepSeek V4.1 Flash 1214', ids: [model] },
+          ],
+        },
+      },
+    };
+    try {
+      configureSessionModelInterfaceStorage(() => path.join(h.userDataDir, 'model-interface-snapshots'));
+      h.customs = [cfg];
+      setCustomProviderConfigs([cfg]);
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      setActiveCatalog(published);
+
+      const ctx = { workingDir: workingDir(), sessionId: 'bailian-1214-exact-published', providerId: cfg.id, model };
+      const desktop = await resolvePiNativeProviders(ctx);
+      const hostResult = await host.resolvePiNativeProviders!(ctx);
+      const provider = desktop.providers.find(p => p.id === cfg.id)!;
+      expect(hostResult?.providers.find(p => p.id === cfg.id)).toEqual(provider);
+      expect(provider.adapterProvider).toBeUndefined();
+      const native = provider.models[0]!;
+      expect(native.contextWindow).toBe(128_000);
+      expect(native.maxTokens).toBeUndefined();
+      expect(native.input).toBeUndefined();
+      expect(native.compat).not.toMatchObject({ thinkingFormat: 'qwen' });
+    } finally {
+      h.customs = previous;
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      setCustomProviderConfigs([]);
+      setActiveCatalog(base);
+    }
+  });
+
   it('preserves Hugging Face DeepSeek-V4.1-Flash thinkingLevelMap off support in native Pi projection', async () => {
     const model = 'deepseek-ai/DeepSeek-V4.1-Flash';
     const cfg = {

@@ -733,7 +733,12 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     assertProbeApi?.(spec.api);
     const portable = !spec.api || ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'].includes(spec.api);
     if (input.kind === 'adhoc' && input.requestId && spec.agent === 'pi' && portable && !spec.catalogPresetId) {
-      return logProbeFailure(spec, await probeProviderProtocols(spec, input.strategy === 'auto' && !spec.catalogPresetId && !spec.api && !spec.requestPath, fetchImpl, signal));
+      return logProbeFailure(spec, await probeProviderProtocols(
+        { ...spec, modelRegistry: getActiveCatalog().modelRegistry },
+        input.strategy === 'auto' && !spec.catalogPresetId && !spec.api && !spec.requestPath,
+        fetchImpl,
+        signal,
+      ));
     }
     if (!signal) return runProviderProbe(spec, fetchImpl);
     return runProviderProbe(spec, (url, init) => {

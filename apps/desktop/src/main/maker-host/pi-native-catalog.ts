@@ -1,7 +1,7 @@
 import { copilotModelsUrl, isMiniMaxPlanDeepSeekFlash, providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
 import type { PiNativeApi, PiNativeModelSpec, PiNativeProviderSpec, PiNativeProvidersResult } from '@cindy/maker-core';
 import { PI_REASONING_EFFORTS, discoveredVideoModelMaxOutput, resolvePiModelRoute, runtimeCustomProviderId } from '@cindy/model-providers';
-import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
+import { catalogModelIdentity, providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
 import type { Catalog, ModelCost, PiModelApi, PiReasoningEffort, ProviderRuntimeModelConfig, ProviderWireProtocol } from '@cindy/model-providers';
 import { matchesManagedOllamaFingerprint } from '../../shared/localModelRuntime.js';
 import { reasoningCapability } from '../../shared/modelReasoningOverride.js';
@@ -301,6 +301,7 @@ export function buildPiNativeProvidersFromConfigs(
 ): PiNativeProvidersResult {
   const providers: PiNativeProviderSpec[] = [];
   const env: Record<string, string> = {};
+  const modelIdentity = resolvedCatalog ? catalogModelIdentity(resolvedCatalog) : undefined;
   const usedEnvVars = new Set<string>();
   const uniqueEnvVar = (id: string): string => {
     const base = piNativeKeyEnvVar(id);
@@ -378,7 +379,7 @@ export function buildPiNativeProvidersFromConfigs(
         !model.api && !model.piApi && !model.route)
         ?? ((model.api ?? model.piApi) ? providerPresetModelRecord(rt.catalogPresetId, model.id, model.api ?? model.piApi, upstream) : undefined)
         ?? providerModelGenerationRecord(model.id, upstream,
-          model.api ?? model.piApi ?? (model.route ? model.route.wireProtocol : rt.wireProtocol), rt.catalogPresetId);
+          model.api ?? model.piApi ?? (model.route ? model.route.wireProtocol : rt.wireProtocol), rt.catalogPresetId, modelIdentity);
       if (!row || !PI_NATIVE_APIS.has(row.execution.pi.api as PiNativeApi)) return undefined;
       return {
         id: row.id, name: row.name, baseUrl: row.upstream,
@@ -460,8 +461,8 @@ export function buildPiNativeProvidersFromConfigs(
       const upstream = catalogUpstreams[index]!;
       const row = providerModelRecord(model.id, upstream, api)
         ?? providerPresetModelRecord(rt.catalogPresetId, model.id, api, upstream)
-        ?? providerModelGenerationRecord(model.id, upstream, api, rt.catalogPresetId);
-      const adapter = row ? providerModelAdapterId(row, rt.catalogPresetId) : undefined;
+        ?? providerModelGenerationRecord(model.id, upstream, api, rt.catalogPresetId, modelIdentity);
+      const adapter = row ? providerModelAdapterId(row, rt.catalogPresetId, modelIdentity) : undefined;
       return adapter ? [adapter] : [];
     }));
     const canUseCopilotAdapter =

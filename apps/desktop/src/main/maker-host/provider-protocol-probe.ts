@@ -3,7 +3,7 @@ import { createAuxiliaryUsageAccumulator, type AuxiliaryTokens } from '../../sha
 import {
   appendProviderRequestPath, isLoopbackProviderUrl, providerProtocolCandidates,
   providerModelRecord, providerPresetModelRecord,
-  type PiModelApi, type ProviderProtocolCandidate, type ProviderModelRecord,
+  type Catalog, type PiModelApi, type ProviderProtocolCandidate, type ProviderModelRecord,
 } from '@cindy/model-providers';
 import type { ProviderConnectionProbeSpec, ProviderConnectionTestResult, ProtocolProbeDecision } from '../../shared/providerConnectionTest.js';
 import { classifyProviderError, providerNetworkErrorCode } from '../../shared/providerErrors.js';
@@ -11,7 +11,11 @@ import { invocationModelRecord, probePiProvider, readBoundedResponseText } from 
 import { withOpenCodeGoSessionHeader } from './opencode-go-session.js';
 import { isZhipuQuotaError } from './zhipuQuotaError.js';
 
-type ProbeSpec = ProviderConnectionProbeSpec & { nativeModel?: ProviderModelRecord; providerId?: string };
+type ProbeSpec = ProviderConnectionProbeSpec & {
+  nativeModel?: ProviderModelRecord;
+  providerId?: string;
+  modelRegistry?: Catalog['modelRegistry'] | null;
+};
 
 const API: Record<ProviderProtocolCandidate['wireProtocol'], PiModelApi> = {
   'openai-chat': 'openai-completions', 'openai-responses': 'openai-responses',
@@ -155,7 +159,7 @@ async function attempt(
     const known = providerModelRecord(spec.modelId, candidate.baseUrl, api)
       ?? providerPresetModelRecord(spec.catalogPresetId, spec.modelId, api, candidate.baseUrl);
     const row = spec.nativeModel ?? known ?? invocationModelRecord({ id: spec.modelId, name: spec.modelId, group: 'custom',
-      contextWindow: 4096, maxOutput: 256, efforts: [], defaultEffort: null, api }, candidate.baseUrl)!;
+      contextWindow: 4096, maxOutput: 256, efforts: [], defaultEffort: null, api }, candidate.baseUrl, undefined, spec.modelRegistry)!;
     const headers = withOpenCodeGoSessionHeader(Object.fromEntries(Object.entries(spec.headers ?? {}).filter(([name]) =>
       !(spec.apiKey || spec.authMethod === 'none') || !['authorization', 'x-api-key', 'x-goog-api-key'].includes(name.toLowerCase()))),
       { providerId: spec.catalogPresetId ?? '', catalogPresetId: spec.catalogPresetId, upstream: candidate.baseUrl }) ?? {};
