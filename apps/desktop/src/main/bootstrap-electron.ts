@@ -375,6 +375,7 @@ import {
   readUpdateRelaunchScheduleBusy,
 } from './updateRelaunchSafety';
 import {
+  abortManagedCliOperations,
   cleanupObsoleteVersions as cleanupObsoleteAgentBinaryVersions,
   hasResidualManagedCliFiles,
   installManagedCli,
