@@ -1,28 +1,62 @@
-import { importRuntime } from './sessionImportOwnership.js';
+import { createLogger } from '../logger.js';
 import type { DirectoryInfo } from './importDirectoryProcess.js';
+import { scanStartBudget, type ProbeStartBudget } from './probeStartBudget.js';
+import { importRuntime } from './sessionImportOwnership.js';
 import type { ScanContext, SourceListResult } from './types.js';
 
-const PROBE_START_TIMEOUT_MS = 20_000;
+const log = createLogger('session-import-probe');
 const DIRECTORY_TIMEOUT_MS = 2000;
 const RESCAN_EXTRA_MS = 3000;
+const MIN_LOOKUP_MS = 1000;
+const FAILURE_LOG_INTERVAL_MS = 60_000;
+const FAILURE_CODES = new Set(['ENOENT', 'EACCES', 'EPERM', 'EAGAIN', 'EMFILE', 'ENFILE', 'ENOMEM', 'EPIPE', 'ERR_IPC_CHANNEL_CLOSED']);
 
 type ProbeRequest = string | { encodedProject: string } | { directory: string };
 type ProbeResponse<Request> = Request extends { encodedProject: string } ? string : DirectoryInfo;
+type FailureStage = 'launch' | 'start-timeout' | 'send' | 'error' | 'exit';
+
+interface ProbeOptions {
+  waitForSlowDirectory?: boolean;
+  minLookupMs?: number;
+  startBudget?: ProbeStartBudget;
+  signal?: AbortSignal;
+}
+
+const lastFailureLogAt = new Map<FailureStage, number>();
+
+function logFailure(stage: FailureStage, cause?: unknown): void {
+  const now = performance.now();
+  const last = lastFailureLogAt.get(stage);
+  if (last !== undefined && now - last < FAILURE_LOG_INTERVAL_MS) return;
+  lastFailureLogAt.set(stage, now);
+  const errno = cause && typeof cause === 'object' && 'code' in cause ? cause.code : cause;
+  const code = typeof errno === 'number' ? errno : typeof errno === 'string' && FAILURE_CODES.has(errno) ? errno : 'UNKNOWN';
+  log.warn('session import directory probe failed', { stage, code });
+}
 
 export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
-  run: (probe: (request: Request) => Promise<ProbeResponse<Request> | null>) => Promise<Result>,
-  { waitForSlowDirectory = false, signal }: { waitForSlowDirectory?: boolean; signal?: AbortSignal } = {},
+  run: (
+    probe: (request: Request) => Promise<ProbeResponse<Request> | null>,
+    available: () => boolean,
+  ) => Promise<Result>,
+  { waitForSlowDirectory = false, minLookupMs = MIN_LOOKUP_MS, startBudget = scanStartBudget(), signal }: ProbeOptions = {},
 ): Promise<Result> {
   const runtime = importRuntime();
   let child: ReturnType<typeof runtime.startProbe> | undefined;
   let childFailed = false;
-  let startTimeoutMs = PROBE_START_TIMEOUT_MS;
+  let childReady = false;
+  let interrupt: (() => void) | undefined;
   function startChild() {
     const started = runtime.startProbe();
     childFailed = false;
-    const retire = () => { if (child === started) childFailed = true; };
-    started.on('error', retire);
-    started.once('exit', retire);
+    childReady = false;
+    const retire = (stage: 'error' | 'exit') => (cause?: unknown) => {
+      if (child !== started || childFailed) return;
+      childFailed = true;
+      logFailure(stage, cause);
+    };
+    started.on('error', retire('error'));
+    started.once('exit', retire('exit'));
     return started;
   }
   async function closeChild() {
@@ -32,26 +66,51 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
     if (!previous.kill()) previous.once('spawn', () => previous.kill());
     if (!signal) await previous.closed;
   }
+  const available = () => (child !== undefined && childReady && !childFailed) || startBudget.remainingMs > 0;
   async function probe(request: Request): Promise<ProbeResponse<Request> | null> {
-    if (signal?.aborted) return null;
+    if (childFailed) await closeChild();
+    if (signal?.aborted || !available()) return null;
     let partial: ProbeResponse<Request> | null = null;
     try {
-      if (childFailed) await closeChild();
-      child ??= startChild();
+      try {
+        child ??= startChild();
+      } catch (error) {
+        logFailure('launch', error);
+        throw error;
+      }
       const current = child;
       return await new Promise<ProbeResponse<Request> | null>((resolve, reject) => {
+        const requestedAt = performance.now();
+        let coldStart = !childReady;
+        const endColdStart = () => {
+          if (coldStart) startBudget.endWait();
+          coldStart = false;
+        };
         const finish = () => {
           clearTimeout(timer);
+          endColdStart();
+          interrupt = undefined;
           current.removeListener('message', receive);
           current.removeListener('exit', failed);
           current.removeListener('error', failed);
-          signal?.removeEventListener('abort', failed);
+        };
+        const failed = () => {
+          finish();
+          reject(new Error('Directory probe unavailable'));
         };
         const receive = (info: ProbeResponse<Request> | { started: true } | { partial: ProbeResponse<Request> } | null) => {
           if (info && typeof info === 'object' && 'started' in info) {
             clearTimeout(timer);
-            startTimeoutMs = PROBE_START_TIMEOUT_MS;
-            timer = setTimeout(lookupTimedOut, DIRECTORY_TIMEOUT_MS);
+            endColdStart();
+            childReady = true;
+            const waited = performance.now() - requestedAt;
+            const firstWindow = Math.max(minLookupMs, DIRECTORY_TIMEOUT_MS - waited);
+            const fullWindow = Math.max(minLookupMs, DIRECTORY_TIMEOUT_MS + RESCAN_EXTRA_MS - waited);
+            timer = setTimeout(() => {
+              if (waitForSlowDirectory && partial === null && fullWindow > firstWindow) {
+                timer = setTimeout(failed, fullWindow - firstWindow);
+              } else failed();
+            }, firstWindow);
             return;
           }
           if (info && typeof info === 'object' && 'partial' in info) {
@@ -61,25 +120,21 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
           finish();
           resolve(info);
         };
-        const failed = () => {
-          finish();
-          reject(new Error('Directory probe unavailable'));
-        };
-        const lookupTimedOut = () => {
-          if (waitForSlowDirectory && partial === null) timer = setTimeout(failed, RESCAN_EXTRA_MS);
-          else failed();
-        };
-        let timer = setTimeout(() => {
-          startTimeoutMs = DIRECTORY_TIMEOUT_MS;
+        const startTimedOut = () => {
+          if (coldStart) startBudget.exhaust();
+          logFailure('start-timeout');
           failed();
-        }, startTimeoutMs);
+        };
+        let timer = setTimeout(startTimedOut, coldStart ? startBudget.remainingMs : DIRECTORY_TIMEOUT_MS);
+        if (coldStart) startBudget.beginWait();
+        interrupt = failed;
         current.once('error', failed);
         current.once('exit', failed);
         current.on('message', receive);
-        signal?.addEventListener('abort', failed, { once: true });
         try {
           current.postMessage(request);
-        } catch {
+        } catch (error) {
+          logFailure('send', error);
           failed();
         }
       });
@@ -88,9 +143,15 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
       return partial;
     }
   }
+  const cancel = () => {
+    interrupt?.();
+    void closeChild();
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
   try {
-    return await run(probe);
+    return await run(probe, available);
   } finally {
+    signal?.removeEventListener('abort', cancel);
     await closeChild();
   }
 }
@@ -104,5 +165,5 @@ export function withDecodedProjectPaths(
       if (!cache.has(name)) cache.set(name, await probe({ encodedProject: name }));
       return cache.get(name) ?? null;
     });
-  });
+  }, { startBudget: ctx.probeStartBudget });
 }

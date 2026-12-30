@@ -1,3 +1,4 @@
+import type { ProbeStartBudget } from './probeStartBudget.js';
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import type { ImportSourceId, ImportTargetHarness, NativeHarness } from '../../shared/sessionImport.js';
 
@@ -41,6 +42,7 @@ export interface ScanContext {
   cindyUserDataDir: string | null;
   peerEditionUserDataDirs?: readonly string[];
   signal?: AbortSignal;
+  probeStartBudget?: ProbeStartBudget;
 }
 
 export interface SourceListResult {

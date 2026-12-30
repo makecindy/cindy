@@ -10,6 +10,7 @@ import { createLogger } from '../logger.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { defaultClassifyEnv, groupFor, hiddenCategoryFor, isManagedDialogueRootPath, isOwnEditionDialoguePath, isPeerEditionDialoguePath, type ClassifyEnv } from './classify.js';
 import { peerEditionUserDataDirs } from './peerEditions.js';
+import { scanStartBudget, type ProbeStartBudget } from './probeStartBudget.js';
 import { scanCandidateDirectories } from './scanCandidateDirectories.js';
 import { SOURCE_ADAPTERS } from './sources/index.js';
 import { isTimestampTitle } from './sources/common.js';
@@ -71,7 +72,7 @@ interface ScanSnapshot {
 }
 
 let cached: ScanSnapshot | null = null;
-let inFlight: { scope: string; force: boolean; promise: Promise<ScanSnapshot> } | null = null;
+let inFlight: { scope: string; force: boolean; startBudget: ProbeStartBudget; promise: Promise<ScanSnapshot> } | null = null;
 
 export function invalidateImportScan(): void {
   cached = null;
@@ -312,12 +313,15 @@ export function mergeScannedSessions(params: {
   return { result, sessions, imported };
 }
 
-async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> {
+async function runScan(scopeKey: string, force: boolean, startBudget: ProbeStartBudget): Promise<ScanSnapshot> {
   const startedAt = Date.now();
   const paths = importRuntime().scanPaths();
   const peerDirs = peerEditionUserDataDirs(paths.userData);
   const env = defaultClassifyEnv({ appDataDir: paths.appData, dialogueRoots: paths.dialogues, peerEditionDirs: peerDirs, ownEditionDir: paths.userData });
-  const ctx = { homeDir: paths.homeDir ?? os.homedir(), cindyUserDataDir: paths.userData, peerEditionUserDataDirs: peerDirs };
+  const ctx = {
+    homeDir: paths.homeDir ?? os.homedir(), cindyUserDataDir: paths.userData, peerEditionUserDataDirs: peerDirs,
+    probeStartBudget: startBudget,
+  };
   const [settled, existing] = await Promise.all([
     Promise.all((importExecution.getStore()?.sources ?? (paths.readsHostHistory === false ? [] : SOURCE_ADAPTERS)).map(async (adapter) => {
       try {
@@ -329,7 +333,7 @@ async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> 
     readExistingKeys(scopeKey),
   ]);
   const { result, sessions, imported } = mergeScannedSessions({ settled, existing, env });
-  await scanCandidateDirectories(result.candidates, env, force);
+  await scanCandidateDirectories(result.candidates, env, force, startBudget);
   log.info('session import scan complete', {
     ms: Date.now() - startedAt,
     candidates: result.candidates.length,
@@ -339,21 +343,22 @@ async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> 
   return { scope: scopeKey, expiresAt: Date.now() + CACHE_TTL_MS, result, sessions, imported };
 }
 
-async function snapshot(force: boolean): Promise<ScanSnapshot> {
+async function snapshot(force: boolean, startBudget = scanStartBudget()): Promise<ScanSnapshot> {
   const s = scope();
   importExecution.getStore()?.preSend();
   if (!force && cached && cached.scope === s && cached.expiresAt > Date.now()) return cached;
   if (inFlight?.scope === s) {
     const active = inFlight;
     const snapshotResult = await active.promise;
+    startBudget.limitTo(active.startBudget);
     if (force && !active.force && scope() === s && snapshotResult.result.candidates.some(c => c.missingDir === null)) {
-      return snapshot(true);
+      return snapshot(true, startBudget);
     }
     if (s !== scope()) throw Error('account changed during import scan');
     importExecution.getStore()?.preSend();
     return snapshotResult;
   }
-  const promise = runScan(s, force).then((snap) => {
+  const promise = runScan(s, force, startBudget).then((snap) => {
     if (scope() !== s) throw Error('account changed during import scan');
     importExecution.getStore()?.preSend();
     cached = snap;
@@ -361,7 +366,7 @@ async function snapshot(force: boolean): Promise<ScanSnapshot> {
   }).finally(() => {
     if (inFlight?.promise === promise) inFlight = null;
   });
-  inFlight = { scope: s, force, promise };
+  inFlight = { scope: s, force, startBudget, promise };
   return promise;
 }
 
@@ -379,8 +384,9 @@ export async function resolveSourceSessions(
 ): Promise<Map<string, SourceSession>> {
   const usable = (snap: ScanSnapshot, k: string) =>
     snap.sessions.has(k) && (options.includeImported === true || !snap.imported.has(k));
-  let snap = await snapshot(false);
-  if (keys.some((k) => !usable(snap, k))) snap = await snapshot(true);
+  const startBudget = scanStartBudget();
+  let snap = await snapshot(false, startBudget);
+  if (keys.some((k) => !usable(snap, k))) snap = await snapshot(true, startBudget);
   const out = new Map<string, SourceSession>();
   for (const k of keys) {
     const s = snap.sessions.get(k);

@@ -14,7 +14,7 @@ export interface DirectoryPorts {
   scanPaths(): { homeDir?: string; userData: string | null; appData: string | null; dialogues: string[]; readsHostHistory?: boolean };
   startProbe(): {
     on(event: 'message' | 'error', listener: (...args: any[]) => void): unknown;
-    once(event: 'exit' | 'error' | 'spawn', listener: () => void): unknown;
+    once(event: 'exit' | 'error' | 'spawn', listener: (...args: any[]) => void): unknown;
     removeListener(event: string, listener: (...args: any[]) => void): unknown;
     postMessage(data: string | { encodedProject: string } | { directory: string }): void;
     kill(): boolean;

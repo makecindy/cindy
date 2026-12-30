@@ -23,6 +23,7 @@ const h = vi.hoisted(() => ({
   visible: new Set<string>(),
   visibleAtNotification: [] as Array<{ sessionId: string; visible: string[] }>,
   checkDirectory: vi.fn<() => Promise<boolean | null>>(),
+  runWorker: vi.fn<(run: (check: () => Promise<boolean | null>, available: () => boolean) => Promise<void>) => Promise<void>>(),
   send: vi.fn(),
   warn: vi.fn(),
   tap: vi.fn(),
@@ -46,7 +47,8 @@ const h = vi.hoisted(() => ({
 
 vi.mock('electron', async original => ({ ...await original<typeof import('electron')>(), BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.send } }] } }));
 vi.mock('../checkImportDirectory.js', () => ({
-  withImportDirectoryCheck: (_signal: AbortSignal, run: (check: typeof h.checkDirectory) => Promise<void>) => run(h.checkDirectory),
+  withImportDirectoryCheck: (_signal: AbortSignal, _budget: unknown,
+    run: (check: () => Promise<boolean | null>, available: () => boolean) => Promise<void>) => h.runWorker(run),
 }));
 vi.mock('../../localDb/dialogueWorkspace.js', async original => ({
   ...await original<typeof import('../../localDb/dialogueWorkspace.js')>(),
@@ -171,10 +173,10 @@ function deferred() {
   return { promise, resolve };
 }
 
-function source(id: string, project = false, archived = false): string {
+function source(id: string, project = false, archived = false, cwd = path.resolve('missing-project')): string {
   const key = `cursor:${id}`;
   h.sources.set(key, {
-    source: 'cursor', sourceSessionId: id, title: id, cwd: project ? path.resolve('missing-project') : null,
+    source: 'cursor', sourceSessionId: id, title: id, cwd: project ? cwd : null,
     dialogue: !project, createdAt: 1, updatedAt: 2, archived, sizeBytes: 10, locator: id,
   });
   return key;
@@ -189,6 +191,7 @@ beforeEach(() => {
   h.lstatHook = null; h.rmdirError = null;
   h.visibleAtNotification.length = 0;
   h.checkDirectory.mockReset().mockResolvedValue(false);
+  h.runWorker.mockReset().mockImplementation(run => run(h.checkDirectory, () => true));
   h.send.mockReset(); h.warn.mockReset(); h.tap.mockReset();
   h.read.mockReset().mockImplementation(async function* () {
     yield { key: 'one', role: 'user', content: 'hello', createdAt: 1 };
@@ -223,6 +226,17 @@ describe('import completion notifications without an import page', () => {
     await done.promise;
     expect(job.items[0]).toMatchObject({ status: 'action', issue: 'directory-unconfirmed', messagesWritten: 1 });
     expect(h.visible.size).toBe(1);
+  });
+
+  it('hands remaining tasks to the healthy worker when the other one loses its directory helper', async () => {
+    const done = deferred(); h.settled = done.resolve;
+    let workers = 0;
+    h.runWorker.mockImplementation(run => workers++ === 0
+      ? run(async () => null, () => false)
+      : run(async () => true, () => true));
+    const job = await startImport(['a', 'b', 'c', 'd'].map(id => source(id, true, false, path.resolve('missing-project', id))));
+    await done.promise;
+    expect(job.items.map(item => item.issue)).toEqual(['directory-unconfirmed', null, null, null]);
   });
 
   it('still notifies for successful tasks when the rest of the batch is cancelled', async () => {

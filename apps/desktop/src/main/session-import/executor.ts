@@ -15,6 +15,7 @@ import { PLUGIN_ENGINE_AGENT_KIND, PLUGIN_ENGINE_DEFAULT_MODEL, type NewTaskPlug
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { withImportDirectoryCheck } from './checkImportDirectory.js';
 import { buildImportHandoffMarker } from './handoff.js';
+import { importStartBudget } from './probeStartBudget.js';
 import { invalidateImportScan, resolveSourceSessions } from './scan.js';
 import { adapterFor } from './sources/index.js';
 import type {
@@ -584,7 +585,9 @@ async function runJob(job: Job): Promise<void> {
     return true;
   });
   const directories = new Map<string, Promise<boolean | null>>();
-  const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, () => withImportDirectoryCheck(signal, async check => {
+  const startBudget = importStartBudget();
+  let activeWorkers = Math.min(CONCURRENCY, queue.length);
+  const workers = Array.from({ length: activeWorkers }, () => withImportDirectoryCheck(signal, startBudget, async (check, available) => {
     const checkDirectory = (cwd: string) => {
       const known = directories.get(cwd);
       if (known) return known;
@@ -595,6 +598,10 @@ async function runJob(job: Job): Promise<void> {
     for (let key = queue.shift(); key; key = queue.shift()) {
       if (signal.aborted || !importAdmitted(job)) return;
       await importOne(job, key, sources.get(key)!, checkDirectory);
+      if (activeWorkers > 1 && !available()) {
+        activeWorkers -= 1;
+        return;
+      }
     }
   }));
   const settled = await Promise.allSettled(workers);
