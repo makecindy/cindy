@@ -4,8 +4,8 @@ import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline';
 import type Database from 'better-sqlite3';
+import { splitJsonlLines } from '@cindy/maker-core/jsonl-lines';
 import { brandUserDataDirName } from '@cindy/maker-shared/brand-identity';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 
@@ -298,23 +298,23 @@ async function analyzeSkillUsageTranscriptFromFile(
     rawFilePath: source.rawFilePath,
   });
   const stream = createReadStream(source.rawFilePath, { encoding: 'utf-8' });
-  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
   const abort = signal
     ? addAbortListener(signal, () => {
-        lines.close();
         stream.destroy();
       })
     : undefined;
   try {
-    for await (const line of lines) {
+    for await (const { line } of splitJsonlLines(stream)) {
       signal?.throwIfAborted();
       analyzer.pushLine(line);
     }
     signal?.throwIfAborted();
     return analyzer.finish();
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error;
   } finally {
     abort?.[Symbol.dispose]();
-    lines.close();
     stream.destroy();
   }
 }

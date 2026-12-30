@@ -4,7 +4,7 @@ import systemShare from '@hms.collaboration.systemShare';
 import pushService from '@hms.core.push.pushService';
 import notification from '@ohos.notificationManager';
 import { connectGuestNetwork } from './agentNetGuest';
-import { notificationTarget } from './media';
+import { notificationTarget, taskLink } from './media';
 import { receiveWant } from './sso';
 import { cleanStaging, cleanExpiredShares, pickFile, uploadFile, uploadPublicAvatarFile, stageFilePreview, readPreviewBytes, downloadFilePreview } from './nativeMedia';
 import { callAudio, callPermission } from './callAudio';
@@ -54,6 +54,8 @@ export function launch(want, owner) {
     deliver({ agentNetInvitation: want.uri });
     return;
   }
+  const link = taskLink(want.uri);
+  if (link) { deliver({ taskLink: link }); return; }
   const target = notificationTarget(want.parameters);
   if (target) { deliver({ target }); return; }
   if (want.action === 'ohos.want.action.viewData') {

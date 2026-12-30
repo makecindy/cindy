@@ -5794,6 +5794,35 @@ describe('Bots list conversation projection', () => {
     expect(reads).toEqual(pages);
   });
 
+  it.each([0, 100])('previews the last write in the same millisecond behind %i empty messages', async (empty) => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'z-old', role: 'user', content: 'Question', createdAt: 2000 });
+    insertMessage(sessionId, { id: 'a-new', role: 'assistant', content: 'Answer', createdAt: 2000,
+      agentMeta: { turnCompleted: true } });
+    for (let i = 0; i < empty; i++) {
+      insertMessage(sessionId, { id: `zz-empty-${i}`, role: 'assistant', content: '', createdAt: 2000 });
+    }
+    const expected = { lastMessagePreview: 'Answer', lastMessageRole: 'assistant', lastMessageAt: 2000 };
+    for (let read = 0; read < 2; read++) {
+      const [bot] = await invoke('local-db:bots:list', { lastReadAtByBotId: { 'bot-1': 1000 } });
+      expect(bot).toMatchObject({ ...expected, unreadCount: 1 });
+      expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject(expected);
+      expect(await getBotRemoteResourceSource('bot-1')).toMatchObject({ ...expected, lastReplyAt: 2000 });
+    }
+  });
+
+  it('refreshes the preview when a user writes in the same millisecond as the previous reply', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'z-reply', role: 'assistant', content: 'Old reply', createdAt: 2000 });
+    expect(await invoke('local-db:bots:list', undefined)).toMatchObject([{ lastMessagePreview: 'Old reply' }]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    insertMessage(sessionId, { id: 'a-user', role: 'user', content: 'New input', createdAt: 2000 });
+    const expected = { lastMessagePreview: 'New input', lastMessageRole: 'user', lastMessageAt: 2000 };
+    expect(await invoke('local-db:bots:list', undefined)).toMatchObject([expected]);
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject(expected);
+    expect(await getBotRemoteResourceSource('bot-1')).toMatchObject({ ...expected, lastReplyAt: 2000 });
+  });
+
   it('finds a tied reply when a newer input arrives between preview pages', async () => {
     const sessionId = await canonicalFor('bot-1');
     insertMessage(sessionId, { id: 'answer', role: 'assistant', content: 'Answer', createdAt: 1000 });
@@ -5810,6 +5839,39 @@ describe('Bots list conversation projection', () => {
     expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({ lastMessagePreview: 'Answer', lastMessageAt: 1000 });
     expect(reads).toBe(2);
     expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({ lastMessagePreview: 'Next', lastMessageAt: 2000 });
+  });
+
+  it('finds the only visible reply when the newest hidden row is rewound mid-scan', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    for (let i = 0; i < 101; i++) {
+      insertMessage(sessionId, {
+        id: `scan-preview-${i}`, role: 'assistant', createdAt: 2000 + i,
+        content: i === 0 ? 'Scan visible reply' : `<!-- scan preview hidden ${i} -->`,
+      });
+    }
+    const render = previews.markdownPreviewText;
+    let formatted = 0;
+    let rewound = false;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementation((text, options) => {
+      if (++formatted === 10) {
+        setImmediate(() => {
+          h.sqlite!.prepare('UPDATE messages SET rewind_at = 3000 WHERE id = ?').run('scan-preview-100');
+          rewound = true;
+        });
+      }
+      return render(text, options);
+    });
+    try {
+      expect(await invoke('local-db:bots:list', undefined)).toMatchObject([
+        { lastMessagePreview: 'Scan visible reply', lastMessageAt: 2000 },
+      ]);
+      expect(rewound).toBe(true);
+      expect(await invoke('local-db:bots:list', undefined)).toMatchObject([
+        { lastMessagePreview: 'Scan visible reply', lastMessageAt: 2000 },
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('keeps public commentary out of local and remote preview reads while generating', async () => {
@@ -6446,7 +6508,7 @@ describe('Bots list unread projection', () => {
       return role;
     });
     h.sqlite!.exec(`CREATE TEMP VIEW messages AS SELECT
-      id, client_id, session_id, count_message_role(role) AS role, content,
+      rowid, id, client_id, session_id, count_message_role(role) AS role, content,
       tool_use_id, agent_meta, agent_kind, created_at, rewind_at FROM main.messages`);
     h.db = drizzle(h.sqlite!, { logger: { logQuery() { roleReads = 0; } } });
     const preview = history === 'later turns' ? 'Reply 98' : 'Done';
@@ -6623,6 +6685,64 @@ describe('Bots list unread projection', () => {
       }
       expect(atCallback).toBeGreaterThan(0);
       expect(atCallback).toBeLessThan(formatted);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not recount older replies when an empty assistant message arrives mid-scan', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    for (let i = 0; i < 100; i++) {
+      insertMessage(sessionId, {
+        id: `unread-insert-${i}`, role: 'assistant', createdAt: 2000 + i,
+        content: i === 19 || i === 28 ? `<!-- unread insert hidden ${i} -->` : `Unread insert reply ${i}`,
+      });
+    }
+    const render = previews.markdownPreviewText;
+    let formatted = 0;
+    let inserted = false;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementation((text, options) => {
+      if (++formatted === 10) {
+        setImmediate(() => {
+          insertMessage(sessionId, { id: 'unread-insert-late', role: 'assistant', content: '', createdAt: 3000 });
+          inserted = true;
+        });
+      }
+      return render(text, options);
+    });
+    try {
+      expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(98);
+      expect(inserted).toBe(true);
+      expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(98);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not skip the oldest reply when the newest hidden row is rewound mid-scan', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    for (let i = 0; i < 101; i++) {
+      insertMessage(sessionId, {
+        id: `unread-rewind-${i}`, role: 'assistant', createdAt: 2000 + i,
+        content: i === 100 || i === 19 || i === 28 ? `<!-- unread rewind hidden ${i} -->` : `Unread rewind reply ${i}`,
+      });
+    }
+    const render = previews.markdownPreviewText;
+    let formatted = 0;
+    let rewound = false;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementation((text, options) => {
+      if (++formatted === 10) {
+        setImmediate(() => {
+          h.sqlite!.prepare('UPDATE messages SET rewind_at = 3000 WHERE id = ?').run('unread-rewind-100');
+          rewound = true;
+        });
+      }
+      return render(text, options);
+    });
+    try {
+      expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(98);
+      expect(rewound).toBe(true);
+      expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(98);
     } finally {
       spy.mockRestore();
     }
