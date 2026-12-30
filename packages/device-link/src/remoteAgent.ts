@@ -304,7 +304,6 @@ export interface RemoteAgentCaps {
   uploadChunkBytes: number;
   maxPayloadBytes: number;
   virtualWorkspace?: boolean;
-  entryRootAliases?: true;
   guestRelay?: boolean;
   relayModelAccess?: boolean;
   reshareConsent?: boolean;
@@ -961,7 +960,6 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     uploadChunkBytes: count(v.uploadChunkBytes, REMOTE_AGENT_UPLOAD_CHUNK_BYTES),
     maxPayloadBytes: count(v.maxPayloadBytes, Number.MAX_SAFE_INTEGER),
     ...(v.virtualWorkspace === true ? { virtualWorkspace: true } : {}),
-    ...(v.entryRootAliases === true ? { entryRootAliases: true as const } : {}),
     ...(v.localApplication === true ? { localApplication: true } : {}),
     ...(v.nativeFork === true ? { nativeFork: true } : {}),
     ...(v.nativeHistoryTransfer === true ? { nativeHistoryTransfer: true } : {}),

@@ -2210,6 +2210,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       pathAliases.push({ from: payload.workspace.homeDir, to: homeRoot });
       if (payload.workspace.homeDirRealPath) {
         pathAliases.push({ from: payload.workspace.homeDir, to: path.join(mirrorRoot, 'additional', 'home-entry'), exact: true });
+        pathAliases.push({ from: payload.workspace.homeDirRealPath, to: path.join(mirrorRoot, 'additional', 'home-real'), exact: true });
         pathAliases.push({ from: payload.workspace.homeDirRealPath, to: homeRoot });
       }
     }
@@ -5735,7 +5736,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           uploadChunkBytes: REMOTE_AGENT_UPLOAD_CHUNK_BYTES,
           maxPayloadBytes: REMOTE_AGENT_MAX_PAYLOAD_BYTES,
           virtualWorkspace: true,
-          entryRootAliases: true,
           ...(!guest && deps.providerAccess && deps.bindOwnerProviderRoute && deps.runtimeSelectionDeviceId?.()
             ? { runtimeSelectionReceipt: true as const } : {}),
           localApplication: true,

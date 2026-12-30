@@ -495,6 +495,37 @@ describe('shadowAliases', () => {
     }
   });
 
+  it.each(['home', 'tmp'] as const)('preserves historical %s roots when reopening a native task', async name => {
+    const physical = path.join(root, 'physical');
+    const entry = path.join(root, 'link');
+    const project = path.join(root, 'outside');
+    fs.mkdirSync(physical, { recursive: true });
+    fs.mkdirSync(project, { recursive: true });
+    linkDir(physical, entry);
+    const dedicated = vi.spyOn(os, name === 'home' ? 'homedir' : 'tmpdir').mockReturnValue(entry);
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const previous = '/runs/workspaces/0123456789abcdef/parent/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    try {
+      const legacy = new ExecutorWorkspace({ workingDir: project });
+      legacy.setAliases([{ from: path.posix.join(mirrorRoot, name), to: entry }]);
+      legacy.setVirtualRoot(mirrorRoot);
+      const saved = legacy.mapTextForAgent(entry, 'path');
+      expect(saved).toBe(path.posix.join(mirrorRoot, name));
+
+      const resumed = new ExecutorWorkspace({ workingDir: project });
+      resumed.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true, previousMirrorRoots: [previous] }, project, []));
+      resumed.setVirtualRoot(mirrorRoot, [previous]);
+      for (const historical of [saved, path.posix.join(previous, name)]) {
+        expect(mapExecServerParams({ path: posixAgentPathToFileURL(historical) }, resumed, 'fs/remove'))
+          .toEqual({ path: pathToFileURL(entry).href });
+      }
+      expect(resumed.resolve(resumed.toAgentPath(physical))).toBe(physical);
+    } finally {
+      dedicated.mockRestore();
+    }
+  });
+
   it('round-trips a final home symlink entry separately from its target through outbound projection', async () => {
     const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
     const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
@@ -514,7 +545,8 @@ describe('shadowAliases', () => {
       expect(workspace.toAgentPath(homeLink)).toBe(homeEntry);
       expect(workspace.mapTextForAgent(`Remove ${homeLink}`)).toBe(`Remove ${homeEntry}`);
       expect(workspace.toAgentPath(path.join(homeLink, 'project'))).toBe(path.posix.join(shortHome, 'project'));
-      expect(workspace.toAgentPath(home)).toBe(shortHome);
+      const physicalHome = path.posix.join(mirrorRoot, 'additional', 'home-real');
+      expect(workspace.toAgentPath(home)).toBe(physicalHome);
       expect(workspace.resolve(homeEntry)).toBe(homeLink);
       expect(mapExecServerParams({ path: posixAgentPathToFileURL(homeEntry) }, workspace, 'fs/remove'))
         .toEqual({ path: pathToFileURL(homeLink).href });
@@ -523,7 +555,7 @@ describe('shadowAliases', () => {
       expect(workspace.resolve(path.posix.join(homeEntry, 'probe.log'))).toBe(path.join(homeLink, 'probe.log'));
       const projection = await workspace.prepareAgentProjection();
       expect(projection.toAgentPath(homeLink)).toBe(homeEntry);
-      expect(projection.toAgentPath(home)).toBe(shortHome);
+      expect(projection.toAgentPath(home)).toBe(physicalHome);
       expect(projection.mapTextForAgent(`Remove ${homeLink}`)).toBe(`Remove ${homeEntry}`);
       expect(mapExecServerParams({ path: posixAgentPathToFileURL(projection.toAgentPath(home)) }, workspace, 'fs/remove'))
         .toEqual({ path: pathToFileURL(home).href });
@@ -557,7 +589,8 @@ describe('shadowAliases', () => {
           expect(mapExecServerParams({ path: posixAgentPathToFileURL(projected) }, workspace, 'fs/remove'))
             .toEqual({ path: pathToFileURL(entry).href });
         }
-        expect(workspace.toAgentPath(physical)).toBe(path.posix.join(mirrorRoot, name));
+        expect(workspace.toAgentPath(physical)).toBe(target === physical
+          ? path.posix.join(mirrorRoot, name) : path.posix.join(mirrorRoot, 'additional', `${name}-real`));
         expect(workspace.toAgentPath(path.join(ancestor, 'shared'))).toBe(path.posix.join(mirrorRoot, name, 'shared'));
       }
     } finally {
@@ -1270,9 +1303,8 @@ describe('shadow on the other computer', () => {
       }, {
         invoke: async (args) => {
           const request = JSON.parse(JSON.stringify(args[0]));
-          const response = JSON.parse(JSON.stringify(await host.handle('controller-1', request) ?? null));
-          if (request.op === 'caps' && !supportsEntries) delete response.entryRootAliases;
-          return response;
+          if (request.op === 'open' && !supportsEntries) delete request.payload.json.workspace.homeDirRealPath;
+          return JSON.parse(JSON.stringify(await host.handle('controller-1', request) ?? null));
         },
         rgPath: RG,
         prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
@@ -1290,17 +1322,17 @@ describe('shadow on the other computer', () => {
       expect(input.personalInstructions).toBe([
         `Remove ${homeEntry}.`,
         `Read ${path.join(input.mirrorRoot, 'home', 'project', 'AGENTS.md')}.`,
-        `Physical home ${supportsEntries ? shortHome : path.join(path.dirname(input.shadowDir), 'real-home')}.`,
+        `Physical home ${supportsEntries ? path.join(input.mirrorRoot, 'additional', 'home-real') : path.join(path.dirname(input.shadowDir), 'real-home')}.`,
         `Project instructions ${path.join(input.shadowDir, 'AGENTS.md')}.`,
       ].join('\n'));
 
       const workspace = new ExecutorWorkspace({ workingDir: project });
       workspace.setAliases(shadowAliases({
         shadowDir: input.shadowDir, mirrorRoot: input.mirrorRoot, virtualWorkspace: true,
-      }, project, [], undefined, supportsEntries));
+      }, project, []));
       workspace.setVirtualRoot(input.mirrorRoot);
       expect(mapExecServerParams({ path: pathToFileURL(shortHome).href }, workspace, 'fs/remove'))
-        .toEqual({ path: pathToFileURL(supportsEntries ? home : homeLink).href });
+        .toEqual({ path: pathToFileURL(homeLink).href });
       expect(mapExecServerParams({ path: pathToFileURL(homeEntry).href }, workspace, 'fs/remove'))
         .toEqual({ path: pathToFileURL(homeLink).href });
     } finally {

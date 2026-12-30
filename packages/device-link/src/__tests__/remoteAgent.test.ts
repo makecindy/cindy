@@ -21,12 +21,6 @@ import {
 const runId = '0f9c4a2e-6d1b-4c3a-9e8f-1a2b3c4d5e6f';
 const otherId = '1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d';
 
-it.each([true, false, undefined, 'true'])('requires explicit entry-root alias support (%s)', value => {
-  const caps = { version: 1, maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
-  expect(parseRemoteAgentCaps({ ...caps, entryRootAliases: value }).entryRootAliases)
-    .toBe(value === true ? true : undefined);
-});
-
 it.each([true, false, undefined, 'false'])('parses the optional live capacity hint (%s)', value => {
   const caps = { version: 1, maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
   expect(parseRemoteAgentCaps({ ...caps, runCapacityAvailable: value }).runCapacityAvailable)

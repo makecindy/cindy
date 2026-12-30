@@ -296,7 +296,6 @@ export function shadowAliases(
   workingDir: string,
   personalRoots: ReadonlyArray<{ relative: string; local: string; managed?: true }>,
   directories?: { extraDirs: readonly string[]; writableDirs: readonly string[] },
-  supportsEntryRootAliases = true,
 ): ExecutorPathAlias[] {
   if (!started.shadowDir) return [];
   const twin = started.virtualWorkspace && started.mirrorRoot ? twinWorkspaceDir(started.shadowDir, started.mirrorRoot) : null;
@@ -322,10 +321,6 @@ export function shadowAliases(
     const native = /^[A-Za-z]:|^\\\\/.test(started.mirrorRoot) ? path.win32 : path.posix;
     for (const [name, target] of [['home', os.homedir()], ['tmp', os.tmpdir()]] as const) {
       const shortRoot = native.join(started.mirrorRoot, name);
-      if (!supportsEntryRootAliases) {
-        aliases.push({ from: shortRoot, to: target });
-        continue;
-      }
       const targetKeys = sameLocalPlatform ? localAliasKeys(target, realPath) : new Set<string>();
       let workspaceAncestor: string | undefined;
       if (targetKeys.size > 0) {
@@ -344,13 +339,16 @@ export function shadowAliases(
       const canonicalKey = normalizedAliasKey(canonicalTarget, realPath);
       const targetKey = normalizedAliasKey(target, realPath);
       const workspaceAncestorKey = workspaceAncestor ? normalizedAliasKey(workspaceAncestor, realPath) : undefined;
-      if (workspaceAncestor && workspaceAncestorKey !== canonicalKey) {
-        aliases.push({ from: shortRoot, to: canonicalTarget, exact: true });
-        aliases.push({ from: shortRoot, to: workspaceAncestor });
-      }
-      aliases.push({ from: shortRoot, to: canonicalTarget });
       const entries = new Map([[targetKey, target]]);
       if (workspaceAncestor && workspaceAncestorKey) entries.set(workspaceAncestorKey, workspaceAncestor);
+      if (targetKey !== canonicalKey || (workspaceAncestor && workspaceAncestorKey !== canonicalKey)) {
+        aliases.push({ from: shortRoot, to: target, exact: true, inbound: true });
+      }
+      if (workspaceAncestor && workspaceAncestorKey !== canonicalKey) aliases.push({ from: shortRoot, to: workspaceAncestor });
+      aliases.push({ from: shortRoot, to: canonicalTarget });
+      if (targetKey !== canonicalKey) {
+        aliases.push({ from: native.join(started.mirrorRoot, 'additional', `${name}-real`), to: canonicalTarget, exact: true });
+      }
       entries.delete(canonicalKey);
       for (const [key, entry] of entries) {
         if (key !== workspaceAncestorKey) aliases.push({ from: shortRoot, to: entry });
@@ -980,7 +978,6 @@ async function prepareAndStartRemoteAgentSession(
     reconnect: boolean,
     onOpened: (started: RemoteStartedInfo, runId: string) => void,
     reporting: { supported: boolean; policyReady: boolean },
-    supportsEntryRootAliases: boolean,
     runId: string,
   ): Promise<RemoteAgentRunClient> {
     let projectionReady = false;
@@ -1094,7 +1091,7 @@ async function prepareAndStartRemoteAgentSession(
       reportingTimer.unref();
     };
     const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
-      const aliases = shadowAliases(projection, workspace.workingDir, personalRoots, openedDirs, supportsEntryRootAliases);
+      const aliases = shadowAliases(projection, workspace.workingDir, personalRoots, openedDirs);
       const twin = projection.mirrorRoot ? twinWorkspaceDir(projection.shadowDir, projection.mirrorRoot) : null;
       const managed = new Set([projection.shadowDir, ...(twin ? [twin] : [])]
         .flatMap((workspace) => [...managedAliasSources(workspace, personalRoots)]));
@@ -1597,7 +1594,7 @@ async function prepareAndStartRemoteAgentSession(
         shell: shellName(),
         osVersion: `${os.type()} ${os.release()}`,
         homeDir,
-        ...(caps.entryRootAliases === true && normalizedAliasKey(homeDir, homePath) !== normalizedAliasKey(homeDirRealPath, homePath)
+        ...(normalizedAliasKey(homeDir, homePath) !== normalizedAliasKey(homeDirRealPath, homePath)
           ? { homeDirRealPath } : {}),
         isGitRepo: gitRepo,
       },
@@ -1694,7 +1691,7 @@ async function prepareAndStartRemoteAgentSession(
         try {
           openDispatched = true;
           const client = await timing.measure('remote-open', () =>
-            openRun(payload, reconnect, onOpened, reporting, caps.entryRootAliases === true, runId),
+            openRun(payload, reconnect, onOpened, reporting, runId),
           );
           status = 'ok';
           return client;
