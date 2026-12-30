@@ -5,6 +5,7 @@ const state = vi.hoisted(() => ({
   claudeOAuth: false, codexOAuth: false, gateway: true,
   limits: new Map<string, number>(),
   poolProviders: new Set<string>(),
+  connectedPools: new Set<string>(),
 }));
 vi.mock('../auth-adapters.js', () => ({
   readClaudeApiKey: () => state.gateway ? 'fixture-key' : null,
@@ -21,6 +22,11 @@ vi.mock('../model-context-limit-store.js', () => ({
 vi.mock('../../subscription-accounts/placement.js', () => ({
   isSubscriptionAccountPoolProvider: (providerId: string | null | undefined) =>
     Boolean(providerId && state.poolProviders.has(providerId)),
+}));
+vi.mock('../../subscription-accounts/runtime.js', () => ({
+  hasConnectedSubscriptionPool: (providerId: string) => state.connectedPools.has(providerId),
+  readSubscriptionPoolCodexModels: () => null,
+  readSubscriptionPoolClaudeModels: () => null,
 }));
 
 import {
@@ -49,6 +55,7 @@ beforeEach(() => {
   state.gateway = true;
   state.limits.clear();
   state.poolProviders.clear();
+  state.connectedPools.clear();
 });
 
 describe('implicit context settings use the startup source in history protection', () => {
@@ -143,6 +150,14 @@ describe('implicit context settings use the startup source in history protection
     }
     state.limits.set('codex:xd:codex/shared-model', 100_000);
     expect(resolveConfiguredContextWindow(catalog, 'codex', null, 'codex/shared-model')).toBe(100_000);
+  });
+
+  it('recognizes connected subscription pools when resolving implicit OpenAI and Anthropic defaults', () => {
+    state.gateway = false;
+    state.connectedPools.add('openai');
+    state.connectedPools.add('anthropic');
+    expect(resolveDesktopModelContextProviderId(dualCatalog('codex'), 'codex', null, 'shared-model')).toBe('openai');
+    expect(resolveDesktopModelContextProviderId(dualCatalog('claude-code'), 'claude-code', null, 'shared-model')).toBe('anthropic');
   });
 });
 

@@ -1,7 +1,7 @@
-import { getActiveCatalog } from './active-catalog.js';
+import { getDesktopProviderModelAccessCatalog } from './subscriptionPoolCatalog.desktop.js';
 import { readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import { createModelContextProviderResolver } from './modelContextProvider.js';
-import { isCodexGatewayWireModel, type AgentKind, type Catalog, type Effort } from '@cindy/model-providers';
+import { type AgentKind, type Catalog, type Effort } from '@cindy/model-providers';
 
 import { desktopMakerLogger } from './logger-adapter.js';
 import { readSessionContextWindowBudget } from './session-context-budget-store.js';
@@ -13,17 +13,15 @@ import {
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { desktopCodexAuthAdapter, readClaudeApiKey } from './auth-adapters.js';
 import { hasClaudeNativeLogin } from './claude-native-auth.js';
-import { gatewayDefaultRouteDecision } from './provider-route.js';
-import { resolveModelContextProviderId, resolveVerifiedContextWindow } from './catalog-to-descriptors.js';
-import { readModelContextLimit } from './model-context-limit-store.js';
 import { resolveRouteModelEfforts } from './routeModelEfforts.js';
-import { resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow.js';
 import type { SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
 import { isSubscriptionAccountPoolProvider } from '../subscription-accounts/placement.js';
+import { hasConnectedSubscriptionPool } from '../subscription-accounts/runtime.js';
 
 export const resolveDesktopModelContextProviderId = createModelContextProviderResolver({
-  readGatewayKey: readClaudeApiKey, hasClaudeNativeLogin,
-  hasCodexOAuthLogin: () => desktopCodexAuthAdapter.hasCodexOAuthLoginReadOnly(),
+  readGatewayKey: readClaudeApiKey,
+  hasClaudeNativeLogin: () => hasClaudeNativeLogin() || hasConnectedSubscriptionPool('anthropic', { includeBoundAccounts: true }),
+  hasCodexOAuthLogin: () => desktopCodexAuthAdapter.hasCodexOAuthLoginReadOnly() || hasConnectedSubscriptionPool('openai', { includeBoundAccounts: true }),
 });
 
 const desktopContextBudget = createSessionContextBudget({
@@ -75,7 +73,7 @@ export async function resolveDesktopHandoffWindow(
   if (!model || remoteHostId || agentKind === 'acp') return null;
   if (!agentDeviceId) {
     return desktopContextBudget.resolveConfiguredContextWindow(
-      getActiveCatalog(), agentKind, providerId, model, workingBudget ?? readSessionContextWindowBudget(sessionId), 'required',
+      getDesktopProviderModelAccessCatalog(), agentKind, providerId, model, workingBudget ?? readSessionContextWindowBudget(sessionId), 'required',
     );
   }
   try {

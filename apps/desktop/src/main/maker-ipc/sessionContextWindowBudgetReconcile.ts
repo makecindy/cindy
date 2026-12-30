@@ -3,7 +3,7 @@ import type { Maker } from '@cindy/maker-core';
 import { dbToMakerAgentKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
-import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { getDesktopProviderModelAccessCatalog } from '../maker-host/subscriptionPoolCatalog.desktop.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { contextWindowBudgetSettledElsewhere, type createSessionContextBudget } from '../maker-host/sessionContextBudgetCore.js';
 import type { Logger } from '../logger.js';
@@ -66,7 +66,7 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
     if (!row?.model || isPluginEngineKind(row.agentKind)) return;
     const agent = dbToMakerAgentKind(row.agentKind);
     const providerId = getSessionProvider(sessionId) ?? row.providerId;
-    const catalog = getActiveCatalog();
+    const catalog = getDesktopProviderModelAccessCatalog();
     if (!contextWindowBudgetChangesEffectiveWindow({
       catalog, agent, providerId, modelId: row.model,
       previous, next: latestBudget,
