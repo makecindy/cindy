@@ -1404,7 +1404,7 @@ export function OrcaPeerBoardView({
               className={cn(
                 'rounded-lg px-2.5 py-1 text-12 font-medium transition-colors',
                 viewMode === 'map'
-                  ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-sm'
+                  ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
               )}
             >
@@ -1418,7 +1418,7 @@ export function OrcaPeerBoardView({
               className={cn(
                 'rounded-lg px-2.5 py-1 text-12 font-medium transition-colors',
                 viewMode === 'center'
-                  ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-sm'
+                  ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
               )}
             >
@@ -1447,7 +1447,7 @@ export function OrcaPeerBoardView({
                 className={cn(
                   'rounded-lg px-2 py-1 text-12 font-medium transition-colors',
                   channelKind === kind
-                    ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-sm'
+                    ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)]'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
                 )}
               >

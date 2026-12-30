@@ -235,6 +235,7 @@ interface MockBoardApi {
   getBoardLiveQueue: ReturnType<typeof vi.fn<(req: LiveQueueReq) => Promise<OrcaBoardLiveQueueResponse | OrcaBoardErrorResponse>>>;
   getMessageDetail: ReturnType<typeof vi.fn<(req: DetailReq) => Promise<OrcaBoardMessageDetailResponse | OrcaBoardErrorResponse>>>;
   listPendingReviews: ReturnType<typeof vi.fn<(req: ReviewsReq) => Promise<OrcaBoardPendingReviewsResponse | OrcaBoardErrorResponse>>>;
+  onBoardChanged: ReturnType<typeof vi.fn<(cb: (event: OrcaBoardChangeEvent, ownerStamp?: OwnerStamp) => void) => () => void>>;
   emitBoardChanged: (event: OrcaBoardChangeEvent, ownerStamp?: OwnerStamp) => void;
 }
 
@@ -299,6 +300,12 @@ function installMockBoardApi(initialSettings?: Partial<OrcaPeerCollabSettingsVie
       ok: true as const,
       reviews: [] as OrcaBoardPendingReviewItem[],
     })),
+    onBoardChanged: vi.fn((cb: (event: OrcaBoardChangeEvent, ownerStamp?: OwnerStamp) => void) => {
+      listeners.add(cb);
+      return () => {
+        listeners.delete(cb);
+      };
+    }),
     emitBoardChanged: (event, ownerStamp) => {
       for (const listener of listeners) {
         listener(event, ownerStamp);
@@ -319,12 +326,7 @@ function installMockBoardApi(initialSettings?: Partial<OrcaPeerCollabSettingsVie
         getBoardLiveQueue: api.getBoardLiveQueue,
         getMessageDetail: api.getMessageDetail,
         listPendingReviews: api.listPendingReviews,
-        onBoardChanged: (cb: (event: OrcaBoardChangeEvent, ownerStamp?: OwnerStamp) => void) => {
-          listeners.add(cb);
-          return () => {
-            listeners.delete(cb);
-          };
-        },
+        onBoardChanged: api.onBoardChanged,
       },
     },
   });
@@ -372,7 +374,40 @@ describe('OrcaPeerBoardView and WorkerTeamView integration', () => {
     vi.clearAllMocks();
   });
 
-  it('keeps WorkerTeamView 100% default-OFF with zero board reads when disabled, and clears immediately on hot-disable', async () => {
+  it('keeps WorkerTeamView 100% default-OFF with zero board reads or listeners when env flag is off, and clears immediately on hot-disable', async () => {
+    const envOffApi = installMockBoardApi({ envMode: 'unset', effectiveEnabled: false, enabled: false });
+    const envOffView = render(
+      <WorkerTeamView
+        open
+        onClose={vi.fn()}
+        lead={{ name: 'Lead', computer: { name: 'Mac', platform: 'darwin', isCurrent: true } }}
+        draft={emptyDraft}
+        existingMembers={existingMembers}
+        existingTeamId="team-1"
+        existingLeadSessionId="lead-1"
+        onDraftChange={vi.fn()}
+        devices={[]}
+        roles={[]}
+        companions={[]}
+        limits={{ activeCount: 2, softLimit: 5, hardLimit: 8 }}
+        restoreMember={() => createWorkerDraft(false)}
+        changeRole={(v) => v}
+        validateMember={() => true}
+        modelLabel={() => 'GPT-5'}
+        Editor={() => null}
+        onSubmit={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(envOffApi.getSettings).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('worker-team-peer-board-button')).toBeNull();
+    expect(envOffApi.getBoardSnapshot).not.toHaveBeenCalled();
+    expect(envOffApi.onBoardChanged).not.toHaveBeenCalled();
+    envOffView.unmount();
+
     const api = installMockBoardApi({ effectiveEnabled: false, enabled: false });
 
     const { rerender } = render(
@@ -398,7 +433,8 @@ describe('OrcaPeerBoardView and WorkerTeamView integration', () => {
       />,
     );
 
-    await waitFor(() => expect(api.getSettings).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.onBoardChanged).toHaveBeenCalledTimes(1));
+    expect(api.getSettings).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId('worker-team-peer-board-button')).toBeNull();
     expect(api.getBoardSnapshot).not.toHaveBeenCalled();
     expect(api.setSettings).not.toHaveBeenCalled();

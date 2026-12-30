@@ -7,9 +7,7 @@
 .peer-board-canvas {
   position: relative;
   overflow: hidden;
-  background:
-    radial-gradient(circle, color-mix(in srgb, var(--border-default) 78%, transparent) 1px, transparent 1.1px) 8px 8px / 20px 20px,
-    var(--surface);
+  background: var(--surface);
 }
 
 .peer-board-routes {

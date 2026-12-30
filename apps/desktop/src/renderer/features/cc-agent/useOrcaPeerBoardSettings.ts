@@ -63,8 +63,10 @@ export function useOrcaPeerBoardSettings(active = true): OrcaPeerBoardSettingsSt
     void refresh();
   }, [active, ownerVersion, refresh]);
 
+  const envEnabled = settings?.envMode === 'on';
+
   useEffect(() => {
-    if (!active) return undefined;
+    if (!active || !envEnabled) return undefined;
     const api = window.electronAPI?.orcaPeerCollab;
     if (!api?.onBoardChanged) return undefined;
     const owner = ownerVersion;
@@ -74,7 +76,7 @@ export function useOrcaPeerBoardSettings(active = true): OrcaPeerBoardSettingsSt
         void refresh();
       }
     });
-  }, [active, ownerVersion, refresh]);
+  }, [active, envEnabled, ownerVersion, refresh]);
 
   useEffect(() => subscribeDataOwnerGeneration(() => {
     refreshSeqRef.current += 1;
