@@ -131,7 +131,7 @@ function buildCopy(t: (key: string) => string): Record<CopyKey, DialogCopy> {
       description: t('logic.confirm.codexBinaryMissingDescription'),
       confirmText: t('logic.confirm.goToSettings'),
       cancelText: t('logic.confirm.cancel'),
-      settingsTab: 'providers',
+      settingsTab: 'about',
     },
     'pi-binary-missing': {
       title: t('logic.confirm.piBinaryMissingTitle'),
@@ -474,9 +474,51 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
       const dialogCopy = pickCopy(copy, vendor, readiness);
       if (!dialogCopy) return { proceed: true };
 
+      let description = dialogCopy.description;
+      let infoOnly = false;
+      if (readiness === 'binary-missing' && (vendor === 'cc' || vendor === 'codex')) {
+        const managedKind = vendor === 'cc' ? 'claude-code' : 'codex';
+        const name = vendor === 'cc' ? 'Claude Code' : 'Codex';
+        if (window.electronAPI?.hostClientMode) {
+          description = t('splash.tips.hostManagedEngines');
+          infoOnly = true;
+        } else {
+          const cliState = window.electronAPI?.engineRoot?.managedCli
+            ? await window.electronAPI.engineRoot.managedCli(managedKind, 'get').catch(() => null)
+            : null;
+          if (cliState?.lockedByEnv) {
+            description = `${name} — ${t('settings.about.harnessEnvDisabledFootnote')}`;
+            infoOnly = true;
+          } else if (cliState?.disabled) {
+            description = `${name} — ${t('settings.about.harnessUninstalledError')}`;
+          } else if (
+            window.electronAPI?.platform === 'win32' &&
+            window.electronAPI?.engineRoot?.source
+          ) {
+            const localSource = await window.electronAPI.engineRoot
+              .source(managedKind, 'get')
+              .catch(() => null);
+            if (localSource?.invalid) {
+              description = t('settings.about.storage.localEngineError');
+            }
+          }
+        }
+      }
+
+      if (infoOnly) {
+        await confirm({
+          title: dialogCopy.title,
+          description,
+          confirmText: t('logic.confirm.gotIt'),
+          showCancel: false,
+          autoFocusConfirm: true,
+        });
+        return { proceed: false };
+      }
+
       const ok = await confirm({
         title: dialogCopy.title,
-        description: dialogCopy.description,
+        description,
         confirmText: dialogCopy.confirmText,
         cancelText: dialogCopy.cancelText,
         autoFocusConfirm: true,
