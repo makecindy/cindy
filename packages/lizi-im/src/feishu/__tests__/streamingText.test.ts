@@ -15,12 +15,16 @@ const mocks = vi.hoisted(() => ({
   claimRoundAnchor: vi.fn(),
   resolveGroupTopicReplyAnchor: vi.fn(),
   resolveMediaUrl: vi.fn((): string | null => null),
+  logWarn: vi.fn(),
 }));
 
-vi.mock('../outbound.js', () => mocks);
+vi.mock('../outbound.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../outbound.js')>()),
+  ...mocks,
+}));
 vi.mock('../moduleScope.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../moduleScope.js')>()),
-  getLog: () => ({ debug: vi.fn(), error: vi.fn(), warn: vi.fn() }),
+  getLog: () => ({ debug: vi.fn(), error: vi.fn(), warn: mocks.logWarn }),
   getHost: () => ({
     media: { resolveMediaUrl: mocks.resolveMediaUrl },
     paths: { feishuMediaDir: '/tmp/feishu-media' },
@@ -671,6 +675,230 @@ describe('feishu streaming text', () => {
     await handle.finalize('answer');
     expect(mocks.patchCardRaw).toHaveBeenCalledExactlyOnceWith('om_opener', expect.anything());
     expect(markdownContent(mocks.patchCardRaw.mock.calls[0][1])).toBe('answer');
+  });
+
+  it('keeps opener card fallback when result-only send fails with 230011 on a claimed opener', async () => {
+    mocks.claimPatchableOpener.mockReturnValueOnce('om_opener');
+    mocks.sendCardRaw.mockReset().mockRejectedValueOnce({ response: { status: 400, data: { code: 230011 } } });
+    const handle = await start('g/oc_chat', 'working', undefined, { resultOnly: true });
+    await handle.finalize('answer');
+    expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
+    expect(mocks.patchCardRaw).toHaveBeenCalledExactlyOnceWith('om_opener', expect.anything());
+    expect(markdownContent(mocks.patchCardRaw.mock.calls[0][1])).toBe('answer');
+    expect(
+      mocks.logWarn.mock.calls.some(([msg]) => String(msg).includes('result-only removed-question fallback')),
+    ).toBe(false);
+  });
+
+  it.each([230011, 230110])(
+    'falls back to the original group once when a result-only group question is removed (%i)',
+    async (code) => {
+      const replyTo = { messageId: 'om_q1', replyInThread: false };
+      mocks.claimRoundAnchor.mockReturnValueOnce(replyTo);
+      mocks.sendCardRaw
+        .mockReset()
+        .mockRejectedValueOnce(
+          Object.assign(new Error('raw_error_detail_for_ou_user'), {
+            response: { status: 400, data: { code, msg: 'raw_platform_detail' } },
+          }),
+        )
+        .mockResolvedValueOnce({ messageId: 'om_group_reply' });
+      const handle = await start('g/oc_chat', undefined, { turn: 'feishu-turn:1' }, { resultOnly: true });
+      await handle.finalize('最终答复');
+      expect(mocks.sendCardRaw).toHaveBeenCalledTimes(2);
+      expect(mocks.sendCardRaw.mock.calls[0]?.[2]).toMatchObject({ replyTo, advanceRound: false });
+      expect(mocks.sendCardRaw.mock.calls[1]?.[2]).toMatchObject({ replyTo: { chatId: 'oc_chat' }, advanceRound: false });
+      expect(cardMarkdown(mocks.sendCardRaw.mock.calls[1]?.[1])).toContain('最终答复');
+      expect(mocks.sendText).not.toHaveBeenCalled();
+      expect(handle.messageId).toBe('om_group_reply');
+      expect(mocks.logWarn).toHaveBeenCalledExactlyOnceWith(
+        `[feishu/streamingText] result-only removed-question fallback stage=putFinalHead code=${code}`,
+      );
+      const logged = String(mocks.logWarn.mock.calls[0]?.[0] ?? '');
+      for (const sensitive of ['raw_error_detail', 'raw_platform_detail', '最终答复', 'oc_chat', 'om_q1', 'ou_user']) {
+        expect(logged).not.toContain(sensitive);
+      }
+    },
+  );
+
+  it('retries only once and sends the failure notice to the original group when the fallback post also fails', async () => {
+    const replyTo = { messageId: 'om_q1', replyInThread: false };
+    mocks.claimRoundAnchor.mockReturnValueOnce(replyTo);
+    mocks.sendCardRaw
+      .mockReset()
+      .mockRejectedValueOnce({ response: { status: 400, data: { code: 230011 } } })
+      .mockRejectedValueOnce(new Error('timeout'));
+    const handle = await start('g/oc_chat', undefined, { turn: 'feishu-turn:1' }, { resultOnly: true });
+    await handle.finalize('最终答复');
+    expect(mocks.sendCardRaw).toHaveBeenCalledTimes(2);
+    expect(mocks.sendCardRaw.mock.calls[1]?.[2]).toMatchObject({ replyTo: { chatId: 'oc_chat' }, advanceRound: false });
+    expect(mocks.sendText).toHaveBeenCalledExactlyOnceWith(
+      'g/oc_chat',
+      messages.streaming.deliveryFailed,
+      expect.objectContaining({ replyTo: { chatId: 'oc_chat' }, advanceRound: false }),
+    );
+  });
+
+  it('delivers parallel attachments and split cards to the original group without duplicates when the question is removed', async () => {
+    const replyTo = { messageId: 'om_q1', replyInThread: false };
+    mocks.claimRoundAnchor.mockReturnValueOnce(replyTo);
+    mocks.sendFile.mockImplementation(async (_userId: string, absPath: string, _name: string | undefined, opts?: { replyTo?: { messageId?: string; chatId?: string } }) => {
+      if (opts?.replyTo?.messageId === 'om_q1') {
+        return { ok: false, reason: 'SEND_REJECTED:230011' };
+      }
+      return { ok: true, messageId: `om_file_${absPath}` };
+    });
+    const handle = await start('g/oc_chat', undefined, { turn: 'feishu-turn:1' }, { resultOnly: true });
+    await handle.finalize(
+      '[a.txt](xdt-file:///tmp/a.txt)\n[b.txt](xdt-file:///tmp/b.txt)\n' + 'answer\n'.repeat(6000),
+    );
+    expect(mocks.sendFile).toHaveBeenCalledTimes(4);
+    const fileCalls = mocks.sendFile.mock.calls.map((call) => ({
+      absPath: call[1] as string,
+      replyTo: (call[3] as { replyTo?: unknown } | undefined)?.replyTo,
+    }));
+    expect(fileCalls.filter((c) => c.absPath === '/tmp/a.txt').map((c) => c.replyTo)).toEqual([
+      replyTo,
+      { chatId: 'oc_chat' },
+    ]);
+    expect(fileCalls.filter((c) => c.absPath === '/tmp/b.txt').map((c) => c.replyTo)).toEqual([
+      replyTo,
+      { chatId: 'oc_chat' },
+    ]);
+    expect(mocks.sendCardRaw.mock.calls.length).toBeGreaterThan(1);
+    for (const call of mocks.sendCardRaw.mock.calls) {
+      expect(call[2]).toMatchObject({ replyTo: { chatId: 'oc_chat' }, advanceRound: false });
+      expect(cardMarkdown(call[1])).not.toContain(messages.streaming.deliveryFailed);
+    }
+    expect(mocks.sendText).not.toHaveBeenCalled();
+    expect(mocks.logWarn).toHaveBeenCalledExactlyOnceWith(
+      '[feishu/streamingText] result-only removed-question fallback stage=sendFile code=230011',
+    );
+  });
+
+  it('falls back to the original group for continuation cards when the question is recalled after the head card succeeds', async () => {
+    const replyTo = { messageId: 'om_q1', replyInThread: false };
+    mocks.claimRoundAnchor.mockReturnValueOnce(replyTo);
+    let callIndex = 0;
+    mocks.sendCardRaw.mockReset().mockImplementation(async (_userId: string, _card: unknown, opts?: { replyTo?: { messageId?: string; chatId?: string } }) => {
+      callIndex += 1;
+      if (callIndex === 1) return { messageId: 'om_head' };
+      if (opts?.replyTo?.messageId === 'om_q1') {
+        throw { response: { status: 400, data: { code: 230011 } } };
+      }
+      return { messageId: `om_part_${callIndex}` };
+    });
+    const handle = await start('g/oc_chat', undefined, { turn: 'feishu-turn:1' }, { resultOnly: true });
+    await handle.finalize(Array.from({ length: 8000 }, (_, i) => `第 ${i} 行续卡正文。`).join('\n'));
+    const replyTargets = mocks.sendCardRaw.mock.calls.map(
+      (call) => (call[2] as { replyTo?: unknown } | undefined)?.replyTo,
+    );
+    expect(replyTargets.length).toBeGreaterThan(3);
+    expect(replyTargets[0]).toEqual(replyTo);
+    expect(replyTargets[1]).toEqual(replyTo);
+    for (const target of replyTargets.slice(2)) {
+      expect(target).toEqual({ chatId: 'oc_chat' });
+    }
+    expect(mocks.sendText).not.toHaveBeenCalled();
+    expect(mocks.logWarn).toHaveBeenCalledExactlyOnceWith(
+      '[feishu/streamingText] result-only removed-question fallback stage=sendFinalPart code=230011',
+    );
+  });
+
+  it('falls back to the original group for sendNotice when the question is deleted after an unrelated head error', async () => {
+    const replyTo = { messageId: 'om_q1', replyInThread: false };
+    mocks.claimRoundAnchor.mockReturnValueOnce(replyTo);
+    mocks.sendCardRaw.mockReset().mockRejectedValueOnce({ response: { status: 400, data: { code: 230050 } } });
+    mocks.sendText
+      .mockReset()
+      .mockRejectedValueOnce({ response: { status: 400, data: { code: 230110 } } })
+      .mockResolvedValueOnce({ messageId: 'om_notice_ok' });
+    const handle = await start('g/oc_chat', undefined, { turn: 'feishu-turn:1' }, { resultOnly: true });
+    await handle.finalize('最终答复');
+    expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
+    expect(mocks.sendText).toHaveBeenCalledTimes(2);
+    expect(mocks.sendText.mock.calls[0]?.[2]).toMatchObject({ replyTo, advanceRound: false });
+    expect(mocks.sendText.mock.calls[1]?.[2]).toMatchObject({ replyTo: { chatId: 'oc_chat' }, advanceRound: false });
+    const fallbackLogs = mocks.logWarn.mock.calls
+      .map(([msg]) => String(msg))
+      .filter((msg) => msg.includes('result-only removed-question fallback'));
+    expect(fallbackLogs).toEqual([
+      '[feishu/streamingText] result-only removed-question fallback stage=sendNotice code=230110',
+    ]);
+  });
+
+  it.each([
+    ['other business code', { response: { status: 400, data: { code: 230050 } } }],
+    ['non-400 status', { response: { status: 503, data: { code: 230011 } } }],
+    ['receipt message_id present', { response: { status: 400, data: { code: 230011, data: { message_id: 'om_uncertain' } } } }],
+    ['ambiguous timeout', new Error('ETIMEDOUT')],
+  ])('does not resend a result-only group answer on %s', async (_label, err) => {
+    const replyTo = { messageId: 'om_q1', replyInThread: false };
+    mocks.claimRoundAnchor.mockReturnValueOnce(replyTo);
+    mocks.sendCardRaw.mockReset().mockRejectedValueOnce(err);
+    const handle = await start('g/oc_chat', undefined, { turn: 'feishu-turn:1' }, { resultOnly: true });
+    await handle.finalize('最终答复');
+    expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
+    expect(mocks.sendCardRaw.mock.calls[0]?.[2]).toMatchObject({ replyTo, advanceRound: false });
+    expect(mocks.sendText).toHaveBeenCalledExactlyOnceWith(
+      'g/oc_chat',
+      messages.streaming.deliveryFailed,
+      expect.objectContaining({ replyTo, advanceRound: false }),
+    );
+    expect(
+      mocks.logWarn.mock.calls.some(([msg]) => String(msg).includes('result-only removed-question fallback')),
+    ).toBe(false);
+  });
+
+  it.each([
+    ['ambiguous failure', { ok: false, reason: 'SEND_FAIL' }],
+    ['other rejection code', { ok: false, reason: 'SEND_REJECTED:230050' }],
+    ['rejected with messageId receipt', { ok: false, reason: 'SEND_REJECTED:230011', messageId: 'om_uncertain' }],
+  ])('does not retry a result-only attachment on %s', async (_label, result) => {
+    const replyTo = { messageId: 'om_q1', replyInThread: false };
+    mocks.claimRoundAnchor.mockReturnValueOnce(replyTo);
+    mocks.sendFile.mockResolvedValueOnce(result);
+    const handle = await start('g/oc_chat', undefined, { turn: 'feishu-turn:1' }, { resultOnly: true });
+    await handle.finalize('[a.txt](xdt-file:///tmp/a.txt)');
+    expect(mocks.sendFile).toHaveBeenCalledTimes(1);
+    expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
+    expect(mocks.sendCardRaw.mock.calls[0]?.[2]).toMatchObject({ replyTo, advanceRound: false });
+    expect(
+      mocks.logWarn.mock.calls.some(([msg]) => String(msg).includes('result-only removed-question fallback')),
+    ).toBe(false);
+  });
+
+  it('does not fall back to the group after an account switch in result-only mode', async () => {
+    const replyTo = { messageId: 'om_q1', replyInThread: false };
+    mocks.claimRoundAnchor.mockReturnValueOnce(replyTo);
+    mocks.sendCardRaw.mockReset().mockImplementationOnce(async () => {
+      mocks.getAccountEpoch.mockReturnValue(2);
+      throw { response: { status: 400, data: { code: 230011 } } };
+    });
+    const handle = await start('g/oc_chat', undefined, { turn: 'feishu-turn:1' }, { resultOnly: true });
+    await handle.finalize('最终答复');
+    expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
+    expect(mocks.sendText).not.toHaveBeenCalled();
+    expect(
+      mocks.logWarn.mock.calls.some(([msg]) => String(msg).includes('result-only removed-question fallback')),
+    ).toBe(false);
+  });
+
+  it('does not retry a result-only attachment after an account switch', async () => {
+    const replyTo = { messageId: 'om_q1', replyInThread: false };
+    mocks.claimRoundAnchor.mockReturnValueOnce(replyTo);
+    mocks.sendFile.mockImplementationOnce(async () => {
+      mocks.getAccountEpoch.mockReturnValue(2);
+      return { ok: false, reason: 'SEND_REJECTED:230011' };
+    });
+    const handle = await start('g/oc_chat', undefined, { turn: 'feishu-turn:1' }, { resultOnly: true });
+    await handle.finalize('[a.txt](xdt-file:///tmp/a.txt)');
+    expect(mocks.sendFile).toHaveBeenCalledTimes(1);
+    expect(mocks.sendCardRaw).not.toHaveBeenCalled();
+    expect(mocks.sendText).not.toHaveBeenCalled();
+    expect(
+      mocks.logWarn.mock.calls.some(([msg]) => String(msg).includes('result-only removed-question fallback')),
+    ).toBe(false);
   });
 
   it('still recalls an empty result-only opener', async () => {

@@ -175,6 +175,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     claude: claudeNative, held: profileHeld, holdGeneration,
     codexHome: () => path.join(options.profileDir, 'codex-home'),
     legacyCodexProvider: id => codexAccounts.codexAccountState(id),
+    codexLogins: codexAccounts,
     outboundFetch: (...args) => hostOutbound.outboundFetch(...args),
     assertWritable: () => { check(); refuseWhenHeld(); },
     remoteInvocationAllowed: id => options.getRemoteProviderInvocationEnabled?.(id) === true,
