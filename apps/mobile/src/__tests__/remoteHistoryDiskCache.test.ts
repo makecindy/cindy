@@ -1153,3 +1153,20 @@ it('separates history preparation from serialization and decoding', async () => 
     work.stop();
   }
 });
+
+it('times the comparison that keeps unchanged history items on refresh', () => {
+  const entry = getRemoteHistoryView('host', 'compare-task', {
+    readHistoryView: vi.fn(), readWorkDetails: vi.fn(), setHistoryExpanded: vi.fn(async () => undefined),
+  });
+  entry.view.applyPrefetchedSnapshot(snapshot('example'));
+  const loaded = entry.view.getSnapshot().items;
+  let now = 0;
+  const work = startStallWork(() => ++now);
+  try {
+    entry.view.applyPrefetchedSnapshot(snapshot('example'));
+    expect(entry.view.getSnapshot().items).toBe(loaded);
+    expect(work.take()?.history_compare).toBe(loaded.length);
+  } finally {
+    work.stop();
+  }
+});
