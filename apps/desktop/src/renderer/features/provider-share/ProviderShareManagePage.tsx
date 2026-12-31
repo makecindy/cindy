@@ -17,6 +17,7 @@ import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDev
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { usePluginEngines, useRemotePluginEngines } from '@/hooks/usePluginEngines';
 import { useProviders } from '@/hooks/useProviders';
+import { startVisibleInterval } from '@/hooks/useWindowVisible';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { isSubscriptionProvider } from '../../../shared/subscriptionAccounts';
 import { toast } from '@/lib/toast';
@@ -206,14 +207,10 @@ export function ProviderShareManagePage({
 
   useEffect(() => {
     if (!deviceId) return;
-    const timer = window.setInterval(() => { if (document.visibilityState !== 'hidden') void load(); }, 5_000);
-    return () => window.clearInterval(timer);
+    return startVisibleInterval(() => { void load(); }, 5_000);
   }, [deviceId, load]);
 
-  useEffect(() => {
-    const timer = window.setInterval(() => { if (document.visibilityState !== 'hidden') void loadHistory(); }, 60_000);
-    return () => window.clearInterval(timer);
-  }, [loadHistory]);
+  useEffect(() => startVisibleInterval(() => { void loadHistory(); }, 60_000), [loadHistory]);
 
   const { members, requests, reshares, unusedLinks, linksSupported } = useMemo(() => {
     const shares = state?.ready ? state.shares.filter((share) => share.providerId === providerId) : [];

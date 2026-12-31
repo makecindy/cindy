@@ -13,6 +13,7 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import { isWindowShown, subscribeWindowShown } from '@/hooks/useWindowVisible';
 import { extractIpcError } from '@/utils/ipcError';
 import type {
   ProviderShareInsights,
@@ -101,7 +102,7 @@ function InsightsView({
         !valid.current ||
         reading ||
         !isDataOwnerGenerationCurrent(owner) ||
-        document.visibilityState === 'hidden'
+        !isWindowShown()
       )
         return;
       reading = true;
@@ -162,9 +163,12 @@ function InsightsView({
     const visibility = () => {
       generation.current++;
       clear(null);
-      if (document.visibilityState !== 'hidden') void load();
+      void load();
     };
     document.addEventListener('visibilitychange', visibility);
+    const offShown = subscribeWindowShown((shown) => {
+      if (shown) void load();
+    });
     const timer = window.setInterval(() => {
       void load();
     }, 15_000);
@@ -174,6 +178,7 @@ function InsightsView({
       off();
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', visibility);
+      offShown();
     };
   }, [available, expanded, identity, owner, share.shareId]);
   const current =

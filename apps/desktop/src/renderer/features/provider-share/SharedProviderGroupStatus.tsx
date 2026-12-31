@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { isWindowShown, subscribeWindowShown } from '@/hooks/useWindowVisible';
 import {
   canProbeModelCatalogTransport,
   invalidateModelCatalogTransportProbe,
@@ -32,7 +33,6 @@ import {
 
 const REFRESH_MS = 15_000;
 const COPY = 'providerShare.received.groupStatus';
-const isVisible = () => document.visibilityState !== 'hidden';
 
 export function SharedProviderGroupStatus({
   deviceId, providerId, initialSize, compact = false,
@@ -70,7 +70,7 @@ export function SharedProviderGroupStatus({
       }
     };
     const requestReload = (transportRecoveryOnly = false) => {
-      if (!current() || !isVisible()) return;
+      if (!current() || !isWindowShown()) return;
       if (pending) {
         if (transportRecoveryOnly) queuedTransportRecovery = true;
         else queuedReload = true;
@@ -79,7 +79,7 @@ export function SharedProviderGroupStatus({
       void reload();
     };
     const reload = async () => {
-      if (!current() || pending || !isVisible()) return;
+      if (!current() || pending || !isWindowShown()) return;
       clearTimeout(timer);
       queuedReload = false;
       queuedTransportRecovery = false;
@@ -132,20 +132,16 @@ export function SharedProviderGroupStatus({
       } finally {
         pending = false;
         if (current()) {
-          if (isVisible() && (queuedReload || (queuedTransportRecovery && needsTransportRecovery))) {
+          if (isWindowShown() && (queuedReload || (queuedTransportRecovery && needsTransportRecovery))) {
             void reload();
           } else {
             setLoading(false);
-            if (!compact && isVisible() && (!primaryTransport || !needsTransportRecovery)) {
+            if (!compact && isWindowShown() && (!primaryTransport || !needsTransportRecovery)) {
               timer = setTimeout(() => void reload(), REFRESH_MS);
             }
           }
         }
       }
-    };
-    const onVisibility = () => {
-      clearTimeout(timer);
-      if (isVisible()) requestReload(false);
     };
     const dl = window.electronAPI?.deviceLink;
     const offStatus = primaryTransport
@@ -203,7 +199,10 @@ export function SharedProviderGroupStatus({
         })
       : undefined;
     void reload();
-    document.addEventListener('visibilitychange', onVisibility);
+    const offShown = subscribeWindowShown((shown) => {
+      clearTimeout(timer);
+      if (shown) requestReload(false);
+    });
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -213,7 +212,7 @@ export function SharedProviderGroupStatus({
       offAccessRevoked?.();
       offDisconnected?.();
       offRevoked?.();
-      document.removeEventListener('visibilitychange', onVisibility);
+      offShown();
     };
   }, [deviceId, providerId, refresh, compact]);
 

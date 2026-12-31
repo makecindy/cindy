@@ -12,6 +12,7 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
+import { isWindowShown, startVisibleInterval } from '@/hooks/useWindowVisible';
 import { toast } from '@/lib/toast';
 import type { ProviderShareVisibility } from '../../../shared/providerShareInsights';
 import {
@@ -43,7 +44,7 @@ export function ProviderShareVisibilitySection({
     const generation = ++sequence.current;
     setView(null);
     const load = async () => {
-      if (reading || saving.current || document.visibilityState === 'hidden') return;
+      if (reading || saving.current || !isWindowShown()) return;
       reading = true;
       const write = writes.current;
       try {
@@ -77,13 +78,13 @@ export function ProviderShareVisibilitySection({
     const off = window.electronAPI.providerShare.onOwnedChanged(() => {
       void load();
     });
-    const timer = window.setInterval(() => {
+    const stopRefreshing = startVisibleInterval(() => {
       void load();
-    }, 5_000);
+    }, 5_000, { triggerOnResume: true });
     return () => {
       sequence.current++;
       off();
-      window.clearInterval(timer);
+      stopRefreshing();
     };
   }, [providerId, deviceId, owner]);
 
