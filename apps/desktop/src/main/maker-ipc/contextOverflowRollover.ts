@@ -45,6 +45,7 @@ import {
   type HandoffWireMessage,
 } from './agentHandoff.js';
 import { buildVoiceDictationInputNote, readMessageSourceDevice } from '@cindy/maker-shared/message-source';
+import { USER_CONTENT_OBJECT_KEYS } from '../../shared/messageContentShape.js';
 import { buildClientEnvironmentNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote } from './messageSourceNote.js';
 import { isAcpInlineMediaLimit, isClaudeInvalidImageError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
@@ -55,6 +56,7 @@ import {
 import { isEmptyModelChangeMarker } from './recoveryCoordinator.js';
 import { isAcpUnreadableMediaError, type InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
+import { hasLocalAgentVisibleRuntime } from '../local-agent/visibleSessions.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
 export { isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
 
@@ -128,14 +130,18 @@ function decodePersistedTextEnvelope(content: string): unknown {
   if (!content.trimStart().startsWith('{')) return content;
   try {
     const parsed: unknown = JSON.parse(content);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      && typeof (parsed as { text?: unknown }).text === 'string' ? parsed : content;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return content;
+    const record = parsed as Record<string, unknown>;
+    const keys = Object.keys(record);
+    if (typeof record.text !== 'string' || !keys.every(key => USER_CONTENT_OBJECT_KEYS.has(key))) return content;
+    if (keys.length === 1 && record.text === '') return content;
+    return record;
   } catch {
     return content;
   }
 }
 
-function isPlainShortText(text: string): boolean {
+export function isPlainShortText(text: string): boolean {
   return text.trim().length > 0 && Buffer.byteLength(text, 'utf8') <= 4096;
 }
 
@@ -794,12 +800,29 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     sessionId: string,
     target: ModelWindowSwitchTarget,
   ): Promise<ModelWindowSwitchPreparationResult>;
+  isLocalCodexBodyLimitRecoveryEligible(sessionId: string): boolean;
 } {
   const inFlight = new Map<string, AbortController | undefined>();
   const claimTurns = new WeakMap<AbortController, RecoveryTurnIdentity>();
   const continuedInputs = new Map<string, string>();
   const healedCompatTurns = new Map<string, { instanceId?: string; generation?: number }>();
   const rebuiltWithLearnedCompat = new Set<string>();
+  const localCodexBodyLimitEligibility = new Map<string, boolean>();
+  const noteLocalCodexBodyLimitEligibility = (
+    sessionId: string,
+    row: Awaited<ReturnType<ContextOverflowRolloverDeps['getSessionRow']>>,
+  ) => {
+    const eligible = !!row && row.status !== 'deleted' && !row.remoteHostId
+      && row.agentKind === 'codex' && !row.agentDeviceId
+      && canContinueContextRecovery(row) && !deps.hasExternalRecoveryOwner?.(sessionId)
+      && !hasLocalAgentVisibleRuntime(sessionId);
+    if (localCodexBodyLimitEligibility.size >= 1024 && !localCodexBodyLimitEligibility.has(sessionId)) {
+      const oldest = localCodexBodyLimitEligibility.keys().next().value;
+      if (oldest !== undefined) localCodexBodyLimitEligibility.delete(oldest);
+    }
+    localCodexBodyLimitEligibility.set(sessionId, eligible);
+    return eligible;
+  };
 
   function onReplayAccepted(sessionId: string, deviceNote?: string | null) {
     if (deviceNote) deps.onRebuilt?.(sessionId, { replayedDeviceNote: deviceNote });
@@ -1340,6 +1363,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     };
     await deps.drainPersistQueue();
     const sessionRow = await deps.getSessionRow(sessionId);
+    const localCodexBodyLimitEligible = noteLocalCodexBodyLimitEligibility(sessionId, sessionRow);
     if (!sessionRow || sessionRow.status === 'deleted') return false;
     if (sessionRow.remoteHostId) return false;
     const pluginEngine = sessionRow.agentKind === 'acp';
@@ -1369,8 +1393,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     let compactProxyRejected = sessionRow.agentKind === 'codex' && !sessionRow.agentDeviceId
       && canContinueContextRecovery(sessionRow) && isCodexCompactProxyRejection(lastError)
       && !deps.hasExternalRecoveryOwner?.(sessionId);
-    let localBodyFailure = sessionRow.agentKind === 'codex' && canContinueContextRecovery(sessionRow) && !sessionRow.agentDeviceId
-      && freshInputClientId && guard?.codexPlainTextFollowup && !deps.hasExternalRecoveryOwner?.(sessionId)
+    let localBodyFailure = localCodexBodyLimitEligible
+      && freshInputClientId && guard?.codexPlainTextFollowup
       ? readCodexLocalRequestBodyFailure(source, freshInputClientId, guard?.codexPlainTextFollowup) : undefined;
     if (claudeInvalidImage || mediaFailureId || compactProxyRejected || localBodyFailure) {
       const rebuilt = await deps.findLatestRebuildMeta(sessionId);
@@ -1556,6 +1580,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
   };
 
   return {
+    isLocalCodexBodyLimitRecoveryEligible(sessionId) {
+      return localCodexBodyLimitEligibility.get(sessionId) === true;
+    },
     async prepareNativeSessionRecovery(sessionId, target, assertCanCommit, signal, retry) {
       if (inFlight.has(sessionId)) throw new Error('Native session recovery is already in progress');
       const selection = retry && 'accountSelection' in retry;

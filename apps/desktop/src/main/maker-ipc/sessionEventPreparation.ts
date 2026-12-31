@@ -143,6 +143,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
     event: AgentEvent,
   ) => boolean;
   readonly isGatewayProxyTokenRecoveryErrorEvent: (sessionId: string, event: AgentEvent) => boolean;
+  readonly isCodexLocalRequestBodyLimitRecoveryEligible?: (sessionId: string) => boolean;
   readonly wireNoteMemory?: { compact(sessionId: string): void };
   readonly turnNotificationRegistry?: Pick<
     TurnNotificationRegistry,
@@ -241,7 +242,7 @@ export function prepareSessionEvent(
     const codexBodyLimitInputClientId = stoppedTurnSettled ? undefined : deps.agentInputCoordinatorHolder?.getLocalCodexBodyLimitInput?.(
       session.id, event.sessionTurnGeneration, event.sessionInstanceId,
     );
-    if (codexBodyLimitInputClientId) {
+    if (codexBodyLimitInputClientId && deps.isCodexLocalRequestBodyLimitRecoveryEligible?.(session.id) === true) {
       attributedEvent = { ...attributedEvent, data: { ...errorData, codexBodyLimitInputClientId } };
     } else {
       const { reason: _recoveryOnlyReason, codexBodyLimitInputClientId: _unverifiedInput, ...plainErrorData } = errorData;

@@ -4062,7 +4062,7 @@ describe('maker SEND transaction', () => {
     expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'remote', false);
   });
 
-  it.each(['{"answer":"continue"}', '[1,2,3]'])('treats JSON-looking local text %s as a short Codex follow-up', async content => {
+  it.each(['{"answer":"continue"}', '[1,2,3]', '{"text":"continue","lang":"en"}', '{"text":""}'])('treats JSON-looking local text %s as a short Codex follow-up', async content => {
     const { deps } = createDeps();
     const prepare = vi.fn(async () => false);
     deps.prepareUnhealthySession = prepare;

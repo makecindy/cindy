@@ -464,6 +464,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     handleSilentStopTurnEnd: vi.fn(async () => {}),
     isRemoteAuthRetryErrorEvent: vi.fn(() => false),
     isGatewayProxyTokenRecoveryErrorEvent: vi.fn<(sessionId: string, event: AgentEvent) => boolean>(() => false),
+    isCodexLocalRequestBodyLimitRecoveryEligible: vi.fn<(sessionId: string) => boolean>(() => true),
     reportAgentCindyGatewayKeyRejected: vi.mocked(reportCindyGatewayKeyRejectedForCurrentKey),
     overflowSuppressedBroadcasts: new Map(),
     handleAgentIslandEventAfterBroadcast: effects.fn('island'),
@@ -2064,6 +2065,27 @@ describe('production Session event pipeline', () => {
       expect('reason' in persistedData).toBe(status === 'matched');
       if (status !== 'stopped') expect(call?.[2]).toEqual(expect.objectContaining({ replyToClientId: 'unverified-active' }));
       expect(call?.[3]).toBe('error-row');
+    } finally { await h.dispose(); }
+  });
+
+  it('withholds Codex body-limit recovery guidance when the session cannot rebuild', async () => {
+    const h = harness();
+    Object.assign(h.deps.agentInputCoordinatorHolder, {
+      getLocalCodexBodyLimitInput: vi.fn(() => 'failed-input'),
+    });
+    h.deps.isCodexLocalRequestBodyLimitRecoveryEligible.mockReturnValue(false);
+    const stamp = { sessionInstanceId: h.session.instanceId, sessionTurnGeneration: h.session.getTurnGeneration() };
+    try {
+      h.emit(event('error', {
+        message: 'request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes',
+        reason: 'codex-local-request-body-limit',
+        codexBodyLimitInputClientId: 'unverified-event',
+      }, stamp));
+      const call = vi.mocked(effects.fn('onTurnErrorEvent')).mock.calls.at(-1);
+      const persistedData = call?.[1] as Record<string, unknown>;
+      expect(persistedData.message).toBe('request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes');
+      expect('codexBodyLimitInputClientId' in persistedData).toBe(false);
+      expect('reason' in persistedData).toBe(false);
     } finally { await h.dispose(); }
   });
 

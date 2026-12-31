@@ -8775,6 +8775,9 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
   get isGatewayProxyTokenRecoveryErrorEvent() {
     return isGatewayProxyTokenRecoveryErrorEvent;
   },
+  get isCodexLocalRequestBodyLimitRecoveryEligible() {
+    return (sessionId: string) => contextOverflowRolloverHolder?.isLocalCodexBodyLimitRecoveryEligible(sessionId) ?? false;
+  },
   get overflowSuppressedBroadcasts() {
     return overflowSuppressedBroadcasts;
   },

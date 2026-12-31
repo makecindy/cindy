@@ -2,6 +2,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from '../../../../../../packages/maker-core/src/agents/pi/native-provider-adapter-source.js';
 import { acceptedAttachmentReplay } from '../attachmentReplay.js';
+import { registerLocalAgentVisibleRuntime } from '../../local-agent/visibleSessions.js';
 import { contextRecoveryRebuilt, replayContextRecoveryWithPorts, type ReplayContextRecoveryPorts } from '../contextRecoveryAssembly.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { normalizeUserMessage } from '../normalizeAttachments.desktop.js';
@@ -3650,6 +3651,57 @@ describe('createContextOverflowRollover', () => {
       { codexPlainTextFollowup: true })).resolves.toBe(true);
     expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.any(String),
       expect.objectContaining({ sourceUserClientId: 'u2' }), expect.any(AbortSignal));
+  });
+
+  it.each([
+    ['desktop', null, 'none', true, true],
+    ['bot', 'canonical', 'none', true, true],
+    ['plugin', null, 'none', false, false],
+    ['side-chat', null, 'none', false, false],
+    ['bot', 'thread', 'none', false, false],
+    ['bot', 'routine', 'none', false, false],
+    ['bot', 'group', 'none', false, false],
+    ['desktop', null, 'external', false, false],
+    ['desktop', null, 'managed', false, false],
+    ['desktop', null, 'remote', false, false],
+    ['desktop', null, 'device', false, false],
+  ] as const)('aligns local Codex body-limit guidance with recovery eligibility: %s %s %s', async (source, botRole, restriction, prepareExpected, eligible) => {
+    const deps = makeDeps([
+      msg('user', 'Review the recordings', 'u1', 1),
+      msg('error', localBodyFailure, 'e1', 2),
+      msg('user', 'continue', 'u2', 3),
+    ], 'codex');
+    deps.getSessionRow.mockResolvedValue({
+      ...await deps.getSessionRow(),
+      source,
+      botRole,
+      ...(restriction === 'remote' ? { remoteHostId: 'remote-1' } : {}),
+      ...(restriction === 'device' ? { agentDeviceId: 'device-1' } : {}),
+    });
+    if (restriction === 'external') deps.hasExternalRecoveryOwner.mockReturnValue(true);
+    const unregister = restriction === 'managed'
+      ? registerLocalAgentVisibleRuntime('s1', 'native', async () => {}, vi.fn())
+      : undefined;
+    try {
+      const rollover = createContextOverflowRollover(deps);
+      await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined,
+        { codexPlainTextFollowup: true })).resolves.toBe(prepareExpected);
+      expect(rollover.isLocalCodexBodyLimitRecoveryEligible('s1')).toBe(eligible);
+    } finally {
+      unregister?.();
+    }
+  });
+
+  it.each(['{"text":"continue","lang":"en"}', '{"text":""}'])('accepts plain JSON follow-up text stored as a string: %s', async content => {
+    const deps = makeDeps([
+      msg('user', { text: 'Review the recordings', files: [{ name: 'fixture.mp3' }] }, 'u1', 1),
+      msg('error', localBodyFailure, 'e1', 2),
+      msg('user', content, 'u2', 3),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined,
+      { codexPlainTextFollowup: true })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
   });
 
   it('accepts plain JSON follow-up text inside the persisted renderer envelope', async () => {
