@@ -66,7 +66,7 @@ function harnessToAgentKind(harness: string | undefined | null): AgentKind | nul
 
 export function createBotProfileUpdateCore(ports: BotProfileUpdateCorePorts) {
   return {
-    async update(raw: unknown, scope: BotProfileUpdateCallScope) {
+    async update(raw: unknown, scope: BotProfileUpdateCallScope, expectedVersion?: number) {
       const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
       if (body.retryInvitation !== undefined) {
         throwIpcError('INVALID_PARAMS', 'Use local-db:bots:retry-invitation to retry an invitation');
@@ -320,7 +320,7 @@ export function createBotProfileUpdateCore(ports: BotProfileUpdateCorePorts) {
           && !Array.isArray(body.capabilities)
           && Object.prototype.hasOwnProperty.call(body.capabilities, 'permissions');
 
-        const result = await baseWriter.updateBotProfile(raw, undefined, validateAdditions);
+        const result = await baseWriter.updateBotProfile(raw, expectedVersion, validateAdditions);
         committed = true;
         deliver();
         if (changesPermissions && canContinueWriting()) {

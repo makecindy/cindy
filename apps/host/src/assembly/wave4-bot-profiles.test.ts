@@ -1,3 +1,5 @@
+import { createBotProfileUpdateCore } from '../agent/wave4/botProfileUpdateCore.js';
+import { createHostCompanionEntry } from '../agent/companion-entry.js';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -699,6 +701,46 @@ test('local-db:bots:dm-thread:ensure and :list bind the current device link per 
   assert.deepEqual(refused(await ensure()), [409, 'PRECONDITION_FAILED']);
   assert.equal(f.createdTopics.length, 1);
   f.assertSlowFsRecorded();
+});
+
+test('mobile profile changes persist through the Host writer and reject stale versions', async t => {
+  const f = await createFixture(t);
+  const writer = createBotProfileUpdateCore({
+    profileDir: f.profile, readEffectiveBotModelChain: async () => [DEFAULT_ROUTE],
+    validateTaskModel: async () => true, closeSession: async () => {}, onProjectAliasesChanged() {},
+    log: createLogger('profile-test'), getMaker: () => null, getCustomMcp: () => null,
+    getMcpProviders: () => [], isTurnRunning: () => false, broadcastSessionPatched() {},
+    onChanged: (botId, change) => { f.botChanges.push({ botId, change }); },
+  });
+  const update = (input: unknown, version: number, guard: () => void) => writer.update(input, {
+    signal: new AbortController().signal, assertDeliveryCurrent: guard, assertWritable: guard,
+  }, version);
+  const entry = createHostCompanionEntry({
+    selfDeviceId: () => 'device', profileHoldGeneration: () => 0, profileHeld: () => false,
+    async request<T>(path: string) {
+      if (path === '/me') return { actor: { id: 'user' }, deviceId: 'device', capabilities: { companionHome: true } } as T;
+      if (path === '/actors') return [{ id: 'actor', kind: 'bot', externalId: f.botId, name: 'Alpha', homeDeviceId: 'device' }] as T;
+      throw new Error('Unexpected request');
+    },
+    async updateProfile(input, version, guard) { await update(input, version, guard); },
+  });
+  t.after(() => entry.dispose());
+  const ctx = { controllerDeviceId: 'phone' };
+  const ref = { collectionId: 'teammates', kind: 'bot', id: f.botId };
+  const client = { protocolVersion: 1 as const, primitives: ['form', 'action'] };
+  const read = () => entry.get!(ctx, { ref, client });
+  const previous = await read();
+  const input = { name: 'Beta', description: 'About Beta', identity: 'Reviewer' };
+  await entry.invokeSettingsAction(ctx, { client, collectionId: ref.collectionId, resourceRef: ref,
+    actionId: previous.actions![0].id, input }, () => {});
+  const current = await read();
+  assert.notEqual(previous.revision, current.revision);
+  const form = current.blocks?.find(block => block.id === 'profile');
+  assert.deepEqual((form!.data as { values: unknown }).values, input);
+  assert.equal(f.botChanges.at(-1)?.botId, f.botId);
+  await assert.rejects(update({ id: f.botId, name: 'Obsolete' }, 1, () => {}), /PRECONDITION_FAILED|已更新/);
+  const latest = (await read()).blocks?.find(block => block.id === 'profile');
+  assert.deepEqual((latest?.data as { values: unknown }).values, input);
 });
 
 test('local-db:bots:update persists profile and permissions, validates real skill/MCP additions, and guards hold/symlink/retire', async t => {

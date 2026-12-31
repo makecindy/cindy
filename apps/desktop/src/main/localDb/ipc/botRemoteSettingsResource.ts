@@ -119,6 +119,27 @@ export function createBoundBotResourceActions(
   return { bind, invoke };
 }
 
+export function botProfileFields(): NonNullable<RemoteActionDescriptor['fields']> {
+  return [{ id: 'name', kind: 'text', label: copy.name, required: true }, { id: 'description', kind: 'multiline', label: copy.description }, { id: 'identity', kind: 'multiline', label: copy.identity }];
+}
+
+export const botProfileCopy = { title: copy.profile, saved: copy.saved };
+
+export function botProfilePatch(input: Record<string, unknown>) {
+  const read = (key: string, max = 12_000) => {
+    const value = input[key];
+    if (typeof value !== 'string' || value.length > max) throwIpcError('INVALID_PARAMS', 'Invalid buddy field');
+    return value;
+  };
+  if (Object.keys(input).some(key => !['name', 'description', 'identity'].includes(key)))
+    throwIpcError('INVALID_PARAMS', 'Unknown buddy field');
+  return {
+    ...('name' in input ? { name: read('name', 200) } : {}),
+    ...('description' in input ? { description: read('description') } : {}),
+    ...('identity' in input ? { identitySource: read('identity') } : {}),
+  };
+}
+
 export function botDeleteAction(id: string, clientPrimitives: readonly string[]) {
   return { id, label: copy.delete, tone: 'destructive',
     confirmation: { title: copy.delete, body: copy.deleteBody, confirmLabel: copy.delete },
@@ -194,7 +215,7 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
       return { id: operation, primitive: 'form', title: copy[operation], fallbackMarkdown: operation === 'models' ? settings.modelChain.map(route => [route.model, route.providerId, route.harness, route.effort, `Fast: ${route.fastMode}`].filter(Boolean).join(' · ')).join('\n') : copy[operation].fallback, data: { actionId: id, values, ...(operation === 'models' ? { acceptsModelSelection: true, ...modelGroupsData() } : {}) } };
     };
     resource.blocks = [
-      form('profile', [{ id: 'name', kind: 'text', label: copy.name, required: true }, { id: 'description', kind: 'multiline', label: copy.description }, { id: 'identity', kind: 'multiline', label: copy.identity }], { name: source.name, description: source.description, identity: settings.identity }),
+      form('profile', botProfileFields(), { name: source.name, description: source.description, identity: settings.identity }),
       form('memory', [{ id: 'memory', kind: 'toggle', label: copy.memoryEnabled }, { id: 'userContext', kind: 'multiline', label: copy.userContext }], { memory: settings.memory, userContext: settings.userContext }),
       form('permissions', [{ id: 'permissions', kind: 'select', label: copy.permissions, options: ['ask', 'auto', 'trusted'].map(value => ({ value, label: copy[value as 'ask' | 'auto' | 'trusted'] })) }], { permissions: settings.permissions }),
       form('models', [{ id: 'followsDefault', label: copy.followsDefault, kind: 'toggle' }, { id: 'modelChain', label: copy.models, kind: 'multiline' }],
@@ -255,11 +276,7 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
       return value;
     };
     let patch: Record<string, unknown> | null = null;
-    if (grant.operation === 'profile') patch = {
-      ...('name' in input ? { name: string('name', 200) } : {}),
-      ...('description' in input ? { description: string('description') } : {}),
-      ...('identity' in input ? { identitySource: string('identity') } : {}),
-    };
+    if (grant.operation === 'profile') patch = botProfilePatch(input);
     if (grant.operation === 'memory') {
       if ('memory' in input && typeof input.memory !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid memory setting');
       patch = {

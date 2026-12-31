@@ -6,7 +6,7 @@ import { RemoteResourceRegistryError } from '../../../desktop/src/main/device-li
 import { COMPANION_IMPORT_OPEN_ACTION, openCompanionImport } from '../../../desktop/src/main/bot-import/remoteResourceCore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { botProfiles, botSessionLinks, schedules, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botProfileVersions, botSessionLinks, schedules, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import type { CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
 import type { CompanionAutomationRestoreIssue } from '../../../desktop/src/main/companion-cloud/types.js';
 import { COMPANION_AUTOMATION_PREFIX } from '../../../desktop/src/main/companion-cloud/uploader.js';
@@ -19,7 +19,9 @@ import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/hom
 import { botRemoteCollectionItemFromSource, botRemoteResourceFromSource, TEAMMATES_REMOTE_COLLECTION_ID,
   BOT_REMOTE_RESOURCE_KIND, TEAMMATES_TITLE } from '../../../desktop/src/main/localDb/ipc/botRemoteResourceProjection.js';
 import type { BotRemoteResourceSource } from '../../../desktop/src/main/localDb/ipc/bots.js';
-import { botDeleteAction, botDeleteResponse, createBoundBotResourceActions } from '../../../desktop/src/main/localDb/ipc/botRemoteSettingsResource.js';
+import { parseJson } from '../../../desktop/src/main/localDb/ipc/botProfileWriterCore.js';
+import { botInvitationProgress } from '../../../desktop/src/shared/botInvitation.js';
+import { botProfileFields, botProfileCopy, botProfilePatch, botDeleteAction, botDeleteResponse, createBoundBotResourceActions } from '../../../desktop/src/main/localDb/ipc/botRemoteSettingsResource.js';
 import { editorCopy } from '../../../desktop/src/main/localDb/ipc/botRemoteEditors.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
@@ -133,6 +135,7 @@ export function createHostCompanionEntry(ports: {
     options: { confirmName?: string; keepLocalProject?: boolean },
     assertAccess: () => void,
   ): Promise<{ cleanupPending: boolean }>;
+  updateProfile?(patch: { id: string } & ReturnType<typeof botProfilePatch>, version: number, assertAccess: () => void): Promise<void>;
   setPinned?(botId: string, pinned: boolean, assertAccess: () => void): Promise<number | null>;
   createCompanion?(
     input: { id: string; name: string; avatarImageBase64: string; locale?: string },
@@ -410,18 +413,44 @@ export function createHostCompanionEntry(ports: {
       if (version !== revision || !sameScope(scope, readScope()))
         throw new RemoteResourceRegistryError('NOT_FOUND', 'Companion identity changed');
       if (block) resource.blocks = [...resource.blocks ?? [], block];
-      const remove = ports.deleteCompanion;
-      if (!remove || scope.held || !request.client.primitives.includes('action')) return resource;
-
-      const action = botDeleteAction('delete', request.client.primitives);
-      resource.revision += `:${source.actorId}`;
-      resource.actions = [action];
-      resource.blocks = [...resource.blocks ?? [], {
-        id: 'delete', primitive: 'action', fallbackMarkdown: action.label.fallback, data: { actionId: action.id },
-      }];
+      if (scope.held) return resource;
+      const remove = request.client.primitives.includes('action') ? ports.deleteCompanion : undefined;
+      const edit = request.client.primitives.includes('form') && source.status === 'active' ? ports.updateProfile : undefined;
       const assertScope = () => {
-        if (!sameScope(scope, readScope())) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
+        const current = readScope();
+        if (!sameScope(scope, current) || isBlocked(current)) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
       };
+      if (edit) {
+        const [row] = await scope.db.client.drizzle.select({
+          name: botProfiles.displayName, description: botProfiles.description,
+          identity: botProfileVersions.identitySource, config: botProfileVersions.capabilitiesJson,
+        }).from(botProfiles).innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id),
+          eq(botProfileVersions.version, botProfiles.currentVersion))).where(and(eq(botProfiles.id, source.id),
+          eq(botProfiles.currentVersion, source.currentVersion), eq(botProfiles.status, 'active'), isNull(botProfiles.hiddenAt))).limit(1);
+        assertScope();
+        if (!row || version !== revision) throwIpcError('PRECONDITION_FAILED', 'Refresh buddy settings before retrying');
+        const invalid = {};
+        const config = parseJson(row.config, invalid);
+        if (config === invalid) throwIpcError('PRECONDITION_FAILED', 'Buddy configuration unavailable');
+        const stage = botInvitationProgress(config.invitation)?.stage;
+        const values = { name: row.name, description: row.description, identity: row.identity ?? '' };
+        const title = botProfileCopy.title;
+        const large = Object.values(values).some(text => text.length > 12_000);
+        if (!large) resource.actions = [{ id: 'profile', label: title, fields: botProfileFields(),
+          ...(stage && stage !== 'ready' && stage !== 'avatar' ? { disabled: true } : {}) }];
+        resource.blocks = [...resource.blocks ?? [], large
+          ? { id: 'profile', primitive: 'markdown', title, fallbackMarkdown: Object.values(values).join('\n\n').slice(0, 60_000) }
+          : { id: 'profile', primitive: 'form', title, fallbackMarkdown: title.fallback, data: { actionId: 'profile', values } }];
+      }
+      if (remove) {
+        const action = botDeleteAction('delete', request.client.primitives);
+        resource.actions = [...resource.actions ?? [], action];
+        resource.blocks = [...resource.blocks ?? [], {
+          id: 'delete', primitive: 'action', fallbackMarkdown: action.label.fallback, data: { actionId: action.id },
+        }];
+      }
+      if (!resource.actions?.length) return resource;
+      resource.revision += `:${source.actorId}`;
       return actions.bind(context, resource, async () => {
         assertScope();
         const [profile] = await scope.db.client.drizzle.select({ status: botProfiles.status, hiddenAt: botProfiles.hiddenAt })
@@ -432,6 +461,30 @@ export function createHostCompanionEntry(ports: {
         }
       }, async (request, assertAccess) => {
         const input = request.input ?? {};
+        if (request.actionId === 'profile' && edit) {
+          if (!input || typeof input !== 'object' || Array.isArray(input)) throwIpcError('INVALID_PARAMS', 'Invalid buddy profile');
+          const patch = botProfilePatch(input);
+          if (!Object.keys(patch).length) throwIpcError('INVALID_PARAMS', 'Empty buddy profile');
+          const home = await verifyLocalHome(source.id);
+          const guard = () => {
+            assertAccess();
+            assertScope();
+            if (!home || home.actorId !== source.actorId || !home.isFresh()) throwIpcError('PRECONDITION_FAILED', 'Buddy home changed');
+            home.assertCurrent();
+          };
+          guard();
+          const [current] = await scope.db.client.drizzle.select({ version: botProfiles.currentVersion }).from(botProfiles)
+            .where(and(eq(botProfiles.id, source.id), eq(botProfiles.status, 'active'), isNull(botProfiles.hiddenAt))).limit(1);
+          guard();
+          if (current?.version !== source.currentVersion) throwIpcError('PRECONDITION_FAILED', 'Refresh buddy settings before retrying');
+          await edit({ id: source.id, ...patch }, source.currentVersion, guard);
+          return { effects: [
+            { kind: 'refresh-collection', collectionId: TEAMMATES_REMOTE_COLLECTION_ID },
+            { kind: 'refresh-resource', ref: resource.ref },
+            { kind: 'toast', message: botProfileCopy.saved },
+          ] };
+        }
+        if (!remove || request.actionId !== 'delete') throwIpcError('INVALID_PARAMS', 'Unknown buddy action');
         const keys = Object.keys(input);
         if (keys.some(key => key !== 'keepLocalProject' && key !== 'confirmName'))
           throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Unknown buddy field');
