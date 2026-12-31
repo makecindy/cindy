@@ -10,7 +10,7 @@ import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/dev
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_PROJECT_SEARCH, HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
 import { isPluginInstallAlwaysAllowForge } from '@cindy/maker-shared/interaction';
-import { matchesHostIpcOwnerStamp, HOST_GIT_WATCH_STREAM_HEADER, HOST_GUEST_ADOPTION_CAPABILITY, HOST_STARTUP_RESUME_CAPABILITY, HOST_WINDOW_KEY_HEADER, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { matchesHostIpcOwnerStamp, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_GIT_WATCH_STREAM_HEADER, HOST_GUEST_ADOPTION_CAPABILITY, HOST_STARTUP_RESUME_CAPABILITY, HOST_WINDOW_KEY_HEADER, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
@@ -138,7 +138,7 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
           text && JSON.parse(text)?.error === 'owner_scope_changed') {
           throw createIpcError('OWNER_CHANGED', 'Active account changed');
         }
-        if (path.startsWith('/api/auth/accounts/') && text) {
+        if ((path.startsWith('/api/auth/accounts/') || path === '/api/auth/logout') && text) {
           try {
             const parsed = JSON.parse(text) as { error?: unknown } | null;
             if (typeof parsed?.error === 'string' && /^[A-Z0-9_]{2,64}$/.test(parsed.error)) {
@@ -437,6 +437,7 @@ export function createHostRelaunchActivityClientDelegate(
 }
 
 export interface HostDelegatedIpcDeps {
+  readonly openAccountWindow?: (event: IpcMainInvokeEvent) => Promise<{ id: string; signal: AbortSignal; stream: string } | null>;
   readonly readTaskPrPlugins?: () => Promise<[string, string][]>;
   readonly forwardProjectWrite?: (client: HostClient, event: IpcMainInvokeEvent, input: unknown) => Promise<unknown>;
   readonly createWindowTask?: (event: IpcMainInvokeEvent, body: unknown) => Promise<unknown>;
@@ -523,9 +524,27 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
     if (deferred.has(entry.channel)) continue;
     deps.ipcMain.removeHandler(entry.channel);
     rawHandle(entry.channel, async (event, ...args: unknown[]) => {
-      if (entry.trustedRenderer || entry.channel === 'local-db:messages:work-details') {
+      if (entry.trustedRenderer || entry.channel === 'auth:logout' || entry.channel === 'local-db:messages:work-details') {
         if (!deps.assertTrusted) throw new Error('Trusted renderer admission is required');
         deps.assertTrusted(event);
+      }
+      const preview = entry.channel === 'auth:accounts:list' && args[0] !== undefined;
+      const leave = ['auth:accounts:switch', 'auth:logout', 'auth:accounts:begin-add'].includes(entry.channel);
+      const options = args[entry.channel === 'auth:accounts:switch' ? 1 : 0] ?? {};
+      if (preview || (leave && (Object.hasOwn(options, 'sharedExecutionConfirmed') || Object.hasOwn(options, 'sharedExecutionReceipt')))) {
+        const owner = deps.readOwnerStamp?.();
+        const document = await deps.openAccountWindow?.(event);
+        if (!document || !owner?.dataOwnerId || document.signal.aborted || !matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), owner))
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        const result = await requestHostDelegatedEntry(deps, entry, args, {
+          [MODEL_CONNECTION_HEADER]: document.stream,
+          [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id,
+          'x-cindy-host-owner': owner.dataOwnerId,
+          'x-cindy-host-owner-generation': String(owner.ownerGeneration),
+        });
+        if (preview && (document.signal.aborted || !matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), owner)))
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        return result;
       }
       if (entry.channel === 'ghosts:card:list-by-session' && typeof args[0] === 'object') {
         if (!deps.assertTrusted) throw new Error('Trusted renderer admission is required');

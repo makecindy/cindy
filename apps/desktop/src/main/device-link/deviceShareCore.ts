@@ -97,12 +97,17 @@ function reserveRequest(root: string, key: string) {
 
 export class DeviceShareHost {
   private closed = false;
-  private readonly active = new Map<string, { shareId: string; target: string; abort: AbortController; input: z.infer<typeof deviceSharePrepareSchema> }>();
+  private readonly active = new Map<string, { executing: boolean; shareId: string; target: string; abort: AbortController; input: z.infer<typeof deviceSharePrepareSchema> }>();
   private readonly pendingCleanup = new Set<string>();
   private readonly blocked = new Set<string>();
 
   constructor(private readonly root: string, private readonly workspace: DeviceShareWorkspace,
-    private readonly current: () => boolean) {}
+    private readonly current: () => boolean, private readonly canExecute: () => boolean = () => true) {}
+
+  hasSharedExecution(): boolean {
+    for (const job of this.active.values()) if (job.executing) return true;
+    return false;
+  }
 
   private folder(shareId: string) { return path.join(this.root, hash(shareId)); }
 
@@ -224,7 +229,7 @@ export class DeviceShareHost {
     if (request.op === 'release' && (!projectRoot || [...this.active.keys()].some(id => id.startsWith(target + ':')))) return denied();
     if (this.active.has(target) || this.active.has(key) || this.running(shareId) >= 8) return denied();
     const abort = new AbortController();
-    const job = { shareId, target, abort, input };
+    const job = { executing: false, shareId, target, abort, input };
     this.active.set(key, job);
     let settle: (() => void) | undefined;
     const guard = setInterval(() => { if (!valid()) abort.abort(); }, 500);
@@ -257,11 +262,13 @@ export class DeviceShareHost {
       const subject = adaptDeviceShareToExecutionSubject({ mode, maximum: policy.maxPermissionMode });
       const { verdict } = evaluateCapabilityPolicy(subject, 'workspaceWrite');
       if (mutation && !(verdict === 'allow' || (verdict === 'ask' && request.approved))) return denied();
+      if (!this.canExecute()) return denied();
       settle = reserveRequest(this.root, key);
       if (request.action.kind === 'shell' && input.useWorktree && !existing.retainWorktree && !this.workspace.isolatesShellDescendants) {
         existing.retainWorktree = true;
         atomicWriteFileSync(target, JSON.stringify(existing), { durable: true });
       }
+      job.executing = true;
       const output = await this.workspace.run(existing.cwd, request.action, input.projectRoot ?? input.workingDir, abort.signal, verdict === 'deny');
       assert();
       abort.signal.throwIfAborted();

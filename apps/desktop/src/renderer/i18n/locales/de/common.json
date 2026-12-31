@@ -15439,6 +15439,7 @@
       "syncing": "Anmeldestatus wird geprüft…",
       "syncFailed": "Einige Kontostatus konnten nicht aktualisiert werden",
       "switchFailed": "Konto konnte nicht gewechselt werden. Melde dich erneut bei diesem Konto an",
+      "sharedExecution": "Dieser Computer führt über die Gerätefreigabe Aufgaben für andere aus. Wenn du fortfährst, werden diese Aufgaben unterbrochen.",
       "runningTaskTitle": "Laufende Aufgaben stoppen und Konto wechseln?",
       "runningTaskDescription": "Es laufen gerade Aufgaben. Beim Kontowechsel werden sie zuerst gestoppt. Unfertige Arbeit wird nicht fortgesetzt.",
       "runningTaskConfirm": "Aufgaben stoppen und wechseln",

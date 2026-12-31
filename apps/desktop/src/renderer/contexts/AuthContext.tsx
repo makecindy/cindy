@@ -71,7 +71,8 @@ import { setDeferredUiAssignmentOwner } from '@/features/cc-agent/deferredUiAssi
 import { invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { preloadLocalCatalogSnapshot } from '@/lib/localCatalogSnapshot';
 import { invalidateRemoteCatalogSnapshots } from '@/lib/remoteCatalogSnapshot';
-import { awaitDesktopLoginStateLoad, type DesktopLoginState } from '../../shared/authIpc';
+import { runAccountLeave } from '@/lib/accountLeaveNotice';
+import { awaitDesktopLoginStateLoad, type DesktopLoginState, type SharedExecutionConfirmation } from '../../shared/authIpc';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from './dataOwnerGeneration';
 
 function presentLoginResult(result: DesktopLoginActionResult): DesktopLoginState | null {
@@ -101,10 +102,11 @@ export interface AuthContextValue {
   loginState: DesktopLoginState | null;
   loadLoginState: () => Promise<DesktopLoginActionResult>;
   dispatchLoginAction: (action: DesktopLoginAction) => Promise<DesktopLoginActionResult>;
-  logout: () => Promise<void>;
+  logout: (options?: SharedExecutionConfirmation) => Promise<void>;
   listAccounts: () => Promise<DesktopAccountSwitcherSnapshot>;
   syncAccounts: () => Promise<DesktopAccountSwitcherSnapshot>;
-  switchAccount: (accountKey: string, options?: { interruptConfirmed?: boolean }) => Promise<void>;
+  switchAccount: (accountKey: string, options?: SharedExecutionConfirmation & { interruptConfirmed?: boolean }) => Promise<void>;
+  prepareAddAccount: (options: SharedExecutionConfirmation) => Promise<void>;
   beginAddAccount: () => Promise<DesktopLoginActionResult>;
   cancelAddAccount: () => Promise<void>;
   enterLocalMode: (() => Promise<void>) | null;
@@ -600,6 +602,20 @@ export function AuthProvider({
     return result;
   }, []);
 
+  const retryAddAccount = useCallback(async (operation: number, previous: DesktopLoginState | null = null): Promise<DesktopLoginActionResult> => {
+    let result: DesktopLoginActionResult = { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: previous };
+    const current = () => operation === loginOperationRef.current;
+    await runAccountLeave({
+      action: { leaveAction: 'add-account' }, confirm, t, current, onlyIfShared: true,
+      commit: async options => {
+        if (!options || !current()) return;
+        result = await authServiceRef.current!.beginAddAccount(options);
+      },
+    });
+    if (current()) setLoginState(presentLoginResult(result));
+    return result;
+  }, [confirm, t]);
+
   const dispatchLoginAction = useCallback(
     async (action: DesktopLoginAction): Promise<DesktopLoginActionResult> => {
       const operation = ++loginOperationRef.current;
@@ -611,6 +627,7 @@ export function AuthProvider({
       if (operation !== loginOperationRef.current) {
         return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
       }
+      if (!result.success && result.code === 'RUNNING_TURNS_CONFIRMATION_REQUIRED') return retryAddAccount(operation, result.state);
       if (
         (action.type === 'back' || action.type === 'reset') &&
         result.success &&
@@ -654,11 +671,11 @@ export function AuthProvider({
       setLoginState(presentLoginResult(result));
       return result;
     },
-    [localSessionBlock],
+    [localSessionBlock, retryAddAccount],
   );
 
-  const logout = useCallback(async () => {
-    await runDataOwnerBoundary(() => authServiceRef.current!.logout());
+  const logout = useCallback(async (options?: SharedExecutionConfirmation) => {
+    await runDataOwnerBoundary(() => options ? authServiceRef.current!.logout(options) : authServiceRef.current!.logout());
     sessionsStore.reset();
     clearWorkersCache();
   }, [runDataOwnerBoundary]);
@@ -668,7 +685,7 @@ export function AuthProvider({
   const syncAccounts = useCallback(() => authServiceRef.current!.syncAccounts(), []);
 
   const switchAccount = useCallback(
-    (accountKey: string, options?: { interruptConfirmed?: boolean }) =>
+    (accountKey: string, options?: SharedExecutionConfirmation & { interruptConfirmed?: boolean }) =>
       runDataOwnerBoundary(() =>
         options === undefined
           ? authServiceRef.current!.switchAccount(accountKey)
@@ -677,15 +694,32 @@ export function AuthProvider({
     [runDataOwnerBoundary],
   );
 
-  const beginAddAccount = useCallback(async () => {
+  const preparedAdd = useRef<{ operation: number; result: DesktopLoginActionResult } | null>(null);
+  const prepareAddAccount = useCallback(async (options: SharedExecutionConfirmation) => {
     const operation = ++loginOperationRef.current;
-    const result = await authServiceRef.current!.beginAddAccount();
+    const owner = getDataOwnerGeneration();
+    const result = await authServiceRef.current!.beginAddAccount(options);
+    if (operation !== loginOperationRef.current || owner !== getDataOwnerGeneration() || !result.success) throw new Error('AUTH_FLOW_SUPERSEDED');
+    preparedAdd.current = { operation, result };
+  }, []);
+
+  const beginAddAccount = useCallback(async () => {
+    const prepared = preparedAdd.current;
+    preparedAdd.current = null;
+    const operation = ++loginOperationRef.current;
+    let result: DesktopLoginActionResult;
+    try {
+      result = prepared?.operation === operation - 1 ? prepared.result : await authServiceRef.current!.beginAddAccount();
+    } catch (error) {
+      if (extractIpcError(error)?.code !== 'RUNNING_TURNS_CONFIRMATION_REQUIRED') throw error;
+      return retryAddAccount(operation);
+    }
     if (operation !== loginOperationRef.current) {
       return { success: false as const, code: 'AUTH_FLOW_SUPERSEDED', state: null };
     }
     setLoginState(presentLoginResult(result));
     return result;
-  }, []);
+  }, [retryAddAccount]);
 
   const cancelAddAccount = useCallback(async () => {
     const operation = ++loginOperationRef.current;
@@ -795,6 +829,7 @@ export function AuthProvider({
       listAccounts,
       syncAccounts,
       switchAccount,
+      prepareAddAccount,
       beginAddAccount,
       cancelAddAccount,
       enterLocalMode: nativeLocalMode ? enterLocalMode : null,
@@ -832,6 +867,7 @@ export function AuthProvider({
       listAccounts,
       syncAccounts,
       switchAccount,
+      prepareAddAccount,
       beginAddAccount,
       cancelAddAccount,
       enterLocalMode,

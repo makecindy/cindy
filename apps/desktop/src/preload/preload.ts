@@ -413,6 +413,8 @@ import type {
   DesktopAccountDeletionConfirmInput,
   DesktopAccountDeletionConfirmResult,
   DesktopAccountDeletionStatusResult,
+  AccountLeavePreview,
+  SharedExecutionConfirmation,
   DesktopAccountSwitcherSnapshot,
   DesktopContactChangeAvailability,
   DesktopContactChangeCodeSent,
@@ -2518,17 +2520,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('auth:qr-handoff:decide', handoffId, approve),
   authGetCaptchaChallengeUrl: (): Promise<string> =>
     ipcRenderer.invoke('auth:get-captcha-challenge-url'),
-  authLogout: (): Promise<void> => ipcRenderer.invoke('auth:logout'),
-  authListAccounts: (): Promise<DesktopAccountSwitcherSnapshot> =>
-    ipcRenderer.invoke('auth:accounts:list'),
+  authLogout: (options?: SharedExecutionConfirmation): Promise<void> =>
+    options === undefined ? ipcRenderer.invoke('auth:logout') : ipcRenderer.invoke('auth:logout', options),
+  authListAccounts: (input?: AccountLeavePreview): Promise<DesktopAccountSwitcherSnapshot> =>
+    input === undefined ? ipcRenderer.invoke('auth:accounts:list') : ipcRenderer.invoke('auth:accounts:list', input),
   authSyncAccounts: (): Promise<DesktopAccountSwitcherSnapshot> =>
     ipcRenderer.invoke('auth:accounts:sync'),
-  authSwitchAccount: (accountKey: string, options?: { interruptConfirmed?: boolean }): Promise<void> =>
+  authSwitchAccount: (accountKey: string, options?: SharedExecutionConfirmation & { interruptConfirmed?: boolean }): Promise<void> =>
     options === undefined
       ? ipcRenderer.invoke('auth:accounts:switch', accountKey)
       : ipcRenderer.invoke('auth:accounts:switch', accountKey, options),
-  authBeginAddAccount: (): Promise<DesktopLoginActionResult> =>
-    ipcRenderer.invoke('auth:accounts:begin-add'),
+  authBeginAddAccount: (options?: SharedExecutionConfirmation): Promise<DesktopLoginActionResult> =>
+    options === undefined ? ipcRenderer.invoke('auth:accounts:begin-add') : ipcRenderer.invoke('auth:accounts:begin-add', options),
   authCancelAddAccount: (): Promise<void> => ipcRenderer.invoke('auth:accounts:cancel-add'),
   authEnterLocal: () => ipcRenderer.invoke('auth:enter-local'),
   authExitLocal: () => ipcRenderer.invoke('auth:exit-local'),

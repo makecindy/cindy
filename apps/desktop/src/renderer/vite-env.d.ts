@@ -51,6 +51,7 @@ type DesktopAccountDeletionConfirmResult =
   import('../shared/authIpc').DesktopAccountDeletionConfirmResult;
 type DesktopAccountDeletionStatusResult =
   import('../shared/authIpc').DesktopAccountDeletionStatusResult;
+type SharedExecutionConfirmation = import('../shared/authIpc').SharedExecutionConfirmation;
 type DesktopAccountSwitcherSnapshot = import('../shared/authIpc').DesktopAccountSwitcherSnapshot;
 type DesktopContactChangeAvailability = import('../shared/authIpc').DesktopContactChangeAvailability;
 type DesktopContactChangeCodeSent = import('../shared/authIpc').DesktopContactChangeCodeSent;
@@ -2738,11 +2739,11 @@ interface ElectronAPI {
   ) => Promise<import('../shared/authIpc').DesktopQrHandoffDecisionResult>;
   /** 登录 captcha 托管挑战页地址(不含 query);LoginCaptchaOverlay 装载 webview 用。 */
   authGetCaptchaChallengeUrl: () => Promise<string>;
-  authLogout: () => Promise<void>;
-  authListAccounts: () => Promise<DesktopAccountSwitcherSnapshot>;
+  authLogout: (options?: SharedExecutionConfirmation) => Promise<void>;
+  authListAccounts: (input?: import('../shared/authIpc').AccountLeavePreview) => Promise<DesktopAccountSwitcherSnapshot>;
   authSyncAccounts: () => Promise<DesktopAccountSwitcherSnapshot>;
-  authSwitchAccount: (accountKey: string, options?: { interruptConfirmed?: boolean }) => Promise<void>;
-  authBeginAddAccount: () => Promise<DesktopLoginActionResult>;
+  authSwitchAccount: (accountKey: string, options?: SharedExecutionConfirmation & { interruptConfirmed?: boolean }) => Promise<void>;
+  authBeginAddAccount: (options?: SharedExecutionConfirmation) => Promise<DesktopLoginActionResult>;
   authCancelAddAccount: () => Promise<void>;
   authEnterLocal: () => Promise<AuthStateChangePayload>;
   authExitLocal: () => Promise<AuthStateChangePayload>;

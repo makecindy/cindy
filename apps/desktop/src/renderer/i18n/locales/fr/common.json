@@ -15595,6 +15595,7 @@
       "syncing": "Vérification de l'état de connexion…",
       "syncFailed": "Impossible de mettre à jour l'état de certains comptes",
       "switchFailed": "Impossible de changer de compte. Reconnectez-vous à ce compte",
+      "sharedExecution": "Cet ordinateur exécute des tâches pour d’autres personnes via le partage d’appareil. Si vous continuez, ces tâches seront interrompues.",
       "runningTaskTitle": "Arrêter les tâches en cours et changer de compte ?",
       "runningTaskDescription": "Des tâches sont en cours d'exécution. Changer de compte les arrêtera d'abord, et le travail inachevé ne se poursuivra pas.",
       "runningTaskConfirm": "Arrêter les tâches et changer",

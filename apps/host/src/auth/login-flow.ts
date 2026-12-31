@@ -65,6 +65,7 @@ export interface HostLoginFlowDeps {
   };
   readonly openBrowser: (url: string) => Promise<void>;
   readonly completeLogin: (input: {
+    checkSharedExecution?: () => void;
     outcome: Extract<LoginOutcome, { status: 'ok' }>;
     realm: AuthRegion;
     accountRefreshToken: string | null;
@@ -208,6 +209,8 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
   const genState = deps.generateState ?? (() => crypto.randomUUID());
 
   let flowEpoch = 0;
+  let beginSequence = 0;
+  let leaveCheck: { epoch: number; check: () => void } | undefined;
   let commitSealedEpoch: number | null = null;
   let activeActionEpoch: number | null = null;
   let lastActivityAt: number | null = null;
@@ -303,6 +306,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
   function expireIfIdle(): void {
     if (commitSealedEpoch !== null || activeBrowserCancel !== null) return;
     if (lastActivityAt !== null && now() - lastActivityAt > timeoutMs) {
+      leaveCheck = undefined;
       clearSecrets();
       loginFlowState = null;
       lastActivityAt = null;
@@ -451,7 +455,10 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     try {
       const accountRefreshToken = outcome.accountRefreshToken ?? pendingAccountRefreshToken;
       const memberships = pendingAccountMemberships.length > 0 ? pendingAccountMemberships : [outcome.membership];
+      const checkSharedExecution = leaveCheck?.epoch === expectedEpoch ? leaveCheck.check : undefined;
+      leaveCheck = undefined;
       await deps.completeLogin({
+        ...(checkSharedExecution && { checkSharedExecution }),
         outcome,
         realm,
         accountRefreshToken,
@@ -562,13 +569,17 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     return loginFlowState;
   }
 
-  async function begin(): Promise<DesktopLoginActionResult> {
+  async function begin(checkSharedExecution?: () => void): Promise<DesktopLoginActionResult> {
+    const sequence = ++beginSequence;
+    const startingEpoch = flowEpoch;
     if (await deps.isProfileHeld()) {
       return { success: false, code: 'HOST_PROFILE_IN_USE_BY_DESKTOP', state: null };
     }
-    if (commitSealedEpoch !== null) {
+    if (sequence !== beginSequence || startingEpoch !== flowEpoch || commitSealedEpoch !== null) {
       return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: sanitizeLoginState(loginFlowState) };
     }
+    checkSharedExecution?.();
+    leaveCheck = undefined;
     flowEpoch += 1;
     const expectedEpoch = flowEpoch;
     providersFlight = null;
@@ -577,6 +588,8 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     loginFlowState = null;
     try {
       const state = await loadProviders(expectedEpoch, { forceReplace: true });
+      assertFlowCurrent(expectedEpoch);
+      if (checkSharedExecution) leaveCheck = { epoch: expectedEpoch, check: checkSharedExecution };
       return { success: true, state: sanitizeLoginState(state)! };
     } catch (error) {
       if (flowEpoch !== expectedEpoch) {
@@ -624,6 +637,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       deps.log?.('info', 'host login cancel ignored after commit sealed', { stage: 'cancel' });
       return { cancelled: false, sealed: true };
     }
+    leaveCheck = undefined;
     flowEpoch += 1;
     providersFlight = null;
     cancelActiveBrowser();
@@ -648,6 +662,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     }
 
     if (action.type === 'cancel-browser') {
+      leaveCheck = undefined;
       flowEpoch += 1;
       cancelActiveBrowser();
       if (providerConfig) {
@@ -658,6 +673,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     }
 
     if (action.type === 'back') {
+      leaveCheck = undefined;
       flowEpoch += 1;
       cancelActiveBrowser();
       if (providerConfig) {
@@ -686,6 +702,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
 
     try {
       if (action.type === 'reset') {
+        leaveCheck = undefined;
         providersFlight = null;
         const state = await loadProviders(actionEpoch, { forceReplace: true });
         return { success: true, state: sanitizeLoginState(state)! };
@@ -957,6 +974,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
         return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: sanitizeLoginState(loginFlowState) };
       }
       const { code, status, retryAt } = sanitizeCode(error);
+      leaveCheck = undefined;
       deps.log?.('warn', 'host login action failed', { action: action.type, code, status });
       if (FLOW_TERMINAL_ERROR_CODES.has(code)) {
         clearSecrets();

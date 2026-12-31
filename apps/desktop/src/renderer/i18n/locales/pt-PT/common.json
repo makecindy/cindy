@@ -15595,6 +15595,7 @@
       "syncing": "A verificar o estado da sessão…",
       "syncFailed": "Não foi possível atualizar o estado de algumas contas",
       "switchFailed": "Não foi possível mudar de conta. Inicie sessão nessa conta novamente",
+      "sharedExecution": "Este computador está a executar tarefas para outras pessoas através da partilha de dispositivos. Se continuar, essas tarefas serão interrompidas.",
       "runningTaskTitle": "Parar as tarefas em execução e mudar de conta?",
       "runningTaskDescription": "Há tarefas em execução. Mudar de conta irá pará-las primeiro e o trabalho inacabado não continuará.",
       "runningTaskConfirm": "Parar tarefas e mudar",

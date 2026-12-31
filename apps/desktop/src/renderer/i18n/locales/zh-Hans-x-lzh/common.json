@@ -15338,6 +15338,7 @@
       "syncing": "方察登门之态…",
       "syncFailed": "部分名籍之态暂不能更",
       "switchFailed": "易换未成，请重登此名籍",
+      "sharedExecution": "此机正为他人代行差事，若继续，所行将止。",
       "runningTaskTitle": "断差事而易名籍？",
       "runningTaskDescription": "今有差事方行。易名籍将先断此等差事，未竟之运行不复继续。",
       "runningTaskConfirm": "断差事并易之",

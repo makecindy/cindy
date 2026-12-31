@@ -65,7 +65,7 @@ function createServiceInvoke(deps) {
     const held = deps.profileHold?.();
 
     if (pathname.startsWith('/api/auth/accounts/')) {
-      if (!context.trustedNativeClient) {
+      if (!context.trustedNativeClient || getDeviceLinkInvokeContext()) {
         return { status: 403, body: { error: 'PERMISSION_DENIED' } };
       }
       if (!deps.authAccounts) {
@@ -80,7 +80,7 @@ function createServiceInvoke(deps) {
       }
       try {
         if (pathname === '/api/auth/accounts/list') {
-          return { status: 200, body: await deps.authAccounts.list() };
+          return { status: 200, body: await deps.authAccounts.list(body, context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/sync') {
           return { status: 200, body: await deps.authAccounts.sync() };
@@ -89,10 +89,12 @@ function createServiceInvoke(deps) {
           return { status: 200, body: await deps.authAccounts.switchAccount({
             accountKey: body?.accountKey,
             interruptConfirmed: body?.interruptConfirmed === true,
-          }) };
+            ...(Object.hasOwn(body, 'sharedExecutionConfirmed') && { sharedExecutionConfirmed: body.sharedExecutionConfirmed }),
+            ...(Object.hasOwn(body, 'sharedExecutionReceipt') && { sharedExecutionReceipt: body.sharedExecutionReceipt }),
+          }, context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/add/begin') {
-          return { status: 200, body: await deps.authAccounts.beginAdd() };
+          return { status: 200, body: await deps.authAccounts.beginAdd(body, context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/add/action') {
           return { status: 200, body: await deps.authAccounts.dispatchLoginAction(body?.action) };

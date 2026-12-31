@@ -1098,7 +1098,7 @@ it('forwards new_maker_worktree_branch_changed SSE events through onPluginPush w
   ]);
 });
 
-it('proxies all 8 single-writer auth account & login channels with trusted-renderer admission and sanitized error decoding', async () => {
+it('proxies all 9 single-writer auth account & login channels with trusted-renderer admission and sanitized error decoding', async () => {
   const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
   const ipcMain = {
     handle: (ch: string, fn: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => handlers.set(ch, fn),
@@ -1121,6 +1121,7 @@ it('proxies all 8 single-writer auth account & login channels with trusted-rende
   });
 
   const authChannels: Array<[string, string, unknown[]]> = [
+    ['auth:logout', '/api/auth/logout', []],
     ['auth:accounts:list', '/api/auth/accounts/list', []],
     ['auth:accounts:sync', '/api/auth/accounts/sync', []],
     ['auth:accounts:switch', '/api/auth/accounts/switch', ['["global","b"]', { interruptConfirmed: true }]],
@@ -1151,6 +1152,11 @@ it('proxies all 8 single-writer auth account & login channels with trusted-rende
   const fetchSpy = vi.spyOn(globalThis, 'fetch');
   try {
     const client = createHostClient({ baseUrl: 'http://127.0.0.1:1', token: 'tok', instanceId: 'inst-1' });
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' }), { status: 409 }),
+    );
+    await expect(client.request('/api/auth/logout', {}))
+      .rejects.toMatchObject({ code: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' });
     fetchSpy.mockResolvedValueOnce(
       new Response(JSON.stringify({ error: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' }), { status: 409 }),
     );
@@ -1634,4 +1640,36 @@ it('forwards string withdrawalReason on interaction_dismissed SSE events without
     { sessionId: 's1', requestId: 'ask-empty', reason: 'question_withdrawn', withdrawalReason: '' },
     { sessionId: 's1', requestId: 'ask-nonstring', reason: 'question_withdrawn' },
   ]);
+});
+
+it('binds account previews and confirmations to a live trusted document and discards late previews', async () => {
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const trusted = {} as IpcMainInvokeEvent;
+  const owner = { dataOwnerId: 'alice', ownerGeneration: 1 };
+  const request = vi.fn().mockResolvedValue({});
+  const source = new AbortController();
+  registerHostDelegatedIpc({
+    ipcMain: { handle: (key, fn) => handlers.set(key, fn), removeHandler: key => handlers.delete(key) },
+    client: { request },
+    assertTrusted: event => { if (event !== trusted) throw new Error('UNTRUSTED'); },
+    readOwnerStamp: () => ({ ...owner }),
+    openAccountWindow: async () => ({ id: 'main', signal: source.signal, stream: 'connection' }),
+  });
+  const preview = { leaveAction: 'switch', accountKey: 'target' };
+  const proof = { sharedExecutionConfirmed: true, sharedExecutionReceipt: 'single-use' };
+  await handlers.get('auth:accounts:list')!(trusted);
+  expect(request).toHaveBeenLastCalledWith('/api/auth/accounts/list', {});
+  await handlers.get('auth:accounts:list')!(trusted, preview);
+  expect(request).toHaveBeenLastCalledWith('/api/auth/accounts/list', preview, undefined,
+    expect.objectContaining({ 'x-cindy-host-owner': 'alice', 'x-cindy-host-owner-generation': '1', 'x-cindy-ipc-document': 'main' }));
+  await handlers.get('auth:accounts:switch')!(trusted, 'target', { ...proof, accountKey: 'other' });
+  expect(request.mock.calls.at(-1)?.[1]).toEqual({ accountKey: 'target', ...proof });
+  for (const channel of ['auth:logout', 'auth:accounts:begin-add']) {
+    await handlers.get(channel)!(trusted, proof);
+    expect(request.mock.calls.at(-1)?.[1]).toEqual(proof);
+  }
+  request.mockImplementationOnce(async () => { owner.ownerGeneration += 2; return proof; });
+  await expect(handlers.get('auth:accounts:list')!(trusted, preview)).rejects.toThrow(/OWNER_CHANGED/);
+  source.abort();
+  await expect(handlers.get('auth:logout')!(trusted, proof)).rejects.toThrow(/OWNER_CHANGED/);
 });

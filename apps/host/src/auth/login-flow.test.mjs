@@ -18,6 +18,7 @@ import {
 } from '../../../desktop/src/main/authAccountVaultCore.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { commitLoginSessionAndOwner, withHostOwnerCommit } from '../agent/skill-projection-owner.ts';
+import { createAccountLeaveGuard } from '../../../desktop/src/main/device-link/accountLeaveCore.ts';
 import { createHostServer } from '../server.mjs';
 import { createHostService } from '../service.mjs';
 import { createHostLoginFlow } from './login-flow.ts';
@@ -1007,4 +1008,94 @@ test('concurrent getState() calls in the same epoch coalesce getProviders() and 
   assert.equal(res1.state?.step, 'identifier');
   assert.equal(res2.state?.step, 'identifier');
   flow.dispose();
+});
+
+test('both logout routes refuse web and unbound confirmations before any sign-out effect', async t => {
+  const token = 'local-test-only';
+  const instanceId = 'standalone';
+  const effects = [];
+  let running = true;
+  const leave = createAccountLeaveGuard(() => 'D:1', () => running);
+  const source = new AbortController().signal;
+  const preview = leave.preview({ leaveAction: 'logout' }, source);
+  const proof = { sharedExecutionConfirmed: true, sharedExecutionReceipt: preview.sharedExecutionReceipt };
+  const server = createHostServer({
+    token, instanceId,
+    webAuth: { accepts: () => true, clear: () => effects.push('clear') },
+    authorizeLogout: (body, window) => leave.start('logout', body, window),
+    beginOwnerBoundaryStop: () => { effects.push('stop'); return () => effects.push('release'); },
+    platformClient: () => ({ close: () => effects.push('close') }),
+    cancelPendingAuth: () => effects.push('cancel'),
+    logout: async () => { effects.push('logout'); return { ok: true }; },
+    authAccounts: {
+      list: (body, window) => body.leaveAction ? leave.preview(body, window) : { accounts: [], mutationAllowed: true },
+      beginAdd: (body, window) => leave.start('add-account', body, window),
+      switchAccount: (body, window) => leave.start('switch', body, window, body.accountKey),
+    },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const post = (route, body, cookie = false) => fetch('http://127.0.0.1:' + server.address().port + route, {
+    method: 'POST', body: JSON.stringify(body),
+    headers: cookie ? { cookie: 'cindy_host_web=valid' } : { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId },
+  });
+  for (const route of ['/api/auth/logout', '/logout']) {
+    for (const body of [{}, { sharedExecutionConfirmed: true }, proof]) {
+      const response = await post(route, body);
+      assert.equal(response.status, 409);
+      assert.equal(response.headers.has('set-cookie'), false);
+      assert.deepEqual(await response.json(), { error: Object.keys(body).length ? 'AUTH_FLOW_SUPERSEDED' : 'RUNNING_TURNS_CONFIRMATION_REQUIRED' });
+    }
+  }
+  assert.equal((await post('/api/auth/logout', proof, true)).status, 409);
+  assert.equal((await post('/api/auth/accounts/list', { leaveAction: 'logout' })).status, 409);
+  assert.deepEqual(await (await post('/api/auth/accounts/list', {})).json(), { accounts: [], mutationAllowed: true });
+  for (const route of ['/api/auth/accounts/switch', '/api/auth/accounts/add/begin']) {
+    const res = await post(route, { accountKey: 'B' });
+    assert.equal(res.status, 409);
+    assert.deepEqual(await res.json(), { error: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' });
+  }
+  assert.deepEqual(effects, []);
+  leave.start('logout', proof, source);
+  running = false;
+  assert.equal((await post('/logout', proof)).status, 409);
+  assert.deepEqual(effects, []);
+  assert.equal((await post('/api/auth/logout', {})).status, 200);
+  assert.deepEqual(effects, ['stop', 'clear', 'close', 'cancel', 'logout', 'release']);
+});
+
+test('an add-account approval belongs to one login attempt, never a reopened or failed flow', async () => {
+  const commits = [];
+  const flow = createHostLoginFlow({
+    buildRegion: 'global',
+    isProfileHeld: () => false,
+    createAuthClient: () => ({
+      async getProviders() { return PROVIDERS; },
+      async verifyCode() { return { status: 'ok', accessToken: 'a', refreshToken: 'r', membership: makeMembership('new') }; },
+      async logout() {},
+    }),
+    getEndpoints: () => ({ authApiBaseUrl: 'https://auth.example.invalid' }),
+    completeLogin: async input => {
+      commits.push(input.checkSharedExecution);
+      if (commits.length === 2) throw Object.assign(new Error('busy'), { code: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' });
+    },
+  });
+  const submit = () => flow.dispatchAction({ type: 'verify-code', kind: 'email', identifier: 'a@example.invalid', code: '123456' });
+  const check = () => {};
+  await flow.begin(check);
+  flow.cancel();
+  await flow.begin();
+  assert.equal((await submit()).success, true);
+  await flow.begin(check);
+  assert.equal((await submit()).code, 'RUNNING_TURNS_CONFIRMATION_REQUIRED');
+  await submit();
+  assert.deepEqual(commits, [undefined, check, undefined]);
+  await flow.begin(check);
+  await flow.dispatchAction({ type: 'reset' });
+  await submit();
+  assert.equal(commits.length, 4);
+  assert.equal(commits.at(-1), undefined);
+  const lateBegin = flow.begin(check);
+  flow.cancel();
+  assert.equal((await lateBegin).code, 'AUTH_FLOW_SUPERSEDED');
 });

@@ -4138,6 +4138,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     captureLocalSshAccess: localSshAccess(deps.profileDir, sshAccess, () =>
       hostOwnsSettings() && current() && deps.canRegister()),
     captureSharedTaskTransport,
+    hasSharedExecution: () => deviceShareOwner?.hasSharedExecution() ?? false,
     async invokeDeviceShare(shareId: string, request: unknown): Promise<unknown> {
       if (!deviceShareGuest) throwIpcError('PRECONDITION_FAILED', 'Shared device unavailable');
       return deviceShareGuest.invoke(shareId, request);

@@ -108,6 +108,7 @@ export function createDeviceShareOwner(profile: string, node: Pick<AgentNetNode,
   }
   return {
     close,
+    hasSharedExecution: () => active?.host.hasSharedExecution() ?? false,
     host() { return active?.host ?? denied(); },
     capture(peer: string) {
       const enabled = captureDeviceShareAccess(readSettings);

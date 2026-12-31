@@ -22,11 +22,11 @@ const mutations: DeviceShareAction[] = [
   { kind: 'edit', path: 'file', oldText: 'old', newText: 'new', replaceAll: true },
 ];
 
-function setup() {
+function setup(canExecute = () => true) {
   const root = mkdtempSync(join(tmpdir(), 'device-share-'));
   roots.push(root);
   const workspace: DeviceShareWorkspace = { open: vi.fn(async (cwd: string) => ({ cwd })), run: vi.fn(async () => ({ text: 'output' })) };
-  const host = new DeviceShareHost(root, workspace, () => true);
+  const host = new DeviceShareHost(root, workspace, () => true, canExecute);
   host.update('share', policy);
   const call = (raw: unknown) => host.handle(guest, raw);
   const allocate = async (overrides = {}) => {
@@ -42,6 +42,41 @@ function execute(workspaceId: string, action: DeviceShareAction = read) {
 }
 
 describe('device sharing host', () => {
+  it('blocks incoming execution during a reversible leave without reserving the request', async () => {
+    let held = true;
+    const { allocate, workspace, host, call } = setup(() => !held);
+    const request = execute(await allocate());
+    await expect(call(request)).rejects.toThrow();
+    expect(workspace.run).not.toHaveBeenCalled();
+    expect(host.hasSharedExecution()).toBe(false);
+    held = false;
+    await call(request);
+    expect(workspace.run).toHaveBeenCalledOnce();
+  });
+
+  it('reports only executing actions until the last one settles', async () => {
+    const { allocate, workspace, host, call } = setup();
+    const notice = () => host.hasSharedExecution();
+    expect(notice()).toBe(false);
+    const preparing = allocate({ projectRoot: 'project' });
+    expect(notice()).toBe(false);
+    const workspaceId = await preparing;
+    const context = call({ op: 'context', workspaceId }).catch(() => undefined);
+    expect(notice()).toBe(false);
+    await context;
+    const a = call(execute(workspaceId));
+    const b = call(execute(workspaceId));
+    expect(notice()).toBe(true);
+    await Promise.all([a, b]);
+    expect(notice()).toBe(false);
+    vi.mocked(workspace.run).mockRejectedValueOnce(new Error('interrupted'));
+    await expect(call(execute(workspaceId))).rejects.toThrow('interrupted');
+    expect(notice()).toBe(false);
+    const release = call({ op: 'release', workspaceId });
+    expect(notice()).toBe(false);
+    await release;
+  });
+
   it.each(['revoked', 'closed', 'unconfirmed'])('rechecks %s worktrees after the last command from a previous owner settles', async state => {
     const { root, workspace, call, host, allocate } = setup();
     const workspaceId = await allocate({ useWorktree: true, projectRoot: 'project' });

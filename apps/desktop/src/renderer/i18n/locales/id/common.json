@@ -15389,6 +15389,7 @@
       "syncing": "Memeriksa status masuk…",
       "syncFailed": "Sebagian status akun sementara tidak dapat diperbarui",
       "switchFailed": "Gagal mengganti akun. Masuk lagi ke akun tersebut",
+      "sharedExecution": "Komputer ini sedang menjalankan tugas untuk pengguna lain melalui berbagi perangkat. Jika dilanjutkan, tugas tersebut akan terhenti.",
       "runningTaskTitle": "Hentikan tugas dan ganti akun?",
       "runningTaskDescription": "Ada tugas yang sedang berjalan. Mengganti akun akan menghentikannya lebih dulu, dan pekerjaan yang belum selesai tidak akan dilanjutkan.",
       "runningTaskConfirm": "Hentikan Tugas dan Ganti",
