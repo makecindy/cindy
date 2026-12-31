@@ -144,6 +144,38 @@ describe('closing the task tag editor', () => {
     expect(form.onClose).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])('handles a full task when the replacement fits: %s', async fits => {
+    const otherTagIds = Array.from({ length: 31 }, (_, index) => {
+      const newId = `extra-${index}`;
+      runTaskTagsTransaction(db, { action: 'create', newId, name: newId, color: 'blue' });
+      return newId;
+    });
+    const original = [red, ...otherTagIds];
+    runTaskTagsTransaction(db, { action: 'attach', sessionIds: [task.id], tagIds: original });
+    const form = await openEditor();
+    clickLabel('Red');
+    await advance(80);
+    clickLabel('Blue');
+    if (!fits) clickLabel('Green');
+    done();
+    await advance(400);
+
+    if (fits) {
+      expect(form.writes()).toEqual([
+        { action: 'detach', sessionIds: [task.id], tagIds: [red] },
+        { action: 'attach', sessionIds: [task.id], tagIds: [blue] },
+      ]);
+      expect(new Set(ids())).toEqual(new Set([blue, ...otherTagIds]));
+      expect(form.onClose).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('dialog')).toBeNull();
+    } else {
+      expect(form.writes()).toEqual([{ action: 'attach', sessionIds: [task.id], tagIds: [blue, green] }]);
+      expect(new Set(ids())).toEqual(new Set(original));
+      expect(form.onClose).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toBeTruthy();
+    }
+  });
+
   it('opens the edit form on double-click without changing the task labels', async () => {
     const form = await openEditor();
     clickLabel('Red');

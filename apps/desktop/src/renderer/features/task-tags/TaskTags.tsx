@@ -22,6 +22,7 @@ import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessi
 import { isSharedTaskPeer } from '@cindy/device-link';
 
 const buttonBase = 'rounded-full px-3 py-1.5 text-sm disabled:opacity-40';
+const maxTagsPerTask = 32;
 const button = `${buttonBase} enabled:hover:bg-[var(--surface-hover)]`;
 const secondaryButton = `${button} border border-[var(--border-default)]`;
 const dangerButton = `${buttonBase} border border-[hsl(var(--destructive))] text-[hsl(var(--destructive))] enabled:hover:bg-[color-mix(in_srgb,hsl(var(--destructive))_10%,transparent)]`;
@@ -507,8 +508,15 @@ export function TaskTagEditor({ session, onClose }: { session: Session; onClose:
     const pending = [...clickTimer.current.keys()];
     for (const timer of clickTimer.current.values()) clearTimeout(timer);
     clickTimer.current.clear();
-    for (const action of ['attach', 'detach'] as const) {
-      const tagIds = pending.filter((id) => selected.some((tag) => tag.id === id) === (action === 'detach'));
+    const selectedIds = new Set(selected.map((tag) => tag.id));
+    const attach = pending.filter((id) => !selectedIds.has(id));
+    const detach = pending.filter((id) => selectedIds.has(id));
+    const countAfterAttach = selectedIds.size + attach.length;
+    const needsSpace = countAfterAttach > maxTagsPerTask &&
+      countAfterAttach - detach.length <= maxTagsPerTask;
+    const actions = needsSpace ? (['detach', 'attach'] as const) : (['attach', 'detach'] as const);
+    for (const action of actions) {
+      const tagIds = action === 'attach' ? attach : detach;
       if (tagIds.length && !(await run({ action, sessionIds: [session.id], tagIds }))) return;
     }
     onClose();
