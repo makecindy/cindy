@@ -1717,6 +1717,10 @@ export interface AgentSessionHandle {
 
   canResumeAfterClose?(): boolean;
 
+  isRuntimeRefreshRequested?(): boolean;
+
+  onRuntimeRefreshRequest?(listener: () => void): () => void;
+
   beginTurnContinuationWait?(continuationId?: number): TurnContinuationState | null;
 
   onTurnContinuationChange?(
