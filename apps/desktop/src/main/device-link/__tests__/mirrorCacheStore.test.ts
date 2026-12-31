@@ -2522,7 +2522,7 @@ describe('跨账号 owner 切换(#1783)', () => {
     ['无令牌列表空写', false],
     ['带旧账号令牌列表空写', true],
   ])(
-    '双实例共根：跨实例 clearAll 后写入新列表，取锁前发起的旧%s不删新列表',
+    '双实例共根：跨实例 clearAll 后写入新列表，取锁前发起的旧%s：带令牌保留新列表，无令牌与主线一致照删',
     async (_label, withToken) => {
       const c1 = rawCache(() => root);
       const c2 = rawCache(() => root);
@@ -2574,8 +2574,8 @@ describe('跨账号 owner 切换(#1783)', () => {
         spy.mockRestore();
       }
 
-      expect(fs.existsSync(path.join(root, 'session-list.json'))).toBe(true);
-      expect((await c2.readSessionList()).map((d) => d.deviceId)).toEqual(['dev-new']);
+      expect(fs.existsSync(path.join(root, 'session-list.json'))).toBe(withToken);
+      expect((await c2.readSessionList()).map((d) => d.deviceId)).toEqual(withToken ? ['dev-new'] : []);
       const pendingDir = path.join(`${root}.control`, 'pending');
       expect(fs.existsSync(pendingDir) ? await fsp.readdir(pendingDir) : []).toEqual([]);
     },
@@ -2715,6 +2715,18 @@ describe('空写清理：拿不到锁、计数读不出、计数被无关清理�
     const { c } = await seed();
     await whileWaitingForLock(held, () => bumpClearedCounter(root, CLEARED_ACCOUNT), () => c.writeMessages('dev-1', 'sess-1', []));
     expect(fs.existsSync(messageFile())).toBe(false);
+  });
+
+  it.each([['有锁', true], ['无锁', false]] as const)('%s等锁期间无关清理推进账号计数，无令牌空列表仍删除', async (_label, held) => {
+    const { c } = await seed();
+    await whileWaitingForLock(held, () => bumpClearedCounter(root, CLEARED_ACCOUNT), () => c.writeSessionList([]));
+    expect(fs.existsSync(listFile())).toBe(false);
+  });
+
+  it.each([['有锁', true], ['无锁', false]] as const)('%s等锁期间账号计数变化，带令牌空列表仍跳过', async (_label, held) => {
+    const { c, list } = await seed();
+    await whileWaitingForLock(held, () => bumpClearedCounter(root, CLEARED_ACCOUNT), () => c.writeSessionList([], list.ownerRoot, list.accountCounter));
+    expect(fs.existsSync(listFile())).toBe(true);
   });
 
   it('无锁清空后紧接着写新消息，旧的删掉、新的保留', async () => {

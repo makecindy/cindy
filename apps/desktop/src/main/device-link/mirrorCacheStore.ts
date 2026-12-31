@@ -858,9 +858,8 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
           const listFile = path.join(rootAtStart, SESSION_LIST_FILE);
           const outcome = await serializeWrite(listFile, async () => {
             if (!hasContent) {
-              const accountNow = await readClearCounter(rootAtStart, CLEARED_ACCOUNT);
-              return counterChanged(accountCounterAtStart, accountNow)
-                || counterChanged(expectedAccountCounter, accountNow)
+              return expectedAccountCounter !== undefined
+                && counterChanged(expectedAccountCounter, await readClearCounter(rootAtStart, CLEARED_ACCOUNT))
                 ? { outcome: 'stale' as const }
                 : writeSessionListLocked(devices, { kind: 'write', epoch }, listFile, firstNormalized);
             }
