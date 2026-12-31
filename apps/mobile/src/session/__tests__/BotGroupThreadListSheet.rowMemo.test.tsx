@@ -58,6 +58,9 @@ vi.mock('@/chat/chatServerClient', () => ({ chatRateLimitDeadline: () => undefin
 vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: () => null }));
 vi.mock('@/session/BotGroupAvatars', () => ({ BotGroupAvatar: () => null }));
 vi.mock('@/plugins/groupPluginShare', () => ({ readGroupPluginPreview: vi.fn() }));
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
+vi.mock('@/config/env', () => ({ BUILD_AUTH_REGION: 'global', getMobileEndpointForRealm: () => 'https://share.invalid' }));
+vi.mock('@/plugins/usePluginMarket', () => ({ peekPublicMarketShare: vi.fn(), publicMarketPreviewWriter: vi.fn() }));
 vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({ FileBrowserSegmentedControl: () => null }));
 

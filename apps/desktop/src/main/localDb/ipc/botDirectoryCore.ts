@@ -241,13 +241,45 @@ function hasOrdinaryParent() {
 
 export const botTopicReadKey = (topicSessionId: string) => `thread:${topicSessionId}`;
 
+function topicReadPositionHoldCondition(
+  pendingItemIdsByTopic: Readonly<Record<string, readonly string[]>>,
+  unsettledClientIdsByTopic: Readonly<Record<string, readonly string[]>>,
+  runningTopicIds: readonly string[],
+) {
+  const unconfirmed = sql`(COALESCE(json_extract(${messages.agentMeta}, '$.samplingAttemptPending'), 0) != 0
+    AND EXISTS (
+      SELECT 1 FROM json_each(${JSON.stringify(pendingItemIdsByTopic)}) AS pending_topic
+      JOIN json_each(pending_topic.value) AS pending_item
+        ON pending_item.value = json_extract(${messages.agentMeta}, '$.agentMessageId')
+      WHERE pending_topic.key = ${messages.sessionId}
+    ))`;
+  const unsettledSettlement = sql`(COALESCE(json_extract(${messages.agentMeta}, '$.samplingAttemptPending'), 0) != 0
+    AND json_extract(${messages.agentMeta}, '$.failedSamplingAttempt') IS NULL
+    AND EXISTS (
+      SELECT 1 FROM json_each(${JSON.stringify(unsettledClientIdsByTopic)}) AS settlement_topic
+      JOIN json_each(settlement_topic.value) AS settlement_item
+        ON settlement_item.value = ${messages.clientId}
+      WHERE settlement_topic.key = ${messages.sessionId}
+    ))`;
+  const unsettledReplies = or(unconfirmed, unsettledSettlement);
+  if (!runningTopicIds.length) return unsettledReplies;
+  return or(unsettledReplies, and(
+    inArray(messages.sessionId, [...runningTopicIds]),
+    sql`${canonicalReplyCompleted()} IS NOT 1`,
+    ...canonicalReplyVisibility(),
+  ));
+}
+
 export async function readBotTopicActivity(
   db: DbClient['drizzle'],
   topicSessionIds: readonly string[],
   options: {
     readPositions: ReadonlyMap<string, number>;
     isTurnRunning(id: string): boolean;
+    pendingItemIds(id: string): readonly string[];
+    unsettledClientIdsByTopic?: Readonly<Record<string, readonly string[]>>;
     assertCurrent(): void;
+    missingReadPositions?: Record<string, number>;
   },
 ): Promise<Map<string, BotTopicActivity>> {
   const picked = alias(messages, 'picked');
@@ -312,7 +344,39 @@ export async function readBotTopicActivity(
       offset += limit;
       limit = CANONICAL_PREVIEW_SCAN;
     }
-    const unreadIds = batch.filter(id => (activity.get(id)?.lastMessageAt ?? 0) > (options.readPositions.get(botTopicReadKey(id)) ?? 0));
+    const missingReadPositions = options.missingReadPositions;
+    const missingIds = missingReadPositions
+      ? batch.filter(id => options.readPositions.get(botTopicReadKey(id)) === undefined)
+      : [];
+    if (missingIds.length && missingReadPositions) {
+      const pendingItemIdsByTopic = Object.fromEntries(missingIds.map(id => [id, options.pendingItemIds(id)]));
+      const unsettledClientIdsByTopic = options.unsettledClientIdsByTopic ?? {};
+      const runningIds = missingIds.filter(id => options.isTurnRunning(id));
+      const heldRows = await db.select({ topicId: messages.sessionId, createdAt: messages.createdAt }).from(messages).where(and(
+        inArray(messages.sessionId, missingIds),
+        eq(messages.role, 'assistant'),
+        isNull(messages.rewindAt),
+        gt(messages.createdAt, sql`COALESCE((SELECT ${sessions.clearedAt} FROM ${sessions}
+          WHERE ${sessions.id} = ${messages.sessionId}), 0)`),
+        topicReadPositionHoldCondition(pendingItemIdsByTopic, unsettledClientIdsByTopic, runningIds),
+      )).orderBy(messages.sessionId, messages.createdAt, messages.id);
+      options.assertCurrent();
+      const firstHeldAt = new Map<string, number>();
+      for (const row of heldRows) if (!firstHeldAt.has(row.topicId)) firstHeldAt.set(row.topicId, row.createdAt);
+      for (const id of missingIds) {
+        const latest = activity.get(id)?.lastMessageAt ?? 0;
+        const heldAt = firstHeldAt.get(id);
+        const seedAt = heldAt !== undefined && heldAt <= latest ? heldAt - 1 : latest;
+        missingReadPositions[botTopicReadKey(id)] = Math.max(1, seedAt);
+      }
+    }
+    const unreadIds = batch.filter(id => {
+      const key = botTopicReadKey(id);
+      const readAt = options.readPositions.get(key);
+      const latest = activity.get(id)?.lastMessageAt ?? 0;
+      if (readAt === undefined && options.missingReadPositions) return false;
+      return latest > (readAt ?? 0);
+    });
     const counted = unreadIds.length ? await db.select({
       topicId: sessions.id,
       unreadCount: sql<number>`(SELECT COUNT(*) FROM (SELECT 1 ${rowsOf(true, true)} LIMIT ${CANONICAL_UNREAD_SCAN}))`,
@@ -345,17 +409,13 @@ export async function clampBotTopicReadAt(
   const readAt = Math.min(Math.floor(at), latest.createdAt ?? 0);
   const floor = Math.max(clearedAt ?? 0, lastReadAt);
   if (readAt <= floor) return readAt;
-  const unconfirmed = sql`(COALESCE(json_extract(${messages.agentMeta}, '$.samplingAttemptPending'), 0) != 0
-    AND json_extract(${messages.agentMeta}, '$.agentMessageId') IN (SELECT value FROM json_each(${JSON.stringify(live.pendingItemIds)})))`;
   const [held] = await db.select({ createdAt: messages.createdAt }).from(messages).where(and(
     eq(messages.sessionId, topicSessionId),
     eq(messages.role, 'assistant'),
     isNull(messages.rewindAt),
     gt(messages.createdAt, floor),
     lte(messages.createdAt, readAt),
-    live.running
-      ? or(unconfirmed, and(sql`${canonicalReplyCompleted()} IS NOT 1`, ...canonicalReplyVisibility()))
-      : unconfirmed,
+    topicReadPositionHoldCondition({ [topicSessionId]: live.pendingItemIds }, {}, live.running ? [topicSessionId] : []),
   )).orderBy(messages.createdAt).limit(1);
   return held ? held.createdAt - 1 : readAt;
 }
@@ -610,7 +670,7 @@ export function mergeBotReadPositions(
 ): Map<string, number> {
   for (const [key, at] of Object.entries(host)) {
     if (key.startsWith('group:')) continue;
-    const readAt = fromRenderer.has(key) && !key.startsWith('thread:') ? acknowledged[key] ?? 0 : at;
+    const readAt = fromRenderer.has(key) ? acknowledged[key] ?? 0 : at;
     if (readAt > (fromRenderer.get(key) ?? 0)) fromRenderer.set(key, readAt);
   }
   return fromRenderer;

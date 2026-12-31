@@ -122,6 +122,7 @@ import {
   ACP_ERROR_AUTH_REQUIRED,
   ACP_ERROR_RESOURCE_NOT_FOUND,
   ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD,
+  ACP_REQUEST_RUNTIME_REFRESH_METHOD,
   ACP_PERMISSION_GATE_SCOPE,
   ACP_PROTOCOL_VERSION,
   ACP_SET_MCP_SERVERS_METHOD,
@@ -162,7 +163,7 @@ import {
   type AcpTurnUsage,
 } from './protocol.js';
 import { AcpGenerationTiming } from './generation-timing.js';
-import { acpToolDisplayName, AcpUpdateTranslator, type AcpTurnOutcome } from './translator.js';
+import { acpToolDisplayName, AcpUpdateTranslator, type AcpTurnOutcome, type AcpMcpInvocationOwner } from './translator.js';
 import {
   buildAcpMcpFingerprints,
   diffMcpFingerprints,
@@ -319,6 +320,7 @@ export interface OpenAcpSessionOptions {
   initialMcpProviderFingerprints?: ReadonlyMap<string, string>;
   resolveMcpServers?: (previewOnly: boolean) => Promise<AcpMcpSyncResolution | null>;
   hostToolsOnly?: { mcpName: string; storageDirectory: string };
+  runtimeRefresh?: boolean;
   requiredMcpServers?: readonly string[];
   getOrcaRole?: () => unknown;
   isOrcaWorker?: () => boolean;
@@ -615,6 +617,7 @@ class AcpRouter {
   private buffered: AcpRecord[] = [];
   private replayCutoff = 0;
   private announced = new Set<string>();
+  private runtimeRefreshRequest: AcpRecord | null = null;
 
   constructor(private readonly hostToolsOnly: boolean, private readonly loadingSessionId?: string) {}
   historyTextBytes = 0;
@@ -624,6 +627,7 @@ class AcpRouter {
       this.target.handleNotification(method, params);
       return;
     }
+    if (method === ACP_REQUEST_RUNTIME_REFRESH_METHOD) this.runtimeRefreshRequest = params;
     if (method !== 'session/update') return;
     const update = asRecord(params.update);
     if (this.loadingSessionId && params.sessionId === this.loadingSessionId
@@ -666,6 +670,8 @@ class AcpRouter {
       if (history && params.sessionId !== session.id && kind !== 'subagent_update') continue;
       session.handleNotification('session/update', params, history);
     }
+    if (this.runtimeRefreshRequest) session.handleNotification(ACP_REQUEST_RUNTIME_REFRESH_METHOD, this.runtimeRefreshRequest);
+    this.runtimeRefreshRequest = null;
   }
 }
 
@@ -771,6 +777,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           actor: { version: 1 },
           history: { version: 1 },
           ...(snapshotSource ? { contextSnapshot: { version: 1 } } : {}),
+          ...(opts.runtimeRefresh ? { runtimeRefresh: { version: 1 } } : {}),
         },
       },
     });
@@ -955,6 +962,8 @@ interface QueuedPrompt {
 
 interface ActiveTurn {
   pendingAutoDenial?: string;
+  carriedToolCallIds?: Set<string>;
+  startedToolCallIds?: Set<string>;
   usageReceipts: AcpPromptUsageReceipt[];
   usage?: AcpTurnUsage;
   thoughtTokens?: number;
@@ -1192,6 +1201,7 @@ export class AcpSession {
   private readonly onEnded: (() => void) | undefined;
   private readonly queue = createAsyncQueue<AgentEvent>();
   private readonly translator: AcpUpdateTranslator;
+  private readonly cancelledToolCallIds = new Set<string>();
   private readonly subagents: AcpSubagents;
   private acceptedMcpServers: readonly string[];
   private mountedMcpFingerprints: Map<string, string>;
@@ -1234,6 +1244,9 @@ export class AcpSession {
   private readonly interactionControllers = new Set<AbortController>();
   private waitingForInteractionAnswer = 0;
   private readonly capabilityListeners = new Set<(capabilities: Capabilities) => void>();
+  private readonly runtimeRefreshOffered: boolean;
+  private readonly runtimeRefreshListeners = new Set<() => void>();
+  private runtimeRefreshRequested = false;
   private configOptions: AcpConfigOption[];
   private effortOverridden: boolean;
   private readonly observedDefaultEfforts = new Map<string, Effort | null>();
@@ -1300,6 +1313,7 @@ export class AcpSession {
     this.cwd = init.options.cwd;
     this.reviewMode = init.options.reviewMode === true;
     this.hostToolsOnly = !!init.options.hostToolsOnly;
+    this.runtimeRefreshOffered = !!init.options.runtimeRefresh;
     this.reviewReadGrants = this.reviewMode ? [...(init.options.reviewReadGrants ?? [])] : [];
     this.extraDirs = this.reviewMode ? [] : [...new Set((init.options.extraDirs ?? []).map((dir) => dir.trim()).filter(Boolean))];
     this.libraryRoot = this.reviewMode || (init.resumeOutcome === 'new' && init.options.libraryRoot === null)
@@ -1405,10 +1419,15 @@ export class AcpSession {
       const trimmed = name.trim().replace(/^\/+/, '').toLowerCase();
       if (trimmed) this.commandNames.add(trimmed);
     }
+    const mcpInvocationOwners = new Map<string, AcpMcpInvocationOwner>();
+    const takeMcpToolResult = init.options.takeMcpToolResult;
     const createTranslator = (blockIdPrefix: string, userMessageSource?: MessageSourcePlugin) => new AcpUpdateTranslator({
       blockIdPrefix,
       ...(userMessageSource ? { userMessageSource } : {}),
-      ...(init.options.takeMcpToolResult ? { takeMcpToolResult: init.options.takeMcpToolResult } : {}),
+      ...(takeMcpToolResult ? {
+        mcpInvocationOwners,
+        takeMcpToolResult,
+      } : {}),
       mcpServerNames: init.acceptedMcpServers,
     });
     const agentName = init.init.agentInfo?.title ?? init.init.agentInfo?.name;
@@ -1450,6 +1469,21 @@ export class AcpSession {
 
   get sessionTitle(): string | undefined {
     return this.title;
+  }
+
+  isRuntimeRefreshRequested(): boolean {
+    return this.runtimeRefreshRequested;
+  }
+
+  onRuntimeRefreshRequest(listener: () => void): () => void {
+    this.runtimeRefreshListeners.add(listener);
+    return () => { this.runtimeRefreshListeners.delete(listener); };
+  }
+
+  private requestRuntimeRefresh(): void {
+    if (!this.runtimeRefreshOffered || this.runtimeRefreshRequested || this.closing || this.ended) return;
+    this.runtimeRefreshRequested = true;
+    for (const listener of [...this.runtimeRefreshListeners]) listener();
   }
 
   onCapabilitiesChange(listener: (capabilities: Capabilities) => void): () => void {
@@ -1645,6 +1679,18 @@ export class AcpSession {
   async send(message: UserMessage, opts?: SendOptions): Promise<void> {
     if (this.ended || this.closing) throw new Error('ACP session is closed');
     this.assertOrcaTools();
+    if (opts?.preservePlanMode === true) {
+      const currentPlanMode = this.getPlanMode();
+      if (
+        currentPlanMode !== null &&
+        (typeof opts.planMode !== 'boolean' || opts.planMode !== currentPlanMode)
+      ) {
+        throw new NotSupportedError('preservePlanMode', {
+          supported: false,
+          reason: 'not-implemented',
+        });
+      }
+    }
     const gate = this.turnGate(opts);
     const generation = this.stopGeneration;
     const accepted = this.sendChain.then(async () => {
@@ -2409,15 +2455,21 @@ export class AcpSession {
   }
 
   handleNotification(method: string, params: AcpRecord, replay = false): void {
+    if (method === ACP_REQUEST_RUNTIME_REFRESH_METHOD) {
+      if (params.sessionId === this.id) this.requestRuntimeRefresh();
+      return;
+    }
     if (method !== 'session/update' || typeof params.sessionId !== 'string') return;
     const update = asRecord(params.update);
+    const isToolCall = update.sessionUpdate === 'tool_call';
+    const isToolUpdate = isToolCall || update.sessionUpdate === 'tool_call_update';
     if (this.hostToolsOnly) {
       if (this.closing || this.ended) return;
       if (update.sessionUpdate === 'subagent_update') {
         if (!replay) this.stopForHostToolsOnlyViolation();
         return;
       }
-      if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+      if (isToolUpdate) {
         if (!replay && (params.sessionId !== this.id || !this.isApplicationToolCall(update, update.sessionUpdate === 'tool_call_update'))) {
           this.stopForHostToolsOnlyViolation();
         }
@@ -2429,6 +2481,8 @@ export class AcpSession {
       return;
     }
     if (this.subagents.handle(this.id, params.sessionId, update) || params.sessionId !== this.id) return;
+    const updatedToolCallId = isToolUpdate ? asNonEmptyString(update.toolCallId) : undefined;
+    if (!replay && !isToolCall && updatedToolCallId && this.cancelledToolCallIds.has(updatedToolCallId)) return;
     switch (update.sessionUpdate) {
       case 'config_option_update':
         if (Array.isArray(update.configOptions)) this.replaceConfigOptions(update.configOptions, replay ? 'silent' : 'notify');
@@ -2460,16 +2514,17 @@ export class AcpSession {
         return;
       default: {
         if (STATE_UPDATES.has(update.sessionUpdate)) return;
-        if (this.translator.isRejectedToolUpdate(update)) return;
+        if (this.translator.shouldIgnoreToolUpdate(update)) return;
         if (this.turn?.compaction) {
           this.logger?.debug('acp: dropped output of the compaction turn', { update: String(update.sessionUpdate) });
           return;
         }
-        const isToolUpdate = update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update';
-        const updatedToolCallId = isToolUpdate ? asNonEmptyString(update.toolCallId) : undefined;
         const wasTrackedToolBeforeUpdate = Boolean(
           updatedToolCallId && this.translator.getToolCall(updatedToolCallId),
         );
+        if (!replay && isToolCall && updatedToolCallId) {
+          this.registerToolCall(updatedToolCallId);
+        }
         if (update.sessionUpdate === 'agent_message_chunk' && !replay) {
           this.visibleMessageBytes += conversationUpdateBytes(update);
         }
@@ -2519,6 +2574,14 @@ export class AcpSession {
         this.armOpenToolCap();
         this.armBackgroundSegmentClose();
       }
+    }
+  }
+
+  private registerToolCall(toolCallId: string): void {
+    this.cancelledToolCallIds.delete(toolCallId);
+    const turn = this.turn;
+    if (turn && !turn.carriedToolCallIds?.has(toolCallId)) {
+      (turn.startedToolCallIds ??= new Set()).add(toolCallId);
     }
   }
 
@@ -2950,7 +3013,10 @@ export class AcpSession {
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
     turn.contextSnapshot = undefined;
+    delete turn.startedToolCallIds;
     this.translator.beginPrompt(this.providerId, Array.isArray(params.prompt) ? params.prompt : []);
+    const openTools = this.translator.openTools();
+    turn.carriedToolCallIds = openTools.length ? new Set(openTools.map(tool => tool.toolCallId)) : undefined;
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
     const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
@@ -2985,6 +3051,14 @@ export class AcpSession {
           }
         }
         const stopReason = normalizeStopReason(result);
+        if (stopReason === 'cancelled' && cancellationRequested(turn) && turn.startedToolCallIds) {
+          for (const { toolCallId } of this.translator.openTools()) {
+            if (turn.startedToolCallIds.has(toolCallId)) {
+              this.cancelledToolCallIds.add(toolCallId);
+              this.translator.cancelMcpInvocation(toolCallId);
+            }
+          }
+        }
         if (!cancellationRequested(turn) && this.recoverVerification && stopReason === 'end_turn' && this.translator.verificationWarning()) {
           if (allowRecovery) {
             this.generationTiming.observeIntermediatePromptUsage(
@@ -3837,6 +3911,9 @@ export class AcpSession {
     if (child) this.subagents.tools(child, events);
     else this.emit(events);
     const toolCall = child ? { ...nativeCall, toolCallId: child.taskId + '/' + nativeCall.toolCallId } : nativeCall;
+    if (!child && fields && (this.turn || permission?.permissionTurnId)) {
+      this.registerToolCall(fields.toolCallId);
+    }
     if (!child && this.turn) {
       const awaitingChanged = !wasTrackedBeforePermission
         ? this.clearAwaitingOpenTools(this.turn)
@@ -3887,6 +3964,14 @@ export class AcpSession {
       });
       return rejectDecision(formatPermissionDenial('system', 'Agent did not offer an allow option for this tool call.'));
     };
+    const registerAcceptedToolCall = (): void => {
+      if (!fields) return;
+      const owner = child?.translator ?? this.translator;
+      const events = owner.acceptToolCall(fields, !wasTrackedBeforePermission);
+      if (!events.length) return;
+      if (child) this.subagents.tools(child, events);
+      else this.emit(events);
+    };
     const allowDecision = async (
       resolveOption: () => AcpPermissionOption | undefined = () => allowOnce,
     ): Promise<AcpPermissionOutcome> => {
@@ -3895,6 +3980,7 @@ export class AcpSession {
       if (signal.aborted || this.closing || cancellationRequested(this.turn)) return { outcome: 'cancelled' };
       const finalOption = resolveOption();
       if (!finalOption) return rejectMissingAllowOption();
+      registerAcceptedToolCall();
       return selected(finalOption);
     };
     if (this.reviewMode) {
@@ -3908,7 +3994,9 @@ export class AcpSession {
         });
         return rejectDecision(formatPermissionDenial('system', 'Read-only review mode does not allow this tool call.'));
       }
-      return allowOnce ? selected(allowOnce) : rejectMissingAllowOption();
+      if (!allowOnce) return rejectMissingAllowOption();
+      registerAcceptedToolCall();
+      return selected(allowOnce);
     }
     const shellCommand = toolCall.kind === 'execute' && !mcpTarget ? asRecord(toolCall.rawInput)?.command : undefined;
     if (typeof shellCommand === 'string' && isShellDesktopInputCommand(shellCommand)) {
@@ -3998,6 +4086,7 @@ export class AcpSession {
         await this.captureBeforeAllowedToolCall(toolCall);
         if (signal.aborted || this.closing || cancellationRequested(this.turn)) return { outcome: 'cancelled' };
         if (verifiedGeneration === undefined || this.directoryGeneration === verifiedGeneration) {
+          registerAcceptedToolCall();
           return selected(allowOnce);
         }
       }

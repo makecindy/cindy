@@ -473,13 +473,16 @@ describe('UsageLimitAutoResume', () => {
   });
 
   it.each([
-    ['local', ' Try again at 7:50 PM.', 20],
-    ['local', ' Try again at Dec 27th, 2026 7:50 PM.', 27],
-    ['ssh', ' Try again at 7:50 PM.', null],
-    ['remote-device', ' Try again at 7:50 PM.', null],
-    ['unknown', '', null],
-  ] as const)('handles a custom Codex gateway reset clock: %s%s', async (kind, hint, day) => {
-    const now = new Date(2026, 11, 20, 19, 0).getTime();
+    ['local', ' Try again at 7:50 PM.', '19:00:00', 20],
+    ['local', ' Try again at 7:50 PM.', '19:49:59', 20],
+    ['local', ' Try again at 7:50 PM.', '19:50:00', 20],
+    ['local', ' Try again at 7:50 PM.', '19:50:15', 20],
+    ['local', ' Try again at Dec 27th, 2026 7:50 PM.', '19:00:00', 27],
+    ['ssh', ' Try again at 7:50 PM.', '19:00:00', null],
+    ['remote-device', ' Try again at 7:50 PM.', '19:00:00', null],
+    ['unknown', '', '19:00:00', null],
+  ] as const)('handles a custom Codex gateway reset clock: %s%s at %s', async (kind, hint, clock, day) => {
+    const now = new Date(`2026-12-20T${clock}`).getTime();
     const message = '429 usage_limit_reached: The usage limit has been reached.' + hint;
     const queue = createAsyncQueue<AgentEvent>();
     translateErrorNotification({ threadId: 't', turnId: 'u', willRetry: false,
@@ -505,7 +508,9 @@ describe('UsageLimitAutoResume', () => {
     expect(readPoolReset).not.toHaveBeenCalled();
     if (day !== null) {
       const resetAt = new Date(2026, 11, day, 19, 50).getTime();
-      expect(h.timers[0].delayMs).toBe(resetAt - now + USAGE_LIMIT_RESUME_BUFFER_MS);
+      expect(h.timers).toHaveLength(1);
+      expect(h.timers[0].delayMs).toBe(Math.max(0, resetAt - now) + USAGE_LIMIT_RESUME_BUFFER_MS);
+      expect(h.deps.continueSession).not.toHaveBeenCalled();
       await h.fireLast();
       expect(h.deps.continueSession).toHaveBeenCalledOnce();
     } else expect(h.timers).toHaveLength(0);

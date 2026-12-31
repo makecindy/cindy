@@ -1,8 +1,14 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
+import { restartStableLocation } from './restartStableIdentityCore.js';
 import { resolveVerifiedWindowsPhysicalPath } from './windowsPhysicalPathCore.js';
 
 const HEX64 = /^[0-9a-f]{64}$/;
+const BOOT = /^(?:darwin|linux|win32):(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+export function isBootIdentity(value: unknown, platform = ''): value is string {
+  return typeof value === 'string' && BOOT.test(value) && value.startsWith(platform && platform + ':');
+}
 
 export type RecoveryWitness = Readonly<{
   boot: string;
@@ -10,15 +16,23 @@ export type RecoveryWitness = Readonly<{
   binding: string;
 }>;
 
-export type ManagedStartFailureKind = 'spawn-not-started' | 'exit-reboot';
+export type ManagedStartFailureKind = 'spawn-not-started' | 'exit-reboot' | 'exit-unadopted' | 'start-abandoned';
 
 export class ManagedStartFailure extends Error {
   readonly kind: ManagedStartFailureKind;
   readonly exitCode?: number;
 
   constructor(kind: ManagedStartFailureKind, exitCode?: number, cause?: unknown) {
-    super(kind === 'spawn-not-started' ? 'MANAGED_START_NOT_SPAWNED' : 'MANAGED_START_REBOOT_REQUIRED',
-      cause !== undefined ? { cause } : undefined);
+    super(
+      kind === 'spawn-not-started'
+        ? 'MANAGED_START_NOT_SPAWNED'
+        : kind === 'exit-reboot'
+          ? 'MANAGED_START_REBOOT_REQUIRED'
+          : kind === 'exit-unadopted'
+            ? 'MANAGED_START_EXITED_UNADOPTED'
+            : 'MANAGED_START_ABANDONED',
+      cause !== undefined ? { cause } : undefined,
+    );
     this.name = 'ManagedStartFailure';
     this.kind = kind;
     this.exitCode = exitCode;
@@ -31,6 +45,14 @@ export function spawnNotStartedError(cause?: unknown): ManagedStartFailure {
 
 export function exitRebootError(exitCode = 75): ManagedStartFailure {
   return new ManagedStartFailure('exit-reboot', exitCode);
+}
+
+export function exitUnadoptedError(exitCode: number): ManagedStartFailure {
+  return new ManagedStartFailure('exit-unadopted', exitCode);
+}
+
+export function startAbandonedError(): ManagedStartFailure {
+  return new ManagedStartFailure('start-abandoned');
 }
 
 export function isManagedStartFailure(error: unknown): error is ManagedStartFailure {
@@ -52,7 +74,7 @@ export function profileWitnessScope(raw: string, platform: NodeJS.Platform = pro
     ? resolveVerifiedWindowsPhysicalPath({ lstatSync, realpathSync }, raw, { platform, kind: 'directory' })
     : { canonical: raw, stat: lstatSync(raw, { bigint: true }) };
   return createHash('sha256')
-    .update(JSON.stringify([[directory, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)], null]))
+    .update(JSON.stringify([restartStableLocation(directory, stat), null]))
     .digest('hex');
 }
 
@@ -74,6 +96,7 @@ export interface TransportIdentity {
 export interface StoredRecoveryCheckpoint extends TransportIdentity {
   readonly binding: string;
   readonly witnessBoot?: string;
+  readonly followedBoot?: string;
   readonly fingerprint: string | null;
   readonly started: boolean;
   readonly recovery?: RecoveryWitness;
@@ -89,15 +112,15 @@ export function sameCheckpointRecord(stored: StoredRecoveryCheckpoint | null, ex
   if (!stored) return false;
   return stored.id === expected.id && stored.boot === expected.boot && stored.owner === expected.owner &&
     stored.generation === expected.generation && stored.binding === expected.binding &&
-    stored.witnessBoot === expected.witnessBoot && stored.fingerprint === expected.fingerprint &&
-    stored.started === expected.started && sameRecoveryWitness(stored.recovery, expected.recovery);
+    stored.witnessBoot === expected.witnessBoot && stored.followedBoot === expected.followedBoot &&
+    stored.fingerprint === expected.fingerprint && stored.started === expected.started && sameRecoveryWitness(stored.recovery, expected.recovery);
 }
 
 export function evaluateFirstStartRollback(input: {
   readonly failure: ManagedStartFailure;
   readonly platform: NodeJS.Platform;
   readonly adopted: boolean;
-  readonly hostState: 'absent' | 'running' | 'stopped';
+  readonly hostState: 'absent' | 'starting' | 'running' | 'stopped';
   readonly endpointPresent: boolean;
   readonly ledgerStage: string | undefined;
   readonly machine: string;
@@ -105,35 +128,49 @@ export function evaluateFirstStartRollback(input: {
   readonly expectedWitnessBoot: string;
   readonly expectedFingerprint: string | null;
   readonly witness: WitnessSnapshot | null;
+  readonly linuxTargetSealed?: boolean;
 }): 'retry' | 'reboot' | 'block' {
   if (input.adopted || input.hostState !== 'absent' || input.endpointPresent || input.ledgerStage !== 'OFFLINE') {
     return 'block';
   }
+  const witnessIntact = () => {
+    const witness = input.witness;
+    return !!witness && !!input.expectedFingerprint && HEX64.test(input.expectedFingerprint) &&
+      witness.scope === input.expectedScope && witness.machine === input.machine &&
+      witness.boot === input.expectedWitnessBoot && witness.fingerprint === input.expectedFingerprint &&
+      (input.platform !== 'win32' || witness.clean === null);
+  };
   if (input.failure.kind === 'spawn-not-started') {
     if (input.platform === 'linux') return input.expectedFingerprint === null ? 'retry' : 'block';
-    const witness = input.witness;
-    if (!witness || !input.expectedFingerprint || !HEX64.test(input.expectedFingerprint)) return 'block';
-    if (witness.scope !== input.expectedScope || witness.machine !== input.machine ||
-      witness.boot !== input.expectedWitnessBoot || witness.fingerprint !== input.expectedFingerprint) return 'block';
-    if (input.platform === 'win32' && witness.clean !== null) return 'block';
+    return witnessIntact() ? 'retry' : 'block';
+  }
+  if (input.failure.kind === 'exit-unadopted') {
+    if (input.platform !== 'linux' || input.expectedFingerprint !== null || input.linuxTargetSealed !== false ||
+      input.failure.exitCode === undefined || input.failure.exitCode === 0) {
+      return 'block';
+    }
     return 'retry';
   }
+  if (input.failure.kind === 'start-abandoned') {
+    if (input.platform === 'linux') return input.expectedFingerprint === null && input.linuxTargetSealed === false ? 'retry' : 'block';
+    return witnessIntact() ? 'retry' : 'block';
+  }
   if (input.failure.kind === 'exit-reboot') {
-    if (input.platform === 'linux' || input.failure.exitCode !== 75) return 'block';
-    const witness = input.witness;
-    if (!witness || !input.expectedFingerprint || !HEX64.test(input.expectedFingerprint)) return 'block';
-    if (witness.scope !== input.expectedScope || witness.machine !== input.machine ||
-      witness.boot !== input.expectedWitnessBoot || witness.fingerprint !== input.expectedFingerprint) return 'block';
-    if (input.platform === 'win32' && witness.clean !== null) return 'block';
-    return 'reboot';
+    if (input.failure.exitCode !== 75) return 'block';
+    if (input.platform === 'linux') {
+      return input.expectedFingerprint === null && input.linuxTargetSealed === false ? 'reboot' : 'block';
+    }
+    return witnessIntact() ? 'reboot' : 'block';
   }
   return 'block';
 }
 
+const isLedgerIdle = (ledgerStage: string | undefined) => ledgerStage === 'OFFLINE' || ledgerStage === 'PENDING';
+
 export function evaluateAdoptedReboot(input: {
   readonly platform: NodeJS.Platform;
   readonly adopted: boolean;
-  readonly hostState: 'absent' | 'running' | 'stopped';
+  readonly hostState: 'absent' | 'starting' | 'running' | 'stopped';
   readonly ledgerStage: string | undefined;
   readonly exitCode: number | null;
   readonly signalCode: NodeJS.Signals | null;
@@ -146,7 +183,7 @@ export function evaluateAdoptedReboot(input: {
   readonly existingCheckpoint: StoredRecoveryCheckpoint | null;
 }): { readonly allow: true; readonly recovery: RecoveryWitness } | { readonly allow: false } {
   if (input.platform === 'linux' || !input.adopted || input.hostState !== 'absent' ||
-    input.ledgerStage !== 'OFFLINE' || input.exitCode !== 75 || input.signalCode !== null) {
+    !isLedgerIdle(input.ledgerStage) || input.exitCode !== 75 || input.signalCode !== null) {
     return { allow: false };
   }
   const witness = input.witness;
@@ -183,7 +220,7 @@ export function verifyAdoptedRebootRoute(input: {
 }): boolean {
   if ((input.platform !== 'darwin' && input.platform !== 'win32') ||
     (input.endpointStatus !== 'absent' && input.endpointStatus !== 'stale') ||
-    input.ledgerStage !== 'OFFLINE') return false;
+    !isLedgerIdle(input.ledgerStage)) return false;
   const { checkpoint, witness, transport } = input;
   if (!checkpoint || checkpoint.started !== true || !checkpoint.recovery || !witness || !transport) return false;
   if (input.platform === 'win32' && witness.clean !== null) return false;

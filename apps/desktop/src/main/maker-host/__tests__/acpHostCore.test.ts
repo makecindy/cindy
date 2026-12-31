@@ -10,6 +10,8 @@ import { AcpSpeedUnavailableError, type AcpAgentDeps, type Capabilities, type St
 import {
   getPluginHarnessRegistry,
   hasRunningPluginEngineTurn,
+  onPluginEngineTurnActivity,
+  onPluginEngineTurnIdle,
   resetPluginEngineSessionsForTests,
 } from '../../cindy-brain/pluginHarnesses.js';
 import {
@@ -40,6 +42,8 @@ const fakeSessions = vi.hoisted((): Array<{
   hasActiveBackgroundWork: () => boolean;
   close: () => Promise<void>;
   send: () => Promise<void>;
+  events: () => AsyncGenerator<unknown>;
+  endEvents: (error?: Error) => void;
   running: boolean;
   backgroundActive: boolean;
 }> => []);
@@ -54,13 +58,21 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
     async startSession(_options: StartSessionOptions) {
       if (startGate.wait) await startGate.wait;
       if (startGate.failure) throw startGate.failure;
+      let endEvents!: (error?: Error) => void;
+      const ended = new Promise<Error | undefined>(resolve => { endEvents = resolve; });
       const session = {
+        endEvents,
+        async *events() {
+          yield { type: 'text', data: 'hello' };
+          const error = await ended;
+          if (error) throw error;
+        },
         running: true,
         backgroundActive: false,
         isTurnRunning() { return session.running; },
         hasActiveBackgroundWork() { return session.backgroundActive; },
         async send() {},
-        async close() { session.running = false; session.backgroundActive = false; },
+        async close() { session.running = false; session.backgroundActive = false; endEvents(); },
       };
       fakeSessions.push(session);
       return session;
@@ -120,6 +132,69 @@ describe('plugin engine turn tracking', () => {
     fakeSessions[0].running = true;
     fakeSessions[0].backgroundActive = true;
     expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(false);
+  });
+
+  describe('when the event stream ends', () => {
+    const ghostId = '_root__engine-plugin';
+    async function streaming() {
+      const activity = vi.fn();
+      const idle = vi.fn();
+      const agent = buildAcpAgentCore({
+        logger: { child: () => ({}) } as never,
+        appVersion: '0.0.0',
+        preparePiExtraSpawnConfig: vi.fn() as never,
+        spawnHarness: vi.fn() as never,
+      });
+      const handle = await agent.startSession({ providerId: `acp-plugin:${ghostId}:agy` } as StartSessionOptions);
+      const events = handle.events()[Symbol.asyncIterator]();
+      await events.next();
+      const offActivity = onPluginEngineTurnActivity(activity);
+      const offIdle = onPluginEngineTurnIdle(idle);
+      const settle = async () => {
+        await new Promise<void>(resolve => { setImmediate(resolve); });
+        offActivity();
+        offIdle();
+      };
+      return { activity, idle, handle, events, session: fakeSessions[0], settle };
+    }
+
+    it.each([
+      { name: 'the engine exits by itself', error: undefined },
+      { name: 'the stream fails', error: new Error('stream failed') },
+    ])('drops the session once and checks for idle once when $name', async ({ error }) => {
+      const f = await streaming();
+      expect(hasRunningPluginEngineTurn(ghostId)).toBe(true);
+      const next = f.events.next();
+      f.session.endEvents(error);
+      if (error) await expect(next).rejects.toThrow('stream failed');
+      else await expect(next).resolves.toMatchObject({ done: true });
+      expect(f.session.running).toBe(true);
+      expect(hasRunningPluginEngineTurn(ghostId)).toBe(false);
+      await f.handle.close();
+      await f.settle();
+      expect(f.activity.mock.calls).toEqual([[ghostId]]);
+      expect(f.idle.mock.calls).toEqual([[ghostId]]);
+    });
+
+    it('does not count a host-initiated close as plugin activity', async () => {
+      const f = await streaming();
+      const next = f.events.next();
+      await f.handle.close();
+      await next;
+      await f.settle();
+      expect(hasRunningPluginEngineTurn(ghostId)).toBe(false);
+      expect(f.activity).not.toHaveBeenCalled();
+      expect(f.idle).toHaveBeenCalledExactlyOnceWith(ghostId);
+    });
+
+    it('keeps a live session tracked when its reader stops early', async () => {
+      const f = await streaming();
+      await f.events.return?.(undefined);
+      expect(hasRunningPluginEngineTurn(ghostId)).toBe(true);
+      await f.handle.close();
+      expect(hasRunningPluginEngineTurn(ghostId)).toBe(false);
+      await f.settle();
+    });
   });
 
   it('counts a message being prepared before the ACP turn begins', async () => {

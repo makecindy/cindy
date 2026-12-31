@@ -17,6 +17,7 @@ import {
   type MessageRenderWorkChildItem,
   type MessageRenderWorkGroupItem,
 } from '@cindy/maker-shared/message-render';
+import type { SilentTurnContent } from '@cindy/maker-shared/silent-turn-fold';
 import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import type { AgentTaskStatus, AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import type { MobilePendingSendItem } from '@/session/pendingSendItems';
@@ -56,6 +57,15 @@ export interface MobileSubagentGroupItem {
   durationMs?: number;
 }
 
+export type MobileSilentTurn = SilentTurnContent<MobileMessageRenderItem>;
+
+export interface MobileSilentTurnsItem {
+  type: 'silent_turns';
+  key: string;
+  turns: MobileSilentTurn[];
+  preview: string;
+}
+
 export interface MobileForkOriginItem {
   type: 'fork_origin';
   key: string;
@@ -88,6 +98,7 @@ export type MobileMessageRenderItem =
   | MobileForkOriginItem
   | MobileHistoryGapItem
   | MobileBotStartedTasksItem
+  | MobileSilentTurnsItem
   | { type: 'turn_changes'; key: string; summary: MobileTurnChanges }
   | MobilePendingSendItem;
 
@@ -322,8 +333,8 @@ function mobileRenderItemStartMs(item: MobileMessageRenderItem | MobileWorkChild
       if (childMs !== null) return childMs;
     }
   }
-  if (item.type === 'subagent_group') {
-    for (const child of item.childItems) {
+  if (item.type === 'subagent_group' || item.type === 'silent_turns') {
+    for (const child of item.type === 'subagent_group' ? item.childItems : item.turns.flatMap(turn => turn.items)) {
       const childMs = mobileRenderItemStartMs(child);
       if (childMs !== null) return childMs;
     }

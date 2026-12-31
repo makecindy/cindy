@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { MAKER_PUSH } from '../../maker-ipc/channels';
+import { MAKER_INVOKE as MAKER_IPC_INVOKE, MAKER_PUSH } from '../../maker-ipc/channels';
 import {
   RSB_WINDOW_COMMAND_CHANNEL,
   RSB_WINDOW_CONTEXT_CHANGED_CHANNEL,
@@ -23,10 +23,19 @@ vi.mock('electron', () => ({
   webUtils: { getPathForFile: vi.fn() },
 }));
 
-it('delivers the original member notification generation to the detached sidebar', async () => {
+beforeAll(async () => {
   const previous = process.argv;
-  process.argv = [...previous, '--cindy-host-client-mode'];
+  process.argv = [...previous, '--cindy-host-client-mode', '--cindy-share-base-url=https://share.example.test/site'];
   try { await import('../../../preload/sidebarWindowPreload'); } finally { process.argv = previous; }
+});
+
+it('recognizes group share links in a detached topic without synchronous endpoint IPC', () => {
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.clientEndpoints.shareBaseUrl).toBe('https://share.example.test/site');
+  expect(bridge.sendSync).not.toHaveBeenCalledWith('client-endpoints:get-sync');
+});
+
+it('delivers the original member notification generation to the detached sidebar', () => {
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
   const receive = vi.fn();
   const release = api.localDb.orcaWorkflows.onHostMembersChanged(receive);
@@ -92,6 +101,73 @@ it('lists last-turn changes in detached reviews without exposing mutations', asy
   await expect(api.maker.listTurnChangeSets('session-1')).rejects.toThrow('read failed');
 });
 
+it('exposes codex runtime route and scoped maker auth bridges in the detached sidebar preload', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.maker.codexRuntimeRouteGet).toBeTypeOf('function');
+  expect(api.maker.onCodexRuntimeRouteChanged).toBeTypeOf('function');
+  expect(api.maker.auth?.getState).toBeTypeOf('function');
+  expect(api.maker.auth?.triggerLogin).toBeTypeOf('function');
+  expect(api.maker.auth?.cancelLogin).toBeTypeOf('function');
+  expect(api.maker.auth?.onStateChanged).toBeTypeOf('function');
+  expect(api.maker.auth?.onLoginProgress).toBeTypeOf('function');
+  expect(api.maker.auth?.logout).toBeUndefined();
+
+  const route = { authInjection: 'oauth-bearer' };
+  const authState = { authenticated: true, authSource: 'oauth' };
+  bridge.invoke.mockClear()
+    .mockResolvedValueOnce(route)
+    .mockResolvedValueOnce(authState)
+    .mockResolvedValueOnce(authState)
+    .mockResolvedValueOnce(undefined);
+  await expect(api.maker.codexRuntimeRouteGet()).resolves.toEqual(route);
+  await expect(api.maker.auth.getState('codex')).resolves.toEqual(authState);
+  await expect(api.maker.auth.triggerLogin('codex', { mode: 'browser', ownerId: 'owner-1' })).resolves.toEqual(authState);
+  await expect(api.maker.auth.cancelLogin('codex', { releaseOwner: true, ownerId: 'owner-1' })).resolves.toBeUndefined();
+  expect(bridge.invoke.mock.calls).toEqual([
+    ['maker:codex-runtime-route:get'],
+    ['maker:auth:get-state', 'codex'],
+    ['maker:auth:trigger-login', 'codex', { mode: 'browser', ownerId: 'owner-1' }],
+    ['maker:auth:cancel-login', 'codex', { releaseOwner: true, ownerId: 'owner-1' }],
+  ]);
+
+  const routeCb = vi.fn();
+  const offRoute = api.maker.onCodexRuntimeRouteChanged(routeCb);
+  const [routeChannel, deliverRoute] = bridge.on.mock.calls.findLast(([channel]) => channel === MAKER_PUSH.CODEX_RUNTIME_ROUTE_CHANGED)!;
+  deliverRoute({}, { authInjection: 'provider-oauth' });
+  expect(routeCb).toHaveBeenCalledExactlyOnceWith({ authInjection: 'provider-oauth' });
+  offRoute();
+  expect(bridge.removeListener).toHaveBeenCalledWith(routeChannel, deliverRoute);
+
+  const authCb = vi.fn();
+  const offAuth = api.maker.auth.onStateChanged(authCb);
+  const [authChannel, deliverAuth] = bridge.on.mock.calls.findLast(([channel]) => channel === MAKER_PUSH.AUTH_STATE_CHANGED)!;
+  deliverAuth({}, { agentKind: 'codex', authenticated: false });
+  expect(authCb).toHaveBeenCalledExactlyOnceWith({ agentKind: 'codex', authenticated: false });
+  offAuth();
+  expect(bridge.removeListener).toHaveBeenCalledWith(authChannel, deliverAuth);
+
+  const progressCb = vi.fn();
+  const offProgress = api.maker.auth.onLoginProgress(progressCb);
+  const [progressChannel, deliverProgress] = bridge.on.mock.calls.findLast(([channel]) => channel === MAKER_PUSH.AUTH_LOGIN_PROGRESS)!;
+  deliverProgress({}, { agentKind: 'codex', phase: 'login-pending' });
+  expect(progressCb).toHaveBeenCalledExactlyOnceWith({ agentKind: 'codex', phase: 'login-pending' });
+  offProgress();
+  expect(bridge.removeListener).toHaveBeenCalledWith(progressChannel, deliverProgress);
+});
+
+it('lists active maker sessions in detached sidebar windows without forwarding extra args', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.maker.listActive).toBeTypeOf('function');
+  const rows = [{ sessionId: 'child-1', agentKind: 'claude-code', workDir: '/tmp', capabilities: {}, isTurnRunning: true }];
+  bridge.invoke.mockClear().mockResolvedValueOnce(rows);
+  await expect(api.maker.listActive()).resolves.toBe(rows);
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:list-active');
+  bridge.invoke.mockRejectedValueOnce(new Error('list active failed'));
+  await expect(api.maker.listActive()).rejects.toThrow('list active failed');
+});
+
 it('reads indexed thread pages through the detached sidebar preload', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
@@ -114,6 +190,20 @@ it('lets the sidebar retry a shared model catalog without exposing share mutatio
   await expect(api.providerShare.command(retry)).resolves.toEqual({ ok: true });
   await expect(api.providerShare.command({ action: 'leave', memberId: 'm1' })).rejects.toThrow('Unsupported model catalog operation');
   expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('provider-share:command', retry);
+});
+
+it('opens a linked task from the detached sidebar with its device and message, and passes failures back', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const failure = new Error('unavailable');
+  onTestFinished(() => { bridge.invoke.mockReset(); });
+  bridge.invoke.mockClear().mockResolvedValueOnce(undefined).mockRejectedValueOnce(failure);
+  await expect(api.maker.openSessionInNewWindow('task-a', 'studio', 'answer')).resolves.toBeUndefined();
+  await expect(api.maker.openSessionInNewWindow('task-b')).rejects.toBe(failure);
+  expect(bridge.invoke.mock.calls).toEqual([
+    [MAKER_IPC_INVOKE.OPEN_SESSION_IN_NEW_WINDOW, 'task-a', 'studio', 'answer'],
+    [MAKER_IPC_INVOKE.OPEN_SESSION_IN_NEW_WINDOW, 'task-b', undefined, undefined],
+  ]);
 });
 
 it('lets the detached tab composer dictate through the voice input bridge', async () => {
@@ -461,7 +551,7 @@ describe('sidebar nested namespace contract', () => {
     expect(makerKeys).toEqual(expect.arrayContaining([
       'listTurnChangeSets', 'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
       'getPendingInteractions', 'listBotGroups', 'getBotGroup', 'stopBotGroupRound',
-      'onBotGroupChanged', 'chatServer', 'send', 'input',
+      'onBotGroupChanged', 'chatServer', 'send', 'listActive', 'input',
     ]));
     expect(localDbKeys).toEqual(expect.arrayContaining(['bots']));
     expect(makerKeys).not.toContain('iosSimulator');

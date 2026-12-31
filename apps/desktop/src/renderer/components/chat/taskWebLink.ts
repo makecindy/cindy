@@ -30,6 +30,13 @@ const FAILURE_KEYS: Partial<Record<string, string>> = {
   DEVICE_LINK_ACCESS_REVOKED: 'controlDisabled',
 };
 
+const deviceLabel = (deviceId: string) => remoteProjectsStore.getDeviceName(deviceId) ?? deviceId.slice(0, 8);
+
+export function remoteWebPageFailure(error: unknown, deviceId: string, t: TFunction): string {
+  const failure = FAILURE_KEYS[extractIpcError(error)?.code ?? ''] ?? 'failed';
+  return t(`chat.remoteWebPage.${failure}`, { device: deviceLabel(deviceId) });
+}
+
 const OPENED_NOTICE_MS = 3_000;
 const pending = new Set<string>();
 
@@ -37,7 +44,7 @@ export async function resolveTaskWebUrl(url: string, context: TaskWebLinkContext
   const { origin, sessionId } = context;
   if (origin.kind !== 'device' || !sessionId || !webTunnelAddress(url)) return url;
   const { deviceId } = origin;
-  const device = remoteProjectsStore.getDeviceName(deviceId) ?? deviceId.slice(0, 8);
+  const device = deviceLabel(deviceId);
   if (origin.ssh) {
     toast.error(t('chat.remoteWebPage.runsElsewhere', { device }));
     return null;
@@ -53,8 +60,7 @@ export async function resolveTaskWebUrl(url: string, context: TaskWebLinkContext
     return page.url;
   } catch (error) {
     toast.dismiss(notice);
-    const failure = FAILURE_KEYS[extractIpcError(error)?.code ?? ''] ?? 'failed';
-    toast.error(t(`chat.remoteWebPage.${failure}`, { device }));
+    toast.error(remoteWebPageFailure(error, deviceId, t));
     return null;
   } finally {
     pending.delete(key);

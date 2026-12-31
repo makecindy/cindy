@@ -448,6 +448,58 @@ describe('permission ceiling', () => {
     }
   });
 
+  it('blocks catastrophic deletes and credential reads across heredocs and never loosens checks', () => {
+    const fakeHome = process.platform === 'win32' ? 'C:\\Users\\heredoc-home' : '/home/heredoc-tester';
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, {
+      confirmCredentials: true,
+      homeDir: fakeHome,
+      shell: 'posix',
+    });
+
+    const deleteAfterApostrophe = { kind: 'exec' as const, command: "cat <<EOF > a.md\nit's\nEOF\nrm -rf ~", cwd: project };
+    expect(gate.catastrophicDeleteTarget(deleteAfterApostrophe)?.reason).toBe('home-dir');
+    expect(gate.authorize(deleteAfterApostrophe).ok).toBe(false);
+
+    const dotenvAfterApostrophe = { kind: 'exec' as const, command: "cat <<EOF > a.md\nit's\nEOF\ncat .env # '", cwd: project };
+    expect(gate.needsCredentialConsent(dotenvAfterApostrophe)).toBe(true);
+    expect(gate.authorize(dotenvAfterApostrophe).ok).toBe(false);
+
+    const unquotedSubDelete = { kind: 'exec' as const, command: 'cat <<EOF > a.md\n$(rm -rf ~)\nEOF', cwd: project };
+    expect(gate.catastrophicDeleteTarget(unquotedSubDelete)?.reason).toBe('home-dir');
+    expect(gate.authorize(unquotedSubDelete).ok).toBe(false);
+
+    for (const command of [
+      "{\ncat <<'EOF'\nrm -rf ~\nEOF\n} | sh",
+      "bash -c \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"",
+      'cat $[1 << true ] 2>/dev/null\nrm -rf ~\ntrue',
+      'cat <<true\rX\ntext\ntrue\rX\nrm -rf ~\ntrue',
+    ]) {
+      const action = { kind: 'exec' as const, command, cwd: project };
+      expect(gate.catastrophicDeleteTarget(action)?.reason, command).toBe('home-dir');
+      expect(gate.authorize(action).ok, command).toBe(false);
+    }
+
+    const benignHeredoc = { kind: 'exec' as const, command: "cat <<'EOF' > a.md\nit's harmless\nEOF\necho ok", cwd: project };
+    expect(gate.catastrophicDeleteTarget(benignHeredoc)).toBeNull();
+
+    const quotedShift = { kind: 'exec' as const, command: 'echo "$((1 << 2))"', cwd: project };
+    expect(gate.needsCredentialConsent(quotedShift)).toBe(false);
+
+    const pythonShift = { kind: 'exec' as const, command: "python3 - <<'PY'\nprint(1 << 2)\nPY", cwd: project };
+    expect(gate.needsCredentialConsent(pythonShift)).toBe(false);
+    expect(gate.authorize(pythonShift).ok).toBe(true);
+
+    const deepShift = {
+      kind: 'exec' as const,
+      command: 'echo ' + '$[$(echo '.repeat(4000) + '1 << 2' + ')]'.repeat(4000),
+      cwd: project,
+    };
+    expect(() => gate.catastrophicDeleteTarget(deepShift)).not.toThrow();
+    expect(gate.needsCredentialConsent(deepShift)).toBe(true);
+    expect(gate.authorize(deepShift).ok).toBe(false);
+  });
+
   it('uses resolved cmd fallback dialect and execServer argv shell wrappers for catastrophic delete checks', async () => {
     const fakeHome = process.platform === 'win32' ? 'C:\\Users\\yaobo' : '/Users/yaobo';
     const fsRoot = path.parse(project).root;

@@ -235,6 +235,7 @@ export function assembleNativeGroupRooms(source: GroupRoomAuthoritySource, getEn
     'maker:bot-group:plan-edit': bind('editPlanStep'),
     'maker:chat-server:followThread': bind('followThread'),
     'maker:chat-server:reply': bind('reply'),
+    'maker:chat-server:reply:v2': bind('reply'),
     'maker:chat-server:shareToMain': bind('shareToMain'),
   };
 }
