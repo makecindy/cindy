@@ -112,6 +112,30 @@ describe('workLouderCodexTaskActions', () => {
     expect(mocks.toast.success).toHaveBeenCalled();
   });
 
+  it('removes braced verdicts from assistant text and split blocks but keeps user text', async () => {
+    const verdict = JSON.stringify({ goal_status: 'complete', reason: 'Use "{name}" or }' });
+    const tail = `\`\`\`json\n${verdict}\n\`\`\``;
+    const split = tail.indexOf('{name}');
+    const createdAt = '2026-08-18T02:00:00.000Z';
+    mocks.listMessagesFor.mockResolvedValueOnce([
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: `Second.\n${tail.slice(0, split)}` },
+          { type: 'text', text: tail.slice(split) },
+        ],
+        id: 'split',
+        createdAt,
+      },
+      { role: 'assistant', content: `First.\n${tail}`, id: 'direct', createdAt },
+      { role: 'user', content: tail, id: 'example', createdAt },
+    ]);
+
+    await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
+
+    expect(mocks.writeText).toHaveBeenCalledWith(`## User\n\n${tail}\n\n## Cindy\n\nFirst.\n\n## Cindy\n\nSecond.`);
+  });
+
   it('copies assistant prose with non-verdict goal JSON intact', async () => {
     mocks.listMessagesFor.mockResolvedValueOnce([
       {
@@ -160,6 +184,7 @@ describe('workLouderCodexTaskActions', () => {
 
   it('warns instead of copying an empty heading for a goal-only conversation', async () => {
     mocks.listMessagesFor.mockResolvedValueOnce([
+      { role: 'assistant', content: '```json\n{"goal_status":"complete","reason":"}"}\n```', id: 'status-only', createdAt: '2026-08-18T02:01:00.000Z' },
       { role: 'assistant', content: '{"goal_setup":true,"ready":true}', id: 'goal-only', createdAt: '2026-08-18T02:00:00.000Z' },
     ]);
 
