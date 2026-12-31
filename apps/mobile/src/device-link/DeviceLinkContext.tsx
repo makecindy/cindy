@@ -2643,7 +2643,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         if (reason === 'transport-timeout') {
           const shouldRecover = requestForcedPeerRecovery(client, deviceId);
           markRemoteResponseEvidence(deviceId);
-          publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => (
+          const restored = publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => (
             reconcileAvailabilityAfterInboundFrame(
               availabilityByDevice,
               presencePendingRecoveryDeviceIdsRef.current,
@@ -2651,6 +2651,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
               deviceId,
             )
           ));
+          if (restored) {
+            resetControlledPluginEnginesBackoff(deviceId);
+            invalidatePluginEnginesCache(deviceId);
+            invalidateControlledPluginEnginesCache(deviceId);
+          }
           clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
           if (shouldRecover) void rehydrate(deviceId);
           else catalogRefresh.wake(deviceId);
@@ -2698,7 +2703,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       const shouldRecover = requestForcedPeerRecovery(client, deviceId);
       markRemoteResponseEvidence(deviceId);
       sharedTaskOfflinePeersRef.current.delete(deviceId);
-      publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => (
+      const restored = publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => (
         reconcileAvailabilityAfterInboundFrame(
           availabilityByDevice,
           presencePendingRecoveryDeviceIdsRef.current,
@@ -2706,6 +2711,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           deviceId,
         )
       ));
+      if (restored) {
+        resetControlledPluginEnginesBackoff(deviceId);
+        invalidatePluginEnginesCache(deviceId);
+        invalidateControlledPluginEnginesCache(deviceId);
+      }
       if (syncReconnectingPeer(deviceId)) bumpAvailabilityVersion();
       clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
       if (shouldRecover) void rehydrate(deviceId);

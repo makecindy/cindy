@@ -106,7 +106,8 @@ const transport = vi.hoisted(() => {
     onConnectionIssue = () => () => {};
     frame: (envelope: Envelope) => void = () => {};
     onFrame(listener: Client['frame']) { this.frame = listener; return () => {}; }
-    onReliableFrameBeforeLink = () => () => {};
+    beforeLink: (deviceId: string) => boolean = () => false;
+    onReliableFrameBeforeLink(listener: (deviceId: string) => boolean) { this.beforeLink = listener; return () => {}; }
     onSeparateCrossAccountStatus = () => () => {};
     onSeparateCrossAccountIssue = () => () => {};
     onScopedConnectionStatus = () => () => {};
@@ -263,6 +264,23 @@ it('invalidates local and controlled plugin-engine catalogues when task-host pre
   });
   expect(hasSettledPluginEngineCatalogue('presence-device')).toBe(false);
   expect(hasSettledControlledPluginEngineCatalogue('presence-device', 'presence-source')).toBe(false);
+});
+
+it('invalidates plugin-engine catalogues when an inbound frame restores presence', async () => {
+  const client = transport.clients[0]!;
+  act(() => {
+    setCachedPluginEngines('frame-device', [], true);
+    setCachedControlledPluginEngines('frame-device', 'frame-source', [], true);
+  });
+  await act(async () => {
+    client.presenceChanged({ deviceId: 'frame-device', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+      online: false, remoteControlEnabled: true, busy: false, lastSeenAt: 1 });
+  });
+  expect(hasSettledPluginEngineCatalogue('frame-device')).toBe(true);
+  expect(hasSettledControlledPluginEngineCatalogue('frame-device', 'frame-source')).toBe(true);
+  await act(async () => { client.beforeLink('frame-device'); });
+  expect(hasSettledPluginEngineCatalogue('frame-device')).toBe(false);
+  expect(hasSettledControlledPluginEngineCatalogue('frame-device', 'frame-source')).toBe(false);
 });
 
 it('invalidates controlled plugin-engine catalogues when a model-catalog push reports share recovery', async () => {

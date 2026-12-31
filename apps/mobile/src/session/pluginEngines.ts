@@ -1960,7 +1960,7 @@ export function loadControlledPluginEngineLocations(
       }
       const presentIds = new Set(parsed.map((loc) => loc.agentDeviceId));
       const previousIds = new Set((previous ?? []).map((loc) => loc.agentDeviceId));
-      const refreshed = complete && previous
+      const refreshed = previous
         ? refreshReappearedControlledCatalogs(controlledDeviceId, presentIds, previousIds)
         : false;
       const evicted = complete

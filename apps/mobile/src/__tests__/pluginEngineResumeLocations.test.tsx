@@ -525,6 +525,24 @@ describe('relay reconnect while a backoff retry is pending', () => {
     expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(false);
   });
 
+  it('refreshes a reappearing source listed in a degraded locations result', async () => {
+    const host = 'degraded-reappear-host';
+    const source = 'studio';
+    const other = [{ agentDeviceId: 'other', name: 'Other' }];
+    await loadControlledPluginEngineLocations(host, vi.fn(async () => ({ locations: other })) as unknown as RemoteInvoke, true);
+    const failing = vi.fn(async () => {
+      throw Object.assign(new Error('[PRECONDITION_FAILED] source removed'), { code: 'PRECONDITION_FAILED' });
+    }) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines(host, source, failing, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(true);
+    await loadControlledPluginEngineLocations(
+      host,
+      vi.fn(async () => ({ status: 'degraded', locations: [{ agentDeviceId: source, name: 'Studio' }] })) as unknown as RemoteInvoke,
+      true,
+    );
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(false);
+  });
+
   it('wakes a locations-only host after its retry bookkeeping is evicted', async () => {
     vi.useFakeTimers();
     try {
