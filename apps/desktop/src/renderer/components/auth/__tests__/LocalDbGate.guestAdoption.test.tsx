@@ -122,12 +122,16 @@ describe('LocalDbGate guest adoption', () => {
     expect(toastMock.success).toHaveBeenCalledWith('localDbGate.guestAdoption.done');
   });
 
-  it.each(['reselect', 'decline'])('lets the user %s after an unmigrated checkout blocked publication', async (action) => {
+  it.each([
+    ['checkout', 'reselect'],
+    ['hook', 'reselect'],
+    ['hook', 'decline'],
+  ] as const)('lets the user decide again after an unavailable %s (%s)', async (blocker, action) => {
     const { api } = stubElectronApi();
     const offer = { ...OFFER.counts, projects: 0, schedules: 1, partners: 1, customProviders: 0 };
     let record: string | null = null;
     let adopted = false;
-    const refusal = { status: 'failed', error: 'checkout unavailable', reason: 'unmigrated-checkout' } as const;
+    const refusal = { status: 'failed', error: `${blocker} unavailable`, reason: 'unmigrated-checkout' } as const;
     const adoptDatabase = vi.fn<GuestAdoptionCoreDeps['adoptDatabase']>(async (_owner, options) => {
       if (options.selection?.schedules) return refusal;
       options.confirmSelection?.();
@@ -141,7 +145,11 @@ describe('LocalDbGate guest adoption', () => {
       isDatabaseAdopted: () => adopted, hasPendingDatabasePublication: () => false, isOwnerDbOpen: () => false,
       countMemoryFiles: () => 0, inspectNativeSubscriptions: () => 0,
       transferNativeSubscriptions: () => true, keepNativeSubscriptionsWithGuest: vi.fn(),
-      copyOwnerFiles: async () => [{ source: '/guest', target: '/owner', linkedCheckouts: ['/guest/linked'] }],
+      copyOwnerFiles: async () => [{
+        source: '/guest',
+        target: '/owner',
+        ...(blocker === 'checkout' ? { linkedCheckouts: ['/guest/linked'] } : {}),
+      }],
       discardCopiedOwnerFiles: vi.fn(async () => {}), forgetCopiedOwnerFiles: vi.fn(async () => {}),
       adoptDatabase, recoverDatabasePublication: async () => true, now: () => 1,
     };
@@ -181,6 +189,28 @@ describe('LocalDbGate guest adoption', () => {
     expect(screen.getByTestId('main-content')).toBeTruthy();
   });
 
+  it('requires a visible change even when a previously selected item no longer has content', async () => {
+    const { api } = stubElectronApi();
+    api.localDb.ensureReady.mockResolvedValueOnce({
+      ready: false,
+      guestAdoption: {
+        counts: { ...OFFER.counts, projects: 0 },
+        reselection: { reason: 'unmigrated-checkout', selection: EVERYTHING },
+      },
+    });
+    renderGate();
+    await flushAsync();
+    const accept = screen.getByRole<HTMLButtonElement>('button', { name: 'localDbGate.guestAdoption.accept' });
+    const tasks = screen.getByRole('checkbox', { name: /items.tasks/ });
+    expect(accept.disabled).toBe(true);
+    fireEvent.click(tasks);
+    expect(accept.disabled).toBe(false);
+    fireEvent.click(tasks);
+    expect(accept.disabled).toBe(true);
+    fireEvent.click(accept);
+    expect(api.localDb.ensureReady).toHaveBeenCalledTimes(1);
+  });
+
   it('turns off the accept button when nothing is checked', async () => {
     const { api } = stubElectronApi();
     api.localDb.ensureReady.mockResolvedValueOnce({ ready: false, guestAdoption: OFFER });
@@ -188,6 +218,23 @@ describe('LocalDbGate guest adoption', () => {
     await flushAsync();
     for (const box of screen.getAllByRole('checkbox')) fireEvent.click(box);
     expect((screen.getByRole('button', { name: 'localDbGate.guestAdoption.accept' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('keeps an unproven database publication on the existing recovery screen', async () => {
+    const { api } = stubElectronApi();
+    api.localDb.ensureReady
+      .mockResolvedValueOnce({ ready: false, guestAdoption: OFFER })
+      .mockResolvedValueOnce({ ready: false, error: {
+        code: 'DB_INIT_FAILED',
+        message: 'unfinished local database publication could not be recovered',
+      } });
+    renderGate();
+    await flushAsync();
+    fireEvent.click(screen.getByRole('button', { name: 'localDbGate.guestAdoption.accept' }));
+    await flushAsync();
+    expect(screen.queryByText('localDbGate.guestAdoption.reselectCheckout')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'localDbGate.guestAdoption.accept' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'localDbFatal.initFailed.retry' })).toBeTruthy();
   });
 
   it('declining copies nothing and opens the account without a toast', async () => {
@@ -218,6 +265,7 @@ describe('LocalDbGate guest adoption', () => {
     await act(async () => { resumed.resolve({ ready: false, error: { code: 'GUEST_ADOPTION_FAILED', message: 'fixture failure' } }); });
     await flushAsync();
     expect(screen.getByText('localDbGate.guestAdoption.failedTitle')).toBeTruthy();
+    expect(screen.queryByText('localDbGate.guestAdoption.reselectCheckout')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'localDbGate.guestAdoption.retry' }));
     await flushAsync();

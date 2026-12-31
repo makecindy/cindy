@@ -13537,7 +13537,7 @@
       },
       "failedTitle": "帶入沒有完成",
       "failedDescription": "未登入時的內容沒有變化，可以重試。",
-      "reselectCheckout": "部分所選內容使用了無法帶入的 連結的 Git worktree。請調整選擇，或不帶入任何內容並繼續。",
+      "reselectCheckout": "部分內容依賴無法帶入的連結 Git worktree 或定時任務的前置檢查指令碼。調整相關選項後繼續。",
       "skip": "暫不帶入",
       "retry": "重試",
       "done": "已帶入未登入時的內容"

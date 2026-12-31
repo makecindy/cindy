@@ -13633,7 +13633,7 @@
       },
       "failedTitle": "Übernahme nicht abgeschlossen",
       "failedDescription": "Die Inhalte im Status „Nicht angemeldet“ sind unverändert. Du kannst es erneut versuchen.",
-      "reselectCheckout": "Einige ausgewählte Inhalte nutzen einen verknüpften Git-Worktree, den Cindy nicht übernehmen kann. Passe deine Auswahl an oder fahre ohne Übernahme fort.",
+      "reselectCheckout": "Einige Inhalte hängen von einem verknüpften Git-Worktree oder einem Skript zur Vorabprüfung einer geplanten Aufgabe ab, die Cindy nicht übernehmen kann. Passe die betroffene Auswahl an, um fortzufahren.",
       "skip": "Nicht übernehmen",
       "retry": "Erneut versuchen",
       "done": "Inhalte aus der Zeit vor der Anmeldung übernommen"

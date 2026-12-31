@@ -13632,7 +13632,7 @@
       },
       "failedTitle": "Couldn’t finish bringing content over",
       "failedDescription": "Your not-signed-in content is unchanged. You can try again.",
-      "reselectCheckout": "Some selected content uses a linked Git worktree that Cindy can’t bring over. Change your selection or continue without bringing anything over.",
+      "reselectCheckout": "Some items rely on a linked Git worktree or a schedule’s pre-run script that Cindy can’t bring over. Adjust the affected selections to continue.",
       "skip": "Don’t bring over",
       "retry": "Retry",
       "done": "Brought over your content from before sign-in"

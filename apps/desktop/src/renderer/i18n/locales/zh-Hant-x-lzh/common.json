@@ -13537,7 +13537,7 @@
       },
       "failedTitle": "攜入未竟",
       "failedDescription": "未登門時之物未改，可再試。",
-      "reselectCheckout": "所擇有繫於 Git 附屬 worktree而不可遷者。可更擇，亦可悉不遷而繼續。",
+      "reselectCheckout": "所擇或繫於不可遷的 Git 附屬 worktree，或繫於定時差事的先驗腳本。改其所涉之選，乃可繼續。",
       "skip": "暫不攜入",
       "retry": "再試",
       "done": "未登門時之物已攜入"

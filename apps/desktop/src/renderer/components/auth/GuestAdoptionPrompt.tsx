@@ -108,7 +108,7 @@ function ChooseView({
   );
   const anySelected = items.some((item) => selection[item]);
   const rejectedSelection = offer.reselection?.selection;
-  const selectionChanged = !rejectedSelection || GUEST_ADOPTION_ITEMS.some((item) => selection[item] !== rejectedSelection[item]);
+  const selectionChanged = !rejectedSelection || items.some((item) => selection[item] !== rejectedSelection[item]);
   useEffect(() => primaryRef.current?.focus(), []);
 
   const accept = (

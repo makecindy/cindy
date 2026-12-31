@@ -13537,7 +13537,7 @@
       },
       "failedTitle": "带入没有完成",
       "failedDescription": "未登录时的内容没有变化，可以重试。",
-      "reselectCheckout": "部分所选内容使用了无法带入的关联 Git worktree。请调整选择，或不带入任何内容并继续。",
+      "reselectCheckout": "部分内容依赖无法带入的关联 Git worktree 或定时任务的前置检查脚本。调整相关选项后继续。",
       "skip": "暂不带入",
       "retry": "重试",
       "done": "已带入未登录时的内容"
