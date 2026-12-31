@@ -1,3 +1,4 @@
+import type { Session } from '@cindy/maker-core';
 import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
 
@@ -12,7 +13,14 @@ export interface RemoteExecBackgroundDispatchInput {
   sessionId: string;
   clientId: string;
   message: string;
+  finishedCommands?: number;
+  commandWait?: BackgroundCommandWait;
   assertDispatchCurrent?: () => void;
+}
+
+export interface BackgroundCommandWait {
+  since?: number;
+  engine?: string;
 }
 
 export interface RemoteExecBackgroundContinuation {
@@ -28,6 +36,7 @@ export interface RemoteExecBackgroundNotifierOptions {
   coalesceMs?: number;
   log?: {
     debug?(message: string, meta?: Record<string, unknown>): void;
+    info?(message: string, meta?: Record<string, unknown>): void;
     warn(message: string, meta?: Record<string, unknown>): void;
   };
 }
@@ -45,6 +54,7 @@ interface TrackedBatch {
   clientId: string;
   generation: number;
   jobs: Map<string, BackgroundJobExitEvent>;
+  commandWait: BackgroundCommandWait;
   cancelled: boolean;
   enqueued: boolean;
 }
@@ -175,6 +185,7 @@ export class RemoteExecBackgroundNotifier {
     const generation = this.abortGeneration;
 
     const mergedJobs = new Map<string, BackgroundJobExitEvent>();
+    let commandWait: BackgroundCommandWait = {};
     if (this.opts.continuation.cancelQueued) {
       for (const [key, existing] of [...this.trackedBatches.entries()]) {
         if (!existing.enqueued || existing.cancelled || existing.generation !== generation) continue;
@@ -183,6 +194,7 @@ export class RemoteExecBackgroundNotifier {
         this.trackedBatches.delete(key);
         if (removed) {
           existing.cancelled = true;
+          if ((existing.commandWait.since ?? Infinity) < (commandWait.since ?? Infinity)) commandWait = existing.commandWait;
           for (const [id, event] of existing.jobs) {
             mergedJobs.set(id, event);
           }
@@ -198,6 +210,7 @@ export class RemoteExecBackgroundNotifier {
       clientId,
       generation,
       jobs: mergedJobs,
+      commandWait,
       cancelled: false,
       enqueued: false,
     };
@@ -210,6 +223,10 @@ export class RemoteExecBackgroundNotifier {
         get message() {
           return formatBackgroundJobContinuationMessage([...batch.jobs.values()]);
         },
+        get finishedCommands() {
+          return batch.jobs.size;
+        },
+        commandWait,
         assertDispatchCurrent: () => {
           if (this.isBatchSuperseded(batch)) {
             throw new BackgroundContinuationSupersededError('Background job continuation superseded before enqueue');
@@ -259,8 +276,26 @@ export function canStartBackgroundWake(sessionId: string, gates: BackgroundWakeG
     && gates.pendingNativeWakes(sessionId) === 0;
 }
 
+export interface CommandsHoldingWake {
+  engine: string;
+  running: number;
+}
+
+export function countCommandsHoldingWake(
+  session: Pick<Session, 'agentKind' | 'isTurnRunning' | 'listBackgroundTasks' | 'countPendingWakeContinuations'>,
+  gates: { canDispatchImmediately: boolean; hasPendingInteraction: boolean },
+): CommandsHoldingWake | null {
+  if (!gates.canDispatchImmediately || gates.hasPendingInteraction || session.isTurnRunning()
+    || session.countPendingWakeContinuations() > 0) return null;
+  const tasks = session.listBackgroundTasks();
+  return tasks.length > 0 && tasks.every((task) => task.taskId.startsWith('bash_') && task.backgroundCommandKind !== undefined)
+    ? { engine: session.agentKind, running: tasks.length }
+    : null;
+}
+
 export interface BackgroundWakeSessionPort {
   canStartNow(sessionId: string): boolean;
+  commandsHoldingWake?(sessionId: string): CommandsHoldingWake | null;
   prepare?(sessionId: string): Promise<void>;
   send(input: RemoteExecBackgroundDispatchInput): Promise<{ ok: boolean; queuedMessageId?: string }>;
   cancelQueued?(sessionId: string, clientId: string): boolean;
@@ -303,7 +338,9 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
     const wake: HeldWake = { input, rejections: 0 };
     await this.prepare(input.sessionId);
     if (this.delivering.has(input.sessionId) || !this.opts.port.canStartNow(input.sessionId)) {
-      return this.hold(wake);
+      const held = this.hold(wake);
+      this.noteCommandWait(input);
+      return held;
     }
     const result = await this.deliver(wake);
     return result.ok ? result : this.keepAfterRejection(wake);
@@ -375,7 +412,11 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
   private async flush(sessionId: string): Promise<void> {
     if (this.delivering.has(sessionId) || !this.held.has(sessionId)) return;
     await this.prepare(sessionId);
-    if (this.delivering.has(sessionId) || !this.opts.port.canStartNow(sessionId)) return;
+    if (this.delivering.has(sessionId)) return;
+    if (!this.opts.port.canStartNow(sessionId)) {
+      for (const wake of this.held.get(sessionId)?.values() ?? []) this.noteCommandWait(wake.input);
+      return;
+    }
     const bucket = this.held.get(sessionId);
     const next = bucket?.values().next().value;
     if (!bucket || !next) return;
@@ -392,6 +433,30 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
         error: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+
+  private noteCommandWait(input: RemoteExecBackgroundDispatchInput): void {
+    if (!input.commandWait || input.commandWait.since !== undefined) return;
+    const holding = this.opts.port.commandsHoldingWake?.(input.sessionId);
+    if (!holding) return;
+    input.commandWait.since = Date.now();
+    input.commandWait.engine = holding.engine;
+    this.opts.log?.info?.('remote-exec background wake waits for other commands', {
+      engine: holding.engine,
+      finishedCommands: input.finishedCommands,
+      runningCommands: holding.running,
+    });
+  }
+
+  private noteDelivered(input: RemoteExecBackgroundDispatchInput): void {
+    const wait = input.commandWait;
+    if (wait?.since === undefined) return;
+    this.opts.log?.info?.('remote-exec background wake delivered after waiting for other commands', {
+      engine: wait.engine,
+      finishedCommands: input.finishedCommands,
+      waitedMs: Date.now() - wait.since,
+    });
+    wait.since = undefined;
   }
 
   private keepAfterRejection(wake: HeldWake): { ok: true; queuedMessageId: string } {
@@ -428,7 +493,7 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
     let superseded = false;
     this.delivering.set(sessionId, input.clientId);
     try {
-      return await this.opts.port.send({
+      const result = await this.opts.port.send({
         sessionId,
         clientId: input.clientId,
         get message() { return input.message; },
@@ -445,6 +510,8 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
           }
         },
       });
+      if (result.ok) this.noteDelivered(input);
+      return result;
     } catch (error) {
       if (notReady) return this.hold(wake);
       if (superseded) throw error;
