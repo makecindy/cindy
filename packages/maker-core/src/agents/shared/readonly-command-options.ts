@@ -286,8 +286,8 @@ const EXPANDS_TO_OPTION = new RegExp(String.raw`${EXPANSION_PREFIX}(?:\$?-(?!$)|
 const BRACES_EXPAND_TO_OPTION = new RegExp(String.raw`${EXPANSION_PREFIX}\{(?=.*,)(?:.*[{,}])?-`);
 
 const COMMANDS_WITH_WRITE_OR_RUN_OPTIONS: ReadonlySet<string> = new Set([
-  'sort', 'uniq', 'find', 'rg', 'ag', 'tree', 'yq', 'base64', 'file', 'date', 'ps',
-  'sed', 'awk', 'gawk', 'mawk', 'nawk', 'git', 'gh', 'curl', 'ffprobe', 'sips', 'identify', 'mediainfo',
+  'sort', 'uniq', 'find', 'rg', 'ag', 'tree', 'jq', 'yq', 'base64', 'file', 'date', 'hostname', 'diff', 'df', 'wc',
+  'du', 'ps', 'sed', 'awk', 'gawk', 'mawk', 'nawk', 'git', 'gh', 'curl', 'ffprobe', 'sips', 'identify', 'mediainfo',
 ]);
 
 const QUOTED_TEXT = /\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*'|\$?"(?:[^"\\]|\\[\s\S])*"|'[^']*'/g;
@@ -306,6 +306,16 @@ function markQuotedText(segment: string): string {
       ? text.replace(/[$`{},\s]/g, '_')
       : text.replace(/\\[\s\S]|\$(?![@=])|[`{},\s]/g, '_'));
   });
+}
+
+export function readonlyCommandsWithReviewOptions(): string[] {
+  return [...READONLY_COMMAND_OPTIONS.entries()]
+    .filter(([, spec]) => Boolean(spec.reviewLong?.trim()))
+    .map(([bin]) => bin);
+}
+
+export function isCommandWithWriteOrRunOptions(bin: string): boolean {
+  return COMMANDS_WITH_WRITE_OR_RUN_OPTIONS.has(bin);
 }
 
 export function expansionMayAddOptions(bin: string, segment: string): boolean {
@@ -431,7 +441,9 @@ function scanArguments(
   };
 }
 
-const INPUT_ONLY_AFTER_OPTIONS: ReadonlySet<string> = new Set(['sort', 'rg', 'ag', 'tree', 'file', 'base64']);
+const INPUT_ONLY_AFTER_OPTIONS: ReadonlySet<string> = new Set([
+  'sort', 'rg', 'ag', 'tree', 'file', 'base64', 'wc', 'du', 'df', 'diff',
+]);
 const UNKNOWN_OPTION = '--unknown-option';
 
 export function argumentsBeforeInputs(bin: string, args: readonly string[]): number | null {

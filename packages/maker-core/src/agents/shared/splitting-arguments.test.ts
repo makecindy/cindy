@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import { classifyShellCommand, isReadOnlyShellInspectionCommand } from './auto-review.js';
-import { argumentsBeforeInputs } from './readonly-command-options.js';
+import {
+  argumentsBeforeInputs,
+  isCommandWithWriteOrRunOptions,
+  readonlyCommandsWithReviewOptions,
+} from './readonly-command-options.js';
 
 const roots = ['/repo'];
 const opts = { cwd: '/repo', platform: 'darwin' as const };
@@ -16,10 +20,16 @@ const COMMANDS_WITH_REVIEWED_OPTIONS: readonly (readonly [command: string, opera
   ['rg -e', 'foo'],
   ['ag foo', 'src'],
   ['tree', 'src'],
+  ['jq .', 'data.json'],
   ['yq .', 'data.yml'],
   ['base64', 'in.txt'],
   ['file', 'in.txt'],
   ['date -r', 'in.txt'],
+  ['hostname', 'a'],
+  ['diff a', 'b'],
+  ['df -h', 'src'],
+  ['wc -l', 'in.txt'],
+  ['du -sh', 'src'],
   ['ps -p', '1'],
   ['sed -n 1p', 'in.txt'],
   ['git log', 'HEAD'],
@@ -434,11 +444,60 @@ describe('引号内字面量与无害重定向位置不引起多余送审', () =
   });
 });
 
+describe('带写入或执行选项的只读命令覆盖检查', () => {
+  it('READONLY_COMMAND_OPTIONS 中带 reviewLong 的命令均已纳入展开检查或显式豁免', () => {
+    const exemptReasons: Readonly<Record<string, string>> = {};
+    const uncovered = readonlyCommandsWithReviewOptions().filter((bin) =>
+      !isCommandWithWriteOrRunOptions(bin) && !exemptReasons[bin]?.trim());
+    expect(uncovered).toEqual([]);
+  });
+
+  it.each([
+    'jq . $FILE',
+    'jq $FILTER data.json',
+    'jq -- $FILTER data.json',
+    'hostname $HOST',
+    'hostname -s $HOST',
+    'hostname -- $HOST',
+    'hostname {-s,newname}',
+    'diff $A $B',
+    'diff -u a $B',
+    'diff -L -- $A $B',
+    'df -h $DIR',
+    'df -t -- $DIR',
+    'wc -l $FILE',
+    'du -sh $DIR',
+    'du -d -- $DIR',
+  ])('%s 含未加引号展开时送审且不判只读', (command) => {
+    expect(classifyShellCommand(command, roots, opts)).toBe('prompt');
+    expect(isReadOnlyShellInspectionCommand(command, roots, opts)).toBe(false);
+  });
+
+  it.each([
+    'jq . "$FILE"',
+    "jq -r '.a' \"$FILE\"",
+    'hostname -s',
+    'diff "$A" "$B"',
+    'diff -- $A $B',
+    'diff -u -- $A $B',
+    'df -h "$DIR"',
+    'df -h -- $DIR',
+    'wc -l "$FILE"',
+    'wc -l -- $FILE',
+    'du -sh "$DIR"',
+    'du -sh -- $DIR',
+  ])('%s 加引号或选项结束后的输入参数保持放行', (command) => {
+    expect(classifyShellCommand(command, roots, opts)).toBe('auto-approve');
+    expect(isReadOnlyShellInspectionCommand(command, roots, opts)).toBe(true);
+  });
+});
+
 describe('参数展开不会多出选项时保持直接放行', () => {
   it.each([
     'ls "$HOME/x"', 'cat "$FILE"', 'ls $HOME/x', 'grep foo $HOME/a.txt', 'cat $FILE', 'grep $PATTERN notes.txt',
-    'wc -l $FILE', 'head -20 $FILE', 'du -sh $DIR', 'ls $DIR', 'echo $PATH', 'echo ${FILE}', "jq . $FILE",
-    'diff $A $B', 'stat $FILE', 'test -f $FILE',
+    'head -20 $FILE', 'ls $DIR', 'echo $PATH', 'echo ${FILE}', 'stat $FILE', 'test -f $FILE',
+    'md5 $FILE', 'md5sum $FILE', 'sha256sum $FILE', 'cksum $FILE', 'cmp $A $B', 'cut -f1 $FILE', 'nl $FILE', 'tac $FILE', 'column -t $FILE',
+    'wc -l "$FILE"', 'du -sh "$DIR"', 'df -h "$DIR"', 'jq . "$FILE"', 'diff "$A" "$B"',
     'sort "$FILE"', 'sort "${FILE}"', 'sort -k 2 "$DIR/in.txt"', 'find "$DIR" -name "[b]ook.ts"', 'rg foo "$DIR"/src',
     'rg "$PATTERN" src', 'git log "$REF"', 'sed -n 1,5p "$FILE"', 'gh pr view "$NUMBER"',
     'timeout 5 git log "$REF"', 'rg watch "$DIR"',
