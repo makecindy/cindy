@@ -171,8 +171,11 @@ export function refusalAdvice(
   if (code === 'SYSTEM_DIALOG_REQUIRES_PERSON') {
     return 'This is a system permission or security prompt that only the person may answer. Tell them which prompt is waiting and what it asks, then stop until they have answered it. Do not try another tool, delivery mode or the shell.';
   }
-  if (name === 'zoom' && code === 'screenshot_context_missing') {
-    return 'Read this window with get_window_state and include_screenshot:true before zooming. If a fresh screenshot still fails, use the full screenshot or element tokens instead of repeating zoom.';
+  if (code === 'screenshot_context_missing' && args.target === undefined) {
+    if (name === 'zoom') {
+      return 'Read this window with get_window_state and include_screenshot:true before zooming. If a fresh screenshot still fails, use the full screenshot or element tokens instead of repeating zoom.';
+    }
+    return 'Call get_window_state with the same pid and window_id and include_screenshot:true. Wait for the result, check what already happened and locate the target on that fresh screenshot. Do not reuse old coordinates or replay earlier steps. Cindy manages the session.';
   }
   if (name === 'set_value' && /No option matching/i.test(message)) {
     return 'Use the exact option text from the available choices and a current element_token. If the choice is missing, inspect the dropdown with get_window_state instead of guessing more values.';
@@ -192,7 +195,22 @@ export function refusalAdvice(
   return undefined;
 }
 
+export function withoutCliSessionAdvice(text: string): string {
+  return text.replace(/Snapshots belong to the session that read them, and an unnamed one-shot CLI call[^.]*\./gi, '').trimEnd();
+}
+
+export function normalizeScreenshotFailure(data: unknown): unknown {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
+  const result = { ...data as Record<string, unknown> };
+  for (const field of ['message', 'hint', 'error', 'summary']) {
+    const text = result[field];
+    if (typeof text === 'string') result[field] = withoutCliSessionAdvice(text);
+  }
+  return result;
+}
+
 export function normalizeInputFailureAdvice(name: string, code: string | undefined, data: unknown): unknown {
+  if (code === 'screenshot_context_missing') return normalizeScreenshotFailure(data);
   if (name !== 'type_text' || !data || typeof data !== 'object' || Array.isArray(data)) return data;
   let message: string;
   if (code === 'background_unavailable') {
