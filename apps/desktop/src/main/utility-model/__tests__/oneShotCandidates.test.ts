@@ -5970,7 +5970,7 @@ describe('utility one-shot candidates', () => {
       });
     });
 
-    const AUTO_CHAT_MODELS = ['deepseek/deepseek-v4-flash', 'tencent/hy3', 'qwen/qwen3.8-flash'];
+    const AUTO_CHAT_MODELS = ['deepseek/deepseek-v4-flash', 'tencent/hy4-flash', 'qwen/qwen3.8-flash'];
     function predictionCore(source: string) {
       predictionRow = {
         source, agentKind: 'codex', status: 'active', workingDir: source === 'bot' ? null : 'C:\\work',
