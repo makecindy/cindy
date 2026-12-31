@@ -50,7 +50,7 @@ it('uses the installed receipt and normal disable service to drain a pending con
         const result = await manager.setEnabled(key, enabled, revision, check);
         expect(result).toEqual({ ok: true });
       },
-      start() {}, didChange: async () => {},
+      start() {}, didChange: async () => {}, assertRestartNotRequired: (key, cause) => gate.assertRestartNotRequired(key, cause),
     }, id, false);
     expect(manager.findInstalledInstance(id)?.enabled).toBe(false);
     expect(manager.findInstalledInstance(id)?.approval).toMatchObject({ state: 'approved', revision });

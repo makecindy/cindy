@@ -25,6 +25,7 @@ import { PluginDetailReviewNavigation } from './PluginReviewPage';
 import { PLUGIN_MANAGEMENT_FRAME_CLASS } from './PluginManagementLayout';
 import { PluginInstallRing } from './PluginInstallRing';
 import { usePluginInstallProgress } from './lib/pluginInstallProgress';
+import { pluginRestartRequiredKey } from '@/cindy-brain/installErrorKey';
 
 interface MarketPluginDetailViewProps {
   detail: PluginMarketItem | PluginMarketDetail;
@@ -226,7 +227,7 @@ export function MarketPluginDetailView({
           notices={<>
           {installedControls?.restartRequired ? (
             <p role="status" className="mt-3 text-13 text-[var(--warning-fg)]">
-              {t('settings.ghosts.errors.restartRequired')}
+              {t(pluginRestartRequiredKey())}
             </p>
           ) : null}
           {replacementDescription ? (

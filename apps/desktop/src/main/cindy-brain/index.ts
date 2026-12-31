@@ -8897,8 +8897,8 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
       find: findGhostForPhysicalStoragePart,
       requireAvailable: requireGhostAvailableForActiveSession,
       notFound: message => throwIpcError('NOT_FOUND', message),
+      assertRestartNotRequired: (storagePart, cause) => pluginRetirement.assertRestartNotRequired(storagePart, cause),
       acquire: storagePart => {
-        pluginRetirement.assertRestartNotRequired(storagePart);
         const releaseSync = pluginDeviceSync.beginMutation(storagePart);
         const releaseAdmission = enabled ? undefined : pluginRetirement.holdAdmission(storagePart);
         return () => { releaseAdmission?.(); releaseSync(); };
@@ -8910,12 +8910,7 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
         modelPickerSingleton?.cancel(storagePart);
         getGhostRuntime().stop(storagePart);
         getGhostNodeRuntimeBroker().stop(storagePart);
-        try {
-          await pluginRetirement.retire(storagePart);
-        } catch (error) {
-          pluginRetirement.assertRestartNotRequired(storagePart, error);
-          throw error;
-        }
+        await pluginRetirement.retire(storagePart);
         getGhostSubscriptionGateway().dropGhost(storagePart);
         getGhostAgentSlot().clearGhost(storagePart);
         getGhostErrandSlot().clearGhost(storagePart);

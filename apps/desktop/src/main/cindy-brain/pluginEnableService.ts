@@ -10,6 +10,7 @@ export interface PluginEnableServicePorts {
   persist(relId: string, enabled: boolean, approval: string, assertCurrent?: () => void): Promise<void>;
   start(id: string): void;
   didChange(id: string, enabled: boolean): Promise<void>;
+  assertRestartNotRequired(id: string, cause?: unknown): void;
 }
 
 export async function setPluginEnabled(
@@ -24,9 +25,17 @@ export async function setPluginEnabled(
     return ports.notFound('目标插件安装已变更');
   ports.requireAvailable(id);
   const storagePart = installedGhostStoragePart(target);
+  ports.assertRestartNotRequired(storagePart);
   const release = ports.acquire(storagePart);
   try {
-    if (!enabled) await ports.stop(storagePart);
+    if (!enabled) {
+      try {
+        await ports.stop(storagePart);
+      } catch (error) {
+        ports.assertRestartNotRequired(storagePart, error);
+        throw error;
+      }
+    }
     assertCurrent?.();
     await ports.persist(installedGhostPhysicalRelId(target), enabled, expectedApproval ?? approval, assertCurrent);
     if (enabled) ports.start(storagePart);
