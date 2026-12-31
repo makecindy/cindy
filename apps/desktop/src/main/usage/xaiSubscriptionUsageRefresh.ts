@@ -38,6 +38,7 @@ export async function readXaiUsageCredentials(
 interface XaiSubscriptionUsageRefreshDeps {
   readCredentials(options: { trigger: 'user' | 'background' }): Promise<XaiSubscriptionCredentialInfo | null>;
   hasCredentials?(): boolean;
+  loginGeneration(): number | null;
   fetchSnapshot(
     args: XaiSubscriptionCredentialInfo,
   ): Promise<XaiSubscriptionUsageSnapshot | 'empty' | null>;
@@ -112,6 +113,7 @@ export function createXaiSubscriptionUsageReader(
   let noCredentialsUntil = 0;
   let refreshGeneration = 0;
   let snapshotLogin: number | null = null;
+  let keptLogin: number | null = null;
 
   async function readCredentialsSafe(userInitiated = false): Promise<XaiSubscriptionCredentialInfo | null> {
     try {
@@ -126,6 +128,7 @@ export function createXaiSubscriptionUsageReader(
     refreshGeneration += 1;
     queuedReplay = false;
     snapshotLogin = null;
+    keptLogin = null;
     if (opts.resetThrottle) {
       lastRefreshAt = 0;
       lastAttemptAt = 0;
@@ -137,6 +140,16 @@ export function createXaiSubscriptionUsageReader(
     }
     try {
       await deps.clearSnapshot();
+    } catch (err) {
+      deps.onRefreshError(err);
+    }
+  }
+
+  async function dropIfLoginReplaced(): Promise<void> {
+    if (keptLogin === null) return;
+    try {
+      const login = deps.loginGeneration();
+      if (login !== null && login !== keptLogin) await clearCachedSnapshot({ resetThrottle: true });
     } catch (err) {
       deps.onRefreshError(err);
     }
@@ -197,6 +210,7 @@ export function createXaiSubscriptionUsageReader(
         }
       }
       snapshotLogin = credentials.loginGeneration;
+      keptLogin = null;
       await deps.recordSnapshot(result);
       markSuccessSettled();
       refreshedActivitySeq = Math.max(refreshedActivitySeq, attemptSeq);
@@ -205,7 +219,8 @@ export function createXaiSubscriptionUsageReader(
       if (generation !== refreshGeneration) return;
       if (deps.isUnauthorizedError(err)) {
         const keepSnapshot = credentials.renewalPending && snapshotLogin === credentials.loginGeneration;
-        if (!keepSnapshot) await clearCachedSnapshot({ resetThrottle: false });
+        if (keepSnapshot) keptLogin = credentials.loginGeneration;
+        else await clearCachedSnapshot({ resetThrottle: false });
         const now = deps.now();
         lastRefreshAt = now;
         lastAttemptAt = now;
@@ -293,11 +308,13 @@ export function createXaiSubscriptionUsageReader(
       if (options?.cacheOnly) {
         if (deps.hasCredentials) {
           if (!hasCredentialsSafe()) return null;
+          await dropIfLoginReplaced();
           const cached = await deps.readCachedSnapshot();
           return hasCredentialsSafe() ? cached : null;
         }
         const credentials = await readCredentialsSafe();
         if (!credentials) return null;
+        await dropIfLoginReplaced();
         return deps.readCachedSnapshot();
       }
       const credentials = await readCredentialsSafe();
@@ -311,6 +328,7 @@ export function createXaiSubscriptionUsageReader(
       }
       noCredentialsUntil = 0;
       hadCredentials = true;
+      await dropIfLoginReplaced();
       const cached = await deps.readCachedSnapshot();
       startRefresh(credentials, { resetsAtMs: xaiResetTimesMs(cached) });
       return cached;
@@ -321,6 +339,7 @@ export function createXaiSubscriptionUsageReader(
       if (!manual && opts?.activity !== false) {
         activitySeq += 1;
       }
+      const replacedLoginDropped = dropIfLoginReplaced();
       const now = deps.now();
       if (inFlight) return;
       if (!manual && now < noCredentialsUntil) return;
@@ -336,6 +355,7 @@ export function createXaiSubscriptionUsageReader(
           });
       if (!allowed) return;
       void (async () => {
+        await replacedLoginDropped;
         const credentials = await readCredentialsSafe(manual);
         if (!credentials) {
           noCredentialsUntil = deps.now() + timing.activeThrottleMs;
@@ -343,6 +363,7 @@ export function createXaiSubscriptionUsageReader(
         }
         noCredentialsUntil = 0;
         hadCredentials = true;
+        await dropIfLoginReplaced();
         startRefresh(credentials, manual ? { manual: true } : undefined);
       })();
     },

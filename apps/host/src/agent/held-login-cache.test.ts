@@ -832,6 +832,7 @@ for (const id of XAI_LOGINS) {
     const refused = new Error('refused');
     const asked: string[] = [];
     const reader = createXaiSubscriptionUsageReader({
+      loginGeneration: () => w.config.grok.getGrokOAuthCredentialGeneration(id),
       readCredentials: options => readXaiUsageCredentials(w.config.grok, id, options),
       fetchSnapshot: async ({ accessToken }) => { asked.push(accessToken); throw refused; },
       recordSnapshot: async value => { quota = value; },

@@ -196,4 +196,30 @@ describe('xAI quota while the sign-in service is temporarily down', () => {
     expect(state.quotaTokens.at(-1)).toBe('other-access');
     expect(shown).toHaveBeenLastCalledWith(ID, null);
   });
+
+  it.each(['read', 'cached read', 'refresh'] as const)('drops the kept quota at once when a %s finds a replaced login', async (kind) => {
+    await showQuotaThenExpire('refresh-1');
+    expect(await readQuota()).toBe(40);
+    signIn('other-access', 'other-refresh');
+    state.quotaStatus = 503;
+    resetGrokOAuthMemoryCache(ID);
+    if (kind === 'refresh') triggerSubscriptionAccountUsage(ID);
+    else expect(await readSubscriptionAccountUsage(ID, { cacheOnly: kind === 'cached read' })).toBeNull();
+    await settle();
+    expect(shown).toHaveBeenLastCalledWith(ID, null);
+    expect(await readQuota()).toBeNull();
+  });
+
+  it('sends nothing for a cached read while the quota is kept', async () => {
+    await showQuotaThenExpire('refresh-1');
+    expect(await readQuota()).toBe(40);
+    const renewal = vi.fn(() => new Response('busy', { status: 503 }));
+    state.renewal = renewal;
+    state.quotaTokens = [];
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(await readSubscriptionAccountUsage(ID, { cacheOnly: true })).toMatchObject({ creditUsagePercent: 40 });
+    await settle();
+    expect(renewal).not.toHaveBeenCalled();
+    expect(state.quotaTokens).toEqual([]);
+  });
 });

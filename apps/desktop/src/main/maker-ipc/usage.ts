@@ -177,6 +177,7 @@ async function readXaiCredentialsInfo(options: { trigger: 'user' | 'background' 
 const xaiSubscriptionUsageReader = createXaiSubscriptionUsageReader({
   captureBillingRecovery: () => captureScheduledBillingRecovery('xai'),
   hasCredentials: () => hasGrokOAuthLogin(),
+  loginGeneration: () => getGrokOAuthCredentialGeneration('xai'),
   readCredentials: readXaiCredentialsInfo,
   fetchSnapshot: (credentials) =>
     fetchXaiSubscriptionUsageSnapshot({

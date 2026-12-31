@@ -25,6 +25,7 @@ function makeDeps(overrides: Partial<{
   const fetchSnapshot = overrides.fetchSnapshot
     ?? vi.fn().mockResolvedValue(makeSnapshot(1));
   const deps = {
+    loginGeneration: () => 1,
     readCredentials: vi.fn(async () => (
       overrides.credentials === undefined
         ? signedIn('token-a')
@@ -430,6 +431,7 @@ describe('createXaiSubscriptionUsageReader', () => {
     const reader = createXaiSubscriptionUsageReader({
       ...deps,
       hasCredentials: () => loggedIn,
+      loginGeneration: () => 1,
     });
 
     await expect(reader.read({ cacheOnly: true })).resolves.toBe(cached);

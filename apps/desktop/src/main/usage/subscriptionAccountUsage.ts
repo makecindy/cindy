@@ -82,6 +82,7 @@ function createReader(providerId: string) {
     captureBillingRecovery: () => captureScheduledBillingRecovery(providerId),
     ...common,
     hasCredentials: () => current() && hasGrokOAuthLogin(providerId),
+    loginGeneration: () => current() ? getGrokOAuthCredentialGeneration(providerId) : null,
     readCredentials: async (options) => {
       if (!current() || !hasGrokOAuthLogin(providerId)) return null;
       const credentials = await readXaiUsageCredentials(

@@ -6624,6 +6624,7 @@ function initHostUsageRuntime(ownerScope: string): void {
   let defaultXaiInvalidationPending = false;
   const xaiSubscriptionReader = createXaiSubscriptionUsageReader({
     hasCredentials: () => !inputQueue.isHeldForDesktop() && Boolean(providerConfig?.grok.hasGrokOAuthLogin('xai')),
+    loginGeneration: () => inputQueue.isHeldForDesktop() ? null : providerConfig?.grok.getGrokOAuthCredentialGeneration('xai') ?? null,
     readCredentials: async (options) => {
       if (inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin('xai')) return null;
       try {
@@ -6696,6 +6697,8 @@ function initHostUsageRuntime(ownerScope: string): void {
     const reader = createXaiSubscriptionUsageReader({
       hasCredentials: () =>
         isCurrentOwner() && !inputQueue.isHeldForDesktop() && Boolean(providerConfig?.grok.hasGrokOAuthLogin(providerId)),
+      loginGeneration: () => !isCurrentOwner() || inputQueue.isHeldForDesktop()
+        ? null : providerConfig?.grok.getGrokOAuthCredentialGeneration(providerId) ?? null,
       readCredentials: async (options) => {
         if (!isCurrentOwner() || inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin(providerId)) {
           return null;
