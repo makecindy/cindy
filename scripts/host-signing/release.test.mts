@@ -429,6 +429,23 @@ test('正式发布也用一次性密钥，标准输出留给清单摘要，合�
   await assert.rejects(macPolicy({ ...input, out: out + ' renamed' }, run), /Receipt renamed/);
 });
 
+test('正式发布按区域取签名账号，和 Desktop 用同一份配置', { skip: process.platform !== 'darwin' && '只在 macOS 上签名' }, async t => {
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'host-account-')));
+  t.after(() => rm(dir, { recursive: true }));
+  const regions = await json(fileURLToPath(new URL('../../apps/desktop/scripts/release-regions.json.example', import.meta.url)));
+  for (const [region, teamId] of [['cn', team], ['global', 'KLMNOPQRST']] as const)
+    regions[region].macSigning = { appleId: 'fake@example.test', teamId, signIdentity: 'Fake ' + teamId, appPasswordEnv: 'FAKE_APPLE_PASSWORD' };
+  const env = { ...process.env, FAKE_APPLE_PASSWORD: 'fake', CINDY_RELEASE_REGIONS_FILE: await put(dir, 'regions.json', JSON.stringify(regions)) };
+  for (const key of ['APPLE_ID', 'APPLE_TEAM_ID', 'APPLE_SIGN_IDENTITY', 'APPLE_APP_PASSWORD']) delete (env as NodeJS.ProcessEnv)[key];
+  const script = fileURLToPath(new URL('release.mts', import.meta.url));
+  for (const [region, expected] of [['cn', /ENOENT.*missing-host/], ['global', /AssertionError/]] as const) {
+    const config = { release: { ...base, region }, root: path.join(dir, 'missing-host'), inventorySha256: 'a'.repeat(64), out: path.join(dir, region), team };
+    const signed = spawnSync(process.execPath, ['--import', 'tsx', script, 'mac-release', await put(dir, region + '.json', JSON.stringify(config))], { env, encoding: 'utf8' });
+    assert.deepEqual([signed.status, signed.stdout], [1, '']);
+    assert.match(signed.stderr, expected);
+  }
+});
+
 test('打包端不会接受的 Host 在签名和公证前就拒绝', async t => {
   for (const [name, content] of [[observer, macho], ['release.json', { modules: '1' }]] as const) {
     const { config, deps, signed, calls } = await hostOnly(t);

@@ -100,7 +100,7 @@ node --import tsx scripts/host-signing/release.mts mac-policy "$POLICY_CONFIG"
 
 ### 内嵌进 Desktop（正式发布）
 
-用 mac-release 动作，配置和上一节的五个字段相同，签名、公证和核对也相同。每次用一次性密钥，签完即弃，没有长期密钥要保管。交付单是 release-signing.json，公钥是 release-signing.pem，其余文件同上表。签好不等于可以发布，包还要通过[发版启动检查](../../docs/dev-rules/environment-setup.md)才会列为可发布文件。
+用 mac-release 动作，配置和上一节的五个字段相同，签名、公证和核对也相同。每次用一次性密钥，签完即弃，没有长期密钥要保管。交付单是 release-signing.json，公钥是 release-signing.pem，其余文件同上表。没有设 APPLE_* 变量时，和打包 Desktop 一样按 region 从 release-regions.json 取签名账号。签好不等于可以发布，包还要通过[发版启动检查](../../docs/dev-rules/environment-setup.md)才会列为可发布文件。
 
 **防止 Host 被换掉靠的是清单摘要，不是公钥。** 公钥每次都不同，和 Host 放在一起传，能换掉 Host 的人也能一起换掉公钥。所以签名命令的标准输出只有一行，就是签后 Host 的清单摘要，日志都走标准错误。打包和外层签名都必须传入这个摘要。缺少、格式不对或对不上都会停下，不留成品。
 

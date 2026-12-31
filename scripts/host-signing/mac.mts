@@ -3,8 +3,9 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  parseCodesignTeamIdentifier, readMacNotaryLog, resolveAppleIdentity, signMacCode, submitMacArchive,
+  loadDotenv, parseCodesignTeamIdentifier, readMacNotaryLog, resolveAppleIdentity, signMacCode, submitMacArchive,
 } from '../../apps/desktop/scripts/ci/lib.mjs';
+import { applyMacSigningConfigToEnv } from '../../apps/desktop/scripts/ci/release-regions.mjs';
 import { inventory, verifyHost, verifyRelease, type Policy } from '../macos-qualification/verify-candidate.mts';
 import { digest } from '../windows-qualification/package-checks.ts';
 import { acceptance, checkEmbeddedHost, checkManagedHost, endorseManagedHost, formal, issued, type Receipt } from './embedded.mts';
@@ -199,6 +200,8 @@ export function signMac(config: Mac) {
 }
 
 export function signMacRelease(config: Mac) {
+  loadDotenv(undefined, { refreshReleaseConfig: false });
+  applyMacSigningConfigToEnv(config.release.region);
   return macRelease(config, signingMachine());
 }
 
