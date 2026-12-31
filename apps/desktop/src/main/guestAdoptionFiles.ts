@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { memoryScopeDirName } from '@cindy/maker-core/memory-storage';
+import { activeMemoryScopeDirNames, localScopeDirectory, readStoredScope } from '@cindy/maker-core/memory-scope-directory';
+import { memoryScopeDirNames } from '@cindy/maker-core/memory-storage';
+import { isManagedWorktreeDirectoryName } from '../shared/managedWorktreePaths.js';
 
-import { guestAdoptionPathMapper, type GuestAdoptionWorkspace } from './guestAdoptionPaths.js';
+import { guestAdoptionPathMapper, guestAdoptionPathMatcher, type GuestAdoptionWorkspace } from './guestAdoptionPaths.js';
 import { ownerScopedPath } from './dataOwnerPath.js';
 
 export const GUEST_ADOPTION_SETTINGS_FILES = [
@@ -230,13 +232,13 @@ function directoryIdentity(stat: fs.BigIntStats): string {
   return `${stat.dev}:${stat.ino}`;
 }
 
-async function ensureCopyDirectory(target: string, journal: CopyJournal): Promise<boolean> {
+async function ensureCopyDirectory(target: string, journal: CopyJournal, reuseExisting = true): Promise<boolean> {
   journal.checkWritable();
   try {
     await fs.promises.mkdir(target);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    return (await fs.promises.lstat(target, { bigint: true })).isDirectory();
+    return reuseExisting && (await fs.promises.lstat(target, { bigint: true })).isDirectory();
   }
   const stat = await fs.promises.lstat(target, { bigint: true });
   try {
@@ -262,36 +264,66 @@ async function removeCopiedDirectory(target: string, identity: string, assertWri
 
 type MetadataRewrite = (raw: string) => string;
 
+type WorkspaceCopy = {
+  deferredMetadata: Array<{ source: string; target: string }>;
+  excluded: string[];
+  linkedCheckouts: string[];
+};
+
+async function hasGitPointer(directory: string): Promise<boolean> {
+  try {
+    return !(await fs.promises.lstat(path.join(directory, '.git'), { bigint: true })).isDirectory();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
 async function copyDirectoryIfPresent(
   source: string,
   target: string,
   journal: CopyJournal,
-  workspace = false,
+  workspace?: WorkspaceCopy,
   metadata?: { name: string; rewrite: MetadataRewrite },
-  deferredMetadata?: Array<{ source: string; target: string }>,
-  excluded?: string[],
+  deferWorkbench = true,
 ): Promise<void> {
+  if (workspace) {
+    if (await hasGitPointer(source) || await hasGitPointer(target)) {
+      workspace.excluded.push(source);
+      workspace.linkedCheckouts.push(source);
+      return;
+    }
+    if (!(await ensureCopyDirectory(target, journal))) {
+      workspace.excluded.push(source);
+      return;
+    }
+  }
   for (const entry of directoryEntries(source)) {
     const from = path.join(source, entry.name);
-    if (isSkippedEntry(entry.name, workspace)) {
-      excluded?.push(from);
+    if (workspace && entry.isDirectory() && path.basename(source) === '.git' && entry.name === 'worktrees') {
+      workspace.excluded.push(from);
+      continue;
+    }
+    if (workspace && (entry.isDirectory() || entry.isSymbolicLink()) && isManagedWorktreeDirectoryName(entry.name)) {
+      workspace.excluded.push(from);
+      workspace.linkedCheckouts.push(from);
+      continue;
+    }
+    if ((workspace && entry.name === '.git' && !entry.isDirectory()) || isSkippedEntry(entry.name, workspace !== undefined)) {
+      workspace?.excluded.push(from);
       continue;
     }
     const to = path.join(target, entry.name);
     if (entry.isDirectory()) {
-      if (workspace && !(await ensureCopyDirectory(to, journal))) {
-        excluded?.push(from);
-        continue;
-      }
-      await copyDirectoryIfPresent(from, to, journal, workspace, undefined, undefined, excluded);
+      await copyDirectoryIfPresent(from, to, journal, workspace, undefined, false);
     } else if (entry.isFile()) {
-      if (deferredMetadata && entry.name === 'workbench.json') {
-        deferredMetadata.push({ source: from, target: to });
+      if (workspace && deferWorkbench && entry.name === 'workbench.json') {
+        workspace.deferredMetadata.push({ source: from, target: to });
       } else {
         await copyFileIfAbsent(from, to, journal, entry.name === metadata?.name ? metadata.rewrite : undefined);
       }
     } else {
-      excluded?.push(from);
+      workspace?.excluded.push(from);
     }
   }
 }
@@ -338,25 +370,43 @@ function rewriteWorkbench(raw: string, map: MetadataRewrite): string {
   return JSON.stringify({ ...value, directories });
 }
 
-async function copyMakerMemory(source: string, target: string, journal: CopyJournal, map: MetadataRewrite): Promise<void> {
+async function copyMakerMemory(
+  source: string,
+  target: string,
+  journal: CopyJournal,
+  map: MetadataRewrite,
+  excluded: (value: string) => boolean,
+): Promise<void> {
   for (const entry of directoryEntries(source)) {
     if (isSkippedEntry(entry.name)) continue;
     const from = path.join(source, entry.name);
     if (entry.isDirectory()) {
-      const metaFile = path.join(from, 'meta.json');
-      const raw = directoryEntries(from).some((child) => child.name === 'meta.json' && child.isFile())
-        ? await fs.promises.readFile(metaFile, 'utf8')
-        : '';
-      const meta = parseMetadata(raw);
-      const absPath = meta && typeof meta === 'object' && 'absPath' in meta ? meta.absPath : null;
-      const updated = typeof absPath === 'string' ? map(absPath) : null;
-      if (updated && updated !== absPath && typeof absPath === 'string' && memoryScopeDirName(absPath) === entry.name) {
-        await copyDirectoryIfPresent(from, path.join(target, memoryScopeDirName(updated)), journal, false, {
-          name: 'meta.json', rewrite: () => JSON.stringify({ ...meta as object, absPath: updated }),
-        });
-      } else {
+      const key = await readStoredScope(from, { includeMerged: true });
+      if (!key && await pathExists(path.join(from, 'meta.json'))) continue;
+      if (key && excluded(key)) continue;
+      const updated = key && path.isAbsolute(key) ? map(key) : key;
+      if (!key || !updated || updated === key) {
         await copyDirectoryIfPresent(from, path.join(target, entry.name), journal);
+        continue;
       }
+      const legacy = memoryScopeDirNames(key)[1] === entry.name;
+      if (localScopeDirectory(source, key) !== from) continue;
+      const [active, legacyName] = activeMemoryScopeDirNames(target, updated);
+      if (await pathExists(path.join(target, active)) ||
+          (legacyName !== undefined && await pathExists(path.join(target, legacyName)))) continue;
+      const destination = path.join(target, legacy ? (legacyName ?? active) : active);
+      if (!(await ensureCopyDirectory(target, journal))) continue;
+      if (!(await ensureCopyDirectory(destination, journal, false))) continue;
+      await copyDirectoryIfPresent(from, destination, journal, undefined, {
+        name: 'meta.json',
+        rewrite: (raw) => {
+          const meta = parseMetadata(raw);
+          if (!meta || typeof meta !== 'object' || !('absPath' in meta) || meta.absPath !== key) {
+            throw new Error('Guest memory scope changed before copying metadata');
+          }
+          return JSON.stringify({ ...meta, absPath: updated });
+        },
+      });
     } else if (entry.isFile()) {
       await copyFileIfAbsent(from, path.join(target, entry.name), journal);
     }
@@ -384,7 +434,8 @@ export async function copyGuestOwnerFiles(
   await discardGuestOwnerFileCopies(userDataDir, toOwnerId, assertWritable);
   const journal = await CopyJournal.open(userDataDir, toOwnerId, assertWritable);
   try {
-    const workspaces: Array<{ source: string; target: string; excluded?: string[] }> = [];
+    const workspaces: GuestAdoptionWorkspace[] = [];
+    const deferredMetadata: WorkspaceCopy['deferredMetadata'] = [];
     if (selection.partners) {
       for (const directory of GUEST_ADOPTION_PARTNER_DIRS) {
         const entries = directoryEntries(from(directory)).filter((entry) => !isSkippedEntry(entry.name));
@@ -392,16 +443,14 @@ export async function copyGuestOwnerFiles(
         for (const entry of entries) {
           const source = from(directory, entry.name);
           const target = to(directory, entry.name);
-          if (entry.isDirectory() && await ensureCopyDirectory(target, journal)) workspaces.push({ source, target });
-          else if (entry.isFile()) await copyFileIfAbsent(source, target, journal);
+          if (entry.isDirectory()) {
+            const excluded: string[] = [];
+            const linkedCheckouts: string[] = [];
+            await copyDirectoryIfPresent(source, target, journal, { deferredMetadata, excluded, linkedCheckouts });
+            workspaces.push({ source, target, excluded, linkedCheckouts });
+          } else if (entry.isFile()) await copyFileIfAbsent(source, target, journal);
         }
       }
-    }
-    const deferredMetadata: Array<{ source: string; target: string }> = [];
-    for (const workspace of workspaces) {
-      const excluded: string[] = [];
-      await copyDirectoryIfPresent(workspace.source, workspace.target, journal, true, undefined, deferredMetadata, excluded);
-      if (excluded.length) workspace.excluded = excluded;
     }
     const map = guestAdoptionPathMapper(workspaces);
     for (const { source, target } of deferredMetadata) {
@@ -418,7 +467,8 @@ export async function copyGuestOwnerFiles(
       for (const file of GUEST_ADOPTION_MEMORY_FILES) await copyFileIfAbsent(from(file), to(file), journal);
       for (const directory of GUEST_ADOPTION_MEMORY_DIRS) {
         if (directory === 'maker-memory' && workspaces.length) {
-          await copyMakerMemory(from(directory), to(directory), journal, map);
+          await copyMakerMemory(from(directory), to(directory), journal, map,
+            guestAdoptionPathMatcher(workspaces.flatMap(({ linkedCheckouts }) => linkedCheckouts ?? [])));
         } else {
           await copyDirectoryIfPresent(from(directory), to(directory), journal);
         }

@@ -6,10 +6,22 @@ export interface GuestAdoptionWorkspace {
   source: string;
   target: string;
   readonly excluded?: readonly string[];
+  readonly linkedCheckouts?: readonly string[];
 }
 
 function matchesRoot(key: string | null, root: string): boolean {
   return key === root || key?.startsWith(root + '/') === true;
+}
+
+export function guestAdoptionPathMatcher(paths: readonly string[]): (value: string) => boolean {
+  const roots = paths.map((entry) => workingDirComparisonKey(entry)!);
+  return (value) => {
+    const raw = value.replace(/^(?:project:)?local:|^project:/, '');
+    const normalized = normalizeWorkingDirForStorage(raw);
+    if (!normalized || !path.isAbsolute(normalized)) return false;
+    const key = workingDirComparisonKey(path.normalize(normalized));
+    return roots.some((root) => matchesRoot(key, root));
+  };
 }
 
 export function guestAdoptionPathMapper(workspaces: readonly GuestAdoptionWorkspace[]) {

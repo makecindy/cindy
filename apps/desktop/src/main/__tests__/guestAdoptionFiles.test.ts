@@ -1,11 +1,14 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { memoryScopeDirName } from '@cindy/maker-core';
+import { memoryScopeDirName, sanitizeWorkdir } from '@cindy/maker-core';
+import { assertLocalScopeDirectory, localScopeDirectory } from '@cindy/maker-core/memory-scope-directory';
 
 import { ownerScopedPath } from '../dataOwnerPath.js';
+import { legacyTeammateProjectMemoryDir } from '../maker-ipc/botProjectMemory.js';
 import { guestAdoptionPathMapper } from '../guestAdoptionPaths.js';
 import {
   copyGuestOwnerFiles,
@@ -33,6 +36,100 @@ afterEach(() => {
 });
 
 describe('guest adoption files', () => {
+  it('omits whole linked checkouts and retains independent repository files and sibling folders', async () => {
+    const userData = root();
+    const home = path.join(userData, 'git-home');
+    fs.mkdirSync(home);
+    const env = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: '1' };
+    const run = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], {
+      encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    const source = ownerScopedPath(userData, 'local-v1', 'bots', 'buddy', 'workspace');
+    const target = ownerScopedPath(userData, 'owner-a', 'bots', 'buddy', 'workspace');
+    const checkout = path.join(source, '.cindy-worktrees', 'task');
+    const legacy = path.join(source, '.xdt-worktrees', 'task');
+    const externalLayout = path.join(source, 'custom-checkout');
+    fs.mkdirSync(source, { recursive: true });
+    run(source, 'init', '-q');
+    run(source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'fixture');
+    for (const dir of [checkout, legacy, externalLayout]) run(source, 'worktree', 'add', '-q', '--detach', dir);
+    const index = (dir: string) => run(dir, 'rev-parse', '--path-format=absolute', '--git-path', 'index');
+    const oldIndex = fs.readFileSync(index(checkout));
+    const rawCopy = path.join(userData, 'unfiltered-copy');
+    fs.cpSync(checkout, rawCopy, { recursive: true });
+    expect(index(rawCopy)).toBe(index(checkout));
+    write(path.join(source, '.cindy-worktrees-other', 'keep'), 'kept');
+    write(path.join(source, 'custom-checkout-other', 'keep'), 'kept');
+
+    const workspaces = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
+      projects: true, memory: false, partners: true,
+    });
+    const map = guestAdoptionPathMapper(workspaces);
+    for (const dir of [checkout, legacy, externalLayout]) {
+      expect(fs.existsSync(path.join(target, path.relative(source, dir)))).toBe(false);
+      expect(map(path.join(dir, 'sub'))).toBe(path.join(dir, 'sub'));
+    }
+    expect(index(target)).not.toBe(index(source));
+    expect(fs.existsSync(path.join(target, '.git', 'worktrees'))).toBe(false);
+    expect(map(path.join(source, 'custom-checkout-other'))).toBe(path.join(target, 'custom-checkout-other'));
+    expect(fs.readFileSync(path.join(target, '.cindy-worktrees-other', 'keep'), 'utf8')).toBe('kept');
+    expect(fs.readFileSync(index(checkout))).toEqual(oldIndex);
+  });
+
+  it('copies matching legacy and active generated memory into readable scopes without mixing collisions', async () => {
+    const userData = root();
+    const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
+    const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+    const seedMemory = (rootPath: string, name: string, absPath: string, note: string) => {
+      write(path.join(rootPath, name, 'meta.json'), JSON.stringify({ absPath, retained: true }));
+      write(path.join(rootPath, name, 'notes.md'), note);
+    };
+    for (const bot of ['legacy', 'generation', 'collision']) fs.mkdirSync(guest('bots', bot), { recursive: true });
+    const guestMemory = guest('maker-memory');
+    const ownerMemory = owner('maker-memory');
+    const oldLegacy = guest('bots', 'legacy', 'workspace');
+    const newLegacy = owner('bots', 'legacy', 'workspace');
+    fs.mkdirSync(oldLegacy);
+    const oldGenerated = guest('bots', 'generation');
+    const generated = memoryScopeDirName(oldGenerated);
+    seedMemory(guestMemory, sanitizeWorkdir(oldLegacy), oldLegacy, 'legacy');
+    seedMemory(guestMemory, generated, oldGenerated, 'retired');
+    write(path.join(guestMemory, generated, '.cindy-memory-merged-v1.json'), '{}');
+    seedMemory(guestMemory, generated + '~1', oldGenerated, 'active');
+    seedMemory(guestMemory, generated + '~2', oldGenerated, 'not active');
+    const wrongOwner = guest('bots', 'generation', 'workspace-mismatch');
+    const mismatched = memoryScopeDirName(guest('bots', 'generation', 'other-workspace'));
+    seedMemory(guestMemory, mismatched, wrongOwner, 'mismatched owner');
+    const oldCollision = guest('bots', 'collision');
+    const targetCollision = owner('bots', 'collision');
+    const collisionName = memoryScopeDirName(targetCollision);
+    seedMemory(guestMemory, memoryScopeDirName(oldCollision), oldCollision, 'guest collision');
+    write(path.join(guestMemory, memoryScopeDirName(oldCollision), 'extra.md'), 'must not mix');
+    seedMemory(ownerMemory, collisionName, targetCollision, 'existing');
+    const selection = { projects: true, memory: true, partners: true };
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', selection);
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', selection);
+    expect(await legacyTeammateProjectMemoryDir(owner(), newLegacy)).toBe(path.join(ownerMemory, sanitizeWorkdir(newLegacy)));
+    for (const [scope, name, note] of [
+      [newLegacy, sanitizeWorkdir(newLegacy), 'legacy'],
+      [owner('bots', 'generation'), memoryScopeDirName(owner('bots', 'generation')), 'active'],
+    ]) {
+      const scopeDir = localScopeDirectory(ownerMemory, scope);
+      expect(scopeDir).toBe(path.join(ownerMemory, name));
+      assertLocalScopeDirectory(scopeDir, scope);
+      expect(fs.readFileSync(path.join(scopeDir, 'notes.md'), 'utf8')).toBe(note);
+      expect(JSON.parse(fs.readFileSync(path.join(ownerMemory, name, 'meta.json'), 'utf8')))
+        .toEqual({ absPath: scope, retained: true });
+    }
+    expect(fs.existsSync(path.join(ownerMemory, memoryScopeDirName(newLegacy)))).toBe(false);
+    expect(fs.readFileSync(path.join(ownerMemory, collisionName, 'notes.md'), 'utf8')).toBe('existing');
+    expect(fs.existsSync(path.join(ownerMemory, collisionName, 'extra.md'))).toBe(false);
+    expect(fs.readFileSync(path.join(guestMemory, generated + '~1', 'notes.md'), 'utf8')).toBe('active');
+    expect(fs.existsSync(path.join(ownerMemory, generated + '~2'))).toBe(false);
+    expect(fs.existsSync(path.join(ownerMemory, mismatched))).toBe(false);
+    expect(fs.readFileSync(path.join(guestMemory, mismatched, 'notes.md'), 'utf8')).toBe('mismatched owner');
+  });
+
   it('counts memories without the generated index', () => {
     const userData = root();
     const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);

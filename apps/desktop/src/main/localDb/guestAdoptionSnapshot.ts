@@ -1,4 +1,4 @@
-import { guestAdoptionPathMapper, type GuestAdoptionWorkspace } from '../guestAdoptionPaths.js';
+import { guestAdoptionPathMapper, guestAdoptionPathMatcher, type GuestAdoptionWorkspace } from '../guestAdoptionPaths.js';
 import { projectIdentityKey, projectKeyComparisonKey } from '../../shared/projectKeys.js';
 import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../shared/sessionSource.js';
 import type { MediaRefKind } from '../cindy-media/ledger.js';
@@ -464,16 +464,50 @@ const WORKSPACE_COLUMNS = {
   project_automation_consents: ['working_dir'],
 } as const;
 
-function rewriteDirectoryList(value: string, map: (entry: string) => string): string {
+function parseDirectoryList(value: string): unknown[] | null {
   let entries: unknown;
   try {
     entries = JSON.parse(value);
   } catch {
-    return value;
+    return null;
   }
-  if (!Array.isArray(entries)) return value;
+  return Array.isArray(entries) ? entries : null;
+}
+
+function rewriteDirectoryList(value: string, map: (entry: string) => string): string {
+  const entries = parseDirectoryList(value);
+  if (!entries) return value;
   const mapped = entries.map((entry: unknown) => typeof entry === 'string' ? map(entry) : entry);
   return mapped.some((entry, index) => entry !== entries[index]) ? JSON.stringify(mapped) : value;
+}
+
+function assertNoUnmigratedCheckoutBindings(
+  db: SnapshotDb,
+  workspaces: readonly GuestAdoptionWorkspace[],
+): void {
+  const checkouts = workspaces.flatMap(({ linkedCheckouts }) => linkedCheckouts ?? []);
+  if (!checkouts.length) return;
+  const matches = guestAdoptionPathMatcher(checkouts);
+  for (const [table, candidates] of [
+    ['sessions', [...WORKSPACE_COLUMNS.sessions, 'worktree_path']],
+    ['schedules', WORKSPACE_COLUMNS.schedules],
+  ] as const) {
+    if (!hasTable(db, table)) continue;
+    const columns = candidates.filter((column) => hasColumn(db, table, column));
+    if (!columns.length) continue;
+    const local = hasColumn(db, table, 'remote_host_id') ? ' WHERE remote_host_id IS NULL' : '';
+    const rows = db.prepare(`SELECT ${columns.map(quoted).join(', ')} FROM ${quoted(table)}${local}`).iterate();
+    for (const row of rows as Iterable<Record<string, unknown>>) {
+      for (const column of columns) {
+        const value = row[column];
+        if (typeof value !== 'string') continue;
+        const blocked = column === 'extra_dirs' || column === 'writable_dirs'
+          ? parseDirectoryList(value)?.some((entry) => typeof entry === 'string' && matches(entry))
+          : matches(value);
+        if (blocked) throw new Error('Guest adoption cannot publish a task or schedule bound to an unmigrated Git checkout');
+      }
+    }
+  }
 }
 
 function rewriteWorkspacePaths(db: SnapshotDb, workspaces: readonly GuestAdoptionWorkspace[]): void {
@@ -540,7 +574,10 @@ export async function pruneGuestAdoptionSnapshot(
     const sessions = prunedSessions(db, selection);
     if (sessions) await removeSessions(db, sessions, progress);
     await removeUnofferedMedia(db, selection, progress);
-    if (workspaces.length) rewriteWorkspacePaths(db, workspaces);
+    if (workspaces.length) {
+      assertNoUnmigratedCheckoutBindings(db, workspaces);
+      rewriteWorkspacePaths(db, workspaces);
+    }
     db.pragma('journal_mode = DELETE');
     onProgress?.(1);
   } finally {

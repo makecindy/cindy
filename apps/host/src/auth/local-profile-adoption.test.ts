@@ -137,6 +137,37 @@ function localMarkerPath(profileDir: string): string {
   return path.join(profileDir, `cindy-${LOCAL_PROFILE_DATA_OWNER_ID}${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`);
 }
 
+test('guest adoption refuses to publish a session or schedule bound to an excluded checkout', async (t) => {
+  for (const table of ['sessions', 'schedules']) {
+    const profileDir = makeTempDir(t, 'cindy-host-adoption-worktree-');
+    const { localDbPath } = seedLocalProfileData(profileDir);
+    const ownerId = 'cloud-owner-worktree';
+    const checkout = ownerScopedPath(profileDir, LOCAL_PROFILE_DATA_OWNER_ID, 'bots', 'bot-local-1', '.cindy-worktrees', 'task');
+    fs.mkdirSync(checkout, { recursive: true });
+    fs.writeFileSync(path.join(checkout, 'ordinary-file'), 'guest only');
+    const db = createBetterSqliteDatabase(localDbPath);
+    try {
+      db.exec("CREATE TABLE bot_profiles (id TEXT PRIMARY KEY); INSERT INTO bot_profiles VALUES ('bot-local-1')");
+      if (table === 'sessions') {
+        db.exec('ALTER TABLE sessions ADD COLUMN working_dir TEXT; ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
+        db.prepare('UPDATE sessions SET working_dir = ?, worktree_path = ?').run(path.join(checkout, 'sub'), checkout);
+      } else {
+        db.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY, source TEXT, working_dir TEXT)");
+        db.prepare("INSERT INTO schedules VALUES ('schedule', 'project', ?)").run(checkout);
+      }
+    } finally {
+      db.close();
+    }
+    const { coordinator, setState } = makeCoordinator(profileDir, ownerId);
+    setState('awaiting');
+    const result = await coordinator.ensureReadyForClient(ownerId, { accept: true, selection: ALL_TRUE_SELECTION });
+    assert.equal(result.ready, false, table);
+    assert.equal(fs.existsSync(localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId)), false);
+    assert.equal(fs.readFileSync(path.join(checkout, 'ordinary-file'), 'utf8'), 'guest only');
+    assert.equal(fs.existsSync(ownerScopedPath(profileDir, ownerId, 'bots', 'bot-local-1', '.cindy-worktrees')), false);
+  }
+});
+
 test('Host guest adoption maps retained projects to the workspace copy and excludes groups', async (t) => {
   const profileDir = makeTempDir(t, 'cindy-host-guest-workspace-');
   const { localDbPath } = seedLocalProfileData(profileDir);
