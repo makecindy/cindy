@@ -26,11 +26,7 @@ import type { ManagedRecycleOptions } from '../worktree/recycleMaintenanceCore.j
 import type { WorktreeMeta } from '../worktree/types.js';
 import { withWorktreeRestoreMutation } from '../worktree/restoreLock.js';
 import { resolveWorkerWorktreeSourceSelection, WorkerWorktreeSourceMissing } from './orcaWorkerWorktreeCore.js';
-import {
-  isVolumeRootDirectory,
-  samePersistedDirectoryAuthorization,
-  samePersistedIdentity,
-} from '../restartStableIdentityCore.js';
+import { samePersistedIdentity } from '../restartStableIdentityCore.js';
 import { createOwnedWorkerLedger, createOwnedWorkerReceiver, isOwnedWorkerRecoveryKey, ownedWorkerRecoveryKey, ownedWorkerRetainedPath, type OpenOwnedWorker, type OwnedWorkerCheckoutIdentity, type TargetOwnedWorker } from './orcaRemoteWorkerWorktreeCore.js';
 import type { OpenedSessionRow } from '../localDb/sessionOpening.js';
 
@@ -79,13 +75,6 @@ function directoryStamp(directory: string): string {
   return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
 }
 
-function parseTwoPartStamp(value: string): { dev: string; ino: string } | null {
-  const parts = value.split(':');
-  if (parts.length !== 2) return null;
-  if (!/^-?\d+$/.test(parts[0]!) || !/^-?[1-9]\d*$/.test(parts[1]!)) return null;
-  return { dev: parts[0]!, ino: parts[1]! };
-}
-
 function samePersistedDirectoryStamp(directory: string, recorded: string | undefined): boolean {
   if (!recorded) return false;
   try {
@@ -94,21 +83,6 @@ function samePersistedDirectoryStamp(directory: string, recorded: string | undef
     const live3 = `${info.dev}:${info.ino}:${info.birthtimeNs}`;
     const live2 = `${info.dev}:${info.ino}`;
     if (recorded === live3 || recorded === live2) return true;
-    const legacy = parseTwoPartStamp(recorded);
-    if (legacy) {
-      const parentPath = path.dirname(directory);
-      const rawParent = parentPath === directory ? null : lstatSync(parentPath, { bigint: true, throwIfNoEntry: false });
-      const parentStat = rawParent?.isDirectory() && !rawParent.isSymbolicLink() ? rawParent : null;
-      return samePersistedDirectoryAuthorization(
-        {
-          dev: info.dev,
-          ino: info.ino,
-          birthtimeNs: info.birthtimeNs,
-          isVolumeRoot: isVolumeRootDirectory(directory, info, parentStat),
-        },
-        legacy,
-      );
-    }
     return samePersistedIdentity(live3, recorded, { expectedParts: 3, requirePositiveBirthtimeIndex: 2 });
   } catch {
     return false;
@@ -131,18 +105,6 @@ function samePersistedGitEntryStamp(repo: string, recorded: string | undefined):
     const suffix = `:${content}`;
     if (!recorded.endsWith(suffix)) return false;
     const prefix = recorded.slice(0, recorded.length - suffix.length);
-    const legacy = parseTwoPartStamp(prefix);
-    if (legacy) {
-      return samePersistedDirectoryAuthorization(
-        {
-          dev: entry.dev,
-          ino: entry.ino,
-          birthtimeNs: entry.birthtimeNs,
-          isVolumeRoot: false,
-        },
-        legacy,
-      );
-    }
     return samePersistedIdentity(live3, prefix, { expectedParts: 3, requirePositiveBirthtimeIndex: 2 });
   } catch {
     return false;

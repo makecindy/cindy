@@ -1753,7 +1753,7 @@ it('clears remote Worker identity after an owned Worker is archived and detached
   });
 }, 30_000);
 
-it.skipIf(process.platform === 'win32')('reconnects and archives an owned Worker worktree across reboot st_dev drift for both new and legacy stamps while rejecting replaced checkouts', async () => {
+it.skipIf(process.platform === 'win32')('reconnects and archives an owned Worker worktree across reboot st_dev drift for 3-part stamps while rejecting drifted legacy 2-part stamps and replaced checkouts', async () => {
   const shiftStampDev = (stamp: string, delta = 7n, dropBirth = false) => {
     const parts = stamp.split(':');
     const shiftedDev = (BigInt(parts[0]!) + delta).toString();
@@ -1765,10 +1765,14 @@ it.skipIf(process.platform === 'win32')('reconnects and archives an owned Worker
     return [shiftedDev, ...parts.slice(1)].join(':');
   };
 
-  for (const mode of ['new', 'legacy'] as const) {
+  for (const scenario of [
+    { name: 'new-drifted', delta: 7n, dropBirth: false, expectAccepted: true },
+    { name: 'legacy-same-dev', delta: 0n, dropBirth: true, expectAccepted: true },
+    { name: 'legacy-drifted', delta: 7n, dropBirth: true, expectAccepted: false },
+  ] as const) {
     const source = await reserve();
     await withOwnedWorkerReceiver(async (receiver) => {
-      const identity = { sessionId: `reboot-drift-${mode}`, workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+      const identity = { sessionId: `reboot-drift-${scenario.name}`, workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
       const open = {
         ...identity, action: 'open' as const, agentKind: 'codex' as const, permissionMode: 'auto' as const, workingDir: source.repo,
         title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' },
@@ -1776,28 +1780,35 @@ it.skipIf(process.platform === 'win32')('reconnects and archives an owned Worker
       const reply = await receiver(open);
       if (reply.state !== 'ready') throw new Error('Expected Worker worktree');
       const ledger = createOwnedWorkerLedger(captureDesktopOwnedWorkerAccount().file, guard);
-      const dropBirth = mode === 'legacy';
       ledger.update(draft => {
         const entry = draft.target[identity.sessionId]!;
-        entry.project!.repoStamp = shiftStampDev(entry.project!.repoStamp, 7n, dropBirth);
+        entry.project!.repoStamp = shiftStampDev(entry.project!.repoStamp, scenario.delta, scenario.dropBirth);
         const [commonPath, commonStamp, gitMarker] = JSON.parse(entry.project!.gitStamp) as [string, string, string];
         entry.project!.gitStamp = JSON.stringify([
           commonPath,
-          shiftStampDev(commonStamp, 7n, dropBirth),
-          shiftStampDev(gitMarker, 7n, dropBirth),
+          shiftStampDev(commonStamp, scenario.delta, scenario.dropBirth),
+          shiftStampDev(gitMarker, scenario.delta, scenario.dropBirth),
         ]);
         entry.checkout!.diskIdentity = {
           ...entry.checkout!.diskIdentity!,
-          directory: shiftStampDev(entry.checkout!.diskIdentity!.directory, 7n, dropBirth),
-          gitEntry: shiftStampDev(entry.checkout!.diskIdentity!.gitEntry, 7n, dropBirth),
-          commonDirectory: shiftStampDev(entry.checkout!.diskIdentity!.commonDirectory, 7n, dropBirth),
+          directory: shiftStampDev(entry.checkout!.diskIdentity!.directory, scenario.delta, scenario.dropBirth),
+          gitEntry: shiftStampDev(entry.checkout!.diskIdentity!.gitEntry, scenario.delta, scenario.dropBirth),
+          commonDirectory: shiftStampDev(entry.checkout!.diskIdentity!.commonDirectory, scenario.delta, scenario.dropBirth),
         };
       }, guard);
 
-      await expect(receiver({ ...identity, action: 'status' })).resolves.toEqual(reply);
-      await expect(receiver(open)).resolves.toEqual(reply);
-      await expect(receiver({ ...identity, action: 'archive' })).resolves.toEqual({ ...identity, state: 'archived' });
-      await expect(fs.stat(reply.worker.workingDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      if (scenario.expectAccepted) {
+        await expect(receiver({ ...identity, action: 'status' })).resolves.toEqual(reply);
+        await expect(receiver(open)).resolves.toEqual(reply);
+        await expect(receiver({ ...identity, action: 'archive' })).resolves.toEqual({ ...identity, state: 'archived' });
+        await expect(fs.stat(reply.worker.workingDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      } else {
+        await expect(receiver({ ...identity, action: 'status' })).resolves.toMatchObject({ state: 'pending' });
+        await expect(receiver({ ...identity, action: 'archive' })).resolves.toEqual({
+          ...identity, state: 'pending', reason: 'checkout-identity-unconfirmed',
+        });
+        await expect(fs.stat(reply.worker.workingDir)).resolves.toBeTruthy();
+      }
     });
   }
 

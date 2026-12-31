@@ -1,10 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  isVolumeRootDirectory,
-  samePersistedDirectoryAuthorization,
-} from '../restartStableIdentityCore.js';
+import { samePersistedDirectoryAuthorization } from '../restartStableIdentityCore.js';
 import { resolveApprovedUserDataRoot, type ApprovedUserDataRootResolution } from './approvedUserDataRoot.js';
 import { toUint64StatId } from './pinnedDirectory.js';
 import { openWindowsMaintenanceDirectory } from './windowsMaintenanceDirectory.js';
@@ -14,7 +11,6 @@ export interface MaintenanceDirectory {
   identity: string;
   persistedIdentity?: string;
   birthtimeNs?: bigint;
-  isVolumeRoot?: boolean;
   close(): void;
 }
 
@@ -36,7 +32,7 @@ function parseMaintenanceIdentity(value: string): { dev: string; ino: string; bi
 }
 
 export function matchesMaintenanceDirectoryIdentity(
-  dir: Pick<MaintenanceDirectory, 'identity' | 'persistedIdentity' | 'birthtimeNs' | 'isVolumeRoot'>,
+  dir: Pick<MaintenanceDirectory, 'identity' | 'persistedIdentity' | 'birthtimeNs'>,
   expectedIdentity: string | null | undefined,
   options?: { readonly allowPersistedDeviceDrift?: boolean; readonly platform?: NodeJS.Platform },
 ): boolean {
@@ -55,7 +51,6 @@ export function matchesMaintenanceDirectoryIdentity(
       dev: BigInt(liveParsed.dev),
       ino: BigInt(liveParsed.ino),
       birthtimeNs: dir.birthtimeNs ?? 0n,
-      isVolumeRoot: dir.isVolumeRoot ?? true,
     },
     parsed,
     { platform: options?.platform },
@@ -234,13 +229,11 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
   const close = () => { for (const fd of fds.splice(0).reverse()) fs.closeSync(fd); };
   let anchor = parent?.path ?? volume;
   let identity = '';
-  let prevStat: fs.BigIntStats | null = parent ? null : fs.statSync(volume, { bigint: true });
-  let leafParentStat: fs.BigIntStats | null = null;
   let leafStat: fs.BigIntStats | null = null;
   try {
     verifyCurrent();
     if (resolved.mode === 'approved' && configuredSegmentIndex === -1) {
-      const rootStat = prevStat ?? fs.statSync(volume, { bigint: true });
+      const rootStat = fs.statSync(volume, { bigint: true });
       if (!sameFile(rootStat, resolved.resolution.configuredPhysicalStat)) throw Error('Directory changed');
       matchedConfiguredRoot = true;
       if (probeSegmentIndex === -1) {
@@ -266,9 +259,7 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
       fds.push(fd);
       const stat = fs.fstatSync(fd, { bigint: true });
       if (!stat.isDirectory() || stat.dev !== entry.dev || stat.ino !== entry.ino) throw Error('Directory changed');
-      leafParentStat = prevStat;
       leafStat = stat;
-      prevStat = stat;
       identity = stat.dev + ':' + stat.ino;
       anchor = process.platform === 'darwin' ? `/.vol/${stat.dev}/${stat.ino}` : `/proc/self/fd/${fd}`;
       const live = fs.statSync(anchor, { bigint: true });
@@ -295,14 +286,12 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
     verifyCurrent();
     if (!identity) {
       const stat = fs.statSync(volume, { bigint: true });
-      leafParentStat = null;
       leafStat = stat;
       identity = stat.dev + ':' + stat.ino;
     }
     const birthtimeNs = leafStat?.birthtimeNs ?? 0n;
     const persistedIdentity = birthtimeNs > 0n ? `${identity}:${birthtimeNs}` : identity;
-    const isVolumeRoot = leafStat ? isVolumeRootDirectory(candidate, leafStat, leafParentStat) : true;
-    const candidateDir = { identity, persistedIdentity, birthtimeNs, isVolumeRoot };
+    const candidateDir = { identity, persistedIdentity, birthtimeNs };
     if (
       expectedIdentity !== undefined &&
       !matchesMaintenanceDirectoryIdentity(candidateDir, expectedIdentity, { allowPersistedDeviceDrift })
@@ -314,7 +303,6 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
       identity,
       persistedIdentity,
       birthtimeNs,
-      isVolumeRoot,
       close() {
         approvedHandles.delete(result);
         close();

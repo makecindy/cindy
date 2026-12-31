@@ -158,7 +158,7 @@ async function withPlatformAsync<T>(platform: NodeJS.Platform, fn: () => Promise
   }
 }
 
-test('A15 openMaintenanceDirectory tolerates persisted reboot st_dev drift only when opted in, while rejecting replaced dirs, volume roots on legacy records, Windows, zero birthtime, and default strict checks', { skip: process.platform === 'win32' }, async (t) => {
+test('A15 openMaintenanceDirectory tolerates persisted reboot st_dev drift for 3-part identities only when opted in, while rejecting drifted legacy 2-part records, replaced dirs, Windows, zero birthtime, and default strict checks', { skip: process.platform === 'win32' }, async (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'a15-backup-dir-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const override = await installStatOverride(t, root);
@@ -171,6 +171,12 @@ test('A15 openMaintenanceDirectory tolerates persisted reboot st_dev drift only 
   const savedPersistedId = openedBefore.persistedIdentity!;
   assert.ok(savedPersistedId.split(':').length === 3);
   openedBefore.close();
+
+  const sameDevLegacy = openMaintenanceDirectory(backupDir, {
+    expectedIdentity: savedLegacyId,
+    allowPersistedDeviceDrift: true,
+  });
+  sameDevLegacy.close();
 
   override.bump([backupDir]);
 
@@ -188,11 +194,11 @@ test('A15 openMaintenanceDirectory tolerates persisted reboot st_dev drift only 
     allowPersistedDeviceDrift: true,
   });
   reopenedNew.close();
-  const reopenedLegacy = openMaintenanceDirectory(backupDir, {
-    expectedIdentity: savedLegacyId,
-    allowPersistedDeviceDrift: true,
-  });
-  reopenedLegacy.close();
+
+  assert.throws(
+    () => openMaintenanceDirectory(backupDir, { expectedIdentity: savedLegacyId, allowPersistedDeviceDrift: true }),
+    /Backup directory authorization changed/,
+  );
 
   assert.equal(
     matchesMaintenanceDirectoryIdentity(reopenedNew, savedPersistedId, {
@@ -203,23 +209,7 @@ test('A15 openMaintenanceDirectory tolerates persisted reboot st_dev drift only 
   );
   assert.equal(
     matchesMaintenanceDirectoryIdentity(
-      { ...reopenedNew, isVolumeRoot: true },
-      savedLegacyId,
-      { allowPersistedDeviceDrift: true, platform: 'darwin' },
-    ),
-    false,
-  );
-  assert.equal(
-    matchesMaintenanceDirectoryIdentity(
-      { ...reopenedNew, isVolumeRoot: true },
-      savedPersistedId,
-      { allowPersistedDeviceDrift: true, platform: 'darwin' },
-    ),
-    true,
-  );
-  assert.equal(
-    matchesMaintenanceDirectoryIdentity(
-      { ...reopenedNew, birthtimeNs: (reopenedNew.birthtimeNs ?? 1n) + 1n, isVolumeRoot: true },
+      { ...reopenedNew, birthtimeNs: (reopenedNew.birthtimeNs ?? 1n) + 1n },
       savedPersistedId,
       { allowPersistedDeviceDrift: true, platform: 'darwin' },
     ),
@@ -381,7 +371,6 @@ test('A18 HistoryWriteIsolation keeps its fence across reboot st_dev drift for n
   );
   assert.equal(samePersistedHistoryResource(liveLegacyDir, legacyResource, { platform: 'win32' }), false);
 
-  // Same inode but different positive birthtimeNs on both sides (reused inode after replace) must not match.
   const reusedInodeSameDev = JSON.stringify([
     'directory',
     legacyStat.dev.toString(),
@@ -402,7 +391,6 @@ test('A18 HistoryWriteIsolation keeps its fence across reboot st_dev drift for n
   assert.equal(iso.pending(replacedResource), undefined);
   assert.doesNotThrow(() => iso.claim('exec-replaced', { resources: [replacedResource], executor: 'claude', baseline: 'b3' }));
 
-  // Filesystem without birthtimeNs (birthtimeNs === 0n): conservative fail-closed on non-Windows when st_dev drifts.
   const zeroDir = path.join(root, 'zero-work');
   fs.mkdirSync(zeroDir, { recursive: true });
   override.setZeroBirth(true);
@@ -420,7 +408,6 @@ test('A18 HistoryWriteIsolation keeps its fence across reboot st_dev drift for n
   assert.equal(iso.hasExecution('exec-zero-2'), false);
   assert.equal(samePersistedHistoryResource(zeroAfter, zeroBefore, { platform: 'win32' }), false);
 
-  // Live missing birthtimeNs vs recorded 4-tuple with positive birthtimeNs also stays fail-closed on non-Windows.
   const zeroAfterParsed = JSON.parse(zeroAfter) as [string, string, string];
   const recorded4WithDrift = JSON.stringify(['directory', String(BigInt(zeroAfterParsed[1]) + 17n), zeroAfterParsed[2], '123456789']);
   assert.equal(samePersistedHistoryResource(zeroAfter, recorded4WithDrift), true);
