@@ -34,6 +34,7 @@ const filename = 'handover-reboot.sqlite';
 interface Sample {
   bootType: number;
   started: number;
+  eventStarted?: number;
   singleton: string;
   writers: number[];
   onlyProxyHelper?: boolean;
@@ -62,8 +63,15 @@ foreach ($path in @($root, [IO.Path]::Combine($root,'handover-reboot.sqlite'))) 
 $event = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-Boot'; Id=27} -MaxEvents 1
 $kind = ([xml]$event.ToXml()).Event.EventData.Data | Where-Object { $_.Name -eq 'BootType' }
 if (@($kind).Count -ne 1 -or $kind.InnerText -notmatch '^\d+$') { throw 'boot' }
+$bootType = [int]$kind.InnerText
 $start = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()
-if ([Math]::Abs(($event.TimeCreated.ToUniversalTime() - $start).TotalSeconds) -gt 120) { throw 'boot window' }
+$eventTime = $event.TimeCreated.ToUniversalTime()
+$now = [DateTime]::UtcNow
+if ($bootType -eq 0) {
+  if ([Math]::Abs(($eventTime - $start).TotalSeconds) -gt 120) { throw 'boot window' }
+} else {
+  if ($eventTime -lt $start.AddSeconds(-120) -or $eventTime -gt $now.AddSeconds(120) -or $start -gt $now.AddSeconds(120)) { throw 'boot window' }
+}
 $helper = [int]$env:CINDY_CUTOVER_SINGLETON
 $hostId = [int]$env:CINDY_CUTOVER_HOST
 $rows = @(Get-CimInstance Win32_Process)
@@ -86,7 +94,8 @@ try {
       $handles += [IO.File]::Open($file,'Open','ReadWrite','None')
     }
   }
-  [pscustomobject]@{bootType=[int]$kind.InnerText; started=([DateTimeOffset]$start).ToUnixTimeMilliseconds()
+  [pscustomobject]@{bootType=$bootType; started=([DateTimeOffset]$start).ToUnixTimeMilliseconds()
+    eventStarted=([DateTimeOffset]$eventTime).ToUnixTimeMilliseconds()
     singleton=$child.CreationDate.ToUniversalTime().Ticks.ToString(); writers=$writers; onlyProxyHelper=($other.Count -eq 0)} | ConvertTo-Json -Compress
 } finally { foreach ($handle in $handles) { $handle.Dispose() } }
 `;
@@ -225,8 +234,18 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
       if (!Number.isSafeInteger(lock.singletonPid) || !lock.singletonPid || lock.singletonPid < 1 || files(canonical) !== accounts) return refuse();
       const sample = await ports.inspect(canonical, lock.singletonPid, exclusive);
       assertCurrent();
+      const nowMs = Date.now();
+      const eventStartedValid = sample.eventStarted === undefined
+        ? ports !== native
+        : (
+          Number.isSafeInteger(sample.eventStarted)
+          && sample.eventStarted > 0
+          && sample.eventStarted <= nowMs + 120_000
+          && sample.eventStarted >= sample.started - 120_000
+          && (sample.bootType !== 0 || Math.abs(sample.eventStarted - sample.started) <= 120_000)
+        );
       if (files(canonical) !== accounts || !Number.isSafeInteger(sample.started) ||
-          sample.started <= 0 || sample.started > Date.now() ||
+          sample.started <= 0 || sample.started > nowMs || !eventStartedValid ||
           !Number.isSafeInteger(sample.bootType) || sample.bootType < 0 ||
           typeof sample.singleton !== 'string' || !/^[1-9]\d*$/.test(sample.singleton) ||
           !Array.isArray(sample.writers)) return refuse();
@@ -236,7 +255,8 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
         return inspect(exclusive, quitBy);
       }
       first ??= sample;
-      if (first.singleton !== sample.singleton || first.started !== sample.started || first.bootType !== sample.bootType) refuse();
+      if (first.singleton !== sample.singleton || first.started !== sample.started ||
+          first.eventStarted !== sample.eventStarted || first.bootType !== sample.bootType) refuse();
       return sample;
     }
     const initial = await inspect(true, performance.now() + 5000);
@@ -282,15 +302,21 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
       },
     };
     const previous = read();
-    if (previous && isProvenDifferentBoot(previous.boot, boot.boot) && snapshot.modified >= BigInt(initial.started) * 1_000_000n) reboot();
+    const effectiveWakeMs = initial.bootType === 0 ? initial.started : (initial.eventStarted ?? initial.started);
+    const modifiedBeforeWake = snapshot.modified < BigInt(effectiveWakeMs) * 1_000_000n;
+    if (previous && isProvenDifferentBoot(previous.boot, boot.boot) && !modifiedBeforeWake) reboot();
     const scan = createDesktopScanner(canonical, undefined, undefined, { requireAdmissionClient: true, readOnly: true });
     let verifications = 0;
     const proof = await prepareRetirementCutover({
       target: canonical, witness, readBoot: async () => boot,
       cleanRestart(fingerprint) {
-        if (previous?.boot !== boot.boot || !previous.clean) return false;
+        if (!previous?.clean || !isWindowsBootIdentityV2(previous.boot)) return false;
         if (previous.clean !== identity(ledger) || previous.fingerprint !== fingerprint) return false;
-        return true;
+        if (previous.boot === boot.boot) return true;
+        return isProvenDifferentBoot(previous.boot, boot.boot)
+          && (!isWindowsBootIdentityV2(retired.boot) || isProvenDifferentBoot(retired.boot, boot.boot))
+          && (initial.bootType === 0 || initial.bootType === 1)
+          && modifiedBeforeWake;
       },
       barrier: {
         assertCurrent, observedTreeExited: async () => false,

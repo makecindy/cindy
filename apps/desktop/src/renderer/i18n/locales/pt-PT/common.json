@@ -72,6 +72,7 @@
     "SERVICE_UPDATE": "A aplicação e o serviço em segundo plano usam compilações diferentes. Instale a mesma compilação para a mesma região e volte a abrir a Cindy.",
     "WRITER_RESTART_REQUIRED": "A mudança já começou. Reinicia este computador uma vez e, depois, abre o Cindy antes de alterar ficheiros dentro dele. A primeira abertura pode demorar um ou dois minutos sem mostrar nenhuma janela. Não voltes a abrir o Cindy enquanto esperas. Se esta mensagem voltar a aparecer após reiniciar, reinicia mais uma vez. Se continuar a aparecer, envia o código abaixo ao suporte.",
     "HOST_RESTART_REQUIRED": "O serviço em segundo plano do Cindy não conseguiu iniciar e é preciso reiniciar o computador uma vez. Depois, volta a abrir o Cindy. Se já reiniciaste, envia o código abaixo ao suporte em vez de reiniciares de novo.",
+    "WINDOWS_RESTART_NOT_SHUTDOWN": "No Windows, escolhe Reiniciar no menu Iniciar, e não Encerrar (o arranque rápido não conta como reinicialização).",
     "WRITER_UPGRADE_REQUIRED": "Atualiza o Cindy e abre-o de novo para usar este perfil.",
     "HOST_PROFILE_ADOPTED": "Este perfil passou a usar o serviço em segundo plano do Cindy. Fecha a aplicação anterior e abre o cliente atualizado do Cindy.",
     "WRITER_STILL_RUNNING": "Uma versão antiga ou outra instância do Cindy ainda usa este perfil. Fecha-a por completo, incluindo na área de notificação, e tenta novamente.",

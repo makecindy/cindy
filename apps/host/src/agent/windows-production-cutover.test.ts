@@ -44,7 +44,14 @@ function fixture(t: TestContext, journal: 'delete' | 'wal' = 'delete') {
   const state = {
     boot: bootId(), machine: '1'.repeat(64), lock: new AbortController(), releases: 0, services: 0,
     acquired: true, held: true, probes: 0, during: (_round: number, _exclusive: boolean) => {},
-    sample: { started: Date.now() - 60000, bootType: 0, singleton: '123456', writers: [] as number[], onlyProxyHelper: false },
+    sample: {
+      started: Date.now() - 60000,
+      eventStarted: undefined as number | undefined,
+      bootType: 0,
+      singleton: '123456',
+      writers: [] as number[],
+      onlyProxyHelper: false,
+    },
   };
   const db = new DatabaseSync(file);
   const stat = lstatSync(file, { bigint: true });
@@ -476,3 +483,100 @@ test('Windows cutover produces identical reboot fingerprints across repeated loc
     } finally { await host.closeAfterShutdown(host.release); }
     assert.equal(handoverState(f.ledger), 'host');
   });
+
+test('Fast Startup admits with a valid clean exit across long boot/wake skew (both same and changed boot ID), and refuses without clean as WRITER_RESTART_REQUIRED', inPlace, async t => {
+  const f = fixture(t);
+  await f.prepare();
+  const coldStart = f.state.sample.started;
+  const first = await f.launch();
+  try {
+    first.admission!.assertCurrent();
+    await first.finishCleanShutdown();
+  } finally { await first.closeAfterShutdown(first.release); }
+
+  const threeHoursLater = Date.now() + 3 * 60 * 60 * 1000;
+  t.mock.timers.setTime(threeHoursLater);
+  f.state.sample.bootType = 1;
+  f.state.sample.started = coldStart;
+  f.state.sample.eventStarted = threeHoursLater - 10_000;
+
+  const resumedSameBoot = await f.launch();
+  try {
+    resumedSameBoot.admission!.assertCurrent();
+    await resumedSameBoot.finishCleanShutdown();
+  } finally { await resumedSameBoot.closeAfterShutdown(resumedSameBoot.release); }
+
+  const sixHoursLater = threeHoursLater + 3 * 60 * 60 * 1000;
+  t.mock.timers.setTime(sixHoursLater);
+  f.state.boot = bootId();
+  f.state.sample.eventStarted = sixHoursLater - 10_000;
+  const resumedDiffBoot = await f.launch();
+  try {
+    resumedDiffBoot.admission!.assertCurrent();
+  } finally { await resumedDiffBoot.closeAfterShutdown(resumedDiffBoot.release); }
+
+  const nineHoursLater = sixHoursLater + 3 * 60 * 60 * 1000;
+  t.mock.timers.setTime(nineHoursLater);
+  f.state.sample.eventStarted = nineHoursLater - 10_000;
+  await assert.rejects(f.launch(), reboot);
+
+  f.state.boot = bootId();
+  await assert.rejects(f.launch(), reboot);
+});
+
+test('Fast Startup rejects profile tampering, post-wake receipt modification, clock tampering, non-Fast-Startup hybrid types and stale cold boot events', inPlace, async t => {
+  const f = fixture(t);
+  await f.prepare();
+  const coldStart = f.state.sample.started;
+  const first = await f.launch();
+  try {
+    first.admission!.assertCurrent();
+    await first.finishCleanShutdown();
+  } finally { await first.closeAfterShutdown(first.release); }
+
+  const wakeBase = Date.now() + 3 * 60 * 60 * 1000;
+  t.mock.timers.setTime(wakeBase);
+  f.state.sample.started = coldStart;
+
+  f.state.sample.bootType = 1;
+  f.state.sample.eventStarted = coldStart - 121_000;
+  await assert.rejects(f.launch(), denied);
+
+  f.state.sample.eventStarted = wakeBase + 121_000;
+  await assert.rejects(f.launch(), denied);
+
+  f.state.sample.bootType = 0;
+  f.state.sample.eventStarted = coldStart + 121_000;
+  await assert.rejects(f.launch(), denied);
+
+  const prevBoot = f.state.boot;
+  f.state.boot = bootId();
+  f.state.sample.bootType = 2;
+  f.state.sample.eventStarted = wakeBase - 10_000;
+  await assert.rejects(f.launch(), reboot);
+
+  f.state.boot = bootId();
+  f.state.sample.bootType = 0;
+  f.state.sample.started = wakeBase - 5_000;
+  f.state.sample.eventStarted = wakeBase - 4_000;
+  const second = await f.launch();
+  try {
+    second.admission!.assertCurrent();
+    await second.finishCleanShutdown();
+  } finally { await second.closeAfterShutdown(second.release); }
+
+  const nextBootTime = wakeBase + 2 * 60 * 60 * 1000;
+  t.mock.timers.setTime(nextBootTime);
+  f.state.boot = bootId();
+  f.state.sample.bootType = 1;
+  const receiptMtimeMs = Number(lstatSync(f.file, { bigint: true }).mtimeNs / 1_000_000n);
+  f.state.sample.started = receiptMtimeMs - 10_000;
+  f.state.sample.eventStarted = receiptMtimeMs - 5_000;
+  await assert.rejects(f.launch(), reboot);
+
+  f.state.boot = prevBoot;
+  f.state.sample.started = coldStart;
+  f.state.sample.eventStarted = nextBootTime - 5_000;
+  writeFileSync(join(f.profile, 'settings.json'), '{"tampered":true}');
+  await assert.rejects(f.launch(), reboot);
+});

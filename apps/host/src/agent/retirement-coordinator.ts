@@ -543,7 +543,7 @@ export async function prepareRetirementCutover(input: {
         if (inventory.pids.length) throw new AdmissionError('WRITER_STILL_RUNNING');
         throw new AdmissionError('WRITER_RESTART_REQUIRED');
       }
-      if (newBoot && !observed) await barrier.assertRebootWindowCovered(source || root, boot);
+      if (newBoot && !observed && !cleanRestart) await barrier.assertRebootWindowCovered(source || root, boot);
       const states = await barrier.transports(source || root);
       if (newBoot || cleanRestart) {
         finalScanDue = !!shared && hostOwned && !!lockedWalIndex && !original;

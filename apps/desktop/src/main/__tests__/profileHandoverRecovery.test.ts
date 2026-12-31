@@ -23,7 +23,11 @@ afterEach(() => {
 });
 
 const render = (error: AdmissionError) => recoveryMessage(error, key => key);
-const expected = (key: string, stage: string) => 'profileHandover.' + key + '\n\n[PH-' + stage + ']';
+const expected = (key: string, stage: string, platform: NodeJS.Platform = process.platform) => [
+  'profileHandover.' + key,
+  ...(stage === 'REBOOT' && platform === 'win32' ? ['profileHandover.WINDOWS_RESTART_NOT_SHUTDOWN'] : []),
+  '[PH-' + stage + ']',
+].join('\n\n');
 async function launch(env: NodeJS.ProcessEnv = {}) {
   const error = await attachAdoptedDesktop(profile, env).catch(reason => reason);
   expect(error).toBeInstanceOf(AdmissionError);
@@ -117,6 +121,24 @@ it.each(['darwin', 'win32'] as const)('shows the recovery dialog immediately on 
 it('asks for a restart in other words once this computer has switched', () => {
   expect(recoveryMessage(recoveryFailure('REBOOT'), key => key, true)).toBe(expected('HOST_RESTART_REQUIRED', 'REBOOT'));
   expect(recoveryMessage(recoveryFailure('OFFLINE'), key => key, true)).toBe(expected('HOST_OFFLINE', 'OFFLINE'));
+});
+
+it('tells Windows users to choose Restart instead of Shut down only for reboot recovery dialogs', () => {
+  expect(recoveryMessage(recoveryFailure('REBOOT'), key => key, false, 'win32')).toBe(
+    expected('WRITER_RESTART_REQUIRED', 'REBOOT', 'win32'),
+  );
+  expect(recoveryMessage(recoveryFailure('REBOOT'), key => key, true, 'win32')).toBe(
+    expected('HOST_RESTART_REQUIRED', 'REBOOT', 'win32'),
+  );
+  expect(recoveryMessage(recoveryFailure('OFFLINE'), key => key, true, 'win32')).toBe(
+    expected('HOST_OFFLINE', 'OFFLINE', 'win32'),
+  );
+  expect(recoveryMessage(recoveryFailure('REBOOT'), key => key, false, 'darwin')).toBe(
+    expected('WRITER_RESTART_REQUIRED', 'REBOOT', 'darwin'),
+  );
+  expect(recoveryMessage(recoveryFailure('REBOOT'), key => key, true, 'linux')).toBe(
+    expected('HOST_RESTART_REQUIRED', 'REBOOT', 'linux'),
+  );
 });
 
 it('distinguishes an active writer from an unverifiable handover without printing diagnostic input', () => {

@@ -38,8 +38,11 @@ function launchSingleton(profile: string, parkedUserData?: string) {
   if (!layout.electronBinary) throw new AdmissionError('HANDOVER_UNVERIFIED');
   const script = join(dirname(layout.credentialScript), 'profile-singleton.cjs');
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-    !['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH', 'CINDY_SINGLETON_USER_DATA_PARK'].includes(name)));
+    !['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH', 'CINDY_SINGLETON_USER_DATA_PARK', 'CINDY_SINGLETON_PIN_BINARY'].includes(name)));
   if (parkedUserData) env.CINDY_SINGLETON_USER_DATA_PARK = parkedUserData;
+  if (process.platform === 'win32' && layout.directoryPinBinary) {
+    env.CINDY_SINGLETON_PIN_BINARY = layout.directoryPinBinary;
+  }
   return spawn(layout.electronBinary, [script, profile], {
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true, env,
   });

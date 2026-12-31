@@ -72,6 +72,7 @@
     "SERVICE_UPDATE": "Desktop and the background service have different builds. Install matching builds for the same region, then reopen Cindy.",
     "WRITER_RESTART_REQUIRED": "Switching has started. Restart this computer once, then open Cindy before you change any files in it. The first launch can take a minute or two with no window showing, so don’t open Cindy again while you wait. If you see this message again after restarting, restart once more. If it keeps coming back, send the code below to support.",
     "HOST_RESTART_REQUIRED": "The Cindy background service couldn’t start and needs a computer restart. Restart once, then open Cindy again. If you already restarted, send the code below to support instead of restarting again.",
+    "WINDOWS_RESTART_NOT_SHUTDOWN": "On Windows, choose Restart from the Start menu—not Shut down (Fast Startup does not count as a restart).",
     "WRITER_UPGRADE_REQUIRED": "Update Cindy, then open it again to use this profile.",
     "HOST_PROFILE_ADOPTED": "This profile now uses the Cindy background service. Close the older app and open the updated Cindy client.",
     "WRITER_STILL_RUNNING": "An older version or another instance of Cindy is still using this profile. Quit it completely, including any tray icon, then try again.",

@@ -72,6 +72,7 @@
     "SERVICE_UPDATE": "桌面与后台版本有异。请同其区与构建版本，复启 Cindy。",
     "WRITER_RESTART_REQUIRED": "切换已始。请重启此电脑一次，重启后先启 Cindy，再动其中文件。初启或须候一二分钟，其间不见窗，勿复启之。若重启后复见此示，请再重启一次。若屡见，请以下码告客服。",
     "HOST_RESTART_REQUIRED": "Cindy 后台服务此番未能启，须重启电脑一次。请重启后复启 Cindy。若已重启，勿再重启，请以下码告客服。",
+    "WINDOWS_RESTART_NOT_SHUTDOWN": "于 Windows，请自「开始」菜单择「重新启动」，勿择「关机」复启（快速启动不重计此录）。",
     "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重开此配置。",
     "HOST_PROFILE_ADOPTED": "此配置已转由 Cindy 后台服务承载。请关闭旧版桌面，开启新版 Cindy 客户端。",
     "WRITER_STILL_RUNNING": "旧版或他处 Cindy 尚用此配置。请尽退之，再试。",

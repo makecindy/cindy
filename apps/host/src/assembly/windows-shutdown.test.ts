@@ -1053,12 +1053,18 @@ test('S7: Fast Startup (BootType=1) vs crash vs confirmed clean shutdown and cre
 
   f.nextBoot(0);
   await f.assertCleanRestartable(() => { assert.throws(() => enterLegacyWriter(f.profile), { code: 'WRITER_STILL_RUNNING' }); });
-  const coldCleanBoot = f.state.boot;
   assert.equal(typeof f.readCleanColumn()?.clean, 'string');
 
   f.nextBoot(1);
+  await f.assertCleanRestartable();
+  assert.equal(typeof f.readCleanColumn()?.clean, 'string');
+
+  const host3 = await f.launchHost();
+  await host3.closeAfterShutdown(host3.release);
+  assert.equal(f.readCleanColumn(), null);
+  await f.assertRebootRoute(t);
+  f.nextBoot(1);
   await f.assertRestartRequired();
-  assert.equal(f.readCleanColumn()?.boot, coldCleanBoot);
 
   f.nextBoot(0);
   await f.assertCleanRestartable();

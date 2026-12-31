@@ -28,13 +28,22 @@ export function explainRefusedEntry(error: unknown, profile: string, check: Prof
     refusedEntries.set(error, { path: check.path, remedy: entryRemedy(profile, check.path, check.kind) });
 }
 
-export function recoveryMessage(error: AdmissionError, t: (key: string) => string, switched = false): string {
+export function recoveryMessage(
+  error: AdmissionError,
+  t: (key: string) => string,
+  switched = false,
+  platform: NodeJS.Platform = process.platform,
+): string {
   const stage = stages.get(error) ?? (error.code === 'WRITER_STILL_RUNNING' ? 'WRITER'
     : error.code === 'WRITER_RESTART_REQUIRED' ? 'REBOOT'
     : error.code === 'WRITER_UPGRADE_REQUIRED' ? 'UPDATE'
     : error.code === 'HOST_PROFILE_ADOPTED' ? 'CLIENT' : 'VERIFY');
   const refused = refusedEntries.get(error);
-  const text = !refused ? [t('profileHandover.' + (stage === 'REBOOT' && switched ? 'HOST_RESTART_REQUIRED' : guidance[stage]))]
+  const text = !refused
+    ? [
+        t('profileHandover.' + (stage === 'REBOOT' && switched ? 'HOST_RESTART_REQUIRED' : guidance[stage])),
+        ...(stage === 'REBOOT' && platform === 'win32' ? [t('profileHandover.WINDOWS_RESTART_NOT_SHUTDOWN')] : []),
+      ]
     : refused.remedy ? [t('profileHandover.' + remedies[refused.remedy]), refused.path, t('profileHandover.' + remedies[refused.remedy] + '_HELP')]
       : [t('profileHandover.HANDOVER_UNVERIFIED'), refused.path];
   return [...text, '[PH-' + stage + ']'].join('\n\n');

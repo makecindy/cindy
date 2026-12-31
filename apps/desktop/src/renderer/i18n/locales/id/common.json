@@ -72,6 +72,7 @@
     "SERVICE_UPDATE": "Build desktop dan layanan latar belakang berbeda. Instal build yang sama untuk wilayah yang sama, lalu buka kembali Cindy.",
     "WRITER_RESTART_REQUIRED": "Peralihan sudah dimulai. Mulai ulang komputer ini satu kali, lalu buka Cindy dulu sebelum mengubah berkas di dalamnya. Pembukaan pertama bisa memakan waktu satu atau dua menit tanpa menampilkan jendela, jadi jangan membuka Cindy berulang kali. Jika pesan ini muncul lagi setelah memulai ulang, mulai ulang sekali lagi. Jika terus muncul, kirim kode di bawah ke tim dukungan.",
     "HOST_RESTART_REQUIRED": "Layanan latar belakang Cindy tidak dapat dimulai dan komputer perlu dimulai ulang satu kali. Setelah itu, buka Cindy lagi. Jika sudah memulai ulang, kirim kode di bawah ke tim dukungan dan jangan memulai ulang lagi.",
+    "WINDOWS_RESTART_NOT_SHUTDOWN": "Di Windows, pilih Mulai ulang dari menu Mulai—bukan Matikan daya (Mulai cepat tidak dihitung sebagai mulai ulang).",
     "WRITER_UPGRADE_REQUIRED": "Perbarui Cindy, lalu buka kembali untuk menggunakan profil ini.",
     "HOST_PROFILE_ADOPTED": "Profil ini sekarang menggunakan layanan latar belakang Cindy. Tutup aplikasi lama dan buka klien Cindy yang sudah diperbarui.",
     "WRITER_STILL_RUNNING": "Versi lama atau proses Cindy lain masih menggunakan profil ini. Tutup sepenuhnya, termasuk dari baki sistem, lalu coba lagi.",

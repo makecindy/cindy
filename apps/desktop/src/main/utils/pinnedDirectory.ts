@@ -6,6 +6,7 @@ import { resolveApprovedUserDataRoot } from './approvedUserDataRoot.js';
 
 interface WindowsPins {
   profileWindow(profile: string, pid: number): bigint;
+  setShutdownPriority?(level: number): boolean;
   open(directory: string, leaf: boolean, parent?: object): object;
   verify(pin: object, device: bigint, inode: bigint): void;
   replaceSibling(source: string, name: string, inode: bigint, replaceIfExists?: boolean): void;
@@ -30,6 +31,11 @@ function nativePins(): WindowsPins {
 
 export function windowsProfileWindow(profile: string, pid: number): bigint {
   return nativePins().profileWindow(profile, pid);
+}
+
+export function setWindowsShutdownPriority(level: number): boolean {
+  if (process.platform !== 'win32') return false;
+  return nativePins().setShutdownPriority?.(level) === true;
 }
 
 const MIN_INT64 = -(1n << 63n);

@@ -1,7 +1,10 @@
 import { app } from 'electron';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+
+const WINDOWS_PLACEHOLDER_SHUTDOWN_PRIORITY = 0x180;
 
 const profile = process.argv.at(-1);
 if (!profile || !isAbsolute(profile) || !process.send || !process.connected) process.exit(1);
@@ -28,6 +31,13 @@ if (acquired && process.platform === 'win32') {
     ownParkedDir = true;
   }
   app.setPath('userData', parkedDir);
+  const pinBinary = process.env.CINDY_SINGLETON_PIN_BINARY;
+  if (pinBinary && isAbsolute(pinBinary)) {
+    try {
+      const addon = createRequire(__filename)(pinBinary) as { setShutdownPriority?: (level: number) => boolean };
+      addon.setShutdownPriority?.(WINDOWS_PLACEHOLDER_SHUTDOWN_PRIORITY);
+    } catch {}
+  }
 }
 process.send(acquired ? 'acquired' : 'in-use', (error: Error | null) => {
   if (error || !acquired) {

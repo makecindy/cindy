@@ -638,6 +638,20 @@ static void drop(napi_env, void* data, void*) {
   if (auto watch = link->lock()) watch->stop.signal();
 }
 
+static napi_value set_shutdown_priority(napi_env env, napi_callback_info info) {
+  size_t count = 1;
+  napi_value arg, result;
+  uint32_t level = 0;
+  if (napi_get_cb_info(env, info, &count, &arg, nullptr, nullptr) != napi_ok || count != 1 ||
+      napi_get_value_uint32(env, arg, &level) != napi_ok || level < 0x100 || level > 0x3FF) {
+    napi_throw_range_error(env, "ERR_OUT_OF_RANGE", "Shutdown priority level must be in [0x100, 0x3FF]");
+    return nullptr;
+  }
+  const BOOL ok = SetProcessShutdownParameters(static_cast<DWORD>(level), 0);
+  if (napi_get_boolean(env, ok != FALSE, &result) != napi_ok) return nullptr;
+  return result;
+}
+
 static napi_value create(napi_env env, napi_callback_info info) {
   auto watch = std::make_shared<Watch>();
   size_t count = 1;
@@ -681,6 +695,7 @@ static napi_value create(napi_env env, napi_callback_info info) {
     watch->stop.signal();
     return unavailable();
   }
+  SetProcessShutdownParameters(0x200, 0);
   return object;
 }
 }
@@ -688,6 +703,7 @@ static napi_value create(napi_env env, napi_callback_info info) {
 NAPI_MODULE_INIT() {
   const napi_property_descriptor properties[] = {
     {"createShutdownWatcher", nullptr, shutdown_watch::create, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"setShutdownPriority", nullptr, shutdown_watch::set_shutdown_priority, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"profileWindow", nullptr, profile_window, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"open", nullptr, open_directory, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"verify", nullptr, verify_directory, nullptr, nullptr, nullptr, napi_default, nullptr},

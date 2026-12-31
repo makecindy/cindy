@@ -627,8 +627,13 @@ export function wireHostWindowsShutdown(options: HostWindowsShutdownWiringOption
 
   const hostStop = assembleHostStop(runOrdinaryStop, options.target, options.ownership);
   const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
   const watcherEnabled = !hostStop.running() && (
-    options.enableNativeWatcher ?? env[WINDOWS_SHUTDOWN_NATIVE_WATCHER_ENV] === '1'
+    options.enableNativeWatcher ?? (
+      options.ownership
+        ? platform === 'win32' && env[WINDOWS_SHUTDOWN_NATIVE_WATCHER_ENV] !== '0'
+        : env[WINDOWS_SHUTDOWN_NATIVE_WATCHER_ENV] === '1'
+    )
   );
 
   attachment = attachHostWindowsShutdown({

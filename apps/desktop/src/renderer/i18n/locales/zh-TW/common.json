@@ -72,6 +72,7 @@
     "SERVICE_UPDATE": "桌面版與背景服務的版本不一致。請將兩者更新至同一區域的相同組建版本，再開啟 Cindy。",
     "WRITER_RESTART_REQUIRED": "切換已經開始。請重新啟動這台電腦一次，重新啟動後先開啟 Cindy，再更動 Cindy 裡的檔案。第一次開啟可能要等一兩分鐘，期間看不到視窗，請不要重複開啟。如果重新啟動後又看到這則提示，請再重新啟動一次。若反覆出現，請把下方代碼提供給支援團隊。",
     "HOST_RESTART_REQUIRED": "Cindy 背景服務這次未能啟動，需要重新啟動一次電腦。請重新啟動後再開啟 Cindy。如果已經重新啟動過，請把下方代碼提供給支援團隊，不用再重新啟動。",
+    "WINDOWS_RESTART_NOT_SHUTDOWN": "在 Windows 上，請從「開始」功能表點選「重新啟動」，不要選「關機」再開機（快速啟動不會重設這次的紀錄）。",
     "WRITER_UPGRADE_REQUIRED": "請更新 Cindy，再重新開啟這份設定檔。",
     "HOST_PROFILE_ADOPTED": "這份設定檔已切換到 Cindy 背景服務。請關閉舊版桌面應用程式，並開啟新版 Cindy 用戶端。",
     "WRITER_STILL_RUNNING": "舊版或其他 Cindy 程序仍在使用這份設定檔。請完全結束所有舊版及其他執行個體，包括系統匣中的程式，再試一次。",

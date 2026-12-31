@@ -474,6 +474,68 @@ test('wireHostWindowsShutdown coordinates single-flight ownership, pending query
   t.after(() => optedIn.attachment.dispose());
   assert.equal(optedIn.attachment.mode, 'native-addon');
   assert.equal(watcherStarted, 1);
+
+  const managedOwnership = new AbortController();
+  const managedDefaultOn = wireHostWindowsShutdown({
+    target: signals(),
+    ownership: managedOwnership.signal,
+    platform: 'win32',
+    directoryPinBinary: 'C:\\Cindy\\directory_pin.node',
+    env: {},
+    loadAddon: () => ({ createShutdownWatcher() { watcherStarted++; return { close() {} }; } }),
+    profileOccupancy: {
+      signal: managedOwnership.signal,
+      async finishCleanShutdown() {},
+      async closeAfterShutdown() {},
+    },
+    removeEndpoint() {},
+    releaseService() {},
+    async runDrain() {},
+    report: { error() {}, fail() {} },
+  });
+  t.after(() => managedDefaultOn.attachment.dispose());
+  assert.equal(managedDefaultOn.attachment.mode, 'native-addon');
+  assert.equal(watcherStarted, 2);
+
+  const managedKillSwitch = wireHostWindowsShutdown({
+    target: signals(),
+    ownership: managedOwnership.signal,
+    platform: 'win32',
+    directoryPinBinary: 'C:\\Cindy\\directory_pin.node',
+    env: { [WINDOWS_SHUTDOWN_NATIVE_WATCHER_ENV]: '0' },
+    loadAddon: () => ({ createShutdownWatcher() { watcherStarted++; return { close() {} }; } }),
+    profileOccupancy: {
+      signal: managedOwnership.signal,
+      async finishCleanShutdown() {},
+      async closeAfterShutdown() {},
+    },
+    removeEndpoint() {},
+    releaseService() {},
+    async runDrain() {},
+    report: { error() {}, fail() {} },
+  });
+  assert.equal(managedKillSwitch.attachment.mode, 'disabled');
+  assert.equal(watcherStarted, 2);
+
+  const managedNonWindows = wireHostWindowsShutdown({
+    target: signals(),
+    ownership: managedOwnership.signal,
+    platform: 'darwin',
+    directoryPinBinary: '/tmp/directory_pin.node',
+    env: {},
+    loadAddon: () => ({ createShutdownWatcher() { watcherStarted++; return { close() {} }; } }),
+    profileOccupancy: {
+      signal: managedOwnership.signal,
+      async finishCleanShutdown() {},
+      async closeAfterShutdown() {},
+    },
+    removeEndpoint() {},
+    releaseService() {},
+    async runDrain() {},
+    report: { error() {}, fail() {} },
+  });
+  assert.equal(managedNonWindows.attachment.mode, 'disabled');
+  assert.equal(watcherStarted, 2);
 });
 
 test('a control stop accepted but not yet started does not make a Windows shutdown confirm fail', async t => {
