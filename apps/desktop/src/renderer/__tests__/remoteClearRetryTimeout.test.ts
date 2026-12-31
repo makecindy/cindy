@@ -476,10 +476,11 @@ describe('remote /clear retry timeout', () => {
   });
 
   it.each([
-    { delivery: 'confirmed', confirmed: true },
-    { delivery: 'unconfirmed', confirmed: false },
-  ])('keeps a delayed pre-clear user echo before its restored reply ($delivery)', async ({ confirmed }) => {
-    if (!confirmed) {
+    'confirmed',
+    'unconfirmed',
+    'queued',
+  ] as const)('keeps a delayed pre-clear user echo before its restored reply (%s)', async (delivery) => {
+    if (delivery === 'unconfirmed') {
       leaveView?.();
       leaveView = undefined;
       makerChatStore.purgeSession(sessionId);
@@ -513,11 +514,16 @@ describe('remote /clear retry timeout', () => {
         }, OWNER);
       }
     };
-    if (confirmed) pushMessage(question);
+    if (delivery === 'confirmed') pushMessage(question);
     pushMessage(reply);
-    const beforeClear = makerChatStore.getSnapshot(sessionId).messages;
-    expect(beforeClear.slice(-2).map((row) => row.clientId)).toEqual([clientId, reply.clientId]);
-    expect(beforeClear.at(-2)?.isPendingPersist === true).toBe(!confirmed);
+    const beforeClear = makerChatStore.getSnapshot(sessionId);
+    if (delivery === 'queued') {
+      expect(beforeClear.messages.map((row) => row.clientId)).toEqual(['m-1', 'm-2', reply.clientId]);
+      expect(beforeClear.pendingQueue.map((item) => item.clientId)).toContain(clientId);
+    } else {
+      expect(beforeClear.messages.slice(-2).map((row) => row.clientId)).toEqual([clientId, reply.clientId]);
+      expect(beforeClear.messages.at(-2)?.isPendingPersist === true).toBe(delivery === 'unconfirmed');
+    }
 
     setOnline(false);
     await makerChatStore.clearSession(sessionId);
@@ -526,8 +532,10 @@ describe('remote /clear retry timeout', () => {
 
     await vi.advanceTimersByTimeAsync(31_000);
 
-    const displayed = projectRemoteUsers(makerChatStore.getSnapshot(sessionId).messages);
+    const restored = makerChatStore.getSnapshot(sessionId);
+    const displayed = projectRemoteUsers(restored.messages);
     expect(displayed.map((row) => row.clientId)).toEqual(['m-1', 'm-2', clientId, reply.clientId]);
+    expect(restored.pendingQueue.map((item) => item.clientId)).not.toContain(clientId);
     expect(toastWarning).toHaveBeenCalledTimes(1);
   });
 
