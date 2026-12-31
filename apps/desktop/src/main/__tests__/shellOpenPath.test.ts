@@ -67,6 +67,40 @@ it('opens only an allowed non-executable local code original in the current sess
   }
 });
 
+it('opens only the exact file read by the preview and rechecks its physical location', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'code-preview-'));
+  try {
+    const parent = path.join(dir, 'other');
+    const nested = path.join(parent, 'nested');
+    await fs.mkdir(nested, { recursive: true });
+    const file = path.join(parent, 'query%201.sql');
+    await fs.writeFile(file, '');
+    await fs.writeFile(path.join(parent, 'query 1.sql'), '');
+    let input = file;
+    if (process.platform !== 'win32') {
+      const link = path.join(dir, 'link');
+      await fs.symlink(nested, link);
+      input = link + '/../query%201.sql';
+      await fs.writeFile(path.join(dir, 'query%201.sql'), '');
+    }
+    const target = await fs.realpath(file);
+    const openPath = vi.fn(async (_target: string) => '');
+    const deps = { managedCopyRoots: [], isPathAllowed: () => true, requestIsCurrent: () => true, openPath };
+    expect(await openCodeOriginal(input, deps)).toEqual({ success: true });
+    expect(openPath).toHaveBeenCalledExactlyOnceWith(target);
+    openPath.mockClear();
+    expect(await openCodeOriginal(input, { ...deps, isPathAllowed: p => p !== target })).toEqual({ success: false });
+    expect(await openCodeOriginal(input, { ...deps, managedCopyRoots: [parent] })).toEqual({ success: false });
+    await fs.unlink(file);
+    for (const missing of new Set([input, file])) {
+      expect(await openCodeOriginal(missing, deps)).toEqual({ success: false });
+    }
+    expect(openPath).not.toHaveBeenCalled();
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 it('reports native preview failures once per code without logging or returning private details', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'code-preview-'));
   try {

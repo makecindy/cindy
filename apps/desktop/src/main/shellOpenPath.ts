@@ -147,7 +147,7 @@ export async function openCodeOriginal(
   const filePath = codeOriginalPath(input, process.platform);
   if (!filePath || !path.isAbsolute(filePath)) return { success: false };
   const original = await resolveLocalOriginalFile(
-    input, path.normalize(filePath), deps.managedCopyRoots, deps.isPathAllowed, fs, true,
+    input, filePath, deps.managedCopyRoots, deps.isPathAllowed, fs, false,
   );
   if (!original || !canOpenCodeOriginal(original.realPath)
     || (process.platform !== 'win32' && ((original.mode ?? 0) & 0o111) !== 0)
