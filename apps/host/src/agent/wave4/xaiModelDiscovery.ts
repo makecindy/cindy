@@ -17,12 +17,15 @@ export interface HostXaiModelDiscoveryPorts {
   fetchImpl: typeof fetch;
   accountIds(): readonly string[];
   isCurrent(): boolean;
+  isHeld?(): boolean;
   apply?(models: readonly XaiDiscoveredModel[], providerId: string): void;
   clear?(providerId: string): void;
   overrides?: Partial<XaiModelDiscoveryDeps>;
 }
 
 const log = createLogger('host-xai-model-discovery');
+
+class ProfileHeldInterruption extends Error {}
 
 export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
   const invalidation = createXaiAuthInvalidationHost(ports.grok);
@@ -31,6 +34,8 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
   const touched = new Set<string>();
   let closed = false;
   let started = false;
+  let holdEpoch = 0;
+  const held = () => ports.isHeld?.() === true;
 
   const guardsByAccount = new Map<string, Set<() => void>>();
   const assertSomeCallerCurrent = (providerId: string) => {
@@ -41,7 +46,11 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
     if (failure !== undefined) throw failure;
   };
   const guarded = async <T>(providerId: string, guard: (() => void) | undefined, work: () => Promise<T>): Promise<T> => {
-    const caller = guard ?? (() => {});
+    const epoch = holdEpoch;
+    const caller = () => {
+      guard?.();
+      if (held() || holdEpoch !== epoch) throw new ProfileHeldInterruption('The profile is held by the desktop app');
+    };
     caller();
     const guards = guardsByAccount.get(providerId) ?? new Set<() => void>();
     guardsByAccount.set(providerId, guards);
@@ -60,14 +69,14 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
     fetchImpl: ports.fetchImpl,
     getAccessToken: () => ports.grok.getGrokAccessToken(providerId),
     peekAccessToken: () => ports.grok.peekGrokAccessToken(providerId),
-    hasLogin: () => ports.isCurrent() && ports.grok.hasGrokOAuthLogin(providerId)
+    hasLogin: () => ports.isCurrent() && !(refresh && held()) && ports.grok.hasGrokOAuthLogin(providerId)
       && (providerId === 'xai' || subscriptionAccountKind(providerId) === 'xai'),
     cacheFilePath: () => ownerScopedUserDataPath('model-discovery', `${providerId}-models.json`),
     applySnapshot: models => {
       if (refresh) assertSomeCallerCurrent(providerId);
       if (!closed && ports.isCurrent()) { touched.add(providerId); apply(models, providerId); }
     },
-    invalidateAuth: failure => invalidation.invalidateXaiBridgeAuth(failure, providerId),
+    invalidateAuth: async failure => (held() ? 'ignored' as const : invalidation.invalidateXaiBridgeAuth(failure, providerId)),
     getConnectionSource: () => providerId !== 'xai' || getNativeProviderAuthSource('xai') === 'explicit-provider-oauth'
       ? 'explicit-provider-oauth' as const : null,
     getScopeKey: () => providerId === 'xai' ? activeOwnerScopeKey() : `${activeOwnerScopeKey()}:${providerId}`,
@@ -77,10 +86,23 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
 
   const ids = () => ['xai', ...ports.accountIds().filter(id => id !== 'xai')];
 
-  return {
-    refreshAccount: async (providerId: string, assertCurrent?: () => void) => {
-      started = true;
+  const refreshAccount = async (providerId: string, assertCurrent?: () => void) => {
+    started = true;
+    if (held()) return false;
+    try {
       return await guarded(providerId, assertCurrent, () => refreshXaiModelsFromHttp(deps(providerId))) && !closed;
+    } catch (error) {
+      if (error instanceof ProfileHeldInterruption) return false;
+      throw error;
+    }
+  };
+
+  return {
+    refreshAccount,
+    pauseForHold() { holdEpoch += 1; },
+    async resume() {
+      if (closed || held()) return;
+      await Promise.all(ids().map(id => refreshAccount(id).catch(() => false)));
     },
     async hydrateFromCache() {
       started = true;
@@ -88,11 +110,12 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
     },
     async discoverScoped(scope: CredentialsRotationScope): Promise<() => boolean> {
       started = true;
+      if (held()) return () => false;
       const applied = await guarded('xai', () => scope.assertBeforeCommit(), () => refreshXaiModelsFromHttp(deps('xai')));
       return () => applied && !closed;
     },
     accountChanged(options: { clear: boolean }) {
-      if (closed || !started) return;
+      if (closed || !started || held()) return;
       const dropped = options.clear
         ? (clear('xai'), discardXaiModelsDiskCache(deps('xai', false)).catch(() => undefined))
         : Promise.resolve();

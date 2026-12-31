@@ -214,7 +214,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     changed: () => { if (isCurrent()) options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId: PI_GOOGLE_AI_ULTRA_PROVIDER }); },
   });
   let claudeOAuthCommitPending = false;
-  const nativeModelDiscovery = createHostNativeModelDiscovery({
+  const hostNativeModelDiscovery = createHostNativeModelDiscovery({
     profileDir: options.profileDir,
     codexHome: () => path.join(options.profileDir, 'codex-home'),
     codexCatalogVersion,
@@ -236,13 +236,40 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     fetchImpl: hostOutbound.outboundFetch,
     accountIds: () => getActiveCatalog().providers.map(provider => provider.id).filter(id => id !== 'xai' && isXaiSubscriptionProviderId(id)),
     isCurrent,
+    isHeld: profileHeld,
   });
   const mediaModelDiscovery = createHostMediaModelDiscovery({
     grok,
     readImagesApiKey: () => builtinStore.get('openai-images'),
     fetchImpl: hostOutbound.outboundFetch,
     isCurrent,
+    isHeld: profileHeld,
   });
+  let mediaDiscoveryOwed = false;
+  const resumeGrokAndMediaDiscovery = () => {
+    if (profileHeld()) { mediaDiscoveryOwed = true; return; }
+    mediaDiscoveryOwed = false;
+    void xaiModelDiscovery.resume().catch(() => undefined);
+    mediaModelDiscovery.resume();
+  };
+  const nativeModelDiscovery = {
+    ...hostNativeModelDiscovery,
+    resume: (...args: Parameters<typeof hostNativeModelDiscovery.resume>) => {
+      const result = hostNativeModelDiscovery.resume(...args);
+      resumeGrokAndMediaDiscovery();
+      return result;
+    },
+    pauseForHold() {
+      hostNativeModelDiscovery.pauseForHold();
+      xaiModelDiscovery.pauseForHold();
+      mediaModelDiscovery.pauseForHold();
+      mediaDiscoveryOwed = true;
+    },
+    async onProfileWritable() {
+      await hostNativeModelDiscovery.onProfileWritable();
+      if (mediaDiscoveryOwed) resumeGrokAndMediaDiscovery();
+    },
+  };
   const captureMigrationGuard = (): (() => void) => {
     const generationAtStart = holdGeneration();
     return () => {

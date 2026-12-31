@@ -15,6 +15,7 @@ export interface HostMediaModelDiscoveryPorts {
   readImagesApiKey(): string | null;
   fetchImpl: typeof fetch;
   isCurrent(): boolean;
+  isHeld?(): boolean;
   applyMedia?(providerId: 'xai' | 'openai', snapshot: MediaSnapshot | null): void;
   setImagesKeyConfigured?(configured: boolean): void;
 }
@@ -30,6 +31,8 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
   const activeScopes = { xai: new Set<CredentialsRotationScope>(), openai: new Set<CredentialsRotationScope>() };
   let closed = false;
   let xaiStarted = false;
+  let holdEpoch = 0;
+  const held = () => ports.isHeld?.() === true;
   let openAiCredentialGeneration = 0;
   let openAiCredentialSeen = '';
   const assertSomeOperationCurrent = (scopes: ReadonlySet<CredentialsRotationScope>) => {
@@ -52,15 +55,15 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
   };
   const xai = createXaiMediaDiscovery({
     ...common,
-    hasOAuthLogin: () => ports.isCurrent() && ports.grok.hasGrokOAuthLogin('xai'),
+    hasOAuthLogin: () => ports.isCurrent() && !held() && ports.grok.hasGrokOAuthLogin('xai'),
     getAccessToken: () => ports.grok.getGrokAccessToken('xai'),
     getCredentialGeneration: () => ports.grok.getGrokOAuthCredentialGeneration('xai'),
     applySnapshot: guardedApply('xai'),
-    onAuthRejected: failure => invalidation.invalidateXaiBridgeAuth(failure),
+    onAuthRejected: async failure => (held() ? 'ignored' as const : invalidation.invalidateXaiBridgeAuth(failure)),
   });
   const openai = createOpenAiMediaDiscovery({
     ...common,
-    hasCredential: () => ports.isCurrent() && Boolean(imagesApiKey()),
+    hasCredential: () => ports.isCurrent() && !held() && Boolean(imagesApiKey()),
     getCredential: async () => {
       const key = imagesApiKey();
       return key ? { kind: 'api-key', token: key } : null;
@@ -75,7 +78,15 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
 
   const unscopedOperation = (): CredentialsRotationScope => ({ signal: new AbortController().signal, assertBeforeCommit() {} });
 
-  async function scoped(kind: 'xai' | 'openai', scope: CredentialsRotationScope, refresh: () => Promise<boolean>): Promise<() => boolean> {
+  async function scoped(kind: 'xai' | 'openai', caller: CredentialsRotationScope, refresh: () => Promise<boolean>): Promise<() => boolean> {
+    const epoch = holdEpoch;
+    const scope: CredentialsRotationScope = {
+      signal: caller.signal,
+      assertBeforeCommit() {
+        caller.assertBeforeCommit();
+        if (held() || holdEpoch !== epoch) throw new Error('The profile is held by the desktop app');
+      },
+    };
     scope.assertBeforeCommit();
     activeScopes[kind].add(scope);
     try {
@@ -88,22 +99,34 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
   }
 
   return {
-    discoverXaiMediaScoped: (scope: CredentialsRotationScope) => {
+    discoverXaiMediaScoped: async (scope: CredentialsRotationScope): Promise<() => boolean> => {
       xaiStarted = true;
+      if (held()) return () => false;
       return scoped('xai', scope, () => xai.refresh());
     },
-    discoverOpenAiMediaScoped: (scope: CredentialsRotationScope) => scoped('openai', scope, () => {
-      if (!closed && ports.isCurrent()) setImagesKeyConfigured(Boolean(imagesApiKey()));
-      return openai.refresh();
-    }),
+    discoverOpenAiMediaScoped: async (scope: CredentialsRotationScope): Promise<() => boolean> => {
+      if (held()) return () => false;
+      return scoped('openai', scope, () => {
+        if (!closed && ports.isCurrent()) setImagesKeyConfigured(Boolean(imagesApiKey()));
+        return openai.refresh();
+      });
+    },
     credentialChanged() {
       if (closed || !ports.isCurrent()) return;
       setImagesKeyConfigured(Boolean(imagesApiKey()));
       openai.clear();
       if (imagesApiKey()) void scoped('openai', unscopedOperation(), () => openai.refresh()).catch(() => undefined);
     },
+    pauseForHold() { holdEpoch += 1; },
+    resume() {
+      if (closed || held()) return;
+      setImagesKeyConfigured(Boolean(imagesApiKey()));
+      xaiStarted = true;
+      void scoped('xai', unscopedOperation(), () => xai.refresh()).catch(() => undefined);
+      void scoped('openai', unscopedOperation(), () => openai.refresh()).catch(() => undefined);
+    },
     xaiAccountChanged(options: { clear: boolean }) {
-      if (closed || !xaiStarted) return;
+      if (closed || !xaiStarted || held()) return;
       if (options.clear) applyMedia('xai', null);
       queueMicrotask(() => {
         if (!closed) void scoped('xai', unscopedOperation(), () => xai.refresh()).catch(() => undefined);

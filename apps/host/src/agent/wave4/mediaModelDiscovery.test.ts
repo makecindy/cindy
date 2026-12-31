@@ -15,6 +15,7 @@ let ownerSeq = 0;
 function fixture(options: { imagesKey?: string | null; signedIn?: boolean; status?: number; holdXai?: Promise<void>; holdOpenAi?: Promise<void> } = {}) {
   const key = { value: options.imagesKey === undefined ? 'sk-images' : options.imagesKey };
   const credentialGeneration = { value: 1 };
+  const held = { value: false };
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'media-discovery-')));
   configureUserDataDir(dir);
   configureHostOwner({ userDataDir: dir, ownerId: `owner-media-${process.pid}-${++ownerSeq}` });
@@ -43,10 +44,11 @@ function fixture(options: { imagesKey?: string | null; signedIn?: boolean; statu
     readImagesApiKey: () => key.value,
     fetchImpl,
     isCurrent: () => true,
+    isHeld: () => held.value,
     applyMedia: (providerId, snapshot) => { applied.push({ providerId, snapshot }); },
     setImagesKeyConfigured: configured => { keyFlags.push(configured); },
   });
-  return { discovery, urls, applied, keyFlags, key, credentialGeneration };
+  return { discovery, urls, applied, keyFlags, key, credentialGeneration, held };
 }
 
 const scope = (ended = () => false) => ({ signal: new AbortController().signal, assertBeforeCommit() { if (ended()) throw new Error('ended'); } });
@@ -151,7 +153,7 @@ test('removing the images key clears the published ChatGPT media list and the fl
   f.key.value = 'sk-new';
   f.urls.length = 0;
   f.discovery.credentialChanged();
-  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null); turn += 1) await new Promise(resolve => setImmediate(resolve));
+  await settle(() => f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null));
   assert.deepEqual(f.keyFlags, [false, true]);
   assert.ok(f.urls.length > 0 && f.urls.every(call => call.auth === 'Bearer sk-new'));
   assert.ok(f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null));
@@ -161,13 +163,13 @@ test('a new images key is refreshed and published even when an ended ChatGPT ref
   let release!: () => void;
   const f = fixture({ holdOpenAi: new Promise<void>(resolve => { release = resolve; }) });
   f.discovery.credentialChanged();
-  for (let turn = 0; turn < 500 && f.urls.length < 1; turn += 1) await new Promise(resolve => setImmediate(resolve));
+  await settle(() => f.urls.length >= 1);
   let ended = false;
   const joined = f.discovery.discoverOpenAiMediaScoped(scope(() => ended)).then(() => 'resolved', () => 'rejected');
   ended = true;
   release();
   assert.equal(await joined, 'rejected');
-  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null); turn += 1) await new Promise(resolve => setImmediate(resolve));
+  await settle(() => f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null));
   assert.ok(f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null));
 });
 
@@ -184,7 +186,7 @@ test('a change of the Grok account clears its media list and fetches it again fo
   f.applied.length = 0;
   f.discovery.xaiAccountChanged({ clear: true });
   assert.deepEqual(f.applied, [{ providerId: 'xai', snapshot: null }]);
-  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null); turn += 1) await new Promise(resolve => setImmediate(resolve));
+  await settle(() => f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
   assert.ok(f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
 });
 
@@ -193,7 +195,7 @@ test('an account change without a certain new identity refreshes the Grok media 
   await f.discovery.discoverXaiMediaScoped(scope());
   f.applied.length = 0;
   f.discovery.xaiAccountChanged({ clear: false });
-  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null); turn += 1) await new Promise(resolve => setImmediate(resolve));
+  await settle(() => f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
   assert.ok(!f.applied.some(entry => entry.snapshot === null));
   assert.ok(f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
 });
@@ -204,6 +206,53 @@ test('the Grok media refresh after an account change waits for the sign-in to fi
   f.applied.length = 0;
   f.discovery.xaiAccountChanged({ clear: true });
   f.credentialGeneration.value += 1;
-  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null); turn += 1) await new Promise(resolve => setImmediate(resolve));
+  await settle(() => f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
+  assert.ok(f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
+});
+
+const settle = async (done: () => boolean, limitMs = 15_000) => {
+  const end = Date.now() + limitMs;
+  while (!done() && Date.now() < end) await new Promise(resolve => setImmediate(resolve));
+};
+
+test('resuming with a saved images key marks the key as configured and publishes the ChatGPT and Grok image models without any client', async () => {
+  const f = fixture();
+  f.discovery.resume();
+  await settle(() => ['xai', 'openai'].every(id => f.applied.some(entry => entry.providerId === id && entry.snapshot !== null)));
+  assert.deepEqual(f.keyFlags.slice(0, 1), [true]);
+  assert.ok(f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null));
+  assert.ok(f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
+});
+
+test('resuming without an images key marks it as not configured, and a failed request neither throws nor clears the lists', async () => {
+  const f = fixture({ imagesKey: null, status: 500 });
+  f.discovery.resume();
+  await settle(() => f.urls.length >= 2);
+  assert.deepEqual(f.keyFlags.slice(0, 1), [false]);
+  assert.ok(!f.applied.some(entry => entry.snapshot === null));
+});
+
+test('while the profile is held, resuming makes no request and does not touch the images key flag', async () => {
+  const f = fixture();
+  f.held.value = true;
+  f.discovery.resume();
+  assert.equal((await f.discovery.discoverXaiMediaScoped(scope()))(), false);
+  assert.equal((await f.discovery.discoverOpenAiMediaScoped(scope()))(), false);
+  assert.deepEqual(f.urls, []);
+  assert.deepEqual(f.keyFlags, []);
+  assert.deepEqual(f.applied, []);
+});
+
+test('a media refresh already on its way when the hold starts publishes nothing, and resuming fetches again', async () => {
+  let release!: () => void;
+  const f = fixture({ holdXai: new Promise<void>(resolve => { release = resolve; }) });
+  const refresh = f.discovery.discoverXaiMediaScoped(scope()).then(() => 'resolved', () => 'rejected');
+  await settle(() => f.urls.some(entry => entry.url.includes('x.ai')));
+  f.discovery.pauseForHold();
+  release();
+  assert.equal(await refresh, 'rejected');
+  assert.ok(!f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
+  f.discovery.resume();
+  await settle(() => f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
   assert.ok(f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
 });

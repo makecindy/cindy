@@ -12,6 +12,10 @@ import { createHostXaiModelDiscovery } from './xaiModelDiscovery.ts';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
+const settle = async (done: () => boolean, limitMs = 15_000) => {
+  const end = Date.now() + limitMs;
+  while (!done() && Date.now() < end) await new Promise(resolve => setImmediate(resolve));
+};
 let ownerSeq = 0;
 const cleanups: Array<() => void> = [];
 const cacheFile = (providerId: string) => ownerScopedUserDataPath('model-discovery', `${providerId}-models.json`);
@@ -26,12 +30,16 @@ function fixture(options: { accounts?: string[]; tokens?: Record<string, string>
   const tokens = { xai: 'token-xai', 'grok-work': 'token-work', ...options.tokens };
   const served: Record<string, string[]> = { 'token-xai': ['grok-4.5'], 'token-work': ['grok-work-only'] };
   const failing = new Set<string>();
+  const unauthorized = new Set<string>();
+  const held = { value: false };
+  const recovered: string[] = [];
   const applied: Array<{ providerId: string; ids: string[] }> = [];
   const calls: Array<{ url: string; token: string }> = [];
   const fetchImpl = (async (url: string, init?: { headers?: Record<string, string> }) => {
     const token = String(init?.headers?.Authorization ?? '').replace(/^Bearer /, '');
     calls.push({ url, token });
     if (options.hold && !url.includes('/user')) await options.hold;
+    if (unauthorized.has(token)) return json({}, 401);
     if (failing.has(token)) return json({}, 500);
     if (url.includes('/user')) return json({ userId: 'user-' + token });
     return json({ data: (served[token] ?? []).map(model => ({ model })) });
@@ -45,17 +53,18 @@ function fixture(options: { accounts?: string[]; tokens?: Record<string, string>
         return token;
       },
       peekGrokAccessToken: (id: string) => tokens[id as keyof typeof tokens] ?? null,
-      recoverGrokAuthAfterRejection: async () => 'failed',
+      recoverGrokAuthAfterRejection: async (id: string) => { recovered.push(id); return 'failed'; },
       setGrokAuthInvalidatedHandler: () => {},
     } as never,
     fetchImpl,
     accountIds: () => options.accounts ?? ['grok-work'],
     isCurrent: () => true,
+    isHeld: () => held.value,
     apply: (models: readonly XaiDiscoveredModel[], providerId) => { applied.push({ providerId, ids: models.map(model => model.id) }); },
     clear: providerId => { cleared.push(providerId); },
     overrides: { getConnectionSource: () => 'explicit-provider-oauth', getScopeKey: () => 'owner', hasLogin: () => true },
   });
-  return { discovery, applied, cleared, calls, served, failing, profileDir, tokens };
+  return { discovery, applied, cleared, calls, served, failing, unauthorized, held, recovered, profileDir, tokens };
 }
 
 test.afterEach(async () => {
@@ -181,7 +190,7 @@ test('an ended refresh of one Grok account is not kept alive by a valid refresh 
   const defaultRefresh = f.discovery.discoverScoped({ signal: new AbortController().signal, assertBeforeCommit() { if (defaultEnded) throw new Error('ended'); } })
     .then(() => 'resolved', () => 'rejected');
   const workRefresh = f.discovery.refreshAccount('grok-work', () => {});
-  for (let turn = 0; turn < 500 && f.calls.filter(call => !call.url.includes('/user')).length < 2; turn += 1) await new Promise(resolve => setImmediate(resolve));
+  await settle(() => f.calls.filter(call => !call.url.includes('/user')).length >= 2);
   defaultEnded = true;
   release();
   assert.equal(await defaultRefresh, 'rejected');
@@ -197,7 +206,7 @@ test('restoring the saved list at start-up is not blocked by a refresh that alre
   let ended = false;
   const refresh = f.discovery.discoverScoped({ signal: new AbortController().signal, assertBeforeCommit() { if (ended) throw new Error('ended'); } })
     .then(() => 'resolved', () => 'rejected');
-  for (let turn = 0; turn < 500 && f.calls.filter(call => !call.url.includes('/user')).length < 1; turn += 1) await new Promise(resolve => setImmediate(resolve));
+  await settle(() => f.calls.filter(call => !call.url.includes('/user')).length >= 1);
   ended = true;
   await f.discovery.hydrateFromCache();
   assert.ok(f.applied.some(entry => entry.providerId === 'xai'));
@@ -220,7 +229,7 @@ test('a change to another default Grok account drops the old list and the saved 
   await f.discovery.hydrateFromCache();
   f.applied.length = 0;
   f.discovery.accountChanged({ clear: true });
-  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'xai'); turn += 1) await new Promise(resolve => setImmediate(resolve));
+  await settle(() => f.applied.some(entry => entry.providerId === 'xai'));
   assert.deepEqual(f.cleared, ['xai']);
   assert.deepEqual(f.applied.filter(entry => entry.providerId === 'xai'), [{ providerId: 'xai', ids: ['xai/grok-4.5'] }]);
   await waitForXaiDiscoveryIdleForTest();
@@ -232,7 +241,56 @@ test('an account change without a certain new identity refreshes but keeps the p
   await f.discovery.refreshAccount('xai');
   f.applied.length = 0;
   f.discovery.accountChanged({ clear: false });
-  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'xai'); turn += 1) await new Promise(resolve => setImmediate(resolve));
+  await settle(() => f.applied.some(entry => entry.providerId === 'xai'));
   assert.deepEqual(f.cleared, []);
   assert.ok(f.applied.some(entry => entry.providerId === 'xai'));
+});
+
+test('resuming refreshes the default and every extra Grok account, and a failed refresh keeps the saved list', async () => {
+  const f = fixture();
+  await f.discovery.resume();
+  assert.deepEqual(f.applied.map(entry => entry.providerId).sort(), ['grok-work', 'xai']);
+  f.applied.length = 0;
+  f.failing.add('token-xai');
+  await f.discovery.resume();
+  assert.deepEqual(f.applied.map(entry => entry.providerId), ['grok-work']);
+  assert.deepEqual(f.cleared, []);
+});
+
+test('while the profile is held, no Grok model request is made and nothing is published or saved', async () => {
+  const f = fixture();
+  f.held.value = true;
+  await f.discovery.resume();
+  assert.equal(await f.discovery.refreshAccount('xai'), false);
+  assert.equal((await f.discovery.discoverScoped({ signal: new AbortController().signal, assertBeforeCommit() {} }))(), false);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.applied, []);
+  assert.equal(fs.existsSync(cacheFile('xai')), false);
+});
+
+test('a refresh already on its way when the hold starts is neither published nor saved, and resuming fetches again', async () => {
+  let release!: () => void;
+  const f = fixture({ hold: new Promise<void>(resolve => { release = resolve; }) });
+  const refresh = f.discovery.refreshAccount('xai');
+  await settle(() => f.calls.filter(call => !call.url.includes('/user')).length >= 1);
+  f.discovery.pauseForHold();
+  release();
+  assert.equal(await refresh, false);
+  await waitForXaiDiscoveryIdleForTest();
+  assert.equal(f.applied.length, 0);
+  assert.equal(fs.existsSync(cacheFile('xai')), false);
+  await f.discovery.resume();
+  assert.ok(f.applied.some(entry => entry.providerId === 'xai'));
+});
+
+test('a rejected request that comes back after the hold started does not touch the Grok credentials', async () => {
+  let release!: () => void;
+  const f = fixture({ hold: new Promise<void>(resolve => { release = resolve; }) });
+  f.unauthorized.add('token-xai');
+  const refresh = f.discovery.refreshAccount('xai');
+  await settle(() => f.calls.filter(call => !call.url.includes('/user')).length >= 1);
+  f.held.value = true;
+  release();
+  assert.equal(await refresh, false);
+  assert.deepEqual(f.recovered, []);
 });
