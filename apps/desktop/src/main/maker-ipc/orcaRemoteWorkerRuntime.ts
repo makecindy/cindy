@@ -105,6 +105,7 @@ const UNREACHABLE_CODES = new Set([
 
 const KNOWN_POLL_ERROR_CODES = new Set([
   ...UNREACHABLE_CODES,
+  'BACKPRESSURE',
   'NOT_FOUND',
   'PERMISSION_DENIED',
   'CHANNEL_NOT_ALLOWED',
@@ -777,14 +778,16 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       } catch (err) {
         if (!current(state)) continue;
         if (deviceUnreachable(err)) {
-          deviceUnreachableInChecks = true;
-          setReachable(deviceId, false);
-          if (deviceStates.get(deviceId) === ds) {
-            recordDevicePollFailure(deviceId, ds, 'report-check', err);
-          } else {
-            deps.log.warn('orca remote worker: poll failed', { deviceId, stage: 'report-check', code: controlledPollErrorCode(err) });
+          if (!deviceUnreachableInChecks) {
+            deviceUnreachableInChecks = true;
+            setReachable(deviceId, false);
+            if (deviceStates.get(deviceId) === ds) {
+              recordDevicePollFailure(deviceId, ds, 'report-check', err);
+            } else {
+              deps.log.warn('orca remote worker: poll failed', { deviceId, stage: 'report-check', code: controlledPollErrorCode(err) });
+            }
           }
-          break;
+          continue;
         }
         deps.log.warn('orca remote worker: report check failed', {
           workerId: state.ref.workerId,

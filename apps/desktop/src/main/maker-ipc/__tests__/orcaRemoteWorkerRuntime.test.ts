@@ -1891,4 +1891,68 @@ describe('orca remote worker runtime', () => {
     expect(runtime.isReachable('proxy-fresh')).toBe(true);
     runtime.stop();
   });
+
+  it('keeps delivering a healthy sibling worker report on the same device when an earlier worker repeatedly times out', async () => {
+    let nowMs = Date.parse('2026-10-09T10:24:00Z');
+    let nextTimer: { at: number; fn: () => void } | null = null;
+    const { deps, invoke, state } = setup();
+    state.receipts['c-2'] = 'accepted';
+    state.assistant = { id: 'sibling-reply', content: 'Sibling done' };
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (deviceId, channel, args) => {
+      if (channel === 'maker:input:get-projection' && args[0] === 'remote-1') {
+        throw new Error('[INVOKE_TIMEOUT] worker-1 projection timed out');
+      }
+      return original(deviceId, channel, args);
+    });
+    const listTimes: number[] = [];
+    const wrappedInvoke = vi.fn(async (deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:list-active') listTimes.push(nowMs);
+      return invoke(deviceId, channel, args);
+    });
+    const runtime = createOrcaRemoteWorkerRuntime({
+      ...deps,
+      invoke: wrappedInvoke,
+      now: () => nowMs,
+      setTimeout: vi.fn((fn: () => void, ms: number) => {
+        const handle = { at: nowMs + ms, fn };
+        nextTimer = handle;
+        return handle;
+      }),
+      clearTimeout: vi.fn((handle: unknown) => {
+        if (nextTimer === handle) nextTimer = null;
+      }),
+    });
+    const start = nowMs;
+    runtime.track({ ...ref, pendingReport: { clientIds: ['c-1'], baselineMessageId: null } });
+    runtime.track({
+      ...ref,
+      workerId: 'worker-2',
+      proxySessionId: 'proxy-2',
+      remoteSessionId: 'remote-2',
+      pendingReport: { clientIds: ['c-2'], baselineMessageId: null },
+    });
+
+    const tickToNext = async () => {
+      const currentTimer = nextTimer!;
+      expect(currentTimer).not.toBeNull();
+      nowMs = currentTimer.at;
+      nextTimer = null;
+      currentTimer.fn();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+
+    await tickToNext();
+    expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith('proxy-2', {
+      status: 'done',
+      finalText: 'Sibling done',
+    });
+    expect(runtime.hasPendingReport('proxy-2')).toBe(false);
+    expect(runtime.hasPendingReport('proxy-1')).toBe(true);
+    await tickToNext();
+    await tickToNext();
+    expect(listTimes.map((t) => t - start)).toEqual([2_000, 6_000, 14_000]);
+    runtime.stop();
+  });
 });
