@@ -37,6 +37,7 @@ it.skipIf(!binary).each([
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'same_minute_crossing' },
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'same_minute_absolute' },
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'message' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'current_minute' },
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_in_seconds' },
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_in_seconds_zero' },
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_at' },
@@ -55,7 +56,8 @@ it.skipIf(!binary).each([
   const sameMinute = quotaHint?.startsWith('same_minute');
   const absolutePriority = quotaHint === 'resets_at_priority' || quotaHint === 'same_minute_absolute';
   const recoveryNow = sameMinute ? Math.floor(Date.now() / 60_000) * 60_000 + 4_000 : Date.now();
-  const resetTime = new Date(recoveryNow + (sameMinute ? 15_000 : 15 * 60_000));
+  const resetDelay = quotaHint === 'current_minute' ? 0 : sameMinute ? 15_000 : 15 * 60_000;
+  const resetTime = new Date(recoveryNow + resetDelay);
   if (!sameMinute) resetTime.setSeconds(0, 0);
   const resetClock = resetTime.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
   const absoluteResetTime = new Date(resetTime.getTime() + 7 * 60_000);
@@ -80,7 +82,7 @@ it.skipIf(!binary).each([
       res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: {
         type: 'usage_limit_reached',
         message: withTextHint ? `The usage limit has been reached. Try again at ${resetClock}.` : 'The usage limit has been reached.',
-        ...(quotaHint === 'resets_at' ? { resets_at: resetTime.getTime() / 1000 } : {}),
+        ...(quotaHint === 'resets_at' || quotaHint === 'current_minute' ? { resets_at: resetTime.getTime() / 1000 } : {}),
         ...(absolutePriority ? { resets_at: absoluteResetTime.getTime() / 1000 } : {}),
         ...(resetsInSeconds !== undefined ? { resets_in_seconds: resetsInSeconds } : {}),
       } }));
@@ -230,7 +232,7 @@ it.skipIf(!binary).each([
                 expect(extractUsageLimitRecoveryHint({ message }, recoveryNow)?.resetAtMs).toBe(expectedResetTime.getTime());
                 expect(extractUsageLimitRecoveryHint(terminal?.data, expectedResetTime.getTime())?.resetAtMs).toBeNull();
               }
-              const resumeAt = expectedResetTime.getTime() + USAGE_LIMIT_RESUME_BUFFER_MS;
+              const resumeAt = Math.max(recoveryNow, expectedResetTime.getTime()) + USAGE_LIMIT_RESUME_BUFFER_MS;
               expect(armWait, message).toHaveBeenCalledExactlyOnceWith(sessionId, 1, resumeAt);
               expect(setTimer).toHaveBeenCalledExactlyOnceWith(expect.any(Function), resumeAt - recoveryNow);
             }
