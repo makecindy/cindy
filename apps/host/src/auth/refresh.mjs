@@ -38,6 +38,14 @@ export class HostRefreshDeferredError extends Error {
   }
 }
 
+export class HostRefreshCommitError extends Error {
+  /** @param {string} message @param {unknown} [cause] */
+  constructor(message, cause) {
+    super(message, cause !== undefined ? { cause } : undefined);
+    this.name = 'HostRefreshCommitError';
+  }
+}
+
 /**
  * The account-vault lock of a profile, as the desktop's transactAuthAccountVault takes it. The
  * server has already rotated the token when the result is written, so a busy lock is waited out
@@ -176,6 +184,7 @@ function mirrorLegacyResourceRefreshToken(store, refreshToken, realm, buildRegio
  *   buildRegion: 'cn' | 'global',
  *   assertWritable?: () => void,
  *   sleep?: (ms: number) => Promise<void>,
+ *   signal?: AbortSignal,
  * }} deps
  * @returns {Promise<RefreshResult>}
  * @throws {HostSessionMissingError} the stored session is gone
@@ -184,6 +193,7 @@ function mirrorLegacyResourceRefreshToken(store, refreshToken, realm, buildRegio
  */
 export async function refreshHostSession(deps) {
   deps.assertWritable?.();
+  if (deps.signal?.aborted) throw new HostRefreshDeferredError('the renewal was cancelled');
   let raw;
   try { raw = deps.store.read(AUTH_SESSION_KEY); }
   catch { throw new HostRefreshDeferredError('the stored Cindy session cannot be read now'); }
@@ -194,17 +204,45 @@ export async function refreshHostSession(deps) {
   const { realm } = record;
   deps.assertWritable?.();
 
+  const abortableSleep = (ms) => {
+    if (deps.signal?.aborted) return Promise.resolve();
+    if (deps.sleep) return deps.sleep(ms);
+    if (!deps.signal) return new Promise(resolve => setTimeout(resolve, ms));
+    return new Promise(resolve => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        deps.signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      deps.signal.addEventListener('abort', onAbort, { once: true });
+    });
+  };
+
   const run = await runRefreshWithReplacementRetry(record.refreshToken, {
     doRefresh: token => {
       deps.assertWritable?.();
+      if (deps.signal?.aborted) {
+        return Promise.resolve({
+          ok: false,
+          status: 0,
+          data: { error: { code: 'USER_CANCELLED' } },
+          error: new AuthApiError('USER_CANCELLED', 0, 'Authentication request was cancelled'),
+        });
+      }
       return requestRefresh(deps.refresh, token);
     },
-    readLatestStoredTokens: () => readStoredRefreshTokenCandidates(deps.store, realm, deps.buildRegion),
+    readLatestStoredTokens: () => (deps.signal?.aborted ? [] : readStoredRefreshTokenCandidates(deps.store, realm, deps.buildRegion)),
     maxReplacementRetries: HOST_REFRESH_REPLACEMENT_RETRY_LIMIT,
-    replacementRecheck: { delaysMs: HOST_REFRESH_REPLACEMENT_RECHECK_DELAYS_MS, sleep: deps.sleep },
+    replacementRecheck: { delaysMs: HOST_REFRESH_REPLACEMENT_RECHECK_DELAYS_MS, sleep: abortableSleep },
   });
   const { result, requestedToken } = run;
   if (!result.ok) {
+    if (deps.signal?.aborted) {
+      throw new HostRefreshDeferredError('the renewal was cancelled');
+    }
     const latest = readSession(deps.store);
     if (latest?.realm !== realm || !run.rejectedTokens.includes(latest.refreshToken))
       throw new HostRefreshDeferredError('the stored session changed while renewing; that failure is not the current session\'s');
@@ -217,13 +255,22 @@ export async function refreshHostSession(deps) {
   if (!pair?.accessToken) throw new Error('refresh response contained no access token');
   const rotated = Boolean(pair.refreshToken && pair.refreshToken !== requestedToken);
   if (rotated || requestedToken !== record.refreshToken) {
-    const { owned } = await deps.withVaultLock(() => commitRenewal(deps.store, {
-      pair: { ...pair, refreshToken: pair.refreshToken || requestedToken },
-      realm,
-      requestedToken,
-      buildRegion: deps.buildRegion,
-      deviceId,
-    }));
+    const { owned } = await deps.withVaultLock(() => {
+      try {
+        return commitRenewal(deps.store, {
+          pair: { ...pair, refreshToken: pair.refreshToken || requestedToken },
+          realm,
+          requestedToken,
+          buildRegion: deps.buildRegion,
+          deviceId,
+        });
+      } catch (error) {
+        throw new HostRefreshCommitError(
+          `failed to persist refreshed session credentials: ${error instanceof Error ? error.message : String(error)}`,
+          error,
+        );
+      }
+    });
     if (!owned) throw new HostRefreshDeferredError('another process holds the stored session now');
   }
   deps.assertWritable?.();

@@ -83,6 +83,7 @@
     "HANDOVER_PENDING": "Le transfert du profil est inachevé. Lancez la même version du service en arrière-plan de Cindy ou une version plus récente pour continuer. Ne revenez pas à une version antérieure et ne supprimez aucun fichier manuellement.",
     "ROUTINES_WAITING": "Certains Amis ont encore d’anciennes routines qui n’ont pas été converties en automatisations. Cindy n’est donc pas passé à son service en arrière-plan. Vos routines et vos données restent intactes. Rouvrez Cindy pour réessayer. Si ce message réapparaît, envoyez à l’assistance les noms des Amis ci-dessous.",
     "SWITCH_POSTPONED": "Le passage au service en arrière-plan n’a pas abouti cette fois-ci. Vous pouvez continuer à utiliser Cindy normalement. Une nouvelle tentative aura lieu à la prochaine ouverture.",
+    "SWITCH_POSTPONED_UNSENT": "Du contenu n’a pas encore été envoyé, le passage au service en arrière-plan n’a donc pas eu lieu cette fois-ci. Rouvrez Cindy une fois terminé pour réessayer.",
     "ENTRY_REFUSED": "Cindy ne reconnaît pas ce fichier dans son dossier de données. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
     "ENTRY_REFUSED_HELP": "Quittez les programmes susceptibles de l’utiliser, déplacez le fichier ailleurs sans le supprimer, puis rouvrez Cindy. Si Cindy ne s’ouvre toujours pas, redémarrez l’ordinateur et réessayez.",
     "ENTRY_LINKED": "Ce fichier du dossier de données de Cindy est lié à un fichier situé ailleurs. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
@@ -20128,6 +20129,7 @@
       "attachmentMissingNamed": "Le fichier joint « {{name}} » est introuvable. Il a peut-être été déplacé ou supprimé. Remettez-le à sa place, puis réessayez.",
       "attachmentMissingList": "Ces fichiers joints sont introuvables : {{names}}. Ils ont peut-être été déplacés ou supprimés. Remettez-les à leur place, puis réessayez.",
       "attachmentMissingUnnamed": "Un fichier joint est introuvable. Il a peut-être été déplacé ou supprimé. Remettez-le à sa place, puis réessayez.",
+      "attachmentMissingMayHaveArrived": "L’ordinateur a peut-être déjà reçu ce message. Une nouvelle tentative commence par le vérifier.",
       "invalidInput": "L’ordinateur a refusé le message, car son contenu est invalide.",
       "maintenanceRetry": "La machine prépare une maintenance. Votre brouillon est conservé. Réessayez plus tard.",
       "profileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",
@@ -24474,6 +24476,12 @@
           "truncatedNotice": "Affichage des {{shownRows}} premières lignes et {{shownCols}} premières colonnes sur {{totalRows}} lignes et {{totalCols}} colonnes",
           "truncatedRowsNotice": "Affichage des {{shownRows}} premières lignes sur {{totalRows}}",
           "truncatedColsNotice": "Affichage des {{shownCols}} premières colonnes sur {{totalCols}}"
+        },
+        "docx": {
+          "loading": "Chargement de l’aperçu du document…",
+          "empty": "Ce document est vide",
+          "truncatedNotice": "Le document est volumineux ; l’aperçu est tronqué — ouvrez-le dans une application système pour voir tout le contenu",
+          "numberingIncompleteNotice": "Certains numéros de liste n’ont pas pu être restitués avec précision et n’ont pas été renumérotés automatiquement"
         },
         "outline": {
           "title": "Plan",

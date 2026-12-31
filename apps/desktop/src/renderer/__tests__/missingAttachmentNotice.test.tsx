@@ -59,6 +59,9 @@ describe('sending a message whose attachment is gone from this computer', () => 
   let beforeUpload: () => void;
   let historyMisses: number;
   let uploadFailures: string[];
+  let received: boolean;
+  let logged: string[];
+  let sentToOtherComputer: string[];
   let saved: Map<string, DesktopRemoteOutboxMessageRecord>;
   const i18n = createInstance();
 
@@ -87,6 +90,9 @@ describe('sending a message whose attachment is gone from this computer', () => 
     beforeUpload = () => {};
     historyMisses = 0;
     uploadFailures = [];
+    received = false;
+    logged = [];
+    sentToOtherComputer = [];
     saved = new Map();
     dataOwnerTesting.reset();
     setDataOwnerGeneration('owner', 0);
@@ -97,7 +103,7 @@ describe('sending a message whose attachment is gone from this computer', () => 
       queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false, error: null, recovery: null, errorRetryText: null,
     };
     window.electronAPI = {
-      logToMain: () => {},
+      logToMain: (_level: string, _scope: string, message: string) => { logged.push(message); },
       remoteOutbox: { list: async () => [], upsert: async (record: DesktopRemoteOutboxMessageRecord) => { saved.set(record.clientId, record); }, remove: async () => {}, removeSession: async () => {} },
       maker: {
         onEvent: off, onStatusChanged: off, onInputProjection: off, onInteractionRequest: off, onInteractionDismissed: off,
@@ -107,6 +113,7 @@ describe('sending a message whose attachment is gone from this computer', () => 
       onUsageMessageTurnCost: off,
       deviceLink: {
         invoke: async (_device: string, channel: string, args: unknown[]) => {
+          sentToOtherComputer.push(JSON.stringify(args));
           if (channel === 'maker:input:enqueue' || channel === 'maker:input:steer') {
             beforeUpload();
             const [, item] = await rewriteOutboundMedia(channel, args).catch((error: Error) => {
@@ -118,6 +125,9 @@ describe('sending a message whose attachment is gone from this computer', () => 
             return channel === 'maker:input:steer' ? true : projection;
           }
           if (channel === 'maker:input:get-projection') return projection;
+          if (channel === 'local-db:messages:around-client-id' && received) {
+            return [{ id: 1, sessionId, role: 'user', clientId: args[1], content: 'look', createdAt: new Date().toISOString() }];
+          }
           if (channel === 'local-db:messages:around-client-id' && historyMisses-- > 0) throw new Error('[NOT_FOUND] missing');
           throw new Error('[DEVICE_LINK_TIMEOUT] no answer');
         },
@@ -218,9 +228,96 @@ describe('sending a message whose attachment is gone from this computer', () => 
     historyMisses = 1;
     await makerChatStore.retryRemotePendingMessage(sessionId, pending()[0]!.clientId);
     await vi.waitFor(() => expect(uploadFailures).toEqual(['Attachment transfer failed (source_missing:0)']));
-    await vi.waitFor(() => expect(pending()[0]?.remoteDelivery).toEqual({ state: 'unconfirmed' }));
+    await vi.waitFor(() => expect(pending()[0]?.remoteDelivery).toMatchObject({ state: 'unconfirmed' }));
     expect(shown()).toContain('发送结果未确认');
     expect(shown()).not.toContain('未发送');
+  });
+
+  describe('after an attempt whose result is unknown', () => {
+    const retry = async (misses: number) => {
+      historyMisses = misses;
+      await makerChatStore.retryRemotePendingMessage(sessionId, pending()[0]!.clientId);
+    };
+
+    beforeEach(async () => {
+      put('notes.txt');
+      beforeUpload = () => { throw new Error('[DEVICE_LINK_TIMEOUT] no answer'); };
+      await send([attach('notes.txt')]);
+      await settled();
+      rmSync(path.join(root, 'notes.txt'));
+      beforeUpload = () => {};
+    });
+
+    it('says on every retry that the message may have arrived and which file is missing', async () => {
+      for (const attempt of [1, 2]) {
+        await retry(1);
+        await vi.waitFor(() => expect(uploadFailures).toHaveLength(attempt));
+        await settled();
+        expect(shown()).toContain('发送结果未确认');
+        expect(shown()).toContain('电脑可能已经收到这条消息，重试时会先核对。');
+        expect(shown()).toContain('找不到附件「notes.txt」的文件');
+        expect(shown()).not.toContain('未发送');
+        expect(pending()).toHaveLength(1);
+        expect(delivered).toEqual([]);
+      }
+    });
+
+    it('names the file without suggesting it may have arrived once the other computer says it did not', async () => {
+      await retry(2);
+      await vi.waitFor(() => expect(uploadFailures).toHaveLength(1));
+      await settled();
+      expect(shown()).toContain('未发送');
+      expect(shown()).toContain('找不到附件「notes.txt」的文件');
+      expect(shown()).not.toContain('可能已经收到');
+      expect(delivered).toEqual([]);
+    });
+
+    it('drops the notice once the message turns out to have arrived', async () => {
+      await retry(1);
+      await settled();
+      expect(shown()).toContain('找不到附件「notes.txt」的文件');
+      received = true;
+      await retry(0);
+      await vi.waitFor(() => expect(pending()).toEqual([]));
+      expect(uploadFailures).toHaveLength(1);
+      expect(delivered).toEqual([]);
+    });
+
+    it('sends the message once after the file is back', async () => {
+      await retry(1);
+      await settled();
+      expect(shown()).toContain('找不到附件「notes.txt」的文件');
+      put('notes.txt');
+      await retry(1);
+      await vi.waitFor(() => expect(delivered).toEqual(['look']));
+      expect(pending().filter((item) => item.remoteDelivery)).toEqual([]);
+    });
+
+    it('does not repeat that the file is missing when a retry ends before looking for it', async () => {
+      await retry(1);
+      await settled();
+      expect(shown()).toContain('找不到附件「notes.txt」的文件');
+      put('notes.txt');
+      await retry(0);
+      await settled();
+      expect(uploadFailures).toHaveLength(1);
+      expect(shown()).toContain('发送结果未确认');
+      expect(shown()).not.toContain('找不到');
+      expect(pending()).toHaveLength(1);
+    });
+
+    it('keeps the notice out of logs, saved messages and the other computer', async () => {
+      await retry(1);
+      await settled();
+      expect(shown()).toContain('找不到附件「notes.txt」的文件');
+      put('notes.txt');
+      await retry(1);
+      await vi.waitFor(() => expect(delivered).toEqual(['look']));
+      expect(logged.join('\n')).not.toContain('notes.txt');
+      expect(logged.join('\n')).not.toContain(root);
+      expect(sentToOtherComputer.join('\n')).not.toMatch(/missingAttachments|remoteDelivery/);
+      expect(JSON.stringify([...saved.values()])).not.toMatch(/missingAttachments|remoteDelivery/);
+    });
   });
 
   it('names the missing file when adding to the current turn', async () => {

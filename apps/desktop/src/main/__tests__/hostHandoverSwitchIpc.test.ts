@@ -11,13 +11,18 @@ const mocks = vi.hoisted(() => ({
   trusted: vi.fn(),
   retiring: vi.fn(() => false),
   postponed: vi.fn(() => false),
+  postponedReason: vi.fn((): 'check' | 'unsent' | undefined => undefined),
 }));
 vi.mock('electron', () => ({ app: mocks.app, ipcMain: { handle: (name: string, run: () => unknown) => { mocks.handlers.set(name, run); } } }));
 vi.mock('../hostHandoverSwitchCore.js', async () => {
   const actual = await vi.importActual<typeof import('../hostHandoverSwitchCore.js')>('../hostHandoverSwitchCore.js');
   return { ...actual, installedHandoverSwitch: mocks.installed };
 });
-vi.mock('../profileHandoverLauncher.js', () => ({ hasManagedRetirement: mocks.retiring, managedSwitchPostponed: mocks.postponed }));
+vi.mock('../profileHandoverLauncher.js', () => ({
+  hasManagedRetirement: mocks.retiring,
+  managedSwitchPostponed: mocks.postponed,
+  managedSwitchPostponedReason: mocks.postponedReason,
+}));
 vi.mock('../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: mocks.trusted }));
 vi.mock('../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), trace: vi.fn() }), getLogLevel: () => 'info' }));
 
@@ -59,6 +64,7 @@ beforeEach(() => {
   mocks.trusted.mockImplementation(() => {});
   mocks.retiring.mockReturnValue(false);
   mocks.postponed.mockReturnValue(false);
+  mocks.postponedReason.mockReturnValue(undefined);
 });
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -102,8 +108,11 @@ it('tells that the switch waits for the next start only while it is on', () => {
   mocks.installed.mockReturnValue(current());
   registerHandoverSwitchIpc(true);
   mocks.postponed.mockReturnValue(true);
+  mocks.postponedReason.mockReturnValue('check');
   open = true;
-  expect(call('get')).toEqual({ enabled: true, failed: false, postponed: true });
+  expect(call('get')).toEqual({ enabled: true, failed: false, postponed: true, postponedReason: 'check' });
+  mocks.postponedReason.mockReturnValue('unsent');
+  expect(call('get')).toEqual({ enabled: true, failed: false, postponed: true, postponedReason: 'unsent' });
   expect(call('set', false)).toEqual({ enabled: false, failed: false, postponed: false });
 });
 

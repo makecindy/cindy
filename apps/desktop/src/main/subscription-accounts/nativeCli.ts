@@ -16,10 +16,8 @@ import path from 'node:path';
 import { readCodexLocalAuthPreview } from '../maker-host/codex-local-auth-state.js';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import type { AccountRateLimitsResponse, AuthState } from '@cindy/maker-core';
-import { CINDY_CLI_PROXY_BRIDGE_ENV_KEY, hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { getReadyBinaryPath } from '../agent-binaries/index.js';
-import { ensureCliProxyBridge } from '../maker-host/cli-proxy-bridge.js';
-import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolver.js';
+import { codexCliProxyEnv, codexLoginProxyEnv } from '../maker-host/codex-cli-proxy-env.js';
 import {
   refreshClaudeCliLoginStatus,
   readClaudeCliPlanUsage,
@@ -96,24 +94,11 @@ function codexRequestError(error: unknown): Error {
 
 async function codexAccountReadEnv(directory: string): Promise<Record<string, string>> {
   const env = codexProfileEnv(directory);
-  if (hasProxyEnvConfig()) return env;
-  const exclusions = [process.env.NO_PROXY, process.env.no_proxy, 'localhost', '127.0.0.1', '::1']
-    .flatMap(value => value?.split(',') ?? []).map(entry => entry.trim()).filter(Boolean);
-  const noProxy = [...new Set(exclusions)].join(',');
-  let bridge: string;
   try {
-    bridge = await ensureCliProxyBridge(resolveDesktopOutboundProxy);
+    return { ...env, ...await codexCliProxyEnv() };
   } catch {
     throw codexFailure('codex_unreachable');
   }
-  return {
-    ...env,
-    HTTPS_PROXY: bridge,
-    https_proxy: bridge,
-    [CINDY_CLI_PROXY_BRIDGE_ENV_KEY]: bridge,
-    NO_PROXY: noProxy,
-    no_proxy: noProxy,
-  };
 }
 
 export type NativeAccountState = AuthState & {
@@ -663,8 +648,8 @@ export async function loginNativeAccount(
     await replaceCodexProfileLogin(binary, directory, signal, codexFailure, async staging => {
       if ((await readCodexLocalAuthPreview(staging)).authSource !== 'oauth') throw new Error('not_a_subscription');
       if (signal.aborted) throw new Error('login_cancelled');
-    });
-  } else await runCodexProfileLogin(binary, directory, signal, codexFailure);
+    }, codexLoginProxyEnv);
+  } else await runCodexProfileLogin(binary, directory, signal, codexFailure, codexLoginProxyEnv);
   let state: Awaited<ReturnType<typeof readNativeAccount>>;
   try {
     state = await readNativeAccount(provider, directory);

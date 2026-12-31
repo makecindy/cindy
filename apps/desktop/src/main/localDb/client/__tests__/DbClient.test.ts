@@ -364,3 +364,72 @@ describe('async question restart', () => {
     }
   });
 });
+
+describe('requests after the database worker exits for good', () => {
+  const settled = async (request: PromiseLike<unknown>) => Promise.race([
+    Promise.resolve(request).then(() => 'resolved', (error: unknown) => error),
+    new Promise((resolve) => { setImmediate(() => setImmediate(resolve, 'still waiting')); }),
+  ]);
+  const notSent = expect.objectContaining({ code: 'DB_TRANSPORT_NOT_SENT', message: 'db worker has exited' });
+
+  it('keeps drizzle working after the automatic restart, then refuses reads, writes and shutdown messages at once', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-db-exited-'));
+    const dbPath = path.join(dir, 'owner.db');
+    const drizzleDir = path.join(dir, 'migrations');
+    fs.mkdirSync(drizzleDir);
+    const db = new Database(dbPath);
+    const spy = vi.spyOn(Worker.prototype, 'postMessage');
+    const client = await createDbClient({ dbPath, drizzleDir, useInlineWorker: true, userId: 'owner' });
+    const read = () => client.drizzle.select({ id: schema.sessions.id }).from(schema.sessions);
+    const write = () => client.drizzle.update(schema.sessions).set({ title: 'changed' });
+    const exitWorker = async () => {
+      await client.query('SELECT 1');
+      const worker = spy.mock.contexts.at(-1) as Worker;
+      const exited = new Promise((resolve) => { worker.once('exit', resolve); });
+      await worker.terminate();
+      await exited;
+      return worker;
+    };
+    try {
+      db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, updated_at INTEGER); INSERT INTO sessions VALUES ('s1', 'original', 1)");
+      const first = await exitWorker();
+      await expect(read()).resolves.toEqual([{ id: 's1' }]);
+      expect(await exitWorker()).not.toBe(first);
+
+      const posted = spy.mock.calls.length;
+      expect(await settled(read())).toEqual(notSent);
+      expect(await settled(write())).toEqual(notSent);
+      await expect(client.query('SELECT 1')).rejects.toThrow('auto-restart is exhausted');
+      await client.dispose();
+      expect(spy.mock.calls).toHaveLength(posted);
+      expect(db.prepare('SELECT title FROM sessions').pluck().get()).toBe('original');
+    } finally {
+      spy.mockRestore();
+      await client.dispose();
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['exit', 'error'])('keeps a delivered write unconfirmed and refuses only later requests (%s)', async (ending) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-db-delivered-'));
+    const workerScriptPath = path.join(dir, 'worker.cjs');
+    fs.writeFileSync(workerScriptPath, `const { parentPort } = require('node:worker_threads');
+parentPort.on('message', (req) => {
+  if (req.op !== 'run') return;
+  if (${ending === 'exit'}) process.exit(1);
+  throw new Error('worker crashed');
+});`);
+    const client = await createDbClient({ workerScriptPath });
+    const write = () => client.drizzle.update(schema.sessions).set({ title: 'changed' });
+    try {
+      for (let generation = 0; generation < 2; generation += 1) {
+        await expect(write()).rejects.toMatchObject({ code: 'DB_TRANSPORT_OUTCOME_UNKNOWN' });
+      }
+      expect(await settled(write())).toEqual(notSent);
+    } finally {
+      await client.dispose();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
