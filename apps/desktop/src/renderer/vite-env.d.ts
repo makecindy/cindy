@@ -8149,10 +8149,9 @@ interface ElectronAPI {
     imChatSettingsList: (
       channel: import('../shared/imChatSettings').ImChatSettingsChannel,
       options?: {
-        /** 用户点了「刷新」：不复用 30 秒内的群名单。 */
         refresh?: boolean;
-        /** 只给收起时的群数与头像用：不解析项目模型（`project.config` 都是 null）。 */
         summary?: boolean;
+        connectionId?: string | null;
       },
     ) => Promise<import('../shared/imChatSettings').ImChatSettingsList>;
     imChatSettingsSet: (
@@ -8160,11 +8159,13 @@ interface ElectronAPI {
       chatId: string,
       patch: import('../shared/imChatSettings').ImChatSettingsPatch,
       name: string | null,
+      connectionId?: string | null,
     ) => Promise<import('../shared/imChatSettings').ImChatSettingsView>;
     imChatSettingsResumeMembers: (
       channel: import('../shared/imChatSettings').ImChatSettingsChannel,
       chatId: string,
       name: string | null,
+      connectionId?: string | null,
     ) => Promise<import('../shared/imChatSettings').ImChatSettingsView>;
     imExistingTasksList: () => Promise<import('../shared/imExistingTasks').ImExistingTasksView>;
     imExistingTasksFollowDefault: (

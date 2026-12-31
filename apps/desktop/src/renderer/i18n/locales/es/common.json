@@ -9703,7 +9703,8 @@
           "hintProjectUnavailable": "El modelo configurado para «{{project}}» en Proyectos y modelos no está disponible ahora. Elige otro allí o uno para este grupo aquí.",
           "hintFixed": "Este grupo tiene su propio modelo. Las tareas de este grupo cuyo modelo no se haya cambiado cambian con su siguiente mensaje; las tareas nuevas usan este modelo.",
           "followDefault": "Seguir la configuración de nuevas conversaciones",
-          "followProject": "Seguir el proyecto «{{project}}»"
+          "followProject": "Seguir el proyecto «{{project}}»",
+          "followCompanion": "Seguir al amigo"
         },
         "permission": {
           "label": "Permisos",
@@ -9763,16 +9764,46 @@
           "resume": "Reanudar",
           "chip": "Los miembros pueden preguntar",
           "pausedChip": "Miembros en pausa",
-          "resumeFailed": "No se pudo reanudar. Inténtalo más tarde."
+          "resumeFailed": "No se pudo reanudar. Inténtalo más tarde.",
+          "enabledHint": "Al activarlo, otros miembros que mencionen al bot con @ también reciben respuestas usando el proyecto y el modelo de este grupo.",
+          "allChip": "Miembros con permisos del grupo",
+          "permission": {
+            "label": "Permisos de los miembros",
+            "default": {
+              "title": "Revisión automática como máximo",
+              "hint": "Sus solicitudes no cuentan como tu aprobación, así que los cambios externos o sensibles te preguntarán primero. Tus propias preguntas siguen usando los permisos de este grupo."
+            },
+            "all": {
+              "title": "Mismos permisos que este grupo (como yo)",
+              "hint": "Los miembros ejecutan directamente con los permisos de este grupo. La edición de la memoria personal y el control entre tareas siguen protegidos."
+            },
+            "allConfirm": {
+              "title": "¿Permitir que todos los miembros de {{name}} usen los permisos del grupo?",
+              "description": "Los miembros dejarán de estar limitados a Revisión automática y usarán el permiso actual del grupo ({{mode}}). Si luego cambias este grupo a Acceso completo, también lo tendrán. La memoria personal y el control entre tareas siguen protegidos.",
+              "bypassTitle": "¿Permitir que todos los miembros de {{name}} usen Acceso completo?",
+              "bypassDescription": "Este grupo usa Acceso completo. Cualquier miembro que mencione al bot con @ podrá leer o escribir archivos y ejecutar comandos en este equipo sin confirmación, y los mensajes del grupo podrían influir en lo que hace. La memoria personal y el control entre tareas siguen protegidos. Actívalo solo en grupos de total confianza.",
+              "confirm": "Permitir",
+              "cancel": "Cancelar"
+            },
+            "allBypassWarning": "Acceso completo está activo: cualquiera en el grupo que mencione al bot con @ puede leer o escribir archivos y ejecutar comandos sin confirmación."
+          }
         },
         "statusCustom": "Ajustes propios",
         "shownHint": "Mostrando {{shown}} de {{total}}. Escribe un nombre para filtrar.",
-        "fieldsNote": "Los cambios de proyecto, modelo y permisos se aplican cuando empieza la siguiente tarea en este grupo; las tareas en curso no se mueven.",
+        "fieldsNote": "Los cambios de modelo y permisos se aplican desde el siguiente mensaje. Los cambios de proyecto se aplican cuando empieza la siguiente tarea; las tareas en curso no se mueven.",
         "channelCount_many": "{{count}} canales",
         "membersCount_many": "{{count}} abiertos a miembros",
         "dm": {
           "name": "Mensajes directos",
           "kind": "Todos los mensajes directos"
+        },
+        "dmNote": "Los cambios de modelo y permisos se aplican desde el siguiente mensaje.",
+        "groupActivation": {
+          "label": "Cuándo responder",
+          "hint": "“Todos los mensajes” revisa cada mensaje del grupo y consume más llamadas al modelo.",
+          "mention": "Solo con @mención",
+          "always": "Todos los mensajes",
+          "alwaysChip": "Todos los mensajes"
         }
       },
       "companionBots": {
@@ -9786,7 +9817,8 @@
         "chats": "Grupos y mensajes directos",
         "chatsHint": "Abre una fila para darle su propio proyecto, modelo y permisos. Lo demás sigue los predeterminados de arriba.",
         "more": "Más ajustes",
-        "connection": "Conexión"
+        "connection": "Conexión",
+        "chatsHintCompanion": "Abre una fila para configurar su propio proyecto, modelo y permisos. Lo que no configures usa los valores predeterminados del amigo."
       },
       "bots": {
         "title": "Bots",
@@ -30840,8 +30872,18 @@
       "refused": "El modelo rechazó la solicitud",
       "location": "Esta tarea no puede usar esta ubicación"
     },
-    "cooldownKind": {"connection": "Error de conexión", "billing": "Error de facturación", "model": "Error del modelo", "device": "Error del dispositivo"},
-    "cooldownScope": {"device": "Dispositivo", "provider": "Proveedor", "account": "Cuenta", "model": "Modelo"},
+    "cooldownKind": {
+      "connection": "Error de conexión",
+      "billing": "Error de facturación",
+      "model": "Error del modelo",
+      "device": "Error del dispositivo"
+    },
+    "cooldownScope": {
+      "device": "Dispositivo",
+      "provider": "Proveedor",
+      "account": "Cuenta",
+      "model": "Modelo"
+    },
     "why": {
       "cooldownUntil": "Omitido temporalmente tras un fallo reciente; la espera se comparte entre tareas. Al seleccionar, faltaban unos {{seconds}} segundos para reintentar.",
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",

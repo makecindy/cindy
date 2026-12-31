@@ -9607,7 +9607,8 @@
           "hintProjectUnavailable": "The model set for “{{project}}” in Projects and models isn’t available right now. Choose another one there, or pick one for this group here.",
           "hintFixed": "This group has its own model. Sessions in this group whose model hasn’t been changed switch on their next message; new sessions use this model.",
           "followDefault": "Follow “New conversation” settings",
-          "followProject": "Follow project “{{project}}”"
+          "followProject": "Follow project “{{project}}”",
+          "followCompanion": "Follow buddy"
         },
         "permission": {
           "label": "Permissions",
@@ -9667,14 +9668,44 @@
           "resume": "Resume",
           "chip": "Members can ask",
           "pausedChip": "Members paused",
-          "resumeFailed": "Couldn’t resume. Try again later."
+          "resumeFailed": "Couldn’t resume. Try again later.",
+          "enabledHint": "When on, other members who @mention the bot also get answers, using this group’s project and model.",
+          "allChip": "Members use group permissions",
+          "permission": {
+            "label": "Member permissions",
+            "default": {
+              "title": "Auto-review at most",
+              "hint": "Their requests don’t count as your approval, so external or sensitive changes ask you first. Your own questions still use this group’s permissions."
+            },
+            "all": {
+              "title": "Same as this group’s permissions (same as me)",
+              "hint": "Members run directly with this group’s permissions. Personal memory edits and cross-session controls remain protected."
+            },
+            "allConfirm": {
+              "title": "Let all members in {{name}} use this group’s permissions?",
+              "description": "Members will no longer be capped at Auto-review and will run with this group’s current permission ({{mode}}). If you later switch this group to Full access, members will get Full access too. Personal memory edits and cross-session controls remain protected.",
+              "bypassTitle": "Let all members in {{name}} run with Full access?",
+              "bypassDescription": "This group currently uses Full access. Anyone in the group who @mentions the bot can read or write files and run commands on this computer without confirmation, and group messages may steer what it does. Personal memory edits and cross-session controls remain protected. Only turn this on in groups you fully trust.",
+              "confirm": "Allow",
+              "cancel": "Cancel"
+            },
+            "allBypassWarning": "Full access is active: anyone in the group who @mentions the bot can read or write files and run commands without confirmation."
+          }
         },
         "statusCustom": "Own settings",
         "shownHint": "Showing {{shown}} of {{total}}. Type a name to filter.",
-        "fieldsNote": "Project, model and permission changes apply when the next session starts in this group; sessions in progress aren’t moved.",
+        "fieldsNote": "Model and permission changes apply from the next message. Project changes apply when the next session starts; sessions in progress aren’t moved.",
         "dm": {
           "name": "Direct messages",
           "kind": "All DMs"
+        },
+        "dmNote": "Model and permission changes apply from the next message.",
+        "groupActivation": {
+          "label": "When to reply",
+          "hint": "“All messages” reads every message in the group and uses more model calls.",
+          "mention": "@mentions only",
+          "always": "All messages",
+          "alwaysChip": "All messages"
         }
       },
       "companionBots": {
@@ -9688,7 +9719,8 @@
         "chats": "Groups and DMs",
         "chatsHint": "Open a row to give it its own project, model, and permissions. Anything not set uses the defaults above.",
         "more": "More settings",
-        "connection": "Connection"
+        "connection": "Connection",
+        "chatsHintCompanion": "Open a row to give it its own project, model, and permissions. Anything not set uses the buddy’s defaults."
       },
       "bots": {
         "title": "Bots",
@@ -30447,8 +30479,18 @@
       "refused": "The model declined the request",
       "location": "This session can’t use this location"
     },
-    "cooldownKind": {"connection": "Connection failure", "billing": "Billing failure", "model": "Model failure", "device": "Device failure"},
-    "cooldownScope": {"device": "Device", "provider": "Provider", "account": "Account", "model": "Model"},
+    "cooldownKind": {
+      "connection": "Connection failure",
+      "billing": "Billing failure",
+      "model": "Model failure",
+      "device": "Device failure"
+    },
+    "cooldownScope": {
+      "device": "Device",
+      "provider": "Provider",
+      "account": "Account",
+      "model": "Model"
+    },
     "why": {
       "cooldownUntil": "Temporarily skipped after a recent failure; shared across sessions. At selection, about {{seconds}} seconds remained before retry.",
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",

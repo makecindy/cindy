@@ -9545,7 +9545,8 @@
           "hintProjectUnavailable": "專案「{{project}}」在「專案與模型」裡設定的模型目前無法使用。可以到那裡重新選擇，或在這裡為這個群組單獨選一個。",
           "hintFixed": "這個群組單獨設定了模型。群組裡沒有單獨改過模型的任務，收到下一則訊息時會切換過去；新任務直接使用它。",
           "followDefault": "跟隨「新對話配置」",
-          "followProject": "跟隨專案「{{project}}」"
+          "followProject": "跟隨專案「{{project}}」",
+          "followCompanion": "跟隨夥伴"
         },
         "permission": {
           "label": "權限",
@@ -9605,14 +9606,44 @@
           "resume": "恢復",
           "chip": "成員可提問",
           "pausedChip": "成員已暫停",
-          "resumeFailed": "恢復失敗，請稍後再試"
+          "resumeFailed": "恢復失敗，請稍後再試",
+          "enabledHint": "開啟後，群組裡其他成員 @ 機器人也會得到回答，使用本群組的專案和模型。",
+          "allChip": "群成員同我權限",
+          "permission": {
+            "label": "群成員權限",
+            "default": {
+              "title": "最高按自動審核執行",
+              "hint": "他們的要求不代表你的授權，對外或敏感修改會先徵詢你確認；你自己的提問仍按本群組權限。"
+            },
+            "all": {
+              "title": "所有群成員都按本群組權限執行（和我一樣）",
+              "hint": "群成員的請求直接按本群組權限執行，仍預設守住改寫個人記憶與跨任務操控的安全底線。"
+            },
+            "allConfirm": {
+              "title": "讓「{{name}}」的所有群成員都按本群組權限執行？",
+              "description": "放開後，群成員不再受限於自動審核，直接按本群組目前權限（「{{mode}}」）執行；之後若將本群組改為「完全訪問」，群成員也會同步變為完全訪問。改寫個人記憶與跨任務操控仍受保護。",
+              "bypassTitle": "讓「{{name}}」的所有群成員都按完全訪問執行？",
+              "bypassDescription": "本群組目前為「完全訪問」。放開後，群組裡任何人 @ 它都會免確認在這台電腦上讀寫檔案與執行命令；群組內容也可能誘導它執行操作。改寫個人記憶與跨任務操控仍受保護。只建議在你完全信任的群組裡開啟。",
+              "confirm": "確認放開",
+              "cancel": "取消"
+            },
+            "allBypassWarning": "目前為「完全訪問」：群組裡任何人 @ 它都會免確認讀寫檔案與執行命令。"
+          }
         },
         "statusCustom": "已單獨設定",
         "shownHint": "已顯示前 {{shown}} / {{total}} 個，輸入名稱可篩選。",
-        "fieldsNote": "更換專案、模型或權限後，群組裡下一次新建任務時生效，進行中的任務不會被移走。",
+        "fieldsNote": "模型和權限從下一則訊息開始生效；切換專案後，群組裡下一次新建任務時生效，進行中的任務不會被移走。",
         "dm": {
           "name": "私訊",
           "kind": "所有私訊"
+        },
+        "dmNote": "模型和權限從下一則訊息開始生效。",
+        "groupActivation": {
+          "label": "回覆觸發方式",
+          "hint": "「回覆全部訊息」會查看群組裡的每則訊息，會增加模型呼叫。",
+          "mention": "僅 @ 才回覆",
+          "always": "回覆全部訊息",
+          "alwaysChip": "回覆全部訊息"
         }
       },
       "companionBots": {
@@ -9626,7 +9657,8 @@
         "chats": "群組和私訊",
         "chatsHint": "點開某一行可以單獨設定專案、模型和權限，沒單獨設定的跟隨上面的預設。",
         "more": "更多設定",
-        "connection": "連線"
+        "connection": "連線",
+        "chatsHintCompanion": "點開某一行可以單獨設定專案、模型和權限，沒單獨設定的跟隨夥伴的預設。"
       },
       "bots": {
         "title": "機器人",
@@ -30235,8 +30267,18 @@
       "refused": "模型拒絕了請求",
       "location": "目前的任務無法使用此位置"
     },
-    "cooldownKind": {"connection": "連線失敗", "billing": "計費失敗", "model": "模型失敗", "device": "裝置失敗"},
-    "cooldownScope": {"device": "裝置範圍", "provider": "供應商範圍", "account": "帳號範圍", "model": "模型範圍"},
+    "cooldownKind": {
+      "connection": "連線失敗",
+      "billing": "計費失敗",
+      "model": "模型失敗",
+      "device": "裝置失敗"
+    },
+    "cooldownScope": {
+      "device": "裝置範圍",
+      "provider": "供應商範圍",
+      "account": "帳號範圍",
+      "model": "模型範圍"
+    },
     "why": {
       "cooldownUntil": "近期失敗後暫時略過，冷卻在任務間共用；選擇時距可重試約 {{seconds}} 秒。",
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",

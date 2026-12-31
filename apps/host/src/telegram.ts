@@ -5,6 +5,7 @@ import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.js';
 import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { createSerializedConnectionLifecycle } from '../../desktop/src/main/im/connectionLifecycle.js';
 import { createPersonalTelegramTransport } from '../../desktop/src/main/im/telegram/personalTransport.js';
+import { setTelegramGroupActivation } from '../../desktop/src/main/im/telegram/behaviorStore.js';
 import { listTelegramKnownGroups } from '../../desktop/src/main/im/telegram/groupWindow.js';
 import { imChatEntriesOfWindow, type ImChatSource } from '../../desktop/src/main/im/shared/chatSources.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
@@ -150,6 +151,10 @@ export function createHostTelegram(ports: HostTelegramPorts) {
         members: {
           get(chatId) { check(); return transport.groupApprovalOf(chatId) === 'approved'; },
           set(chatId, on, name) { check(); return transport.setGroupApproval(chatId, on, name); },
+        },
+        groupActivation: {
+          get(chatId) { check(); return ports.behavior?.().groupActivation?.[chatId] === 'always' ? 'always' : 'mention'; },
+          set(chatId, mode) { check(); ports.assertWritable(); setTelegramGroupActivation(chatId, mode); },
         },
       };
     },
