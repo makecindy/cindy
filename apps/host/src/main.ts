@@ -53,7 +53,9 @@ import { configureWindowsDirectoryPin } from '../../desktop/src/main/utils/pinne
 import { configureWindowsAtomicRename } from '../../desktop/src/main/windowsAtomicRename.js';
 import { isDefinitiveRefreshError } from '../../desktop/src/main/authRefreshError.js';
 import type { HostStartFailureReason } from '../../desktop/src/shared/hostStartFailure.js';
-import { classifyHostStartFailure, classifyHostStartFailureDetail, HostAccountMismatchError, HostSignInRequiredError } from './start-failure.js';
+import {
+  classifyHostStartFailure, classifyHostStartFailureDetail, HostAccountMismatchError, HostSignInRequiredError, readTemporarySignInFailure,
+} from './start-failure.js';
 import { isUndecryptableCredentialError } from '../../desktop/src/main/authSafeStorageHealth.js';
 import { AuthRefreshBackoff } from '../../desktop/src/main/authRefreshBackoff.js';
 import { AUTH_ACCOUNT_VAULT_LOCK_FILE } from '../../desktop/src/main/authRefreshCommit.js';
@@ -6018,6 +6020,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
 let startup: Promise<void> = Promise.resolve();
 let startupSettled = false;
 let startSavedAccount = (): Promise<void> => startup;
+let startRetryAt: number | undefined;
 const startupRetry = createStartupRetry({
   start: async () => {
     authClosed = false;
@@ -6026,10 +6029,12 @@ const startupRetry = createStartupRetry({
   },
   wanted: () => runtime.state === 'error' && runtime.unavailable === 'HOST_SIGN_IN_SERVICE_UNREACHABLE' && !shuttingDown,
   busy: () => accountSwitcher.isBusy() || isAppSessionBoundaryPending(),
+  retryAt: () => startRetryAt,
   readState: projectAuthState,
   onStateChanged: () => { eventHub.publish({ type: 'auth_changed', ...projectAuthState() }); },
 });
-function retryStartWhenReachable(): void {
+function retryStartWhenReachable(retryAt?: number): void {
+  startRetryAt = retryAt;
   authClosed = true;
   startupRetry.arm();
 }
@@ -6236,7 +6241,7 @@ const accountSwitcher = createHostAccountSwitcher({
       assertHostIpcWritable();
     },
   ),
-  enterErrorState: (reason) => {
+  enterErrorState: (reason, retryAt) => {
     authClosed = true;
     cloudGuestCommands.stop();
     endAuthRefreshes();
@@ -6245,7 +6250,7 @@ const accountSwitcher = createHostAccountSwitcher({
     runtime.detail = reason;
     runtime.unavailable = reason;
     runtime.unavailableMultipleAccounts = false;
-    if (reason === 'HOST_SIGN_IN_SERVICE_UNREACHABLE') retryStartWhenReachable();
+    if (reason === 'HOST_SIGN_IN_SERVICE_UNREACHABLE') retryStartWhenReachable(retryAt);
   },
   clearUnavailable: () => { runtime.unavailable = null; runtime.unavailableMultipleAccounts = false; },
   clearEvents: () => eventHub.clear(),
@@ -7730,10 +7735,11 @@ server.listen(PORT, '127.0.0.1', async () => {
     runtime.unavailableMultipleAccounts = classified?.hasMultipleAccounts === true;
     console.error('cindy-host initialization failed:', runtime.detail);
     if (!shuttingDown && runtime.unavailable === 'HOST_SIGN_IN_SERVICE_UNREACHABLE') {
-      if (unattended) {
+      const temporary = readTemporarySignInFailure(error);
+      if (unattended && !temporary?.answered) {
         process.exitCode = 1;
         stop();
-      } else retryStartWhenReachable();
+      } else retryStartWhenReachable(temporary?.retryAt);
     }
   };
   startSavedAccount = () => {

@@ -4,6 +4,7 @@ import { AuthRefreshBackoff } from '../../../desktop/src/main/authRefreshBackoff
 import { watchNetworkChanges } from '../../../desktop/src/main/device-link/networkChanges.js';
 
 const CHECK_INTERVAL_MS = 5_000;
+const MAX_SPREAD_MS = 60_000;
 const EPOCH = 0;
 
 function forwardClock(): () => number {
@@ -21,12 +22,14 @@ export function createStartupRetry(ports: {
   start(): Promise<void>;
   wanted(): boolean;
   busy(): boolean;
+  retryAt?(): number | undefined;
   readState(): unknown;
   onStateChanged(): void;
   watchNetwork?: (onChange: () => void) => () => void;
-  backoff?: AuthRefreshBackoff;
 }) {
-  const backoff = ports.backoff ?? new AuthRefreshBackoff(forwardClock());
+  const clock = forwardClock();
+  const backoff = new AuthRefreshBackoff(clock);
+  let notBefore = 0;
   let phase: 'idle' | 'waiting' | 'running' | 'stopped' = 'idle';
   let timer: NodeJS.Timeout | undefined;
   let unwatch: (() => void) | undefined;
@@ -57,6 +60,7 @@ export function createStartupRetry(ports: {
       }
     }
   };
+  const remaining = () => Math.max(backoff.runtimeRemaining(EPOCH), notBefore - clock());
   const checkAfter = (delay: number) => {
     cancelTimer();
     timer = setTimeout(check, Math.min(delay, CHECK_INTERVAL_MS));
@@ -65,8 +69,8 @@ export function createStartupRetry(ports: {
   const check = () => {
     cancelTimer();
     if (!ports.wanted()) { reset(); return; }
-    const remaining = backoff.runtimeRemaining(EPOCH);
-    if (remaining > 0 || holds > 0 || ports.busy()) { checkAfter(remaining || CHECK_INTERVAL_MS); return; }
+    const delay = remaining();
+    if (delay > 0 || holds > 0 || ports.busy()) { checkAfter(delay > 0 ? delay : CHECK_INTERVAL_MS); return; }
     release();
     phase = 'running';
     backoff.startRuntimeAttempt(EPOCH);
@@ -75,7 +79,10 @@ export function createStartupRetry(ports: {
   const wait = () => {
     phase = 'waiting';
     unwatch ??= (ports.watchNetwork ?? watchNetworkChanges)(nudge);
-    checkAfter(backoff.deferColdStartNetwork(EPOCH));
+    const asked = Math.max(0, (ports.retryAt?.() ?? 0) - Date.now());
+    notBefore = clock() + asked + Math.floor(Math.random() * Math.min(asked, MAX_SPREAD_MS));
+    backoff.deferColdStartNetwork(EPOCH);
+    checkAfter(remaining());
   };
   const nudge = () => {
     if (phase === 'waiting' && !ports.wanted()) reset();

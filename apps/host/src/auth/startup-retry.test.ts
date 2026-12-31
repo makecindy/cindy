@@ -6,7 +6,7 @@ import { createStartupRetry } from './startup-retry.ts';
 function harness(t: TestContext) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_800_000_000_000 });
   const starts: number[] = [];
-  const state = { wanted: true, busy: false, watching: 0, shown: 'waiting' };
+  const state = { wanted: true, busy: false, watching: 0, shown: 'waiting', retryAt: undefined as number | undefined };
   const announced: string[] = [];
   let networkChanged = () => {};
   let finish = () => {};
@@ -18,6 +18,7 @@ function harness(t: TestContext) {
     },
     wanted: () => state.wanted,
     busy: () => state.busy,
+    retryAt: () => state.retryAt,
     readState: () => ({ shown: state.shown }),
     onStateChanged: () => { announced.push(state.shown); },
     watchNetwork: (onChange) => {
@@ -142,6 +143,40 @@ test('a finished start begins the next series from the shortest wait', async (t)
   h.state.wanted = true;
   h.retry.arm();
   assert.ok(await h.untilNext(4) <= 4);
+});
+
+test('waits as long as the service asks, whatever happens meanwhile, and not all computers return together', async (t) => {
+  const random = t.mock.method(Math, 'random', () => 0);
+  const h = harness(t);
+  h.retry.arm();
+  await h.untilNext(4);
+  const gaps: number[] = [];
+  for (const [seconds, share] of [[120, 0], [120, 0.5], [30, 0.5], [2, 0]] as const) {
+    random.mock.mockImplementation(() => share);
+    h.state.retryAt = Date.now() + seconds * 1_000;
+    const failed = h.fail();
+    await failed;
+    const seen = h.starts.length;
+    await h.pass(1);
+    h.changeNetwork();
+    h.retry.nudge();
+    if (seconds > 2) {
+      await h.pass(seconds - 2);
+      assert.equal(h.starts.length, seen, `nothing starts before the ${seconds} s are over`);
+    }
+    gaps.push((seconds > 2 ? seconds - 1 : 1) + await h.untilNext(92));
+  }
+  assert.ok(gaps[0]! >= 120 && gaps[0]! <= 122, String(gaps));
+  assert.ok(gaps[1]! >= 150 && gaps[1]! <= 152, String(gaps));
+  assert.ok(gaps[2]! >= 45 && gaps[2]! <= 47, String(gaps));
+  assert.ok(gaps[3]! >= 2, String(gaps));
+});
+
+test('a request to wait that is already over changes nothing', async (t) => {
+  const h = harness(t);
+  h.state.retryAt = Date.now() - 60_000;
+  h.retry.arm();
+  assert.ok(await h.untilNext(4) >= 1);
 });
 
 test('open windows are told once when an attempt changes what they show, and not when it fails the same way', async (t) => {
