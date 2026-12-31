@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   unsent: vi.fn(async () => [] as string[]),
   sharing: vi.fn(async () => 'none' as import('../../device-link/providerShareActivityCore.js').ProviderShareActivity),
   opened: vi.fn(() => false),
+  selfHostedRelay: vi.fn(() => 'none' as import('../../device-link/selfHostedRelayActivityCore.js').SelfHostedRelayActivity),
   buddies: vi.fn(async () => [] as Array<{ id: string; name: string }>),
 }));
 vi.mock('electron', () => ({ app: mocks.app, Notification: { isSupported: () => false } }));
@@ -32,6 +33,8 @@ vi.mock('../../hostHandoverSwitchCore.js', () => ({ installedHandoverSwitch: () 
 vi.mock('../../device-link/providerShareActivity.js', () => ({
   readProviderShareActivity: mocks.sharing, providerShareOpenedSinceCheck: mocks.opened,
 }));
+vi.mock('../../device-link/selfHostedRelayActivityCore.js', () => ({ readSelfHostedRelayActivity: mocks.selfHostedRelay }));
+vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => '/user-data' }));
 vi.mock('../../unsentWorkQuery.js', () => ({ readUnsentWork: mocks.unsent }));
 vi.mock('../localBuddies.js', () => ({ localBuddies: mocks.buddies }));
 
@@ -52,6 +55,7 @@ beforeEach(() => {
   mocks.unsent.mockResolvedValue([]);
   mocks.sharing.mockResolvedValue('none');
   mocks.opened.mockReturnValue(false);
+  mocks.selfHostedRelay.mockReturnValue('none');
 });
 
 it.each(['signedIn', 'upgraded'] as const)('a switch turned off while Cindy is open no longer begins after %s', async event => {
@@ -146,6 +150,32 @@ it('stays open when sharing starts while the windows are answering', async () =>
   await expectPostponed(createDesktopRoutineHandover(() => null, () => idle, () => false), 'sharing');
 });
 
+it.each([['active', 'self-hosted-relay'], ['unknown', 'check']] as const)('stays open and explains why when self-hosted relay is %s', async (relay, reason) => {
+  mocks.selfHostedRelay.mockReturnValue(relay);
+  await expectPostponed(createDesktopRoutineHandover(() => null, () => idle, () => false), reason);
+});
+
+it('stays open via stayNow when self-hosted relay enables while the windows are answering, after sharing', async () => {
+  mocks.unsent.mockImplementation(async () => { mocks.selfHostedRelay.mockReturnValue('active'); return []; });
+  await expectPostponed(createDesktopRoutineHandover(() => null, () => idle, () => false), 'self-hosted-relay');
+  vi.clearAllMocks();
+  mocks.selfHostedRelay.mockReturnValue('none');
+  mocks.unsent.mockImplementation(async () => {
+    mocks.opened.mockReturnValue(true);
+    mocks.selfHostedRelay.mockReturnValue('active');
+    return [];
+  });
+  await expectPostponed(createDesktopRoutineHandover(() => null, () => idle, () => false), 'sharing');
+  vi.clearAllMocks();
+  mocks.opened.mockReturnValue(false);
+  mocks.selfHostedRelay.mockReturnValue('none');
+  mocks.unsent.mockImplementation(async () => {
+    mocks.selfHostedRelay.mockImplementation(() => { throw new Error('disk unreadable'); });
+    return [];
+  });
+  await expectPostponed(createDesktopRoutineHandover(() => null, () => idle, () => false), 'check');
+});
+
 it('says nothing about sharing once the switch was turned off meanwhile', async () => {
   mocks.sharing.mockImplementation(async () => { mocks.withdrawn.mockReturnValue(true); return 'sharing'; });
   await createDesktopRoutineHandover(() => null, () => idle, () => false).signedIn();
@@ -160,6 +190,7 @@ it('leaves windows alone when no switch is about to happen', async () => {
   await createDesktopRoutineHandover(() => null, () => idle, () => true).signedIn();
   expect(mocks.unsent).not.toHaveBeenCalled();
   expect(mocks.sharing).not.toHaveBeenCalled();
+  expect(mocks.selfHostedRelay).not.toHaveBeenCalled();
   expect(mocks.postpone).not.toHaveBeenCalled();
   expect(mocks.notice).not.toHaveBeenCalled();
   expect(mocks.app.quit).not.toHaveBeenCalled();

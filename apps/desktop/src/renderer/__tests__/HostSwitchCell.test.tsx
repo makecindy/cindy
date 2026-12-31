@@ -25,7 +25,7 @@ const checked = () => control().getAttribute('aria-checked');
 async function open(enabled: boolean, { failed = false, postponed = false, postponedReason }: {
   failed?: boolean;
   postponed?: boolean;
-  postponedReason?: 'check' | 'unsent' | 'sharing';
+  postponedReason?: 'check' | 'unsent' | 'sharing' | 'self-hosted-relay';
 } = {}) {
   hostSwitch.get.mockResolvedValue({ enabled, failed, postponed, ...(postponedReason ? { postponedReason } : {}) });
   render(<I18nextProvider i18n={i18n}><MemoryRouter><ConfirmDialogProvider><HostSwitchCell /></ConfirmDialogProvider></MemoryRouter></I18nextProvider>);
@@ -104,6 +104,7 @@ it('says that the switch waits for the next start, until the user turns it off',
 it.each([
   ['unsent content', 'unsent', zh.profileHandover.SWITCH_POSTPONED_UNSENT],
   ['sharing models', 'sharing', zh.profileHandover.SWITCH_POSTPONED_SHARING],
+  ['self-hosted relay', 'self-hosted-relay', zh.profileHandover.SWITCH_POSTPONED_SELF_HOSTED_RELAY],
 ] as const)('says that %s postponed the switch, until the user turns it off', async (_, postponedReason, text) => {
   await open(true, { postponed: true, postponedReason });
   expect(screen.getByText(text)).toBeTruthy();

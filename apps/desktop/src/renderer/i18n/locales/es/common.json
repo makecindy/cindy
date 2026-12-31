@@ -66,6 +66,7 @@
       "ssh": "Aún no disponible en el modo de servicio en segundo plano: proyectos remotos SSH"
     },
     "shareOut": "Aún no disponible en el modo de servicio en segundo plano: compartir modelos con otras personas. Lo que ya compartías queda en pausa hasta que una versión posterior lo admita.",
+    "selfHostedRelay": "Aún no disponible en el modo de servicio en segundo plano: retransmisor propio. Espera a una versión posterior.",
     "providerGroup": "Aún no disponible en el modo de servicio en segundo plano: grupos de equipos"
   },
   "profileHandover": {
@@ -86,6 +87,7 @@
     "SWITCH_POSTPONED": "Esta vez no se pudo cambiar al servicio en segundo plano. Puedes seguir usando Cindy con normalidad. Se volverá a intentar la próxima vez que lo abras.",
     "SWITCH_POSTPONED_UNSENT": "Hay contenido sin enviar, así que esta vez no se cambió al servicio en segundo plano. Vuelve a abrir Cindy cuando termines para intentarlo de nuevo.",
     "SWITCH_POSTPONED_SHARING": "Este equipo está compartiendo modelos con otras personas y el servicio en segundo plano todavía no puede encargarse de ello, así que esta vez no se cambió. Revoca lo compartido y vuelve a abrir Cindy, o espera a una versión posterior.",
+    "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "Este equipo usa un retransmisor propio y el servicio en segundo plano todavía no lo admite, así que esta vez no se cambió. Vuelve al retransmisor de Cindy y abre Cindy de nuevo, o espera a una versión posterior.",
     "ENTRY_REFUSED": "Cindy no reconoce este archivo de su carpeta de datos. Para proteger tus datos, esta vez no se ha abierto:",
     "ENTRY_REFUSED_HELP": "Cierra los programas que puedan estar usándolo, mueve el archivo a otro lugar sin eliminarlo y vuelve a abrir Cindy. Si sigue sin abrirse, reinicia el ordenador e inténtalo de nuevo.",
     "ENTRY_LINKED": "Este archivo de la carpeta de datos de Cindy está enlazado con un archivo de otro lugar. Para proteger tus datos, esta vez no se ha abierto:",

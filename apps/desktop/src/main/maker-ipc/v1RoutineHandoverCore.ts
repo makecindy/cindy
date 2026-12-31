@@ -7,6 +7,7 @@ import { todoCheckRoutineId } from '../bot-autonomy/todoCheckRoutine.js';
 import { UNSENT_WORK_KINDS } from '../../shared/unsentWork.js';
 import type { HostSwitchPostponeReason } from '../../shared/windowSlashCommands.js';
 import type { ProviderShareActivity } from '../device-link/providerShareActivityCore.js';
+import type { SelfHostedRelayActivity } from '../device-link/selfHostedRelayActivityCore.js';
 import { createLogger } from '../logger.js';
 import { describeProfileCheck, type ProfileCheck } from '../managedProfileCheckCore.js';
 import { TEAMMATE_V2_RECEIPT_FILE } from './botProjectMemory.js';
@@ -67,6 +68,7 @@ export function createRoutineHandoverGate(ports: {
   working(): Promise<readonly string[]>;
   unsent(): Promise<readonly string[]>;
   sharing(): Promise<ProviderShareActivity>;
+  selfHostedRelay(): SelfHostedRelayActivity;
   stayNow(): RoutineHandoverPostponeReason | null;
   ownerRoot(): string;
   waiting(): Promise<Array<{ name: string }>>;
@@ -103,8 +105,16 @@ export function createRoutineHandoverGate(ports: {
     postpone(sharing === 'sharing' ? 'sharing' : 'check');
     return true;
   };
+  const stayForSelfHostedRelay = (root: string): boolean => {
+    const relay = ports.selfHostedRelay();
+    if (postponed || ports.ownerRoot() !== root) return true;
+    if (relay === 'none') return false;
+    log.info('handover postponed to the next start: self-hosted relay is enabled on this computer', { relay });
+    postpone(relay === 'active' ? 'self-hosted-relay' : 'check');
+    return true;
+  };
   const handOverOnce = async (root: string) => {
-    if (postponed || await stayForSharing(root)) return;
+    if (postponed || await stayForSharing(root) || stayForSelfHostedRelay(root)) return;
     const before = await ports.working();
     const result = await ports.check();
     if (postponed) return;
@@ -120,7 +130,7 @@ export function createRoutineHandoverGate(ports: {
       postpone('check');
       return;
     }
-    if (await stayForSharing(root)) return;
+    if (await stayForSharing(root) || stayForSelfHostedRelay(root)) return;
     const unsent = await ports.unsent();
     const workingAfter = result?.ok ? await ports.working() : [];
     if (postponed || ports.ownerRoot() !== root || (result && !ports.handingOver())) return;
@@ -154,7 +164,7 @@ export function createRoutineHandoverGate(ports: {
       if (left?.length === 0) {
         const reasons = await ports.working();
         if (!reasons.length || running.has(root)) await handOver(root);
-        else if (!postponed && !await stayForSharing(root)) log.info('handover postponed to the next start: work is in progress', { reasons });
+        else if (!postponed && !await stayForSharing(root) && !stayForSelfHostedRelay(root)) log.info('handover postponed to the next start: work is in progress', { reasons });
       } else {
         log.warn('handover postponed: buddy routines not converted', { count: left?.length ?? null });
         tell(left?.map(({ name }) => name) ?? []);

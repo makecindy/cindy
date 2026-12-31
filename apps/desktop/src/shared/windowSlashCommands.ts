@@ -7,6 +7,7 @@ export const HOST_SWITCH_POSTPONED_TEXT = {
   check: 'profileHandover.SWITCH_POSTPONED',
   unsent: 'profileHandover.SWITCH_POSTPONED_UNSENT',
   sharing: 'profileHandover.SWITCH_POSTPONED_SHARING',
+  'self-hosted-relay': 'profileHandover.SWITCH_POSTPONED_SELF_HOSTED_RELAY',
 } as const;
 export type HostSwitchPostponeReason = keyof typeof HOST_SWITCH_POSTPONED_TEXT;
 export type HostSwitchState = { enabled: boolean; failed: boolean; postponed: boolean; postponedReason?: HostSwitchPostponeReason };

@@ -66,6 +66,7 @@
       "ssh": "后台服务之时，暂不可用 SSH 远程项目"
     },
     "shareOut": "后台服务之时，暂不可以模型分享于人，旧日分享亦暂不可用。请待后续版本。",
+    "selfHostedRelay": "后台服务之时，暂不可用自家中继。请待后续版本。",
     "providerGroup": "后台服务之时，暂不可用电脑组"
   },
   "profileHandover": {
@@ -86,6 +87,7 @@
     "SWITCH_POSTPONED": "此次未能移至后台服务，Cindy 照常可用。下次开启时当再试。",
     "SWITCH_POSTPONED_UNSENT": "今有未发之稿，此次未移至后台服务。毕后再启 Cindy，当复试之。",
     "SWITCH_POSTPONED_SHARING": "此电脑方以模型分享于人，后台服务尚不能承其事，故此次未移。可先撤分享，再启 Cindy；亦可待后续版本。",
+    "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "此电脑方用自家中继，后台服务尚不能承之，故此次未移。可先归官方中继，再启 Cindy；亦可待后续版本。",
     "ENTRY_REFUSED": "Cindy 不识资料目录中此档，为护资料，此次未启：",
     "ENTRY_REFUSED_HELP": "请先退或正用此档之程序，移之他处，勿删，再重开 Cindy。若仍不能开，请重启电脑再试。",
     "ENTRY_LINKED": "资料目录中此档与他处之档相连，为护资料，此次未启：",

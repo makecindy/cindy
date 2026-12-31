@@ -6,9 +6,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
 
 import type { ProviderShareActivity } from '../../device-link/providerShareActivityCore.js';
+import type { SelfHostedRelayActivity } from '../../device-link/selfHostedRelayActivityCore.js';
 import type { ProfileCheck } from '../../managedProfileCheckCore.js';
 import { todoCheckRoutineId } from '../../bot-autonomy/todoCheckRoutine.js';
-import { buddiesWithUnconvertedRoutines, createRoutineHandoverGate, mayHaveUnconvertedRoutines, v1RoutinesFile } from '../v1RoutineHandoverCore.js';
+import {
+  buddiesWithUnconvertedRoutines, createRoutineHandoverGate, mayHaveUnconvertedRoutines,
+  type RoutineHandoverPostponeReason, v1RoutinesFile,
+} from '../v1RoutineHandoverCore.js';
 
 let root: string;
 const ada = { id: 'ada', name: 'Ada' }, ben = { id: 'ben', name: 'Ben' };
@@ -30,10 +34,11 @@ function gate(buddies = [ada, ben], handingOver = true) {
   const state = { root, busy: false, window: true, notifications: true, handingOver };
   const unsent = vi.fn(async (): Promise<readonly string[]> => []);
   const sharing = vi.fn(async (): Promise<ProviderShareActivity> => 'none');
-  const stayNow = vi.fn((): 'sharing' | null => null);
+  const stayNow = vi.fn((): RoutineHandoverPostponeReason | null => null);
+  const selfHostedRelay = vi.fn((): SelfHostedRelayActivity => 'none');
   const waiting = vi.fn(async () => buddiesWithUnconvertedRoutines(root, buddies));
-  return { retire, tell, notify, watchers, state, waiting, check, unsent, sharing, stayNow, postpone, hinted, ...createRoutineHandoverGate({
-    unsent, sharing, stayNow, handingOver: () => state.handingOver, working: async () => state.busy ? ['session-in-turn'] : [], ownerRoot: () => state.root, waiting, retire, check, postpone,
+  return { retire, tell, notify, watchers, state, waiting, check, unsent, sharing, selfHostedRelay, stayNow, postpone, hinted, ...createRoutineHandoverGate({
+    unsent, sharing, selfHostedRelay, stayNow, handingOver: () => state.handingOver, working: async () => state.busy ? ['session-in-turn'] : [], ownerRoot: () => state.root, waiting, retire, check, postpone,
     hint(reason) { if (state.window) hinted(reason); return state.window; },
     show(names) { if (state.window) tell(names); return state.window; },
     notify(names) { if (state.notifications) notify(names); return state.notifications; },
@@ -356,4 +361,49 @@ it('says nothing about sharing after another account signed in', async () => {
   await run.signedIn();
   expect(run.postpone).not.toHaveBeenCalled();
   expect(run.retire).not.toHaveBeenCalled();
+});
+
+it.each([['active', 'self-hosted-relay'], ['unknown', 'check']] as const)('stays on Desktop when self-hosted relay is %s, after sharing and before work or check', async (relay, reason) => {
+  const run = gate();
+  run.state.busy = true;
+  run.check.mockResolvedValue({ ok: true });
+  run.selfHostedRelay.mockReturnValue(relay);
+  await run.signedIn();
+  expect(run.sharing).toHaveBeenCalledOnce();
+  expect(run.sharing.mock.invocationCallOrder[0]).toBeLessThan(run.selfHostedRelay.mock.invocationCallOrder[0]);
+  expect(run.check).not.toHaveBeenCalled();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith(reason);
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith(reason);
+});
+
+it('stays on Desktop when self-hosted relay is enabled during the profile check', async () => {
+  const run = gate();
+  run.check.mockImplementation(async () => { run.selfHostedRelay.mockReturnValue('active'); return { ok: true }; });
+  await run.signedIn();
+  expect(run.selfHostedRelay).toHaveBeenCalledTimes(2);
+  expect(run.unsent).not.toHaveBeenCalled();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('self-hosted-relay');
+});
+
+it('after an upgrade, names self-hosted relay when sharing is off and a task is running too', async () => {
+  const run = gate();
+  run.state.busy = true;
+  run.selfHostedRelay.mockReturnValue('active');
+  await run.upgraded();
+  expect(run.sharing).toHaveBeenCalledOnce();
+  expect(run.selfHostedRelay).toHaveBeenCalledOnce();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('self-hosted-relay');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('self-hosted-relay');
+});
+
+it.each([['nothing else is going on', []], ['something is not sent', ['draft']]])('stays on Desktop when stayNow reports self-hosted relay while waiting for windows to answer and %s', async (_, unsent) => {
+  const run = gate();
+  run.check.mockResolvedValue({ ok: true });
+  run.unsent.mockImplementation(async () => { run.stayNow.mockReturnValue('self-hosted-relay'); return unsent; });
+  await run.signedIn();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('self-hosted-relay');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('self-hosted-relay');
 });
