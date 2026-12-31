@@ -70,6 +70,7 @@ async function runStartup(
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const profile = path.join(root, 'appData', 'CindyGlobal');
   fs.mkdirSync(path.join(profile, 'logs'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'appData', 'CindyHost', '.profile-handover-global'), { recursive: true });
   fs.writeFileSync(path.join(profile, 'logs', 'previous.log'), 'previous run\n');
   fs.writeFileSync(path.join(profile, 'handover.json'), '{"started":false}\n');
   const wrapper = path.join(root, 'main.cjs');
@@ -109,8 +110,10 @@ async function runStartup(
 
 const skip = !electronBinary && !requireRealElectron ? 'real Electron binary is not installed' : false;
 
+const coordinateScenario = process.platform === 'linux' ? 'gpu-linux-mid-cutover-coordinate' : 'gpu-managed-coordinate';
+
 test('real Electron: handing over to the coordinator leaves the profile directory untouched', { skip }, async (t) => {
-  const { before, after, receipt, stderr } = await runStartup(t, 'gpu-managed-coordinate');
+  const { before, after, receipt, stderr } = await runStartup(t, coordinateScenario);
   assert.deepEqual(receipt.exitCalls, [0], stderr);
   assert.deepEqual(receipt.reached, [], stderr);
   assert.deepEqual(changedEntries(before, after), []);
@@ -126,7 +129,7 @@ test('real Electron: the dismissed startup error box does not continue into the 
   assert.deepEqual(changedEntries(before, after).filter(item => /^(logs\/(?!previous)|\.dev-instances|diagnostics)/.test(item.name)), []);
 });
 
-test('real Electron: a refused profile does not continue into the ordinary startup', { skip }, async (t) => {
+test('real Electron: a refused profile does not continue into the ordinary startup', { skip: skip || (process.platform === 'win32' && 'the direct-open refusal only exists on macOS and Linux') }, async (t) => {
   const { receipt, stderr } = await runStartup(t, 'gpu-unmanaged', { CINDY_TEST_REJECT_PROFILE: '1' });
   assert.deepEqual(receipt.exitCalls, [1], stderr);
   assert.deepEqual(receipt.reached.filter(item => item.afterExit), [], stderr);
@@ -134,7 +137,7 @@ test('real Electron: a refused profile does not continue into the ordinary start
 });
 
 test('real Electron: becoming ready before the coordinator route still leaves the profile directory untouched', { skip }, async (t) => {
-  const { before, after, receipt, stderr } = await runStartup(t, 'gpu-managed-coordinate', { CINDY_TEST_READY_BEFORE_ROUTE: '1' });
+  const { before, after, receipt, stderr } = await runStartup(t, coordinateScenario, { CINDY_TEST_READY_BEFORE_ROUTE: '1' });
   assert.deepEqual(receipt.exitCalls, [0], stderr);
   assert.deepEqual(receipt.reached, [], stderr);
   assert.deepEqual(changedEntries(before, after), []);

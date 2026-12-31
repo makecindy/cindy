@@ -129,6 +129,13 @@ if (realApp) {
   Object.assign(app, {
     isReady: () => realApp.isReady(),
     whenReady: () => realApp.whenReady(),
+    setPath: (key, dir) => {
+      setPathCalls.push({ key, dir, appReady: realApp.isReady() });
+      if (key === 'userData') userData = dir;
+      else if (key === 'sessionData') sessionData = dir;
+      else if (key === 'crashDumps') crashDumps = dir;
+      realApp.setPath(key, dir);
+    },
     exit: (code = 0) => {
       exitCalls.push(code);
       writeExitReceipt();
@@ -249,7 +256,7 @@ if (scenario) {
       resolveRestart: error => error,
       recoveryMessage: realFailure.recoveryMessage,
     };
-    if (scenario.startsWith('gpu-linux-')) {
+    if (scenario.startsWith('gpu-linux-') || (realApp && process.platform === 'linux')) {
       const appDataDir = path.dirname(defaultDir);
       const linuxParent = path.join(appDataDir, 'CindyHost');
       const linuxPaths = {
