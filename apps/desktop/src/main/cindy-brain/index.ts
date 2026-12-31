@@ -9286,6 +9286,7 @@ export function registerGhostIpc(
     installShare: (snapshot, prompt, assertScope) => requireRemotePluginManagementServices().installShare(snapshot, prompt, assertScope),
   });
   mobilePluginPages = new MobilePluginPages({
+    translate: t,
     onOpened: (id, surface) => recordPluginFunction(id, 'user', surface === 'mainView' ? 'main-view' : 'panel'),
     answerModelPicker: (pageId, requestId, route) => getGhostModelPicker().resolve(pageId, requestId, route),
     management: remotePluginManagement,
