@@ -70,7 +70,7 @@
     "SERVICE_CONNECTED": "Ligação estabelecida ao serviço local da Cindy",
     "SERVICE_HISTORY": "A aplicação e os dispositivos remotos partilham as mesmas tarefas. As tarefas em segundo plano continuam quando fecha a aplicação. O histórico anterior é guardado à parte. Para o consultar, desative o serviço de arranque e volte a abrir a Cindy.",
     "SERVICE_UPDATE": "A aplicação e o serviço em segundo plano usam compilações diferentes. Instale a mesma compilação para a mesma região e volte a abrir a Cindy.",
-    "WRITER_RESTART_REQUIRED": "A mudança já começou. Reinicia este computador uma vez e, depois, abre primeiro o Cindy. A primeira abertura pode demorar um ou dois minutos sem mostrar nenhuma janela. Não voltes a abrir o Cindy enquanto esperas. Se já reiniciaste, envia o código abaixo ao suporte em vez de reiniciares de novo.",
+    "WRITER_RESTART_REQUIRED": "A mudança já começou. Reinicia este computador uma vez e, depois, abre o Cindy antes de alterar ficheiros dentro dele. A primeira abertura pode demorar um ou dois minutos sem mostrar nenhuma janela. Não voltes a abrir o Cindy enquanto esperas. Se esta mensagem voltar a aparecer após reiniciar, reinicia mais uma vez. Se continuar a aparecer, envia o código abaixo ao suporte.",
     "HOST_RESTART_REQUIRED": "O serviço em segundo plano do Cindy não conseguiu iniciar e é preciso reiniciar o computador uma vez. Depois, volta a abrir o Cindy. Se já reiniciaste, envia o código abaixo ao suporte em vez de reiniciares de novo.",
     "WRITER_UPGRADE_REQUIRED": "Atualiza o Cindy e abre-o de novo para usar este perfil.",
     "HOST_PROFILE_ADOPTED": "Este perfil passou a usar o serviço em segundo plano do Cindy. Fecha a aplicação anterior e abre o cliente atualizado do Cindy.",
@@ -81,6 +81,11 @@
     "KEYCHAIN_UNREADABLE": "O Cindy não conseguiu ler o teu início de sessão neste Mac e por isso não abriu. O teu início de sessão e os teus dados continuam intactos. Desbloqueia o Mac e abre o Cindy de novo. Se o macOS perguntar se o Cindy pode usar o porta-chaves, escolhe Permitir. Se a mensagem voltar a aparecer, envia o código abaixo ao suporte.",
     "HANDOVER_PENDING": "A transferência do perfil ficou incompleta. Inicia a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não voltes à versão anterior nem apagues ficheiros manualmente.",
     "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automatizações, por isso o Cindy não mudou para o serviço em segundo plano. As tuas rotinas e dados continuam intactos. Abre o Cindy de novo para tentar outra vez. Se a mensagem voltar a aparecer, envia ao suporte os nomes dos Amigos indicados abaixo.",
+    "SWITCH_POSTPONED": "Desta vez não foi possível mudar para o serviço em segundo plano. Podes continuar a usar o Cindy normalmente. Será feita uma nova tentativa da próxima vez que o abrires.",
+    "ENTRY_REFUSED": "O Cindy não reconhece este ficheiro na pasta de dados. Para proteger os teus dados, não foi aberto desta vez:",
+    "ENTRY_REFUSED_HELP": "Fecha os programas que possam estar a usar o ficheiro, move-o para outro local sem o apagar e volta a abrir o Cindy. Se continuar a não abrir, reinicia o computador e tenta novamente.",
+    "ENTRY_LINKED": "Este ficheiro na pasta de dados do Cindy está ligado a um ficheiro noutro local. Para proteger os teus dados, não foi aberto desta vez:",
+    "ENTRY_LINKED_HELP": "Fecha os programas que possam estar a usar o ficheiro, faz uma cópia, substitui o original pela cópia mantendo o mesmo nome e volta a abrir o Cindy. Se continuar a não abrir, reinicia o computador e tenta novamente.",
     "WINDOW_DATA_COPY_FAILED": "Não foi possível copiar os dados anteriores da janela (sessões do navegador integrado, definições da interface, rascunhos e posições de janela). Os ficheiros originais continuam intactos. Podes tentar novamente ou abrir a Cindy sem os copiar.",
     "WINDOW_DATA_COPY_RETRY": "Tentar novamente",
     "WINDOW_DATA_COPY_SKIP": "Continuar sem copiar",
@@ -724,10 +729,10 @@
         "title": "Reserva mínima de quota para uso remoto e partilhado",
         "followRouting": "Seguir Roteamento inteligente",
         "followRoutingValue": "Seguir Roteamento inteligente · {{percent}}%",
-        "hintFollowActive": "Segue por predefinição Roteamento inteligente local (bloqueia imediatamente chamadas remotas e partilhadas com ≤ {{percent}}% restante, sem fila nem nova tentativa). O uso local direto não é afetado.",
-        "hintFollowOff": "Segue por predefinição Roteamento inteligente local (atualmente 0% / desativado; entre 1 e 99%, bloqueia imediatamente ao atingir o limite sem fila). O uso local direto não é afetado.",
+        "hintFollowActive": "Segue por predefinição Roteamento inteligente local (bloqueia imediatamente chamadas remotas e partilhadas com ≤ {{percent}}% restante, sem fila nem nova tentativa). Ao selecionar um modelo diretamente neste computador, só o Claude é verificado pela reserva do Roteamento inteligente.",
+        "hintFollowOff": "Segue por predefinição Roteamento inteligente local (atualmente 0% / desativado; entre 1 e 99%, bloqueia imediatamente ao atingir o limite sem fila). Ao selecionar um modelo diretamente neste computador, só o Claude é verificado pela reserva do Roteamento inteligente.",
         "hintOff": "Definido para 0% (desativado). As chamadas remotas e partilhadas não são bloqueadas e podem usar toda a quota.",
-        "hintCustom": "Bloqueia imediatamente chamadas remotas e partilhadas de uma conta com ≤ {{percent}}% restante (devolve erro sem fila nem nova tentativa se não houver alternativa). O uso local direto não é afetado.",
+        "hintCustom": "Bloqueia imediatamente chamadas remotas e partilhadas de uma conta com ≤ {{percent}}% restante (devolve erro sem fila nem nova tentativa se não houver alternativa). Ao selecionar um modelo diretamente neste computador, só o Claude é verificado pela reserva do Roteamento inteligente.",
         "presetsAria": "Predefinições de reserva mínima de quota partilhada"
       }
     },
@@ -3165,9 +3170,6 @@
       "sessionDoneLabel": "Notificações do sistema",
       "sessionDoneHint": "Notificar quando uma tarefa termina, encontra um erro ou precisa de uma resposta. As tarefas normais só notificam quando a janela está em segundo plano. Quando o Agent Notch ou a Dynamic Island está ativado, tratam destes alertas em alternativa; só com a Dynamic Island, os erros continuam a chegar como notificação do sistema.",
       "sessionDoneAria": "Ativar ou desativar notificações do sistema para tarefas",
-      "strongReminderLabel": "Lembretes reforçados",
-      "strongReminderHint": "Quando uma tarefa termina, encontra um erro ou precisa de uma resposta, a respetiva linha na lista e o contorno da conversa piscam brevemente e ficam destacados até a ver. Útil com vários painéis ou janelas abertos.",
-      "strongReminderAria": "Ativar ou desativar lembretes reforçados",
       "feishuLabel": "Enviar uma mensagem privada do Feishu / Lark quando uma tarefa termina ou precisa de uma resposta",
       "feishuHint": "Envia uma mensagem privada através do bot Feishu ou Lark associado; apenas quando a janela não está em foco.",
       "feishuDisabledHint": "Primeiro configure o bot em «Bot Feishu / Lark» e envie-lhe uma mensagem privada para concluir a associação.",
@@ -5406,6 +5408,7 @@
         "refreshNoNew": "A lista de modelos está atualizada — sem novidades",
         "refreshFailed": "Não foi possível atualizar a lista de modelos — tente novamente mais tarde",
         "refreshReconnect": "Não foi possível atualizar a lista de modelos. Volte a ligar este fornecedor e tente novamente.",
+        "vertexCatalogUnavailable": "Não foi possível obter a lista de modelos do Vertex AI com esta chave de API. Verifique a chave e as permissões ou adicione um ID de modelo manualmente.",
         "refreshFetchDisabled": "A obtenção do catálogo remoto de modelos está desativada — atualização ignorada",
         "withdrawn": {
           "rowStatus": "Ausente na última atualização",
@@ -11293,8 +11296,8 @@
         "cindyVideoEdit": "Imagem para vídeo (delegada a Cindy, apenas imagens de referência dos seus próprios conteúdos multimédia)",
         "cindyMediaDeposit": "Pode guardar imagens, vídeo ou áudio que detenha na sua biblioteca multimédia",
         "cindyMediaDepositDetail": "Permite à IA trabalhar com material que cole ou largue no plugin. Os itens guardados são registados sob este plugin, usam no máximo {{quota}} e são eliminados quando o desinstala.",
-        "cindyTextOneshot": "Pode fazer uma pergunta ao canal rápido de Cindy e receber uma resposta em texto",
-        "cindyTextOneshotDetail": "Usa a cadeia de modelos utilitários leves do sistema (o mesmo canal dos títulos automáticos). Sem intervenção de Agent nem acesso a ficheiros. Podem aplicar-se custos de modelos.",
+        "cindyTextOneshot": "Pode enviar texto e imagens ao fornecedor do modelo utilizado e receber uma resposta em texto",
+        "cindyTextOneshotDetail": "A consulta rápida não inicia um Agent nem lê os seus ficheiros. A utilização do modelo pode ter custos.",
         "cindyEmbedText": "Pode enviar texto para ser convertido em vetores (para pesquisa semântica)",
         "cindyModelsDecisions": "Pode usar modelos de decisão (consome a tua quota de modelos)",
         "cindyModelsRerank": "Pode usar modelos de reordenação (consome a tua quota de modelos)",
@@ -11302,7 +11305,7 @@
         "cindyEmbedTextDetail": "O texto é enviado para o modelo de embeddings do sistema e convertido em números, até {{max}} itens por chamada. Podem aplicar-se custos de modelos. Os vetores são enviados apenas para o plugin — nada é escrito na sua biblioteca.",
         "cindySearchWeb": "Pode pesquisar na Web pública com Cindy AI",
         "cindySearchWebDetail": "Os pedidos de pesquisa acedem à Web pública e podem consumir a quota de Cindy AI.",
-        "cindyTextOneshotModelDetail": "Usa a cadeia de modelos utilitários leves do sistema (o mesmo canal dos títulos automáticos). Sem intervenção de Agent nem acesso a ficheiros. Podem aplicar-se custos de modelos. O plugin declara um modelo preferido: {{model}} (aplicável quando disponível no catálogo atual; o modelo que fixou tem prioridade).",
+        "cindyTextOneshotModelDetail": "A consulta rápida não inicia um Agent nem lê os seus ficheiros. A utilização do modelo pode ter custos. O plugin declara um modelo preferido: {{model}} (aplicável quando disponível no catálogo atual; o modelo que fixou tem prioridade).",
         "agentUserAction": "Pode iniciar um novo turno de Agent após clicar num cartão do plugin",
         "agentUserActionDetail": "Cada clique permite apenas um turno, e apenas na tarefa à qual pertence o cartão.",
         "agentBackground": "Pode iniciar automaticamente novos turnos de Agent em segundo plano",
@@ -13898,6 +13901,11 @@
         "HOST_START_FAILED": {
           "body": "O serviço em segundo plano da Cindy encontrou um erro ao arrancar.",
           "action": "Reinicie o serviço em segundo plano da Cindy e volte a abrir a Cindy. Se voltar a acontecer, execute cindy-host status para ver o motivo."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Inicie sessão novamente",
+          "body": "Não foi possível ler o início de sessão guardado neste computador. Os seus dados locais e conversas continuam aqui e pode continuar depois de iniciar sessão novamente.",
+          "multipleAccounts": "As outras contas também terão de iniciar sessão novamente em separado."
         }
       }
     },
@@ -15587,6 +15595,7 @@
     "rosterLoadFailed": "Não foi possível carregar os amigos",
     "rosterReload": "Recarregar amigos",
     "decisions": {
+      "label": "Decisões",
       "waiting_one": "{{count}} decisão à sua espera",
       "waiting_other": "{{count}} decisões à sua espera",
       "waiting_many": "{{count}} decisões à sua espera",
@@ -15624,6 +15633,8 @@
       "denied": "Não permitido",
       "answered": "Respondido: {{answer}}",
       "unconfirmed": "Entrega ainda não confirmada. Veja o resultado no tópico.",
+      "offlineUnconfirmed": "Esse computador está offline. A entrega ainda está por confirmar. Volte a ligá-lo antes de verificar o resultado no tópico original.",
+      "noLongerPending": "Este pedido já não está pendente.",
       "retry": "Não foi entregue. Pode tentar novamente.",
       "open": {
         "complex": "Isto tem de ser tratado no tópico original.",
@@ -18036,7 +18047,7 @@
     },
     "projects": {
       "title": "Projetos associados",
-      "description": "Ler os materiais do projeto quando necessário. Associar um projeto não atribui as suas tarefas nem inicia trabalho em segundo plano.",
+      "description": "Ler os materiais do projeto quando necessário. A revisão automática pode bloquear a escrita num projeto associado usado como referência só de leitura, mesmo que o diretório ascendente permita escrita. O acesso de escrita depende da ferramenta e das permissões da tarefa. Associar um projeto não atribui as suas tarefas nem inicia trabalho em segundo plano.",
       "empty": "Ainda não existem projetos associados.",
       "choose": "Escolher um projeto",
       "add": "Adicionar",
@@ -21192,6 +21203,7 @@
       "acpPluginUpdateInterrupted": "O plugin do motor foi parado para uma atualização, interrompendo esta resposta. Podes continuar nesta tarefa depois de reiniciar.",
       "acpInlineMediaLimit": "O tamanho total das imagens e de outros conteúdos multimédia desta conversa excede o limite do motor.",
       "continueWithText": "Continuar só com texto",
+      "acpUnreadableMedia": "O motor não conseguiu ler um ficheiro ou conteúdo multimédia da conversa. Envie uma mensagem apenas com texto para continuar. Se o problema persistir, inicie uma nova tarefa.",
       "acpExecutorStepInterrupted": "O motor do plugin encontrou um erro interno de estado de execução, interrompendo esta resposta. Tente novamente ou continue nesta tarefa para iniciar um novo processo do motor.",
       "byokModelRelayRevoked": "A autorização para utilizar os modelos BYOK da empresa deixou de ser válida. Verifique se ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este motor de plugin para o modelo. Escolhe outro modelo para continuar.",
@@ -23353,8 +23365,6 @@
         "needsAttention": "A aguardar a sua resposta",
         "done": "Concluída — clicar para ver",
         "error": "Falhou — clicar para ver",
-        "needsAttentionShort": "Responder",
-        "errorShort": "Falhou",
         "autoContinuePending": "A aguardar para continuar automaticamente"
       },
       "scheduleBinding": {
@@ -30832,6 +30842,7 @@
       "limitedUntil": "Sem quota até {{reset}}",
       "belowReserve": "Atingiu a reserva mínima de quota",
       "belowReservePercent": "Atingiu a reserva mínima de quota de {{percent}}%",
+      "quotaUnreadable": "Não é possível ler a quota do Claude agora; nada foi enviado para proteger a reserva mínima de quota. Tente mais tarde",
       "tight": "A quota de 5 horas está quase cheia, por isso é ignorada por agora",
       "cheapest": "Preço de tabela mais baixo",
       "cheapestFree": "Ainda há quota de subscrição, sem custo adicional",

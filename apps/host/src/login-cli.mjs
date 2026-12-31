@@ -18,9 +18,8 @@ import { hostPackageRegion } from './auth/region-policy.ts';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
 import {
   applyLoginCredentialsToVault,
-  readAuthAccountVaultFromStore,
-  writeAuthAccountVaultToStore,
 } from '../../desktop/src/main/authAccountVaultCore.ts';
+import { prepareExplicitLoginRecovery } from './auth/unreadable-login-recovery.ts';
 import { isGhostSkillProjectionBoundaryStableForOwner, readGhostSkillProjectionBoundaryState, withGhostSkillProjectionOwnerCommit } from '../../desktop/src/main/authBoundaryQuarantine.ts';
 import { withCrossProcessLock } from '../../desktop/src/main/device-link/crossProcessLock.ts';
 import { AUTH_ACCOUNT_VAULT_LOCK_FILE } from '../../desktop/src/main/authRefreshCommit.ts';
@@ -292,27 +291,42 @@ export async function runLoginCommand(argv, io = {}) {
       }
       const stable = readGhostSkillProjectionBoundaryState();
       const previousOwnerId = stable?.phase === 'stable' ? stable.ownerId : discoverHostOwner(userDataDir).ownerId;
+      let recovery = null;
       await commitLoginSessionAndOwner({
         userDataDir, record, nextOwnerId: membership.id, store, sessionKey: AUTH_SESSION_KEY, previousOwnerId,
+        skipPreviousSessionRead: true,
         withVaultLock: (task) => withCrossProcessLock(path.join(userDataDir, AUTH_ACCOUNT_VAULT_LOCK_FILE),
           { label: 'auth-account-vault', waitMs: 5000 }, async (lock) => {
             if (!lock.held) throw new Error('Saved account credentials are busy; retry cindy-host login');
             return task();
           }),
-        writeVault: pair ? () => {
-          const vault = readAuthAccountVaultFromStore(store, { recoverInvalidForExplicitLogin: true });
-          applyLoginCredentialsToVault(vault, {
-            pair,
-            realm: region,
-            passportId: pair.membership?.passportId,
-            accountRefreshToken: pair.accountRefreshToken,
-            memberships: [pair.membership],
-            restoreLoggedOutAccount: true,
-          });
-          return writeAuthAccountVaultToStore(store, vault);
-        } : undefined,
+        writeVault: () => {
+          recovery = prepareExplicitLoginRecovery(store);
+          if (pair) {
+            try {
+              applyLoginCredentialsToVault(recovery.baseVault, {
+                pair,
+                realm: region,
+                passportId: pair.membership?.passportId,
+                accountRefreshToken: pair.accountRefreshToken,
+                memberships: [pair.membership],
+                restoreLoggedOutAccount: true,
+              });
+              recovery.replaceVaultAndTombstones(recovery.baseVault);
+            } catch (error) {
+              recovery.rollback();
+              recovery = null;
+              throw error;
+            }
+          }
+          return () => {
+            recovery?.rollback();
+            recovery = null;
+          };
+        },
         commitOwner: (options) => withGhostSkillProjectionOwnerCommit(options),
       });
+      recovery?.finalizeSuccess();
     },
     authApiBaseUrl: endpoints.authApiBaseUrl,
     readSecret: label => readSecret(io, label),

@@ -188,8 +188,19 @@ describe('decision panel items', () => {
     expect(stateAfter(submitted('accepted'))).toBe('answered');
     expect(stateAfter(submitted('submitting'))).toBe('waiting');
     expect(stateAfter(submitted('ended'))).toBe('ended');
-    expect(stateAfter(submitted('unconfirmed'))).toBe('ended');
+    expect(stateAfter(submitted('noLongerPending'))).toBe('noLongerPending');
     expect(stateAfter(none)).toBe('elsewhere');
+  });
+
+  it('keeps a vanished request open until a fresh decision or an authoritative outcome arrives', () => {
+    const [a] = decisions('a');
+    const first = reconcileDecisionPanel([], [a!], none, 'end');
+    const unconfirmed = reconcileDecisionPanel(first, [], submitted('unconfirmed'), 'end');
+    expect(unconfirmed[0]?.state).toBe('waiting');
+    const checkedPending = reconcileDecisionPanel(unconfirmed, [], submitted('retry'), 'end');
+    expect(checkedPending[0]?.state).toBe('pendingInTopic');
+    expect(reconcileDecisionPanel(checkedPending, [a!], submitted('retry'), 'end')[0]?.state).toBe('waiting');
+    expect(reconcileDecisionPanel(unconfirmed, [], submitted('noLongerPending'), 'end')[0]?.state).toBe('noLongerPending');
   });
 
   it('does not add an unavailable placeholder for a session whose card is still submitting', () => {
