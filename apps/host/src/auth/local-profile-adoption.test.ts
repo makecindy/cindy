@@ -189,6 +189,8 @@ for (const binding of ['session', 'schedule alias', 'deleted without reference',
     const result = await coordinator.ensureReadyForClient(ownerId, { accept: true, selection });
     assert.equal(result.ready, shouldAdopt, binding);
     if (!shouldAdopt) {
+      assert.ok(!result.ready && 'guestAdoption' in result);
+      assert.equal(result.guestAdoption.reselection?.reason, 'unmigrated-checkout');
       assert.deepEqual(fs.readFileSync(cloudDbPath), savedTarget, binding);
       assert.equal(fs.existsSync(localMarkerPath(profileDir)), false, binding);
       if (binding === 'schedule alias') {
@@ -196,6 +198,13 @@ for (const binding of ['session', 'schedule alias', 'deleted without reference',
           accept: true, selection: { ...selection, schedules: false },
         });
         assert.equal(edited.ready, true, 'reselecting a safe subset');
+        assert.deepEqual(readSessions(cloudDbPath), [{ id: 'sess-local-1', title: 'Local Task Before Sign In' }]);
+        const adopted = createBetterSqliteDatabase(cloudDbPath, { readonly: true, fileMustExist: true });
+        try {
+          assert.deepEqual(adopted.prepare('SELECT id FROM schedules').all(), []);
+        } finally {
+          adopted.close();
+        }
       } else {
         const declined = await coordinator.ensureReadyForClient(ownerId, { accept: false });
         assert.equal(declined.ready, true, 'declining after a rejected selection');

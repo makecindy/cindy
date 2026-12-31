@@ -13584,6 +13584,7 @@
       },
       "failedTitle": "Gagal menyelesaikan",
       "failedDescription": "Konten saat belum masuk tidak berubah. Anda bisa mencoba lagi.",
+      "reselectCheckout": "Sebagian konten yang dipilih menggunakan worktree Git tertaut yang tidak dapat dipindahkan oleh Cindy. Ubah pilihan atau lanjutkan tanpa memindahkan apa pun.",
       "skip": "Jangan bawa",
       "retry": "Coba lagi",
       "done": "Konten dari saat belum masuk sudah dibawa"

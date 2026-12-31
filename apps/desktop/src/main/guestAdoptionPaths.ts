@@ -2,6 +2,13 @@ import path from 'node:path';
 
 import { normalizeWorkingDirForStorage, workingDirComparisonKey } from '../shared/workingDir.js';
 
+export class UnmigratedGuestCheckoutError extends Error {
+  constructor() {
+    super('Guest adoption cannot publish a task or schedule bound to an unmigrated Git checkout');
+    this.name = 'UnmigratedGuestCheckoutError';
+  }
+}
+
 export interface GuestAdoptionWorkspace {
   source: string;
   target: string;

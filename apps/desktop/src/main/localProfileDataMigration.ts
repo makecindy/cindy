@@ -10,7 +10,7 @@ import {
 } from './localDb/betterSqliteFactory.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
 import { atomicWriteFileSync, readAtomicFileSync } from './utils/atomicWriteFile.js';
-import type { GuestAdoptionWorkspace } from './guestAdoptionPaths.js';
+import { UnmigratedGuestCheckoutError, type GuestAdoptionWorkspace } from './guestAdoptionPaths.js';
 import { createLogger } from './logger.js';
 import {
   discardUnpublishedProviderKeys,
@@ -81,7 +81,7 @@ export type LocalProfileDataMigrationResult =
   | { status: 'target-exists' }
   | { status: 'claimed-by-other-owner' }
   | { status: 'adopted'; sourceDb: string; targetDb: string }
-  | { status: 'failed'; error: string };
+  | { status: 'failed'; error: string; reason?: 'unmigrated-checkout' };
 
 const realFs: LocalProfileDataMigrationFs = {
   pathExists: async (file) => {
@@ -1269,6 +1269,7 @@ export async function adoptLocalProfileDatabase(
     return {
       status: 'failed',
       error: error instanceof Error ? error.message : String(error),
+      ...(error instanceof UnmigratedGuestCheckoutError ? { reason: 'unmigrated-checkout' as const } : {}),
     };
   } finally {
     if (lockDb) releaseLocalProfileMigrationLock(lockDb);

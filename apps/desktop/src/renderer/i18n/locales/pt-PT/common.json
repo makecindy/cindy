@@ -13774,6 +13774,7 @@
       },
       "failedTitle": "Não foi possível concluir",
       "failedDescription": "O conteúdo sem sessão iniciada não mudou. Pode tentar novamente.",
+      "reselectCheckout": "Parte do conteúdo selecionado utiliza uma worktree Git associado que a Cindy não consegue transferir. Altere a seleção ou continue sem transferir nada.",
       "skip": "Não trazer",
       "retry": "Tentar novamente",
       "done": "Conteúdo criado sem sessão iniciada trazido"

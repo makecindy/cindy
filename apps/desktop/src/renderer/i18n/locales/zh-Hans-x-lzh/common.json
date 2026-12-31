@@ -13537,6 +13537,7 @@
       },
       "failedTitle": "携入未竟",
       "failedDescription": "未登门时之物未改，可再试。",
+      "reselectCheckout": "所择有系于 Git 附属 worktree而不可迁者。可更择，亦可悉不迁而继续。",
       "skip": "暂不携入",
       "retry": "再试",
       "done": "未登门时之物已携入"

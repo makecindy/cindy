@@ -287,7 +287,10 @@ async function adoptDatabase(
   options: Omit<LocalProfileDatabaseAdoptionOptions, 'selection'> = {},
 ): Promise<void> {
   const result = await deps.adoptDatabase(ownerId, { ...options, selection: databaseSelection(selection) });
-  if (result.status === 'failed') throw new Error(`guest adoption database copy failed: ${result.error}`);
+  if (result.status === 'failed') {
+    if (result.reason === 'unmigrated-checkout') throw new GuestAdoptionStepError('database', result.reason);
+    throw new Error(`guest adoption database copy failed: ${result.error}`);
+  }
   if (result.status === 'claimed-by-other-owner') {
     throw new Error('guest adoption database copy failed: guest data belongs to another account');
   }
@@ -360,9 +363,9 @@ async function finishAdoption(
   await deps.forgetCopiedOwnerFiles(ownerId).catch(() => undefined);
 }
 
-type ApplyAdoptionResult =
-  | { kind: 'adopted' }
-  | { kind: 'publication-recovery-failed'; code: string };
+type ApplyAdoptionResult = Extract<GuestAdoptionResolution, {
+  kind: 'adopted' | 'decision-required' | 'publication-recovery-failed';
+}>;
 
 async function applyAdoption(
   deps: GuestAdoptionCoreDeps,
@@ -377,6 +380,7 @@ async function applyAdoption(
   if (!alreadyCommitted) {
     report('files', 0);
     let ambiguousFailureCode: string | null = null;
+    let canReselect = false;
     try {
       const workspaces = await atStep('files', () =>
         deps.copyOwnerFiles(deps.guestOwnerId, ownerId, {
@@ -404,10 +408,21 @@ async function applyAdoption(
           ambiguousFailureCode = state.code;
           return;
         }
+        canReselect = !!validateCheckout && !!confirm && error instanceof GuestAdoptionStepError
+          && error.code === 'unmigrated-checkout';
         throw error;
       });
     } catch (error) {
-      await deps.discardCopiedOwnerFiles(ownerId).catch(() => undefined);
+      const discarded = await deps.discardCopiedOwnerFiles(ownerId).then(() => true, () => false);
+      if (canReselect && discarded && readRecord(deps, ownerId)?.selectionPending) {
+        const inspection = inspectAdoptionCandidate(deps, ownerId, true);
+        if (inspection.kind === 'offer') {
+          return {
+            kind: 'decision-required',
+            offer: { ...inspection.inspected.offer, reselection: { reason: 'unmigrated-checkout', selection } },
+          };
+        }
+      }
       throw error;
     }
     if (ambiguousFailureCode !== null) {

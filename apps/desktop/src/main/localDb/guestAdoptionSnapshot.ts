@@ -1,7 +1,7 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 
-import { guestAdoptionPathMapper, guestAdoptionPathMatcher, type GuestAdoptionWorkspace } from '../guestAdoptionPaths.js';
+import { guestAdoptionPathMapper, guestAdoptionPathMatcher, UnmigratedGuestCheckoutError, type GuestAdoptionWorkspace } from '../guestAdoptionPaths.js';
 import { projectIdentityKey, projectKeyComparisonKey } from '../../shared/projectKeys.js';
 import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../shared/sessionSource.js';
 import type { MediaRefKind } from '../cindy-media/ledger.js';
@@ -532,7 +532,7 @@ function assertNoUnmigratedCheckoutBindings(
         const blocked = column === 'extra_dirs' || column === 'writable_dirs'
           ? parseDirectoryList(value)?.some((entry) => typeof entry === 'string' && matches(entry))
           : matches(value);
-        if (blocked) throw new Error('Guest adoption cannot publish a task or schedule bound to an unmigrated Git checkout');
+        if (blocked) throw new UnmigratedGuestCheckoutError();
       }
     }
   }

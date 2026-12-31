@@ -4,7 +4,8 @@ import { act } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { GuestAdoptionProgress } from '../../../../shared/guestAdoption';
+import { resolveGuestAdoption, type GuestAdoptionCoreDeps } from '../../../../main/guestAdoptionCore';
+import { GUEST_ADOPTION_FAILED, type GuestAdoptionProgress } from '../../../../shared/guestAdoption';
 
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn() }),
@@ -119,6 +120,65 @@ describe('LocalDbGate guest adoption', () => {
     await flushAsync();
     expect(screen.getByTestId('main-content')).toBeTruthy();
     expect(toastMock.success).toHaveBeenCalledWith('localDbGate.guestAdoption.done');
+  });
+
+  it.each(['reselect', 'decline'])('lets the user %s after an unmigrated checkout blocked publication', async (action) => {
+    const { api } = stubElectronApi();
+    const offer = { ...OFFER.counts, projects: 0, schedules: 1, partners: 1, customProviders: 0 };
+    let record: string | null = null;
+    let adopted = false;
+    const refusal = { status: 'failed', error: 'checkout unavailable', reason: 'unmigrated-checkout' } as const;
+    const adoptDatabase = vi.fn<GuestAdoptionCoreDeps['adoptDatabase']>(async (_owner, options) => {
+      if (options.selection?.schedules) return refusal;
+      options.confirmSelection?.();
+      adopted = true;
+      return { status: 'adopted', sourceDb: 'guest', targetDb: 'owner' };
+    });
+    const deps: GuestAdoptionCoreDeps = {
+      guestOwnerId: 'guest', ownerDbPath: (id) => id, fileExists: (id) => id === 'guest' || adopted,
+      readRecord: () => record, writeRecord: (_id, next) => { record = next; },
+      readGuestDataOwner: () => ({ status: 'unclaimed' }), readDbSummary: () => offer, isDbEmpty: () => !adopted,
+      isDatabaseAdopted: () => adopted, hasPendingDatabasePublication: () => false, isOwnerDbOpen: () => false,
+      countMemoryFiles: () => 0, inspectNativeSubscriptions: () => 0,
+      transferNativeSubscriptions: () => true, keepNativeSubscriptionsWithGuest: vi.fn(),
+      copyOwnerFiles: async () => [{ source: '/guest', target: '/owner', linkedCheckouts: ['/guest/linked'] }],
+      discardCopiedOwnerFiles: vi.fn(async () => {}), forgetCopiedOwnerFiles: vi.fn(async () => {}),
+      adoptDatabase, recoverDatabasePublication: async () => true, now: () => 1,
+    };
+    api.localDb.ensureReady.mockImplementation(async (id, _recovery, request) => {
+      try {
+        const result = await resolveGuestAdoption(deps, id, request);
+        if (result.kind === 'decision-required') return { ready: false, guestAdoption: result.offer };
+        return { ready: true };
+      } catch {
+        return { ready: false, error: { code: GUEST_ADOPTION_FAILED, message: 'fixture failure' } };
+      }
+    });
+    renderGate();
+    await flushAsync();
+    fireEvent.click(screen.getByRole('button', { name: 'localDbGate.guestAdoption.accept' }));
+    await flushAsync();
+
+    expect(screen.getByText('localDbGate.guestAdoption.reselectCheckout')).toBeTruthy();
+    expect(adopted).toBe(false);
+    const accept = screen.getByRole<HTMLButtonElement>('button', { name: 'localDbGate.guestAdoption.accept' });
+    expect(accept.disabled).toBe(true);
+    if (action === 'reselect') {
+      fireEvent.click(screen.getByRole('checkbox', { name: /items.schedules/ }));
+      expect(accept.disabled).toBe(false);
+      fireEvent.click(accept);
+      await flushAsync();
+      expect(adoptDatabase).toHaveBeenLastCalledWith('user-1', expect.objectContaining({
+        selection: expect.objectContaining({ tasks: true, schedules: false, partners: true }),
+      }));
+      expect(adopted).toBe(true);
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: 'localDbGate.guestAdoption.decline' }));
+      await flushAsync();
+      expect(adoptDatabase).toHaveBeenCalledTimes(1);
+      expect(adopted).toBe(false);
+    }
+    expect(screen.getByTestId('main-content')).toBeTruthy();
   });
 
   it('turns off the accept button when nothing is checked', async () => {
