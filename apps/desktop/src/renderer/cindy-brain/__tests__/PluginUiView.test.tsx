@@ -4,10 +4,15 @@ import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { type InstalledGhost } from '../../../shared/ghost';
 
-const presenter = vi.hoisted(() => ({ active: true, updates: [] as Array<Record<string, unknown>> }));
-vi.mock('@/components/chat/McpAppCard', () => ({ McpAppCard: ({ contextSource }: {
+const presenter = vi.hoisted(() => ({ active: true, updates: [] as Array<Record<string, unknown>>,
+  card: undefined as undefined | { deviceId?: string; targetDeviceId?: string; sessionId?: string | null },
+  source: undefined as undefined | { read(): Record<string, unknown>; subscribe(changed: () => void): () => void } }));
+vi.mock('@/components/chat/McpAppCard', () => ({ McpAppCard: ({ contextSource, deviceId, targetDeviceId, sessionId }: {
   contextSource: { read(): Record<string, unknown>; subscribe(changed: () => void): () => void };
+  deviceId?: string; targetDeviceId?: string; sessionId?: string | null;
 }) => {
+  presenter.card = { deviceId, targetDeviceId, sessionId };
+  presenter.source = contextSource;
   useEffect(() => {
     if (presenter.active) return contextSource.subscribe(() => presenter.updates.push(contextSource.read()));
   }, [contextSource, presenter.active]);
@@ -15,7 +20,7 @@ vi.mock('@/components/chat/McpAppCard', () => ({ McpAppCard: ({ contextSource }:
 } }));
 import { PluginUiView } from '../PluginUiView';
 
-afterEach(() => { cleanup(); vi.useRealTimers(); presenter.active = true; presenter.updates = []; });
+afterEach(() => { cleanup(); vi.useRealTimers(); presenter.active = true; presenter.updates = []; presenter.card = undefined; presenter.source = undefined; });
 const ghost: InstalledGhost = { enabled: true, dir: '/fixture',
   approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',
     kind: 'chip', entry: 'main.js', version: '1', tools: [], mcpApps: {
@@ -56,4 +61,12 @@ it('does no context work without a visible presenter and cancels a pending updat
   h.unmount(); const count = presenter.updates.length;
   act(() => vi.runAllTimers());
   expect(presenter.updates).toHaveLength(count);
+});
+
+it('passes the remote target device and session context to the plugin card without local selection', () => {
+  render(<PluginUiView ghost={ghost} viewId="view" sessionId="remote-task" deviceId="device-b" />);
+  expect(presenter.card).toEqual({ deviceId: 'device-b', targetDeviceId: 'device-b', sessionId: 'remote-task' });
+  expect(presenter.source?.read()).toMatchObject({
+    context: { sessionId: 'remote-task', deviceId: 'device-b' }, selection: '',
+  });
 });

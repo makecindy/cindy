@@ -6,6 +6,7 @@ import {
   parseProviderShareFavoriteSource,
   PLUGIN_ENGINE_FAVORITE_WIRE_AGENT,
 } from '@cindy/device-link';
+import { convergeFastMode, type FastMode } from '@cindy/maker-shared/agent-capabilities';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
@@ -14,6 +15,7 @@ import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
+  resolveHostRoutedPluginProviderModel,
   supportsPluginEngineHostModel,
   type PluginEngineEffort,
 } from '../../shared/pluginEngines';
@@ -36,6 +38,7 @@ export interface ResolvedPluginEngineFavorite {
   engine: PluginEngineChoice;
   row: PluginEngineModelRow;
   effort: PluginEngineEffort | null;
+  fastMode?: FastMode;
 }
 
 export interface PluginEngineFavoriteEncodeOptions {
@@ -45,6 +48,7 @@ export interface PluginEngineFavoriteEncodeOptions {
 }
 
 export interface PluginEngineFavoriteResolveOptions {
+  speedConfigurable?: boolean | undefined;
   localOnly?: boolean;
   homeDeviceId?: string | null;
   sharedFavoriteSources?: ReadonlyMap<string, string>;
@@ -92,6 +96,7 @@ export function pluginEngineFavoriteConfig(
   modelId: string,
   effort: PluginEngineEffort | null | undefined,
   options?: PluginEngineFavoriteEncodeOptions,
+  fastMode?: FastMode,
 ): ModelFavoriteConfig | null {
   if (!modelId || (options?.wireLimit && modelId.length > MODEL_FAVORITE_TEXT_MAX_LENGTH)) return null;
   const providerId = pluginEngineFavoriteProviderId(engine, options);
@@ -101,6 +106,7 @@ export function pluginEngineFavoriteConfig(
     modelId,
     agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT,
     ...(effort ? { effort } : {}),
+    ...(fastMode ? { fast: fastMode } : {}),
   };
 }
 
@@ -173,6 +179,10 @@ export function resolvePluginEngineFavorite(
         (id) => isHostModelXaiSubscription(id, provider?.id === id ? provider : undefined),
       )) continue;
       if (!provider || !hostProviderModelIds(provider).has(candidate.modelId)) continue;
+      if (hostProviderId.startsWith('byok-') && engine.boundByokModels === undefined) {
+        const resolvedHostModel = resolveHostRoutedPluginProviderModel(engine, provider, candidate.modelId);
+        if (!resolvedHostModel || resolvedHostModel.model?.upstreamAccess?.state === 'requires_application') continue;
+      }
       const byokEffort = engine.boundByokModels !== undefined
         ? boundByokPluginEffort(engine, provider, candidate.modelId, item.effort)
         : null;
@@ -194,7 +204,9 @@ export function resolvePluginEngineFavorite(
     }
     if (!row) continue;
     const effort = resolvePluginEngineEffort(engine, row.id, item.effort, purpose);
-    return { favorite: item, engine, row, effort };
+    const { speeds, ...speedless } = row;
+    if (!speeds || !options?.speedConfigurable) return { favorite: item, engine, row: speedless, effort };
+    return { favorite: item, engine, row, effort, fastMode: convergeFastMode(speeds, item.fast) };
   }
   return null;
 }
@@ -224,6 +236,7 @@ export function isPluginEngineFavoriteActive(
   if (!active || !isSamePluginEngineChoice(active, resolved.engine) || active.modelId !== resolved.row.id) {
     return false;
   }
+  if (resolved.row.speeds && convergeFastMode(resolved.row.speeds, active.fastMode) !== resolved.fastMode) return false;
   const purpose = isSamePluginEngineChoice(running, resolved.engine) ? 'session' as const : 'new-task' as const;
   const activeEffort = resolvePluginEngineEffort(resolved.engine, resolved.row.id, active.effort, purpose);
   const hostRoutedEffort = activeEffort === null

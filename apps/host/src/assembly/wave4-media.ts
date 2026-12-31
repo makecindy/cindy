@@ -132,7 +132,20 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
     });
     current();
     const run = createMediaRemoteCleanup({
-      participants, authority, admission: cleanupLease, captureDocument,
+      participants, authority, admission: cleanupLease,
+      captureDocument: (context, readOwner, lease) => {
+        if (context !== request || !lease) return null;
+        try {
+          const currentOwner = readOwner();
+          if (!currentOwner || currentOwner.dataOwnerId !== request.owner.dataOwnerId ||
+              currentOwner.ownerGeneration !== request.owner.ownerGeneration) return null;
+          grant.scope.assertCurrent();
+          lease.assertCurrent();
+          return grant.scope;
+        } catch {
+          return null;
+        }
+      },
       captureProtection(root, stamp) {
         const saved = attachments.captureOutbox(request, root, stamp);
         const hashes = new Set(hostChatAttachments.collectCindyMediaHashes([...saved.urls, ...saved.stagedPaths, ...saved.groupLinks]));

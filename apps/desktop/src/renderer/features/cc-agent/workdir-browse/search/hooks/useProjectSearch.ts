@@ -34,6 +34,7 @@ export interface UseProjectSearchParams {
 
 export interface UseProjectSearchReturn {
   results: FileResult[];
+  resultQuery: string;
   totalMatches: number;
   totalFiles: number;
   status: SearchStatus;
@@ -51,6 +52,7 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
   const flushScheduledRef = useRef(false);
 
   const [results, setResults] = useState<FileResult[]>([]);
+  const [resultQuery, setResultQuery] = useState('');
   const [totalMatches, setTotalMatches] = useState(0);
   const [totalFiles, setTotalFiles] = useState(0);
   const [status, setStatus] = useState<SearchStatus>('idle');
@@ -77,12 +79,13 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
     requestAnimationFrame(flushNow);
   }, [flushNow]);
 
-  const resetAccum = useCallback(() => {
+  const resetAccum = useCallback((nextQuery = '') => {
     resultsMapRef.current = new Map();
     fileOrderRef.current = [];
     totalMatchesRef.current = 0;
     flushScheduledRef.current = false;
     setResults([]);
+    setResultQuery(nextQuery);
     setTotalMatches(0);
     setTotalFiles(0);
     setErrorMessage(null);
@@ -170,7 +173,7 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
         activeSearchRef.current = null;
         void window.electronAPI.search.cancel({ searchId: stale.id, remoteHostId: stale.remoteHostId });
       }
-      resetAccum();
+      resetAccum(trimmed);
       setStatus('searching');
       void (async () => {
         try {
@@ -273,7 +276,7 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
   }, []);
 
   return useMemo(
-    () => ({ results, totalMatches, totalFiles, status, errorMessage, errorCode, clear }),
-    [results, totalMatches, totalFiles, status, errorMessage, errorCode, clear],
+    () => ({ results, resultQuery, totalMatches, totalFiles, status, errorMessage, errorCode, clear }),
+    [results, resultQuery, totalMatches, totalFiles, status, errorMessage, errorCode, clear],
   );
 }

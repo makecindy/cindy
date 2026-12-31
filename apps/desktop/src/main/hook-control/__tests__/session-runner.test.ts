@@ -1,6 +1,8 @@
 import { createHookQuestionPublisher } from '../questionPublisher';
+import { readProjectQueryRules } from '../projectQueryRules';
 import { createCardReplySender } from '../taskCards';
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
+import { isOwnerChannelQuestionAnswer } from '../../maker-ipc/telegramQuestionReply';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMainLocale } from '../../i18n.desktop';
@@ -442,7 +444,7 @@ const fakeMaker = {
     workDir: 'D:/repo',
     model: 'meta-model',
     ...({ effort: 'high', fastMode: true } as { effort?: Effort; fastMode?: boolean }),
-    sdkSessionId: 'sdk-1',
+    sdkSessionId: 'sdk-1' as string | undefined,
     agentKind: 'claude-code' as const,
     permissionMode: undefined as 'ask' | 'bypassPermissions' | undefined,
     agentDeviceId: undefined as string | undefined,
@@ -4450,6 +4452,64 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     expect(multiHopOutcome.finalText).toContain('来源 C 接管成功');
   });
 
+  it.each(['busy', 'accepted', 'other'] as const)('官方 Hook 切源重发仅在未受理且会话被占用时重新排队 (%s)', async (stage) => {
+    const first = makeManualSession('sess-new');
+    const second = makeManualSession('sess-new');
+    if (stage !== 'accepted') {
+      const accept = first.send.getMockImplementation()!;
+      first.send.mockImplementationOnce(async (msg, opts) => {
+        await accept(msg, opts);
+        return {
+          accepted: false, reason: 'provider-rejected-before-dispatch', upstreamStatus: 429,
+          diagnostic: 'You have reached your usage limit',
+        };
+      });
+    }
+    second.send.mockRejectedValueOnce(stage === 'other'
+      ? new Error('provider unavailable')
+      : Object.assign(new Error('SESSION_RUNNING: Session sess-new is already running a turn'), { code: 'SESSION_RUNNING' }));
+    fakeMaker.createSession.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({
+      outcome: 'switched', sourceSwitch: { from: 'A', to: 'B' },
+    });
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
+      status: 'active', agentKind: 'codex', model: 'model-b', providerId: 'src-b',
+      agentDeviceId: null, effort: 'medium', fastMode: false, sdkSessionId: null, workingDir: 'D:/repo',
+    } as never);
+    const onProviderAccepted = vi.fn();
+    const run = createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false, onProviderAccepted }));
+    if (stage === 'accepted') {
+      await vi.waitFor(() => expect(onProviderAccepted).toHaveBeenCalledOnce());
+      h.eventCbs.get('sess-new')!({
+        type: 'error', data: { reason: 'remote_agent_lost', message: 'remote agent disconnected mid-turn', isTerminal: true },
+      });
+    }
+    const outcome = await run;
+    expect(second.send).toHaveBeenCalledOnce();
+    expect(outcome.status).toBe('error');
+    expect(h.createMessage).toHaveBeenCalledOnce();
+    expect(onProviderAccepted).toHaveBeenCalledTimes(stage === 'accepted' ? 1 : 0);
+    if (stage === 'busy') {
+      expect(outcome.errorReason).toBe(HOOK_SESSION_BUSY_BEFORE_DISPATCH);
+      expect(outcome.errorMessage).toBe(imText('imBot.text.hook.run.sessionBusyUndelivered'));
+      const inputId = h.createMessage.mock.calls[0][1]!.clientId;
+      expect(outcome.busyRetryInputId).toBe(inputId);
+      const resumed = makeManualSession('sess-new');
+      fakeMaker.createSession.mockResolvedValueOnce(resumed);
+      const rerun = createMakerHookSessionRunner({ log }).run(baseReq({
+        isNew: false, onProviderAccepted, busyRetryInputId: outcome.busyRetryInputId,
+      }));
+      await vi.waitFor(() => expect(onProviderAccepted).toHaveBeenCalledOnce());
+      h.eventCbs.get('sess-new')!({ type: 'done', data: {} });
+      expect((await rerun).status).toBe('ok');
+      expect(h.createMessage).toHaveBeenCalledOnce();
+    } else {
+      expect(outcome.errorReason).not.toBe(HOOK_SESSION_BUSY_BEFORE_DISPATCH);
+    }
+  });
+
   it.each(['remote_agent_lost', 'remote_agent_restarted'])('官方 Hook 零产出命中 %s 等已受理中断时强制发送续跑指令而不重放原文', async (reason) => {
     setMainLocale('zh-CN');
     const sentMessages: unknown[] = [];
@@ -4753,6 +4813,36 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
     });
     if (matching) await expect(sent).resolves.toBeUndefined();
     else await expect(sent).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
+  });
+
+  it.each([
+    ['group', false],
+    ['dm', true],
+  ] as const)('treats an official Feishu async answer as the owner\'s only outside group chats (%s)', async (laneKind, owner) => {
+    vi.useFakeTimers();
+    try {
+      const session = makeInteractiveSession('sess-new');
+      let settle!: (decision: import('@cindy/maker-core').InteractionDecision) => void;
+      let routed: import('@cindy/maker-core').InteractionDecision | undefined;
+      installDesktopInteractionHandler(session, () => new Promise(resolve => { settle = resolve; }), undefined, (_id, decision) => { routed = decision; settle(decision); });
+      fakeMaker.createSession.mockResolvedValueOnce(session);
+      const onQuestion = vi.fn(async (_question: InteractionRequest, _controls: import('../../maker-ipc/interactionRouter').QuestionControls) => undefined);
+      const run = createMakerHookSessionRunner({ log }).run(baseReq({
+        source: { im: 'feishu', userText: 'Choose a format' }, laneKind, onQuestion,
+        sendQuestionReply: vi.fn(async () => undefined),
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      const pending = h.interactionListeners.get('sess-new')!({
+        kind: 'ask_user_question', requestId: 'async-feishu', delivery: 'async', questions: [{ question: 'Any constraints?' }],
+      });
+      h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+      await run;
+      onQuestion.mock.calls[0][1].answer({ kind: 'ask_user_question', answers: { 'Any constraints?': 'Keep it short' } });
+      await pending;
+      const reply = routed ? Object.getOwnPropertySymbols(routed).map(key => (routed as unknown as Record<symbol, unknown>)[key]).find(Boolean) as { origin?: import('@cindy/maker-core').SendOrigin } | undefined : undefined;
+      expect(reply?.origin).toBeDefined();
+      expect(isOwnerChannelQuestionAnswer(reply?.origin)).toBe(owner);
+    } finally { vi.useRealTimers(); }
   });
 
   it.each(['async', 'blocking'] as const)('routes %s Telegram questions through the shared App answer gate', async mode => {
@@ -5199,7 +5289,7 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
     h.eventCbs.get('sess-new')!({ type: 'done', data: null });
     const outcome = await p;
     expect(outcome.status).toBe('ok');
-    await expect(decisionPromise).resolves.toEqual({ kind: 'ask_user_question', answers: {} });
+    await expect(decisionPromise).resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
     expect(cancels).toEqual([{ interactionId: 'int-z', reason: '任务已结束，此交互已失效' }]);
   });
 });
@@ -5882,6 +5972,28 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
       expect(outcome.attachments).toHaveLength(1);
       expect(outcome.attachments[0].dataBase64).toBe(Buffer.from('cat bytes').toString('base64'));
     } finally { snapshot.mockRestore(); read.mockRestore(); }
+  });
+
+  it('delivers a cindy-media audio link on a legacy Slack continuation without a task source', async () => {
+    const url = `cindy-media://blobs/${'e'.repeat(64)}.mp3`;
+    const read = vi.spyOn(fs, 'readFile').mockResolvedValue(Buffer.from('mp3 bytes'));
+    const stat = vi.spyOn(fs, 'stat').mockResolvedValue({ isFile: () => true, size: 9 } as never);
+    try {
+      fakeMaker.getSession.mockReturnValueOnce(makeManualSession('sess-live'));
+      const onEnd = vi.fn();
+      createMakerHookSessionRunner({ log }).watchContinuation!(watchReq({ onEnd }).req as never);
+      const emit = h.eventCbs.get('sess-live')!;
+      emit({ type: 'text', data: { text: `配乐：[音频](${url})`, isFinal: true } });
+      emit({ type: 'done', data: null });
+      await vi.waitFor(() => expect(onEnd).toHaveBeenCalledOnce());
+      const outcome = onEnd.mock.calls[0]![0];
+      expect(outcome.finalText).toBe('配乐：音频');
+      expect(outcome.attachments).toEqual([{
+        name: 'e'.repeat(64) + '.mp3',
+        mimeType: 'audio/mpeg',
+        dataBase64: Buffer.from('mp3 bytes').toString('base64'),
+      }]);
+    } finally { read.mockRestore(); stat.mockRestore(); }
   });
 
   it('returns the continuation process record so official final delivery keeps the plan', async () => {
@@ -7440,6 +7552,119 @@ describe('official hook external-IM cindy-ui degradation', () => {
     expect(progressUpdates.some((text) => text.includes('Claude · Mac mini 连不上，已换到 Claude · Mac Studio 继续'))).toBe(true);
   });
 
+  it.each([
+    { failure: undefined, code: undefined },
+    { failure: new Error('ACP endpoint did not exit'), code: 'endpoint_exit_timeout' },
+    { failure: Object.assign(new Error('private-detail'), { code: 'ERR_IPC_CHANNEL_CLOSED' }), code: 'ipc_channel_closed' },
+    { failure: Object.assign(new Error('private-detail'), { code: 'private-code' }), code: 'unknown' },
+  ])('retires a poisoned Antigravity runtime after stale model catalog retries are exhausted in hook runs ($code)', async ({ failure, code }) => {
+    vi.useFakeTimers();
+    try {
+      const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+      const staleCatalogError = {
+        message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
+        reason: 'acp-request-failed',
+        isTerminal: true,
+      };
+      h.readImDefaultSettings.mockReturnValue({
+        ...IM_DEFAULT_SETTINGS,
+        agentKind: 'acp',
+        agents: {
+          ...IM_DEFAULT_SETTINGS.agents,
+          acp: { providerId: agyProvider, model: 'gemini-4-neon', effort: 'high', agentDeviceId: null },
+        },
+      });
+      h.canSwitchTaskAccount.mockResolvedValue(false);
+      h.canUseModelGroupOverloadFallback.mockResolvedValue(false);
+      h.prepareUnhealthy.mockResolvedValue(false);
+
+      const sessionsMod = await import('../../localDb/sessionDispatchSnapshot.js');
+      const sentMessages: unknown[] = [];
+      const createdOpts: Array<{ id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }> = [];
+      const makeAttemptAcpSession = (id: string) => {
+        const s = Object.assign(makeManualSession(id), {
+          agentKind: 'acp' as const,
+          resumedFromNativeSession: false,
+          hasStartedClosing: () => false,
+        });
+        const origSend = s.send;
+        s.send = vi.fn(async (msg: unknown, opts?: Parameters<typeof origSend>[1]) => {
+          sentMessages.push(msg);
+          return origSend(msg as never, opts ?? {});
+        }) as typeof s.send;
+        return s;
+      };
+
+      const sid = 'sess-hook-agy-catalog-exhausted';
+      const firstSession = makeAttemptAcpSession(sid);
+      const secondSession = makeAttemptAcpSession(sid);
+      const thirdSession = makeAttemptAcpSession(sid);
+      let liveSession: ReturnType<typeof makeAttemptAcpSession> | undefined;
+      let createCount = 0;
+      const seq = [firstSession, secondSession, thirdSession];
+      fakeMaker.getSession.mockImplementation(() => liveSession);
+      fakeMaker.createSession.mockImplementation(async (opts: { id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }) => {
+        createdOpts.push({ ...opts });
+        const next = seq[createCount] ?? thirdSession;
+        createCount += 1;
+        liveSession = next;
+        return next;
+      });
+      fakeMaker.closeSession.mockImplementation(async () => {
+        const terminal = liveSession === thirdSession;
+        liveSession = undefined;
+        if (terminal && failure) throw failure;
+      });
+      vi.mocked(sessionsMod.getSessionRowSnapshot).mockResolvedValue({
+        status: 'active',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        effort: 'high',
+        providerId: agyProvider,
+        sdkSessionId: null,
+      } as never);
+
+      const runner = createMakerHookSessionRunner({ log });
+      const run = runner.run(baseReq({
+        sessionId: sid,
+        isNew: true,
+        prompt: 'first beat catalog test',
+        source: { im: 'slack', userText: 'first beat catalog test' } as never,
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(createdOpts).toHaveLength(1);
+
+      h.eventCbs.get(sid)!({ type: 'error', data: staleCatalogError });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(createdOpts).toHaveLength(2);
+      expect(fakeMaker.closeSession).toHaveBeenCalledTimes(1);
+      expect(String((sentMessages[1] as { content?: unknown })?.content)).toContain('first beat catalog test');
+
+      secondSession.resumedFromNativeSession = true;
+      h.eventCbs.get(sid)!({ type: 'error', data: staleCatalogError });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(createdOpts).toHaveLength(3);
+      expect(fakeMaker.closeSession).toHaveBeenCalledTimes(2);
+      expect(String((sentMessages[2] as { content?: unknown })?.content)).toContain('first beat catalog test');
+
+      thirdSession.resumedFromNativeSession = true;
+      h.eventCbs.get(sid)!({ type: 'error', data: staleCatalogError });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      const outcome = await run;
+      expect(outcome.status).toBe('error');
+      expect(fakeMaker.closeSession).toHaveBeenCalledTimes(3);
+      expect(fakeMaker.closeSession).toHaveBeenLastCalledWith(sid, 'runtime-refresh');
+      expect(liveSession).toBeUndefined();
+      if (code) {
+        expect(log.warn).toHaveBeenCalledWith(expect.stringContaining(`stage=closeSession code=${code}`));
+        expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/private-detail|private-code/);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refreshes persisted sdkSessionId and rebuilds live ACP runtime on same-source Antigravity 404/400 retry while respecting non-Antigravity, runtime overrides, and archived rows', async () => {
     setMainLocale('zh-CN');
     vi.useFakeTimers();
@@ -7801,6 +8026,124 @@ describe('on-demand official project runner', () => {
     expect(projectAccess.prepare).not.toHaveBeenCalled();
   });
 
+  it.each(['pi', 'claude-code', 'codex', 'shared-claude'] as const)(
+    'sends the authorized root rules once in the first query (%s)',
+    async (route) => {
+      const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-rules-')));
+      const originalAgent = h.resolvedConfig.agentKind;
+      try {
+        const repo = path.join(root, 'repo');
+        const scratch = path.join(root, 'scratch');
+        await Promise.all([repo, scratch].map((dir) => fs.mkdir(dir)));
+        const marker = 'ROOT_RULE_28424_FIRST_QUERY_63D5F9';
+        await Promise.all([
+          fs.writeFile(path.join(repo, 'AGENTS.md'), marker),
+          fs.writeFile(path.join(root, 'AGENTS.md'), 'ANCESTOR_RULE_28424_A0C7'),
+          fs.writeFile(path.join(repo, 'CLAUDE.md'), 'OTHER_RULE_28424_F68E'),
+        ]);
+        const agentKind = route === 'shared-claude' ? 'claude-code' : route;
+        Object.assign(h.resolvedConfig, { agentKind });
+        if (route === 'shared-claude') {
+          h.useActualDefaults = true;
+          h.readRemoteRoute.mockResolvedValue({ model: catalogModel('test-model') });
+          h.readImDefaultSettings.mockReturnValue({
+            agentKind, agents: {
+              'claude-code': { providerId: 'owner-provider', model: 'test-model', effort: 'high', agentDeviceId: 'provider-share:owner' },
+            },
+          });
+        }
+        const projectAccess = { ...access(), root: repo, scratch: async () => scratch };
+        querySession(false, scratch);
+        const result = await createMakerHookSessionRunner({ log }).run(baseReq({
+          workingDir: repo, projectAccess, ...(route === 'shared-claude' ? {} : { agentKind }),
+        }));
+
+        expect(result.status).toBe('ok');
+        expect(fakeMaker.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          agentKind, workingDir: scratch, projectDir: repo, extraDirs: [repo], readOnlyTools: true,
+          ...(route === 'shared-claude' ? { agentDeviceId: 'provider-share:owner' } : {}),
+        }));
+        expect(projectAccess.prepare).not.toHaveBeenCalled();
+        const session = await fakeMaker.createSession.mock.results[0].value;
+        expect(session.send).toHaveBeenCalledOnce();
+        const input = JSON.stringify(session.send.mock.calls[0][0]);
+        expect(input.split(marker)).toHaveLength(2);
+        expect(input).not.toMatch(/ANCESTOR_RULE_28424|OTHER_RULE_28424/);
+        expect(JSON.stringify(fakeMaker.createSession.mock.calls)).not.toContain(marker);
+        expect(JSON.stringify(h.createMessage.mock.calls)).not.toContain(marker);
+      } finally {
+        h.resolvedConfig.agentKind = originalAgent;
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    'missing', 'unreadable', 'io error', 'saving', 'oversized', 'hard-linked',
+    ...(process.platform === 'win32' ? [] : ['symlinked', 'redirected root'] as const),
+  ] as const)(
+    'continues the first query when the rules are %s',
+    async (state) => {
+      const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-rules-unavailable-')));
+      const marker = 'UNAVAILABLE_RULE_28424_69CF';
+      const repo = path.join(root, 'repo');
+      const scratch = path.join(root, 'scratch');
+      const rules = path.join(repo, 'AGENTS.md');
+      const open = fs.open.bind(fs);
+      const openRules = vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+        if (file === rules && (state === 'unreadable' || state === 'io error')) {
+          throw Object.assign(new Error(`Could not read ${rules} (${marker})`), {
+            code: state === 'unreadable' ? 'EACCES' : 'EIO',
+          });
+        }
+        if (file === rules && state === 'redirected root') {
+          await fs.rename(repo, path.join(root, 'original-repo'));
+          await fs.symlink(root, repo);
+        }
+        const handle = await open(file, flags, mode);
+        if (file === rules && state === 'saving') {
+          const stat = handle.stat.bind(handle);
+          vi.spyOn(handle, 'stat').mockImplementationOnce(async (...args) => {
+            const initial = await stat(...args);
+            await fs.appendFile(rules, 'Updated while reading');
+            return initial;
+          });
+        }
+        return handle;
+      });
+      try {
+        await Promise.all([repo, scratch].map((dir) => fs.mkdir(dir)));
+        const outside = path.join(root, 'AGENTS.md');
+        await fs.writeFile(outside, marker);
+        if (state === 'hard-linked') await fs.link(outside, rules);
+        else if (state === 'symlinked') await fs.symlink(outside, rules);
+        else if (state !== 'missing') {
+          await fs.writeFile(rules, state === 'oversized' ? marker.repeat(2048) : marker);
+        }
+        const projectAccess = { ...access(), root: repo, scratch: async () => scratch };
+        querySession(false, scratch);
+        const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: repo, projectAccess }));
+
+        expect(result.status).toBe('ok');
+        expect(fakeMaker.createSession).toHaveBeenCalledOnce();
+        expect(projectAccess.prepare).not.toHaveBeenCalled();
+        expect(openRules.mock.calls.filter(([file]) => file === rules)).toHaveLength(1);
+        const session = await fakeMaker.createSession.mock.results[0].value;
+        expect(session.send).toHaveBeenCalledOnce();
+        expect(JSON.stringify(session.send.mock.calls[0][0])).toContain('Read the authorized project');
+        expect(JSON.stringify(session.send.mock.calls[0][0])).not.toContain(marker);
+        if (state === 'unreadable' || state === 'io error') await readProjectQueryRules(repo, log);
+        const warnings = log.warn.mock.calls.map(([message]) => String(message))
+          .filter((message) => message.startsWith('hook project query rules unavailable'));
+        expect(warnings).toEqual(state === 'unreadable' ? ['hook project query rules unavailable stage=read-file code=EACCES']
+          : state === 'io error' ? ['hook project query rules unavailable stage=read-file code=EIO'] : []);
+      } finally {
+        openRules.mockRestore();
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each([false, true])('starts a group with explicit project full access in an isolated checkout (shared provider %s)', async shared => {
     h.useActualDefaults = true;
     h.getWorkspacePref.mockReturnValue(fullAccess);
@@ -8008,6 +8351,45 @@ describe('on-demand official project runner', () => {
     return row;
   }
 
+  it.each([
+    { state: 'new draft', sdkSessionId: null, startedAt: null, endedAt: null, loadsRules: true },
+    { state: 'prewarmed draft', sdkSessionId: 'prewarmed-sdk', startedAt: null, endedAt: null, loadsRules: true },
+    { state: 'previously started turn', sdkSessionId: null, startedAt: 123, endedAt: null, loadsRules: false },
+    { state: 'previously completed turn', sdkSessionId: null, startedAt: null, endedAt: 123, loadsRules: false },
+  ])('uses dispatch history to decide whether to load rules ($state)', async ({ sdkSessionId, startedAt, endedAt, loadsRules }) => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-draft-rules-')));
+    try {
+      const repo = path.join(root, 'repo');
+      const scratch = path.join(root, '2026-01-01', 'sess-new');
+      await Promise.all([repo, scratch].map((dir) => fs.mkdir(dir, { recursive: true })));
+      const marker = 'DRAFT_ROOT_RULE_28424_3D2C';
+      await fs.writeFile(path.join(repo, 'AGENTS.md'), marker);
+      const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
+      vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
+        status: 'active', workingDir: scratch, workspaceKind: 'project', projectDir: repo,
+        title: null, userSendAt: 1, providerId: null, sdkSessionId, clearedAt: null,
+        activeTurnStartedAt: startedAt, lastTurnEndedAt: endedAt,
+      });
+      fakeMaker.getSessionMeta.mockResolvedValueOnce({
+        ...await fakeMaker.getSessionMeta(), workDir: scratch, sdkSessionId: sdkSessionId ?? undefined,
+      });
+      const projectAccess = { ...access(), root: repo, scratch: vi.fn(async () => scratch) };
+      querySession(false, scratch);
+      const result = await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false, workingDir: repo, projectAccess }));
+
+      expect(result.status).toBe('ok');
+      expect(projectAccess.scratch).not.toHaveBeenCalled();
+      expect(projectAccess.prepare).not.toHaveBeenCalled();
+      expect(fakeMaker.createSession).toHaveBeenCalledOnce();
+      const session = await fakeMaker.createSession.mock.results[0].value;
+      expect(session.send).toHaveBeenCalledOnce();
+      const input = JSON.stringify(session.send.mock.calls[0][0]);
+      expect(input.split(marker)).toHaveLength(loadsRules ? 2 : 1);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('keeps a more restrictive task read only despite full project access', async () => {
     h.getWorkspacePref.mockReturnValue(fullAccess);
     const projectAccess = access();
@@ -8118,5 +8500,49 @@ describe('on-demand official project runner', () => {
       .rejects.toThrow('not enough space');
     expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
     expect(projectAccess.activated).not.toHaveBeenCalled();
+  });
+
+  it('reuses a Telegram download when a read-only project task continues in a checkout', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-download-reuse-')));
+    const projectAccess = access();
+    const previous = dbAccount.current;
+    const run = vi.fn(async () => ({ changes: 1 }));
+    const set = vi.fn(() => ({ where: () => ({ run }) }));
+    dbAccount.current = { client: { drizzle: { update: () => ({ set }) } } };
+    try {
+      querySession(true);
+      await persistedQuery();
+      fakeMaker.createSession.mockImplementationOnce(async () => ({
+        ...makeFakeSession('sess-new'), workDir: 'D:/repo/.cindy-worktrees/feature',
+      }));
+      const ref = { size: 2_000_000_000, id: 'example' };
+      let downloads = 0;
+      const read = vi.fn(async (_requestId: string, _item: typeof ref, target: string) => {
+        downloads += 1;
+        if (downloads > 1) throw new Error('TELEGRAM_DISK_FULL');
+        await fs.writeFile(target, 'sample');
+      });
+      const outcome = await createSessionRunner({ log, attachmentRoot: () => root }).run(baseReq({
+        workingDir: projectAccess.root,
+        projectAccess,
+        source: { im: 'telegram', userText: 'change the file' },
+        telegramDownload: { requestId: 'dispatch', read },
+        attachmentPreparationKey: {},
+        attachments: [{ name: 'clip.mp4', mimeType: 'video/mp4', dataBase64: '', telegramDownload: ref }],
+      }));
+      expect(outcome.status).toBe('ok');
+      expect(outcome.finalText).not.toContain('Incoming attachment processing incomplete');
+      expect(read).toHaveBeenCalledOnce();
+      const first = await fakeMaker.createSession.mock.results[0]!.value;
+      const second = await fakeMaker.createSession.mock.results[1]!.value;
+      const fileOf = (session: typeof first) => (session.send.mock.calls[0]![0] as {
+        content: Array<{ type: string; path?: string }>;
+      }).content.find(block => block.type === 'file')?.path;
+      expect(fileOf(second)).toBe(fileOf(first));
+      expect(await fs.readFile(fileOf(second)!, 'utf8')).toBe('sample');
+    } finally {
+      dbAccount.current = previous;
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

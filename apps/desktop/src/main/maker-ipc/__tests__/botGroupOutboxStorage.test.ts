@@ -191,13 +191,51 @@ function plainText(clientId: string, groupId = 'room') {
   return row;
 }
 
-it('keeps a rejected text but releases its group queue in FIFO order across restart', async () => {
+it.each(['INVALID_PARAMS', 'INVALID_ATTACHMENT', 'ATTACHMENT_TOO_LARGE', 'PERMISSION_DENIED', 'SERVICE_ERROR', 'SLOWMODE_LIMITED'] as const)(
+  'only releases a prepared attachment head after a definitive content rejection across restart (%s)', async errorCode => {
+    const sender = windowSender().sender; const storage = make();
+    const head = plainText('attachment-head'); const next = plainText('next');
+    const file = { id: 'f', name: 'a.png', url: 'cindy-media://a.png' };
+    head.files = [file];
+    await enqueue(storage, sender, head); await enqueue(storage, sender, next);
+    const execution = await claim(storage, sender, head);
+    await command(storage, sender, { action: 'prepared', execution, prepared: [file], attachments: [] });
+    await storage.send(sender, { ...head.input, attachments: [{ ...file, originalName: file.name }] } as unknown as BotGroupSendInput, execution,
+      async () => ({ ok: false, errorCode, message: 'refused' }));
+    const reopened = make();
+    const send = reopened.send(sender, next.input as unknown as BotGroupSendInput, await claim(reopened, sender, next), success);
+    if (['INVALID_PARAMS', 'INVALID_ATTACHMENT', 'ATTACHMENT_TOO_LARGE'].includes(errorCode)) {
+      await expect(send).resolves.toMatchObject({ ok: true });
+      expect((await command(reopened, sender, { action: 'snapshot' })).entries[0])
+        .toMatchObject({ status: 'failed', prepared: [file], retryable: false });
+    } else {
+      await expect(send).rejects.toThrow('WAITING_FOR_HEAD');
+    }
+  },
+);
+
+it.each([
+  ['group', 'INVALID_PARAMS'],
+  ['group', 'MENTION_UNAVAILABLE'],
+  ['group', 'ALL_BOTS_MENTION_DISABLED'],
+  ['group', 'ALL_HUMANS_MENTION_FORBIDDEN'],
+  ['group', 'QUOTE_UNAVAILABLE'],
+  ['group', 'TOPIC_POST_FORBIDDEN'],
+  ['group', 'TOPIC_LOCKED'],
+  ['group', 'TOPIC_LOCK_FORBIDDEN'],
+  ['group', 'TOPIC_RENAME_FORBIDDEN'],
+  ['group', 'TOPIC_TITLE_REQUIRED'],
+  ['direct', 'INVALID_PARAMS'],
+] as const)('keeps a %s text rejected with %s but releases its queue in FIFO order across restart', async (kind, errorCode) => {
   const rejected = plainText('rejected-text'); const first = plainText('first-text'); const second = plainText('second-text');
   const control = plainText('control-text', 'other');
   let storage = make(); const sender = windowSender().sender;
-  for (const row of [rejected, first, second, control]) await enqueue(storage, sender, row);
+  for (const row of [rejected, first, second, control]) {
+    if (kind === 'direct') row.input.conversationKind = kind;
+    await enqueue(storage, sender, row);
+  }
   const deliver = vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>(async input =>
-    input.clientId === rejected.input.clientId ? { ok: false, errorCode: 'INVALID_PARAMS', message: 'refused' }
+    input.clientId === rejected.input.clientId ? { ok: false, errorCode, message: 'refused' }
       : { ok: true, messageId: input.clientId });
   const send = async (row: BotGroupOutboxStoredEntry) =>
     storage.send(sender, row.input as unknown as BotGroupSendInput, await claim(storage, sender, row), deliver);
@@ -214,6 +252,35 @@ it('keeps a rejected text but releases its group queue in FIFO order across rest
   expect(saved[0]).toMatchObject({ input: rejected.input, retryable: false });
 });
 
+it.each([
+  ['attachment', { files: [{ id: 'f', name: 'a.png', url: 'cindy-media://a.png' }] }],
+  ['direct conversation', { input: { conversationKind: 'direct' as const } }],
+] as const)('keeps a MENTION_UNAVAILABLE %s ahead of later texts on recovery', async (_reason, overrides) => {
+  const sender = windowSender().sender;
+  const head = plainText('head-mention'); const next = plainText('next-mention');
+  if ('files' in overrides) head.files = overrides.files;
+  if ('input' in overrides) {
+    head.input.conversationKind = overrides.input.conversationKind;
+    next.input.conversationKind = overrides.input.conversationKind;
+  }
+  const storage = make();
+  await enqueue(storage, sender, head);
+  await enqueue(storage, sender, next);
+  const headClaim = await claim(storage, sender, head);
+  if ('files' in overrides) {
+    await command(storage, sender, { action: 'prepared', execution: headClaim, prepared: overrides.files, attachments: [] });
+  }
+  const sendInput = 'files' in overrides
+    ? { ...head.input, attachments: [{ ...overrides.files[0], originalName: overrides.files[0].name }] }
+    : head.input;
+  await storage.send(sender, sendInput as unknown as BotGroupSendInput, headClaim,
+    async () => ({ ok: false, errorCode: 'MENTION_UNAVAILABLE', message: 'refused' }));
+  const reopened = make();
+  const execution = await claim(reopened, sender, next);
+  await expect(reopened.send(sender, next.input as unknown as BotGroupSendInput, execution, success)).rejects.toThrow('WAITING_FOR_HEAD');
+  expect(success).not.toHaveBeenCalled();
+});
+
 it.each(['PERMISSION_DENIED', 'NOT_FOUND', 'AUTH_REQUIRED', 'SERVICE_ERROR', 'SLOWMODE_LIMITED'] as const)(
   'does not bypass a group head on %s after restart', async errorCode => {
     const sender = windowSender().sender; const storage = make();
@@ -227,6 +294,29 @@ it.each(['PERMISSION_DENIED', 'NOT_FOUND', 'AUTH_REQUIRED', 'SERVICE_ERROR', 'SL
     expect(success).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  ['attachment', { files: [{ url: 'cindy-media://image.png' }] }],
+  ['prepared attachment rejection', { files: [{ url: 'cindy-media://image.png' }],
+    prepared: [{ id: 'f', name: 'image.png', url: 'cindy-media://image.png' }], errorKey: 'bots.groupChat.composer.attachmentsFailed' }],
+  ['cooldown', { retryAt: 1 }],
+  ['retryable failure', { retryable: true }],
+  ['permission error', { errorKey: 'bots.groupChat.errors.permissionDenied' }],
+] as const)('keeps a direct %s ahead of later texts on recovery', async (_reason, overrides) => {
+  const sender = windowSender().sender;
+  const head = plainText('head'); const next = plainText('next');
+  head.input.conversationKind = next.input.conversationKind = 'direct';
+  const storage = make();
+  await enqueue(storage, sender, head);
+  await enqueue(storage, sender, next);
+  const saved = JSON.parse(readFileSync(file(head), 'utf8'));
+  writeFileSync(file(head), JSON.stringify({ ...saved, status: 'failed', retryable: false,
+    errorKey: 'bots.groupChat.composer.sendFailed', ...overrides }));
+  const reopened = make();
+  const execution = await claim(reopened, sender, next);
+  await expect(reopened.send(sender, next.input as unknown as BotGroupSendInput, execution, success)).rejects.toThrow('WAITING_FOR_HEAD');
+  expect(success).not.toHaveBeenCalled();
+});
 
 it('snapshot does not claim, competing windows cannot steal, same-owner repair preserves an active claim', async () => {
   const storage = make(); const a = windowSender().sender; const b = windowSender().sender; const row = draft('a');

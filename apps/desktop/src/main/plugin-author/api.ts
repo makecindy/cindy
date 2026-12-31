@@ -10,6 +10,8 @@ import {
   departmentMembersSchema,
   personalPluginDetailSchema,
   publishContextSchema,
+  visibilityAudienceSchema,
+  type AuthorVisibilityAudience,
   personalPluginChangesSchema,
   personalPluginListSchema,
   personalPluginReviewReadsSchema,
@@ -51,6 +53,7 @@ export const PLUGIN_AUTHOR_ERROR_CODES = [
   'PLUGIN_REPOSITORY_MANAGED',
   'PLUGIN_GHOST_ID_CONFLICT',
   'PLUGIN_AUDIENCE_VALIDATION_UNAVAILABLE',
+  'VISIBILITY_CHANGED',
   'PLUGIN_MEMBER_LOOKUP_UNAVAILABLE',
 ] as const;
 
@@ -165,9 +168,30 @@ export class PluginAuthorApi {
       '/api/personal/plugins/review-reads', { method: 'PUT', body: { reads }, expectedErrors: [{ status: 404 }, { status: 405 }] });
   }
 
-  async publishContext(ghostId: string, signal?: AbortSignal): Promise<PersonalPublishContext> {
-    return this.request('plugin', `/api/personal/plugins/publish-context?${new URLSearchParams({ ghostId })}`,
+  async visibilitySummary(ghostId: string, signal?: AbortSignal) {
+    const route = '/api/personal/plugins/publish-context';
+    const count = z.number().int().nonnegative();
+    const current = z.object({ type: z.enum(['all', 'matchAny']), emails: count, members: count, departments: count, roles: count });
+    return this.request('plugin', route + '?' + new URLSearchParams({ ghostId, purpose: 'visibility-summary' }),
+      z.union([z.object({ exists: z.literal(false), current: z.null() }), z.object({ exists: z.literal(true), current })]),
+      route, { signal });
+  }
+
+  async publishContext(ghostId: string, signal?: AbortSignal, purpose?: 'visibility'): Promise<PersonalPublishContext> {
+    return this.request('plugin', `/api/personal/plugins/publish-context?${new URLSearchParams({ ghostId, ...(purpose ? { purpose } : {}) })}`,
       publishContextSchema, '/api/personal/plugins/publish-context', { signal });
+  }
+
+  async updateVisibility(
+    pluginId: string,
+    authority: 'author' | 'admin',
+    body: { visibilityAudience: AuthorVisibilityAudience; expectedVisibilityRevision: string },
+    signal?: AbortSignal,
+  ): Promise<AuthorVisibilityAudience> {
+    const route = authority === 'admin' ? '/api/org/plugins/' + encodeURIComponent(pluginId) : pluginPath(pluginId);
+    const response = await this.request('plugin', route, z.object({ plugin: z.object({ visibilityAudience: visibilityAudienceSchema }) }),
+      '/api/plugins/visibility', { method: 'PATCH', body, signal });
+    return response.plugin.visibilityAudience;
   }
 
   async detail(pluginId: string, signal?: AbortSignal): Promise<PersonalPluginDetail> {

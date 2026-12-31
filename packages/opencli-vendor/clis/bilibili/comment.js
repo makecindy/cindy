@@ -5,7 +5,7 @@
  */
 import { cli, Strategy } from '@jackwener/opencli/registry';
 import { ArgumentError, CommandExecutionError, EmptyResultError } from '@jackwener/opencli/errors';
-import { apiGet, apiPost, requireOkPayload, resolveBvid, resolveUid } from './utils.js';
+import { apiGet, apiPost, requireOkPayload, resolveBvid, resolveUser } from './utils.js';
 
 function readPositiveInteger(value, label) {
     const n = Number(value);
@@ -28,7 +28,7 @@ cli({
         { name: 'parent', type: 'int', help: 'top-level/root rpid to reply under (omit for a top-level comment)' },
         { name: 'execute', type: 'boolean', help: 'Actually post the comment. Without it the command refuses to write.' },
     ],
-    columns: ['rpid', 'bvid', 'oid', 'message', 'url'],
+    columns: ['rpid', 'bvid', 'oid', 'message', 'mentions', 'url'],
     func: async (page, kwargs) => {
         if (!page) {
             throw new CommandExecutionError('Browser session required for bilibili comment');
@@ -58,16 +58,19 @@ cli({
         // at_name_to_mid; a plain-text "@name" is otherwise inert and notifies nobody.
         /** @type {Record<string, number>} */
         const atNameToMid = {};
+        const mentions = [];
         for (const match of message.matchAll(/@([^\s@]+)/g)) {
             const name = match[1];
             if (name in atNameToMid)
                 continue;
             try {
-                const mid = Number(await resolveUid(page, name));
+                const resolved = await resolveUser(page, name);
+                const mid = Number(resolved.mid);
                 if (!Number.isInteger(mid) || mid <= 0) {
                     throw new CommandExecutionError(`Bilibili user search returned malformed mid for @${name}`);
                 }
                 atNameToMid[name] = mid;
+                mentions.push(resolved.name ? `${resolved.name} (${resolved.mid})` : resolved.mid);
             }
             catch (error) {
                 if (!(error instanceof EmptyResultError)) {
@@ -101,6 +104,7 @@ cli({
             bvid,
             oid: String(oid),
             message,
+            mentions: mentions.join(', '),
             url: `https://www.bilibili.com/video/${bvid}#reply${rpid}`,
         }];
     },

@@ -1,3 +1,4 @@
+import { isFeishuPrivateTopic } from './imBotBindingRoute.js';
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 
 import { readImRuntimePorts } from './runtimePorts.js';
@@ -154,7 +155,7 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
     | { channel: 'imessage'; input: ImMessageSource; reply: NonNullable<ImMessageSource['imessageDirectReply']> }
     | null = null;
   if ((source === 'other-task' || source === 'scheduled-followup') && request?.sessionId === session.id) {
-    const input = await readChannelReplyInput(request.sessionId, request.clientId);
+    const input = await readChannelReplyInput(request.sessionId, request.clientId, { legacyVoiceProvenance: source === 'other-task' });
     if (!isImAccountGenerationCurrent(generation)) return;
     if (source === 'other-task' && input?.im === 'wecom' && input.wecomDirectReply) {
       directInput = { channel: 'wecom', input, reply: input.wecomDirectReply };
@@ -215,7 +216,7 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
           if (directInput && request) {
             let current: ImMessageSource | null;
             try {
-              current = await readChannelReplyInput(session.id, request.clientId);
+              current = await readChannelReplyInput(session.id, request.clientId, { legacyVoiceProvenance: true });
             } catch (error) {
               if (error instanceof ChannelReplyUnavailableError || !isImAccountGenerationCurrent(generation)) return false;
               throw error;
@@ -287,7 +288,7 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
   const connectedBotId = orchestrator.adapter.getBotContextId?.() ?? status.appId;
   if (!connectedBotId || connectedBotId !== botId) return;
   const userId = binding?.userId ?? (row.source === 'feishu' ? row.feishuOpenId : row.imUserId);
-  if (row.source === 'feishu' && userId?.startsWith('feishu-topic:') &&
+  if (row.source === 'feishu' && isFeishuPrivateTopic(userId) &&
       (!row.imUserId || row.imUserId !== orchestrator.adapter.replyFileTransport?.().getOwnerOpenId())) return;
   if (userId) orchestrator.turnRunner.attachSessionOutput(session, userId, {
     attached: binding !== null,
@@ -315,7 +316,7 @@ function withPersonalChannelProject(channel: PersonalChannel, ns: ImSessionNames
     const own = ownDir ? await ownDir(botContextId, userId) : undefined;
     if (typeof own === 'string') return own;
     const projectDir = await personalChannelProjectDir(channel);
-    return typeof projectDir === 'string' ? projectDir : own;
+    return projectDir !== undefined ? projectDir : own;
   };
   wrapped.laneProjectDefaultsFor = (botContextId, userId, workingDir) =>
     ownDefaults?.(botContextId, userId, workingDir) ?? personalChannelProjectDefaults(channel, workingDir);
@@ -461,9 +462,9 @@ export function createImOrchestrator(
     } else if (row.source === 'feishu') {
       routed = row.feishuBotAppId === (adapter.getBotContextId?.() ?? status.appId) &&
         row.feishuOpenId === payload.lane &&
-        (!payload.lane.startsWith('feishu-topic:') || (!!row.imUserId && row.imUserId === adapter.replyFileTransport?.().getOwnerOpenId()));
+        (!isFeishuPrivateTopic(payload.lane) || (!!row.imUserId && row.imUserId === adapter.replyFileTransport?.().getOwnerOpenId()));
     }
-    if (!routed && payload.lane.startsWith('feishu-topic:') && adapter.resolveReplyInput) {
+    if (!routed && isFeishuPrivateTopic(payload.lane) && adapter.resolveReplyInput) {
       const ownerId = adapter.replyFileTransport?.().getOwnerOpenId();
       const botContextId = adapter.replyFileTransport?.().getBotAppId();
       if (ownerId && botContextId) {

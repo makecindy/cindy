@@ -1,0 +1,312 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import fs, { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
+import { recordedCutoverScope, retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
+import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
+import { admitHostProfile } from './handover-admission.js';
+import { captureCutoverStartup, openProductionCutover } from './production-cutover.js';
+import type { WindowsCutoverPorts } from './windows-production-cutover.js';
+
+type Meanwhile = (moment: 'before the databases are locked' | 'after the databases are locked') => void;
+type Computer = { profile: string; openCindy(meanwhile?: Meanwhile): Promise<void>; restart(): void };
+type Cutover = NonNullable<Awaited<ReturnType<typeof openProductionCutover>>>;
+
+const RESTART = { code: 'WRITER_RESTART_REQUIRED' };
+const REFUSED = { code: 'HANDOVER_UNVERIFIED' };
+const USER_FOLDERS = [
+  'owners/a/dialogues/2026-12-01/site',
+  'owners/a/bots/b/workspace/drafts',
+  'owners/a/chat-workspaces/room',
+  'owners/a/im-working-dir/chat',
+  'owners/a/task-copies/projects/p',
+  'owners/a/task-copies/project-p',
+];
+const CINDY_FILES = [
+  'cindy-owner.db',
+  'settings.json',
+  'diagnostics/run-markers/run-4242.json',
+  'owners/a/settings.json',
+  'owners/a/bots/b/bot.json',
+  'owners/a/bots/b/skills/s/SKILL.md',
+  'owners/a/bots/b/workspace/.cindy/automations/schedules.json',
+  'owners/a/bots/b/workspace/.agents/skills/s/SKILL.md',
+  'owners/a/bots/b/workspace/.claude/settings.json',
+  'cindy-versions/versions/v/version.json',
+  'owners/a/dialogues/worktree-markers/m.json',
+  'owners/a/ghost-install-state/state.json',
+  'owners/a/task-copies/receipts/r.json',
+];
+
+async function openOldDesktop(profile: string) {
+  const electron = 'data:text/javascript,export const app = {}, crashReporter = {};';
+  const hook = registerHooks({ resolve(specifier, context, next) {
+    return specifier === 'electron' ? { url: electron, format: 'module', shortCircuit: true } : next(specifier, context);
+  } });
+  try {
+    const { RunMarkerStore } = await import('../../../desktop/src/main/startup-diagnostics.js');
+    const run = new RunMarkerStore({ dir: join(profile, 'diagnostics', 'run-markers'), pid: 4343, version: '0.1.100' });
+    run.begin();
+    return () => run.markExited(0);
+  } finally { hook.deregister(); }
+}
+
+function writeAt(file: string, text: string) {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text);
+}
+
+function newProfile(t: TestContext) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'cutover-files-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const profile = join(root, 'profile');
+  const drizzle = join(root, 'drizzle');
+  writeAt(join(drizzle, '0000_fixture.sql'), 'SELECT 1');
+  for (const folder of USER_FOLDERS) writeAt(join(profile, folder, 'notes.md'), 'draft');
+  for (const file of CINDY_FILES.slice(1)) writeAt(join(profile, file), '{}');
+  const account = join(profile, 'cindy-owner.db');
+  const db = new DatabaseSync(account);
+  try {
+    db.exec("CREATE TABLE migration_meta(key,value); INSERT INTO migration_meta VALUES('schema_version','0'); CREATE TABLE messages(text)");
+  } finally { db.close(); }
+  prepareMigrationRuntimeManifest(account, drizzle, 0);
+  return { profile, drizzle };
+}
+
+function whenRead(t: TestContext, file: string, then: () => void) {
+  const lstat = fs.lstatSync;
+  const mock = t.mock.method(fs, 'lstatSync', ((...args: Parameters<typeof lstat>) => {
+    const stat = lstat(...args);
+    if (args[0] === file) then();
+    return stat;
+  }) as typeof lstat);
+  syncBuiltinESMExports();
+  return () => { mock.mock.restore(); syncBuiltinESMExports(); };
+}
+
+async function startAndQuit(profile: string, drizzle: string, live: Cutover, meanwhile: Meanwhile = () => {}) {
+  let checks = 0;
+  try {
+    const occupancy = await admitHostProfile(profile, drizzle, { ...live.cutover, async verifyRetirement(...args) {
+      if (++checks === 2) meanwhile('after the databases are locked');
+      const evidence = await live.cutover.verifyRetirement(...args);
+      if (checks === 1) meanwhile('before the databases are locked');
+      return evidence;
+    } });
+    try {
+      await live.checkpoint();
+      await live.finishClean(() => occupancy.release());
+    } finally { occupancy.release(); }
+  } finally { await live.release(); }
+}
+
+async function mac(t: TestContext): Promise<Computer> {
+  const { profile, drizzle } = newProfile(t);
+  await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
+  let boot: string | undefined;
+  return {
+    profile,
+    restart() { boot = 'darwin:' + randomUUID(); },
+    async openCindy(meanwhile) {
+      const startup = await captureCutoverStartup(profile, true);
+      assert.ok(startup && !('linux' in startup));
+      await startAndQuit(profile, drizzle, (await openProductionCutover(profile, {
+        ...startup, boot: { ...startup.boot, boot: boot ?? startup.boot.boot }, quietSinceBoot: true,
+      }, async () => {
+        const lock = new AbortController();
+        return { signal: lock.signal, assertCurrent: () => lock.signal.throwIfAborted(), async release() { lock.abort(); } };
+      }, async () => new Map()))!, meanwhile);
+    },
+  };
+}
+
+async function windows(t: TestContext): Promise<Computer> {
+  const { profile, drizzle } = newProfile(t);
+  const file = join(profile, 'handover-reboot.sqlite');
+  const boot = { boot: 'win32:' + randomUUID(), machine: 'a'.repeat(64) };
+  const store = new DatabaseSync(file);
+  try {
+    store.exec('CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
+    const stat = lstatSync(file, { bigint: true });
+    store.prepare('INSERT INTO transport_close VALUES (?,?,?,?,?,?)').run(randomBytes(24).toString('hex'), boot.boot,
+      recordedCutoverScope(profile), [stat.ino, stat.birthtimeNs].join('/'), 'local-v1', 1);
+  } finally { store.close(); }
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  let started = Date.now() - 60_000;
+  const ports: WindowsCutoverPorts = {
+    async boot() { return { ...boot }; },
+    async acquire() {
+      const lock = new AbortController();
+      return { singletonPid: 77, signal: lock.signal, assertCurrent: () => lock.signal.throwIfAborted(), async release() { lock.abort(); } };
+    },
+    async inspect() { return { bootType: 0, started, singleton: '234567', writers: [] }; },
+  };
+  return {
+    profile,
+    restart() {
+      t.mock.timers.setTime(Date.now() + 600_000);
+      boot.boot = 'win32:' + randomUUID();
+      started = Date.now() - 1000;
+    },
+    async openCindy(meanwhile) {
+      const startup = await captureCutoverStartup(profile, true, { enabled: true, ports });
+      await startAndQuit(profile, drizzle, (await openProductionCutover(profile, startup))!, meanwhile);
+    },
+  };
+}
+
+async function takenOver(computer: Computer) {
+  await assert.rejects(computer.openCindy(), RESTART);
+  computer.restart();
+  await computer.openCindy();
+  return computer;
+}
+
+for (const [name, start, skip] of [
+  ['Mac', mac, process.platform !== 'darwin'],
+  ['Windows', windows, process.platform === 'linux'],
+] as const) {
+  test(`${name}: after takeover, the user's own files may change between two starts`, { skip }, async t => {
+    const computer = await takenOver(await start(t));
+    for (const folder of USER_FOLDERS) {
+      writeFileSync(join(computer.profile, folder, 'notes.md'), 'edited while Cindy was closed');
+      symlinkSync(join(computer.profile, 'gone'), join(computer.profile, folder, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+      if (process.platform !== 'win32') execFileSync('mkfifo', [join(computer.profile, folder, 'pipe')]);
+    }
+    writeFileSync(join(computer.profile, 'owners/a/bots/b/workspace/AGENTS.md'), 'edited by the user');
+    for (const folder of ['owners', 'owners/a/bots/b', 'owners/a/bots/b/workspace', 'cindy-versions/versions', 'cindy-versions/versions/v'])
+      writeFileSync(join(computer.profile, folder, '.DS_Store'), 'Finder');
+    await computer.openCindy();
+    computer.restart();
+    writeAt(join(computer.profile, 'owners/a/dialogues/2026-12-02/site/notes.md'), 'written before the first start of the day');
+    await computer.openCindy();
+  });
+
+  test(`${name}: after takeover, a write to anything Cindy keeps still asks for a restart`, { skip }, async t => {
+    const computer = await takenOver(await start(t));
+    for (const file of CINDY_FILES) {
+      if (file.endsWith('.db')) {
+        const db = new DatabaseSync(join(computer.profile, file));
+        try { db.exec("INSERT INTO messages VALUES('from an old desktop')"); } finally { db.close(); }
+      } else writeFileSync(join(computer.profile, file), '{"changed":true}');
+      await assert.rejects(computer.openCindy(), RESTART, file);
+      computer.restart();
+      await computer.openCindy();
+    }
+  });
+
+  test(`${name}: after takeover, opening an old desktop is noticed even if it only touched the user's files`, { skip }, async t => {
+    const computer = await takenOver(await start(t));
+    const quit = await openOldDesktop(computer.profile);
+    writeFileSync(join(computer.profile, USER_FOLDERS[0]!, 'notes.md'), 'written by an old desktop');
+    quit();
+    await assert.rejects(computer.openCindy(), RESTART);
+    computer.restart();
+    await computer.openCindy();
+  });
+
+  test(`${name}: after takeover, a write during the start itself is noticed`, { skip }, async t => {
+    const computer = await takenOver(await start(t));
+    for (const name of ['settings.json', 'owners/a/settings.json']) {
+      const file = join(computer.profile, name);
+      for (const moment of ['right after it was read', 'before the databases are locked', 'after the databases are locked']) {
+        let written = false;
+        const write = () => {
+          assert.equal(written, false);
+          written = true;
+          writeFileSync(file, JSON.stringify({ moment }));
+        };
+        const stop = whenRead(t, file, () => { if (moment === 'right after it was read' && !written) write(); });
+        try { await assert.rejects(computer.openCindy(now => { if (now === moment) write(); }), RESTART, moment); }
+        finally { stop(); }
+        assert.equal(written, true, moment);
+        await assert.rejects(computer.openCindy(), RESTART, moment);
+        computer.restart();
+        await computer.openCindy();
+      }
+    }
+  });
+
+  test(`${name}: after takeover, a start reads the profile twice and a quit reads it once`, { skip }, async t => {
+    const computer = await takenOver(await start(t));
+    let reads = 0;
+    const stop = whenRead(t, join(computer.profile, 'owners/a/settings.json'), () => { reads++; });
+    try {
+      for (const restarted of [false, true]) {
+        if (restarted) computer.restart();
+        reads = 0;
+        const readsBefore: number[] = [];
+        await computer.openCindy(() => { readsBefore.push(reads); });
+        assert.deepEqual([...readsBefore, reads], [1, 1, 3]);
+      }
+    } finally { stop(); }
+  });
+
+  test(`${name}: after takeover, an unknown entry elsewhere blocks the start until it is removed`, { skip }, async t => {
+    const computer = await takenOver(await start(t));
+    for (const name of ['my-notes', '.DS_Store']) {
+      const link = join(computer.profile, name);
+      symlinkSync(join(computer.profile, 'owners'), link, process.platform === 'win32' ? 'junction' : 'dir');
+      await assert.rejects(computer.openCindy(), REFUSED, name);
+      computer.restart();
+      await assert.rejects(computer.openCindy(), REFUSED, name);
+      rmSync(link, { recursive: true });
+      computer.restart();
+      await computer.openCindy();
+    }
+  });
+
+  test(`${name}: before takeover, a change to the user's files still asks for another restart`, { skip }, async t => {
+    const computer = await start(t);
+    await assert.rejects(computer.openCindy(), RESTART);
+    computer.restart();
+    writeFileSync(join(computer.profile, USER_FOLDERS[0]!, 'notes.md'), 'edited before the first Host start');
+    await assert.rejects(computer.openCindy(), RESTART);
+    computer.restart();
+    await computer.openCindy();
+  });
+
+  test(`${name}: before takeover, a write during the first check stops the start before anything is handed over`, { skip }, async t => {
+    const computer = await start(t);
+    await assert.rejects(computer.openCindy(), RESTART);
+    computer.restart();
+    const file = join(computer.profile, 'settings.json');
+    let written = false;
+    const stop = whenRead(t, file, () => {
+      if (written) return;
+      written = true;
+      writeFileSync(file, '{"written":"while the profile was checked"}');
+    });
+    try { await assert.rejects(computer.openCindy(), RESTART); } finally { stop(); }
+    assert.equal(written, true);
+    assert.equal(isHostProfileAdopted(computer.profile), false);
+    await assert.rejects(computer.openCindy(), RESTART);
+    computer.restart();
+    await computer.openCindy();
+  });
+
+  test(`${name}: a takeover that was interrupted still checks the user's files`, { skip }, async t => {
+    const computer = await start(t);
+    await assert.rejects(computer.openCindy(), RESTART);
+    computer.restart();
+    const busy = new Database(join(computer.profile, 'cindy-owner.db'));
+    try {
+      busy.exec('BEGIN IMMEDIATE');
+      await assert.rejects(computer.openCindy(), { code: 'WRITER_STILL_RUNNING' });
+    } finally { busy.close(); }
+    assert.equal(isHostProfileAdopted(computer.profile), true);
+    for (const edit of ['edited while the takeover was interrupted', 'edited again after the restart']) {
+      writeFileSync(join(computer.profile, USER_FOLDERS[0]!, 'notes.md'), edit);
+      await assert.rejects(computer.openCindy(), RESTART, edit);
+      computer.restart();
+    }
+    await computer.openCindy();
+  });
+}

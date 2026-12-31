@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import type { WorkerInfo, WorkersSnapshot } from '../hooks/workerProjectionStore';
 import { __resetWorkerAttentionStoreForTest, markWorkerAttention } from '../lib/workerAttentionStore';
 import { resolveTeamMemberLiveStatus, useTeamMemberLiveStatus } from '../teamMemberLiveStatus';
@@ -48,9 +49,13 @@ describe('team member live status', () => {
   beforeEach(() => {
     store.snapshot = { ...store.snapshot, workers: [] };
     store.queued.clear();
+    clearRemoteSessionActivity();
     __resetWorkerAttentionStoreForTest();
   });
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    clearRemoteSessionActivity();
+  });
 
   it.each([
     ['idle', {}, { kind: null, running: false }],
@@ -83,6 +88,32 @@ describe('team member live status', () => {
     expect(resolve({ worker: remote, remotePhase: 'running', queued: true })).toEqual({ status: 'running', running: true, kind: 'running' });
     expect(resolve({ worker: remote, remotePhase: 'needs-interaction' })).toMatchObject({ kind: 'awaiting', running: false });
     expect(resolve({ worker: remote, queued: true, autoContinue: true })).toMatchObject({ kind: null });
+  });
+
+  it('keeps remote awaiting ahead of a stale unread done mark and aligns running with error recovery', () => {
+    const remote = { ...worker, status: 'done' as const,
+      executionDevice: { deviceId: 'studio', remoteSessionId: 'remote', deviceName: null, reachable: true, workingDir: null } };
+    const { result } = renderHook(() => useTeamMemberLiveStatus('lead', 'worker'));
+    act(() => {
+      publish([remote]);
+      markWorkerAttention('worker');
+    });
+    expect(result.current).toEqual({ status: 'done', running: false, kind: 'done' });
+    act(() => applyRemoteSessionActivity('studio', { sessionId: 'remote', phase: 'needs-interaction', attention: true }));
+    expect(result.current).toEqual({ status: 'done', running: false, kind: 'awaiting' });
+    act(() => publish([{ ...remote, status: 'running' }]));
+    expect(result.current).toEqual({ status: 'running', running: true, kind: 'awaiting' });
+    act(() => {
+      publish([{ ...remote, status: 'error' }]);
+      applyRemoteSessionActivity('studio', { sessionId: 'remote', phase: 'running', attention: false });
+    });
+    expect(result.current).toEqual({ status: 'running', running: true, kind: 'running' });
+    act(() => publish([{ ...remote, status: 'error',
+      executionDevice: { ...remote.executionDevice, reachable: false } }]));
+    expect(result.current).toEqual({ status: 'error', running: false, kind: 'error' });
+    act(() => publish([{ ...remote, status: 'idle',
+      executionDevice: { ...remote.executionDevice, reachable: false } }]));
+    expect(result.current).toEqual({ status: 'idle', running: false, kind: 'done' });
   });
 
   it('follows the projection, unread marks and queued input as they change', () => {

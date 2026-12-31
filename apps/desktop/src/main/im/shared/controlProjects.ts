@@ -28,6 +28,10 @@ async function readCatalog(): Promise<ControlProjectCatalog | null> {
   }
 }
 
+export async function isControlProjectRemoved(directory: string): Promise<boolean> {
+  return (await readCatalog())?.isRemoved(directory) ?? false;
+}
+
 function attachableSessionPredicate() {
   return and(
     or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),

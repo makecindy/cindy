@@ -178,7 +178,7 @@ function compose(t: TestContext, existing?: { dir: string; owner: string }) {
       directory: { revocation: () => null, read: async () => { throw new Error('Unexpected directory read'); } },
     },
     authority: { lease: () => lease, leaseProfile: () => dir },
-    quota: { quota: { result: async providerId => ({ providerId }) as never } },
+    quota: { quota: { result: async providerId => ({ providerId }) as never, accounts: async () => [] } },
     relay: {
       online: () => state.online,
       onChanged(listener) { relayListeners.add(listener); return () => { relayListeners.delete(listener); }; },
@@ -188,7 +188,7 @@ function compose(t: TestContext, existing?: { dir: string; owner: string }) {
   const writer = createHostShareWriter({ authority: shareAuthority, admission: () => admissionLease, userDataDir: dir });
   ledger = createHostShareUsageLedger({ writer, epoch: shareKey });
   const host = (() => {
-    const remote = createRemoteAgentHost({
+    const remote = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       ...guestRuntime.guest, isAgentAvailable: () => true,
       startHosted: async () => { throw new Error('unexpected start'); },
       captureOwner: () => shareKey() ?? 'held', isOwnerCurrent: at => at === shareKey(),

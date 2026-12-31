@@ -3,7 +3,7 @@ import { NativePluginUiState } from '../../../desktop/src/main/mcp-apps/nativeSt
 import { parsePluginUiInterests, parsePluginUiUpdates } from '../../../desktop/src/main/mcp-apps/pluginUiInterests.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getApprovedGhostHostUi, ghostInstallApprovalToken, type InstalledGhost } from '../../../desktop/src/shared/ghost.js';
-import type { PluginUiInterest, PluginUiStateChange } from '../../../desktop/src/shared/pluginUi.js';
+import type { PluginUiControlState, PluginUiInterest, PluginUiStateChange } from '../../../desktop/src/shared/pluginUi.js';
 
 export interface PluginNativeUiDocument {
   readonly key: object;
@@ -97,6 +97,10 @@ export function createHostPluginNativeUi(ports: HostPluginNativeUiPorts) {
         unavailable();
       }
       return { updates };
+    },
+    snapshot(key: object, interest: PluginUiInterest): PluginUiControlState | undefined {
+      const caller = callers.get(key);
+      return closed || !caller || !documents.has(caller) ? undefined : state.snapshot(caller, interest);
     },
     consumers(instanceId: string): PluginUiInterest[] | undefined {
       return closed ? undefined : state.consumers(instanceId);

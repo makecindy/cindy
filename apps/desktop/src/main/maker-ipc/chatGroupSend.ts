@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { isBotGroupPluginCard, type BotGroupPluginCard } from '../../shared/botGroupChat.js';
 import { botGroupMentionAudience, splitBotGroupRelaySteps } from '@cindy/maker-shared/botGroupMentions';
 import { chatGroupQualifiedMemberName } from '@cindy/maker-shared/botGroupPresentation';
 import { buildBotGroupQuoteCard, canPostNewBotGroupTopic, normalizeBotGroupTopicTitle, readBotGroupThreadShareCard, type BotGroupAttachment, type BotGroupFailure,
@@ -27,6 +28,7 @@ const sendInput = z.object({
   mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()) }),
   division: z.boolean().optional(), attachments: z.array(z.unknown()).optional(),
   quote: z.object({ messageId: id }).strict().optional(),
+  pluginCard: z.custom<BotGroupPluginCard>(isBotGroupPluginCard).optional(),
 });
 function journalIdentity(input: z.infer<typeof sendInput>, controllerDeviceId?: string) {
   return {
@@ -247,8 +249,8 @@ export function createChatGroupSend(ports: {
     i.groupId = recovered?.snapshot.room.id ?? await resolveGroup(i.groupId);
     const direct = i.conversationKind === 'direct';
     if (recovered) await ports.resumeSend(i.groupId, direct);
-    if (direct && i.division) throw new Error('INVALID_INPUT');
-    if (!i.text.trim() && !i.attachments?.length) throw new Error('INVALID_INPUT');
+    if (direct && (i.division || i.pluginCard)) throw new Error('INVALID_INPUT');
+    if (!i.text.trim() && !i.pluginCard && !i.attachments?.length) throw new Error('INVALID_INPUT');
     if (!recovered && (!ports.caps().independentReplies || i.division) && ports.caps().singleSpeaker && planIntents.get(i.groupId)?.sourceId) throw new Error('PLAN_OPEN');
     const intentVersion = ++nextIntentVersion;
     const snapshotRead = recovered ? Promise.resolve(recovered.snapshot) : direct ? ports.directSnapshot(i.groupId) : ports.groupSnapshot(i.groupId);
@@ -308,7 +310,7 @@ export function createChatGroupSend(ports: {
       const normalizedTitle = topicMode ? normalizeBotGroupTopicTitle(i.title) : null;
       const route = recovered?.route ?? `/conversations/${i.groupId}/${commentPlan ? `plans/${commentPlan.id}/messages` : 'messages'}`;
       const body = recovered?.body ?? {
-        operationId: i.clientId, content: [ ...(quote ? [buildBotGroupQuoteCard(quote)] : []), ...(i.text ? [{ type: 'text', text: i.text }] : []),
+        operationId: i.clientId, content: [ ...(quote ? [buildBotGroupQuoteCard(quote)] : []), ...(i.text ? [{ type: 'text', text: i.text }] : []), ...(i.pluginCard ? [i.pluginCard] : []),
           ...uploaded ], ...(normalizedTitle ? { title: normalizedTitle } : {}), mentions, deferExecution: shouldPlan,
           ...namedBroadcastMentions(i.mentions, mentions),
           ...(independentSend ? { independentReplies: true } : {}),

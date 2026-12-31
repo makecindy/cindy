@@ -1,5 +1,6 @@
 import {
   MAX_CONCURRENT_COMMANDS_CAP,
+  MAX_DELEGATION_DEPTH_CAP,
   type AgentResourceSettings,
 } from '../maker-host/agent-resource-settings-store.js';
 import type { OverrideSettingsState } from '../maker-host/override-settings-file.js';
@@ -13,6 +14,7 @@ const AGENT_RESOURCE_SETTING_KEYS = [
   'maxConcurrentCommands',
   'processPriority',
   'capToolchainThreads',
+  'maxDelegationDepth',
 ] as const;
 export type AgentResourceSettingKey = (typeof AGENT_RESOURCE_SETTING_KEYS)[number];
 const AGENT_RESOURCE_PRIORITIES = ['normal', 'low', 'lowest'] as const;
@@ -43,6 +45,16 @@ function validateAgentResourceSettingValue(
     if (value < 0) throwIpcError('INVALID_PARAMS', `${key} must be >= 0`);
     if (value > MAX_CONCURRENT_COMMANDS_CAP) {
       throwIpcError('INVALID_PARAMS', `${key} must be <= ${MAX_CONCURRENT_COMMANDS_CAP}`);
+    }
+    return value;
+  }
+  if (key === 'maxDelegationDepth') {
+    if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value)) {
+      throwIpcError('INVALID_PARAMS', `${key} must be an integer`);
+    }
+    if (value < 0) throwIpcError('INVALID_PARAMS', `${key} must be >= 0`);
+    if (value > MAX_DELEGATION_DEPTH_CAP) {
+      throwIpcError('INVALID_PARAMS', `${key} must be <= ${MAX_DELEGATION_DEPTH_CAP}`);
     }
     return value;
   }

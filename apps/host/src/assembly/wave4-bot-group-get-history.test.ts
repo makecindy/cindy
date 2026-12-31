@@ -7,7 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import WebSocket, { WebSocketServer } from 'ws';
-import type { BotGroupDetail, BotGroupGetResult } from '@cindy/maker-shared/botGroupChat';
+import {
+  BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND,
+  type BotGroupDetail, type BotGroupGetResult,
+} from '@cindy/maker-shared/botGroupChat';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
@@ -19,7 +22,9 @@ import { chatLocalHistory } from '../../../desktop/src/main/maker-ipc/chatLocalH
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostGroupEntry } from '../agent/group-entry.ts';
+import { buildCloudChatIdentity, createCloudChatRoomsCore } from '../agent/wave4/cloudChatRoomsCore.ts';
 import { createBotGroupReadGrant } from '../agent/wave4/botGroupReadGrant.ts';
+import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import { bindHostBotGroupGet, createHostBotGroupReads } from './wave4-bot-group-get.ts';
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -76,6 +81,8 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
     cursor: 120, readSeq: '100', gone: false, selfState: 'joined', log: [] as Array<{ cursor: number; changes: unknown[] }>,
     gate: undefined as undefined | { acceptsRoute(route: string): boolean; arrived(): void; release: Promise<void> },
     readers: false, othersRead: undefined as undefined | Array<{ thread_key: string; read_seq: string }>,
+    noMainRead: false, failMe: false, failSnapshot: false,
+    mainNotificationScope: undefined as 'all' | 'mentions' | null | undefined,
     threadIndex: false, threadReads: [] as Array<{ thread_key: string; read_seq: string; following?: boolean }>,
     failPage: undefined as undefined | ((route: string) => boolean),
     chatMode: undefined as 'standard' | 'topic' | undefined, topicLock: false,
@@ -91,6 +98,10 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
   });
   const main = () => state.messages.filter(row => !row.threadRootId);
   const routes = (route: string): unknown => {
+    if (route === '/me' && state.failMe) {
+      state.failMe = false;
+      throw Object.assign(new Error('SERVER_ERROR'), { status: 500 });
+    }
     if (route === '/me') return { actor: { id: self, kind: 'human', name: 'Chris' }, deviceId: 'device-1',
       capabilities: { conversationListStateVersion: 1, ...(state.readers ? { messageReaders: 1 } : {}), ...(state.threadIndex ? { groupThreadIndex: 1 } : {}),
         ...(state.topicLock ? { groupTopicMode: 1, groupTopicLock: 1 } : {}) } };
@@ -100,9 +111,13 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
       throw Object.assign(new Error('CONVERSATION_NOT_FOUND'), { status: 404 });
     }
     if (route === `/conversations/${room}/snapshot`) {
+      if (state.failSnapshot) throw Object.assign(new Error('SERVER_ERROR'), { status: 500 });
       const window = [...state.messages].sort((left, right) => Number(left.seq) - Number(right.seq)).slice(-100).reverse();
       return { room: roomJson(), members: members(), messages: window, cursor: String(state.cursor),
-        reads: [{ thread_key: 'main', read_seq: state.readSeq, following: true, muted: false }, ...state.threadReads],
+        reads: state.noMainRead ? [...state.threadReads] : [
+          { thread_key: 'main', read_seq: state.readSeq, following: true, muted: false, notification_scope: state.mainNotificationScope },
+          ...state.threadReads,
+        ],
         ...(state.othersRead ? { othersRead: state.othersRead } : {}) };
     }
     const single = /^\/conversations\/([^/?]+)\/messages\/([^/?]+)$/.exec(route);
@@ -142,7 +157,17 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
     let status = 200;
     let body: string;
     try {
-      body = JSON.stringify(routes(route));
+      if (request.method === 'POST' && route === `/conversations/${room}/read`) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { readSeq?: string };
+        if (typeof payload.readSeq === 'string' && /^\d+$/.test(payload.readSeq) && BigInt(payload.readSeq) > BigInt(state.readSeq)) {
+          state.readSeq = payload.readSeq;
+        }
+        body = JSON.stringify({ readSeq: state.readSeq });
+      } else {
+        body = JSON.stringify(routes(route));
+      }
     } catch (error) {
       const failure = error as Error & { status?: number };
       status = failure.status ?? 500;
@@ -276,6 +301,7 @@ async function rig(t: TestContext, options: { store?: boolean; kind?: 'group' | 
   const self = randomUUID();
   const cloud = await chatCloud(t, self, options.kind);
   const changed: string[] = [];
+  const warnings: unknown[][] = [];
   let held = false;
   let hold = 0;
   let skew = 0;
@@ -289,6 +315,7 @@ async function rig(t: TestContext, options: { store?: boolean; kind?: 'group' | 
     const entry = createHostGroupEntry({
       endpoint: () => cloud.endpoint, token: () => 'token', openSocket: async url => new WebSocket(url),
       hasViewer: () => true, now: () => Date.now() + skew, captureAccess: () => () => {}, changed: id => { changed.push(id); },
+      log: { warn: (...args) => { warnings.push(args); } },
       profileHoldGeneration: () => hold, profileHeld: () => held,
       request: (route: string, _signal: AbortSignal, method?: string, body?: unknown) => cloud.request(route, method, body) as never,
     });
@@ -314,7 +341,7 @@ async function rig(t: TestContext, options: { store?: boolean; kind?: 'group' | 
   });
   const savedFile = () => path.join(ownerScopedUserDataPath('chat-history', digest(cloud.endpoint)), `${digest(cloud.room)}.json`);
   return {
-    dir, db, self, cloud, display, savedFile, store, changed,
+    dir, db, self, cloud, display, savedFile, store, changed, warnings,
     get entry() { return entry; },
     get reads() { return reads; },
     restart(between?: () => void) {
@@ -1185,4 +1212,419 @@ test('an edit or a recall reaches the saved thread index: the edited reply is fe
   const restarted = await read();
   assert.deepEqual(room.roots(restarted), [room.recent.root.id]);
   assert.equal(room.thread(restarted, room.recent.root.id)?.lastReply?.text, 'edited 302');
+});
+
+test('a departure arriving after a reconnect forgets the saved thread index even though the live holder retired', async t => {
+  const r = await rig(t);
+  r.cloud.state.messages = Array.from({ length: 30 }, (_, index) => r.cloud.message(index + 1));
+  r.cloud.state.cursor = 30;
+  r.cloud.state.readSeq = '30';
+  const root = r.cloud.thread(5, [6, 7, 8]);
+  const indexFile = path.join(ownerScopedUserDataPath('host-chat-thread-index', digest(`${r.cloud.endpoint}\0${r.self}`)), `${digest(r.cloud.room)}.json`);
+  const owner = window();
+  ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  await until('the saved thread index', () => fs.existsSync(indexFile));
+  assert.equal(JSON.parse(fs.readFileSync(indexFile, 'utf8')).entries[root.root.id].summary.replyCount, 3);
+  await r.following();
+  const before = r.cloud.subscribed.filter(row => row.scope === `conversation:${r.cloud.room}`).length;
+  r.cloud.dropSockets();
+  await until('the reconnected subscription', () => r.cloud.subscribed.filter(row => row.scope === `conversation:${r.cloud.room}`).length > before);
+  r.cloud.push(`actor:${r.self}`, 3, [{ type: 'membership.changed', entityId: r.cloud.room, data: { actorId: r.self, state: 'left' } }]);
+  await until('the departure', async () => failure(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority)) === 'NOT_FOUND');
+  await until('the saved thread index removed', () => !fs.existsSync(indexFile));
+});
+
+function groupReader(r: Awaited<ReturnType<typeof rig>>) {
+  const controller = new AbortController();
+  const identity = buildCloudChatIdentity(
+    { actor: { id: r.self, kind: 'human', name: 'Chris' }, deviceId: 'device-1', capabilities: { conversationListStateVersion: 1, ...(r.cloud.state.readers ? { messageReaders: 1 } : {}) } } as never,
+    [{ id: r.self, externalId: 'owner-a', kind: 'human', name: 'Chris', disabled: false, avatar: null, homeDeviceId: null }],
+  );
+  const cloudRooms = createCloudChatRoomsCore({
+    request: (route, _signal, method, body) => r.cloud.request(route, method, body) as never,
+    shares: {
+      createChatInviteShare: async () => { throw new Error('UNUSED'); },
+      resolveChatInviteShare: async () => { throw new Error('UNUSED'); },
+      notifyChatInviteRevoked: async () => {},
+      chatInviteShareBase: () => 'https://share.invalid',
+    },
+    ossBaseUrl: () => undefined,
+    token: () => 'token',
+    outboundFetch: () => Promise.reject(new Error('UNUSED')),
+    readLocalProfiles: async () => [],
+    personalList: () => createConversationListState(),
+    onChanged: groupId => { r.entry.emitChanged(groupId); },
+    onReadStateChanged: (groupId, body, reply, shouldPublish, options) => r.entry.noteReadState(groupId, body, reply, shouldPublish, options),
+  });
+  return (latest: BotGroupDetail['messages'][number]) => cloudRooms.manage({
+    authority: {
+      principal: 'owner-a',
+      requestId: randomUUID(),
+      receiptLifetime: controller.signal,
+      assertReadable() {},
+      assertWritable() {},
+      assertDeliveryCurrent() {},
+    },
+    revision: 'rev-1',
+    signal: controller.signal,
+    document: 'doc-1',
+    identity,
+    canFinalize: () => true,
+    onDispatch: () => () => {},
+  }, { groupId: r.cloud.room, action: { type: 'read', messageId: latest.id, readSeq: latest.serverSequence } });
+}
+
+async function unreadRoom(t: TestContext) {
+  const r = await rig(t);
+  for (const row of r.cloud.state.messages.slice(100)) {
+    row.authorId = r.cloud.peerId;
+    row.author = { kind: 'human', name: 'Dana' };
+  }
+  const { authority } = window();
+  const get = (cacheOnly = false) => r.reads.getGroup(r.cloud.room, { cacheOnly }, authority);
+  const initial = ok(await get());
+  assert.deepEqual([initial.readSequence, initial.serverUnread?.count], ['100', 20]);
+  r.flush();
+  const posts = () => r.cloud.calls.filter(route => route === `/conversations/${r.cloud.room}/read`).length;
+  const position = async (cacheOnly = true) => {
+    const page = ok(await get(cacheOnly));
+    return [page.readSequence, page.serverUnread?.count];
+  };
+  return { r, get, initial, posts, position, reportRead: groupReader(r) };
+}
+
+for (const covered of [false, true]) {
+  test(`cold start with only the display page advances a confirmed read after a failed detail (covered=${covered})`, async t => {
+    const { r, get, posts, position, reportRead } = await unreadRoom(t);
+    r.restart();
+    const latest = ok(await get(true)).messages.at(-1)!;
+    assert.equal(latest.serverSequence, '120');
+    r.cloud.state.failMe = true;
+    assert.equal(failure(await get()), 'SERVICE_ERROR');
+    if (covered) r.cloud.state.readSeq = '120';
+    const changed = r.changed.length;
+    assert.deepEqual(await reportRead(latest), { ok: true });
+    assert.equal(posts(), covered ? 0 : 1);
+    assert.equal(r.cloud.state.readSeq, '120');
+    assert.deepEqual(await position(), ['120', 0]);
+    assert.equal(r.changed.length, changed + 1);
+    assert.equal(JSON.parse(r.db.rows()[0]!.state).snapshot.reads[0].read_seq, '120');
+    assert.deepEqual(await position(false), ['120', 0]);
+    assert.deepEqual(await position(), ['120', 0]);
+  });
+}
+
+test('group read cache warnings are limited to exhausted conflicts and throttled across reports', async t => {
+  const { r, initial, reportRead, posts } = await unreadRoom(t);
+  const writer = window();
+  const read = { readSeq: '110' };
+  const closing = r.entry.noteReadState(r.cloud.room, read, read, writer.authority.retainWriter());
+  writer.state.open = false;
+  await closing;
+  const interrupted = r.entry.noteReadState(r.cloud.room, read, read);
+  r.hold(true);
+  await interrupted;
+  r.hold(false);
+  assert.deepEqual(r.warnings, []);
+
+  let conflicts = 9;
+  r.entry.useHistoryStore((...args) => {
+    const local = r.store(...args);
+    const other = r.store(...args);
+    return {
+      read: local.read,
+      async write(room, state, delta) {
+        if (conflicts > 0) {
+          await other.write(room, (await other.read(room))!);
+          conflicts--;
+        }
+        return local.write(room, state, delta);
+      },
+    };
+  });
+  const report = () => reportRead(initial.messages.at(-1)!);
+  const warning = ['Host group read cache write failed', { code: 'CHAT_CACHE_CONFLICT' }];
+  assert.deepEqual(await report(), { ok: true });
+  assert.equal(conflicts, 6);
+  assert.deepEqual(r.warnings, [warning]);
+  assert.deepEqual(await report(), { ok: true });
+  assert.equal(conflicts, 3);
+  assert.deepEqual(r.warnings, [warning]);
+  r.skip(60_000);
+  assert.deepEqual(await report(), { ok: true });
+  assert.equal(conflicts, 0);
+  assert.deepEqual(r.warnings, [warning, warning]);
+  assert.equal(JSON.parse(r.db.rows()[0]!.state).snapshot.reads[0].read_seq, '100');
+  r.skip(60_000);
+  conflicts = 2;
+  assert.deepEqual(await report(), { ok: true });
+  assert.equal(JSON.parse(r.db.rows()[0]!.state).snapshot.reads[0].read_seq, '120');
+  assert.deepEqual(r.warnings, [warning, warning]);
+  assert.equal(posts(), 1);
+});
+
+test('a remote group read after restart updates the saved main page without discarding later unread messages', async t => {
+  const { r, get, posts, position } = await unreadRoom(t);
+  r.restart();
+  const page = ok(await get(true));
+  const resourceRef = { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: page.id };
+  const read = (sequence: number) => r.entry.invoke!({ controllerDeviceId: 'phone-1' }, {
+    client: { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE], locale: 'zh-CN' },
+    collectionId: resourceRef.collectionId, resourceRef, actionId: 'read',
+    input: { messageId: page.messages.find(row => row.sequence === sequence)!.id },
+  });
+  await read(115);
+  assert.equal(posts(), 1);
+  assert.deepEqual(await position(), ['115', 5]);
+  r.restart();
+  assert.deepEqual(await position(), ['115', 5]);
+  r.cloud.state.readSeq = '120';
+  await read(115);
+  assert.equal(posts(), 1);
+  assert.deepEqual(await position(), ['120', 0]);
+});
+
+for (const reset of ['hold', 'restart', 'immediate restart']) {
+  test(`first cached page retains the confirmed read after ${reset} without a live refresh`, async t => {
+    const { r, initial, position, reportRead } = await unreadRoom(t);
+    assert.deepEqual(await reportRead(initial.messages.at(-1)!), { ok: true });
+    if (reset !== 'immediate restart') r.flush();
+    if (reset === 'hold') { r.hold(true); r.hold(false); }
+    else r.restart();
+    const calls = r.cloud.calls.length;
+    assert.deepEqual(await position(), ['120', 0]);
+    assert.equal(r.cloud.calls.length, calls);
+  });
+}
+
+test('a pushed read never commits a pending display page after its original writer closes', async t => {
+  const r = await rig(t);
+  const writer = window();
+  ok(await r.reads.getGroup(r.cloud.room, {}, writer.authority));
+  writer.state.open = false;
+  await r.following();
+  r.cloud.push(`actor:${r.self}`, 7, [
+    { type: 'read.changed', entityId: r.cloud.room, data: { threadRootId: null, readSeq: '120', following: true, muted: false } },
+  ]);
+  await until('the pushed read in SQLite', () => JSON.parse(r.db.rows()[0]!.state).snapshot.reads[0].read_seq === '120');
+  r.flush();
+  assert.equal(fs.existsSync(r.savedFile()), false);
+});
+
+async function pushedReadBeforeReply(t: TestContext, seq: number) {
+  const { r, initial, position, reportRead } = await unreadRoom(t);
+  await r.following();
+  const gate = r.cloud.gateRoute(route => route.endsWith('/read'));
+  const reporting = reportRead(initial.messages.find(row => row.sequence === seq)!);
+  await gate.arrived;
+  try {
+    r.cloud.state.readSeq = '120';
+    r.cloud.push(`actor:${r.self}`, 7, [
+      { type: 'read.changed', entityId: r.cloud.room, data: { threadRootId: null, readSeq: '120', following: true, muted: false } },
+    ]);
+    await until('the pushed read on the cached page', async () => (await position())[0] === '120');
+  } finally { gate.release(); }
+  assert.deepEqual(await reporting, { ok: true });
+  assert.deepEqual(await position(), ['120', 0]);
+  return { r, position };
+}
+
+test('first cached page keeps a newer pushed read when an older POST finishes last', async t => {
+  const { r, position } = await pushedReadBeforeReply(t, 115);
+  r.flush();
+  r.restart();
+  assert.deepEqual(await position(), ['120', 0]);
+});
+
+for (const seq of [120, 115]) {
+  test(`a pushed read at 120 before the POST reply at ${seq} keeps group details fresh without a snapshot`, async t => {
+    const { r, position } = await pushedReadBeforeReply(t, seq);
+    const snapshots = r.cloud.snapshots();
+    assert.deepEqual(await position(false), ['120', 0]);
+    assert.equal(r.cloud.snapshots(), snapshots);
+  });
+}
+
+test('a pushed read before its POST reply keeps group details available when snapshots fail', async t => {
+  const { r, position } = await pushedReadBeforeReply(t, 120);
+  r.cloud.state.failSnapshot = true;
+  assert.deepEqual(await position(false), ['120', 0]);
+});
+
+for (const seq of [120, 115]) {
+  test(`unchanged read at ${seq} after hold does not rewrite or notify when SQLite already covers it`, async t => {
+    const { r, initial, posts, reportRead } = await unreadRoom(t);
+    assert.deepEqual(await reportRead(initial.messages.at(-1)!), { ok: true });
+    r.hold(true);
+    r.hold(false);
+    const before = [r.changed.length, r.db.changes(), posts()];
+    const snapshots = r.cloud.snapshots();
+    assert.deepEqual(await reportRead(initial.messages.find(row => row.sequence === seq)!), { ok: true });
+    assert.deepEqual([r.changed.length, r.db.changes(), posts()], before);
+    assert.equal(r.cloud.snapshots(), snapshots + 1);
+  });
+}
+
+test('marking a group read clears unread and advances readSequence on immediate refresh and reopen before read.changed arrives', async t => {
+  const r = await rig(t);
+  r.cloud.state.messages = r.cloud.state.messages.map(row => Number(row.seq) > 100
+    ? { ...row, authorId: r.cloud.peerId, author: { kind: 'human', name: 'Dana' } }
+    : row);
+  const owner = window();
+  const initial = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(initial.readSequence, '100');
+  assert.equal(initial.serverUnread?.count, 20);
+  const latest = initial.messages.at(-1)!;
+  const managed = await groupReader(r)(latest);
+  assert.deepEqual(managed, { ok: true });
+  assert.equal(r.cloud.state.readSeq, '120');
+
+  const refreshed = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(refreshed.readSequence, '120');
+  assert.equal(refreshed.serverUnread?.count, 0);
+  const reopenedCached = ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority));
+  assert.equal(reopenedCached.readSequence, '120');
+  assert.equal(reopenedCached.serverUnread?.count, 0);
+
+  const snapshotsBefore = r.cloud.snapshots();
+  await r.entry.noteReadState(r.cloud.room, { readSeq: '0', notificationMode: 'mentions' }, { readSeq: '0' });
+  ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(r.cloud.snapshots(), snapshotsBefore + 1);
+});
+
+test('marking a group read with empty reads advances cacheOnly reopen before refresh and reconciles metadata on refresh', async t => {
+  const r = await rig(t);
+  r.cloud.state.noMainRead = true;
+  r.cloud.state.readSeq = '0';
+  r.cloud.state.messages = r.cloud.state.messages.map(row => Number(row.seq) > 100
+    ? { ...row, authorId: r.cloud.peerId, author: { kind: 'human', name: 'Dana' } }
+    : row);
+  const owner = window();
+  const initial = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(initial.readSequence, '0');
+  assert.equal(initial.serverUnread?.count, 20);
+  const latest = initial.messages.at(-1)!;
+  const reportRead = groupReader(r);
+  const managed = await reportRead(latest);
+  assert.deepEqual(managed, { ok: true });
+  assert.equal(r.cloud.state.readSeq, '120');
+
+  const reopenedCached = ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority));
+  assert.equal(reopenedCached.readSequence, '120');
+  assert.equal(reopenedCached.serverUnread?.count, 0);
+
+  const snapshotsBefore = r.cloud.snapshots();
+  r.cloud.state.noMainRead = false;
+  const refreshed = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(refreshed.readSequence, '120');
+  assert.equal(refreshed.serverUnread?.count, 0);
+  assert.equal(r.cloud.snapshots(), snapshotsBefore + 1);
+});
+
+test('marking a group read after a hold restores preferences and refreshes without another snapshot', async t => {
+  const r = await rig(t);
+  r.cloud.state.mainNotificationScope = 'mentions';
+  r.cloud.state.messages = r.cloud.state.messages.map(row => Number(row.seq) > 100
+    ? { ...row, authorId: r.cloud.peerId, author: { kind: 'human', name: 'Dana' } }
+    : row);
+  const owner = window();
+  const initial = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(initial.readSequence, '100');
+  const latest = initial.messages.at(-1)!;
+  r.hold(true);
+  r.hold(false);
+  const changedBefore = r.changed.length;
+  const reportRead = groupReader(r);
+  const managed = await reportRead(latest);
+  assert.deepEqual(managed, { ok: true });
+  assert.equal(r.cloud.state.readSeq, '120');
+  assert.equal(r.changed.length, changedBefore + 1);
+  assert.equal(r.changed.at(-1), r.cloud.room);
+  assert.deepEqual(JSON.parse(r.db.rows()[0]!.state).snapshot.reads[0], {
+    thread_key: 'main', read_seq: '120', following: true, muted: false, notification_scope: 'mentions',
+  });
+
+  const cachedAfterRead = ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority));
+  assert.equal(cachedAfterRead.readSequence, '120');
+  assert.equal(cachedAfterRead.serverUnread?.count, 0);
+  const snapshots = r.cloud.snapshots();
+  r.cloud.state.failSnapshot = true;
+  const refreshed = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(refreshed.readSequence, '120');
+  assert.equal(refreshed.serverUnread?.count, 0);
+  assert.equal(r.cloud.snapshots(), snapshots);
+  const reopenedCached = ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority));
+  assert.equal(reopenedCached.readSequence, '120');
+  assert.equal(reopenedCached.serverUnread?.count, 0);
+
+  r.cloud.state.failSnapshot = false;
+  const readsBeforeRepeat = r.cloud.calls.filter(call => call === `/conversations/${r.cloud.room}/read`).length;
+  const changedBeforeRepeat = r.changed.length;
+  const repeated = await reportRead(latest);
+  assert.deepEqual(repeated, { ok: true });
+  assert.equal(r.cloud.calls.filter(call => call === `/conversations/${r.cloud.room}/read`).length, readsBeforeRepeat);
+  assert.equal(r.changed.length, changedBeforeRepeat);
+});
+
+for (const readers of [true, false]) {
+  test(`reporting an already-read message syncs a stale cache after hold without extra POST (readers=${readers})`, async t => {
+    const r = await rig(t);
+    r.cloud.state.readers = readers;
+    r.cloud.state.messages = r.cloud.state.messages.map(row => Number(row.seq) > 100
+      ? { ...row, authorId: r.cloud.peerId, author: { kind: 'human', name: 'Dana' } }
+      : row);
+    const owner = window();
+    const initial = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+    assert.equal(initial.readSequence, '100');
+    assert.equal(initial.serverUnread?.count, 20);
+    const latest = initial.messages.at(-1)!;
+    r.hold(true);
+    r.hold(false);
+    r.cloud.state.readSeq = '120';
+    const readsBefore = r.cloud.calls.filter(call => call === `/conversations/${r.cloud.room}/read`).length;
+    const changedBefore = r.changed.length;
+    const reportRead = groupReader(r);
+    const managed = await reportRead(latest);
+    assert.deepEqual(managed, { ok: true });
+    assert.equal(r.cloud.calls.filter(call => call === `/conversations/${r.cloud.room}/read`).length, readsBefore);
+    assert.equal(r.changed.length, changedBefore + 1);
+    const cachedAfterRead = ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority));
+    assert.equal(cachedAfterRead.readSequence, '120');
+    assert.equal(cachedAfterRead.serverUnread?.count, 0);
+    const refreshed = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+    assert.equal(refreshed.readSequence, '120');
+    assert.equal(refreshed.serverUnread?.count, 0);
+    const reopenedCached = ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority));
+    assert.equal(reopenedCached.readSequence, '120');
+    assert.equal(reopenedCached.serverUnread?.count, 0);
+  });
+}
+
+test('marking a group read while still held never writes history', async t => {
+  const r = await rig(t);
+  r.cloud.state.messages = r.cloud.state.messages.map(row => Number(row.seq) > 100
+    ? { ...row, authorId: r.cloud.peerId, author: { kind: 'human', name: 'Dana' } }
+    : row);
+  const owner = window();
+  const initial = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(initial.readSequence, '100');
+  r.hold(true);
+  const changesWhileHeld = r.db.changes();
+  const changedBefore = r.changed.length;
+  await r.entry.noteReadState(r.cloud.room, { readSeq: '120' }, { readSeq: '120' });
+  assert.equal(r.db.changes(), changesWhileHeld);
+  assert.equal(r.changed.length, changedBefore + 1);
+  r.hold(false);
+});
+
+test('non-ordinary read state write after a hold cycle invalidates stale metadata for next refresh', async t => {
+  const r = await rig(t);
+  const owner = window();
+  ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  r.hold(true);
+  r.hold(false);
+  const snapshotsBefore = r.cloud.snapshots();
+  await r.entry.noteReadState(r.cloud.room, { readSeq: '0', notificationMode: 'mentions' }, { readSeq: '0' });
+  ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(r.cloud.snapshots(), snapshotsBefore + 1);
 });

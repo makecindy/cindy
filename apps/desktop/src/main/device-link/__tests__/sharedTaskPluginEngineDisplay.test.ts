@@ -84,6 +84,17 @@ describe('resolveSharedTaskPluginEngineDisplay', () => {
     });
   });
 
+  it('requests the session model when only the static catalog is fresh', async () => {
+    const display = await resolveSharedTaskPluginEngineDisplay(
+      { agentKind: 'acp', providerId: 'acp-plugin:demo-plugin:engine', model: 'demo-pro', effort: 'high' },
+      makeDeps({
+        listLocalPluginEngines: async (_providerId, model) =>
+          [model === 'demo-pro' ? engineView() : engineView({ models: [] })],
+      }),
+    );
+    expect(display).toMatchObject({ modelName: 'Demo Pro', effort: 'high' });
+  });
+
   it('uses base engine name for single-account pool providers without leaking account identity', async () => {
     const base = engineView({
       key: 'cindy-antigravity-acp:agy',

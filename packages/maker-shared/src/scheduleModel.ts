@@ -1,3 +1,4 @@
+import { isCodexModelAccessDeniedMessage } from './modelAccessError.js';
 import type {
   RemoteSchedule,
   RemoteScheduleRun,
@@ -9,10 +10,10 @@ import {
   formatSubscriptionResetTime,
   isAcpSignInRequiredStartupError,
   isAmbiguousLegacySubscriptionError,
-  localizeSubscriptionAccountError,
   parseAgentErrorCode,
   parseSubscriptionResetAtMs,
 } from './errorRedaction.js';
+import { localizeSubscriptionSelectionError, piSubscriptionCatalogMissModel } from './subscriptionSelection.js';
 import {
   presentationDate,
   presentationText,
@@ -255,7 +256,9 @@ export function summarizeRun(
         ? presentationText(localizer, 'session.failedScheduleNotice.modelRebuildRetry', '指令未发送。请在电脑端打开自动化，选择「立即运行」重试。')
         : run.status === 'failed' && isScheduleModelOverloaded(error)
           ? presentationText(localizer, 'session.failedScheduleNotice.modelOverloaded', '所选模型服务暂时满载，自动运行未能完成。')
-          : error || previewText(result) || null,
+          : run.status === 'failed' && isScheduleModelAccessDenied({ failureKind: classifyScheduleFailure(run), errorMsg: error })
+            ? presentationText(localizer, 'session.tail.modelAccessDenied', '当前模型供应商账号无权访问此模型。请切换模型，或向供应商确认模型访问权限')
+            : error || previewText(result) || null,
     markReadLabel: canMarkRead
       ? presentationText(localizer, 'devices.automations.presentation.run.markRead', '已读')
       : null,
@@ -841,6 +844,7 @@ export function isPersistentScheduleExecutionBlocker(message?: string): boolean 
   if (SCHEDULE_ROUTE_UNAVAILABLE_RE.test(detail)) return true;
   if (BOUND_PLUGIN_ENGINE_REFUSAL_RE.test(detail)) return true;
   if (isAcpSignInRequiredStartupError(detail)) return true;
+  if (isCodexModelAccessDeniedMessage(detail)) return false;
   const code = parseAgentErrorCode(detail)?.code;
   return Boolean(code && PERSISTENT_SCHEDULE_EXECUTION_ERROR_CODES.has(code));
 }
@@ -900,6 +904,7 @@ export type ScheduleFailureReasonCategory =
   | 'precheck'
   | 'session-rebuild'
   | 'plugin-engine'
+  | 'model-access-denied'
   | 'model-unavailable'
   | 'auth-expired'
   | 'execution';
@@ -914,6 +919,13 @@ export { formatSubscriptionResetTime };
 
 export function stripScheduleAutoResumePrefix(message?: string): string {
   return message?.replace(/^scheduled task auto-resume failed:\s*/, '').trim() ?? '';
+}
+
+export function isScheduleModelAccessDenied(
+  run: Pick<FailedScheduleRunSnapshot, 'failureKind' | 'preRunBlocked' | 'errorMsg'>,
+): boolean {
+  return !run.preRunBlocked && (!run.failureKind || run.failureKind === 'execution') &&
+    isCodexModelAccessDeniedMessage(stripScheduleAutoResumePrefix(run.errorMsg));
 }
 
 export function classifyScheduleFailureReason(
@@ -959,6 +971,9 @@ export function classifyScheduleFailureReason(
   ) {
     return { category: 'subscription-auth', errorCode: code };
   }
+  if (code === 'MODEL_SELECTION_UNAVAILABLE' && isScheduleModelAccessDenied(run)) {
+    return { category: 'model-access-denied', errorCode: code };
+  }
   if (
     code === 'MODEL_CATALOG_UNCONFIRMED' ||
     code === 'MODEL_SELECTION_UNAVAILABLE' ||
@@ -968,7 +983,8 @@ export function classifyScheduleFailureReason(
   ) {
     return { category: 'model-unavailable', errorCode: code };
   }
-  if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available$/.test(detail)) {
+  if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available$/.test(detail)
+    || piSubscriptionCatalogMissModel(detail)) {
     return { category: 'subscription-auth' };
   }
   if (isAmbiguousLegacySubscriptionError(detail)) {
@@ -986,10 +1002,11 @@ export function localizeScheduleSubscriptionError(
   if (run.failureKind && run.failureKind !== 'execution') return null;
   const detail = stripScheduleAutoResumePrefix(run.errorMsg);
   if (!detail || /^pre-run hook\b/i.test(detail)) return null;
-  return localizeSubscriptionAccountError(detail, translate, locale);
+  return localizeSubscriptionSelectionError(detail, translate, locale);
 }
 
 export function scheduleFailureMessageKey(run: FailedScheduleRunSnapshot): string {
+  if (isScheduleModelAccessDenied(run)) return 'modelAccessDenied';
   if ((!run.failureKind || run.failureKind === 'execution') && isOneTimeModelRebuildFailure(run.errorMsg)) {
     return 'modelRebuildRetry';
   }
@@ -1025,13 +1042,16 @@ export function classifyScheduleFailure(run: RemoteScheduleRun): ScheduleFailure
 export const PR_MERGED_FOLLOW_END_PREFIX = 'PR merged; follow-up ended: ';
 export const ALL_PRS_MERGED_FOLLOW_END_PREFIX = 'All followed PRs merged; follow-up ended: ';
 
+function isVerifiedHostOnlyPrecheck(hook: RemoteScheduleRun['preRunHookResult']): boolean {
+  return hook?.automationHost?.hostOnly === true && hook.decision === 'run';
+}
+
 export function isMergedPrFollowEndedRun(
   run: Pick<RemoteScheduleRun, 'status' | 'preRunHookResult' | 'resultText'>,
 ): boolean {
   if (run.status !== 'skipped') return false;
   const hook = run.preRunHookResult;
-  const noHookOrVerifiedHostOnly =
-    hook == null || (hook.automationHost?.hostOnly === true && hook.decision === 'run');
+  const noHookOrVerifiedHostOnly = hook == null || isVerifiedHostOnlyPrecheck(hook);
   if (!noHookOrVerifiedHostOnly) return false;
   const text = run.resultText;
   return typeof text === 'string' && (
@@ -1052,7 +1072,7 @@ function healthyCheckSource(run: RemoteScheduleRun): CheckRecoverySource | undef
 
 function failedCheckSource(run: RemoteScheduleRun): Exclude<CheckRecoverySource, 'ended'> | 'any' | undefined {
   if (classifyScheduleFailure(run) !== 'execution') return run.preRunHookResult?.checkSource ?? 'script';
-  if (run.status === 'failed' && run.preRunHookResult == null) {
+  if (run.status === 'failed' && (run.preRunHookResult == null || isVerifiedHostOnlyPrecheck(run.preRunHookResult))) {
     const msg = run.errorMsg ?? '';
     if (/^Stopped by plugin "[^"]+"(?:: |$)/.test(msg)
       || /^Plugin "[^"]+" was unavailable or did not answer; handled by this task's failure setting$/.test(msg)) {
@@ -1062,7 +1082,8 @@ function failedCheckSource(run: RemoteScheduleRun): Exclude<CheckRecoverySource,
       || msg.startsWith('PR_VERIFICATION_FAILED: ')) return 'pr-status';
   }
   if (run.status === 'interrupted' && run.errorMsg === 'app restarted'
-    && !run.sessionId?.trim() && !run.preRunHookResult && run.costAttribution === 'unavailable') return 'any';
+    && !run.sessionId?.trim() && (run.preRunHookResult == null || isVerifiedHostOnlyPrecheck(run.preRunHookResult))
+    && run.costAttribution === 'unavailable') return 'any';
   return undefined;
 }
 

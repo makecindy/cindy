@@ -160,7 +160,7 @@ export function GlobalDropImportListener({
         return;
       }
       if (!path) return;
-      if (path.toLowerCase().endsWith('.cindy')) return;
+      if (classifyGlobalDropPath(path) === 'cindy') return;
       void window.electronAPI.localDb.sessionShare
         .classifyPath({ path })
         .then((res) => {

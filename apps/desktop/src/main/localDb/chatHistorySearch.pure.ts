@@ -359,6 +359,16 @@ function extractSegmentedFtsPieces(text: string): string[] {
   return matches.map(capSingleTokenChars).filter((piece) => piece.length > 0);
 }
 
+export const CLOUD_HISTORY_FTS_ROWIDS_SQL = `
+         SELECT candidate_row.fts_rowid
+           FROM sessions candidate_session
+           CROSS JOIN messages candidate
+           CROSS JOIN messages_fts_rows candidate_row
+          WHERE candidate.session_id = candidate_session.id
+            AND candidate.client_id >= 'cloud-history:'
+            AND candidate.client_id < 'cloud-history;'
+            AND candidate_row.message_id = candidate.id`;
+
 export function buildCloudHistorySegmentedCjkFtsMatch(tokens: readonly string[]): string | null {
   if (tokens.length === 0) return null;
   const tokenClauses: Array<{ pieces: string[] }> = [];

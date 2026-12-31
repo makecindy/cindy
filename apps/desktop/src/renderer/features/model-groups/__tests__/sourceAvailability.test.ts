@@ -6,6 +6,7 @@ import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
 import { modelGroupSourceKey, type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupTraceEntry } from '../../../../shared/modelGroups';
 import type { SubscriptionAccountView } from '../../../../shared/subscriptionAccounts';
 import {
+  accountQuotaExhaustedResetMs,
   accountQuotaUnavailableReason,
   candidateStatus,
   quotaResetText,
@@ -57,6 +58,25 @@ describe('local subscription accounts that still have credits', () => {
     const options = optionsFor(spentAccount({ hasCredits: true, unlimited: false, balance: '33,804.31' }));
     expect(wholeSourceStatus(options, SOURCE, t, true)).toBeUndefined();
     expect(candidateStatus(ROUTE, CANDIDATE, options, limitedTrace(), t, true)).toBeUndefined();
+  });
+
+  it.each([true, undefined] as const)('shows a local cooldown with credits allowed: %s', allowCredits => {
+    const account = spentAccount({ hasCredits: true, unlimited: false, balance: '500' }, { status: 'ready' });
+    const bucket = account.usage!.codex!.buckets.codex!;
+    bucket.secondary!.usedPercent = 20;
+    const candidate = { ...CANDIDATE, allowCredits };
+    const trace = new Map([['route', [{ ...candidate, accountId: 'sub', modelName: 'gpt', sourceName: 'OpenAI', state: 'skipped', why: 'cooldown', quota: null, coolingUntilMs: Date.now() + 42_000, cooldownRemainingSeconds: 42 } as ModelGroupTraceEntry]]]);
+    expect(candidateStatus(ROUTE, candidate, optionsFor(account), trace, t, true)).toContain('modelGroups.why.cooldown');
+  });
+
+  it.each([true, undefined] as const)('shows a remote cooldown with credits allowed: %s', allowCredits => {
+    const account = spentAccount({ hasCredits: true, unlimited: false, balance: '500' }, { status: 'ready' });
+    account.usage!.codex!.buckets.codex!.secondary!.usedPercent = 20;
+    const candidate = { ...CANDIDATE, agentDeviceId: 'studio', allowCredits };
+    const [base] = optionsFor(account, 'studio');
+    const remote = { ...base!, pool: undefined, remotePool: base!.pool, usable: true, provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' }, subscriptionPool: 'openai' } as SourceOption['provider'] };
+    const trace = new Map([['route', [{ ...candidate, accountId: 'sub', modelName: 'gpt', sourceName: 'OpenAI', state: 'skipped', why: 'cooldown', quota: null, coolingUntilMs: Date.now() + 42_000, cooldownRemainingSeconds: 42 } as ModelGroupTraceEntry]]]);
+    expect(candidateStatus(ROUTE, candidate, [remote], trace, t, true)).toContain('modelGroups.why.cooldown');
   });
 
   it('treats unlimited credits as usable', () => {
@@ -278,6 +298,14 @@ describe('quotaWindowsExhaustedReason and accountQuotaUnavailableReason', () => 
       t,
       true,
     )).toBe(quotaResetText(liveNow + 2 * 3_600_000, t));
+
+    const shortened = {
+      ...pluginAccount,
+      usage: { plugin: { ...bothPoolsExhausted.usage!.plugin!, windowsTruncated: true as const } },
+    } as SubscriptionAccountView;
+    const models = [{ id: 'gemini-4-neon' }];
+    expect(accountQuotaExhaustedResetMs(bothPoolsExhausted, { models, nowMs: liveNow })).toBe(liveNow + 2 * 3_600_000);
+    expect(accountQuotaExhaustedResetMs(shortened, { models, nowMs: liveNow })).toBeNull();
 
     const accountWideExhaustedPlugin = {
       ...pluginAccount,

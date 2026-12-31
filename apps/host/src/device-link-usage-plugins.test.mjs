@@ -38,6 +38,7 @@ import {
   unbindNativeProviderAuth,
 } from '../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { accountOwnerPrefix, readPool, updatePool, writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
+import { runPluginEngineAccountCommand } from '../../desktop/src/main/plugin-engine-accounts/runtime.ts';
 import { createSubscriptionProvider } from '../../desktop/src/main/subscription-accounts/placement.ts';
 import { codexAccountDisplayKey } from '../../desktop/src/main/maker-host/codex-auth-identity.ts';
 import {
@@ -125,6 +126,7 @@ const codexRateLimitReads = [];
 let onBeforeCodexRateLimitReturn = null;
 let onReadCodexAccountIdentity = null;
 let claudeSubscriptionReaderOverride = null;
+let pluginEngineAccountCommandOverride = null;
 let orgAccount = true;
 let enterpriseEndpoint = 'https://model-access.test';
 let enterpriseQuotaPayload = {
@@ -270,6 +272,12 @@ before(async () => {
           };
         },
       },
+    },
+    subscriptionAccounts: {
+      runPluginEngineAccountCommand: (command) =>
+        pluginEngineAccountCommandOverride
+          ? pluginEngineAccountCommandOverride(command)
+          : runPluginEngineAccountCommand(command),
     },
     modelCatalog: {
       assertReceivedShareNotRemoved(shareId) {
@@ -574,6 +582,28 @@ test('subscription-accounts and subscription-pool:quota support reads, reject po
   });
   assert.equal(secretRejected.ok, false);
   assert.match(secretRejected.error.message, /\[PERMISSION_DENIED\]/);
+
+  pluginEngineAccountCommandOverride = async () => {
+    throw new Error('account_mismatch');
+  };
+  try {
+    const mismatch = await controller.invoke('host', {
+      channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+      args: [{
+        action: 'login',
+        providerId: 'acp-plugin:antigravity:agy',
+        accountId: 'default',
+        loginKey: 'renew-1',
+      }],
+    });
+    assert.equal(mismatch.ok, false, JSON.stringify(mismatch));
+    assert.equal(
+      mismatch.error.message,
+      '[SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH] Sign in again with the selected account',
+    );
+  } finally {
+    pluginEngineAccountCommandOverride = null;
+  }
 
   const poolQuota = await controller.invoke('host', {
     channel: 'maker:subscription-pool:quota',
@@ -1205,6 +1235,36 @@ test('issue #14821 profileHold regressions: held Claude account switch never lea
     claudeSubscriptionReaderOverride = null;
     held = null;
   }
+
+  let cacheOnlyFp = 'fp-claude-a';
+  let cacheOnlySyncs = 0;
+  const cacheOnlyLiveOptions = [];
+  const cacheOnlyPort = createHostDefaultClaudeSubscriptionUsagePort({
+    activeOwnerScopeKey,
+    isProfileHeld: () => false,
+    hasClaudeNativeLogin: () => true,
+    currentAccountFingerprint: () => cacheOnlyFp,
+    readCachedSnapshot: () => readClaudeSubscriptionUsageSnapshot(),
+    readLive: async (options) => {
+      cacheOnlyLiveOptions.push(options);
+      return snapshotA;
+    },
+    syncForCredentialChange: async () => {
+      cacheOnlySyncs += 1;
+    },
+    markActivity: () => {},
+    triggerRefresh: () => {},
+  });
+  cacheOnlyPort.noteRecorded();
+  const cacheOnlySame = await cacheOnlyPort.readSnapshot('anthropic', { cacheOnly: true });
+  assert.equal(cacheOnlySame?.accountFingerprint, 'fp-claude-a');
+  assert.deepEqual(cacheOnlyLiveOptions, [{ cacheOnly: true }]);
+  assert.equal(cacheOnlySyncs, 0);
+  cacheOnlyFp = 'fp-claude-b';
+  const cacheOnlyChanged = await cacheOnlyPort.readSnapshot('anthropic', { cacheOnly: true });
+  assert.equal(cacheOnlyChanged, null, 'cacheOnly must return null on switched account without triggering sync');
+  assert.equal(cacheOnlySyncs, 0);
+  assert.equal(cacheOnlyLiveOptions.length, 1);
 
   const midWriteAcctId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000033`;
   await updatePool('openai', pool => ({

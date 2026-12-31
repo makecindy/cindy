@@ -476,6 +476,18 @@ describe('openRemoteWorker', () => {
     expect(store.addRemoteWorker).not.toHaveBeenCalled();
   });
 
+  it.each(['DEVICE_OFFLINE', 'NOT_CONNECTED'])('reports a device that cannot be reached before the Worker opens as unreachable (%s)', async (code) => {
+    const { workers } = setup({
+      handle: (_d, channel) => channel === 'maker:orca:remote-worker:caps' ? fail(code, 'not reached') : undefined,
+    });
+    await expect(workers.openRemoteWorker(openInput)).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+    });
+    expect(store.addRemoteWorker).not.toHaveBeenCalled();
+    workers.stop();
+  });
+
   it('reports an outdated device as unsupported', async () => {
     const { workers } = setup({
       handle: (_d, channel) =>
@@ -1562,6 +1574,14 @@ describe('wrapTeamDeps', () => {
       [{ sessionId: 'remote-1', prepare: true }]);
     expect(store.markWorkerRemoteReleased).toHaveBeenCalledWith('w-1');
     expect(workers.runtime.isRemote('proxy-1')).toBe(false);
+  });
+
+  it('hands the caller check to the store when it archives a remote worker', async () => {
+    const { workers } = await trackedWorker();
+    store.getRemoteWorkerByProxySession.mockResolvedValueOnce(restoredRow as never);
+    const assertCurrent = vi.fn();
+    await workers.wrapTeamDeps(baseDeps()).archiveWorkerSession('proxy-1', async () => {}, assertCurrent);
+    expect(store.archiveSingleWorkerSession).toHaveBeenCalledWith('proxy-1', expect.any(Function), assertCurrent);
   });
 
   it.each([

@@ -2,7 +2,8 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { Check, ChevronDown, ChevronRight, ChevronUp, ListTodo, MoreHorizontal, X } from 'lucide-react';
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
+import { useSettingsSearchParams } from './settingsSearchContext';
 import { Button } from '@/components/ui/button';
 import { SelectParts } from '@/components/ui/select';
 import { VendorIcon } from '@/components/sidebar/VendorIcon';
@@ -239,7 +240,7 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
 }) {
   const { t, i18n } = useTranslation();
   const shown = useWindowShown();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, replaceSearchParams] = useSettingsSearchParams();
   const [limit, setLimit] = useState(BATCH_SIZE);
   const [modelFilter, setModelFilter] = useState(ALL_MODELS);
   const [dialogNode, setDialogNode] = useState<HTMLDivElement | null>(null);
@@ -304,7 +305,7 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
     next.delete('section');
     next.set('route', routeId);
     onClose();
-    setSearchParams(next, { replace: true });
+    replaceSearchParams(next);
   }
 
   function renderRoutingLabel(routeId?: string) {

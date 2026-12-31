@@ -3,6 +3,7 @@ import { constants, promises as fs, renameSync } from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 
+import { sanitizeBaseName, shortenKeepExt, stagedAttachmentName } from '../cindy-media/attachmentFileName.js';
 import { cleanupStagedAttachments, stagePinnedAttachment, type StagedAttachmentWriter } from '../cindy-media/stagedAttachmentCore.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { chatAttachmentCacheRoot, chatAttachmentOwnerCacheRoot } from '../cindy-media/profileCachePaths.js';
@@ -135,31 +136,6 @@ function prefixHashFor(
     )
     .digest('hex')
     .slice(0, 20);
-}
-
-function sanitizeBaseName(name: string): string {
-  // eslint-disable-next-line no-control-regex
-  return name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '');
-}
-
-function shortenKeepExt(name: string, maxBytes: number): string {
-  if (Buffer.byteLength(name, 'utf8') <= maxBytes) return name;
-  const truncate = (text: string, budget: number) => {
-    let result = '';
-    for (const character of text) {
-      const bytes = Buffer.byteLength(character, 'utf8');
-      if (bytes > budget) break;
-      result += character;
-      budget -= bytes;
-    }
-    return result;
-  };
-  const ext = path.extname(name);
-  const extBytes = Buffer.byteLength(ext, 'utf8');
-  if (ext.length > 1 && extBytes <= 16) {
-    return truncate(name.slice(0, -ext.length), maxBytes - extBytes) + ext;
-  }
-  return truncate(name, maxBytes);
 }
 
 function cachePathFor(id: RemoteFileIdentity): string {
@@ -383,8 +359,7 @@ export async function stageLocalFileToCache(params: {
   const profile = app.getPath('userData');
   params.assertWritable?.();
   await fs.mkdir(profile, { recursive: true });
-  const name = shortenKeepExt(sanitizeBaseName(path.basename(params.suggestedName)) || 'attachment', 80);
-  return stagePinnedAttachment(profile, chatAttachmentOwnerCacheRoot(profile, params.ownerId), name, params);
+  return stagePinnedAttachment(profile, chatAttachmentOwnerCacheRoot(profile, params.ownerId), stagedAttachmentName(params.suggestedName), params);
 }
 
 async function evictLru(protectPath?: string, limitBytes = MAX_CACHE_BYTES): Promise<void> {
@@ -420,6 +395,15 @@ async function evictLru(protectPath?: string, limitBytes = MAX_CACHE_BYTES): Pro
     } catch {
     }
   }
+}
+
+let videoTrim: NodeJS.Timeout | undefined;
+export function scheduleVideoCacheTrim(): void {
+  if (videoTrim) return;
+  videoTrim = setTimeout(() => {
+    void evictLru().catch(() => {}).finally(() => { videoTrim = undefined; });
+  }, 10_000);
+  videoTrim.unref();
 }
 
 export async function sweepCacheOnStartup(): Promise<void> {

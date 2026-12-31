@@ -166,6 +166,15 @@ export function activeOwnerScopeKey(): string {
   return `${session.mode}:${session.dataOwnerId ?? 'none'}:${session.generation}`;
 }
 
+export function activeDataOwnerStorageKey(): string {
+  const ownerId = ensureLoaded().dataOwnerId;
+  return ownerId ? dataOwnerStorageKey(ownerId) : 'none';
+}
+
+export function activeProfileStorageKey(): string {
+  return dataOwnerStorageKey(path.resolve(getUserDataDir()));
+}
+
 export function beginAppSessionBoundary(): () => void {
   prepareAppSessionInvalidation();
   boundaryDepth += 1;

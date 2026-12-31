@@ -118,6 +118,30 @@ describe('Windows standby clipboard', () => {
     await expect(h.send('clipboard', { action: 'copy' })).rejects.toThrow('DESKTOP_CLIPBOARD_COPY_FAILED');
   });
 
+  it('asks the helper to hide concealed content from sync but not from a manual copy', async () => {
+    const h = await fixture();
+    await h.sync();
+    await h.content('copy', { sync: true, inline: true, version: '41' });
+    expect(h.transfer.mock.calls[0][1]).toMatchObject({ sync: true });
+    await h.content('copy');
+    expect(h.transfer.mock.calls[1][1]).not.toHaveProperty('sync');
+  });
+
+  it('clears a synced copy without typing into the computer', async () => {
+    const h = await fixture();
+    expect(h.caps).toMatchObject({ clipboardClear: true, clipboardEmptyIsCleared: true });
+    await expect(h.content('clear', { sync: true, version: '41' })).rejects.toThrow(
+      'DESKTOP_CLIPBOARD_UNAVAILABLE',
+    );
+    await h.sync();
+    h.transfer.mockResolvedValueOnce('{"version":"42"}');
+    await expect(h.content('clear', { sync: true, version: '41' })).resolves.toEqual({
+      version: '42',
+    });
+    expect(h.transfer.mock.calls[0][1]).toMatchObject({ clear: true, version: '41' });
+    expect(h.input).not.toHaveBeenCalled();
+  });
+
   it('uses versioned inline copies and writes without selection or injected input', async () => {
     const h = await fixture();
     await h.sync();
