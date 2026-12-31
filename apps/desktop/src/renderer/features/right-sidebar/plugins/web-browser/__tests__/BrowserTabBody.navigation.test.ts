@@ -392,7 +392,7 @@ describe('BrowserTabBody navigation', () => {
       expect(browserState.goForward).not.toHaveBeenCalled();
       other.blur();
       act(() => command({ command: 'close-tab' }));
-      expect(close).toHaveBeenCalledWith('session-a', 'tab-browser');
+      expect(close).toHaveBeenCalledWith('session-a', 'tab-browser', { recordClosed: true });
     } finally {
       other.remove();
       close.mockRestore();
@@ -536,7 +536,7 @@ describe('BrowserTabBody navigation', () => {
       act(() => command({ command: 'go-back' }));
       act(() => command({ command: 'close-tab' }));
       expect(browserState.goBack).toHaveBeenCalledOnce();
-      expect(close).toHaveBeenCalledWith('session-a', 'tab-browser');
+      expect(close).toHaveBeenCalledWith('session-a', 'tab-browser', { recordClosed: true });
     } finally {
       ownWebview.remove();
       close.mockRestore();

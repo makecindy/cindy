@@ -121,8 +121,10 @@ import { dbToMakerEngineKind, isPluginEngineKind, makerToDbEngineKind } from '..
 import { modelGroupCandidateKey } from '../../shared/modelGroups.js';
 import {
   isConnectionUnreachableError,
+  isRemoteDeviceOffline,
   isRemoteLocationUnavailableError,
   modelGroupFailureScope,
+  modelGroupStartupSignals,
 } from '../maker-ipc/botCandidateRecovery.js';
 import { ensureDialogueWorkspaceDir } from '../localDb/dialogueWorkspace';
 import { AcceptedCallbackDispatchCancelled } from '../maker-ipc/acceptedCallbackRunner.js';
@@ -161,6 +163,7 @@ import type {
   BoundScheduleModelGroupRequest,
   BoundScheduleModelGroupResolution,
 } from '../model-groups/boundScheduleRouting.js';
+import type { ScheduledGroupRecovery } from '../model-groups/applyTurnRouting.js';
 import type { ModelGroupSessionStart, ModelGroupStartRoute } from '../model-groups/sessionStart.js';
 import { modelGroupStartRouteKey } from '../model-groups/startRetry.js';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
@@ -345,7 +348,7 @@ export interface MakerScheduleRunnerDeps {
   ) => Promise<BoundScheduleModelGroupResolution>;
   commitBoundModelGroupDecision?: (decisionId: string) => void;
   remoteSourceName?: (agentDeviceId: string) => string | null;
-  recoverBoundModelGroup?: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => Promise<boolean>;
+  recoverBoundModelGroup?: (sessionId: string, recovery: ScheduledGroupRecovery, signal?: AbortSignal) => Promise<boolean>;
   maker: Maker;
   bootstrapSession?: (options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void, inheritDesktopPrompt?: boolean) => ReturnType<Maker['createSession']>;
   getDb: () => SchedulerDrizzleDb;
@@ -607,6 +610,7 @@ interface TurnCompletionWaiter {
   getAssistantText: () => string;
   finalTextMatchesStream: () => boolean;
   isSilentCompletion: () => boolean;
+  getCompletedAt: () => number | undefined;
 }
 
 interface TurnCompletionWaiterOptions {
@@ -637,7 +641,11 @@ export interface SchedulerRunnerRuntime {
   beginCindyGroupDelivery?(schedule: Schedule, runId: string, signal: AbortSignal, reload: () => Promise<Schedule | null>):
     Promise<{
       hasTarget: boolean;
-      finish(text: string, silent?: boolean): Promise<string | { needsConfirmation: true } | undefined>;
+      finish(
+        text: string,
+        silent?: boolean,
+        turn?: import('../maker-ipc/chatServerGroupAttachmentsCore.js').ScheduledGroupTurnContext,
+      ): Promise<string | { needsConfirmation: true } | undefined>;
       advanceHostScheduleUpdate?(previous: Schedule, next: Schedule): Promise<void>;
     } | undefined>;
   didSystemSuspendSince?(sinceMs: number): boolean | undefined;
@@ -1323,8 +1331,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
   ): Promise<Schedule | null> {
     if (!holder.modelGroupStart || !this.deps.modelGroupStart?.retryNext) return null;
     if (ctx.signal.aborted || error instanceof CredentialModeSwitchBusyError) return null;
-    const message = error instanceof Error ? error.message : String(error);
-    const signals = { reason: 'LAZY_CREATE_FAILED', message };
+    const startup = modelGroupStartupSignals(error);
+    if (!startup) return null;
+    const signals = { reason: 'LAZY_CREATE_FAILED', ...startup };
     const scope = modelGroupFailureScope(signals);
     if (!options.forceRecoverable && scope === null) return null;
     const failed = holder.modelGroupRoute ?? currentRoute;
@@ -1413,7 +1422,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (!run || !holder.boundModelGroupId || !this.deps.resolveBoundModelGroup) return null;
     if (ctx.signal.aborted || error instanceof CredentialModeSwitchBusyError
       || isQueuedRouteControlError(error, ctx.signal)) return null;
-    const signals = { message: error instanceof Error ? error.message : String(error) };
+    const signals = modelGroupStartupSignals(error);
+    if (!signals) return null;
     const scope = modelGroupFailureScope(signals);
     if (scope !== 'model' && scope !== 'connection') return null;
     const { route: failed, attemptedKeys } = run;
@@ -1446,7 +1456,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
     });
     ctx.assertFireContext?.();
     throwIfFireAborted(ctx.signal, 'credential switch setup');
-    if (exhausted || next?.kind !== 'route' || attemptedKeys.has(modelGroupStartRouteKey(next.route))) return null;
+    if (exhausted || next?.kind !== 'route' || attemptedKeys.has(modelGroupStartRouteKey(next.route))) {
+      this.deps.logger.info?.('[runner] scheduled group retry stopped before dispatch', {
+        scheduleId: schedule.id, runId: ctx.runId, sessionId: run.request.sessionId,
+        groupId: run.request.groupId, failedDeviceId: failed.agentDeviceId, scope,
+        reason: exhausted ? 'attempt-limit' : next?.kind === 'route' ? 'already-attempted' : next?.kind ?? 'resolution-failed',
+      });
+      return null;
+    }
     this.deps.logger.info?.('[runner] scheduled source failed before dispatch; trying the next source', {
       scheduleId: schedule.id,
       runId: ctx.runId,
@@ -1530,6 +1547,66 @@ export class MakerScheduleRunner implements ScheduleRunner {
       meta,
       row,
     };
+  }
+
+  private async retryInheritedSessionStart(
+    schedule: Schedule,
+    ctx: FireContext,
+    holder: EphemeralSessionHolder,
+    sessionId: string,
+    failedDeviceId: string | null,
+    offlineDevices: Set<string>,
+    error: unknown,
+  ) {
+    if (!failedDeviceId || isQueuedRouteControlError(error, ctx.signal)
+      || !isRemoteDeviceOffline(error)) return null;
+    const fixed = hasScheduledModelOverride(schedule) || schedule.modelAgentKind || schedule.modelAgentDeviceId !== undefined
+      || schedule.agentDeviceId || schedule.primaryHostKey?.trim();
+    const expectedGroupId = schedule.modelGroup?.trim();
+    const diagnostic = {
+      scheduleId: schedule.id, runId: ctx.runId, sessionId, failedDeviceId,
+      route: fixed ? 'fixed' : expectedGroupId ? 'follow-target' : 'inherited',
+    };
+    const stop = (reason: string) => {
+      this.deps.logger.info?.('[runner] scheduled offline recovery stopped', { ...diagnostic, reason });
+      return null;
+    };
+    if (fixed) return stop('fixed-route');
+    if (!holder.releaseAgentSwitchLock || !this.deps.recoverBoundModelGroup) return stop('recovery-unavailable');
+    if (offlineDevices.has(failedDeviceId) || offlineDevices.size + 1 >= MAX_BOUND_MODEL_GROUP_ATTEMPTS) {
+      return stop('attempt-limit');
+    }
+    const assertCurrent = () => {
+      assertModelFireCurrent(ctx);
+      holder.assertOwner?.();
+    };
+    assertCurrent();
+    offlineDevices.add(failedDeviceId);
+    const recovered = await this.deps.recoverBoundModelGroup(sessionId, {
+      failedDeviceId,
+      unavailableDeviceIds: offlineDevices,
+      expectedGroupId,
+      assertCurrent,
+      recordCandidates: (groupId, skipped) => {
+        this.deps.logger.info?.('[runner] scheduled offline route candidates', { ...diagnostic, groupId, skipped });
+      },
+    }, ctx.signal).catch((retryError: unknown) => {
+      if (isQueuedRouteControlError(retryError, ctx.signal)) throw retryError;
+      return false;
+    });
+    assertCurrent();
+    if (!recovered) return stop('no-switch');
+    const [meta, row] = await Promise.all([
+      this.deps.maker.getSessionMeta(sessionId),
+      this.runtime.getSessionRowSnapshot(sessionId),
+    ]);
+    assertCurrent();
+    if (!meta || !row || row.status === 'archived' || row.status === 'deleted' || row.remoteHostId
+      || (row.agentDeviceId && offlineDevices.has(row.agentDeviceId))) return stop('stale-target');
+    this.deps.logger.info?.('[runner] scheduled offline source switched before dispatch', {
+      ...diagnostic, nextDeviceId: row.agentDeviceId ?? null, nextProviderId: row.providerId,
+    });
+    return { schedule, resolvedSelection: undefined, meta, row };
   }
 
   private readHeartbeatState(
@@ -2547,6 +2624,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const canRetryNewModelGroupStart = !isHeartbeat && !!holder.modelGroupStart && !!this.deps.modelGroupStart?.retryNext;
     const maxModelGroupStartAttempts = 6;
     const attemptedModelGroupKeys = new Set<string>();
+    const offlineDevices = new Set<string>();
     let effectiveAgentKind!: EngineKind;
     let pluginEngineRun = false;
     const builtinKind = (): AgentKind => scheduledBuiltinAgentKind(effectiveAgentKind);
@@ -3127,8 +3205,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
           continue;
         }
       }
-      if (isHeartbeat && resolvedSelection) {
-        const retried = await this.retryBoundSessionStart(schedule, ctx, holder, sessionId, err);
+      if (isHeartbeat) {
+        const retried = resolvedSelection
+          ? await this.retryBoundSessionStart(schedule, ctx, holder, sessionId, err)
+          : await this.retryInheritedSessionStart(schedule, ctx, holder, sessionId, agentDeviceId, offlineDevices, err);
         if (retried === 'busy') return this.failOrDeferSessionRunning(schedule, ctx, sessionId, true);
         if (retried) {
           ({ schedule, resolvedSelection } = retried);
@@ -3656,6 +3736,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
           this.runtime.noteSilentStopUserSend(session.id);
           try {
             acceptedMessageClientId = randomUUID();
+            holder.groupDeliveryTurn = {
+              inputClientId: acceptedMessageClientId,
+              workingDir: session.workDir ?? null,
+              turnStartedAt: Date.now(),
+            };
             await this.runtime.createMessage(session.id, {
               clientId: acceptedMessageClientId,
               role: 'user',
@@ -3799,6 +3884,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (!sendError) {
       try {
         await turnFinished;
+        if (holder.groupDeliveryTurn) {
+          holder.groupDeliveryTurn.turnEndedAt = waiter.getCompletedAt() ?? Date.now();
+        }
       } catch (err) {
         runError = err instanceof Error ? err : String(err);
         if (ctx.signal.aborted && turnAccepted && !isHeartbeat && !schedule.persistentSession) {
@@ -4769,6 +4857,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       return this.settleDuplicateQueuedFire(schedule, ctx, sessionId);
     }
     const { clientId } = enqueueResult;
+    holder.groupDeliveryTurn = {
+      inputClientId: clientId,
+      workingDir: this.deps.maker.getSession(sessionId)?.workDir ?? null,
+      turnStartedAt: Date.now(),
+    };
     const stopWaitingForRecovery = sq.onAutoResumeFailed?.(sessionId, ctx.runId, (error) => {
       if (!dispatched) failDispatch(new Error(formatAutoResumeFailure(error || pendingRecoveryFailure)));
     });
@@ -4941,6 +5034,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
     } else {
       try {
         await Promise.race([activeWaiter.turnFinished, postAcceptFailed]);
+        if (holder.groupDeliveryTurn) {
+          holder.groupDeliveryTurn.turnEndedAt = activeWaiter.getCompletedAt() ?? Date.now();
+        }
       } catch (err) {
         if (err instanceof ScheduledDispatchStoppedError) {
           ctx.signal.removeEventListener('abort', onAbort);
@@ -5512,7 +5608,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
     let groupNeedsConfirmation = false;
     if (!ctx.signal.aborted && !this.scheduler?.isRunAbandoned?.(ctx.runId) && holder.cindyGroupDelivery) {
-      const outcome = await holder.cindyGroupDelivery.finish(deliveryText, silent);
+      const turnWorkingDir = holder.groupDeliveryTurn?.workingDir
+        ?? this.deps.maker.getSession(sessionId)?.workDir
+        ?? (await this.runtime.getSessionRowSnapshot(sessionId).catch(() => null))?.workingDir
+        ?? null;
+      const outcome = await holder.cindyGroupDelivery.finish(deliveryText, silent, {
+        sessionId,
+        workingDir: turnWorkingDir,
+        ...(holder.groupDeliveryTurn?.inputClientId ? { inputClientId: holder.groupDeliveryTurn.inputClientId } : {}),
+        turnStartedAt: holder.groupDeliveryTurn?.turnStartedAt ?? ctx.firedAt,
+        turnEndedAt: holder.groupDeliveryTurn?.turnEndedAt ?? Date.now(),
+      });
       if (typeof outcome === 'string') runError = [runError, outcome].filter(Boolean).join('\n');
       else groupNeedsConfirmation = outcome?.needsConfirmation === true;
     }
@@ -5644,6 +5750,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let silentCompletion = false;
     let streamContainsHiddenText = false;
     let assistantTextSealed = false;
+    let completedAt: number | undefined;
     let stopped = false;
     let stopListeningTurn: (() => void) | undefined;
     const turnFinished = new Promise<void>((resolve, reject) => {
@@ -5699,6 +5806,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const finish = (): void => {
         if (settled) return;
         settled = true;
+        completedAt = Date.now();
         cleanup();
         resolve();
       };
@@ -5974,6 +6082,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       getAssistantText: (): string => assistantText,
       isSilentCompletion: () => silentCompletion,
       finalTextMatchesStream: (): boolean => finalTextMatchesStream,
+      getCompletedAt: (): number | undefined => completedAt,
     };
   }
 
@@ -6212,6 +6321,7 @@ interface EphemeralSessionHolder {
   feishuDelivery?: Awaited<ReturnType<NonNullable<SchedulerRunnerRuntime['beginFeishuDelivery']>>>;
   closeGroupOutput?: () => void;
   cindyGroupDelivery?: Awaited<ReturnType<NonNullable<SchedulerRunnerRuntime['beginCindyGroupDelivery']>>>;
+  groupDeliveryTurn?: { inputClientId?: string; workingDir?: string | null; turnStartedAt?: number; turnEndedAt?: number };
   assertOwner?: () => void;
   ownerScope?: ReturnType<typeof captureDataOwnerBroadcastScope>;
   modelGroupStart?: string;

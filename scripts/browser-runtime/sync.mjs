@@ -2226,6 +2226,49 @@ type AvailabilityDeps = {`,
       if (remainingMs <= 0) break;`,
     },
     {
+      desc: 'wait briefly for managed Chrome process exit after SIGKILL',
+      find: `    try {
+      proc.kill("SIGKILL");
+    } catch {
+      // ignore
+    }`,
+      replace: `    let killed = false;
+    try {
+      killed = proc.kill("SIGKILL") !== false;
+    } catch {
+      killed = false;
+    }
+    if (killed && proc.exitCode == null && proc.signalCode == null) {
+      const killWaitCapMs = 1_000;
+      const killStart = Date.now();
+      await new Promise<void>((resolve) => {
+        let done = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          if (timer !== undefined) clearTimeout(timer);
+          proc.off?.("exit", finish);
+          resolve();
+        };
+        const poll = () => {
+          if (proc.exitCode != null || proc.signalCode != null) {
+            finish();
+            return;
+          }
+          const remaining = killWaitCapMs - (Date.now() - killStart);
+          if (remaining <= 0) {
+            finish();
+            return;
+          }
+          timer = setTimeout(poll, Math.max(1, Math.min(50, remaining)));
+        };
+        proc.once?.("exit", finish);
+        poll();
+      });
+    }`,
+    },
+    {
       desc: 'start headed automation Chrome without a foreground window while preserving macOS Quit',
       find: `  if (headlessMode.headless) {\n    args.push("--headless=new");\n    args.push("--disable-gpu");\n  }`,
       replace: `  if (headlessMode.headless) {

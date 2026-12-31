@@ -1,6 +1,6 @@
 import type { BigIntStats } from 'node:fs';
 import { lstat, readlink, realpath, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import os from 'node:os';
 import { posix, win32 } from 'node:path';
 import {
   AdmissionError,
@@ -8,6 +8,7 @@ import {
   type AdmissionDiagnosticCode,
 } from '@cindy/maker-core/handover-gate';
 import { createLogger } from '../../../desktop/src/main/logger.js';
+import { refuseProfile } from '../../../desktop/src/main/managedProfileCheckCore.js';
 import { sharedBuiltInSkillsRoot } from '../../../desktop/src/main/maker-host/built-in-skill-activation.js';
 import {
   CODEX_LEGACY_CODEX_SKILLS_LINK_NAME,
@@ -78,7 +79,7 @@ function failWithDiagnostic(stage: ManagedCodexLinkDiagnosticStage, error: unkno
     code: admissionDiagnosticCode(error) ?? 'UNKNOWN',
   };
   log.warn('managed codex link verification failed', JSON.stringify(diagnostic));
-  throw new AdmissionError('HANDOVER_UNVERIFIED');
+  throw refuseProfile(diagnostic);
 }
 
 function isErrnoCode(error: unknown, code: string): boolean {
@@ -316,6 +317,18 @@ function sharedSkillsRootForPlatform(appDataDir: string, platform: NodeJS.Platfo
     : pathOpsFor(platform).join(appDataDir, 'Cindy', 'shared-system-skills');
 }
 
+let cachedHomeDir = '';
+
+function resolveDefaultHomeDir(): string {
+  try {
+    const resolved = os.homedir();
+    if (resolved) cachedHomeDir = resolved;
+    return resolved;
+  } catch {
+    return cachedHomeDir;
+  }
+}
+
 export async function readManagedCodexLinks(
   profile: string,
   options: ManagedCodexLinksOptions = {},
@@ -323,7 +336,7 @@ export async function readManagedCodexLinks(
   const platform = options.platform ?? process.platform;
   const pathOps = pathOpsFor(platform);
   const env = options.env ?? process.env;
-  const homeDir = options.homeDir ?? homedir();
+  const homeDir = options.homeDir ?? resolveDefaultHomeDir();
   const appDataDir = options.appDataDir ?? configuredAppDataDir();
   const io: ManagedCodexLinksFs = {
     lstat: options.io?.lstat ?? DEFAULT_FS.lstat,

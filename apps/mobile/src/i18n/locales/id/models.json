@@ -188,6 +188,7 @@
       "limitedUntil": "Kuota habis, pulih {{reset}}",
       "belowReserve": "Mencapai cadangan kuota minimum",
       "belowReservePercent": "Mencapai cadangan kuota minimum {{percent}}%",
+      "quotaUnreadable": "Kuota model ini belum bisa dibaca; pesan tidak dikirim demi menjaga cadangan kuota minimum. Coba lagi nanti",
       "tight": "Kuota 5 jam hampir penuh, jadi untuk sementara dilewati",
       "noVision": "Pesan berisi gambar, dan model ini tidak bisa melihat gambar",
       "expiringQuota": "Sisa kuota {{left}}%, direset {{reset}}; pakai ini dulu",

@@ -109,3 +109,31 @@ it('authorizes direct embedded media attempts without calling deps.ice', async (
     ),
   ).resolves.toBeDefined();
 });
+
+it('reports an embedded request still pending when its panel closes as ended', async () => {
+  const { screens, sender, request } = fixture();
+  const { generation } = screens.open(sender, 'panel-e', target);
+  await screens.request(sender, 'panel-e', generation, { op: 'capabilities' });
+  await screens.request(sender, 'panel-e', generation, {
+    op: 'start',
+    displayId: 'live-screen',
+    screen: { plugin: screen.plugin, id: 'sim' },
+  });
+  const heartbeat = () =>
+    screens.request(sender, 'panel-e', generation, { op: 'heartbeat', lease: 'lease-s' });
+  request.mockRejectedValueOnce(new Error('INVOKE_TIMEOUT'));
+  await expect(heartbeat()).rejects.toThrow('INVOKE_TIMEOUT');
+  const pending = heartbeat();
+  screens.close(sender, 'panel-e');
+  await expect(pending).resolves.toEqual({ ended: 'DESKTOP_STOPPED' });
+  expect(() =>
+    screens.channelReply(sender, 'panel-e', generation, `${generation}-1`, { kind: 'relay' }),
+  ).not.toThrow();
+  const reopened = screens.open(sender, 'panel-e', target);
+  expect(
+    screens.channelReply(sender, 'panel-e', reopened.generation, 'settled', { kind: 'relay' }),
+  ).toBe(false);
+  expect(() =>
+    screens.channelReply(sender, 'panel-e', reopened.generation, 7, { kind: 'relay' }),
+  ).toThrow('DESKTOP_STOPPED');
+});

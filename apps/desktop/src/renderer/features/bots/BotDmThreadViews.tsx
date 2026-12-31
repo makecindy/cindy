@@ -11,9 +11,10 @@ import { isWindowShown } from '@/hooks/useWindowVisible';
 import { isEditableKeyboardTarget } from '@/lib/editableKeyboardTarget';
 import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
 import { ApiError } from '@/lib/httpClient';
+import { createLogger } from '@/lib/logger';
 import { aroundClientId } from '@/lib/messageService';
 import { extractIpcError } from '@/utils/ipcError';
-import { isManualUnreadHeld } from '@/lib/sessionAttentionStore';
+import { clearSessionAttention, clearSystemSessionAttention, getSessionAttentionKind, isManualUnreadHeld, subscribeSessionCompletion } from '@/lib/sessionAttentionStore';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
@@ -27,6 +28,10 @@ import type { ThreadPanelResize } from './useThreadPanelResize';
 import { BotGroupTimelineItem } from './BotGroupTimelineItem';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { botDmThreadReadKey, markBotRead } from './botReadState';
+import { useRemotePeerConnection, useRemoteTopicReadsSupported, useRemoteTopicUnreadCount } from './remoteBotsSnapshot';
+import { markRemoteBotRead } from './useRemoteBots';
+
+const log = createLogger('BotDmThreadPanel');
 
 function useRootMessage(rootSessionId: string, rootClientId: string, visible: boolean, deviceId?: string) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
@@ -112,8 +117,12 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   const [consumed, setConsumed] = useState<typeof jump>(null);
   const consumeJump = useCallback(() => setConsumed(jump), [jump]);
   const pendingJump = visible && jump !== consumed ? jump : null;
-  const readableThreadId = !deviceId && visible && !pendingJump ? threadSessionId : null;
-  const completion = useAgentIslandActivity(readableThreadId ?? '', 'completed');
+  const remoteTopicUnread = useRemoteTopicUnreadCount(deviceId, bot.id);
+  const remoteReadsSupported = useRemoteTopicReadsSupported(deviceId, bot.id);
+  const connection = useRemotePeerConnection(deviceId);
+  const reportable = !deviceId || isSidebarWindow() || remoteTopicUnread !== undefined;
+  const readableThreadId = reportable && visible && !pendingJump ? threadSessionId : null;
+  const completion = useAgentIslandActivity(deviceId ? '' : readableThreadId ?? '', 'completed');
   const readOwner = useRef(getDataOwnerGeneration());
   const activeThread = useRef<{ sessionId: string; token?: string } | null>(null);
   const token = completion?.attention ? completion.completionToken : undefined;
@@ -123,12 +132,17 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
     return () => { activeThread.current = null; };
   }, [readableThreadId, token]);
 
-  const onReadThrough = useCallback((at: number) => {
+  const onReadThrough = useCallback((at: number, savedAt: number, finishedAt: number, confirmShown?: () => boolean) => {
     const active = activeThread.current;
     if (!threadSessionId || active?.sessionId !== threadSessionId || !Number.isFinite(at)) return;
     const canRead = () => activeThread.current === active && isDataOwnerGenerationCurrent(readOwner.current)
       && isWindowShown() && document.hasFocus();
     if (!canRead()) return;
+    if (deviceId) {
+      const readAt = confirmShown && (remoteTopicUnread === 0 || !confirmShown()) ? finishedAt : savedAt;
+      if (readAt > 0 && (remoteTopicUnread !== undefined || isSidebarWindow())) markRemoteBotRead(deviceId, bot.id, readAt, threadSessionId, finishedAt);
+      return;
+    }
     markBotRead(botDmThreadReadKey(threadSessionId), at);
     if (!completion || !token || active.token !== token || isManualUnreadHeld(threadSessionId)) return;
     const restored = completion.startedAtMs === completion.lastActivityAtMs;
@@ -141,7 +155,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
         return window.electronAPI.notificationClearSessionAttention?.(threadSessionId, 'passive', token);
       })
       .catch(() => undefined);
-  }, [bot.id, rootClientId, rootSessionId, threadSessionId, lastAssistantAt, completion, token]);
+  }, [bot.id, deviceId, remoteTopicUnread, remoteReadsSupported, connection, rootClientId, rootSessionId, threadSessionId, lastAssistantAt, completion, token]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -159,6 +173,69 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  const localReadableThreadId = deviceId ? null : readableThreadId;
+  const activeRead = useRef<((at: number) => void) | null>(null);
+  const readAttempt = useRef(0);
+  const [completionVersion, setCompletionVersion] = useState(0);
+  const dismissedInForeground = useRef(false);
+  useLayoutEffect(() => {
+    const reset = () => {
+      readAttempt.current++;
+      dismissedInForeground.current = false;
+    };
+    reset();
+    if (!localReadableThreadId) return;
+    const unsubscribe = subscribeSessionCompletion(sessionId => {
+      if (sessionId !== localReadableThreadId) return;
+      reset();
+      setCompletionVersion(version => version + 1);
+    });
+    window.addEventListener('blur', reset);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('blur', reset);
+    };
+  }, [localReadableThreadId]);
+
+  const onLocalReadThrough = useCallback(function readThrough(at: number) {
+    const isCurrent = () => activeRead.current === readThrough && isDataOwnerGenerationCurrent(readOwner.current)
+      && isWindowShown() && document.hasFocus();
+    if (!localReadableThreadId || !Number.isFinite(at) || !isCurrent()) return;
+    const attempt = ++readAttempt.current;
+    markBotRead(botDmThreadReadKey(localReadableThreadId), at);
+    const covers = (latest: number | null | undefined) => typeof latest === 'number'
+      && Number.isFinite(latest) && latest > 0 && at >= latest;
+    if (isManualUnreadHeld(localReadableThreadId)) return;
+    if (token && completion) {
+      const restored = completion.startedAtMs === completion.lastActivityAtMs;
+      if (at < Math.max(lastAssistantAt ?? 0, restored ? 0 : completion.startedAtMs ?? 0)) return;
+    } else if (!covers(lastAssistantAt)) return;
+    const kind = getSessionAttentionKind(localReadableThreadId);
+    const retry = kind === undefined && window.electronAPI.platform === 'win32' && !dismissedInForeground.current;
+    if (kind === 'awaiting' || (kind !== 'done' && !token && !retry)) return;
+
+    void window.electronAPI.localDb.bots.dmThread.list({ botId: bot.id, rootSessionId }).then(rows => {
+      if (attempt !== readAttempt.current || !isCurrent() || getSessionAttentionKind(localReadableThreadId) !== kind) return;
+      const thread = rows.find(row => row.rootClientId === rootClientId && row.sessionId === localReadableThreadId);
+      if (!covers(thread?.lastAssistantAt) || isManualUnreadHeld(localReadableThreadId)) return;
+      const options = { dismissReadCompletions: true, expectedCompletionToken: token };
+      if (kind !== 'done') {
+        clearSystemSessionAttention(localReadableThreadId, 'passive', undefined, options);
+      } else if (!clearSessionAttention(localReadableThreadId, { intent: 'passive', ...options })) {
+        return;
+      }
+      dismissedInForeground.current = true;
+    }).catch(error => {
+      log.warn('Topic read confirmation failed', { code: extractIpcError(error)?.code ?? 'INTERNAL' });
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- MessageStream rechecks the visible reply when another done invalidates a pending read.
+  }, [bot.id, localReadableThreadId, rootClientId, rootSessionId, lastAssistantAt, completion, token, completionVersion]);
+
+  useLayoutEffect(() => {
+    activeRead.current = onLocalReadThrough;
+    return () => { activeRead.current = null; };
+  }, [onLocalReadThrough]);
 
   const isBot = root?.role === 'assistant';
   const rootOwnBubble = Boolean(
@@ -227,7 +304,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
             hideRuntimeControls={isSidebarWindow()}
             focusComposerOnOpen={visible}
             viewVisible={visible}
-            onBotReadThrough={readableThreadId ? onReadThrough : undefined}
+            onBotReadThrough={readableThreadId ? (deviceId ? onReadThrough : onLocalReadThrough) : undefined}
             navigationMode="sidebar-embedded"
             sidebarTargetSessionId={sidebarSessionId}
             botIdentity={{ ...bot, sessionId: state.sessionId, dmThread: true }}

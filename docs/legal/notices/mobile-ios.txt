@@ -669,7 +669,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-SECTION 2: npm packages (605 packages)
+SECTION 2: npm packages (602 packages)
 ==============================================================================
 
 - @babel/code-frame@7.29.7 — MIT — https://github.com/babel/babel
@@ -781,7 +781,7 @@ SECTION 2: npm packages (605 packages)
 - @expo/ui@58.0.27 — MIT — https://github.com/expo/expo
 - @expo/ws-tunnel@2.0.1 — MIT
 - @expo/xcpretty@4.4.7 — MIT — https://github.com/expo/expo
-- @isaacs/nonrecursive-glob-match@1.1.0 — BlueOak-1.0.0
+- @isaacs/nonrecursive-glob-match@1.1.14 — BlueOak-1.0.0 — https://github.com/isaacs/nonrecursive-glob-match
 - @isaacs/ttlcache@1.4.1 — ISC — https://github.com/isaacs/ttlcache
 - @jest/schemas@29.6.3 — MIT — https://github.com/jestjs/jest
 - @jest/types@29.6.3 — MIT — https://github.com/jestjs/jest
@@ -1014,7 +1014,7 @@ SECTION 2: npm packages (605 packages)
 - gensync@1.0.0-beta.2 — MIT — https://github.com/loganfsmyth/gensync
 - get-caller-file@2.0.5 — ISC — https://github.com/stefanpenner/get-caller-file
 - getenv@2.0.0 — MIT — https://github.com/ctavan/node-getenv
-- glob@14.0.9 — BlueOak-1.0.0 — https://github.com/isaacs/node-glob
+- glob@15.0.20 — BlueOak-1.0.0 — https://github.com/isaacs/node-glob
 - graceful-fs@4.2.11 — ISC — https://github.com/isaacs/node-graceful-fs
 - has-flag@3.0.0 — MIT — https://github.com/sindresorhus/has-flag
 - has-flag@4.0.0 — MIT — https://github.com/sindresorhus/has-flag
@@ -1060,7 +1060,6 @@ SECTION 2: npm packages (605 packages)
 - log-symbols@2.2.0 — MIT — https://github.com/sindresorhus/log-symbols
 - loose-envify@1.4.0 — MIT — https://github.com/zertosh/loose-envify
 - lru-cache@10.4.3 — ISC — https://github.com/isaacs/node-lru-cache
-- lru-cache@11.5.2 — BlueOak-1.0.0 — https://github.com/isaacs/node-lru-cache
 - lru-cache@5.1.1 — ISC — https://github.com/isaacs/node-lru-cache
 - lucide-react-native@0.468.0 — ISC — https://github.com/lucide-icons/lucide
 - makeerror@1.0.12 — BSD-3-Clause — https://github.com/daaku/nodejs-makeerror
@@ -1105,9 +1104,7 @@ SECTION 2: npm packages (605 packages)
 - mime-types@2.1.35 — MIT — https://github.com/jshttp/mime-types
 - mime-types@3.0.2 — MIT — https://github.com/jshttp/mime-types
 - mimic-fn@1.2.0 — MIT — https://github.com/sindresorhus/mimic-fn
-- minimatch@11.0.12 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
-- minimatch@11.0.13 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
-- minipass@7.1.3 — BlueOak-1.0.0 — https://github.com/isaacs/minipass
+- minimatch@11.0.31 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
 - ms@2.0.0 — MIT — https://github.com/zeit/ms
 - ms@2.1.3 — MIT — https://github.com/vercel/ms
 - multicast-dns@7.2.5 — MIT — https://github.com/mafintosh/multicast-dns
@@ -1139,7 +1136,7 @@ SECTION 2: npm packages (605 packages)
 - parseurl@1.3.3 — MIT — https://github.com/pillarjs/parseurl
 - path-key@3.1.1 — MIT — https://github.com/sindresorhus/path-key
 - path-parse@1.0.7 — MIT — https://github.com/jbgutierrez/path-parse
-- path-scurry@3.0.3 — BlueOak-1.0.0 — https://github.com/isaacs/path-scurry
+- path-scurry@4.1.8 — BlueOak-1.0.0 — https://github.com/isaacs/path-scurry
 - picocolors@1.1.1 — ISC — https://github.com/alexeyraspopov/picocolors
 - picomatch@2.3.2 — MIT — https://github.com/micromatch/picomatch
 - picomatch@4.0.5 — MIT — https://github.com/micromatch/picomatch
@@ -1265,8 +1262,8 @@ SECTION 2: npm packages (605 packages)
 - whatwg-url-minimum@0.2.0 — MIT — https://github.com/expo/whatwg-url-minimum
 - which@2.0.2 — ISC — https://github.com/isaacs/node-which
 - wrap-ansi@7.0.0 — MIT — https://github.com/chalk/wrap-ansi
-- ws@7.5.15 — MIT — https://github.com/websockets/ws
-- ws@8.23.2 — MIT — https://github.com/websockets/ws
+- ws@7.5.16 — MIT — https://github.com/websockets/ws
+- ws@8.23.4 — MIT — https://github.com/websockets/ws
 - xcode@4.0.0 — Apache-2.0 — https://github.com/apache/cordova-node-xcode
 - xml2js@0.6.0 — MIT — https://github.com/Leonidas-from-XIV/node-xml2js
 - xmlbuilder@11.0.1 — MIT — https://github.com/oozcitak/xmlbuilder-js
@@ -3752,7 +3749,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[30] Applies to: npm:@isaacs/nonrecursive-glob-match@1.1.0, npm:lru-cache@11.5.2, npm:minipass@7.1.3, npm:path-scurry@3.0.3, npm:sax@1.6.0
+[30] Applies to: npm:@isaacs/nonrecursive-glob-match@1.1.14, npm:path-scurry@4.1.8, npm:sax@1.6.0
 ------------------------------------------------------------------------------
 # Blue Oak Model License
 
@@ -7216,7 +7213,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[128] Applies to: npm:glob@14.0.9
+[128] Applies to: npm:glob@15.0.20
 ------------------------------------------------------------------------------
 All packages under `src/` are licensed according to the terms in
 their respective `LICENSE` or `LICENSE.md` files.
@@ -8552,7 +8549,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[161] Applies to: npm:minimatch@11.0.12, npm:minimatch@11.0.13
+[161] Applies to: npm:minimatch@11.0.31
 ------------------------------------------------------------------------------
 # Blue Oak Model License
 
@@ -11167,7 +11164,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[255] Applies to: npm:ws@7.5.15
+[255] Applies to: npm:ws@7.5.16
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -11192,7 +11189,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[256] Applies to: npm:ws@8.23.2
+[256] Applies to: npm:ws@8.23.4
 ------------------------------------------------------------------------------
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
 Copyright (c) 2013 Arnout Kazemier and contributors

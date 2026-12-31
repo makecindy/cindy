@@ -19,12 +19,16 @@ import {
   buildManagedHostEnv,
   buildStartupCommand,
   hasBundledManagedHost,
+  hasStartupPersistenceCookie,
   readVerifiedHostEndpoint,
   requestControlledBundledHostStop,
   resolveBundledHostPaths,
+  STARTUP_PERSISTENCE_COOKIE,
   verifyBundledManagedHostPackage,
   verifyHostHealth,
+  writeDisabledHardwareAccelerationPolicy,
 } from '../../apps/desktop/scripts/ci/managed-host-startup.mts';
+import { readPersistedGpuRenderingPolicy } from '../../apps/desktop/src/main/gpuRenderingPolicy.js';
 import {
   buildBuildInfo,
   packagedDesktopLayout,
@@ -414,6 +418,7 @@ test('verify-startup.mts 对篡改的 macOS 带 Host 包与不一致 build-info 
     migrationFiles: [],
     files,
     signing: { mode: 'developer-id+notarized' },
+    managedHost: true,
     awaitingStartup: true,
     managedHost: true,
   });
@@ -450,4 +455,26 @@ test('startup-packaged.mts 在 --managed-host 缺少必需身份参数时直接�
   );
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /--managed-host requires --region=cn\|global/);
+});
+
+test('启动检查写入的禁用硬件加速策略可被 Desktop GPU 策略解析为 user 关闭', (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-startup-gpu-policy-')));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
+  const policyFile = writeDisabledHardwareAccelerationPolicy(dir, new Date('2026-12-31T00:00:00.000Z'));
+  assert.equal(path.basename(policyFile), 'gpu-rendering-policy.json');
+  assert.deepEqual(readPersistedGpuRenderingPolicy(dir, false), {
+    version: 1,
+    disableHardwareAcceleration: true,
+    reason: 'user',
+    updatedAt: '2026-12-31T00:00:00.000Z',
+  });
+});
+
+test('启动检查重启两次 Cookie 校验辅助函数只认可名称与值完全匹配的持久化 Cookie', () => {
+  assert.equal(hasStartupPersistenceCookie([]), false);
+  assert.equal(hasStartupPersistenceCookie([{ name: STARTUP_PERSISTENCE_COOKIE.name, value: 'wrong' }]), false);
+  assert.equal(
+    hasStartupPersistenceCookie([{ name: STARTUP_PERSISTENCE_COOKIE.name, value: STARTUP_PERSISTENCE_COOKIE.value }]),
+    true,
+  );
 });

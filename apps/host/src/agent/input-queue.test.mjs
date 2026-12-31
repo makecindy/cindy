@@ -2003,6 +2003,70 @@ test('a shared task message records its member and runs under member limits', as
   assert.equal(h.persisted.find(message => message.clientId === 'owner-again').agentMeta?.sharedTaskAuthor, undefined);
 });
 
+test('shared task guest inputs reject reserved question-reply prefixes except live answered replies', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'shared-question-prefix';
+  const guest = sharedTaskMember(id, 'guest');
+  await enqueue(h, id, { clientId: 'owner-init', text: 'owner request' });
+  const session = h.maker.getSession(id);
+  session.emit({ type: 'done' });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'initial owner turn settled');
+
+  for (const clientId of [
+    'question-reply:followup:q1:1',
+    'question-reply:answered:q1:1',
+    'question-reply:q1:1',
+  ]) {
+    await assert.rejects(
+      () => guest.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId, text: 'guest' }, undefined, {})),
+      /PERMISSION_DENIED/,
+    );
+    await assert.rejects(
+      () => guest.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId: 'guest-plain-bad', text: 'guest', chatMessage: { clientId, content: 'guest' } }, undefined, {})),
+      /PERMISSION_DENIED/,
+    );
+    await assert.rejects(
+      async () => guest.as('maker:input:steer', () => h.queue.steer(id, { clientId, text: 'guest' }, undefined, {})),
+      /PERMISSION_DENIED/,
+    );
+  }
+  await assert.rejects(
+    () => guest.as('maker:resolve-interaction', () => h.queue.enqueue(id, { clientId: 'question-reply:followup:q1:1', text: 'guest' }, undefined, {})),
+    /PERMISSION_DENIED/,
+  );
+  await assert.rejects(
+    () => guest.as('maker:resolve-interaction', () => h.queue.enqueue(id, { clientId: 'question-reply:answered:q1:1', text: 'guest', chatMessage: { clientId: 'question-reply:followup:q1:1', content: 'guest' } }, undefined, {})),
+    /PERMISSION_DENIED/,
+  );
+
+  await guest.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId: 'guest-plain', text: 'ordinary guest message' }, undefined, {}));
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(h.persisted.find(row => row.clientId === 'guest-plain')?.agentMeta?.sharedTaskAuthor, guest.author);
+  session.emit({ type: 'done' });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'ordinary guest turn settled');
+
+  const answeredId = 'question-reply:answered:q1:deadbeef';
+  await guest.as('maker:resolve-interaction', () => h.queue.enqueue(id, {
+    clientId: answeredId,
+    text: 'guest live answer',
+    chatMessage: { content: 'guest live answer' },
+  }, undefined, {}));
+  await waitFor(() => session.sent.length === 3);
+  assert.deepEqual(h.persisted.find(row => row.clientId === answeredId)?.agentMeta?.sharedTaskAuthor, guest.author);
+
+  const steeredAnswerId = 'question-reply:answered:q2:cafebabe';
+  const steered = await guest.as('maker:resolve-interaction', () => h.queue.steer(id, {
+    clientId: steeredAnswerId,
+    text: 'guest live steered answer',
+    chatMessage: { content: 'guest live steered answer' },
+  }, undefined, {}));
+  assert.equal(steered, true);
+  assert.deepEqual(h.persisted.find(row => row.clientId === steeredAnswerId)?.agentMeta?.sharedTaskAuthor, guest.author);
+  session.emit({ type: 'done' });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'live question answer turn settled');
+});
+
 test('a shared task message attaches the member permission policy when the engine supports it', async t => {
   t = lifoCleanup(t);
   const h = createHarness(); t.after(() => h.queue.dispose());
@@ -5923,7 +5987,7 @@ const SWITCH_WINDOWS = { big: 200_000, small: 100_000, 'big-alternate': 300_000,
 const switchModel = id => ({ id, efforts: [], defaultEffort: null, supportsFastMode: false });
 const switchViews = agent => [{ id: 'prov-a', connected: true, agents: [agent], source: 'user',
   routing: { [agent]: {} }, models: { [agent]: ['big', 'small'].map(switchModel) } }];
-async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = {}, modelGroups, agentLocation, describeAgentDevice, readProviderGroupBinding = () => null } = {}) {
+async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = {}, modelGroups, agentLocation, describeAgentDevice, readProviderGroupBinding = () => null, clearProviderGroupBinding } = {}) {
   t = lifoCleanup(t);
   const SWITCH_VIEWS = switchViews(agent);
   const db = await recoveryDatabase(t);
@@ -5965,6 +6029,7 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
     agentLocation,
     describeAgentDevice,
     readProviderGroupBinding,
+    clearProviderGroupBinding,
     log: { debug() {}, info() {}, warn() {}, error() {}, ...log },
   });
   selection = createSelection();
@@ -16773,6 +16838,58 @@ test('provider group: a claimed send uses the executor route instead of the Host
   assert.deepEqual(session.sent, ['route me']);
   assert.equal(session.options.providerId, 'xd-member');
   assert.deepEqual(order, ['execute:first', 'before:xd-member']);
+});
+
+for (const agentDeviceId of ['device-b', 'share:abc']) {
+  test(`provider group: a claimed task last run on ${agentDeviceId} is sent by the executor on the member it reserved, not directly`, async t => {
+    t = lifoCleanup(t);
+    const order = [], reserved = [], row = { ...groupRow('group-remote'), source: 'desktop', agentDeviceId };
+    let inside = false;
+    const h = createHarness({
+      providerGroupSend: groupSend(groupRouteExecutor([{ providerId: 'member', agentDeviceId, memberKey: 'remote' }], order, row), {
+        readRow: async () => ({ agentKind: 'claude-code', model: 'stored-model', providerId: 'xd', agentDeviceId, remoteHostId: null, sdkSessionId: null }),
+        async runReserved(id, run) {
+          reserved.push(id);
+          inside = true;
+          try { return await run(); } finally { inside = false; }
+        },
+      }),
+      supportsDeviceAgent: true,
+      groupDeviceMember: id => id === 'group-remote',
+      admitsGroupDevice: (id, device) => inside && id === 'group-remote' && device === agentDeviceId,
+      readSession: async () => ({ ...row }),
+      admitLocalRoute: async () => assert.fail('another computer is not a local route'),
+      renewSharedModelTask: async () => assert.fail('the group renews the places of its own turns'),
+      assertProviderExecutionSupported: GROUP_REFUSAL,
+    });
+    t.after(() => h.queue.dispose());
+    const realCreate = h.maker.createSession.bind(h.maker);
+    h.maker.createSession = async (opts, ...rest) => Object.assign(await realCreate(opts, ...rest), { agentDeviceId: opts.agentDeviceId });
+    await enqueue(h, 'group-remote', { clientId: 'one', text: 'route me' });
+    const session = h.maker.getSession('group-remote');
+    assert.deepEqual([session.sent, session.options.agentDeviceId], [['route me'], agentDeviceId]);
+    assert.deepEqual([order, reserved], [['execute:first', 'before:member'], ['group-remote']]);
+  });
+}
+
+test('provider group: picking another computer for a grouped task takes it out of the group', { timeout: 30_000 }, async t => {
+  const bound = new Set(['grouped']);
+  const cleared = [];
+  const r = await modelChangeRuntime(t, {
+    queue: { supportsDeviceAgent: true },
+    readProviderGroupBinding: id => bound.has(id) ? { providerId: 'anthropic', memberKey: 'member', at: 1 } : null,
+    clearProviderGroupBinding: async id => { cleared.push(id); bound.delete(id); },
+    agentLocation: {
+      captureAccess: () => () => {},
+      prepareAccess: async () => () => {},
+      readRuntimeCatalog: async () => ({ stale: false, views: [{ id: 'remote-provider', connected: true, agents: ['claude-code'], source: 'user',
+        remoteInvocationEnabled: true, routing: { 'claude-code': {} }, models: { 'claude-code': [switchModel('remote-model')] } }] }),
+    },
+  });
+  await r.createTask('grouped');
+  await r.selection.switchAgent({ sessionId: 'grouped', targetAgentKind: 'claude-code', model: 'remote-model', providerId: 'remote-provider', agentDeviceId: 'device-b' });
+  await r.selection.applyPendingAgentSwitch('grouped');
+  assert.deepEqual([cleared, bound.size, r.row('grouped').agent_device_id, r.row('grouped').provider_id], [['grouped'], 0, 'device-b', 'remote-provider']);
 });
 
 test('provider group: without an executor the session keeps the Host group refusal', async t => {
