@@ -8380,6 +8380,7 @@ export class PiAgent extends BaseAgent {
                 manifest,
               );
           const managedExtensionCommand = managedExtensionCommandName !== undefined;
+          const nativeCompactCommand = !literalText && /^\/compact(?:\s|$)/.test(text.trim());
           const lifecycleSequenceBeforePrompt = piAgentLifecycleSequence;
           const capturedExtensionNotifications: string[] | null = managedExtensionCommand ? [] : null;
           const isDoctorCommand = isContextModeDoctorCommandName(managedExtensionCommandName);
@@ -8485,7 +8486,7 @@ export class PiAgent extends BaseAgent {
                   rejectIfCancelled(sendOpts, 'send');
                 }
               }
-              if (!managedPackageRoute.accepted && !managedExtensionCommand && !/^\/compact(?:\s|$)/.test(text.trim())
+              if (!managedPackageRoute.accepted && !managedExtensionCommand && !nativeCompactCommand
                   && (retryHistoryInspectionPending || ctx.finalAssistantStopReason === 'length')
                   && !ctx.isStreaming && ctx.pendingHostTurnStartToken === null) {
                 retryHistoryInspectionPending = true;
@@ -8544,7 +8545,7 @@ export class PiAgent extends BaseAgent {
                 }
               }
               if (activeModelRequestControl && !managedPackageRoute.accepted && !managedExtensionCommand
-                  && !/^\/compact(?:\s|$)/.test(text.trim())) {
+                  && !nativeCompactCommand) {
                 await ensureLiveRouterCompactionForTurn();
                 rejectIfCancelled(sendOpts, 'send');
               }
@@ -8567,7 +8568,7 @@ export class PiAgent extends BaseAgent {
               }).then(response => {
                 logPromptResponse(response.success);
                 if (response.success) {
-                  if (!managedExtensionCommand && !/^\/compact(?:\s|$)/.test(text.trim())) {
+                  if (!managedExtensionCommand && !nativeCompactCommand) {
                     retryHistoryInspectionPending = false;
                   }
                   delivery.accept?.();
