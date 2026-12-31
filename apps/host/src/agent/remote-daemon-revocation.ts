@@ -74,11 +74,16 @@ export function createHostEdgeRetirement(profile: string, warn: (message: string
   }
 
   function handoff(bridge: AttachedHostRemoteDaemonBridge, version: string, original: string | null, next: string | null) {
-    if (!original || original !== next || !bridge.client.isConnected) return false;
+    if (!original || original !== next) return false;
     try {
       if (pending()) return false;
-      bridge.prepareForHostUpgrade(version);
     } catch { return false; }
+    if (bridge.client.isConnected) {
+      try { bridge.prepareForHostUpgrade(version); }
+      catch { warn('Remote daemon unreachable during upgrade handoff'); }
+    } else {
+      warn('Remote daemon disconnected during upgrade handoff');
+    }
     bridge.dispose();
     return true;
   }

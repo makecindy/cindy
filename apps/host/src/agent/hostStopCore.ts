@@ -44,6 +44,16 @@ export type HostStopHandoffGates = {
   identityReady: boolean;
   boundaryPending: boolean;
   ownershipLost: boolean;
+  revocationInProgress?: boolean;
+};
+
+export type HostRemoteDaemonStopPorts = {
+  owner: HostStopOwner;
+  drained: boolean;
+  gates(): HostStopHandoffGates;
+  hasBridge(): boolean;
+  handoff(): boolean;
+  retire(): Promise<{ status?: string } | undefined>;
 };
 
 const CONFLICT: HostStopIntentRead = Object.freeze({ ok: false, error: 'stop_intent_conflict' });
@@ -78,7 +88,7 @@ export function createHostStopArbiter(run: (owner: HostStopOwner) => void) {
     if (owner && (owner.source !== 'control' || owner.intent !== intent)) {
       return Object.freeze({ status: running ? 'stopping' : 'conflict' });
     }
-    owner ??= Object.freeze({ source: 'control', intent, handoff: false });
+    owner ??= Object.freeze({ source: 'control', intent, handoff: intent === 'upgrade' });
     holders++;
     let settled = false;
     return Object.freeze({
@@ -110,8 +120,20 @@ export function createHostStopArbiter(run: (owner: HostStopOwner) => void) {
 }
 
 export function remoteEdgeHandoffAllowed(owner: HostStopOwner, gates: HostStopHandoffGates) {
-  return owner.handoff && owner.source === 'sigterm' && !gates.authClosed && gates.authenticated
-    && gates.identityReady && !gates.boundaryPending && !gates.ownershipLost;
+  const eligible = owner.source === 'sigterm' || (owner.source === 'control' && owner.intent === 'upgrade');
+  return owner.handoff && eligible && !gates.authClosed && gates.authenticated
+    && gates.identityReady && !gates.boundaryPending && !gates.ownershipLost
+    && gates.revocationInProgress !== true;
+}
+
+export async function settleHostRemoteDaemonStop(
+  ports: HostRemoteDaemonStopPorts,
+): Promise<'handed-off' | 'retired' | 'failed'> {
+  if (ports.drained && ports.hasBridge() && remoteEdgeHandoffAllowed(ports.owner, ports.gates()) && ports.handoff()) {
+    return 'handed-off';
+  }
+  const receipt = await ports.retire();
+  return receipt?.status === 'failed' ? 'failed' : 'retired';
 }
 
 export function requestDrainFailure(drain: unknown): HostStopDrainError | null {

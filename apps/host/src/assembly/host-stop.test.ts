@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import test, { type TestContext } from 'node:test';
-import { HostStopDrainError, remoteEdgeHandoffAllowed, type HostStopOwner } from '../agent/hostStopCore.ts';
+import {
+  HostStopDrainError,
+  remoteEdgeHandoffAllowed,
+  settleHostRemoteDaemonStop,
+  type HostStopOwner,
+} from '../agent/hostStopCore.ts';
 import { createOwnerBoundaryStop } from '../agent/owner-boundary.ts';
 import { finishHostShutdown, MAC_SHUTDOWN_CUT_REQUESTS_MS } from '../finish-host-shutdown.ts';
 import { createHostServer } from '../server.mjs';
@@ -44,14 +49,32 @@ async function receiver(t: TestContext, deps: Record<string, unknown> = {}) {
   return { owners, started: started.promise, target, ownership, hostStop, server, origin, stop };
 }
 
-for (const [body, intent] of [[{}, 'user'], [{ reason: 'user' }, 'user'], [{ reason: 'uninstall' }, 'uninstall'],
-  [{ upgrade: true }, 'upgrade'], [{ upgrade: true, reason: 'upgrade' }, 'upgrade']] as const) {
+for (const [body, intent] of [[{}, 'user'], [{ reason: 'user' }, 'user'], [{ reason: 'uninstall' }, 'uninstall']] as const) {
   test(`a checked stop ${JSON.stringify(body)} reaches the stop owner as ${intent} and never qualifies for remote edge handoff`, async t => {
     const host = await receiver(t);
     assert.deepEqual(await host.stop(body), { status: 202, body: { stopping: true } });
     const owner = await host.started;
     assert.deepEqual(owner, { source: 'control', intent, handoff: false });
     assert.equal(remoteEdgeHandoffAllowed(owner, openGates), false);
+    host.target.emit('SIGTERM');
+    host.ownership.abort();
+    assert.equal(host.owners.length, 1);
+  });
+}
+
+for (const body of [{ upgrade: true }, { upgrade: true, reason: 'upgrade' }] as const) {
+  test(`a checked upgrade stop ${JSON.stringify(body)} qualifies for remote edge handoff only while all security gates stay open`, async t => {
+    const host = await receiver(t);
+    assert.deepEqual(await host.stop(body), { status: 202, body: { stopping: true } });
+    const owner = await host.started;
+    assert.deepEqual(owner, { source: 'control', intent: 'upgrade', handoff: true });
+    assert.equal(remoteEdgeHandoffAllowed(owner, openGates), true);
+    for (const gate of ['authClosed', 'boundaryPending', 'ownershipLost', 'revocationInProgress'] as const) {
+      assert.equal(remoteEdgeHandoffAllowed(owner, { ...openGates, [gate]: true }), false, gate);
+    }
+    for (const gate of ['authenticated', 'identityReady'] as const) {
+      assert.equal(remoteEdgeHandoffAllowed(owner, { ...openGates, [gate]: false }), false, gate);
+    }
     host.target.emit('SIGTERM');
     host.ownership.abort();
     assert.equal(host.owners.length, 1);
@@ -302,7 +325,7 @@ test('a stop that waits for idle starts only after the requests already running 
   host.release();
   assert.equal((await host.business).status, 200);
   for (const reply of await Promise.all(stops)) assert.equal(reply.status, 202);
-  assert.deepEqual(await host.started, { source: 'control', intent: 'upgrade', handoff: false });
+  assert.deepEqual(await host.started, { source: 'control', intent: 'upgrade', handoff: true });
   assert.deepEqual(await host.server.stopAccepting(), { drained: true });
 });
 
@@ -329,7 +352,7 @@ test('a stop that waits for idle gives up after its limit without stopping anyth
   host.release();
   assert.equal((await host.business).status, 200);
   assert.equal((await host.stop({ upgrade: true, whenIdle: true })).status, 202);
-  assert.deepEqual(await host.started, { source: 'control', intent: 'upgrade', handoff: false });
+  assert.deepEqual(await host.started, { source: 'control', intent: 'upgrade', handoff: true });
 });
 
 test('a stop that must not interrupt tasks is refused while one runs or cannot be ruled out', async t => {
@@ -561,6 +584,184 @@ test('withdrawing an accepted control stop claim leaves later ordinary stops abl
   assert.equal(nextClaim.status, 'accepted');
   nextClaim.start();
   await wired.ordinaryStopSettled();
-  assert.deepEqual(drainedOwners, [{ source: 'control', intent: 'upgrade', handoff: false }]);
+  assert.deepEqual(drainedOwners, [{ source: 'control', intent: 'upgrade', handoff: true }]);
   assert.deepEqual(counts, { clean: 1, close: 1, afterClose: 1, failed: 0 });
 });
+
+test('upgrade stop waits for in-flight requests to drain before remote edge handoff and revokes if revocation started or drain timed out', { timeout: 5000 }, async t => {
+  const host = await businessInFlight(t);
+  const events: string[] = [];
+  let revocationStartedDuringDrain = false;
+  const upgradeOwner: HostStopOwner = { source: 'control', intent: 'upgrade', handoff: true };
+  const calls = { clean: 0, closed: 0, failed: 0 };
+  const settled = finishHostStop(upgradeOwner, {
+    shutdown: () => finishHostShutdown(createOwnerBoundaryStop({ beginStop() {} }), host.server, {
+      async handoff() {},
+      async prepare() { events.push('prepare'); },
+      async afterDrain(errors, drained) {
+        events.push(`afterDrain:${drained}`);
+        const outcome = await settleHostRemoteDaemonStop({
+          owner: upgradeOwner,
+          drained,
+          gates: () => ({ ...openGates, revocationInProgress: revocationStartedDuringDrain }),
+          hasBridge: () => true,
+          handoff: () => { events.push('handoff'); return true; },
+          retire: async () => { events.push('retire'); return { status: 'confirmed' }; },
+        });
+        if (outcome === 'failed') errors.push(new Error('Remote daemon revocation failed'));
+      },
+      async dispose() { events.push('dispose'); },
+      async stopProxy() {},
+      closeResources() {},
+      releaseService() {},
+    }),
+    finishClean: async () => { calls.clean++; },
+    closeAfter: async () => { calls.closed++; },
+    ownershipLost: () => false,
+  }, { error() {}, fail() { calls.failed++; } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ['prepare']);
+  revocationStartedDuringDrain = true;
+  host.release();
+  assert.equal((await host.business).status, 200);
+  const outcome = await settled;
+  assert.equal(outcome.status, 'completed');
+  assert.deepEqual(events, ['prepare', 'afterDrain:true', 'retire', 'dispose']);
+  assert.deepEqual(calls, { clean: 1, closed: 1, failed: 0 });
+
+  const undrainedOutcome = await settleHostRemoteDaemonStop({
+    owner: upgradeOwner,
+    drained: false,
+    gates: () => openGates,
+    hasBridge: () => true,
+    handoff: () => assert.fail('undrained stop must not hand off remote edge'),
+    retire: async () => ({ status: 'failed' }),
+  });
+  assert.equal(undrainedOutcome, 'failed');
+});
+
+test('non-handoff stops start remote edge revocation immediately in parallel with draining requests and stuck auth refresh', { timeout: 5000 }, async t => {
+  for (const owner of [
+    { source: 'control', intent: 'uninstall', handoff: false },
+    { source: 'windows-shutdown', intent: null, handoff: false },
+  ] as const) {
+    const host = await businessInFlight(t);
+    const stuckAuthRefresh = Promise.withResolvers<void>();
+    const revoked = Promise.withResolvers<void>();
+    let revokeStarted = false;
+    let revokeFinished = false;
+    const calls = { clean: 0, closed: 0, failed: 0 };
+    const settled = finishHostStop(owner, {
+      shutdown: () => finishHostShutdown(createOwnerBoundaryStop({ beginStop() {} }), host.server, {
+        requestGraceMs: owner.source === 'windows-shutdown' ? WINDOWS_SHUTDOWN_REQUEST_GRACE_MS : undefined,
+        async handoff() {},
+        async prepare(errors) {
+          const retireInPrepare = (async () => {
+            revokeStarted = true;
+            revokeFinished = true;
+            revoked.resolve();
+          })();
+          const done = await Promise.allSettled([retireInPrepare, stuckAuthRefresh.promise]);
+          errors.push(...done.filter(result => result.status === 'rejected').map(result => result.reason));
+        },
+        async dispose() {},
+        async stopProxy() {},
+        closeResources() {},
+        releaseService() {},
+      }),
+      finishClean: async () => { calls.clean++; },
+      closeAfter: async () => { calls.closed++; },
+      ownershipLost: () => false,
+    }, { error() {}, fail() { calls.failed++; } });
+
+    await revoked.promise;
+    assert.equal(revokeStarted, true, owner.source);
+    assert.equal(revokeFinished, true, owner.source);
+    assert.equal(calls.closed, 0, owner.source);
+
+    host.release();
+    assert.equal((await host.business).status, 200);
+    stuckAuthRefresh.resolve();
+    const outcome = await settled;
+    assert.equal(outcome.status, 'completed', owner.source);
+    assert.deepEqual(calls, { clean: 1, closed: 1, failed: 0 });
+  }
+});
+
+for (const mode of ['handoff', 'gate-closed-revoke', 'undrained-revoke'] as const) {
+  test(`Mac SIGTERM ${mode} settles remote daemon immediately after drain even while offline auth refresh stays stuck past 3s`, { timeout: 5000 }, async t => {
+    const host = await businessInFlight(t);
+    const stuckAuthRefresh = Promise.withResolvers<void>();
+    const settledDaemon = Promise.withResolvers<string>();
+    const cut = Promise.withResolvers<void>();
+    const sigtermOwner: HostStopOwner = { source: 'sigterm', intent: null, handoff: true };
+    let authRefreshDone = false;
+    let revocationStartedDuringDrain = false;
+    const calls = { clean: 0, closed: 0, failed: 0 };
+
+    host.business.catch(() => {
+      if (mode !== 'undrained-revoke') host.release();
+      cut.resolve();
+    });
+
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const settled = finishHostStop(sigtermOwner, {
+      shutdown: () => finishHostShutdown(createOwnerBoundaryStop({ beginStop() {} }), host.server, {
+        cutRequestsAfterMs: MAC_SHUTDOWN_CUT_REQUESTS_MS,
+        async handoff() {},
+        async prepare(errors) {
+          const done = await Promise.allSettled([
+            stuckAuthRefresh.promise.then(() => { authRefreshDone = true; }),
+          ]);
+          errors.push(...done.filter(result => result.status === 'rejected').map(result => result.reason));
+        },
+        async afterDrain(errors, drained) {
+          const result = await settleHostRemoteDaemonStop({
+            owner: sigtermOwner,
+            drained,
+            gates: () => ({ ...openGates, revocationInProgress: revocationStartedDuringDrain }),
+            hasBridge: () => true,
+            handoff: () => {
+              settledDaemon.resolve('handed-off');
+              return true;
+            },
+            retire: async () => {
+              settledDaemon.resolve('retired');
+              return { status: 'confirmed' };
+            },
+          });
+          if (result === 'failed') errors.push(new Error('Remote daemon revocation failed'));
+        },
+        async dispose() {},
+        async stopProxy() {},
+        closeResources() {},
+        releaseService() {},
+      }),
+      finishClean: async () => { calls.clean++; },
+      closeAfter: async () => { calls.closed++; },
+      ownershipLost: () => false,
+    }, { error() {}, fail() { calls.failed++; } });
+
+    await new Promise(resolve => setImmediate(resolve));
+    if (mode === 'gate-closed-revoke') revocationStartedDuringDrain = true;
+
+    t.mock.timers.tick(MAC_SHUTDOWN_CUT_REQUESTS_MS);
+    await cut.promise;
+    if (mode === 'undrained-revoke') {
+      t.mock.timers.tick(5_000 - MAC_SHUTDOWN_CUT_REQUESTS_MS);
+    }
+
+    const daemonAction = await settledDaemon.promise;
+    assert.equal(daemonAction, mode === 'handoff' ? 'handed-off' : 'retired');
+    assert.equal(authRefreshDone, false, 'remote daemon stop must not wait for stuck offline auth refresh');
+
+    stuckAuthRefresh.resolve();
+    const outcome = await settled;
+    t.mock.timers.reset();
+    assert.equal(outcome.status, mode === 'undrained-revoke' ? 'failed' : 'completed');
+    assert.deepEqual(
+      { clean: calls.clean, closed: calls.closed, failed: calls.failed },
+      mode === 'undrained-revoke' ? { clean: 0, closed: 1, failed: 1 } : { clean: 1, closed: 1, failed: 0 },
+    );
+  });
+}
