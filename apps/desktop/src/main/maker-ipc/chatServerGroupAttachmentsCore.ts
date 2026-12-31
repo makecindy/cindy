@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { and, asc, eq, gt, gte, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, isNull, like, lt, lte, or, sql } from 'drizzle-orm';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
+import { CONTINUE_AFTER_ERROR_PROMPT, isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { BOT_GROUP_ATTACHMENTS_MAX } from '../../shared/botGroupChat.js';
 import type { createBlobStore } from '../cindy-media/blobStore.js';
 import { sessionCanRead } from '../cindy-media/ledger.js';
@@ -61,6 +62,7 @@ export interface ScheduledGroupTurnContext {
   workingDir?: string | null;
   inputClientId?: string;
   turnStartedAt?: number;
+  turnEndedAt?: number;
 }
 
 export interface PreparedScheduledGroupReply {
@@ -481,18 +483,59 @@ export async function summarizeDirectGroupAttachments(
   }
 }
 
-async function readScheduledTurnImages(
+const SCHEDULED_TURN_SCAN_PAGE_SIZE = 50;
+const SCHEDULED_TURN_IMAGE_MAX_PAGES = 40;
+const SCHEDULED_TURN_BOUNDARY_MAX_PAGES = 20;
+
+interface ScheduledTurnWindowBounds {
+  windowStart: number;
+  startRowid: number | null;
+  endAt: number;
+  endRowid: number | null;
+}
+
+function isScheduledTurnContinuationUserRow(contentRaw: string | null, metaRaw: string | null): boolean {
+  const meta = parseJsonRecord(metaRaw);
+  if (meta) {
+    if (
+      (meta.autoResume !== undefined && meta.autoResume !== null && meta.autoResume !== false)
+      || (meta.botTaskCoordination !== undefined && meta.botTaskCoordination !== null && meta.botTaskCoordination !== false)
+      || meta.delivery === 'steer'
+    ) {
+      return true;
+    }
+  }
+  let parsedContent: unknown = contentRaw;
+  if (contentRaw) {
+    try {
+      parsedContent = JSON.parse(contentRaw);
+    } catch {
+      parsedContent = contentRaw;
+    }
+  }
+  if (isContinuationMessage({ role: 'user', content: parsedContent, agentMeta: meta })) return true;
+  const text = typeof parsedContent === 'string'
+    ? parsedContent
+    : (parsedContent && typeof parsedContent === 'object' ? (parsedContent as { text?: unknown }).text : undefined);
+  return typeof text === 'string' && text.startsWith(CONTINUE_AFTER_ERROR_PROMPT);
+}
+
+async function resolveScheduledTurnWindow(
   sessionId: string,
   turn: ScheduledGroupTurnContext,
-  endAt: number,
+  rawEndAt: number,
   assertCurrent: () => void,
   deps: GroupAttachmentResolverDeps,
-  existingUrls: ReadonlySet<string>,
-): Promise<{ attachments: ChatUploadAttachment[]; unavailableImages: number }> {
+): Promise<ScheduledTurnWindowBounds | null> {
   const snapshot = deps.db ? null : getCurrentDbClientSnapshot();
   const db = deps.db ? deps.db() : snapshot?.client;
   assertCurrent();
-  if (!db) return { attachments: [], unavailableImages: 0 };
+  if (!db) {
+    if (turn.inputClientId === undefined && turn.turnStartedAt === undefined) return null;
+    const fallbackStart = turn.turnStartedAt ?? 0;
+    if (fallbackStart > rawEndAt) return null;
+    return { windowStart: fallbackStart, startRowid: null, endAt: rawEndAt, endRowid: null };
+  }
 
   let windowStart = turn.turnStartedAt;
   let startRowid: number | null = null;
@@ -514,47 +557,140 @@ async function readScheduledTurnImages(
       startRowid = anchor.rowid;
     }
   }
-  if (windowStart === undefined || windowStart > endAt) {
-    return { attachments: [], unavailableImages: 0 };
+  if (windowStart === undefined || windowStart > rawEndAt) return null;
+
+  let endAt = rawEndAt;
+  let endRowid: number | null = null;
+  if (startRowid !== null) {
+    let cursorAt = windowStart;
+    let cursorRowid = startRowid;
+    let foundBoundary = false;
+    for (let page = 0; page < SCHEDULED_TURN_BOUNDARY_MAX_PAGES && !foundBoundary; page += 1) {
+      const userRows = await db.drizzle
+        .select({
+          content: messages.content,
+          meta: messages.agentMeta,
+          at: messages.createdAt,
+          rowid: rowidColumn,
+        })
+        .from(messages)
+        .where(and(
+          eq(messages.sessionId, sessionId),
+          isNull(messages.rewindAt),
+          eq(messages.role, 'user'),
+          gte(messages.createdAt, cursorAt),
+          or(
+            gt(messages.createdAt, cursorAt),
+            and(eq(messages.createdAt, cursorAt), gt(rowidColumn, cursorRowid)),
+          ),
+          lte(messages.createdAt, rawEndAt),
+        ))
+        .orderBy(asc(messages.createdAt), rowidColumn)
+        .limit(SCHEDULED_TURN_SCAN_PAGE_SIZE);
+      assertCurrent();
+      if (!deps.db && getCurrentDbClientSnapshot() !== snapshot) throw new Error('OWNER_CHANGED');
+      for (const row of userRows) {
+        if (!isScheduledTurnContinuationUserRow(row.content, row.meta)) {
+          endAt = row.at;
+          endRowid = row.rowid - 1;
+          foundBoundary = true;
+          break;
+        }
+      }
+      if (userRows.length < SCHEDULED_TURN_SCAN_PAGE_SIZE) break;
+      const tail = userRows[userRows.length - 1]!;
+      cursorAt = tail.at;
+      cursorRowid = tail.rowid;
+    }
   }
 
-  const afterStart = startRowid === null
-    ? gte(messages.createdAt, windowStart)
-    : and(
-        gte(messages.createdAt, windowStart),
-        or(gt(messages.createdAt, windowStart), and(eq(messages.createdAt, windowStart), gt(rowidColumn, startRowid))),
-      );
+  return { windowStart, startRowid, endAt, endRowid };
+}
 
-  const rows = await db.drizzle
-    .select({ content: messages.content, meta: messages.agentMeta })
-    .from(messages)
-    .where(and(
-      eq(messages.sessionId, sessionId),
-      isNull(messages.rewindAt),
-      eq(messages.role, 'tool_result'),
-      afterStart,
-      lte(messages.createdAt, endAt),
-    ))
-    .orderBy(asc(messages.createdAt), rowidColumn)
-    .limit(50);
+async function readScheduledTurnImages(
+  sessionId: string,
+  bounds: ScheduledTurnWindowBounds | null,
+  assertCurrent: () => void,
+  deps: GroupAttachmentResolverDeps,
+  existingUrls: ReadonlySet<string>,
+): Promise<{ attachments: ChatUploadAttachment[]; unavailableImages: number }> {
+  if (!bounds) return { attachments: [], unavailableImages: 0 };
+  const snapshot = deps.db ? null : getCurrentDbClientSnapshot();
+  const db = deps.db ? deps.db() : snapshot?.client;
   assertCurrent();
-  if (!deps.db && getCurrentDbClientSnapshot() !== snapshot) throw new Error('OWNER_CHANGED');
+  if (!db) return { attachments: [], unavailableImages: 0 };
+
+  const upToEnd = bounds.endRowid === null
+    ? lte(messages.createdAt, bounds.endAt)
+    : and(
+        lte(messages.createdAt, bounds.endAt),
+        or(
+          lt(messages.createdAt, bounds.endAt),
+          and(eq(messages.createdAt, bounds.endAt), lte(rowidColumn, bounds.endRowid)),
+        ),
+      );
 
   const urls: string[] = [];
   const seen = new Set<string>(existingUrls);
-  for (const row of rows) {
-    if (isExcludedToolResultRow(row.meta)) continue;
-    for (const url of toolResultImageUrls(row.content)) {
-      if (!seen.has(url)) {
-        seen.add(url);
-        urls.push(url);
+  let cursorAt = bounds.windowStart;
+  let cursorRowid = bounds.startRowid;
+  let hasCursorRowid = cursorRowid !== null;
+  let scanCapped = false;
+
+  for (let page = 0; page < SCHEDULED_TURN_IMAGE_MAX_PAGES; page += 1) {
+    const afterCursor = !hasCursorRowid
+      ? gte(messages.createdAt, cursorAt)
+      : and(
+          gte(messages.createdAt, cursorAt),
+          or(
+            gt(messages.createdAt, cursorAt),
+            and(eq(messages.createdAt, cursorAt), gt(rowidColumn, cursorRowid!)),
+          ),
+        );
+    const rows = await db.drizzle
+      .select({
+        content: messages.content,
+        meta: messages.agentMeta,
+        at: messages.createdAt,
+        rowid: rowidColumn,
+      })
+      .from(messages)
+      .where(and(
+        eq(messages.sessionId, sessionId),
+        isNull(messages.rewindAt),
+        eq(messages.role, 'tool_result'),
+        like(messages.content, '%cindy-media:%'),
+        afterCursor,
+        upToEnd,
+      ))
+      .orderBy(asc(messages.createdAt), rowidColumn)
+      .limit(SCHEDULED_TURN_SCAN_PAGE_SIZE);
+    assertCurrent();
+    if (!deps.db && getCurrentDbClientSnapshot() !== snapshot) throw new Error('OWNER_CHANGED');
+    for (const row of rows) {
+      if (isExcludedToolResultRow(row.meta)) continue;
+      for (const url of toolResultImageUrls(row.content)) {
+        if (!seen.has(url)) {
+          seen.add(url);
+          urls.push(url);
+        }
       }
     }
+    if (rows.length < SCHEDULED_TURN_SCAN_PAGE_SIZE) break;
+    if (page === SCHEDULED_TURN_IMAGE_MAX_PAGES - 1) {
+      scanCapped = true;
+      break;
+    }
+    const tail = rows[rows.length - 1]!;
+    cursorAt = tail.at;
+    cursorRowid = tail.rowid;
+    hasCursorRowid = true;
   }
-  if (!urls.length) return { attachments: [], unavailableImages: 0 };
+
+  if (!urls.length) return { attachments: [], unavailableImages: scanCapped ? 1 : 0 };
 
   const attachments: ChatUploadAttachment[] = [];
-  let unavailableImages = 0;
+  let unavailableImages = scanCapped ? 1 : 0;
   for (let index = 0; index < urls.length; index += 1) {
     const url = urls[index]!;
     const blob = deps.blobStore.parseBlobUrl(url);
@@ -592,6 +728,7 @@ async function readScheduledTurnImages(
       path: null,
       assertCurrent,
     });
+    if (attachments.length > BOT_GROUP_ATTACHMENTS_MAX) break;
   }
   return { attachments, unavailableImages };
 }
@@ -608,7 +745,14 @@ export async function prepareScheduledGroupReply(
     prepareReplyImages: typeof prepareChatReplyImages;
   },
 ): Promise<PreparedScheduledGroupReply> {
-  const endAt = input.endAt ?? Date.now();
+  const rawEndAt = input.endAt ?? input.turn.turnEndedAt ?? Date.now();
+  const bounds = await resolveScheduledTurnWindow(
+    input.turn.sessionId,
+    input.turn,
+    rawEndAt,
+    input.assertCurrent,
+    deps,
+  );
   const prepareFiles = deps.prepareReplyFiles ?? prepareChatReplyFiles;
   const fileReply = await prepareFiles(
     input.text,
@@ -617,11 +761,12 @@ export async function prepareScheduledGroupReply(
     undefined,
     true,
     input.turn.workingDir ?? null,
-    input.turn.inputClientId !== undefined || input.turn.turnStartedAt !== undefined
+    bounds
       ? {
           ...(input.turn.inputClientId ? { input: input.turn.inputClientId } : {}),
           ...(input.turn.turnStartedAt !== undefined ? { startedAt: input.turn.turnStartedAt } : {}),
-          endAt,
+          endAt: bounds.endAt,
+          ...(bounds.endRowid !== null ? { endRowid: bounds.endRowid } : {}),
         }
       : undefined,
   );
@@ -640,8 +785,7 @@ export async function prepareScheduledGroupReply(
   );
   const turnImages = await readScheduledTurnImages(
     input.turn.sessionId,
-    input.turn,
-    endAt,
+    bounds,
     input.assertCurrent,
     deps,
     existingImageUrls,

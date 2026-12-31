@@ -267,7 +267,7 @@ interface PreparedChatReplyFiles {
 
 export type ChatReplyTurnWindow =
   | { input: string; reply: string }
-  | { input?: string; startedAt?: number; endAt: number };
+  | { input?: string; startedAt?: number; endAt: number; endRowid?: number | null };
 
 export async function prepareChatReplyFiles(text: string, sessionId: string, assertExecution: () => void,
   fallbackMessageClientId?: string | null, allowUploads = true, originalWorkingDir?: string | null,
@@ -328,12 +328,18 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     } else {
       const windowStart = startRow?.at ?? (turn.startedAt !== undefined ? turn.startedAt - 1 : undefined);
       if (windowStart !== undefined && windowStart <= turn.endAt) {
+        const bounds = startRow || turn.endRowid !== undefined
+          ? {
+              ...(startRow ? { startRowid: startRow.rowid } : {}),
+              ...(turn.endRowid !== undefined ? { endRowid: turn.endRowid } : {}),
+            }
+          : undefined;
         const urls = await readTurnDeliveries(
           db,
           sessionId,
           windowStart,
           turn.endAt,
-          startRow ? { startRowid: startRow.rowid } : undefined,
+          bounds,
         );
         delivered.push(...urls.map((url, index) => ({ url, outputStart: index - urls.length })));
       }

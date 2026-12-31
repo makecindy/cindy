@@ -346,4 +346,193 @@ describe('chatServerGroupAttachmentsCore', () => {
     ]);
     expect(prepared.text).not.toContain(embeddedImgUrl);
   });
+
+  it('bounds scheduled attachments to the completed turn and stops before subsequent user turns', async () => {
+    const schedPdf = path.join(workDir, 'scheduled.pdf');
+    const privatePdf = path.join(workDir, 'private-next.pdf');
+    await fs.writeFile(schedPdf, Buffer.from('%PDF-1.7\nscheduled'));
+    await fs.writeFile(privatePdf, Buffer.from('%PDF-1.7\nprivate'));
+
+    const schedImg = await seedBlob('sess-1', Buffer.concat([PNG_BYTES, Buffer.from([10, 20])]), '.png');
+    const resumedImg = await seedBlob('sess-1', Buffer.concat([PNG_BYTES, Buffer.from([11, 21])]), '.png');
+    const privateImg = await seedBlob('sess-1', Buffer.concat([PNG_BYTES, Buffer.from([99, 88])]), '.png');
+    const insertMsg = sqlite.prepare(
+      'INSERT INTO messages (id, session_id, client_id, role, content, tool_use_id, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+
+    insertMsg.run('u-sched', 'sess-1', 'sched-input', 'user', 'run scheduled job', null, null, 1000);
+    insertMsg.run('tu-s1', 'sess-1', 'tu-s1', 'tool_use', JSON.stringify({ toolName: 'mcp__cindy__deliver_files', input: {} }), 'call-s1', null, 1100);
+    insertMsg.run(
+      'tr-s1',
+      'sess-1',
+      'tr-s1',
+      'tool_result',
+      JSON.stringify(JSON.stringify({ ok: true, xdt_delivered_files: [{ path: schedPdf, url: `xdt-file://local/?path=${encodeURIComponent(schedPdf)}` }] })),
+      'call-s1',
+      null,
+      1100,
+    );
+    insertMsg.run(
+      'tr-s2',
+      'sess-1',
+      'tr-s2',
+      'tool_result',
+      JSON.stringify(JSON.stringify({ xdt_image_url: schedImg })),
+      'call-s2',
+      null,
+      1150,
+    );
+    insertMsg.run('u-cont', 'sess-1', 'cont-input', 'user', '继续', null, JSON.stringify({ autoResume: true }), 1200);
+    insertMsg.run(
+      'tr-s3',
+      'sess-1',
+      'tr-s3',
+      'tool_result',
+      JSON.stringify(JSON.stringify({ xdt_image_url: resumedImg })),
+      'call-s3',
+      null,
+      1250,
+    );
+    insertMsg.run('u-priv', 'sess-1', 'priv-input', 'user', 'handle my private tax doc', null, null, 1300);
+    insertMsg.run('tu-p1', 'sess-1', 'tu-p1', 'tool_use', JSON.stringify({ toolName: 'mcp__cindy__deliver_files', input: {} }), 'call-p1', null, 1300);
+    insertMsg.run(
+      'tr-p1',
+      'sess-1',
+      'tr-p1',
+      'tool_result',
+      JSON.stringify(JSON.stringify({ ok: true, xdt_delivered_files: [{ path: privatePdf, url: `xdt-file://local/?path=${encodeURIComponent(privatePdf)}` }] })),
+      'call-p1',
+      null,
+      1300,
+    );
+    insertMsg.run(
+      'tr-p2',
+      'sess-1',
+      'tr-p2',
+      'tool_result',
+      JSON.stringify(JSON.stringify({ xdt_image_url: privateImg })),
+      'call-p2',
+      null,
+      1300,
+    );
+
+    const blobStore = makeBlobStore();
+    const prepareReplyImages = createChatReplyImagePreparer({
+      blobStore,
+      db: () => dbState.snapshot!.client as unknown as ReturnType<typeof import('../../localDb/client/current.js').getDbClient>,
+      materializeTaskImageTextResult: async (_sid, text) => ({ text, replacements: new Map(), failures: [] }),
+    });
+
+    const boundedByNextUser = await prepareScheduledGroupReply(
+      {
+        text: '定时完成',
+        turn: {
+          sessionId: 'sess-1',
+          workingDir: workDir,
+          inputClientId: 'sched-input',
+          turnStartedAt: 999,
+          turnEndedAt: 1300,
+        },
+        assertCurrent: () => {},
+      },
+      { blobStore, prepareReplyImages },
+    );
+
+    expect(boundedByNextUser.attachments.map(item => item.name)).toEqual([
+      path.basename(blobStore.resolveSafe(schedImg).absPath),
+      'scheduled.pdf',
+      path.basename(blobStore.resolveSafe(resumedImg).absPath),
+    ]);
+
+    const boundedByTurnEndedAt = await prepareScheduledGroupReply(
+      {
+        text: '定时完成',
+        turn: {
+          sessionId: 'sess-1',
+          workingDir: workDir,
+          inputClientId: 'sched-input',
+          turnStartedAt: 999,
+          turnEndedAt: 1180,
+        },
+        assertCurrent: () => {},
+      },
+      { blobStore, prepareReplyImages },
+    );
+
+    expect(boundedByTurnEndedAt.attachments.map(item => item.name)).toEqual([
+      'scheduled.pdf',
+      path.basename(blobStore.resolveSafe(schedImg).absPath),
+    ]);
+  });
+
+  it('paginates tool results past 50 earlier rows when collecting scheduled images', async () => {
+    const subagentImg = await seedBlob('sess-1', Buffer.concat([PNG_BYTES, Buffer.from([7, 7, 7])]), '.png');
+    const finalImg = await seedBlob('sess-1', Buffer.concat([PNG_BYTES, Buffer.from([8, 8, 8])]), '.png');
+    const insertMsg = sqlite.prepare(
+      'INSERT INTO messages (id, session_id, client_id, role, content, tool_use_id, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+
+    insertMsg.run('u-many', 'sess-1', 'many-input', 'user', 'generate after many tools', null, null, 2000);
+    for (let i = 0; i < 60; i += 1) {
+      insertMsg.run(
+        `tr-plain-${i}`,
+        'sess-1',
+        `tr-plain-${i}`,
+        'tool_result',
+        JSON.stringify(JSON.stringify({ ok: true, output: `step ${i}` })),
+        `call-plain-${i}`,
+        null,
+        2001 + i,
+      );
+    }
+    for (let i = 0; i < 55; i += 1) {
+      insertMsg.run(
+        `tr-sub-${i}`,
+        'sess-1',
+        `tr-sub-${i}`,
+        'tool_result',
+        JSON.stringify(JSON.stringify({ xdt_image_url: subagentImg })),
+        `call-sub-${i}`,
+        JSON.stringify({ parentToolUseId: 'subagent-1' }),
+        2100 + i,
+      );
+    }
+    insertMsg.run(
+      'tr-final',
+      'sess-1',
+      'tr-final',
+      'tool_result',
+      JSON.stringify(JSON.stringify({ xdt_image_url: finalImg })),
+      'call-final',
+      null,
+      2300,
+    );
+
+    const blobStore = makeBlobStore();
+    const prepareReplyImages = createChatReplyImagePreparer({
+      blobStore,
+      db: () => dbState.snapshot!.client as unknown as ReturnType<typeof import('../../localDb/client/current.js').getDbClient>,
+      materializeTaskImageTextResult: async (_sid, text) => ({ text, replacements: new Map(), failures: [] }),
+    });
+
+    const prepared = await prepareScheduledGroupReply(
+      {
+        text: '长链路定时任务完成',
+        turn: {
+          sessionId: 'sess-1',
+          workingDir: workDir,
+          inputClientId: 'many-input',
+          turnStartedAt: 1999,
+          turnEndedAt: 2400,
+        },
+        assertCurrent: () => {},
+      },
+      { blobStore, prepareReplyImages },
+    );
+
+    expect(prepared.unavailableMedia).toBe(false);
+    expect(prepared.attachments.map(item => item.name)).toEqual([
+      path.basename(blobStore.resolveSafe(finalImg).absPath),
+    ]);
+  });
 });
