@@ -10166,68 +10166,84 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(capturedSignal?.aborted).toBe(true);
   });
 
-  it('recovers a persisted queue head when plain close interrupts its pre-dispatch hook', async () => {
+  it.each(['resolves', 'rejects'] as const)('retries under the real send lock before the closed pre-dispatch hook %s', async (lateResult) => {
     const h = createHarness();
     const sid = 'plain-close-during-pre-dispatch-hook';
     const first = makeItem('q-1', 'first');
     const second = makeItem('q-2', 'second');
     const hookStarted = deferred<AbortSignal | undefined>();
     const hookRelease = deferred<void>();
+    const retryReceipt = deferred<AgentInputSendResult>();
     const dispatch = vi.fn();
+    const retryDispatch = vi.fn();
 
     h.beforeDispatchUserTurn.mockImplementationOnce(async (_sessionId, _item, signal) => {
       hookStarted.resolve(signal);
       await hookRelease.promise;
     });
-    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
-      sendOpts.onVendorTurnReserved?.(1);
-      await persistQueuedUserMessage(sessionId, sendOpts);
-      dispatch();
-      return sendSuccess();
-    });
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) =>
+      withSendToSessionLock(sessionId, async () => {
+        sendOpts.onVendorTurnReserved?.(1);
+        await persistQueuedUserMessage(sessionId, sendOpts);
+        dispatch();
+        return sendSuccess();
+      }, undefined, sendOpts.signal));
+    h.sendToAgent.mockImplementationOnce(async (sessionId, message, _createOpts, sendOpts) =>
+      withSendToSessionLock(sessionId, async () => {
+        sendOpts.onVendorTurnReserved?.(2);
+        await persistQueuedUserMessage(sessionId, sendOpts);
+        retryDispatch(message);
+        return retryReceipt.promise;
+      }, undefined, sendOpts.signal));
 
     h.coordinator.enqueue(sid, first);
     const signal = await hookStarted.promise;
     h.coordinator.enqueue(sid, second);
+    expect(hasSendToSessionLock(sid)).toBe(true);
     expect(h.coordinator.getQueueInspection(sid)).toEqual(expect.arrayContaining([
       expect.objectContaining({ queuedMessageId: 'q-1', consuming: true }),
     ]));
     expect(h.onUserMessagePersisted).toHaveBeenCalledWith(sid, expect.objectContaining(first));
     expect(dispatch).not.toHaveBeenCalled();
 
-    h.coordinator.onSessionClosed(sid);
-    const activeAtClose = h.coordinator.getActiveInputClientId(sid);
-    const queueAtClose = h.coordinator.getQueueInspection(sid);
-    const recoveryAtClose = h.coordinator.getProjection(sid).recovery;
-    hookRelease.resolve();
-    await flush();
+    let retry: Promise<AgentInputProjection> | undefined;
+    try {
+      h.coordinator.onSessionClosed(sid);
+      expect(signal?.aborted).toBe(true);
+      expect(h.coordinator.getActiveInputClientId(sid)).toBeNull();
+      expect(h.coordinator.getQueueInspection(sid).map(entry => [entry.queuedMessageId, entry.consuming])).toEqual([['q-2', false]]);
+      expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'active-turn', item: first });
 
-    expect(signal?.aborted).toBe(true);
-    expect(activeAtClose).toBeNull();
-    expect(queueAtClose.map(entry => [entry.queuedMessageId, entry.consuming])).toEqual([['q-2', false]]);
-    expect(recoveryAtClose).toMatchObject({ kind: 'active-turn', item: first });
-    expect(h.coordinator.getProjection(sid).recovery).toEqual(recoveryAtClose);
-    expect(h.onUndispatchedUserTurn).toHaveBeenCalledOnce();
-    expect(h.onAcceptedQueuedMessage).not.toHaveBeenCalled();
+      retry = h.coordinator.retryLastError(sid);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(retryDispatch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ type: 'user', content: expect.stringContaining('first') }),
+      );
+      const retryId = h.coordinator.getActiveInputClientId(sid);
+      expect(retryId).toBeTruthy();
+      expect(retryId).not.toBe(first.clientId);
+
+      if (lateResult === 'rejects') hookRelease.reject(new Error('late pre-dispatch fixture rejection'));
+      else hookRelease.resolve();
+      await flush();
+      expect(h.coordinator.getActiveInputClientId(sid)).toBe(retryId);
+      expect(h.coordinator.getProjection(sid).error).toBeNull();
+      expect(hasSendToSessionLock(sid)).toBe(true);
+      expect(h.onUndispatchedUserTurn).toHaveBeenCalledOnce();
+      expect(h.onAcceptedQueuedMessage).toHaveBeenCalledOnce();
+      expect(h.onAcceptedQueuedMessage).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: retryId }));
+    } finally {
+      hookRelease.resolve();
+      retryReceipt.resolve(sendSuccess());
+      await retry;
+      await flush();
+    }
+
     expect(dispatch).not.toHaveBeenCalled();
-    expect(h.sendToAgent).toHaveBeenCalledOnce();
-
-    const retryDispatch = vi.fn();
-    h.sendToAgent.mockImplementationOnce(async (sessionId, message, _createOpts, sendOpts) => {
-      sendOpts.onVendorTurnReserved?.(2);
-      await persistQueuedUserMessage(sessionId, sendOpts);
-      retryDispatch(message);
-      return sendSuccess();
-    });
-    await h.coordinator.retryLastError(sid);
-    await flush();
-
-    expect(retryDispatch).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ type: 'user', content: expect.stringContaining('first') }),
-    );
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(retryDispatch).toHaveBeenCalledOnce();
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(h.coordinator.getQueueInspection(sid).map(entry => entry.queuedMessageId)).toEqual(['q-2']);
+    expect(hasSendToSessionLock(sid)).toBe(false);
   });
 
   it('keeps a reserved queue head on plain close while provider dispatch is unresolved', async () => {
@@ -10236,12 +10252,13 @@ describe('AgentInputCoordinator send transaction', () => {
     const dispatchStarted = deferred<void>();
     const dispatchResult = deferred<AgentInputSendResult>();
 
-    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
-      sendOpts.onVendorTurnReserved?.(1);
-      await persistQueuedUserMessage(sessionId, sendOpts);
-      dispatchStarted.resolve();
-      return dispatchResult.promise;
-    });
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) =>
+      withSendToSessionLock(sessionId, async () => {
+        sendOpts.onVendorTurnReserved?.(1);
+        await persistQueuedUserMessage(sessionId, sendOpts);
+        dispatchStarted.resolve();
+        return dispatchResult.promise;
+      }, undefined, sendOpts.signal));
 
     h.coordinator.enqueue(sid, makeItem('q-1', 'first'));
     await dispatchStarted.promise;
@@ -10249,13 +10266,16 @@ describe('AgentInputCoordinator send transaction', () => {
     const activeAtClose = h.coordinator.getActiveInputClientId(sid);
     const queueAtClose = h.coordinator.getQueueInspection(sid);
     const recoveryAtClose = h.coordinator.getProjection(sid).recovery;
+    const lockedAtClose = hasSendToSessionLock(sid);
     dispatchResult.resolve(sendSuccess());
     await flush();
 
+    expect(lockedAtClose).toBe(true);
     expect(activeAtClose).toBe('q-1');
     expect(queueAtClose.map(entry => [entry.queuedMessageId, entry.consuming])).toEqual([['q-1', true]]);
     expect(recoveryAtClose).toBeNull();
     expect(h.coordinator.getActiveInputClientId(sid)).toBeNull();
+    expect(hasSendToSessionLock(sid)).toBe(false);
     expect(h.onUndispatchedUserTurn).not.toHaveBeenCalled();
     expect(h.onAcceptedQueuedMessage).toHaveBeenCalledOnce();
     expect(h.sendToAgent).toHaveBeenCalledOnce();

@@ -29,6 +29,7 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
 }));
 
 import { configureUserDataDir } from '../../userDataPath';
+import { beginTurnChangeSetAtDispatch } from '../dispatchBoundary';
 import {
   beginTurnChangeSet,
   clearPendingTurnChangeSets,
@@ -121,6 +122,24 @@ describe('turn change-set index read failure logging', () => {
     clearPendingTurnChangeSets(SESSION_ID);
     setTurnChangeSetWindowBroadcast(null);
     await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it('leaves a replacement capture open when cancelled preparation resumes', async () => {
+    await beginTurnChangeSet({
+      sessionId: SESSION_ID, anchorClientId: 'user-1', provider: 'codex', cwd: workdir,
+    });
+    const controller = new AbortController();
+    const preparation = beginTurnChangeSetAtDispatch({
+      id: SESSION_ID, agentKind: 'codex', workDir: workdir, remoteHostId: null,
+    }, 'stale-user', controller.signal);
+    const close = new Error('synthetic close while waiting for the seal');
+    controller.abort(close);
+    await expect(preparation).rejects.toBe(close);
+
+    await startAndFinalizeTurn();
+    expect(warningMessages()).toEqual([]);
+    const saved = JSON.parse(await fs.readFile(indexPath(), 'utf8')) as { entries: Array<{ anchorClientId: string }> };
+    expect(saved.entries.map(entry => entry.anchorClientId)).toEqual(['user-1']);
   });
 
   it('logs once when a strict index read fails and leaves the index unchanged', async () => {

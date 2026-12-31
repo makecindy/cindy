@@ -798,7 +798,7 @@ interface ActiveTurn {
   persisting: boolean;
   sendStarted: boolean;
   dispatchLifecycle: ActiveTurnDispatchLifecycle;
-  awaitingInitialBeforeDispatchHook?: boolean;
+  cancelInitialBeforeDispatchHook?: () => void;
   pendingTerminalEvent: ActiveTurnTerminalEvent | null;
   continuationOwnerClientId: string | null;
   controlKind?: 'compact';
@@ -8233,11 +8233,12 @@ export class AgentInputCoordinator {
     } else if (active && !isActiveTurnDispatched(active)) {
       if (
         !opts?.preserveInputBoundary && !opts?.preserveAutoResumeIntent && !opts?.wakeQueuedInput &&
-        active.awaitingInitialBeforeDispatchHook && active.persisted && !active.pendingTerminalEvent &&
+        active.cancelInitialBeforeDispatchHook && active.persisted && !active.pendingTerminalEvent &&
         !active.batchItems && active.item && !active.item.origin && !active.item.autoResume &&
         !active.item.originalSyntheticTrigger && !active.item.botTaskCoordination && !active.item.deliveryUncertain
       ) {
         state.generation += 1;
+        active.cancelInitialBeforeDispatchHook();
         this.handleActiveTurnClosedBeforeDispatch(sessionId, state, active);
       } else if (active.sendStarted) {
         this.recordActiveTurnClosedBeforeSendOutcome(state, active, opts?.preserveInputBoundary === true);
@@ -10038,11 +10039,17 @@ export class AgentInputCoordinator {
             const beforeRecoveryDispatch = this.pendingAutoResumeRecoveries.get(item.clientId)?.beforeDispatch;
             if (beforeRecoveryDispatch) await beforeRecoveryDispatch();
             if (item === head && this.deps.beforeDispatchUserTurn) {
-              active.awaitingInitialBeforeDispatchHook = !wasPersisted;
+              const cancellation = !wasPersisted && !active.batchItems
+                ? Promise.withResolvers<void>() : undefined;
+              active.cancelInitialBeforeDispatchHook = cancellation?.resolve;
               try {
-                await this.deps.beforeDispatchUserTurn(sessionId, item, signal ?? this.getInputAbortSignal(sessionId, active.generation));
+                const preparation = this.deps.beforeDispatchUserTurn(
+                  sessionId, item, signal ?? this.getInputAbortSignal(sessionId, active.generation),
+                );
+                if (cancellation && preparation) await Promise.race([preparation, cancellation.promise]);
+                else await preparation;
               } finally {
-                delete active.awaitingInitialBeforeDispatchHook;
+                delete active.cancelInitialBeforeDispatchHook;
               }
             }
             if (!this.isActiveTurnCurrent(sessionId, active)) {

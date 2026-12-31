@@ -27696,11 +27696,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (isRetiredGroupWelcomeInput(item)) throw new Error('INVALID_EXECUTION_TRIGGER');
       if (item.botTaskCoordination) await assertBotTaskCoordination(sessionId, item.botTaskCoordination);
       await awaitLocalWorktreeCheckoutIfNeeded(sessionId, signal);
+      signal?.throwIfAborted();
       autoResumeBookkeeping.markReplacementDispatching(sessionId, item.clientId);
       const liveSession = maker.getSession(sessionId);
       if (liveSession) {
-        await beginTurnChangeSetAtDispatch(liveSession, item.clientId);
+        await beginTurnChangeSetAtDispatch(liveSession, item.clientId, signal);
       }
+      signal?.throwIfAborted();
       publishUiTurnDispatching(sessionId, item.clientId);
       await prepareQueuedPromptSnapshot(gitSnapshotCoordinator, schedulerQueuedPromptDiscardWatchers, sessionId, item, signal);
       const sourceClientId = item.autoResume ? item.retrySourceClientId ?? item.clientId : item.clientId;

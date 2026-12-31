@@ -1984,7 +1984,7 @@ export function createTurnExecutor(deps) {
       const turn = turns.get(id);
       const live = deps.getMaker()?.getSession(id);
       if (live) {
-        await beginTurnChangeSetAtDispatch(live, item.clientId);
+        await beginTurnChangeSetAtDispatch(live, item.clientId, signal);
         turn.changeRecordStarted = true;
       }
       turn.check();

@@ -12,8 +12,10 @@ export interface TurnChangeSetDispatchSession {
 export async function beginTurnChangeSetAtDispatch(
   session: TurnChangeSetDispatchSession,
   anchorClientId: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   await waitForTurnChangeSetSeal(session.id);
+  signal?.throwIfAborted();
   await finalizeTurnChangeSet(session.id, null, 'partial');
   await waitForTurnChangeSetSeal(session.id);
   await beginTurnChangeSet({
@@ -22,5 +24,5 @@ export async function beginTurnChangeSetAtDispatch(
     provider: session.agentKind,
     cwd: session.workDir,
     remote: session.remoteHostId !== null,
-  });
+  }, signal);
 }

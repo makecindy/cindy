@@ -898,7 +898,8 @@ function ensurePending(
   return pending;
 }
 
-export async function beginTurnChangeSet(input: BeginTurnChangeSetInput): Promise<void> {
+export async function beginTurnChangeSet(input: BeginTurnChangeSetInput, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   if (input.remote) {
     clearPendingTurnChangeSets(input.sessionId);
     return;
@@ -918,6 +919,7 @@ export async function beginTurnChangeSet(input: BeginTurnChangeSetInput): Promis
   const epoch = beginEpochBySession.get(input.sessionId) ?? 0;
   await waitForWorkspaceSeals(input.cwd);
   await waitForWorkspaceActions(input.cwd);
+  signal?.throwIfAborted();
   if ((beginEpochBySession.get(input.sessionId) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
   const raced = pendingBySession.get(input.sessionId);
   if (raced && raced.anchorClientId !== null && raced.anchorClientId !== input.anchorClientId) {
