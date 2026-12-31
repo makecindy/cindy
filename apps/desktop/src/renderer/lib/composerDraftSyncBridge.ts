@@ -356,15 +356,20 @@ function signatureHasAnnotations(signature: string | undefined): boolean {
   return Boolean(signature.split('\u0000')[3]);
 }
 
-function annotationMarksIncludeAll(
-  incoming: { category?: string; annotated?: boolean; annotationStrokes?: unknown },
-  local: { category?: string; annotated?: boolean; annotationStrokes?: unknown },
-): boolean {
-  const incomingMarks = normalizedDraftAttachmentAnnotations(incoming).annotationStrokes;
-  const localMarks = normalizedDraftAttachmentAnnotations(local).annotationStrokes;
-  if (!incomingMarks?.length || !localMarks?.length) return false;
-  const incomingKeys = new Set(incomingMarks.map((mark) => JSON.stringify(mark)));
-  return localMarks.every((mark) => incomingKeys.has(JSON.stringify(mark)));
+function annotationMarksCover(marks: readonly unknown[] | undefined, other: readonly unknown[] | undefined): boolean {
+  const keys = new Set((marks ?? []).map((mark) => JSON.stringify(mark)));
+  return (other ?? []).every((mark) => keys.has(JSON.stringify(mark)));
+}
+
+function annotationMarksFromSyncedSignature(signature: string | undefined): unknown[] {
+  const part = signature?.split('\u0000')[3];
+  if (!part) return [];
+  try {
+    const parsed = JSON.parse(part) as { annotationStrokes?: unknown };
+    return parseComposerDraftAnnotationStrokes(parsed.annotationStrokes) ?? [];
+  } catch {
+    return [];
+  }
 }
 
 function signatureBasePart(signature: string): string {
@@ -1269,7 +1274,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const dirtySet = dirtyAnnotationIdsByKey.get(key);
       const dirty = dirtySet?.get(att.id);
       const localAnnotations = annotationSignaturePart(localPrev);
-      const peerKeepsLocalStrokes = hasLocalStrokes && annotationMarksIncludeAll(att, localPrev);
+      const localMarks = normalizedDraftAttachmentAnnotations(localPrev).annotationStrokes;
+      const peerMarks = normalizedDraftAttachmentAnnotations(att).annotationStrokes;
+      const syncedMarks = annotationMarksFromSyncedSignature(previouslySynced?.get(att.id));
+      const peerKeepsLocalStrokes = hasLocalStrokes &&
+        annotationMarksCover(peerMarks, localMarks) &&
+        annotationMarksCover(localMarks, syncedMarks);
       const revertedToSynced = Boolean(remoteDeviceId) && dirty?.lastTimeout === undefined &&
         previouslySynced?.get(att.id)?.split('\u0000')[3] === localAnnotations;
       if (
