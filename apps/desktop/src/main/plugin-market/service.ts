@@ -1,3 +1,4 @@
+import { feedbackId, parseDiscussionPage, parseFeedbackWrite, PluginProtocolError } from '@cindy/plugin-protocol';
 import { pendingUpdateFields, registerPendingUpdateReader } from './pendingUpdateCore.js';
 import { marketOperation } from './stage5MarketCatalogCore.js';
 import { marketPackageReads } from './stage5MarketShareCore.js';
@@ -2034,26 +2035,27 @@ export class PluginMarketService {
     });
   }
 
-  async organizationPreviews(ids: string[]): Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview[]> {
+  async groupPreviews(ids: string[], scope: 'public' | 'organization' = 'organization'): Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview[]> {
     this.checkReadScope();
-    if (!Array.isArray(ids) || ids.length > 100 || !ids.every(isValidPluginResourceId)) {
-      throwIpcError('INVALID_PARAMS', 'Invalid organization plugin IDs');
+    if (!Array.isArray(ids) || ids.length > 100 || !ids.every(isValidPluginResourceId) || (scope !== 'public' && scope !== 'organization')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid group plugin request');
     }
-    if (!ids.length || !canCaptureMarketOwner()) return [];
-    const owner = captureMarketOwner();
-    if (owner.mode === 'local') return [];
+    if (!ids.length) return [];
+    const owner = canCaptureMarketOwner() ? captureMarketOwner() : null;
+    if (scope === 'organization' && (!owner || owner.mode === 'local')) return [];
     this.requireConfigured();
-    const requested = new Set(ids);
-    const response = await this.api.resolve([...requested].map((pluginId, index) => ({ key: String(index), pluginId })));
-    requireSameMarketOwner(owner);
-    if (response.organizationAccessError) {
+    const targets = [...new Set(ids)].map((pluginId, index) => ({ key: String(index), pluginId }));
+    const response = await this.api.resolve(targets);
+    if (owner) requireSameMarketOwner(owner);
+    if (scope === 'organization' && response.organizationAccessError) {
       const code = response.organizationAccessError.code;
       throwIpcError(isPluginMarketPassthroughErrorCode(code) ? code : 'PRECONDITION_FAILED', 'Organization plugin catalog is unavailable');
     }
     return response.results.flatMap(row => {
-      if (row.status !== 'available' || row.plugin.scope !== 'organization' || !requested.has(row.plugin.id)) return [];
-      const { id: pluginId, name, description, currentRelease: { icon } } = row.plugin;
-      return [{ pluginId, name, description, icon: icon?.thumbnailUrl ?? icon?.url ?? null }];
+      const pluginId = targets[Number(row.key)]?.pluginId;
+      if (!pluginId || row.status !== 'available' || row.plugin.scope !== scope || (scope === 'organization' && row.plugin.id !== pluginId)) return [];
+      const { id, name, description, currentRelease: { icon } } = row.plugin;
+      return [{ pluginId, ...(id !== pluginId ? { marketId: id } : {}), name, description, icon: icon?.thumbnailUrl ?? icon?.url ?? null }];
     });
   }
 
@@ -2718,12 +2720,72 @@ export class PluginMarketService {
     return { ...page, items: page.items.map(({ isMine: _isMine, ...item }) => item) };
   }
 
+  async feedback(target: PluginReviewTarget | null, ids: string[], page?: import('@cindy/plugin-protocol').FeedbackOptions) {
+    this.checkReadScope();
+    if (page !== undefined && (typeof page !== 'object' || page === null || Array.isArray(page))) {
+      throwIpcError('INVALID_PARAMS', 'Invalid discussion query');
+    }
+    return this.runForOwner(async owner => {
+      const context = this.reviewContext(owner, target ?? undefined);
+      if (!Array.isArray(ids) || ids.length > 50 || (target ? !ids.length || !isValidPluginResourceId(target.pluginId) : ids.length)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid feedback query');
+      }
+      if (!target && !context.token) return [];
+      if (page && ('watch' in page ? target || typeof page.watch !== 'string' || !/^(?:[a-f0-9]{64}|-)$/.test(page.watch) : !target || ids.length !== 1)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid discussion query');
+      }
+      let checkedIds: string[];
+      let checkedPage: import('@cindy/plugin-protocol').FeedbackOptions | undefined;
+      try {
+        checkedIds = ids.map(feedbackId);
+        checkedPage = page && !('watch' in page) ? parseDiscussionPage(page) : page;
+      } catch (error) {
+        if (error instanceof PluginProtocolError) throwIpcError('INVALID_PARAMS', error.message);
+        throw error;
+      }
+      return this.api.feedback(target?.pluginId ?? null, checkedIds, context, checkedPage);
+    });
+  }
+
+  async writeFeedback(target: PluginReviewTarget | null, value: unknown) {
+    this.checkReadScope();
+    let input: import('@cindy/plugin-protocol').FeedbackWrite;
+    try {
+      input = parseFeedbackWrite(value);
+    } catch (error) {
+      if (error instanceof PluginProtocolError) throwIpcError('INVALID_PARAMS', error.message);
+      throw error;
+    }
+    if (target ? input.pluginId !== target.pluginId : input.action !== 'read') {
+      throwIpcError('INVALID_PARAMS', target ? 'Mismatched feedback target' : 'Missing feedback target');
+    }
+    if (!isValidPluginResourceId(input.pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
+    return this.runForOwner(async owner => {
+      const context = this.reviewContext(owner, target ?? undefined);
+      if (owner.mode !== 'cloud' || !context.token) throwIpcError('PERMISSION_DENIED', 'Sign in to review');
+      return this.api.writeFeedback(input, context);
+    });
+  }
+
   async reviewsV3(target: PluginReviewTarget, cursor: string | null = null, textOnly?: boolean) {
+    const page = await this.reviewsV4(target, cursor, { textOnly });
+    const { unrepliedCount: _unrepliedCount, ...rest } = page;
+    return rest;
+  }
+
+  async reviewsV4(
+    target: PluginReviewTarget,
+    cursor: string | null = null,
+    options?: { textOnly?: boolean; unreplied?: boolean; sort?: 'latest' | 'activity'; limit?: number },
+  ) {
     this.checkReadScope();
     return this.runForOwner(async owner => {
       const context = this.reviewContext(owner, target);
       if (!isValidPluginResourceId(target.pluginId) || (cursor !== null && (typeof cursor !== 'string' || !cursor || cursor.length > 4096))) throwIpcError('INVALID_PARAMS', 'Invalid reviews request');
-      return this.api.reviews(target.pluginId, cursor, context, textOnly);
+      if (options?.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > 50)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid reviews limit');
+      }
+      return this.api.reviews(target.pluginId, cursor, context, options?.textOnly, options);
     });
   }
 

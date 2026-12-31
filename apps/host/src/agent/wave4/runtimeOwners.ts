@@ -1097,11 +1097,23 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   let outbox: ReturnType<typeof createRemoteOutboxRuntime> | undefined;
   let historyReads: ReturnType<typeof createSessionHistoryReads> | undefined;
   let writable: ReturnType<typeof createWritableDirectoryRuntime> | undefined;
+  const recordRequest = (key: History, req: Request, grant: Wave4Scope, remote = false): Parameters<typeof execute>[1] => ({
+    document: grant.registration, origin: remote ? 'device' : 'document',
+    signal: grant.signal, registerReplyCheck: check => req.registerReplyCheck!(check),
+    sharedTask: false, assertAuthorized(name) { if (key !== name) retired(); grant.assertCurrent(); },
+  });
+  function finishRemovedTasks(req: Request, grant: Wave4Scope): RequestOperation | null {
+    const finalize = native.recordFinalization;
+    if (!finalize) return null;
+    return value => {
+      const args = value as Parameters<ReturnType<typeof finalize>['finishRemoved']>;
+      const key = 'local-db:sessions:patch-meta';
+      return finalize(key, recordRequest(key, req, grant)).finishRemoved(...args);
+    };
+  }
   function record(key: History, args: unknown[], req: Request, grant: Wave4Scope, remote: boolean) {
     if ((key === historyChannel) !== remote) retired();
-    const request: Parameters<typeof execute>[1] = { document: grant.registration, origin: remote ? 'device' : 'document',
-      signal: grant.signal, registerReplyCheck: check => req.registerReplyCheck!(check),
-      sharedTask: false, assertAuthorized(name) { if (key !== name) retired(); grant.assertCurrent(); } };
+    const request = recordRequest(key, req, grant, remote);
     const captureRecycle = native.recordRecycle;
     const lifecycle = key === 'local-db:sessions:patch-meta' || key === 'local-db:sessions:project-archive' ||
       key === 'local-db:sessions:discard-unused';
@@ -1515,6 +1527,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
           registerReplyCheck: check => req.registerReplyCheck?.(check) });
       const key = recordKeys.find(k => k === name);
       if (key) return async value => record(key, args(value), req, grant, remote);
+      if (name === 'maker:bot-lifecycle:action') return remote ? null : finishRemovedTasks(req, grant);
       if (name === 'maker:composer-draft:list') return () => composer().list(req);
       if (name === 'maker:composer-draft:mutate') return value => composer().mutate(req, args(value)[0]);
     }
@@ -1534,6 +1547,8 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (area === 'im' && imKeys.has(name)) return value => invokeIm(name, args(value), ctx, grant, req);
     if (area === 'taskSharing' && !remote) {
       switch (name) {
+        case 'device-share:manage':
+          return value => taskSharing().deviceShareCommand(req, grant, args(value)[0]);
         case 'shared-task:account':
         case 'maker:shared-task':
           return value => taskSharing().sharedTaskCommand(req, grant, name, args(value)[0]);
@@ -1634,15 +1649,25 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       } : {}),
     };
   }
-  return { bind, teammateView, importedImBot, teammateCleanup, startTeam, retireDocument: collaboration.retireDocument, async close() {
+  return { bind, teammateView, importedImBot, teammateCleanup, startTeam, readArchiveProtection: collaboration.readArchiveProtection, retireDocument: collaboration.retireDocument, async close() {
     collaboration.close();
     android?.retire();
     team?.retire();
     writable?.retire();
     const drain = drafts?.retire();
-    if (bound) { await Promise.all([drain, drainRegional()]); return; }
+    const copyJobs = [...copies].map(job => job.catch(() => {}));
+    if (bound) {
+      await settleCloseSteps([
+        () => queue,
+        () => drain,
+        () => sharing?.close(),
+        ...copyJobs.map(job => () => job),
+        () => drainRegional(),
+      ]);
+      return;
+    }
     try {
-      await Promise.all([queue, drain, sharing?.close(), ...[...copies].map(job => job.catch(() => {})), teammate?.beginBotImRetirement()]);
+      await Promise.all([queue, drain, sharing?.close(), ...copyJobs, teammate?.beginBotImRetirement()]);
     } finally { await teammate?.stopBotImConnections(); }
   } };
 }
@@ -1699,7 +1724,7 @@ const roomCommands: readonly RoomAction[] = [
   'maker:bot-group:plan-continue', 'maker:bot-group:plan-dismiss', 'maker:bot-group:plan-edit',
   'maker:bot-group:plan-retry', 'maker:bot-group:plan-start', 'maker:bot-group:set-members',
   'maker:bot-group:stop', 'maker:bot-group:update', 'maker:chat-server:followThread',
-  'maker:chat-server:reply', 'maker:chat-server:shareToMain',
+  'maker:chat-server:reply', 'maker:chat-server:reply:v2', 'maker:chat-server:shareToMain',
 ];
 const reads = { thread: 'thread', listThreads: 'listThreads', previewInvite: 'previewInvite', readers: 'readers',
   reactors: 'reactors', 'reactors-page': 'reactorsPage' } as const;
@@ -2710,6 +2735,9 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         if (!inputs?.market || !batch) return;
         batch.recordMarketSystemIdleSample(sample);
       },
+      readArchiveProtection() {
+        return mounted()?.readArchiveProtection() ?? null;
+      },
       async close() {
         life.abort();
         await closeWave4OwnerSlots({ binding, review, im, second, third }, calls, async () => {
@@ -2844,6 +2872,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     },
     devicePublication() { return active?.publication() ?? null; },
     sessionContribution() { return active?.contribution() ?? null; },
+    readArchiveProtection() { return active?.readArchiveProtection() ?? null; },
     registerMedia(profile: string, original: Media) {
       if (profile !== ports.profileDir || (media && original !== media)) retired();
       media = original;

@@ -10,6 +10,7 @@ import { HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, type HostIpcHan
 import type { Catalog, ProviderPreset } from '@cindy/model-providers';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { holdError } from '../agent/profile-hold.ts';
+import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { initLogger } from '../../../desktop/src/main/logger.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
@@ -19,6 +20,7 @@ import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import type { LocalCliDetection } from '../../../desktop/src/shared/localCliDetect.ts';
 import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies } from '../assembly/manifest.ts';
+import { wireProfileModels } from '../assembly/wiring/profile-models.ts';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { hostCindyCodexHome, scanHostLocalCli } from '../agent/local-cli-scan.ts';
 import { HOST_TEST_SYSTEM_CODEX_AUTH_ENV } from '../agent/codex-system-login.ts';
@@ -48,7 +50,7 @@ async function listen(t: TestContext, server: Server) {
 async function fixture(context: TestContext, {
   scanLocalCli = async (): Promise<LocalCliDetection[]> => DETECTIONS,
   getPendingClaudeStartupProbe = (): Promise<void> | undefined => undefined,
-}: { scanLocalCli?: () => Promise<LocalCliDetection[]>; getPendingClaudeStartupProbe?: () => Promise<void> | undefined } = {}) {
+}: { scanLocalCli?: (includeLocalPi: boolean) => Promise<LocalCliDetection[]>; getPendingClaudeStartupProbe?: () => Promise<void> | undefined } = {}) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-4g3-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -139,6 +141,25 @@ test('local CLI scan returns detections and stays readable during a hold', { tim
   h.hold(true);
   assert.deepEqual(await h.invoke('maker:provider:local-cli-scan'), { detections: DETECTIONS });
   h.assertNoMismatch();
+});
+
+test('the Pi sign-in on this computer is offered here but not to a device that controls it', { timeout: 10000 }, async t => {
+  let signedIn = false;
+  const { providerCatalog } = wireProfileModels({
+    profileDir: path.join(os.tmpdir(), 'cindy-no-profile'), providerConfig: { piGoogleAiUltra: { hasLocalLogin: () => signedIn } },
+    hostAuxiliaryModels: { ipc: {} }, hostProviderSettings: {}, taskWriteAdmission: {},
+  } as unknown as Parameters<typeof wireProfileModels>[0]);
+  const h = await fixture(t, { scanLocalCli: providerCatalog.scanLocalCli });
+  const pi = { cli: 'pi-cli', providerId: 'google-ai-ultra', installed: true, loggedIn: true, sharedWithCindy: false };
+  const offered = (reply: unknown) => (reply as { detections: LocalCliDetection[] }).detections.filter(row => row.cli === 'pi-cli');
+  assert.deepEqual(offered(await h.invoke('maker:provider:local-cli-scan')), []);
+  signedIn = true;
+  assert.deepEqual(offered(await h.invoke('maker:provider:local-cli-scan')), [pi]);
+  h.assertNoMismatch();
+  const ctx = { caller: 'local', owner: { ...getActiveDataOwnerPushStamp() }, signal: new AbortController().signal } as unknown as HostIpcHandlerContext;
+  const scan = () => h.bindings['maker:provider:local-cli-scan']([], ctx);
+  assert.deepEqual(offered(await scan()), [pi]);
+  assert.deepEqual(offered(await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'maker:provider:local-cli-scan' }, async () => scan())), []);
 });
 
 test('a failing CLI probe degrades to an empty list instead of an IPC error', { timeout: 10000 }, async t => {

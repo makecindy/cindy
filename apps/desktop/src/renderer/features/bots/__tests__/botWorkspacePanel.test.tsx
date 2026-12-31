@@ -12,7 +12,7 @@ import * as archiveScheduleWarning from '@/features/scheduler/lib/archiveSchedul
 import type { Session } from '@/lib/ccAgent.types';
 import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import * as sessionService from '@/lib/sessionService';
-import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions, useBotNestedTasksMap } from '../useBotWorkspaceData';
+import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions, useBotNestedTasksMap, useBotWorkspaceData } from '../useBotWorkspaceData';
 import { useTaskInboxClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
 import { projectIdentityKeyForSession } from '@/features/cc-agent/lib/projectGrouping';
@@ -156,6 +156,7 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteInitialDiscoverySettled: () => h.discoverySettled,
   useRemoteBootstrapLoadingDeviceIds: () => h.remoteLoading,
   useRemoteSessionScheduleInfo: () => undefined,
+  useStickyRemoteSessionDeviceId: (id?: string) => h.remoteSessions.find((s) => s.id === id)?.deviceLinkDeviceId,
   useRemoteSessionScheduleBindings: () => [],
   remoteProjectsStore: {
     getSessionDeviceId: (id: string) => h.remoteSessions.find((s) => s.id === id)?.deviceLinkDeviceId,
@@ -315,6 +316,13 @@ afterEach(() => {
 });
 
 describe('classifyBotWorkspaceTasks', () => {
+  it('lists the automations and group work of a companion but not its private topics', () => {
+    const lane = (id: string, role: string) => makeSession({ id, title: id, source: 'bot', deviceLinkDeviceId: 'mac-2', companion: { id: 'bot-1', role } });
+    h.remoteSessions = [lane('topic', 'thread'), lane('automation', 'routine'), lane('group-work', 'group'),
+      makeSession({ id: 'task', title: 'task', deviceLinkDeviceId: 'mac-2' })];
+    const view = renderHook(() => useBotWorkspaceData({ id: 'bot-1', sessionId: 'root-s1' }));
+    expect(view.result.current.allTasks.map(({ session }) => session.id).sort()).toEqual(['automation', 'group-work', 'task']);
+  });
   it('waits for delegated ownership before publishing the initial partner snapshot', async () => {
     let resolveScopes!: (scopes: Array<{ botId: string; delegatedSessionIds: string[] }>) => void;
     const followScopes = vi.fn(() => new Promise<Array<{ botId: string; delegatedSessionIds: string[] }>>(resolve => { resolveScopes = resolve; }));
@@ -755,7 +763,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     }
   });
 
-  it('shows idle channel sessions in a default-collapsed channels group and keeps pinned channel sessions in active without duplication', () => {
+  it('shows idle channel sessions in a default-collapsed channels group after done and keeps pinned channel sessions in active without duplication', () => {
     setDataOwnerGeneration('fixture-owner', 1);
     localStorage.clear();
     h.sessions = [
@@ -774,6 +782,18 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
         companion: { id: 'bot-1', role: 'channel', channel: 'feishu' },
         lastActivityAt: '2026-12-06T09:05:00Z',
       }),
+      makeSession({
+        id: 'snoozed-task',
+        title: 'Snoozed task',
+        userSendAt: '2026-12-06T09:08:00Z',
+        snoozedUntil: '2099-12-07T00:00:00Z',
+      }),
+      makeSession({
+        id: 'archived-task',
+        title: 'Archived task',
+        status: 'archived',
+        userSendAt: '2026-12-06T09:04:00Z',
+      }),
     ];
     try {
       render(
@@ -785,6 +805,8 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       expect(Array.from(document.querySelectorAll('[data-testid^="bot-glance-section-"]')).map((el) => el.getAttribute('data-testid')))
         .toEqual([
           'bot-glance-section-active',
+          'bot-glance-section-snoozed',
+          'bot-glance-section-archived',
           'bot-glance-section-channels',
         ]);
       const channelsToggle = sectionToggle('bot-glance-section-channels');

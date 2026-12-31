@@ -255,6 +255,38 @@ afterEach(() => {
 });
 
 describe('ContextWindowBudgetChip', () => {
+  it('shows the saved local route and reloads its saved window when the card reopens', async () => {
+    let budget = 436_000;
+    const getBounds = vi.fn(async (_sessionId: string, route?: unknown) => boundsView({
+      defaultWindow: 272_000,
+      maxWindow: 436_000,
+      defaultEffectiveWindow: route ? 272_000 : 436_000,
+      maxEffectiveWindow: 436_000,
+      budget: route ? null : budget,
+    }));
+    installElectronApi(getBounds);
+    mockUpdate.mockImplementation(async (_sessionId, patch) => {
+      budget = patch.contextWindowBudget;
+      return { id: SESSION_ID };
+    });
+    const { unmount } = renderChip({ model: 'gpt-6.3-astra', agentKind: 'codex', useSavedTaskRoute: true });
+    await openTierCard();
+    await waitFor(() => expect(tierTokens()).toEqual(['218000', '436000']));
+    expect(checkedOf(document, '436000')).toBe(true);
+    expect(document.querySelector('[data-context-window-options] > summary')?.textContent).toContain('436K');
+
+    fireEvent.click(document.querySelector('[role="radio"][data-token="218000"]')!);
+    await waitFor(() => expect(checkedOf(document, '218000')).toBe(true));
+    expect(mockUpdate).toHaveBeenCalledWith(SESSION_ID, { contextWindowBudget: 218_000 });
+    await waitFor(() => expect(getBounds).toHaveBeenLastCalledWith(SESSION_ID, undefined));
+
+    unmount();
+    budget = 436_000;
+    renderChip({ model: 'gpt-6.3-astra', agentKind: 'codex', useSavedTaskRoute: true });
+    await openTierCard();
+    await waitFor(() => expect(checkedOf(document, '436000')).toBe(true));
+  });
+
   it.each([190_400, 244_800])('explains the native ceiling only when the task threshold reaches it: %i', async limit => {
     const codexContext = { contextWindow: 272_000, usableContextWindow: 258_400, autoCompactTokenLimit: limit };
     Object.assign(window.electronAPI.maker, { getModelContextLimit: vi.fn().mockResolvedValue({ codexContext }) });
@@ -1571,6 +1603,39 @@ describe('ContextWindowBudgetChip — Greptile 2026-10-17 三条 P2', () => {
     });
     const popoverB = document.getElementById(triggerB.getAttribute('aria-controls')!)!;
     expect(checkedOf(popoverB, '1000000')).not.toBe(true);
+  });
+
+  it('does not steal focus back to the superseded trigger when another status card takes over', async () => {
+    installElectronApi(vi.fn(async () => boundsView({ budget: null, defaultEffectiveWindow: 1_000_000 })));
+    const shellA = render(<ContextWindowBudgetChip children={<span>12%</span>} sessionId={SESSION_ID} contextTokens={0}
+      model="grok-4.6" providerId="xd" agentKind="cc" providers={null} />);
+    const shellB = render(<ContextWindowBudgetChip children={<span>12%</span>} sessionId={SESSION_ID} contextTokens={0}
+      model="grok-4.6" providerId="xd" agentKind="cc" providers={null} />);
+
+    const triggerA = shellA.container.querySelector('[data-context-window-budget-chip]') as HTMLElement;
+    const triggerB = shellB.container.querySelector('[data-context-window-budget-chip]') as HTMLElement;
+
+    fireEvent.click(triggerA);
+    await waitFor(() => {
+      expect(document.getElementById(triggerA.getAttribute('aria-controls')!)).not.toBeNull();
+    });
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(triggerB);
+      });
+      expect(document.getElementById(triggerA.getAttribute('aria-controls')!)).toBeNull();
+      expect(document.getElementById(triggerB.getAttribute('aria-controls')!)).not.toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+      });
+      expect(document.activeElement).not.toBe(triggerA);
+      expect(document.getElementById(triggerB.getAttribute('aria-controls')!)).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
