@@ -14,15 +14,16 @@ export const deviceSharePolicySchema = z.object({
 export type DeviceSharePolicy = z.infer<typeof deviceSharePolicySchema>;
 export const deviceSharePrepareSchema = z.object({
   op: z.literal('prepare'), shareId: id, clientId: z.string().uuid(), workingDir: directory,
-  useWorktree: z.boolean(), permissionMode: mode,
+  projectRoot: directory.optional(), useWorktree: z.boolean(), permissionMode: mode,
 }).strict();
 export type DeviceSharePrepare = z.infer<typeof deviceSharePrepareSchema>;
 export const deviceSharePreparedSchema = z.object({
   workspaceId: z.string().regex(/^[a-f0-9]{64}$/), workingDir: directory,
-  platform: z.enum(['win32', 'linux', 'darwin']),
+  platform: z.enum(['win32', 'linux', 'darwin']), projectRoot: directory.optional(),
 }).strict();
 export type DeviceSharePrepared = z.infer<typeof deviceSharePreparedSchema> & { localDir: string };
 export interface DeviceShareView {
+  projectContext?: true;
   platform?: 'win32' | 'linux' | 'darwin';
   shareId: string;
   deviceName: string;

@@ -122,6 +122,7 @@ import {
 import type { RewindPreviewPayload } from "@/session/rewindPreview";
 import { mobileProviderPickerListArgs } from "./deviceProvidersCache";
 import { normalizePluginEngines, pluginUsageReader, type MobilePluginEngine } from "@/session/pluginEngines";
+import { VideoPrefetchDeferred } from "@/session/videoPrefetch";
 import type { RemoteMediaSshContext } from "@/session/fileBrowserGallery";
 import type {
   MobileRemoteMediaFetchOptions,
@@ -1125,14 +1126,16 @@ export function createMobileMakerTransport({
         return false;
       }
     };
+    let requestedVideoStart = false;
     const fetch = async (prepareOnly: boolean, metadataOnly = false, thumbnail = opts?.thumbnail, cacheValidation = false) => {
       if (!fileIsCurrent() || opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       await opts?.beforeFetch?.();
       if (!fileIsCurrent() || opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       const mediaStart = prepareOnly && metadataOnly && !cacheValidation && !peerPreview && !thumbnail && !isScopedPeer(deviceId)
         && peerStreamTransport(deviceId)
-        ? opts?.playback ? 'video' : opts?.originalImage && !opts.skipCache && !opts.revalidate ? 'image' : undefined
+        ? opts?.playback ? 'video' : opts?.originalImage && !opts.skipCache && (!opts.revalidate || opts.originalCacheMiss) ? 'image' : undefined
         : undefined;
+      if (mediaStart === 'video') requestedVideoStart = true;
       const inlineOriginal = mediaStart === 'image' && !isSharedTaskPeer(deviceId) && peerStreamPath(deviceId) === 'relay';
       const playbackPreview = mediaStart === 'video' ? resolvePlaybackPreview() : undefined;
       return call<DeviceFileResult>(DEVICE_LINK_MEDIA_FETCH_CHANNEL, [
@@ -1195,6 +1198,7 @@ export function createMobileMakerTransport({
           return value;
         },
         (error: unknown) => {
+          if (error instanceof VideoPrefetchDeferred) throw error;
           mobileDebugLog("warn", "files", `remote read ${name} failed`, {
             trace,
             ms: Date.now() - startedAt,
@@ -1331,8 +1335,11 @@ export function createMobileMakerTransport({
                 ? fetch(true, true, false, validate)
                 : fetch(!opts?.thumbnail || (!stream && !isSharedTaskPeer(deviceId)), !opts?.thumbnail, opts?.thumbnail, validate), describeResult);
             const metadata = await prepare(cacheValidation || !!hit);
-            if (hit && metadata.transferRequired && (metadata.version !== hit.version || metadata.size !== hit.size) &&
-              peerStreamTransport(deviceId)) return prepare(false);
+            const staleVideo = hit && (metadata.version !== hit.version || metadata.size !== hit.size);
+            const lateStream = !hit && !cacheValidation && opts?.playback && !requestedVideoStart
+              && !peerPreview && !isScopedPeer(deviceId) && metadata.mimeType.startsWith('video/')
+              && metadata.playbackBase64 === undefined;
+            if (metadata.transferRequired && (staleVideo || lateStream) && peerStreamTransport(deviceId)) return prepare(false);
             return metadata;
           }),
           peer: (metadata) =>
@@ -1362,6 +1369,7 @@ export function createMobileMakerTransport({
                       () => fileIsCurrent() && !opts?.signal?.aborted) ?? null)
                     .catch(() => null),
           fallback: (prepared) => {
+            if (opts?.playback && opts.videoUploadRequested?.() === false) throw new VideoPrefetchDeferred();
             if (!fallback || isSharedTaskPeer(deviceId)) {
               try { opts?.onProgress?.(0, 0); } catch { }
             }

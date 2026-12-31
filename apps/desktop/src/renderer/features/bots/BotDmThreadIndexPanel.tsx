@@ -59,7 +59,9 @@ export function BotDmThreadIndexPanel({ deviceId, rows, status, resize, openingS
     <ThreadPanel title={t('bots.groupChat.server.thread.indexTitle')} resize={resize} onClose={onClose}>
       <SteadyRows rows={rows}>
         <BotDmTopicRename topics={rows} deviceId={deviceId}>
-          {(topics) => <BotDmThreadIndexRows topics={topics} openingSessionId={openingSessionId} onOpen={onOpen} />}
+          {(topics, pinControls) => (
+            <BotDmThreadIndexRows {...pinControls} topics={topics} openingSessionId={openingSessionId} onOpen={onOpen} />
+          )}
         </BotDmTopicRename>
         {rows.length === 0 && <p className="p-3 text-13 text-[var(--text-secondary)]">
           {status === 'loading' ? t('bots.groupChat.server.thread.syncingHistory')

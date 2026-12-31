@@ -8,7 +8,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
-import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import { cutoverScope, recordedCutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import { restartStableIdentity } from '../../../desktop/src/main/restartStableIdentityCore.js';
 import { pinDirectory } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 import {
   resolveVerifiedWindowsPhysicalPath,
@@ -99,10 +100,15 @@ const native: WindowsCutoverPorts = {
   },
 };
 
-function identity(file: string) {
+function regularFile(file: string) {
   const stat = lstatSync(file, { bigint: true });
   if (!stat.isFile() || stat.nlink !== 1n || !stat.ino || realpathSync.native(file) !== file) refuse();
-  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+  return stat;
+}
+
+function identity(file: string) {
+  const stat = regularFile(file);
+  return [stat.dev, restartStableIdentity(stat)].join('/');
 }
 
 function files(profile: string) {
@@ -119,10 +125,10 @@ function files(profile: string) {
   return JSON.stringify(accounts);
 }
 
-function receipt(db: DatabaseSync, scope: string, file: string) {
+function receipt(db: DatabaseSync, profile: string, file: string) {
   const rows = db.prepare('SELECT id,boot,scope,identity,owner,generation FROM transport_close LIMIT 2').all();
   const row = rows[0];
-  if (rows.length !== 1 || row.scope !== scope || row.identity !== identity(file) ||
+  if (rows.length !== 1 || row.scope !== recordedCutoverScope(profile) || row.identity !== restartStableIdentity(regularFile(file)) ||
       typeof row.id !== 'string' || !/^[a-f0-9]{48}$/.test(row.id) || typeof row.boot !== 'string' || !uuid.test(row.boot) ||
       typeof row.owner !== 'string' || !row.owner.trim() || !Number.isSafeInteger(row.generation) || Number(row.generation) < 0) return refuse();
   return { boot: row.boot, owner: row.owner, digest: createHash('sha256').update(JSON.stringify(row)).digest('hex') };
@@ -166,7 +172,7 @@ export async function captureWindowsStartup(profile: string, ports = native) {
     const db = new DatabaseSync(file, { readOnly: true });
     try {
       db.exec('PRAGMA trusted_schema=OFF');
-      const retired = receipt(db, scope, file);
+      const retired = receipt(db, canonical, file);
       if (key !== identity(file) || scope !== cutoverScope(canonical)) refuse();
       const plugin = hasPluginTaskRetirement(db, retired.owner);
       return { ports, profile: canonical, scope, key, boot, retired, accounts, plugin, modified: lstatSync(file, { bigint: true }).mtimeNs };
@@ -239,7 +245,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
         db.prepare("SELECT 1 FROM sqlite_schema WHERE type IN ('view','trigger')").get()) refuse();
     const verify = () => {
       assertCurrent();
-      if (receipt(db, scope, file).digest !== retired.digest) refuse();
+      if (receipt(db, canonical, file).digest !== retired.digest) refuse();
     };
     db.exec('BEGIN IMMEDIATE');
     verify();
