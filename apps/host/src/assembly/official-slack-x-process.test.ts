@@ -176,8 +176,11 @@ function startHost(t: ReturnType<typeof lifoCleanup>, seeded: Seeded, ca: string
       CINDY_HOST_REGION: seeded.region, XDT_DEVICE_ID_OVERRIDE: 'fixture-official-slack-x', XDT_DISABLE_MODELS_FETCH: '1',
       GIT_NO_LAZY_FETCH: '1', NODE_EXTRA_CA_CERTS: ca },
   });
+  const spawnedAt = performance.now();
   const exited = once(child, 'exit') as Promise<[number | null, NodeJS.Signals | null]>;
   let output = '';
+  let bootMs: number | null = null;
+  let endpointMs: number | null = null;
   for (const stream of [child.stdout, child.stderr]) stream!.on('data', chunk => { output = (output + chunk).slice(-12_000); });
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
@@ -196,7 +199,7 @@ function startHost(t: ReturnType<typeof lifoCleanup>, seeded: Seeded, ca: string
     const events = readHostProcessEvents(seeded.events);
     const logs = hostLogExcerpt(seeded.profile);
     return [
-      `stage=${label} elapsedMs=${Math.round(elapsedMs)} pid=${child.pid ?? 'none'} exitCode=${child.exitCode} signalCode=${child.signalCode}`,
+      `stage=${label} elapsedMs=${Math.round(elapsedMs)} bootMs=${bootMs ?? 'none'} endpointMs=${endpointMs ?? 'none'} pid=${child.pid ?? 'none'} exitCode=${child.exitCode} signalCode=${child.signalCode}`,
       `endpoint=${JSON.stringify(endpoint)}`,
       `status=${JSON.stringify(status)}`,
       `events=${JSON.stringify(events)}`,
@@ -221,11 +224,19 @@ function startHost(t: ReturnType<typeof lifoCleanup>, seeded: Seeded, ca: string
   };
   return {
     until, output: () => output,
-    ready: () => until('Host startup', async () => {
-      if (readHostEndpoint(seeded.profile)?.pid !== child.pid) return false;
-      const status = await readHostProcessStatus(seeded.profile);
-      return 'runtime' in status && status.runtime?.state === 'ready';
-    }, HOST_STARTUP_TIMEOUT_MS),
+    async ready() {
+      await until('Host startup', async () => {
+        if (bootMs === null && readHostProcessEvents(seeded.events).some(event => event.type === 'process_boot')) {
+          bootMs = Math.round(performance.now() - spawnedAt);
+        }
+        if (readHostEndpoint(seeded.profile)?.pid !== child.pid) return false;
+        endpointMs ??= Math.round(performance.now() - spawnedAt);
+        const status = await readHostProcessStatus(seeded.profile);
+        return 'runtime' in status && status.runtime?.state === 'ready';
+      }, HOST_STARTUP_TIMEOUT_MS);
+      const totalMs = Math.round(performance.now() - spawnedAt);
+      return { totalMs, bootMs, endpointMs: endpointMs ?? totalMs, readyMs: totalMs - (endpointMs ?? totalMs) };
+    },
     async stop() {
       const started = performance.now();
       await requestHostStop(seeded.profile);
@@ -248,7 +259,8 @@ for (const [region, channel] of [['cn', 'slack'], ['global', 'slack'], ['cn', 'x
     const seeded = await seedProfile(root, region, channel, relay.url);
 
     const host = startHost(t, seeded, relay.ca);
-    await host.ready();
+    const startup = await host.ready();
+    context.diagnostic(`${region}/${channel} host startup: total=${startup.totalMs}ms boot=${startup.bootMs ?? 'n/a'}ms endpoint=${startup.endpointMs}ms ready=${startup.readyMs}ms`);
     await host.until(`the ${channel} connection`, () => relay.received('hello').length > 0);
 
     relay.dispatch('first-message', 'hello');

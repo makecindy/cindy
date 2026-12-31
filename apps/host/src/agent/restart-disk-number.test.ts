@@ -37,124 +37,44 @@ const options = {
 const mac = process.platform === 'darwin';
 const account = { dataOwnerId: 'local-v1', generation: 1 };
 
-type MountedVolume = {
-  image: string;
-  directory: string;
-  device?: string;
-};
-
-type SystemEntity = {
-  'dev-entry'?: unknown;
-  'content-hint'?: unknown;
-  'mount-point'?: unknown;
-};
+type MountedVolume = { image: string; directory: string; device?: string };
+type SystemEntity = { 'dev-entry'?: string; 'content-hint'?: string; 'mount-point'?: string };
 
 function run(file: string, ...args: string[]) {
   try {
     return execFileSync(file, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 });
   } catch (error) {
-    const failed = error as {
-      status?: number | null;
-      signal?: string | null;
-      stdout?: string | Buffer;
-      stderr?: string | Buffer;
-      message?: string;
-    };
-    const detail = [failed.stderr, failed.stdout]
-      .map(part => (typeof part === 'string' ? part : part?.toString('utf8') ?? '').trim())
-      .filter(Boolean)
-      .join('\n');
-    const exit = failed.status !== undefined && failed.status !== null
-      ? `exit ${failed.status}`
-      : failed.signal
-        ? `signal ${failed.signal}`
-        : (failed.message ?? String(error));
-    throw new Error(detail ? `${file} ${args.join(' ')} (${exit}): ${detail}` : `${file} ${args.join(' ')} (${exit})`, { cause: error });
+    const failed = error as { status?: number | null; signal?: string | null; stdout?: string | Buffer; stderr?: string | Buffer; message?: string };
+    const detail = [failed.stderr, failed.stdout].map(part => (typeof part === 'string' ? part : part?.toString('utf8') ?? '').trim()).filter(Boolean).join('\n');
+    const exit = failed.status != null ? `exit ${failed.status}` : failed.signal ? `signal ${failed.signal}` : (failed.message ?? String(error));
+    throw new Error(`${file} ${args.join(' ')} (${exit})${detail ? `: ${detail}` : ''}`, { cause: error });
   }
 }
 
-function decodeXml(value: string) {
-  return value.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (entity, dec, hex, name) => {
-    if (dec) return String.fromCodePoint(Number.parseInt(dec, 10));
-    if (hex) return String.fromCodePoint(Number.parseInt(hex, 16));
-    if (name === 'lt') return '<';
-    if (name === 'gt') return '>';
-    if (name === 'quot') return '"';
-    if (name === 'apos') return "'";
-    if (name === 'amp') return '&';
-    return entity;
-  });
+function plist(xml: string) {
+  const start = xml.indexOf('<?xml');
+  const clean = (start >= 0 ? xml.slice(start) : xml)
+    .replace(/<(?:data|date)\b[^>]*>[\s\S]*?<\/(?:data|date)>|<(?:data|date)\b[^>]*\/>/g, '<string/>');
+  return JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '-'], { input: clean, encoding: 'utf8' }));
 }
 
-function parsePlist(xml: string): unknown {
-  const start = xml.indexOf('<plist');
-  if (start < 0) return undefined;
-  const openEnd = xml.indexOf('>', start);
-  if (openEnd < 0) return undefined;
-  const token = /<!--[\s\S]*?-->|<(\/?)([a-z]+)(?:\s[^>]*?)?(\/?)>|([^<]+)/g;
-  token.lastIndex = openEnd + 1;
-  const next = () => {
-    for (let match = token.exec(xml); match; match = token.exec(xml)) {
-      if (match[2]) return { close: match[1] === '/', name: match[2], empty: match[3] === '/' };
-    }
-    return undefined;
-  };
-  const readText = (tag: string) => {
-    let text = '';
-    for (let match = token.exec(xml); match; match = token.exec(xml)) {
-      if (match[1] === '/' && match[2] === tag) return decodeXml(text);
-      if (match[4]) text += match[4];
-    }
-    return decodeXml(text);
-  };
-  const readValue = (first = next()): unknown => {
-    if (!first || first.close) return undefined;
-    if (first.name === 'true') return true;
-    if (first.name === 'false') return false;
-    if (first.name === 'dict') {
-      const record: Record<string, unknown> = {};
-      if (first.empty) return record;
-      for (let item = next(); item && !(item.close && item.name === 'dict'); item = next()) {
-        if (item.name === 'key') record[readText('key')] = readValue();
-      }
-      return record;
-    }
-    if (first.name === 'array') {
-      const list: unknown[] = [];
-      if (first.empty) return list;
-      for (let item = next(); item && !(item.close && item.name === 'array'); item = next()) {
-        list.push(readValue(item));
-      }
-      return list;
-    }
-    if (first.empty) return '';
-    return readText(first.name);
-  };
-  return readValue();
-}
-
-function backingDevice(entities: unknown): string | undefined {
-  if (!Array.isArray(entities)) return undefined;
-  const items = entities.filter((item): item is SystemEntity => typeof item === 'object' && item !== null);
-  const whole = items.filter(item => typeof item['dev-entry'] === 'string' && /^\/dev\/disk\d+$/.test(item['dev-entry'].trim()));
-  const partitionScheme = whole.find(item => typeof item['content-hint'] === 'string' && item['content-hint'].endsWith('_partition_scheme'));
-  const physical = partitionScheme ?? whole.find(item => item['content-hint'] !== 'EF57347C-0000-11AA-AA11-00306543ECAC');
-  const chosen = physical ?? whole[0];
-  if (chosen) return (chosen['dev-entry'] as string).trim();
-  for (const item of items) {
-    if (typeof item['dev-entry'] !== 'string') continue;
-    const match = /^(\/dev\/disk\d+)/.exec(item['dev-entry'].trim());
+function backingDevice(entities: SystemEntity[] = []) {
+  const whole = entities.filter(item => typeof item['dev-entry'] === 'string' && /^\/dev\/disk\d+$/.test(item['dev-entry'].trim()));
+  const chosen = whole.find(item => item['content-hint']?.endsWith('_partition_scheme'))
+    ?? whole.find(item => item['content-hint'] !== 'EF57347C-0000-11AA-AA11-00306543ECAC')
+    ?? whole[0];
+  if (chosen?.['dev-entry']) return chosen['dev-entry'].trim();
+  for (const item of entities) {
+    const match = typeof item['dev-entry'] === 'string' ? /^(\/dev\/disk\d+)/.exec(item['dev-entry'].trim()) : null;
     if (match) return match[1];
   }
   return undefined;
 }
 
-function canonicalPath(path: string) {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    return path;
-  }
+function samePath(candidate: string | undefined, canonical: string) {
+  if (!candidate) return false;
+  if (candidate === canonical) return true;
+  try { return realpathSync.native(candidate) === canonical; } catch { return false; }
 }
 
 function isMounted(directory: string) {
@@ -164,39 +84,22 @@ function isMounted(directory: string) {
   return parent !== undefined && entry.dev !== parent.dev;
 }
 
-function attachedDeviceState(entry: MountedVolume): { known: true; device: string | undefined } | { known: false } {
-  let parsed: unknown;
+function attachedDevice(entry: MountedVolume): { known: true; device?: string } | { known: false } {
   try {
-    parsed = parsePlist(run('/usr/bin/hdiutil', 'info', '-plist'));
+    const { images } = plist(run('/usr/bin/hdiutil', 'info', '-plist')) as { images?: Array<{ 'image-path'?: string; 'system-entities'?: SystemEntity[] }> };
+    if (!Array.isArray(images)) return { known: false };
+    const matched = images.find(image => samePath(image['image-path'], entry.image)
+      || (image['system-entities'] ?? []).some(item => samePath(item['mount-point'], entry.directory)));
+    return { known: true, device: matched ? (backingDevice(matched['system-entities']) ?? entry.device) : undefined };
   } catch {
     return { known: false };
   }
-  const images = (parsed as { images?: unknown } | undefined)?.images;
-  if (!Array.isArray(images)) return { known: false };
-  const expectedImage = canonicalPath(entry.image);
-  const expectedDir = canonicalPath(entry.directory);
-  for (const image of images) {
-    if (typeof image !== 'object' || image === null) continue;
-    const record = image as { 'image-path'?: unknown; 'system-entities'?: unknown };
-    const imagePath = typeof record['image-path'] === 'string' ? record['image-path'] : undefined;
-    const entities = Array.isArray(record['system-entities']) ? record['system-entities'] : [];
-    const matchesImage = imagePath !== undefined && (imagePath === expectedImage || canonicalPath(imagePath) === expectedImage);
-    const matchesMount = entities.some(item => {
-      if (typeof item !== 'object' || item === null) return false;
-      const mountPoint = (item as SystemEntity)['mount-point'];
-      return typeof mountPoint === 'string' && (mountPoint === expectedDir || canonicalPath(mountPoint) === expectedDir);
-    });
-    if (matchesImage || matchesMount) {
-      return { known: true, device: backingDevice(entities) ?? entry.device };
-    }
-  }
-  return { known: true, device: undefined };
 }
 
 function isDetached(entry: MountedVolume) {
   if (!mac) return !isMounted(entry.directory);
-  const state = attachedDeviceState(entry);
-  return state.known && !state.device && !isMounted(entry.directory);
+  const live = attachedDevice(entry);
+  return live.known && !live.device && !isMounted(entry.directory);
 }
 
 function createImage(image: string) {
@@ -212,15 +115,14 @@ function attach(image: string, directory: string): MountedVolume {
     return { image, directory };
   }
   const output = run('/usr/bin/hdiutil', 'attach', '-plist', '-nobrowse', '-noautoopen', '-mountpoint', directory, image);
-  const parsed = parsePlist(output) as { 'system-entities'?: unknown } | undefined;
-  const device = backingDevice(parsed?.['system-entities']);
+  const device = backingDevice((plist(output) as { 'system-entities'?: SystemEntity[] })['system-entities']);
   assert.ok(device, `hdiutil attach did not report a device for ${image}: ${output.trim()}`);
   return { image, directory, device };
 }
 
 async function detach(entry: MountedVolume, discard = false) {
   for (let left = 40; ; left--) {
-    const live = discard && mac ? attachedDeviceState(entry) : { known: false as const };
+    const live = discard && mac ? attachedDevice(entry) : { known: false as const };
     if (discard && (!mac ? !isMounted(entry.directory) : live.known && !live.device && !isMounted(entry.directory))) return;
     try {
       if (mac) {
