@@ -9,10 +9,10 @@ import { assertGitDirectoryReady, currentOperationBudget, quarantineGitDirectory
 
 import { killProcessTree } from '../scheduler-host/proc-util';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
-import { createLogger } from '../logger';
 import { DEFAULT_GIT_MAX_BUFFER } from './gitOutputLimits';
-import { MacGitProbeUncertainError, resolveMacGitProbe } from './macGitProbe.js';
+import { resolveMacGitProbe } from './macGitProbe.js';
 import { isLowPriorityGitScope } from './gitPriority';
+import { decodeStrictUtf8 } from './gitPathOutput.js';
 import {
   beginExecFileDiagnostic,
   execFileWithDiagnostics,
@@ -26,8 +26,6 @@ import { listWin32ProcessesNative } from '../utils/win32NativeProbe';
 import { backgroundWorktreeCommand, isWorktreeProbe } from './worktreeProbeQueue.js';
 
 export { getGitAvailableEpoch };
-
-const log = createLogger('gitExec');
 
 type GitScope = { assertCurrent(): void; bindCwd?: (directory: string) => string };
 type GitAdmission = GitScope & { committedRead?: GitScope; readingResult?: boolean };
@@ -78,6 +76,7 @@ export class GitExecError extends Error {
   readonly aborted: boolean;
   readonly cleanupUnconfirmed: boolean;
   readonly developerToolsUnavailable: boolean;
+  readonly stderrLossyUtf8: boolean;
 
   constructor(opts: {
     args: readonly string[];
@@ -89,6 +88,7 @@ export class GitExecError extends Error {
     aborted?: boolean;
     cleanupUnconfirmed?: boolean;
     developerToolsUnavailable?: boolean;
+    stderrLossyUtf8?: boolean;
   }) {
     super(
       `git ${opts.args.join(' ')} failed${
@@ -105,6 +105,7 @@ export class GitExecError extends Error {
     this.aborted = opts.aborted ?? false;
     this.cleanupUnconfirmed = opts.cleanupUnconfirmed ?? false;
     this.developerToolsUnavailable = opts.developerToolsUnavailable ?? false;
+    this.stderrLossyUtf8 = opts.stderrLossyUtf8 ?? false;
   }
 }
 
@@ -275,7 +276,7 @@ function execDetachedGit(
   file: string,
   args: string[],
   options: ExecFileOptions,
-  callback: (error: NodeJS.ErrnoException | null, stdout: string, stderr: string) => void,
+  callback: (error: Error | null, stdout: Buffer, stderr: Buffer) => void,
 ): ChildProcess {
   const child = spawn(file, args, { cwd: options.cwd, env: options.env, detached: true });
   const stdout: Buffer[] = [];
@@ -284,18 +285,19 @@ function execDetachedGit(
   const finish = (error: NodeJS.ErrnoException | null) => {
     if (done) return;
     done = true;
-    callback(error, Buffer.concat(stdout).toString('utf8'), Buffer.concat(stderr).toString('utf8'));
+    callback(error, Buffer.concat(stdout), Buffer.concat(stderr));
   };
   for (const [stream, chunks] of [[child.stdout, stdout], [child.stderr, stderr]] as const) {
     let size = 0;
-    stream?.on('data', (chunk: Buffer) => {
+    stream?.on('data', (chunk: Buffer | string) => {
       if (done) return;
-      size += chunk.length;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
       if (size > (options.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER)) {
         finish(Object.assign(new Error('Git output exceeded maxBuffer'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }));
         return;
       }
-      chunks.push(chunk);
+      chunks.push(buf);
     });
   }
   child.once('error', finish);
@@ -454,59 +456,58 @@ function execSelectedGit(
       const { command, prefix } = isWorktreeProbe() && !directProbe
         ? backgroundWorktreeCommand(program)
         : { command: program, prefix: [] };
-      child = (process.platform === 'win32' ? execFile : execDetachedGit)(
-        command,
-        [...prefix, ...gitArgs],
-        spawnOptions,
-        (err, stdout, stderr) => {
-          if (timedOut) {
-            stdioReleased = true;
-            onStdioReleased?.();
+      const onExit = (err: Error | null, stdout: string | Buffer, stderr: string | Buffer) => {
+        if (timedOut) {
+          stdioReleased = true;
+          onStdioReleased?.();
+          return;
+        }
+        const stdoutBuffer = Buffer.isBuffer(stdout) ? stdout : undefined;
+        const stderrBuffer = Buffer.isBuffer(stderr) ? stderr : undefined;
+        const stdoutStr = typeof stdout === 'string'
+          ? stdout
+          : stdoutBuffer
+            ? stdoutBuffer.toString('utf8')
+            : '';
+        const stderrStr = typeof stderr === 'string'
+          ? stderr
+          : stderrBuffer
+            ? stderrBuffer.toString('utf8')
+            : '';
+        const stderrLossyUtf8 = stderrBuffer ? decodeStrictUtf8(stderrBuffer) === null : false;
+        if (err) {
+          const errno = err as NodeJS.ErrnoException;
+          const numericCode = (err as unknown as { code?: unknown }).code;
+          const exitCode = typeof numericCode === 'number' ? numericCode : null;
+          if (errno.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+            stdioReleased = process.platform === 'win32';
+            queueMicrotask(() => startTreeCleanup((treeConfirmedGone) => new GitExecError({
+              args, exitCode, stderr: stderrStr, stdout: '', cause: errno,
+              cleanupUnconfirmed: !treeConfirmedGone, stderrLossyUtf8,
+            })));
             return;
           }
-          const stdoutAny = stdout as unknown;
-          const stderrAny = stderr as unknown;
-          const stdoutStr =
-            typeof stdoutAny === 'string'
-              ? stdoutAny
-              : Buffer.isBuffer(stdoutAny)
-                ? stdoutAny.toString('utf8')
-                : '';
-          const stderrStr =
-            typeof stderrAny === 'string'
-              ? stderrAny
-              : Buffer.isBuffer(stderrAny)
-                ? stderrAny.toString('utf8')
-                : '';
-          if (err) {
-            const errno = err as NodeJS.ErrnoException;
-            const numericCode = (err as unknown as { code?: unknown }).code;
-            const exitCode = typeof numericCode === 'number' ? numericCode : null;
-            if (errno.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-              stdioReleased = process.platform === 'win32';
-              queueMicrotask(() => startTreeCleanup((treeConfirmedGone) => new GitExecError({
-                args, exitCode, stderr: stderrStr, stdout: '', cause: errno,
-                cleanupUnconfirmed: !treeConfirmedGone,
-              })));
-              return;
-            }
-            const Failure = opts?.avoidMacGitInstallPrompt && command === file
-              && errno.code === 'ENOENT' && child?.pid === undefined
-              ? MissingGitExecutable : GitExecError;
-            rejectWithGitError(
-              new Failure({
-                args,
-                exitCode,
-                stderr: stderrStr,
-                stdout: stdoutStr,
-                cause: errno,
-              }),
-            );
-            return;
-          }
-          resolveWithResult({ stdout: stdoutStr, stderr: stderrStr });
-        },
-      );
+          const Failure = opts?.avoidMacGitInstallPrompt && command === file
+            && errno.code === 'ENOENT' && child?.pid === undefined
+            ? MissingGitExecutable : GitExecError;
+          rejectWithGitError(
+            new Failure({
+              args,
+              exitCode,
+              stderr: stderrStr,
+              stdout: stdoutStr,
+              cause: errno,
+              stderrLossyUtf8,
+            }),
+          );
+          return;
+        }
+        resolveWithResult({ stdout: stdoutStr, stderr: stderrStr });
+      };
+      const launchArgs = [...prefix, ...gitArgs];
+      child = process.platform === 'win32'
+        ? execFile(command, launchArgs, spawnOptions, onExit)
+        : execDetachedGit(command, launchArgs, spawnOptions, onExit);
       if (child.pid !== undefined) {
         child.once('close', startWorktreeProbeMetric(args.includes('rev-parse') ? 'rev-parse'
           : args.includes('worktree') && args.includes('list') ? 'worktree list'
@@ -765,12 +766,15 @@ function execSelectedGit(
   return currentOperationBudget()?.track(pending) ?? pending;
 }
 
-function extractDubiousPath(stderr: string): string | null {
-  const quoted = stderr.match(/dubious ownership in repository at ['"]([^'"]+)['"]/i);
-  if (quoted) return quoted[1];
-  const bare = stderr.match(/dubious ownership in repository at\s+(\S+)/i);
-  if (bare) return bare[1];
-  return null;
+export function isDubiousOwnershipError(error: unknown): boolean {
+  return error instanceof GitExecError && /dubious ownership/i.test(error.stderr);
+}
+
+export function readDubiousRepositoryPath(error: unknown): string | null {
+  if (!(error instanceof GitExecError) || error.stderrLossyUtf8 || !isDubiousOwnershipError(error)) return null;
+  const target = error.stderr.match(/dubious ownership in repository at (['"])(.+)\1\r?$/im)?.[2];
+  if (!target || !path.isAbsolute(target) || /(^|[\\/])\*$/.test(target)) return null;
+  return target;
 }
 
 export function globalSafeDirectoryLockPath(): string {
@@ -779,12 +783,14 @@ export function globalSafeDirectoryLockPath(): string {
 }
 
 export function normalizeSafeDirectorySpelling(p: string): string {
-  return process.platform === 'win32' ? p.replace(/\\/g, '/') : p;
+  if (process.platform !== 'win32') return p;
+  const normalized = p.replace(/\\/g, '/');
+  return normalized.startsWith('/') ? `%(prefix)/${normalized}` : normalized;
 }
 
 export function safeDirectorySpellings(p: string): string[] {
-  const normalized = normalizeSafeDirectorySpelling(p);
-  return normalized === p ? [p] : [normalized, p];
+  const slashed = process.platform === 'win32' ? p.replace(/\\/g, '/') : p;
+  return [...new Set([normalizeSafeDirectorySpelling(p), slashed, p])];
 }
 
 type SafeDirectoryGitOpts = Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'avoidMacGitInstallPrompt'>;
@@ -819,6 +825,10 @@ async function ensureGlobalSafeDirectory(targetPath: string, opts?: SafeDirector
       await execFileOnce(['config', '--global', '--add', 'safe.directory', normalized], undefined, opts);
     },
   );
+}
+
+export async function saveConfirmedRepository(repository: string, opts?: SafeDirectoryGitOpts): Promise<void> {
+  await ensureGlobalSafeDirectory(repository, opts);
 }
 
 export async function gitExec(
@@ -871,31 +881,8 @@ export async function gitExec(
   try {
     return await execute();
   } catch (err) {
-    if (!(err instanceof GitExecError)) throw err;
-    if (operation && cwd && err.cleanupUnconfirmed) quarantineGitDirectory(cwd);
-    if (err.cause?.code === 'ENOENT') throw err;
-
-    if (opts?.repairSafeDirectory !== false && /dubious ownership/i.test(err.stderr)) {
-      const dubiousPath = extractDubiousPath(err.stderr) ?? cwd;
-      if (dubiousPath) {
-        try {
-          await ensureGlobalSafeDirectory(dubiousPath, {
-            timeoutMs: opts?.timeoutMs, deadlineAtMs: opts?.deadlineAtMs, signal: opts?.signal,
-            avoidMacGitInstallPrompt: opts?.avoidMacGitInstallPrompt,
-          });
-          return await execute();
-        } catch (cause) {
-          if (operation && cwd && cause instanceof GitExecError && cause.cleanupUnconfirmed) quarantineGitDirectory(cwd);
-          log.warn(
-            `gitExec auto safe.directory add failed for ${dubiousPath}:`,
-            cause instanceof Error ? cause.message : String(cause),
-          );
-          opts?.signal?.throwIfAborted();
-          if (cause instanceof MacGitProbeUncertainError) throw cause;
-          if (cause instanceof GitExecError && (cause.timedOut || cause.aborted)) throw cause;
-          throw err;
-        }
-      }
+    if (err instanceof GitExecError && operation && cwd && err.cleanupUnconfirmed) {
+      quarantineGitDirectory(cwd);
     }
     throw err;
   }

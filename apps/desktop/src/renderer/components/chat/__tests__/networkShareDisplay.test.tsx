@@ -745,6 +745,8 @@ describe.each([['audio', ChatAudioCard], ['sound effect', ChatSoundEffectCard]] 
     expect(container.innerHTML).not.toContain(KEY);
     clickPlay();
     expect(played).toEqual([keyedUrl('//nas/share/a.mp3', 'xdt-audio')]);
+    act(() => { audio.dispatchEvent(new Event('playing')); });
+    fireEvent.click(screen.getByRole('button', { name: 'chat.media.audioPause' }));
     clickPlay();
     expect(played).toHaveLength(2);
     expect(audio.getAttribute('src')).toBe(played[0]);
@@ -767,23 +769,18 @@ describe.each([['audio', ChatAudioCard], ['sound effect', ChatSoundEffectCard]] 
       .toBe(keyedUrl('//nas/share/a.mp3', 'xdt-audio'));
   });
 
-  it('says so when playback fails and can be tried again', async () => {
+  it('says so when playback fails and can be tried again with the share still allowed', async () => {
     install();
     const error = vi.spyOn(toast, 'error').mockReturnValue('error');
-    const { audio, play, pause } = showCard(source('//nas/share/a.mp3'));
-    play.mockRejectedValueOnce(new DOMException('stopped', 'AbortError'));
-    clickPlay();
-    await act(async () => {});
-    expect(error).not.toHaveBeenCalled();
+    const { audio, play, played } = showCard(source('//nas/share/a.mp3'));
     play.mockRejectedValueOnce(new DOMException('no source', 'NotSupportedError'));
     clickPlay();
-    await waitFor(() => expect(error).toHaveBeenCalledExactlyOnceWith('chat.media.audioUnavailable'));
-    expect(pause).toHaveBeenCalled();
-    const load = vi.spyOn(audio, 'load').mockImplementation(() => {});
-    Object.defineProperty(audio, 'error', { configurable: true, value: { code: 4 } });
-    clickPlay();
-    expect(load).toHaveBeenCalledOnce();
-    expect(play).toHaveBeenCalledTimes(3);
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('chat.media.audioLoadFailed'));
+    expect(error).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'attachmentPreview.retry' }));
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(played).toHaveLength(1);
+    expect(audio.getAttribute('src')?.startsWith(`${keyedUrl('//nas/share/a.mp3', 'xdt-audio')}#reload-`)).toBe(true);
   });
 });
 

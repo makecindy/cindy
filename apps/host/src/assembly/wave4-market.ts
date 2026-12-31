@@ -24,7 +24,7 @@ declare module './family-ports.js' {
 
 const commands = [
   'plugin-market:consume-removal-notice', 'plugin-market:install', 'plugin-market:install-local-share',
-  'plugin-market:organization-previews',
+  'plugin-market:organization-previews', 'plugin-market:public-previews',
   'plugin-market:snapshot', 'plugin-market:query', 'plugin-market:lookup', 'plugin-market:recommendations',
   'plugin-market:pending-updates',
   'plugin-market:feedback', 'plugin-market:feedback-write',
@@ -216,10 +216,13 @@ export const wave4MarketFamily = {
       ...own, ...summary,
     },
     'plugin-market:organization-previews': {
-      'result[]': { pluginId: 'required', name: 'required', description: 'required', icon: 'optional' } satisfies ResultFields<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview>,
+      'result[]': { pluginId: 'required', name: 'required', description: 'required', icon: 'optional' } satisfies ResultFields<Omit<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview, 'marketId'>>,
+    },
+    'plugin-market:public-previews': {
+      'result[]': { pluginId: 'required', marketId: 'optional', name: 'required', description: 'required', icon: 'optional' } satisfies ResultFields<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview>,
     },
     'plugin-market:public-share-preview': {
-      result: { pluginId: 'required', name: 'required', description: 'required', icon: 'optional' } satisfies ResultFields<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview>,
+      result: { pluginId: 'required', name: 'required', description: 'required', icon: 'optional' } satisfies ResultFields<Omit<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview, 'marketId'>>,
     },
     'plugin-market:local-share-detail': {
       result: localShareSnapshotFields,

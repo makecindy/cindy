@@ -20,7 +20,7 @@ function deny(): never {
   throwIpcError('PERMISSION_DENIED', 'Native authorization is no longer current');
 }
 
-export function createNativeOAuthGrants(ports: Pick<HostAssemblyCore, 'localDbAdmission' | 'admission'>) {
+export function createNativeOAuthGrants(ports: Pick<HostAssemblyCore, 'localDbAdmission' | 'admission' | 'onNativeOAuthCommitted'>) {
   const pending = new Map<string, Attempt>();
   const replay = new WeakMap<AbortSignal, Map<string, number>>();
 
@@ -82,6 +82,7 @@ export function createNativeOAuthGrants(ports: Pick<HostAssemblyCore, 'localDbAd
             : channel !== active.channel || (step !== 'commit' && step !== 'release'))) deny();
       active.current();
       active.close();
+      if (!cancel && step === 'commit') ports.onNativeOAuthCommitted?.(channel);
     }
     caller.registerReplyCheck(() => {
       current();

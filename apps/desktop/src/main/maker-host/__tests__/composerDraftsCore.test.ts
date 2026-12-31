@@ -1777,4 +1777,484 @@ describe('composerDraftsCore', () => {
       configureUserDataDir(previousUserDataDir);
     }
   });
+
+  it('persists image annotation strokes and crop across reload and supports remote annotation updates without re-materializing', async () => {
+    const strokes = [
+      { points: [{ x: 0.1, y: 0.2 }, { x: 0.5, y: 0.6 }] },
+      { kind: 'crop' as const, points: [{ x: 0.15, y: 0.15 }, { x: 0.85, y: 0.85 }] },
+    ];
+    const imageSize = { width: 1600, height: 900 };
+    const materialize = vi.fn(async () => ({
+      mediaUrl: BLOB_A,
+      mimeType: 'image/png',
+      size: 2048,
+      ext: '.png',
+    }));
+    const store = makeStore({ materializeAttachment: materialize });
+
+    const initial = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-annot-persist',
+        attachment: {
+          id: 'img-1',
+          name: 'secret.png',
+          mimeType: 'image/png',
+          size: 2048,
+          ext: '.png',
+          category: 'image',
+          remoteRef: buildAttachmentOssRef({
+            ossKey: 'cindy/device-link/att/secret.png',
+            mimeType: 'image/png',
+            originalName: 'secret.png',
+            size: 2048,
+            sha256: 'a'.repeat(64),
+          }),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'laptop-a' },
+    );
+    expect(initial.applied).toBe(true);
+    expect(materialize).toHaveBeenCalledTimes(1);
+
+    const annotated = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-annot-persist',
+        attachment: {
+          id: 'img-1',
+          name: 'secret.png',
+          mimeType: 'image/png',
+          size: 2048,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: BLOB_A,
+          annotationStrokes: strokes,
+          annotationImageSize: imageSize,
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'laptop-a' },
+    );
+    expect(annotated.applied).toBe(true);
+    expect(materialize).toHaveBeenCalledTimes(1);
+    expect(annotated.attachment?.annotationStrokes).toEqual(strokes);
+    expect(annotated.attachment?.annotationImageSize).toEqual(imageSize);
+
+    const reloaded = makeStore();
+    const fetched = await reloaded.get('sess-annot-persist');
+    expect(fetched.draft?.attachments[0]?.annotationStrokes).toEqual(strokes);
+    expect(fetched.draft?.attachments[0]?.annotationImageSize).toEqual(imageSize);
+
+    const cleared = await reloaded.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-annot-persist',
+        attachment: {
+          id: 'img-1',
+          name: 'secret.png',
+          mimeType: 'image/png',
+          size: 2048,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: BLOB_A,
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'laptop-a' },
+    );
+    expect(cleared.applied).toBe(true);
+    expect(cleared.attachment?.annotationStrokes).toBeUndefined();
+    expect((await makeStore().get('sess-annot-persist')).draft?.attachments[0]?.annotationStrokes).toBeUndefined();
+  });
+
+  it('persists browserComments locally, rejects remote callers, enforces tombstones, and degrades missing screenshots', async () => {
+    const availableBlobs = new Set([BLOB_A]);
+    const store = makeStore({
+      assertMediaAvailable: (url) => {
+        if (!availableBlobs.has(url)) throw new Error('Outbox attachment is unavailable');
+      },
+    });
+    const comment = {
+      id: 'bc-core-1',
+      markerNumber: 1,
+      pageUrl: 'https://example.com/page',
+      target: {
+        kind: 'element' as const,
+        point: { x: 10, y: 20 },
+        viewport: { width: 1280, height: 720 },
+        region: null,
+        selectedText: null,
+        immediate: false,
+        targetTag: 'button',
+        targetLabel: 'Save',
+        targetRole: 'button',
+        targetSelector: '#save',
+        targetPath: 'html > body > button',
+        nearbyText: null,
+        themeVariant: 'light' as const,
+        designBaseline: null,
+        markerNumber: 1,
+      },
+      comment: 'fix margin',
+      screenshot: {
+        id: 'shot-1',
+        name: 'browser-comment-1.png',
+        mimeType: 'image/png',
+        size: 1024,
+        ext: '.png',
+        category: 'image' as const,
+        mediaUrl: BLOB_A,
+        addedAt: 1000,
+      },
+    };
+
+    await expect(
+      store.mutate(
+        { op: 'setBrowserComments', sessionKey: 'sess-bc-core', browserComments: [comment] },
+        { caller: 'remote', sourceDeviceId: 'phone-1' },
+      ),
+    ).rejects.toThrow('setBrowserComments is only allowed locally');
+
+    const saved = await store.mutate(
+      { op: 'setBrowserComments', sessionKey: 'sess-bc-core', browserComments: [comment] },
+      { caller: 'local' },
+    );
+    expect(saved.applied).toBe(true);
+    expect(saved.draft?.browserComments).toEqual([comment]);
+    expect(store.getAllProtectedMediaUrlsSync()).toEqual([BLOB_A]);
+    expect(store.getProtectedDraftSessionKeysSync()).toEqual(['sess-bc-core']);
+
+    const withText = await store.mutate(
+      { op: 'setText', sessionKey: 'sess-bc-core', text: 'check this' },
+      { caller: 'local' },
+    );
+    expect(withText.draft?.browserComments).toEqual([comment]);
+
+    availableBlobs.delete(BLOB_A);
+    const reloaded = makeStore({
+      assertMediaAvailable: (url) => {
+        if (!availableBlobs.has(url)) throw new Error('Outbox attachment is unavailable');
+      },
+    });
+    const afterMissingBlob = await reloaded.get('sess-bc-core');
+    expect(afterMissingBlob.draft?.text).toBe('check this');
+    expect(afterMissingBlob.draft?.browserComments).toHaveLength(1);
+    expect(afterMissingBlob.draft?.browserComments?.[0]?.comment).toBe('fix margin');
+    expect(afterMissingBlob.draft?.browserComments?.[0]?.screenshot.mediaUrl).toBeUndefined();
+
+    const cleared = await reloaded.clearForLifecycle('sess-bc-core', 'sent');
+    expect(cleared?.applied).toBe(true);
+    const staleWrite = await reloaded.mutate(
+      {
+        op: 'setBrowserComments',
+        sessionKey: 'sess-bc-core',
+        browserComments: [comment],
+        baseRevision: saved.revision,
+      },
+      { caller: 'local' },
+    );
+    expect(staleWrite.applied).toBe(false);
+    expect((await reloaded.get('sess-bc-core')).draft).toBeNull();
+  });
+
+  it('preserves local browserComments on remote sent/manual clear, confirms remote caller, rejects late text, and fully clears on remote deleted or local clear', async () => {
+    const store = makeStore();
+    const comment = {
+      id: 'bc-remote-clear-1',
+      markerNumber: 1,
+      pageUrl: 'https://example.com/page',
+      target: {
+        kind: 'element' as const,
+        point: { x: 10, y: 20 },
+        viewport: { width: 1280, height: 720 },
+        region: null,
+        selectedText: null,
+        immediate: false,
+        targetTag: 'button',
+        targetLabel: 'Save',
+        targetRole: 'button',
+        targetSelector: '#save',
+        targetPath: 'html > body > button',
+        nearbyText: null,
+        themeVariant: 'light' as const,
+        designBaseline: null,
+        markerNumber: 1,
+      },
+      comment: 'keep this web annotation',
+      screenshot: {
+        id: 'shot-rc-1',
+        name: 'browser-comment-1.png',
+        mimeType: 'image/png',
+        size: 1024,
+        ext: '.png',
+        category: 'image' as const,
+        mediaUrl: BLOB_A,
+        addedAt: 1000,
+      },
+    };
+
+    clock = 1000;
+    const textRev = await store.mutate(
+      { op: 'setText', sessionKey: 'sess-rc', text: 'sent from phone', updatedAt: 1000 },
+      { caller: 'local' },
+    );
+    const attRev = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-rc',
+        attachment: {
+          id: 'att-rc',
+          name: 'photo.png',
+          mimeType: 'image/png',
+          size: 512,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: BLOB_A,
+        },
+        updatedAt: 1005,
+      },
+      { caller: 'local' },
+    );
+    await store.mutate(
+      { op: 'setBrowserComments', sessionKey: 'sess-rc', browserComments: [comment], updatedAt: 1010 },
+      { caller: 'local' },
+    );
+
+    clock = 2000;
+    const remoteSentClear = await store.mutate(
+      {
+        op: 'clear',
+        sessionKey: 'sess-rc',
+        reason: 'sent',
+        baseRevision: attRev.revision,
+        updatedAt: 2000,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    const mobileConfirmed = Boolean(
+      remoteSentClear &&
+        (remoteSentClear.applied ||
+          (remoteSentClear.draft === null && remoteSentClear.clearedAt !== undefined)),
+    );
+    expect(mobileConfirmed).toBe(true);
+    expect(remoteSentClear.applied).toBe(true);
+    expect(remoteSentClear.draft).toBeNull();
+    expect(remoteSentClear.clearedAt).toBeDefined();
+
+    const reloaded = makeStore();
+    const afterRemoteSent = await reloaded.get('sess-rc');
+    expect(afterRemoteSent.draft?.text).toBe('');
+    expect(afterRemoteSent.draft?.attachments).toEqual([]);
+    expect(afterRemoteSent.draft?.browserComments).toEqual([comment]);
+
+    const lateTextByBaseRev = await reloaded.mutate(
+      {
+        op: 'setText',
+        sessionKey: 'sess-rc',
+        text: 'stale text before clear',
+        baseRevision: textRev.revision,
+        updatedAt: 3000,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(lateTextByBaseRev.applied).toBe(false);
+    expect(lateTextByBaseRev.draft).toBeNull();
+    expect(lateTextByBaseRev.clearedAt).toBe(remoteSentClear.clearedAt);
+
+    const lateTextByTimestamp = await reloaded.mutate(
+      {
+        op: 'setText',
+        sessionKey: 'sess-rc',
+        text: 'stale text without baseRev',
+        updatedAt: remoteSentClear.clearedAt! - 10,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-2' },
+    );
+    expect(lateTextByTimestamp.applied).toBe(false);
+    expect(lateTextByTimestamp.draft).toBeNull();
+    expect((await reloaded.get('sess-rc')).draft?.text).toBe('');
+    expect((await reloaded.get('sess-rc')).draft?.browserComments).toEqual([comment]);
+
+    const remoteManualClear = await reloaded.mutate(
+      {
+        op: 'clear',
+        sessionKey: 'sess-rc',
+        reason: 'manual',
+        updatedAt: 4000,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(remoteManualClear.draft).toBeNull();
+    expect(remoteManualClear.clearedAt).toBeDefined();
+    expect(
+      Boolean(
+        remoteManualClear.applied ||
+          (remoteManualClear.draft === null && remoteManualClear.clearedAt !== undefined),
+      ),
+    ).toBe(true);
+    expect((await makeStore().get('sess-rc')).draft?.browserComments).toEqual([comment]);
+
+    const remoteDeletedClear = await reloaded.mutate(
+      {
+        op: 'clear',
+        sessionKey: 'sess-rc',
+        reason: 'deleted',
+        updatedAt: 5000,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(remoteDeletedClear.applied).toBe(true);
+    expect(remoteDeletedClear.draft).toBeNull();
+    expect((await makeStore().get('sess-rc')).draft).toBeNull();
+  });
+
+  it('rejects stale pre-clear setBrowserComments after clear plus setText while allowing post-clear comments, concurrent text edits, and remote-clear-preserved comment writes', async () => {
+    const store = makeStore();
+    const makeComment = (id: string, text: string) => ({
+      id,
+      markerNumber: 1,
+      pageUrl: 'https://example.com/app',
+      target: {
+        kind: 'element' as const,
+        point: { x: 10, y: 20 },
+        viewport: { width: 1280, height: 720 },
+        region: null,
+        selectedText: null,
+        immediate: false,
+        targetTag: 'button',
+        targetLabel: 'Save',
+        targetRole: 'button',
+        targetSelector: '#save',
+        targetPath: 'html > body > button',
+        nearbyText: null,
+        themeVariant: 'light' as const,
+        designBaseline: null,
+        markerNumber: 1,
+      },
+      comment: text,
+      screenshot: {
+        id: `shot-${id}`,
+        name: `${id}.png`,
+        mimeType: 'image/png',
+        size: 1024,
+        ext: '.png',
+        category: 'image' as const,
+        mediaUrl: BLOB_A,
+        addedAt: 1000,
+      },
+    });
+    const oldComment = makeComment('bc-old', 'already sent');
+    const freshComment = makeComment('bc-fresh', 'new comment after clear');
+
+    clock = 1000;
+    const r1 = await store.mutate(
+      { op: 'setBrowserComments', sessionKey: 'sess-bc-clear-race', browserComments: [oldComment], updatedAt: 1000 },
+      { caller: 'local' },
+    );
+    expect(r1.applied).toBe(true);
+
+    clock = 2000;
+    const r2 = await store.mutate(
+      { op: 'clear', sessionKey: 'sess-bc-clear-race', reason: 'sent', updatedAt: 2000 },
+      { caller: 'local' },
+    );
+    expect(r2.applied).toBe(true);
+
+    clock = 3000;
+    const r3 = await store.mutate(
+      { op: 'setText', sessionKey: 'sess-bc-clear-race', text: 'fresh draft', updatedAt: 3000 },
+      { caller: 'local' },
+    );
+    expect(r3.applied).toBe(true);
+
+    const lateWithOldBase = await store.mutate(
+      {
+        op: 'setBrowserComments',
+        sessionKey: 'sess-bc-clear-race',
+        browserComments: [oldComment],
+        baseRevision: r1.revision,
+        updatedAt: 3500,
+      },
+      { caller: 'local' },
+    );
+    expect(lateWithOldBase.applied).toBe(false);
+    expect(lateWithOldBase.draft?.text).toBe('fresh draft');
+    expect(lateWithOldBase.draft?.browserComments).toBeUndefined();
+
+    const lateWithoutBase = await store.mutate(
+      {
+        op: 'setBrowserComments',
+        sessionKey: 'sess-bc-clear-race',
+        browserComments: [oldComment],
+        updatedAt: 1500,
+      },
+      { caller: 'local' },
+    );
+    expect(lateWithoutBase.applied).toBe(false);
+    expect((await store.get('sess-bc-clear-race')).draft?.browserComments).toBeUndefined();
+
+    const afterClearNew = await store.mutate(
+      {
+        op: 'setBrowserComments',
+        sessionKey: 'sess-bc-clear-race',
+        browserComments: [freshComment],
+        baseRevision: r3.revision,
+        updatedAt: 4000,
+      },
+      { caller: 'local' },
+    );
+    expect(afterClearNew.applied).toBe(true);
+    expect(afterClearNew.draft?.browserComments).toEqual([freshComment]);
+
+    clock = 5000;
+    const textOnlyEdit = await store.mutate(
+      { op: 'setText', sessionKey: 'sess-bc-clear-race', text: 'fresh draft edited in window B', updatedAt: 5000 },
+      { caller: 'local' },
+    );
+    expect(textOnlyEdit.applied).toBe(true);
+
+    const commentAfterTextEdit = await store.mutate(
+      {
+        op: 'setBrowserComments',
+        sessionKey: 'sess-bc-clear-race',
+        browserComments: [freshComment, makeComment('bc-second', 'second comment')],
+        baseRevision: afterClearNew.revision,
+        updatedAt: 5100,
+      },
+      { caller: 'local' },
+    );
+    expect(commentAfterTextEdit.applied).toBe(true);
+    expect(commentAfterTextEdit.draft?.browserComments?.map((item) => item.id)).toEqual([
+      'bc-fresh',
+      'bc-second',
+    ]);
+
+    clock = 6000;
+    const remotePreservingClear = await store.mutate(
+      {
+        op: 'clear',
+        sessionKey: 'sess-bc-clear-race',
+        reason: 'sent',
+        baseRevision: textOnlyEdit.revision,
+        updatedAt: 6000,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(remotePreservingClear.applied).toBe(true);
+
+    const inFlightLocalComment = await store.mutate(
+      {
+        op: 'setBrowserComments',
+        sessionKey: 'sess-bc-clear-race',
+        browserComments: [freshComment, makeComment('bc-third', 'in-flight during remote clear')],
+        baseRevision: commentAfterTextEdit.revision,
+        updatedAt: 6100,
+      },
+      { caller: 'local' },
+    );
+    expect(inFlightLocalComment.applied).toBe(true);
+    expect(inFlightLocalComment.draft?.browserComments?.map((item) => item.id)).toEqual([
+      'bc-fresh',
+      'bc-third',
+    ]);
+  });
 });

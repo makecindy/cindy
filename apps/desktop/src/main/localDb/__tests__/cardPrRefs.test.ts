@@ -262,6 +262,25 @@ describe('plugin card PR associations', () => {
     expect(await prNumbers()).toEqual([]);
   });
 
+  it('invalidates plugin reviews after a saved tool result gains its card without creating a native binding', async () => {
+    putCard(CALL, '<a data-ghost-task-pr="12:open" data-ghost-link="https://reviews.example/12">Review</a>');
+    await putToolResult('result', 'no-card-yet', 20, 'xdt_image_url');
+    expect(h.changed).not.toHaveBeenCalled();
+    const row = await writeMessageContentRow(client(), 's', 'result', { ok: true, xdt_card_id: CALL });
+    await reconcileUpdatedToolResultCards(row!);
+    expect(h.changed).toHaveBeenCalledExactlyOnceWith('s', client(), true);
+    expect(await prNumbers()).toEqual([]);
+    h.changed.mockClear();
+    db.update(messages).set({ rewindAt: 30 }).where(eq(messages.sessionId, 's')).run();
+    await recomputePrRefsForSession('s');
+    expect(h.changed).toHaveBeenCalledExactlyOnceWith('s', client(), true);
+    h.changed.mockClear();
+    await recordPrRefsForCards('s');
+    expect(h.changed).not.toHaveBeenCalled();
+    await putToolResult('second', CALL, 40);
+    expect(h.changed).toHaveBeenCalledExactlyOnceWith('s', client(), true);
+  });
+
   it('registers when the card id only arrives in a later update of the tool result', async () => {
     putCard(CALL, cardHtml('example/repo#19'));
     await putToolResult('result', 'no-card-yet', 20, 'xdt_image_url');

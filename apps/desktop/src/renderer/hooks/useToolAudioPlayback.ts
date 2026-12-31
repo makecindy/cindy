@@ -1,15 +1,17 @@
-import { useState } from 'react';
+import { useState, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
-import { useTranslation } from 'react-i18next';
 
 import { useChatSessionFile } from '@/components/chat/ChatSessionFileContext';
 import { unrequestedSharePath, withOpenedShareKey } from '@/lib/localPathResolver';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
-import { toast } from '@/lib/toast';
+import { useAudioPlayback } from './useAudioPlayback';
 import { useRemoteMediaUrl } from './useRemoteMediaUrl';
 
-export function useToolAudioPlayback(url: string, sessionId?: string) {
-  const { t } = useTranslation();
+export function useToolAudioPlayback(
+  url: string,
+  sessionId: string | undefined,
+  audioRef: RefObject<HTMLAudioElement | null>,
+) {
   const { origin, workingDir, localConfirmed } = useChatSessionFile();
   const displayUrl = useRemoteMediaUrl(url, sessionId);
   const [openedUrl, setOpenedUrl] = useState<string | null>(null);
@@ -17,22 +19,17 @@ export function useToolAudioPlayback(url: string, sessionId?: string) {
   const owner = mediaOrigin ?? (sessionId && !localConfirmed ? null : undefined);
   const waitsForUser = unrequestedSharePath(url, workingDir, owner) !== null;
   const opened = openedUrl === url;
+  const playUrl = waitsForUser ? withOpenedShareKey(displayUrl) : displayUrl;
+  const playback = useAudioPlayback(audioRef, playUrl);
 
-  function togglePlay(audio: HTMLAudioElement | null): void {
-    if (!audio) return;
-    if (!audio.paused) {
-      audio.pause();
-      return;
-    }
+  function toggle(): void {
     if (waitsForUser && !opened) flushSync(() => setOpenedUrl(url));
-    else if (audio.error) audio.load();
-    void audio.play().catch((error: unknown) => {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
-      audio.pause();
-      toast.error(t('chat.media.audioUnavailable'));
-    });
+    playback.toggle();
   }
 
-  if (!waitsForUser) return { displayUrl, src: displayUrl, togglePlay };
-  return { displayUrl, src: opened ? withOpenedShareKey(displayUrl) : undefined, togglePlay };
+  return {
+    displayUrl,
+    src: waitsForUser && !opened ? undefined : playUrl,
+    playback: { ...playback, toggle },
+  };
 }

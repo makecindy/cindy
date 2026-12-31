@@ -2143,6 +2143,23 @@ describe('Telegram provider capability, binding and prefs', () => {
     });
   });
 
+  it('未配置 Slack 端点时明确报错且不建连接，退出账号后不留旧错误', async () => {
+    const manager = makeManager(memoryStore({ url: '', enabled: true }), {
+      createTransport: () => {
+        throw new Error('transport must not be created without a Slack endpoint');
+      },
+    });
+    cleanups.push(() => manager.dispose());
+
+    manager.sync();
+    expect(manager.snapshot()).toMatchObject({
+      enabled: true, status: 'error', lastError: 'Slack service endpoint is not configured',
+    });
+
+    await manager.deactivateAccount();
+    expect(manager.snapshot()).toMatchObject({ enabled: true, lastError: null });
+  });
+
   it('provider lane 的 hello 各带自己那份默认工作目录, 互不串', async () => {
     const { wss, url } = await startServer();
     const store = memoryStore({

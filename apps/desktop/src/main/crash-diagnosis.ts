@@ -83,15 +83,15 @@ export function createCrashDiagnosisService(deps: {
           const nearby = result.records.filter((r) =>
             Date.parse(r.ts) < deps.currentRunStartedAt && distance(r.ts) <= 5 * 60_000,
           ).sort((a, b) => distance(a.ts) - distance(b.ts));
-          const lines: string[] = [];
+          const selected: { time: number; line: string }[] = [];
           let size = 0;
           for (const record of nearby.slice(0, 100)) {
             const line = JSON.stringify(record);
             if (size + line.length + 1 > 16_000) break;
-            lines.push(line);
+            selected.push({ time: Date.parse(record.ts), line });
             size += line.length + 1;
           }
-          const logs = lines.join('\n');
+          const logs = selected.sort((a, b) => a.time - b.time).map(({ line }) => line).join('\n');
           return { ...info, logs, logsUnavailable: !logs };
         } catch {
           return { ...info, logs: '', logsUnavailable: true };
