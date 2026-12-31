@@ -6,6 +6,7 @@ import { createLogger } from '../logger.js';
 import { trackManualTeammateWrite } from './memoryTidyWriteActivityCore.js';
 
 import { MAKER_INVOKE } from './channels.js';
+import { pendingInteractionResolvers } from './pendingInteractionRegistry.js';
 
 const log = createLogger('maker-ipc/plan-write');
 
@@ -14,10 +15,14 @@ export function registerMakerPlanWriteIpc(): void {
     MAKER_INVOKE.WRITE_PLAN_FILE,
     async (
       _event: Electron.IpcMainInvokeEvent,
-      params: { requestId: string; planFilePath: string; content: string },
+      params: { sessionId?: string; requestId: string; planFilePath: string; content: string },
     ): Promise<{ success: boolean; error?: string }> => {
       try {
-        const { planFilePath, content } = params;
+        const { sessionId, requestId, planFilePath, content } = params;
+        const pending = pendingInteractionResolvers.get(requestId);
+        if (pending?.kind === 'plan_review' && pending.sessionId === sessionId && !pending.migrated
+          && typeof content === 'string') pending.planDraft = content;
+        if (planFilePath === '') return { success: true };
 
         if (typeof planFilePath !== 'string' || !planFilePath) {
           return { success: false, error: 'Missing planFilePath' };
