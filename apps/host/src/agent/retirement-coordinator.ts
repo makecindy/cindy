@@ -9,6 +9,7 @@ import { grantPath, removedScopePath, stopRequestPath } from '../../../remote-da
 import { buildRemoteDaemonPaths, isSafeVersionString } from '../../../remote-daemon/src/paths.js';
 import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
 import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK } from '../../../desktop/src/main/host-cutover-launch.js';
+import { rememberRefusedPath } from '../../../desktop/src/main/managedProfileCheckCore.js';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from '../runtime-lock.js';
 import { isUserFile } from './userFilesCore.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
@@ -228,7 +229,8 @@ async function verifyManagedRemoteDaemonLink(
   return raw;
 }
 
-async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry?: string, original?: ShmFields, lockedWalIndex?: LockedWalIndex) {
+export async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry?: string, original?: ShmFields, lockedWalIndex?: LockedWalIndex) {
+  let reading: string | undefined;
   const [managedLinks, managedCodexLinks] = await Promise.all([
     readManagedSkillLinks(root),
     readManagedCodexLinks(root),
@@ -273,7 +275,8 @@ async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry
     if (name !== '.dev-instances') return false;
     if (!stat.isDirectory() || await realpath(path) !== path) throw new AdmissionError('HANDOVER_UNVERIFIED');
     for (const entry of await readdir(path)) {
-      const record = await lstat(join(path, entry), { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      reading = join(path, entry);
+      const record = await lstat(reading, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return undefined;
         throw error;
       });
@@ -283,7 +286,7 @@ async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry
   }
   async function scanCustomVersionsDirectory(versionsDir: string) {
     for (const versionName of (await readdir(versionsDir)).sort()) {
-      const versionPath = join(versionsDir, versionName);
+      const versionPath = reading = join(versionsDir, versionName);
       const versionStat = await lstat(versionPath, { bigint: true });
       if (isFinderFile(versionName, versionStat)) continue;
       if (versionStat.isFile()) {
@@ -296,7 +299,7 @@ async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry
       }
       hash.update(encodeFields(versionPath, versionStat));
       for (const entryName of (await readdir(versionPath)).sort()) {
-        const entryPath = join(versionPath, entryName);
+        const entryPath = reading = join(versionPath, entryName);
         const entryStat = await lstat(entryPath, { bigint: true });
         if (isFinderFile(entryName, entryStat)) continue;
         if (entryStat.isFile()) {
@@ -325,7 +328,7 @@ async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry
         await nextTurn();
         turnStarted = performance.now();
       }
-      const path = join(directory, name);
+      const path = reading = join(directory, name);
       if (path === fencedRegistry && directory === root && name === '.dev-instances') continue;
       if (hostOwned && isUserFile(root, path)) continue;
       if (directory === root && (name === WRITER_ADMISSION_LEDGER_FILE || name === WRITER_ADMISSION_LEDGER_FILE + '-journal' ||
@@ -439,7 +442,12 @@ async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry
       }
     }
   }
-  await visit(root);
+  try {
+    await visit(root);
+  } catch (error) {
+    rememberRefusedPath(error, reading);
+    throw error;
+  }
   await nextTurn();
   return { fingerprint: hash.digest('hex'), shm };
 }

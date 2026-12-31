@@ -151,6 +151,7 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
       import { captureCutoverStartup as realCapture, openProductionCutover as realOpen, listenForCutoverClient } from ${JSON.stringify(cutoverUrl)};
       import { admitHostProfile } from ${JSON.stringify(new URL('../agent/handover-admission.ts', import.meta.url).href)};
       import { CLIENT_REGISTRY_DIRECTORY } from ${JSON.stringify(new URL('../../../desktop/src/main/host-cutover-launch.ts', import.meta.url).href)};
+      import { bootNamed } from ${JSON.stringify(new URL('./boot-identity.ts', import.meta.url).href)};
       import { join } from 'node:path';
       ${PROXY_HELPER ? `import { userProcessTable } from ${JSON.stringify(cutoverUrl)};` : ''}
       import { logHostProcessEvent } from ${JSON.stringify(import.meta.url)};
@@ -173,7 +174,7 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
         if (snapshot && !('linux' in snapshot) && !('windows' in snapshot)) {
           const booted = process.env.CINDY_HOST_TEST_BOOTED_AT_NS;
           return { ...snapshot, before: realProcesses ? ownProcesses(snapshot.before) : new Map(),
-            boot: { ...snapshot.boot, boot: process.env.CINDY_HOST_TEST_BOOT_ID || 'next-boot-for-test' },
+            boot: { ...snapshot.boot, boot: bootNamed(process.env.CINDY_HOST_TEST_BOOT_ID || 'next-boot-for-test') },
             quietSinceBoot: !booted || BigInt(snapshot.revision) < BigInt(booted) };
         }
         return snapshot;

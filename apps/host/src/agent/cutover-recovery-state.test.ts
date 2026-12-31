@@ -17,7 +17,7 @@ import {
 } from '../../../desktop/src/main/host-cutover-launch.js';
 import { linuxCutoverPaths } from '../../../desktop/src/main/linuxCutoverBinding.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
-import { managedBinding, managedRoute, runManagedCoordinator } from '../../../desktop/src/main/profileHandoverLauncher.js';
+import { managedBinding, managedRoute, readManagedReceipt, runManagedCoordinator } from '../../../desktop/src/main/profileHandoverLauncher.js';
 import { recoveryMessage, recoveryStage } from '../../../desktop/src/main/profileHandoverRecovery.js';
 import { managedCutoverExitCode, spawnNotStartedError } from '../../../desktop/src/main/profileHandoverRecoveryCore.js';
 import { finishHostShutdown } from '../finish-host-shutdown.ts';
@@ -644,6 +644,7 @@ test('H6: macOS clean_exit invalidates on post-clean in-profile write, blocks sa
   await runClean(boot1);
   writeFileSync(join(root, 'external-client-window-state.json'), '{"width":1200}');
   await runClean(boot1);
+  assert.equal(readManagedReceipt(witnessFile, false).cleanExit, true);
 
   const lateFile = join(profile, 'window-state.json');
   writeFileSync(lateFile, '{"width":1440}');
@@ -651,6 +652,7 @@ test('H6: macOS clean_exit invalidates on post-clean in-profile write, blocks sa
   try {
     await assert.rejects(admitHostProfile(profile, drizzle, rejected.cutover), { code: 'WRITER_RESTART_REQUIRED' });
   } finally { await rejected.release(); }
+  assert.equal(readManagedReceipt(witnessFile, false).cleanExit, false);
 
   const cleanRows = (() => {
     const db = new DatabaseSync(witnessFile, { readOnly: true });

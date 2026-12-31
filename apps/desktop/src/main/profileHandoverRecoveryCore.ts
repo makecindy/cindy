@@ -3,6 +3,11 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { resolveVerifiedWindowsPhysicalPath } from './windowsPhysicalPathCore.js';
 
 const HEX64 = /^[0-9a-f]{64}$/;
+const BOOT = /^(?:darwin|linux|win32):(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+export function isBootIdentity(value: unknown, platform = ''): value is string {
+  return typeof value === 'string' && BOOT.test(value) && value.startsWith(platform && platform + ':');
+}
 
 export type RecoveryWitness = Readonly<{
   boot: string;
@@ -10,7 +15,7 @@ export type RecoveryWitness = Readonly<{
   binding: string;
 }>;
 
-export type ManagedStartFailureKind = 'spawn-not-started' | 'exit-reboot' | 'exit-unadopted';
+export type ManagedStartFailureKind = 'spawn-not-started' | 'exit-reboot' | 'exit-unadopted' | 'start-abandoned';
 
 export class ManagedStartFailure extends Error {
   readonly kind: ManagedStartFailureKind;
@@ -22,7 +27,9 @@ export class ManagedStartFailure extends Error {
         ? 'MANAGED_START_NOT_SPAWNED'
         : kind === 'exit-reboot'
           ? 'MANAGED_START_REBOOT_REQUIRED'
-          : 'MANAGED_START_EXITED_UNADOPTED',
+          : kind === 'exit-unadopted'
+            ? 'MANAGED_START_EXITED_UNADOPTED'
+            : 'MANAGED_START_ABANDONED',
       cause !== undefined ? { cause } : undefined,
     );
     this.name = 'ManagedStartFailure';
@@ -41,6 +48,10 @@ export function exitRebootError(exitCode = 75): ManagedStartFailure {
 
 export function exitUnadoptedError(exitCode: number): ManagedStartFailure {
   return new ManagedStartFailure('exit-unadopted', exitCode);
+}
+
+export function startAbandonedError(): ManagedStartFailure {
+  return new ManagedStartFailure('start-abandoned');
 }
 
 export function isManagedStartFailure(error: unknown): error is ManagedStartFailure {
@@ -84,6 +95,7 @@ export interface TransportIdentity {
 export interface StoredRecoveryCheckpoint extends TransportIdentity {
   readonly binding: string;
   readonly witnessBoot?: string;
+  readonly followedBoot?: string;
   readonly fingerprint: string | null;
   readonly started: boolean;
   readonly recovery?: RecoveryWitness;
@@ -99,15 +111,15 @@ export function sameCheckpointRecord(stored: StoredRecoveryCheckpoint | null, ex
   if (!stored) return false;
   return stored.id === expected.id && stored.boot === expected.boot && stored.owner === expected.owner &&
     stored.generation === expected.generation && stored.binding === expected.binding &&
-    stored.witnessBoot === expected.witnessBoot && stored.fingerprint === expected.fingerprint &&
-    stored.started === expected.started && sameRecoveryWitness(stored.recovery, expected.recovery);
+    stored.witnessBoot === expected.witnessBoot && stored.followedBoot === expected.followedBoot &&
+    stored.fingerprint === expected.fingerprint && stored.started === expected.started && sameRecoveryWitness(stored.recovery, expected.recovery);
 }
 
 export function evaluateFirstStartRollback(input: {
   readonly failure: ManagedStartFailure;
   readonly platform: NodeJS.Platform;
   readonly adopted: boolean;
-  readonly hostState: 'absent' | 'running' | 'stopped';
+  readonly hostState: 'absent' | 'starting' | 'running' | 'stopped';
   readonly endpointPresent: boolean;
   readonly ledgerStage: string | undefined;
   readonly machine: string;
@@ -120,14 +132,16 @@ export function evaluateFirstStartRollback(input: {
   if (input.adopted || input.hostState !== 'absent' || input.endpointPresent || input.ledgerStage !== 'OFFLINE') {
     return 'block';
   }
+  const witnessIntact = () => {
+    const witness = input.witness;
+    return !!witness && !!input.expectedFingerprint && HEX64.test(input.expectedFingerprint) &&
+      witness.scope === input.expectedScope && witness.machine === input.machine &&
+      witness.boot === input.expectedWitnessBoot && witness.fingerprint === input.expectedFingerprint &&
+      (input.platform !== 'win32' || witness.clean === null);
+  };
   if (input.failure.kind === 'spawn-not-started') {
     if (input.platform === 'linux') return input.expectedFingerprint === null ? 'retry' : 'block';
-    const witness = input.witness;
-    if (!witness || !input.expectedFingerprint || !HEX64.test(input.expectedFingerprint)) return 'block';
-    if (witness.scope !== input.expectedScope || witness.machine !== input.machine ||
-      witness.boot !== input.expectedWitnessBoot || witness.fingerprint !== input.expectedFingerprint) return 'block';
-    if (input.platform === 'win32' && witness.clean !== null) return 'block';
-    return 'retry';
+    return witnessIntact() ? 'retry' : 'block';
   }
   if (input.failure.kind === 'exit-unadopted') {
     if (input.platform !== 'linux' || input.expectedFingerprint !== null || input.linuxTargetSealed !== false ||
@@ -136,17 +150,16 @@ export function evaluateFirstStartRollback(input: {
     }
     return 'retry';
   }
+  if (input.failure.kind === 'start-abandoned') {
+    if (input.platform === 'linux') return input.expectedFingerprint === null && input.linuxTargetSealed === false ? 'retry' : 'block';
+    return witnessIntact() ? 'retry' : 'block';
+  }
   if (input.failure.kind === 'exit-reboot') {
     if (input.failure.exitCode !== 75) return 'block';
     if (input.platform === 'linux') {
       return input.expectedFingerprint === null && input.linuxTargetSealed === false ? 'reboot' : 'block';
     }
-    const witness = input.witness;
-    if (!witness || !input.expectedFingerprint || !HEX64.test(input.expectedFingerprint)) return 'block';
-    if (witness.scope !== input.expectedScope || witness.machine !== input.machine ||
-      witness.boot !== input.expectedWitnessBoot || witness.fingerprint !== input.expectedFingerprint) return 'block';
-    if (input.platform === 'win32' && witness.clean !== null) return 'block';
-    return 'reboot';
+    return witnessIntact() ? 'reboot' : 'block';
   }
   return 'block';
 }
@@ -154,7 +167,7 @@ export function evaluateFirstStartRollback(input: {
 export function evaluateAdoptedReboot(input: {
   readonly platform: NodeJS.Platform;
   readonly adopted: boolean;
-  readonly hostState: 'absent' | 'running' | 'stopped';
+  readonly hostState: 'absent' | 'starting' | 'running' | 'stopped';
   readonly ledgerStage: string | undefined;
   readonly exitCode: number | null;
   readonly signalCode: NodeJS.Signals | null;
