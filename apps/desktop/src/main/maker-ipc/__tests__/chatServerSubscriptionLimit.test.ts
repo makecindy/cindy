@@ -1310,14 +1310,32 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
       it.each([['behind', 10 * 60_000], ['ahead', -10 * 60_000]])('uses server time when this computer clock is %s', async (_label, skewMs) => {
         const { socket } = await connectLiveRooms(3);
         const serverNow = serverClock(skewMs);
+        for (let n = 0; n < 12; n += 1) {
+          await service.listGroups();
+          await vi.advanceTimersByTimeAsync(1_370);
+        }
         rateLimit(route => route.startsWith('/conversations?'));
         slowNetwork(100);
         const room = roomsMap.get(makeRoomId(3))!;
         const server = await reopen(socket, () => { mentionIn(room, 'Missed', serverNow()); });
-        await vi.advanceTimersByTimeAsync(20);
+        await vi.advanceTimersByTimeAsync(100);
         const live = mentionIn(room, 'Live', serverNow());
         server.pushRoomMessage(room);
         await vi.advanceTimersByTimeAsync(10_000);
+        expect(notified()).toEqual([live.id]);
+      });
+
+      it('keeps a waiting mention when an invite link reopens a group this account already joined', async () => {
+        const { server } = await connectLiveRooms(3);
+        const room = roomsMap.get(makeRoomId(3))!;
+        const respond = fixture.handle.getMockImplementation()!;
+        fixture.handle.mockImplementation((route, method, body) => route === '/public-addresses/join'
+          ? { body: { groupId: room.id } } : respond(route, method, body));
+        const live = mentionIn(room, 'Live');
+        server.pushRoomMessage(room);
+        await vi.advanceTimersByTimeAsync(500);
+        expect((await service.chatServer!.acceptInvite({ link: 'cindy://public-group/cindy', clientId: '70000000-0000-4000-8000-000000000002' })).ok).toBe(true);
+        await vi.advanceTimersByTimeAsync(5_000);
         expect(notified()).toEqual([live.id]);
       });
 

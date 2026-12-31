@@ -837,7 +837,7 @@ function createChatServer(
   function unsubscribeRoom(roomId: string): boolean {
     attentionQueue.delete(roomId);
     pendingChangeAttention.delete(roomId);
-    alertStart.forget(roomId);
+    if (rooms.has(roomId)) alertStart.keep(roomId);
     const wasFollowed = rooms.delete(roomId);
     roomSubscriptions.forgetRoom(roomId);
     return wasFollowed;
@@ -862,6 +862,7 @@ function createChatServer(
     if (!current() || !untouched() || !id.safeParse(roomId).success || !canWriteRoom(roomId)) return;
     const actor = selfId;
     stopFollowingInactiveRoom(roomId, true);
+    alertStart.forget(roomId);
     const canCleanup = () => current() && canWriteRoom(roomId) && selfId === actor && !rooms.has(roomId) && untouched();
     if (!canCleanup()) return;
     if (reason === 'left') inactiveSummaries.delete(roomId);

@@ -42,7 +42,7 @@ vi.mock('node:http', async () => {
       end: (data?: string) => {
         void Promise.resolve().then(() => fixture.handle(new URL(url).pathname.slice(3) + new URL(url).search, options.method, data ? JSON.parse(data) : undefined))
           .then(result => {
-            const response = Object.assign(new EventEmitter(), { statusCode: result?.status ?? 200 });
+            const response = Object.assign(new EventEmitter(), { statusCode: result?.status ?? 200, headers: {} });
             callback(response);
             response.emit('data', Buffer.from(JSON.stringify(result?.body ?? {})));
             response.emit('end');

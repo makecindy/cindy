@@ -1,4 +1,4 @@
-const MAX_CLOCK_SAMPLE_MS = 5_000;
+const DATE_HEADER_RESOLUTION_MS = 1_000;
 
 interface StartPoint {
   localMs: number;
@@ -7,25 +7,27 @@ interface StartPoint {
 }
 
 export function createChatAlertStart(now: () => number = Date.now) {
-  let serverOffsetMs = 0;
+  let serverOffset: { min: number; max: number } | undefined;
   let connection: StartPoint | undefined;
   const followed = new Map<string, StartPoint>();
   const synced = new Set<string>();
+  const toServerMs = (localMs: number) => localMs + (serverOffset ? (serverOffset.min + serverOffset.max) / 2 : 0);
   const startHere = (): StartPoint => {
     const localMs = now();
-    return { localMs, serverMs: localMs + serverOffsetMs, confirmed: false };
+    return { localMs, serverMs: toServerMs(localMs), confirmed: false };
   };
   const confirm = (point: StartPoint) => {
     if (point.confirmed) return;
-    point.serverMs = point.localMs + serverOffsetMs;
+    point.serverMs = toServerMs(point.localMs);
     point.confirmed = true;
   };
   return {
     observeServerTime(date: string | null, requestStartedAt: number): void {
-      const receivedAt = now();
       const serverMs = date ? Date.parse(date) : Number.NaN;
-      if (!Number.isFinite(serverMs) || receivedAt - requestStartedAt > MAX_CLOCK_SAMPLE_MS) return;
-      serverOffsetMs = serverMs - receivedAt;
+      const sample = { min: serverMs - now(), max: serverMs + DATE_HEADER_RESOLUTION_MS - requestStartedAt };
+      if (!(sample.min <= sample.max)) return;
+      const narrowed = serverOffset && { min: Math.max(serverOffset.min, sample.min), max: Math.min(serverOffset.max, sample.max) };
+      serverOffset = narrowed && narrowed.min <= narrowed.max ? narrowed : sample;
       if (connection) confirm(connection);
       for (const point of followed.values()) confirm(point);
     },
@@ -36,6 +38,9 @@ export function createChatAlertStart(now: () => number = Date.now) {
     },
     follow(roomId: string): void {
       if (!followed.has(roomId)) followed.set(roomId, startHere());
+    },
+    keep(roomId: string): void {
+      if (connection && !followed.has(roomId)) followed.set(roomId, connection);
     },
     forget(roomId: string): void {
       followed.delete(roomId);
