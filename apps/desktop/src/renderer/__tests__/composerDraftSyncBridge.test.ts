@@ -1471,6 +1471,52 @@ describe('composerDraftSyncBridge', () => {
     }
   });
 
+  it.each(['ack', 'lost-reply', 'lost-both', 'new-session', 'peer-clear'] as const)(
+    'keeps a queued local successor behind its clear until confirmed: %s', async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const bridge = createBridge();
+      const sessionKey = 'local-successor';
+      const stamp = { dataOwnerId: ownerId, ownerGeneration: 1 };
+      if (mode !== 'new-session') {
+        localList.mockResolvedValueOnce({ revision: 1, drafts: [
+          { sessionKey, text: 'sent', attachments: [], updatedAt: Date.now(), revision: 1 },
+        ] });
+      }
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      const clear = Promise.withResolvers<unknown>();
+      const list = Promise.withResolvers<unknown>();
+      localMutate.mockReturnValueOnce(clear.promise);
+      localList.mockReturnValueOnce(list.promise);
+      const clearing = bridge.pushClear(sessionKey, 'sent');
+      const next = plainTextToComposerDocument('next');
+      activeText.set(sessionKey, next);
+      bridge.stageLocalTextEdit(sessionKey, next);
+      await bridge.pushText(sessionKey, next);
+      const clearedAt = Date.now() + 1000;
+      const push = (revision: number) => localPushCb?.({
+        sessionKey, op: 'clear', revision, draft: null, clearedAt: clearedAt + revision, updatedAt: clearedAt + revision,
+      }, stamp);
+      if (mode !== 'lost-both' && mode !== 'new-session') push(2);
+      if (mode === 'peer-clear') push(3);
+      if (mode === 'ack' || mode === 'peer-clear') clear.resolve({ applied: true, draft: null, revision: 2, clearedAt: clearedAt + 2 });
+      else clear.reject(new Error('timeout'));
+      await clearing;
+      if (mode === 'peer-clear') {
+        expect(localMutate).toHaveBeenCalledOnce();
+        return;
+      }
+      if (mode !== 'ack') {
+        expect(localMutate).toHaveBeenCalledOnce();
+        list.resolve({ drafts: [], revision: 2, clearedBySessionKey: { [sessionKey]: clearedAt + 2 } });
+      }
+      await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
+      expect(localMutate).toHaveBeenLastCalledWith(
+        expect.objectContaining({ op: 'setText', text: 'next', baseRevision: 2 }), stamp,
+      );
+    },
+  );
+
   it('ignores a text response that was pending when a Host clear retained the local draft', async () => {
     setDataOwnerGeneration(ownerId, 1);
     Object.assign(window.electronAPI!, { hostClientMode: true });
@@ -8362,7 +8408,7 @@ describe('composerDraftSyncBridge', () => {
     expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('later draft');
   });
 
-  it.each(['push-before-timeout', 'push-after-timeout', 'missing-result', 'manual-already-empty'] as const)(
+  it.each(['push-before-timeout', 'push-after-timeout', 'missing-result', 'manual-already-empty', 'manual-peer', 'sent-peer'] as const)(
     'reconfirms a remote clear before draining its queued successor after %s',
     async mode => {
       Object.assign(window.electronAPI!, { hostClientMode: true });
@@ -8372,7 +8418,7 @@ describe('composerDraftSyncBridge', () => {
       const first = Promise.withResolvers<unknown>();
       const clear = Promise.withResolvers<unknown>();
       const clearedAt = Date.now() + 1000;
-      const reason = mode === 'manual-already-empty' ? 'manual' : 'sent';
+      const reason = mode.startsWith('manual') ? 'manual' : 'sent';
       remoteInvoke.mockReturnValueOnce(first.promise).mockReturnValueOnce(clear.promise)
         .mockResolvedValueOnce({ applied: reason === 'sent', revision: 3, draft: null, clearedAt: clearedAt + 1 });
       const writing = bridge.pushText(sessionKey, plainTextToComposerDocument('sent'));
@@ -8389,6 +8435,18 @@ describe('composerDraftSyncBridge', () => {
       else clear.reject(new Error('timeout'));
       await clearing;
       if (mode === 'push-after-timeout') push();
+      if (mode.endsWith('-peer')) {
+        remotePushCb?.({
+          deviceId: 'mac-mini', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+          payload: { sessionKey, op: 'clear', draft: null, revision: 3, updatedAt: clearedAt + 1, clearedAt: clearedAt + 1 },
+        });
+        first.resolve({ applied: true, revision: 1, draft: null });
+        await writing;
+        expect(remoteInvoke).toHaveBeenCalledTimes(2);
+        expect(activeText.get(sessionKey)).toBeNull();
+        expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())).toEqual([]);
+        return;
+      }
       expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())[0]?.snapshot).toMatchObject({
         pendingClear: { reason }, dirtyText: true, text: next,
       });

@@ -751,6 +751,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     waitedLocalText: boolean;
   }>();
   const pendingLocalClearRecoveriesByKey = new Map<string, {
+    localKey: string;
     ownerAtStart: string;
     generation: number;
     clearRevisionAtStart: number;
@@ -1801,7 +1802,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     skipIfUnchanged?: { clearEpoch: number; plain: string; richKey: string },
   ): void {
     if (!isOwnerGenerationCurrent(ownerId, generation)) return;
-    if (inFlightTextByKey.has(key) || inFlightLocalClearsByKey.has(hostRevisionKey(key))) return;
+    if (inFlightTextByKey.has(key) || isLocalClearPending(hostRevisionKey(key))) return;
     const nextLocal = queuedLocalTextByKey.get(key);
     if (!nextLocal) return;
     queuedLocalTextByKey.delete(key);
@@ -2304,11 +2305,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const pending = pendingRemoteClearsByKey.get(key);
     if (pending && pending.deviceId === remoteDeviceId &&
         revision > Math.max(pending.baseRevision ?? 0, localClearedRev)) {
-      lastRevisionByKey.set(revKey, revision);
-      localClearRevisionByKey.set(revKey, revision);
-      pending.pushedClearRevision = revision;
-      if (!inFlightLocal) settlePushedRemoteClear(key, pending);
-      return;
+      const laterClear = !inFlightLocal && pending.pushedClearRevision !== undefined;
+      const dirty = dirtyRemoteTextByKey.get(key);
+      if (!laterClear || (dirty?.deviceId === pending.deviceId && clearedAt !== undefined &&
+          effectiveDraftTime(dirty) > clearedAt)) {
+        lastRevisionByKey.set(revKey, revision);
+        localClearRevisionByKey.set(revKey, revision);
+        pending.pushedClearRevision = revision;
+        if (laterClear && dirty) dirty.baseRevision = revision;
+        if (!inFlightLocal) settlePushedRemoteClear(key, pending);
+        return;
+      }
     }
     if (inFlightLocal > 0 || revision <= localClearedRev) {
       lastRevisionByKey.set(revKey, revision);
@@ -2495,7 +2502,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         event.op === 'clear' &&
         !shouldClearHostProjection(localKey, event.clearedAt, Boolean(preservedComments?.length))
       ) {
-        retainLocalDraftOverClear(event.sessionKey, event.revision, event.clearedAt);
+        retainLocalDraftOverClear(event.sessionKey, event.revision, event.clearedAt, event.sourceDeviceId);
         return;
       }
     }
@@ -2523,7 +2530,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }, event.op, remoteDeviceId, undefined, event.clearedAt);
   }
 
-  function retainLocalDraftOverClear(sessionKey: string, revision: number, clearedAt?: number): void {
+  function retainLocalDraftOverClear(
+    sessionKey: string,
+    revision: number,
+    clearedAt?: number,
+    sourceDeviceId?: string,
+  ): void {
     const localKey = fromHostDraftSessionKey(sessionKey);
     const key = scopedKey(localKey);
     const revKey = hostRevisionKey(key);
@@ -2535,6 +2547,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       recordRecoveryClear(key, clearedAt);
     }
     if (clearedAt !== undefined) recordRecoveryClear(key, clearedAt);
+    const pending = localClearBatchByKey.get(revKey) ?? pendingLocalClearRecoveriesByKey.get(revKey);
+    const firstLocalClear = pending && !sourceDeviceId &&
+      (localClearRevisionByKey.get(revKey) ?? 0) === pending.clearRevisionAtStart;
     lastRevisionByKey.set(revKey, revision);
     localClearRevisionByKey.set(
       revKey,
@@ -2543,10 +2558,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     confirmedLocalWriteByRevKey.delete(revKey);
     const queued = queuedLocalTextByKey.get(key);
     const richKey = JSON.stringify(adapter.getDraftSnapshot(localKey).text ?? null);
-    if (queued && clearedAt !== undefined && effectiveDraftTime(queued) > clearedAt &&
+    if (queued && (firstLocalClear || (clearedAt !== undefined && effectiveDraftTime(queued) > clearedAt)) &&
         JSON.stringify(queued.textDoc ?? null) === richKey) {
       queued.clearEpoch = clearEpochByKey.get(key) ?? 0;
-      advanceQueuedLocalBaseline(key, revision);
+      if (!firstLocalClear) advanceQueuedLocalBaseline(key, revision);
       rememberSyncedText(revKey, revision, '', 'null');
     } else {
       queuedLocalTextByKey.delete(key);
@@ -5664,7 +5679,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (plain.trim().length === 0) retireRemoteLegacyDraft(key, localKey, target.deviceId);
     } else {
       if (unchangedRetained && retained?.richKey === richKey) return;
-      if (inFlightTextByKey.has(key) || inFlightLocalClearsByKey.has(revKey)) {
+      if (inFlightTextByKey.has(key) || isLocalClearPending(revKey)) {
         queuedLocalTextByKey.set(key, {
           textDoc,
           updatedAt: edit.updatedAt,
@@ -6768,7 +6783,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         }
         lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
         if (!res.draft && res.clearedAt !== undefined) recordConsumedHostClear(revKey, res.revision, res.clearedAt);
-        if (res.applied) {
+        if (res.applied || (!res.draft && res.clearedAt !== undefined && reason === 'manual')) {
           advanceQueuedLocalBaseline(key, res.revision);
           localClearRevisionByKey.set(
             revKey,
@@ -6788,14 +6803,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           inFlightLocalClearsByKey.set(revKey, nextCount);
         } else {
           inFlightLocalClearsByKey.delete(revKey);
-          finishLocalClearBatch(revKey, ownerAtStart, generation);
+          finishLocalClearBatch(localKey, revKey, ownerAtStart, generation);
           drainQueuedLocalText(localKey, key, ownerAtStart, generation);
         }
       }
     }
   }
 
-  function finishLocalClearBatch(revKey: string, ownerAtStart: string, generation: number): void {
+  function finishLocalClearBatch(localKey: string, revKey: string, ownerAtStart: string, generation: number): void {
     const batch = localClearBatchByKey.get(revKey);
     if (batch) localClearBatchByKey.delete(revKey);
     if (batch && !batch.unconfirmed && (batch.clearRevision !== undefined || batch.rejected)) {
@@ -6804,6 +6819,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return;
     }
     recoverLocalClearBatch(
+      localKey,
       revKey,
       ownerAtStart,
       generation,
@@ -6830,6 +6846,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   }
 
   function recoverLocalClearBatch(
+    localKey: string,
     revKey: string,
     ownerAtStart: string,
     generation: number,
@@ -6838,6 +6855,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     carriedUnconfirmed: boolean,
   ): void {
     pendingLocalClearRecoveriesByKey.set(revKey, {
+      localKey,
       ownerAtStart,
       generation,
       clearRevisionAtStart,
@@ -6853,6 +6871,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   function settleLocalClearRecovery(
     revKey: string,
     entry: {
+      localKey: string;
       ownerAtStart: string;
       generation: number;
       clearRevisionAtStart: number;
@@ -6867,6 +6886,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const canReplay = outcome === 'ok'
       || (entry.count === 1 && !entry.carriedUnconfirmed && floor > entry.clearRevisionAtStart);
     replayLocalClearUpdates(revKey, canReplay ? floor : undefined);
+    const key = scopedKey(entry.localKey);
+    if (canReplay && floor > entry.clearRevisionAtStart) advanceQueuedLocalBaseline(key, floor);
+    drainQueuedLocalText(entry.localKey, key, entry.ownerAtStart, entry.generation);
   }
 
   async function runLocalClearRecoveries(runToken: object): Promise<void> {
