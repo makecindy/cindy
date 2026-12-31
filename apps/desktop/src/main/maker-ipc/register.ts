@@ -1031,6 +1031,7 @@ import {
   writeAgentResourceSetting,
 } from '../maker-host/agent-resource-settings-store.js';
 import { createAgentResourceSettingsIpc } from './agent-resource-settings-ipc.js';
+import { resourceGovernor } from '../resource-governor/index.js';
 import {
   createBotDirectMessageService,
   type BotDirectMessageService,
@@ -4922,8 +4923,15 @@ const agentResourceSettingsIpc = createAgentResourceSettingsIpc({
   assertTrustedSender: (event) =>
     assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]),
   readState: readAgentResourceSettingsState,
-  write: writeAgentResourceSetting,
-  reset: resetAgentResourceSettings,
+  write: (key, value) => {
+    writeAgentResourceSetting(key, value);
+    resourceGovernor().refresh();
+  },
+  reset: () => {
+    const settings = resetAgentResourceSettings();
+    resourceGovernor().refresh();
+    return settings;
+  },
 });
 
 function memorySettingsWire() {

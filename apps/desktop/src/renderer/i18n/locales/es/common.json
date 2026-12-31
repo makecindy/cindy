@@ -7358,14 +7358,14 @@
       },
       "presetHints": {
         "full": "Sin límites (predeterminado). Los Agents usan la máquina a máxima velocidad; al volver desde otro perfil, los Agents que ya están en ejecución solo se recuperan por completo después de reiniciarse.",
-        "balanced": "Cola de comandos + prioridad más baja + límites de subprocesos de la cadena de herramientas: los Agents siguen trabajando mientras las aplicaciones en primer plano siempre tienen prioridad.",
+        "balanced": "Se ajusta solo: con el ordenador desocupado, los comandos se ejecutan sin freno. Si se ralentiza o falta memoria, se inician menos comandos pesados nuevos y el límite se recupera poco a poco.",
         "background": "Prioridad mínima (núcleos de eficiencia en macOS) + un límite de concurrencia estricto: silencioso y fluido, pero los Agents se ejecutan notablemente más lento.",
         "custom": "Combinación personalizada. Ajusta directamente los campos de abajo."
       },
       "maxConcurrent": "Límite de comandos simultáneos",
-      "maxConcurrentHint": "Número máximo de comandos que el motor de Claude Code puede ejecutar a la vez; los comandos adicionales esperan en cola. 0 significa ilimitado. Los comandos de Codex se ejecutan dentro de su propio sandbox sin un hook por comando y, en su lugar, los cubren las capas de prioridad y de límite de subprocesos.",
+      "maxConcurrentHint": "Lo comparten todas las tareas de este ordenador. Los comandos pesados, como pruebas y compilaciones, también en segundo plano, esperan en cola al llegar al límite. 0 significa ilimitado. Pi y los motores de plugins no hacen cola; se les aplican los límites de prioridad y de subprocesos.",
       "priority": "Prioridad del proceso",
-      "priorityHint": "Bájala para que los Agents solo usen la capacidad libre y las aplicaciones en primer plano sigan respondiendo. La reducción llega a los Agents en ejecución en unos 15 segundos; volver a Normal solo se aplica a los Agents que se inicien después.",
+      "priorityHint": "Bájala para que los Agents y sus comandos cedan recursos a las aplicaciones en primer plano. Los comandos en ejecución se ajustan en unos 15 segundos. En Mac, Baja solo actúa cuando el ordenador va lento y la velocidad se recupera enseguida; en otros sistemas, algunos Agents solo se recuperan del todo al reiniciarse.",
       "priorityOptions": {
         "normal": "Normal",
         "low": "Baja",
@@ -7374,7 +7374,17 @@
       "capThreads": "Limitar paralelismo de herramientas",
       "capThreadsHint": "Inyecta variables de entorno como VITEST_MAX_FORKS y MAKEFLAGS para que un solo comando de prueba o compilación no pueda ocupar todos los núcleos de la CPU. Solo se aplica a los Agents que se inicien después; las variables que tú mismo definas nunca se sobrescriben.",
       "delegationDepth": "Límite de profundidad de delegación",
-      "delegationDepthHint": "Número máximo de delegaciones anidadas de tareas a lo largo de la cadena de origen. Por defecto 4; 0 desactiva la comprobación de profundidad (los límites de concurrencia y frecuencia siguen aplicando). Los cambios surten efecto de inmediato."
+      "delegationDepthHint": "Número máximo de delegaciones anidadas de tareas a lo largo de la cadena de origen. Por defecto 4; 0 desactiva la comprobación de profundidad (los límites de concurrencia y frecuencia siguen aplicando). Los cambios surten efecto de inmediato.",
+      "powerSaving": "Ahorrar energía cuando escasea",
+      "powerSavingHint": "En Mac, cuando la batería baja al 20 %, sigue descargándose enchufada o el modo de bajo consumo está activado, se ejecutan como máximo 2 comandos pesados a la vez y los Agents pasan a prioridad de segundo plano. Tus ajustes no cambian y vuelven a aplicarse cuando se recupera la energía.",
+      "powerNotice": {
+        "lowBattery": "Queda poca batería. Los Agents van más despacio para ahorrar energía.",
+        "losingCharge": "La batería se descarga aun enchufada. Los Agents van más despacio para ahorrar energía.",
+        "lowPowerMode": "El modo de bajo consumo está activado. Los Agents van más despacio para ahorrar energía.",
+        "resume": "Recuperar la velocidad",
+        "dismiss": "Cerrar",
+        "resumeFailed": "No se pudo recuperar la velocidad. Inténtalo de nuevo."
+      }
     },
     "piPackages": {
       "title": "Extensiones Pi",

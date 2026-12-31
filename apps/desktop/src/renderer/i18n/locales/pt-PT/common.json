@@ -7358,14 +7358,14 @@
       },
       "presetHints": {
         "full": "Sem limites (predefinição). Os Agents usam a máquina à velocidade máxima; ao regressar de outro perfil, os Agents já em execução só recuperam totalmente após reiniciarem.",
-        "balanced": "Fila de comandos + prioridade inferior + limites de threads das ferramentas: os Agents continuam a trabalhar, mas as aplicações em primeiro plano têm sempre prioridade.",
+        "balanced": "Ajusta-se sozinho: com o computador livre, os comandos são executados normalmente. Se ficar lento ou faltar memória, são iniciados menos comandos pesados novos e o limite recupera aos poucos.",
         "background": "Prioridade mínima (núcleos de eficiência no macOS) + limite rigoroso de simultaneidade: discreto e responsivo, mas os Agents funcionam visivelmente mais devagar.",
         "custom": "Combinação personalizada. Ajuste diretamente os campos abaixo."
       },
       "maxConcurrent": "Limite de comandos simultâneos",
-      "maxConcurrentHint": "Número máximo de comandos que o motor Claude Code pode executar em simultâneo; os restantes aguardam numa fila. 0 significa ilimitado. Os comandos Codex são executados na sua própria sandbox sem um hook por comando, ficando abrangidos pelas camadas de prioridade e de limite de threads.",
+      "maxConcurrentHint": "Partilhado por todas as tarefas neste computador. Os comandos pesados, como testes e compilações, incluindo em segundo plano, aguardam numa fila ao atingir o limite. 0 significa ilimitado. O Pi e os motores de plugins não entram na fila e seguem os limites de prioridade e de threads.",
       "priority": "Prioridade dos processos",
-      "priorityHint": "Reduza-a para que os Agents usem apenas a capacidade livre e as aplicações em primeiro plano continuem responsivas. A redução chega aos Agents em execução em cerca de 15 segundos; voltar a aumentar para Normal aplica-se apenas a Agents iniciados depois.",
+      "priorityHint": "Reduza-a para que os Agents e os respetivos comandos cedam recursos às aplicações em primeiro plano. Os comandos em execução ajustam-se em cerca de 15 segundos. No Mac, Baixa só atua quando o computador está lento e a velocidade volta de imediato; noutros sistemas, alguns Agents só recuperam totalmente depois de reiniciarem.",
       "priorityOptions": {
         "normal": "Normal",
         "low": "Baixa",
@@ -7374,7 +7374,17 @@
       "capThreads": "Limitar paralelismo das ferramentas",
       "capThreadsHint": "Injeta variáveis de ambiente como VITEST_MAX_FORKS e MAKEFLAGS para impedir que um único comando de teste ou compilação ocupe todos os núcleos da CPU. Aplica-se apenas a Agents iniciados depois; as variáveis definidas por si nunca são substituídas.",
       "delegationDepth": "Limite de profundidade de delegação",
-      "delegationDepthHint": "Número máximo de delegações aninhadas de tarefas ao longo da cadeia de origem. Predefinição 4; 0 desativa a verificação de profundidade (os limites de concorrência e frequência continuam a aplicar-se). As alterações entram em vigor de imediato."
+      "delegationDepthHint": "Número máximo de delegações aninhadas de tarefas ao longo da cadeia de origem. Predefinição 4; 0 desativa a verificação de profundidade (os limites de concorrência e frequência continuam a aplicar-se). As alterações entram em vigor de imediato.",
+      "powerSaving": "Poupar energia quando esta escasseia",
+      "powerSavingHint": "No Mac, quando a bateria desce para 20%, continua a descarregar ligada à corrente ou o Modo de baixo consumo está ativo, são executados no máximo 2 comandos pesados em simultâneo e os Agents passam para prioridade de segundo plano. As suas definições não mudam e voltam a aplicar-se quando a energia recupera.",
+      "powerNotice": {
+        "lowBattery": "A bateria está fraca. Os Agents estão mais lentos para poupar energia.",
+        "losingCharge": "A bateria está a descarregar ligada à corrente. Os Agents estão mais lentos para poupar energia.",
+        "lowPowerMode": "O Modo de baixo consumo está ativo. Os Agents estão mais lentos para poupar energia.",
+        "resume": "Retomar velocidade",
+        "dismiss": "Fechar",
+        "resumeFailed": "Não foi possível retomar a velocidade. Tente novamente."
+      }
     },
     "piPackages": {
       "title": "Extensões Pi",

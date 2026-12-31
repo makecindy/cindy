@@ -7217,14 +7217,14 @@
       },
       "presetHints": {
         "full": "不限制（默认），Agent 全速使用系统资源；从其他档位切回时，已在跑的 Agent 重启后才完全恢复全速。",
-        "balanced": "命令排队 + 低优先级 + 工具链限核：Agent 照常干活，前台操作永远优先。",
-        "background": "最低优先级（macOS 上压到能效核）+ 严格限并发：机器安静流畅，Agent 明显变慢。",
+        "balanced": "自动调节：电脑空闲时照常跑；变卡或内存紧张时少开新的重命令，缓解后逐步恢复。",
+        "background": "最低优先级 + 严格限并发：机器安静流畅，Agent 明显变慢。",
         "custom": "当前为自定义组合，可直接调节下方各项。"
       },
       "maxConcurrent": "并发命令上限",
-      "maxConcurrentHint": "Claude Code 引擎所有命令的并发上限，超出的排队等待；0 表示不限。Codex 命令在自身沙箱内执行、不经此闸门，由优先级与限核层覆盖。",
+      "maxConcurrentHint": "本机所有任务共用。测试、构建等重命令（包括后台运行的）达到上限后排队等待；0 表示不限。Pi 和插件引擎不排队，由优先级和限核覆盖。",
       "priority": "进程优先级",
-      "priorityHint": "调低后 Agent 只用空闲资源，前台应用优先；约 15 秒内对运行中的 Agent 生效，调回正常只对新启动的 Agent 生效。",
+      "priorityHint": "调低后 Agent 和它启动的命令让出资源，前台应用优先；约 15 秒内对运行中的命令生效。在 Mac 上，「低」只在电脑变卡时起作用，调回后立即恢复；其他系统上，部分运行中的 Agent 重启后才完全恢复。",
       "priorityOptions": {
         "normal": "正常",
         "low": "低",
@@ -7233,7 +7233,17 @@
       "capThreads": "限制工具链并行度",
       "capThreadsHint": "注入 VITEST_MAX_FORKS、MAKEFLAGS 等环境变量，防止单条测试或构建命令占满全部 CPU 核心；只对新启动的 Agent 生效，你自己设置过的同名变量不会被覆盖。",
       "delegationDepth": "嵌套派单深度上限",
-      "delegationDepthHint": "任务沿来源链最多可继续派生多少层新任务，默认 4；设为 0 表示不限制深度校验（并发和频次熔断仍然生效）。调高或关闭后立即生效。"
+      "delegationDepthHint": "任务沿来源链最多可继续派生多少层新任务，默认 4；设为 0 表示不限制深度校验（并发和频次熔断仍然生效）。调高或关闭后立即生效。",
+      "powerSaving": "供电不足时自动省电",
+      "powerSavingHint": "在 Mac 上，电量降到 20%、插着电仍在掉电，或开启了低电量模式时，重命令最多同时跑 2 条，Agent 降到后台优先级。你的设置不会改动，供电恢复后自动还原。",
+      "powerNotice": {
+        "lowBattery": "电量不足，Agent 已放慢以省电。",
+        "losingCharge": "充电跟不上耗电，Agent 已放慢以省电。",
+        "lowPowerMode": "低电量模式已开启，Agent 已放慢以省电。",
+        "resume": "恢复原速",
+        "dismiss": "关闭提示",
+        "resumeFailed": "恢复原速失败，请重试。"
+      }
     },
     "piPackages": {
       "title": "Pi 扩展",

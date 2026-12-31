@@ -263,9 +263,7 @@ import {
 import { createReadImageHook } from './claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardEvaluator } from './claude-hooks/desktop-input-shell-guard-hook.js';
 import { createMacosHeadlessChromeShellGuardEvaluator } from './claude-hooks/macos-headless-chrome-shell-guard-hook.js';
-import { readAgentResourceSettings } from './agent-resource-settings-store.js';
-import { heavyCommandLimit } from './cpu-pressure.js';
-import { createCommandConcurrencyGate } from './command-concurrency-gate.js';
+import { sharedCodexCommandGate, sharedCommandGate } from './shared-command-gate.js';
 import {
   deriveAvailableModels,
   refreshCatalogDerivedModels,
@@ -1382,13 +1380,7 @@ export function getMaker(): Maker {
       cindyMakeProvider,
     ];
     _mcpProviders['claude-code'] = claudeMcpProviders;
-    const commandConcurrencyGate = createCommandConcurrencyGate({
-      readMaxConcurrent: () => {
-        const { maxConcurrentCommands: total, capToolchainThreads } = readAgentResourceSettings();
-        return { total, heavy: heavyCommandLimit(total, capToolchainThreads) };
-      },
-      log: desktopMakerLogger.child('command-gate'),
-    });
+    const commandConcurrencyGate = sharedCommandGate();
     const claudeCommandGate: ClaudeCommandGateAdapter = {
       bindQuery: (queryScope) => ({
         hooks: mergeClaudeHooks(
@@ -1413,6 +1405,10 @@ export function getMaker(): Maker {
         ),
         releaseTool: (toolUseId, reason) =>
           commandConcurrencyGate.release(toolUseId, reason, queryScope.scopeId),
+        releaseLaunchedTool: (toolUseId, reason) =>
+          commandConcurrencyGate.releaseForeground(toolUseId, reason, queryScope.scopeId),
+        moveToolToBackground: (toolUseId, reason) =>
+          commandConcurrencyGate.moveToBackground(toolUseId, reason, queryScope.scopeId),
         releaseScope: (reason, options) =>
           commandConcurrencyGate.releaseSession(queryScope.scopeId, reason, options),
       }),
@@ -1653,6 +1649,7 @@ export function getMaker(): Maker {
       get binaryPath() { return codexPath(); },
       logger: desktopMakerLogger,
       disableCodexPluginRuntime: true,
+      codexCommandGate: sharedCodexCommandGate(),
       registerLocalCodexAppServerProcess: ({ pid, role, child, sessionId }) =>
         registerCodexProcessRole(pid, role, child, sessionId ?? null),
       mcpProviders: codexMcpProviders,

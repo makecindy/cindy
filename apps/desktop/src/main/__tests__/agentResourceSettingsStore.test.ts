@@ -55,6 +55,8 @@ describe('agent resource settings store', () => {
   });
 
   it('defaults delegation depth limit to 4 and falls back on missing or invalid values', () => {
+    expect([undefined, {}, { saveWhenPowerIsShort: 'no' }].map((raw) => __testing.normalize(raw).saveWhenPowerIsShort)).toEqual([true, true, true]);
+    expect(__testing.normalize({ saveWhenPowerIsShort: false }).saveWhenPowerIsShort).toBe(false);
     expect(__testing.normalize(undefined).maxDelegationDepth).toBe(4);
     expect(__testing.normalize({}).maxDelegationDepth).toBe(4);
     expect(__testing.normalize(null).maxDelegationDepth).toBe(4);
@@ -111,6 +113,7 @@ describe('agent resource settings store', () => {
         processPriority: 'low',
         capToolchainThreads: true,
         maxDelegationDepth: 4,
+        saveWhenPowerIsShort: true,
       });
     } finally {
       fs.rmSync(userDataDir, { recursive: true, force: true });

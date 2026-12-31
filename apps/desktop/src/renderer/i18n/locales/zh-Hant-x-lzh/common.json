@@ -7217,14 +7217,14 @@
       },
       "presetHints": {
         "full": "不設限（常例），Agent 全速用系統資源；自他檔切回時，已在跑之 Agent 須重啟方全復全速。",
-        "balanced": "命令排隊 + 低優先順序 + 工具鏈限核：Agent 照常理事，前臺操作恆居其先。",
-        "background": "最低優先順序（macOS 上壓至能效核）+ 嚴限併發：機器靜如止水，Agent 明顯趨緩。",
+        "balanced": "自為調節：機閒則如常而行；機滯或記憶體告急，則少啟繁重之命令，緩則漸復。",
+        "background": "最低優先順序 + 嚴限併發：機器靜如止水，Agent 明顯趨緩。",
         "custom": "今為自訂之組合，可徑調下方各項。"
       },
       "maxConcurrent": "並行命令之限",
-      "maxConcurrentHint": "Claude Code 引擎諸命令之併發上限，逾者排隊以待；0 謂不限。Codex 命令行於自身沙箱、不經此閘，由優先順序與限核之層涵之。",
+      "maxConcurrentHint": "本機諸差事共之。測試、建置等繁重命令（後臺者亦計）及限則排隊以待；0 謂不限。Pi 與法器引擎不排隊，由優先順序與限核涵之。",
       "priority": "程序先後",
-      "priorityHint": "調低則 Agent 唯用閒置資源，前臺應用居先；約 15 秒內施於方行之 Agent，調回正常則唯施於新啟之 Agent。",
+      "priorityHint": "調低則 Agent 及其所啟之命令讓出資源，前臺應用居先；約 15 秒內施於方行之命令。於 Mac，「低」唯機滯時乃行，調回即復；於他系統，方行之 Agent 或須重啟方全復。",
       "priorityOptions": {
         "normal": "常",
         "low": "低",
@@ -7233,7 +7233,17 @@
       "capThreads": "限工具鏈並行度",
       "capThreadsHint": "注入 VITEST_MAX_FORKS、MAKEFLAGS 等環境變數，免單條測試或構建命令佔盡 CPU 核心；唯施於新啟之 Agent，君自設之同名變數不為所覆。",
       "delegationDepth": "巢狀派單深度之限",
-      "delegationDepthHint": "任務沿來源鏈至多可續派生新任務幾層，常例 4；設為 0 則不限深度校驗（並發與頻次熔斷仍行）。調高或閉之則立效。"
+      "delegationDepthHint": "任務沿來源鏈至多可續派生新任務幾層，常例 4；設為 0 則不限深度校驗（並發與頻次熔斷仍行）。調高或閉之則立效。",
+      "powerSaving": "電力不足時自行節電",
+      "powerSavingHint": "於 Mac，電量降至 20%、接電而猶耗，或已啟低耗電模式，則繁重命令至多並行 2 條，Agent 降為後臺優先順序。所設不改，電力既復則自還。",
+      "powerNotice": {
+        "lowBattery": "電量不足，Agent 已緩行以節電。",
+        "losingCharge": "充不敵耗，Agent 已緩行以節電。",
+        "lowPowerMode": "低耗電模式已啟，Agent 已緩行以節電。",
+        "resume": "復原速",
+        "dismiss": "閉此提示",
+        "resumeFailed": "復原速未成，請再試。"
+      }
     },
     "piPackages": {
       "title": "Pi 擴充",

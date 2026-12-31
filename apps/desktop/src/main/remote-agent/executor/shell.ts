@@ -607,6 +607,7 @@ export class ShellSession {
     startedEpochOverride?: number,
     timeoutMs?: number,
     label?: string,
+    onSettled?: () => void,
   ): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
     const startedEpoch = startedEpochOverride ?? (this.opts.backgroundNotificationEpoch?.() ?? 0);
@@ -712,6 +713,7 @@ export class ShellSession {
       job.exitCode = exitCode;
       job.errored = errored;
       job.done = true;
+      onSettled?.();
       if (job.timedOut && workTimeoutMs !== undefined) {
         try {
           fs.appendFileSync(

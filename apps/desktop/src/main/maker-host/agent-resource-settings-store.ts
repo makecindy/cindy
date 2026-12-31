@@ -31,6 +31,7 @@ export interface AgentResourceSettings {
   processPriority: AgentProcessPriority;
   capToolchainThreads: boolean;
   maxDelegationDepth: number;
+  saveWhenPowerIsShort: boolean;
 }
 
 const DEFAULTS: AgentResourceSettings = {
@@ -38,6 +39,7 @@ const DEFAULTS: AgentResourceSettings = {
   processPriority: 'normal',
   capToolchainThreads: false,
   maxDelegationDepth: 4,
+  saveWhenPowerIsShort: true,
 };
 
 export function agentResourceSettingsDefaults(): AgentResourceSettings {
@@ -71,6 +73,7 @@ function normalize(raw: unknown): AgentResourceSettings {
       && r.maxDelegationDepth >= 0
         ? clampInt(r.maxDelegationDepth, 0, MAX_DELEGATION_DEPTH_CAP)
         : DEFAULTS.maxDelegationDepth,
+    saveWhenPowerIsShort: r.saveWhenPowerIsShort !== false,
   };
 }
 

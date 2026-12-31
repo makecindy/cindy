@@ -7264,14 +7264,14 @@
       },
       "presetHints": {
         "full": "Tanpa batas (Default); Agent memakai sumber daya sistem dengan kecepatan penuh. Ketika beralih kembali dari profil lain, Agent yang sudah berjalan baru pulih sepenuhnya sesudah dimulai ulang.",
-        "balanced": "Antrean perintah + prioritas lebih rendah + batas inti toolchain: Agent tetap bekerja, sementara aplikasi foreground selalu diutamakan.",
+        "balanced": "Menyesuaikan sendiri: perintah berjalan bebas saat komputer longgar. Jika komputer melambat atau memori menipis, lebih sedikit perintah berat baru yang dimulai, lalu batasnya pulih bertahap.",
         "background": "Prioritas terendah (di macOS ditekan ke inti efisiensi) + batas konkurensi ketat: mesin tetap tenang dan lancar, tetapi Agent jelas lebih lambat.",
         "custom": "Kombinasi kustom; kamu bisa langsung menyesuaikan item di bawah."
       },
       "maxConcurrent": "Batas perintah bersamaan",
-      "maxConcurrentHint": "Batas jumlah perintah yang bisa dijalankan bersamaan oleh engine Claude Code; perintah yang melebihi batas menunggu dalam antrean. 0 berarti tanpa batas. Perintah Codex berjalan di sandbox-nya sendiri tanpa melewati gerbang ini, dan dicakup oleh lapisan prioritas serta batas inti.",
+      "maxConcurrentHint": "Dipakai bersama oleh semua tugas di komputer ini. Perintah berat seperti pengujian dan build, termasuk yang di latar belakang, menunggu dalam antrean setelah batas tercapai. 0 berarti tanpa batas. Pi dan engine plugin tidak mengantre dan dicakup oleh batas prioritas serta batas inti.",
       "priority": "Prioritas proses",
-      "priorityHint": "Turunkan agar Agent hanya memakai sumber daya yang menganggur dan aplikasi foreground tetap responsif; penurunan berlaku untuk Agent yang berjalan dalam sekitar 15 detik, sedangkan pengembalian ke Normal hanya berlaku untuk Agent yang baru dimulai.",
+      "priorityHint": "Turunkan agar Agent dan perintah yang dijalankannya mengalah pada aplikasi foreground. Perintah yang sedang berjalan menyesuaikan dalam sekitar 15 detik. Di Mac, Rendah hanya berlaku saat komputer melambat dan kecepatan langsung pulih; di sistem lain, sebagian Agent baru pulih sepenuhnya setelah dimulai ulang.",
       "priorityOptions": {
         "normal": "Normal",
         "low": "Rendah",
@@ -7280,7 +7280,17 @@
       "capThreads": "Batasi paralelisme toolchain",
       "capThreadsHint": "Menyuntikkan variabel lingkungan seperti VITEST_MAX_FORKS dan MAKEFLAGS agar satu perintah pengujian atau build tidak menghabiskan semua inti CPU; hanya berlaku untuk Agent yang baru dimulai, dan variabel dengan nama sama yang kamu setel sendiri tidak akan ditimpa.",
       "delegationDepth": "Batas kedalaman delegasi",
-      "delegationDepthHint": "Jumlah maksimum delegasi tugas bertingkat sepanjang rantai sumber. Bawaan 4; 0 menonaktifkan pemeriksaan kedalaman (batas konkurensi dan frekuensi tetap berlaku). Perubahan langsung berlaku."
+      "delegationDepthHint": "Jumlah maksimum delegasi tugas bertingkat sepanjang rantai sumber. Bawaan 4; 0 menonaktifkan pemeriksaan kedalaman (batas konkurensi dan frekuensi tetap berlaku). Perubahan langsung berlaku.",
+      "powerSaving": "Hemat daya saat daya kurang",
+      "powerSavingHint": "Di Mac, saat baterai turun ke 20%, terus berkurang meski tersambung ke listrik, atau Mode Daya Rendah aktif, paling banyak 2 perintah berat berjalan bersamaan dan Agent beralih ke prioritas latar belakang. Pengaturan Anda tidak berubah dan berlaku lagi setelah daya pulih.",
+      "powerNotice": {
+        "lowBattery": "Baterai lemah. Agent diperlambat untuk menghemat daya.",
+        "losingCharge": "Baterai terus berkurang meski tersambung ke listrik. Agent diperlambat untuk menghemat daya.",
+        "lowPowerMode": "Mode Daya Rendah aktif. Agent diperlambat untuk menghemat daya.",
+        "resume": "Pulihkan kecepatan",
+        "dismiss": "Tutup",
+        "resumeFailed": "Kecepatan tidak dapat dipulihkan. Coba lagi."
+      }
     },
     "piPackages": {
       "title": "Ekstensi Pi",

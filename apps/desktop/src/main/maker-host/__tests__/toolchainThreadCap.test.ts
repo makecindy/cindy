@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createCpuPressureReader, heavyCommandLimit } from '../cpu-pressure';
+import { createCpuPressureReader } from '../cpu-pressure';
 
 vi.mock('electron', () => ({
   app: {
@@ -19,6 +19,7 @@ vi.mock('../logger-adapter.js', () => ({
 import {
   computeToolchainThreadCapEnv,
   recommendedToolchainThreads,
+  withLocalToolchainThreads,
 } from '../toolchain-thread-cap';
 
 describe('recommendedToolchainThreads', () => {
@@ -43,8 +44,6 @@ describe('computeToolchainThreadCapEnv', () => {
     expect(normal.CARGO_BUILD_JOBS).toBe('18');
     expect(busy).toEqual({ VITEST_MAX_FORKS: '9', VITEST_MAX_THREADS: '9', CARGO_BUILD_JOBS: '9', RAYON_NUM_THREADS: '9' });
     expect(computeToolchainThreadCapEnv({ ...settings, capToolchainThreads: false }, {}, 36, 'darwin', true)).toEqual({});
-    expect(heavyCommandLimit(0, true)).toBe(0);
-    expect(heavyCommandLimit(2, false)).toBe(2);
   });
 
   it('requires sustained pressure and cooling, and retires the sampler when demand stops', () => {
@@ -149,5 +148,16 @@ describe('computeToolchainThreadCapEnv', () => {
     expect(out.MAKEFLAGS).toBe('-j2');
     expect(out.GOMAXPROCS).toBe('2');
     expect(out.RAYON_NUM_THREADS).toBe('2');
+  });
+});
+
+describe('withLocalToolchainThreads', () => {
+  it('keeps values this computer already sets and fills in the rest', () => {
+    expect(withLocalToolchainThreads({ GOMAXPROCS: '3', PATH: '/bin' }, { CARGO_BUILD_JOBS: '9' }))
+      .toEqual({ CARGO_BUILD_JOBS: '9', GOMAXPROCS: '3' });
+  });
+
+  it('adds nothing while the limit is off', () => {
+    expect(withLocalToolchainThreads({ GOMAXPROCS: '3' }, {})).toEqual({});
   });
 });

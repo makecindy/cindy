@@ -55,6 +55,15 @@ export const agentResourceSettings = defineSettings({
     sectionKey: 'settings.sections.agentResource',
     descriptionKey: 'settings.agentResource.capThreadsHint',
   },
+  powerSaving: {
+    id: 'settings.agentResource.powerSaving',
+    fallbackTargetId: 'settings-agent-resource',
+    tab: 'general',
+    targetId: 'settings-search-settings-agentResource-powerSaving',
+    titleKey: 'settings.agentResource.powerSaving',
+    sectionKey: 'settings.sections.agentResource',
+    descriptionKey: 'settings.agentResource.powerSavingHint',
+  },
 });
 
 export default {

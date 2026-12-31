@@ -38,6 +38,7 @@ type WireShape = {
   processPriority: 'normal' | 'low' | 'lowest';
   capToolchainThreads: boolean;
   maxDelegationDepth: number;
+  saveWhenPowerIsShort?: boolean;
   isCustomized: boolean;
   customizedKeys: string[];
   defaults: {
@@ -64,7 +65,7 @@ function settingInput(id: string): HTMLInputElement {
 const concurrencyInput = () => settingInput('settings.agentResource.maxConcurrent');
 const delegationDepthInput = () => settingInput('settings.agentResource.delegationDepth');
 
-function installElectronApi(initial: WireShape) {
+function installElectronApi(initial: WireShape, platform = 'win32') {
   let current = { ...initial };
   const settingsGet = vi.fn(async () => current);
   const settingsSet = vi.fn(async (key: string, value: number | string | boolean) => {
@@ -76,6 +77,7 @@ function installElectronApi(initial: WireShape) {
     return current;
   });
   (window as unknown as { electronAPI: unknown }).electronAPI = {
+    platform,
     maker: {
       agentResourceSettingsGet: settingsGet,
       agentResourceSettingsSet: settingsSet,
@@ -110,6 +112,24 @@ describe('AgentResourceSection', () => {
     expect(numberInput.className).toContain('border-[var(--settings-input-border)]');
     expect(numberInput.className).toContain('focus:border-[var(--settings-input-border-focus)]');
     expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('offers power saving only on a Mac and leaves the preset alone when it is switched off', async () => {
+    const wire = { ...DEFAULT_WIRE, saveWhenPowerIsShort: true };
+    installElectronApi(wire);
+    render(<AgentResourceSection />);
+    await waitFor(() => screen.getByText('settings.agentResource.title'));
+    expect(screen.queryByRole('switch', { name: 'settings.agentResource.powerSaving' })).toBeNull();
+    cleanup();
+
+    const api = installElectronApi(wire, 'darwin');
+    render(<AgentResourceSection />);
+    const toggle = await screen.findByRole('switch', { name: 'settings.agentResource.powerSaving' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(api.settingsSet).toHaveBeenCalledWith('saveWhenPowerIsShort', false));
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+    expect(visiblePresetHint()).toBe('settings.agentResource.presetHints.full');
   });
 
   it('applies a preset by writing all three fields', async () => {

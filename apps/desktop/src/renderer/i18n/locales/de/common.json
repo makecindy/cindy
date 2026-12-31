@@ -7279,14 +7279,14 @@
       },
       "presetHints": {
         "full": "Keine Begrenzungen (Standard). Agents nutzen den Rechner mit voller Geschwindigkeit. Beim Wechsel von einem anderen Profil zurück erreichen bereits laufende Agents ihre volle Leistung erst nach einem Neustart.",
-        "balanced": "Befehlswarteschlange + niedrigere Priorität + Thread-Limits für die Toolchain: Agents arbeiten weiter, während Apps im Vordergrund immer Vorrang haben.",
+        "balanced": "Passt sich an: Solange der Computer nicht ausgelastet ist, laufen Befehle ungebremst. Wird er träge oder der Speicher knapp, starten weniger neue aufwendige Befehle. Danach steigt das Limit schrittweise wieder.",
         "background": "Niedrigste Priorität (Effizienzkerne unter macOS) + striktes Parallelitätslimit: ruhig und reaktionsschnell, aber Agents arbeiten deutlich langsamer.",
         "custom": "Benutzerdefinierte Kombination. Passe die Felder unten direkt an."
       },
       "maxConcurrent": "Limit für gleichzeitige Befehle",
-      "maxConcurrentHint": "Maximale Anzahl an Befehlen, die die Claude Code-Engine gleichzeitig ausführen darf. Weitere Befehle warten in einer Warteschlange. 0 bedeutet unbegrenzt. Codex-Befehle laufen in einer eigenen Sandbox ohne Hook pro Befehl. Für sie gelten stattdessen die Prioritäts- und Thread-Limits.",
+      "maxConcurrentHint": "Gilt gemeinsam für alle Aufgaben auf diesem Computer. Aufwendige Befehle wie Tests und Builds, auch im Hintergrund, warten in einer Warteschlange, sobald das Limit erreicht ist. 0 bedeutet unbegrenzt. Pi und Plugin-Engines warten nicht, für sie gelten die Prioritäts- und Thread-Limits.",
       "priority": "Prozesspriorität",
-      "priorityHint": "Senke die Priorität, damit Agents nur freie Kapazitäten nutzen und Apps im Vordergrund reaktionsschnell bleiben. Eine Senkung wirkt sich innerhalb von etwa 15 Sekunden auf laufende Agents aus. Eine Erhöhung zurück auf Normal gilt nur für neu gestartete Agents.",
+      "priorityHint": "Senke die Priorität, damit Agents und ihre Befehle Apps im Vordergrund den Vortritt lassen. Laufende Befehle passen sich innerhalb von etwa 15 Sekunden an. Auf dem Mac greift „Niedrig“ nur, wenn der Computer träge ist, und die Geschwindigkeit kehrt sofort zurück. Auf anderen Systemen erholen sich manche Agents erst nach einem Neustart vollständig.",
       "priorityOptions": {
         "normal": "Normal",
         "low": "Niedrig",
@@ -7295,7 +7295,17 @@
       "capThreads": "Toolchain-Parallelität begrenzen",
       "capThreadsHint": "Setzt Umgebungsvariablen wie VITEST_MAX_FORKS und MAKEFLAGS, damit ein einzelner Test- oder Build-Befehl nicht alle CPU-Kerne belegen kann. Gilt nur für neu gestartete Agents. Variablen, die du selbst gesetzt hast, werden nie überschrieben.",
       "delegationDepth": "Begrenzung der Delegationstiefe",
-      "delegationDepthHint": "Maximale Anzahl verschachtelter Aufgaben-Delegationen entlang der Quellkette. Standard 4; 0 deaktiviert die Tiefenprüfung (Parallelitäts- und Ratenlimits gelten weiterhin). Änderungen wirken sofort."
+      "delegationDepthHint": "Maximale Anzahl verschachtelter Aufgaben-Delegationen entlang der Quellkette. Standard 4; 0 deaktiviert die Tiefenprüfung (Parallelitäts- und Ratenlimits gelten weiterhin). Änderungen wirken sofort.",
+      "powerSaving": "Bei knapper Stromversorgung Energie sparen",
+      "powerSavingHint": "Auf dem Mac laufen höchstens 2 aufwendige Befehle gleichzeitig und Agents erhalten Hintergrundpriorität, wenn der Akku auf 20 % fällt, sich trotz Netzteil weiter entlädt oder der Stromsparmodus aktiv ist. Deine Einstellungen bleiben unverändert und gelten wieder, sobald genug Strom da ist.",
+      "powerNotice": {
+        "lowBattery": "Der Akku ist schwach. Agents laufen langsamer, um Strom zu sparen.",
+        "losingCharge": "Der Akku entlädt sich trotz Netzteil. Agents laufen langsamer, um Strom zu sparen.",
+        "lowPowerMode": "Der Stromsparmodus ist aktiv. Agents laufen langsamer, um Strom zu sparen.",
+        "resume": "Normale Geschwindigkeit",
+        "dismiss": "Schließen",
+        "resumeFailed": "Die normale Geschwindigkeit konnte nicht wiederhergestellt werden. Versuche es erneut."
+      }
     },
     "piPackages": {
       "title": "Pi-Erweiterungen",

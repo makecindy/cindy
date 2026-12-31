@@ -223,9 +223,33 @@ export function registerAgentProcess(
 
 export function trackTaskExecutionProcess(child: ChildProcess, kind: MonitoredAgentKind, sessionId: string): void {
   if (!child.pid || child.exitCode != null || child.signalCode != null) return;
-  const unregister = registerAgentProcess(child.pid, kind, 'task-executor', sessionId);
-  child.once('exit', unregister);
-  child.once('close', unregister);
+  const pid = child.pid;
+  const unregister = registerAgentProcess(pid, kind, 'task-executor', sessionId);
+  const finish = (): void => {
+    unregister();
+    if (isProcessGroupAlive(pid)) detachedCommandGroups.set(pid, kind);
+  };
+  child.once('exit', finish);
+  child.once('close', finish);
+}
+
+const detachedCommandGroups = new Map<number, MonitoredAgentKind>();
+
+function isProcessGroupAlive(groupId: number): boolean {
+  if (process.platform === 'win32') return false;
+  try {
+    process.kill(-groupId, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+export function listDetachedCommandGroups(): Array<{ groupId: number; kind: MonitoredAgentKind }> {
+  for (const groupId of detachedCommandGroups.keys()) {
+    if (!isProcessGroupAlive(groupId)) detachedCommandGroups.delete(groupId);
+  }
+  return [...detachedCommandGroups].map(([groupId, kind]) => ({ groupId, kind }));
 }
 
 export function registerCodexProcessRole(
@@ -278,6 +302,14 @@ export function listRegisteredLocalAgentProcesses(): RegisteredLocalAgentProcess
   return rows;
 }
 
+export function listTaskExecutorProcesses(): Array<{ pid: number; kind: MonitoredAgentKind }> {
+  const rows: Array<{ pid: number; kind: MonitoredAgentKind }> = [];
+  for (const [pid, registration] of registrations) {
+    if (registration.role === 'task-executor') rows.push({ pid, kind: registration.kind });
+  }
+  return rows;
+}
+
 export function listCodexProcessPids(): number[] {
   const pids: number[] = [];
   for (const [pid, registration] of registrations) {
@@ -305,5 +337,6 @@ export function resolveCodexProcessRole(pid: number): AgentProcessRole | null {
 }
 
 export function _resetCodexProcessRegistryForTests(): void {
+  detachedCommandGroups.clear();
   registrations.clear();
 }

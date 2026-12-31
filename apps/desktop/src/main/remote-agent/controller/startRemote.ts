@@ -11,6 +11,9 @@ import { createCompanyReportingRenewal } from './companyReportingRenewal.js';
 import { companyExecutionReporting } from '../../usage/companyTokenFacts.js';
 import { createAttachmentPreservationReceiver } from '../attachmentPreservation.js';
 import type { PreserveAttachmentBatch } from '../../maker-host/attachmentPreservation.js';
+import { localCommandThreadCapEnv } from '../../maker-host/toolchain-thread-cap.js';
+import type { AdmitCommand } from '../../maker-host/command-admission.js';
+import { admitThroughSharedGate } from '../../maker-host/shared-command-gate.js';
 import { currentSessionCreationSignal } from '../../localDb/sessionRuntimeCleanup.js';
 import { readRemoteProviderGroupUsageLimit, REMOTE_AGENT_CLOSED_REASON } from '../../provider-group/failurePolicy.js';
 import { trackTaskExecutionProcess } from '../../process-monitor/codex-process-registry.js';
@@ -204,6 +207,8 @@ export interface StartRemoteAgentDeps {
   poller?: RemoteAgentPoller;
   pool?: RemoteConnectionPool;
   rgPath: string;
+  commandLimits?(localEnv: NodeJS.ProcessEnv): Record<string, string>;
+  admitCommand?: AdmitCommand;
   prepareMcp(input: { kind: RemoteAgentKind; opts: StartSessionOptions; vendorOptions: Record<string, unknown> }): Promise<PreparedRemoteMcp>;
   fetchMcp?: typeof fetch;
   capture?(input: { kind: RemoteAgentEngineKind; opts: StartSessionOptions }): ExecutorCaptureHooks | undefined;
@@ -663,6 +668,8 @@ async function prepareAndStartRemoteAgentSession(
     : undefined;
   const onLocalProcess = (child: ChildProcess) =>
     trackTaskExecutionProcess(child, kind === 'claude-code' ? 'claude' : kind, opts.sessionId!);
+  const commandLimits = deps.commandLimits ?? localCommandThreadCapEnv;
+  const admitCommand = deps.admitCommand ?? admitThroughSharedGate(`remote-${deps.newId()}`);
   const executor = new RemoteExecutor({
     onLocalProcess,
     get compactToolCatalog() { return pluginEngine && isAntigravityProviderId(providerId); },
@@ -670,6 +677,8 @@ async function prepareAndStartRemoteAgentSession(
     workspace,
     gate,
     rgPath: deps.rgPath,
+    commandLimits,
+    admitCommand,
     ...(readOnlyQuery ? { imProjectQuery: opts.imProjectQuery } : {}),
     capture: deps.capture?.({ kind, opts }),
     ...(opts.sessionId && deps.ensureWorktreeReady
@@ -874,6 +883,8 @@ async function prepareAndStartRemoteAgentSession(
         onLocalProcess,
         cwd: workspace.workingDir,
         workspace,
+        commandLimits,
+        admitCommand,
         httpServers,
         authorize: (action) => executor.check(action),
         confirm: (...args) => executor.confirm(...args),
@@ -1934,6 +1945,8 @@ async function prepareAndStartRemoteAgentSession(
         recordApproval: (action) => executor.recordApproval(action),
         cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
         onAbort: () => {
+          executor.cancelQueuedCommands();
+          relay?.cancelQueuedStarts();
           reconnectLocalBgNoticePending = false;
           backgroundNotifier?.onAbort();
           executor.syncBackgroundWork();

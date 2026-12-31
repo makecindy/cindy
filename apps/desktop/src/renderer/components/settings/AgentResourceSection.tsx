@@ -23,7 +23,7 @@ import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { SettingsTextInput } from './SettingsTextInput';
 
 type Wire = AgentResourceSettingsWire;
-type SettingKey = 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads' | 'maxDelegationDepth';
+type SettingKey = 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads' | 'maxDelegationDepth' | 'saveWhenPowerIsShort';
 type PresetKey = 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads';
 
 type PresetId = 'full' | 'balanced' | 'background';
@@ -105,14 +105,17 @@ const writes = new Map<string, WriteQueue>();
 export function AgentResourceSection() {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const device = useCurrentAuthDeviceId();
-  const target = JSON.stringify([owner, device, useSettingsTarget().deviceId]);
-  return <ResourceEditor key={target} target={target} owner={owner} device={device} />;
+  const { deviceId } = useSettingsTarget();
+  const target = JSON.stringify([owner, device, deviceId]);
+  const powerSavingAvailable = deviceId !== null || window.electronAPI.platform === 'darwin';
+  return <ResourceEditor key={target} {...{ target, owner, device, powerSavingAvailable }} />;
 }
 
-function ResourceEditor({ target, owner, device }: {
+function ResourceEditor({ target, owner, device, powerSavingAvailable }: {
   target: string;
   owner: DataOwnerGeneration;
   device: string | null;
+  powerSavingAvailable: boolean;
 }) {
   const isCurrent = useCallback(
     () => isDataOwnerGenerationCurrent(owner) && getCurrentAuthDeviceId() === device,
@@ -271,7 +274,7 @@ function ResourceEditor({ target, owner, device }: {
 
   return (
     <AgentResourceSectionView
-      settings={settings}
+      settings={powerSavingAvailable ? settings : { ...settings, saveWhenPowerIsShort: undefined }}
       activePreset={activePreset}
       applyingPreset={applyingPreset}
       applyPreset={applyPreset}
@@ -472,6 +475,21 @@ export function AgentResourceSectionView({
             />
           }
         />
+
+        {settings.saveWhenPowerIsShort !== undefined && (
+          <SettingsRow
+            title={<span id={agentResourceSettings.powerSaving.targetId}>{t(agentResourceSettings.powerSaving.titleKey)}</span>}
+            hint={t(agentResourceSettings.powerSaving.descriptionKey)}
+            trailing={
+              <Switch data-setting-id={agentResourceSettings.powerSaving.id}
+                checked={settings.saveWhenPowerIsShort}
+                disabled={applyingPreset}
+                onCheckedChange={(next) => persist('saveWhenPowerIsShort', next)}
+                aria-label={t(agentResourceSettings.powerSaving.titleKey)}
+              />
+            }
+          />
+        )}
       </SettingsCard>
     </SettingsSection>
   );
