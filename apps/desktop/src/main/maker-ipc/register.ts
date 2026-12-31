@@ -356,6 +356,7 @@ import {
   listActivePluginImBindings, setPluginImPairingCandidates,
   readPluginImLaneModelOverride, reportPluginImStatus, resetPluginImLane, setPluginImLaneModel,
 } from '../im/shared/pluginImLaneRuntime.js';
+import { readCompanionImChatModelOverride } from '../im/shared/chatOverrides.js';
 import { noteSharedChannelSession } from '../im/shared/channelSessionLanes.js';
 import { hasPendingImSessionInput } from '../im/shared/orchestrator.js';
 import { isPluginImGuestRouteKey } from './pluginImTaskAdmissionCore.js';
@@ -1862,7 +1863,7 @@ import {
 } from '../maker-host/session-provider-store.js';
 import { isTextOnlyCodexRoute } from '../maker-host/sessionImageInputCore.js';
 import { createModelImageInputUnsupportedError } from '../../shared/inputError.js';
-import { getActiveCatalog, getXdGatewayModelAccessSnapshot, setDiscoveredProviderModels } from '../maker-host/active-catalog.js';
+import { getActiveCatalog, getXdGatewayModelAccessSnapshot, isXdSilentSwitchPreviewSettled, setDiscoveredProviderModels } from '../maker-host/active-catalog.js';
 import { createSilentGatewaySwitchForSend } from './silentGatewaySwitch.js';
 import { createSubscriptionFastPolicy } from '../maker-host/subscription-fast-policy.js';
 import { DEFAULT_MODEL_COMPACTION_PCT, modelCompactionTarget } from '../../shared/modelContextLimit.js';
@@ -10325,6 +10326,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isTrustedAppRendererEvent(event as Parameters<typeof isTrustedAppRendererEvent>[0]),
     isRemoteContextRead: () => isDeviceLinkInvoke()
       && readDeviceLinkModelSelectionOrigin() === 'owner',
+    isSilentSwitchPreviewSettled: isXdSilentSwitchPreviewSettled,
     rediscoverModels: createSubscriptionModelRediscovery({
       resolvePoolProvider: resolveSubscriptionPoolProviderRef,
       isCodexAccountProvider,
@@ -22884,6 +22886,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!row || (purpose === 'apply' && isShadowedCompanionSession(row, isCompanionShadowed))) return null;
       const groupRoute = groupModelOverrideForLane(row);
       const laneRoute = (options?.ignorePluginImOverride ? null : readPluginImLaneModelOverride(row.botId, sessionId, row.routeKey))
+        ?? readCompanionImChatModelOverride(row.botId, row.role, row.routeKey)
         ?? (groupRoute ? groupBotModelRoute(groupRoute) : null);
       const selection = laneRoute
         ? { chain: [laneRoute], followsCindyDefault: false }
@@ -27318,7 +27321,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     supersedeRetriedUserTurn,
     getLastAssistantTranscriptUuid,
     onSteerAccepted: async (sessionId, item) => {
-      noteRestoredQuestionInputAccepted(sessionId, item.clientId);
+      if (!item.sharedTaskAuthor && !item.channelGuestInput) noteRestoredQuestionInputAccepted(sessionId, item.clientId);
       if (shouldTouchInputActivity(item, true)) void touchSessionActivityInDb(sessionId);
       void settleTaskActionInput(item).catch(() => undefined);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
@@ -27426,7 +27429,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     bindSchedulerRetryDispatch,
     onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt, queueHeadAttemptToken): Promise<void> => {
-      noteRestoredQuestionInputAccepted(sessionId, item.clientId);
+      if (!item.sharedTaskAuthor && !item.channelGuestInput) noteRestoredQuestionInputAccepted(sessionId, item.clientId);
       if (shouldTouchInputActivity(item, true)) {
         void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
       }
@@ -27832,7 +27835,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   setRemoteInputPeerReadyListener(deviceId => inputCoordinator.onRemoteAccountDeviceReady(deviceId));
   const claimRestoredQuestionFollowUp = (sessionId: string, clientId: unknown, opts?: unknown) => {
-    if (typeof clientId === 'string') {
+    if (typeof clientId === 'string' && !getDeviceLinkInvokeContext()?.sharedTask) {
       getAgentIslandService()?.claimRestoredQuestionFollowUp(sessionId, clientId, (other) => inputCoordinator.hasKnownClientId(sessionId, other),
         (opts as { restoredQuestion?: unknown } | undefined)?.restoredQuestion === true);
     }

@@ -22,6 +22,7 @@ import {
 } from './groupContext';
 import { createFeishuGroupTurnPermissionPolicy } from './permissionPolicy';
 import { readImChatSettings } from '../shared/chatSettingsStore.js';
+import { imCompanionSettingsKey } from '../shared/guestGate.js';
 import { imChatPermissionMode } from '../shared/chatOverrides';
 import type { FeishuText } from './uiTextCore';
 import { REACTION_PROCESSING } from './uiTextCore';
@@ -301,8 +302,11 @@ export function buildFeishuAdapterCore(
       const lane = decodeFeishuLaneUserId(event.senderId);
       let replyPrefix = '';
       const parentId = event.feishuTopicParentId;
-      const canReadVideo = () => !isCompanion() && feishuIm.getBotAppId() === event.contextId &&
-        readImChatSettings('feishu', event.contextId, event.chatId)?.receiveTopicVideos === true;
+      const companionId = typeof options.companionBotId === 'function'
+        ? options.companionBotId()
+        : options.companionBotId;
+      const canReadVideo = () => feishuIm.getBotAppId() === event.contextId &&
+        readImChatSettings('feishu', imCompanionSettingsKey(event.contextId, companionId), event.chatId)?.receiveTopicVideos === true;
       let videoReply = null;
       if (parentId && lane?.threadId && lane.chatId === event.chatId && !event.groupContextLane &&
           event.invoked && !event.replyContext && !event.protectedContent && canReadVideo()) {
