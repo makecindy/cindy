@@ -2722,7 +2722,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       text: textDoc,
       updatedAt: marked.updatedAt,
       ...(marked.gestureAt !== undefined ? { gestureAt: marked.gestureAt } : {}),
-      localClearBaseline: baseline,
+      ...(marked.localClearBaseline ? { localClearBaseline: marked.localClearBaseline } : {}),
     });
   }
 
@@ -6430,9 +6430,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             advanceQueuedLocalBaseline(key, baselineRevision);
             lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, baselineRevision));
             if (res.clearedAt !== undefined) {
-              recordConsumedHostClear(revKey, res.revision, res.clearedAt);
+              recordConsumedHostClear(revKey, baselineRevision, res.clearedAt);
               upgradeQueuedLocalClearBaseline(localKey, key, queued.textDoc, {
-                revision: res.revision,
+                revision: baselineRevision,
                 clearedAt: res.clearedAt,
               });
             }
@@ -6539,6 +6539,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
                 text: textDoc,
                 updatedAt: markedAt,
                 ...(markedGestureAt !== undefined ? { gestureAt: markedGestureAt } : {}),
+                ...(marked?.localClearBaseline ? { localClearBaseline: marked.localClearBaseline } : {}),
               }
             : undefined;
         if (markedReplay) {
@@ -7458,7 +7459,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             delete queued.unverifiedClearRevision;
             delete queued.unverifiedClearClearedAt;
           }
-          if (!res.draft && res.clearedAt !== undefined && queued && queued.unverifiedClearRevision === undefined) {
+          if (
+            !res.draft &&
+            res.clearedAt !== undefined &&
+            queued &&
+            queued.unverifiedClearRevision === undefined &&
+            res.revision >= (localClearRevisionByKey.get(revKey) ?? 0) &&
+            res.revision >= (consumedHostClearByRevKey.get(revKey)?.revision ?? 0)
+          ) {
             upgradeQueuedLocalClearBaseline(localKey, key, queued.textDoc, {
               revision: res.revision,
               clearedAt: res.clearedAt,

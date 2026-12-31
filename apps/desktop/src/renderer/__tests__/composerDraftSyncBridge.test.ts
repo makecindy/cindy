@@ -1536,6 +1536,75 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it.each(['manual', 'sent'] as const)(
+    'keeps a newer persisted clear baseline when an older clear reply arrives first (%s)',
+    async (reason) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `monotonic-clear-baseline-${reason}`;
+      const bridge = createBridge({ isKnownLocalSession: () => true });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+      const firstClear = Promise.withResolvers<unknown>();
+      const secondClear = Promise.withResolvers<unknown>();
+      localMutate.mockReturnValueOnce(firstClear.promise).mockReturnValueOnce(secondClear.promise);
+
+      const now = Date.now();
+      const firstClearedAt = now - 10;
+      const secondClearedAt = now;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(firstClearedAt);
+      const firstClearing = bridge.pushClear(sessionKey, reason);
+      clock.mockReturnValue(secondClearedAt);
+      const secondClearing = bridge.pushClear(sessionKey, reason);
+
+      localPushCb?.({
+        sessionKey, op: 'clear', revision: 3, draft: null, clearedAt: secondClearedAt, updatedAt: secondClearedAt,
+      }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+
+      const next = plainTextToComposerDocument(`typed after second ${reason} clear`);
+      activeText.set(sessionKey, next);
+      bridge.stageLocalTextEdit(sessionKey, next);
+      await bridge.pushText(sessionKey, next);
+      clock.mockRestore();
+
+      expect(localMutate).toHaveBeenCalledTimes(2);
+      expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{
+        sessionId: sessionKey,
+        text: next,
+        localClearBaseline: { revision: 3, clearedAt: secondClearedAt },
+      }]);
+
+      firstClear.resolve({ applied: true, revision: 2, draft: null, clearedAt: firstClearedAt });
+      await firstClearing;
+
+      expect(localMutate).toHaveBeenCalledTimes(2);
+      expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{
+        sessionId: sessionKey,
+        text: next,
+        localClearBaseline: { revision: 3, clearedAt: secondClearedAt },
+      }]);
+
+      bridge.resetForTest();
+      secondClear.resolve({ applied: true, revision: 3, draft: null, clearedAt: secondClearedAt });
+      await secondClearing;
+
+      activeText.clear();
+      localList.mockResolvedValueOnce({
+        drafts: [],
+        revision: 3,
+        clearedBySessionKey: { [sessionKey]: secondClearedAt },
+      });
+      const restarted = createBridge({ isKnownLocalSession: () => true });
+      await restarted.hydrateOwner(ownerId, ownerPrefix);
+      expect(activeText.get(sessionKey) ?? null).toEqual(next);
+      expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{
+        sessionId: sessionKey,
+        text: next,
+        localClearBaseline: { revision: 3, clearedAt: secondClearedAt },
+      }]);
+    },
+  );
+
   it.each(['before', 'same-ms', 'after', 'later-clear', 'peer-clear'] as const)('checks the queued body against the clear on reconnect with an attachment: %s', async (timing) => {
     setDataOwnerGeneration(ownerId, 1);
     let notify!: (state: { status: string; connection: number }) => void;

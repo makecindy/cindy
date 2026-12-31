@@ -395,6 +395,44 @@ export function writePersistedLocalComposerDraftReplay(
   }
 }
 
+function mergePersistedLocalClearBaseline(
+  existing: PersistedLocalClearBaseline | undefined,
+  incoming: PersistedLocalClearBaseline | undefined,
+): PersistedLocalClearBaseline | undefined {
+  if (!incoming) return existing;
+  if (!existing) return incoming;
+  if (existing.revision !== undefined) {
+    if (incoming.revision === undefined || incoming.revision < existing.revision) return existing;
+    if (incoming.revision === existing.revision) {
+      if (
+        existing.clearedAt !== undefined &&
+        incoming.clearedAt !== undefined &&
+        incoming.clearedAt < existing.clearedAt
+      ) {
+        return existing;
+      }
+      if (
+        existing.clearedAt === incoming.clearedAt &&
+        ((existing.requestedAt === undefined && incoming.requestedAt !== undefined) ||
+          (existing.requestedAt !== undefined &&
+            incoming.requestedAt !== undefined &&
+            incoming.requestedAt < existing.requestedAt))
+      ) {
+        return existing;
+      }
+    }
+    return incoming;
+  }
+  if (incoming.revision !== undefined) return incoming;
+  if (
+    existing.requestedAt !== undefined &&
+    (incoming.requestedAt === undefined || incoming.requestedAt < existing.requestedAt)
+  ) {
+    return existing;
+  }
+  return incoming;
+}
+
 export function updateMissingHostDraft(
   key: string,
   text?: JSONContent | null,
@@ -405,7 +443,7 @@ export function updateMissingHostDraft(
     preserveLocalClearRequestedAt?: number;
     requiredLocalClearRequestedAt?: number;
   },
-): { updatedAt: number; gestureAt?: number } | undefined {
+): { updatedAt: number; gestureAt?: number; localClearBaseline?: PersistedLocalClearBaseline } | undefined {
   try {
     const store = storage();
     const storageKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
@@ -436,15 +474,20 @@ export function updateMissingHostDraft(
       return undefined;
     }
     if (JSON.stringify(staged.text) === JSON.stringify(text)) {
+      const localClearBaseline = mergePersistedLocalClearBaseline(
+        staged.localClearBaseline,
+        options?.localClearBaseline,
+      );
       const next: StoredComposerDraft = {
         ...staged,
         missingHostHandler: true,
-        ...(options?.localClearBaseline ? { localClearBaseline: options.localClearBaseline } : {}),
+        ...(localClearBaseline ? { localClearBaseline } : {}),
       };
       store.setItem(storageKey, JSON.stringify(next));
       return {
         updatedAt: staged.updatedAt,
         ...(staged.gestureAt !== undefined ? { gestureAt: staged.gestureAt } : {}),
+        ...(localClearBaseline ? { localClearBaseline } : {}),
       };
     }
     return undefined;
