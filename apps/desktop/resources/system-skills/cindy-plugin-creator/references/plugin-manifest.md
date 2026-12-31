@@ -499,7 +499,7 @@ UI 保留。检查、字段绑定、保存状态和恢复都在主机
 
 ### 决策与重排声明
 
-`cindy.models` 是可选的模型能力类目，支持 `decisions`、`rerank` 和 `media_request`：
+`cindy.models` 是可选的模型能力类目，支持 `decisions`、`rerank`、`media_request` 和 [`speech_synthesis`](plugin-media.md#本机自配朗读服务)：
 
 ```json
 { "cindy": { "models": ["media_request"] } }

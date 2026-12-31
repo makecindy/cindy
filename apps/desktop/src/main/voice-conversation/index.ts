@@ -69,6 +69,7 @@ import {
   DesktopRemoteVoiceClient,
   type DesktopRemoteVoiceTransport,
 } from './remoteClient.js';
+import { registerPluginSpeech } from '../cindy-brain/pluginSpeechCore.js';
 import { SpeechError } from './speechError.js';
 import { resolveSpeechConnection, resolveSpeechConnectionForRequest, speechModels, type SpeechCatalogDeps } from './models.js';
 import {
@@ -252,6 +253,11 @@ export function registerVoiceConversationIpc(deps: {
       }),
     };
   };
+  registerPluginSpeech({
+    selection: () => deps.getSettings().conversationSelection,
+    catalog: catalogDeps,
+    fetch: outboundFetch,
+  });
   const prepareRealtimeModels = async () => {
     const owner = activeOwnerScopeKey();
     await Promise.all(realtimeModels(catalogDeps()).filter(model => model.providerId === 'xd')

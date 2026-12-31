@@ -99,7 +99,8 @@ function consentBaseline(
 
 export function confirmedCindyModelActions(decision: GhostInstallConsentDecision, installed: InstalledGhost | null | undefined, next: GhostManifest): GhostCindyModelsAction[] {
   const declared = declaredGhostCindyModelActions(next);
-  if (decision.mode === 'exempt' && decision.reason === 'server-default-install') return declared;
+  if (decision.mode === 'exempt' && decision.reason === 'server-default-install')
+    return declared.filter(action => action !== 'speech_synthesis');
   if (decision.mode !== 'confirmed') return [];
   const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
@@ -319,6 +320,7 @@ export async function obtainGhostInstallConsent(
   const canAutoApproveForge =
     policy.origin === 'forge' &&
     policy.autoApproveForge === true &&
+    !(facts.kind === 'install' ? facts.permissions : facts.added).some(item => item.key === 'cindy:models.speech_synthesis') &&
     !localReplacement &&
     !forced &&
     runningEngineTurnCount === 0;

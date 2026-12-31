@@ -1120,3 +1120,19 @@ it('propagates grantForgeAlwaysAllow and throws GhostInstallConsentRecheckError 
     reviewedDigest,
   )).rejects.toBeInstanceOf(GhostInstallConsentRecheckError);
 });
+
+it('requires a new explicit grant for saved speech, even for Forge and predeclared manifests', async () => {
+  const next: GhostManifest = { ...manifest(['api.example.test']), cindy: { models: ['media_request', 'speech_synthesis'] } };
+  const old: InstalledGhost = { ...installed(next), approvedCindyModelActions: ['media_request'] };
+  const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+  const policy = { mode: 'prompt', origin: 'forge', initiator: 'agent', autoApproveForge: true, prompt } as const;
+  const decision = await obtainGhostInstallConsent(policy, old, next, reviewedDigest);
+  expect(prompt.mock.calls[0][0].facts).toMatchObject({
+    kind: 'update', added: [{ key: 'cindy:models.speech_synthesis', labelKey: 'cindyModelsSpeechSynthesis' }],
+  });
+  expect(confirmedCindyModelActions(decision, old, next)).toEqual(['speech_synthesis']);
+  expect(confirmedCindyModelActions({ mode: 'exempt', reason: 'server-default-install' }, null, next))
+    .toEqual(['media_request']);
+  expect(await obtainGhostInstallConsent(policy, { ...old, approvedCindyModelActions: ['media_request', 'speech_synthesis'] }, next, reviewedDigest))
+    .toEqual({ mode: 'unprompted' });
+});

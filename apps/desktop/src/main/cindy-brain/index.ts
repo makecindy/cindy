@@ -2,6 +2,7 @@ import { desktopTaskWriter } from '../maker-ipc/pluginTaskWriterCore.js';
 import { onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { stopRuntimeForUpdate, trackUpdateRelease } from './pluginUpdateRecoveryCore.js';
+import { handlePluginSpeech, pluginSpeech } from './pluginSpeechCore.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from './pluginRetirement.js';
 import { clearPluginImPairingCandidates } from '../im/shared/pluginImPairingCandidates.js';
 import { relocatePluginImBindings, revokeUninstalledPluginImBindings } from '../im/shared/pluginImConnectionStoreCore.js';
@@ -2957,6 +2958,7 @@ const pluginRetirement = new PluginRetirement({
     return { owner: JSON.stringify([activeOwnerScopeKey(), getActiveDataOwnerPushStamp().ownerGeneration]), revision: target.approval.revision };
   },
   invalidate: id => {
+    pluginSpeech()?.invalidate(id);
     cancelCardActionPendingForGhost(id);
     getGhostGrantConfirmBridge()?.invalidate(id);
     getGhostConfirmDialogBridge()?.invalidate(id);
@@ -10075,6 +10077,11 @@ export function registerGhostIpc(
       }
       return readGhostResourceUsage(id, kind, () => !event.sender.isDestroyed() &&
         ghostIdForLogicWebContents(event.sender.id) === id && isGhostAvailableForActiveSession(id));
+    }
+    if (type === 'cindy-request' && (payload as { kind?: unknown }).kind === 'speech_synthesis') {
+      return handlePluginSpeech(id, payload, () => !event.sender.isDestroyed() &&
+        ghostIdForLogicWebContents(event.sender.id) === id && isGhostAvailableForActiveSession(id),
+        getGhostManager(), pluginRetirement);
     }
     if (type === 'cindy-request' || type === 'model-request') {
       const callId = (payload as { callId?: unknown } | null)?.callId;

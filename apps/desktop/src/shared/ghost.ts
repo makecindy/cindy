@@ -358,7 +358,7 @@ export type GhostCindyMediaAction = (typeof GHOST_CINDY_MEDIA_ACTIONS)[number];
 export const GHOST_CINDY_TEXT_ACTIONS = ['oneshot'] as const;
 export type GhostCindyTextAction = (typeof GHOST_CINDY_TEXT_ACTIONS)[number];
 
-export const GHOST_CINDY_MODELS_ACTIONS = ['decisions', 'rerank', 'media_request'] as const;
+export const GHOST_CINDY_MODELS_ACTIONS = ['decisions', 'rerank', 'media_request', 'speech_synthesis'] as const;
 export type GhostCindyModelsAction = (typeof GHOST_CINDY_MODELS_ACTIONS)[number];
 
 export function declaredGhostCindyModelActions(manifest: GhostManifest): GhostCindyModelsAction[] {
@@ -1267,6 +1267,7 @@ const GHOST_CINDY_PERM_LABEL: Record<string, string> = {
   'models.decisions': 'cindyModelsDecisions',
   'models.rerank': 'cindyModelsRerank',
   'models.media_request': 'cindyModelsMediaRequest',
+  'models.speech_synthesis': 'cindyModelsSpeechSynthesis',
   'search.web': 'cindySearchWeb',
 };
 
@@ -6965,7 +6966,14 @@ export interface GhostDirectMediaResponse {
   jobRef?: string;
 }
 
+export type GhostSpeechRequest = {
+  type: 'cindy-request';
+  kind: 'speech_synthesis';
+  requestId: string;
+} & ({ operation: 'synthesize'; text: string } | { operation: 'cancel' });
+
 export type GhostPipeCindyRequest =
+  | GhostSpeechRequest
   | GhostDirectMediaRequest
   | {
       type: 'cindy-request';

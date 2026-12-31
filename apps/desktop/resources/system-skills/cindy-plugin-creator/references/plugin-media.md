@@ -85,6 +85,36 @@ ghost_call({
 
 Host 不理解“画廊”或其它插件业务，也不会因为一次 `media` 成功自动唤醒、回调任意插件。
 
+### 本机自配朗读服务
+
+仅限有本机语音设置的桌面嵌入宿主。插件在 `ghost.json` 声明
+`"cindy": { "models": ["speech_synthesis"] }`，安装或更新时须由用户确认。
+此项与 `media_request` 独立。文字会发送到用户选定的服务，可能产生费用。
+仅在用户期望的场景发送必要的非敏感文字。不要自动重试，取消不能撤回已经发出的请求或费用。
+
+```js
+const requestId = crypto.randomUUID();
+const send = args => cindy.send({ type: 'cindy-request', kind: 'speech_synthesis', requestId, ...args });
+const pending = send({ operation: 'synthesize', text: '你好' });
+// 用户停止时调用 await send({ operation: 'cancel' })
+const result = await pending;
+if (result?.ok) {
+  const bytes = Uint8Array.from(atob(result.audioBase64), c => c.charCodeAt(0));
+  // 插件自行处理 bytes。pcm_s16le 是单声道有符号 16 位小端 PCM，采样率见 result.sampleRate。
+}
+```
+
+每次使用新的 1–64 位英文字母、数字、下划线或连字符编号。取消只匹配当前实例的在途编号，返回
+`{ok:true,cancelled:boolean}`。合成结果的 `format` 为 `pcm_s16le` 或 `mp3`，仅前者带采样率。
+每实例同时 1 条，整个服务最多 4 条，每条最多 500 个 UTF-16 代码单元、4 MiB 音频、30 秒。
+宿主不播放、不存盘。插件负责停止已拿到的音频并丢弃过期结果。
+
+仅使用本机明确保存的全局朗读选择（自配 API Key 连接），包括选定的协议、音色与语速。
+插件不能指定伙伴、模型、音色、地址或请求头。未选择、不可用或调用中设置发生变化时不回退其他来源。
+失败返回 `{ok:false,errorCode}`，取值为 `INVALID_INPUT`、`PERMISSION_DENIED`、`UNAVAILABLE`、
+`BUSY`、`TIMEOUT`、`CANCELLED` 或 `FAILED`。旧版、独立 Host 或不支持的环境可能拒绝调用，
+请捕获异常并保留文字展示。
+
 ### Cindy AI 媒体直调
 
 在 `cindy.models` 声明 `media_request` 并完成安装或更新审批后，插件可以用当前账号的
