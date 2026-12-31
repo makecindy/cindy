@@ -314,6 +314,20 @@ describe('pastedTableToMarkdown', () => {
     );
   });
 
+  it.each([
+    ['unmatched :is selector list', '<style>:is(.other, .unused) { display: none; }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td><span class="keep">Apple</span></td><td>3</td></tr></table>'],
+    ['unmatched :where selector list', '<style>:where(.other, .unused) { display: none; }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td><span class="keep">Apple</span></td><td>3</td></tr></table>'],
+    ['unmatched :not selector list', '<style>span:not(.other, .keep) { display: none; }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td><span class="keep">Apple</span></td><td>3</td></tr></table>'],
+    ['non-hiding nested selector rule', '<style>table { td { border: 1px solid #ccc; } }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td>3</td></tr></table>'],
+    ['unmatched comma attribute selector', '<style>[title="a,b"] { display: none; }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td><span title="a">Apple</span></td><td>3</td></tr></table>'],
+    ['unmatched ordinary comma selector list', '<style>.unused-a, .unused-b { display: none; }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td>3</td></tr></table>'],
+    ['comment-wrapped spreadsheet stylesheet', '<style><!--\n.unused-hidden { display: none; }\ntd { border: 1px solid #ccc; }\n--></style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td>3</td></tr></table>'],
+  ])('still converts tables when %s does not hide any table element', (_label, html) => {
+    expect(pastedTableToMarkdown(html)).toBe(
+      ['| Item | Qty |', '| --- | --- |', '| Apple | 3 |'].join('\n'),
+    );
+  });
+
   it('does not execute scripts or attach parsed HTML to the active document', () => {
     const markerKey = '__cindyTablePasteScriptExecuted__';
     const win = window as unknown as Record<string, unknown>;
@@ -365,6 +379,14 @@ describe('pastedTableToMarkdown', () => {
     ['table cell with opacity zero child', '<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span style="opacity: 0">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
     ['table cell with zero font-size child', '<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span style="font-size: 0px">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
     ['table cell hidden via stylesheet rule', '<style>.is-hidden { display: none; }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="is-hidden">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell hidden via comma selector list', '<style>.a, .h { display: none; }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell hidden via :is selector', '<style>:is(.other, .h) { display: none; }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell hidden via :where selector', '<style>:where(.other, .h) { display: none; }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell hidden via :not selector', '<style>span:not(.keep, .other) { display: none; }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span><span class="keep">3</span></td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell hidden via attribute value with comma', '<style>[title="a,b"] { display: none; }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span title="a,b">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table cell hidden via comment-wrapped stylesheet rule', '<style><!--\n.h { display: none; }\n--></style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table with unparseable hiding selector', '<style>div > :bad-pseudo( { display: none; }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td>3</td></tr></table>', 'Item\tQty\nApple\t3'],
+    ['table with nested selector hiding rule', '<style>table { .h { display: none; } }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
     ['table cell hidden via media screen rule', '<style>@media screen { .h { display: none; } }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
     ['table cell hidden via layer rule', '<style>@layer base { .h { display: none; } }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
     ['table cell hidden via supports rule', '<style>@supports (display: grid) { .h { visibility: hidden; } }</style><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span class="h">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],

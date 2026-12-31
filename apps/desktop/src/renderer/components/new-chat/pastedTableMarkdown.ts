@@ -257,45 +257,150 @@ function isPrintOnlyMediaRule(header: string): boolean {
   return queries.every((query) => /^(?:only\s+)?print(?:\s+and\b|$)/i.test(query));
 }
 
-function collectHiddenSelectorsFromCssBlock(css: string, selectors: string[], depth = 0): void {
-  if (depth > 16) return;
+interface StyleHiddenRules {
+  selectors: string[];
+  hasOpaqueHiddenRule: boolean;
+}
+
+function extractRuleHeader(raw: string): string {
+  let quote: '"' | "'" | null = null;
+  let bracketDepth = 0;
+  let parenDepth = 0;
+  let lastTopLevelSemi = -1;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === '\\') i += 1;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '[') bracketDepth += 1;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '(') parenDepth += 1;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === ';' && bracketDepth === 0 && parenDepth === 0) lastTopLevelSemi = i;
+  }
+  return (lastTopLevelSemi === -1 ? raw : raw.slice(lastTopLevelSemi + 1)).trim();
+}
+
+function findTopLevelOpenBrace(css: string, startIndex: number): number {
+  let quote: '"' | "'" | null = null;
+  for (let i = startIndex; i < css.length; i += 1) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === '\\') i += 1;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '{') return i;
+  }
+  return -1;
+}
+
+function findMatchingBrace(css: string, openIndex: number): number {
+  let quote: '"' | "'" | null = null;
+  let braceDepth = 1;
+  let cursor = openIndex + 1;
+  while (cursor < css.length && braceDepth > 0) {
+    const ch = css[cursor];
+    if (quote) {
+      if (ch === '\\') cursor += 2;
+      else {
+        if (ch === quote) quote = null;
+        cursor += 1;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '{') braceDepth += 1;
+    else if (ch === '}') braceDepth -= 1;
+    cursor += 1;
+  }
+  return cursor;
+}
+
+function hasNestedHidingDeclaration(css: string, depth: number): boolean {
+  if (depth > 16) return isHidingStyleDeclaration(css);
+  let index = 0;
+  let directDeclarations = '';
+  while (index < css.length) {
+    const open = findTopLevelOpenBrace(css, index);
+    if (open === -1) {
+      directDeclarations += css.slice(index);
+      break;
+    }
+    const rawHeader = css.slice(index, open);
+    const header = extractRuleHeader(rawHeader);
+    const headerPrefixLen = rawHeader.length - header.length;
+    if (headerPrefixLen > 0) {
+      directDeclarations += rawHeader.slice(0, headerPrefixLen);
+    }
+    const closeEnd = findMatchingBrace(css, open);
+    const body = css.slice(open + 1, closeEnd - 1);
+    index = closeEnd;
+    if (
+      header.startsWith('@') &&
+      (isPrintOnlyMediaRule(header) || NON_SELECTOR_AT_RULE_RE.test(header))
+    ) {
+      continue;
+    }
+    if (hasNestedHidingDeclaration(body, depth + 1)) return true;
+  }
+  return isHidingStyleDeclaration(directDeclarations);
+}
+
+function collectHiddenSelectorsFromCssBlock(
+  css: string,
+  rules: StyleHiddenRules,
+  depth = 0,
+): void {
+  if (rules.hasOpaqueHiddenRule) return;
+  if (depth > 16) {
+    if (isHidingStyleDeclaration(css)) rules.hasOpaqueHiddenRule = true;
+    return;
+  }
   let index = 0;
   while (index < css.length) {
-    const open = css.indexOf('{', index);
+    const open = findTopLevelOpenBrace(css, index);
     if (open === -1) break;
-    const rawHeader = css.slice(index, open).trim();
-    const lastSemi = rawHeader.lastIndexOf(';');
-    const header = (lastSemi === -1 ? rawHeader : rawHeader.slice(lastSemi + 1)).trim();
-    let braceDepth = 1;
-    let cursor = open + 1;
-    while (cursor < css.length && braceDepth > 0) {
-      if (css[cursor] === '{') braceDepth += 1;
-      else if (css[cursor] === '}') braceDepth -= 1;
-      cursor += 1;
-    }
-    const body = css.slice(open + 1, cursor - 1);
-    index = cursor;
+    const header = extractRuleHeader(css.slice(index, open));
+    const closeEnd = findMatchingBrace(css, open);
+    const body = css.slice(open + 1, closeEnd - 1);
+    index = closeEnd;
     if (!header) continue;
     if (header.startsWith('@')) {
       if (isPrintOnlyMediaRule(header) || NON_SELECTOR_AT_RULE_RE.test(header)) continue;
-      collectHiddenSelectorsFromCssBlock(body, selectors, depth + 1);
+      collectHiddenSelectorsFromCssBlock(body, rules, depth + 1);
+      if (rules.hasOpaqueHiddenRule) return;
       continue;
     }
-    if (!isHidingStyleDeclaration(body)) continue;
-    for (const selector of header.split(',')) {
-      const trimmed = selector.trim();
-      if (trimmed) selectors.push(trimmed);
+    if (findTopLevelOpenBrace(body, 0) !== -1) {
+      if (hasNestedHidingDeclaration(body, depth + 1)) {
+        rules.hasOpaqueHiddenRule = true;
+        return;
+      }
+      continue;
+    }
+    if (isHidingStyleDeclaration(body)) {
+      rules.selectors.push(header);
     }
   }
 }
 
-function collectHiddenSelectorsFromStyles(doc: Document): string[] {
-  const selectors: string[] = [];
+function collectHiddenRulesFromStyles(doc: Document): StyleHiddenRules {
+  const rules: StyleHiddenRules = { selectors: [], hasOpaqueHiddenRule: false };
   for (const styleEl of Array.from(doc.querySelectorAll('style'))) {
-    const css = (styleEl.textContent ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
-    collectHiddenSelectorsFromCssBlock(css, selectors);
+    const css = (styleEl.textContent ?? '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|<!--|-->/g, (token) =>
+        token === '<!--' || token === '-->' ? '' : token,
+      );
+    collectHiddenSelectorsFromCssBlock(css, rules);
+    if (rules.hasOpaqueHiddenRule) break;
   }
-  return selectors;
+  return rules;
 }
 
 function isHiddenElement(element: Element, hiddenSelectors: readonly string[]): boolean {
@@ -308,19 +413,21 @@ function isHiddenElement(element: Element, hiddenSelectors: readonly string[]): 
     try {
       if (element.matches(selector)) return true;
     } catch {
+      return true;
     }
   }
   return false;
 }
 
 function hasHiddenTableContent(doc: Document, table: Element): boolean {
-  const hiddenSelectors = collectHiddenSelectorsFromStyles(doc);
+  const rules = collectHiddenRulesFromStyles(doc);
+  if (rules.hasOpaqueHiddenRule) return true;
   for (let current: Element | null = table; current; current = current.parentElement) {
-    if (isHiddenElement(current, hiddenSelectors)) return true;
+    if (isHiddenElement(current, rules.selectors)) return true;
   }
   for (const descendant of Array.from(table.querySelectorAll('*'))) {
     if (IGNORED_TAGS.has(descendant.tagName.toUpperCase())) continue;
-    if (isHiddenElement(descendant, hiddenSelectors)) return true;
+    if (isHiddenElement(descendant, rules.selectors)) return true;
   }
   return false;
 }
