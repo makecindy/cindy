@@ -379,7 +379,7 @@ describe('reopenClosedSidebarTab', () => {
     await closeTab('s1', tab1.id, { recordClosed: true });
     await closeTab('s1', tab2.id, { recordClosed: true });
 
-    ipc.upsert.mockRejectedValueOnce(createIpcError('INTERNAL_ERROR', 'sqlite write failed'));
+    ipc.upsert.mockRejectedValueOnce(createIpcError('INTERNAL', 'sqlite write failed'));
     expect(await reopenClosedSidebarTab('s1')).toBeNull();
     expect(getClosedTabCount('s1')).toBe(2);
 
@@ -445,5 +445,29 @@ describe('reopenClosedSidebarTab', () => {
     });
     await closeTab('remote-s1', popoutTab.id, { recordClosed: true });
     expect(hasClosedTabs('remote-s1')).toBe(false);
+  });
+
+  it('does not record or reopen closed tabs for bot group chat sidebar sessions', async () => {
+    const groupSessionId = 'bot-group:group-1';
+    await ensureHydrated(groupSessionId);
+    const groupWeb = await addTab(groupSessionId, 'web-browser', {
+      url: 'https://example.com/group-doc',
+      title: 'Group Doc',
+    });
+    await closeTab(groupSessionId, groupWeb.id, { recordClosed: true });
+    expect(hasClosedTabs(groupSessionId)).toBe(false);
+    expect(getClosedTabCount(groupSessionId)).toBe(0);
+    expect(await reopenClosedSidebarTab(groupSessionId)).toBeNull();
+    expect(triggerReopenClosedSidebarTab(groupSessionId)).toBe(false);
+
+    await ensureHydrated('s1');
+    const normalWeb = await addTab('s1', 'web-browser', {
+      url: 'https://example.com/task-doc',
+      title: 'Task Doc',
+    });
+    await closeTab('s1', normalWeb.id, { recordClosed: true });
+    expect(hasClosedTabs('s1')).toBe(true);
+    const restored = await reopenClosedSidebarTab('s1');
+    expect((restored?.state as { url: string }).url).toBe('https://example.com/task-doc');
   });
 });

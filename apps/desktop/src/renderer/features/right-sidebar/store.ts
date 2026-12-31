@@ -905,7 +905,9 @@ export async function closeTab(
     const idx = prev.tabs.findIndex((t) => t.id === tabId);
     if (idx < 0) return;
     const closingKind = prev.tabs[idx].kind;
-    const closedRecord = opts.recordClosed ? captureClosedTabRecord(prev.tabs[idx], prev.tabs, idx) : null;
+    const closedRecord = opts.recordClosed
+      ? captureClosedTabRecord(sessionId, prev.tabs[idx], prev.tabs, idx)
+      : null;
     const nextTabs = prev.tabs.filter((t) => t.id !== tabId);
     let nextActiveId = prev.activeTabId;
     if (tabId === prev.activeTabId) {

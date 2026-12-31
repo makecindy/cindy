@@ -3,11 +3,10 @@ import {
   subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { groupIdFromBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSessionId';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { sanitizeLogicalBrowserUrl } from '../../../../shared/rsbBrowserBridge';
 import { parseSidebarMediaPreview } from '../../../../shared/sidebarMediaPreview';
-import type { FileBrowserState } from '../plugins/file-browser';
-import type { WebBrowserState } from '../plugins/web-browser';
 import {
   getTabGroup,
   getTabGroupAssignments,
@@ -17,6 +16,21 @@ import {
 import type { TabKindId, TabState } from '../types';
 import { findNativePopupSurfaceForTab } from './nativePopupTabs';
 import { isPopupSpawnedTab } from './popupTabs';
+
+interface RestorableWebBrowserState {
+  url: string;
+  title: string;
+  favicon: string | null;
+  isAudible: boolean;
+}
+
+interface RestorableFileBrowserState {
+  selectedFilePath: string | null;
+  previewHtmlPath?: string | null;
+  currentDirectory?: string;
+  externalFilePath?: string | null;
+  externalFileNonce?: number;
+}
 
 export type RestorableClosedTabKind = 'web-browser' | 'file-browser' | 'media-preview' | 'review';
 
@@ -93,7 +107,7 @@ export function sanitizeClosedTabState(
 ): { ok: true; state: unknown } | { ok: false } {
   if (kind === 'web-browser') {
     if (rawState === null || rawState === undefined) {
-      const fallback: WebBrowserState = {
+      const fallback: RestorableWebBrowserState = {
         url: 'about:blank',
         title: '',
         favicon: null,
@@ -112,7 +126,7 @@ export function sanitizeClosedTabState(
     const url = sanitizeRestorableBrowserUrl(obj.url);
     if (url === null) return { ok: false };
     const title = typeof obj.title === 'string' ? obj.title : '';
-    const next: WebBrowserState = {
+    const next: RestorableWebBrowserState = {
       url,
       title,
       favicon: null,
@@ -123,7 +137,7 @@ export function sanitizeClosedTabState(
 
   if (kind === 'file-browser') {
     if (!rawState || typeof rawState !== 'object' || Array.isArray(rawState)) {
-      const fallback: FileBrowserState = { selectedFilePath: null };
+      const fallback: RestorableFileBrowserState = { selectedFilePath: null };
       return { ok: true, state: fallback };
     }
     const obj = rawState as Record<string, unknown>;
@@ -132,7 +146,7 @@ export function sanitizeClosedTabState(
       typeof obj.externalFilePath === 'string' && obj.externalFilePath
         ? obj.externalFilePath
         : undefined;
-    const next: FileBrowserState = {
+    const next: RestorableFileBrowserState = {
       selectedFilePath,
       ...(typeof selectedFilePath === 'string' && obj.previewHtmlPath === selectedFilePath
         ? { previewHtmlPath: selectedFilePath }
@@ -161,12 +175,18 @@ export function sanitizeClosedTabState(
   return { ok: true, state: cloneJsonSafe(rawState) };
 }
 
+function isReopenDisabledSession(sessionId: string | null | undefined): boolean {
+  return !sessionId || groupIdFromBotGroupSidebarSessionId(sessionId) !== null;
+}
+
 export function captureClosedTabRecord(
+  sessionId: string,
   tab: TabState,
   tabs: readonly TabState[],
   index: number,
 ): Omit<ClosedSidebarTabRecord, 'seq'> | null {
   syncOwnerScope();
+  if (isReopenDisabledSession(sessionId)) return null;
   if (isSidebarTabWindow()) return null;
   if (!isRestorableClosedTabKind(tab.kind)) return null;
   if (tab.kind === 'web-browser') {
@@ -198,7 +218,7 @@ export function recordClosedTab(
   candidate: Omit<ClosedSidebarTabRecord, 'seq'>,
 ): void {
   syncOwnerScope();
-  if (!sessionId) return;
+  if (isReopenDisabledSession(sessionId)) return;
   const stack = closedTabsBySession.get(sessionId) ?? [];
   stack.push({
     ...candidate,
@@ -212,14 +232,14 @@ export function recordClosedTab(
 
 export function hasClosedTabs(sessionId: string | null | undefined): boolean {
   syncOwnerScope();
-  if (!sessionId) return false;
-  return (closedTabsBySession.get(sessionId)?.length ?? 0) > 0;
+  if (isReopenDisabledSession(sessionId)) return false;
+  return (closedTabsBySession.get(sessionId!)?.length ?? 0) > 0;
 }
 
 export function getClosedTabCount(sessionId: string | null | undefined): number {
   syncOwnerScope();
-  if (!sessionId) return 0;
-  return closedTabsBySession.get(sessionId)?.length ?? 0;
+  if (isReopenDisabledSession(sessionId)) return 0;
+  return closedTabsBySession.get(sessionId!)?.length ?? 0;
 }
 
 export function getClosedTabsGeneration(): number {
@@ -229,7 +249,7 @@ export function getClosedTabsGeneration(): number {
 
 export function popClosedTab(sessionId: string): ClaimedClosedSidebarTab | null {
   syncOwnerScope();
-  if (!sessionId) return null;
+  if (isReopenDisabledSession(sessionId)) return null;
   const stack = closedTabsBySession.get(sessionId);
   if (!stack || stack.length === 0) return null;
   const record = stack.pop()!;
@@ -243,7 +263,7 @@ export function restoreClosedTabRecord(
   generation: number,
 ): void {
   syncOwnerScope();
-  if (!sessionId || generation !== closedTabsGeneration) return;
+  if (isReopenDisabledSession(sessionId) || generation !== closedTabsGeneration) return;
   const stack = closedTabsBySession.get(sessionId) ?? [];
   let insertAt = stack.length;
   while (insertAt > 0 && stack[insertAt - 1].seq > record.seq) {
@@ -290,11 +310,6 @@ export function computeReopenTabOrder(
 export function clearAllClosedTabs(): void {
   closedTabsGeneration += 1;
   closedTabsBySession.clear();
-}
-
-export function clearClosedTabsForSession(sessionId: string): void {
-  syncOwnerScope();
-  closedTabsBySession.delete(sessionId);
 }
 
 export function _resetClosedTabsForTests(): void {

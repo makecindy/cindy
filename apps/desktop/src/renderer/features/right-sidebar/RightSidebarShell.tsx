@@ -673,7 +673,11 @@ export const RightSidebarShell = memo(function RightSidebarShell({
   );
 
   const canReopenClosedTab =
-    !soloMode && isPrimaryGroup && Boolean(sessionId) && (!isSidebarWindow() || shellVisible);
+    !soloMode &&
+    isPrimaryGroup &&
+    Boolean(sessionId) &&
+    !groupIdFromBotGroupSidebarSessionId(sessionId) &&
+    (!isSidebarWindow() || shellVisible);
   const handleReopenClosedTab = useCallback((): boolean => {
     if (!canReopenClosedTab || !sessionId) return false;
     return triggerReopenClosedSidebarTab(sessionId);

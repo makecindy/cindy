@@ -505,4 +505,123 @@ describe('Reopen closed right-sidebar tab shortcut integration', () => {
       expect(getBucket('s1').tabs).toHaveLength(1);
     });
   });
+
+  it('does not record or intercept Mod+Shift+T in bot group chats (attached and detached) while normal tasks still restore', async () => {
+    const groupSessionId = 'bot-group:g1';
+    await ensureHydrated(groupSessionId);
+    await addTab(groupSessionId, 'web-browser', {
+      url: 'https://example.com/group-web',
+      title: 'Group Web',
+    });
+
+    const seenDefaultPrevented: boolean[] = [];
+    const documentHandler = vi.fn((event: KeyboardEvent) => {
+      seenDefaultPrevented.push(event.defaultPrevented);
+    });
+    document.addEventListener('keydown', documentHandler);
+
+    try {
+      const { unmount } = render(
+        <RightSidebarShell
+          sessionId={groupSessionId}
+          workdir="/tmp/repo"
+          remoteHostId={null}
+          shellVisible
+          isMac
+        />,
+      );
+
+      const closeBtn = await screen.findByRole('button', { name: 'rightSidebar.tabs.tabCloseAria' });
+      fireEvent.click(closeBtn);
+      await waitFor(() => {
+        expect(getBucket(groupSessionId).tabs).toHaveLength(0);
+      });
+      expect(hasClosedTabs(groupSessionId)).toBe(false);
+
+      const groupEvent = pressReopenShortcut(document.body, 'darwin');
+      expect(groupEvent.defaultPrevented).toBe(false);
+      expect(documentHandler).toHaveBeenCalledTimes(1);
+      expect(seenDefaultPrevented).toEqual([false]);
+      expect(getBucket(groupSessionId).tabs).toHaveLength(0);
+
+      act(() => {
+        commandListeners.forEach((listener) => listener({ command: 'reopen-closed-tab' }));
+      });
+      expect(getBucket(groupSessionId).tabs).toHaveLength(0);
+
+      unmount();
+
+      documentHandler.mockClear();
+      seenDefaultPrevented.length = 0;
+      window.history.replaceState({}, '', '?sidebarWindow=1');
+      await addTab(groupSessionId, 'web-browser', {
+        url: 'https://example.com/detached-group-web',
+        title: 'Detached Group Web',
+      });
+      const detached = render(
+        <RightSidebarShell
+          sessionId={groupSessionId}
+          workdir="/tmp/repo"
+          remoteHostId={null}
+          shellVisible
+          isMac
+        />,
+      );
+
+      const detachedCloseBtn = await screen.findByRole('button', {
+        name: 'rightSidebar.tabs.tabCloseAria',
+      });
+      fireEvent.click(detachedCloseBtn);
+      await waitFor(() => {
+        expect(getBucket(groupSessionId).tabs).toHaveLength(0);
+      });
+      expect(hasClosedTabs(groupSessionId)).toBe(false);
+
+      const detachedGroupEvent = pressReopenShortcut(document.body, 'darwin');
+      expect(detachedGroupEvent.defaultPrevented).toBe(false);
+      expect(documentHandler).toHaveBeenCalledTimes(1);
+      expect(seenDefaultPrevented).toEqual([false]);
+      expect(getBucket(groupSessionId).tabs).toHaveLength(0);
+      detached.unmount();
+
+      documentHandler.mockClear();
+      seenDefaultPrevented.length = 0;
+      window.history.replaceState({}, '', '/');
+      await ensureHydrated('s1');
+      await addTab('s1', 'web-browser', {
+        url: 'https://example.com/normal-web',
+        title: 'Normal Web',
+      });
+      render(
+        <RightSidebarShell
+          sessionId="s1"
+          workdir="/tmp/repo"
+          remoteHostId={null}
+          shellVisible
+          isMac
+        />,
+      );
+
+      const normalCloseBtn = await screen.findByRole('button', {
+        name: 'rightSidebar.tabs.tabCloseAria',
+      });
+      fireEvent.click(normalCloseBtn);
+      await waitFor(() => {
+        expect(getBucket('s1').tabs).toHaveLength(0);
+      });
+      expect(hasClosedTabs('s1')).toBe(true);
+
+      const normalEvent = pressReopenShortcut(document.body, 'darwin');
+      expect(normalEvent.defaultPrevented).toBe(true);
+      expect(documentHandler).not.toHaveBeenCalled();
+      await waitFor(() => {
+        expect(getBucket('s1').tabs).toHaveLength(1);
+      });
+      expect((getBucket('s1').tabs[0].state as { url: string }).url).toBe(
+        'https://example.com/normal-web',
+      );
+    } finally {
+      document.removeEventListener('keydown', documentHandler);
+    }
+  });
 });
