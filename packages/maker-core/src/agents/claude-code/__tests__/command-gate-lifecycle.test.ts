@@ -106,13 +106,15 @@ interface TrackedBinding {
   scopeId: string;
   signal: AbortSignal;
   releaseTool: ReturnType<typeof vi.fn>;
+  releaseLaunchedTool: ReturnType<typeof vi.fn>;
+  moveToolToBackground: ReturnType<typeof vi.fn>;
   releaseScope: ReturnType<typeof vi.fn>;
   hooks: ClaudeQueryCommandGateBinding['hooks'];
 }
 
 function createTrackingGateAdapter() {
   const bindings: TrackedBinding[] = [];
-  const activeSlots = new Map<string, { scopeId: string; subagentId?: string }>();
+  const activeSlots = new Map<string, { scopeId: string; subagentId?: string; heavy?: boolean; background?: boolean }>();
   const adapter: ClaudeCommandGateAdapter = {
     bindQuery(scope) {
       const releaseTool = vi.fn((toolUseId: string, _reason: string) => {
@@ -121,17 +123,26 @@ function createTrackingGateAdapter() {
           activeSlots.delete(toolUseId);
         }
       });
+      const releaseLaunchedTool = vi.fn((toolUseId: string, reason: string) => {
+        if (!activeSlots.get(toolUseId)?.background) releaseTool(toolUseId, reason);
+      });
+      const moveToolToBackground = vi.fn((toolUseId: string, reason: string) => {
+        const entry = activeSlots.get(toolUseId);
+        if (entry?.heavy) entry.background = true;
+        else releaseTool(toolUseId, reason);
+      });
       const releaseScope = vi.fn(
-        (_reason: string, options?: { mainThreadOnly?: boolean; subagentId?: string }) => {
+        (_reason: string, options?: { mainThreadOnly?: boolean; subagentId?: string; foregroundOnly?: boolean }) => {
           for (const [id, entry] of activeSlots) {
             if (entry.scopeId !== scope.scopeId) continue;
+            if (options?.foregroundOnly && entry.background) continue;
             if (options?.subagentId !== undefined && entry.subagentId !== options.subagentId) continue;
             if (options?.mainThreadOnly && entry.subagentId) continue;
             activeSlots.delete(id);
           }
         },
       );
-      const preToolUse = vi.fn(async (input: { hook_event_name: string; tool_name?: string; agent_id?: string }, toolUseID: string | undefined) => {
+      const preToolUse = vi.fn(async (input: { hook_event_name: string; tool_name?: string; agent_id?: string; tool_input?: { command?: string } }, toolUseID: string | undefined) => {
         if (input.hook_event_name !== 'PreToolUse' || input.tool_name !== 'Bash' || !toolUseID) {
           return { continue: true };
         }
@@ -140,6 +151,7 @@ function createTrackingGateAdapter() {
         }
         activeSlots.set(toolUseID, {
           scopeId: scope.scopeId,
+          heavy: input.tool_input?.command?.startsWith('cargo') === true,
           ...(typeof input.agent_id === 'string' && input.agent_id ? { subagentId: input.agent_id } : {}),
         });
         return { continue: true };
@@ -157,10 +169,12 @@ function createTrackingGateAdapter() {
         scopeId: scope.scopeId,
         signal: scope.signal,
         releaseTool,
+        releaseLaunchedTool,
+        moveToolToBackground,
         releaseScope,
         hooks,
       });
-      return { hooks, releaseTool, releaseScope };
+      return { hooks, releaseTool, releaseLaunchedTool, moveToolToBackground, releaseScope };
     },
   };
   return { adapter, bindings, activeSlots };
@@ -472,6 +486,58 @@ describe('ClaudeCodeAgent command gate authoritative settlement and per-Query fe
     }
   });
 
+  it('keeps a heavy background command counted until it ends, across its launch result and the end of the turn', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const { streams } = setupFakeSdkQueries();
+    const gate = createTrackingGateAdapter();
+    const agent = new ClaudeCodeAgent(createDeps({ claudeCommandGate: gate.adapter }));
+    const handle = await agent.startSession({
+      sessionId: 'sess-heavy-bg', model: 'claude-opus-4-6', workingDir, permissionMode: 'acceptEdits',
+    });
+    const draining = (async () => {
+      for await (const _ev of handle.events()) {
+      }
+    })();
+    const emit = async (message: Record<string, unknown>) => {
+      streams[0]!.emit(message);
+      await flushAsyncTurns();
+    };
+
+    try {
+      await handle.send({ type: 'user', content: 'background builds' });
+      const preHook = gate.bindings[0]!.hooks.PreToolUse![0]!.hooks[0]!;
+      for (const id of ['tool-notified', 'tool-patched', 'tool-query']) {
+        await preHook(
+          { hook_event_name: 'PreToolUse', session_id: 'sdk-1', tool_name: 'Bash', tool_input: { command: 'cargo test' } } as never,
+          id,
+          { signal: new AbortController().signal },
+        );
+        await emit({
+          type: 'system', subtype: 'task_started', task_id: `task-${id}`, task_type: 'local_bash', tool_use_id: id, description: 'build',
+        });
+        await emit({
+          type: 'user', parent_tool_use_id: null, session_id: 'sdk-1',
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'started' }] },
+        });
+      }
+      await emit({
+        type: 'result', subtype: 'success', is_error: false, session_id: 'sdk-1', result: 'ok', usage: {}, num_turns: 1,
+      });
+      expect([...gate.activeSlots.keys()]).toEqual(['tool-notified', 'tool-patched', 'tool-query']);
+
+      await emit({ type: 'system', subtype: 'task_notification', task_id: 'task-tool-notified', status: 'completed' });
+      expect([...gate.activeSlots.keys()]).toEqual(['tool-patched', 'tool-query']);
+      await emit({ type: 'system', subtype: 'task_updated', task_id: 'task-tool-patched', patch: { status: 'killed' } });
+      expect([...gate.activeSlots.keys()]).toEqual(['tool-query']);
+    } finally {
+      await handle.close();
+      streams[0]?.end();
+      await draining;
+    }
+    expect(gate.activeSlots.size).toBe(0);
+  });
+
   it('releases foreground main-thread slots on turn end while preserving active background subagent slots', async () => {
     const configDir = await makeTempDir();
     process.env.CLAUDE_CONFIG_DIR = configDir;
@@ -565,7 +631,7 @@ describe('ClaudeCodeAgent command gate authoritative settlement and per-Query fe
         result: 'done',
       });
       await flushAsyncTurns();
-      expect(binding.releaseScope).toHaveBeenCalledWith('turn-end', { mainThreadOnly: true });
+      expect(binding.releaseScope).toHaveBeenCalledWith('turn-end', { mainThreadOnly: true, foregroundOnly: true });
       expect(gate.activeSlots.has('tool-main-leak')).toBe(false);
       expect(gate.activeSlots.has('tool-sub-1')).toBe(true);
       expect(gate.activeSlots.has('tool-sub-2')).toBe(true);
@@ -578,7 +644,7 @@ describe('ClaudeCodeAgent command gate authoritative settlement and per-Query fe
         status: 'completed',
       });
       await flushAsyncTurns();
-      expect(binding.releaseScope).toHaveBeenCalledWith('subagent-ended', { subagentId: 'task-sub-1' });
+      expect(binding.releaseScope).toHaveBeenCalledWith('subagent-ended', { foregroundOnly: true, subagentId: 'task-sub-1' });
       expect(gate.activeSlots.has('tool-sub-1')).toBe(false);
       expect(gate.activeSlots.has('tool-sub-2')).toBe(true);
       expect(gate.activeSlots.has('tool-sub-3')).toBe(true);
@@ -599,7 +665,7 @@ describe('ClaudeCodeAgent command gate authoritative settlement and per-Query fe
         patch: { error: 'subagent crashed' },
       });
       await flushAsyncTurns();
-      expect(binding.releaseScope).toHaveBeenCalledWith('subagent-ended', { subagentId: 'task-sub-2' });
+      expect(binding.releaseScope).toHaveBeenCalledWith('subagent-ended', { foregroundOnly: true, subagentId: 'task-sub-2' });
       expect(gate.activeSlots.has('tool-sub-2')).toBe(false);
       expect(gate.activeSlots.has('tool-sub-3')).toBe(true);
 
@@ -610,7 +676,7 @@ describe('ClaudeCodeAgent command gate authoritative settlement and per-Query fe
         patch: { status: 'failed' },
       });
       await flushAsyncTurns();
-      expect(binding.releaseScope).toHaveBeenCalledWith('subagent-ended', { subagentId: 'task-sub-3' });
+      expect(binding.releaseScope).toHaveBeenCalledWith('subagent-ended', { foregroundOnly: true, subagentId: 'task-sub-3' });
       expect(gate.activeSlots.size).toBe(0);
     } finally {
       await handle.close();

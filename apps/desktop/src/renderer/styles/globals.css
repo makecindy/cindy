@@ -1569,65 +1569,6 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
-[data-session-tint] {
-  --session-tint-strength: 12%;
-}
-.dark [data-session-tint] {
-  --session-tint-strength: 18%;
-}
-[data-session-tint='running'] {
-  --session-tint-color: var(--status-bar-accent);
-}
-[data-session-tint='awaiting'] {
-  --session-tint-color: var(--card-status-awaiting);
-  --session-reminder-animation: session-reminder-flash-awaiting;
-}
-[data-session-tint='error'] {
-  --session-tint-color: var(--card-status-error);
-  --session-reminder-animation: session-reminder-flash-error;
-}
-[data-session-tint='done'] {
-  --session-tint-color: var(--card-status-done);
-  --session-reminder-animation: session-reminder-flash-done;
-}
-.session-row-tint[data-session-tint] {
-  isolation: isolate;
-}
-.session-row-tint[data-session-tint]::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background-color: color-mix(in srgb, var(--session-tint-color) var(--session-tint-strength), transparent);
-  pointer-events: none;
-}
-.session-row-tint[data-session-reminder]::before {
-  box-shadow: inset 0 0 0 1.5px var(--session-tint-color);
-}
-.session-reminder-frame {
-  box-shadow: inset 0 0 0 2px var(--session-tint-color);
-}
-.session-row-tint[data-session-reminder='flash']::before,
-.session-reminder-frame[data-session-reminder='flash'] {
-  animation: var(--session-reminder-animation) 0.9s ease-in-out var(--session-reminder-delay, 0ms) 3;
-}
-@keyframes session-reminder-flash-awaiting {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.1; }
-}
-@keyframes session-reminder-flash-error {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.1; }
-}
-@keyframes session-reminder-flash-done {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.1; }
-}
-.session-status-label {
-  color: color-mix(in srgb, var(--session-tint-color) 50%, var(--text-primary));
-}
-
 .session-card--settle {
   animation: session-card-settle 0.9s ease;
 }
@@ -1728,8 +1669,6 @@ body.resizing-pane [data-ghost-webview] {
   .plan-step-light-breathing,
   .session-status-breathing,
   .project-icon-running-ring,
-  .session-row-tint[data-session-reminder]::before,
-  .session-reminder-frame,
   .session-card--settle,
   .thinking-dot,
   .star-main,
@@ -1772,8 +1711,6 @@ body.resizing-pane [data-ghost-webview] {
 [data-app-hidden='true'] .plan-step-light-breathing,
 [data-app-hidden='true'] .session-status-breathing,
 [data-app-hidden='true'] .project-icon-running-ring,
-[data-app-hidden='true'] .session-row-tint[data-session-reminder]::before,
-[data-app-hidden='true'] .session-reminder-frame,
 [data-app-hidden='true'] .pr-glyph-breath,
 [data-app-hidden='true'] .thinking-dot,
 [data-app-hidden='true'] .star-main,
@@ -1834,11 +1771,47 @@ body.resizing-pane [data-ghost-webview] {
 }
 @keyframes stream-word-in {
   from {
+    color: transparent;
+  }
+}
+.stream-word.stream-word-code {
+  animation-name: stream-code-in;
+}
+@keyframes stream-code-in {
+  from {
     opacity: 0;
   }
   to {
     opacity: 1;
   }
+}
+
+[data-power-saving='true'] .stream-word,
+[data-power-saving='true'] [data-stream-marker]::marker {
+  animation: none !important;
+}
+
+[data-power-saving='true'] .animate-spinner,
+[data-power-saving='true'] .animate-spin,
+[data-power-saving='true'] .animate-pulse,
+[data-power-saving='true'] .session-status-breathing,
+[data-power-saving='true'] .plan-step-light-breathing,
+[data-power-saving='true'] .project-icon-running-ring,
+[data-power-saving='true'] .composer-send-beam-rotor,
+[data-power-saving='true'] .thinking-dot,
+[data-power-saving='true'] .star-main,
+[data-power-saving='true'] .star-spark-a,
+[data-power-saving='true'] .star-spark-b,
+[data-power-saving='true'] .work-group-ring,
+[data-power-saving='true'] .work-step-sheen,
+[data-power-saving='true'] .work-step-sheen-text,
+[data-power-saving='true'] .status-text-sweep-sheen,
+[data-power-saving='true'] .status-text-sweep-sheen::after {
+  animation-timing-function: steps(12, end) !important;
+}
+
+[data-power-saving='true'] [data-sidebar-scroll-area] {
+  mask-image: none !important;
 }
 
 .msg-stream-items[data-automation-inline-layout]:not([data-share-selection-active]) {
@@ -1871,7 +1844,7 @@ body.resizing-pane [data-ghost-webview] {
       font-size: var(--text-12);
     }
     & .automation-label[data-has-name],
-    & [data-message-origin="scheduler"] > svg:last-child {
+    & [data-message-origin="scheduler"] > .automation-chevron {
       display: none;
     }
     & .automation-name {

@@ -2,6 +2,7 @@ import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
 
 import type { BotDmThreadSummary } from '../../../shared/botDmThread';
+import type { BotDmPinnedTopicsValue } from './pinnedDmTopicSource';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 
 export interface BotDmThreadsValue {
@@ -12,6 +13,7 @@ export interface BotDmThreadsValue {
   threads: ReadonlyMap<string, BotDmThreadSummary>;
   openRootClientId: string | null;
   toggleIndex?: () => void;
+  pinned?: BotDmPinnedTopicsValue;
   isUnread: (thread: BotDmThreadSummary) => boolean;
   openThread: (rootClientId: string) => void;
 }

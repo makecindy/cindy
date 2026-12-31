@@ -161,7 +161,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     const result = await claudeCli.runClaudeCliLogin(...args);
     if (result.ok) {
       subscriptionAccounts.loginChanged('anthropic');
-      nativeModelDiscovery.authChanged('anthropic', true, { email: result.status.email });
+      if (args[1] === undefined) nativeModelDiscovery.authChanged('anthropic', true, { email: result.status.email });
     }
     return result;
   } };
@@ -175,9 +175,11 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     claude: claudeNative, held: profileHeld, holdGeneration,
     codexHome: () => path.join(options.profileDir, 'codex-home'),
     legacyCodexProvider: id => codexAccounts.codexAccountState(id),
+    codexLogins: codexAccounts,
     outboundFetch: (...args) => hostOutbound.outboundFetch(...args),
     assertWritable: () => { check(); refuseWhenHeld(); },
     remoteInvocationAllowed: id => options.getRemoteProviderInvocationEnabled?.(id) === true,
+    codexAccounts, codexBinary: () => options.getCodexBinary?.() ?? null, profileDir: options.profileDir, republish: () => list(),
     changed: providerId => {
       if (!isCurrent()) return;
       nativeModelDiscovery.onPoolChanged(providerId);
@@ -307,6 +309,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   const cancelLogins = async () => {
     claudeNative.cancelClaudeCliLogin();
     piGoogleAiUltra.cancelLogin();
+    subscriptionAccounts.cancelLogins();
     oauth.stopGenericOAuth();
     grok.resetGrokOAuthMemoryCache();
     await codexAccounts.close();
@@ -388,6 +391,16 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         remove(id, assertCommit) {
           options.credentials.remove(key(providerSecretStorageKey(id)), assertCommit);
         },
+      };
+    },
+    removeXaiLoginReversibly(id: string): () => boolean {
+      const previous = grokStorage.readStrict(id);
+      grok.logoutGrok(id);
+      return () => {
+        if (grokStorage.readStrict(id) !== null) return false;
+        const restored = previous === null || grokStorage.write(id, previous);
+        grok.resetGrokOAuthMemoryCache(id);
+        return restored;
       };
     },
     recipeSecretIo: holdRecipeSecrets(oauthStorage, () => options.isProfileHeld?.() === true), codexAccounts, claudeNative, subscriptionAccounts, cancelLogins,

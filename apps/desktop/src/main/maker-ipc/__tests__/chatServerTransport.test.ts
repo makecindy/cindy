@@ -6,6 +6,7 @@ import {
   normalizeNetFetchError,
   performChatHttpRequest,
 } from '../chatServerTransport.js';
+import { ChatOfflineError } from '../chatTransportRecovery.js';
 
 describe('chatServerTransport', () => {
   afterEach(() => {
@@ -73,16 +74,98 @@ describe('chatServerTransport', () => {
     expect(aborted).toBe(true);
   });
 
-  it.each(['/conversations?limit=100', '/conversations/room/snapshot'])('avoids 15s fetches for offline GET %s and resumes immediately online', async route => {
-    vi.useFakeTimers();
-    vi.mocked(net.isOnline).mockReturnValueOnce(false);
-    vi.mocked(net.fetch).mockImplementation(async () => new Response('[]'));
+  describe.each(['/conversations?limit=100', '/conversations/room/snapshot'])('GET %s while the system reports offline', route => {
     const options = { url: new URL(`https://chat.cindy.app/v1${route}`), method: 'GET', headers: {}, useNetFetch: true };
-    await expect(performChatHttpRequest(options)).rejects.toThrow('CHAT_UNAVAILABLE');
-    expect(net.fetch).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(0);
-    await expect(performChatHttpRequest(options)).resolves.toMatchObject({ status: 200 });
-    expect(net.fetch).toHaveBeenCalledOnce();
+    const stalledFetch = async (_input: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')), { once: true });
+    });
+
+    it('returns the response when the network is actually reachable', async () => {
+      vi.useFakeTimers();
+      vi.mocked(net.isOnline).mockReturnValue(false);
+      vi.mocked(net.fetch).mockImplementation(async () => new Response('[]'));
+      await expect(performChatHttpRequest(options)).resolves.toMatchObject({ status: 200, body: Buffer.from('[]') });
+      expect(net.fetch).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each([
+      ['ERR_INTERNET_DISCONNECTED', false], ['ERR_NAME_NOT_RESOLVED', false], ['ERR_ADDRESS_UNREACHABLE', false],
+      ['ERR_CONNECTION_FAILED', false], ['ERR_CONNECTION_ABORTED', false], ['ERR_NETWORK_IO_SUSPENDED', false], ['ERR_CONNECTION_RESET', true],
+    ])('reports offline after one attempt fails with %s (reconnect once: %s)', async (code, reconnects) => {
+      vi.useFakeTimers();
+      vi.mocked(net.isOnline).mockReturnValue(false);
+      vi.mocked(net.fetch).mockRejectedValue(new Error(`net::${code}`));
+      const error = await performChatHttpRequest(options).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ChatOfflineError);
+      expect(error).toMatchObject({ message: 'CHAT_UNAVAILABLE', cause: { code } });
+      expect(isTransientGetTransportReset(error)).toBe(reconnects);
+      expect(net.fetch).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('stops waiting for an unanswered attempt after 5s', async () => {
+      vi.useFakeTimers();
+      vi.mocked(net.isOnline).mockReturnValue(false);
+      vi.mocked(net.fetch).mockImplementation(stalledFetch);
+      const settled = vi.fn();
+      const result = performChatHttpRequest(options).catch((caught: unknown) => { settled(); return caught; });
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await result).toBeInstanceOf(ChatOfflineError);
+      expect(net.fetch).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('keeps the regular deadline once the server has answered', async () => {
+      vi.useFakeTimers();
+      let source!: ReadableStreamDefaultController<Uint8Array>;
+      vi.mocked(net.isOnline).mockReturnValue(false);
+      vi.mocked(net.fetch).mockImplementation(async (_input, init) => {
+        const stream = new ReadableStream<Uint8Array>({ start(controller) { source = controller; } });
+        init?.signal?.addEventListener('abort', () => source.error(init.signal?.reason), { once: true });
+        return new Response(stream);
+      });
+      const result = performChatHttpRequest(options);
+      await vi.advanceTimersByTimeAsync(8_000);
+      source.enqueue(new TextEncoder().encode('[]'));
+      source.close();
+      await expect(result).resolves.toMatchObject({ status: 200, body: Buffer.from('[]') });
+    });
+
+    it.each(['ERR_INTERNET_DISCONNECTED', 'ERR_NETWORK_CHANGED'])('reports offline when the response body is cut off with %s', async code => {
+      vi.mocked(net.isOnline).mockReturnValue(false);
+      vi.mocked(net.fetch).mockImplementation(async () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(new Uint8Array([91])); },
+        pull(controller) { controller.error(new Error(`net::${code}`)); },
+      }, { highWaterMark: 0 })));
+      const error = await performChatHttpRequest(options).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ChatOfflineError);
+      expect(error).toMatchObject({ cause: { code } });
+      expect(net.fetch).toHaveBeenCalledOnce();
+    });
+
+    it('keeps server and certificate failures distinct from offline', async () => {
+      vi.mocked(net.isOnline).mockReturnValue(false);
+      vi.mocked(net.fetch).mockResolvedValueOnce(new Response('{}', { status: 503 }));
+      await expect(performChatHttpRequest(options)).resolves.toMatchObject({ status: 503 });
+      vi.mocked(net.fetch).mockRejectedValueOnce(new Error('net::ERR_CERT_AUTHORITY_INVALID'));
+      await expect(performChatHttpRequest(options)).rejects.toMatchObject({ code: 'ERR_CERT_AUTHORITY_INVALID' });
+    });
+
+    it('keeps the original failure and full deadline when the system reports online', async () => {
+      vi.useFakeTimers();
+      vi.mocked(net.isOnline).mockReturnValue(true);
+      vi.mocked(net.fetch).mockRejectedValueOnce(new Error('net::ERR_NAME_NOT_RESOLVED')).mockImplementationOnce(stalledFetch);
+      await expect(performChatHttpRequest(options)).rejects.toMatchObject({ code: 'ERR_NAME_NOT_RESOLVED' });
+      const settled = vi.fn();
+      const stalled = performChatHttpRequest(options).catch((caught: unknown) => { settled(); return caught; });
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await stalled).toMatchObject({ message: 'REQUEST_TIMEOUT' });
+    });
   });
 
   it.each([['POST', 'https://chat.cindy.app/v1/conversations'], ['GET', 'http://127.0.0.1:3018/v1/conversations'],

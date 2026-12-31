@@ -288,6 +288,7 @@ import { refreshProviderShareHost, ownedProviderShareGuestAccess } from './provi
 import { normalizeAgentNetReportedName, providerShareGuestPeer, shortDeviceRef } from '@cindy/device-link';
 import { tapRemoteModelCatalogChange } from './broadcast-tap.js';
 import { broadcast } from './windowBroadcast.js';
+import { createSharedTaskHostSessionNotifier } from './sharedTaskHostSession.js';
 export { broadcast };
 import { isLiveShareCatalogRead, parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
 import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../shared/pluginEngines.js';
@@ -747,7 +748,7 @@ onProviderDirectoryDenied(() => {
 });
 onProviderMetadataDenied(target => {
   const share = parseProviderSharePeer(target);
-  const deviceId = share?.role === 'host' ? `share:${share.shareId}` : target;
+  const deviceId = share?.role === 'host' ? `share:${logicalPoolShare(share.shareId)}` : target;
   broadcast(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId, channel: 'maker:provider:changed',
     payload: { providerContinuity: { stale: true, remainingMs: 0 } } });
   if (!parseModelCatalogKey(target)) tapRemoteModelCatalogChange(target, 'maker:provider:changed', false);
@@ -1956,6 +1957,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     onDirectStall: agentNetDirectStalled,
     connectedAt: agentNetPeerConnectedAt,
     onSessionClosed: (deviceId) => {
+      noteSharedTaskHostSession(deviceId);
       stopFilePeerStreams(deviceId);
       linkedShareUpgrade?.noteSocketClosed(deviceId);
       if (!linkTornDown && parseProviderSharePeer(deviceId)?.role === 'host'
@@ -1971,8 +1973,14 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     },
     log,
   });
+  const noteSharedTaskHostSession = createSharedTaskHostSessionNotifier({
+    isAvailable: (peer) => sessionLinks.available(peer),
+    isStopped: () => linkTornDown,
+    notify: (state) => broadcast(DEVICE_LINK_PUSH.SHARED_TASK_HOST_SESSION, state),
+  });
   useAgentNetSessions({ laneFor: agentNetSessionLane, handlers: (deviceId) => {
     const handlers = sessionLinks.handlers(deviceId);
+    noteSharedTaskHostSession(deviceId);
     queueMicrotask(() => {
       if (!linkTornDown && agentNetSession(deviceId)) {
         notifyRemoteInputPeerReady?.(deviceId);
@@ -2145,7 +2153,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
           isCurrent: () => { assertCurrent(); return true; },
           get: (sharedTaskId) => sharedTaskApi.get(sharedTaskId),
           openLink: () => probeClient.isLinkReady(deviceId) ? Promise.resolve() : openRemoteLink(deviceId, { observed: false }),
-          invoke: (probeChannel, probeArgs) => probeClient.invoke(deviceId, { channel: probeChannel, args: probeArgs }),
+          invoke: (probeChannel, probeArgs) => probeClient.invoke(deviceId, { channel: probeChannel, args: probeArgs }, undefined, { preSend: assertCurrent }),
         });
       }
       await ensureInvokeLinkReady(
@@ -2155,7 +2163,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         assertCurrent,
       );
       return probeClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-        { preSend: assertCurrent });
+        { preSend: assertCurrent, noResultCache: true });
     },
     onUnresponsiveChanged: (deviceId, unresponsive, recovered) => {
       broadcast(DEVICE_LINK_PUSH.RESPONSIVENESS_CHANGED, { deviceId, unresponsive, recovered });
@@ -2519,15 +2527,16 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     }
     const sharePeer = parseProviderSharePeer(env.src);
     const activeShareHost = sharePeer?.role === 'host' && getReceivedShares().some(share => receivedHostPeer(share) === env.src && share.status === 'active');
-    const activeSameRegionCatalogPush = activeShareHost && p?.channel === 'maker:provider:changed';
-    if (activeSameRegionCatalogPush) {
-      notifyReceivedShareCatalogChanged(`share:${logicalPoolShare(sharePeer.shareId)}`);
+    const shareDeviceId = sharePeer && activeShareHost && p?.channel === 'maker:provider:changed'
+      ? `share:${logicalPoolShare(sharePeer.shareId)}`
+      : null;
+    if (shareDeviceId) {
+      notifyReceivedShareCatalogChanged(shareDeviceId);
     }
     tapRemoteModelCatalogChange(env.src, p?.channel, isDeviceRevoked(env.src), activeShareHost);
     if (typeof p?.channel === 'string' && !isDeviceRevoked(env.src)) notifyRemotePushChannel(env.src, p.channel, p.payload);
     if (sharePeer && p?.channel === 'maker:provider:changed') {
-      if (!activeShareHost) return;
-      const shareDeviceId = `share:${sharePeer.shareId}`;
+      if (!shareDeviceId) return;
       broadcast(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId: shareDeviceId, channel: p.channel, payload: {} });
       return;
     }
@@ -3922,13 +3931,14 @@ async function remoteInvokeLive(
     assertLinkNotClosedSinceStart();
     options?.preSend?.();
   };
+  const timeoutMs = options?.requestTimeoutMs ?? resolveRemoteInvokeTimeoutMs(channel, args, 'desktop');
   if (options?.cancelBeforeWrite) {
     options.cancelBeforeWrite.throwIfAborted();
     const readyClient = client;
     if (isDelegatedToLiveDaemon() || !readyClient?.isLinkReady(deviceId) || readyClient.needsLinkRecovery(deviceId)) {
       throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready link');
     }
-    return readyClient.invoke(deviceId, { channel, args }, options.requestTimeoutMs ?? resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+    return readyClient.invoke(deviceId, { channel, args }, timeoutMs,
       { ...options, diagnosticSource: options.diagnosticSource ?? 'main', preSend });
   }
   const daemonOptions = (check = preSend) => ({
@@ -3944,13 +3954,13 @@ async function remoteInvokeLive(
       return invokeOutboundViaRemoteDaemon(
         deviceId,
         { channel, args },
-        resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+        timeoutMs,
         daemonOptions(),
       );
     }
     if (!client?.isLinkReady(deviceId) || client.needsLinkRecovery(deviceId))
       throw new DeviceLinkError('LINK_NOT_OPEN', 'cleanup requires an existing link');
-    return client.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
+    return client.invoke(deviceId, { channel, args }, timeoutMs, { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
   }
   const invoke = async (preSend: () => void): Promise<InvokeResultPayload> => {
     await ensureOnlineForRequest(deviceId);
@@ -3966,7 +3976,7 @@ async function remoteInvokeLive(
         return await invokeOutboundViaRemoteDaemon(
           deviceId,
           { channel, args },
-          resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+          timeoutMs,
           daemonOptions(preSend),
         );
       } catch (err) {
@@ -4004,7 +4014,7 @@ async function remoteInvokeLive(
       () => openRemoteLink(deviceId, { observed: false, preSend }),
       preSend,
     );
-    return invokeClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
+    return invokeClient.invoke(deviceId, { channel, args }, timeoutMs, { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
   };
   const invokeWithRecovery = (): Promise<InvokeResultPayload> =>
     invokeWithClosedLinkRecovery(
