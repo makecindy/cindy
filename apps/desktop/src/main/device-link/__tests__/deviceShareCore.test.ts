@@ -263,6 +263,10 @@ describe('device sharing host', () => {
     const workingDir = join(projectRoot, 'task');
     mkdirSync(workingDir, { recursive: true });
     writeFileSync(join(repo, 'AGENTS.md'), 'outside');
+    writeFileSync(join(repo, 'CLAUDE.md'), 'outside');
+    const skill = join(repo, '.agents', 'skills', 'private');
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(join(skill, 'SKILL.md'), 'outside');
     writeFileSync(join(projectRoot, 'AGENTS.md'), 'selected');
     writeFileSync(join(workingDir, 'file'), 'right');
     if (sibling) {
@@ -277,6 +281,12 @@ describe('device sharing host', () => {
     const host = create();
     host.update('share', { ...policy, directories: [projectRoot] });
     const input = { ...prepare, workingDir, projectRoot, useWorktree: true };
+    const original = await host.handle(guest, { ...input, clientId: randomUUID(), useWorktree: false });
+    if (!('workspaceId' in original)) throw Error('missing original');
+    const documents = [{ source: 'AGENTS.md', text: 'selected' }];
+    await expect(host.handle(guest, { op: 'context', workspaceId: original.workspaceId })).resolves.toMatchObject({
+      isGitRepo: process.platform !== 'linux', documents,
+    });
     if (process.platform === 'linux') {
       await expect(host.handle(guest, input)).rejects.toThrow();
       expect(git('worktree', 'list', '--porcelain')).not.toContain('cindy/shared-');
@@ -291,7 +301,7 @@ describe('device sharing host', () => {
     const restored = create();
     await expect(restored.handle(guest, input)).resolves.toEqual(row);
     await expect(restored.handle(guest, { op: 'context', workspaceId: row.workspaceId })).resolves.toMatchObject({
-      documents: [{ source: 'AGENTS.md', text: 'selected' }],
+      isGitRepo: true, documents,
     });
     await expect(restored.handle(guest, { op: 'release', workspaceId: row.workspaceId })).resolves.toEqual({ released: true });
     expect(git('worktree', 'list', '--porcelain')).not.toContain(row.workspaceId);

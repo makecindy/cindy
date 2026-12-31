@@ -38,19 +38,22 @@ export async function readSharedProjectContext(root: string, cwd: string, signal
       } finally { await handle.close(); }
     } catch { return; }
   }
-  const dirs = [cwd];
+  const dirs: string[] = [];
   let isGitRepo = false;
-  while (true) {
-    const git = await direct(path.join(dirs[0], '.git')).catch(() => undefined);
+  let current = cwd;
+  for (let depth = 0; depth < 64; depth++) {
+    signal.throwIfAborted();
+    if (dirs[0] !== root) dirs.unshift(current);
+    const git = await direct(path.join(current, '.git')).catch(() => undefined);
     if (git?.isFile() || git?.isDirectory()) {
       isGitRepo = true;
       break;
     }
-    if (dirs[0] === root) break;
-    const parent = path.dirname(dirs[0]);
-    if (parent === dirs[0] || dirs.length >= 64) throw Error('DEVICE_SHARE_DENIED');
-    dirs.unshift(parent);
+    const parent = path.dirname(current);
+    if (parent === current || (current === root && process.platform === 'linux')) break;
+    current = parent;
   }
+  if (!isGitRepo && dirs[0] !== root) throw Error('DEVICE_SHARE_DENIED');
   for (const dir of dirs) {
     signal.throwIfAborted();
     await collect(path.join(dir, 'AGENTS.md'));
