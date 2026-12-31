@@ -1630,72 +1630,82 @@ describe('memoryTidyChanges', () => {
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     };
 
-    const beforeSave = await runLocalFileOp(
-      botA.workspace,
-      { op: 'writeFile', workdir: botA.workspace, relPath: '.cindy/memory/note.md' },
-      'a saved before tidy\n',
-      fileOpPorts,
-    );
-    expect(beforeSave).toMatchObject({ ok: true });
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    let wallNow = 1_700_000_000_000;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallNow);
+    try {
+      const beforeSave = await runLocalFileOp(
+        botA.workspace,
+        { op: 'writeFile', workdir: botA.workspace, relPath: '.cindy/memory/note.md' },
+        'a saved before tidy\n',
+        fileOpPorts,
+      );
+      expect(beforeSave).toMatchObject({ ok: true });
+      wallNow += 1000;
 
-    const { coordinator: coordClean, tick: tickClean } = makeCoordinator(
-      () => [botA, botB],
-      async () => {
-        tickClean(1000);
-        await runLocalFileOp(
-          outsideDir,
-          { op: 'writeFile', workdir: outsideDir, relPath: 'scratch.md' },
-          'outside edited during tidy\n',
-          fileOpPorts,
-        );
-        await fs.writeFile(path.join(memA, 'note.md'), 'a tidied clean\n', 'utf8');
-        await fs.writeFile(path.join(memB, 'note.md'), 'b tidied clean\n', 'utf8');
-        return { ok: true, output: 'Clean tidy.' };
-      },
-    );
-    await coordClean.run({ manual: true });
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    const afterSave = await runLocalFileOp(
-      botA.workspace,
-      { op: 'writeFile', workdir: botA.workspace, relPath: '.cindy/memory/note.md' },
-      'a saved after tidy\n',
-      fileOpPorts,
-    );
-    expect(afterSave).toMatchObject({ ok: true });
+      const { coordinator: coordClean, tick: tickClean } = makeCoordinator(
+        () => [botA, botB],
+        async () => {
+          tickClean(1000);
+          wallNow += 500;
+          await runLocalFileOp(
+            outsideDir,
+            { op: 'writeFile', workdir: outsideDir, relPath: 'scratch.md' },
+            'outside edited during tidy\n',
+            fileOpPorts,
+          );
+          await fs.writeFile(path.join(memA, 'note.md'), 'a tidied clean\n', 'utf8');
+          await fs.writeFile(path.join(memB, 'note.md'), 'b tidied clean\n', 'utf8');
+          wallNow += 500;
+          return { ok: true, output: 'Clean tidy.' };
+        },
+      );
+      await coordClean.run({ manual: true });
+      wallNow += 1000;
+      const afterSave = await runLocalFileOp(
+        botA.workspace,
+        { op: 'writeFile', workdir: botA.workspace, relPath: '.cindy/memory/note.md' },
+        'a saved after tidy\n',
+        fileOpPorts,
+      );
+      expect(afterSave).toMatchObject({ ok: true });
 
-    const cleanRun = (await coordClean.getStatus()).recentRuns?.[0];
-    if (!cleanRun?.id) throw new Error('expected clean run id');
-    const cleanDetail = await coordClean.getRunChangeDetail(cleanRun.id);
-    expect(cleanDetail?.bots.find((b) => b.botId === botA.botId)?.concurrentActivity).toBe(false);
-    expect(cleanDetail?.bots.find((b) => b.botId === botB.botId)?.concurrentActivity).toBe(false);
-    expect(cleanRun.undoableFileCount).toBe(2);
+      const cleanRun = (await coordClean.getStatus()).recentRuns?.[0];
+      if (!cleanRun?.id) throw new Error('expected clean run id');
+      const cleanDetail = await coordClean.getRunChangeDetail(cleanRun.id);
+      expect(cleanDetail?.bots.find((b) => b.botId === botA.botId)?.concurrentActivity).toBe(false);
+      expect(cleanDetail?.bots.find((b) => b.botId === botB.botId)?.concurrentActivity).toBe(false);
+      expect(cleanRun.undoableFileCount).toBe(2);
 
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    const { coordinator: coordDuring, tick: tickDuring } = makeCoordinator(
-      () => [botA, botB],
-      async () => {
-        tickDuring(1000);
-        const res = await runLocalFileOp(
-          botA.workspace,
-          { op: 'writeFile', workdir: botA.workspace, relPath: '.cindy/memory/note.md' },
-          'a saved via file browser during tidy\n',
-          fileOpPorts,
-        );
-        expect(res).toMatchObject({ ok: true });
-        await fs.writeFile(path.join(memB, 'note.md'), 'b tidied second\n', 'utf8');
-        return { ok: true, output: 'Concurrent tidy.' };
-      },
-    );
-    await coordDuring.run({ manual: true });
-    const duringRun = (await coordDuring.getStatus()).recentRuns?.[0];
-    if (!duringRun?.id) throw new Error('expected concurrent run id');
-    const duringDetail = await coordDuring.getRunChangeDetail(duringRun.id);
-    expect(duringDetail?.bots.find((b) => b.botId === botA.botId)?.concurrentActivity).toBe(true);
-    expect(duringDetail?.bots.find((b) => b.botId === botA.botId)?.files.every((f) => !f.undoable)).toBe(true);
-    expect(duringDetail?.bots.find((b) => b.botId === botB.botId)?.concurrentActivity).toBe(false);
-    expect(duringDetail?.bots.find((b) => b.botId === botB.botId)?.files.every((f) => f.undoable)).toBe(true);
-    expect(duringRun.undoableFileCount).toBe(1);
+      wallNow += 1000;
+      const { coordinator: coordDuring, tick: tickDuring } = makeCoordinator(
+        () => [botA, botB],
+        async () => {
+          tickDuring(1000);
+          wallNow += 500;
+          const res = await runLocalFileOp(
+            botA.workspace,
+            { op: 'writeFile', workdir: botA.workspace, relPath: '.cindy/memory/note.md' },
+            'a saved via file browser during tidy\n',
+            fileOpPorts,
+          );
+          expect(res).toMatchObject({ ok: true });
+          await fs.writeFile(path.join(memB, 'note.md'), 'b tidied second\n', 'utf8');
+          wallNow += 500;
+          return { ok: true, output: 'Concurrent tidy.' };
+        },
+      );
+      await coordDuring.run({ manual: true });
+      const duringRun = (await coordDuring.getStatus()).recentRuns?.[0];
+      if (!duringRun?.id) throw new Error('expected concurrent run id');
+      const duringDetail = await coordDuring.getRunChangeDetail(duringRun.id);
+      expect(duringDetail?.bots.find((b) => b.botId === botA.botId)?.concurrentActivity).toBe(true);
+      expect(duringDetail?.bots.find((b) => b.botId === botA.botId)?.files.every((f) => !f.undoable)).toBe(true);
+      expect(duringDetail?.bots.find((b) => b.botId === botB.botId)?.concurrentActivity).toBe(false);
+      expect(duringDetail?.bots.find((b) => b.botId === botB.botId)?.files.every((f) => f.undoable)).toBe(true);
+      expect(duringRun.undoableFileCount).toBe(1);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
   });
 
   it('preserves recreated source files when rolling back an earlier reverted file also fails', async () => {
