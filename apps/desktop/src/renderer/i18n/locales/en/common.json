@@ -3122,9 +3122,6 @@
       "sessionDoneLabel": "System Notifications",
       "sessionDoneHint": "Notify when a session finishes, encounters an error, or needs a reply. Regular sessions notify only while the window is in the background. When Agent Notch or the Dynamic Island is on, they handle these alerts instead; with only the Dynamic Island on, errors still send a system notification.",
       "sessionDoneAria": "Toggle system notifications for sessions",
-      "strongReminderLabel": "Strong Reminders",
-      "strongReminderHint": "When a session finishes, encounters an error, or needs a reply, its row in the sidebar and the border of its conversation flash briefly, then stay highlighted until you view it. Useful with several split panes or windows open.",
-      "strongReminderAria": "Toggle strong reminders",
       "feishuLabel": "Send a Feishu / Lark DM when a session finishes or needs a reply",
       "feishuHint": "Sends a private message via the linked Feishu or Lark bot; only when the window is unfocused.",
       "feishuDisabledHint": "First set up the bot in “Feishu / Lark Bot” and DM it once to complete binding.",
@@ -23095,8 +23092,6 @@
         "needsAttention": "Awaiting your input",
         "done": "Completed — click to view",
         "error": "Failed — click to view",
-        "needsAttentionShort": "Needs reply",
-        "errorShort": "Failed",
         "autoContinuePending": "Waiting to continue automatically"
       },
       "scheduleBinding": {
