@@ -83,6 +83,7 @@
     "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files.",
     "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support.",
     "SWITCH_POSTPONED": "Cindy couldn't switch to the background service this time. You can keep using Cindy as usual, and it will try again next time you open it.",
+    "SWITCH_POSTPONED_UNSENT": "There is unsent content, so Cindy didn’t switch to the background service this time. Reopen Cindy once you’re done to try again.",
     "ENTRY_REFUSED": "Cindy doesn't recognize this file in its data folder. To protect your data, Cindy didn't open this time:",
     "ENTRY_REFUSED_HELP": "Quit any app that may be using the file, move it somewhere else without deleting it, then open Cindy again. If Cindy still doesn't open, restart your computer and try again.",
     "ENTRY_LINKED": "This file in Cindy's data folder is linked to a file somewhere else. To protect your data, Cindy didn't open this time:",
@@ -19916,6 +19917,7 @@
       "attachmentMissingNamed": "The file for “{{name}}” can’t be found. It may have been moved or deleted. Put it back, then retry.",
       "attachmentMissingList": "The files for these attachments can’t be found: {{names}}. They may have been moved or deleted. Put them back, then retry.",
       "attachmentMissingUnnamed": "An attached file can’t be found. It may have been moved or deleted. Put it back, then retry.",
+      "attachmentMissingMayHaveArrived": "The computer may have already received this message. Retrying checks that first.",
       "invalidInput": "The computer rejected the message because its contents are invalid.",
       "maintenanceRetry": "The Cindy background service is preparing for maintenance. Your draft is saved. Try again later.",
       "profileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
@@ -24166,6 +24168,12 @@
           "truncatedNotice": "Showing first {{shownRows}} rows and {{shownCols}} columns of {{totalRows}} rows and {{totalCols}} columns",
           "truncatedRowsNotice": "Showing first {{shownRows}} of {{totalRows}} rows",
           "truncatedColsNotice": "Showing first {{shownCols}} of {{totalCols}} columns"
+        },
+        "docx": {
+          "loading": "Loading document preview…",
+          "empty": "This document is empty",
+          "truncatedNotice": "This document is large; showing a truncated preview — open it in a system app for the full content",
+          "numberingIncompleteNotice": "Some list numbers could not be accurately restored and were not renumbered automatically"
         },
         "outline": {
           "title": "Outline",

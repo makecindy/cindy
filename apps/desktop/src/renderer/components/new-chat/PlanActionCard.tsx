@@ -13,6 +13,7 @@ import { SendButton } from './SendButton';
 import { ListComposerTextarea } from './ListComposerTextarea';
 import { sixAnswerRows, useAnswerComposerExpanded } from './useAnswerComposerExpanded';
 import { useCardInputDeviceActions } from './useCardInputDeviceActions';
+import { useUnsentWork } from '@/lib/unsentWork';
 import { formatPlanReviewFeedback, type PlanAnnotation } from './planAnnotations';
 
 interface PlanActionCardProps {
@@ -61,6 +62,7 @@ export function PlanActionCard({
   const sendButtonRef = useRef<HTMLButtonElement>(null);
   const feedbackRef = useRef(feedback);
   feedbackRef.current = feedback;
+  useUnsentWork('question', Boolean(feedback.trim()) || hasNewComment);
   const voiceSubmitRef = useRef(false);
   const pendingVoiceFocusRef = useRef(false);
   const mountedRef = useRef(true);

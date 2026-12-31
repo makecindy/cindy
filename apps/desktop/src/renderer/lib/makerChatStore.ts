@@ -551,6 +551,7 @@ import {
   clearIssueConfirmDraftsForSession,
   type IssueConfirmDraft,
 } from '@/lib/issueConfirmDraftStore';
+import { registerUnsentWork } from '@/lib/unsentWork';
 import { clearUserMessageEditDrafts } from '@/lib/userMessageEditDrafts';
 import {
   discardQueueComposerEditSession,
@@ -12478,6 +12479,17 @@ function hasStartedAnswer(draft: AskUserDraft | undefined): boolean {
     || draft.skippedKeys?.length || Object.keys(draft.answers).length));
 }
 
+function hasUnsentAnswer(state: SessionChatState): boolean {
+  if (state.pendingPlanReview?.annotations?.length) return true;
+  return [
+    ...allPendingQuestions(state).map((question) => questionDraftFor(state, question.requestId)),
+    state.protectedAskUser?.draft,
+    ...(state.parkedProtectedAsks ?? []).map((parked) => parked.draft),
+  ].some((draft) => hasStartedAnswer(draft) || Boolean(draft?.customInput?.trim()));
+}
+
+registerUnsentWork('question', () => [...sessions.values()].some(hasUnsentAnswer));
+
 function peekPendingInteractions(sessionId: string): PendingInteractionContent | null {
   const state = sessions.get(sessionId);
   if (!state) return null;
@@ -14167,6 +14179,7 @@ async function dispatchRemoteOptimisticSend(
         return { kind: 'failed', error };
       }
       const missingAttachments = missingAttachmentNames(error, record.queued);
+      const missingNotice = missingAttachments ? { refusal: 'attachmentMissing' as const, missingAttachments } : {};
       const refusal = missingAttachments ? 'attachmentMissing' : remoteInputRefusalForError(error);
       if (refusal === 'maintenanceRetry' && !record.needsDeliveryProof
           && record.composerResolvedOptimistically && record.onRemoteOptimisticFailure) return { kind: 'failed', error };
@@ -14177,7 +14190,7 @@ async function dispatchRemoteOptimisticSend(
         if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
         if (record.accepted) return { kind: 'accepted' };
         showRemoteQueueDelivery(sessionId, record, {
-          state: 'failed', refusal, ...(missingAttachments ? { missingAttachments } : {}),
+          state: 'failed', refusal, ...missingNotice,
         });
         if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
         return { kind: 'deferred' };
@@ -14216,7 +14229,7 @@ async function dispatchRemoteOptimisticSend(
         record.autoRecheckUntil = deadline;
         scheduleRemoteOptimisticRetry(sessionId);
       }
-      showRemoteQueueDelivery(sessionId, record, { state: missing ? 'failed' : 'unconfirmed' });
+      showRemoteQueueDelivery(sessionId, record, { state: missing ? 'failed' : 'unconfirmed', ...missingNotice });
       if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
       return { kind: 'deferred' };
     }

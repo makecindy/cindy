@@ -244,14 +244,14 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     unpricedSubscriptionValueMarker,
   };
 
-  function retryPending(): Promise<void> {
-    if (!accepting) return Promise.resolve();
+  function retryPending(signal?: AbortSignal): Promise<void> {
+    if (!accepting || signal?.aborted) return Promise.resolve();
     if (options.isProfileHeld()) {
       retryDeferred = true;
       return Promise.resolve();
     }
     retryDeferred = false;
-    return retryPendingPiUsageReceipts();
+    return retryPendingPiUsageReceipts(signal);
   }
   const stopPricingRecovery = onUsagePricingChanged(() => { void retryPending(); });
 

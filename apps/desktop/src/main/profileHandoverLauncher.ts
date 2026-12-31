@@ -1,4 +1,5 @@
 import type { StartupDiagnostic } from './profileStartupDiagnostics.js';
+import type { HostSwitchPostponeReason } from '../shared/windowSlashCommands.js';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -707,18 +708,21 @@ let retirement: {
   input: Installation; resources: string; scope: string; owner?: Owner; check: () => void;
   credential?: DesktopCredentialKey; key?: Buffer; keyRefused?: boolean; checking?: Promise<ProfileCheck>;
 } | undefined;
-let postponed = false;
+let postponed: HostSwitchPostponeReason | false = false;
 let staleMacLoginSession = false;
 export function hasManagedRetirement() { return !!retirement; }
-export function managedSwitchPostponed() { return postponed; }
+export function managedSwitchPostponed() { return postponed !== false; }
+export function managedSwitchPostponedReason(): HostSwitchPostponeReason | undefined {
+  return postponed === false ? undefined : postponed;
+}
 export function hasStaleMacLoginSessionNotice() { return staleMacLoginSession; }
 export function consumeStaleMacLoginSessionNotice() {
   const pending = staleMacLoginSession;
   staleMacLoginSession = false;
   return pending;
 }
-export function postponeManagedSwitch() {
-  postponed = true;
+export function postponeManagedSwitch(reason: HostSwitchPostponeReason = 'check') {
+  postponed = reason;
   retirement = undefined;
 }
 export async function checkManagedRetirement(limitMs = SWITCH_CHECK_LIMIT_MS): Promise<ProfileCheck | undefined> {
