@@ -600,6 +600,7 @@ async function awaitCodexRouteSelection<T>(pending: Promise<T>, signal?: AbortSi
 const CODEX_MODEL_LIST_RPC_TIMEOUT_MS = 20_000;
 const CODEX_MODEL_REFRESH_DEADLINE_MS = 20_000;
 const DEFAULT_IDLE_HOST_TTL_MS = 5 * 60_000;
+const MAX_ACCOUNT_HOST_STARTS = 3;
 
 export interface CodexAgentOptions {
   idleHostTtlMs?: number;
@@ -2080,6 +2081,7 @@ export class CodexAgent extends BaseAgent {
 
   private hosts = new Map<string, AppServerHost>();
   private readonly hostBinaryPaths = new WeakMap<AppServerHost, string>();
+  private readonly controlPlaneAccountKeys = new WeakMap<AppServerHost, string>();
   private skillDiscoveryHosts = new Set<AppServerHost>();
   private archiveHostKeys = new Set<string>();
   private inFlightMemoryPreps = new Set<Promise<unknown>>();
@@ -3227,16 +3229,27 @@ assertRouteCurrent();
   private async withStartedAccountHost<T>(providerId: string | undefined, operation: (host: AppServerHost) => Promise<T>, startupTimeoutMs?: number): Promise<T> {
     const credentialMode = 'oauth-bearer';
     const key = providerId ? `local-account:${providerId}:control-plane` : localControlPlaneHostKey(credentialMode);
-    return this.withHostOperation(async () => ({
-      key,
-      host: await this.getHost(undefined, credentialMode, { providerId, keyOverride: key, hostPurpose: 'control-plane' }),
-    }), async (host) => {
-      const init = startupTimeoutMs
-        ? await host.ensureStartedWithTimeout(startupTimeoutMs, 'account token refresh')
-        : await host.ensureStarted();
-      if (init.codexHome && !providerId) this.codexHome = init.codexHome;
-      return operation(host);
-    });
+    for (let attempt = 0; attempt < MAX_ACCOUNT_HOST_STARTS; attempt += 1) {
+      const outcome = await this.withHostOperation(async () => ({
+        key,
+        host: await this.getHost(undefined, credentialMode, { providerId, keyOverride: key, hostPurpose: 'control-plane' }),
+      }), async (host): Promise<{ result: T } | { previousAccountHost: AppServerHost }> => {
+        const init = startupTimeoutMs
+          ? await host.ensureStartedWithTimeout(startupTimeoutMs, 'account token refresh')
+          : await host.ensureStarted();
+        const accountKey = await this.deps.auth.getSignedInAccountKey?.({ credentialMode, ...(providerId ? { providerId } : {}) });
+        if (accountKey !== undefined && accountKey !== this.controlPlaneAccountKeys.get(host)) return { previousAccountHost: host };
+        if (init.codexHome && !providerId) this.codexHome = init.codexHome;
+        return { result: await operation(host) };
+      });
+      if ('result' in outcome) return outcome.result;
+      await this.retireHostKey(key, 'Codex signed-in account changed', {
+        failIfActive: false,
+        logPrefix: 'codex account host cleanup',
+        expectedHost: outcome.previousAccountHost,
+      });
+    }
+    throw new Error('Codex signed-in account kept changing');
   }
 
   async listRemoteModels(remoteHostId: string): Promise<CodexModelListResponse['data']> {
@@ -3450,6 +3463,7 @@ assertRouteCurrent();
       ? ['--disable', 'plugins', '--disable', 'remote_plugin']
       : [];
     let effectiveMode: AgentCredentialMode | undefined;
+    let signedInAccountKey: string | undefined;
     let env: Record<string, string> = {};
     let extraArgs = [...baseExtraArgs];
     let codexProxyActive = false;
@@ -3490,6 +3504,8 @@ assertRouteCurrent();
       }
       effectiveMode =
         spawnCredentialMode ?? resolveEffectiveCredentialModeFromAuthSource(undefined, state.authSource);
+      signedInAccountKey = !remoteHostId && hostPurpose === 'control-plane' && spawnCredentialMode === 'oauth-bearer' && !nativeSubscriptionAccount
+        ? await this.deps.auth.getSignedInAccountKey?.(authOptions) : undefined;
       env = await buildCodexEnv(this.deps.auth, this.deps.runtimeConfig, authOptions);
       assertCurrentGeneration('env');
       runtimeCodexHome = linkedSessions && sqliteHome && historyHome && env.CODEX_HOME
@@ -3815,6 +3831,7 @@ assertRouteCurrent();
     if (localBinaryPath !== undefined) {
       this.hostBinaryPaths.set(host, localBinaryPath);
     }
+    if (signedInAccountKey !== undefined) this.controlPlaneAccountKeys.set(host, signedInAccountKey);
     try {
       assertCurrentGeneration('registration');
     } catch (error) {

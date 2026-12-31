@@ -14,10 +14,12 @@ import {
   patchCodexModelMaxContextWindow, prepareCodexGuestModelCatalog,
 } from '../../../desktop/src/main/maker-host/codex-custom-context-catalog.js';
 import { CODEX_PROVIDER_OAUTH_PLACEHOLDER_KEY } from '../../../desktop/src/main/maker-host/codex-gateway-config.js';
+import { parseCodexAccountIdentity } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
 
 import os from 'node:os';
 import path from 'node:path';
-import { mkdir, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.js';
@@ -587,6 +589,11 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
     },
   });
   return Object.assign(adapter, {
+    async getSignedInAccountKey(opts?: AuthAdapterOptions): Promise<string> {
+      const home = (await adapter.getAuthEnv(opts?.providerId === 'openai' ? { ...opts, providerId: null } : opts)).CODEX_HOME;
+      const login = await readFile(path.join(home, 'auth.json'), 'utf8').catch(() => '');
+      return JSON.stringify([home, parseCodexAccountIdentity(login)?.principal ?? createHash('sha256').update(login).digest('hex')]);
+    },
     verifyRecoveryWithAccountRpc: <T>(read: () => Promise<T>) => recoveryVerifier.verifyRecoveryWithAccountRpc(read),
   });
 }
