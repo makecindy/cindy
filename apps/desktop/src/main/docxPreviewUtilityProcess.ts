@@ -1714,6 +1714,19 @@ function parseTable(
   return hasColumnSpan ? { rows, columnSpans } : { rows };
 }
 
+function chargeBodyListMarker(
+  block: Exclude<DocxPreviewBlock, { kind: 'table' }>,
+  ctx: ParseContext,
+): Exclude<DocxPreviewBlock, { kind: 'table' }> {
+  if (block.kind !== 'listItem' || !block.marker) return block;
+  if (block.marker.length > ctx.textLengthLimit - ctx.textLength) {
+    ctx.truncated = true;
+    return { kind: 'listItem', ordered: block.ordered, level: block.level, text: block.text };
+  }
+  ctx.textLength += block.marker.length;
+  return block;
+}
+
 function extractBody(documentXml: string, ctx: ParseContext): DocxPreviewBlock[] {
   if (!hasRootElement(documentXml, 'document')) {
     throwIpcError('INVALID_PARAMS', 'Invalid document XML');
@@ -1758,7 +1771,7 @@ function extractBody(documentXml: string, ctx: ParseContext): DocxPreviewBlock[]
       }
     } else {
       const block = parseParagraphBlock(content, ctx);
-      if (block) blocks.push(block);
+      if (block) blocks.push(chargeBodyListMarker(block, ctx));
     }
     if (blocks.length >= MAX_DOCX_BLOCKS) {
       ctx.truncated = true;

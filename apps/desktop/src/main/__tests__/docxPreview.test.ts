@@ -3344,6 +3344,128 @@ describe('readDocxPreview', () => {
     });
   });
 
+  it('charges body list markers against the shared text budget with truncation semantics', async () => {
+    const numberingXml = `<w:numbering xmlns:w="${wordNamespace}">
+      <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+      <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="LONG."/></w:lvl></w:abstractNum>
+      <w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="none"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+      <w:abstractNum w:abstractNumId="3"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+      <w:abstractNum w:abstractNumId="4"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%2."/></w:lvl></w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+      <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+      <w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>
+      <w:num w:numId="4"><w:abstractNumId w:val="3"/></w:num>
+      <w:num w:numId="5"><w:abstractNumId w:val="4"/></w:num>
+    </w:numbering>`;
+    const paragraph = (text: string, numId?: string, properties = '') =>
+      `<w:p>${numId || properties ? `<w:pPr>${numId ? `<w:numPr><w:numId w:val="${numId}"/></w:numPr>` : ''}${properties}</w:pPr>` : ''}${text ? `<w:r><w:t>${text}</w:t></w:r>` : ''}</w:p>`;
+    const heading = (text: string, numId: string) =>
+      `<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:numPr><w:numId w:val="${numId}"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const singleCell = (content: string) => `<w:tbl><w:tr><w:tc>${content}</w:tc></w:tr></w:tbl>`;
+    const bufferFor = (body: string) =>
+      buildZip({
+        'word/numbering.xml': numberingXml,
+        'word/document.xml': `<w:document xmlns:w="${wordNamespace}"><w:body>${body}</w:body></w:document>`,
+      });
+
+    const twoItemsBuffer = await bufferFor(paragraph('A', '1') + paragraph('B', '1'));
+    expect(await parseDocxBuffer(twoItemsBuffer, { textLengthLimit: 6 })).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: 'A', marker: '1.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'B', marker: '2.' },
+      ],
+      truncated: false,
+    });
+    expect(await parseDocxBuffer(twoItemsBuffer, { textLengthLimit: 5 })).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: 'A', marker: '1.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'B' },
+      ],
+      truncated: true,
+    });
+
+    const longMarkerBuffer = await bufferFor(paragraph('A', '2'));
+    expect(await parseDocxBuffer(longMarkerBuffer, { textLengthLimit: 6 })).toEqual({
+      blocks: [{ kind: 'listItem', ordered: true, level: 0, text: 'A', marker: 'LONG.' }],
+      truncated: false,
+    });
+    expect(await parseDocxBuffer(longMarkerBuffer, { textLengthLimit: 5 })).toEqual({
+      blocks: [{ kind: 'listItem', ordered: true, level: 0, text: 'A' }],
+      truncated: true,
+    });
+
+    const emptyTailBuffer = await bufferFor(paragraph('A', '1') + paragraph('', '1'));
+    expect(await parseDocxBuffer(emptyTailBuffer, { textLengthLimit: 5 })).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: 'A', marker: '1.' },
+        { kind: 'listItem', ordered: true, level: 0, text: '', marker: '2.' },
+      ],
+      truncated: false,
+    });
+    expect(await parseDocxBuffer(emptyTailBuffer, { textLengthLimit: 4 })).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: 'A', marker: '1.' },
+        { kind: 'listItem', ordered: true, level: 0, text: '' },
+      ],
+      truncated: true,
+    });
+
+    const markerlessBuffer = await bufferFor(
+      `<w:p><w:r><w:t>P</w:t></w:r></w:p>` +
+        paragraph('H', '3') +
+        paragraph('B', '4') +
+        paragraph('M', '5') +
+        paragraph('D', '1'),
+    );
+    expect(await parseDocxBuffer(markerlessBuffer, { textLengthLimit: 7 })).toEqual({
+      blocks: [
+        { kind: 'paragraph', text: 'P' },
+        { kind: 'listItem', ordered: false, level: 0, text: 'H', marker: '' },
+        { kind: 'listItem', ordered: false, level: 0, text: 'B' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'M' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'D', marker: '1.' },
+      ],
+      truncated: false,
+      numberingIncomplete: true,
+    });
+    expect(await parseDocxBuffer(markerlessBuffer, { textLengthLimit: 6 })).toEqual({
+      blocks: [
+        { kind: 'paragraph', text: 'P' },
+        { kind: 'listItem', ordered: false, level: 0, text: 'H', marker: '' },
+        { kind: 'listItem', ordered: false, level: 0, text: 'B' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'M' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'D' },
+      ],
+      truncated: true,
+      numberingIncomplete: true,
+    });
+
+    const sharedBuffer = await bufferFor(
+      `<w:p><w:r><w:t>AA</w:t></w:r></w:p>` +
+        paragraph('B', '1') +
+        heading('H', '1') +
+        singleCell(paragraph('C', '1')),
+    );
+    expect(await parseDocxBuffer(sharedBuffer, { textLengthLimit: 13 })).toEqual({
+      blocks: [
+        { kind: 'paragraph', text: 'AA' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'B', marker: '1.' },
+        { kind: 'heading', level: 1, text: '2. H' },
+        { kind: 'table', rows: [['3. C']] },
+      ],
+      truncated: false,
+    });
+    expect(await parseDocxBuffer(sharedBuffer, { textLengthLimit: 12 })).toEqual({
+      blocks: [
+        { kind: 'paragraph', text: 'AA' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'B', marker: '1.' },
+        { kind: 'heading', level: 1, text: '2. H' },
+        { kind: 'table', rows: [['C']] },
+      ],
+      truncated: true,
+    });
+  });
+
   it('applies Ignorable and ProcessContent by namespace URI and lexical scope', async () => {
     const mcNamespace = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
     const buffer = await buildZip({
