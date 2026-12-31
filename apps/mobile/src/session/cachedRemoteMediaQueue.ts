@@ -1,4 +1,4 @@
-import { isSharedTaskPeer, validFileVersion } from '@cindy/device-link';
+import { isScopedPeer, isSharedTaskPeer, validFileVersion } from '@cindy/device-link';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import type { AuthContextValue } from '@/auth/AuthContext';
 import { PEER_FILE_DISK_RESERVE_BYTES, protectPeerMedia } from '@/device-link/peerFileRegistry';
@@ -188,6 +188,13 @@ export function createCachedRemoteMediaQueue(
   const queue = createRemoteMediaResolveQueue({
     shouldRevalidate: media => media.kind === 'file' || isMutableImage(media),
     sourceKey: url => String(getMobileAuthOwner().generation) + '\u0000' + current().diskSource(url),
+    lookupCachedPreview: async media => {
+      const deps = current();
+      if (!deps.deviceId || isScopedPeer(deps.deviceId) || !isMutableImage(media)) return null;
+      const source = deps.diskSource(media.url);
+      const disk = await sharedRemoteMediaDiskCache();
+      return lookupImage(disk, 'thumb\u0000' + source, source, retainImageFile);
+    },
     lookupDiskImage: async media => {
       if (isMutableImage(media)) return null;
       const source = current().diskSource(media.url);
@@ -320,12 +327,19 @@ export function createCachedRemoteMediaQueue(
         retainedImage = true;
         return { ...image, url: copy.uri, expiresAt: REMOTE_MEDIA_NEVER_EXPIRES };
       });
-      const resolved = await resolveMobileRemoteMedia(media, {
+      const original = mutable && !media.thumbnail && !opts?.skipCache && diskCache &&
+        deps.deviceId && !isScopedPeer(deps.deviceId)
+        ? await diskCache.lookup(bareDiskSource, undefined, retain).catch(() => undefined)
+        : undefined;
+      assertCurrent();
+      const resolve = () => resolveMobileRemoteMedia(media, {
         fetchRemoteMedia: (url, options) => {
           assertCurrent();
+          const request = original === null && options?.originalImage
+            ? { ...options, originalCacheMiss: true } : options;
           return deps.fetchRemoteMedia(url, imageOpen
-            ? { ...options, onFileTrace: trace => { imageOpen.details.trace = trace; } }
-            : options);
+            ? { ...request, onFileTrace: trace => { imageOpen.details.trace = trace; } }
+            : request);
         },
         ...(retainImage ? {
           retainLocalImage: async (image: MobileResolvedRemoteMedia) => {
@@ -351,9 +365,23 @@ export function createCachedRemoteMediaQueue(
         ...(media.thumbnail ? { thumbnail: true } : {}),
         ...(media.adaptivePlayback ? { adaptivePlayback: media.adaptivePlayback } : {}),
         ...(mutable ? { revalidate: true } : {}),
+        ...(hooks?.prefetch && media.kind === 'image' ? { yieldsToReads: true } : {}),
         ...(media.videoCompat ? { videoCompat: media.videoCompat } : {}),
         ...fileOptions,
-      }).catch(async (error: unknown) => {
+      });
+      const resolveOriginal = async (): Promise<MobileResolvedRemoteMedia> => {
+        if (!original || !validFileVersion(original.sourceVersion) || !original.mimeType.startsWith('image/')) return resolve();
+        const metadata = await deps.fetchRemoteMedia(media.url, { metadataOnly: true });
+        assertCurrent();
+        if (metadata.version !== original.sourceVersion || metadata.size !== original.size ||
+            metadata.mimeType !== original.mimeType) return resolve();
+        retainedImage = true;
+        return {
+          url: original.uri, size: original.size, mimeType: original.mimeType, sourceVersion: original.sourceVersion,
+          ossKey: '', previewable: true, expiresAt: REMOTE_MEDIA_NEVER_EXPIRES,
+        };
+      };
+      const resolved = await resolveOriginal().catch(async (error: unknown) => {
         if (cloudKey && isMobileAuthOwnerCurrent(owner)) deleteObject({ ossKey: cloudKey });
         if (mutable && diskCache && deps.deviceId && !isSharedTaskPeer(deps.deviceId)
           && (isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error))) {
