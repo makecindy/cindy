@@ -242,6 +242,7 @@ const LEGACY_WHY: Partial<Record<ModelGroupTraceWhy, ModelGroupTraceWhy>> = {
   tierReserve: 'standby',
   creditsFallback: 'soonest',
   belowReserve: 'limited',
+  cooldown: 'unavailable',
 };
 
 type WithPickWhy<T> = T & { pickWhy?: ModelGroupTraceWhy };
@@ -260,8 +261,10 @@ function realWhy<T extends { why: ModelGroupTraceWhy }>(entry: WithPickWhy<T>): 
 export function modelGroupResolveResultForRemote(result: ModelGroupResolveResult): ModelGroupResolveResult {
   const trace = result.trace.map(legacyWhy);
   if (result.outcome === 'routed') return { ...legacyWhy(result), trace };
-  const { creditsExcludedSources: _creditsExcludedSources, ...remoteResult } = result;
-  return { ...remoteResult, trace };
+  const { creditsExcludedSources, ...remoteResult } = result;
+  const blockedFallbackProviderIds = [...new Set(creditsExcludedSources
+    ?.filter(source => source.soleAccount).map(source => source.providerId))];
+  return { ...remoteResult, trace, ...(blockedFallbackProviderIds.length ? { blockedFallbackProviderIds } : {}) };
 }
 
 export function modelGroupResolveResultFromRemote(result: ModelGroupResolveResult): ModelGroupResolveResult {
@@ -482,7 +485,7 @@ export type ModelGroupTraceWhy =
   | 'drain' | 'drainNext' | 'headroom' | 'weighted'
   | 'usageHabit' | 'autoBalance' | 'lessBusy' | 'secondaryFallback' | 'paygFallback' | 'tierFallback' | 'creditsFallback'
   | 'standby' | 'secondaryReserve' | 'paygReserve' | 'tierReserve'
-  | 'off' | 'unavailable' | 'limited' | 'belowReserve' | 'tight' | 'noVision';
+  | 'off' | 'unavailable' | 'cooldown' | 'limited' | 'belowReserve' | 'tight' | 'noVision';
 
 export interface ModelGroupTraceQuota {
   usedPercent: number;
@@ -502,6 +505,10 @@ export interface ModelGroupTraceEntry {
   why: ModelGroupTraceWhy;
   quota: ModelGroupTraceQuota | null;
   limitedUntilMs?: number | null;
+  coolingUntilMs?: number;
+  cooldownRemainingSeconds?: number;
+  cooldownKind?: 'connection' | 'billing' | 'model' | 'device';
+  cooldownScope?: 'device' | 'provider' | 'account' | 'model';
   reservePercent?: number;
 }
 
@@ -518,6 +525,11 @@ export interface ModelGroupResolvedRoute {
 export interface ModelGroupAppliedException {
   type: 'image' | 'imageFallback' | 'hours';
   viaRouteName?: string;
+}
+
+interface ModelGroupFallbackExclusions {
+  blockedFallbackProviderIds?: string[];
+  creditsExcludedSources?: { providerId: string; accountId?: string; soleAccount?: true }[];
 }
 
 export type ModelGroupResolveResult = {
@@ -540,14 +552,15 @@ export type ModelGroupResolveResult = {
       outcome: 'missing' | 'unavailable';
       groupName: string;
       trace: ModelGroupTraceEntry[];
-      creditsExcludedSources?: { providerId: string; accountId?: string; soleAccount?: true }[];
-    });
+    } & ModelGroupFallbackExclusions);
 
 export function isCreditsExcludedFallback(
-  result: ModelGroupResolveResult | null | undefined,
+  result: ModelGroupResolveResult | ({ outcome?: string } & ModelGroupFallbackExclusions) | null | undefined,
   fallback: { providerId: string | null; accountId?: string },
 ): boolean {
-  return result?.outcome === 'unavailable' && result.creditsExcludedSources?.some(source =>
+  if (result?.outcome !== 'unavailable') return false;
+  if (fallback.accountId === undefined && fallback.providerId && result.blockedFallbackProviderIds?.includes(fallback.providerId)) return true;
+  return result.creditsExcludedSources?.some(source =>
     source.providerId === fallback.providerId && (fallback.accountId !== undefined
       ? source.accountId === fallback.accountId || (source.accountId === undefined && source.soleAccount === true)
       : source.soleAccount === true)) === true;

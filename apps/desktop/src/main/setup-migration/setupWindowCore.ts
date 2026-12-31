@@ -17,9 +17,12 @@ import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConse
 import type { SetupActionScope } from './setupMigrationActionsCore.js';
 import { createSetupWindowHandoff, SETUP_HOST_EXECUTION_CHANNEL } from './setupWindowHandoffCore.js';
 
+export type SetupAccountState = { generation: number; boundaryPending: boolean };
+
 type Window = {
   capture(sender: IpcMainInvokeEvent['sender']): SetupActionScope;
   owner(): string | null;
+  accountState(): SetupAccountState;
   service: Pick<SetupMigrationService, 'buildPreview' | 'looksNew' | 'legacyMigrated' | 'reserveHostPlan' | 'refreshChecklist'>;
   canScanHostSkills?: boolean;
   fence?: Pick<ReturnType<typeof createSetupApplyFence>, 'seal' | 'withdraw' | 'settled'>;
@@ -197,9 +200,20 @@ function readTargetSkills(skills: readonly { name: string }[], op: Request, canS
   return result;
 }
 
+export function declinedFirstRunGuide(raw: unknown, account: SetupAccountState) {
+  const generation = (raw as { dataOwnerGeneration?: unknown } | null | undefined)?.dataOwnerGeneration;
+  if (generation === undefined || (!account.boundaryPending && generation === account.generation)) return null;
+  return { show: false, migration: false, legacyMigrated: false };
+}
+
 export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { id: string; signal: AbortSignal },
   channel: string, args: readonly unknown[], call: (intent: unknown) => Promise<unknown>) {
   const native = windowServices ?? expired();
+  const guide = channel === 'setup-migration:first-run-guide';
+  if (guide && args.length <= 1) {
+    const declined = declinedFirstRunGuide(args[0], native.accountState());
+    if (declined) return declined;
+  }
   const owner = native.owner() ?? expired();
   const { sender, senderFrame: frame } = event;
   const caller = native.capture(sender);
@@ -210,7 +224,6 @@ export async function invokeSetupWindow(event: IpcMainInvokeEvent, document: { i
   const scope = { ...caller, assertCurrent() { verify(); caller.assertCurrent(); },
     assertDelivery() { verify(); caller.assertCurrent(); } };
   scope.assertCurrent();
-  const guide = channel === 'setup-migration:first-run-guide';
   const deviceId = args[0];
   if (guide ? args.length > 1 : channel !== 'setup-migration:preview' || args.length > 2 ||
       typeof deviceId !== 'string' || !deviceId.trim() || deviceId.length > 200)

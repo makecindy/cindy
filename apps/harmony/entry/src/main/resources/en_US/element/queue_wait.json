@@ -1,0 +1,12 @@
+{
+  "string": [
+    {
+      "name": "quota_wait_until",
+      "value": "Auto-retry · %1$s"
+    },
+    {
+      "name": "quota_cancel_wait",
+      "value": "Cancel Auto-Retry"
+    }
+  ]
+}

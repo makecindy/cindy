@@ -103,7 +103,6 @@ export async function moveRemoteTaskProjectWhenIdle(
       memberIds: [session.id],
       choice,
       name,
-      t,
       move,
       onFailed: reportFailure,
     });

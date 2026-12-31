@@ -9,7 +9,12 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessi
 import { getDbClient } from '../../localDb/client/current';
 import { sessions } from '../../localDb/schema';
 import { createLogger } from '../../logger';
-import { buildImManualRouteOverrideRecord, parseImDefaultRouteRecord, type ImDefaultRoute } from './channelDefaultRoute';
+import {
+  buildImManualRouteOverrideRecord,
+  parseImDefaultRouteRecord,
+  preserveImWorkspaceOrigin,
+  type ImDefaultRoute,
+} from './channelDefaultRoute';
 
 const log = createLogger('im:default-route');
 
@@ -39,7 +44,8 @@ export async function markImSessionManualRouteOverride(sessionId: string): Promi
   const source = row.source;
   const personal = source && IM_DEFAULT_SETTINGS_CHANNELS.includes(source as ImDefaultSettingsChannel)
     && (source === 'feishu' ? !!row.feishuBotAppId : !!row.imBotContextId);
-  if (!personal && !parseImDefaultRouteRecord(row.imDefaultRoute)) return;
+  const existing = parseImDefaultRouteRecord(row.imDefaultRoute);
+  if (!personal && !existing) return;
   const route: ImDefaultRoute = {
     agentKind: dbToMakerEngineKind(row.agentKind),
     model: row.model,
@@ -52,7 +58,12 @@ export async function markImSessionManualRouteOverride(sessionId: string): Promi
   }
   await dbClient
     .drizzle.update(sessions)
-    .set({ imDefaultRoute: buildImManualRouteOverrideRecord(route) })
+    .set({
+      imDefaultRoute: buildImManualRouteOverrideRecord(
+        route,
+        preserveImWorkspaceOrigin(row.imDefaultRoute),
+      ),
+    })
     .where(eq(sessions.id, sessionId));
   log.info(
     `manual route override recorded session=...${sessionId.slice(-8)} ` +

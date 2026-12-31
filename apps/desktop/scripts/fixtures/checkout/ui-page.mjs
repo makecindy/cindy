@@ -486,9 +486,11 @@ export default {
       } else {
         assert.ok(initialScroll > 0, 'A current branch near the end must scroll into view');
       }
-      await page.getByRole('listbox').evaluate((el) => {
+      const scrolled = await list.evaluate((el) => {
         el.scrollTop = 1000;
+        return el.scrollTop;
       });
+      assert.equal(scrolled, 1000, 'The branch list must actually scroll under the notice');
       assert.deepEqual(await notice.boundingBox(), oldBox);
       await list.evaluate((el, scroll) => {
         el.scrollTop = scroll;

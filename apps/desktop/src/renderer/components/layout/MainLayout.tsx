@@ -149,6 +149,7 @@ import {
 import { routeSidebarCommand } from '@/features/right-sidebar/lib/detachedSidebarRouting';
 import { openTerminalFromShortcut } from '@/features/right-sidebar/lib/openTerminalShortcut';
 import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
+import { settleSidebarCommand } from '@/features/right-sidebar/lib/sidebarTabLimit';
 import { openUrlInSidebarBrowser, updatePluginPreviewBrowserTab } from '@/features/right-sidebar/lib/openInSidebarBrowser';
 import { useSidebarResize } from '@/hooks/useSidebarResize';
 import { useSidebarCardMode } from '@/hooks/useSidebarCardMode';
@@ -217,6 +218,7 @@ import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import { useSessionEntryLocationCommits } from '@/features/bots/useSessionEntryLocationCommits';
 import { islandEntryRouteState, requestIslandEntryAlertDisposal } from '@/features/bots/islandEntryAlert';
 import { requestProviderShareJoin } from '@/features/provider-share/joinIntent';
+import { notifyDeviceSharesChanged } from '@/features/device-link/useDeviceShares';
 import { ProviderShareGlobalHost } from '@/features/provider-share/ProviderShareGlobalHost';
 import { RelayShareGlobalHost } from '@/features/relay-share/RelayShareGlobalHost';
 import { applyScreenshotComposeRequest } from '@/features/region-screenshot/screenshotTaskHandoff';
@@ -949,6 +951,7 @@ function MainLayoutContent() {
         | { type: 'chat-invite-malformed' }
         | { type: 'public-group'; address: string }
         | { type: 'provider-share-join'; link: string }
+        | { type: 'device-share-join'; link: string }
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
         | { type: 'installed-plugin'; ghostId?: string }
@@ -976,6 +979,24 @@ function MainLayoutContent() {
       }
       if (payload.type === 'public-group') {
         requestPublicGroup(payload.address);
+        return;
+      }
+      if (payload.type === 'device-share-join') {
+        const owner = getDataOwnerGeneration();
+        void confirmDialog({
+          title: t('deviceShare.join'),
+          description: t('deviceShare.joinHint'),
+          confirmText: t('deviceShare.accept'),
+          autoFocusConfirm: false,
+        }).then(async accepted => {
+          if (!accepted || !isDataOwnerGenerationCurrent(owner)) return;
+          await window.electronAPI.deviceShare.join(payload.link);
+          if (!isDataOwnerGenerationCurrent(owner)) return;
+          notifyDeviceSharesChanged();
+          navigate('/settings?tab=remote-control');
+        }).catch(() => {
+          if (isDataOwnerGenerationCurrent(owner)) toast.error(t('deviceShare.unavailable'));
+        });
         return;
       }
       if (payload.type === 'provider-share-join') {
@@ -1115,7 +1136,7 @@ function MainLayoutContent() {
         void pullChatInvitations();
         return;
       }
-      if (payload.type !== 'provider-import' && payload.type !== 'shared-task-join' && payload.type !== 'provider-share-join' && payload.type !== 'plugin' && payload.type !== 'local-plugin-share') {
+      if (payload.type !== 'provider-import' && payload.type !== 'shared-task-join' && payload.type !== 'provider-share-join' && payload.type !== 'device-share-join' && payload.type !== 'plugin' && payload.type !== 'local-plugin-share') {
         handleDeepLinkPayload(payload);
         return;
       }
@@ -1439,10 +1460,10 @@ function MainLayoutContent() {
     return window.electronAPI.rightSidebarWindow.onCommand((command) => {
       const pluginPreview = command.type === 'open-web-browser' && command.pluginPreview;
       if (!pluginPreview && command.type !== 'open-plugin-view' && command.sessionId !== rightSidebarSessionIdRef.current) return;
-      void executeSidebarCommand(command, {
+      void settleSidebarCommand(command, executeSidebarCommand(command, {
         sessionId: rightSidebarSessionIdRef.current,
         deviceLinkDeviceId: rightSidebarWorkdirInfoRef.current.deviceLinkDeviceId,
-      }, (sessionId) => rightSidebarSessionIdRef.current === sessionId).catch((err) => {
+      }, (sessionId) => rightSidebarSessionIdRef.current === sessionId)).catch((err) => {
         applicationMenuLog.warn('execute attached sidebar command failed', err);
       });
     });

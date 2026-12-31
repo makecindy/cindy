@@ -792,6 +792,7 @@ describe('utility one-shot candidates', () => {
       expect(getAuxiliaryModelHealthSnapshot()[0].status).toBe('isolated');
       expect(fetchMock).toHaveBeenCalledTimes(2);
       fetchMock.mockResolvedValue(response('Title'));
+      writeChain.mockResolvedValueOnce(true);
       expect(await save()).toEqual({ ok: true, tested: chainState.refs });
       expect(fetchMock).toHaveBeenCalledTimes(4);
       expect(getAuxiliaryModelHealthSnapshot()[0].status).toBe('recovered');
@@ -1425,6 +1426,7 @@ describe('utility one-shot candidates', () => {
 
       it.each([
         ['is offline', { ok: false, status: 'skipped', reason: 'agent_unavailable' }, { status: 'skipped', reason: 'agent_unavailable' }],
+        ['no longer offers that engine', { ok: false, status: 'skipped', reason: 'model_unavailable' }, { status: 'skipped', reason: 'model_unavailable' }],
         ['hits its limit', { ok: false, status: 'failed', reason: 'request_failed', quotaExhausted: true }, { status: 'failed', quotaExhausted: true }],
         ['returns nothing', { ok: true, text: '  ' }, { status: 'failed', reason: 'empty_response' }],
       ] as const)('uses the next model when that computer %s', async (_case, reply, attempt) => {
