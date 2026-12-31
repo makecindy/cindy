@@ -475,7 +475,19 @@ describe('remote /clear retry timeout', () => {
     expect(toastWarning).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps a delayed pre-clear user echo before its restored reply', async () => {
+  it.each([
+    { delivery: 'confirmed', confirmed: true },
+    { delivery: 'unconfirmed', confirmed: false },
+  ])('keeps a delayed pre-clear user echo before its restored reply ($delivery)', async ({ confirmed }) => {
+    if (!confirmed) {
+      leaveView?.();
+      leaveView = undefined;
+      makerChatStore.purgeSession(sessionId);
+      sessionId = `remote-clear-timeout-${++serial}`;
+      await seedRemoteSession(false);
+      setOnline(false);
+      await vi.advanceTimersByTimeAsync(50);
+    }
     const onInputCreated = vi.fn<(clientId: string) => void>();
     await makerChatStore.sendMessage(
       sessionId,
@@ -501,10 +513,11 @@ describe('remote /clear retry timeout', () => {
         }, OWNER);
       }
     };
-    pushMessage(question);
+    if (confirmed) pushMessage(question);
     pushMessage(reply);
-    expect(makerChatStore.getSnapshot(sessionId).messages.slice(-2).map((row) => row.clientId))
-      .toEqual([clientId, reply.clientId]);
+    const beforeClear = makerChatStore.getSnapshot(sessionId).messages;
+    expect(beforeClear.slice(-2).map((row) => row.clientId)).toEqual([clientId, reply.clientId]);
+    expect(beforeClear.at(-2)?.isPendingPersist === true).toBe(!confirmed);
 
     setOnline(false);
     await makerChatStore.clearSession(sessionId);

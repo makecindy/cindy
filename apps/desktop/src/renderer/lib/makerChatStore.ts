@@ -1135,7 +1135,9 @@ type RemoteClearRollbackSnapshot = Pick<
   | 'sdkSessionId'
   | 'agentStatus'
   | 'pendingQueue'
->;
+> & {
+  pendingUserPositions: ReadonlyMap<string, readonly string[] | undefined>;
+};
 
 interface RemoteClearFence {
   sessionId: string;
@@ -1236,9 +1238,15 @@ function isRemoteClearFenceExpired(fence: RemoteClearFence): boolean {
 
 function captureRemoteClearRollbackSnapshot(
   state: SessionChatState,
+  preClearState: SessionChatState | undefined,
 ): RemoteClearRollbackSnapshot {
   return {
     messages: state.messages.filter((message) => !message.isPendingPersist),
+    pendingUserPositions: new Map(
+      preClearState?.messages
+        .filter((message) => message.role === 'user' && message.isPendingPersist)
+        .map((message) => [message.clientId, message.localSendPrecedingClientIds]),
+    ),
     taskUpdates: new Map(state.taskUpdates),
     historyWindowIslands: state.historyWindowIslands,
     hasMoreMessages: state.hasMoreMessages,
@@ -1313,13 +1321,15 @@ function abandonExpiredRemoteClearFence(
     setState(sessionId, (s) => {
       let messages = s.messages;
       if (snapshot.messages.length > 0) {
-        const beforeClear = new Map(snapshot.messages.map((message) => [message.clientId, message]));
+        const beforeClear = new Map(snapshot.pendingUserPositions);
+        for (const message of snapshot.messages) {
+          beforeClear.set(message.clientId, message.localSendPrecedingClientIds);
+        }
         messages = messages.map((message) => {
           const preceding = message.localSendPrecedingClientIds;
           if (!preceding) return message;
-          const previous = beforeClear.get(message.clientId);
-          const restoredPreceding = previous
-            ? previous.localSendPrecedingClientIds
+          const restoredPreceding = beforeClear.has(message.clientId)
+            ? beforeClear.get(message.clientId)
             : [...new Set([...beforeClear.keys(), ...preceding])];
           return restoredPreceding === preceding
             ? message
@@ -19517,7 +19527,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
       if (remoteDeviceId) {
         const activeFence = remoteClearFences.get(sessionId);
         if (activeFence && activeFence.clearedAt === clearedAt && !activeFence.rollbackSnapshot) {
-          activeFence.rollbackSnapshot = captureRemoteClearRollbackSnapshot(s);
+          activeFence.rollbackSnapshot = captureRemoteClearRollbackSnapshot(s, preClearState);
         }
       }
       return {
