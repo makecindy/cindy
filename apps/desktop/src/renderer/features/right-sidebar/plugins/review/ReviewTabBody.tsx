@@ -59,11 +59,13 @@ import type {
   ReviewBranchDiffWarning,
   ReviewCappedDiffData,
   ReviewCommit,
+  ReviewData,
   ReviewDiffSummaryEntry,
   ReviewFileTarget,
   ReviewImagePreviewData,
   ReviewMarkdownPreviewData,
   ReviewPushResult,
+  ReviewScope,
   ReviewSource,
   ReviewStageAction,
   ReviewStageOperationSummary,
@@ -253,6 +255,12 @@ export function getReviewCommitDropdownCompletionEffect(result: ReviewCommitRunR
     clearMessage: result.committed,
     closeDropdown: result.completed,
   };
+}
+
+export function pushTargetToConfirm({ branch, aheadBehind }: ReviewScope): string | null {
+  const { upstream } = aheadBehind;
+  if (!branch || !upstream?.includes('/')) return null;
+  return upstream.slice(upstream.indexOf('/') + 1) === branch ? null : upstream;
 }
 
 export function refreshBranchDiffAfterCommit(
@@ -1154,8 +1162,24 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     [updateReviewDataFromWrite],
   );
 
-  const runPushFlow = useCallback(async () => {
+  const runPushFlow = useCallback(async (latest?: ReviewData) => {
     if (!sessionId) return;
+    let { scope } = latest ?? (await window.electronAPI.gitReview.get({ sessionId }));
+    let upstream = pushTargetToConfirm(scope);
+    while (upstream) {
+      const { branch } = scope;
+      const accepted = await confirm({
+        title: t('rightSidebar.review.push.targetTitle', { upstream }),
+        description: t('rightSidebar.review.push.targetDesc', { branch, upstream }),
+        confirmText: t('rightSidebar.review.push.submit'),
+        cancelText: t('rightSidebar.review.push.forceCancel'),
+      });
+      if (!accepted) return;
+      ({ scope } = await window.electronAPI.gitReview.get({ sessionId }));
+      const current = pushTargetToConfirm(scope);
+      if (scope.branch === branch && current === upstream) break;
+      upstream = current;
+    }
     const result = applyPushResult(await window.electronAPI.gitReview.push({ sessionId }));
     if (result.kind !== 'needs-force') {
       toast.success(t('rightSidebar.review.push.successToast'));
@@ -1286,7 +1310,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     }
 
     await promptConflictOptions(result);
-  }, [applyPushResult, confirmThree, sessionId, t]);
+  }, [applyPushResult, confirm, confirmThree, sessionId, t]);
 
   const decoratePushError = useCallback(
     (message: string, err: unknown) => {
@@ -1319,7 +1343,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           if (source === 'commit') setDescriptor({ kind: 'commit', commitOid: result.commitOid });
           commitsState.refresh();
           if (source === 'branch') sourceState.refresh();
-          if (pushAfterCommit) await runPushFlow();
+          if (pushAfterCommit) await runPushFlow(result.data);
         },
         (messageText, err) => {
           if (!committed) return messageText;
@@ -1342,7 +1366,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
 
   const pushCurrentBranch = useCallback(() => {
     if (!sessionId) return;
-    void runWrite('push', runPushFlow, decoratePushError);
+    void runWrite('push', () => runPushFlow(), decoratePushError);
   }, [decoratePushError, runPushFlow, runWrite, sessionId]);
 
   useEffect(() => {
