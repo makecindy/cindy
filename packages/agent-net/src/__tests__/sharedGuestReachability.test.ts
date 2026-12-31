@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { createDelegation, createPrivateNetwork, generateIdentity, verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
-import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DeviceLinkClient, PEER_NOT_REACHED_UNSENT_MESSAGE, PROTOCOL_VERSION, providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DeviceLinkClient, makeTransportAck, PEER_NOT_REACHED_UNSENT_MESSAGE, PROTOCOL_VERSION, providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { AgentNetSocket } from '../portableSocket.js';
 import type { PeerChannel } from '../types.js';
 
@@ -87,6 +87,13 @@ async function openGuest(kind: GrantKind) {
       for (let i = 0; i < count; i++) {
         socket!.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'invoke', id: `other-${i}`, dst: host.deviceId,
           sharedTask: { sharedTaskId: 'resource', target: { role: 'host' } }, payload: { channel: 'maker:list-sessions', args: [] } }));
+        if (i % 1_000 === 999) await vi.advanceTimersByTimeAsync(1);
+      }
+    },
+    async acknowledge(count: number) {
+      for (let i = 0; i < count; i++) {
+        socket!.send(JSON.stringify({ ...makeTransportAck(host.deviceId, 'host-stream', i), id: `ack-${i}`,
+          sharedTask: { sharedTaskId: 'resource', target: { role: 'host' } } }));
         if (i % 1_000 === 999) await vi.advanceTimersByTimeAsync(1);
       }
     },
@@ -325,5 +332,21 @@ it.each(['written', 'never written'] as const)('leaves a %s message open once te
     const error = await settled();
     expect(error).toMatchObject({ code: 'NOT_CONNECTED' });
     expect(error?.message).not.toBe(PEER_NOT_REACHED_UNSENT_MESSAGE);
+  } finally { h.dispose(); }
+});
+
+it('still reports a message that was never written as undelivered after ten thousand receipts were written', async () => {
+  const h = await openGuest('shared-task');
+  try {
+    const live = await h.connect();
+    const before = h.written.filter(kind => kind === 'push').length;
+    await h.acknowledge(10_001);
+    expect(h.written.filter(kind => kind === 'push').length - before).toBe(10_001);
+    h.failDialsAfter(3_000);
+    live.drop();
+    const settled = h.send();
+    h.listHost(false);
+    expect(await settled()).toMatchObject({ code: 'DEVICE_OFFLINE' });
+    expect(h.written).not.toContain('invoke');
   } finally { h.dispose(); }
 });

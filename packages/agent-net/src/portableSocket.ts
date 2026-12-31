@@ -1656,7 +1656,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }
       channelGuard = createChannelSendGuard(wireGuard, replacementBytes);
     }
-    if (frame.id) this.noteWritten(frame.id);
+    if (frame.kind === 'invoke' && frame.id) this.noteWritten(frame.id);
     try {
       if (channelGuard || resend || handoffOnClose) peer.channel.send(concatBytes([prefix, body]), channelGuard, resend, handoffOnClose);
       else peer.channel.send(concatBytes([prefix, body]));
