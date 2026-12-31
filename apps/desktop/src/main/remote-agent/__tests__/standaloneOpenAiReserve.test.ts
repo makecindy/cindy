@@ -32,6 +32,9 @@ vi.mock(import('../../appSessionState.js'), async original => ({
   isAppSessionBoundaryPending: () => false,
   ownerScopedUserDataPath: (...parts: string[]) => path.join(env.root, 'owners', env.owner, ...parts),
 }));
+vi.mock(import('../../ownerContext.js'), async original => ({
+  ...await original(), ownerScopedPath: (...parts: string[]) => path.join(env.root, 'owners', env.owner, ...parts),
+}));
 vi.mock(import('../../maker-host/active-catalog.js'), async original => ({
   ...await original(), getActiveCatalog: () => env.catalog,
 }));
@@ -49,6 +52,10 @@ vi.mock(import('../../subscription-accounts/placement.js'), async original => {
   const actual = await original();
   return { ...actual, resolveSubscriptionPoolProvider: vi.fn(actual.resolveSubscriptionPoolProvider) };
 });
+vi.mock(import('../../plugin-engine-accounts/runtime.js'), async original => {
+  const actual = await original();
+  return { ...actual, readBoundPluginEngineReserveHold: vi.fn(actual.readBoundPluginEngineReserveHold) };
+});
 vi.mock('../../device-link/index.js', () => ({ getSelfDeviceId: () => 'self', remoteBackgroundInvoke: vi.fn() }));
 vi.mock('../../device-link/dispatch.desktop.js', () => ({}));
 vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: vi.fn() }));
@@ -60,7 +67,9 @@ import { legacyCodexAccountHome } from '../../maker-host/codex-account-path.js';
 import { parseCodexAccountIdentity } from '../../maker-host/codex-auth-identity.js';
 import { readModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../../model-groups/store.js';
 import { resolveSubscriptionPoolProvider } from '../../subscription-accounts/placement.js';
+import { readBoundPluginEngineReserveHold } from '../../plugin-engine-accounts/runtime.js';
 import { withSubscriptionAccounts } from '../../subscription-accounts/agent.js';
+import { pluginEngineProviderId } from '../../../shared/pluginEngines.js';
 import { RemoteAgentPoller, RemoteAgentRunClient } from '../controller/runClient.js';
 import { hostedStartOptions } from '../host/hostedStartOptions';
 import * as runHost from '../host/runHost';
@@ -68,6 +77,7 @@ import { installRemoteAgentHost } from '../host/service';
 
 const MODEL = 'gpt-5.5';
 const EXTRA = 'openai-extra';
+const PLUGIN = pluginEngineProviderId('acme:engine');
 const RESERVE = 20;
 const RESERVED = 'the shared provider has reached its owner quota reserve';
 const MINUTE = 60_000;
@@ -119,8 +129,19 @@ function desktopReserveCheck() {
   } finally { capture.mockRestore(); }
 }
 
-async function chat({ kind = 'codex', guest = true, reserve = RESERVE, providerId = EXTRA }: {
-  kind?: 'codex' | 'claude-code' | 'pi'; guest?: boolean; reserve?: number; providerId?: string;
+async function connectStartupTools(tunnel: { url: string; token: string }) {
+  for (const [id, method] of [[1, 'initialize'], [2, 'tools/list']] as const) {
+    const response = await fetch(`${tunnel.url}/mcp/cindy_exec`, {
+      method: 'POST', headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
+    });
+    await response.arrayBuffer();
+  }
+}
+
+async function chat({ kind = 'codex', guest = true, reserve = RESERVE, providerId = EXTRA, check = desktopReserveCheck() }: {
+  kind?: 'codex' | 'claude-code' | 'pi' | 'acp'; guest?: boolean; reserve?: number; providerId?: string;
+  check?: runHost.RemoteAgentHostDeps['checkHostedReserve'];
 } = {}) {
   const reached: string[] = [];
   let finish!: () => void;
@@ -136,7 +157,8 @@ async function chat({ kind = 'codex', guest = true, reserve = RESERVE, providerI
   } as unknown as AgentSessionHandle;
   const agent = withSubscriptionAccounts({ kind, startSession: async () => handle } as unknown as BaseAgent);
   const host = runHost.createRemoteAgentHost({
-    checkHostedReserve: desktopReserveCheck(), isAgentAvailable: () => true,
+    checkHostedReserve: check, isAgentAvailable: () => true, log: { info() {}, warn: env.warn } as never,
+    pluginEngines: { isOffered: () => true, start: async input => { await connectStartupTools(input.tunnel); return handle; } },
     startHosted: input => agent.startSession(hostedStartOptions(input)),
     runsRoot: path.join(env.root, 'runs'), captureOwner: () => env.owner, isOwnerCurrent: () => true,
     isControllerAuthorized: () => true, controllerTrust: () => guest ? 'guest' : 'owner',
@@ -148,7 +170,9 @@ async function chat({ kind = 'codex', guest = true, reserve = RESERVE, providerI
   const poller = new RemoteAgentPoller(async args =>
     JSON.parse(JSON.stringify(await host.handle(peer, JSON.parse(JSON.stringify(args[0]))) ?? null)));
   const client = new RemoteAgentRunClient(randomUUID(), poller, {
-    onEvent() {}, onState() {}, onRequest: async () => ({ type: 'callback', value: undefined }), onWs() {}, onClosed() {},
+    onEvent() {}, onState() {}, onRequest: async request => request.type === 'http'
+      ? { type: 'http', status: 200, headers: [['content-type', 'application/json']], body: Buffer.from('{}').toString('base64') }
+      : { type: 'callback', value: undefined }, onWs() {}, onClosed() {},
   }, randomUUID);
   clients.push(client);
   await client.open(kind, { sessionId: 'task', virtualWorkspace: true,
@@ -449,6 +473,118 @@ describe('remote chats on an OpenAI connection outside the account pool', () => 
       expect(env.warn.mock.calls).toEqual([
         ['hosted reserve check could not read the quota', { stage: 'account-pool-lookup', code: 'FAILED', suppressed: 0 }],
       ]);
+    });
+  });
+
+  describe('when the check itself fails', () => {
+    const ownerFile = (name: string) => path.join(env.root, 'owners', env.owner, name);
+    const routingFile = () => ownerFile('model-groups.json');
+    const sharingFile = () => ownerFile('remote-model-access.json');
+    const saveShareReserve = (value: unknown) => fs.writeFileSync(sharingFile(),
+      JSON.stringify({ providers: { [EXTRA]: { members: {}, shareReservePercent: value } } }));
+    const saveRoutingReserve = (autoReservePercent: unknown) => fs.writeFileSync(routingFile(), JSON.stringify({ autoReservePercent }));
+    const spoil = {
+      'smart routing settings are cut short': () => cutShort(routingFile()),
+      'smart routing settings cannot be opened': () => { fs.rmSync(routingFile()); fs.mkdirSync(routingFile()); },
+      'sharing settings are cut short': () => { saveShareReserve(RESERVE); cutShort(sharingFile()); },
+      'saved share reserve is not a valid number': () => saveShareReserve(150),
+      'smart routing reserve is out of range': () => saveRoutingReserve({ 'auto:openai': 150 }),
+      'smart routing reserve is not a number': () => saveRoutingReserve({ 'auto:openai': String(RESERVE) }),
+      'smart routing reserves are not a table': () => saveRoutingReserve(RESERVE),
+    };
+    const spoiled = Object.keys(spoil) as (keyof typeof spoil)[];
+
+    beforeEach(() => { env.readUsage.mockImplementation(async () => quota(10)); });
+
+    it.each(['send', 'steer', 'compactSession'] as const)('holds a %s if the check throws', async method => {
+      const check = vi.fn<runHost.RemoteAgentHostDeps['checkHostedReserve']>(async () => { throw new Error('private detail'); });
+      const task = await chat({ guest: false, check });
+
+      await expect(task.call(method)).rejects.toThrow(/quotaUnreadable/);
+      await expect(task.call(method)).rejects.toThrow(/quotaUnreadable/);
+      expect(task.reached).toEqual([]);
+      expect(env.warn.mock.calls.filter(([message]) => /reserve/.test(message))).toHaveLength(1);
+      expect(JSON.stringify(env.warn.mock.calls)).not.toContain('private detail');
+
+      check.mockResolvedValue('ok');
+      await task.call(method);
+      expect(task.reached).toEqual([method]);
+    });
+
+    it.each(['send', 'steer'] as const)('holds a %s to a plugin engine whose account cannot be read', async method => {
+      vi.mocked(readBoundPluginEngineReserveHold).mockRejectedValue(new Error('Plugin engine accounts are not ready'));
+      const task = await chat({ kind: 'acp', guest: false, providerId: PLUGIN });
+
+      await expect(task.call(method)).rejects.toThrow(/quotaUnreadable/);
+
+      expect(task.reached).toEqual([]);
+      expect(env.warn).toHaveBeenCalledWith('hosted reserve check could not read the quota',
+        { stage: 'plugin-account', code: 'FAILED', suppressed: 0 });
+    });
+
+    it('keeps sending to a plugin engine that reports no quota', async () => {
+      vi.mocked(readBoundPluginEngineReserveHold).mockResolvedValue(undefined);
+      const task = await chat({ kind: 'acp', guest: false, providerId: PLUGIN });
+
+      await task.call('send');
+
+      expect(task.reached).toEqual(['send']);
+    });
+
+    it.each(spoiled.flatMap(state => (['send', 'steer'] as const).map(method => [state, method] as const)))(
+      'holds the message if the %s (%s)', async (state, method) => {
+        const task = await chat({ guest: false, reserve: 0 });
+        spoil[state]();
+
+        await expect(task.call(method)).rejects.toThrow(/quotaUnreadable/);
+
+        expect(task.reached).toEqual([]);
+        expect(env.warn).toHaveBeenCalledWith('hosted reserve check could not read the quota',
+          { stage: 'reserve-setting', code: 'UNREADABLE', suppressed: 0 });
+      });
+
+    it('holds the message until the model list needed to find the reserve has loaded', async () => {
+      env.owner = `owner-${sequence += 1}`;
+      fs.mkdirSync(path.join(env.root, 'owners', env.owner), { recursive: true });
+      writeModelGroupsConfig({ ...readModelGroupsConfig(), autoReservePercent: { 'auto:openai': RESERVE } });
+      signIn('first');
+      const task = await chat({ guest: false, reserve: 0 });
+
+      await expect(task.call('send')).rejects.toThrow(/quotaUnreadable/);
+      expect(task.reached).toEqual([]);
+      setModelGroupSourceCatalog({ views: buildRegistry(env.catalog, {} as never), agents: ['codex'], available: () => true });
+      await task.call('send');
+
+      expect(task.reached).toEqual(['send']);
+    });
+
+    it('uses a saved share reserve without needing the smart routing settings', async () => {
+      saveShareReserve(5);
+      const task = await chat({ guest: false, reserve: 0 });
+      cutShort(routingFile());
+
+      await task.call('send');
+
+      expect(task.reached).toEqual(['send']);
+    });
+
+    it('ignores a damaged smart routing reserve that belongs to another source', async () => {
+      const task = await chat({ guest: false, reserve: 0 });
+      saveRoutingReserve({ 'auto:claude': 150 });
+
+      await task.call('send');
+
+      expect(task.reached).toEqual(['send']);
+    });
+
+    it.each(spoiled)('leaves a connection without a quota to the engine if the %s', async state => {
+      env.readUsage.mockImplementation(async () => ({ codexUsage: null }));
+      const task = await chat({ guest: false, reserve: 0 });
+      spoil[state]();
+
+      await task.call('send');
+
+      expect(task.reached).toEqual(['send']);
     });
   });
 

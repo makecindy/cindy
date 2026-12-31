@@ -271,3 +271,49 @@ test('enforces saved share reserve and controller reserve through checkHostedRes
     { kind: 'plugin', reserve: 5 },
   ]);
 });
+
+const RESERVE_TARGETS = [
+  { kind: 'claude-code', providerId: 'anthropic', reader: 'readBoundSubscriptionBelowReserve' },
+  { kind: 'acp', providerId: 'acp-plugin:antigravity:agy', reader: 'readBoundPluginEngineBelowReserve' },
+] as const;
+
+function reserveCheck(target: typeof RESERVE_TARGETS[number], overrides: Partial<HostBuiltinRemoteHostingPorts>) {
+  return harness(overrides).hosting.checkHostedReserve({
+    controller: OWNER, trust: 'owner', kind: target.kind, providerId: target.providerId, hostSessionId: 'h1', model: 'model-a',
+  });
+}
+
+for (const target of RESERVE_TARGETS) {
+  test(`does not clear a ${target.kind} message to send when its account cannot be read`, async () => {
+    await assert.rejects(reserveCheck(target, {
+      readInheritedReserve: () => 10,
+      [target.reader]: async () => { throw new Error('[ACCOUNT_UNREADABLE] store closed'); },
+    }), /ACCOUNT_UNREADABLE/);
+  });
+
+  for (const [name, failure] of [
+    ['smart routing settings', { readInheritedReserve: () => { throw new Error('[SETTING_UNREADABLE] settings'); } }],
+    ['sharing settings', { modelAccess: () => modelAccess({ read: () => { throw new Error('[SETTING_UNREADABLE] settings'); } }) }],
+    ['saved share reserve', { modelAccess: () => modelAccess({ read: () => ({ ...OPEN_RULE, shareReservePercentUnreadable: true }) }) }],
+  ] satisfies Array<[string, Partial<HostBuiltinRemoteHostingPorts>]>) {
+    test(`does not clear a ${target.kind} message to send when the ${name} cannot be read`, async () => {
+      const readingWith = (percentLeft: number | undefined) => ({ ...failure,
+        [target.reader]: async (_p: string, _s: string, _m: string, reserve: number) =>
+          percentLeft === undefined ? undefined : percentLeft <= reserve });
+
+      await assert.rejects(reserveCheck(target, readingWith(90)), /SETTING_UNREADABLE/);
+      assert.equal(await reserveCheck(target, readingWith(undefined)), 'ok');
+    });
+  }
+}
+
+test('uses a saved share reserve without reading the smart routing settings', async () => {
+  const check = (shareReservePercent: number) => reserveCheck(RESERVE_TARGETS[0], {
+    modelAccess: () => modelAccess({ read: () => ({ ...OPEN_RULE, shareReservePercent }) }),
+    readInheritedReserve: () => { throw new Error('unreadable'); },
+    readBoundSubscriptionBelowReserve: async (_p, _s, _m, reserve) => reserve >= 15,
+  });
+  assert.equal(await check(0), 'ok');
+  assert.equal(await check(10), 'ok');
+  assert.equal(await check(15), 'below-reserve');
+});

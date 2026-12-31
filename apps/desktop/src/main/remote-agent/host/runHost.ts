@@ -630,6 +630,7 @@ interface Run {
   providerId?: string;
   authorizedModel?: string;
   controllerReservePercent?: number;
+  reserveCheckFailing?: boolean;
   guestRoute?: GuestProviderRouteBinding;
   ownerRoute?: OwnerProviderRouteBinding;
   contextWindowBudget?: { requested: number | null; applied: number | null };
@@ -4656,6 +4657,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           const hostSessionId: string | undefined = run.hostSessionId;
           if (!providerId || !hostSessionId) return;
           const reserveModel = currentReserveModel();
+          let checkFailure: { code: string } | undefined;
           const reserveStatus = await deps.checkHostedReserve({
             controller: run.controller,
             trust: run.trust,
@@ -4665,8 +4667,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             model: reserveModel,
             nativeSessionId: run.resumeSessionId ?? handle.id,
             controllerReservePercent: run.controllerReservePercent,
-          }).catch(() => 'ok' as const);
+          }).catch((error: unknown) => {
+            checkFailure = { code: remoteAgentErrorInfo(error).code };
+            return 'quota-unreadable' as const;
+          });
           assertCallStillActive();
+          if (checkFailure && !run.reserveCheckFailing) {
+            deps.log?.warn('remote agent reserve check failed; holding the message', { runId: run.id, code: checkFailure.code });
+          }
+          run.reserveCheckFailing = checkFailure !== undefined;
           if (run.providerId !== providerId || run.hostSessionId !== hostSessionId || currentReserveModel() !== reserveModel) {
             continue;
           }

@@ -97,6 +97,14 @@ export function readStoredModelGroupsConfig(): ModelGroupsConfig {
   });
 }
 
+export function requireStoredAutoReserves(): Readonly<Record<string, unknown>> {
+  store.invalidateIfChanged();
+  if (!store.readCachedOverrides()) store.readStrict();
+  const reserves = store.readCachedOverrides()?.autoReservePercent ?? {};
+  if (typeof reserves !== 'object' || Array.isArray(reserves)) throw new Error('[RESERVE_SETTING_UNREADABLE] Saved smart routing reserves are unreadable');
+  return reserves as Readonly<Record<string, unknown>>;
+}
+
 export function readModelGroupsConfig(): ModelGroupsConfig {
   const stored = readStoredModelGroupsConfig();
   const current = catalog?.scope === ownerScope() ? catalog.value : null;
