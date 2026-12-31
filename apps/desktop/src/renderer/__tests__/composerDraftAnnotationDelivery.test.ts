@@ -50,12 +50,16 @@ const image = (id: string, annotationStrokes?: ImageAnnotationStroke[]): Attache
   ...(annotationStrokes ? { annotationStrokes } : {}),
 });
 
-describe('delivery of image annotations to another computer', () => {
+describe.each([
+  ['only replies', false],
+  ['broadcasts before replying', true],
+])('delivery of image annotations to another computer that %s', (_peer, broadcasts) => {
   let ownerSeq = 0;
   let remotePush: ((push: { deviceId: string; channel: string; payload: unknown }) => void) | null = null;
   let storesAnnotations = false;
   let failAdds: string | null = null;
   let heldFailure: Promise<void> | null = null;
+  let losesBroadcasts = false;
   let revision = 0;
   let stored: ComposerDraftAttachment[] = [];
   let adds: AddMutation[] = [];
@@ -102,12 +106,29 @@ describe('delivery of image annotations to another computer', () => {
 
   async function pushFromPeer(): Promise<void> {
     revision += 1;
+    broadcast();
+    await settle();
+  }
+
+  function broadcast(): void {
     remotePush!({
       deviceId: PEER,
       channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
       payload: { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, op: 'setText', revision, updatedAt: 1000 + revision, draft: record() },
     });
-    await settle();
+  }
+
+  async function drawOnPeer(annotationStrokes: ImageAnnotationStroke[]): Promise<void> {
+    storesAnnotations = true;
+    stored[0]!.annotationStrokes = annotationStrokes;
+    await pushFromPeer();
+  }
+
+  async function landTimedOutUpload(index: number): Promise<void> {
+    const { annotationStrokes } = adds[index]!.attachment;
+    if (annotationStrokes) stored[0]!.annotationStrokes = annotationStrokes;
+    else delete stored[0]!.annotationStrokes;
+    await pushFromPeer();
   }
 
   beforeEach(async () => {
@@ -116,6 +137,7 @@ describe('delivery of image annotations to another computer', () => {
     storesAnnotations = false;
     failAdds = null;
     heldFailure = null;
+    losesBroadcasts = false;
     revision = 0;
     stored = [];
     adds = [];
@@ -155,6 +177,7 @@ describe('delivery of image annotations to another computer', () => {
           else stored[index] = attachment;
           revision += 1;
           const response = { applied: true, revision, attachment, draft: record() };
+          if (broadcasts && !losesBroadcasts) broadcast();
           if (heldIds.delete(id)) await new Promise<void>((resolve) => { heldReplies.set(id, resolve); });
           return response;
         }),
@@ -206,7 +229,7 @@ describe('delivery of image annotations to another computer', () => {
 
     expect(localStrokes('a')).toBeUndefined();
     expect(storedStrokes('a')).toBeUndefined();
-    expect(uploads('a').at(-1)).toBeUndefined();
+    expect(uploads('a').filter((strokes) => strokes)).toEqual([FIRST]);
   });
 
   it('follows the peer again once an annotation cleared before the reply is known to be absent there', async () => {
@@ -230,7 +253,7 @@ describe('delivery of image annotations to another computer', () => {
     await reply('a');
     await reconnect();
 
-    expect(uploads('a')).toEqual([FIRST, SECOND, SECOND]);
+    expect(uploads('a')).toEqual([FIRST, SECOND]);
     expect(localStrokes('a')).toEqual(SECOND);
     expect(storedStrokes('a')).toEqual(SECOND);
   });
@@ -444,6 +467,263 @@ describe('delivery of image annotations to another computer', () => {
     await reconnect();
     expect(localStrokes('a')).toEqual(SECOND);
     expect(storedStrokes('a')).toEqual(SECOND);
+  });
+
+  it('follows new peer annotations after a dropped annotation was edited, timed out and cleared', async () => {
+    await save(image('a', FIRST));
+    failAdds = TIMED_OUT;
+    await annotate('a', SECOND);
+    await annotate('a', undefined);
+    failAdds = null;
+    expect(uploads('a')).toEqual([FIRST, SECOND]);
+
+    await reportVersion(NEW_VERSION);
+    await drawOnPeer(THIRD);
+    expect(localStrokes('a')).toEqual(THIRD);
+    await reconnect();
+    expect(localStrokes('a')).toEqual(THIRD);
+    expect(storedStrokes('a')).toEqual(THIRD);
+    expect(uploads('a')).toEqual([FIRST, SECOND]);
+  });
+
+  it('delivers a cleared annotation after an older reply without annotations arrived while offline', async () => {
+    storesAnnotations = true;
+    losesBroadcasts = true;
+    heldIds.add('a');
+    await save(image('a'));
+    await annotate('a', FIRST);
+    expect(uploads('a')).toEqual([undefined, FIRST]);
+    failAdds = OFFLINE;
+    await reply('a');
+    failAdds = null;
+
+    await annotate('a', undefined);
+    await pushFromPeer();
+    expect(localStrokes('a')).toBeUndefined();
+    await reconnect();
+    expect(localStrokes('a')).toBeUndefined();
+    expect(storedStrokes('a')).toBeUndefined();
+    expect(uploads('a')).toEqual([undefined, FIRST, undefined]);
+  });
+
+  it('follows new peer annotations after an edit that timed out without landing was reverted', async () => {
+    storesAnnotations = true;
+    await save(image('a', FIRST));
+    failAdds = TIMED_OUT;
+    await annotate('a', SECOND);
+    await annotate('a', FIRST);
+    failAdds = null;
+    expect(uploads('a')).toEqual([FIRST, SECOND]);
+
+    await drawOnPeer(THIRD);
+    expect(localStrokes('a')).toEqual(THIRD);
+    await reconnect();
+    expect(localStrokes('a')).toEqual(THIRD);
+    expect(storedStrokes('a')).toEqual(THIRD);
+    expect(uploads('a')).toEqual([FIRST, SECOND]);
+  });
+
+  it('keeps an annotation restored between overlapping uploads when the newer one times out and lands afterwards', async () => {
+    storesAnnotations = true;
+    losesBroadcasts = true;
+    heldIds.add('a');
+    await save(image('a', FIRST));
+    failAdds = TIMED_OUT;
+    let timeOut!: () => void;
+    heldFailure = new Promise<void>((resolve) => { timeOut = resolve; });
+    await annotate('a', SECOND);
+    await annotate('a', FIRST);
+    expect(uploads('a')).toEqual([FIRST, SECOND]);
+    await reply('a');
+    timeOut();
+    await settle();
+    failAdds = null;
+
+    await landTimedOutUpload(1);
+    expect(localStrokes('a')).toEqual(FIRST);
+    await reconnect();
+    expect(localStrokes('a')).toEqual(FIRST);
+    expect(storedStrokes('a')).toEqual(FIRST);
+    expect(uploads('a')).toEqual([FIRST, SECOND, FIRST]);
+  });
+
+  it('keeps a reverted annotation when a timed out upload lands after a push that matched the local one', async () => {
+    storesAnnotations = true;
+    await save(image('a', FIRST));
+    failAdds = TIMED_OUT;
+    await annotate('a', SECOND);
+    await annotate('a', FIRST);
+    failAdds = null;
+    await pushFromPeer();
+    expect(localStrokes('a')).toEqual(FIRST);
+
+    await landTimedOutUpload(1);
+    expect(localStrokes('a')).toEqual(FIRST);
+    await reconnect();
+    expect(localStrokes('a')).toEqual(FIRST);
+    expect(storedStrokes('a')).toEqual(FIRST);
+    expect(uploads('a')).toEqual([FIRST, SECOND, FIRST]);
+  });
+
+  it.each(['is confirmed', 'times out before landing', 'times out after the peer moved on'])('follows a peer undo after the same annotation landed twice and the retry %s', async (retry) => {
+    storesAnnotations = true;
+    await save(image('a'));
+    failAdds = TIMED_OUT;
+    await annotate('a', FIRST);
+    if (retry === 'is confirmed') {
+      failAdds = null;
+      heldIds.add('a');
+      await save(...getDraft(DRAFT_KEY)!.attachments);
+      await landTimedOutUpload(1);
+      await reply('a');
+    } else {
+      let timeOut!: () => void;
+      heldFailure = new Promise<void>((resolve) => { timeOut = resolve; });
+      await save(...getDraft(DRAFT_KEY)!.attachments);
+      await landTimedOutUpload(1);
+      if (retry === 'times out before landing') {
+        timeOut();
+        await settle();
+        await landTimedOutUpload(2);
+      } else {
+        await landTimedOutUpload(2);
+        await drawOnPeer(SECOND);
+        timeOut();
+        await settle();
+      }
+      failAdds = null;
+    }
+    expect(uploads('a')).toEqual([undefined, FIRST, FIRST]);
+
+    await drawOnPeer(SECOND);
+    expect(localStrokes('a')).toEqual(SECOND);
+    await drawOnPeer(FIRST);
+    await reconnect();
+    expect(localStrokes('a')).toEqual(FIRST);
+    expect(storedStrokes('a')).toEqual(FIRST);
+    expect(uploads('a')).toEqual([undefined, FIRST, FIRST]);
+  });
+
+  it('keeps a reverted annotation when a timed out upload lands after its retry could not be sent', async () => {
+    storesAnnotations = true;
+    await save(image('a', FIRST));
+    failAdds = TIMED_OUT;
+    await annotate('a', SECOND);
+    failAdds = OFFLINE;
+    await save(...getDraft(DRAFT_KEY)!.attachments);
+    await annotate('a', FIRST);
+    failAdds = null;
+    expect(uploads('a')).toEqual([FIRST, SECOND, SECOND]);
+
+    await landTimedOutUpload(1);
+    expect(localStrokes('a')).toEqual(FIRST);
+    expect(storedStrokes('a')).toEqual(FIRST);
+  });
+
+  it('keeps a new peer annotation and restores it once when an older timed out upload lands on top', async () => {
+    storesAnnotations = true;
+    await save(image('a', FIRST));
+    failAdds = TIMED_OUT;
+    await annotate('a', SECOND);
+    await annotate('a', FIRST);
+    failAdds = null;
+    await drawOnPeer(THIRD);
+    expect(localStrokes('a')).toEqual(THIRD);
+
+    await landTimedOutUpload(1);
+    expect(localStrokes('a')).toEqual(THIRD);
+    expect(storedStrokes('a')).toEqual(THIRD);
+    for (let count = 0; count < 3; count += 1) await reconnect();
+    expect(uploads('a')).toEqual([FIRST, SECOND, THIRD]);
+  });
+
+  it('keeps an annotation added after a plain image upload that timed out and lands afterwards', async () => {
+    storesAnnotations = true;
+    failAdds = TIMED_OUT;
+    await save(image('a'));
+    failAdds = null;
+    await annotate('a', FIRST);
+    expect(uploads('a')).toEqual([undefined, FIRST]);
+
+    await landTimedOutUpload(0);
+    expect(localStrokes('a')).toEqual(FIRST);
+    expect(storedStrokes('a')).toEqual(FIRST);
+    expect(uploads('a')).toEqual([undefined, FIRST, FIRST]);
+  });
+
+  it.each([
+    ['edited again', THIRD, THIRD],
+    ['reverted', FIRST, SECOND],
+  ])('resolves a peer annotation that arrives while an upload is pending and the local one was %s', async (_change, next, expected) => {
+    storesAnnotations = true;
+    await save(image('a', FIRST));
+    failAdds = OFFLINE;
+    let fail!: () => void;
+    heldFailure = new Promise<void>((resolve) => { fail = resolve; });
+    await annotate('a', stroke(0.9));
+    await annotate('a', next);
+    expect(uploads('a')).toEqual([FIRST, stroke(0.9)]);
+    await drawOnPeer(SECOND);
+    expect(localStrokes('a')).toEqual(expected);
+
+    failAdds = null;
+    fail();
+    await settle();
+    await reconnect();
+    expect(localStrokes('a')).toEqual(expected);
+    expect(storedStrokes('a')).toEqual(expected);
+  });
+
+  it('keeps an annotation cleared before the first known peer state while its upload is pending', async () => {
+    storesAnnotations = true;
+    stored = [{
+      id: 'a', name: 'a.png', mimeType: 'image/png', size: 1024, ext: '.png', category: 'image',
+      mediaUrl: `cindy-media://blobs/${'c'.repeat(64)}.png`, annotationStrokes: FIRST, addedAt: 1000,
+    }];
+    failAdds = OFFLINE;
+    let fail!: () => void;
+    heldFailure = new Promise<void>((resolve) => { fail = resolve; });
+    await save(image('a'));
+    expect(uploads('a')).toEqual([undefined]);
+    await pushFromPeer();
+    expect(localStrokes('a')).toBeUndefined();
+    fail();
+    await settle();
+  });
+
+  it('does not resend an annotation the peer dropped after a later edit could not be sent and was reverted', async () => {
+    await save(image('a'));
+    heldIds.add('a');
+    await annotate('a', FIRST);
+    await annotate('a', SECOND);
+    failAdds = OFFLINE;
+    await reply('a');
+    expect(uploads('a')).toEqual([undefined, FIRST, SECOND]);
+    failAdds = null;
+    await annotate('a', FIRST);
+    await reconnect();
+    expect(uploads('a')).toEqual([undefined, FIRST, SECOND]);
+    expect(localStrokes('a')).toEqual(FIRST);
+  });
+
+  it('keeps an annotation cleared before the older reply when the newer upload timed out and lands afterwards', async () => {
+    heldIds.add('a');
+    await save(image('a', FIRST));
+    failAdds = TIMED_OUT;
+    await save(image('a', SECOND));
+    expect(uploads('a')).toEqual([FIRST, SECOND]);
+    failAdds = OFFLINE;
+    void markRemoteDraftDeviceReconnected(PEER);
+    await annotate('a', undefined);
+    await reply('a');
+    failAdds = null;
+
+    storesAnnotations = true;
+    await landTimedOutUpload(1);
+    expect(localStrokes('a')).toBeUndefined();
+    await reconnect();
+    expect(localStrokes('a')).toBeUndefined();
+    expect(storedStrokes('a')).toBeUndefined();
   });
 
   it('accepts annotations removed on the peer once it has stored the local ones', async () => {
