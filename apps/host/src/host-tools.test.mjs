@@ -927,9 +927,10 @@ test('Node Host remote history reports stopped Device Link and profile holds wit
   setCurrentDbClient(db, 'history-guards-owner');
   let link = null;
   let held = null;
+  let holdGen = 0;
   let blockedCaller;
   const confirmations = createHostConfirmations({ current: () => true });
-  const service = bindHostProfileServices({ profileHoldReason: () => held, profileHoldGeneration: () => 0 }).tools({
+  const service = bindHostProfileServices({ profileHoldReason: () => held, profileHoldGeneration: () => holdGen }).tools({
     profileDir: profile, ownerId: 'history-guards-owner', owner: getActiveDataOwnerPushStamp, current: () => true,
     deviceId: () => 'host', historyDeviceLink: () => link, isSessionCallerBlocked: id => id === blockedCaller,
     getGhost: () => null, getSession: () => undefined, confirmations, t: key => key,
@@ -1057,6 +1058,47 @@ test('Node Host remote history reports stopped Device Link and profile holds wit
     blockedCaller = 'task';
     releaseSlowRead.resolve();
     await rejected;
+  });
+
+  await t.test('all-device history discards completed groups when the profile becomes held', async () => {
+    blockedCaller = undefined;
+    const run = async (enterHold, expectedCode) => {
+      const fastReplyDelivered = Promise.withResolvers();
+      const slowReadStarted = Promise.withResolvers();
+      const releaseSlowRead = Promise.withResolvers();
+      link = {
+        isStopped: () => false,
+        remoteControlAccessGeneration: () => 0,
+        listAccountDevices: async () => ({ devices: ['fast', 'slow'].map(deviceId => ({
+          deviceId, name: deviceId, platform: 'linux', online: true, controlEnabled: true, remoteControlEnabled: true,
+        })) }),
+        async invokeHistoryRead(device, _channel, _args, guard) {
+          guard.assertCurrent();
+          if (device === 'slow') {
+            slowReadStarted.resolve();
+            await releaseSlowRead.promise;
+            guard.assertCurrent();
+          } else {
+            setImmediate(fastReplyDelivered.resolve);
+          }
+          return { ok: true, result: { ok: true, sessions: [{ id: 'remote-task' }] } };
+        },
+      };
+      const pending = call('list_sessions', { device: 'all' });
+      const rejected = assert.rejects(pending, { code: expectedCode });
+      await Promise.all([fastReplyDelivered.promise, slowReadStarted.promise]);
+      enterHold();
+      releaseSlowRead.resolve();
+      await rejected;
+      held = null;
+      holdGen += 1;
+    };
+    try {
+      await run(() => { held = 'desktop-active'; holdGen += 1; }, 'PRECONDITION_FAILED');
+      await run(() => { held = 'desktop-active'; holdGen += 1; held = null; holdGen += 1; }, 'ACCESS_REVOKED');
+    } finally {
+      held = null;
+    }
   });
 });
 

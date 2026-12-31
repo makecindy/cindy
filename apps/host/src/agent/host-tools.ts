@@ -83,6 +83,7 @@ interface Options {
   owner(): DataOwnerPushStamp;
   current(): boolean;
   profileHold?(): ProfileHold | null;
+  profileHoldGeneration?(): number;
   hasFeishuConnection?(): boolean;
   deviceId?(): string;
   onProjectsChanged?(catalogChanged: boolean): void;
@@ -277,9 +278,14 @@ export function createHostToolService(options: Options) {
     const database = getCurrentDbClientSnapshot();
     const link = options.historyDeviceLink?.();
     const controlGeneration = link?.remoteControlAccessGeneration();
+    const holdGeneration = options.profileHoldGeneration?.() ?? 0;
     const assertCurrent = () => {
       if (!current() || !database || database !== getCurrentDbClientSnapshot() ||
           link !== options.historyDeviceLink?.()) throw new Error('History owner changed');
+      const held = options.profileHold?.();
+      if (held) throw holdError(held);
+      if (holdGeneration !== (options.profileHoldGeneration?.() ?? 0))
+        throw new DeviceLinkError('ACCESS_REVOKED', '宿主配置占用状态已变化，跨设备历史读取已失效。');
       preSend?.();
       if (controlGeneration !== link?.remoteControlAccessGeneration())
         throw new DeviceLinkError('ACCESS_REVOKED', '远程控制状态已变化，跨设备历史读取已失效。');
