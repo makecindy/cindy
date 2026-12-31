@@ -1,11 +1,17 @@
 import { app, BrowserWindow } from 'electron';
 
+import { observeExplicitWindowVisibility } from './windowHiddenBroadcast.js';
 import { restoreDockIconAfterShow } from './app-icon.js';
 import { createLogger } from './logger.js';
 
 const log = createLogger('app-presence');
 
 let hiddenOnClose = false;
+
+function hideDock(): void {
+  app.dock?.hide();
+  if (app.dock?.isVisible()) app.setActivationPolicy('accessory');
+}
 
 export function restoreDockAfterClose(): void {
   if (!hiddenOnClose) return;
@@ -35,11 +41,12 @@ export function installDockCloseBehavior(options: {
     if (visible) {
       restoreDockAfterClose();
     } else if (!hiddenOnClose && app.dock) {
-      app.dock.hide();
+      hideDock();
       hiddenOnClose = true;
     }
   };
   const observe = (win: BrowserWindow) => {
+    observeExplicitWindowVisibility(win, reconcile);
     win.on('show', () => {
       if (!closedMain || options.transient(win) || options.quitting()) return;
       if (win === closedMain) closedMain = null;
@@ -65,7 +72,7 @@ export async function ensureMainAppPresence(
       if (hiddenOnClose || app.dock?.isVisible()) return;
       app.setActivationPolicy('regular');
       await app.dock?.show();
-      if (hiddenOnClose) app.dock?.hide();
+      if (hiddenOnClose) hideDock();
       else restoreDockIconAfterShow();
       return;
     }

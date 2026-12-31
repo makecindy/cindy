@@ -2,10 +2,12 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { broadcastWindowHiddenState } from '../windowHiddenBroadcast.js';
 import { applyDockIcon } from '../app-icon.js';
 import { ensureMainAppPresence, installDockCloseBehavior, restoreDockAfterClose, scheduleMainAppPresenceRestore } from '../appPresence.js';
 
 const state = vi.hoisted(() => ({
+  policy: vi.fn(),
   windows: vi.fn(),
   hide: vi.fn(),
   icon: 'cat',
@@ -20,7 +22,7 @@ vi.mock('electron', () => ({
   app: {
     on: vi.fn(),
     isPackaged: true,
-    setActivationPolicy: vi.fn(),
+    setActivationPolicy: state.policy,
     dock: { hide: state.hide, isVisible: () => state.visible, show: state.show, setIcon: state.setIcon },
   },
   nativeTheme: { get shouldUseDarkColors() { return state.dark; } },
@@ -83,6 +85,7 @@ it('leaves the packaged default Dock tile to macOS', async () => {
 
 function dockFixture() {
   const window = (visible: boolean) => Object.assign(new EventEmitter(), {
+    webContents: { isDestroyed: () => false, send: vi.fn() },
     isVisible: vi.fn(() => visible),
     isMinimized: vi.fn(() => false),
     isDestroyed: vi.fn(() => false),
@@ -154,4 +157,32 @@ it('reasserts hiding when a previous asynchronous Dock show finishes late', asyn
   shown.resolve();
   await pending;
   expect(state.hide).toHaveBeenCalledTimes(2);
+});
+
+it('syncs the Dock on explicit sidebar visibility changes without native events', () => {
+  const f = dockFixture();
+  f.close();
+  expect(state.hide).toHaveBeenCalledOnce();
+  const sidebar = f.secondary as unknown as Electron.BrowserWindow;
+  f.secondary.isVisible.mockReturnValue(true);
+  broadcastWindowHiddenState(sidebar);
+  expect(state.show).toHaveBeenCalledOnce();
+  f.secondary.isVisible.mockReturnValue(false);
+  broadcastWindowHiddenState(sidebar);
+  expect(state.hide).toHaveBeenCalledTimes(2);
+});
+
+it('falls back to accessory mode if macOS ignores a quick Dock hide after showing a sidebar', () => {
+  const f = dockFixture();
+  f.secondary.isVisible.mockReturnValue(true);
+  f.close();
+  state.visible = true;
+  f.secondary.isVisible.mockReturnValue(false);
+  broadcastWindowHiddenState(f.secondary as unknown as Electron.BrowserWindow);
+  expect(state.hide).toHaveBeenCalledOnce();
+  expect(state.policy).toHaveBeenCalledWith('accessory');
+  state.visible = false;
+  f.main.emit('show');
+  expect(state.policy).toHaveBeenLastCalledWith('regular');
+  expect(state.show).toHaveBeenCalledOnce();
 });

@@ -18,7 +18,18 @@ export function resetSystemDisplayInactiveForTests(): void {
   installedWindowCount = 0;
 }
 
+const visibilityObservers = new WeakMap<BrowserWindow, () => void>();
+
+export function observeExplicitWindowVisibility(win: BrowserWindow, listener: () => void): void {
+  visibilityObservers.set(win, listener);
+}
+
 export function broadcastWindowHiddenState(win: BrowserWindow): void {
+  visibilityObservers.get(win)?.();
+  sendWindowHiddenState(win);
+}
+
+function sendWindowHiddenState(win: BrowserWindow): void {
   if (win.isDestroyed() || win.webContents.isDestroyed()) return;
   const hidden = !win.isVisible() || win.isMinimized();
   if (!hidden && (isAwayCoverActive() || isSystemDisplayInactive())) {
@@ -36,7 +47,7 @@ export function installWindowHiddenBroadcast(
   win: BrowserWindow,
   options?: InstallWindowHiddenBroadcastOptions,
 ): void {
-  const emit = (): void => broadcastWindowHiddenState(win);
+  const emit = (): void => sendWindowHiddenState(win);
   const powerOpts = options && 'powerMonitorSource' in options
     ? { source: options.powerMonitorSource }
     : undefined;
