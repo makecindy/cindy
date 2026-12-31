@@ -12,6 +12,7 @@ import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, set
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, isPluginEngineEffort } from '../../shared/pluginEngines.js';
+import { syncPluginEngineLiveModel } from '../plugin-engine-accounts/agent.js';
 import { preparePluginEngineModelSwitch } from '../plugin-engine-accounts/failover.js';
 import { getSessionFastMode, getSessionEffort, setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { customProviderExists, getCustomProvider } from '../maker-host/custom-provider-store.js';
@@ -656,9 +657,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           });
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
+        const skippedDefaultModelSwitch = Boolean(
+          live && runtimeStatus.status === 'active' && !hostRoutedAcpModelChanged && !accountChanged
+          && target.model === PLUGIN_ENGINE_DEFAULT_MODEL && live.capabilities?.switchModel?.supported === false,
+        );
         if (live && runtimeStatus.status === 'active' && !hostRoutedAcpModelChanged && !accountChanged) {
           const previous = { model: live.model, effort: live.getEffort(), fastMode: live.getFastMode() ?? false };
-          if (target.model === PLUGIN_ENGINE_DEFAULT_MODEL && live.capabilities?.switchModel?.supported === false) {
+          if (skippedDefaultModelSwitch) {
             if (effort && live.capabilities.effort?.supported) await live.setEffort(effort);
           } else {
             await live.setModel(target.model, effort ? { effort } : undefined);
@@ -678,6 +683,9 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                   await live.setEffort(previous.effort);
                 }
                 if ((live.getFastMode() ?? false) !== previous.fastMode) await live.setFastMode(previous.fastMode);
+                if (!skippedDefaultModelSwitch && !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId && runtimeStatus.model) {
+                  syncPluginEngineLiveModel(sessionId, runtimeStatus.model, live.sdkSessionId);
+                }
               } catch {
                 log.warn('plugin engine selection rollback failed', { sessionId, stage: 'speed-rollback', code: 'ACP_SELECTION_ROLLBACK_FAILED' });
                 await withRehydrateCloseSuppressed(sessionId, () => makerPort.closeSessionIfCurrent(live, 'runtime-refresh'));
@@ -695,6 +703,9 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           await persistSessionFields(sessionId, { model: target.model, effort: effort ?? '', fastMode: target.fastMode }, {
             allowEmptyEffort: true, modelChoiceCommit: internalOptions.modelChoiceCommit,
           });
+          if (skippedDefaultModelSwitch && !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId) {
+            syncPluginEngineLiveModel(sessionId, target.model, live?.sdkSessionId);
+          }
           if (hostRoutedAcpModelChanged && live) {
             await withRehydrateCloseSuppressed(sessionId, () => makerPort.closeSessionIfCurrent(live, 'runtime-refresh'));
           }

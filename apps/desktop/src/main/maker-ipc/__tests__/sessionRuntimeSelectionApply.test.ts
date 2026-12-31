@@ -79,6 +79,7 @@ import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { createIpcError } from '../../../shared/ipc-errors.js';
+import * as pluginAgent from '../../plugin-engine-accounts/agent.js';
 import * as pluginFailover from '../../plugin-engine-accounts/failover.js';
 
 const limits = vi.hoisted(() => ({ target: 272_000 as number | null }));
@@ -1751,6 +1752,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
     recover?: () => Promise<void>;
     providerId: string;
     initialModel: string;
+    switchModelSupported?: boolean;
     remote?: { offered: readonly FastMode[]; live?: true };
     onLiveSetModel?: (model: string, opts?: { effort?: unknown }) => Promise<void>;
     onLiveSetFastMode?: (fastMode: FastMode) => Promise<void>;
@@ -1783,8 +1785,12 @@ describe('busy ACP session runtime deferral and settlement', () => {
     });
     const live = {
       id,
+      sdkSessionId: row.sdkSessionId ?? undefined,
       agentKind: 'acp' as const,
       model: options.initialModel,
+      ...(options.switchModelSupported === false
+        ? { capabilities: { switchModel: { supported: false }, effort: { supported: false } } }
+        : {}),
       isTurnRunning: () => inTurn,
       setModel,
       setEffort: vi.fn(async () => {}),
@@ -1963,6 +1969,42 @@ describe('busy ACP session runtime deferral and settlement', () => {
       expect(fixture.row.model).toBe('neon');
     } finally {
       handoff.mockRestore();
+    }
+  });
+
+  it('syncs tracked plugin engine admission state after persisting default when switchModel is unsupported', async () => {
+    const fixture = setupBusyAcp({
+      providerId: 'acp-plugin:fixture:engine',
+      initialModel: 'neon',
+      switchModelSupported: false,
+    });
+    const sync = vi.spyOn(pluginAgent, 'syncPluginEngineLiveModel');
+    try {
+      fixture.setBusy(false);
+      fixture.persistSessionFields.mockRejectedValueOnce(new Error('disk full'));
+      await expect(fixture.applySessionRuntimeSelection(
+        fixture.id,
+        'default',
+        'acp-plugin:fixture:engine',
+        { effort: null, fastMode: false },
+        { source: 'user', routeExplicit: true, effortExplicit: true, fastExplicit: true },
+      )).rejects.toThrow('disk full');
+      expect(fixture.setModel).not.toHaveBeenCalled();
+      expect(sync).not.toHaveBeenCalled();
+
+      await fixture.applySessionRuntimeSelection(
+        fixture.id,
+        'default',
+        'acp-plugin:fixture:engine',
+        { effort: null, fastMode: false },
+        { source: 'user', routeExplicit: true, effortExplicit: true, fastExplicit: true },
+      );
+      expect(fixture.setModel).not.toHaveBeenCalled();
+      expect(fixture.row.model).toBe('default');
+      expect(sync).toHaveBeenCalledExactlyOnceWith(fixture.id, 'default', fixture.live.sdkSessionId);
+      expect(fixture.persistSessionFields.mock.invocationCallOrder.at(-1)!).toBeLessThan(sync.mock.invocationCallOrder[0]!);
+    } finally {
+      sync.mockRestore();
     }
   });
 

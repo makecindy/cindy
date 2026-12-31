@@ -108,12 +108,52 @@ function createLocalReserveGuard(
   };
 }
 
+interface TrackedSessionModel {
+  owner: string;
+  handle: AgentSessionHandle;
+  selection: Pick<StartSessionOptions, 'model'>;
+}
+
+const trackedSessionModels = new Map<string, Set<TrackedSessionModel>>();
+
+function trackSessionModel(
+  sessionId: string | undefined,
+  owner: string,
+  handle: AgentSessionHandle,
+  selection: Pick<StartSessionOptions, 'model'>,
+): () => void {
+  if (!sessionId) return () => {};
+  const entry: TrackedSessionModel = { owner, handle, selection };
+  const entries = trackedSessionModels.get(sessionId) ?? new Set<TrackedSessionModel>();
+  entries.add(entry);
+  trackedSessionModels.set(sessionId, entries);
+  return () => {
+    entries.delete(entry);
+    if (!entries.size && trackedSessionModels.get(sessionId) === entries) {
+      trackedSessionModels.delete(sessionId);
+    }
+  };
+}
+
+export function syncPluginEngineLiveModel(sessionId: string, model: string, nativeSessionId?: string): void {
+  if (isAppSessionBoundaryPending()) return;
+  const entries = trackedSessionModels.get(sessionId);
+  if (!entries) return;
+  const owner = activeOwnerScopeKey();
+  for (const entry of entries) {
+    if (entry.owner !== owner) continue;
+    if (nativeSessionId && entry.handle.id && entry.handle.id !== nativeSessionId) continue;
+    entry.selection.model = model;
+  }
+}
+
 function wrapHandle(
   handle: AgentSessionHandle, lease: PluginEngineAccountLease, options: StartSessionOptions, ref: PluginEngineProviderRef,
-  selection: Pick<StartSessionOptions, 'model'>,
+  selection: Pick<StartSessionOptions, 'model'>, owner: string,
 ): AgentSessionHandle {
   let closing = false;
   const guard = createLocalReserveGuard(options, ref, lease.accountId, () => selection.model);
+  const untrack = trackSessionModel(options.sessionId, owner, handle, selection);
   const prepareDispatch = () => {
     if (closing) throw new Error('Subscription account runtime is closing');
     lease.assertDispatchable(selection.model);
@@ -179,6 +219,7 @@ function wrapHandle(
         return method
           ? async (...args: Parameters<AgentSessionHandle['close']>) => {
               closing = true;
+              untrack();
               stopModelUpdates?.();
               lease.running(true);
               const result = await method.apply(target, args);
@@ -209,11 +250,14 @@ function wrapHandle(
   });
 }
 
-function guardLocalReserve(handle: AgentSessionHandle, options: StartSessionOptions, ref: PluginEngineProviderRef): AgentSessionHandle {
-  let model = options.model;
+function guardLocalReserve(
+  handle: AgentSessionHandle, options: StartSessionOptions, ref: PluginEngineProviderRef, owner: string,
+): AgentSessionHandle {
+  const selection: Pick<StartSessionOptions, 'model'> = { model: options.model };
   let closed = false;
-  const guard = createLocalReserveGuard(options, ref, 'default', () => model);
+  const guard = createLocalReserveGuard(options, ref, 'default', () => selection.model);
   if (!guard) return handle;
+  const untrack = trackSessionModel(options.sessionId, owner, handle, selection);
   return new Proxy(handle, {
     get(target, property) {
       if (property === 'abort')
@@ -234,13 +278,14 @@ function guardLocalReserve(handle: AgentSessionHandle, options: StartSessionOpti
       if (property === 'setModel' && target.setModel)
         return async (...args: Parameters<NonNullable<AgentSessionHandle['setModel']>>) => {
           const result = await target.setModel!(...args);
-          model = args[0];
+          selection.model = args[0];
           return result;
         };
       if (property === 'close' || property === 'detach') {
         const finish = target[property];
         return finish && ((...args: Parameters<AgentSessionHandle['close']>) => {
           closed = true;
+          untrack();
           guard.stop();
           return finish.apply(target, args);
         });
@@ -284,7 +329,7 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
                 throw new AgentStartupStoppedError(new Error('Subscription account owner changed'));
               if (hold) throw new AgentStartupStoppedError(poolReserveHoldError([hold]));
             }
-            return guardLocalReserve(await target.startSession(options), options, ref);
+            return guardLocalReserve(await target.startSession(options), options, ref, owner);
           }
           const keys = [
             options.sessionId ? `task:${options.sessionId}` : '',
@@ -321,7 +366,7 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
               handle = await target.startSession({ ...options, [NATIVE_SUBSCRIPTION_ACCOUNT]: accountCapability(current, selection) });
               if (startedWithoutRequestedModel(ref.engineKey, options, handle)) throw new PluginEngineAccountModelUnavailableError();
               await current.bind([...keys, `native:${handle.id}`]);
-              return wrapHandle(handle, current, options, ref, selection);
+              return wrapHandle(handle, current, options, ref, selection, owner);
             } catch (error) {
               let failure: unknown = error;
               const modelMissing = error instanceof PluginEngineAccountModelUnavailableError;

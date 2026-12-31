@@ -133,7 +133,7 @@ const {
 const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
 const { decideProviderGroupFailure } = await import('../../provider-group/failurePolicy.js');
 const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
-const { withPluginEngineAccounts } = await import('../agent.js');
+const { syncPluginEngineLiveModel, withPluginEngineAccounts } = await import('../agent.js');
 const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend, preparePluginEngineModelSwitch } = await import('../failover.js');
 const modelGroupBindings = await import('../../model-groups/sessionBindings.js');
 const { bindModelGroupSession, unbindModelGroupSession } = modelGroupBindings;
@@ -2379,6 +2379,29 @@ describe('plugin engine account pool', () => {
       reportModel('auto');
       assertNative();
       await handle.send({ type: 'user', content: 'default again' });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('updates tracked admission state when default skips native model switching', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.test' }, models: ['hydrogen', 'neon'] });
+    const { handle, assertNative } = await startQuotaHandle('neon', 'no-switch-default', 'neon');
+    try {
+      h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.test' }, models: ['hydrogen'] });
+      await readPluginEnginePoolView(PROVIDER, undefined, true);
+      expect(assertNative).toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      await expect(handle.send({ type: 'user', content: 'withdrawn' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      await expect(handle.compactSession!()).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+
+      syncPluginEngineLiveModel('no-switch-default', 'default', 'other-native-id');
+      expect(assertNative).toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+
+      syncPluginEngineLiveModel('no-switch-default', 'default', handle.id);
+      assertNative();
+      await handle.send({ type: 'user', content: 'default without native switch' });
+      await handle.compactSession!();
     } finally {
       await handle.close();
     }
