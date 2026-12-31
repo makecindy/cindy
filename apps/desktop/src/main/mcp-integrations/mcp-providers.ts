@@ -280,6 +280,7 @@ import { captureSessionAgentRequest } from '../maker-ipc/register';
 import { verifiedReplyInput } from '../im/shared/replyInput';
 import { withRemotePluginTaskCreation } from '../maker-ipc/remotePluginTaskReturn.js';
 import { createRemoteSessionHandoff, type ReplyAccessBlock, type TaskMovedTo } from './sessionHandoffRemote.js';
+import { probeInheritedRemoteAcpCreation } from '../maker-ipc/remoteSessionCreation.js';
 import { createRemoteSessionControl } from './sessionControlRemote.js';
 import { createRemoteHostDiagnostics } from './hostDiagnosticsRemote.js';
 import { runSubscriptionUsageRequest } from './subscriptionUsageRemote.js';
@@ -2328,14 +2329,29 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const qualifiedId = `${device}::${id}`;
           let recordCreation: Awaited<ReturnType<typeof captureBotCreatedTaskResponsibility>> = null;
           const openedByPlugin = captureRemotePluginTaskOpener(dispatcherSessionId);
+          const hasExplicitRemoteRoute = agentKind !== undefined || model !== undefined
+            || providerId !== undefined || modelGroup !== undefined || agentDeviceId !== undefined;
+          let sourceRow: {
+            permissionMode: string;
+            agentKind: string;
+            providerId: string | null;
+            model: string;
+            effort: string | null;
+          } | undefined;
           const create = () => remoteSessionHandoff({ deviceId: device, sessionId: id }, {
             message, sender: () => remoteHandoffSender(dispatcherSessionId, 'create'),
             ...(silent === true ? { silent: true } : {}),
             create: async () => {
               if (isSessionSharedTaskActive(dispatcherSessionId)) throw new Error('Shared tasks cannot create remote tasks');
-              const [source] = await getDbClient().drizzle.select({ permissionMode: sessions.permissionMode })
-                .from(sessions).where(eq(sessions.id, dispatcherSessionId)).limit(1);
+              const [source] = await getDbClient().drizzle.select({
+                permissionMode: sessions.permissionMode,
+                agentKind: sessions.agentKind,
+                providerId: sessions.providerId,
+                model: sessions.model,
+                effort: sessions.effort,
+              }).from(sessions).where(eq(sessions.id, dispatcherSessionId)).limit(1);
               if (!source) throw new Error('Source task is unavailable');
+              sourceRow = source;
               recordCreation = await captureBotCreatedTaskResponsibility(dispatcherSessionId, { remoteDeviceId: device });
               return { title: title?.trim() || undefined, projectDir, workingDir,
                 useWorktree, ...(baseRef !== undefined ? { baseRef } : {}),
@@ -2344,6 +2360,23 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
                 agentKind, ...(agentKind === 'acp' && providerId ? { providerId } : {}), model, effort, fast, agentDeviceId,
                 permissionMode: permissionModeOrAsk(source.permissionMode) };
             },
+            ...(!hasExplicitRemoteRoute ? {
+              resolveInheritedAcpCreation: () => probeInheritedRemoteAcpCreation({
+                source: sourceRow,
+                overrides: { agentKind, model, providerId, modelGroup, agentDeviceId, effort, fast },
+                readRemotePluginEngines: async ({ snapshotOnly }) => {
+                  const service = tryGetOrcaCollabService();
+                  if (!service) return { ok: false };
+                  return service.listAvailableModels({
+                    callerSessionId: dispatcherSessionId,
+                    executionDeviceId: device,
+                    agentDeviceId: null,
+                    agent: 'acp',
+                    ...(snapshotOnly ? { snapshotOnly: true, omitLocations: true } : {}),
+                  });
+                },
+              }),
+            } : {}),
           });
           const result = withReplyAccessPrompt(await withRemotePluginTaskCreation(qualifiedId, openedByPlugin, create), dispatcherSessionId, device);
           if (!result.ok) return { ok: false, errorCode: result.errorCode, message: result.message,
