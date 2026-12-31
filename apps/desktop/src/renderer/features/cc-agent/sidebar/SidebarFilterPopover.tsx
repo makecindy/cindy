@@ -326,6 +326,8 @@ function SelectMenuItem({
   return (
     <Tip text={tip} side="right">
       <DropdownMenuItem
+        role="menuitemradio"
+        aria-checked={selected}
         onSelect={(event) => {
           event.preventDefault();
           onSelect();
