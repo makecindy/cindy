@@ -1669,3 +1669,80 @@ it('detects live WeChat companion turns in Desktop scheduler.isWechatCaller with
     mockState.invitationSession = prevSession;
   }
 });
+
+it('attaches callerPluginProviderId in Desktop taskModelSnapshot only for active ACP sessions', async () => {
+  const listAvailableModels = vi.fn(async () => ({
+    ok: true as const,
+    agentDeviceId: null,
+    pluginEngines: [
+      { providerId: 'acp-plugin:demo:engine', name: 'Demo', available: true, models: [{ id: 'default', label: 'Default' }] },
+    ],
+  }));
+  mockState.collabService = createCollabService({ listAvailableModels });
+  createDesktopMcpProviders({
+    botCapabilities,
+    getMakerMemoryManager: vi.fn(),
+    lspPool: {} as never,
+    pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+    invokeRemote: vi.fn(),
+  });
+  const helper = mockState.capturedProvidersConfig?.xdtHelper as XdtHelperMcpDeps;
+  expect(helper.taskModelSnapshot).toBeTypeOf('function');
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-task-model-snapshot-'));
+  const userData = vi.spyOn(userDataPath, 'getUserDataDir').mockReturnValue(root);
+  commitVolatileAppSession('cloud', 'test-owner');
+  const db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
+  setCurrentDbClient(db, 'test-owner');
+  const prevSession = mockState.invitationSession;
+  const prevInput = mockState.invitationInput;
+  mockState.invitationSession = { instanceId: 'inst-1', stablePermissionModeState: { mode: 'auto', generation: 1 } };
+  mockState.invitationInput = {
+    key: 'owner-input',
+    boundary: 'inst-1:1',
+    accountScoped: true,
+    ownerInput: true,
+    permission: { isCurrent: () => true, planModeEnabled: false, permissionMode: 'auto' },
+  };
+  try {
+    await db.exec(
+      'CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, permission_mode TEXT, plan_mode_enabled INTEGER, ' +
+      'title TEXT, user_send_at INTEGER, working_dir TEXT, worktree_path TEXT, project_dir TEXT, workspace_kind TEXT, ' +
+      'provider_id TEXT, cleared_at INTEGER, hidden_at INTEGER, archived_at INTEGER, remote_host_id TEXT, ' +
+      'agent_device_id TEXT, orca_role TEXT, orca_remote_lead TEXT, agent_kind TEXT, source TEXT, ' +
+      'side_chat_promoted INTEGER, model TEXT, effort TEXT, fast_mode TEXT, sdk_session_id TEXT, ' +
+      'last_turn_ended_at INTEGER, active_turn_started_at INTEGER, context_tokens INTEGER, scheduled_model_baseline TEXT)',
+    );
+    await db.exec('CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER)');
+    await db.exec(
+      "INSERT INTO sessions(id, status, source, working_dir, agent_kind, provider_id, model) " +
+      "VALUES ('acp-task','active','desktop','/repo','acp','acp-plugin:demo:engine','default'), " +
+      "('codex-task','active','desktop','/repo','codex','openai','gpt-5')",
+    );
+    const acpSnapshot = await helper.taskModelSnapshot!(
+      { agentKind: 'pi', workingDir: '/repo', sessionId: 'acp-task', sessionInstanceId: 'inst-1' },
+      'local',
+      'local',
+    );
+    expect(acpSnapshot).toMatchObject({
+      ok: true,
+      callerPluginProviderId: 'acp-plugin:demo:engine',
+    });
+
+    const codexSnapshot = await helper.taskModelSnapshot!(
+      { agentKind: 'codex', workingDir: '/repo', sessionId: 'codex-task', sessionInstanceId: 'inst-1' },
+      'local',
+      'local',
+    );
+    expect(codexSnapshot).toMatchObject({ ok: true });
+    expect('callerPluginProviderId' in codexSnapshot).toBe(false);
+  } finally {
+    mockState.invitationSession = prevSession;
+    mockState.invitationInput = prevInput;
+    clearCurrentDbClient(db);
+    await db.dispose();
+    commitVolatileAppSession('signed-out');
+    userData.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
