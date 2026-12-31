@@ -43,14 +43,14 @@ it.each([[499, true], [500, true], [501, true], [500, false]])(
     const preview = await screen.findByText('/repo/a.md');
     expect(preview.getAttribute('data-fragment')).toBe('a.md#'.repeat(count - 1) + 'intro');
   }
-  await new Promise(resolve => setTimeout(resolve, 100));
+  await act(async () => {});
   expect(calls).toHaveLength(count + 1);
   expect(new Set(calls).size).toBe(count + 1);
   rendered.rerender(view(`[long](${href})`));
-  await new Promise(resolve => setTimeout(resolve, 100));
+  await act(async () => {});
   expect(calls).toHaveLength(count + 1);
   rendered.unmount();
-  await new Promise(resolve => setTimeout(resolve, 100));
+  await act(async () => {});
   expect(calls).toHaveLength(count + 1);
 }, 60000);
 
@@ -107,4 +107,28 @@ it('passes the chapter to the shared document preview', async () => {
   fireEvent.click(screen.getByText('说明'));
   expect((await screen.findByText('/repo/docs/example.md')).getAttribute('data-fragment')).toBe('使用说明');
   expect(calls).toEqual(['docs/example.md#使用说明', 'docs/example.md']);
+});
+
+it.each([
+  ['intro', false], ['使用说明', false], ['intro', true], ['使用说明', true],
+] as Array<[string, boolean]>)('resolves a directory-qualified document before a same-name attachment for %s, streaming=%s', async (fragment, streaming) => {
+  const calls: string[] = [];
+  const resolve = (href: string) => {
+    calls.push(href);
+    return href === 'docs/guide.md'
+      ? { status: 'unique', candidates: ['/repo/docs/guide.md'], kind: 'file' }
+      : { status: 'none', candidates: [] };
+  };
+  vi.stubGlobal('electronAPI', {
+    resolvePathBatch: async ({ hrefs }: { hrefs: string[] }) => Object.fromEntries(hrefs.map(href => [href, resolve(href)])),
+    resolvePath: async ({ href }: { href: string }) => resolve(href),
+  });
+  render(<MemoryRouter><Tooltip.Provider><MarkdownRenderer
+    content={`[guide](docs/guide.md#${fragment})`} workingDir="/repo" isStreaming={streaming}
+    localFileRefs={[{ name: 'guide.md', path: '/repo/archive/guide.md' }]}
+  /></Tooltip.Provider></MemoryRouter>);
+  if (!streaming) await waitFor(() => expect(screen.getByRole('link', { name: 'guide' }).querySelector('svg')).not.toBeNull());
+  fireEvent.click(screen.getByRole('link', { name: 'guide' }));
+  expect((await screen.findByText('/repo/docs/guide.md')).getAttribute('data-fragment')).toBe(fragment);
+  expect(calls).toEqual([`docs/guide.md#${fragment}`, 'docs/guide.md']);
 });

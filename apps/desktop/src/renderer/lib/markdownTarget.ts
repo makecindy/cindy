@@ -266,7 +266,9 @@ export function classifyMarkdownLinkTarget(
       documentFallbacks.push({
         href,
         fragment: decodeAnchorId(raw.slice(hash + 1)),
-        knownPath: resolveKnownLocalFileHref(href.replaceAll('#', '%23'), files),
+        knownPath: /[\\/]|%2f|%5c/i.test(href)
+          ? null
+          : resolveKnownLocalFileHref(href.replaceAll('#', '%23'), files),
       });
     }
     if (documentFallbacks.length) {

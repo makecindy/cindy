@@ -78,6 +78,21 @@ describe('looksLikeBareFileReference', () => {
 });
 
 describe('classifyMarkdownLinkTarget', () => {
+  it.each(['docs/guide.md#intro', 'docs%2Fguide.md#intro', 'docs%5Cguide.md#intro'])(
+    'does not match a directory-qualified fallback to an unrelated attachment: %s', (href) => {
+      expect(classifyMarkdownLinkTarget(href, [{ name: 'guide.md', path: '/repo/archive/guide.md' }]))
+        .toMatchObject({ kind: 'local-candidate', documentFallbacks: [{ knownPath: null }] });
+    },
+  );
+
+  it('retains unique bare-name attachment matching and rejects ambiguity', () => {
+    const attachment = { name: 'guide.md', path: '/repo/archive/guide.md' };
+    expect(classifyMarkdownLinkTarget('guide.md#intro', [attachment]))
+      .toMatchObject({ documentFallbacks: [{ knownPath: attachment.path }] });
+    expect(classifyMarkdownLinkTarget('guide.md#intro', [attachment, { name: 'guide.md', path: '/repo/other/guide.md' }]))
+      .toMatchObject({ documentFallbacks: [{ knownPath: null }] });
+  });
+
   it('offers a document fallback only for an explicit Markdown fragment', () => {
     expect(classifyMarkdownLinkTarget('file:///work/guide%23v2.MD#标题')).toMatchObject({
       kind: 'local-candidate',
