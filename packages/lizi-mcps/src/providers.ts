@@ -302,6 +302,7 @@ export function createLiziMcpProviders(
       sessionInstanceId: ctx.sessionInstanceId,
       remoteHostId: ctx.remoteHostId,
       agentKind: ctx.agentKind === 'codex' ? 'codex' : ctx.agentKind === 'pi' ? 'pi' : 'claude-code',
+      ...(ctx.providerId ? { providerId: ctx.providerId } : {}),
       workingDir: ctx.workingDir,
       ...(ctx.getSessionContext ? { getSessionContext: ctx.getSessionContext } : {}),
       sessionId: ctx.sessionId,

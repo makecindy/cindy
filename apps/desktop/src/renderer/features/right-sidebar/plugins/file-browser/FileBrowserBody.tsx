@@ -15,6 +15,10 @@ import { toast } from '@/lib/toast';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
 import { DisableAutoSidebarPreviewProvider } from '@/components/chat/SidebarPreviewAction';
 import {
+  clearTabExternalFilePath,
+  setTabExternalFilePath,
+} from '../../lib/externalFileTabs';
+import {
   useSessionScopedTreeWidth,
   TREE_MIN_WIDTH,
   TREE_MAX_WIDTH,
@@ -132,6 +136,13 @@ function FileBrowserBodyWithWorkdir({
   const [directoryFilter, setDirectoryFilter] = useState('');
   const [grid, setGrid] = useState(false);
   const [externalFile, setExternalFile] = useState<ExternalFileSelection | null>(null);
+  useEffect(() => {
+    const absPath = externalFile?.absPath ?? null;
+    setTabExternalFilePath(ctx.tabId, absPath);
+    return () => {
+      if (absPath) clearTabExternalFilePath(ctx.tabId, absPath);
+    };
+  }, [ctx.tabId, externalFile?.absPath]);
   const [imageLightboxSrc, setImageLightboxSrc] = useState<string | null>(null);
   const externalFileContent = useFileContent(externalFile?.workdir ?? workdir, externalFile?.relPath ?? null, null, null, visible);
   const fileDragDepthRef = useRef(0);

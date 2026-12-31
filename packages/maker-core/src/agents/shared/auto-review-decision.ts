@@ -18,6 +18,7 @@ export type AutoReviewDecision = {
   reason?: string;
   policyReason?: true;
   hostReason?: true;
+  returned?: true;
   unavailable?: boolean;
   unavailableReason?: 'no_available_model' | 'quota_exhausted';
 };
@@ -293,9 +294,17 @@ export interface AutoReviewRequest {
   precedingBlockedActions?: readonly ReviewableAction[];
   agentContext?: AutoReviewAgentContext;
   subagentCall?: true;
+  confirmEachCall?: true;
   authorizationContext?: {
     requesterAuthority: 'owner' | 'guest' | 'unknown';
     source: 'group' | 'direct';
+  };
+  verifiedOrcaTeam?: {
+    active: true;
+    workerCount?: number;
+    runningWorkerCount?: number;
+    doneWorkerCount?: number;
+    revision: string;
   };
   verifiedOrcaWorkerRoute?: {
     executionDeviceConfirmed: true;
@@ -337,7 +346,7 @@ export async function withAutoReviewContext(
   request: AutoReviewRequest,
   delegate: AutoReviewDelegate | undefined,
   evaluate: (prepared: AutoReviewRequest) => Promise<AutoReviewDecision>,
-  finalize: (decision: AutoReviewDecision) => AutoReviewDecision = decision => decision,
+  finalize: (decision: AutoReviewDecision, prepared: AutoReviewRequest) => AutoReviewDecision = decision => decision,
 ): Promise<AutoReviewDecision> {
   let stage: NonNullable<AutoReviewDirectAsk['stage']> = 'prepare';
   try {
@@ -362,9 +371,9 @@ export async function withAutoReviewContext(
     if (decision.verdict === 'allow' && request.sessionId
       && request.action.kind !== 'read' && request.action.kind !== 'session-state'
       && delegate?.hasQueuedWorkerUserInput?.(request.sessionId)) {
-      return finalize({ verdict: 'ask' });
+      return finalize({ verdict: 'ask' }, prepared);
     }
-    return finalize(decision);
+    return finalize(decision, prepared);
   } catch (error) {
     delegate?.reportDirectAsk?.(request, { cause: 'authorization_check_failed', stage, error });
     return {
@@ -755,20 +764,70 @@ export function sameAutoReviewAuthority(
   return JSON.stringify(previous ?? null) === JSON.stringify(next ?? null);
 }
 
+export const AUTO_REVIEW_RETURN_GUIDANCE =
+  'Not run. Use a safer way, or finish the rest and tell the user what needs their approval.';
+const AUTO_REVIEW_CONSECUTIVE_RETURNS = 2;
+const AUTO_REVIEW_TOTAL_RETURNS = 10;
+
+function returnableReviewReason(request: AutoReviewRequest, decision: AutoReviewDecision): string | undefined {
+  const reason = decision.reason?.trim();
+  if (decision.verdict !== 'ask' || !reason || decision.policyReason || decision.unavailable
+    || request.confirmEachCall) return undefined;
+  const policy = evaluateAutoReviewPolicy(adaptAutoReviewToExecutionSubject({
+    authorizationContext: request.authorizationContext,
+    delegatedTaskSource: request.delegatedTask?.source,
+    sessionId: request.sessionId,
+  }), {
+    leadAuthorizationRevoked: request.orcaLeadAuthorization?.revoked === true,
+    hasAuthorizationError: Boolean(request.authorizationError),
+    hasDelegatedTaskScope: Boolean(request.delegatedTask),
+  });
+  if (!policy.allowFastApprove || policy.userIntentAuthority !== 'owner'
+    || classifyLocalAutoReviewTier(request) === 'prompt-each-time') return undefined;
+  const available = MAX_AUTO_REVIEW_REASON_CHARS - AUTO_REVIEW_RETURN_GUIDANCE.length - 1;
+  return `${reason.length > available ? `${reason.slice(0, available - 1)}…` : reason} ${AUTO_REVIEW_RETURN_GUIDANCE}`;
+}
+
 export function createAutoReviewActionContext() {
   let blocked: ReviewableAction[] = [];
   let preceding: readonly ReviewableAction[] = [];
+  let consecutiveReturns = 0;
+  let totalReturns = 0;
+  const record = (action: ReviewableAction, decision: AutoReviewDecision): void => {
+    if (decision.verdict !== 'block' || getAutoReviewActionTextLength(action) > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return;
+    const snapshot = JSON.parse(JSON.stringify(action)) as ReviewableAction;
+    const key = JSON.stringify(snapshot);
+    blocked = [...blocked.filter((item) => JSON.stringify(item) !== key), snapshot].slice(-3);
+    while (blocked.length && JSON.stringify(blocked).length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) blocked.shift();
+  };
   return {
-    advance(sameAuthority: boolean): void {
+    advance(sameAuthority: boolean, newUserInput = true): void {
       preceding = sameAuthority ? blocked : [];
       blocked = [];
+      if (!newUserInput) return;
+      consecutiveReturns = 0;
+      totalReturns = 0;
     },
-    record(action: ReviewableAction, decision: AutoReviewDecision): void {
-      if (decision.verdict !== 'block' || getAutoReviewActionTextLength(action) > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return;
-      const snapshot = JSON.parse(JSON.stringify(action)) as ReviewableAction;
-      const key = JSON.stringify(snapshot);
-      blocked = [...blocked.filter((item) => JSON.stringify(item) !== key), snapshot].slice(-3);
-      while (blocked.length && JSON.stringify(blocked).length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) blocked.shift();
+    record,
+    settle(
+      request: AutoReviewRequest,
+      decision: AutoReviewDecision,
+      hostAutoApprove = false,
+    ): AutoReviewDecision {
+      let settled = decision;
+      if (decision.verdict === 'allow') {
+        if (consecutiveReturns > 0 && !hostAutoApprove
+          && classifyLocalAutoReviewTier(request) !== 'auto-approve') consecutiveReturns = 0;
+      } else if (consecutiveReturns < AUTO_REVIEW_CONSECUTIVE_RETURNS && totalReturns < AUTO_REVIEW_TOTAL_RETURNS) {
+        const reason = returnableReviewReason(request, decision);
+        if (reason) {
+          consecutiveReturns += 1;
+          totalReturns += 1;
+          settled = { verdict: 'block', reason, returned: true };
+        }
+      }
+      record(request.action, settled);
+      return settled;
     },
     get precedingBlockedActions(): readonly ReviewableAction[] { return preceding; },
   };

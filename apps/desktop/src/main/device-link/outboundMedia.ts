@@ -27,7 +27,8 @@ import {
 import { buildLegacyAttachmentOssRef, parseAttachmentOssRef } from '../../shared/attachmentOssRef';
 import { readStartReviewRequest } from '../maker-ipc/reviewStartHandler.js';
 import { withPreparedOutboundReview } from '../maker-ipc/reviewOutboundInput.js';
-import { createSourceFileAccessError, isSourceFileAccessError } from './sourceFileError';
+import { localSourceMissingMessage } from '../../shared/attachmentSafety';
+import { createSourceFileAccessError, isFileNotFoundError, isMissingSourceFileError, isSourceFileAccessError } from './sourceFileError';
 import {
   onSourceFileAccessDiscard,
   readWithSourceFileAccessRecovery,
@@ -41,6 +42,7 @@ const QUEUED_SHAPE_CHANNELS = new Set(['maker:input:enqueue', 'maker:input:steer
 const MAX_CONCURRENT_UPLOADS = 4;
 const MAX_CONCURRENT_LARGE_UPLOADS = 2;
 const LARGE_UPLOAD_BYTES = 10 * 1024 * 1024;
+const MISSING_SIBLING_CHECK_MS = 1_000;
 
 const EXT_BY_MIME: Record<string, string> = {
   'image/png': 'png',
@@ -316,25 +318,37 @@ function attachmentSizeHint(src: AttachmentSource): number | undefined {
   return Math.floor((src.base64.length * 3) / 4);
 }
 
-async function isLargeUploadSource(src: AttachmentSource): Promise<boolean> {
+function localSourcePath(src: AttachmentSource): string | null {
   const ref = sourceRefKey(src);
-  if (!ref || ref.startsWith('clipboard://') || parseAttachmentOssRef(ref) || parsePeerAttachmentRef(ref)) {
-    return false;
+  if (!ref || src.base64 || ref.startsWith('clipboard://') || parseAttachmentOssRef(ref) || parsePeerAttachmentRef(ref)) {
+    return null;
   }
-  let diskPath = ref;
-  if (ref.startsWith('xdt-image://')) {
-    try {
-      diskPath = imageCacheStore.resolveSafe(ref).absPath;
-    } catch {
-      return false;
-    }
-  } else if (ref.startsWith('cindy-media://')) {
-    try {
-      diskPath = cindyMediaBlobStore.resolveSafe(ref).absPath;
-    } catch {
-      return false;
-    }
+  try {
+    if (ref.startsWith('xdt-image://')) return imageCacheStore.resolveSafe(ref).absPath;
+    if (ref.startsWith('cindy-media://')) return cindyMediaBlobStore.resolveSafe(ref).absPath;
+    return ref;
+  } catch {
+    return null;
   }
+}
+
+async function describeMissingSources(
+  error: unknown,
+  entries: ReadonlyArray<{ index: number; src: AttachmentSource }>,
+): Promise<unknown> {
+  const sources = entries.map(({ index, src }) => ({ index, file: localSourcePath(src) }));
+  if (!sources.some(({ file }) => file !== null && isMissingSourceFileError(error, file))) return error;
+  const missing = await Promise.all(sources.map(async ({ file }) => file !== null
+    && (isMissingSourceFileError(error, file) || await Promise.race([
+      fsp.stat(file).then(() => false, isFileNotFoundError),
+      new Promise<boolean>((resolve) => { setTimeout(resolve, MISSING_SIBLING_CHECK_MS, false).unref(); }),
+    ]))));
+  return new Error(localSourceMissingMessage(sources.filter((_, i) => missing[i]).map(({ index }) => index)));
+}
+
+async function isLargeUploadSource(src: AttachmentSource): Promise<boolean> {
+  const diskPath = localSourcePath(src);
+  if (diskPath === null) return false;
   try {
     const st = await fsp.stat(diskPath);
     return st.size > LARGE_UPLOAD_BYTES;
@@ -634,7 +648,8 @@ async function rewriteQueued(item: unknown, existing: ReadonlySet<string> = new 
     }
   }
 
-  const refs = await runAttachmentBatch(uploadEntries, (entry) => entry.src, refMap);
+  const refs = await runAttachmentBatch(uploadEntries, (entry) => entry.src, refMap)
+    .catch(async (error) => { throw await describeMissingSources(error, uploadEntries); });
   for (let i = 0; i < uploadEntries.length; i++) {
     const { index, raw } = uploadEntries[i]!;
     const ref = refs[i]!;

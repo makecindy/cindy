@@ -5,8 +5,11 @@ import path from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { AppShortcutStore } from '../../app-shortcuts/AppShortcutStore.js';
+import { agentResourcePortableSettings, readAgentResourceSettings, writeAgentResourceSetting } from '../../maker-host/agent-resource-settings-store.js';
 import { createCollaborationPortableSettings } from '../../maker-ipc/collaborationSettingsCore.js';
 import { createOverrideSettingsFile, portableOverrideSettings } from '../../maker-host/override-settings-file.js';
+import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
+import { UNLIMITED_AGENT_RESOURCES } from '../../../shared/agentResourcePresets.js';
 import type { GhostManifest } from '../../../shared/ghost.js';
 import type { GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent.js';
 import type { SetupMigrationProgress } from '../../../shared/setupMigration.js';
@@ -174,6 +177,50 @@ describe('applySetupPlan', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it.each([
+    { maxConcurrentCommands: 7 },
+    { processPriority: 'lowest' },
+    { capToolchainThreads: true },
+  ])('imports a legacy resource override with its original defaults: %j', async (values) => {
+    const previousDir = getUserDataDir();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-agent-resource-'));
+    configureUserDataDir(dir);
+    onTestFinished(() => {
+      configureUserDataDir(previousDir);
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    writeAgentResourceSetting('maxDelegationDepth', 6);
+    const source = snapshot({ settings: [{ id: 'agentResource', values: { ...values, maxDelegationDepth: 2 } }] });
+    const plan = buildSetupPlan(planInputs({
+      snapshot: source, settings: [{ id: 'agentResource', customized: agentResourcePortableSettings.readCustomized() }],
+    }));
+    const key = 'settings:agentResource';
+    const migrate = async (interrupt = false) => {
+      const execute = await captureSetupExecution(() => dir, () => {});
+      return execute(plan.source.deviceId, async () => async publish => publish?.(), async execution => {
+        const { deps } = harness({ execution, settingsGroup: () => agentResourcePortableSettings });
+        const result = await applySetupPlan(
+          { plan, snapshot: source, keys: new Set([key]), approvedPluginKeys: new Set(), emit: () => {} }, deps,
+        );
+        if (interrupt) {
+          expect(result.results).toEqual([{ key, outcome: 'done' }]);
+          throw new Error('interrupted before summary');
+        }
+        await execution.finishSummary(publish => publish(() => {}));
+        return result.results;
+      });
+    };
+    await expect(migrate(true)).rejects.toThrow('interrupted before summary');
+    const expected = { ...UNLIMITED_AGENT_RESOURCES, ...values, maxDelegationDepth: 6, saveWhenPowerIsShort: true };
+    expect(readAgentResourceSettings()).toEqual(expected);
+    expect(plan.settings).toEqual([{ key, id: 'agentResource', changeCount: 3, keptCount: 1, state: 'ready' }]);
+
+    const editedCap = !expected.capToolchainThreads;
+    writeAgentResourceSetting('capToolchainThreads', editedCap);
+    expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    expect(readAgentResourceSettings()).toEqual({ ...expected, capToolchainThreads: editedCap });
   });
 
   it.each([
