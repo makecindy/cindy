@@ -194,7 +194,14 @@ describe('UserMessage unsent edits', () => {
         sessionId: 'task-a',
         clientId: 'message-1',
         text: '',
-        images,
+        attachments: [
+          expect.objectContaining({
+            category: 'image',
+            base64: 'iVBORw0KGgo=',
+            mimeType: 'image/png',
+            originalName: 'shot.png',
+          }),
+        ],
       }),
     );
   });

@@ -39,6 +39,7 @@ import {
   subscribeDraft,
 } from '@/lib/composerDraftStore';
 import { commitEditAndResend } from '@/lib/editLastUserMessage';
+import { buildRewindDraftAttachments } from '@/lib/rewindDraftAttachments';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AttachedFile } from '@/lib/fileTypes';
 
@@ -132,7 +133,7 @@ describe('commitEditAndResend real composerDraftStore fallback', () => {
       sessionId: SESSION_ID,
       clientId: CLIENT_ID,
       text: 'edited resend text',
-      files: [{ name: 'edited.txt', path: '/repo/edited.txt' }],
+      attachments: buildRewindDraftAttachments({ files: [{ name: 'edited.txt', path: '/repo/edited.txt' }] }),
       fallbackWorkingDir: '/repo',
     });
 
@@ -162,7 +163,7 @@ describe('commitEditAndResend real composerDraftStore fallback', () => {
       sessionId: SESSION_ID,
       clientId: CLIENT_ID,
       text: 'edited prompt',
-      files: [{ name: 'edited.txt', path: '/repo/edited.txt' }],
+      attachments: buildRewindDraftAttachments({ files: [{ name: 'edited.txt', path: '/repo/edited.txt' }] }),
       fallbackWorkingDir: '/repo',
     });
 
@@ -211,7 +212,7 @@ describe('commitEditAndResend real composerDraftStore fallback', () => {
       sessionId: SESSION_ID,
       clientId: CLIENT_ID,
       text: 'edited only',
-      files: [{ name: 'edit.txt', path: '/repo/edit.txt' }],
+      attachments: buildRewindDraftAttachments({ files: [{ name: 'edit.txt', path: '/repo/edit.txt' }] }),
       fallbackWorkingDir: '/repo',
     });
 
@@ -231,7 +232,7 @@ describe('commitEditAndResend real composerDraftStore fallback', () => {
       sessionId: SESSION_ID,
       clientId: CLIENT_ID,
       text: 'same edited body',
-      files: [{ name: 'same.txt', path: '/repo/same.txt' }],
+      attachments: buildRewindDraftAttachments({ files: [{ name: 'same.txt', path: '/repo/same.txt' }] }),
       fallbackWorkingDir: '/repo',
     });
 
@@ -347,10 +348,12 @@ describe('commitEditAndResend real composerDraftStore fallback', () => {
       sessionId: SESSION_ID,
       clientId: CLIENT_ID,
       text: 'two annotated versions',
-      images: [
-        makeAnnotatedRewindImage('first', 1),
-        makeAnnotatedRewindImage('second', 2),
-      ],
+      attachments: buildRewindDraftAttachments({
+        images: [
+          makeAnnotatedRewindImage('first', 1),
+          makeAnnotatedRewindImage('second', 2),
+        ],
+      }),
       fallbackWorkingDir: '/repo',
     });
 
@@ -370,10 +373,12 @@ describe('commitEditAndResend real composerDraftStore fallback', () => {
       sessionId: SESSION_ID,
       clientId: CLIENT_ID,
       text: 'same annotated version twice',
-      images: [
-        makeAnnotatedRewindImage('same', 1),
-        makeAnnotatedRewindImage('same', 1),
-      ],
+      attachments: buildRewindDraftAttachments({
+        images: [
+          makeAnnotatedRewindImage('same', 1),
+          makeAnnotatedRewindImage('same', 1),
+        ],
+      }),
       fallbackWorkingDir: '/repo',
     });
 
@@ -388,7 +393,7 @@ describe('commitEditAndResend real composerDraftStore fallback', () => {
       sessionId: SESSION_ID,
       clientId: CLIENT_ID,
       text: 'first image edit',
-      images: [{ mimeType: 'image/png', base64: 'image-base64-a' }],
+      attachments: buildRewindDraftAttachments({ images: [{ mimeType: 'image/png', base64: 'image-base64-a' }] }),
       fallbackWorkingDir: '/repo',
     });
     expect(first).toBe(false);
@@ -398,7 +403,7 @@ describe('commitEditAndResend real composerDraftStore fallback', () => {
       sessionId: SESSION_ID,
       clientId: CLIENT_ID,
       text: 'second image edit',
-      images: [{ mimeType: 'image/png', base64: 'image-base64-b' }],
+      attachments: buildRewindDraftAttachments({ images: [{ mimeType: 'image/png', base64: 'image-base64-b' }] }),
       fallbackWorkingDir: '/repo',
     });
     expect(second).toBe(false);
@@ -411,7 +416,7 @@ describe('commitEditAndResend real composerDraftStore fallback', () => {
       sessionId: SESSION_ID,
       clientId: CLIENT_ID,
       text: 'repeat first image edit',
-      images: [{ mimeType: 'image/png', base64: 'image-base64-a' }],
+      attachments: buildRewindDraftAttachments({ images: [{ mimeType: 'image/png', base64: 'image-base64-a' }] }),
       fallbackWorkingDir: '/repo',
     });
     expect(third).toBe(false);

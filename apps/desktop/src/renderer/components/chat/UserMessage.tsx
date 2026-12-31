@@ -1466,8 +1466,8 @@ export function UserMessage({
                 </span>
               </Badge>
             )}
-            {!attachmentsInBubble && imageAttachmentNodes}
-            {!attachmentsInBubble && fileAttachmentNodes}
+            {!editing && !attachmentsInBubble && imageAttachmentNodes}
+            {!editing && !attachmentsInBubble && fileAttachmentNodes}
             {editing && sessionId && messageClientId ? (
               <UserMessageEditBox
                 sessionId={sessionId}
@@ -1497,6 +1497,7 @@ export function UserMessage({
                           messageClientId,
                           submission.text,
                           {
+                            ...(submission.attachments ? { attachments: submission.attachments } : {}),
                             ...(submission.quotesEncoded ? { quotesEncoded: true } : {}),
                             ...(submission.agentReferences?.length
                               ? { agentReferences: submission.agentReferences }

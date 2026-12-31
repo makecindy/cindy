@@ -46,6 +46,7 @@ import {
   type CommitEditAndResendDeps,
 } from '@/lib/editLastUserMessage';
 import { listMessagesFor as listMessagesMock } from '@/lib/makerTransport';
+import { buildRewindDraftAttachments } from '@/lib/rewindDraftAttachments';
 import { ApiError } from '@/lib/httpClient';
 import { formatQuoteForSend } from '@/lib/chatQuotes';
 import type { Session } from '@/lib/ccAgent.types';
@@ -229,8 +230,10 @@ describe('commitEditAndResend', () => {
         sessionId: SESSION_ID,
         clientId: CLIENT_ID,
         text: '',
-        images: [{ url: 'xdt-image://cache/a.png', mimeType: 'image/png', originalName: 'a.png' }],
-        files: [{ name: 'notes.md', path: '/repo/notes.md' }],
+        attachments: buildRewindDraftAttachments({
+          images: [{ url: 'xdt-image://cache/a.png', mimeType: 'image/png', originalName: 'a.png' }],
+          files: [{ name: 'notes.md', path: '/repo/notes.md' }],
+        }),
         fallbackWorkingDir: '/repo',
       },
       deps,
@@ -262,7 +265,7 @@ describe('commitEditAndResend', () => {
         sessionId: SESSION_ID,
         clientId: CLIENT_ID,
         text: 'precious edit',
-        files: [{ name: 'notes.md', path: '/repo/notes.md' }],
+        attachments: buildRewindDraftAttachments({ files: [{ name: 'notes.md', path: '/repo/notes.md' }] }),
         fallbackWorkingDir: '/repo',
       },
       deps,
