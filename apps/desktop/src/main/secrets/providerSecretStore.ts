@@ -712,6 +712,10 @@ export function captureCustomMcpTokenMutation(mcpId: string): CustomMcpTokenMuta
     && getActiveAppSession().dataOwnerId === ownerId
     && resolveOwnerScopedSecretStorageKey(logicalKey) === scopedKey;
   const rollback = (previous: string | null, operation: 'write' | 'remove') => () => {
+    if (!current()) {
+      logCustomMcpTokenMutationFailure(operation, 'rollback', 'owner_changed');
+      return;
+    }
     try {
       restoreScopedCustomMcpToken(scopedKey, previous);
     } catch {

@@ -36,6 +36,7 @@ import { createAnswerPluginCall, type AnswerPluginCallPorts } from '../../../des
 import { extractIpcError } from '../../../desktop/src/shared/ipcError.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
+import { removeCustomMcpToken as removeCustomMcpTokenMutation, writeCustomMcpToken as writeCustomMcpTokenMutation } from './customMcpTokenMutation.js';
 import { createMcpAppRevisionKeyStore } from '../../../desktop/src/main/secrets/mcpAppRevisionKeyCore.js';
 import { MCP_APP_REVISION_KEY_STORAGE_KEY, customMcpSecretStorageKey } from '../../../desktop/src/shared/providerSecrets.js';
 import { createCustomMcpStore } from '../../../desktop/src/main/maker-host/custom-mcp-store.js';
@@ -79,6 +80,8 @@ interface GatewayOptions {
     read(key: string): string | null;
     write?(key: string, value: string, assertCommit?: () => void): void;
     remove?(key: string, assertCommit?: () => void): void;
+    readCiphertext?(key: string): string | null;
+    writeCiphertext?(key: string, ciphertext: string, assertCommit?: () => void): void;
   };
   openExternal?(url: string): Promise<void>;
   onProfileHold?(listener: () => void): () => void;
@@ -527,54 +530,18 @@ export function createHostPluginGateway(options: GatewayOptions) {
       },
       refreshCustomMcpProviders: () => trackGatewayOp(() => custom.refreshCustomMcpProviders()),
       readCustomMcpToken,
-      writeCustomMcpToken: (id: string, token: string): (() => void) | null => {
-        if (!options.credentials.write) {
-          logCustomMcpTokenFailure('write', 'store', 'unavailable');
-          return null;
-        }
-        try {
-          runtime.assertCurrent();
-          options.assertWritable?.();
-          const key = customMcpTokenKey(id);
-          const previous = options.credentials.read(key);
-          options.credentials.write(key, token.trim(), () => runtime.assertCurrent());
-          return () => {
-            try {
-              if (previous === null) options.credentials.remove?.(key);
-              else options.credentials.write?.(key, previous);
-            } catch {
-              logCustomMcpTokenFailure('write', 'rollback', 'rollback_failed');
-            }
-          };
-        } catch {
-          logCustomMcpTokenFailure('write', 'store', 'write_failed');
-          return null;
-        }
-      },
-      removeCustomMcpToken: (id: string): (() => void) | null => {
-        if (!options.credentials.remove) {
-          logCustomMcpTokenFailure('remove', 'store', 'unavailable');
-          return null;
-        }
-        try {
-          runtime.assertCurrent();
-          options.assertWritable?.();
-          const key = customMcpTokenKey(id);
-          const previous = options.credentials.read(key);
-          options.credentials.remove(key, () => runtime.assertCurrent());
-          return () => {
-            if (previous === null) return;
-            try {
-              options.credentials.write?.(key, previous);
-            } catch {
-              logCustomMcpTokenFailure('remove', 'rollback', 'rollback_failed');
-            }
-          };
-        } catch {
-          logCustomMcpTokenFailure('remove', 'store', 'remove_failed');
-          return null;
-        }
-      },
+      writeCustomMcpToken: (id: string, token: string): (() => void) | null => writeCustomMcpTokenMutation({
+        credentials: options.credentials,
+        assertCurrent: () => runtime.assertCurrent(),
+        assertWritable: options.assertWritable,
+        onFailure: logCustomMcpTokenFailure,
+      }, customMcpTokenKey(id), token),
+      removeCustomMcpToken: (id: string): (() => void) | null => removeCustomMcpTokenMutation({
+        credentials: options.credentials,
+        assertCurrent: () => runtime.assertCurrent(),
+        assertWritable: options.assertWritable,
+        onFailure: logCustomMcpTokenFailure,
+      }, customMcpTokenKey(id)),
       oauthState: (config: CustomMcpConfig) => customOAuth.oauthState(config),
       readInitializeIssue,
       authorizeMcp: (request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal) => {

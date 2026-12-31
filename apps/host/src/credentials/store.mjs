@@ -214,6 +214,59 @@ export async function createCredentialStore(options) {
     return path.join(dir, `${key}.enc`);
   }
 
+  function writeCiphertextRecord(recordKey, encrypted, assertCommit) {
+    const file = recordPath(recordKey);
+    const backup = `${file}.bak`;
+    assertCommit?.();
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const previousPrimary = decryptCache.size > 0 ? readExistingCiphertext(file) : null;
+    const previousBackup = decryptCache.size > 0 ? readExistingCiphertext(backup) : null;
+    const temp = `${file}.tmp-${randomUUID()}`;
+    let replaced = false;
+    try {
+      fs.writeFileSync(temp, encrypted, { mode: 0o600 });
+      assertCommit?.();
+      const hadPrimary = fs.existsSync(file);
+      if (hadPrimary && fs.existsSync(backup)) {
+        fs.rmSync(backup, { force: true });
+      }
+      try {
+        let initialAttempt = 0;
+        renameSyncWithRetry(temp, file, false, () => {
+          if (initialAttempt > 0) assertCommit?.();
+          initialAttempt += 1;
+        });
+        replaced = true;
+      } catch (error) {
+        const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+        if ((code !== 'EPERM' && code !== 'EEXIST') || !fs.existsSync(file)) throw error;
+        if (fs.existsSync(backup)) {
+          assertCommit?.();
+          fs.rmSync(backup, { force: true });
+        }
+        renameSyncWithRetry(file, backup, false, assertCommit);
+        try {
+          renameSyncWithRetry(temp, file, code === 'EEXIST', assertCommit);
+          replaced = true;
+        } catch (swapError) {
+          try { renameSyncWithRetry(backup, file, false); } catch {}
+          throw swapError;
+        }
+      }
+      if (fs.existsSync(backup)) {
+        assertCommit?.();
+        fs.rmSync(backup, { force: true });
+      }
+    } finally {
+      fs.rmSync(temp, { force: true });
+      if (replaced) {
+        evictRecord(recordKey, previousPrimary);
+        if (previousBackup !== null) decryptCache.delete(previousBackup);
+        setBounded(keyCiphertexts, recordKey, encrypted);
+      }
+    }
+  }
+
   return {
     relayRecord: (owner, id, guard, expectedRoot) => captureRelayRecord(options.userDataDir, owner, id, codec, guard, expectedRoot),
     encrypt: value => codec.encrypt(value),
@@ -307,58 +360,27 @@ export async function createCredentialStore(options) {
       }
       return decryptAndCache(ciphertext, target, tag);
     },
-    write(recordKey, value, assertCommit) {
+    readCiphertext(recordKey) {
       const file = recordPath(recordKey);
       const backup = `${file}.bak`;
-      const encrypted = codec.encrypt(value);
-      assertCommit?.();
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const previousPrimary = decryptCache.size > 0 ? readExistingCiphertext(file) : null;
-      const previousBackup = decryptCache.size > 0 ? readExistingCiphertext(backup) : null;
-      const temp = `${file}.tmp-${randomUUID()}`;
-      let replaced = false;
       try {
-        fs.writeFileSync(temp, encrypted, { mode: 0o600 });
-        assertCommit?.();
-        const hadPrimary = fs.existsSync(file);
-        if (hadPrimary && fs.existsSync(backup)) {
-          fs.rmSync(backup, { force: true });
-        }
+        return fs.readFileSync(file, 'utf8');
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
         try {
-          let initialAttempt = 0;
-          renameSyncWithRetry(temp, file, false, () => {
-            if (initialAttempt > 0) assertCommit?.();
-            initialAttempt += 1;
-          });
-          replaced = true;
-        } catch (error) {
-          const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-          if ((code !== 'EPERM' && code !== 'EEXIST') || !fs.existsSync(file)) throw error;
-          if (fs.existsSync(backup)) {
-            assertCommit?.();
-            fs.rmSync(backup, { force: true });
-          }
-          renameSyncWithRetry(file, backup, false, assertCommit);
-          try {
-            renameSyncWithRetry(temp, file, code === 'EEXIST', assertCommit);
-            replaced = true;
-          } catch (swapError) {
-            try { renameSyncWithRetry(backup, file, false); } catch {}
-            throw swapError;
-          }
-        }
-        if (fs.existsSync(backup)) {
-          assertCommit?.();
-          fs.rmSync(backup, { force: true });
-        }
-      } finally {
-        fs.rmSync(temp, { force: true });
-        if (replaced) {
-          evictRecord(recordKey, previousPrimary);
-          if (previousBackup !== null) decryptCache.delete(previousBackup);
-          setBounded(keyCiphertexts, recordKey, encrypted);
+          return fs.readFileSync(backup, 'utf8');
+        } catch (backupError) {
+          if (backupError?.code === 'ENOENT') return null;
+          throw backupError;
         }
       }
+    },
+    writeCiphertext(recordKey, ciphertext, assertCommit) {
+      if (typeof ciphertext !== 'string' || !ciphertext) throw new Error('invalid credential ciphertext');
+      writeCiphertextRecord(recordKey, ciphertext, assertCommit);
+    },
+    write(recordKey, value, assertCommit) {
+      writeCiphertextRecord(recordKey, codec.encrypt(value), assertCommit);
     },
     remove(recordKey, assertCommit) {
       const file = recordPath(recordKey);

@@ -45,6 +45,7 @@ import {
   createProviderSecretStore,
   providerSecretSavedForSetup,
   storeCustomMcpToken,
+  captureCustomMcpTokenMutation,
   botEnvironmentSecretIo,
   readCustomProviderHeadersForMutation,
   readCustomProviderKeyForMutation,
@@ -736,6 +737,32 @@ describe('custom MCP token replacement', () => {
       }
     },
   );
+
+  it('skips token rollback when the owner changes before restoration', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-rollback-owner-'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(target, 'old-A-ciphertext');
+      const mutation = captureCustomMcpTokenMutation('test-mcp');
+      expect(mutation).not.toBeNull();
+      const rollback = mutation!.remove();
+      expect(rollback).not.toBeNull();
+      expect(fs.existsSync(target)).toBe(false);
+      sessionState.dataOwnerId = 'owner-b';
+      rollback!();
+      expect(fs.existsSync(target)).toBe(false);
+    } finally {
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it('replaces only the active owner slot after writing ciphertext, with private file permissions', () => {
     const previousSession = { ...sessionState };
