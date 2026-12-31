@@ -58,14 +58,35 @@ it('waits for the upgrade, then hands over once every routine is converted', asy
   expect(run.retire).not.toHaveBeenCalled();
   expect(await run.blocked()).toBe(true);
   await save([]);
-  run.state.busy = true;
-  await run.upgraded();
-  expect(run.retire).not.toHaveBeenCalled();
-  run.state.busy = false;
   await run.upgraded();
   expect(run.retire).toHaveBeenCalledOnce();
   expect(run.tell).not.toHaveBeenCalled();
   expect(await run.blocked()).toBe(false);
+});
+
+it('postpones with a busy reason when work is already running at upgraded', async () => {
+  await save([{ id: 'own', botId: 'ada' }]);
+  const run = gate();
+  await run.signedIn();
+  await save([]);
+  run.state.busy = true;
+  await run.upgraded();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('busy');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('busy');
+  run.state.busy = false;
+  await run.upgraded();
+  await run.signedIn();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledOnce();
+  expect(run.hinted).toHaveBeenCalledOnce();
+
+  const turnedOff = gate();
+  turnedOff.state.handingOver = false;
+  turnedOff.state.busy = true;
+  await turnedOff.upgraded();
+  expect(turnedOff.postpone).not.toHaveBeenCalled();
+  expect(turnedOff.hinted).not.toHaveBeenCalled();
 });
 
 it('stays on Desktop and names the buddies whose routines could not be converted', async () => {
@@ -170,9 +191,9 @@ it('stays on Desktop for the rest of this run when the check did not pass, and s
   await run.signedIn();
   await run.upgraded();
   expect(run.check).toHaveBeenCalledTimes(checks);
-  expect(run.hinted).toHaveBeenCalledOnce();
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('check');
   expect(run.watchers.size).toBe(0);
-  expect(run.postpone).toHaveBeenCalledOnce();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('check');
   expect(run.retire).not.toHaveBeenCalled();
 });
 
@@ -200,8 +221,8 @@ it.each([
   await run.signedIn();
   await run.upgraded();
   expect(run.retire).not.toHaveBeenCalled();
-  expect(run.postpone).toHaveBeenCalledOnce();
-  expect(run.hinted).toHaveBeenCalledOnce();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('busy');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('busy');
 });
 
 it('hands over as before at sign-in where nothing is checked', async () => {

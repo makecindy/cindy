@@ -85,6 +85,7 @@
     "ROUTINES_WAITING": "有同伴之旧常务未转为自运，Cindy 故未移至后台服务，诸务与资料皆存原处。请重开 Cindy 再试。若仍见此示，请将下列同伴之名送交支援。",
     "SWITCH_POSTPONED": "此次未能移至后台服务，Cindy 照常可用。下次开启时当再试。",
     "SWITCH_POSTPONED_UNSENT": "今有未发之稿，此次未移至后台服务。毕后再启 Cindy，当复试之。",
+    "SWITCH_POSTPONED_BUSY": "今有差事方行，此次未移至后台服务。待其毕后再启 Cindy，当复试之。",
     "ENTRY_REFUSED": "Cindy 不识资料目录中此档，为护资料，此次未启：",
     "ENTRY_REFUSED_HELP": "请先退或正用此档之程序，移之他处，勿删，再重开 Cindy。若仍不能开，请重启电脑再试。",
     "ENTRY_LINKED": "资料目录中此档与他处之档相连，为护资料，此次未启：",

@@ -106,7 +106,7 @@ export function createRoutineHandoverGate(ports: {
     if (postponed || ports.ownerRoot() !== root || (result && !ports.handingOver())) return;
     if (workingBefore.length) {
       log.info('handover postponed to the next start: work was in progress', { reasons: [...new Set(workingBefore)] });
-      postpone('check');
+      postpone('busy');
       return;
     }
     const unsent = await ports.unsent();
@@ -117,7 +117,7 @@ export function createRoutineHandoverGate(ports: {
     else {
       log.info('handover postponed to the next start: work was in progress or not sent', { reasons });
       const hasUnsent = unsent.some(reason => (UNSENT_WORK_KINDS as readonly string[]).includes(reason));
-      postpone(workingAfter.length === 0 && hasUnsent ? 'unsent' : 'check');
+      postpone(workingAfter.length > 0 ? 'busy' : hasUnsent ? 'unsent' : 'check');
     }
   };
   return {
@@ -129,11 +129,16 @@ export function createRoutineHandoverGate(ports: {
       if (!ports.handingOver()) return;
       const root = ports.ownerRoot();
       const left = await waiting();
-      if (ports.ownerRoot() !== root) return;
+      if (ports.ownerRoot() !== root || !ports.handingOver()) return;
       if (left?.length === 0) {
         const reasons = await ports.working();
-        if (reasons.length) log.info('handover postponed to the next start: work is in progress', { reasons });
-        else await handOver(root);
+        if (ports.ownerRoot() !== root || !ports.handingOver()) return;
+        if (reasons.length) {
+          log.info('handover postponed to the next start: work is in progress', { reasons });
+          postpone('busy');
+        } else {
+          await handOver(root);
+        }
       } else {
         log.warn('handover postponed: buddy routines not converted', { count: left?.length ?? null });
         tell(left?.map(({ name }) => name) ?? []);

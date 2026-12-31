@@ -44,7 +44,11 @@ export function createDesktopRoutineHandover(
     postpone: postponeManagedSwitch,
     hint: (reason) => withdrawn() || showNoticeInWindow(
       getMainWindow(),
-      t(reason === 'unsent' ? 'profileHandover.SWITCH_POSTPONED_UNSENT' : 'profileHandover.SWITCH_POSTPONED'),
+      t(reason === 'unsent'
+        ? 'profileHandover.SWITCH_POSTPONED_UNSENT'
+        : reason === 'busy'
+          ? 'profileHandover.SWITCH_POSTPONED_BUSY'
+          : 'profileHandover.SWITCH_POSTPONED'),
     ),
     retire() {
       if (!withdrawn() && app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && requestManagedRetirement(getActiveAppSession(),
