@@ -436,6 +436,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let activeTurn = state.turnRunning === true;
   let turnWasSent = false;
   let turnHasOutput = false;
+  let pendingTerminalDeliveries = 0;
   let interruption = 0;
   let lastCloseDiagnostic: { reason: string; runId?: string; recoveryReason?: string } | null = null;
 
@@ -446,6 +447,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     || state.preparing === true
     || (Array.isArray(state.backgroundTasks) && state.backgroundTasks.length > 0)
     || (typeof state.pendingWake === 'number' && state.pendingWake > 0);
+
+  const isBusyForSettlement = () => hasActiveProductTurn()
+    || pendingTerminalDeliveries > 0
+    || reportsAgentActivity();
 
   const syncTurnFromState = (turnRunning: unknown) => {
     if (turnRunning === true && !activeTurn && !terminalEventDelivered && !abortRequested) {
@@ -477,14 +482,19 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   const deliverRemoteEvent = (input: AgentEvent): void => {
     if (disposed) return;
     let typed = input;
+    const wasBusy = isBusyForSettlement();
     const currentTerminal = terminalOwnership.observe(typed);
     const productProgress = startsRemoteProductTurn(typed);
     if (productProgress && liveQuotaProgress) liveQuotaProgress.observed = true;
-    if (productProgress) turnHasOutput = true;
-    if (terminalEventDelivered && productProgress) {
-      abortRequested = false;
-      terminalEventDelivered = false;
-      activeTurn = true;
+    if (productProgress) {
+      turnHasOutput = true;
+      if (terminalEventDelivered) {
+        abortRequested = false;
+        terminalEventDelivered = false;
+        activeTurn = true;
+      } else if (!abortRequested) {
+        activeTurn = true;
+      }
     }
     if (currentTerminal) terminalEventDelivered = true;
     if (typed.type === 'image' && typed.source === 'codex'
@@ -497,7 +507,16 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       turnHasOutput = false;
     }
     if (currentTerminal && typed.type === 'done') rewindPending = false;
+    const settlingTerminal = currentTerminal && wasBusy && !abortRequested;
+    if (settlingTerminal) pendingTerminalDeliveries += 1;
     for (const projected of projection.project(deps.mapEvent ? deps.mapEvent(typed) : typed)) queue.push(projected);
+    if (settlingTerminal) {
+      queue.push(() => {
+        pendingTerminalDeliveries = Math.max(0, pendingTerminalDeliveries - 1);
+        if (!disposed && !abortRequested && !isBusyForSettlement()) deps.onAgentSettled?.();
+        return [];
+      });
+    }
   };
 
   const dispose = (finalEvent?: () => AgentEvent | undefined): Promise<void> => {
@@ -715,6 +734,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         if (method === 'send') {
           if (sendOwnerOptions === opts && terminalOwnership.isDispatchCurrent(callId)
             && !disposed && !teardownRequested) {
+            const wasBusy = isBusyForSettlement();
             const previous = rejected ? terminalOwnership.rejectSend(callId) : undefined;
             abortRequested = abortRequested || previous?.aborted === true;
             activeTurn = !abortRequested && previous?.active === true;
@@ -723,6 +743,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
             if (state.turnRunning !== true) syncTurnFromState(false);
             terminalEventDelivered = previous?.terminal === true;
             sendOwnerOptions = previousOwnerOptions;
+            if (wasBusy && !isBusyForSettlement()) deps.onAgentSettled?.();
           }
           if (rejected) {
             rememberRemoteSendRejection(deps.sendDiagnosticHop, 'peer-rejected', error);
@@ -1162,7 +1183,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     },
     onState(next) {
       if (disposed) return;
-      const wasBusy = reportsAgentActivity();
+      const wasBusy = isBusyForSettlement();
       const previousCapabilities = state.negotiatedCapabilities;
       state = { ...state, ...next };
       syncTurnFromState(next.turnRunning);
@@ -1172,13 +1193,13 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       }
       notifyExecutionPlanMode();
       notifyCapabilitiesIfChanged(previousCapabilities, state.negotiatedCapabilities);
-      if (wasBusy && !reportsAgentActivity()) deps.onAgentSettled?.();
+      if (wasBusy && !isBusyForSettlement()) deps.onAgentSettled?.();
     },
     readState: () => state,
     isQuiet: () => !hasActiveProductTurn() && !rewindPending
       && !reportsAgentActivity(),
     onReconnected(next, runId) {
-      const wasBusy = reportsAgentActivity();
+      const wasBusy = isBusyForSettlement();
       runEpoch += 1;
       activeRunScope = normalizeRunScope(runId) ?? `epoch-${runEpoch}`;
       terminalOwnership = new RemoteTurnTerminalOwnership();
@@ -1199,7 +1220,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       }
       notifyExecutionPlanMode();
       notifyCapabilitiesIfChanged(previousCapabilities, state.negotiatedCapabilities, methodsChanged);
-      if (wasBusy && !reportsAgentActivity()) deps.onAgentSettled?.();
+      if (wasBusy && !isBusyForSettlement()) deps.onAgentSettled?.();
     },
     notifyResumeLost() {
       if (disposed) return;
@@ -1288,14 +1309,14 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       const wasTerminal = terminalEventDelivered;
       const wasAborted = abortRequested;
       const running = hasActiveProductTurn();
-      const wasBusy = reportsAgentActivity();
+      const wasBusy = isBusyForSettlement();
       activeTurn = false;
       turnWasSent = false;
       turnHasOutput = false;
       state = { ...state, ...idleAgentActivity() };
       const reportSettled = () => {
         if (wasBusy) queue.push(() => {
-          if (!disposed && !reportsAgentActivity()) deps.onAgentSettled?.();
+          if (!disposed && !isBusyForSettlement()) deps.onAgentSettled?.();
           return [];
         });
       };

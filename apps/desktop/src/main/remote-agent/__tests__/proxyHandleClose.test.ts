@@ -89,24 +89,58 @@ describe('remote agent settled signal', () => {
     await f.session.close();
   });
 
-  it.each(['a sent message', 'agent output'] as const)('keeps a turn with %s active until it really ends', async (source) => {
+  it.each(['a sent message', 'agent output'] as const)('keeps a turn with %s active and unsettled until it really ends', async (source) => {
     const f = fixture();
+    const seenWhenSettled: string[][] = [];
+    f.settled.mockImplementation(() => seenWhenSettled.push(f.seen.map((event) => event.type)));
     if (source === 'a sent message') await f.session.send({ type: 'user', content: 'work' });
     f.deliver({ t: 'state', state: { turnRunning: true } });
     if (source === 'agent output') f.deliver({ t: 'event', event: { type: 'text', source: 'codex', data: { text: 'hi' } } });
     f.deliver({ t: 'state', state: { turnRunning: false } });
     expect(f.controller.hasActiveTurn()).toBe(true);
+    expect(f.settled).not.toHaveBeenCalled();
     f.deliver({ t: 'event', event: { type: 'done', source: 'codex', data: {} } });
-    await vi.waitFor(() => expect(f.controller.hasActiveTurn()).toBe(false));
+    await vi.waitFor(() => expect(f.settled).toHaveBeenCalledOnce());
+    expect(f.controller.hasActiveTurn()).toBe(false);
+    expect(seenWhenSettled).toEqual([source === 'agent output' ? ['text', 'done'] : ['done']]);
+    await f.session.close();
+  });
+
+  it('does not report settled on idle reconnect while a sent or output turn still awaits done', async () => {
+    const f = fixture();
+    await f.session.send({ type: 'user', content: 'work' });
+    f.deliver({ t: 'state', state: { turnRunning: true } });
+    reconnect(f, { turnRunning: false });
+    expect(f.controller.hasActiveTurn()).toBe(true);
+    expect(f.settled).not.toHaveBeenCalled();
+    f.deliver({ t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+    await vi.waitFor(() => expect(f.settled).toHaveBeenCalledOnce());
+    expect(f.seen.map((event) => event.type)).toEqual(['done']);
+    await f.session.close();
+  });
+
+  it('waits to report settled until a queued done event is delivered even if state turns idle immediately', async () => {
+    const f = fixture();
+    const seenWhenSettled: string[][] = [];
+    f.settled.mockImplementation(() => seenWhenSettled.push(f.seen.map((event) => event.type)));
+    f.deliver({ t: 'event', event: { type: 'text', source: 'codex', data: { text: 'hi' } } });
+    f.deliver({ t: 'state', state: { turnRunning: true } });
+    f.deliver({ t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+    f.deliver({ t: 'state', state: { turnRunning: false } });
+    expect(f.settled).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(f.settled).toHaveBeenCalledOnce());
+    expect(seenWhenSettled).toEqual([['text', 'done']]);
     await f.session.close();
   });
 
   it('reports a turn whose output came before its state as unfinished when the run ends', async () => {
     const f = fixture();
     f.deliver({ t: 'event', event: { type: 'text', source: 'codex', data: { text: 'hi' } } });
+    expect(f.controller.hasActiveTurn()).toBe(true);
     f.deliver({ t: 'state', state: { turnRunning: true } });
     f.deliver({ t: 'state', state: { turnRunning: false } });
     expect(f.controller.hasActiveTurn()).toBe(true);
+    expect(f.settled).not.toHaveBeenCalled();
     f.deliver({ t: 'closed', reason: 'ended' });
     await f.finish();
     expect(f.seen.map((event) => event.type)).toEqual(['text', 'error']);
@@ -119,15 +153,17 @@ describe('remote agent settled signal', () => {
     f.deliver({ t: 'event', event: { type: 'text', source: 'codex', data: { text: 'hi' } } });
     f.deliver({ t: 'state', state: { turnRunning: false } });
     expect(f.controller.hasActiveTurn()).toBe(true);
+    expect(f.settled).not.toHaveBeenCalled();
     f.deliver({ t: 'event', event: { type: 'done', source: 'codex', data: {} } });
     expect(f.controller.hasActiveTurn()).toBe(false);
+    await vi.waitFor(() => expect(f.settled).toHaveBeenCalledOnce());
     await f.session.close();
   });
 
   it.each([
-    { name: 'produced output', item: { t: 'event', event: { type: 'text', source: 'codex', data: { text: 'hi' } } }, active: true },
-    { name: 'turned idle', item: { t: 'state', state: { turnRunning: false } }, active: false },
-  ])('restores the earlier turn correctly when it $name before a message was rejected', async ({ item, active }) => {
+    { name: 'produced output', item: { t: 'event', event: { type: 'text', source: 'codex', data: { text: 'hi' } } }, active: true, settled: 0 },
+    { name: 'turned idle', item: { t: 'state', state: { turnRunning: false } }, active: false, settled: 1 },
+  ])('restores the earlier turn correctly when it $name before a message was rejected', async ({ item, active, settled }) => {
     const f = fixture();
     f.deliver({ t: 'state', state: { turnRunning: true } });
     f.invoke.mockImplementationOnce(async (args: unknown[], options?: { beforeDispatch?: () => void }) => {
@@ -140,6 +176,7 @@ describe('remote agent settled signal', () => {
     await expect(f.controller.handle.send({ type: 'user', content: 'work' })).rejects.toThrow('busy');
     f.deliver({ t: 'state', state: { turnRunning: false } });
     expect(f.controller.hasActiveTurn()).toBe(active);
+    expect(f.settled).toHaveBeenCalledTimes(settled);
     await f.session.close();
   });
 
@@ -190,6 +227,21 @@ describe('remote agent settled signal', () => {
     await vi.waitFor(() => expect(f.settled).toHaveBeenCalledOnce());
     expect(seenWhenSettled).toEqual([['error', 'done']]);
     expect(f.session.listBackgroundTasks()).toEqual([]);
+    await f.session.close();
+  });
+
+  it('reports an interrupted turn as settled after state already turned idle while awaiting done', async () => {
+    const f = fixture();
+    await f.session.send({ type: 'user', content: 'work' });
+    f.deliver({ t: 'state', state: { turnRunning: true } });
+    f.deliver({ t: 'state', state: { turnRunning: false } });
+    expect(f.settled).not.toHaveBeenCalled();
+    const seenWhenSettled: string[][] = [];
+    f.settled.mockImplementation(() => seenWhenSettled.push(f.seen.map((event) => event.type)));
+    f.controller.onInterrupted({ reason: 'provider-restarting', runId: f.client.runId }, f.restartRecovery);
+    expect(f.settled).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(f.settled).toHaveBeenCalledOnce());
+    expect(seenWhenSettled).toEqual([['error', 'done']]);
     await f.session.close();
   });
 });
