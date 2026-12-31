@@ -1169,10 +1169,16 @@ function useResolvedMarkdownTarget(
     });
   }, [remoteAbsPath, remoteOrigin, workingDir]);
 
+  const [localResolution, setLocalResolution] = useState<{
+    target: MarkdownTarget;
+    workingDir: string;
+    resolved: ReturnType<typeof resolvedLocalFromResult>;
+  } | null>(null);
   const localLink = !isStreaming && !remoteOrigin && target.kind === 'local-candidate'
-    ? cachedLocalLink(target, workingDir)
+    ? localResolution?.target === target && localResolution.workingDir === workingDir
+      ? localResolution
+      : cachedLocalLink(target, workingDir)
     : null;
-  const pendingHref = localLink?.pendingHref;
   const resolveFromCache = (): MarkdownTarget | null => {
     if (isStreaming || target.kind !== 'local-candidate') return null;
     const candidate = target;
@@ -1194,20 +1200,32 @@ function useResolvedMarkdownTarget(
 
   useEffect(() => {
     if (isStreaming || target.kind !== 'local-candidate') return;
+    if (!remoteOrigin) return;
+    if (!remoteAbsPath || peekRemotePathVerdict(remoteOrigin, workingDir, remoteAbsPath)) return;
+    void verifyRemotePathCached(remoteOrigin, workingDir, remoteAbsPath);
+  }, [isStreaming, remoteOrigin, target, workingDir, remoteAbsPath, cacheGen]);
+
+  useEffect(() => {
+    if (isStreaming || remoteOrigin || target.kind !== 'local-candidate') return;
     let cancelled = false;
-    if (remoteOrigin) {
-      if (!remoteAbsPath || peekRemotePathVerdict(remoteOrigin, workingDir, remoteAbsPath)) return;
-      void verifyRemotePathCached(remoteOrigin, workingDir, remoteAbsPath);
-      return;
-    }
-    if (!pendingHref) return;
-    void resolveLocalPathSmartCached(pendingHref, workingDir).then(() => {
-      if (!cancelled) setCacheGen((n) => n + 1);
-    });
-    return () => {
-      cancelled = true;
+    const resolve = async () => {
+      const lookups = localLinkLookups(target);
+      let step = lookups.next();
+      while (!step.done) {
+        const result = peekResolveLocalPathSmart(step.value, workingDir)
+          ?? await resolveLocalPathSmartCached(step.value, workingDir);
+        if (cancelled) return;
+        step = lookups.next(result);
+      }
+      setLocalResolution({
+        target,
+        workingDir,
+        resolved: resolvedLocalFromResult(target, step.value.result, step.value.fragment),
+      });
     };
-  }, [isStreaming, remoteOrigin, target, workingDir, remoteAbsPath, pendingHref, cacheGen]);
+    void resolve();
+    return () => { cancelled = true; };
+  }, [isStreaming, remoteOrigin, target, workingDir]);
 
   const resolved = resolveFromCache();
   if (remoteOrigin && disableFileSidebar && resolved?.kind === 'resolved-local' && resolved.localKind === 'directory') {
