@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import type { HostStopSource } from '../agent/hostStopCore.ts';
+import { createOwnerBoundaryStop } from '../agent/owner-boundary.ts';
+import { finishHostStop } from '../assembly/host-stop.ts';
+import { finishHostShutdown } from '../finish-host-shutdown.ts';
 import {
-  createHostRemoteDesktop, type HostRemoteDesktopAccount, type HostRemoteDesktopLink, type HostRemoteDesktopPorts,
-  type HostRemoteDesktopService,
+  createHostRemoteDesktop, remoteDesktopCloseLimitMsForStop, type HostRemoteDesktopAccount, type HostRemoteDesktopLink,
+  type HostRemoteDesktopPorts, type HostRemoteDesktopService,
 } from './remoteDesktopCore.ts';
 
 const PHONE = 'phone';
@@ -17,7 +21,7 @@ function setup(t: TestContext, options: { serviceRunning?: boolean; enabled?: bo
     agentNetEnabled: true, agentNetOnlyEncrypted: false,
   };
   const access = { capture: true, control: true };
-  const calls = { connect: 0, reconcile: 0, stopped: [] as string[], requests: [] as unknown[], turnRevoked: 0, notices: 0, permissions: 0 };
+  const calls = { connect: 0, reconcile: 0, stopped: [] as string[], requests: [] as unknown[], turnRevoked: 0, notices: 0, permissions: 0, commandsStopped: 0 };
   let account: HostRemoteDesktopAccount | null | undefined = {
     ownerId: 'owner', deviceId: 'computer', realm: 'global', agentNetBase: 'https://net.invalid',
   };
@@ -46,6 +50,7 @@ function setup(t: TestContext, options: { serviceRunning?: boolean; enabled?: bo
       return { provision: async config => config, revoke: async () => { calls.turnRevoked++; }, settled: async () => { await granting; } };
     },
     loadIce: async () => ({ kind: 'stun' }),
+    stopCommands: () => { calls.commandsStopped++; },
     activityChanged: () => { calls.notices++; },
     permissionsNeeded: () => { calls.permissions++; },
   };
@@ -64,7 +69,7 @@ function setup(t: TestContext, options: { serviceRunning?: boolean; enabled?: bo
     stopRemoteDesktopLease: async lease => { calls.stopped.push(lease); return true; },
   };
   const desktop = createHostRemoteDesktop(ports);
-  t.after(() => desktop.close());
+  t.after(() => desktop.close(5_000));
   return {
     desktop, link, settings, access, calls, attached,
     standby: () => standby,
@@ -107,6 +112,7 @@ test('Host does not wait for ever, and does not wait at all when no service can 
   assert.equal(stuck.desktop.mayConnect(), false);
   t.mock.timers.tick(1);
   assert.equal(stuck.calls.connect, 1);
+  assert.equal(stuck.desktop.claimsConnection(), false, 'the connection itself answers from here on');
   t.mock.timers.reset();
   const absent = setup(t, { serviceRunning: false });
   absent.desktop.bind(absent.link);
@@ -179,7 +185,7 @@ test('a sign-out does not wait more than five seconds for the service', async t 
     service: () => null, serviceOwnsConnection: async () => false,
     startStandby: () => Object.assign(() => {}, { settled: () => hang.promise }),
     turn: () => ({ provision: async config => config, revoke: async () => {}, settled: async () => {} }),
-    loadIce: async () => ({ kind: 'stun' }), activityChanged() {}, permissionsNeeded() {},
+    loadIce: async () => ({ kind: 'stun' }), stopCommands() {}, activityChanged() {}, permissionsNeeded() {},
   });
   let done = false;
   const revoked = stuck.revoke().then(() => { done = true; });
@@ -188,7 +194,7 @@ test('a sign-out does not wait more than five seconds for the service', async t 
   t.mock.timers.tick(5_000);
   await revoked;
   hang.resolve();
-  await stuck.close();
+  await stuck.close(5_000);
 });
 
 test('other devices see and control this computer through the service', async t => {
@@ -248,7 +254,7 @@ test('losing access ends the session that is running', async t => {
   assert.deepEqual(f.calls.stopped, ['a', 'b']);
   assert.equal(f.calls.reconcile, before, 'a removed device is refused again every two seconds without another refresh');
   assert.deepEqual(f.desktop.state().active?.leases, ['a', 'b']);
-  await f.desktop.close();
+  await f.desktop.close(5_000);
   await f.desktop.stop(undefined, undefined, 'disabled');
   assert.deepEqual(f.calls.stopped, ['a', 'b'], 'closing Host leaves the running session to the service');
 });
@@ -304,7 +310,7 @@ test('closing Host waits until a stop request and a relay permission are written
   f.writing = settingsWritten.promise;
   f.granting = permissionWritten.promise;
   let closed = false;
-  const closing = f.desktop.close().then(() => { closed = true; });
+  const closing = f.desktop.close(5_000).then(() => { closed = true; });
   await flush();
   assert.equal(closed, false);
   settingsWritten.resolve();
@@ -315,22 +321,82 @@ test('closing Host waits until a stop request and a relay permission are written
   assert.equal(closed, true);
 });
 
-test('a write that does not finish within fifteen seconds makes closing fail', async t => {
+for (const [source, platform, limitMs] of [
+  ['control', 'darwin', 5_000], ['control', 'win32', 5_000], ['sigint', 'linux', 5_000], ['internal', 'linux', 5_000],
+  ['sigterm', 'darwin', 800], ['sigterm', 'linux', 3_000], ['windows-shutdown', 'win32', 1_000], ['ownership', 'darwin', 1_000],
+] satisfies [HostStopSource, NodeJS.Platform, number][]) {
+  test(`a remote desktop write that never ends holds back a ${source} stop on ${platform} for ${limitMs} ms, then Host still ends its tasks and closes its files`, async t => {
+    const f = setup(t);
+    f.desktop.bind(f.link);
+    await flush();
+    const stuck = Promise.withResolvers<void>();
+    f.writing = stuck.promise;
+    const owner = { source, intent: source === 'control' ? 'user' as const : null, handoff: source === 'sigterm' };
+    const steps: string[] = [];
+    const closed = f.desktop.close(remoteDesktopCloseLimitMsForStop(owner, platform));
+    const stopped = finishHostStop(owner, {
+      shutdown: () => finishHostShutdown(createOwnerBoundaryStop({ beginStop() {} }), {
+        stopAccepting: async () => ({ drained: true }), closeAllConnections() {},
+      }, {
+        async handoff() {},
+        prepare: () => closed,
+        async dispose() { steps.push('tasks and database'); },
+        async stopProxy() { steps.push('logs'); },
+        closeResources() { steps.push('resources'); },
+        releaseService() { steps.push('service lock'); },
+      }),
+      async finishClean() { steps.push('clean exit'); },
+      async closeAfter() { steps.push('profile lock'); },
+      ownershipLost: () => source === 'ownership',
+    }, { error() {}, fail() {} });
+    await flush();
+    t.mock.timers.tick(limitMs - 1);
+    await flush();
+    assert.deepEqual(steps, []);
+    assert.equal(f.calls.commandsStopped, 0);
+    t.mock.timers.tick(1);
+    const outcome = await stopped;
+    assert.deepEqual(steps, ['tasks and database', 'logs', 'resources', 'service lock', 'profile lock']);
+    assert.equal(outcome.status, 'failed');
+    assert.match(String((outcome.errors[0] as AggregateError).errors), /REMOTE_DESKTOP_CLOSE_TIMED_OUT/);
+    assert.equal(f.calls.commandsStopped, 1, 'a command that is still running would keep the process open');
+    stuck.resolve();
+  });
+}
+
+test('Host claims the connection only while it is about to connect', async t => {
+  const off = setup(t);
+  off.desktop.bind(off.link);
+  await flush();
+  off.settings.remoteDesktopEnabled = false;
+  t.mock.timers.tick(5_500);
+  assert.equal(off.desktop.claimsConnection(), false, 'no service needs to leave once remote desktop is off');
+  assert.equal(off.calls.connect, 1);
+  t.mock.timers.reset();
+  for (const end of ['revoke', 'close'] as const) {
+    const f = setup(t);
+    f.desktop.bind(f.link);
+    await flush();
+    t.mock.timers.tick(5_500);
+    assert.equal(f.desktop.claimsConnection(), true);
+    await (end === 'revoke' ? f.desktop.revoke() : f.desktop.close(5_000));
+    assert.equal(f.desktop.claimsConnection(), false, end);
+    t.mock.timers.reset();
+  }
+});
+
+test('closing Host ends the wait of a sign-out that is still withdrawing remote desktop', async t => {
   const f = setup(t);
   f.desktop.bind(f.link);
   await flush();
   const stuck = Promise.withResolvers<void>();
   f.writing = stuck.promise;
-  let failure: unknown;
-  const closing = f.desktop.close().catch(error => { failure = error; });
+  const revoked = f.desktop.revoke();
   await flush();
-  t.mock.timers.tick(14_999);
-  await flush();
-  assert.equal(failure, undefined);
-  t.mock.timers.tick(1);
-  await closing;
-  assert.match(String(failure), /REMOTE_DESKTOP_CLOSE_TIMED_OUT/);
+  const closing = f.desktop.close(800);
+  await revoked;
   stuck.resolve();
+  await closing;
 });
 
 test('closing Host does not wait for a server that does not answer', async t => {
@@ -340,7 +406,7 @@ test('closing Host does not wait for a server that does not answer', async t => 
   f.edge = () => new Promise(() => {});
   f.writing = f.standby().config();
   assert.equal(f.closing.aborted, false);
-  await f.desktop.close();
+  await f.desktop.close(5_000);
   assert.equal(f.closing.aborted, true);
   assert.equal(await f.standby().config(), null);
 });

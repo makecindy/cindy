@@ -13,6 +13,7 @@ import { configureRemoteDaemonBridge, getActiveRemoteDaemonBridge } from '../../
 import { createDesktopTurnProvisionerCore, type DesktopTurnPorts } from '../../../desktop/src/main/remote-daemon-bridge/desktopTurnCore.js';
 import { startDesktopStandby } from '../../../desktop/src/main/remote-daemon-bridge/standby.js';
 import { discoverRemoteDaemon } from '../../../remote-daemon/src/bridgeClient.js';
+import { stopServiceCommands } from '../../../remote-daemon/src/service/serviceManager.js';
 import { readAuthEndpoints } from '../auth/endpoints.mjs';
 import { createHostRemoteDesktop } from '../device-link/remoteDesktopCore.js';
 import { onHostMainWindowConnected } from '../ipc/document-lifetime.js';
@@ -58,6 +59,23 @@ export function isEverydayDesktopProfile(profileDir: string, appDataDir: string,
   return known.includes(path.resolve(profileDir));
 }
 
+export function hostDesktopTurnPorts(
+  sources: Pick<HostRemoteDesktopSources, 'leaving' | 'request' | 'fetch'>,
+  apiBase: () => string,
+  client: DesktopTurnPorts['client'],
+  closing: AbortSignal,
+): DesktopTurnPorts {
+  return {
+    client, apiBase,
+    account: () => {
+      const { leaving } = sources;
+      return leaving && { token: leaving.token, subject: leaving.userId, deviceId: leaving.deviceId };
+    },
+    request: (route, options) => sources.request(route, { ...options, signal: closing }),
+    fetch: (url, init) => sources.fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, closing]) : closing }),
+  };
+}
+
 export function assembleHostRemoteDesktop(sources: HostRemoteDesktopSources) {
   const { profileDir, region, release } = sources;
   if (!release.packaged || !sources.adopted || sources.unattended || isHostRemoteDaemonOptIn()
@@ -94,16 +112,8 @@ export function assembleHostRemoteDesktop(sources: HostRemoteDesktopSources) {
     service: getActiveRemoteDaemonBridge,
     serviceOwnsConnection: async () => await discoverRemoteDaemon(rootDir) !== null,
     startStandby: startDesktopStandby,
-    turn: (client, closing) => createDesktopTurnProvisionerCore(profileDir, {
-      client,
-      account: () => {
-        const { leaving } = sources;
-        return leaving && { token: leaving.token, subject: leaving.userId, deviceId: leaving.deviceId };
-      },
-      apiBase: () => endpoints().deviceLinkApiBaseUrl ?? '',
-      request: (route, options) => sources.request(route, { ...options, signal: closing }),
-      fetch: (...args) => sources.fetch(...args),
-    }),
+    turn: (client, closing) => createDesktopTurnProvisionerCore(profileDir,
+      hostDesktopTurnPorts(sources, () => endpoints().deviceLinkApiBaseUrl ?? '', client, closing)),
     async loadIce(peer) {
       const baseUrl = endpoints().deviceLinkApiBaseUrl;
       if (!baseUrl || !sources.signedIn) return { kind: 'stun' };
@@ -112,6 +122,7 @@ export function assembleHostRemoteDesktop(sources: HostRemoteDesktopSources) {
         { baseUrl, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, cache: 'no-store', redactErrorDetails: true },
       ));
     },
+    stopCommands: stopServiceCommands,
     activityChanged: () => sources.activityChanged(),
     permissionsNeeded: () => sources.permissionsNeeded(),
   });

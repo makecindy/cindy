@@ -282,7 +282,7 @@ for (const [name, start, skip] of [
         },
       });
       await saving.promise;
-      await desktop.close();
+      await desktop.close(5_000);
       assert.equal(store.readDeviceLinkSettings().remoteDesktopEnabled, false);
     });
     await computer.openCindy();

@@ -239,6 +239,7 @@ import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/
 import { getHostComposerDraft, configureHostComposerDraftWrites, drainHostComposerDrafts, publishHostComposerDraftChanges } from './agent/composer-drafts.js';
 import { createHostRemoteAttachmentAssembly } from './assembly/remote-attachments.js';
 import { assembleHostRemoteDesktop } from './assembly/remote-desktop.js';
+import { remoteDesktopCloseLimitMsForStop } from './device-link/remoteDesktopCore.js';
 import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
@@ -7825,7 +7826,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
     ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
   shuttingDown = true;
   startupRetry.stop();
-  const remoteDesktopClosed = hostRemoteDesktop?.close();
+  const remoteDesktopClosed = hostRemoteDesktop?.close(remoteDesktopCloseLimitMsForStop(owner));
   remoteDesktopClosed?.catch(() => {});
   hostGuestAdoption.dispose();
   hostCompanyTokenReporting.dispose();

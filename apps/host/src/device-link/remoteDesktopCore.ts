@@ -9,11 +9,13 @@ import type { startDesktopStandby } from '../../../desktop/src/main/remote-daemo
 import type { createDesktopTurnProvisionerCore } from '../../../desktop/src/main/remote-daemon-bridge/desktopTurnCore.js';
 import type { DesktopStopReason } from '../../../desktop/src/main/remote-desktop/controller.js';
 import { createStandbyRemoteDesktopRouter, type StandbyRemoteDesktopService } from '../../../desktop/src/main/remote-desktop/standbyRouting.js';
+import type { HostStopOwner } from '../agent/hostStopCore.js';
 
 export const HOST_REMOTE_DESKTOP_NOTES = Object.freeze([
   'The remote desktop service and Host use one saved device identity, and the relay keeps only its newest connection. Host therefore waits for a running service to join the local bridge before it goes online, and the service keeps the connection until then. When the service does not join, Host claims the connection a moment before it connects, so the service leaves first.',
   'The authorization scope is the same text the desktop writes, so a computer that moves to Host keeps the permission it already gave.',
   'Closing Host waits until everything remote desktop is writing has finished, because a file that changes later would make the next start ask for a computer restart. Requests to the server are cut short, and a later start repeats them.',
+  'That wait is shorter when the computer is about to end Host by force, so the tasks, files and database still get their turn. When the time is up, Host stops the system commands it was waiting for, because they would keep the process open, and does not record a clean exit.',
   'Password unlock, plugin screens and single-window handoff need the desktop window or its signed helper. Host does not offer them and answers with a clear error. A Mac that cannot unlock says so even when asked for its lock state, because viewers stay silent about an unavailable state.',
 ]);
 
@@ -22,7 +24,20 @@ const CLAIM_NOTICE_MS = 2_500;
 const REQUEST_WAIT_MS = 5_000;
 const REJOIN_DELAY_MS = 2_000;
 const REVOKE_LIMIT_MS = 5_000;
-const CLOSE_LIMIT_MS = 15_000;
+
+export const CONTROL_STOP_CLOSE_LIMIT_MS = 5_000;
+export const LINUX_SIGTERM_CLOSE_LIMIT_MS = 3_000;
+export const FORCED_STOP_CLOSE_LIMIT_MS = 1_000;
+export const MAC_SIGTERM_CLOSE_LIMIT_MS = 800;
+
+export function remoteDesktopCloseLimitMsForStop(
+  owner: Pick<HostStopOwner, 'source'>,
+  platform: NodeJS.Platform = process.platform,
+): number {
+  if (owner.source === 'sigterm') return platform === 'darwin' ? MAC_SIGTERM_CLOSE_LIMIT_MS : LINUX_SIGTERM_CLOSE_LIMIT_MS;
+  if (owner.source === 'windows-shutdown' || owner.source === 'ownership') return FORCED_STOP_CLOSE_LIMIT_MS;
+  return CONTROL_STOP_CLOSE_LIMIT_MS;
+}
 
 type StandbyOptions = Parameters<typeof startDesktopStandby>[0];
 
@@ -60,6 +75,7 @@ export interface HostRemoteDesktopPorts {
   startStandby: typeof startDesktopStandby;
   turn(client: () => AgentNetClient | null, closing: AbortSignal): ReturnType<typeof createDesktopTurnProvisionerCore>;
   loadIce: StandbyOptions['loadIce'];
+  stopCommands(): void;
   activityChanged(): void;
   permissionsNeeded(): void;
 }
@@ -214,6 +230,7 @@ export function createHostRemoteDesktop(ports: HostRemoteDesktopPorts) {
     mayConnect = true;
     cancelJoinLimit?.();
     link?.connect();
+    claimed = false;
   }
 
   function activity(): void {
@@ -290,6 +307,7 @@ export function createHostRemoteDesktop(ports: HostRemoteDesktopPorts) {
         if (!owned || !enabled()) { openConnection(); return; }
         cancelJoinLimit?.();
         cancelJoinLimit = after(SERVICE_JOIN_LIMIT_MS - CLAIM_NOTICE_MS, () => {
+          if (!enabled()) { openConnection(); return; }
           claimed = true;
           cancelJoinLimit = after(CLAIM_NOTICE_MS, openConnection);
         });
@@ -309,9 +327,10 @@ export function createHostRemoteDesktop(ports: HostRemoteDesktopPorts) {
     async revoke(): Promise<void> {
       if (closed) return;
       revoked = true;
+      claimed = false;
       router.cancel();
       changed();
-      await within(REVOKE_LIMIT_MS, Promise.all([start().then(() => standby?.settled()), turn.revoke()]));
+      await within(REVOKE_LIMIT_MS, unlessAborted(closing.signal, Promise.all([start().then(() => standby?.settled()), turn.revoke()])));
     },
     state(): HostRemoteDesktopState {
       const service = attached();
@@ -324,14 +343,17 @@ export function createHostRemoteDesktop(ports: HostRemoteDesktopPorts) {
       const active = service?.currentRemoteDesktop;
       for (const lease of active?.leases ?? (active ? [active.lease] : [])) await service!.stopRemoteDesktopLease(lease);
     },
-    async close(): Promise<void> {
+    async close(limitMs: number): Promise<void> {
       closed = true;
+      claimed = false;
       closing.abort();
       cancelJoinLimit?.();
       cancelRejoin?.();
       standby?.();
       for (const done of [...joining]) done();
-      if (!await within(CLOSE_LIMIT_MS, Promise.all([standby?.settled(), turn.settled()]))) throw new Error('REMOTE_DESKTOP_CLOSE_TIMED_OUT');
+      if (await within(limitMs, Promise.all([standby?.settled(), turn.settled()]))) return;
+      ports.stopCommands();
+      throw new Error('REMOTE_DESKTOP_CLOSE_TIMED_OUT');
     },
   };
 }

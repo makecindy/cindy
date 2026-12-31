@@ -157,7 +157,7 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
         return Object.assign(() => { bridge?.disconnect(); bridge = null; }, { settled: async () => {} });
       },
       turn: () => ({ provision: async config => config, revoke: async () => {}, settled: async () => {} }),
-      loadIce: async () => ({ kind: 'stun' }), activityChanged() {}, permissionsNeeded() {},
+      loadIce: async () => ({ kind: 'stun' }), stopCommands() {}, activityChanged() {}, permissionsNeeded() {},
     });
     link = createHostDeviceLink({
       ...idlePorts,
@@ -174,7 +174,7 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
     await signIn();
   }
   async function stopHost(): Promise<void> {
-    await desktop?.close();
+    await desktop?.close(5_000);
     await link?.stop();
     fs.rmSync(endpointFile, { force: true });
     health?.closeAllConnections();
