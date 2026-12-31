@@ -90,6 +90,15 @@ function makeEntry() {
   const fitSamples: Array<{ fontFamily: string; fontSize: number }> = [];
   const output: string[] = [];
   const terminal = {
+    _core: {
+      viewport: {
+        _lastRecordedViewportHeight: 0,
+        _ignoreNextScrollEvent: false,
+        syncScrollArea: vi.fn((_immediate: boolean) => {
+          terminal._core.viewport._lastRecordedViewportHeight = height;
+        }),
+      },
+    },
     element: undefined as HTMLElement | undefined,
     options: {
       fontFamily: ORIGINAL_FAMILY,
@@ -431,6 +440,28 @@ describe('TerminalTabBody terminal font preferences', () => {
     expect(entry.terminal.options.fontSize).toBe(24);
     expect(entry.fitSamples.at(-1)).toMatchObject({ fontSize: 24 });
     expect(api.terminal.resize).toHaveBeenLastCalledWith(ctx.tabId, 55, 16);
+  });
+
+  it('resynchronizes the scroll area on tab activation without resizing the PTY', async () => {
+    const ctx = context();
+    const view = render(<TerminalTabBody state={runningState} ctx={ctx} active />);
+    await flushWork();
+    const { terminal } = entries.get(ctx.tabId)!;
+    const { viewport } = terminal._core;
+    viewport.syncScrollArea.mockClear();
+    api.terminal.resize.mockClear();
+
+    view.rerender(<TerminalTabBody state={runningState} ctx={ctx} active={false} />);
+    viewport._lastRecordedViewportHeight = 0;
+    viewport._ignoreNextScrollEvent = true;
+    await notifyResize();
+    expect(viewport.syncScrollArea).not.toHaveBeenCalled();
+
+    view.rerender(<TerminalTabBody state={runningState} ctx={ctx} active />);
+    await flushWork();
+    expect(viewport.syncScrollArea).toHaveBeenCalledExactlyOnceWith(true);
+    expect(viewport._ignoreNextScrollEvent).toBe(false);
+    expect(api.terminal.resize).not.toHaveBeenCalled();
   });
 
   it('does not resize a zero-sized panel and applies its pending font once space returns', async () => {

@@ -348,10 +348,27 @@ function hasSize(slot: HTMLElement): boolean {
   return slot.clientWidth > 0 && slot.clientHeight > 0;
 }
 
+function fitVisibleTerminal(entry: XtermEntry): void {
+  const { _core } = entry.terminal as typeof entry.terminal & {
+    _core?: {
+      viewport?: {
+        _lastRecordedViewportHeight: number;
+        _ignoreNextScrollEvent: boolean;
+        syncScrollArea(immediate: boolean): void;
+      };
+    };
+  };
+  const viewport = _core?.viewport;
+  const measuredWhileHidden = viewport?._lastRecordedViewportHeight === 0;
+  if (measuredWhileHidden) viewport._ignoreNextScrollEvent = false;
+  entry.fitAddon.fit();
+  if (measuredWhileHidden) viewport.syncScrollArea(true);
+}
+
 function fitNow(entry: XtermEntry, slot: HTMLElement): void {
   if (entry.restored || !hasSize(slot)) return;
   try {
-    entry.fitAddon.fit();
+    fitVisibleTerminal(entry);
     entry.lastSize = { cols: entry.terminal.cols, rows: entry.terminal.rows };
   } catch {
   }
@@ -373,7 +390,7 @@ function reconcilePtySize(
 function fitAndPushSize(entry: XtermEntry, tabId: string, slot: HTMLElement): void {
   if (entry.restored || !hasSize(slot)) return;
   try {
-    entry.fitAddon.fit();
+    fitVisibleTerminal(entry);
   } catch {
     return;
   }
