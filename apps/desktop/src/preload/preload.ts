@@ -4224,6 +4224,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       path: string | null;
       kind: 'file' | 'directory' | null;
     }> => ipcRenderer.invoke('dialog:show-open-resource', params ?? {}),
+    saveMarkdownFile: (params: {
+      sessionId: string;
+      defaultFileName?: string;
+      content: string;
+    }): Promise<{
+      status: 'ok' | 'canceled' | 'aborted';
+    }> => ipcRenderer.invoke('dialog:save-markdown-file', params),
   },
 
   openExternal: (url: string): Promise<{ success: boolean }> =>
