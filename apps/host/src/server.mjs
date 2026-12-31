@@ -1475,6 +1475,7 @@ export function createHostServer(input) {
           ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
           ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
           ...(release && typeof release.region === 'string' && release.region && health.region === undefined ? { region: release.region } : {}),
+          ...(localClient && typeof deps.loginSession === 'string' && deps.loginSession ? { loginSession: deps.loginSession } : {}),
           ...(legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals }),
           ...(pluginChromium === undefined ? {} : { pluginChromium }),
         });

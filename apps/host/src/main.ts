@@ -307,6 +307,7 @@ import { discoverHostOwner, resolveHostDataDir, resolveHostRegion, resolveHostAp
 import { captureCutoverStartup, startHostProfileCutover } from './agent/production-cutover.js';
 import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease } from './runtime-lock.js';
 import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHostRemote } from './control.mjs';
+import { readMacLoginSessionId } from '../../desktop/src/main/macLoginSessionCore.js';
 import { readAdoptedSessionState } from './credentials/session.mjs';
 import { hostAccountVaultLock, HostRefreshDeferredError, HostSessionMissingError } from './auth/refresh.mjs';
 import { createAccountDeletionRetirement } from './agent/wave4/accountDeletionRetirementCore.js';
@@ -6327,9 +6328,11 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
   state: () => projectAuthState(),
 }) : null;
 
+const macLoginSession = await readMacLoginSessionId();
 const service = createHostService(serverDeps);
 const windowKey = createHostWindowKeyBinding(maintenanceSupervision.nativeWindowKey(await receiveHostWindowKey(instanceId)));
 const server = createHostServer({ ...serverDeps, service, nativeWindowPublicKey: windowKey.read, ...maintenanceSupervision.serverHooks(),
+  ...(macLoginSession ? { loginSession: macLoginSession } : {}),
   bindNativeWindowKey: (key: KeyObject) => windowKey.bind(key),
   platformClient: () => platformClient, declareStartupResume,
   regionalHandover: hostRegionalIm.attachServer(instanceId, windowKey),
@@ -7609,7 +7612,7 @@ server.listen(PORT, '127.0.0.1', async () => {
       closeCutoverSocket = await profileOccupancy.listen({ instanceId, baseUrl, pid: process.pid }, apiToken, stop);
       if (shuttingDown) { closeCutoverSocket(); return; }
     }
-    removeEndpoint = publishHostEndpoint(profileDir, baseUrl, instanceId);
+    removeEndpoint = publishHostEndpoint(profileDir, baseUrl, instanceId, process.pid, undefined, macLoginSession ?? '');
   } catch (error) {
     console.error('cindy-host discovery failed:', error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

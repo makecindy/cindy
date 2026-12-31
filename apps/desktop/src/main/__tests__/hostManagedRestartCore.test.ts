@@ -7,7 +7,7 @@ import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import type { CutoverEndpoint } from '../host-cutover-launch';
 import type { ControlledHostStopOptions, ControlledHostStopResult } from '../hostAttachConsistencyCore';
 import { recoveryFailure } from '../handoverFailureCore';
-import { restartManagedHost } from '../hostManagedRestartCore';
+import { reconcileStaleMacLoginSession, restartManagedHost } from '../hostManagedRestartCore';
 
 function makeEndpoint(overrides: Partial<CutoverEndpoint> = {}): CutoverEndpoint {
   return {
@@ -379,5 +379,101 @@ describe('restartManagedHost', () => {
       attempts: 1,
       previousInstanceId: oldEp.instanceId,
     });
+  });
+});
+
+describe('reconcileStaleMacLoginSession', () => {
+  let profile: string;
+
+  beforeEach(() => {
+    profile = realpathSync(mkdtempSync(join(tmpdir(), 'cindy-mac-login-reconcile-')));
+  });
+
+  afterEach(() => {
+    rmSync(profile, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['same audit session after screen lock or fast user switching', 'darwin-audit:100003', 'darwin-audit:100003'],
+    ['unreadable current session', 'darwin-audit:100003', null],
+    ['legacy Host endpoint without loginSession', undefined, 'darwin-audit:100010'],
+  ] as const)('keeps existing Host without stopping when %s', async (_label, endpointSession, currentSession) => {
+    const ep = makeEndpoint({ loginSession: endpointSession });
+    const stopHost = vi.fn();
+    const startFreshHost = vi.fn();
+
+    const result = await reconcileStaleMacLoginSession({
+      profile,
+      endpoint: ep,
+      readCurrentLoginSession: async () => currentSession,
+      readEndpoint: () => ({ state: 'present', endpoint: ep }),
+      isLockFree: () => false,
+      stopHost,
+      startFreshHost,
+      authenticate: async () => {},
+    });
+
+    expect(result).toEqual({ status: 'keep', endpoint: ep });
+    expect(stopHost).not.toHaveBeenCalled();
+    expect(startFreshHost).not.toHaveBeenCalled();
+  });
+
+  it('replaces an idle Host from a prior login session cleanly in the new login session', async () => {
+    const oldEp = makeEndpoint({ pid: 30001, loginSession: 'darwin-audit:100003' });
+    const newEp = makeEndpoint({ pid: 30002, loginSession: 'darwin-audit:100010' });
+    let current: CutoverEndpoint | null = oldEp;
+    let lockFree = false;
+
+    const result = await reconcileStaleMacLoginSession({
+      profile,
+      endpoint: oldEp,
+      startRetryDelayMs: 0,
+      readCurrentLoginSession: async () => 'darwin-audit:100010',
+      readEndpoint: () => current ? { state: 'present', endpoint: current } : { state: 'absent' },
+      isLockFree: () => lockFree,
+      verifyCleanExit: () => true,
+      stopHost: async (_profile, _ep, opts) => {
+        expect(opts).toMatchObject({ whenIdle: true, unlessBusy: true, upgrade: false });
+        current = null;
+        lockFree = true;
+        return { status: 'stopped', alreadyStopped: false, statusCode: 202 };
+      },
+      startFreshHost: async () => {
+        current = newEp;
+        return newEp;
+      },
+      authenticate: async () => {},
+    });
+
+    expect(result).toEqual({
+      status: 'restarted',
+      endpoint: newEp,
+      previousInstanceId: oldEp.instanceId,
+      startAttempts: 1,
+    });
+  });
+
+  it('attaches to the prior-session Host without interrupting when tasks are running', async () => {
+    const oldEp = makeEndpoint({ pid: 30010, loginSession: 'darwin-audit:100003' });
+    const startFreshHost = vi.fn();
+
+    const result = await reconcileStaleMacLoginSession({
+      profile,
+      endpoint: oldEp,
+      startRetryDelayMs: 0,
+      readCurrentLoginSession: async () => 'darwin-audit:100010',
+      readEndpoint: () => ({ state: 'present', endpoint: oldEp }),
+      isLockFree: () => false,
+      stopHost: async () => ({ status: 'unconfirmed', reason: 'tasks_running', statusCode: 409 }),
+      startFreshHost,
+      authenticate: async () => {},
+    });
+
+    expect(result).toEqual({
+      status: 'attach-stale-busy',
+      endpoint: oldEp,
+      reason: 'tasks_running',
+    });
+    expect(startFreshHost).not.toHaveBeenCalled();
   });
 });

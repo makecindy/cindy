@@ -274,6 +274,7 @@ export function readEndpointFileSafe(profile: string):
         ...(typeof raw.version === 'string' ? { version: raw.version } : {}),
         ...(typeof raw.commit === 'string' ? { commit: raw.commit } : {}),
         ...(typeof raw.region === 'string' ? { region: raw.region } : {}),
+        ...(typeof raw.loginSession === 'string' && raw.loginSession.length <= 64 ? { loginSession: raw.loginSession } : {}),
       },
     };
   } catch (error) {
