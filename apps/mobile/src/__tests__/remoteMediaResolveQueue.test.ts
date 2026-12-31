@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { VideoPrefetchDeferred } from '@/session/videoPrefetch';
 import { i18n } from '@/i18n';
 import {
   createRemoteMediaResolveQueue,
@@ -72,6 +73,38 @@ describe('remoteMediaResolveQueue', () => {
     await queue.request(adaptive);
     await queue.request(stalled);
     expect(resolve).toHaveBeenCalledTimes(5);
+  });
+
+  it.each(['tap', 'join', 'aborted', 'idle', 'race'])('tracks demand through in-flight video preparation (%s)', async mode => {
+    const { resolve, pending } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const media = { kind: 'video' as const, url: 'xdt-video://local/movie.mp4' };
+    const controller = new AbortController();
+    let promote!: () => void;
+    const first = queue.request(media, { prefetch: true, signal: controller.signal, onQueued: fn => { promote = fn; } });
+    const demand = pending[0].hooks?.videoUploadRequested;
+    expect(demand?.()).toBe(false);
+    const extra = mode === 'join' ? queue.request(media, { front: true }) : undefined;
+    if (mode === 'tap' || mode === 'aborted') promote();
+    if (mode === 'aborted') controller.abort();
+    if (mode === 'tap' || mode === 'join') {
+      expect(demand?.()).toBe(true);
+      pending[0].resolve(resolvedMedia(media.url));
+      await Promise.all([first, extra]);
+      expect(resolve).toHaveBeenCalledOnce();
+      return;
+    }
+    expect(demand?.()).toBe(false);
+    pending[0].reject(new VideoPrefetchDeferred());
+    if (mode === 'race') promote();
+    else await expect(first).rejects.toThrow('VIDEO_PREFETCH_DEFERRED');
+    await vi.waitFor(() => expect(queue.stats().inFlight).toBe(mode === 'race' ? 1 : 0));
+    const next = mode === 'race' ? first : queue.request(media, { front: true });
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    expect(pending[1].hooks?.videoUploadRequested?.()).toBe(true);
+    pending[1].resolve(resolvedMedia(media.url));
+    await expect(next).resolves.toMatchObject({ previewable: true });
+    expect(resolve).toHaveBeenCalledTimes(2);
   });
 
   it('uses the reserved slot for an existing video preview on tap without duplicate work', async () => {
