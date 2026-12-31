@@ -2180,7 +2180,7 @@ function MainLayoutContent() {
     const group = focusIsOnElement
       ? activeEl.closest<HTMLElement>('[data-tab-group]')
       : lastInteractionGroupRef.current;
-    const focusedGroup = group?.isConnected ? group : null;
+    const focusedGroup = group?.isConnected && !group.closest('[inert]') ? group : null;
     const groupId = focusedGroup?.dataset.tabGroup;
     const onCloseError = (err: unknown) => {
       applicationMenuLog.warn('close sidebar tab via shortcut failed', err);
