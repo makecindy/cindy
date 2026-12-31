@@ -62,8 +62,8 @@ export function createHostBoundReserveReader(
       if (!current()) return undefined;
       const facts = await reads.facts(kind, binding.accountId, check, { reservePercent }).catch(() => null);
       check();
-      if (kind === 'anthropic' && (!facts || facts.unavailable)) return reservePercent > 0 && current() ? true : undefined;
-      if (!current() || !facts?.authenticated || (!facts.usage && kind !== 'anthropic')) return undefined;
+      if (!facts || facts.unavailable) return reservePercent > 0 && current() ? true : undefined;
+      if (!current() || !facts.authenticated) return undefined;
       return poolBoundBelowReserve(kind, facts.usage ?? {}, model, reservePercent, reads.now?.() ?? Date.now());
     } catch {
       return undefined;

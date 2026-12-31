@@ -9,7 +9,7 @@ import test, { type TestContext } from 'node:test';
 import { requestControlledHostStop } from '../../../desktop/src/main/hostAttachConsistencyCore.ts';
 import { HostStopDrainError, remoteEdgeHandoffAllowed, type HostStopOwner } from '../agent/hostStopCore.ts';
 import { createOwnerBoundaryStop } from '../agent/owner-boundary.ts';
-import { finishHostShutdown } from '../finish-host-shutdown.ts';
+import { finishHostShutdown, MAC_SHUTDOWN_CUT_REQUESTS_MS } from '../finish-host-shutdown.ts';
 import { createHostServer } from '../server.mjs';
 import { assembleHostStop, finishHostStop } from './host-stop.ts';
 import {
@@ -182,13 +182,13 @@ test('an idle SIGTERM keeps its own handoff eligibility while SIGINT, ownership 
 });
 
 function terminalPorts(t: TestContext, server: Parameters<typeof finishHostShutdown>[1], overrides: Partial<{
-  finishClean(): Promise<void>; closeAfter(): Promise<void>; ownershipLost(): boolean;
+  finishClean(): Promise<void>; closeAfter(): Promise<void>; ownershipLost(): boolean; cutRequestsAfterMs: number;
 }> = {}) {
   const calls = { clean: 0, closed: 0, errors: [] as string[], failed: 0, released: 0 };
   const ports = {
     shutdown: () => finishHostShutdown(createOwnerBoundaryStop({ beginStop() {} }), server, {
       async handoff() {}, async prepare() {}, async dispose() {}, async stopProxy() {}, closeResources() {},
-      releaseService() { calls.released++; },
+      releaseService() { calls.released++; }, cutRequestsAfterMs: overrides.cutRequestsAfterMs,
     }),
     finishClean: overrides.finishClean ?? (async () => { calls.clean++; }),
     closeAfter: overrides.closeAfter ?? (async () => { calls.closed++; }),
@@ -306,6 +306,24 @@ test('a request that finishes one tick before the drain deadline completes the s
   assert.deepEqual({ clean: calls.clean, closed: calls.closed, failed: calls.failed }, { clean: 1, closed: 1, failed: 0 });
   assert.deepEqual(calls.errors, []);
 });
+
+for (const ends of [true, false]) {
+  test(`a Mac shutdown disconnects an unfinished request after half a second and ${ends ? 'records the clean exit once it has ended' : 'still leaves no record when it never ends'}`, { timeout: 5000 }, async t => {
+    const host = await businessInFlight(t);
+    const { calls, ports, report } = terminalPorts(t, host.server, { cutRequestsAfterMs: MAC_SHUTDOWN_CUT_REQUESTS_MS });
+    const cut = Promise.withResolvers<void>();
+    host.business.catch(() => { if (ends) host.release(); cut.resolve(); });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const settled = finishHostStop({ source: 'sigterm', intent: null, handoff: true }, ports, report);
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(MAC_SHUTDOWN_CUT_REQUESTS_MS);
+    await cut.promise;
+    if (!ends) t.mock.timers.tick(5_000 - MAC_SHUTDOWN_CUT_REQUESTS_MS);
+    assert.equal((await settled).status, ends ? 'completed' : 'failed');
+    t.mock.timers.reset();
+    assert.deepEqual({ clean: calls.clean, closed: calls.closed }, { clean: ends ? 1 : 0, closed: 1 });
+  });
+}
 
 test('clean-record and release failures fail the stop with the first error kept and no unhandled rejection', async t => {
   const host = await receiver(t);

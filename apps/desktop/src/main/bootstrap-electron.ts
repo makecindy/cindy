@@ -1681,6 +1681,7 @@ import { installEvaluationRuntime } from './cindy-evaluate/runtime.js';
 import { callEvaluate, readEvaluationImageFile } from './cindy-evaluate/service.js';
 import { withCindyGatewayKeyRejectionReport, noteCindyGatewayKeyReplaced } from './model-access/gatewayKeyRejection.js';
 import { isLocalDbOwnerCurrent } from './appSessionPolicy.js';
+import { saveMarkdownFileWithDialog } from './sessionMarkdownSave.js';
 import { getAppCapabilities, requireAppCapability } from './appCapabilities.js';
 import { refreshHostToolProviderOwner } from './mcp-integrations/hostToolCaller.js';
 import {
@@ -1998,6 +1999,7 @@ const taskProjectPicks = new WeakMap<AbortSignal, {
   owner: ReturnType<typeof projectWindowOwnerStamp>; root: ProjectRootIdentity;
 }>();
 let syncHostMirrorOwner: ((auth: authManager.AuthState) => void) | null = null;
+let hostSessionAliveReader: ((sessionId: string) => Promise<boolean>) | null = null;
 let hostGhostComposerRead: ReturnType<typeof createHostGhostComposerRead> | undefined;
 function sendStampedSessionEvent(channel: string, payload: unknown, stamp: unknown) {
   if (!isDataOwnerPushStamp(stamp) || !stamp.dataOwnerId || isAppSessionBoundaryPending()
@@ -2118,6 +2120,14 @@ function installHostClientMode(): boolean {
       return Array.isArray(result) ? result as HostNotificationMessageSnapshot[] : [];
     },
   });
+  hostSessionAliveReader = async (sessionId) => {
+    try {
+      const result = await hostClient.request('/api/sessions/get', { sessionId }, AbortSignal.timeout(2_000));
+      return Boolean(result && typeof result === 'object' && (result as { status?: unknown }).status !== 'deleted');
+    } catch {
+      return false;
+    }
+  };
   const notifyImStatus = createClientImStatusRelay(imControl, readImOwner, (channel, snapshot) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, snapshot);
@@ -9966,6 +9976,39 @@ const registerIpcHandlers = () => {
         throwIpcError('INTERNAL', 'unable to open resource picker');
       }
     },
+  );
+
+  ipcMain.handle(
+    'dialog:save-markdown-file',
+    async (event: Electron.IpcMainInvokeEvent, payload: unknown) =>
+      saveMarkdownFileWithDialog(event, payload, {
+        assertTrustedSender: assertTrustedAppRendererEvent,
+        windowForSender: (sender) => BrowserWindow.fromWebContents(sender),
+        showSaveDialog: (win, options) => dialog.showSaveDialog(win, options),
+        ownerScopeKey: () =>
+          JSON.stringify([
+            activeOwnerScopeKey(),
+            authManager.getActiveAuthRealm(),
+            projectWindowOwnerStamp(),
+          ]),
+        isBoundaryPending: () =>
+          isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+        sessionDbHandle: () => tryGetDbClient(),
+        isSessionAlive: async (sessionId) => {
+          const dbClient = tryGetDbClient();
+          if (dbClient) {
+            const row = await dbClient.queryOne<{ status: string }>(
+              'SELECT status FROM sessions WHERE id = ? LIMIT 1',
+              [sessionId],
+            );
+            return Boolean(row && row.status !== 'deleted');
+          }
+          if (hostSessionAliveReader) {
+            return hostSessionAliveReader(sessionId);
+          }
+          return false;
+        },
+      }),
   );
 
   ipcMain.handle(

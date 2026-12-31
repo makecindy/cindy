@@ -3,7 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import os, { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
@@ -83,15 +83,16 @@ async function computer(t: TestContext, prepare?: (profile: string) => void | Pr
     const startup = await capture();
     return { ...startup, before: only(startup.before), boot: { ...startup.boot, boot: boot ?? startup.boot.boot }, quietSinceBoot: true };
   };
-  const finish = async (startup: Awaited<ReturnType<typeof begin>>) => {
+  const finish = async (startup: Awaited<ReturnType<typeof begin>>, beforeShutdown?: () => void) => {
     const cutover = (await openProductionCutover(profile, startup, async () => {
       const lock = new AbortController();
       return { signal: lock.signal, assertCurrent: () => lock.signal.throwIfAborted(), async release() { lock.abort(); } };
-    }, async () => only(await userProcessTable(profile, launchctl))))!;
+    }, async options => only(await userProcessTable(profile, launchctl, options))))!;
     try {
       const occupancy = await admitHostProfile(profile, profile, cutover.cutover);
       try {
         occupancy.admission!.assertCurrent();
+        beforeShutdown?.();
         await cutover.checkpoint();
         await cutover.finishClean(() => occupancy.release());
       } finally { occupancy.release(); }
@@ -411,3 +412,100 @@ for (const [moment, answer] of [['before it answers', ''], ['after it answered',
     assert.equal(children[1].exitCode, 0);
   });
 }
+
+test('userProcessTable queries ps with -Ax instead of -U, skips -2 and other users, and rejects malformed self rows', mac, async t => {
+  const profile = temporary(t, 'cutover-ps-ax-');
+  const selfUid = process.getuid!();
+  const otherUid = selfUid === 501 ? 502 : 501;
+  const invocations: Array<{ file: string; args: string[] }> = [];
+  const selfRow = `  ${selfUid}  ${process.pid}  ${process.ppid} Wed Dec 30 19:11:02 2026 ${process.execPath}`;
+
+  const rows = await userProcessTable(profile, undefined, {
+    runPs: async (file, args) => {
+      invocations.push({ file, args });
+      return {
+        stdout: [
+          '   -2   411     1 Wed Dec 30 19:11:02 2026     /usr/sbin/distnoted',
+          '   -2   412     1 non-standard-other-user-format',
+          '    0     1     0 Wed Dec 30 19:11:02 2026     /sbin/launchd',
+          `  ${otherUid} 99999 1 Wed Dec 30 19:11:02 2026 /usr/bin/other`,
+          selfRow,
+          `  ${selfUid} 88888 1 Wed Dec 30 19:11:02 2026 /Applications/Safari.app/Contents/MacOS/Safari`,
+        ].join('\n') + '\n',
+      };
+    },
+  });
+
+  assert.equal(invocations.length, 1);
+  assert.equal(invocations[0]!.file, '/bin/ps');
+  assert.ok(invocations[0]!.args.includes('-Ax'));
+  assert.equal(invocations[0]!.args.includes('-U'), false);
+  assert.ok(rows.has(process.pid));
+  assert.ok(rows.has(88888));
+  assert.equal(rows.has(411), false);
+  assert.equal(rows.has(412), false);
+  assert.equal(rows.has(1), false);
+  assert.equal(rows.has(99999), false);
+
+  await assert.rejects(userProcessTable(profile, undefined, {
+    runPs: async () => ({
+      stdout: [
+        '   -2   411     1 Wed Dec 30 19:11:02 2026     /usr/sbin/distnoted',
+        selfRow,
+        `  ${selfUid} 77777 1 malformed-lstart /bin/sh`,
+      ].join('\n') + '\n',
+    }),
+  }), { code: 'HANDOVER_UNVERIFIED' });
+
+  await assert.rejects(userProcessTable(profile, undefined, {
+    runPs: async () => ({
+      stdout: [
+        'nobody 411 1 Wed Dec 30 19:11:02 2026 /usr/sbin/distnoted',
+        selfRow,
+      ].join('\n') + '\n',
+    }),
+  }), { code: 'HANDOVER_UNVERIFIED' });
+
+  const realRows = await userProcessTable(profile);
+  assert.ok(realRows.has(process.pid));
+});
+
+test('clean shutdown with a running remote service still records clean_exit when launchctl and homedir fail', mac, async t => {
+  let service = '';
+  let worker = '';
+  const mine = await computer(t, profile => {
+    service = installService(profile);
+    worker = installService(profile, 'remote-desktop-service/versions/1/CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon');
+  });
+  const child = join(temporary(t, 'cutover-service-shutdown-'), 'child');
+  const startup = await mine.begin();
+  const started = await mine.run(service, `const child = require('node:child_process').spawn(${JSON.stringify(worker)}, ['-e', '${IDLE}'], { stdio: 'ignore' });
+    require('node:fs').writeFileSync(${JSON.stringify(child)}, String(child.pid)); ${IDLE}`);
+  // real-wait: another process creates this file
+  while (!existsSync(child) || !readFileSync(child, 'utf8')) await delay(50);
+  mine.include(Number(readFileSync(child, 'utf8')));
+  mine.launchd(launchdRunning(service, started.pid));
+
+  let shutdownLaunchctlCalls = 0;
+  await mine.finish(startup, () => {
+    mine.launchd(async () => {
+      shutdownLaunchctlCalls++;
+      throw Object.assign(new Error('launchctl unavailable during shutdown'), { code: 113 });
+    });
+    t.mock.method(os, 'homedir', () => {
+      throw Object.assign(new Error('getpwuid failed'), { code: 'ERR_SYSTEM_ERROR' });
+    });
+  });
+
+  assert.equal(shutdownLaunchctlCalls, 0);
+  const db = new DatabaseSync(join(mine.profile, 'handover-reboot.sqlite'));
+  try {
+    const clean = db.prepare('SELECT revision FROM clean_exit WHERE id=1').get() as { revision: string | null } | undefined;
+    assert.ok(clean?.revision);
+  } finally { db.close(); }
+
+  const unverified = await userProcessTable(mine.profile, async () => {
+    throw Object.assign(new Error('launchctl unavailable during shutdown'), { code: 113 });
+  });
+  assert.equal(unverified.get(started.pid)?.launched, false);
+});

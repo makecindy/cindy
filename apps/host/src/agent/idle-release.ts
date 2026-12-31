@@ -121,6 +121,7 @@ export function createHostIdleRelease(deps: {
       || deps.hasPendingInteraction(id)
       || hasIdleReleaseQueuedWork(coordinator, id)
       || pendingCredentialSwitch(id),
+    hasPendingInteraction: (id) => deps.hasPendingInteraction(id),
     withLock: withSendToSessionLock,
     close,
     now: wall,

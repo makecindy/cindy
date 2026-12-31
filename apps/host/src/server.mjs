@@ -521,7 +521,8 @@ export function createHostServer(input) {
         if (!deps.localMode) { send(response, 501, { error: 'UNSUPPORTED_CAPABILITY' }); return; }
         const ingressLogout = logoutGeneration;
         const assertLive = () => {
-          if (stopping || logoutFlight || logoutGeneration !== ingressLogout || request.aborted || response.destroyed || deps.isStartupSettled?.() !== true)
+          if (stopping || logoutFlight || logoutGeneration !== ingressLogout || request.aborted || response.destroyed
+            || (deps.isStartupSettled?.() !== true && deps.isStartupRetrying?.() !== true))
             throw createIpcError('PRECONDITION_FAILED', 'Host is unavailable');
         };
         const action = url.pathname === '/api/auth/enter-local' ? 'enter-local' : 'exit-local';
@@ -1596,12 +1597,14 @@ export function createHostServer(input) {
     const graceMs = typeof rawGrace === 'number' && Number.isFinite(rawGrace) && rawGrace >= 0
       ? rawGrace
       : SHUTDOWN_REQUEST_GRACE_MS;
+    const cutAfter = options?.cutRequestsAfterMs;
+    const cut = cutAfter === undefined ? undefined : setTimeout(() => server.closeAllConnections(), cutAfter);
     let drained = false;
     try {
       if (nativeHandoff) await nativeHandoff;
     } finally {
       server.close();
-      [, drained] = await Promise.all([cancelPendingAuth(), waitForRequests(graceMs)]);
+      [, drained] = await Promise.all([cancelPendingAuth(), waitForRequests(graceMs)]).finally(() => clearTimeout(cut));
     }
     return Object.freeze({ drained });
   };
