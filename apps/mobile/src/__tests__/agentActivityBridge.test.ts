@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { SESSION_ACTIVITY_CHANNEL, type HostTaskActivity } from '@cindy/device-link';
+import { SESSION_ACTIVITY_CHANNEL, sharedTaskHostPeer, type HostTaskActivity } from '@cindy/device-link';
 import {
   FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS,
   receiveHostTaskActivity,
@@ -1321,7 +1321,7 @@ it.each(['startup', 'after save'] as const)('keeps unfiltered cloud updates off 
   expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['DELETE', 'PUT']);
 });
 
-function liveActivityFixture() {
+function registerWithoutActivity() {
   const scope = JSON.stringify(['https://example.test', 'account-a']);
   setMobileAuthOwner('account-a', 'global');
   vi.stubGlobal('__DEV__', true);
@@ -1332,6 +1332,137 @@ function liveActivityFixture() {
     accountScope: scope, enabled: true, startToken: 'start', updateToken: null,
     activityId: null, dismissed: false, supportsInputPushToken: true,
   }));
+  return fetchMock;
+}
+
+const mainChat: RemoteSession = {
+  id: 'main-chat', userId: '', title: 'Partner', source: 'bot', companion: { id: 'buddy', role: 'canonical' },
+  workingDir: null, workspaceKind: 'dialogue', model: 'claude', effort: 'medium', permissionMode: 'default',
+  fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+  createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
+it('starts one local activity for a running teammate main chat and ends it without listing the chat', async () => {
+  registerWithoutActivity();
+  remoteSessionStore.upsertDeviceSession('desktop', 'Windows', mainChat);
+  await act(async () => root.render(createElement(AgentActivityBridge)));
+  const shown = () => mock.native.setState.mock.calls.filter(([json]) => json !== null);
+  expect(shown()).toHaveLength(0);
+  const push = async (phase: string) => {
+    remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+      sessionId: mainChat.id, phase, attention: false, compactDetail: 'private arguments',
+    });
+    await act(() => vi.advanceTimersByTime(1100));
+  };
+  await push('running');
+  await push('running');
+  expect(shown()).toHaveLength(1);
+  const json = shown()[0][0];
+  expect(JSON.parse(json)).toMatchObject({
+    accountId: JSON.stringify(['https://example.test', 'account-a']),
+    state: { title: 'Partner', status: 'running', count: 1, runningCount: 1, attentionCount: 0,
+      url: 'cindy:///sessions/main-chat?deviceId=desktop' },
+  });
+  expect(json).not.toContain('private arguments');
+  expect(remoteSessionStore.getHomeSessions()).toEqual([]);
+  await push('needs-interaction');
+  expect(JSON.parse(shown().at(-1)![0]).state).toMatchObject({ status: 'attention', attentionCount: 1 });
+  await push('completed');
+  expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+});
+
+it('only adds a confirmed teammate main chat while unfiltered and connected', async () => {
+  registerWithoutActivity();
+  const rows: RemoteSession[] = [
+    { ...mainChat, companion: undefined },
+    { ...mainChat, id: 'thread', companion: { id: 'buddy', role: 'thread' } },
+    { ...mainChat, id: 'side', source: 'side-chat' },
+    { ...mainChat, id: 'cached', cacheSeeded: true },
+    { ...mainChat, id: 'preview', creationPreviewOnly: true },
+    { ...mainChat, id: 'pending', pendingLocalCreation: true },
+    { ...mainChat, id: 'archived', status: 'archived' },
+    { ...mainChat, id: 'other', userId: 'account-b' },
+    { ...mainChat, id: 'unknown', companion: { id: '', role: 'canonical' } },
+  ];
+  const peer = sharedTaskHostPeer('shared', 'desktop');
+  remoteSessionStore.setDeviceSessions(peer, 'Shared', [{ ...mainChat, id: 'shared-chat' }]);
+  remoteSessionStore.applyRemotePush(peer, SESSION_ACTIVITY_CHANNEL, {
+    sessionId: 'shared-chat', phase: 'running', attention: false,
+  });
+  remoteSessionStore.setDeviceSessions('desktop', 'Windows', rows);
+  for (const row of rows) remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: row.id, phase: 'running', attention: false,
+  });
+  await act(async () => root.render(createElement(AgentActivityBridge)));
+  const shown = () => mock.native.setState.mock.calls.filter(([json]) => json !== null);
+  expect(shown()).toHaveLength(0);
+  remoteSessionStore.upsertDeviceSession('desktop', 'Windows', mainChat);
+  await act(() => vi.advanceTimersByTime(1100));
+  expect(shown()).toHaveLength(1);
+  expect(JSON.parse(shown().at(-1)![0]).state).toMatchObject({ title: 'Partner', count: 1 });
+  await act(() => saveHomeViewPreferences({ hideAutomations: true }, 'tasks'));
+  expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+  mock.native.setState.mockClear();
+  mock.link.getSubscriptionIdentity.mockReturnValue(null);
+  await act(() => saveHomeViewPreferences({ hideAutomations: false }, 'tasks'));
+  expect(shown()).toHaveLength(0);
+  mock.link.getSubscriptionIdentity.mockReturnValue('reconnected');
+  mock.link.presenceVersion++;
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  await act(() => vi.advanceTimersByTime(1100));
+  expect(JSON.parse(shown().at(-1)![0]).state).toMatchObject({ runningCount: 1 });
+  remoteSessionStore.applySessionPatch('desktop', mainChat.id, { status: 'archived' });
+  await act(() => vi.advanceTimersByTime(1100));
+  expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+});
+
+it('keeps the home task alongside a running main chat and hands off to the registered activity', async () => {
+  const fixture = endedActivityFixture();
+  remoteSessionStore.upsertDeviceSession('desktop', 'Windows', mainChat);
+  remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: mainChat.id, phase: 'running', attention: false,
+  });
+  await act(async () => root.render(createElement(AgentActivityBridge)));
+  expect(fixture.shown()).toHaveLength(0);
+  await fixture.change(ended);
+  expect(JSON.parse(fixture.shown().at(-1)![0]).state).toMatchObject({ title: 'Host task', count: 2, runningCount: 2 });
+  await fixture.change({ activityId: 'new', updateToken: 'registered' });
+  mock.native.setState.mockClear();
+  remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: mainChat.id, phase: 'completed', attention: false,
+  });
+  await act(() => vi.advanceTimersByTime(61_000));
+  expect(mock.native.setState).not.toHaveBeenCalled();
+});
+
+it('holds the last main chat offline without carrying it over to another account', async () => {
+  registerWithoutActivity();
+  remoteSessionStore.upsertDeviceSession('desktop', 'Windows', mainChat);
+  remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: mainChat.id, phase: 'running', attention: false,
+  });
+  await act(async () => root.render(createElement(AgentActivityBridge)));
+  expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.status).toBe('running');
+  mock.native.setState.mockClear();
+  mock.link.getPresenceAvailability.mockReturnValue(false);
+  remoteSessionStore.markDevicesOffline(['desktop']);
+  await act(() => vi.advanceTimersByTime(60_000));
+  expect(mock.native.setState).not.toHaveBeenCalled();
+  remoteSessionStore.clear();
+  setMobileAuthOwner('account-b', 'global');
+  mock.auth = { ...mock.auth, user: { id: 'account-b' }, accountGeneration: 2 };
+  mock.link.getPresenceAvailability.mockReturnValue(true);
+  mock.native.getPushRegistration = vi.fn(async () => ({
+    accountScope: JSON.stringify(['https://example.test', 'account-b']), enabled: true, startToken: 'start',
+    updateToken: null, activityId: null, dismissed: false, supportsInputPushToken: true,
+  }));
+  await act(async () => root.render(createElement(AgentActivityBridge)));
+  await act(() => vi.advanceTimersByTime(61_000));
+  expect(mock.native.setState.mock.calls.every(([json]) => json === null)).toBe(true);
+});
+
+function liveActivityFixture() {
+  const fetchMock = registerWithoutActivity();
   const row: RemoteSession = {
     id: 'host-task', userId: '', title: 'Host task', workingDir: '/example', workspaceKind: 'project',
     model: 'claude', effort: 'medium', permissionMode: 'default', fastMode: false,

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform } from "react-native";
 import * as Linking from "expo-linking";
 import { useTranslation } from "react-i18next";
+import { isScopedPeer } from "@cindy/device-link";
 import { taskInboxWakeAt } from "@cindy/maker-shared/live-task-priority";
 import { useAuth } from "@/auth/AuthContext";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
@@ -27,6 +28,14 @@ import {
 } from "./agentActivityPush";
 
 const RESUME_SYNC_DELAY_MS = 1_500;
+
+function teammateMainChats(sessions: readonly RemoteSession[], accountId: string) {
+  return sessions.filter((session) =>
+    session.source === "bot" && session.companion?.role === "canonical" && !!session.companion.id &&
+    session.status === "active" && !session.creationPreviewOnly && !session.cacheSeeded && !session.pendingLocalCreation &&
+    (!session.userId || session.userId === accountId) && !!session.deviceLinkDeviceId && !isScopedPeer(session.deviceLinkDeviceId),
+  );
+}
 
 export function AgentActivityBridge() {
   const {
@@ -279,6 +288,18 @@ export function AgentActivityBridge() {
     if (!native || !initialized || !isAuthenticated || !accountId ||
         !preferencesHydrated || !localEnabled) return;
     const readRegistration = native.getPushRegistration?.bind(native);
+    let catalog: readonly RemoteSession[] | undefined;
+    let mainChats: RemoteSession[] = [];
+    const refreshChats = () => {
+      if (Platform.OS !== "ios" || filterContextRef.current.filtersActive) return false;
+      const nextCatalog = remoteSessionStore.getSessions();
+      if (catalog === nextCatalog) return false;
+      catalog = nextCatalog;
+      const next = teammateMainChats(catalog, accountId);
+      if (next.length === mainChats.length && next.every((row, index) => row === mainChats[index])) return false;
+      mainChats = next;
+      return true;
+    };
     let resumeTimer: ReturnType<typeof setTimeout> | undefined;
     let snoozeTimer: ReturnType<typeof setTimeout> | undefined;
     const scheduleSnoozeWake = (
@@ -316,8 +337,8 @@ export function AgentActivityBridge() {
       const nowMs = Date.now();
       const homeMetadata = readHomeTaskFilterMetadata(accountId);
       const filterInputs = { nowMs, cloudTeammateIds: cloudIds, cindyTeammateIds: cindyIds, homeMetadata };
-      const sessions = remoteSessionStore.getHomeSessions();
-      scheduleSnoozeWake(sessions, nowMs, homeMetadata?.autoRuns);
+      const homeSessions = remoteSessionStore.getHomeSessions();
+      scheduleSnoozeWake(homeSessions, nowMs, homeMetadata?.autoRuns);
       const deviceOnline = new Map<string, boolean>();
       const isDeviceOnline = (deviceId: string) => {
         const known = deviceOnline.get(deviceId);
@@ -329,6 +350,18 @@ export function AgentActivityBridge() {
         deviceOnline.set(deviceId, reachable);
         return reachable;
       };
+      const lastLiveInScope = lastSent?.scopeKey === scopeKey ? lastSent : undefined;
+      const isLastLiveRow = (session: RemoteSession) =>
+        lastLiveInScope?.row.id === session.id &&
+        lastLiveInScope.row.deviceLinkDeviceId === session.deviceLinkDeviceId;
+      refreshChats();
+      const chats = narrowed || status !== "online" ? [] : mainChats.filter((session) => {
+        const { id, deviceLinkDeviceId } = session;
+        if (!deviceLinkDeviceId || !isDeviceOnline(deviceLinkDeviceId)) return isLastLiveRow(session);
+        const phase = remoteSessionStore.getSessionLiveActivity(id, deviceLinkDeviceId)?.phase;
+        return phase === "running" || phase === "needs-interaction" || remoteSessionStore.isSessionRunning(id, deviceLinkDeviceId);
+      });
+      const sessions = chats.length ? homeSessions.concat(chats) : homeSessions;
       const online = sessions.filter(
         (session) => !!session.deviceLinkDeviceId && isDeviceOnline(session.deviceLinkDeviceId),
       );
@@ -385,12 +418,8 @@ export function AgentActivityBridge() {
           },
         };
       }
-      const lastLiveInScope = lastSent?.scopeKey === scopeKey ? lastSent : undefined;
       if (!narrowed || lastLiveInScope) {
         if (!narrowed && status !== "online") return undefined;
-        const isLastLiveRow = (session: RemoteSession) =>
-          lastLiveInScope?.row.id === session.id &&
-          lastLiveInScope.row.deviceLinkDeviceId === session.deviceLinkDeviceId;
         const readCachedVisibleWorkers = () => {
           const rows = lastLiveInScope?.workerQuestion
             ? sessions.map((session) =>
@@ -424,9 +453,10 @@ export function AgentActivityBridge() {
     readRegistration
       ? async () => (await readRegistration()).isStale === true
       : undefined);
-    const unsubscribe = remoteSessionStore.subscribeHomeStatus(() =>
-      controller.sync(),
-    );
+    const unsubscribeCatalog = Platform.OS === "ios" ? remoteSessionStore.subscribeSessionCatalog(() => {
+      if (AppState.currentState === "active" && refreshChats()) controller.sync();
+    }) : undefined;
+    const unsubscribe = remoteSessionStore.subscribeHomeStatus(() => controller.sync());
     const unsubscribeFilterMetadata = subscribeHomeTaskFilterMetadata(() => {
       if (filterContextRef.current.filtersActive) controller.sync();
     });
@@ -463,6 +493,7 @@ export function AgentActivityBridge() {
       clearInterval(heartbeat);
       if (snoozeTimer !== undefined) clearTimeout(snoozeTimer);
       unsubscribe();
+      unsubscribeCatalog?.();
       unsubscribeFilterMetadata();
       listener.remove();
     };
