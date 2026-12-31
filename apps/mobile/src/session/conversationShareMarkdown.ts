@@ -361,6 +361,10 @@ const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:[\\/]/;
 const HIERARCHICAL_URL_RE = /^(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|\/\/)/;
 const ANY_SCHEME_URL_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 
+function escapeMarkdownFallbackLabel(value: string): string {
+  return value.replace(/[\\[\]<>]/g, "\\$&");
+}
+
 function extractUrlPathnameBasename(candidate: string): string {
   let parsed: URL;
   try {
@@ -373,19 +377,27 @@ function extractUrlPathnameBasename(candidate: string): string {
   const pathname = parsed.pathname;
   if (!pathname || pathname.endsWith("/")) return "";
   const segments = pathname.split("/").filter(Boolean);
-  const last = sanitizeSingleLine(segments[segments.length - 1] ?? "");
-  if (!last || last === "." || last === "..") return "";
-  return last;
+  const rawLast = segments[segments.length - 1] ?? "";
+  if (!rawLast) return "";
+  let decoded = rawLast;
+  try {
+    decoded = decodeURIComponent(rawLast);
+  } catch {
+    decoded = rawLast;
+  }
+  const cleaned = sanitizeSingleLine(decoded);
+  if (!cleaned) return "";
+  const leaf = (cleaned.split(/[\\/]/).pop() ?? "").trim();
+  if (!leaf || leaf === "." || leaf === "..") return "";
+  return leaf;
 }
 
 function safeAttachmentDisplayName(raw: string): string {
   const normalized = sanitizeSingleLine(raw);
   if (!normalized) return "";
+  if (/^data:/i.test(normalized)) return "";
   if (HIERARCHICAL_URL_RE.test(normalized)) {
     return extractUrlPathnameBasename(normalized);
-  }
-  if (!WINDOWS_DRIVE_PATH_RE.test(normalized) && ANY_SCHEME_URL_RE.test(normalized)) {
-    return "";
   }
   const parts = normalized.split(/[\\/]/).filter(Boolean);
   return (parts[parts.length - 1] ?? normalized).trim();
@@ -438,7 +450,8 @@ function destinationLabel(destination: string): string {
   const trimmed = sanitizeSingleLine(destination.trim().replace(/^<|>$/g, "").trim());
   if (!trimmed) return "";
   if (HIERARCHICAL_URL_RE.test(trimmed)) {
-    return extractUrlPathnameBasename(trimmed);
+    const basename = extractUrlPathnameBasename(trimmed);
+    return basename ? escapeMarkdownFallbackLabel(basename) : "";
   }
   if (!WINDOWS_DRIVE_PATH_RE.test(trimmed) && ANY_SCHEME_URL_RE.test(trimmed)) {
     return "";
@@ -447,7 +460,7 @@ function destinationLabel(destination: string): string {
   const parts = withoutQuery.split(/[\\/]/).filter(Boolean);
   const last = (parts[parts.length - 1] ?? "").trim();
   if (!last || last === "." || last === "..") return "";
-  return last;
+  return escapeMarkdownFallbackLabel(last);
 }
 
 function normalizeRefLabel(label: string): string {

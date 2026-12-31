@@ -1406,4 +1406,70 @@ describe("formatConversationShareMarkdown", () => {
     expect(markdown).not.toContain("cdn.example.com");
     expect(markdown).not.toContain("/Users/demo/docs/");
   });
+
+  it("keeps colon-containing attachment names while omitting data URIs", () => {
+    const markdown = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "att-colons",
+          kind: "user",
+          body: "Quarter files",
+          attachments: [
+            { name: "Report: Q3.pdf", kind: "file" },
+            { name: "Note:final.txt", kind: "file" },
+            { name: "/tmp/Archive:2026/Report: Q4.pdf", kind: "file" },
+            { name: "data:image/png;base64,AAAA", kind: "image" },
+          ],
+        },
+      ],
+      {
+        title: "ColonAttachments",
+        userLabel: "You",
+        assistantLabel: "Cindy",
+        formatAttachments: (names) => `Attachments: ${names.join(" | ")}`,
+      },
+    );
+
+    expect(markdown).toContain(
+      "Attachments: Report: Q3.pdf | Note:final.txt | Report: Q4.pdf",
+    );
+    expect(markdown).not.toContain("data:image/png");
+    expect(markdown).not.toContain("Archive:2026");
+  });
+
+  it("decodes URL image basenames safely without introducing Markdown links, images, or HTML", () => {
+    const body = [
+      "Chinese: ![](https://h.example/图片.png?token=demo-tok)",
+      "Space: ![](https://h.example/my%20chart.png?token=demo-tok)",
+      "Broken pct: ![](https://h.example/%E5%9.png?token=demo-tok)",
+      "Newline: ![](https://h.example/line1%0Aline2.png?token=demo-tok)",
+      "Slashes: ![](https://h.example/a%2Fb%5Cleaf.png?token=demo-tok)",
+      "Trailing slash: ![](https://h.example/dir%2F?token=demo-tok)",
+      "Dotdot: ![](https://h.example/a%2F..?token=demo-tok)",
+      "Link syntax: ![](https://h.example/click%5D(target)?token=demo-tok)",
+      "Html syntax: ![](https://h.example/%3Cimg%20src%3Dx%3E?token=demo-tok)",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "url-decode", kind: "assistant", body }],
+      { title: "UrlDecode", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("Chinese: [图片.png]");
+    expect(markdown).toContain("Space: [my chart.png]");
+    expect(markdown).toContain("Broken pct: [%E5%9.png]");
+    expect(markdown).toContain("Newline: [line1 line2.png]");
+    expect(markdown).toContain("Slashes: [leaf.png]");
+    expect(markdown).toContain("Trailing slash: [image]");
+    expect(markdown).toContain("Dotdot: [image]");
+    expect(markdown).not.toContain("demo-tok");
+
+    const injected: Array<{ type: string; raw: string }> = [];
+    marked.walkTokens(marked.lexer(markdown), (token: Token) => {
+      if (token.type === "link" || token.type === "image" || token.type === "html") {
+        injected.push({ type: token.type, raw: token.raw });
+      }
+    });
+    expect(injected).toEqual([]);
+  });
 });
