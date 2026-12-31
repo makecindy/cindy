@@ -222,7 +222,7 @@ for (const change of ['key', 'account', 'Pi re-registration']) {
   });
 }
 
-test('Claude platform and BYOK keep independent deltas while Pi BYOK traffic never negotiates', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('platform and two hosted BYOK providers keep independent deltas while sharing a gateway and key', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const env = await fixture(t, 'hosted-byok-request-delta', true);
   const first = 'byok-first';
@@ -272,20 +272,14 @@ test('Claude platform and BYOK keep independent deltas while Pi BYOK traffic nev
   for (const lane of ['platform', 'enterprise', 'pi']) await send(lane, 'seed-' + lane);
   assert.equal(env.requests.length, 3);
   const initial = env.requests.map(request => request.headers['x-delta-session']);
-  assert.ok(initial[0] && initial[1]);
-  assert.notEqual(initial[0], initial[1]);
-  assert.equal(initial[2], undefined);
+  assert.ok(initial.every(Boolean));
+  assert.equal(new Set(initial).size, 3);
   assert.ok(env.requests.every(request => request.headers['x-delta-base'] === undefined));
   await Promise.all(['platform', 'enterprise', 'pi'].map(lane => send(lane, 'next-' + lane)));
   const concurrent = env.requests.slice(3);
   assert.equal(concurrent.length, 3);
-  const pi = concurrent.find(request => request.url === '/v1/chat/completions');
-  assert.ok(pi && pi.wireBytes > 1_000_000);
-  assert.equal(pi.headers['x-delta-session'], undefined);
-  assert.equal(pi.headers['x-delta-base'], undefined);
-  const claude = concurrent.filter(request => request !== pi);
-  assert.deepEqual(new Set(claude.map(request => request.headers['x-delta-session'])), new Set(initial.slice(0, 2)));
-  assert.ok(claude.every(request => request.headers['x-delta-base'] && request.wireBytes < 100));
+  assert.deepEqual(new Set(concurrent.map(request => request.headers['x-delta-session'])), new Set(initial));
+  assert.ok(concurrent.every(request => request.headers['x-delta-base'] && request.wireBytes < 100));
   assert.deepEqual(concurrent.map(request => request.url).sort(), ['/v1/chat/completions', '/v1/messages?beta=true', '/v1/messages?beta=true']);
   assert.equal(concurrent.filter(request => request.headers.authorization === 'Bearer ' + key).length, 2);
   assert.ok(concurrent.every(request => request.headers['x-cindy-pi-session-token'] === undefined));
