@@ -109,12 +109,15 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/bulkArchiveUndo.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useBulkSessionArchive.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionGroupArchive.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionShareExportDialog.tsx"
   - "apps/desktop/src/renderer/lib/sessionMarkdownExport.ts"
   - "apps/desktop/src/main/sessionMarkdownSave.ts"
   - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
 verified: 2026-12-31
-verifiedRevision: ad40dbb09507158b4ed7b1b90c9fcfc59d5f99ad
+verifiedRevision: a808baec05f76c040c0b63b0d3f0dd5bb52ee736
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -161,6 +164,8 @@ verifiedRevision: ad40dbb09507158b4ed7b1b90c9fcfc59d5f99ad
 打开自动清理后，符合闲置期限的独占副本可以休眠。Cindy 会保留未提交改动、运行中、排队中、等待回复、被自动化或其他任务使用的工作区。需要备份大文件但预计腾不出多少空间时，也会保留副本。下次发送消息会自动恢复。
 
 普通任务点 **完成** 仍按原规则归档。要继续时，打开历史任务，直接发送新消息。Cindy 会尝试恢复任务和工作区。若恢复失败，先处理恢复提示，再重试发送。如果归档的任务曾把工作派给同一台电脑上的其他任务，对方交回结果时，Cindy 会自动恢复它，静默处理后重新归档；需要你处理时，任务会留在列表里。
+
+在桌面侧栏批量归档分组或多选任务后，提示会在 8 秒内提供 **撤销** 按钮，点击可恢复本次归档成功的任务；期间已被恢复、删除或重新归档的任务保持不变。
 
 任务绑定的自动化如果 10 分钟内还会再次运行，新结果会先留在收件箱的 **进行中**。到时间后没有开始运行，任务才会移到 **待处理**。运行失败或需要你回答时，任务会立即移到 **待处理**。
 

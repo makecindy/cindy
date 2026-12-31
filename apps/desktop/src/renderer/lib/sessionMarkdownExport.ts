@@ -74,6 +74,7 @@ const DEFAULT_EXPORT_LABELS: Record<string, string> = {
   'chat.planReviewBubble.revisionRequested': 'Revision requested',
   'chat.planReviewBubble.expired': 'Expired',
   'chat.planReviewBubble.cancelled': 'Cancelled',
+  'chat.planReviewBubble.pendingHint': 'Agent is waiting for plan approval…',
   'chat.planReviewBubble.feedbackLabel': 'Feedback:',
   'chat.planReviewBubble.noFeedback': '(no feedback provided)',
 };
@@ -342,18 +343,27 @@ function formatPlanReviewMarkdownSection(
   if (!card) return null;
 
   const rawStatus = typeof card.status === 'string' ? card.status : undefined;
-  const resolvedStatus: 'approved' | 'revised' | 'expired' | 'cancelled' =
-    rawStatus === 'approved'
-      ? 'approved'
-      : rawStatus === 'revised'
-        ? 'revised'
-        : rawStatus === 'cancelled'
-          ? 'cancelled'
-          : 'expired';
+  const resolvedStatus: 'pending' | 'approved' | 'revised' | 'expired' | 'cancelled' =
+    rawStatus === 'pending'
+      ? 'pending'
+      : rawStatus === 'approved'
+        ? 'approved'
+        : rawStatus === 'revised'
+          ? 'revised'
+          : rawStatus === 'cancelled'
+            ? 'cancelled'
+            : 'expired';
   const plan =
     typeof card.plan === 'string' ? card.plan.trimEnd().replace(/^\s*[\r\n]/u, '') : '';
   const feedback = typeof card.feedback === 'string' ? card.feedback.trim() : '';
   const title = t('chat.planReviewBubble.title');
+
+  if (resolvedStatus === 'pending') {
+    const header = `**${title}**`;
+    const pendingHint = t('chat.planReviewBubble.pendingHint');
+    const body = plan ? `${header}\n\n${pendingHint}\n\n${plan}` : `${header}\n\n${pendingHint}`;
+    return `## Cindy\n\n${closeUnclosedCodeFences(body)}`;
+  }
 
   if (resolvedStatus === 'revised') {
     const header = `**${title} — ${t('chat.planReviewBubble.revisionRequested')}**`;

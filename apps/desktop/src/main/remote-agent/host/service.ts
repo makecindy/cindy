@@ -66,7 +66,7 @@ import { groupFastPolicyStore } from '../../provider-group/fastPolicyStore.js';
 import { captureProviderManagementScope } from '../../provider-group/managementScope.js';
 import { createSubscriptionFastPolicy } from '../../maker-host/subscription-fast-policy.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL, isPluginEngineProviderIdShape, parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
-import { canSwitchHostedPluginEngineAccount, readBoundPluginEngineBelowReserve } from '../../plugin-engine-accounts/runtime.js';
+import { canSwitchHostedPluginEngineAccount, readBoundPluginEngineReserveHold } from '../../plugin-engine-accounts/runtime.js';
 import { canSwitchHostedSubscriptionAccount, readBoundSubscriptionReserveHold } from '../../subscription-accounts/runtime.js';
 import { resolveSubscriptionPoolProvider } from '../../subscription-accounts/placement.js';
 import { readHostProviderShareReserve, resolveDesktopHostedReservePercent } from '../../device-link/providerShareReserveRuntime.js';
@@ -1240,14 +1240,15 @@ export function installRemoteAgentHost(options: {
       });
       if (!effectiveReserve) return 'ok';
       if (isPluginEngineProviderIdShape(providerId)) {
-        const below = await readBoundPluginEngineBelowReserve(
+        const pluginHold = await readBoundPluginEngineReserveHold(
           providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
         ).catch(() => undefined);
-        return below === true ? 'below-reserve' : 'ok';
+        if (pluginHold === 'quotaUnreadable') return 'quota-unreadable';
+        return pluginHold ? 'below-reserve' : 'ok';
       }
       const hold = await readBoundSubscriptionReserveHold(
         providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
-      ).catch(() => resolveSubscriptionPoolProvider(providerId)?.kind === 'anthropic' ? 'quotaUnreadable' as const : undefined);
+      ).catch(() => resolveSubscriptionPoolProvider(providerId) ? 'quotaUnreadable' as const : undefined);
       if (hold === 'quotaUnreadable') return 'quota-unreadable';
       return hold ? 'below-reserve' : 'ok';
     },

@@ -90,6 +90,7 @@ const t = (key: string): string => {
     'chat.planReviewBubble.revisionRequested': 'Revision requested',
     'chat.planReviewBubble.expired': 'Expired',
     'chat.planReviewBubble.cancelled': 'Cancelled',
+    'chat.planReviewBubble.pendingHint': 'Agent is waiting for plan approval…',
     'chat.planReviewBubble.feedbackLabel': 'Feedback:',
     'chat.planReviewBubble.noFeedback': '(no feedback provided)',
   };
@@ -449,12 +450,46 @@ describe('formatExportableMarkdownSection', () => {
     expect(approvedSection).not.toContain('plan-req-2');
     expect(approvedSection).not.toContain('/Users/alice/secret');
 
+    const pendingPlan = makeMessage({
+      role: 'plan_review',
+      content: {
+        requestId: 'plan-req-pending',
+        planFilePath: '/tmp/secret/pending.md',
+        plan: '1. Inspect schema\n2. Migrate safely',
+        status: 'pending',
+        feedback: null,
+      },
+    });
+    const pendingSection = formatExportableMarkdownSection(pendingPlan, t);
+    expect(pendingSection).toBe(
+      '## Cindy\n\n**Plan review**\n\nAgent is waiting for plan approval…\n\n1. Inspect schema\n2. Migrate safely',
+    );
+    expect(pendingSection).not.toContain('Expired');
+    expect(pendingSection).not.toContain('plan-req-pending');
+    expect(pendingSection).not.toContain('/tmp/secret');
+
     const cancelledPlan = makeMessage({
       role: 'plan_review',
       content: { status: 'cancelled', plan: 'Draft plan' },
     });
     expect(formatExportableMarkdownSection(cancelledPlan, t)).toBe(
       '## Cindy\n\n**Plan review — Cancelled**\n\nDraft plan',
+    );
+
+    const expiredPlan = makeMessage({
+      role: 'plan_review',
+      content: { status: 'expired', plan: 'Timed out plan' },
+    });
+    expect(formatExportableMarkdownSection(expiredPlan, t)).toBe(
+      '## Cindy\n\n**Plan review — Expired**\n\nTimed out plan',
+    );
+
+    const unknownStatusPlan = makeMessage({
+      role: 'plan_review',
+      content: { plan: 'Legacy plan without status' },
+    });
+    expect(formatExportableMarkdownSection(unknownStatusPlan, t)).toBe(
+      '## Cindy\n\n**Plan review — Expired**\n\nLegacy plan without status',
     );
 
     const emptyExpiredPlan = makeMessage({

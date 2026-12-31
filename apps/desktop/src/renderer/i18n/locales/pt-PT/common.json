@@ -730,10 +730,10 @@
         "title": "Reserva mínima de quota para uso remoto e partilhado",
         "followRouting": "Seguir Roteamento inteligente",
         "followRoutingValue": "Seguir Roteamento inteligente · {{percent}}%",
-        "hintFollowActive": "Segue por predefinição Roteamento inteligente local (bloqueia imediatamente chamadas remotas e partilhadas com ≤ {{percent}}% restante, sem fila nem nova tentativa). Ao selecionar um modelo diretamente neste computador, só o Claude é verificado pela reserva do Roteamento inteligente.",
-        "hintFollowOff": "Segue por predefinição Roteamento inteligente local (atualmente 0% / desativado; entre 1 e 99%, bloqueia imediatamente ao atingir o limite sem fila). Ao selecionar um modelo diretamente neste computador, só o Claude é verificado pela reserva do Roteamento inteligente.",
+        "hintFollowActive": "Segue por predefinição Roteamento inteligente local (bloqueia imediatamente chamadas remotas e partilhadas com ≤ {{percent}}% restante, sem fila nem nova tentativa). Ao selecionar um modelo diretamente neste computador, aplica-se a reserva do Roteamento inteligente.",
+        "hintFollowOff": "Segue por predefinição Roteamento inteligente local (atualmente 0% / desativado; entre 1 e 99%, bloqueia imediatamente ao atingir o limite sem fila). Ao selecionar um modelo diretamente neste computador, aplica-se a reserva do Roteamento inteligente.",
         "hintOff": "Definido para 0% (desativado). As chamadas remotas e partilhadas não são bloqueadas e podem usar toda a quota.",
-        "hintCustom": "Bloqueia imediatamente chamadas remotas e partilhadas de uma conta com ≤ {{percent}}% restante (devolve erro sem fila nem nova tentativa se não houver alternativa). Ao selecionar um modelo diretamente neste computador, só o Claude é verificado pela reserva do Roteamento inteligente.",
+        "hintCustom": "Bloqueia imediatamente chamadas remotas e partilhadas de uma conta com ≤ {{percent}}% restante (devolve erro sem fila nem nova tentativa se não houver alternativa). Ao selecionar um modelo diretamente neste computador, aplica-se a reserva do Roteamento inteligente.",
         "presetsAria": "Predefinições de reserva mínima de quota partilhada"
       }
     },
@@ -23519,7 +23519,8 @@
         "unarchived_other": "{{count}} tarefas restauradas",
         "partialFailure": "{{ok}} restauradas, {{fail}} falharam. Tente novamente.",
         "empty": "Não há tarefas arquivadas para restaurar neste projeto",
-        "unarchived_many": "{{count}} tarefas restauradas"
+        "unarchived_many": "{{count}} tarefas restauradas",
+        "nothingToRestore": "Não há tarefas arquivadas para restaurar"
       },
       "bulkSelection": {
         "selected": "{{count}} selecionadas",
@@ -30850,7 +30851,7 @@
       "limitedUntil": "Sem quota até {{reset}}",
       "belowReserve": "Atingiu a reserva mínima de quota",
       "belowReservePercent": "Atingiu a reserva mínima de quota de {{percent}}%",
-      "quotaUnreadable": "Não é possível ler a quota do Claude agora; nada foi enviado para proteger a reserva mínima de quota. Tente mais tarde",
+      "quotaUnreadable": "Não é possível ler a quota deste modelo agora; nada foi enviado para proteger a reserva mínima de quota. Tente mais tarde",
       "tight": "A quota de 5 horas está quase cheia, por isso é ignorada por agora",
       "cheapest": "Preço de tabela mais baixo",
       "cheapestFree": "Ainda há quota de subscrição, sem custo adicional",

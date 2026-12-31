@@ -730,10 +730,10 @@
         "title": "Reserva mínima de cuota para uso remoto y compartido",
         "followRouting": "Seguir Enrutamiento inteligente",
         "followRoutingValue": "Seguir Enrutamiento inteligente · {{percent}}%",
-        "hintFollowActive": "Por defecto sigue Enrutamiento inteligente local (bloquea de inmediato llamadas remotas y compartidas con ≤ {{percent}}% restante, sin cola ni reintentos). Al elegir un modelo directamente en este ordenador, solo Claude se comprueba con la reserva de Enrutamiento inteligente.",
-        "hintFollowOff": "Por defecto sigue Enrutamiento inteligente local (actualmente 0% / desactivado; con 1–99% bloquea de inmediato al alcanzar el umbral sin cola). Al elegir un modelo directamente en este ordenador, solo Claude se comprueba con la reserva de Enrutamiento inteligente.",
+        "hintFollowActive": "Por defecto sigue Enrutamiento inteligente local (bloquea de inmediato llamadas remotas y compartidas con ≤ {{percent}}% restante, sin cola ni reintentos). Al elegir un modelo directamente en este ordenador, se aplica la reserva de Enrutamiento inteligente.",
+        "hintFollowOff": "Por defecto sigue Enrutamiento inteligente local (actualmente 0% / desactivado; con 1–99% bloquea de inmediato al alcanzar el umbral sin cola). Al elegir un modelo directamente en este ordenador, se aplica la reserva de Enrutamiento inteligente.",
         "hintOff": "Establecido en 0% (desactivado). Las llamadas remotas y compartidas no se bloquean y pueden usar toda la cuota.",
-        "hintCustom": "Bloquea de inmediato las llamadas remotas y compartidas de una cuenta con ≤ {{percent}}% restante (devuelve error sin cola ni reintentos si no hay alternativa). Al elegir un modelo directamente en este ordenador, solo Claude se comprueba con la reserva de Enrutamiento inteligente.",
+        "hintCustom": "Bloquea de inmediato las llamadas remotas y compartidas de una cuenta con ≤ {{percent}}% restante (devuelve error sin cola ni reintentos si no hay alternativa). Al elegir un modelo directamente en este ordenador, se aplica la reserva de Enrutamiento inteligente.",
         "presetsAria": "Niveles de reserva mínima de cuota compartida"
       }
     },
@@ -23519,7 +23519,8 @@
         "unarchived_other": "Se restauraron {{count}} tareas",
         "partialFailure": "Se restauraron {{ok}}; fallaron {{fail}}. Inténtalo de nuevo",
         "empty": "No hay tareas archivadas para restaurar en este proyecto",
-        "unarchived_many": "Se restauraron {{count}} tareas"
+        "unarchived_many": "Se restauraron {{count}} tareas",
+        "nothingToRestore": "No hay tareas archivadas para restaurar"
       },
       "bulkSelection": {
         "selected": "Seleccionadas: {{count}}",
@@ -30850,7 +30851,7 @@
       "limitedUntil": "Cuota agotada hasta el {{reset}}",
       "belowReserve": "Se alcanzó la reserva mínima de cuota",
       "belowReservePercent": "Se alcanzó la reserva mínima de cuota del {{percent}}%",
-      "quotaUnreadable": "No se puede leer la cuota de Claude ahora; no se ha enviado para proteger la reserva mínima de cuota. Inténtalo más tarde",
+      "quotaUnreadable": "No se puede leer la cuota de este modelo ahora; no se ha enviado para proteger la reserva mínima de cuota. Inténtalo más tarde",
       "tight": "Su cuota de 5 horas está casi llena, así que se omite por ahora",
       "cheapest": "Precio de lista más bajo",
       "cheapestFree": "Queda cuota de suscripción, sin coste adicional",
