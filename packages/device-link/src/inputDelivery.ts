@@ -78,6 +78,7 @@ export function remoteInputRefusal(message: string):
   if (message.startsWith('[PRECONDITION_FAILED] REMOTE_OPTIMISTIC_INPUT_CLEARED:')) return 'taskClearedBeforeSend';
   if (/^\[NOT_FOUND\] Session \S+ not found$/.test(message)
       || /^\[(?:CHANNEL_NOT_ALLOWED|REMOTE_DISABLED)\] /.test(message)
+      || /^(?:\[IPC_ERROR\] )?\[PRECONDITION_FAILED\] \[MODEL_IMAGE_INPUT_UNSUPPORTED\]/.test(message)
       || /^\[PRECONDITION_FAILED\] (?:REMOTE_OPTIMISTIC_INPUT_SUPERSEDED:|Account changed before input$|binary_not_ready:)/.test(message)) return 'other';
   return undefined;
 }

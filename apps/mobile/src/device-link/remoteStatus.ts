@@ -16,6 +16,7 @@ import { isExpoAndroidDnsFailure } from '@/api/expoAndroidDnsFailure';
 import { isBlockingConnectionIssue } from '@/components/connectionBannerVisibility';
 import { isCodexModelAccessDeniedMessage } from '@cindy/maker-shared/model-access-error';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { isModelImageInputUnsupportedProjectionError } from '@/session/inputProjectionError';
 import type { OutboxCreationFailureKind } from '@/session/durableOutbox';
 
 export type { OutboxCreationFailureKind };
@@ -132,6 +133,7 @@ export function describeAgentAuthError(error: string | null | undefined): string
 
 function localizedRuntimeErrorCopy(error: unknown): string | null {
   const formatted = typeof error === 'string' ? error : formatRemoteErrorShared(error);
+  if (isModelImageInputUnsupportedProjectionError(formatted)) return i18n.t('message.queue.modelImageInputUnsupported');
   if (formatted.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED');
   if (formatted.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
   const attachmentKey = attachmentTransferErrorI18nKey(formatted);
