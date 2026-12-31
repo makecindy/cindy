@@ -253,6 +253,30 @@ describe('auxiliary model health', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('preserves last-ten-attempt breaker history across expired healthy monitoring notices', () => {
+    vi.useFakeTimers();
+    try {
+      for (let pair = 1; pair <= 5; pair++) {
+        recordAuxiliaryModelResult(failed());
+        const snapshot = getAuxiliaryModelHealthSnapshot()[0];
+        if (pair < 3) {
+          expect(snapshot).toMatchObject({ status: 'monitoring', failureCount: pair });
+          recordAuxiliaryModelResult(succeeded());
+          vi.advanceTimersByTime(31 * 60_000);
+          expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+        } else if (pair < 5) {
+          expect(snapshot).toMatchObject({ status: 'warning', failureCount: pair });
+          recordAuxiliaryModelResult(succeeded());
+          vi.advanceTimersByTime(31 * 60_000);
+          expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ status: 'warning', failureCount: pair });
+        } else {
+          expect(snapshot).toMatchObject({ status: 'isolated', failureCount: 5 });
+          expect(isAuxiliaryModelTemporarilyUnavailable('provider', 'model')).toBe(true);
+        }
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
   it('ignores skipped model_unavailable candidates on the automatic chain while isolating custom picks', () => {
     const ref = 'cat:xd:codex:tencent/hy3';
     const skippedUnavailable = (): UtilityTextResult => ({

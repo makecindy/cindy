@@ -78,7 +78,8 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
   function currentRoute(id: string) {
     const state = scopedRoutes();
     const route = state.get(id);
-    if (route && ((route.stillCurrent && !route.stillCurrent()) || isStaleHealthyRoute(route))) {
+    if (!route) return undefined;
+    if (route.stillCurrent && !route.stillCurrent()) {
       state.delete(id);
       if (dismissedSessions.size && ports.getEffectiveChain().refs.includes(id)) dismissedSessions.clear();
       for (const [sessionId, { rows }] of conversations) {
@@ -86,6 +87,16 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
       }
       if (route.latest) broadcast?.(MAKER_PUSH.AUXILIARY_MODEL_HEALTH_CHANGED, { ...route.latest, upstreamMessage: undefined, removed: true });
       return undefined;
+    }
+    if (isStaleHealthyRoute(route)) {
+      const expired = route.latest!;
+      route.latest = undefined;
+      route.message = undefined;
+      route.messageSession = undefined;
+      for (const [sessionId, { rows }] of conversations) {
+        if (rows.some(row => row.auxiliaryRef === id)) clearConversation(sessionId);
+      }
+      broadcast?.(MAKER_PUSH.AUXILIARY_MODEL_HEALTH_CHANGED, { ...expired, upstreamMessage: undefined, removed: true });
     }
     return route;
   }
