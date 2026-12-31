@@ -18,7 +18,7 @@ import { redundantCopies } from '../src/release-dependency-copies.mjs';
 import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
 import { runtimeDependencyPlugin } from './runtime-dependency-plugin.mjs';
 
-const { openToOtherUsers, releaseIdentity, renderHostLauncher, stageSqliteVec, runBehindHostUntilItStops, writeChecksums } = await tsImport('./host-package-release.ts', import.meta.url);
+const { hideMacBundleFromDock, openToOtherUsers, releaseIdentity, renderHostLauncher, runBehindHostUntilItStops, stageSqliteVec, writeChecksums } = await tsImport('./host-package-release.ts', import.meta.url);
 const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_NODE_WORKERS, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
 
 const { asciiHostEntry, hostAsciiOptions } = tsxRequire('./host-package-ascii.ts', import.meta.url);
@@ -255,6 +255,7 @@ try {
   await fs.access(browserExecutable, syncFs.constants.X_OK);
   await fs.cp(browserRoot, path.join(resources, 'chromium'), runtimeCopy);
   metadata.chromiumExecutable = path.join('resources', 'chromium', path.relative(browserRoot, browserExecutable));
+  if (process.platform === 'darwin') hideMacBundleFromDock(path.resolve(staging, metadata.chromiumExecutable, '../../..'));
   if (process.platform === 'darwin' || process.platform === 'win32') {
     const executable = desktopRequire('electron');
     const electronRoot = process.platform === 'darwin' ? path.resolve(executable, '../../../..') : path.dirname(executable);

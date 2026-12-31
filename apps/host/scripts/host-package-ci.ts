@@ -20,7 +20,7 @@ const platform = process.platform;
 const target = `${platform}-${process.arch}`;
 
 type Region = typeof regions[number];
-type Release = { region: Region; version: string; arch: string; platform: string; environment?: string };
+type Release = { region: Region; version: string; arch: string; platform: string; environment?: string; chromiumExecutable?: string };
 export type Archive = { region: Region; version: string; file: string; sha256: string; inventorySha256: string };
 type PackageIndex = { commit: string; target: string; label: string; archives: Archive[] };
 
@@ -193,6 +193,10 @@ async function checkRelease(dir: string, region: Region) {
   assert.equal(release.environment, undefined);
   assert.ok(release.version);
   assertOpenToOtherUsers(dir);
+  if (process.platform === 'darwin' && release.chromiumExecutable) {
+    const plist = path.resolve(dir, release.chromiumExecutable, '../../Info.plist');
+    assert.equal(JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plist], { encoding: 'utf8' })).LSUIElement, true);
+  }
   await assertPackagedTreeObserver(dir, process.platform, process.arch);
   return release;
 }

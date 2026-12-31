@@ -27,7 +27,8 @@ import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNE
 import { isProfileReleaseFailure } from '../shared/ipc-errors.js';
 import { readGhostDisplayLocale, usesHostUiLocale } from '../shared/ghostDisplayLocale.js';
 import type { SupportedLocale } from '../shared/locale.js';
-import { createMainI18n } from './i18n.js';
+import { getDesktopDisplayLanguageContext } from './displayLanguageContext.js';
+import { createMainI18n, resolveDisplayLanguages } from './i18n.js';
 import { createRegionalPushDelivery, type RegionalPushDocumentTarget } from './im/regionalPushDelivery.js';
 import type { RegionalClientGate } from './im/regionalClientHandoff.js';
 import type { RegionalControl, RegionalIdentity, RegionalReceipt } from './im/regionalOwnershipCore.js';
@@ -782,7 +783,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       default:
         if (isProfileReleaseFailure(error)) {
           const safe = deps.preconditionMessage?.() ??
-            createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]).t('ipcError.PRECONDITION_FAILED');
+            createMainI18n(() => {
+              const uiLocale = deps.readUiLocale?.();
+              return uiLocale ? [uiLocale] : resolveDisplayLanguages(getDesktopDisplayLanguageContext());
+            }).t('ipcError.PRECONDITION_FAILED');
           throw createIpcError(error.code, safe);
         }
         if (isIpcErrorCode(code)) throw createIpcError(code, message);
