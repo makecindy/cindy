@@ -82,7 +82,7 @@ async function fixture(context: TestContext, accounts: (Partial<SubscriptionAcco
     routeAllows: () => false, legacyCanRun: () => false, assertWritable: () => {}, rejectCredential: id => facts.rejectCredential('anthropic', id),
   });
   t.after(() => allocator.close());
-  const core = createHostSubscriptionAccountsCore({ facts, allocators: { anthropic: allocator, openai: allocator }, chatgpt: {} as HostChatgptAccounts, readLegacySubscriptionBelowReserve: async () => undefined, held: () => state.held, holdGeneration: () => state.generation,
+  const core = createHostSubscriptionAccountsCore({ facts, allocators: { anthropic: allocator, openai: allocator }, chatgpt: {} as HostChatgptAccounts, readLegacySubscriptionBelowReserve: async () => undefined, readStandaloneReserveHold: async () => null, held: () => state.held, holdGeneration: () => state.generation,
     changed: () => { state.changed++; }, firstReadMs: 0 });
   const start = (taskId: string, options = {}) => core.acquire('anthropic', MODEL, [`task:${taskId}`], false, options);
   const bound = (taskId: string) => readAccountBinding(`task:${taskId}`, 'anthropic')?.accountId;

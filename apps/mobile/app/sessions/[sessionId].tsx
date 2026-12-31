@@ -384,6 +384,15 @@ import {
   collectConversationShareBlockIds,
   collectConversationShareMessages,
 } from '@/session/conversationShareMessages';
+import {
+  buildConversationShareMarkdownFilename,
+  formatConversationShareMarkdown,
+} from '@/session/conversationShareMarkdown';
+import {
+  classifyConversationShareMarkdownErrorCode,
+  ConversationShareMarkdownWriteError,
+  runConversationMarkdownShare,
+} from '@/session/conversationShareMarkdownFile';
 import { useConversationShareImages } from '@/session/useConversationShareImages';
 import {
   isFoldableBlockExpanded,
@@ -1708,7 +1717,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const shareSelectionRevisionRef = useRef(shareSelectionRevision);
   shareSelectionRevisionRef.current = shareSelectionRevision;
   const shareOperationSeqRef = useRef(0);
-  const [conversationShareBusy, setConversationShareBusy] = useState(false);
+  const [conversationShareBusyTarget, setConversationShareBusyTarget] = useState<'image' | 'markdown' | null>(null);
+  const conversationShareBusy = conversationShareBusyTarget !== null;
   const [shareCharacterSrc, setShareCharacterSrc] = useState<string | null>(null);
   const [shareLogoSrc, setShareLogoSrc] = useState<string | null>(null);
   const shareLogoModeRef = useRef<string | null>(null);
@@ -1719,7 +1729,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [sessionId]);
   useEffect(() => {
     shareOperationSeqRef.current += 1;
-    setConversationShareBusy(false);
+    setConversationShareBusyTarget(null);
     shareSelectionStore.exitIfNotSession(sessionId);
     return () => {
       shareOperationSeqRef.current += 1;
@@ -8118,7 +8128,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const cancelShareSelection = useCallback(() => {
     shareOperationSeqRef.current += 1;
     shareImages.cancel();
-    setConversationShareBusy(false);
+    setConversationShareBusyTarget(null);
     shareSelectionStore.exit();
   }, [shareImages.cancel]);
   const exportConversationSharePng = async () => {
@@ -8171,7 +8181,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     let localUri: string | null = null;
     let shareCompleted = false;
     let restoreShareSelection: (() => boolean) | undefined;
-    setConversationShareBusy(true);
+    setConversationShareBusyTarget('image');
     try {
       await cleanupConversationSharePngTemps();
       if (!isShareOperationActive()) return;
@@ -8192,8 +8202,93 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       Alert.alert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed'));
     } finally {
       if (!shareCompleted && localUri) await deleteConversationSharePngTemp(localUri);
-      if (shareOperationSeqRef.current === operationSeq) setConversationShareBusy(false);
+      if (shareOperationSeqRef.current === operationSeq) setConversationShareBusyTarget(null);
     }
+  };
+  const shareSelectedConversationMarkdown = async () => {
+    if (
+      conversationShareBusy
+      || !shareSelectionActive
+      || selectedShareMessages.length === 0
+    ) return;
+    const owner = getMobileAuthOwner();
+    if (owner.switching || !isMobileAuthOwnerCurrent(owner)) return;
+    const selectedIdSet = new Set(
+      shareSelectionStore.getSelectedIdsInOrder(allShareableIds),
+    );
+    if (selectedIdSet.size === 0) return;
+    const operationSessionId = sessionId;
+    const operationSeq = shareOperationSeqRef.current + 1;
+    shareOperationSeqRef.current = operationSeq;
+    const operationSelectionRevision = shareSelectionRevisionRef.current;
+    const isShareContextCurrent = () =>
+      shareOperationSeqRef.current === operationSeq
+      && outboxSessionAliveRef.current === operationSessionId
+      && !owner.switching
+      && isMobileAuthOwnerCurrent(owner);
+    const isShareOperationActive = () =>
+      isShareContextCurrent()
+      && shareSelectionActiveRef.current
+      && shareSelectionRevisionRef.current === operationSelectionRevision;
+    const userLabel = t('message.renderer.you');
+    const assistantLabel = companionChat && companionName ? companionName : 'Cindy';
+    const unnamedTitle = t('session.menu.unnamedTitle');
+    const sessionTitle = projectDraftSessionTitle(currentSession?.title, unnamedTitle);
+    const fullMessages = collectConversationShareMessages(
+      messageListItems,
+      isFoldableBlockExpanded,
+      (message) => isOwnUserBubble(message, { accountId: viewerAccountId, remoteDeviceId: deviceId }),
+      companionChat,
+      {
+        preserveFullContent: true,
+        resolveAuthorName: (message) => {
+          if (message.kind === 'assistant') return assistantLabel;
+          if (message.sharedAuthorName) return message.sharedAuthorName;
+          if (message.hookSource?.senderName) return message.hookSource.senderName;
+          return userLabel;
+        },
+      },
+    )
+      .filter((message) => selectedIdSet.has(message.clientId))
+      .map((message) => {
+        const richValues = snapshotShareRichValues(message);
+        return richValues ? { ...message, richValues } : message;
+      });
+    if (fullMessages.length === 0) return;
+    const listSeparator = t('message.pluginInvocation.listSeparator');
+    const content = formatConversationShareMarkdown(fullMessages, {
+      title: sessionTitle,
+      fallbackTitle: unnamedTitle,
+      userLabel,
+      assistantLabel,
+      formatAttachments: (names) =>
+        t('message.actions.attachmentsPrefix', { names: names.join(listSeparator) }),
+    });
+    const filename = buildConversationShareMarkdownFilename(sessionTitle, unnamedTitle);
+    await runConversationMarkdownShare({
+      content,
+      filename,
+      isOperationActive: isShareOperationActive,
+      isContextCurrent: isShareContextCurrent,
+      exitForShare: () => shareSelectionStore.exitForShare(),
+      onBusyChange: (busy) => {
+        if (busy) setConversationShareBusyTarget('markdown');
+        else if (shareOperationSeqRef.current === operationSeq) setConversationShareBusyTarget(null);
+      },
+      onError: (error) => {
+        if (error instanceof ConversationShareMarkdownWriteError) {
+          console.warn('[conversation-share] failed to prepare share markdown', {
+            stage: error.stage,
+            code: error.code,
+          });
+        } else {
+          console.warn('[conversation-share] failed to open share markdown', {
+            code: classifyConversationShareMarkdownErrorCode(error),
+          });
+        }
+        Alert.alert(t('session.screen.shareFailedTitle'), t('session.screen.shareMarkdownFailed'));
+      },
+    });
   };
   async function send(options: {
     draftOverride?: string;
@@ -16646,9 +16741,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             <RenderDiagnosticBoundary name="session-share">
             <ShareSelectionBar
               busy={conversationShareBusy}
+              busyTarget={conversationShareBusyTarget ?? undefined}
               count={shareSelectionCount}
               onCancel={cancelShareSelection}
               onShare={() => void shareSelectedConversation()}
+              onShareMarkdown={() => void shareSelectedConversationMarkdown()}
             />
             </RenderDiagnosticBoundary>
           ) : null}

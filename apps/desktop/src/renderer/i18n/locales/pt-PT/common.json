@@ -706,6 +706,12 @@
       "progressUnavailable": "Limite {{limit}} · dados indisponíveis",
       "paused": "Este fornecedor partilhado atingiu o limite de utilização de 30 dias definido por quem partilhou. Mude para outro fornecedor ou peça para ajustar o limite."
     },
+    "accountPick": {
+      "title": "Conta para uso remoto e partilhado",
+      "description": "As novas tarefas vindas de partilhas ou dos seus outros computadores escolhem a conta desta forma. As tarefas no computador do fornecedor que não usam roteamento inteligente também.",
+      "saveFailed": "Não foi possível guardar esta opção. Tente novamente.",
+      "unsupported": "O computador do fornecedor ainda não permite alterar isto aqui."
+    },
     "modelAccess": {
       "title": "Modelos permitidos para utilização remota",
       "description": "Limita apenas a utilização remota. A utilização local mantém-se inalterada. As alterações guardadas aplicam-se ao criar uma tarefa, mudar de modelo ou enviar a mensagem seguinte.",
@@ -7100,7 +7106,7 @@
         "quota": "Verifique o saldo e a quota junto do fornecedor."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },
@@ -7397,32 +7403,42 @@
     "agentResource": {
       "saveFailed": "Não foi possível guardar. Tente novamente.",
       "title": "Utilização de recursos do Agent",
-      "description": "Limite os recursos do sistema que o trabalho de linha de comandos dos Agents pode usar, para que testes ou compilações em paralelo não tornem o computador lento. A predefinição é a velocidade máxima e aplica-se apenas a Agents locais, não a máquinas remotas (SSH).",
+      "description": "Limite os recursos do sistema que o trabalho de linha de comandos dos Agents pode usar, para que testes ou compilações em paralelo não tornem o computador lento. A predefinição é Automático e aplica-se apenas a Agents locais, não a máquinas remotas (SSH).",
       "preset": "Perfil",
       "presets": {
         "full": "Velocidade máxima",
-        "balanced": "Equilibrado",
-        "background": "Segundo plano"
+        "balanced": "Automático",
+        "background": "Baixo impacto"
       },
       "presetHints": {
-        "full": "Sem limites (predefinição). Os Agents usam a máquina à velocidade máxima; ao regressar de outro perfil, os Agents já em execução só recuperam totalmente após reiniciarem.",
-        "balanced": "Fila de comandos + prioridade inferior + limites de threads das ferramentas: os Agents continuam a trabalhar, mas as aplicações em primeiro plano têm sempre prioridade.",
+        "full": "Sem limites. Os Agents usam a máquina à velocidade máxima; ao regressar de outro perfil, os Agents já em execução só recuperam totalmente após reiniciarem.",
+        "balanced": "Predefinição. Com o computador livre, os comandos são executados normalmente. Se ficar lento ou faltar memória, são iniciados menos comandos pesados novos e o limite recupera aos poucos.",
         "background": "Prioridade mínima (núcleos de eficiência no macOS) + limite rigoroso de simultaneidade: discreto e responsivo, mas os Agents funcionam visivelmente mais devagar.",
         "custom": "Combinação personalizada. Ajuste diretamente os campos abaixo."
       },
       "maxConcurrent": "Limite de comandos simultâneos",
-      "maxConcurrentHint": "Número máximo de comandos que o motor Claude Code pode executar em simultâneo; os restantes aguardam numa fila. 0 significa ilimitado. Os comandos Codex são executados na sua própria sandbox sem um hook por comando, ficando abrangidos pelas camadas de prioridade e de limite de threads.",
+      "maxConcurrentHint": "Partilhado por todas as tarefas neste computador. Os comandos pesados, como testes e compilações, incluindo em segundo plano, aguardam numa fila ao atingir o limite. 0 significa ilimitado. O Pi e os motores de plugins não entram na fila e seguem os limites de prioridade e de threads.",
       "priority": "Prioridade dos processos",
-      "priorityHint": "Reduza-a para que os Agents usem apenas a capacidade livre e as aplicações em primeiro plano continuem responsivas. A redução chega aos Agents em execução em cerca de 15 segundos; voltar a aumentar para Normal aplica-se apenas a Agents iniciados depois.",
+      "priorityHint": "Reduza-a para que os Agents e os respetivos comandos cedam recursos às aplicações em primeiro plano. Os comandos em execução ajustam-se em cerca de 15 segundos. No Mac, Baixa só atua quando o computador está lento e a velocidade volta de imediato; noutros sistemas, alguns Agents só recuperam totalmente depois de reiniciarem.",
       "priorityOptions": {
         "normal": "Normal",
         "low": "Baixa",
         "lowest": "Mínima"
       },
       "capThreads": "Limitar paralelismo das ferramentas",
-      "capThreadsHint": "Injeta variáveis de ambiente como VITEST_MAX_FORKS e MAKEFLAGS para impedir que um único comando de teste ou compilação ocupe todos os núcleos da CPU. Aplica-se apenas a Agents iniciados depois; as variáveis definidas por si nunca são substituídas.",
+      "capThreadsHint": "Injeta variáveis de ambiente como CARGO_BUILD_JOBS e GOMAXPROCS para impedir que um único comando de teste ou compilação ocupe todos os núcleos da CPU. Aplica-se apenas a Agents iniciados depois; as variáveis definidas por si nunca são substituídas.",
       "delegationDepth": "Limite de profundidade de delegação",
-      "delegationDepthHint": "Número máximo de delegações aninhadas de tarefas ao longo da cadeia de origem. Predefinição 4; 0 desativa a verificação de profundidade (os limites de concorrência e frequência continuam a aplicar-se). As alterações entram em vigor de imediato."
+      "delegationDepthHint": "Número máximo de delegações aninhadas de tarefas ao longo da cadeia de origem. Predefinição 4; 0 desativa a verificação de profundidade (os limites de concorrência e frequência continuam a aplicar-se). As alterações entram em vigor de imediato.",
+      "powerSaving": "Poupar energia quando esta escasseia",
+      "powerSavingHint": "No Mac, quando a bateria desce para 20%, continua a descarregar ligada à corrente ou o Modo de baixo consumo está ativo, são executados no máximo 2 comandos pesados em simultâneo e os Agents passam para a prioridade mínima. As suas definições não mudam e voltam a aplicar-se quando a energia recupera.",
+      "powerNotice": {
+        "lowBattery": "A bateria está fraca. Os Agents estão mais lentos para poupar energia.",
+        "losingCharge": "A bateria está a descarregar ligada à corrente. Os Agents estão mais lentos para poupar energia.",
+        "lowPowerMode": "O Modo de baixo consumo está ativo. Os Agents estão mais lentos para poupar energia.",
+        "resume": "Retomar velocidade",
+        "dismiss": "Fechar",
+        "resumeFailed": "Não foi possível retomar a velocidade. Tente novamente."
+      }
     },
     "piPackages": {
       "title": "Extensões Pi",
@@ -9751,7 +9767,8 @@
           "hintProjectUnavailable": "O modelo definido para «{{project}}» em Projetos e modelos não está disponível de momento. Escolha outro lá ou um para este grupo aqui.",
           "hintFixed": "Este grupo tem um modelo próprio. As tarefas deste grupo cujo modelo não foi alterado mudam na mensagem seguinte; as novas tarefas utilizam este modelo.",
           "followDefault": "Seguir a configuração de novas conversas",
-          "followProject": "Seguir o projeto “{{project}}”"
+          "followProject": "Seguir o projeto “{{project}}”",
+          "followCompanion": "Seguir o amigo"
         },
         "permission": {
           "label": "Permissões",
@@ -9811,16 +9828,46 @@
           "resume": "Retomar",
           "chip": "Membros podem perguntar",
           "pausedChip": "Membros em pausa",
-          "resumeFailed": "Não foi possível retomar. Tente mais tarde."
+          "resumeFailed": "Não foi possível retomar. Tente mais tarde.",
+          "enabledHint": "Quando ativo, outros membros que mencionem o bot com @ também recebem respostas com o projeto e o modelo deste grupo.",
+          "allChip": "Membros com permissões do grupo",
+          "permission": {
+            "label": "Permissões dos membros",
+            "default": {
+              "title": "Revisão automática no máximo",
+              "hint": "Os pedidos deles não contam como sua aprovação, pelo que alterações externas ou sensíveis pedem confirmação primeiro. As suas perguntas continuam a usar as permissões deste grupo."
+            },
+            "all": {
+              "title": "Mesmas permissões deste grupo (como eu)",
+              "hint": "Os membros executam diretamente com as permissões deste grupo. A edição da memória pessoal e o controlo entre tarefas continuam protegidos."
+            },
+            "allConfirm": {
+              "title": "Permitir que todos os membros de {{name}} usem as permissões do grupo?",
+              "description": "Os membros deixam de estar limitados à Revisão automática e usam a permissão atual deste grupo ({{mode}}). Se mais tarde mudar este grupo para Acesso total, também passam a ter Acesso total. A memória pessoal e o controlo entre tarefas continuam protegidos.",
+              "bypassTitle": "Permitir que todos os membros de {{name}} usem Acesso total?",
+              "bypassDescription": "Este grupo usa atualmente Acesso total. Qualquer pessoa no grupo que mencione o bot com @ poderá ler ou escrever ficheiros e executar comandos neste computador sem confirmação, e as mensagens do grupo podem influenciar as ações. A memória pessoal e o controlo entre tarefas continuam protegidos. Ative apenas em grupos em que confia totalmente.",
+              "confirm": "Permitir",
+              "cancel": "Cancelar"
+            },
+            "allBypassWarning": "Acesso total ativo: qualquer pessoa no grupo que mencione o bot com @ pode ler ou escrever ficheiros e executar comandos sem confirmação."
+          }
         },
         "statusCustom": "Definições próprias",
         "shownHint": "A mostrar {{shown}} de {{total}}. Escreva um nome para filtrar.",
-        "fieldsNote": "As alterações de projeto, modelo e permissões aplicam-se à próxima tarefa criada neste grupo; as tarefas em curso não são movidas.",
+        "fieldsNote": "As alterações de modelo e permissões aplicam-se a partir da mensagem seguinte. As alterações de projeto aplicam-se quando começar a tarefa seguinte; as tarefas em curso não são movidas.",
         "channelCount_many": "{{count}} canais",
         "membersCount_many": "{{count}} abertos a membros",
         "dm": {
           "name": "Mensagens diretas",
           "kind": "Todas as mensagens diretas"
+        },
+        "dmNote": "As alterações de modelo e permissões aplicam-se a partir da mensagem seguinte.",
+        "groupActivation": {
+          "label": "Quando responder",
+          "hint": "“Todas as mensagens” lê todas as mensagens do grupo e consome mais chamadas ao modelo.",
+          "mention": "Apenas com @menção",
+          "always": "Todas as mensagens",
+          "alwaysChip": "Todas as mensagens"
         }
       },
       "companionBots": {
@@ -9834,7 +9881,8 @@
         "chats": "Grupos e mensagens diretas",
         "chatsHint": "Abra uma linha para dar a ela projeto, modelo e permissões próprios. O resto segue os padrões acima.",
         "more": "Mais configurações",
-        "connection": "Ligação"
+        "connection": "Ligação",
+        "chatsHintCompanion": "Abra uma linha para definir projeto, modelo e permissões próprios. O que não for definido segue a predefinição do amigo."
       },
       "bots": {
         "title": "Bots",
@@ -20076,6 +20124,9 @@
       "inputNotSupported": "Este computador não permite enviar este tipo de mensagem para a tarefa.",
       "taskClearedBeforeSend": "A tarefa foi limpa ou está a ser limpa. A mensagem continua guardada neste dispositivo.",
       "pluginEngineLeadOnly": "O outro computador só aceita mensagens para esta tarefa com motor de plugin enviadas a partir do computador do Lead.",
+      "attachmentMissingNamed": "O ficheiro do anexo «{{name}}» não foi encontrado. Pode ter sido movido ou eliminado. Volte a colocá-lo no lugar e tente novamente.",
+      "attachmentMissingList": "Os ficheiros destes anexos não foram encontrados: {{names}}. Podem ter sido movidos ou eliminados. Volte a colocá-los no lugar e tente novamente.",
+      "attachmentMissingUnnamed": "O ficheiro de um anexo não foi encontrado. Pode ter sido movido ou eliminado. Volte a colocá-lo no lugar e tente novamente.",
       "invalidInput": "O computador rejeitou a mensagem porque o conteúdo é inválido.",
       "maintenanceRetry": "O anfitrião está a preparar a manutenção. O rascunho foi guardado. Tente novamente mais tarde.",
       "profileInUseByDesktop": "Estes dados estão a ser usados pela aplicação de computador da Cindy, que está a ser executada sozinha. Fecha-a e envia novamente.",
@@ -21387,8 +21438,8 @@
       "piContextWindowBudget": "Após reduzir os resultados das ferramentas, a verificação local estima que este pedido precisa de {{estimatedInput, number}} tokens. A entrada pode usar até {{availableInput, number}} tokens ({{contextWindow, number}} no total, com {{outputReserve, number}} reservados para a saída). O pedido não foi enviado ao modelo. Comprima o contexto e tente novamente ou inicie uma nova tarefa com menos conteúdo.",
       "piOllamaContextNearLimit": "O contexto pode estar perto do limite de execução do modelo e o modelo local devolveu um erro de modelo. Compacte o contexto e tente novamente, reduza o tamanho de um resultado de ferramenta ou crie uma nova tarefa com as informações necessárias para continuar.",
       "attachmentAccessDeniedTitle": "O Cindy não consegue ler o anexo de origem; a mensagem não foi enviada.",
-      "attachmentSourceUnavailableNamed": "O anexo «{{name}}» já não está disponível",
-      "attachmentSourceUnavailable": "Um anexo já não está disponível",
+      "attachmentSourceUnavailableNamed": "O ficheiro do anexo «{{name}}» não foi encontrado",
+      "attachmentSourceUnavailable": "O ficheiro de um anexo não foi encontrado",
       "attachmentSourceUnavailableRecovery": "Remova o anexo ou volte a adicioná-lo antes de enviar a mensagem.",
       "workdirMissing": "O diretório de trabalho desta tarefa já não existe, pelo que a tua mensagem não foi enviada.",
       "checkoutMissingObject": "O Git não consegue ler um objeto necessário para o checkout. Transfira os objetos em falta para o repositório local e tente novamente.",
@@ -30888,8 +30939,18 @@
       "refused": "O modelo recusou o pedido",
       "location": "Esta tarefa não pode utilizar esta localização"
     },
-    "cooldownKind": {"connection": "Falha de ligação", "billing": "Falha de faturação", "model": "Falha do modelo", "device": "Falha do dispositivo"},
-    "cooldownScope": {"device": "Dispositivo", "provider": "Fornecedor", "account": "Conta", "model": "Modelo"},
+    "cooldownKind": {
+      "connection": "Falha de ligação",
+      "billing": "Falha de faturação",
+      "model": "Falha do modelo",
+      "device": "Falha do dispositivo"
+    },
+    "cooldownScope": {
+      "device": "Dispositivo",
+      "provider": "Fornecedor",
+      "account": "Conta",
+      "model": "Modelo"
+    },
     "why": {
       "cooldownUntil": "Ignorado temporariamente após uma falha recente; o tempo de espera é partilhado entre tarefas. Na seleção, faltavam cerca de {{seconds}} segundos para tentar novamente.",
       "expiringQuota": "Restam {{left}}% da quota, que é reposta {{reset}}, por isso vai primeiro",

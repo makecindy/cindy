@@ -700,6 +700,12 @@
       "progressUnavailable": "Batas {{limit}} · data tidak tersedia",
       "paused": "Penyedia bersama ini telah mencapai batas penggunaan 30 hari yang ditetapkan pembagi. Beralih ke penyedia lain atau minta pembagi menyesuaikan batas."
     },
+    "accountPick": {
+      "title": "Pilihan akun untuk jarak jauh & berbagi",
+      "description": "Tugas baru dari berbagi atau dari komputer Anda yang lain memilih akun dengan cara ini. Tugas di komputer penyedia yang tidak memakai perutean pintar juga begitu.",
+      "saveFailed": "Pilihan ini tidak bisa disimpan. Coba lagi.",
+      "unsupported": "Komputer penyedia belum mendukung perubahan ini dari sini."
+    },
     "modelAccess": {
       "title": "Model yang diizinkan untuk pemakaian jarak jauh",
       "description": "Hanya membatasi pemakaian jarak jauh; pemakaian lokal tidak terpengaruh. Setelah disimpan, berlaku saat membuat tugas, mengganti model, dan mengirim pesan berikutnya.",
@@ -7006,7 +7012,7 @@
         "quota": "Periksa saldo atau kuotamu di penyedia."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 Flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },
@@ -7303,32 +7309,42 @@
     "agentResource": {
       "saveFailed": "Gagal menyimpan. Coba lagi.",
       "title": "Penggunaan sumber daya Agent",
-      "description": "Batasi sumber daya sistem yang bisa dipakai kerja command-line Agent, agar pengujian atau build paralel tidak memperlambat komputermu. Defaultnya kecepatan penuh, dan hanya berlaku untuk Agent lokal, bukan mesin jarak jauh (SSH).",
+      "description": "Batasi sumber daya sistem yang bisa dipakai kerja command-line Agent, agar pengujian atau build paralel tidak memperlambat komputermu. Defaultnya Otomatis, dan hanya berlaku untuk Agent lokal, bukan mesin jarak jauh (SSH).",
       "preset": "Profil",
       "presets": {
         "full": "Kecepatan penuh",
-        "balanced": "Seimbang",
-        "background": "Latar belakang"
+        "balanced": "Otomatis",
+        "background": "Hemat sumber daya"
       },
       "presetHints": {
-        "full": "Tanpa batas (Default); Agent memakai sumber daya sistem dengan kecepatan penuh. Ketika beralih kembali dari profil lain, Agent yang sudah berjalan baru pulih sepenuhnya sesudah dimulai ulang.",
-        "balanced": "Antrean perintah + prioritas lebih rendah + batas inti toolchain: Agent tetap bekerja, sementara aplikasi foreground selalu diutamakan.",
+        "full": "Tanpa batas; Agent memakai sumber daya sistem dengan kecepatan penuh. Ketika beralih kembali dari profil lain, Agent yang sudah berjalan baru pulih sepenuhnya sesudah dimulai ulang.",
+        "balanced": "Default. Perintah berjalan bebas saat komputer longgar. Jika komputer melambat atau memori menipis, lebih sedikit perintah berat baru yang dimulai, lalu batasnya pulih bertahap.",
         "background": "Prioritas terendah (di macOS ditekan ke inti efisiensi) + batas konkurensi ketat: mesin tetap tenang dan lancar, tetapi Agent jelas lebih lambat.",
         "custom": "Kombinasi kustom; kamu bisa langsung menyesuaikan item di bawah."
       },
       "maxConcurrent": "Batas perintah bersamaan",
-      "maxConcurrentHint": "Batas jumlah perintah yang bisa dijalankan bersamaan oleh engine Claude Code; perintah yang melebihi batas menunggu dalam antrean. 0 berarti tanpa batas. Perintah Codex berjalan di sandbox-nya sendiri tanpa melewati gerbang ini, dan dicakup oleh lapisan prioritas serta batas inti.",
+      "maxConcurrentHint": "Dipakai bersama oleh semua tugas di komputer ini. Perintah berat seperti pengujian dan build, termasuk yang di latar belakang, menunggu dalam antrean setelah batas tercapai. 0 berarti tanpa batas. Pi dan engine plugin tidak mengantre dan dicakup oleh batas prioritas serta batas inti.",
       "priority": "Prioritas proses",
-      "priorityHint": "Turunkan agar Agent hanya memakai sumber daya yang menganggur dan aplikasi foreground tetap responsif; penurunan berlaku untuk Agent yang berjalan dalam sekitar 15 detik, sedangkan pengembalian ke Normal hanya berlaku untuk Agent yang baru dimulai.",
+      "priorityHint": "Turunkan agar Agent dan perintah yang dijalankannya mengalah pada aplikasi foreground. Perintah yang sedang berjalan menyesuaikan dalam sekitar 15 detik. Di Mac, Rendah hanya berlaku saat komputer melambat dan kecepatan langsung pulih; di sistem lain, sebagian Agent baru pulih sepenuhnya setelah dimulai ulang.",
       "priorityOptions": {
         "normal": "Normal",
         "low": "Rendah",
         "lowest": "Terendah"
       },
       "capThreads": "Batasi paralelisme toolchain",
-      "capThreadsHint": "Menyuntikkan variabel lingkungan seperti VITEST_MAX_FORKS dan MAKEFLAGS agar satu perintah pengujian atau build tidak menghabiskan semua inti CPU; hanya berlaku untuk Agent yang baru dimulai, dan variabel dengan nama sama yang kamu setel sendiri tidak akan ditimpa.",
+      "capThreadsHint": "Menyuntikkan variabel lingkungan seperti CARGO_BUILD_JOBS dan GOMAXPROCS agar satu perintah pengujian atau build tidak menghabiskan semua inti CPU; hanya berlaku untuk Agent yang baru dimulai, dan variabel dengan nama sama yang kamu setel sendiri tidak akan ditimpa.",
       "delegationDepth": "Batas kedalaman delegasi",
-      "delegationDepthHint": "Jumlah maksimum delegasi tugas bertingkat sepanjang rantai sumber. Bawaan 4; 0 menonaktifkan pemeriksaan kedalaman (batas konkurensi dan frekuensi tetap berlaku). Perubahan langsung berlaku."
+      "delegationDepthHint": "Jumlah maksimum delegasi tugas bertingkat sepanjang rantai sumber. Bawaan 4; 0 menonaktifkan pemeriksaan kedalaman (batas konkurensi dan frekuensi tetap berlaku). Perubahan langsung berlaku.",
+      "powerSaving": "Hemat daya saat daya kurang",
+      "powerSavingHint": "Di Mac, saat baterai turun ke 20%, terus berkurang meski tersambung ke listrik, atau Mode Daya Rendah aktif, paling banyak 2 perintah berat berjalan bersamaan dan Agent beralih ke prioritas terendah. Pengaturan Anda tidak berubah dan berlaku lagi setelah daya pulih.",
+      "powerNotice": {
+        "lowBattery": "Baterai lemah. Agent diperlambat untuk menghemat daya.",
+        "losingCharge": "Baterai terus berkurang meski tersambung ke listrik. Agent diperlambat untuk menghemat daya.",
+        "lowPowerMode": "Mode Daya Rendah aktif. Agent diperlambat untuk menghemat daya.",
+        "resume": "Pulihkan kecepatan",
+        "dismiss": "Tutup",
+        "resumeFailed": "Kecepatan tidak dapat dipulihkan. Coba lagi."
+      }
     },
     "piPackages": {
       "title": "Ekstensi Pi",
@@ -9640,7 +9656,8 @@
           "hintProjectUnavailable": "Model yang diatur untuk “{{project}}” tidak tersedia saat ini. Pilih model lain di sana, atau pilih satu untuk grup ini di sini.",
           "hintFixed": "Grup ini punya model sendiri. Tugas di grup ini yang modelnya belum diubah berganti pada pesan berikutnya; tugas baru memakai model ini.",
           "followDefault": "Ikuti pengaturan “Percakapan baru”",
-          "followProject": "Ikuti proyek “{{project}}”"
+          "followProject": "Ikuti proyek “{{project}}”",
+          "followCompanion": "Ikuti rekan"
         },
         "permission": {
           "label": "Izin",
@@ -9700,14 +9717,44 @@
           "resume": "Lanjutkan",
           "chip": "Anggota boleh bertanya",
           "pausedChip": "Anggota dijeda",
-          "resumeFailed": "Tidak dapat melanjutkan. Coba lagi nanti."
+          "resumeFailed": "Tidak dapat melanjutkan. Coba lagi nanti.",
+          "enabledHint": "Saat aktif, anggota lain yang menyebut bot dengan @ juga mendapat jawaban menggunakan proyek dan model grup ini.",
+          "allChip": "Anggota memakai izin grup",
+          "permission": {
+            "label": "Izin anggota",
+            "default": {
+              "title": "Maksimal Peninjauan otomatis",
+              "hint": "Permintaan mereka tidak dianggap sebagai persetujuan Anda, sehingga perubahan eksternal atau sensitif akan meminta konfirmasi Anda terlebih dahulu. Pertanyaan Anda tetap memakai izin grup ini."
+            },
+            "all": {
+              "title": "Sama dengan izin grup ini (sama seperti saya)",
+              "hint": "Anggota langsung berjalan dengan izin grup ini. Perubahan memori pribadi dan kontrol lintas tugas tetap dilindungi."
+            },
+            "allConfirm": {
+              "title": "Izinkan semua anggota di {{name}} memakai izin grup ini?",
+              "description": "Anggota tidak lagi dibatasi pada Peninjauan otomatis dan akan memakai izin grup saat ini ({{mode}}). Jika nanti Anda mengubah grup ini ke Akses penuh, anggota juga mendapat Akses penuh. Memori pribadi dan kontrol lintas tugas tetap dilindungi.",
+              "bypassTitle": "Izinkan semua anggota di {{name}} memakai Akses penuh?",
+              "bypassDescription": "Grup ini sedang menggunakan Akses penuh. Siapa pun di grup yang menyebut bot dengan @ dapat membaca atau menulis file serta menjalankan perintah di komputer ini tanpa konfirmasi, dan pesan grup dapat memengaruhi tindakannya. Memori pribadi dan kontrol lintas tugas tetap dilindungi. Aktifkan hanya di grup yang benar-benar Anda percaya.",
+              "confirm": "Izinkan",
+              "cancel": "Batal"
+            },
+            "allBypassWarning": "Akses penuh sedang aktif: siapa pun di grup yang menyebut bot dengan @ dapat membaca atau menulis file serta menjalankan perintah tanpa konfirmasi."
+          }
         },
         "statusCustom": "Pengaturan sendiri",
         "shownHint": "Menampilkan {{shown}} dari {{total}}. Ketik nama untuk memfilter.",
-        "fieldsNote": "Perubahan proyek, model, dan izin berlaku saat tugas berikutnya dimulai di grup ini; tugas yang berjalan tidak dipindahkan.",
+        "fieldsNote": "Perubahan model dan izin berlaku mulai pesan berikutnya. Perubahan proyek berlaku saat tugas berikutnya dimulai; tugas yang sedang berjalan tidak dipindahkan.",
         "dm": {
           "name": "Pesan langsung",
           "kind": "Semua pesan langsung"
+        },
+        "dmNote": "Perubahan model dan izin berlaku mulai pesan berikutnya.",
+        "groupActivation": {
+          "label": "Kapan membalas",
+          "hint": "“Semua pesan” membaca setiap pesan di grup dan menggunakan lebih banyak panggilan model.",
+          "mention": "Hanya saat @disebut",
+          "always": "Semua pesan",
+          "alwaysChip": "Semua pesan"
         }
       },
       "companionBots": {
@@ -9721,7 +9768,8 @@
         "chats": "Grup dan pesan langsung",
         "chatsHint": "Buka baris untuk menetapkan proyek, model, dan izinnya sendiri. Pengaturan yang belum ditetapkan akan menggunakan pengaturan default di atas.",
         "more": "Pengaturan lainnya",
-        "connection": "Koneksi"
+        "connection": "Koneksi",
+        "chatsHintCompanion": "Buka baris untuk mengatur proyek, model, dan izinnya sendiri. Yang tidak diatur mengikuti bawaan rekan."
       },
       "bots": {
         "title": "Bot",
@@ -19809,6 +19857,9 @@
       "inputNotSupported": "Komputer ini tidak mendukung pengiriman jenis pesan ini ke tugas.",
       "taskClearedBeforeSend": "Tugas dibersihkan atau sedang dibersihkan. Pesan tetap tersimpan di perangkat ini.",
       "pluginEngineLeadOnly": "Komputer tersebut hanya menerima pesan untuk tugas mesin plugin ini dari komputer Lead.",
+      "attachmentMissingNamed": "Berkas lampiran “{{name}}” tidak ditemukan. Berkas mungkin telah dipindahkan atau dihapus. Kembalikan ke tempat semula, lalu coba lagi.",
+      "attachmentMissingList": "Berkas lampiran berikut tidak ditemukan: {{names}}. Berkas mungkin telah dipindahkan atau dihapus. Kembalikan ke tempat semula, lalu coba lagi.",
+      "attachmentMissingUnnamed": "Berkas lampiran tidak ditemukan. Berkas mungkin telah dipindahkan atau dihapus. Kembalikan ke tempat semula, lalu coba lagi.",
       "invalidInput": "Komputer menolak pesan karena isinya tidak valid.",
       "maintenanceRetry": "Layanan latar belakang Cindy sedang bersiap untuk pemeliharaan. Draf Anda tetap tersimpan. Coba lagi nanti.",
       "profileInUseByDesktop": "Data ini sedang dipakai aplikasi Cindy desktop yang berjalan sendiri. Tutup aplikasi itu, lalu kirim lagi.",
@@ -21137,8 +21188,8 @@
       "piContextWindowBudget": "Setelah hasil alat dipersingkat, pemeriksaan lokal memperkirakan permintaan ini memerlukan {{estimatedInput, number}} token. Masukan hanya dapat memakai {{availableInput, number}} token (total {{contextWindow, number}}, dengan {{outputReserve, number}} dicadangkan untuk keluaran). Permintaan ini tidak dikirim ke model. Ringkas konteks lalu coba lagi, atau mulai tugas baru dengan masukan yang lebih singkat.",
       "piOllamaContextNearLimit": "Konteks mungkin mendekati batas berjalan model dan model lokal mengembalikan kesalahan templat. Ringkas konteks lalu coba lagi, kurangi ukuran hasil satu alat, atau mulai tugas baru dengan informasi yang diperlukan untuk melanjutkan.",
       "attachmentAccessDeniedTitle": "Cindy tidak bisa membaca lampiran sumber, pesan tidak terkirim.",
-      "attachmentSourceUnavailableNamed": "“{{name}}” tidak lagi tersedia",
-      "attachmentSourceUnavailable": "Ada lampiran yang tidak lagi tersedia",
+      "attachmentSourceUnavailableNamed": "Berkas lampiran “{{name}}” tidak ditemukan",
+      "attachmentSourceUnavailable": "Ada berkas lampiran yang tidak ditemukan",
       "attachmentSourceUnavailableRecovery": "Hapus atau tambahkan kembali lampiran tersebut, lalu kirim pesan.",
       "workdirMissing": "Direktori kerja tugas ini sudah tidak ada, sehingga pesanmu tidak terkirim.",
       "checkoutMissingObject": "Git tidak dapat membaca objek yang diperlukan untuk checkout. Unduh objek yang hilang ke repositori lokal lalu coba lagi.",
@@ -30406,8 +30457,18 @@
       "refused": "Model menolak permintaan",
       "location": "Lokasi ini tidak tersedia untuk tugas ini"
     },
-    "cooldownKind": {"connection": "Kegagalan koneksi", "billing": "Kegagalan penagihan", "model": "Kegagalan model", "device": "Kegagalan perangkat"},
-    "cooldownScope": {"device": "Perangkat", "provider": "Penyedia", "account": "Akun", "model": "Model"},
+    "cooldownKind": {
+      "connection": "Kegagalan koneksi",
+      "billing": "Kegagalan penagihan",
+      "model": "Kegagalan model",
+      "device": "Kegagalan perangkat"
+    },
+    "cooldownScope": {
+      "device": "Perangkat",
+      "provider": "Penyedia",
+      "account": "Akun",
+      "model": "Model"
+    },
     "why": {
       "cooldownUntil": "Dilewati sementara setelah kegagalan baru-baru ini; waktu tunggu dibagikan antar tugas. Saat pemilihan, tersisa sekitar {{seconds}} detik sebelum dapat dicoba lagi.",
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",

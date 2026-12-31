@@ -942,6 +942,103 @@ describe("PiAgent native auto-compaction ownership", () => {
     }
   });
 
+  it("reports a route listener failure without exposing messages or skipping later listeners", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      const warn = vi.spyOn(noopLogger, "warn");
+      const next = vi.fn();
+      handle.onModelRouteReconciled!(() => {
+        const cause = Object.assign(new Error("private cause"), { code: "EIO", errno: -5 });
+        const branch = Object.assign(new Error("private branch"), { code: "invalid code" });
+        throw new AggregateError([branch], "private message", { cause });
+      });
+      handle.onModelRouteReconciled!(next);
+      knobs.onEvent?.({ type: "message_start", message: { role: "assistant", provider: "cindy", model: "m" } });
+
+      expect(next).toHaveBeenCalledWith(expect.objectContaining({ model: "m" }));
+      expect(warn.mock.calls.filter(([message]) => message === "pi: model route reconciliation listener failed"))
+        .toEqual([["pi: model route reconciliation listener failed", {
+          errorName: "AggregateError",
+          causeChain: [{ name: "Error", code: "EIO", errno: -5 }],
+          aggregateErrors: [{ name: "Error", code: "UNKNOWN" }],
+        }]]);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("atomically reconciles model and providerId across providers without leaking stale BYOM providerId", async () => {
+    const deps = buildDeps();
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [
+        {
+          id: "pi-native-a",
+          sourceProviderId: "account-a",
+          name: "Native A",
+          baseUrl: "http://a.test",
+          api: "openai-responses",
+          models: [{ id: "model-a", wireId: "wire-a", contextWindow: 200_000, api: "openai-responses" }],
+        },
+        {
+          id: "pi-native-b",
+          sourceProviderId: "account-b",
+          name: "Native B",
+          baseUrl: "http://b.test",
+          api: "openai-responses",
+          models: [{ id: "model-b", wireId: "wire-b", contextWindow: 200_000, api: "openai-responses" }],
+        },
+      ],
+      env: {},
+    });
+    knobs.runtimeProvider = "pi-native-b";
+    knobs.runtimeModel = "wire-b";
+    knobs.runtimeContextWindow = 200_000;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "cross-provider-reconcile",
+      workingDir: cwd,
+      model: "model-b",
+      providerId: "account-b",
+    });
+    try {
+      const updates: Array<{ model: string; providerId: string | null }> = [];
+      const dispose = handle.onModelRouteReconciled?.((route) => {
+        updates.push(route);
+      });
+      expect(dispose).toBeTypeOf("function");
+      expect(handle.getProviderId?.()).toBe("account-b");
+
+      knobs.onEvent?.({
+        type: "message_start",
+        message: { role: "assistant", provider: "pi-native-a", model: "wire-a" },
+      });
+      expect(handle.model).toBe("model-a");
+      expect(handle.getProviderId?.()).toBe("account-a");
+      expect(updates).toEqual([{ model: "model-a", providerId: "account-a" }]);
+
+      knobs.onEvent?.({
+        type: "message_start",
+        message: { role: "assistant", provider: "cindy", model: "m" },
+      });
+      expect(handle.model).toBe("m");
+      expect(handle.getProviderId?.()).toBeNull();
+      expect(updates.at(-1)).toEqual({ model: "m", providerId: null });
+
+      knobs.runtimeProvider = "pi-native-b";
+      knobs.runtimeModel = "wire-b";
+      await handle.setModel!("model-b", { providerId: "account-b" });
+      knobs.runtimeProvider = "pi-native-a";
+      knobs.runtimeModel = "wire-a";
+      await handle.setModel!("model-b", { providerId: "account-b" });
+      expect(handle.model).toBe("model-b");
+      expect(handle.getProviderId?.()).toBe("account-b");
+      expect(updates.at(-1)).toEqual({ model: "model-b", providerId: "account-b" });
+      dispose?.();
+    } finally {
+      await handle.close();
+    }
+  });
+
   it("refreshes model limits on message-only reconciliation instead of reusing the prior 32k context window", async () => {
     const collectTurnError = async (
       handle: AgentSessionHandle,

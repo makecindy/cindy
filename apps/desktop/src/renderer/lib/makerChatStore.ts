@@ -262,6 +262,8 @@ import {
   type LoadedWindowIsland,
 } from '@/lib/searchJumpTargeting';
 import { extractIpcError, extractRemoteOptionalReadMiss, hostProfileHoldI18nKey } from '@/utils/ipcError';
+import { parseLocalSourceMissing, safeAttachmentDisplayName } from '../../shared/attachmentSafety';
+import { createIpcError } from '../../shared/ipc-errors';
 import { tryBeginAgentSendDispatch } from '@/lib/agentSwitchCoordinator';
 import { getUserPrompt } from '@/lib/userPromptStore';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
@@ -487,6 +489,14 @@ function remoteInputRefusalForError(error: unknown) {
     ? ipcError.message.startsWith(`[${ipcError.code}]`) ? ipcError.message : `[${ipcError.code}] ${ipcError.message}`
     : formatRemoteError(error).replace(/^Error invoking remote method .*?: Error: /, '');
   return remoteInputRefusal(message.replace(/^\[DEVICE_LINK_CHANNEL_NOT_ALLOWED\]/, '[CHANNEL_NOT_ALLOWED]'));
+}
+
+function missingAttachmentNames(error: unknown, queued: QueuedMessage): string[] | null {
+  const names = parseLocalSourceMissing(extractIpcError(error))
+    ?.map((index) => safeAttachmentDisplayName(queued.files?.[index]?.originalName ?? queued.files?.[index]?.name));
+  if (!names) return null;
+  const known = names.filter((name) => name !== undefined);
+  return known.length === names.length ? known : [];
 }
 
 function maintenanceInputRefused(error: unknown): boolean {
@@ -958,7 +968,8 @@ export interface QueuedMessage extends Omit<
 
 export type RemoteQueueDelivery = {
   state: 'failed' | 'unconfirmed';
-  refusal?: Exclude<ReturnType<typeof remoteInputRefusal>, undefined>;
+  refusal?: Exclude<ReturnType<typeof remoteInputRefusal>, undefined> | 'attachmentMissing';
+  missingAttachments?: string[];
   checking?: boolean;
 };
 
@@ -14110,16 +14121,19 @@ async function dispatchRemoteOptimisticSend(
       if (extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED' && !record.needsDeliveryProof) {
         return { kind: 'failed', error };
       }
-      const refusal = remoteInputRefusalForError(error);
+      const missingAttachments = missingAttachmentNames(error, record.queued);
+      const refusal = missingAttachments ? 'attachmentMissing' : remoteInputRefusalForError(error);
       if (refusal === 'maintenanceRetry' && !record.needsDeliveryProof
           && record.composerResolvedOptimistically && record.onRemoteOptimisticFailure) return { kind: 'failed', error };
       if (refusal && !record.needsDeliveryProof) {
-        await persistRemoteDispatchState(
+        if (!missingAttachments) await persistRemoteDispatchState(
           sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'queued',
         );
         if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
         if (record.accepted) return { kind: 'accepted' };
-        showRemoteQueueDelivery(sessionId, record, { state: 'failed', refusal });
+        showRemoteQueueDelivery(sessionId, record, {
+          state: 'failed', refusal, ...(missingAttachments ? { missingAttachments } : {}),
+        });
         if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
         return { kind: 'deferred' };
       }
@@ -14228,6 +14242,7 @@ async function dispatchRemoteOptimisticSend(
 function settleRemoteOptimisticFailure(sessionId: string, clientId: string, error?: unknown): void {
   traceRemoteSendDropped(clientId);
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
+  const missingAttachments = record ? missingAttachmentNames(error, record.queued) : null;
   if (record?.onRemoteInputRejected && !record.accepted && !record.needsDeliveryProof
     && isDataOwnerGenerationCurrent(record.dataOwner)
     && (extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED'
@@ -14268,7 +14283,9 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
       (message) => !(message.clientId === clientId && message.isPendingPersist),
     ),
     ...(error !== undefined
-      ? transientBannerErrorPatch(remoteErrorMessageForBanner(error))
+      ? transientBannerErrorPatch(missingAttachments?.length === 1
+          ? createIpcError('ATTACHMENT_SOURCE_UNAVAILABLE', missingAttachments[0]!).message
+          : remoteErrorMessageForBanner(error))
       : {}),
   }));
 }

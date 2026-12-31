@@ -21,6 +21,7 @@ vi.mock('../model-discovery/xai.js', () => ({
 
 vi.mock('../agent-resource-settings-store.js', () => ({
   readAgentResourceSettings: () => ({ capToolchainThreads: state.capToolchainThreads, processPriority: 'normal' }),
+  isBalancedAgentResources: () => false,
 }));
 
 vi.mock('electron', () => ({
