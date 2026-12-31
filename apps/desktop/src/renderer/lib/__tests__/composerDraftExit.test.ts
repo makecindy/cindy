@@ -1,0 +1,226 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ComposerDraftMutation } from '@cindy/device-link';
+import type { BrowserCommentDraftItem } from '@/lib/browserComments';
+import type { AttachedFile } from '@/lib/fileTypes';
+import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
+import { createComposerDraftStore } from '../../../main/maker-host/composerDraftsCore.js';
+
+const IMAGE_URL = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+const TASK = 'task-1';
+
+function memoryStorage(): Storage {
+  const values = new Map<string, string>();
+  return {
+    get length() { return values.size; },
+    clear: () => values.clear(),
+    getItem: (key) => values.get(key) ?? null,
+    key: (index) => [...values.keys()][index] ?? null,
+    removeItem: (key) => { values.delete(key); },
+    setItem: (key, value) => { values.set(key, value); },
+  };
+}
+
+function image(id: string, patch: Partial<AttachedFile> = {}): AttachedFile {
+  return {
+    id, name: `${id}.png`, path: `clipboard://${id}`, ext: '.png', size: 12, category: 'image',
+    mimeType: 'image/png', url: IMAGE_URL, originalName: `${id}.png`, ...patch,
+  };
+}
+
+const browserComment: BrowserCommentDraftItem = {
+  id: 'comment',
+  markerNumber: 1,
+  pageUrl: 'https://example.com/page',
+  target: {
+    kind: 'element', point: { x: 1, y: 1 }, viewport: { width: 100, height: 100 }, region: null, selectedText: null,
+    immediate: false, targetTag: 'button', targetLabel: 'Go', targetRole: 'button', targetSelector: '#go',
+    targetPath: 'html > body > #go', nearbyText: 'Go', themeVariant: 'light', designBaseline: null, markerNumber: 1,
+  },
+  comment: 'make this larger',
+  screenshot: image('comment-shot'),
+};
+
+describe('drafts before an automatic restart', () => {
+  let root: string;
+  let disk: ReturnType<typeof createComposerDraftStore>;
+  let mutate: (mutation: ComposerDraftMutation) => Promise<unknown>;
+  let stagedFile: string;
+
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-draft-exit-'));
+    await fs.mkdir(path.join(root, 'owner-a'));
+    stagedFile = path.join(root, 'notes.txt');
+    await fs.writeFile(stagedFile, 'sample');
+    vi.stubGlobal('localStorage', memoryStorage());
+    openDisk();
+  });
+
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  function openDisk() {
+    disk = createComposerDraftStore({
+      resolveOwnerScope: () => 'owner-a',
+      resolveProfileRoot: () => root,
+      resolveFilePath: () => path.join(root, 'owner-a', 'composer-drafts.json'),
+      isLocalStagedPathAllowed: () => true,
+    });
+    mutate = (mutation) => disk.mutate(mutation, { caller: 'local' });
+  }
+
+  async function openWindow() {
+    // reset-modules: 窗口关掉再打开后，内存里的草稿都没了
+    vi.resetModules();
+    vi.stubGlobal('window', {
+      electronAPI: {
+        composerDraft: {
+          mutate: (mutation: ComposerDraftMutation) => mutate(mutation),
+          list: () => disk.listSnapshot(),
+          onChanged: () => () => {},
+        },
+      },
+    });
+    const store = await import('@/lib/composerDraftStore');
+    const { collectUnsentWork } = await import('@/lib/unsentWork');
+    store.setComposerDraftOwner('owner-a');
+    return { store, collectUnsentWork };
+  }
+
+  async function reopen(key: string) {
+    openDisk();
+    const { store, collectUnsentWork } = await openWindow();
+    await vi.waitFor(() => expect(store.getDraft(key)).toBeDefined());
+    expect(await collectUnsentWork()).toEqual([]);
+    return store.getDraft(key);
+  }
+
+  it('keeps the words typed a moment ago', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    const text = store.plainTextToTiptapDoc('last words');
+    store.saveDraft(TASK, { text, attachments: [] });
+    expect(await collectUnsentWork()).toEqual([]);
+    expect((await reopen(TASK))?.text).toEqual(text);
+  });
+
+  it('clears replay staging when a saved draft is edited and reverted back to the saved text', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    const saved = store.plainTextToTiptapDoc('hello');
+    store.saveDraft(TASK, { text: saved, attachments: [] });
+    expect(await collectUnsentWork()).toEqual([]);
+
+    store.saveDraft(TASK, { text: store.plainTextToTiptapDoc('helloa'), attachments: [] });
+    store.saveDraft(TASK, { text: saved, attachments: [] });
+    expect(localStorage.length).toBeGreaterThan(0);
+
+    expect(await collectUnsentWork()).toEqual([]);
+    expect(localStorage.length).toBe(0);
+    expect((await reopen(TASK))?.text).toEqual(saved);
+  });
+
+  it('clears matching replay staging left from a previous run on reopen', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    const saved = store.plainTextToTiptapDoc('hello');
+    store.saveDraft(TASK, { text: saved, attachments: [] });
+    expect(await collectUnsentWork()).toEqual([]);
+
+    store.saveDraft(TASK, { text: store.plainTextToTiptapDoc('helloa'), attachments: [] });
+    store.saveDraft(TASK, { text: saved, attachments: [] });
+    expect(localStorage.length).toBeGreaterThan(0);
+
+    expect((await reopen(TASK))?.text).toEqual(saved);
+    expect(localStorage.length).toBe(0);
+  });
+
+  it.each([
+    ['with text', 'see these'],
+    ['without text', ''],
+  ])('keeps attachments %s', async (_name, words) => {
+    const { store, collectUnsentWork } = await openWindow();
+    const file: AttachedFile = {
+      id: 'file', name: 'notes.txt', path: stagedFile, ext: '.txt', size: 6, category: 'text', mimeType: 'text/plain',
+    };
+    const text = words ? store.plainTextToTiptapDoc(words) : { type: 'doc', content: [{ type: 'paragraph' }] };
+    store.saveDraft(TASK, { text, attachments: [image('shot'), file] });
+    expect(await collectUnsentWork()).toEqual([]);
+    const restored = (await reopen(TASK))?.attachments;
+    expect(restored).toHaveLength(2);
+    expect(restored).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'shot', url: IMAGE_URL }),
+      expect.objectContaining({ id: 'file', path: stagedFile }),
+    ]));
+  });
+
+  it('keeps a new task draft', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    store.saveDraft(NEW_MAKER_DRAFT_KEY, { text: store.plainTextToTiptapDoc('new'), attachments: [image('shot')] });
+    expect(await collectUnsentWork()).toEqual([]);
+    expect((await reopen(NEW_MAKER_DRAFT_KEY))?.attachments).toHaveLength(1);
+  });
+
+  it('reports an image that only exists in the window', async () => {
+    const { store } = await openWindow();
+    store.saveDraft(TASK, { text: null, attachments: [image('shot', { url: undefined, base64: 'c2FtcGxl' })] });
+    expect(await store.saveComposerDrafts(200)).toBe(false);
+  });
+
+  it('keeps quotes and browser comments', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    store.appendQuoteToDraft(TASK, { text: 'quoted words' });
+    store.appendBrowserCommentToDraft(TASK, browserComment);
+    expect(await collectUnsentWork()).toEqual([]);
+    const draft = await reopen(TASK);
+    expect(JSON.stringify(draft?.text)).toContain('quoted words');
+    expect(draft?.browserComments).toEqual([expect.objectContaining({ id: 'comment', comment: 'make this larger' })]);
+  });
+
+  it.each(['bot-group:g1', 'bot-group:g1:thread:r1', 'queue-edit:task-1:m1'])('reports %s, which is never saved', async (key) => {
+    const { store, collectUnsentWork } = await openWindow();
+    store.saveDraft(key, { text: store.plainTextToTiptapDoc('hello'), attachments: [] });
+    expect(await collectUnsentWork()).toEqual(['draft']);
+    store.clearDraft(key);
+    expect(await collectUnsentWork()).toEqual([]);
+  });
+
+  it('reports a file that is still being added', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    const pending = store.trackPendingDraftAttachment(TASK);
+    expect(await collectUnsentWork()).toEqual(['attachment']);
+    pending.release();
+    expect(await collectUnsentWork()).toEqual([]);
+  });
+
+  it.each([
+    ['fails', () => Promise.reject(new Error('disk full'))],
+    ['never finishes', () => new Promise(() => {})],
+  ])('reports a draft whose save %s', async (_name, write) => {
+    const { store } = await openWindow();
+    mutate = write;
+    store.saveDraft(TASK, { text: store.plainTextToTiptapDoc('unsaved'), attachments: [] });
+    expect(await store.saveComposerDrafts(200)).toBe(false);
+  });
+
+  it('retries an attachment the last save missed', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    const write = mutate;
+    mutate = () => Promise.reject(new Error('busy'));
+    store.saveDraft(TASK, { text: null, attachments: [image('shot')] });
+    expect(await store.saveComposerDrafts(100)).toBe(false);
+    mutate = write;
+    expect(await collectUnsentWork()).toEqual([]);
+    expect((await reopen(TASK))?.attachments).toHaveLength(1);
+  });
+
+  it('keeps text for another computer on this one, but not its files', async () => {
+    const { store } = await openWindow();
+    const key = remoteNewMakerDraftKey('other-computer');
+    store.saveDraft(key, { text: store.plainTextToTiptapDoc('for the other one'), attachments: [] });
+    expect(await store.saveComposerDrafts(200)).toBe(true);
+    store.saveDraft(key, { text: null, attachments: [image('shot')] });
+    expect(await store.saveComposerDrafts(200)).toBe(false);
+  });
+});

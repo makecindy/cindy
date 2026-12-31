@@ -36,6 +36,8 @@ import {
 import { parseRemoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { clearNewTaskWorkerTeamDraftMemory } from '@/features/cc-agent/workerTeamDraftMemory';
 import { isRemoteMediaUrl } from '../../shared/remoteMediaUrl';
+import { UNSENT_WORK_SAVE_TIMEOUT_MS } from '../../shared/unsentWork';
+import { registerUnsentWork } from './unsentWork';
 import { isValidComposerDraftBlobUrl, type ComposerDraftClearReason } from '@cindy/device-link';
 
 const log = createLogger('ComposerDraftStore');
@@ -362,6 +364,7 @@ const SIGNED_OUT_OWNER_PREFIX = `owner:${encodeURIComponent('signed-out')}:`;
 const hydratedOwnerPrefixes = new Set<string>();
 let activeHydrationPromise: Promise<void> | null = null;
 let activeHydrationPrefix: string | null = null;
+const DRAFT_SAVE_POLL_MS = 50;
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const persistedTextSnapshots = new Map<string, string>();
 let flushOnPageHideRegistered = false;
@@ -918,6 +921,41 @@ export function flushComposerDraftPersistence(): void {
     persistDraftText(sessionId, key);
   }
 }
+
+const isUnpersistableDraft = (sessionId: string, key: string, draft: ComposerDraft) =>
+  !isPersistableDraftKey(sessionId, key) || Boolean(draft.quotes?.length || draft.botGroupQuote
+    || draft.botGroupSelectionQuotes?.length || draft.botGroupTopicTitle?.trim() || draft.botGroupPlugin);
+
+function isDraftKept(sessionId: string): boolean {
+  const key = draftKey(sessionId);
+  const draft = drafts.get(key);
+  if (!draft) return true;
+  if (isUnpersistableDraft(sessionId, key, draft)) return false;
+  if (isHostComposerDraftBridgeAvailable()) return syncBridge.isDraftSaved(sessionId);
+  return !draft.attachments.length && !draft.browserComments?.length && persistedTextSnapshots.get(key) === JSON.stringify(draft.text);
+}
+
+export async function saveComposerDrafts(timeoutMs = UNSENT_WORK_SAVE_TIMEOUT_MS): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  flushComposerDraftPersistence();
+  let unsaved = getComposerDraftSessionIds().filter((id) => !isDraftKept(id));
+  for (const id of unsaved) {
+    const key = draftKey(id);
+    const draft = drafts.get(key);
+    if (draft && isUnpersistableDraft(id, key, draft)) return false;
+    persistDraftText(id, key);
+    syncDraftAttachments(id);
+    if (isHostComposerDraftBridgeAvailable()) void syncBridge.syncBrowserCommentsDiff(id, draft?.browserComments ?? []);
+  }
+  while (unsaved.length > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, DRAFT_SAVE_POLL_MS));
+    unsaved = getComposerDraftSessionIds().filter((id) => !isDraftKept(id));
+  }
+  return unsaved.length === 0;
+}
+
+registerUnsentWork('draft', async () => !(await saveComposerDrafts()));
+registerUnsentWork('attachment', () => pendingDraftAttachments.size > 0);
 
 type DraftListener = () => void;
 export type DraftChangeSource = 'local' | 'host-sync' | 'storage-sync' | 'clear';
