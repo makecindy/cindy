@@ -1775,6 +1775,27 @@ describe("dragging the image away", () => {
     expect(shown()).toBe(0);
   });
 
+  it.each([
+    ["springs back", 80, false, 0],
+    ["flies away", 180, false, 1],
+    ["closes in place with reduced motion", 180, true, 1],
+  ])("keeps the file preview below covered while the image %s", (_name, y, reduceMotion, left) => {
+    runtime.reduceMotion = reduceMotion;
+    const embedded = { onDragAway: vi.fn(), onZoomChange: vi.fn(), width: 400 };
+    const { props } = mount({ embedded });
+    touch();
+    fire(drag(), "onStart");
+    move(y);
+    expect(backdrop()).toBe(1);
+    release(y, 0);
+    advanceAnimationsHalfway();
+    expect(backdrop()).toBe(1);
+    finishAnimations();
+    expect(backdrop()).toBe(1);
+    expect(embedded.onDragAway).toHaveBeenCalledTimes(left);
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
   it("closes in place with reduced motion", () => {
     runtime.reduceMotion = true;
     const { props } = mount();

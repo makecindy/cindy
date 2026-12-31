@@ -162,7 +162,7 @@ function visual(entry: LightboxEntry | undefined) {
 export interface ImageLightboxProps<T extends LightboxEntry = MobileMessageGalleryImage> {
   imageOpen?: MessageImageOpen;
   images: readonly T[];
-  embedded?: { onZoomChange(zoomed: boolean): void; width: number };
+  embedded?: { onDragAway(): void; onZoomChange(zoomed: boolean): void; width: number };
   initialUrl: string;
   initialImageKey?: string;
   onClose(): void;
@@ -659,8 +659,9 @@ export const ImageLightbox = memo(function ImageLightbox({
     return preview === displayUriFor(image) ? null : preview;
   }, [previewMap, displayUriFor]);
 
+  const isEmbedded = !!embedded;
   const backdropStyle = useAnimatedStyle(() => ({
-    opacity: lightboxBackgroundOpacity(dismissY.value, height) * (1 - dismissing.value),
+    opacity: isEmbedded ? 1 : lightboxBackgroundOpacity(dismissY.value, height) * (1 - dismissing.value),
   }));
   const chromeStyle = useAnimatedStyle(() => ({ opacity: 1 - dismissing.value }));
   const activeImage = activeImageForDraw ?? null;
@@ -853,6 +854,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   const requestCloseRef = useRef(requestCloseImpl);
   requestCloseRef.current = requestCloseImpl;
   const handleRequestClose = useCallback(() => requestCloseRef.current(), []);
+  const handleDragAway = useStableCallback(() => (embedded ? embedded.onDragAway() : handleRequestClose()));
 
   const outerNavigation = useContext(PreviewNavigationContext);
   const locked = zoomed || isAnnotating || annotationSubmitting || sharing;
@@ -896,7 +898,7 @@ export const ImageLightbox = memo(function ImageLightbox({
       >
         <Animated.View pointerEvents="none" style={[styles.backdrop, backdropStyle]} />
         <PreviewPager
-          embedded={!!embedded}
+          embedded={isEmbedded}
           pageIndex={activeIndex}
           pageWidth={width}
           isVideo={item => item.payload ? item.payload.media.kind === 'video' : !!item.video}
@@ -972,7 +974,7 @@ export const ImageLightbox = memo(function ImageLightbox({
               onImageLoaded={handleImageLoaded}
               onNaturalSize={handleNaturalSize}
               onLeave={setLeaving}
-              onRequestClose={handleRequestClose}
+              onDragAway={handleDragAway}
               onRetry={handleRetryPage}
               onToggleChrome={toggleChrome}
               onZoomChange={setZoomed}
@@ -1239,7 +1241,7 @@ const LightboxPage = memo(function LightboxPage({
   onImageLoaded,
   onNaturalSize,
   onLeave,
-  onRequestClose,
+  onDragAway,
   onRetry,
   onToggleChrome,
   onZoomChange,
@@ -1277,7 +1279,7 @@ const LightboxPage = memo(function LightboxPage({
   onImageLoaded(image: MobileMessageGalleryImage, media?: MobileResolvedRemoteMedia): void;
   onNaturalSize(imageKey: string, size: { width: number; height: number }): void;
   onLeave(leaving: boolean): void;
-  onRequestClose(): void;
+  onDragAway(): void;
   onRetry(image: MobileMessageGalleryImage): void;
   onToggleChrome(): void;
   onZoomChange(zoomed: boolean): void;
@@ -1752,13 +1754,13 @@ const LightboxPage = memo(function LightboxPage({
           return;
         }
         if (reduceMotion) {
-          runOnJS(onRequestClose)();
+          runOnJS(onDragAway)();
           return;
         }
         runOnJS(onLeave)(true);
         dismissing.value = withTiming(1, { duration: motionDuration.enter }, (finished) => {
           'worklet';
-          if (finished) runOnJS(onRequestClose)();
+          if (finished) runOnJS(onDragAway)();
         });
         dragY.value = withSpring(
           lightboxDismissTarget(releasedY, event.velocityY, height, displayedH.value),
@@ -1849,7 +1851,7 @@ const LightboxPage = memo(function LightboxPage({
     width,
     height,
     onLeave,
-    onRequestClose,
+    onDragAway,
     reportZoomed,
     onDrawPoint,
     onChromeBusy,
