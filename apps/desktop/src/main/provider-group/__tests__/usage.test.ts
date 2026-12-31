@@ -5,7 +5,7 @@ import { pickRouteMember } from '../scheduler';
 import {
   createProviderGroupUsageReader, providerGroupUsageSnapshot, providerGroupUsageState,
   providerGroupCodexUsageSnapshot, providerGroupMemberUsageState,
-  providerGroupCodexUsageFromReads, providerGroupRebalanceTarget,
+  providerGroupCodexUsageFromReads, providerGroupCodexUsageReadable, providerGroupRebalanceTarget,
   PROVIDER_GROUP_USAGE_MAX_AGE_MS, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS,
   providerGroupShareQuotaFromInsights, providerGroupShareQuotaSnapshot,
   quotaWindowsScheduleState,
@@ -27,6 +27,17 @@ describe('OpenAI group quota snapshots', () => {
   });
   const state = (raw: unknown, model = 'gpt-5.3-codex', agentKind = 'codex') =>
     providerGroupMemberUsageState({ codexUsage: providerGroupCodexUsageSnapshot(raw) }, model, NOW, agentKind);
+
+  it('separates a current reading, a successful empty reading and data that cannot be used', () => {
+    const readable = (raw: unknown, now = NOW) =>
+      providerGroupCodexUsageReadable(raw as Parameters<typeof providerGroupCodexUsageReadable>[0], now);
+    const current = providerGroupCodexUsageSnapshot({ appServerBuckets: { codex: bucket(20) } });
+    expect(readable(current)).toBe(true);
+    expect(readable(current, NOW + PROVIDER_GROUP_USAGE_MAX_AGE_MS + 1)).toBe(false);
+    expect(readable(null)).toBe(true);
+    expect(readable(undefined)).toBe(false);
+    expect(readable({ primary: { usedPercent: 20 }, secondary: null })).toBe(false);
+  });
 
   it('uses only the selected model bucket, and only WHAM for bridge/Pi', () => {
     const raw = { appServerBuckets: {
