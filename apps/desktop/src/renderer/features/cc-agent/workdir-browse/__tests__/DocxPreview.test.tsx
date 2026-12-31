@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DocxPreview } from '../DocxPreview';
 import { FileBodyView } from '../FileBodyView';
 import { isDocxPath } from '../lib/docxExt';
+import type { DocxPreviewData } from '../../../../../shared/docxPreview';
 
 const electronBridge = vi.hoisted(() => ({
   expose: vi.fn(),
@@ -571,5 +572,280 @@ describe('DocxPreview', () => {
       await vi.advanceTimersByTimeAsync(120_000);
     });
     expect(readDocxPreview).toHaveBeenCalledTimes(1);
+  });
+
+  const headingData = (text: string): DocxPreviewData => ({
+    blocks: [{ kind: 'heading', level: 1, text }],
+    truncated: false,
+  });
+
+  it('keeps the loaded preview through delayed first load, async refresh, and queued refresh', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const initial = deferred<DocxPreviewData>();
+    readDocxPreview.mockImplementationOnce(() => initial.promise);
+    const view = render(
+      <DocxPreview workdir="/workspace" relPath="refresh.docx" size={10} mtimeMs={100} />,
+    );
+    expect(screen.queryByText('正在加载文档预览…')).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(screen.getByText('正在加载文档预览…')).toBeTruthy();
+    await act(async () => {
+      initial.resolve(headingData('初版正文'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '初版正文' })).toBeTruthy();
+    expect(screen.queryByText('正在加载文档预览…')).toBeNull();
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+
+    const refresh = deferred<DocxPreviewData>();
+    readDocxPreview.mockImplementationOnce(() => refresh.promise);
+    view.rerender(
+      <DocxPreview workdir="/workspace" relPath="refresh.docx" size={11} mtimeMs={101} />,
+    );
+    expect(screen.getByRole('heading', { name: '初版正文' })).toBeTruthy();
+    expect(screen.queryByText('正在加载文档预览…')).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(screen.getByRole('heading', { name: '初版正文' })).toBeTruthy();
+    expect(screen.queryByText('正在加载文档预览…')).toBeNull();
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      refresh.resolve(headingData('刷新正文'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '刷新正文' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '初版正文' })).toBeNull();
+
+    const retried = deferred<DocxPreviewData>();
+    readDocxPreview
+      .mockImplementationOnce(() => Promise.reject(queueBusyError()))
+      .mockImplementationOnce(() => retried.promise);
+    view.rerender(
+      <DocxPreview workdir="/workspace" relPath="refresh.docx" size={12} mtimeMs={102} />,
+    );
+    await flushPromises();
+    expect(readDocxPreview).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('heading', { name: '刷新正文' })).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(4);
+    expect(screen.getByRole('heading', { name: '刷新正文' })).toBeTruthy();
+    await act(async () => {
+      retried.resolve(headingData('再次刷新'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '再次刷新' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '刷新正文' })).toBeNull();
+  });
+
+  it('hides the previous document immediately when the path changes and ignores stale responses', async () => {
+    readDocxPreview.mockResolvedValueOnce(headingData('甲文档'));
+    const view = render(
+      <DocxPreview workdir="/workspace" relPath="a.docx" size={1} mtimeMs={1} />,
+    );
+    expect(await screen.findByRole('heading', { name: '甲文档' })).toBeTruthy();
+    const slowRefresh = deferred<DocxPreviewData>();
+    const nextDocument = deferred<DocxPreviewData>();
+    readDocxPreview
+      .mockImplementationOnce(() => slowRefresh.promise)
+      .mockImplementationOnce(() => nextDocument.promise);
+    view.rerender(
+      <DocxPreview workdir="/workspace" relPath="a.docx" size={2} mtimeMs={2} />,
+    );
+    expect(screen.getByRole('heading', { name: '甲文档' })).toBeTruthy();
+    view.rerender(
+      <DocxPreview workdir="/workspace" relPath="b.docx" size={2} mtimeMs={2} />,
+    );
+    expect(screen.queryByRole('heading', { name: '甲文档' })).toBeNull();
+    await act(async () => {
+      slowRefresh.resolve(headingData('陈旧刷新'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole('heading', { name: '陈旧刷新' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: '甲文档' })).toBeNull();
+    await act(async () => {
+      nextDocument.resolve(headingData('乙文档'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '乙文档' })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledTimes(3);
+  });
+
+  it('ignores an older same-file refresh that resolves after a newer one', async () => {
+    readDocxPreview.mockResolvedValueOnce(headingData('初版'));
+    const view = render(
+      <DocxPreview workdir="/workspace" relPath="same.docx" size={1} mtimeMs={1} />,
+    );
+    expect(await screen.findByRole('heading', { name: '初版' })).toBeTruthy();
+    const first = deferred<DocxPreviewData>();
+    const second = deferred<DocxPreviewData>();
+    readDocxPreview
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    view.rerender(
+      <DocxPreview workdir="/workspace" relPath="same.docx" size={2} mtimeMs={2} />,
+    );
+    view.rerender(
+      <DocxPreview workdir="/workspace" relPath="same.docx" size={3} mtimeMs={3} />,
+    );
+    expect(screen.getByRole('heading', { name: '初版' })).toBeTruthy();
+    await act(async () => {
+      second.resolve(headingData('新版'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '新版' })).toBeTruthy();
+    await act(async () => {
+      first.resolve(headingData('过期版'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '新版' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '过期版' })).toBeNull();
+    expect(readDocxPreview).toHaveBeenCalledTimes(3);
+  });
+
+  it('hides a remote cached docx when the remote source changes at the same cache path', async () => {
+    readDocxPreview.mockResolvedValueOnce(headingData('设备甲文档'));
+    const content = {
+      kind: 'cached' as const,
+      stat: { relPath: 'report.docx', type: 'file' as const, size: 1234, mtimeMs: 1000 },
+      cachePath: '/cache/report.docx',
+    };
+    const view = render(
+      <FileBodyView
+        workdir="/remote/work"
+        relPath="report.docx"
+        deviceId="device-a"
+        content={content}
+      />,
+    );
+    expect(await screen.findByRole('heading', { name: '设备甲文档' })).toBeTruthy();
+    const nextSource = deferred<DocxPreviewData>();
+    readDocxPreview.mockImplementationOnce(() => nextSource.promise);
+    view.rerender(
+      <FileBodyView
+        workdir="/remote/work"
+        relPath="report.docx"
+        deviceId="device-b"
+        content={content}
+      />,
+    );
+    expect(screen.queryByRole('heading', { name: '设备甲文档' })).toBeNull();
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      nextSource.resolve(headingData('设备乙文档'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '设备乙文档' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '设备甲文档' })).toBeNull();
+  });
+
+  it('shows the failure notice when a same-file refresh fails and hides it on path switch', async () => {
+    readDocxPreview.mockResolvedValueOnce(headingData('可用文档'));
+    const view = render(
+      <DocxPreview workdir="/workspace" relPath="a.docx" size={1} mtimeMs={1} />,
+    );
+    expect(await screen.findByRole('heading', { name: '可用文档' })).toBeTruthy();
+    readDocxPreview.mockRejectedValueOnce(
+      new Error('[PRECONDITION_FAILED] document content exceeds the size limit'),
+    );
+    view.rerender(
+      <DocxPreview workdir="/workspace" relPath="a.docx" size={2} mtimeMs={2} />,
+    );
+    expect(await screen.findByText('此文件类型不支持在应用内预览')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '可用文档' })).toBeNull();
+    const pending = deferred<DocxPreviewData>();
+    readDocxPreview.mockImplementationOnce(() => pending.promise);
+    view.rerender(
+      <DocxPreview workdir="/workspace" relPath="b.docx" size={1} mtimeMs={1} />,
+    );
+    expect(screen.queryByText('此文件类型不支持在应用内预览')).toBeNull();
+    await act(async () => {
+      pending.resolve(headingData('新文档'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '新文档' })).toBeTruthy();
+  });
+
+  it('reuses the loaded preview while hidden and refreshes only after becoming visible again', async () => {
+    readDocxPreview.mockResolvedValueOnce(headingData('初版'));
+    const view = render(
+      <DocxPreview workdir="/workspace" relPath="report.docx" size={1} mtimeMs={1} visible />,
+    );
+    expect(await screen.findByRole('heading', { name: '初版' })).toBeTruthy();
+    view.rerender(
+      <DocxPreview
+        workdir="/workspace"
+        relPath="report.docx"
+        size={1}
+        mtimeMs={1}
+        visible={false}
+      />,
+    );
+    view.rerender(
+      <DocxPreview workdir="/workspace" relPath="report.docx" size={1} mtimeMs={1} visible />,
+    );
+    expect(screen.getByRole('heading', { name: '初版' })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    view.rerender(
+      <DocxPreview
+        workdir="/workspace"
+        relPath="report.docx"
+        size={2}
+        mtimeMs={2}
+        visible={false}
+      />,
+    );
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    const refresh = deferred<DocxPreviewData>();
+    readDocxPreview.mockImplementationOnce(() => refresh.promise);
+    view.rerender(
+      <DocxPreview workdir="/workspace" relPath="report.docx" size={2} mtimeMs={2} visible />,
+    );
+    expect(screen.getByRole('heading', { name: '初版' })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    await flushPromises();
+    view.unmount();
+    await act(async () => {
+      refresh.resolve(headingData('卸载后'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears a same-file refresh retry timer on unmount', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    readDocxPreview.mockResolvedValueOnce(headingData('已载入'));
+    const view = render(
+      <DocxPreview workdir="/workspace" relPath="refresh.docx" size={1} mtimeMs={1} />,
+    );
+    await flushPromises();
+    expect(screen.getByRole('heading', { name: '已载入' })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    readDocxPreview.mockRejectedValueOnce(queueBusyError());
+    view.rerender(
+      <DocxPreview workdir="/workspace" relPath="refresh.docx" size={2} mtimeMs={2} />,
+    );
+    await flushPromises();
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('heading', { name: '已载入' })).toBeTruthy();
+    view.unmount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
   });
 });

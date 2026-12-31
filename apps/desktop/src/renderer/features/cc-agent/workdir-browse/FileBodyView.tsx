@@ -888,6 +888,9 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         workdir={workdir}
         stat={content.stat}
         cachePath={content.cachePath}
+        remoteSourceId={
+          deviceId ? `device:${deviceId}` : remoteHostId ? `ssh:${remoteHostId}` : null
+        }
         stale={content.stale === true}
         progress={content.progress}
         visible={visible}
@@ -1500,6 +1503,7 @@ function CachedFileView({
   workdir,
   stat,
   cachePath,
+  remoteSourceId,
   stale,
   progress,
   visible,
@@ -1508,6 +1512,7 @@ function CachedFileView({
   workdir: string;
   stat: { relPath: string; size: number; mtimeMs: number };
   cachePath: string;
+  remoteSourceId?: string | null;
   visible: boolean;
   stale?: boolean;
   progress?: Extract<FileContent, { kind: 'fetching' }>;
@@ -1532,6 +1537,7 @@ function CachedFileView({
           workdir={workdir}
           stat={stat}
           cachePath={cachePath}
+          remoteSourceId={remoteSourceId}
           visible={visible}
           onPdfRenderStateChange={onPdfRenderStateChange}
         />
@@ -1600,12 +1606,14 @@ function CachedFileBody({
   workdir,
   stat,
   cachePath,
+  remoteSourceId,
   visible,
   onPdfRenderStateChange,
 }: {
   workdir: string;
   stat: { relPath: string; size: number; mtimeMs: number };
   cachePath: string;
+  remoteSourceId?: string | null;
   visible: boolean;
   onPdfRenderStateChange?: (failed: boolean, target: { relPath: string; cachePath?: string }) => void;
 }) {
@@ -1672,6 +1680,7 @@ function CachedFileBody({
         mtimeMs={stat.mtimeMs}
         visible={visible}
         remote
+        remoteSourceId={remoteSourceId}
         localCopyPath={cachePath}
       />
     );

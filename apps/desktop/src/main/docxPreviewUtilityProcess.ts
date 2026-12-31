@@ -38,6 +38,14 @@ const MAX_LIST_MARKER_LENGTH = 64;
 const MAX_NUMBERING_VALUE = 1_000_000;
 const inflateDiagnostics = new WeakMap<Error, DocxPreviewProcessErrorDiagnostic>();
 
+const WORD_NAMESPACE = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const WORD_STRICT_NAMESPACE = 'http://purl.oclc.org/ooxml/wordprocessingml/main';
+const MC_NAMESPACE = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
+const SUPPORTED_NAMESPACES = new Set([
+  WORD_NAMESPACE,
+  WORD_STRICT_NAMESPACE,
+  MC_NAMESPACE,
+]);
 const EOCD_SIGNATURE = 0x06054b50;
 const CENTRAL_DIRECTORY_SIGNATURE = 0x02014b50;
 const LOCAL_FILE_HEADER_SIGNATURE = 0x04034b50;
@@ -73,6 +81,7 @@ interface ParseContext {
   truncated: boolean;
   textEntries: number;
   textLength: number;
+  textLengthLimit: number;
   tableCells: number;
   tableCellLimit: number;
 }
@@ -311,14 +320,21 @@ function readZipEntryBytes(
 
 function previewPrefix(uri: string): string {
   switch (uri) {
-    case 'http://schemas.openxmlformats.org/wordprocessingml/2006/main':
-    case 'http://purl.oclc.org/ooxml/wordprocessingml/main':
+    case WORD_NAMESPACE:
+    case WORD_STRICT_NAMESPACE:
       return 'w';
-    case 'http://schemas.openxmlformats.org/markup-compatibility/2006':
+    case MC_NAMESPACE:
       return 'mc';
     default:
       return 'other';
   }
+}
+
+interface DecodeFrame {
+  scope: Record<string, string>;
+  ignorable: string[];
+  processContent: { uri: string; local: string }[];
+  unwrapped: boolean;
 }
 
 function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
@@ -327,10 +343,46 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
   if (bytes[0] === 0xfe && bytes[1] === 0xff) encoding = 'utf-16be';
   const xml = new TextDecoder(encoding).decode(bytes);
   const root: Record<string, string> = Object.create(null);
-  root.w = 'w';
-  root.mc = 'mc';
-  const scopes = [root];
+  root.w = WORD_NAMESPACE;
+  root.mc = MC_NAMESPACE;
+  const frames: DecodeFrame[] = [
+    { scope: root, ignorable: [], processContent: [], unwrapped: false },
+  ];
   const alternatives: { depth: number; selected: boolean }[] = [];
+  const activeIgnorable = new Map<string, number>();
+  const activeProcessContent = new Map<string, Map<string, number>>();
+  const addIgnorable = (uri: string) => {
+    activeIgnorable.set(uri, (activeIgnorable.get(uri) ?? 0) + 1);
+  };
+  const removeIgnorable = (uri: string) => {
+    const next = (activeIgnorable.get(uri) ?? 0) - 1;
+    if (next > 0) activeIgnorable.set(uri, next);
+    else activeIgnorable.delete(uri);
+  };
+  const addProcessContent = (uri: string, local: string) => {
+    let byLocal = activeProcessContent.get(uri);
+    if (!byLocal) {
+      byLocal = new Map();
+      activeProcessContent.set(uri, byLocal);
+    }
+    byLocal.set(local, (byLocal.get(local) ?? 0) + 1);
+  };
+  const removeProcessContent = (uri: string, local: string) => {
+    const byLocal = activeProcessContent.get(uri);
+    if (!byLocal) return;
+    const next = (byLocal.get(local) ?? 0) - 1;
+    if (next > 0) byLocal.set(local, next);
+    else byLocal.delete(local);
+    if (byLocal.size === 0) activeProcessContent.delete(uri);
+  };
+  const activateOwn = (frame: DecodeFrame) => {
+    for (const uri of frame.ignorable) addIgnorable(uri);
+    for (const rule of frame.processContent) addProcessContent(rule.uri, rule.local);
+  };
+  const deactivateOwn = (frame: DecodeFrame) => {
+    for (const uri of frame.ignorable) removeIgnorable(uri);
+    for (const rule of frame.processContent) removeProcessContent(rule.uri, rule.local);
+  };
   let skipDepth = 0;
   const token = XML_TOKEN;
   const attribute = XML_ATTRIBUTE;
@@ -367,60 +419,158 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
     }
     let normalized = '';
     if (name) {
-      const parent = scopes[scopes.length - 1];
-      let scope = parent;
-      if (attrs.includes('xmlns')) {
-        scope = Object.create(parent);
-        for (const [, key, value] of attrs.matchAll(attribute)) {
-          if (key === 'xmlns' || key.startsWith('xmlns:')) {
-            const prefix = key === 'xmlns' ? '' : key.slice('xmlns:'.length);
-            scope[prefix] = previewPrefix(decodeXmlEntities(value.slice(1, -1)));
-          }
-        }
-      }
       const colon = name.indexOf(':');
       const prefix = colon < 0 ? '' : name.slice(0, colon);
-      const canonical = scope[prefix] ?? prefix;
-      const tag = canonical ? canonical + ':' + name.slice(colon + 1) : name;
-      const alternate = alternatives.at(-1);
+      const localName = colon < 0 ? name : name.slice(colon + 1);
       if (closing) {
-        if (scopes.length === 1) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
-        scopes.pop();
-        normalized = '</' + tag + '>';
-        if (alternate && scopes.length <= alternate.depth) {
-          if (scopes.length < alternate.depth) alternatives.pop();
+        if (frames.length === 1) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
+        const frame = frames[frames.length - 1];
+        const scope = frame.scope;
+        const uri = scope[prefix];
+        const canonical = uri !== undefined ? previewPrefix(uri) : prefix;
+        const tag = canonical ? canonical + ':' + localName : localName;
+        frames.pop();
+        deactivateOwn(frame);
+        normalized = frame.unwrapped ? '' : '</' + tag + '>';
+        const alternate = alternatives.at(-1);
+        if (alternate && frames.length <= alternate.depth) {
+          if (frames.length < alternate.depth) alternatives.pop();
           normalized = '';
         }
       } else {
+        const parentScope = frames[frames.length - 1].scope;
+        let scope = parentScope;
+        for (const [, key, value] of attrs.matchAll(attribute)) {
+          if (key === 'xmlns' || key.startsWith('xmlns:')) {
+            if (scope === parentScope) scope = Object.create(parentScope);
+            const nsPrefix = key === 'xmlns' ? '' : key.slice('xmlns:'.length);
+            scope[nsPrefix] = decodeXmlEntities(value.slice(1, -1));
+          }
+        }
+        const uri = scope[prefix];
+        const canonical = uri !== undefined ? previewPrefix(uri) : prefix;
+        const tag = canonical ? canonical + ':' + localName : localName;
         const empty = raw.endsWith('/>');
-        normalized = '<' + tag;
+        const ownIgnorableSet = new Set<string>();
+        const ownProcessContent: { uri: string; local: string }[] = [];
+        const ownProcessSeen = new Set<string>();
+        let ignorableValue = '';
+        let processContentValue = '';
         let requires = '';
         for (const [, key, value] of attrs.matchAll(attribute)) {
-          if (key === 'Requires') requires = decodeXmlEntities(value.slice(1, -1)).trim();
+          if (key === 'xmlns' || key.startsWith('xmlns:')) continue;
+          const separator = key.indexOf(':');
+          const attrPrefix = separator < 0 ? '' : key.slice(0, separator);
+          const attrLocal = separator < 0 ? key : key.slice(separator + 1);
+          const attrUri = separator < 0 ? undefined : scope[attrPrefix];
+          if (attrUri === MC_NAMESPACE) {
+            if (attrLocal === 'Ignorable') {
+              ignorableValue += ' ' + decodeXmlEntities(value.slice(1, -1));
+            } else if (attrLocal === 'ProcessContent') {
+              processContentValue += ' ' + decodeXmlEntities(value.slice(1, -1));
+            } else if (attrLocal === 'Requires') {
+              requires = decodeXmlEntities(value.slice(1, -1)).trim();
+            }
+          } else if (separator < 0 && key === 'Requires') {
+            requires = decodeXmlEntities(value.slice(1, -1)).trim();
+          }
+        }
+        for (const value of ignorableValue.trim().split(/\s+/)) {
+          if (!value) continue;
+          const declaredUri = scope[value];
+          if (declaredUri !== undefined && declaredUri !== MC_NAMESPACE) {
+            ownIgnorableSet.add(declaredUri);
+          }
+        }
+        for (const value of processContentValue.trim().split(/\s+/)) {
+          if (!value) continue;
+          const tokenColon = value.indexOf(':');
+          if (tokenColon <= 0) continue;
+          const tokenPrefix = value.slice(0, tokenColon);
+          const tokenLocal = value.slice(tokenColon + 1);
+          if (!tokenLocal) continue;
+          const tokenUri = scope[tokenPrefix];
+          if (tokenUri === undefined || tokenUri === MC_NAMESPACE) continue;
+          const ruleKey = tokenUri + '\0' + tokenLocal;
+          if (ownProcessSeen.has(ruleKey)) continue;
+          ownProcessSeen.add(ruleKey);
+          ownProcessContent.push({ uri: tokenUri, local: tokenLocal });
+        }
+        const ownFrame: DecodeFrame = {
+          scope,
+          ignorable: [...ownIgnorableSet],
+          processContent: ownProcessContent,
+          unwrapped: false,
+        };
+        activateOwn(ownFrame);
+        const supported = uri === undefined || SUPPORTED_NAMESPACES.has(uri);
+        let ignored = false;
+        let unwrapped = false;
+        if (!supported && uri !== undefined && (activeIgnorable.get(uri) ?? 0) > 0) {
+          const byLocal = activeProcessContent.get(uri);
+          if (
+            byLocal &&
+            ((byLocal.get(localName) ?? 0) > 0 || (byLocal.get('*') ?? 0) > 0)
+          ) {
+            unwrapped = true;
+          } else {
+            ignored = true;
+          }
+        }
+        if (ignored) {
+          deactivateOwn(ownFrame);
+          if (!empty) skipDepth = 1;
+          output += xml.slice(cursor, start);
+          cursor = token.lastIndex;
+          start = xml.indexOf('<', token.lastIndex);
+          continue;
+        }
+        ownFrame.unwrapped = unwrapped;
+        normalized = '<' + tag;
+        for (const [, key, value] of attrs.matchAll(attribute)) {
+          if (key === 'xmlns' || key.startsWith('xmlns:')) continue;
           const separator = key.indexOf(':');
           if (separator < 0) {
-            if (key !== 'xmlns') normalized += ' ' + key + '=' + value;
-          } else if (scope[key.slice(0, separator)] === 'w') {
-            normalized += ' w' + key.slice(separator) + '=' + value;
+            normalized += ' ' + key + '=' + value;
+          } else {
+            const attrUri = scope[key.slice(0, separator)];
+            if (attrUri !== undefined && previewPrefix(attrUri) === 'w') {
+              normalized += ' w' + key.slice(separator) + '=' + value;
+            }
           }
         }
         normalized += empty ? '/>' : '>';
-        if (alternate && scopes.length === alternate.depth) {
+        if (unwrapped) normalized = '';
+        const alternate = alternatives.at(-1);
+        if (alternate && frames.length === alternate.depth) {
           const supportedChoice =
             tag === 'mc:Choice' &&
             requires.length > 0 &&
-            requires.split(/\s+/).every((key) => scope[key] === 'w' || scope[key] === 'mc');
-          if (!alternate.selected && (supportedChoice || tag === 'mc:Fallback')) alternate.selected = true;
-          else if (!empty) skipDepth = 1;
+            requires
+              .split(/\s+/)
+              .filter(Boolean)
+              .every((key) => {
+                const requiredUri = scope[key];
+                return requiredUri !== undefined && SUPPORTED_NAMESPACES.has(requiredUri);
+              });
+          if (!alternate.selected && (supportedChoice || tag === 'mc:Fallback')) {
+            alternate.selected = true;
+          } else if (!empty) {
+            skipDepth = 1;
+          }
           normalized = '';
         } else if (tag === 'mc:AlternateContent') {
-          if (!empty) alternatives.push({ depth: scopes.length + 1, selected: false });
+          if (!empty) alternatives.push({ depth: frames.length + 1, selected: false });
           normalized = '';
         }
         if (!empty && !skipDepth) {
-          scopes.push(scope);
+          frames.push(ownFrame);
+        } else {
+          deactivateOwn(ownFrame);
         }
       }
+    } else {
+      normalized = '';
     }
     if (normalized !== raw) {
       output += xml.slice(cursor, start) + normalized;
@@ -432,6 +582,27 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
   return output + xml.slice(cursor);
 }
 
+interface XmlTagToken {
+  raw: string;
+  closing: boolean;
+  name: string | null;
+  attrs: string;
+  end: number;
+}
+
+function readXmlTokenAt(xml: string, start: number): XmlTagToken | null {
+  XML_TOKEN.lastIndex = start;
+  const match = XML_TOKEN.exec(xml);
+  if (!match) return null;
+  return {
+    raw: match[0],
+    closing: match[1] === '/',
+    name: match[2] ?? null,
+    attrs: match[3] ?? '',
+    end: XML_TOKEN.lastIndex,
+  };
+}
+
 function readAttr(openTag: string, name: string): string | null {
   for (const match of openTag.matchAll(XML_ATTRIBUTE)) {
     if (match[1] === name || match[1].endsWith(`:${name}`)) return match[2].slice(1, -1);
@@ -439,17 +610,29 @@ function readAttr(openTag: string, name: string): string | null {
   return null;
 }
 
-function findOpenTag(xml: string, tag: string, prefix = 'w'): string | null {
+function findOpenTagToken(
+  xml: string,
+  tag: string,
+  prefix = 'w',
+): (XmlTagToken & { index: number }) | null {
   const target = `${prefix}:${tag}`;
   let start = xml.indexOf('<');
   while (start !== -1) {
-    XML_TOKEN.lastIndex = start;
-    const match = XML_TOKEN.exec(xml);
-    if (!match) return null;
-    if (!match[1] && match[2] === target) return match[0];
-    start = xml.indexOf('<', XML_TOKEN.lastIndex);
+    const token = readXmlTokenAt(xml, start);
+    if (!token) return null;
+    if (!token.closing && token.name === target) return { ...token, index: start };
+    start = xml.indexOf('<', token.end);
   }
   return null;
+}
+
+function findOpenTag(xml: string, tag: string, prefix = 'w'): string | null {
+  return findOpenTagToken(xml, tag, prefix)?.raw ?? null;
+}
+
+function readElementAttr(xml: string, tag: string, attr: string, prefix = 'w'): string | null {
+  const open = findOpenTagToken(xml, tag, prefix);
+  return open ? readAttr(open.raw, attr) : null;
 }
 
 function findElementRange(
@@ -458,40 +641,39 @@ function findElementRange(
   tag: string,
   prefix = 'w',
 ): ElementRange | null {
-  const tagEnd = xml.indexOf('>', start);
-  if (tagEnd < 0) return null;
-  if (xml[tagEnd - 1] === '/') {
-    return { contentStart: tagEnd + 1, contentEnd: tagEnd + 1, end: tagEnd + 1 };
+  const target = `${prefix}:${tag}`;
+  const open = readXmlTokenAt(xml, start);
+  if (!open || open.closing || open.name !== target) return null;
+  const contentStart = open.end;
+  if (open.raw.endsWith('/>')) {
+    return { contentStart, contentEnd: contentStart, end: contentStart };
   }
-  const pattern = new RegExp(
-    `<${prefix}:${tag}(?=[\\s/>])[^>]*?(/?)>|</${prefix}:${tag}\\s*>`,
-    'g',
-  );
-  pattern.lastIndex = tagEnd + 1;
   let depth = 1;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(xml))) {
-    if (match[0].startsWith('</')) {
-      depth -= 1;
-      if (depth === 0) {
-        return {
-          contentStart: tagEnd + 1,
-          contentEnd: match.index,
-          end: match.index + match[0].length,
-        };
+  let search = contentStart;
+  while (search < xml.length) {
+    const nextLt = xml.indexOf('<', search);
+    if (nextLt < 0) return null;
+    const token = readXmlTokenAt(xml, nextLt);
+    if (!token) return null;
+    if (token.name === target) {
+      if (token.closing) {
+        depth -= 1;
+        if (depth === 0) {
+          return { contentStart, contentEnd: nextLt, end: token.end };
+        }
+      } else if (!token.raw.endsWith('/>')) {
+        depth += 1;
       }
-    } else if (match[1] !== '/') {
-      depth += 1;
     }
+    search = token.end;
   }
   return null;
 }
 
 function firstElementContent(xml: string, tag: string, prefix = 'w'): string | null {
-  const pattern = new RegExp(`<${prefix}:${tag}(?=[\\s/>])`);
-  const match = pattern.exec(xml);
-  if (!match) return null;
-  const range = findElementRange(xml, match.index, tag, prefix);
+  const open = findOpenTagToken(xml, tag, prefix);
+  if (!open) return null;
+  const range = findElementRange(xml, open.index, tag, prefix);
   if (!range) return null;
   return xml.slice(range.contentStart, range.contentEnd);
 }
@@ -573,10 +755,16 @@ function directElementContent(
   while (cursor < xml.length) {
     const nextLt = xml.indexOf('<', cursor);
     if (nextLt < 0) return null;
-    const nameMatch = /^<([A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)(?=[\s/>])/.exec(xml.slice(nextLt));
-    if (!nameMatch) return null;
-    const fullTag = nameMatch[1];
+    const token = readXmlTokenAt(xml, nextLt);
+    if (!token) return null;
+    if (!token.name) {
+      cursor = token.end;
+      continue;
+    }
+    if (token.closing) return null;
+    const fullTag = token.name;
     const colon = fullTag.indexOf(':');
+    if (colon <= 0) return null;
     const elPrefix = fullTag.slice(0, colon);
     const elName = fullTag.slice(colon + 1);
     if (options.stopBefore?.includes(elName)) return null;
@@ -643,25 +831,33 @@ function removeDeletedTableRowsAndCells(xml: string): string {
 
 function extractRunText(xml: string, ctx: ParseContext): string {
   let text = '';
-  const tokenPattern = /<w:(t|tab|br|cr|noBreakHyphen)(?=[\s/>])/g;
-  const closingTag = /<\/w:(t|tab|br|cr|noBreakHyphen)\s*>/y;
-  let match: RegExpExecArray | null;
-  while ((match = tokenPattern.exec(xml))) {
-    const tagEnd = xml.indexOf('>', match.index);
-    if (tagEnd < 0 || xml.slice(match.index, tagEnd).includes('<', 1)) {
-      throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
+  let cursor = 0;
+  while (cursor < xml.length) {
+    const nextLt = xml.indexOf('<', cursor);
+    if (nextLt < 0) break;
+    const open = readXmlTokenAt(xml, nextLt);
+    if (!open) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
+    cursor = open.end;
+    if (open.closing || open.name === null || !open.name.startsWith('w:')) continue;
+    const tag = open.name.slice('w:'.length);
+    if (tag !== 't' && tag !== 'tab' && tag !== 'br' && tag !== 'cr' && tag !== 'noBreakHyphen') {
+      continue;
     }
-    tokenPattern.lastIndex = tagEnd + 1;
-    const tag = match[1];
+    const empty = open.raw.endsWith('/>');
     let decoded = tag === 'tab' ? '\t' : tag === 'noBreakHyphen' ? '\u2011' : '\n';
-    if (xml[tagEnd - 1] !== '/') {
-      const closeIndex = xml.indexOf('<', tagEnd + 1);
-      closingTag.lastIndex = closeIndex;
-      if (closeIndex < 0 || closingTag.exec(xml)?.[1] !== tag) {
+    if (!empty) {
+      const closeIndex = xml.indexOf('<', open.end);
+      const close = closeIndex < 0 ? null : readXmlTokenAt(xml, closeIndex);
+      if (
+        !close ||
+        !close.closing ||
+        close.name !== open.name ||
+        close.attrs.trim() !== ''
+      ) {
         throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
       }
-      tokenPattern.lastIndex = closingTag.lastIndex;
-      if (tag === 't') decoded = decodeXmlEntities(xml.slice(tagEnd + 1, closeIndex));
+      cursor = close.end;
+      if (tag === 't') decoded = decodeXmlEntities(xml.slice(open.end, closeIndex));
     } else if (tag === 't') {
       continue;
     }
@@ -670,10 +866,10 @@ function extractRunText(xml: string, ctx: ParseContext): string {
       ctx.truncated = true;
       break;
     }
-    const remaining = MAX_DOCX_TEXT_LENGTH - ctx.textLength;
+    const remaining = Math.max(0, ctx.textLengthLimit - ctx.textLength);
     if (decoded.length > remaining) {
-      text += decoded.slice(0, Math.max(0, remaining));
-      ctx.textLength = MAX_DOCX_TEXT_LENGTH;
+      text += decoded.slice(0, remaining);
+      ctx.textLength += remaining;
       ctx.truncated = true;
       break;
     }
@@ -724,25 +920,26 @@ function parseNonNegativeInt(raw: string | undefined): number | null {
 }
 
 function readParagraphStyleId(xml: string): string {
-  return /<w:pStyle\b[^>]*\bw:val=(["'])(.*?)\1/.exec(xml)?.[2]?.trim() ?? '';
+  return (readElementAttr(xml, 'pStyle', 'val') ?? '').trim();
 }
 
 function parseNumberingLevel(lvlContent: string): NumberingLevel {
   const paragraphStyleId = readParagraphStyleId(lvlContent);
-  const startMatch = /<w:start\b[^>]*\bw:val=(["'])(-?\d+)\1/.exec(lvlContent);
-  const start = startMatch ? parseNonNegativeInt(startMatch[2]) : 0;
-  const numFmtMatch = /<w:numFmt\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(lvlContent);
-  const numFmt = numFmtMatch ? numFmtMatch[2].trim() : 'decimal';
+  const startRaw = readElementAttr(lvlContent, 'start', 'val');
+  const start =
+    startRaw !== null && /^-?\d+$/.test(startRaw) ? parseNonNegativeInt(startRaw) : 0;
+  const numFmtRaw = readElementAttr(lvlContent, 'numFmt', 'val');
+  const numFmt = numFmtRaw !== null ? numFmtRaw.trim() : 'decimal';
   const lvlTextTag = findOpenTag(lvlContent, 'lvlText');
   const lvlText = lvlTextTag
     ? decodeXmlEntities(readAttr(lvlTextTag, 'w:val') ?? '')
     : null;
-  const restartMatch = /<w:lvlRestart\b[^>]*\bw:val=(["'])(\d+)\1/.exec(lvlContent);
-  const lvlRestart = restartMatch ? Number(restartMatch[2]) : null;
-  const isLglMatch = /<w:isLgl(?=[\s/>])([^>]*)>/.exec(lvlContent);
-  const isLglVal = isLglMatch ? readAttr(isLglMatch[0], 'w:val') : null;
+  const restartRaw = readElementAttr(lvlContent, 'lvlRestart', 'val');
+  const lvlRestart = restartRaw !== null && /^\d+$/.test(restartRaw) ? Number(restartRaw) : null;
+  const isLglTag = findOpenTag(lvlContent, 'isLgl');
+  const isLglVal = isLglTag ? readAttr(isLglTag, 'w:val') : null;
   const isLgl =
-    isLglMatch !== null && isLglVal !== '0' && isLglVal !== 'false' && isLglVal !== 'off';
+    isLglTag !== null && isLglVal !== '0' && isLglVal !== 'false' && isLglVal !== 'off';
   return { paragraphStyleId, start, numFmt, lvlText, lvlRestart, isLgl };
 }
 
@@ -754,7 +951,7 @@ function parseNumberingDefinitions(xml: string, skipped: boolean): NumberingDefi
   iterateElements(xml, 'abstractNum', (openTag, content) => {
     const abstractId = readAttr(openTag, 'abstractNumId');
     if (!abstractId) return;
-    const hasStyleLink = /<w:numStyleLink(?=[\s/>])/.test(content);
+    const hasStyleLink = findOpenTag(content, 'numStyleLink') !== null;
     const levels = new Map<number, NumberingLevel>();
     iterateElements(content, 'lvl', (lvlOpenTag, lvlContent) => {
       const ilvlRaw = readAttr(lvlOpenTag, 'ilvl') ?? '0';
@@ -768,7 +965,7 @@ function parseNumberingDefinitions(xml: string, skipped: boolean): NumberingDefi
   iterateElements(xml, 'num', (openTag, content) => {
     const numId = readAttr(openTag, 'numId');
     if (!numId) return;
-    const abstractId = /<w:abstractNumId\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(content)?.[2];
+    const abstractId = readElementAttr(content, 'abstractNumId', 'val');
     if (!abstractId) return;
     const levelOverrides = new Map<number, NumberingLevel>();
     const startOverrides = new Map<number, number>();
@@ -780,11 +977,9 @@ function parseNumberingDefinitions(xml: string, skipped: boolean): NumberingDefi
         invalidOverride = true;
         return;
       }
-      const startOverrideMatch = /<w:startOverride\b[^>]*\bw:val=(["'])(-?\d+)\1/.exec(
-        overrideContent,
-      );
-      if (startOverrideMatch) {
-        const parsed = parseNonNegativeInt(startOverrideMatch[2]);
+      const startOverrideRaw = readElementAttr(overrideContent, 'startOverride', 'val');
+      if (startOverrideRaw !== null && /^-?\d+$/.test(startOverrideRaw)) {
+        const parsed = parseNonNegativeInt(startOverrideRaw);
         if (parsed === null) invalidOverride = true;
         else startOverrides.set(ilvl, parsed);
       }
@@ -1008,12 +1203,16 @@ interface RawParagraphStyle extends ParagraphStyle {
 }
 
 function paragraphProperties(properties: string): ParagraphStyle {
-  const outline = /<w:outlineLvl\b[^>]*\bw:val=(["'])(\d+)\1/.exec(properties)?.[2];
+  const outlineRaw = readElementAttr(properties, 'outlineLvl', 'val');
+  const outline =
+    outlineRaw !== null && /^\d+$/.test(outlineRaw) ? outlineRaw : undefined;
   const numPr = firstElementContent(properties, 'numPr') ?? '';
+  const numIdRaw = readElementAttr(numPr, 'numId', 'val');
+  const ilvlRaw = readElementAttr(numPr, 'ilvl', 'val');
   return {
     headingLevel: outline === undefined ? undefined : Number(outline) < 9 ? Number(outline) + 1 : 0,
-    numId: /<w:numId\b[^>]*\bw:val=(["'])(-?\d+)\1/.exec(numPr)?.[2],
-    ilvl: /<w:ilvl\b[^>]*\bw:val=(["'])(\d+)\1/.exec(numPr)?.[2],
+    numId: numIdRaw !== null && /^-?\d+$/.test(numIdRaw) ? numIdRaw : undefined,
+    ilvl: ilvlRaw !== null && /^\d+$/.test(ilvlRaw) ? ilvlRaw : undefined,
   };
 }
 
@@ -1074,9 +1273,10 @@ function parseParagraphStyles(
     const defaultAttr = readAttr(openTag, 'default');
     if (!defaultId && defaultAttr && /^(?:1|true|on)$/i.test(defaultAttr.trim())) defaultId = id;
     const style = paragraphProperties(currentParagraphProperties(content, false));
-    const name = /<w:name\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(content)?.[2];
+    const name = readElementAttr(content, 'name', 'val');
     if (name) style.headingLevel ??= namedHeadingLevel(name.trim());
-    const basedOn = /<w:basedOn\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(content)?.[2];
+    const basedOnRaw = readElementAttr(content, 'basedOn', 'val');
+    const basedOn = basedOnRaw ?? undefined;
     rawStyles.set(id, { id, ...style, ...(basedOn !== undefined ? { basedOn } : {}) });
   });
   const styles = new Map<string, ParagraphStyle>();
@@ -1171,7 +1371,7 @@ function resolveParagraphNum(
 function prependMarker(text: string, marker: string | undefined, ctx: ParseContext): string {
   if (!marker) return text;
   const prefix = text ? `${marker} ` : marker;
-  if (ctx.textLength + prefix.length > MAX_DOCX_TEXT_LENGTH) {
+  if (prefix.length > ctx.textLengthLimit - ctx.textLength) {
     ctx.truncated = true;
     return text;
   }
@@ -1220,6 +1420,10 @@ function extractCellText(cellXml: string, ctx: ParseContext): string {
   iterateElements(cellXml, 'p', (_openTag, content) => {
     if (ctx.truncated) return false;
     const separator = parts.length > 0 ? 1 : 0;
+    if (ctx.textLength + separator > ctx.textLengthLimit) {
+      if (parseParagraphBlock(content, ctx)) ctx.truncated = true;
+      return undefined;
+    }
     ctx.textLength += separator;
     const block = parseParagraphBlock(content, ctx);
     if (block) {
@@ -1237,8 +1441,8 @@ function parseTableGridBefore(rawRowXml: string): number {
   const rawTrPr = directElementContent(rawRowXml, 'trPr', { stopBefore: ['tc'] });
   if (!rawTrPr) return 0;
   const trPr = stripRevisionPropertyChanges(rawTrPr, ['trPrChange']);
-  const raw = /<w:gridBefore\b[^>]*\bw:val=(["'])(\d+)\1/.exec(trPr)?.[2];
-  if (!raw) return 0;
+  const raw = readElementAttr(trPr, 'gridBefore', 'val');
+  if (!raw || !/^\d+$/.test(raw)) return 0;
   const value = Number(raw);
   if (!Number.isFinite(value) || value >= MAX_DOCX_TABLE_COLUMNS) {
     return MAX_DOCX_TABLE_COLUMNS - 1;
@@ -1251,8 +1455,8 @@ function parseTableCellGridSpan(cellXml: string): number {
   const rawTcPr = directElementContent(cellXml, 'tcPr', { onlyFirst: true });
   if (!rawTcPr) return 1;
   const tcPr = stripRevisionPropertyChanges(rawTcPr, ['tcPrChange']);
-  const raw = /<w:gridSpan\b[^>]*\bw:val=(["'])(\d+)\1/.exec(tcPr)?.[2];
-  if (!raw) return 1;
+  const raw = readElementAttr(tcPr, 'gridSpan', 'val');
+  if (!raw || !/^\d+$/.test(raw)) return 1;
   const value = Number(raw);
   if (!Number.isFinite(value) || value >= MAX_DOCX_TABLE_COLUMNS) {
     return MAX_DOCX_TABLE_COLUMNS;
@@ -1328,12 +1532,12 @@ function extractBody(documentXml: string, ctx: ParseContext): DocxPreviewBlock[]
   if (!/<w:document(?=[\s>])/.test(documentXml)) {
     throwIpcError('INVALID_PARAMS', 'Invalid document XML');
   }
-  const bodyOpen = /<w:body(?=[\s/>])[^>]*>/.exec(documentXml);
+  const bodyOpen = findOpenTagToken(documentXml, 'body');
   if (!bodyOpen) {
     throwIpcError('INVALID_PARAMS', 'Invalid document XML');
   }
-  if (bodyOpen[0].endsWith('/>')) return [];
-  const bodyStart = bodyOpen.index + bodyOpen[0].length;
+  if (bodyOpen.raw.endsWith('/>')) return [];
+  const bodyStart = bodyOpen.end;
   const bodyEnd = documentXml.lastIndexOf('</w:body>');
   if (bodyEnd < bodyStart) {
     throwIpcError('INVALID_PARAMS', 'Invalid document XML');
@@ -1380,7 +1584,12 @@ function extractBody(documentXml: string, ctx: ParseContext): DocxPreviewBlock[]
 
 export async function parseDocxBuffer(
   bytes: Uint8Array,
-  options: { timeoutMs?: number; tableCellLimit?: number; metadataXmlLimit?: number } = {},
+  options: {
+    timeoutMs?: number;
+    tableCellLimit?: number;
+    metadataXmlLimit?: number;
+    textLengthLimit?: number;
+  } = {},
 ): Promise<DocxPreviewData> {
   const timeoutMs = options.timeoutMs ?? DOCX_READ_TIMEOUT_MS;
   const requestedCellLimit = options.tableCellLimit;
@@ -1397,6 +1606,13 @@ export async function parseDocxBuffer(
     requestedMetadataLimit >= 0
       ? Math.min(requestedMetadataLimit, MAX_METADATA_XML_BYTES)
       : MAX_METADATA_XML_BYTES;
+  const requestedTextLimit = options.textLengthLimit;
+  const textLengthLimit =
+    typeof requestedTextLimit === 'number' &&
+    Number.isSafeInteger(requestedTextLimit) &&
+    requestedTextLimit >= 0
+      ? Math.min(requestedTextLimit, MAX_DOCX_TEXT_LENGTH)
+      : MAX_DOCX_TEXT_LENGTH;
   const deadline = Date.now() + timeoutMs;
   try {
     const entries = inspectZipDirectory(bytes);
@@ -1429,6 +1645,7 @@ export async function parseDocxBuffer(
       truncated: false,
       textEntries: 0,
       textLength: 0,
+      textLengthLimit,
       tableCells: 0,
       tableCellLimit,
     };

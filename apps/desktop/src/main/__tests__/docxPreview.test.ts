@@ -2549,4 +2549,261 @@ describe('readDocxPreview', () => {
     });
     expect(data.blocks[0]).toEqual({ kind: 'heading', level: 1, text: 'Project Report' });
   }, 120_000);
+
+  it('parses quote-aware style attribute boundaries for styled and following direct numbering', async () => {
+    const numberingXml = `<w:numbering xmlns:w="${wordNamespace}">
+      <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+      <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="3"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+      <w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:start w:val="7"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+      <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+      <w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>
+    </w:numbering>`;
+    const stylesXml = `<w:styles xmlns:w="${wordNamespace}">
+      <w:style w:type="paragraph" w:styleId="Noise"><w:name w:val="Noise > Branch"/><w:pPr><w:numPr><w:numId w:val="999"/></w:numPr></w:pPr></w:style>
+      <w:style w:type="paragraph" w:styleId="Parent &amp; Base"><w:name w:val="Base &gt; Clauses"/><w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style>
+      <w:style w:type="paragraph" w:styleId="Child"><w:name w:val="Clauses > Special"/><w:basedOn w:val="Parent &amp; Base"/></w:style>
+      <w:style w:type="paragraph" w:styleId="Styled"><w:name data-label="a > b" w:val="Clauses > Special"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr><w:pPrChange w:author="a > b"><w:pPr data-old="x > y"><w:numPr><w:numId w:val="999"/></w:numPr></w:pPr></w:pPrChange></w:pPr></w:style>
+      <w:style w:type="paragraph" w:styleId="Single"><w:name w:val='Single > Quote'/><w:pPr><w:numPr><w:numId w:val="3"/></w:numPr></w:pPr></w:style>
+    </w:styles>`;
+    const paragraph = (text: string, styleId?: string, numId?: string) =>
+      `<w:p><w:pPr>${styleId ? `<w:pStyle w:val="${styleId}"/>` : ''}${numId ? `<w:numPr><w:numId w:val="${numId}"/></w:numPr>` : ''}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/numbering.xml': numberingXml,
+      'word/styles.xml': stylesXml,
+      'word/document.xml': `<w:document><w:body>
+        ${paragraph('Styled clause', 'Styled')}
+        ${paragraph('Direct one', undefined, '1')}
+        ${paragraph('Child clause', 'Child')}
+        ${paragraph('Direct two', undefined, '2')}
+        ${paragraph('Single clause', 'Single')}
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBuffer(buffer);
+    expect(data).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: 'Styled clause', marker: '1.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Direct one', marker: '2.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Child clause', marker: '3.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Direct two', marker: '4.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Single clause', marker: '7.' },
+      ],
+      truncated: false,
+    });
+  });
+
+  it('parses quoted greater-than boundaries in nested tables, paragraph properties, and runs', async () => {
+    const buffer = await buildZip({
+      'word/numbering.xml': orderedNumbering,
+      'word/document.xml': `<w:document><w:body>
+        <w:p data-label="p > tag"><w:pPr data-label="p > pr"><w:numPr data-label='x " > y'><w:numId data-before="a > b" w:val="1"/></w:numPr></w:pPr>
+          <w:r><w:t data-before="a > b">One</w:t><w:tab data-label="a > b"/><w:t>Two</w:t></w:r>
+        </w:p>
+        <w:tbl data-label="t > b"><w:tr data-label="r > x"><w:tc data-label="c > y">
+          <w:tcPr data-label="tc > pr"><w:gridSpan w:val="1"/></w:tcPr>
+          <w:p data-label="p > c"><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>InCell</w:t></w:r></w:p>
+        </w:tc></w:tr></w:tbl>
+      </w:body></w:document>`,
+    });
+    expect(await parseDocxBuffer(buffer)).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: 'One\tTwo', marker: '1.' },
+        { kind: 'table', rows: [['2. InCell']] },
+      ],
+      truncated: false,
+    });
+  });
+
+  it('enforces textLengthLimit before appending cell separators and numbered markers', async () => {
+    const numberingXml = `<w:numbering xmlns:w="${wordNamespace}">
+      <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val=""/></w:lvl></w:abstractNum>
+      <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="none"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+      <w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+      <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+      <w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>
+    </w:numbering>`;
+    const makeDoc = (body: string) =>
+      `<w:document xmlns:w="${wordNamespace}"><w:body>${body}</w:body></w:document>`;
+    const plain = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const numbered = (text: string, numId?: string) =>
+      `<w:p>${numId ? `<w:pPr><w:numPr><w:numId w:val="${numId}"/></w:numPr></w:pPr>` : ''}${text ? `<w:r><w:t>${text}</w:t></w:r>` : ''}</w:p>`;
+    const singleCell = (content: string) => `<w:tbl><w:tr><w:tc>${content}</w:tc></w:tr></w:tbl>`;
+
+    const cellBuffer = await buildZip({
+      'word/numbering.xml': numberingXml,
+      'word/document.xml': makeDoc(singleCell(plain('A') + plain('B'))),
+    });
+    expect(await parseDocxBuffer(cellBuffer, { textLengthLimit: 3 })).toEqual({
+      blocks: [{ kind: 'table', rows: [['A\nB']] }],
+      truncated: false,
+    });
+    expect(await parseDocxBuffer(cellBuffer, { textLengthLimit: 2 })).toEqual({
+      blocks: [{ kind: 'table', rows: [['A']] }],
+      truncated: true,
+    });
+
+    const paragraphBuffer = await buildZip({
+      'word/document.xml': makeDoc(plain('A') + plain('B')),
+    });
+    expect(await parseDocxBuffer(paragraphBuffer, { textLengthLimit: 2 })).toEqual({
+      blocks: [
+        { kind: 'paragraph', text: 'A' },
+        { kind: 'paragraph', text: 'B' },
+      ],
+      truncated: false,
+    });
+    expect(await parseDocxBuffer(paragraphBuffer, { textLengthLimit: 1 })).toEqual({
+      blocks: [{ kind: 'paragraph', text: 'A' }],
+      truncated: true,
+    });
+
+    const cellsBuffer = await buildZip({
+      'word/document.xml': makeDoc(`<w:tbl><w:tr><w:tc>${plain('A')}</w:tc><w:tc>${plain('B')}</w:tc></w:tr></w:tbl>`),
+    });
+    expect(await parseDocxBuffer(cellsBuffer, { textLengthLimit: 2 })).toEqual({
+      blocks: [{ kind: 'table', rows: [['A', 'B']] }],
+      truncated: false,
+    });
+    expect(await parseDocxBuffer(cellsBuffer, { textLengthLimit: 1 })).toEqual({
+      blocks: [{ kind: 'table', rows: [['A', '']] }],
+      truncated: true,
+    });
+
+    const emptyNumberedBuffer = await buildZip({
+      'word/numbering.xml': numberingXml,
+      'word/document.xml': makeDoc(
+        singleCell(numbered('', '1') + numbered('', '1') + numbered('', '2')),
+      ),
+    });
+    expect(await parseDocxBuffer(emptyNumberedBuffer, { textLengthLimit: 2 })).toEqual({
+      blocks: [{ kind: 'table', rows: [['\n\n']] }],
+      truncated: false,
+    });
+    expect(await parseDocxBuffer(emptyNumberedBuffer, { textLengthLimit: 1 })).toEqual({
+      blocks: [{ kind: 'table', rows: [['\n']] }],
+      truncated: true,
+    });
+
+    const numberedBuffer = await buildZip({
+      'word/numbering.xml': numberingXml,
+      'word/document.xml': makeDoc(singleCell(numbered('A', '3'))),
+    });
+    expect(await parseDocxBuffer(numberedBuffer, { textLengthLimit: 4 })).toEqual({
+      blocks: [{ kind: 'table', rows: [['1. A']] }],
+      truncated: false,
+    });
+    expect(await parseDocxBuffer(numberedBuffer, { textLengthLimit: 3 })).toEqual({
+      blocks: [{ kind: 'table', rows: [['A']] }],
+      truncated: true,
+    });
+  });
+
+  it('applies Ignorable and ProcessContent by namespace URI and lexical scope', async () => {
+    const mcNamespace = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
+    const buffer = await buildZip({
+      'word/numbering.xml': orderedNumbering,
+      'word/document.xml': `<w:document xmlns:w="${wordNamespace}" xmlns:mc="${mcNamespace}"
+        xmlns:i1="urn:ext" xmlns:alias="urn:ext" xmlns:p="urn:ext" xmlns:wild="urn:wild"
+        mc:Ignorable="w i1 p wild" mc:ProcessContent="i1:wrap wild:* w:p">
+        <w:body>
+          <w:p><w:r><w:t>Visible start</w:t></w:r></w:p>
+          <alias:block><w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Hidden alias</w:t></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Hidden cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+          </alias:block>
+          <p:rebound xmlns:p="urn:keep"><w:p><w:r><w:t>Rebound kept</w:t></w:r></w:p></p:rebound>
+          <p:after><w:p><w:r><w:t>Hidden after rebind</w:t></w:r></w:p></p:after>
+          <alias:wrap><w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Unwrapped alias</w:t></w:r></w:p></alias:wrap>
+          <wild:outer><wild:inner><w:p><w:r><w:t>Wildcard unwrap</w:t></w:r></w:p></wild:inner></wild:outer>
+          <self:wrap xmlns:self="urn:self" mc:Ignorable="self" mc:ProcessContent="self:wrap">
+            <w:p><w:r><w:t>Self unwrap</w:t></w:r></w:p>
+          </self:wrap>
+          <self:block xmlns:self="urn:self" mc:Ignorable="self" mc:ProcessContent="self:wrap">
+            <w:p><w:r><w:t>Self hidden</w:t></w:r></w:p>
+          </self:block>
+          <w:p xmlns:t="urn:t" mc:Ignorable="t">
+            <t:hidden><w:r><w:t>Hidden inside</w:t></w:r></t:hidden>
+            <w:r><w:t>Inside scope</w:t></w:r>
+          </w:p>
+          <ta:shell xmlns:ta="urn:t"><w:p><w:r><w:t>After scope exit</w:t></w:r></w:p></ta:shell>
+          <mc:AlternateContent>
+            <mc:Choice Requires="w">
+              <i1:block><w:p><w:r><w:t>Choice hidden</w:t></w:r></w:p></i1:block>
+              <w:p><w:r><w:t>Choice visible</w:t></w:r></w:p>
+            </mc:Choice>
+            <mc:Fallback><w:p><w:r><w:t>Fallback unused</w:t></w:r></w:p></mc:Fallback>
+          </mc:AlternateContent>
+          <mc:AlternateContent>
+            <mc:Choice Requires="i1">
+              <alias:wrap><w:p><w:r><w:t>Unselected choice</w:t></w:r></w:p></alias:wrap>
+            </mc:Choice>
+            <mc:Fallback>
+              <alias:wrap><w:p><w:r><w:t>Fallback visible</w:t></w:r></w:p></alias:wrap>
+            </mc:Fallback>
+          </mc:AlternateContent>
+        </w:body>
+      </w:document>`,
+    });
+    expect(await parseDocxBuffer(buffer)).toEqual({
+      blocks: [
+        { kind: 'paragraph', text: 'Visible start' },
+        { kind: 'paragraph', text: 'Rebound kept' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Unwrapped alias', marker: '1.' },
+        { kind: 'paragraph', text: 'Wildcard unwrap' },
+        { kind: 'paragraph', text: 'Self unwrap' },
+        { kind: 'paragraph', text: 'Inside scope' },
+        { kind: 'paragraph', text: 'After scope exit' },
+        { kind: 'paragraph', text: 'Choice visible' },
+        { kind: 'paragraph', text: 'Fallback visible' },
+      ],
+      truncated: false,
+    });
+  });
+
+  it('does not charge ignored subtrees against text, table cell, or metadata budgets', async () => {
+    const mcNamespace = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
+    const documentBuffer = await buildZip({
+      'word/document.xml': `<w:document xmlns:w="${wordNamespace}" xmlns:mc="${mcNamespace}"
+        xmlns:ext="urn:ext" xmlns:alias="urn:ext" mc:Ignorable="ext" mc:ProcessContent="ext:wrap">
+        <w:body>
+          <alias:hidden>
+            <w:p><w:r><w:t>${'H'.repeat(40)}</w:t></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Hidden cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+          </alias:hidden>
+          <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Ok</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        </w:body>
+      </w:document>`,
+    });
+    expect(
+      await parseDocxBuffer(documentBuffer, { textLengthLimit: 2, tableCellLimit: 1 }),
+    ).toEqual({
+      blocks: [{ kind: 'table', rows: [['Ok']] }],
+      truncated: false,
+    });
+
+    const metadataBuffer = await buildZip({
+      'word/numbering.xml': `<w:numbering xmlns:w="${wordNamespace}" xmlns:mce="${mcNamespace}"
+        xmlns:ext="urn:ext" xmlns:alias="urn:ext" mce:Ignorable="ext" mce:ProcessContent="ext:wrap">
+        <ext:wrap><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum></ext:wrap>
+        <alias:hidden><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="7"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum></alias:hidden>
+        <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+      </w:numbering>`,
+      'word/styles.xml': `<w:styles xmlns:w="${wordNamespace}" xmlns:mce="${mcNamespace}"
+        xmlns:ext="urn:ext" xmlns:alias="urn:ext" mce:Ignorable="ext" mce:ProcessContent="ext:wrap">
+        <ext:wrap><w:style w:type="paragraph" w:styleId="Chosen"><w:name w:val="Chosen"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style></ext:wrap>
+        <alias:hidden><w:style w:type="paragraph" w:styleId="Chosen"><w:name w:val="Chosen"/><w:pPr><w:numPr><w:numId w:val="999"/></w:numPr></w:pPr></w:style></alias:hidden>
+      </w:styles>`,
+      'word/document.xml': `<w:document xmlns:w="${wordNamespace}"><w:body>
+        <w:p><w:pPr><w:pStyle w:val="Chosen"/></w:pPr><w:r><w:t>Meta styled</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Meta direct</w:t></w:r></w:p>
+      </w:body></w:document>`,
+    });
+    expect(await parseDocxBuffer(metadataBuffer)).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: 'Meta styled', marker: '1.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'Meta direct', marker: '2.' },
+      ],
+      truncated: false,
+    });
+  });
 });

@@ -34,14 +34,15 @@ export interface DocxPreviewProps {
   mtimeMs: number;
   visible?: boolean;
   remote?: boolean;
+  remoteSourceId?: string | null;
   invalidDocumentFallback?: ReactNode;
   localCopyPath?: string | null;
 }
 
 type LoadState =
-  | { kind: 'loading' }
-  | { kind: 'ready'; key: string; data: DocxPreviewData }
-  | { kind: 'error'; key: string; invalidDocument?: boolean };
+  | { kind: 'loading'; sourceKey: string; fileKey: string }
+  | { kind: 'ready'; sourceKey: string; fileKey: string; data: DocxPreviewData }
+  | { kind: 'error'; sourceKey: string; fileKey: string; invalidDocument?: boolean };
 
 const HEADING_CLASS: Record<number, string> = {
   1: 'text-20 font-semibold',
@@ -241,27 +242,46 @@ export function DocxPreview({
   mtimeMs,
   visible = true,
   remote = false,
+  remoteSourceId = null,
   invalidDocumentFallback,
   localCopyPath = null,
 }: DocxPreviewProps) {
   const { t } = useTranslation();
   const absPath = joinPath(workdir, relPath);
-  const fileKey = `${absPath}\0${size}\0${mtimeMs}`;
-  const [state, setState] = useState<LoadState>({ kind: 'loading' });
-  const loadedRef = useRef<{ key: string; data: DocxPreviewData } | null>(null);
+  const sourceKey = `${remote ? 'remote' : 'local'}\0${remoteSourceId ?? ''}\0${absPath}\0${localCopyPath ?? ''}`;
+  const fileKey = `${sourceKey}\0${size}\0${mtimeMs}`;
+  const [state, setState] = useState<LoadState>(() => ({
+    kind: 'loading',
+    sourceKey,
+    fileKey,
+  }));
+  const loadedRef = useRef<{
+    sourceKey: string;
+    fileKey: string;
+    data: DocxPreviewData;
+  } | null>(null);
   const requestIdRef = useRef(0);
   const retryWakeRef = useRef<(() => void) | null>(null);
-  const showInitialSpinner = useDelayedFlag(state.kind === 'loading');
+  const stateForSource = state.sourceKey === sourceKey ? state : null;
+  const readyState = stateForSource?.kind === 'ready' ? stateForSource : null;
+  const errorState =
+    stateForSource?.kind === 'error' && stateForSource.fileKey === fileKey
+      ? stateForSource
+      : null;
+  const showInitialSpinner = useDelayedFlag(!readyState && !errorState);
 
   useEffect(() => {
     if (!visible) return;
-    if (loadedRef.current?.key === fileKey) {
-      setState({ kind: 'ready', key: fileKey, data: loadedRef.current.data });
+    if (
+      loadedRef.current?.sourceKey === sourceKey &&
+      loadedRef.current.fileKey === fileKey
+    ) {
+      setState({ kind: 'ready', sourceKey, fileKey, data: loadedRef.current.data });
       return;
     }
     const api = window.electronAPI?.readDocxPreview;
     if (typeof api !== 'function') {
-      setState({ kind: 'error', key: fileKey });
+      setState({ kind: 'error', sourceKey, fileKey });
       return;
     }
     const requestId = ++requestIdRef.current;
@@ -280,8 +300,8 @@ export function DocxPreview({
             retryWakeRef.current?.();
             return;
           }
-          loadedRef.current = { key: fileKey, data };
-          setState({ kind: 'ready', key: fileKey, data });
+          loadedRef.current = { sourceKey, fileKey, data };
+          setState({ kind: 'ready', sourceKey, fileKey, data });
         })
         .catch((error: unknown) => {
           if (cancelled || requestIdRef.current !== requestId) {
@@ -319,10 +339,14 @@ export function DocxPreview({
           }
           const invalidDocument = message.includes('[INVALID_PARAMS]');
           log.warn('readDocxPreview failed', { invalidDocument });
-          setState({ kind: 'error', key: fileKey, invalidDocument });
+          setState({ kind: 'error', sourceKey, fileKey, invalidDocument });
         });
     };
-    setState({ kind: 'loading' });
+    setState((current) => {
+      if (current.sourceKey === sourceKey && current.kind === 'ready') return current;
+      if (current.sourceKey === sourceKey && current.kind === 'loading') return current;
+      return { kind: 'loading', sourceKey, fileKey };
+    });
     load();
     return () => {
       cancelled = true;
@@ -330,10 +354,10 @@ export function DocxPreview({
       retryWakeRef.current = null;
       requestIdRef.current += 1;
     };
-  }, [absPath, fileKey, relPath, visible]);
+  }, [absPath, fileKey, relPath, sourceKey, visible]);
 
-  if (state.kind === 'error' && state.key === fileKey) {
-    if (state.invalidDocument && invalidDocumentFallback) return invalidDocumentFallback;
+  if (errorState) {
+    if (errorState.invalidDocument && invalidDocumentFallback) return invalidDocumentFallback;
     return (
       <UnrenderablePlaceholder
         workdir={workdir}
@@ -346,7 +370,7 @@ export function DocxPreview({
     );
   }
 
-  if (state.kind !== 'ready' || state.key !== fileKey) {
+  if (!readyState) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-2.5 text-13 text-[var(--text-secondary)]">
         {showInitialSpinner ? (
@@ -359,7 +383,7 @@ export function DocxPreview({
     );
   }
 
-  const { blocks, truncated, numberingIncomplete } = state.data;
+  const { blocks, truncated, numberingIncomplete } = readyState.data;
   const hasUnresolvedNumbering =
     Boolean(numberingIncomplete) ||
     blocks.some((block) => block.kind === 'listItem' && block.ordered && block.marker === undefined);
