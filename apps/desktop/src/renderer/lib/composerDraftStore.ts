@@ -954,7 +954,12 @@ export async function saveComposerDrafts(timeoutMs = UNSENT_WORK_SAVE_TIMEOUT_MS
   for (const id of unsaved) {
     const key = draftKey(id);
     const draft = drafts.get(key);
-    if (!draft) continue;
+    if (!draft) {
+      if (isHostComposerDraftBridgeAvailable() && syncBridge.hasPendingLocalRemovals(id)) {
+        syncDraftAttachments(id);
+      }
+      continue;
+    }
     if (isUnpersistableDraft(id, key, draft) && draftHasContent(draft)) return false;
     persistDraftText(id, key);
     syncDraftAttachments(id);

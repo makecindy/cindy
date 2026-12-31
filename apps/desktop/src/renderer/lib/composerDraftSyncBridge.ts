@@ -3715,6 +3715,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return [...ids];
   }
 
+  function hasPendingLocalRemovals(localKey: string): boolean {
+    const pending = pendingLocalRemovedByKey.get(scopedKey(localKey));
+    return Boolean(pending && [...pending.values()].some((inFlight) => !inFlight));
+  }
+
   return {
     hydrateOwner,
     stageLocalTextEdit,
@@ -3730,6 +3735,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     flushImeDeferredText,
     isDraftSaved,
     getPendingSessionIds,
+    hasPendingLocalRemovals,
     onRemoteNewSessionDraftCleared,
     observeRemoteDevicePresence,
     forgetRemoteDevicePresence,

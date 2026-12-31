@@ -49,6 +49,7 @@ describe('drafts before an automatic restart', () => {
   let root: string;
   let disk: ReturnType<typeof createComposerDraftStore>;
   let mutate: (mutation: ComposerDraftMutation) => Promise<unknown>;
+  let emitLocalChanged: ((event: unknown) => void) | undefined;
   let remoteInvoke: ((deviceId: string, channel: string, args: unknown[]) => Promise<unknown>) | undefined;
   let stagedFile: string;
 
@@ -57,6 +58,7 @@ describe('drafts before an automatic restart', () => {
     await fs.mkdir(path.join(root, 'owner-a'));
     stagedFile = path.join(root, 'notes.txt');
     await fs.writeFile(stagedFile, 'sample');
+    emitLocalChanged = undefined;
     remoteInvoke = undefined;
     vi.stubGlobal('localStorage', memoryStorage());
     openDisk();
@@ -85,7 +87,10 @@ describe('drafts before an automatic restart', () => {
         composerDraft: {
           mutate: (mutation: ComposerDraftMutation) => mutate(mutation),
           list: () => disk.listSnapshot(),
-          onChanged: () => () => {},
+          onChanged: (listener: (event: unknown) => void) => {
+            emitLocalChanged = listener;
+            return () => { if (emitLocalChanged === listener) emitLocalChanged = undefined; };
+          },
         },
         ...(remoteInvoke ? {
           deviceLink: {
@@ -524,5 +529,30 @@ describe('drafts before an automatic restart', () => {
     setOffline(false);
     await reopened.store.markRemoteDraftDeviceReconnected('other-computer');
     expect((await remoteDisk.listSnapshot()).drafts[0]?.text).toBe('newer draft on peer');
+  });
+
+  it('retries a failed local attachment removal even after host sync removes the emptied draft from memory', async () => {
+    const { store, collectUnsentWork } = await openWindow();
+    const note = store.plainTextToTiptapDoc('note');
+    store.saveDraft(TASK, { text: note, attachments: [image('shot')] });
+    expect(await collectUnsentWork()).toEqual([]);
+
+    const write = mutate;
+    mutate = (mutation) => mutation.op === 'removeAttachment' ? Promise.reject(new Error('busy')) : write(mutation);
+    store.saveDraft(TASK, { text: note, attachments: [] });
+    expect(await store.saveComposerDrafts(100)).toBe(false);
+
+    emitLocalChanged?.({
+      sessionKey: TASK,
+      op: 'setText',
+      revision: 99,
+      updatedAt: Date.now(),
+      draft: { sessionKey: TASK, text: '', attachments: [], revision: 99, updatedAt: Date.now() },
+    });
+    expect(store.getDraft(TASK)).toBeUndefined();
+
+    mutate = write;
+    expect(await collectUnsentWork()).toEqual([]);
+    expect((await disk.listSnapshot()).drafts[0]?.attachments ?? []).toEqual([]);
   });
 });
