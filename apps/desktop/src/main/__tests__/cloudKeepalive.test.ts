@@ -158,11 +158,14 @@ describe.skipIf(process.platform !== 'linux')('cloud-keepalive.sh', () => {
   }, 30_000);
 
   it('waits while an update is being installed and without a desktop session', async () => {
-    fs.mkdirSync(path.join(profile, 'updates'));
-    fs.writeFileSync(path.join(profile, 'updates/.updating'), 'updating 1\n');
-    await run('--check');
-    expect(started()).toHaveLength(0);
-    fs.rmSync(path.join(profile, 'updates/.updating'));
+    for (const directory of ['.config/Cindy', '.config/CindyClient/cn-0123456789abcdef']) {
+      const lock = path.join(home, directory, 'updates/.updating');
+      fs.mkdirSync(path.dirname(lock), { recursive: true });
+      fs.writeFileSync(lock, 'updating 1\n');
+      await run('--check');
+      expect(started()).toHaveLength(0);
+      fs.rmSync(lock);
+    }
     children[0].kill('SIGKILL');
     await new Promise((resolve) => children[0].once('exit', resolve));
     await run('--check');
@@ -189,12 +192,17 @@ describe.skipIf(process.platform !== 'linux')('cloud-keepalive.sh', () => {
     expect(current()).toBe(good);
   }, 60_000);
 
+  function openDatabase(directory: string) {
+    const database = path.join(home, directory, 'cindy-owner.db');
+    fs.mkdirSync(path.dirname(database), { recursive: true });
+    fs.writeFileSync(database, '');
+    fs.utimesSync(database, new Date(), new Date(Date.now() + 5_000));
+  }
+
   it.each([
-    ['has opened its database', () => {
-      const database = path.join(profile, 'cindy-owner.db');
-      fs.writeFileSync(database, '');
-      fs.utimesSync(database, new Date(), new Date(Date.now() + 5_000));
-    }],
+    ['has opened its database', () => openDatabase('.config/Cindy')],
+    ['has opened a database that moved to the Host', () => openDatabase('.config/CindyHost/cn')],
+    ['has opened the database of an unattended Host', () => openDatabase('.cindy-host-unattended/cn/profile')],
     ['worked on this machine before', () => {
       fs.mkdirSync(inPrefix('.keepalive'), { recursive: true });
       fs.writeFileSync(inPrefix('.keepalive/worked'), `${bad}\n`);

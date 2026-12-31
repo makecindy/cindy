@@ -312,7 +312,8 @@ packages never get it.
   failure, up to 30 minutes.
 - After three failed starts it returns to `previous`, but only when the current
   release never stayed up for 10 minutes on that machine and no database file
-  changed since the release was activated. This keeps the rule above. A release
+  changed since the release was activated, wherever Cindy keeps its data (also
+  after a background Host took it over). This keeps the rule above. A release
   that opened its database is only started again; it needs a fixed release.
 - The release it left is recorded in `PREFIX/.keepalive/failed` and deleted. The
   updater does not read that record: while the release is still published it is

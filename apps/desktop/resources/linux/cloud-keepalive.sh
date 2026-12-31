@@ -88,10 +88,11 @@ find_app() {
 }
 
 update_running() {
-  local changed
-  if changed=$(stat -c %Y -- "$profile/updates/.updating" 2>/dev/null) && (( $(date +%s) - changed < 60 )); then
-    return 0
-  fi
+  local profile changed
+  for profile in "${profiles[@]}"; do
+    changed=$(stat -c %Y -- "$profile/updates/.updating" 2>/dev/null) || continue
+    if (( $(date +%s) - changed < 60 )); then return 0; fi
+  done
   [[ -e $prefix/.install.lock ]] && ! flock -n "$prefix/.install.lock" true
 }
 
@@ -99,19 +100,19 @@ update_running() {
 # machine and has not opened a database: an older app must not open data that a
 # newer one may have migrated.
 fall_back() {
-  local older activated opened=''
+  local older activated profile opened=''
   [[ $(read_line "$state/worked") != "$release" ]] || return 1
   older=$(readlink -- "$prefix/previous" 2>/dev/null) || return 1
   [[ $older =~ ^releases/[A-Za-z0-9.+-]+$ && $older != "$release" && ! -L $prefix/$older ]] || return 1
   [[ -x $prefix/$older/Cindy ]] || return 1
   activated=$(stat -c %Y -- "$prefix/current") || return 1
-  if [[ -e $profile ]]; then
-    opened=$(find "$profile" -maxdepth 1 -name 'cindy-*.db*' -newermt "@$activated" -print -quit) || return 1
-  fi
-  if [[ -n $opened ]]; then
+  for profile in "${profiles[@]}"; do
+    [[ -e $profile || -L $profile ]] || continue
+    opened=$(find -L "$profile" -maxdepth 1 -name 'cindy-*.db*' -newermt "@$activated" -print -quit) || return 1
+    [[ -n $opened ]] || continue
     log "${release#releases/} has already opened its database; not going back"
     return 1
-  fi
+  done
   {
     flock -n 9 || return 1
     [[ $(readlink -- "$prefix/current") == "$release" ]] || return 1
@@ -194,10 +195,17 @@ check() {
 }
 
 case "$(read_line "$prefix/.cindy-user-install")" in
-  cindy-user-install-v1:cn) profile="$config_home/Cindy" ;;
-  cindy-user-install-v1:global) profile="$config_home/CindyGlobal" ;;
+  cindy-user-install-v1:cn) region=cn profiles=("$config_home/Cindy") ;;
+  cindy-user-install-v1:global) region=global profiles=("$config_home/CindyGlobal") ;;
   *) fail 'PREFIX is not a managed Cindy installation.' ;;
 esac
+# Everywhere Cindy may keep its data: once a background Host has taken it over,
+# the database and the window's own files are no longer in the first of these.
+profiles+=(
+  "$config_home/CindyHost/$region"
+  "$HOME/.cindy-host-unattended/$region/profile"
+  "$config_home/CindyClient/$region-"*
+)
 [[ ! -L $prefix && -O $prefix ]] || fail 'PREFIX is not owned by this user.'
 case $mode in
   --install) install_service ;;
