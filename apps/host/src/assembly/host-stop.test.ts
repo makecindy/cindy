@@ -564,3 +564,28 @@ test('withdrawing an accepted control stop claim leaves later ordinary stops abl
   assert.deepEqual(drainedOwners, [{ source: 'control', intent: 'upgrade', handoff: false }]);
   assert.deepEqual(counts, { clean: 1, close: 1, afterClose: 1, failed: 0 });
 });
+
+test('local authenticated /health exposes loginSession while unauthenticated and cross-origin callers do not see it', async t => {
+  const host = await receiver(t, {
+    probe: async () => ({ status: 'ok', service: 'cindy-host' }),
+    loginSession: 'darwin-audit:100003',
+  });
+  const local = await fetch(host.origin + '/health', { headers: { authorization: 'Bearer ' + token } });
+  assert.equal(local.status, 200);
+  assert.equal((await local.json() as { loginSession?: unknown }).loginSession, 'darwin-audit:100003');
+
+  const unauth = await fetch(host.origin + '/health');
+  assert.equal(unauth.status, 200);
+  assert.equal((await unauth.json() as { loginSession?: unknown }).loginSession, undefined);
+
+  const sameOriginWeb = await fetch(host.origin + '/health', {
+    headers: { authorization: 'Bearer ' + token, origin: host.origin },
+  });
+  assert.equal(sameOriginWeb.status, 200);
+  assert.equal((await sameOriginWeb.json() as { loginSession?: unknown }).loginSession, undefined);
+
+  const crossOrigin = await fetch(host.origin + '/health', {
+    headers: { authorization: 'Bearer ' + token, origin: 'http://127.0.0.1:9999' },
+  });
+  assert.equal(crossOrigin.status, 403);
+});
