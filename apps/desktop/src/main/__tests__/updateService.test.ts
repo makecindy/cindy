@@ -245,7 +245,9 @@ const acquirePiSubagentLaunchFenceSpy = vi.fn<PiSubagentRunsModule['acquirePiSub
 const hasActivePiSubagentRunsSyncSpy = vi.fn<PiSubagentRunsModule['hasActivePiSubagentRunsSync']>();
 type ChildListener = (...args: unknown[]) => void;
 
-const realSetImmediate = globalThis.setImmediate;
+const realSetTimeout = globalThis.setTimeout;
+const realPerformanceNow = performance.now.bind(performance);
+const REAL_POLL_MS = 10;
 
 function trackChildListeners() {
   const listeners = new Map<string, ChildListener>();
@@ -255,11 +257,16 @@ function trackChildListeners() {
   const registered = async (event: string, finished?: Promise<unknown>) => {
     let settled = false;
     void finished?.then(() => { settled = true; }, () => { settled = true; });
+    const startedAt = realPerformanceNow();
+    let advanced = 0;
     while (!listeners.has(event)) {
       if (settled) throw new Error(`the updater finished without registering its '${event}' listener`);
       if (testFinished) throw new Error(`the test ended before the updater registered its '${event}' listener`);
-      await vi.advanceTimersByTimeAsync(50);
-      await new Promise<void>((resolve) => { realSetImmediate(resolve); });
+      // real-wait: lets the real file system and event loop progress while the fake clock follows real time
+      await new Promise<void>((resolve) => { realSetTimeout(resolve, REAL_POLL_MS); });
+      const elapsed = Math.floor(realPerformanceNow() - startedAt);
+      await vi.advanceTimersByTimeAsync(elapsed - advanced);
+      advanced = elapsed;
     }
   };
   return { listeners, on, registered };
