@@ -124,13 +124,20 @@ function parseOptionalPrice(value: string): number | null | 'invalid' {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 'invalid';
 }
 
+function isEdited(value: FormState[keyof FormState], base: FormState[keyof FormState]): boolean {
+  if (value === base) return false;
+  if (typeof value !== 'string' || typeof base !== 'string') return true;
+  const amount = parseOptionalPrice(value);
+  return amount === 'invalid' || amount !== parseOptionalPrice(base);
+}
+
 function mergeDraft(previous: ModelPriceOverrideView, next: ModelPriceOverrideView, current: FormState): FormState | null {
   const fresh = formFromView(next);
   const baseline = formFromView(previous);
   if (fresh.currency !== baseline.currency || previous.timeOfUseSchedule !== next.timeOfUseSchedule ||
       JSON.stringify(previous.allowedCurrencies?.toSorted()) !== JSON.stringify(next.allowedCurrencies?.toSorted())) return null;
   return Object.assign(fresh, Object.fromEntries(Object.entries(current)
-    .filter(([field, value]) => value !== baseline[field as keyof FormState])));
+    .filter(([field, value]) => fresh[field as keyof FormState] === baseline[field as keyof FormState] || isEdited(value, baseline[field as keyof FormState]))));
 }
 
 function parseRequiredPrice(value: string): number | null {
@@ -375,7 +382,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
         const merged = mergeDraft(view, latest, activeForm);
         const relabels = activeForm.currency !== before.currency || (activeForm.timeOfUseEnabled && !before.timeOfUseEnabled);
         const offPeakLost = activeForm.timeOfUseEnabled && !merged?.timeOfUseEnabled &&
-          Object.entries(activeForm).some(([field, value]) => field.startsWith('offPeak') && value !== before[field as keyof FormState]);
+          Object.entries(activeForm).some(([field, value]) => field.startsWith('offPeak') && isEdited(value, before[field as keyof FormState]));
         const keep = merged && latest.editable && latest.allowedCurrencies?.includes(merged.currency) && !offPeakLost &&
           !(relabels && JSON.stringify(formFromView(latest)) !== JSON.stringify(before)) ? merged : null;
         if (live) {

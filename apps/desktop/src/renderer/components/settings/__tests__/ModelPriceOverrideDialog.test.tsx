@@ -1049,6 +1049,97 @@ describe('ModelPriceOverrideDialog', () => {
       expect(setModelPriceOverride).toHaveBeenCalledOnce();
     });
 
+    it.each([
+      ['retyped with decimals', ['2.00']],
+      ['changed and changed back', ['7', '2.00']],
+      ['left with a trailing decimal point', ['2.']],
+    ])('follows the refreshed price for an amount %s', async (_case, typed) => {
+      const { input, refresh, leave } = await editing({ initial: priceQuote(2, 4), edit: null });
+      for (const text of typed) changePrice(input(), text);
+      await refresh().finish(priceQuote(3, 4));
+      expect(input().value).toBe('3');
+      await leave();
+      noWrite();
+    });
+
+    it.each([
+      ['2.0', '2.05', 2.05],
+      ['2.', '2.5', 2.5],
+    ])('keeps typing over %s intact when a refresh leaves the price unchanged', async (typed, shown, saved) => {
+      const { user, input, refresh, leave } = await editing({ initial: priceQuote(2, 4), edit: null });
+      await user.tripleClick(input());
+      await user.keyboard(typed);
+      await refresh().finish(priceQuote(2, 4));
+      await user.keyboard('5');
+      expect(input().value).toBe(shown);
+      getModelPriceOverride.mockResolvedValue(priceQuote(2, 4));
+      await leave();
+      await waitFor(() => wrote(saved, 4));
+    });
+
+    it('takes the refreshed optional price over a cell holding only spaces', async () => {
+      const cached = priceQuote(2, 4);
+      const { result, refresh, leave } = await editing({ initial: priceQuote(2, 4), edit: null });
+      const cacheRead = () => priceInput(result, 'cacheRead');
+      changePrice(cacheRead(), ' ');
+      await refresh().finish({ ...cached, effective: { ...cached.effective!, cacheReadPerMtok: 0.7 } });
+      expect(cacheRead().value).toBe('0.7');
+      await leave();
+      noWrite();
+    });
+
+    it('relabels the refreshed amount, not the reformatted one, on a currency change', async () => {
+      const usdOrCny = (input: number): ModelPriceOverrideView => ({ ...priceQuote(input, 4), allowedCurrencies: ['USD', 'CNY'] });
+      const form = await editing({ initial: usdOrCny(2), edit: null });
+      changePrice(form.input(), '2.00');
+      await form.refresh().finish(usdOrCny(3));
+      getModelPriceOverride.mockResolvedValue(usdOrCny(3));
+      await chooseCurrency(form.result, 'CNY');
+      await form.user.click(form.input());
+      await form.leave();
+      await waitFor(() => wrote(3, 4, { currency: 'CNY' }));
+    });
+
+    const offPeakInput = (result: ReturnType<typeof render>) => result.getByRole('textbox', {
+      name: 'settings.providers.models.priceOverride.offPeakRates · settings.providers.models.priceOverride.input',
+    }) as HTMLInputElement;
+    const timedQuote = (offPeak: number): ModelPriceOverrideView => {
+      const view = timed(2, 4, true);
+      return { ...view, effective: { ...view.effective!, timeOfUse: {
+        schedule: 'deepseek-official', offPeak: { inputPerMtok: offPeak, outputPerMtok: 2 } } } };
+    };
+    const reformattedOffPeak = async () => {
+      const user = userEvent.setup();
+      getModelPriceOverride.mockResolvedValueOnce(timedQuote(1));
+      const element = () => <ModelPriceOverrideDialog provider={provider} row={row('model-a')} open
+        onOpenChange={vi.fn()} presentation="inline" />;
+      const result = render(element());
+      await waitFor(() => expect(offPeakInput(result).value).toBe('1'));
+      await user.click(offPeakInput(result));
+      changePrice(offPeakInput(result), '1.00');
+      return { user, result, element };
+    };
+
+    it('follows the refreshed off-peak price for a reformatted cell', async () => {
+      const { user, result, element } = await reformattedOffPeak();
+      getModelPriceOverride.mockResolvedValue(timedQuote(1.5));
+      result.rerender(element());
+      await waitFor(() => expect(offPeakInput(result).value).toBe('1.5'));
+      await user.click(outside);
+      noWrite();
+    });
+
+    it('does not fail the save over a reformatted off-peak amount the latest quote dropped', async () => {
+      const { user, result } = await reformattedOffPeak();
+      getModelPriceOverride.mockResolvedValue(timed(2, 4));
+      setModelPriceOverride.mockResolvedValue(timed(2, 9));
+      changePrice(result.getByRole('textbox', {
+        name: 'settings.providers.models.priceOverride.peakRates · settings.providers.models.priceOverride.output',
+      }) as HTMLInputElement, '9');
+      await user.click(outside);
+      await waitFor(() => wrote(2, 9));
+    });
+
     it('saves after Escape and writes nothing on Enter', async () => {
       const { user } = await editing();
       await user.keyboard('{Enter}');
