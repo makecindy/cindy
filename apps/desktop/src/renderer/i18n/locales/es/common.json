@@ -5539,6 +5539,7 @@
           "antigravityHydrogenDescription": "Diseñado para la programación diaria y la ejecución rápida.",
           "contextLimitRoute": "{{tokens}} tokens actuales",
           "contextLimitOverWindow": "Por encima de la ventana declarada por el proveedor; las solicitudes pueden fallar.",
+          "contextLimitOllamaNote": "Este valor solo se aplica a Cindy y no amplía la ventana de contexto del servidor de Ollama. Si necesitas más contexto, revisa los ajustes de Ollama u OLLAMA_CONTEXT_LENGTH en su configuración de inicio.",
           "restoreDefault": "Restaurar valor predeterminado",
           "engines": "Soporte del motor",
           "enginesHint": "El modo de compatibilidad convierte las solicitudes localmente en Cindy. Está desactivado de forma predeterminada y puedes activarlo cuando lo necesites.",
@@ -21179,6 +21180,7 @@
       "targetModelLabel": "Modelo de destino: {{model}}",
       "companionModelRequired": "Elige un modelo disponible para esta conversación o configura el modelo del amigo en Ajustes → Proveedores de modelos → Enrutamiento inteligente, en su ordenador principal. Después, reintenta el mensaje original.",
       "companionDefaultModelHint": "{{message}} Si acabas de cambiar el modelo predeterminado de los amigos, puedes volver al anterior en Proveedores → Enrutamiento inteligente. Si el cambio sigue fallando, abre los ajustes de Amigos y elige «Reiniciar amigo» para reconstruir el contexto (se conservan el historial de conversaciones y los mensajes pendientes, y se borra la selección de modelo pendiente fallida); después elige un modelo disponible o con una ventana de contexto más pequeña y vuelve a enviar.",
+      "codexLocalRequestBodyLimit": "La solicitud de Codex ({{observed}} bytes) superó el límite del proxy local ({{limit}} bytes). Envía un mensaje de texto breve para continuar.",
       "codexCompactProxyLimit": "La solicitud de compactación de Codex ({{observed}} bytes) supera el límite del proxy local ({{limit}} bytes). Al continuar, Cindy reconstruirá el contexto a partir del historial guardado.",
       "companionRequestTooLarge": "Esta conversación con tu amigo superó el límite de tamaño del proxy local. Compáctala o reconstrúyela para conservar el progreso en texto y la cola pendiente.",
       "requestStillTooLarge": "La solicitud sigue superando el límite de tamaño tras compactar o reconstruir. No se reenvió; acorta el mensaje o quita adjuntos grandes antes de reintentar.",
@@ -23517,7 +23519,8 @@
         "unarchived_other": "Se restauraron {{count}} tareas",
         "partialFailure": "Se restauraron {{ok}}; fallaron {{fail}}. Inténtalo de nuevo",
         "empty": "No hay tareas archivadas para restaurar en este proyecto",
-        "unarchived_many": "Se restauraron {{count}} tareas"
+        "unarchived_many": "Se restauraron {{count}} tareas",
+        "nothingToRestore": "No hay tareas archivadas para restaurar"
       },
       "bulkSelection": {
         "selected": "Seleccionadas: {{count}}",

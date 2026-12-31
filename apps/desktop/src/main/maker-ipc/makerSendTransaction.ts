@@ -98,7 +98,7 @@ import {
   prependNoteToWireUserMessage,
   type HandoffWireMessage,
 } from './agentHandoff.js';
-import type { AcpMediaRecovery } from './contextOverflowRollover.js';
+import { isPlainShortText, isShortTextFollowup, type AcpMediaRecovery } from './contextOverflowRollover.js';
 import { buildVoiceDictationInputNote, type MessageSourceDevice, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
@@ -553,6 +553,7 @@ export interface MakerSendTransactionDeps {
     freshInputClientId?: string,
     userInitiatedRecovery?: boolean,
     acpMediaRecovery?: AcpMediaRecovery,
+    codexPlainTextFollowup?: true,
   ): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
@@ -1612,7 +1613,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       try {
         setSendToSessionLockStage(sessionId, 'prepare-unhealthy-session');
-        if (acpMediaRecovery) {
+        const agentKind = (createOpts as CreateOpts | undefined)?.agentKind;
+        const codexPlainTextFollowup = freshInputClientId && desktopTurn && (!agentKind || agentKind === 'codex')
+          && requestedSendOpts[DEVICE_INPUT_ORIGIN] === 'local' && isDeviceInputSource(requestedSendOpts.persistUserMessage)
+          && !isContinueAfterErrorPrompt && !safetyRebuild && !receipt && !hasImages
+          && isPlainShortText(nextInputText) && isShortTextFollowup(requestedSendOpts.persistUserMessage?.content)
+          && (typeof nextInput === 'string' || (Array.isArray(nextInput) && nextInput.every(block => block?.type === 'text')));
+        if (codexPlainTextFollowup) {
+          await deps.prepareUnhealthySession?.(sessionId, undefined, freshInputClientId, userInitiatedRecovery, acpMediaRecovery, true);
+        } else if (acpMediaRecovery) {
           await deps.prepareUnhealthySession?.(sessionId, undefined, freshInputClientId, userInitiatedRecovery, acpMediaRecovery);
         } else {
           await deps.prepareUnhealthySession?.(sessionId, retrySource ? {

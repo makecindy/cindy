@@ -1,4 +1,5 @@
 import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
+import { CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON } from '@cindy/maker-shared/context-overflow-error';
 import { acpHostProviderIdFromProviderId } from '@cindy/maker-core';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { beginRouteObservation, observeRouteEvent } from '../model-groups/routeQuality.js';
@@ -130,7 +131,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   readonly agentInputCoordinatorHolder: Pick<
     AgentInputCoordinator,
     'onTurnEvent' | 'noteSuppressedTerminalError' | 'getActiveInputClientId' | 'getActiveInputClientIds' | 'getAcceptedInputProvenance' | 'isActiveTaskCoordination'
-  > & Partial<Pick<AgentInputCoordinator, 'getPendingSteerAcceptance' | 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers' | 'noteDirectAcpLeadToolEvent' | 'getActiveTurnDeliveredInputs' | 'capturePendingSilentHandoff' | 'isSettledStoppedTurn'>> | null;
+  > & Partial<Pick<AgentInputCoordinator, 'getPendingSteerAcceptance' | 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers' | 'noteDirectAcpLeadToolEvent' | 'getActiveTurnDeliveredInputs' | 'getLocalCodexBodyLimitInput' | 'capturePendingSilentHandoff' | 'isSettledStoppedTurn'>> | null;
   readonly handleSilentStopTurnEnd: (
     session: Session,
     doneAt: number,
@@ -142,6 +143,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
     event: AgentEvent,
   ) => boolean;
   readonly isGatewayProxyTokenRecoveryErrorEvent: (sessionId: string, event: AgentEvent) => boolean;
+  readonly isCodexLocalRequestBodyLimitRecoveryEligible?: (sessionId: string) => boolean;
   readonly wireNoteMemory?: { compact(sessionId: string): void };
   readonly turnNotificationRegistry?: Pick<
     TurnNotificationRegistry,
@@ -233,6 +235,19 @@ export function prepareSessionEvent(
     if (inputClientId) attributedEvent = {
       ...attributedEvent, agentMeta: { ...attributedEvent.agentMeta, replyToClientId: inputClientId },
     };
+  }
+  const errorData = event.data as { reason?: string; codexBodyLimitInputClientId?: unknown } | null;
+  if (isForegroundTerminal && event.type === 'error' && event.source === 'codex'
+    && errorData?.reason === CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON) {
+    const codexBodyLimitInputClientId = stoppedTurnSettled ? undefined : deps.agentInputCoordinatorHolder?.getLocalCodexBodyLimitInput?.(
+      session.id, event.sessionTurnGeneration, event.sessionInstanceId,
+    );
+    if (codexBodyLimitInputClientId && deps.isCodexLocalRequestBodyLimitRecoveryEligible?.(session.id) === true) {
+      attributedEvent = { ...attributedEvent, data: { ...errorData, codexBodyLimitInputClientId } };
+    } else {
+      const { reason: _recoveryOnlyReason, codexBodyLimitInputClientId: _unverifiedInput, ...plainErrorData } = errorData;
+      attributedEvent = { ...attributedEvent, data: plainErrorData };
+    }
   }
   if (
     event.type === 'status' &&
