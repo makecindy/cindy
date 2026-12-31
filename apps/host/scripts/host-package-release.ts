@@ -93,3 +93,8 @@ export function renderHostLauncher(platform: NodeJS.Platform): string {
   }
   return '#!/bin/sh\nset -eu\nHOST_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nif [ "${NODE_USE_SYSTEM_CA:-}" = "0" ]; then\n  exec "$HOST_ROOT/bin/node" "$HOST_ROOT/bin/host.mjs" "$@"\nfi\nexec "$HOST_ROOT/bin/node" --use-system-ca "$HOST_ROOT/bin/host.mjs" "$@"\n';
 }
+
+export function hideMacBundleFromDock(app: string) {
+  assert(app.endsWith('.app'), `Expected macOS app bundle: ${app}`);
+  execFileSync('/usr/bin/plutil', ['-replace', 'LSUIElement', '-bool', 'YES', path.join(app, 'Contents/Info.plist')]);
+}

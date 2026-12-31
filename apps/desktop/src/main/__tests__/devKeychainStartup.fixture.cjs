@@ -239,7 +239,7 @@ if (scenario) {
     }, diagnostic);
   const failure = require(path.join(path.dirname(entry), 'handoverFailureCore.ts'));
   boundaries['./handoverFailureCore.js'] = failure;
-  boundaries['./i18n.js'] = { createMainI18n: () => ({ t: key => key }) };
+  boundaries['./i18n.js'] = { createMainI18n: () => ({ t: key => key }), resolveDisplayLanguages: () => [] };
   boundaries['./profileHandoverRecovery.js'] = {
     resolveRestart: error => error,
     recoveryMessage: () => 'PH-VERIFY',
@@ -416,6 +416,7 @@ if (scenario) {
             && scenario !== 'gpu-managed-none' && scenario !== 'gpu-managed-corrupt'
             && scenario !== 'gpu-managed-verify-failed'
         ),
+        switchedByPackagedHost: () => false,
         async enterManagedDesktop(_input, _resources, verify, handoverResult) {
           enterManagedCalls += 1;
           await verify();
@@ -448,6 +449,7 @@ if (scenario) {
     } else {
       boundaries['./profileHandoverLauncher.js'] = {
         managedHandoverStarted: () => false,
+        switchedByPackagedHost: () => false,
       };
     }
     boundaries['./betaRecoveryAdmission.js'] = { acquirePendingBetaProfile: () => undefined };
@@ -596,6 +598,35 @@ if (scenario === 'handover-switch') {
   boundaries.electron.dialog.showErrorBox = (_title, message) => {
     steps.push(message.split('\n')[0].replace('profileHandover.', 'told '));
     finish();
+  };
+}
+if (scenario === 'startup-locale') {
+  const cfg = JSON.parse(process.env.STARTUP_LOCALE_CONFIG ?? '{}');
+  app.getPreferredSystemLanguages = () => {
+    if (cfg.throwPreferred) throw new Error('preferred-failed');
+    return cfg.preferred ?? [];
+  };
+  app.getLocale = () => {
+    if (cfg.throwLocale) throw new Error('locale-failed');
+    return cfg.locale ?? '';
+  };
+  real.add('./i18n.js');
+  const { recoveryFailure, recoveryMessage } = require(path.join(path.dirname(entry), 'handoverFailureCore.ts'));
+  boundaries['./profileHandoverRecovery.js'] = {
+    resolveRestart: error => error,
+    recoveryMessage,
+  };
+  boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => async () => noop;
+  boundaries['./profileHandoverLauncher.js'] = {
+    managedHandoverStarted: () => true,
+    switchedByPackagedHost: () => false,
+    async enterManagedDesktop() {
+      throw recoveryFailure('REBOOT');
+    },
+  };
+  boundaries.electron.dialog.showErrorBox = (_title, message) => {
+    writeFileSync(receipt, JSON.stringify({ message: String(message ?? '') }), { flag: 'wx' });
+    hardExit(0);
   };
 }
 require(entry);
