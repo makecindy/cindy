@@ -4,7 +4,9 @@
 "lang.ja" = "→日";
 "lang.ko" = "→韓";
 "idle.holdOrTap" = "長押しで話す・タップで連続";
+"idle.holdOrTapTranslate" = "長押しで話す・自動翻訳";
 "idle.armChannel" = "タップして音声チャンネルを起動";
+"idle.notArmed" = "音声チャンネル未起動";
 "idle.openAccess" = "設定でフルアクセスを許可してください";
 "idle.translateInput" = "翻訳";
 "idle.undo" = "戻す";

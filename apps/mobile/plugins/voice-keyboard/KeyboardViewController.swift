@@ -37,8 +37,13 @@ final class KeyboardViewController: UIInputViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
-    syncInputState()
+    syncInputState(includeInputModeSwitchKey: false)
     bridge.startObserving()
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    syncInputState(includeInputModeSwitchKey: true)
   }
 
   override func viewWillDisappear(_ animated: Bool) {
@@ -51,12 +56,14 @@ final class KeyboardViewController: UIInputViewController {
 
   override func textDidChange(_ textInput: (any UITextInput)?) {
     super.textDidChange(textInput)
-    syncInputState()
+    syncInputState(includeInputModeSwitchKey: view.window != nil)
   }
 
-  private func syncInputState() {
+  private func syncInputState(includeInputModeSwitchKey: Bool) {
     bridge.hasFullAccess = hasFullAccess
-    bridge.needsInputModeSwitchKey = needsInputModeSwitchKey
+    if includeInputModeSwitchKey {
+      bridge.needsInputModeSwitchKey = needsInputModeSwitchKey
+    }
     let before = textDocumentProxy.documentContextBeforeInput ?? ""
     bridge.hasTextToTranslate = !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
@@ -64,7 +71,7 @@ final class KeyboardViewController: UIInputViewController {
   private func configureBridgeCallbacks() {
     bridge.onInsertText = { [weak self] text in
       self?.textDocumentProxy.insertText(text)
-      self?.syncInputState()
+      self?.syncInputState(includeInputModeSwitchKey: false)
     }
     bridge.onReplaceBeforeCursor = { [weak self] deleteCount, replacement in
       guard let self else { return }
@@ -74,15 +81,15 @@ final class KeyboardViewController: UIInputViewController {
       if !replacement.isEmpty {
         self.textDocumentProxy.insertText(replacement)
       }
-      self.syncInputState()
+      self.syncInputState(includeInputModeSwitchKey: false)
     }
     bridge.onDeleteBackward = { [weak self] in
       self?.textDocumentProxy.deleteBackward()
-      self?.syncInputState()
+      self?.syncInputState(includeInputModeSwitchKey: false)
     }
     bridge.onInsertNewline = { [weak self] in
       self?.textDocumentProxy.insertText("\n")
-      self?.syncInputState()
+      self?.syncInputState(includeInputModeSwitchKey: false)
     }
     bridge.onAdvanceInputMode = { [weak self] in
       self?.advanceToNextInputMode()
@@ -108,23 +115,22 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func openHostURL(_ url: URL) {
-    extensionContext?.open(url) { [weak self] opened in
-      guard !opened else { return }
-      Task { @MainActor [weak self] in
-        self?.openURLViaResponderChain(url)
-      }
+    if openURLViaResponderChain(url) {
+      return
     }
+    extensionContext?.open(url, completionHandler: nil)
   }
 
-  private func openURLViaResponderChain(_ url: URL) {
+  @discardableResult
+  private func openURLViaResponderChain(_ url: URL) -> Bool {
     var responder: UIResponder? = self
-    let selector = NSSelectorFromString("openURL:")
     while let current = responder {
-      if current.responds(to: selector) {
-        _ = current.perform(selector, with: url)
-        return
+      if let application = current as? UIApplication {
+        application.open(url, options: [:], completionHandler: nil)
+        return true
       }
       responder = current.next
     }
+    return false
   }
 }

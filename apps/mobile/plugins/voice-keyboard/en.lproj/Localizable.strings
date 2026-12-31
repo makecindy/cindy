@@ -4,7 +4,9 @@
 "lang.ja" = "→JA";
 "lang.ko" = "→KO";
 "idle.holdOrTap" = "Hold to speak · Tap hands-free";
+"idle.holdOrTapTranslate" = "Hold to speak · Auto-translate";
 "idle.armChannel" = "Tap to activate Cindy voice";
+"idle.notArmed" = "Voice channel inactive";
 "idle.openAccess" = "Enable Full Access in Settings";
 "idle.translateInput" = "Translate text";
 "idle.undo" = "Undo";

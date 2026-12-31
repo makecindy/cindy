@@ -62,6 +62,7 @@ describe('iOS voice keyboard build isolation', () => {
     expect(pluginNames).toContain('./plugins/with-voice-keyboard');
 
     const withVoiceKeyboard = require(resolve(MOBILE_ROOT, 'plugins/with-voice-keyboard.js'));
+    expect(withVoiceKeyboard.TARGET).toBe('CindyVoiceKeyboardExtension');
     const info = withVoiceKeyboard.extensionInfo(config);
     expect(info.CindyAppGroupId).toBe(`group.${bundleId}`);
     expect(info.CindyHostUrlScheme).toBe(scheme);

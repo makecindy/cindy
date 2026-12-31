@@ -43,6 +43,7 @@ final class VoiceKeyboardBridge: ObservableObject {
   private var noticeTimer: Timer?
   private var startedAt: Date?
   private var darwinObserverRegistered = false
+  private var cachedIpcDirectory: URL?
 
   init(
     appGroupId: String = Bundle.main.object(forInfoDictionaryKey: "CindyAppGroupId") as? String ?? "",
@@ -355,8 +356,12 @@ final class VoiceKeyboardBridge: ObservableObject {
   }
 
   private func ipcFileURL(_ fileName: String) -> URL? {
+    if let cached = cachedIpcDirectory {
+      return cached.appendingPathComponent(fileName)
+    }
     if let override = ipcDirectoryOverride {
       try? FileManager.default.createDirectory(at: override, withIntermediateDirectories: true)
+      cachedIpcDirectory = override
       return override.appendingPathComponent(fileName)
     }
     guard !appGroupId.isEmpty,
@@ -365,6 +370,7 @@ final class VoiceKeyboardBridge: ObservableObject {
     }
     let directory = container.appendingPathComponent(VoiceKeyboardIPC.directoryName, isDirectory: true)
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    cachedIpcDirectory = directory
     return directory.appendingPathComponent(fileName)
   }
 

@@ -3,7 +3,7 @@ const path = require('node:path');
 const plist = require('@expo/plist');
 const { withEntitlementsPlist, withInfoPlist, withXcodeProject } = require('@expo/config-plugins');
 
-const TARGET = 'CindyVoiceKeyboard';
+const TARGET = 'CindyVoiceKeyboardExtension';
 const SOURCES = [
   'VoiceKeyboardShared.swift',
   'VoiceKeyboardBridge.swift',

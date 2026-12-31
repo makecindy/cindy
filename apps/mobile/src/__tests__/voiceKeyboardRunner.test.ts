@@ -112,11 +112,18 @@ describe('voice-keyboard protocol', () => {
 });
 
 describe('SwitchableVoiceKeyboardRefiner', () => {
-  it('bypasses same-language divergence guard in translate mode and switches dynamically before stop', async () => {
-    const calls: Array<{ system: string }> = [];
+  it('uses server-supported promptVersion with translation instructions and accepts ZH-to-EN length expansion', async () => {
+    const calls: Array<{
+      user: { promptVersion?: string; context?: { userRefinementInstructions?: string } };
+    }> = [];
     const client = {
-      async requestJson<T>(input: { system: string }): Promise<T> {
-        calls.push({ system: input.system });
+      async requestJson<T>(input: { user: unknown }): Promise<T> {
+        calls.push({
+          user: input.user as {
+            promptVersion?: string;
+            context?: { userRefinementInstructions?: string };
+          },
+        });
         return {
           text: 'Let us ship the TestFlight voice keyboard build today so we can test translation.',
         } as T;
@@ -130,7 +137,7 @@ describe('SwitchableVoiceKeyboardRefiner', () => {
     refiner.setDelivery('translate', 'en');
 
     const result = await refiner.refine({
-      text: '我们今天把每日测试版语音输入法打出来测一下翻译润色效果',
+      text: '今天测翻译输入法效果',
       runId: 'run-1',
       segmentIds: ['seg-1'],
     });
@@ -140,7 +147,10 @@ describe('SwitchableVoiceKeyboardRefiner', () => {
       'Let us ship the TestFlight voice keyboard build today so we can test translation.',
     );
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.system).toBe(buildVoiceKeyboardTranslationPrompt('en'));
+    expect(calls[0]?.user.promptVersion).toBe('dictation-refinement.zh.v20');
+    expect(calls[0]?.user.context?.userRefinementInstructions).toBe(
+      buildVoiceKeyboardTranslationPrompt('en'),
+    );
   });
 });
 

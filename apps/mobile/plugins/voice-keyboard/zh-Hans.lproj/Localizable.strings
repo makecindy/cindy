@@ -4,7 +4,9 @@
 "lang.ja" = "→日";
 "lang.ko" = "→韩";
 "idle.holdOrTap" = "按住说话 · 轻点免手";
+"idle.holdOrTapTranslate" = "按住说话 · 自动翻译";
 "idle.armChannel" = "轻点开启 Cindy 语音通道";
+"idle.notArmed" = "语音通道未开启";
 "idle.openAccess" = "请在系统设置开启「允许完全访问」";
 "idle.translateInput" = "译全文";
 "idle.undo" = "撤销";

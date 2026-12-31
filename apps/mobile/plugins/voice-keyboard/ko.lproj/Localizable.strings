@@ -4,7 +4,9 @@
 "lang.ja" = "→JA";
 "lang.ko" = "→한";
 "idle.holdOrTap" = "길게 눌러 말하기 · 탭해 연속";
+"idle.holdOrTapTranslate" = "길게 눌러 말하기 · 자동 번역";
 "idle.armChannel" = "탭하여 Cindy 음성 채널 활성화";
+"idle.notArmed" = "음성 채널 꺼짐";
 "idle.openAccess" = "설정에서 전체 접근을 허용해 주세요";
 "idle.translateInput" = "번역";
 "idle.undo" = "실행 취소";

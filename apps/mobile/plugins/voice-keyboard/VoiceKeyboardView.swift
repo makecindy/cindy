@@ -61,21 +61,18 @@ struct VoiceKeyboardView: View {
 
       Spacer(minLength: 8)
 
-      ZStack {
-        statusLine
-          .padding(.horizontal, 108)
-        HStack(alignment: .center, spacing: 10) {
-          if bridge.needsInputModeSwitchKey {
-            utilityButton(symbol: "globe", accessibilityLabel: "Next keyboard") {
-              bridge.onAdvanceInputMode?()
-            }
+      HStack(alignment: .center, spacing: 10) {
+        if bridge.needsInputModeSwitchKey {
+          utilityButton(symbol: "globe", accessibilityLabel: "Next keyboard") {
+            bridge.onAdvanceInputMode?()
           }
-          Spacer(minLength: 4)
-          HStack(spacing: 8) {
-            backspaceButton
-            utilityButton(symbol: "return", accessibilityLabel: VoiceKeyboardL10n.string("key.return")) {
-              bridge.onInsertNewline?()
-            }
+        }
+        statusLine
+        Spacer(minLength: 8)
+        HStack(spacing: 8) {
+          backspaceButton
+          utilityButton(symbol: "return", accessibilityLabel: VoiceKeyboardL10n.string("key.return")) {
+            bridge.onInsertNewline?()
           }
         }
       }
@@ -132,23 +129,6 @@ struct VoiceKeyboardView: View {
         }
         .buttonStyle(.plain)
       }
-
-      if bridge.hasTextToTranslate {
-        Button(action: { bridge.translateExistingInput() }) {
-          HStack(spacing: 4) {
-            Image(systemName: "sparkles")
-              .font(.system(size: 12, weight: .semibold))
-            Text(VoiceKeyboardL10n.string("idle.translateInput"))
-              .font(.system(size: 12, weight: .semibold))
-              .lineLimit(1)
-          }
-          .foregroundStyle(palette.text)
-          .padding(.horizontal, 10)
-          .frame(height: 34)
-          .background(palette.subtlePill, in: Capsule())
-        }
-        .buttonStyle(.plain)
-      }
     }
   }
 
@@ -159,7 +139,7 @@ struct VoiceKeyboardView: View {
           .font(.system(size: 13, weight: .medium))
           .foregroundStyle(palette.danger)
           .lineLimit(2)
-          .multilineTextAlignment(.center)
+          .multilineTextAlignment(.leading)
       } else if !bridge.hasFullAccess {
         Text(VoiceKeyboardL10n.string("idle.openAccess"))
           .font(.system(size: 13, weight: .medium))
@@ -169,26 +149,24 @@ struct VoiceKeyboardView: View {
         Button(action: { bridge.requestHostArm() }) {
           HStack(spacing: 6) {
             Circle()
-              .fill(palette.secondary)
+              .fill(palette.tertiary)
               .frame(width: 6, height: 6)
-            Text(VoiceKeyboardL10n.string("idle.armChannel"))
-              .font(.system(size: 13, weight: .semibold))
-              .foregroundStyle(palette.text)
+            Text(VoiceKeyboardL10n.string("idle.notArmed"))
+              .font(.system(size: 13, weight: .medium))
+              .foregroundStyle(palette.secondary)
+              .lineLimit(1)
           }
-          .padding(.horizontal, 14)
-          .frame(height: 34)
-          .background(palette.raised, in: Capsule())
-          .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.5))
         }
         .buttonStyle(.plain)
       } else {
         HStack(spacing: 6) {
           Circle()
-            .fill(palette.secondary)
+            .fill(palette.accent)
             .frame(width: 6, height: 6)
           Text(VoiceKeyboardL10n.string("idle.ready"))
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(palette.secondary)
+            .lineLimit(1)
         }
       }
     }
@@ -200,9 +178,7 @@ struct VoiceKeyboardView: View {
       Image(systemName: bridge.isHostArmed ? "mic.fill" : "waveform")
         .font(.system(size: 20, weight: .semibold))
         .foregroundStyle(palette.text)
-      Text(bridge.isHostArmed
-        ? VoiceKeyboardL10n.string("idle.holdOrTap")
-        : VoiceKeyboardL10n.string("idle.armChannel"))
+      Text(idleArcTitle)
         .font(.system(size: 12, weight: .medium))
         .foregroundStyle(palette.secondary)
         .lineLimit(1)
@@ -214,6 +190,15 @@ struct VoiceKeyboardView: View {
     }
     .contentShape(Rectangle())
     .gesture(holdOrTapGesture)
+  }
+
+  private var idleArcTitle: String {
+    if !bridge.isHostArmed {
+      return VoiceKeyboardL10n.string("idle.armChannel")
+    }
+    return bridge.translateLock
+      ? VoiceKeyboardL10n.string("idle.holdOrTapTranslate")
+      : VoiceKeyboardL10n.string("idle.holdOrTap")
   }
 
   private var holdOrTapGesture: some Gesture {
