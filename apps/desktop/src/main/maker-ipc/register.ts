@@ -262,7 +262,7 @@ import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandof
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import { setPluginModelPickerPluginEnginesProvider } from '../cindy-brain/ghostModelPicker.js';
 import { checkDeviceRoute } from '../remote-agent/controller/deviceRouteCheck.js';
-import { BackgroundWakeDeferral, canStartBackgroundWake } from '../remote-agent/controller/backgroundJobWakeup.js';
+import { BackgroundWakeDeferral, canStartBackgroundWake, countCommandsHoldingWake } from '../remote-agent/controller/backgroundJobWakeup.js';
 import { SharedCommandHandoff, getHeldCommands, discardHeldCommands, clearHeldCommandsForOwnerBoundary } from '../remote-agent/controller/sharedBackgroundHandoff.js';
 import { cancelPendingRemoteStart, hasPendingRemoteStart, probeSharedReconnectQuota, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture } from '../remote-agent/controller/startRemote.js';
 import { createNativeHistoryRelocator } from '../remote-agent/controller/relocateNativeHistory.js';
@@ -17976,6 +17976,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         isIdleForRouteApply: (id) => isSessionIdleForRouteApply(id),
         pendingNativeWakes: (id) => (maker.getSession(id) as WiredSession | undefined)?.countPendingWakeContinuations() ?? 0,
       }),
+      commandsHoldingWake: (sessionId) => {
+        const live = maker.getSession(sessionId) as WiredSession | undefined;
+        return live ? countCommandsHoldingWake(live, {
+          canDispatchImmediately: inputCoordinator.canDispatchImmediately(sessionId),
+          hasPendingInteraction: hasPendingAgentInteractionForSession(sessionId),
+        }) : null;
+      },
       prepare: (sessionId) => inputCoordinator.ensureQueueRestored(sessionId),
       send: (input) =>
         runTaskActionRequest(async () => {
