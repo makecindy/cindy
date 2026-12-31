@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { parseAskUserFollowUpClientId } from '@cindy/maker-shared/interaction';
 import { cancelSessionUsageWait, editQueueText, finalizeQueueContent, hasQueuedCompactBarrier, nextSessionClearBoundary, toggleQueueLock, updateInteractionLock } from './sessionControlCore.js';
 import { bindRemoteRunResume, type RemoteRunResumePin } from '../remote-agent/controller/readRecovery';
 import { classifySteerFailure, isSteerDeliveryUncertainError, STEER_HANDOFF_PHASE, steerRejectionMessage, type SteerHandoffPhaseTracker } from './steerDeliveryCore.js';
@@ -1563,6 +1564,24 @@ type DirectInputReceipt = {
 
 export type DirectInputRecoveryReceipt = (() => void) & { confirm?: () => void };
 
+function matchesFollowUpClientId(candidate: unknown, requestId: string, excludeClientId?: string): boolean {
+  return typeof candidate === 'string'
+    && candidate !== excludeClientId
+    && parseAskUserFollowUpClientId(candidate) === requestId;
+}
+
+function isOwnerQueuedFollowUpFor(
+  item: AgentInputQueuedMessage,
+  requestId: string,
+  excludeClientId?: string,
+): boolean {
+  return !item.sharedTaskAuthor && !item.channelGuestInput && !isUncertainIsolatedQueueItem(item) && (
+    matchesFollowUpClientId(item.clientId, requestId, excludeClientId)
+    || (Array.isArray(item.mergedDeliveryClientIds)
+      && item.mergedDeliveryClientIds.some((id) => matchesFollowUpClientId(id, requestId, excludeClientId)))
+  );
+}
+
 export class AgentInputCoordinator {
   private readonly projectionHost = crypto.randomUUID();
   private readonly editLeases = new WeakMap<QueueEditHolder, string>();
@@ -3063,6 +3082,25 @@ export class AgentInputCoordinator {
       state.recentEnqueuedClientIds.includes(clientId) ||
       (state.recovery?.kind === 'active-turn' && state.recovery.item.clientId === clientId)
     );
+  }
+
+  hasKnownFollowUp(sessionId: string, requestId: string, excludeClientId?: string): boolean {
+    if (!requestId) return false;
+    const state = this.getState(sessionId);
+    if (state.pendingQueue.some((item) => isOwnerQueuedFollowUpFor(item, requestId, excludeClientId))) return true;
+    if (state.activeTurn?.item && isOwnerQueuedFollowUpFor(state.activeTurn.item, requestId, excludeClientId)) return true;
+    if (state.activeTurn?.batchItems?.some((item) => isOwnerQueuedFollowUpFor(item, requestId, excludeClientId))) return true;
+    if (state.steeringQueueClientIds.some((id) => matchesFollowUpClientId(id, requestId, excludeClientId))) return true;
+    const peerSteers = this.inFlightPeerSteerClientIds.get(sessionId);
+    if (peerSteers) {
+      for (const [id, count] of peerSteers) {
+        if (count > 0 && matchesFollowUpClientId(id, requestId, excludeClientId)) return true;
+      }
+    }
+    for (const entry of state.unsentInputs.values()) {
+      if (isOwnerQueuedFollowUpFor(entry.item, requestId, excludeClientId)) return true;
+    }
+    return state.recovery?.kind === 'active-turn' && isOwnerQueuedFollowUpFor(state.recovery.item, requestId, excludeClientId);
   }
 
   hasPendingQueueItem(sessionId: string, clientId: string): boolean {

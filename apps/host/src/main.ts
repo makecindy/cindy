@@ -3398,6 +3398,7 @@ const asyncQuestions = wireAsyncUserQuestions({
 const hostRestoredQuestions = createHostRestoredQuestions({
   getMaker: () => agentGraph?.maker ?? null,
   pendingAsyncQuestionPersistId: (sessionId, requestId) => inputQueue.pendingAsyncQuestionPersistId(sessionId, requestId),
+  hasQueuedFollowUp: (sessionId, requestId) => inputQueue.hasQueuedFollowUp(sessionId, requestId),
   readClaudeIdleMinutes: () => readClaudeIdleMinutesFrom(profileDir),
   readOwnerStamp: getActiveDataOwnerPushStamp,
   isBoundaryPending: isAppSessionBoundaryPending,

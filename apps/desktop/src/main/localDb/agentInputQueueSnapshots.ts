@@ -69,6 +69,22 @@ export function hasRestorableQueueSnapshotItem(value: unknown): boolean {
   return !!readSnapshotItem(value);
 }
 
+export function readRestorableSnapshotItems(payload: string): AgentInputQueueSnapshotItem[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const items: AgentInputQueueSnapshotItem[] = [];
+  for (const value of parsed) {
+    const item = readSnapshotItem(value);
+    if (item) items.push(item);
+  }
+  return items;
+}
+
 function isQueuedMessageShape(value: unknown): value is AgentInputQueuedMessage {
   if (!value || typeof value !== 'object') return false;
   const msg = value as AgentInputQueuedMessage;

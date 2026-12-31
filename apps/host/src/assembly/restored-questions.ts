@@ -42,6 +42,7 @@ type QuestionSession = Pick<
 export interface HostRestoredQuestionsDeps {
   getMaker: () => { listActiveSessions(): readonly QuestionSession[] } | null | undefined;
   pendingAsyncQuestionPersistId: (sessionId: string, requestId: string) => string | undefined;
+  hasQueuedFollowUp?: (sessionId: string, requestId: string) => boolean;
   readClaudeIdleMinutes: () => number;
   readOwnerStamp: () => HostIpcOwnerStamp;
   isBoundaryPending: () => boolean;
@@ -97,6 +98,7 @@ export interface HostRestoredQuestionsHandle {
     clientId: string,
     isQueued: (clientId: string) => boolean,
     fromRestoredBar?: boolean,
+    hasQueuedFollowUp?: (requestId: string, excludeClientId: string) => boolean,
   ): void;
   settleFollowUp(sessionId: string, clientId: string, isQueued: (clientId: string) => boolean): void;
   releaseFollowUp(sessionId: string, clientId: string): void;
@@ -209,6 +211,7 @@ export function createHostRestoredQuestions(deps: HostRestoredQuestionsDeps): Ho
             const tracked = sessionActivity.get(sessionId);
             return tracked ? (tracked.running ? currentNow : tracked.lastActivityAt) : undefined;
           },
+          deps.hasQueuedFollowUp,
         );
         writeCompletedUnreadHandoff(hydratedScope.userDataDir, hydratedScope.ownerId, [], awaiting);
       } catch (error) {
@@ -288,8 +291,8 @@ export function createHostRestoredQuestions(deps: HostRestoredQuestionsDeps): Ho
     noteUserInput: (sessionId, clientId) => controller.noteUserInput(sessionId, clientId),
     noteInputAccepted: (sessionId, clientId) => controller.noteInputAccepted(sessionId, clientId),
     noteAcceptedUserInput: (sessionId) => controller.noteAcceptedUserInput(sessionId),
-    claimFollowUp: (sessionId, clientId, isQueued, fromRestoredBar) =>
-      controller.claimFollowUp(sessionId, clientId, isQueued, fromRestoredBar),
+    claimFollowUp: (sessionId, clientId, isQueued, fromRestoredBar, hasQueuedFollowUp) =>
+      controller.claimFollowUp(sessionId, clientId, isQueued, fromRestoredBar, hasQueuedFollowUp),
     settleFollowUp: (sessionId, clientId, isQueued) =>
       controller.settleFollowUp(sessionId, clientId, isQueued),
     releaseFollowUp: (sessionId, clientId) => controller.releaseFollowUp(sessionId, clientId),

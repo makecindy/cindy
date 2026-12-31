@@ -571,6 +571,7 @@ export class AgentIslandService {
   private readonly silencedRelayHolds: SilencedRelayHoldRegistry;
   private permissionResolver: ((requestId: string, decision: AgentIslandPermissionDecision) => boolean) | null = null;
   private shouldDeferCompletion: ((sessionId: string) => boolean) | null = null;
+  private isFollowUpQueued: ((sessionId: string, requestId: string) => boolean) | null = null;
   private layoutPreferenceWriteTimer: ReturnType<typeof setTimeout> | null = null;
   private streamingPreviewPublishTimer: ReturnType<typeof setTimeout> | null = null;
   private cachedStrings: AgentIslandStrings | null = null;
@@ -619,6 +620,10 @@ export class AgentIslandService {
 
   setCompletionDeferResolver(resolver: ((sessionId: string) => boolean) | null): void {
     this.shouldDeferCompletion = resolver;
+  }
+
+  setQueuedFollowUpChecker(checker: ((sessionId: string, requestId: string) => boolean) | null): void {
+    this.isFollowUpQueued = checker;
   }
 
   deferRemoteAuthRetryError(meta: AgentIslandSessionMeta, event: AgentEvent): void {
@@ -1984,6 +1989,7 @@ export class AgentIslandService {
           const session = this.state.sessions.get(sessionId);
           return session?.running ? currentNow : session?.lastActivityAt;
         },
+        this.isFollowUpQueued ?? undefined,
       );
       writeCompletedUnreadHandoff(scope.userDataDir, scope.ownerId, entries, awaiting);
       this.unreadHandoffWritten = true;
@@ -2020,8 +2026,9 @@ export class AgentIslandService {
 
   claimRestoredQuestionFollowUp(
     sessionId: string, clientId: string, isQueued: (clientId: string) => boolean, fromRestoredBar = false,
+    hasQueuedFollowUp?: (requestId: string, excludeClientId: string) => boolean,
   ): void {
-    this.restoredQuestions.claimFollowUp(sessionId, clientId, isQueued, fromRestoredBar);
+    this.restoredQuestions.claimFollowUp(sessionId, clientId, isQueued, fromRestoredBar, hasQueuedFollowUp);
   }
 
   settleRestoredQuestionFollowUp(sessionId: string, clientId: string, isQueued: (clientId: string) => boolean): void {

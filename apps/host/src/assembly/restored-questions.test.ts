@@ -30,6 +30,11 @@ import {
   setCurrentDbClient,
 } from '../../../desktop/src/main/localDb/client/current.js';
 import {
+  getPersistedInputClientIds,
+  loadAgentInputQueueSnapshotState,
+  saveAgentInputQueueSnapshot,
+} from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import {
   takeUnreadHandoff,
   writeCompletedUnreadHandoff,
 } from '../../../desktop/src/main/agent-island/completedUnreadHandoff.js';
@@ -97,6 +102,7 @@ function setupRestoredDb(
   }
   sqlite.exec(`
     CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id, client_id);
+    CREATE UNIQUE INDEX uniq_agent_input_queue_snapshots_session ON agent_input_queue_snapshots(session_id);
     CREATE TABLE im_bindings (target_session_id TEXT);
     CREATE TABLE shared_task_events (
       shared_task_id TEXT,
@@ -149,19 +155,24 @@ function createPersistMessageFn(sqlite: Database.Database) {
     clientId: string;
     role: string;
     content: unknown;
+    agentMeta?: unknown;
     createdAt?: number;
   }) => {
     const content = typeof body.content === 'string' ? body.content : JSON.stringify(body.content);
+    const agentMeta = body.agentMeta === undefined || body.agentMeta === null
+      ? null
+      : (typeof body.agentMeta === 'string' ? body.agentMeta : JSON.stringify(body.agentMeta));
     const createdAt = body.createdAt ?? Date.now();
     sqlite.prepare(
-      'INSERT OR IGNORE INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-    ).run(body.clientId, body.clientId, sessionId, body.role, content, createdAt);
+      'INSERT OR IGNORE INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(body.clientId, body.clientId, sessionId, body.role, content, agentMeta, createdAt);
     return {
       id: body.clientId,
       clientId: body.clientId,
       sessionId,
       role: body.role,
       content,
+      agentMeta,
       createdAt: new Date(createdAt).toISOString(),
     };
   };
@@ -662,13 +673,39 @@ test('Host isolates guest and synthetic inputs from clearing and clears on owner
     isCurrent: () => true,
     authorize: () => true,
   };
+  await assert.rejects(
+    () => runDeviceLinkInvokeContext({
+      controllerDeviceId: 'guest-peer',
+      channel: 'maker:input:enqueue',
+      sharedTask: sharedGuest as any,
+    }, () => enqueueUser('s1', { clientId: `${ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX}req-1:guest`, text: 'Guest reserved prefix' }, { restoredQuestion: true })),
+    /PERMISSION_DENIED/,
+  );
+  await assert.rejects(
+    async () => runDeviceLinkInvokeContext({
+      controllerDeviceId: 'guest-peer',
+      channel: 'maker:input:steer',
+      sharedTask: sharedGuest as any,
+    }, () => queue.steer('s1', { clientId: `${ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX}req-1:guest-steer`, text: 'Guest reserved steer' } as any, undefined, { restoredQuestion: true })),
+    /PERMISSION_DENIED/,
+  );
+  assert.equal(s1.sent.length, 0);
+
   await runDeviceLinkInvokeContext({
     controllerDeviceId: 'guest-peer',
     channel: 'maker:input:enqueue',
     sharedTask: sharedGuest as any,
-  }, () => enqueueUser('s1', { clientId: `${ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX}req-1:guest`, text: 'Guest forged followup' }, { restoredQuestion: true }));
+  }, () => enqueueUser('s1', { clientId: 'guest-ordinary-1', text: 'Guest ordinary message' }, {}));
   await waitFor(() => s1.sent.length === 1);
   s1.emit({ type: 'done', data: {} });
+  await restored.refresh('s1');
+  assert.deepEqual(restored.projection('s1').restoredQuestionClientIds, ['c-1']);
+
+  sqlite.prepare(
+    'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run('legacy-guest-reply', `${ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX}req-1:legacy-guest`, 's1', 'user', '"guest"',
+    JSON.stringify({ sharedTaskAuthor: sharedGuest.author }), now + 10);
+  await restored.refresh('s1');
   assert.deepEqual(restored.projection('s1').restoredQuestionClientIds, ['c-1']);
 
   await enqueueUser('s1', { clientId: 'synth-1', text: `${UI_ACTION_TRIGGER_PREFIX} auto trigger` }, {});
@@ -974,4 +1011,203 @@ test('Host Device Link exposes restored questions and dismiss to owner mobile wh
   const guestProjectionPush = guestPushes.slice(guestPushCountBefore).find((p) => p.channel === MAKER_PUSH.INPUT_PROJECTION);
   assert.equal('restoredQuestionClientIds' in (guestProjectionPush?.payload ?? {}), false);
   assert.equal('restoredQuestionBatch' in (guestProjectionPush?.payload ?? {}), false);
+});
+
+test('Host delivers a restored question follow-up at most once across graceful shutdown, crash restart, and mobile+desktop replies', async (t) => {
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-once-'));
+  configureAppDataDir(profileDir);
+  configureHostOwner({ userDataDir: profileDir, ownerId: 'owner-1' });
+  const { sqlite, cleanup: cleanupDb } = setupRestoredDb(t, ['s-graceful', 's-crash', 's-dual'], 'owner-1', { autoCleanup: false });
+  const now = 1_700_000_000_000;
+  insertAsyncQuestionRow(sqlite, 's-graceful', 'c-g1', 'req-g1', { status: 'cancelled', createdAt: now - 5_000 });
+  insertAsyncQuestionRow(sqlite, 's-graceful', 'c-g2', 'req-g2', { status: 'cancelled', createdAt: now - 4_000 });
+  insertAsyncQuestionRow(sqlite, 's-crash', 'c-cr1', 'req-cr1', { status: 'cancelled', createdAt: now - 5_000 });
+  insertAsyncQuestionRow(sqlite, 's-dual', 'c-d1', 'req-d1', { status: 'cancelled', createdAt: now - 5_000 });
+
+  const initialAwaiting = [
+    {
+      sessionId: 's-graceful',
+      until: now + 3_600_000,
+      questions: [
+        { clientId: 'c-g1', requestId: 'req-g1', until: now + 3_600_000 },
+        { clientId: 'c-g2', requestId: 'req-g2', until: now + 3_600_000 },
+      ],
+    },
+    {
+      sessionId: 's-crash',
+      until: now + 3_600_000,
+      questions: [{ clientId: 'c-cr1', requestId: 'req-cr1', until: now + 3_600_000 }],
+    },
+    {
+      sessionId: 's-dual',
+      until: now + 3_600_000,
+      questions: [{ clientId: 'c-d1', requestId: 'req-d1', until: now + 3_600_000 }],
+    },
+  ];
+  writeCompletedUnreadHandoff(profileDir, 'owner-1', [], initialAwaiting);
+
+  const bootRuntime = () => {
+    const hub = createEventHub();
+    const maker = createFakeMaker();
+    let queue!: ReturnType<typeof createInputQueue>;
+    const restored = createHostRestoredQuestions({
+      getMaker: () => maker as any,
+      pendingAsyncQuestionPersistId: () => undefined,
+      hasQueuedFollowUp: (sid, reqId) => queue.hasQueuedFollowUp(sid, reqId),
+      readClaudeIdleMinutes: () => 30,
+      readOwnerStamp: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 1 }),
+      isBoundaryPending: () => false,
+      isProfileWriteBlocked: () => false,
+      publish: (event) => hub.publish(event),
+      onProjectionChanged: (sid) => queue.publishRestoredQuestions(sid),
+      onActivityChanged: () => {},
+      now: () => now,
+    });
+    queue = createInputQueue({
+      hub,
+      getMaker: () => maker,
+      getOwner: getCurrentDbClientSnapshot,
+      readOwnerStamp: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 1 }),
+      statDirectory: async () => ({ isDirectory: () => true }),
+      admitLocalRoute: async () => {},
+      readSession: async (id: string) => ({
+        id,
+        agentKind: 'cc',
+        model: 'test-model',
+        providerId: 'xd',
+        workingDir: '/tmp',
+        status: 'active',
+      }),
+      persistMessage: createPersistMessageFn(sqlite),
+      persistQueueSnapshot: (sid: string, items: Parameters<typeof saveAgentInputQueueSnapshot>[1]) =>
+        saveAgentInputQueueSnapshot(sid, items),
+      loadQueueSnapshot: (sid: string) => loadAgentInputQueueSnapshotState(sid),
+      getPersistedClientIds: (sid: string, ids: string[]) => getPersistedInputClientIds(sid, ids),
+      restoredQuestions: restored,
+    });
+    const enqueueUser = createUserInputEnqueue({
+      getOwner: getCurrentDbClientSnapshot,
+      enqueue: (sid, item, opts) => queue.enqueue(sid, item, undefined, opts),
+    });
+    return { hub, maker, queue, restored, enqueueUser };
+  };
+
+  let run1: ReturnType<typeof bootRuntime> | null = bootRuntime();
+  let run2: ReturnType<typeof bootRuntime> | null = null;
+  t.after(async () => {
+    await run1?.queue.dispose();
+    run1?.restored.dispose();
+    await run2?.queue.dispose();
+    run2?.restored.dispose();
+    cleanupDb();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profileDir, { recursive: true, force: true });
+  });
+
+  run1.restored.hydrateForOwner(profileDir, 'owner-1');
+  await waitFor(() => run1!.restored.listAwaiting().length === 3);
+
+  await run1.enqueueUser('s-dual', { clientId: 'dual-blocker', text: 'background turn', origin: { kind: 'scheduler' } }, {});
+  await waitFor(() => (run1!.maker.getSession('s-dual')?.sent.length ?? 0) === 1);
+  const dualSession1 = run1.maker.getSession('s-dual')!;
+  await run1.enqueueUser('s-dual', {
+    clientId: `${ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX}req-d1:mobile`,
+    text: 'Mobile answer',
+  }, { restoredQuestion: true });
+  await assert.rejects(
+    () => run1!.enqueueUser('s-dual', {
+      clientId: `${ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX}req-d1:desktop`,
+      text: 'Desktop duplicate answer',
+    }, { restoredQuestion: true }),
+    new RegExp(RESTORED_QUESTION_ALREADY_ANSWERED),
+  );
+  await assert.rejects(
+    () => run1!.queue.steer('s-dual', {
+      clientId: `${ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX}req-d1:desktop-steer`,
+      text: 'Desktop duplicate steer',
+    } as any, undefined, { restoredQuestion: true }),
+    new RegExp(RESTORED_QUESTION_ALREADY_ANSWERED),
+  );
+  dualSession1.emit({ type: 'done', data: {} });
+  await waitFor(() => dualSession1.sent.length === 2);
+  assert.equal(dualSession1.sent[1], 'Mobile answer');
+  assert.equal(run1.queue.hasQueuedFollowUp('s-dual', 'req-d1'), true);
+  await assert.rejects(
+    () => run1!.enqueueUser('s-dual', {
+      clientId: `${ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX}req-d1:desktop-during-turn`,
+      text: 'Duplicate while active turn running',
+    }, {}),
+    new RegExp(RESTORED_QUESTION_ALREADY_ANSWERED),
+  );
+  dualSession1.emit({ type: 'done', data: {} });
+  await waitFor(() => run1!.restored.projection('s-dual').restoredQuestionClientIds.length === 0);
+  await waitFor(() => !run1!.queue.hasQueuedFollowUp('s-dual', 'req-d1'));
+
+  await run1.enqueueUser('s-graceful', { clientId: 'g-blocker', text: 'running turn', origin: { kind: 'scheduler' } }, {});
+  await waitFor(() => (run1!.maker.getSession('s-graceful')?.sent.length ?? 0) === 1);
+  await run1.enqueueUser('s-graceful', {
+    clientId: `${ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX}req-g1:phone`,
+    text: 'Graceful queued answer',
+  }, { restoredQuestion: true });
+  assert.equal(run1.queue.projection('s-graceful').pendingQueue.length, 1);
+
+  await run1.enqueueUser('s-crash', { clientId: 'cr-blocker', text: 'running turn', origin: { kind: 'scheduler' } }, {});
+  await waitFor(() => (run1!.maker.getSession('s-crash')?.sent.length ?? 0) === 1);
+  await run1.enqueueUser('s-crash', {
+    clientId: `${ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX}req-cr1:phone`,
+    text: 'Crash queued answer',
+  }, { restoredQuestion: true });
+  assert.equal(run1.queue.projection('s-crash').pendingQueue.length, 1);
+
+  run1.restored.handOffOnShutdown();
+  const handoffAfterGraceful = takeUnreadHandoff(profileDir, 'owner-1', now);
+  assert.deepEqual(
+    handoffAfterGraceful.awaitingQuestions.find((entry) => entry.sessionId === 's-graceful')?.questions?.map((q) => q.requestId),
+    ['req-g2'],
+  );
+  assert.equal(handoffAfterGraceful.awaitingQuestions.some((entry) => entry.sessionId === 's-crash'), false);
+
+  writeCompletedUnreadHandoff(profileDir, 'owner-1', [], [
+    ...handoffAfterGraceful.awaitingQuestions,
+    {
+      sessionId: 's-crash',
+      until: now + 3_600_000,
+      questions: [{ clientId: 'c-cr1', requestId: 'req-cr1', until: now + 3_600_000 }],
+    },
+  ]);
+
+  await run1.queue.dispose();
+  run1.restored.dispose();
+  run1 = null;
+
+  run2 = bootRuntime();
+  run2.restored.hydrateForOwner(profileDir, 'owner-1');
+  await waitFor(() => run2!.restored.listAwaiting().length === 1);
+  assert.deepEqual(run2.restored.listAwaiting(), ['s-graceful']);
+  assert.deepEqual(run2.restored.projection('s-graceful').restoredQuestionClientIds, ['c-g2']);
+  assert.deepEqual(run2.restored.projection('s-crash').restoredQuestionClientIds, []);
+
+  for (const [sid, reqId, phoneClientId, dupClientId] of [
+    ['s-graceful', 'req-g1', `${ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX}req-g1:phone`, `${ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX}req-g1:desktop`],
+    ['s-crash', 'req-cr1', `${ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX}req-cr1:phone`, `${ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX}req-cr1:desktop`],
+  ] as const) {
+    run2.queue.setInteractionLock(sid, 'pending-queue-panel', true);
+    await assert.rejects(
+      () => run2!.enqueueUser(sid, { clientId: dupClientId, text: `Duplicate for ${reqId}` }, { restoredQuestion: true }),
+      new RegExp(RESTORED_QUESTION_ALREADY_ANSWERED),
+    );
+    await assert.rejects(
+      () => run2!.enqueueUser(sid, { clientId: `${dupClientId}-history`, text: `Duplicate history for ${reqId}` }, {}),
+      new RegExp(RESTORED_QUESTION_ALREADY_ANSWERED),
+    );
+    await run2.enqueueUser(sid, { clientId: phoneClientId, text: 'Retry original phone answer' }, { restoredQuestion: true });
+    run2.queue.setInteractionLock(sid, 'pending-queue-panel', false);
+    await run2.queue.resume(sid);
+    await waitFor(() => (run2!.maker.getSession(sid)?.sent.length ?? 0) === 1);
+    const resumedSession = run2!.maker.getSession(sid) as { sent: string[]; emit: (event: Record<string, unknown>) => void };
+    resumedSession.emit({ type: 'done', data: {} });
+    await waitFor(() => run2!.queue.projection(sid).pendingQueue.length === 0);
+    assert.equal(resumedSession.sent.length, 1);
+    assert.match(resumedSession.sent[0], /queued answer/);
+  }
 });

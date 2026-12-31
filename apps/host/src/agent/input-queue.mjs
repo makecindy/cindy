@@ -222,7 +222,11 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
   if (item.inheritTargetPlanMode === true) {
     result.createOpts.planMode = Boolean(stored.planModeEnabled);
   }
-  const sharedBase = item.sharedTask ? stampSharedTaskInput(result, item.sharedTask, result.createOpts) : result;
+  const sharedBase = item.sharedTask
+    ? stampSharedTaskInput(result, item.sharedTask, result.createOpts, {
+        allowAnsweredQuestionReply: item.allowAnsweredQuestionReply === true,
+      })
+    : result;
   const remote = isDeviceLinkInvoke();
   if (remote && isMobileControllerInvoke()) sharedBase.fromMobileClient = true;
   const stamped = stampTrustedDeviceLinkQueuedOrigin(
@@ -1866,6 +1870,8 @@ export function createInputQueue(deps) {
       projection: id => project(coordinator.getProjection(id)),
       publishRestoredQuestions: id => { if (isCurrent()) publish(coordinator.getProjection(id)); },
       pendingAsyncQuestionPersistId: (id, requestId) => executor.pendingAsyncQuestionPersistId(id, requestId),
+      hasQueuedFollowUp: (id, requestId, excludeClientId) =>
+        coordinator.hasKnownFollowUp(id, requestId, excludeClientId),
       isExecutionPaused: id => coordinator.isExecutionPaused(id),
       isPausedForUncertainDelivery: id => coordinator.isPausedForUncertainDelivery(id),
       isActiveInputGuestScoped: id => Boolean(coordinator.getActiveInputClientId(id)) && !coordinator.isActiveInputAccountScoped(id),
@@ -2229,6 +2235,7 @@ export function createInputQueue(deps) {
                 queued.clientId,
                 other => coordinator.hasKnownClientId(id, other),
                 userInputOptions?.restoredQuestion === true,
+                (requestId, excludeClientId) => coordinator.hasKnownFollowUp(id, requestId, excludeClientId),
               );
               claimedFollowUp = true;
               if (!isSyntheticTriggerText(queued.text) && !isRemoteExecBackgroundWakeupClientId(queued.clientId)) {
@@ -2666,6 +2673,7 @@ export function createInputQueue(deps) {
                 composed.clientId,
                 other => coordinator.hasKnownClientId(id, other),
                 options?.restoredQuestion === true,
+                (requestId, excludeClientId) => coordinator.hasKnownFollowUp(id, requestId, excludeClientId),
               );
               claimedFollowUp = true;
               if (!isSyntheticTriggerText(composed.text) && !isRemoteExecBackgroundWakeupClientId(composed.clientId)) {

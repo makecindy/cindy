@@ -251,6 +251,7 @@ export function createRestoredQuestionsController(ports: RestoredQuestionsContro
     collectForHandoff(
       listPending: () => PendingAsyncQuestionSnapshot[],
       activityTimestampOf: (sessionId: string, currentNow: number) => number | undefined,
+      isFollowUpQueued?: (sessionId: string, requestId: string) => boolean,
     ): AwaitingQuestionHandoffEntry[] {
       const currentNow = now();
       const awaiting = new Map([...batches].map(([sessionId, { cards }]) => [sessionId, [...cards]]));
@@ -277,7 +278,8 @@ export function createRestoredQuestionsController(ports: RestoredQuestionsContro
         awaiting.set(sessionId, cards);
       }
       return [...awaiting].flatMap(([sessionId, cards]) => {
-        const live = cards.filter((card) => card.until > currentNow);
+        const live = cards.filter((card) =>
+          card.until > currentNow && isFollowUpQueued?.(sessionId, card.requestId) !== true);
         return live.length && !ports.isArchived(sessionId)
           ? [{ sessionId, until: Math.max(...live.map((card) => card.until)), questions: live }]
           : [];
@@ -316,15 +318,18 @@ export function createRestoredQuestionsController(ports: RestoredQuestionsContro
       clientId: string,
       isQueued: (clientId: string) => boolean,
       fromRestoredBar = false,
+      hasQueuedFollowUp?: (requestId: string, excludeClientId: string) => boolean,
     ): void {
       const requestId = parseAskUserFollowUpClientId(clientId);
       if (!requestId) return;
       const key = `${sessionId}\u0000${requestId}`;
       const claimed = claims.get(key);
-      if (claimed?.clientId === clientId) return;
+      if (claimed?.clientId === clientId || isQueued(clientId)) return;
       const card = restoredFollowUpCard(sessionId, clientId);
-      const answeredElsewhere = !!claimed && (claimed.committed || claimed.preparing || isQueued(claimed.clientId));
-      if ((fromRestoredBar && !card) || (card && answeredElsewhere)) {
+      const queuedElsewhere = hasQueuedFollowUp?.(requestId, clientId) === true;
+      const answeredElsewhere = queuedElsewhere
+        || (!!claimed && (claimed.committed || claimed.preparing || isQueued(claimed.clientId)));
+      if ((fromRestoredBar && !card) || (answeredElsewhere && (card || queuedElsewhere))) {
         throwIpcError('PRECONDITION_FAILED', RESTORED_QUESTION_ALREADY_ANSWERED);
       }
       if (card) claims.set(key, { clientId, preparing: true, committed: false });

@@ -483,4 +483,25 @@ describe('sharedTask dispatch scope', () => {
       args: [{ url: 'xdt-file://open?path=/tmp/clip.webm', reusable: 'yes' }],
     })).toThrow('PERMISSION_DENIED');
   });
+
+  it('rejects reserved question-reply client ids from shared-task guests while allowing ordinary messages', () => {
+    for (const channel of ['maker:input:enqueue', 'maker:input:steer']) {
+      expect(() => assertSharedTaskInvoke(capture(), {
+        channel,
+        args: ['task', { clientId: 'guest-msg-1', chatMessage: { clientId: 'guest-msg-1' }, text: 'hi' }],
+      })).not.toThrow();
+      expect(() => assertSharedTaskInvoke(capture(), {
+        channel,
+        args: ['task', { clientId: 'question-reply:followup:req-1:g1', text: 'hi' }],
+      })).toThrow('PERMISSION_DENIED');
+      expect(() => assertSharedTaskInvoke(capture(), {
+        channel,
+        args: ['task', { clientId: 'question-reply:req-1:g1', text: 'hi' }],
+      })).toThrow('PERMISSION_DENIED');
+      expect(() => assertSharedTaskInvoke(capture(), {
+        channel,
+        args: ['task', { clientId: 'guest-msg-2', chatMessage: { clientId: 'question-reply:followup:req-1:g2' }, text: 'hi' }],
+      })).toThrow('PERMISSION_DENIED');
+    }
+  });
 });
