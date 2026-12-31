@@ -536,6 +536,102 @@ it.each([
   expect(state.setSessions).toHaveBeenCalledExactlyOnceWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
 });
 
+const peerNotConnected = "Error invoking remote method 'device-link:subscribe': Error: [DEVICE_LINK_NOT_CONNECTED] peer unreachable";
+
+it.each([
+  ['the link opens but subscribing fails', ['link'], 'subscribe', [61, 61, 0]],
+  ['the session and link open but subscribing fails', ['session', 'link'], 'subscribe', [61, 61, 0]],
+  ['the session drops after each failed subscribe', ['session', 'link', 'lost'], 'subscribe', [61, 61, 0]],
+  ['the session drops after each failed open', ['session', 'lost'], 'open', [15, 0, 0]],
+  ['a linked read reopens the link and fails', ['link'], 'invoke', [1, 1, 62]],
+  ['a linked read loses the session after each failure', ['session', 'link', 'lost'], 'invoke', [1, 1, 62]],
+] as const)('does not treat its own connection as a recovery every round when %s', async (_name, signals, failing, expected) => {
+  const connectThenFail = async () => {
+    for (const signal of signals) {
+      if (signal === 'session') state.hostSession?.({ deviceId: peer, connected: true });
+      if (signal === 'link') state.peerReopened?.({ deviceId: peer });
+    }
+    if (failing !== 'subscribe') throw new Error(peerNotConnected);
+  };
+  state.account.mockImplementation(async () => {
+    if (signals.some(signal => signal === 'lost')) state.hostSession?.({ deviceId: peer, connected: false });
+    return [task];
+  });
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  if (failing === 'invoke') {
+    await render();
+    state.invoke.mockImplementation(connectThenFail);
+  } else {
+    state.openLink.mockImplementation(connectThenFail);
+    if (failing === 'subscribe') state.subscribe.mockRejectedValue(new Error(peerNotConnected));
+    await render();
+  }
+  await act(async () => vi.advanceTimersByTimeAsync(60 * 60_000));
+  expect([state.openLink, state.subscribe, state.invoke].map(call => call.mock.calls.length)).toEqual(expected);
+});
+
+const recoverThenFail = async () => {
+  state.hostSession?.({ deviceId: peer, connected: true });
+  throw new Error(peerNotConnected);
+};
+
+it('retries early for a recovery during a read only once until a read succeeds', async () => {
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  state.openLink.mockImplementation(recoverThenFail);
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(state.openLink).toHaveBeenCalledTimes(2);
+  state.openLink.mockResolvedValue(undefined);
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.setSessions).toHaveBeenCalledTimes(1);
+
+  state.invoke.mockClear();
+  state.invoke.mockImplementation(recoverThenFail);
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(state.invoke).toHaveBeenCalledTimes(2);
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.invoke).toHaveBeenCalledTimes(2);
+});
+
+it('forgets a used early retry when the shared task is removed', async () => {
+  state.openLink.mockImplementation(recoverThenFail);
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(state.openLink).toHaveBeenCalledTimes(2);
+  state.account.mockResolvedValueOnce([]);
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  state.openLink.mockClear();
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  expect(state.openLink).toHaveBeenCalledTimes(2);
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.openLink).toHaveBeenCalledTimes(2);
+});
+
+it('backs off when the reopened link is reset before the failed read settles', async () => {
+  let failPending!: (error: Error) => void;
+  state.openLink.mockImplementationOnce(() => new Promise((_resolve, reject) => { failPending = reject; }));
+  await render();
+  await act(async () => {
+    state.peerReopened?.({ deviceId: peer });
+    state.peerReset?.({ deviceId: peer });
+  });
+  await act(async () => { failPending(new Error(peerNotConnected)); });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.openLink).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the backoff when only unrelated devices reconnect during the read', async () => {
+  let failPending!: (error: Error) => void;
+  state.openLink.mockImplementationOnce(() => new Promise((_resolve, reject) => { failPending = reject; }));
+  await render();
+  await act(async () => {
+    for (const deviceId of ['unrelated-device', sharedTaskHostPeer('other-share', 'other-host')]) state.peerReopened?.({ deviceId });
+  });
+  await act(async () => { failPending(new Error(peerNotConnected)); });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.openLink).toHaveBeenCalledTimes(1);
+});
+
 it('backs off when the host is lost again before the failed read settles', async () => {
   let failPending!: (error: Error) => void;
   state.openLink.mockImplementationOnce(() => new Promise((_resolve, reject) => { failPending = reject; }));
