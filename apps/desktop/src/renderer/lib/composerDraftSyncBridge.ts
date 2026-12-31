@@ -42,6 +42,7 @@ import {
   clearMigratedPersistedComposerDrafts,
   captureLocalComposerDraftStaging,
   isPersistableComposerDraftSessionId,
+  isRemoteComposerDraftTextPersisted,
   readPersistedComposerDrafts,
   readPersistedRemoteComposerDrafts,
   removePersistedRemoteComposerDraft,
@@ -1503,6 +1504,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const key = scopedKey(localKey);
     const current = adapter.getDraftSnapshot(localKey);
     const synced = syncedTextByHostKey.get(hostRevisionKey(key));
+    return Boolean(synced && !current.hasPendingLocalTextTimer
+      && confirmedEdits.get(key) === (localEdits.get(key) ?? 0)
+      && !inFlightTextByKey.has(key) && !queuedLocalTextByKey.has(key)
+      && !captureLocalComposerDraftStaging(key, current.text)
+      && synced.richKey === JSON.stringify(current.text ?? null)
+      && areLocalExtrasSaved(localKey, ignoreBrowserComments));
+  }
+
+  function areLocalExtrasSaved(localKey: string, ignoreBrowserComments = false): boolean {
+    const key = scopedKey(localKey);
+    const current = adapter.getDraftSnapshot(localKey);
     const attachments = syncedAttachmentIdsByKey.get(key);
     const localCommentsSig = browserCommentsSignature(current.browserComments ?? []);
     const syncedCommentsSig = syncedBrowserCommentsSigByKey.get(key) ?? '[]';
@@ -1513,14 +1525,22 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         !dirtyBrowserCommentsKeys.has(key) &&
         localCommentsSig !== '' &&
         localCommentsSig === syncedCommentsSig);
-    return Boolean(synced && !current.hasPendingLocalTextTimer
-      && confirmedEdits.get(key) === (localEdits.get(key) ?? 0)
-      && !inFlightTextByKey.has(key) && !queuedLocalTextByKey.has(key)
-      && commentsSynced
-      && !captureLocalComposerDraftStaging(key, current.text)
-      && synced.richKey === JSON.stringify(current.text ?? null)
+    return commentsSynced
       && current.attachments.every(file => attachments?.get(file.id) === attachmentSignature(file, 'local'))
-      && current.attachments.length === (attachments?.size ?? 0));
+      && current.attachments.length === (attachments?.size ?? 0);
+  }
+
+  function isDraftSaved(localKey: string): boolean {
+    const target = resolveTarget(localKey, false);
+    if (!target || isComposingDraft(localKey)) return false;
+    const key = scopedKey(localKey);
+    const { text, attachments, browserComments } = adapter.getDraftSnapshot(localKey);
+    const emptyText = composerDocumentToPlainText(text).trim().length === 0;
+    if (target.kind === 'local') return emptyText ? areLocalExtrasSaved(localKey) : canWithdrawProjection(localKey);
+    const synced = syncedAttachmentIdsByKey.get(key);
+    if (browserComments?.length || !attachments.every((f) => synced?.has(f.id) && getPendingAttachmentUpload(f, target, synced) === null)) return false;
+    return emptyText || isTextSynced(key, hostRevisionKey(key, target.deviceId), text)
+      || isRemoteComposerDraftTextPersisted(key, target.deviceId, text);
   }
 
   function ensureSubscriptions(): void {
@@ -3497,6 +3517,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     handleIncomingEvent,
     setImeComposing,
     flushImeDeferredText,
+    isDraftSaved,
     onRemoteNewSessionDraftCleared,
     observeRemoteDevicePresence,
     forgetRemoteDevicePresence,

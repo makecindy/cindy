@@ -82,6 +82,7 @@
     "HANDOVER_PENDING": "配置交接未竟。請啟同版或新版 Cindy 背景服務以續之。勿退舊版，勿自行刪檔。",
     "ROUTINES_WAITING": "有同伴之舊常務未轉為自運，Cindy 故未移至背景服務，諸務與資料皆存原處。請重開 Cindy 再試。若仍見此示，請將下列同伴之名送交支援。",
     "SWITCH_POSTPONED": "此次未能移至背景服務，Cindy 照常可用。下次開啟時當再試。",
+    "SWITCH_POSTPONED_UNSENT": "今有未發之稿，此次未移至背景服務。畢後再啟 Cindy，當復試之。",
     "ENTRY_REFUSED": "Cindy 不識資料目錄中此檔，為護資料，此次未啟：",
     "ENTRY_REFUSED_HELP": "請先退或正用此檔之程式，移之他處，勿刪，再重開 Cindy。若仍不能開，請重啟電腦再試。",
     "ENTRY_LINKED": "資料目錄中此檔與他處之檔相連，為護資料，此次未啟：",

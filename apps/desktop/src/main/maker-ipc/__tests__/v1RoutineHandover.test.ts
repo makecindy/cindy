@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   postpone: vi.fn(),
   notice: vi.fn(() => true),
   withdrawn: vi.fn(() => false),
+  managed: vi.fn(() => true),
+  unsent: vi.fn(async () => [] as string[]),
   buddies: vi.fn(async () => [] as Array<{ id: string; name: string }>),
 }));
 vi.mock('electron', () => ({ app: mocks.app, Notification: { isSupported: () => false } }));
@@ -21,13 +23,15 @@ vi.mock('../../mainConfirmation.js', () => ({
 }));
 vi.mock('../../notificationService.js', () => ({ getDesktopNotificationsEnabled: () => false }));
 vi.mock('../../profileHandoverLauncher.js', () => ({
-  hasManagedRetirement: () => true, requestManagedRetirement: mocks.retire,
+  hasManagedRetirement: mocks.managed, requestManagedRetirement: mocks.retire,
   checkManagedRetirement: mocks.check, postponeManagedSwitch: mocks.postpone,
 }));
 vi.mock('../../hostHandoverSwitchCore.js', () => ({ installedHandoverSwitch: () => ({ withdrawn: mocks.withdrawn }) }));
+vi.mock('../../unsentWorkQuery.js', () => ({ readUnsentWork: mocks.unsent }));
 vi.mock('../localBuddies.js', () => ({ localBuddies: mocks.buddies }));
 
 import type { RelaunchBusyActivitySources } from '../../relaunchBusyActivity.js';
+import { duringPluginSignIn } from '../../pluginSignInActivity.js';
 import { createDesktopRoutineHandover } from '../v1RoutineHandover.js';
 
 const idle: RelaunchBusyActivitySources = {
@@ -38,10 +42,12 @@ const idle: RelaunchBusyActivitySources = {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.withdrawn.mockReturnValue(false);
+  mocks.managed.mockReturnValue(true);
+  mocks.unsent.mockResolvedValue([]);
 });
 
 it.each(['signedIn', 'upgraded'] as const)('a switch turned off while Cindy is open no longer begins after %s', async event => {
-  const gate = createDesktopRoutineHandover(() => null, () => idle);
+  const gate = createDesktopRoutineHandover(() => null, () => idle, () => false);
   mocks.withdrawn.mockReturnValue(true);
   await gate[event]();
   expect(mocks.buddies).not.toHaveBeenCalled();
@@ -59,7 +65,7 @@ it.each([[false, 1], [true, 0]] as const)('a check that did not pass is told onl
     mocks.withdrawn.mockReturnValue(turnedOff);
     return { ok: false, operation: 'scan-profile', stage: 'entry', code: 'UNKNOWN', kind: 'unknown' };
   });
-  await createDesktopRoutineHandover(() => null, () => idle).signedIn();
+  await createDesktopRoutineHandover(() => null, () => idle, () => false).signedIn();
   expect(mocks.postpone).toHaveBeenCalledOnce();
   expect(mocks.notice).toHaveBeenCalledTimes(notices);
   expect(mocks.retire).not.toHaveBeenCalled();
@@ -74,10 +80,61 @@ it.each<[string, Partial<RelaunchBusyActivitySources>]>([
   ['a plugin', { anyGhostSessionBusy: () => true }],
   ['a subtask', { anyPiSubagentRunning: () => true }],
 ])('stays open for the rest of this run while %s is running', async (_, activity) => {
-  await createDesktopRoutineHandover(() => null, () => ({ ...idle, ...activity })).signedIn();
+  await createDesktopRoutineHandover(() => null, () => ({ ...idle, ...activity }), () => false).signedIn();
   expect(mocks.check).toHaveBeenCalledOnce();
   expect(mocks.postpone).toHaveBeenCalledOnce();
   expect(mocks.notice).toHaveBeenCalledOnce();
   expect(mocks.retire).not.toHaveBeenCalled();
+  expect(mocks.app.quit).not.toHaveBeenCalled();
+});
+
+async function expectPostponed(
+  gate: ReturnType<typeof createDesktopRoutineHandover>,
+  reason: 'check' | 'unsent' = 'check',
+) {
+  await gate.signedIn();
+  expect(mocks.postpone).toHaveBeenCalledExactlyOnceWith(reason);
+  expect(mocks.notice).toHaveBeenCalledExactlyOnceWith(
+    null,
+    reason === 'unsent' ? 'profileHandover.SWITCH_POSTPONED_UNSENT' : 'profileHandover.SWITCH_POSTPONED',
+  );
+  expect(mocks.retire).not.toHaveBeenCalled();
+  expect(mocks.app.quit).not.toHaveBeenCalled();
+}
+
+it.each(['draft', 'message-edit', 'question', 'attachment'])('stays open and explains why when a window reports %s', async kind => {
+  mocks.unsent.mockResolvedValue([kind]);
+  await expectPostponed(createDesktopRoutineHandover(() => null, () => idle, () => false), 'unsent');
+});
+
+it('stays open with the generic postpone notice when a window does not respond', async () => {
+  mocks.unsent.mockResolvedValue(['window-not-responding']);
+  await expectPostponed(createDesktopRoutineHandover(() => null, () => idle, () => false), 'check');
+});
+
+it('stays open during a voice call that began while windows were answering', async () => {
+  let calling = false;
+  mocks.unsent.mockImplementation(async () => { calling = true; return []; });
+  await expectPostponed(createDesktopRoutineHandover(() => null, () => idle, () => calling), 'check');
+});
+
+it('stays open during a plugin sign-in and switches once it has ended', async () => {
+  const signIn = Promise.withResolvers<void>();
+  const signingIn = duringPluginSignIn(() => signIn.promise);
+  await expectPostponed(createDesktopRoutineHandover(() => null, () => idle, () => false), 'check');
+  signIn.resolve();
+  await signingIn;
+  await createDesktopRoutineHandover(() => null, () => idle, () => false).signedIn();
+  expect(mocks.app.quit).toHaveBeenCalledOnce();
+});
+
+it('leaves windows alone when no switch is about to happen', async () => {
+  mocks.managed.mockReturnValue(false);
+  mocks.check.mockResolvedValueOnce(undefined as never);
+  mocks.retire.mockReturnValueOnce(false);
+  await createDesktopRoutineHandover(() => null, () => idle, () => true).signedIn();
+  expect(mocks.unsent).not.toHaveBeenCalled();
+  expect(mocks.postpone).not.toHaveBeenCalled();
+  expect(mocks.notice).not.toHaveBeenCalled();
   expect(mocks.app.quit).not.toHaveBeenCalled();
 });

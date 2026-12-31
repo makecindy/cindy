@@ -384,6 +384,14 @@ export function writePersistedRemoteComposerDraft(
   return false;
 }
 
+export function isRemoteComposerDraftTextPersisted(ownerScopedKey: string, deviceId: string, text: JSONContent | null): boolean {
+  try {
+    const raw = storage()?.getItem(remoteStorageKeyFor(ownerScopedKey));
+    const snapshot = raw ? parseStoredRemoteSnapshot(raw) : null;
+    return snapshot?.deviceId === deviceId && JSON.stringify(snapshot.text ?? null) === JSON.stringify(text ?? null);
+  } catch { return false; }
+}
+
 export function removePersistedRemoteComposerDraft(ownerScopedKey: string): void {
   const store = storage();
   if (!store) return;

@@ -6,10 +6,14 @@ const mocks = vi.hoisted(() => ({
   installed: vi.fn(),
   trusted: vi.fn(),
   postponed: vi.fn(() => false),
+  postponedReason: vi.fn((): 'check' | 'unsent' | undefined => undefined),
 }));
 vi.mock('electron', () => ({ app: mocks.app, ipcMain: { handle: (name: string, run: () => unknown) => { mocks.handlers.set(name, run); } } }));
 vi.mock('../hostHandoverSwitchCore.js', () => ({ installedHandoverSwitch: mocks.installed }));
-vi.mock('../profileHandoverLauncher.js', () => ({ managedSwitchPostponed: mocks.postponed }));
+vi.mock('../profileHandoverLauncher.js', () => ({
+  managedSwitchPostponed: mocks.postponed,
+  managedSwitchPostponedReason: mocks.postponedReason,
+}));
 vi.mock('../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: mocks.trusted }));
 vi.mock('../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
 
@@ -28,6 +32,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.trusted.mockImplementation(() => {});
   mocks.postponed.mockReturnValue(false);
+  mocks.postponedReason.mockReturnValue(undefined);
 });
 
 it('is offered only by a packaged app that carries a Host, runs on its own and may still switch', () => {
@@ -68,8 +73,11 @@ it('tells that the switch waits for the next start only while it is on', () => {
   mocks.installed.mockReturnValue(current());
   registerHandoverSwitchIpc(true);
   mocks.postponed.mockReturnValue(true);
+  mocks.postponedReason.mockReturnValue('check');
   open = true;
-  expect(call('get')).toEqual({ enabled: true, failed: false, postponed: true });
+  expect(call('get')).toEqual({ enabled: true, failed: false, postponed: true, postponedReason: 'check' });
+  mocks.postponedReason.mockReturnValue('unsent');
+  expect(call('get')).toEqual({ enabled: true, failed: false, postponed: true, postponedReason: 'unsent' });
   expect(call('set', false)).toEqual({ enabled: false, failed: false, postponed: false });
 });
 

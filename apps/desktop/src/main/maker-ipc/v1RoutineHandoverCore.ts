@@ -4,6 +4,8 @@ import path from 'node:path';
 import type { Routine, RoutineState } from '@cindy/maker-scheduler';
 
 import { todoCheckRoutineId } from '../bot-autonomy/todoCheckRoutine.js';
+import { UNSENT_WORK_KINDS } from '../../shared/unsentWork.js';
+import type { HostSwitchPostponeReason } from '../../shared/windowSlashCommands.js';
 import { createLogger } from '../logger.js';
 import { describeProfileCheck, type ProfileCheck } from '../managedProfileCheckCore.js';
 import { TEAMMATE_V2_RECEIPT_FILE } from './botProjectMemory.js';
@@ -57,15 +59,18 @@ export async function buddiesWithUnconvertedRoutines<T extends { id: string }>(o
   return buddies.filter((_, index) => !converted[index]);
 }
 
+export type RoutineHandoverPostponeReason = HostSwitchPostponeReason;
+
 export function createRoutineHandoverGate(ports: {
   handingOver(): boolean;
   working(): Promise<readonly string[]>;
+  unsent(): Promise<readonly string[]>;
   ownerRoot(): string;
   waiting(): Promise<Array<{ name: string }>>;
   check(): Promise<ProfileCheck | undefined>;
   retire(): void;
-  postpone(): void;
-  hint(): boolean;
+  postpone(reason: RoutineHandoverPostponeReason): void;
+  hint(reason: RoutineHandoverPostponeReason): boolean;
   show(names: string[]): boolean;
   notify(names: string[]): boolean;
   onShowable(watcher: () => void): () => void;
@@ -80,28 +85,39 @@ export function createRoutineHandoverGate(ports: {
     const stop = ports.onShowable(() => { if (ports.ownerRoot() !== root || ports.show(names)) stop(); });
   };
   let postponed = false;
-  const postpone = () => {
+  const postpone = (reason: RoutineHandoverPostponeReason) => {
     if (postponed) return;
     postponed = true;
-    ports.postpone();
-    if (ports.hint()) return;
-    const stop = ports.onShowable(() => { if (ports.hint()) stop(); });
+    ports.postpone(reason);
+    if (ports.hint(reason)) return;
+    const stop = ports.onShowable(() => { if (ports.hint(reason)) stop(); });
   };
   const handOver = async (root: string) => {
     if (postponed) return;
     const before = await ports.working();
     const result = await ports.check();
-    const working = result?.ok ? [...before, ...await ports.working()] : [];
     if (postponed) return;
     if (result?.ok === false) {
       log.warn(`handover postponed to the next start: the profile check did not pass ${describeProfileCheck(result)}`);
-      postpone();
-    } else if (ports.ownerRoot() === root && (!result || ports.handingOver())) {
-      if (!working.length) ports.retire();
-      else {
-        log.info('handover postponed to the next start: work was in progress', { reasons: [...new Set(working)] });
-        postpone();
-      }
+      postpone('check');
+      return;
+    }
+    const workingBefore = result?.ok ? [...before, ...await ports.working()] : [];
+    if (postponed || ports.ownerRoot() !== root || (result && !ports.handingOver())) return;
+    if (workingBefore.length) {
+      log.info('handover postponed to the next start: work was in progress', { reasons: [...new Set(workingBefore)] });
+      postpone('check');
+      return;
+    }
+    const unsent = await ports.unsent();
+    const workingAfter = result?.ok ? await ports.working() : [];
+    if (postponed || ports.ownerRoot() !== root || (result && !ports.handingOver())) return;
+    const reasons = [...new Set([...workingAfter, ...unsent])];
+    if (!reasons.length) ports.retire();
+    else {
+      log.info('handover postponed to the next start: work was in progress or not sent', { reasons });
+      const hasUnsent = unsent.some(reason => (UNSENT_WORK_KINDS as readonly string[]).includes(reason));
+      postpone(workingAfter.length === 0 && hasUnsent ? 'unsent' : 'check');
     }
   };
   return {
