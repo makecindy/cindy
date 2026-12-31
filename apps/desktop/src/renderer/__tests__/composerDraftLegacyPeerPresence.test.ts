@@ -849,6 +849,173 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
     expect(mutateCalls().length).toBeGreaterThan(0);
   });
 
+  type DraftCallResult = 'accepted' | 'unsupported' | 'link-refused';
+  type DraftCall = { link: number; result: DraftCallResult };
+  type SyncState = 'open' | 'unsupported' | 'link-blocked';
+
+  const remoteRefusal = (reason: string) =>
+    new Error(`Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] ${reason}`);
+
+  async function startWithHeldDraftCalls() {
+    const held = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+    const holding = new Set<string>();
+    remoteInvoke.mockImplementation((_deviceId: string, channel: string, args: unknown[]) => {
+      const mutation = args[0] as Extract<ComposerDraftMutation, { sessionKey: string }>;
+      if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL || !holding.delete(mutation.sessionKey)) {
+        return Promise.reject(new Error('[INVOKE_TIMEOUT] peer did not answer in time'));
+      }
+      return new Promise((resolve, reject) => { held.set(mutation.sessionKey, { resolve, reject }); });
+    });
+    const ownerId = await startWithDirtyDrafts();
+    await emitPresence({ appVersion: UPGRADED_VERSION });
+    return {
+      ownerId,
+      async send(index: number): Promise<void> {
+        holding.add(sessionKey(index));
+        saveDraft(sessionKey(index), { text: plainTextToComposerDocument(`edited #${index}`), attachments: [] });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(held.has(sessionKey(index))).toBe(true);
+      },
+      async settleCall(index: number, result: DraftCallResult): Promise<void> {
+        const call = held.get(sessionKey(index))!;
+        if (result === 'accepted') {
+          call.resolve({
+            applied: true,
+            revision: 1,
+            draft: { sessionKey: sessionKey(index), text: `edited #${index}`, attachments: [], revision: 1, updatedAt: Date.now() },
+          });
+        } else {
+          call.reject(remoteRefusal(result === 'unsupported'
+            ? `channel '${COMPOSER_DRAFT_MUTATE_CHANNEL}' not allowed remotely`
+            : 'Encrypted transport required'));
+        }
+        await settle();
+      },
+      async reconnect(): Promise<void> {
+        reopenListener?.({ deviceId: LEGACY_PEER });
+        await settle();
+      },
+    };
+  }
+
+  async function observeSyncState(reconnect: () => Promise<void>): Promise<SyncState> {
+    remoteInvoke.mockClear();
+    saveDraft(sessionKey(9), { text: plainTextToComposerDocument('probe'), attachments: [] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    if (remoteInvoke.mock.calls.length > 0) return 'open';
+    await reconnect();
+    return remoteInvoke.mock.calls.length > 0 ? 'link-blocked' : 'unsupported';
+  }
+
+  const matrixRow = (first: string, second: string, expected: SyncState): [DraftCall, DraftCall, SyncState] => {
+    const parse = (call: string): DraftCall => {
+      const [link, result] = call.split(' ');
+      return { link: link === 'old' ? 0 : 1, result: result as DraftCallResult };
+    };
+    return [parse(first), parse(second), expected];
+  };
+
+  it.each([
+    matrixRow('old accepted', 'old accepted', 'open'),
+    matrixRow('old accepted', 'old unsupported', 'open'),
+    matrixRow('old accepted', 'old link-refused', 'open'),
+    matrixRow('old unsupported', 'old accepted', 'open'),
+    matrixRow('old unsupported', 'old unsupported', 'unsupported'),
+    matrixRow('old unsupported', 'old link-refused', 'unsupported'),
+    matrixRow('old link-refused', 'old accepted', 'open'),
+    matrixRow('old link-refused', 'old unsupported', 'unsupported'),
+    matrixRow('old link-refused', 'old link-refused', 'open'),
+    matrixRow('old accepted', 'new accepted', 'open'),
+    matrixRow('old accepted', 'new unsupported', 'unsupported'),
+    matrixRow('old accepted', 'new link-refused', 'link-blocked'),
+    matrixRow('old unsupported', 'new accepted', 'open'),
+    matrixRow('old unsupported', 'new unsupported', 'unsupported'),
+    matrixRow('old unsupported', 'new link-refused', 'link-blocked'),
+    matrixRow('old link-refused', 'new accepted', 'open'),
+    matrixRow('old link-refused', 'new unsupported', 'unsupported'),
+    matrixRow('old link-refused', 'new link-refused', 'link-blocked'),
+    matrixRow('new accepted', 'old accepted', 'open'),
+    matrixRow('new accepted', 'old unsupported', 'open'),
+    matrixRow('new accepted', 'old link-refused', 'open'),
+    matrixRow('new unsupported', 'old accepted', 'unsupported'),
+    matrixRow('new unsupported', 'old unsupported', 'unsupported'),
+    matrixRow('new unsupported', 'old link-refused', 'unsupported'),
+    matrixRow('new link-refused', 'old accepted', 'link-blocked'),
+    matrixRow('new link-refused', 'old unsupported', 'link-blocked'),
+    matrixRow('new link-refused', 'old link-refused', 'link-blocked'),
+    matrixRow('new accepted', 'new accepted', 'open'),
+    matrixRow('new accepted', 'new unsupported', 'open'),
+    matrixRow('new accepted', 'new link-refused', 'open'),
+    matrixRow('new unsupported', 'new accepted', 'open'),
+    matrixRow('new unsupported', 'new unsupported', 'unsupported'),
+    matrixRow('new unsupported', 'new link-refused', 'unsupported'),
+    matrixRow('new link-refused', 'new accepted', 'open'),
+    matrixRow('new link-refused', 'new unsupported', 'unsupported'),
+    matrixRow('new link-refused', 'new link-refused', 'link-blocked'),
+  ])('settles overlapping draft calls across a reconnect: %j then %j leaves sync %s', async (first, second, expected) => {
+    const peer = await startWithHeldDraftCalls();
+    const calls = [first, second];
+    for (const link of [0, 1]) {
+      if (link === 1) await peer.reconnect();
+      for (const [index, call] of calls.entries()) if (call.link === link) await peer.send(index);
+    }
+    for (const [index, call] of calls.entries()) await peer.settleCall(index, call.result);
+
+    expect(await observeSyncState(peer.reconnect)).toBe(expected);
+    for (const index of [0, 1]) {
+      expect(composerDocumentToPlainText(getDraft(sessionKey(index))?.text ?? null)).toBe(`edited #${index}`);
+    }
+  });
+
+  it.each([
+    ['accepted', 'unsupported', 'unsupported'],
+    ['unsupported', 'accepted', 'open'],
+  ] as const)(
+    'trusts the more recent of two dead links in either order: %s on the older, %s on the newer leaves sync %s',
+    async (olderResult, newerResult, expected) => {
+      for (const order of [[0, 1], [1, 0]]) {
+        const peer = await startWithHeldDraftCalls();
+        const results = [olderResult, newerResult];
+        await peer.send(0);
+        await peer.reconnect();
+        await peer.send(1);
+        await peer.reconnect();
+        for (const index of order) await peer.settleCall(index, results[index]);
+        expect(await observeSyncState(peer.reconnect)).toBe(expected);
+        cleanup();
+      }
+    },
+  );
+
+  it('still records a refusal of a call sent after an accepted one on the same link', async () => {
+    const peer = await startWithHeldDraftCalls();
+    await peer.send(0);
+    await peer.settleCall(0, 'accepted');
+    await peer.send(1);
+    await peer.settleCall(1, 'unsupported');
+    expect(await observeSyncState(peer.reconnect)).toBe('unsupported');
+  });
+
+  it.each(['unsupported', 'link-refused'] as const)(
+    'keeps a clear made on the new link when an older link settles late as %s',
+    async (result) => {
+      const peer = await startWithHeldDraftCalls();
+      await peer.send(0);
+      await peer.reconnect();
+      clearDraft(sessionKey(3));
+      await settle();
+      await peer.settleCall(0, result);
+
+      remoteInvoke.mockClear();
+      await emitPresence({ appVersion: '0.1.171' });
+      const ops = mutateCalls()
+        .map(([, , args]) => (args as Array<Extract<ComposerDraftMutation, { sessionKey: string }>>)[0])
+        .filter((mutation) => mutation.sessionKey === sessionKey(3))
+        .map(({ op }) => op);
+      expect(ops).toEqual(['clear']);
+    },
+  );
+
   it('resumes syncing every dirty draft once the peer reports an upgraded version', async () => {
     await startWithDirtyDrafts();
     await emitPresence();
