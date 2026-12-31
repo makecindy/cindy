@@ -277,7 +277,18 @@ describe('read_sheet process protocol', () => {
   });
 
   it('child entry answers parsed requests and reports load failures', async () => {
-    expect(await respondToReadSheetProcessRequest({ id: 1 })).toBeNull();
+    expect(await respondToReadSheetProcessRequest({ id: 1 })).toEqual({
+      id: 1,
+      ok: false,
+      error: { code: 'INTERNAL', message: '读取工作簿请求不合法' },
+    });
+    expect(await respondToReadSheetProcessRequest({ id: 7, archive: new Uint8Array() })).toEqual({
+      id: 7,
+      ok: false,
+      error: { code: 'INTERNAL', message: '读取工作簿请求不合法' },
+    });
+    expect(await respondToReadSheetProcessRequest({ id: -1 })).toBeNull();
+    expect(await respondToReadSheetProcessRequest(null)).toBeNull();
 
     const failed = await respondToReadSheetProcessRequest({
       ...validRequest(),
@@ -293,6 +304,15 @@ describe('read_sheet process protocol', () => {
 });
 
 describe('read_sheet process executor', () => {
+  it('rejects an invalid request with its request id instead of waiting for the timeout', async () => {
+    const child = new FakeChild();
+    const error = await expectRejection(
+      createReadXlsxSheetExecutor(() => asChild(child))(input(new Uint8Array())),
+    );
+    expect(error).toMatchObject({ message: '读取工作簿请求不合法', code: 'INTERNAL' });
+    expect(child.killCalls).toBe(1);
+  });
+
   it('sends the archive window with resolved runtime package paths and kills the one-shot child', async () => {
     const buffer = await buildSampleWorkbook();
     const children: FakeChild[] = [];

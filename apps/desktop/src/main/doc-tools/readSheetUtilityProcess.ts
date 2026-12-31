@@ -5,8 +5,15 @@ import { parseXlsxArchive } from '@cindy/mcps/cindy-docs/read-xlsx-archive';
 
 import {
   parseReadSheetProcessRequest,
+  readSheetProcessRequestId,
+  type ReadSheetProcessFailure,
   type ReadSheetProcessResponse,
 } from './readSheetProcessProtocol.js';
+
+const invalidRequestError: ReadSheetProcessFailure = {
+  code: 'INTERNAL',
+  message: '读取工作簿请求不合法',
+};
 
 interface ParentPortLike {
   postMessage(message: unknown): void;
@@ -22,7 +29,10 @@ export async function respondToReadSheetProcessRequest(
   value: unknown,
 ): Promise<ReadSheetProcessResponse | null> {
   const request = parseReadSheetProcessRequest(value);
-  if (!request) return null;
+  if (!request) {
+    const id = readSheetProcessRequestId(value);
+    return id === null ? null : { id, ok: false, error: invalidRequestError };
+  }
   try {
     const requireFromHere = runtimeRequire();
     const result = await parseXlsxArchive(request, {
@@ -63,7 +73,7 @@ if (ipcPort) {
     handled = true;
     void respondToReadSheetProcessRequest(event.data).then((response) => {
       ipcPort.postMessage(
-        response ?? { id: -1, ok: false, error: { code: 'INTERNAL', message: '读取工作簿请求不合法' } },
+        response ?? { id: -1, ok: false, error: invalidRequestError },
       );
     });
   });

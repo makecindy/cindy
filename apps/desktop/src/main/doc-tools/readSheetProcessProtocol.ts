@@ -39,10 +39,15 @@ function isSheetCell(value: unknown): value is SheetCell {
   return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 }
 
-export function parseReadSheetProcessRequest(value: unknown): ReadSheetProcessRequest | null {
+export function readSheetProcessRequestId(value: unknown): number | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const { id } = value as { id?: unknown };
+  return isNonNegativeInteger(id) ? id : null;
+}
+
+export function parseReadSheetProcessRequest(value: unknown): ReadSheetProcessRequest | null {
+  if (readSheetProcessRequestId(value) === null) return null;
   const request = value as Partial<ReadSheetProcessRequest>;
-  if (!isNonNegativeInteger(request.id)) return null;
   if (!(request.archive instanceof Uint8Array) || request.archive.byteLength === 0) return null;
   if (typeof request.jszipPath !== 'string' || request.jszipPath.length === 0) return null;
   if (typeof request.exceljsPath !== 'string' || request.exceljsPath.length === 0) return null;

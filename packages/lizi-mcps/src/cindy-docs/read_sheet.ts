@@ -198,6 +198,13 @@ async function readXlsx(
     } finally {
       if (fileReadTimer) clearTimeout(fileReadTimer);
     }
+    if (archive.byteLength === 0) {
+      throw new DocsPathError(
+        'SHEET_READ_FAILED',
+        '工作簿是空文件(0 字节)',
+        '这个表格文件是空的(0 字节),里面没有可读的工作表。请让用户重新提供文件,或用 Excel / WPS 重新保存后再读。',
+      );
+    }
 
     const elapsedAfterRead = Date.now() - startTime;
     const remainingAfterReadMs = XLSX_READ_TIMEOUT_MS - elapsedAfterRead;

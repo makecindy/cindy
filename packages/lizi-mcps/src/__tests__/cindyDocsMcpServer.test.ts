@@ -1009,9 +1009,16 @@ describe('read_sheet', () => {
 
   it('注入执行器超过剩余超时时间仍未返回时返回 READ_TIMEOUT,之后可恢复', async () => {
     let calls = 0;
+    let enterFirstRead!: () => void;
+    const firstReadEntered = new Promise<void>((resolve) => {
+      enterFirstRead = resolve;
+    });
     const readXlsxSheet: ReadXlsxSheetFn = () => {
       calls += 1;
-      if (calls === 1) return new Promise<never>(() => {});
+      if (calls === 1) {
+        enterFirstRead();
+        return new Promise<never>(() => {});
+      }
       return Promise.resolve({
         rows: [['id'], [123]],
         totalRows: 2,
@@ -1030,9 +1037,7 @@ describe('read_sheet', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const pending = callTool(client, 'read_sheet', { path: 'timeout.xlsx' });
-      for (let i = 0; i < 50 && calls === 0; i += 1) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
+      await firstReadEntered;
       expect(calls).toBe(1);
       await vi.advanceTimersByTimeAsync(15_000);
       const timedOut = await pending;
@@ -1047,6 +1052,25 @@ describe('read_sheet', () => {
     const recovered = await callTool(client, 'read_sheet', { path: 'timeout.xlsx' });
     expect(recovered).toMatchObject({ ok: true, rows: [['id'], [123]] });
     expect(calls).toBe(2);
+  });
+
+  it('0 字节的 xlsx 在进入隔离解析前直接返回解析失败', async () => {
+    let calls = 0;
+    const readXlsxSheet: ReadXlsxSheetFn = async () => {
+      calls += 1;
+      return { rows: [], totalRows: 0, totalColumns: 0, startColumn: 1, endColumn: 0 };
+    };
+    const client = await connect({ readXlsxSheet });
+    for (const name of ['empty.xlsx', 'empty.xlsm']) {
+      await fs.writeFile(path.join(workdir, name), Buffer.alloc(0));
+      const result = await callTool(client, 'read_sheet', { path: name });
+      expect(result, JSON.stringify(result)).toMatchObject({
+        ok: false,
+        errorCode: 'SHEET_READ_FAILED',
+        data: { message: expect.stringContaining('0 字节'), hint: expect.stringContaining('空') },
+      });
+    }
+    expect(calls).toBe(0);
   });
 
   it('读回自己刚生成的 xlsx,支持按名与按序号选表', async () => {
