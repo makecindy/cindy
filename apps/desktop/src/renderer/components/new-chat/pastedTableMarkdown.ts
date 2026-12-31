@@ -19,6 +19,7 @@ const IGNORED_TAGS = new Set([
 
 const EXTERNAL_NON_EMPTY_TAGS = new Set([
   'IMG',
+  'PICTURE',
   'SVG',
   'VIDEO',
   'AUDIO',
@@ -30,30 +31,67 @@ const EXTERNAL_NON_EMPTY_TAGS = new Set([
   'TEXTAREA',
   'SELECT',
   'BUTTON',
+  'PROGRESS',
+  'METER',
   'HR',
 ]);
 
 const BLOCK_CELL_TAGS = new Set([
-  'P',
-  'DIV',
-  'LI',
+  'ADDRESS',
+  'ARTICLE',
+  'ASIDE',
   'BLOCKQUOTE',
+  'CENTER',
+  'DD',
+  'DETAILS',
+  'DIALOG',
+  'DIR',
+  'DIV',
+  'DL',
+  'DT',
+  'FIELDSET',
+  'FIGCAPTION',
+  'FIGURE',
+  'FOOTER',
+  'FORM',
   'H1',
   'H2',
   'H3',
   'H4',
   'H5',
   'H6',
-  'DT',
-  'DD',
-  'SECTION',
-  'ARTICLE',
   'HEADER',
-  'FOOTER',
+  'HGROUP',
+  'LEGEND',
+  'LI',
+  'MAIN',
+  'MENU',
+  'NAV',
+  'OL',
+  'P',
+  'SEARCH',
+  'SECTION',
+  'SUMMARY',
+  'UL',
+]);
+
+const BLOCK_DISPLAY_VALUES = new Set([
+  'block',
+  'flow-root',
+  'flex',
+  'grid',
+  'list-item',
+  'table',
+  'table-row',
+  'table-cell',
+  'table-row-group',
+  'table-header-group',
+  'table-footer-group',
+  'table-caption',
 ]);
 
 const DISALLOWED_TABLE_DESCENDANT_SELECTOR =
-  'img, iframe, video, audio, form, object, embed, input, textarea, select, button, canvas, pre';
+  'img, picture, iframe, video, audio, form, object, embed, input, textarea, select, button, canvas, pre, progress, meter';
 const MAX_COLSPAN = 200;
 const MAX_GRID_CELLS = 50_000;
 
@@ -106,7 +144,7 @@ function collectCellParts(node: Node, parts: string[]): void {
     return;
   }
 
-  if (tag === 'BR') {
+  if (tag === 'BR' || tag === 'HR') {
     parts.push('\n');
     return;
   }
@@ -130,7 +168,7 @@ function collectCellParts(node: Node, parts: string[]): void {
     return;
   }
 
-  if (BLOCK_CELL_TAGS.has(tag)) {
+  if (BLOCK_CELL_TAGS.has(tag) || hasBlockDisplayStyle(element)) {
     parts.push('\n');
     for (const child of Array.from(element.childNodes)) {
       collectCellParts(child, parts);
@@ -150,6 +188,24 @@ function extractTableCellText(cell: Element): string {
     collectCellParts(child, parts);
   }
   return escapeMarkdownTableCell(normalizeCellWhitespace(parts.join('')));
+}
+
+function hasBlockDisplayStyle(element: Element): boolean {
+  const styleAttr = element.getAttribute('style');
+  if (!styleAttr) return false;
+  const cleaned = styleAttr.replace(/\/\*[\s\S]*?\*\//g, '');
+  let displayValue = '';
+  for (const part of cleaned.split(';')) {
+    const colonIndex = part.indexOf(':');
+    if (colonIndex === -1) continue;
+    if (part.slice(0, colonIndex).trim().toLowerCase() !== 'display') continue;
+    displayValue = part
+      .slice(colonIndex + 1)
+      .replace(/!important\s*$/i, '')
+      .trim()
+      .toLowerCase();
+  }
+  return BLOCK_DISPLAY_VALUES.has(displayValue);
 }
 
 function isHidingStyleDeclaration(declarationBlock: string): boolean {
@@ -219,6 +275,8 @@ function collectHiddenSelectorsFromStyles(doc: Document): string[] {
 
 function isHiddenElement(element: Element, hiddenSelectors: readonly string[]): boolean {
   if (element.hasAttribute('hidden')) return true;
+  const tag = element.tagName.toUpperCase();
+  if ((tag === 'DIALOG' || tag === 'DETAILS') && !element.hasAttribute('open')) return true;
   const styleAttr = element.getAttribute('style');
   if (styleAttr && isHidingStyleDeclaration(styleAttr)) return true;
   for (const selector of hiddenSelectors) {

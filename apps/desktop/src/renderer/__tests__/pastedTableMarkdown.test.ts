@@ -135,6 +135,56 @@ describe('pastedTableToMarkdown', () => {
     expect(md).not.toContain('<br');
   });
 
+  it('treats hr and consecutive aside elements as separators inside cells', () => {
+    const html = [
+      '<table>',
+      '<tr><th>Metric</th><th>Notes</th></tr>',
+      '<tr><td>10<hr>20</td><td><aside>Alpha</aside><aside>Beta</aside></td></tr>',
+      '</table>',
+    ].join('');
+
+    expect(pastedTableToMarkdown(html)).toBe(
+      ['| Metric | Notes |', '| --- | --- |', '| 10 20 | Alpha Beta |'].join('\n'),
+    );
+  });
+
+  it.each([
+    ['aside', '<aside>First</aside><aside>Second</aside>'],
+    ['main', '<main>First</main><main>Second</main>'],
+    ['nav', '<nav>First</nav><nav>Second</nav>'],
+    ['address', '<address>First</address><address>Second</address>'],
+    ['figure and figcaption', '<figure>First<figcaption>Second</figcaption></figure>'],
+    ['dl', 'First<dl><dt>Second</dt></dl>'],
+    ['ul', 'First<ul><li>Second</li></ul>'],
+    ['ol', 'First<ol><li>Second</li></ol>'],
+    ['menu', 'First<menu><li>Second</li></menu>'],
+    ['open details and summary', '<details open><summary>First</summary>Second</details>'],
+    ['fieldset and legend', '<fieldset><legend>First</legend>Second</fieldset>'],
+    ['hgroup', '<hgroup>First</hgroup><hgroup>Second</hgroup>'],
+    ['search', '<search>First</search><search>Second</search>'],
+    ['open dialog', '<dialog open>First</dialog><dialog open>Second</dialog>'],
+    ['center', '<center>First</center><center>Second</center>'],
+    ['block-styled span', '<span style="display: block">First</span><span style="display:block">Second</span>'],
+  ])('separates block-level cell content for %s without concatenating values', (_label, cellHtml) => {
+    const html = `<table><tr><th>Col 1</th><th>Col 2</th></tr><tr><td>${cellHtml}</td><td>Ok</td></tr></table>`;
+    expect(pastedTableToMarkdown(html)).toBe(
+      ['| Col 1 | Col 2 |', '| --- | --- |', '| First Second | Ok |'].join('\n'),
+    );
+  });
+
+  it('does not insert extra spaces between adjacent inline elements', () => {
+    const html = [
+      '<table>',
+      '<tr><th>Code</th><th>Label</th></tr>',
+      '<tr><td><span>Q</span><b>1</b><code>x</code></td><td><i>foo</i><em>bar</em><strong>baz</strong></td></tr>',
+      '</table>',
+    ].join('');
+
+    expect(pastedTableToMarkdown(html)).toBe(
+      ['| Code | Label |', '| --- | --- |', '| Q1x | foobarbaz |'].join('\n'),
+    );
+  });
+
   it('places merged cell text in the top-left slot and leaves spanned slots empty without shifting', () => {
     const html = [
       '<table>',
@@ -300,6 +350,10 @@ describe('pastedTableToMarkdown', () => {
     ['table containing standalone svg', '<table><tr><th>Icon</th><th>Label</th></tr><tr><td><svg><rect width="8" height="8"></rect></svg></td><td>Done</td></tr></table>', ''],
     ['table containing canvas', '<table><tr><th>Chart</th><th>Label</th></tr><tr><td><canvas></canvas></td><td>Trend</td></tr></table>', ''],
     ['table containing preformatted code', '<table><tr><th>Lang</th><th>Snippet</th></tr><tr><td>Py</td><td><pre>print("a  b")</pre></td></tr></table>', ''],
+    ['table containing progress element', '<table><tr><th>Task</th><th>Status</th></tr><tr><td>Sync</td><td><progress value="70" max="100"></progress></td></tr></table>', ''],
+    ['table containing meter element', '<table><tr><th>Disk</th><th>Usage</th></tr><tr><td>Root</td><td><meter value="0.6"></meter></td></tr></table>', ''],
+    ['table containing closed details', '<table><tr><th>Item</th><th>More</th></tr><tr><td>Row</td><td><details><summary>Show</summary><p>Detail</p></details></td></tr></table>', ''],
+    ['table containing closed dialog', '<table><tr><th>Item</th><th>Note</th></tr><tr><td>Row</td><td><dialog>Hidden</dialog>Visible</td></tr></table>', ''],
     ['table cell with hidden attribute child', '<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span hidden>extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
     ['table cell with display none child', '<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span style="display: none">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
     ['table cell with visibility hidden child', '<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apple</td><td><span style="visibility: hidden !important">extra</span>3</td></tr></table>', 'Item\tQty\nApple\t3'],
