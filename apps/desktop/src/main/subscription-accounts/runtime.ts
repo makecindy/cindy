@@ -4828,6 +4828,9 @@ export async function runSubscriptionAccountCommand(
   const owned = ref.providerId;
   if (command.action === 'read') {
     const forceRefresh = command.forceRefresh === true;
+    if (command.configuredOnly && owned === 'openai' && !readPool(provider)) {
+      return { providerId: owned, kind: provider, configured: false, strategy: DEFAULT_ROUTE_STRATEGY, accounts: [] };
+    }
     const swr = options?.staleWhileRevalidate === true && !forceRefresh;
     return readSubscriptionPool(
       owned,
