@@ -146,6 +146,7 @@ import { captureHostedSessionModelAccess, getHostedSessionSignal, getSessionProv
 import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
 import { isProviderModelRouteDisabled } from './model-route-availability.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
+import { extractUsageLimitRecoveryHint } from '../../shared/usageLimitRecovery.js';
 import { captureGuestProviderRoute, captureGuestRequestUsage, guestProviderModelDenial, checkGuestProviderModel, checkGuestProviderOffersModel, guestProviderModelAllowed, guestProviderOffersModel, guestProviderRouteForSession, hostedProviderOffersModel, poolAuthorizationProvider } from './guest-provider-route-store.js';
 import {
   getSessionSubscriptionAccount,
@@ -509,7 +510,10 @@ function isExplicitGatewayBudgetError(error: Record<string, unknown> | null | un
     || error?.type === 'insufficient_balance_error' || error?.code === 'insufficient_balance_error';
 }
 
-function rewriteCodexBudgetResponse(ctx: ResponseObserverCtx): ((body: Buffer) => Buffer | null) | null {
+function rewriteCodexErrorResponse(
+  ctx: ResponseObserverCtx,
+  localCustomResponse: boolean,
+): ((body: Buffer) => Buffer | null) | null {
   if (ctx.status !== 429 || ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.endsWith('/responses')
     || !headerValue(ctx.responseHeaders, 'content-type').toLowerCase().includes('application/json')) return null;
   const encoding = parseContentEncoding(headerValue(ctx.responseHeaders, 'content-encoding'));
@@ -520,11 +524,30 @@ function rewriteCodexBudgetResponse(ctx: ResponseObserverCtx): ((body: Buffer) =
     if (!isPlainObject(response)) return null;
     const nested = isPlainObject(response.error) ? response.error : null;
     const error = nested ?? response;
-    if (!isExplicitGatewayBudgetError(error)) return null;
-    const attempt = responsesAttemptByHeaders.get(ctx.requestHeaders);
-    if (attempt) attempt.budgetResponse = { ...attempt.budgetResponse, normalized: true };
-    const rewritten = { ...error, code: 'insufficient_quota' };
-    return Buffer.from(JSON.stringify(nested ? { ...response, error: rewritten } : { error: rewritten }));
+    if (isExplicitGatewayBudgetError(error)) {
+      const attempt = responsesAttemptByHeaders.get(ctx.requestHeaders);
+      if (attempt) attempt.budgetResponse = { ...attempt.budgetResponse, normalized: true };
+      const rewritten = { ...error, code: 'insufficient_quota' };
+      return Buffer.from(JSON.stringify(nested ? { ...response, error: rewritten } : { error: rewritten }));
+    }
+    if (localCustomResponse && error.type === 'usage_limit_reached'
+      && error.resets_at == null) {
+      const now = Date.now();
+      const hint = { ...error, errorStatus: 429 };
+      let resetAtMs = extractUsageLimitRecoveryHint(hint, now, { localTimeZoneTrusted: true })?.resetAtMs;
+      const minuteStart = Math.floor(now / 60_000) * 60_000;
+      const resetBeforeMinute = extractUsageLimitRecoveryHint(hint, minuteStart - 1, { localTimeZoneTrusted: true })?.resetAtMs;
+      if (resetBeforeMinute === minuteStart && resetAtMs !== minuteStart) {
+        const seconds = error.resets_in_seconds;
+        resetAtMs = typeof seconds === 'number' && Number.isSafeInteger(seconds) && seconds > 0
+          && now + seconds * 1000 < minuteStart + 60_000 ? now + seconds * 1000 : null;
+      }
+      if (typeof resetAtMs === 'number' && Number.isFinite(resetAtMs) && resetAtMs > now) {
+        const rewritten = { ...error, resets_at: Math.floor(resetAtMs / 1000) };
+        return Buffer.from(JSON.stringify(nested ? { ...response, error: rewritten } : { error: rewritten }));
+      }
+    }
+    return null;
   };
 }
 
@@ -4785,7 +4808,7 @@ async function createCodexProxyHandle(
         };
       };
       const finishForward = (decision: RoutingDecision | null): RoutingDecision | null => {
-        if (ports.diagnoseLocalResponsesLifecycle && decision?.upstreamOverride && !decision.localHandler && !guestProviderId
+        if (decision?.upstreamOverride && !decision.localHandler && !guestProviderId
           && ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.replace(/\/+$/, '').endsWith('/responses')
           && (customPath.kind === 'not-custom-provider-route' || (customPath.kind === 'route' && customPath.pathKind === 'responses'))
           && context.sessionId && !hasHostedSessionModelAccess(context.sessionId)
@@ -4816,7 +4839,7 @@ async function createCodexProxyHandle(
           return withDispatchStamp({ ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } });
         if (decision?.localHandler) plaintextCollaborationResponses.add(ctx.headers);
         if (decision?.localHandler || ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.endsWith('/responses')) return withDispatchStamp(decision);
-        if (!isXaiUpstream(decision?.upstreamOverride ?? '') && !localCustomResponses.has(ctx.headers)) return withDispatchStamp(decision);
+        if (!isXaiUpstream(decision?.upstreamOverride ?? '') && !(ports.diagnoseLocalResponsesLifecycle && localCustomResponses.has(ctx.headers))) return withDispatchStamp(decision);
         return withDispatchStamp({ ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } });
       };
       const policy = ports.withRuntimeModelRequestPolicy;
@@ -5481,7 +5504,8 @@ async function createCodexProxyHandle(
         },
       };
     },
-    rewriteErrorResponse: guestProviderId ? undefined : rewriteCodexBudgetResponse,
+    rewriteErrorResponse: guestProviderId ? undefined
+      : ctx => rewriteCodexErrorResponse(ctx, localCustomResponses.has(ctx.requestHeaders)),
     transformResponse: (ctx) => {
       const response = {
         contentType: ctx.responseHeaders['content-type'] ?? '',
@@ -5490,7 +5514,7 @@ async function createCodexProxyHandle(
       return chainResponseTransforms(
         createResponsesNullArrayRepairTransform({
           ...response,
-          diagnoseOrphanText: ctx.status === 200 && localCustomResponses.has(ctx.requestHeaders),
+          diagnoseOrphanText: ports.diagnoseLocalResponsesLifecycle && ctx.status === 200 && localCustomResponses.has(ctx.requestHeaders),
         }),
         execAdapter.createResponseTransform(ctx.reqId, response),
       );

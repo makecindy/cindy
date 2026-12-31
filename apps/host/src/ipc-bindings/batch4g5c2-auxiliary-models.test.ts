@@ -44,7 +44,7 @@ import { getActiveCatalog, isXdGatewayPaymentRequiredRoute, setXdGatewayModels }
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.ts';
 import { acquireSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.ts';
-import { readAccountBinding, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { accountDirectory, accountOwnerPrefix, readAccountBinding, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
 import { createSessionModelChoiceStore } from '../../../desktop/src/main/localDb/sessionModelChoice.ts';
 import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { MODEL_GROUP_ALIGNMENT_WINDOW_MS } from '../../../desktop/src/main/model-groups/alignmentCore.ts';
@@ -351,6 +351,50 @@ test(`the one health tracker sees every one-shot outcome and the window gets its
   assert.ok(h.pushes.slice(pushed).some(push => push.channel === 'maker:auxiliary-model-health'
     && push.payload.model === 'fixture/first' && push.payload.removed === true));
 });
+}
+
+for (const smart of [false, true]) {
+  test(`retesting a saved ${smart ? 'smart route' : 'pin'} clears prior failures only on commit`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    const h = await createHarness(t, { realRoutes: smart });
+    const [first] = await h.pins();
+    if (smart) {
+      assert.ok(h.groups);
+      h.groups.handlers.set({ routes: [{
+        id: ROUTE_ID, name: 'Fixture route', strategy: 'order',
+        candidates: ['fixture/first', 'fixture/second'].map(model => ({ agentKind: 'cc' as const, providerId: 'xd', model })),
+      }] });
+    }
+    const models = [smart ? encodeAuxiliaryRouteRef(ROUTE_ID) : first];
+    const save = () => h.invoke<AuxiliaryModelSettingsState>('maker:auxiliary-model-settings:set', { models });
+    const health = () => h.invoke<AuxiliaryModelHealth>('maker:auxiliary-model-health:get');
+    const routes = () => h.invoke<AuxiliaryModelHealthSnapshot[]>('maker:auxiliary-model-route-health:get');
+    assert.deepEqual((await save()).models, models);
+    h.gateway.set(async () => ({ status: 500 }));
+    for (let i = 0; i < (smart ? 5 : 3); i++) {
+      const result = await h.review.oneShot.requestUtilityText(h.asMaker(), 'Name this task', { source: 'title' });
+      assert.equal(result.ok, false);
+    }
+    const failed = await health();
+    assert.equal(failed.status, 'unavailable');
+    assert.equal((await routes())[0]?.status, smart ? 'isolated' : 'warning');
+    h.gateway.set(async () => ({ status: 200 }));
+    assert.deepEqual(await h.invoke('maker:auxiliary-model-settings:test', { models }), { ok: true, tested: models });
+    assert.deepEqual(await health(), failed);
+    const pushStart = h.pushes.length;
+    const before = h.gateway.requests.length;
+    assert.deepEqual((await save()).models, models);
+    assert.equal(h.gateway.requests.length, before + 1);
+    const after = await routes();
+    const tested = h.gateway.requests.at(-1)?.model;
+    assert.equal(after.find(row => row.model === tested)?.status, 'recovered');
+    if (smart) assert.equal(after.find(row => row.model !== tested)?.status, 'isolated');
+    const updates = h.pushes.slice(pushStart);
+    assert.ok(updates.some(push => push.channel === 'maker:auxiliary-model-health'
+      && push.payload.model === tested && push.payload.status === 'recovered'));
+    assert.ok(updates.some(push => push.channel === 'app-settings:changed'
+      && push.payload.section === 'auxiliary-model-health'));
+    assert.deepEqual(await health(), { status: 'ok' });
+  });
 }
 
 test('while held, test and save are refused before any request and reads write nothing', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -1193,12 +1237,24 @@ test('Host confirms only an account applied to the task, including replacement',
   assert.equal(readSessionBoundSubscriptionAccount(sessionId, 'openai'), 'default');
 });
 
+async function signInToChatgpt(profileDir: string, extra: string[] = []) {
+  bindNativeProviderAuth('openai', { instanceIsolated: true });
+  await updatePool('openai', pool => ({
+    ...pool, legacyCodexDefault: true, accounts: [...pool.accounts, ...extra.map(id => ({ ...pool.accounts[0]!, id }))],
+  }));
+  for (const [index, directory] of [path.join(profileDir, 'codex-home'), ...extra.map(id => accountDirectory('openai', id))].entries()) {
+    const claims = { email: `account-${index}@example.invalid`, sub: `account-${index}`, 'https://api.openai.com/auth': { chatgpt_account_id: `workspace-${index}` } };
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(path.join(directory, 'auth.json'), JSON.stringify({ tokens: { access_token: 'synthetic', account_id: `workspace-${index}`,
+      id_token: ['e30', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'synthetic'].join('.') } }), { mode: 0o600 });
+  }
+}
+
 test('Host smart routing always reads subscription quota and uses credits fallback only with opt-in', { timeout: TEST_TIMEOUT_MS }, async t => {
   const providers = subscriptionThenManaged('fixture/first', 'Fixture First');
   const h = await createHarness(t, { realRoutes: true, providers });
   assert.ok(h.groups);
-  bindNativeProviderAuth('openai');
-  await updatePool('openai', pool => pool);
+  await signInToChatgpt(h.profileDir);
   const updatedAt = Date.now();
   const primary = { usedPercent: 100, windowMinutes: 10080, resetsAt: Math.ceil(updatedAt / 1000) + 3600 };
   await writeStoredAccountUsage('openai', 'default', {
@@ -1248,11 +1304,8 @@ test('Host keeps quota and availability for a multi-account source without offer
   const providers = subscriptionThenManaged('fixture/pool', 'Fixture Pool');
   const h = await createHarness(t, { realRoutes: true, providers });
   assert.ok(h.groups);
-  bindNativeProviderAuth('openai');
-  const second = 'cindy-0123456789ab-00000000-0000-4000-8000-000000000001';
-  await updatePool('openai', pool => ({
-    ...pool, accounts: [...pool.accounts, { ...pool.accounts[0]!, id: second }],
-  }));
+  const second = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000001`;
+  await signInToChatgpt(h.profileDir, [second]);
   const updatedAt = Date.now();
   const primary = { usedPercent: 100, windowMinutes: 10080, resetsAt: Math.ceil(updatedAt / 1000) + 3600 };
   for (const id of ['default', second]) {
@@ -1295,8 +1348,7 @@ test('Host smart routing reads the quota of the model it would run, not the gene
   const providers = subscriptionThenManaged('fixture/spark', 'Fixture Spark');
   const h = await createHarness(t, { realRoutes: true, providers });
   assert.ok(h.groups);
-  bindNativeProviderAuth('openai');
-  await updatePool('openai', pool => pool);
+  await signInToChatgpt(h.profileDir);
   const updatedAt = Date.now();
   const resetsAt = Math.ceil(updatedAt / 1000) + 3600;
   await writeStoredAccountUsage('openai', 'default', {

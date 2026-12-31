@@ -22,6 +22,8 @@ import {
 } from '../../shared/modelGroups.js';
 import {
   candidateReservePercent,
+  isBelowReserveInTrace,
+  isLimitedInTrace,
   modelGroupCandidateHasQuota,
   modelGroupHeadroom,
   pickModelGroupCandidate,
@@ -151,15 +153,6 @@ export interface ModelGroupTurnRoutingDeps {
   ): Promise<ModelGroupCandidateFacts[]>;
   pickWithRouteState?(input: ModelGroupStatefulPickInput): Promise<ModelGroupStatefulPick>;
   now(): number;
-}
-
-function isLimitedInTrace(traceEntry: { state: string; why: string; limitedUntilMs?: number | null } | undefined): boolean {
-  if (!traceEntry) return false;
-  return traceEntry.why === 'limited' || ('limitedUntilMs' in traceEntry && traceEntry.limitedUntilMs !== undefined);
-}
-
-function isBelowReserveInTrace(traceEntry: { state: string; why: string } | undefined): boolean {
-  return traceEntry?.state === 'skipped' && traceEntry.why === 'belowReserve';
 }
 
 export async function evaluateModelGroupBeforeSend(

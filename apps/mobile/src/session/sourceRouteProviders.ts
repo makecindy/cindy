@@ -3,6 +3,7 @@ import type { ProviderView } from '@cindy/model-providers/registry';
 import type { AgentKind, CatalogModel } from '@cindy/model-providers/types';
 import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
 import { parseCompanionModelGroups, type CompanionModelGroup } from './companionProfileData';
+import { routeContainsModel, type ModelSource } from './mergedModelMemory';
 import {
   isPluginEngineProviderId,
   isPluginEngineSelectable,
@@ -595,6 +596,16 @@ export function resolveMobileSourceRouteStoredIdentity(
     modelId: hit.candidate.model,
     agentDeviceId: hit.candidate.agentDeviceId ?? null,
   };
+}
+
+export function matchingMobileAttachedSourceRouteId(
+  payload: HostModelGroupsPayload | null | undefined,
+  routeId: string,
+  current: Omit<ModelSource, 'providerId'> & { providerId: string | null | undefined },
+): string | null {
+  if (!current.providerId) return null;
+  const route = payload?.expandedRoutes.find((item) => item.id === routeId);
+  return routeContainsModel(route, { ...current, providerId: current.providerId }) ? routeId : null;
 }
 
 export function implicitMobileSourceRouteSelection(

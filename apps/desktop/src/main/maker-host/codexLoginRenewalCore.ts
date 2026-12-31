@@ -1,0 +1,118 @@
+import fsp from 'node:fs/promises';
+import { commitRenewedCodexLogin } from './codexRenewedLoginCore.js';
+
+const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
+const OPENAI_TOKEN_URL = 'https://auth.openai.com/oauth/token';
+const REFRESH_MARGIN_SEC = 120;
+const REFRESH_FETCH_TIMEOUT_MS = 15_000;
+
+export interface CodexAuthFile {
+  auth_mode?: string;
+  last_refresh?: string;
+  tokens?: { access_token?: string; refresh_token?: string; id_token?: string; account_id?: string };
+  [k: string]: unknown;
+}
+
+export interface CodexLoginRenewalPorts {
+  outboundFetch(input: string, init?: RequestInit): Promise<Response>;
+  log: { info(message: string, fields?: Record<string, unknown>): void; warn(message: string, fields?: Record<string, unknown>): void };
+}
+
+export const CODEX_LOGIN_RENEWAL_NOTES = {
+  queue: 'Renewals of one login file run one after another for the whole process, whoever asks. '
+    + 'Each reads the file again first, so a login that was already renewed or replaced is used instead of spending its refresh token twice.',
+  rejected: 'The upstream can refuse a token before it expires. Then only the exact token that was refused is renewed.',
+};
+
+const refreshChains = new Map<string, Promise<void>>();
+
+export function createCodexLoginRenewal({ outboundFetch, log }: CodexLoginRenewalPorts) {
+async function readAuthFile(authPath: string): Promise<CodexAuthFile | null> {
+  try {
+    return JSON.parse(await fsp.readFile(authPath, 'utf-8')) as CodexAuthFile;
+  } catch {
+    return null;
+  }
+}
+
+function jwtExpSec(token: string | undefined): number | null {
+  const part = token?.split('.')[1];
+  if (!part) return null;
+  try {
+    const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    const claims = JSON.parse(Buffer.from(b64, 'base64').toString('utf-8')) as { exp?: unknown };
+    return typeof claims.exp === 'number' ? claims.exp : null;
+  } catch {
+    return null;
+  }
+}
+
+function isExpired(accessToken: string | undefined): boolean {
+  const exp = jwtExpSec(accessToken);
+  return exp !== null && Date.now() / 1000 >= exp - REFRESH_MARGIN_SEC;
+}
+
+async function renew(authPath: string, current: CodexAuthFile, stale: (accessToken: string | undefined) => boolean): Promise<CodexAuthFile> {
+  let result = current;
+  const run = (refreshChains.get(authPath) ?? Promise.resolve()).then(async () => {
+    const fresh = await readAuthFile(authPath);
+    if (fresh === null) return;
+    if (!stale(fresh.tokens?.access_token)) {
+      result = fresh;
+      return;
+    }
+    const refreshToken = fresh.tokens?.refresh_token;
+    if (!refreshToken) {
+      log.warn('access_token 过期但无 refresh_token,无法刷新(请在设置里重新登录 OpenAI)');
+      result = fresh;
+      return;
+    }
+    log.info('bridge 兜底刷新 codex access_token', { last_refresh: fresh.last_refresh });
+    const res = await outboundFetch(OPENAI_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: CODEX_CLIENT_ID }).toString(),
+      signal: AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      log.warn('codex token 刷新失败', { status: res.status, body: (await res.text().catch(() => '')).slice(0, 300) });
+      result = fresh;
+      return;
+    }
+    const tok = (await res.json()) as { access_token?: string; refresh_token?: string; id_token?: string };
+    if (!tok.access_token) {
+      log.warn('codex token 刷新响应缺 access_token');
+      result = fresh;
+      return;
+    }
+    const next: CodexAuthFile = {
+      ...fresh,
+      last_refresh: new Date().toISOString(),
+      tokens: {
+        ...fresh.tokens,
+        access_token: tok.access_token,
+        refresh_token: tok.refresh_token ?? fresh.tokens?.refresh_token,
+        id_token: tok.id_token ?? fresh.tokens?.id_token,
+      },
+    };
+    result = commitRenewedCodexLogin(authPath, refreshToken, next) ?? {};
+  });
+  const settled = run.catch(() => undefined);
+  refreshChains.set(authPath, settled);
+  void settled.then(() => { if (refreshChains.get(authPath) === settled) refreshChains.delete(authPath); });
+  await run.catch((err) => {
+    log.warn('token 刷新异常', { err: err instanceof Error ? err.message : String(err) });
+  });
+  return result;
+}
+
+async function refreshIfNeeded(authPath: string, current: CodexAuthFile): Promise<CodexAuthFile> {
+  return isExpired(current.tokens?.access_token) ? renew(authPath, current, isExpired) : current;
+}
+
+async function renewRejected(authPath: string, accessToken: string): Promise<void> {
+  await renew(authPath, {}, current => current === accessToken);
+}
+
+return { readAuthFile, refreshIfNeeded, renewRejected, isExpired };
+}

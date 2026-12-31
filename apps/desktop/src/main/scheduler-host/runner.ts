@@ -21,6 +21,7 @@ import {
 import {
   assertScheduledHarnessSupported,
   formatScheduledModelSelectionFailure,
+  PiModelWindowConfirmationError,
   ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
   type ScheduledModelSelection,
@@ -3025,16 +3026,21 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
     }
     if (!agentDeviceId && isHeartbeat && effectiveAgentKind === 'pi' && !reusedLiveSession && resumeSessionId) {
-      if (!this.deps.applyPiModelSelectionUnderLock) {
-        throw new Error('Scheduled Pi model selection is not available');
+      try {
+        if (!this.deps.applyPiModelSelectionUnderLock) {
+          throw new Error('Scheduled Pi model selection is not available');
+        }
+        const applied = await this.deps.applyPiModelSelectionUnderLock(
+          sessionId, model, createProviderId,
+          { model: heartbeatModel ?? model, providerId: heartbeatProviderId },
+          scheduledPiModelSelectionOptions(schedule),
+        );
+        if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
+        resumeSessionId = (await this.deps.maker.getSessionMeta(sessionId))?.sdkSessionId ?? undefined;
+      } catch (err) {
+        await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, sessionId);
+        throw err;
       }
-      const applied = await this.deps.applyPiModelSelectionUnderLock(
-        sessionId, model, createProviderId,
-        { model: heartbeatModel ?? model, providerId: heartbeatProviderId },
-        scheduledPiModelSelectionOptions(schedule),
-      );
-      if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
-      resumeSessionId = (await this.deps.maker.getSessionMeta(sessionId))?.sdkSessionId ?? undefined;
     }
     throwIfFireAborted(ctx.signal, 'session creation');
     if (schedule.source === 'bot') {
@@ -3254,10 +3260,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
           session = resumed;
           reusedLiveSession = false;
         } else if (mustSyncReusedPiRoute) {
-          throw new Error(
-            `schedule Pi route sync failed before dispatch (model "${model}", provider "${reusedPiRouteProviderId ?? 'cindy'}"): ${err instanceof Error ? err.message : String(err)}`,
+          const syncError = new Error(
+            err instanceof PiModelWindowConfirmationError
+              ? `schedule Pi route sync failed before dispatch: ${err.message}`
+              : `schedule Pi route sync failed before dispatch (model "${model}", provider "${reusedPiRouteProviderId ?? 'cindy'}"): ${err instanceof Error ? err.message : String(err)}`,
             { cause: err },
           );
+          await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, syncError, session.id);
+          throw syncError;
         } else {
           if (reusedLiveSession) modelSwitchApplied = false;
           this.deps.logger.warn?.('[runner] heartbeat setModel failed (non-fatal)', err);
@@ -3404,31 +3414,36 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
 
     if (!agentDeviceId && effectiveAgentKind === 'pi' && this.deps.checkModelRoute) {
-      const currentProviderId = getSessionProvider(session.id);
-      const verdict = await this.checkRouteFor(session.id, 'pi', runtimeModel, currentProviderId);
-      if (verdict.kind === 'reject') {
-        throw new Error(`schedule route unavailable: ${describeModelRouteRejection(verdict.reason, runtimeModel, currentProviderId)} (${verdict.reason})`);
-      }
-      if (verdict.kind === 'reroute' && this.runtime.shouldApplyExclusiveProviderRerouteLive(currentProviderId)) {
-        if (!this.deps.applyPiModelSelectionUnderLock) {
-          throw new Error('Scheduled Pi model selection is not available');
+      try {
+        const currentProviderId = getSessionProvider(session.id);
+        const verdict = await this.checkRouteFor(session.id, 'pi', runtimeModel, currentProviderId);
+        if (verdict.kind === 'reject') {
+          throw new Error(`schedule route unavailable: ${describeModelRouteRejection(verdict.reason, runtimeModel, currentProviderId)} (${verdict.reason})`);
         }
-        const applied = await this.deps.applyPiModelSelectionUnderLock(
-          session.id, runtimeModel, verdict.providerId,
-          { model: session.model, providerId: currentProviderId },
-          scheduledPiModelSelectionOptions(schedule),
-        );
-        if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
-        if (this.deps.maker.getSession(session.id) !== session) {
-          const latest = await this.deps.maker.getSessionMeta(session.id);
-          session = await this.createSession({
-            ...createSessionOpts,
-            model: runtimeModel,
-            providerId: verdict.providerId,
-            resumeSessionId: latest?.sdkSessionId ?? undefined,
-          }, ctx.signal, holder.assertOwner);
+        if (verdict.kind === 'reroute' && this.runtime.shouldApplyExclusiveProviderRerouteLive(currentProviderId)) {
+          if (!this.deps.applyPiModelSelectionUnderLock) {
+            throw new Error('Scheduled Pi model selection is not available');
+          }
+          const applied = await this.deps.applyPiModelSelectionUnderLock(
+            session.id, runtimeModel, verdict.providerId,
+            { model: session.model, providerId: currentProviderId },
+            scheduledPiModelSelectionOptions(schedule),
+          );
+          if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
+          if (this.deps.maker.getSession(session.id) !== session) {
+            const latest = await this.deps.maker.getSessionMeta(session.id);
+            session = await this.createSession({
+              ...createSessionOpts,
+              model: runtimeModel,
+              providerId: verdict.providerId,
+              resumeSessionId: latest?.sdkSessionId ?? undefined,
+            }, ctx.signal, holder.assertOwner);
+          }
+          setSessionProvider(session.id, verdict.providerId);
         }
-        setSessionProvider(session.id, verdict.providerId);
+      } catch (err) {
+        await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, session.id);
+        throw err;
       }
     }
 

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { ReactNode } from 'react';
 import { MemoryRouter, RouterProvider, createMemoryRouter, useLocation } from 'react-router-dom';
 import { transferableAbortController } from 'node:util';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL } from '@cindy/device-link';
 import { BOT_SETTINGS_ACTION_ID } from '../../../../shared/botRemoteSettings';
 import en from '../../../i18n/locales/en/common.json';
@@ -212,8 +212,8 @@ const field = (name: string) => screen.getByRole('textbox', { name: key(name) })
 const openMenu = (trigger: HTMLElement) => fireEvent.keyDown(trigger, { key: 'Enter' });
 
 function renderAt(value: BotGroupSummary, page?: string) {
-  const entry = `/bots/groups/room?groupSettings=1${page ? `&groupSettingsPage=${encodeURIComponent(page)}` : ''}`;
-  const tree = (next: BotGroupSummary) => <MemoryRouter initialEntries={[entry]}><LocationProbe /><ChatGroupSettings group={next} /></MemoryRouter>;
+  const entry = `/bots/groups/${value.id}?groupSettings=1${page ? `&groupSettingsPage=${encodeURIComponent(page)}` : ''}`;
+  const tree = (next: BotGroupSummary) => <MemoryRouter initialEntries={[entry]}><LocationProbe /><ChatGroupSettings key={next.id} group={next} /></MemoryRouter>;
   const view = render(tree(value));
   return { ...view, update: (next: BotGroupSummary) => view.rerender(tree(next)) };
 }
@@ -870,6 +870,108 @@ it('saves a GitLab or CNB repository link where the server keeps any git host', 
   fireEvent.blur(input);
   await waitFor(() => expect(mocks.updateBotGroup).toHaveBeenCalledWith({ groupId: 'room', repository: 'gitlab.example.com/platform/cindy' }));
   expect((input as HTMLInputElement).value).toBe('gitlab.example.com/platform/cindy');
+});
+
+describe('group repository draft', () => {
+  const withRepository = (repo: string | null): BotGroupSummary => ({
+    ...group(true),
+    supportsGroupProject: true,
+    project: repo === null ? null : { kind: 'github', repo },
+  });
+
+  it.each([
+    { initial: null, update: undefined, description: 'leaving it untouched' },
+    { initial: 'example/original', update: 'example/draft', description: 'editing and reverting it' },
+  ])('follows the new repository without saving when $description', async ({ initial, update }) => {
+    const view = renderAt(withRepository(initial), 'manage');
+    const repository = field('githubRepo');
+    fireEvent.focus(repository);
+    if (update !== undefined) {
+      fireEvent.change(repository, { target: { value: update } });
+      fireEvent.change(repository, { target: { value: initial } });
+    }
+    view.update({ ...withRepository('example/current'), revision: 2 });
+    await act(async () => { fireEvent.blur(repository); });
+    expect({ value: repository.value, writes: mocks.updateBotGroup.mock.calls }).toEqual({
+      value: 'example/current', writes: [],
+    });
+  });
+
+  it.each([
+    { value: '', expected: null, refreshFirst: false },
+    { value: '', expected: null, refreshFirst: true },
+    { value: 'https://github.com/example/draft.git', expected: 'example/draft', refreshFirst: false },
+    { value: 'https://github.com/example/draft.git', expected: 'example/draft', refreshFirst: true },
+  ])('saves an explicit repository update to $expected (refresh first: $refreshFirst)', async ({ value, expected, refreshFirst }) => {
+    const view = renderAt(withRepository('example/original'), 'manage');
+    const repository = field('githubRepo');
+    const incoming = { ...withRepository('example/current'), revision: 2 };
+    fireEvent.focus(repository);
+    if (refreshFirst) view.update(incoming);
+    fireEvent.change(repository, { target: { value } });
+    if (!refreshFirst) view.update(incoming);
+    expect(repository.value).toBe(value);
+    await act(async () => { fireEvent.blur(repository); });
+    expect(mocks.updateBotGroup.mock.calls).toEqual([[{ groupId: 'room', repository: expected }]]);
+  });
+
+  it('keeps an invalid draft after a refresh and saves the corrected repository', async () => {
+    const view = renderAt(withRepository('example/original'), 'manage');
+    const repository = field('githubRepo');
+    fireEvent.focus(repository);
+    fireEvent.change(repository, { target: { value: 'not a repo' } });
+    view.update({ ...withRepository('example/current'), revision: 2 });
+    await act(async () => { fireEvent.blur(repository); });
+    expect(mocks.updateBotGroup).not.toHaveBeenCalled();
+    expect(repository.value).toBe('not a repo');
+    expect(repository.getAttribute('aria-invalid')).toBe('true');
+
+    fireEvent.focus(repository);
+    fireEvent.change(repository, { target: { value: 'example/corrected' } });
+    await act(async () => { fireEvent.blur(repository); });
+    expect(repository.getAttribute('aria-invalid')).toBeNull();
+    expect(mocks.updateBotGroup.mock.calls).toEqual([[{ groupId: 'room', repository: 'example/corrected' }]]);
+  });
+
+  it('does not save an old repository draft into the next group', async () => {
+    const view = renderAt(withRepository('example/original'), 'manage');
+    const oldRepository = field('githubRepo');
+    fireEvent.focus(oldRepository);
+    fireEvent.change(oldRepository, { target: { value: 'example/draft' } });
+    view.update({ ...withRepository('example/second'), id: 'second' });
+    const newRepository = field('githubRepo');
+    expect(oldRepository.isConnected).toBe(false);
+    fireEvent.focus(newRepository);
+    await act(async () => { fireEvent.blur(newRepository); });
+    expect(newRepository.value).toBe('example/second');
+    expect(mocks.updateBotGroup).not.toHaveBeenCalled();
+
+    fireEvent.focus(newRepository);
+    fireEvent.change(newRepository, { target: { value: 'example/second-edit' } });
+    await act(async () => { fireEvent.blur(newRepository); });
+    expect(mocks.updateBotGroup.mock.calls).toEqual([[{ groupId: 'second', repository: 'example/second-edit' }]]);
+  });
+
+  it('shows the existing save failure and retries the retained value on a later blur', async () => {
+    mocks.updateBotGroup.mockResolvedValueOnce({ ok: false, errorCode: 'PROJECT_NOT_REGISTERED', message: '' });
+    renderAt(withRepository('example/original'), 'manage');
+    const repository = field('githubRepo');
+    act(() => { repository.focus(); });
+    fireEvent.change(repository, { target: { value: 'https://github.com/example/draft.git' } });
+    fireEvent.keyDown(repository, { key: 'Enter' });
+    expect(await screen.findByText(key('githubRepoSaveFailed'))).toBeTruthy();
+    expect(repository.value).toBe('example/draft');
+    expect(repository.disabled).toBe(false);
+    const request = { groupId: 'room', repository: 'example/draft' };
+    expect(mocks.updateBotGroup.mock.calls).toEqual([[request]]);
+    expect(mocks.refresh).not.toHaveBeenCalled();
+
+    act(() => { repository.focus(); });
+    await act(async () => { repository.blur(); });
+    expect(mocks.updateBotGroup.mock.calls).toEqual([[request], [request]]);
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(key('githubRepoSaveFailed'))).toBeNull();
+  });
 });
 
 const SHARED = 'bots.groupChat.settings.';

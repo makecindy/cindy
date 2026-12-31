@@ -41,6 +41,8 @@ export interface ScanContext {
   cindyUserDataDir: string | null;
   peerEditionUserDataDirs?: readonly string[];
   signal?: AbortSignal;
+  probeDeadline?: number;
+  decodedProjects?: Map<string, string>;
 }
 
 export interface SourceListResult {

@@ -47,6 +47,7 @@ import {
 import {
   implicitMobileSourceRouteSelection,
   isMobileSourceRouteProviderId,
+  matchingMobileAttachedSourceRouteId,
   parseHostModelGroupsPayload,
   resolveMobileSourceRouteStoredIdentity,
   withMobileSourceRoutePluginEngines,
@@ -789,6 +790,31 @@ describe('host model group strategies', () => {
       location: { agentDeviceId: null },
       sshHostId: 'ssh-host-1',
     }]);
+  });
+
+  it('keeps a matching attached route and rejects a restored route for a different model', () => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    const payload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [],
+      expandedRoutes: [
+        ['src:helium', 'gemini-helium'],
+        ['src:neon', 'gemini-4-neon'],
+      ].map(([id, model]) => ({
+        id,
+        name: model,
+        parent: { id: 'auto:agy', name: 'Antigravity' },
+        candidates: [{ agentKind: 'acp', providerId, model }],
+      })),
+    });
+    const selected = { agent: 'acp' as const, providerId, modelId: 'gemini-4-neon', agentDeviceId: null };
+
+    expect(matchingMobileAttachedSourceRouteId(payload, 'src:helium', selected)).toBeNull();
+    expect(matchingMobileAttachedSourceRouteId(payload, 'src:neon', selected)).toBe('src:neon');
+    expect(matchingMobileAttachedSourceRouteId(payload, 'src:neon', {
+      ...selected,
+      agentDeviceId: 'share:other',
+    })).toBeNull();
   });
 
   it('leaves turned-off source route members listed independently on mobile', () => {

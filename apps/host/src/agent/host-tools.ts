@@ -1,6 +1,7 @@
 import { createHostImOutboundProvider, type HostImOutboundPorts } from '../assembly/im-outbound.js';
 import { createHostProviderSettings, type HostProviderSettingsCommands } from '../assembly/provider-settings.js';
 import { createHostImChannelMcpProviders, type HostImChannelMcpPorts } from '../assembly/im-channel-mcps.js';
+import { createHostFeishuMcpProviders, type HostFeishuMcpPorts } from '../assembly/im-feishu-mcps.js';
 import { buildSessionDeepLink } from '../../../desktop/src/main/sessionDeepLink.js';
 import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
@@ -303,13 +304,18 @@ export function createHostToolService(options: Options) {
     }
   };
   const supportsPluginServer = (server: string) => server !== 'cindy_computer';
+  const feishuInteractiveCard: HostFeishuMcpPorts['interactiveCard'] = async (input, session) => {
+    if (!current() || options.profileHold?.() || !session.sessionId || !session.sessionInstanceId ||
+        options.imChannels?.isSharedGuestTurnActive(session.sessionId) ||
+        options.imChannels?.isSessionSharedTaskActive(session.sessionId) ||
+        options.getSession(session.sessionId)?.instanceId !== session.sessionInstanceId) throw new Error('CARD_SCOPE_UNAVAILABLE');
+    return runFeishuCard(input, session);
+  };
   const providers = createLiziMcpProviders({
-    feishuInteractiveCardEnabled: () => current() && options.hasFeishuConnection?.() === true,
-    feishuInteractiveCard: (input, session) => {
-      if (!current() || options.profileHold?.() || !session.sessionId || !session.sessionInstanceId ||
-          options.getSession(session.sessionId)?.instanceId !== session.sessionInstanceId) throw new Error('CARD_SCOPE_UNAVAILABLE');
-      return runFeishuCard(input, session);
-    },
+    ...(options.imChannels ? {} : {
+      feishuInteractiveCardEnabled: () => current() && options.hasFeishuConnection?.() === true,
+      feishuInteractiveCard,
+    }),
     ...(options.scheduler ? { scheduler: {
       captureFeishuDeliveryOwner: context => captureFeishuPlanOwner(context, () => current() && !options.profileHold?.()),
       captureCindyGroupDeliveryOwner: context => {
@@ -528,7 +534,16 @@ export function createHostToolService(options: Options) {
         getSession: options.getSession,
       })
     : null;
-  if (imChannelMcps) providers.push(...imChannelMcps.providers);
+  if (imChannelMcps) {
+    providers.push(
+      ...imChannelMcps.providers,
+      ...createHostFeishuMcpProviders({
+        caller: imChannelMcps.caller,
+        interactiveCard: feishuInteractiveCard,
+        getPluginRegistry: options.imChannels?.getPluginRegistry,
+      }),
+    );
+  }
   if (imChannelMcps && options.imOutbound) {
     providers.push(createHostImOutboundProvider(imChannelMcps.caller, options.imOutbound));
   }
