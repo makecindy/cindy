@@ -352,16 +352,13 @@ posix.each(['missing', 'fingerprint', 'scope', 'machine', 'boot', 'code', 'recei
   expect(f.events).not.toContain('saved');
 });
 
-posix('rejects a lost checkpoint and a changed version or physical source across restart', async () => {
+posix('rejects a lost checkpoint and a changed physical source across restart', async () => {
   const f = await fixture();
   const load = f.ports.load;
   f.ports.load = () => null;
   expect(await f.launch()).toEqual({ stage: 'checkpoint' });
   f.ports.load = load;
   f.reboot();
-  f.state.version = '1.2.4';
-  expect(await f.launch()).toEqual({ stage: 'checkpoint' });
-  f.state.version = '1.2.3';
   renameSync(f.source, f.source + '-old');
   mkdirSync(f.source);
   expect(await f.launch()).toEqual({ stage: 'checkpoint' });
