@@ -14,7 +14,7 @@ export interface XaiSubscriptionCredentialInfo {
 }
 
 interface XaiSubscriptionUsageRefreshDeps {
-  readCredentials(): Promise<XaiSubscriptionCredentialInfo | null>;
+  readCredentials(options: { userInitiated: boolean }): Promise<XaiSubscriptionCredentialInfo | null>;
   hasCredentials?(): boolean;
   fetchSnapshot(
     args: XaiSubscriptionCredentialInfo,
@@ -90,9 +90,9 @@ export function createXaiSubscriptionUsageReader(
   let noCredentialsUntil = 0;
   let refreshGeneration = 0;
 
-  async function readCredentialsSafe(): Promise<XaiSubscriptionCredentialInfo | null> {
+  async function readCredentialsSafe(userInitiated = false): Promise<XaiSubscriptionCredentialInfo | null> {
     try {
-      return await deps.readCredentials();
+      return await deps.readCredentials({ userInitiated });
     } catch (err) {
       deps.onRefreshError(err);
       return null;
@@ -309,7 +309,7 @@ export function createXaiSubscriptionUsageReader(
           });
       if (!allowed) return;
       void (async () => {
-        const credentials = await readCredentialsSafe();
+        const credentials = await readCredentialsSafe(manual);
         if (!credentials) {
           noCredentialsUntil = deps.now() + timing.activeThrottleMs;
           return;

@@ -799,3 +799,19 @@ test('a login is still renewed while another one with the same renewal token can
   w.state.reply = async () => renewed('a2');
   assert.deepEqual([await settled(w.token()), w.stored(), w.sent], ['at-a2', 'at-a2', ['rt-a']]);
 });
+
+for (const id of XAI_LOGINS) {
+  test('an outage wait gives way to an explicit check and to a login replaced on disk: ' + id, async t => {
+    const w = await world(t, id);
+    w.desktopWrites(login('old', EXPIRING));
+    w.state.reply = async () => new Response('busy', { status: 503, headers: { 'retry-after': '3600' } });
+    assert.equal(await w.token(), 'at-old');
+    assert.equal(await w.token(), 'at-old');
+    assert.deepEqual(w.sent, ['rt-old']);
+    assert.equal(await w.config.grok.getGrokAccessToken(id, { userInitiated: true }), 'at-old');
+    assert.deepEqual(w.sent, ['rt-old', 'rt-old']);
+    w.desktopSignsIn(login('new', HOUR));
+    assert.equal(await settled(w.token()), 'at-new');
+    assert.deepEqual([w.sent, w.stored()], [['rt-old', 'rt-old'], 'at-new']);
+  });
+}

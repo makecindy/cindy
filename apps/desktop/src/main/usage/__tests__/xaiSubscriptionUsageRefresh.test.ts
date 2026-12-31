@@ -348,6 +348,21 @@ describe('createXaiSubscriptionUsageReader', () => {
     expect(fetchSnapshot).toHaveBeenCalledTimes(5);
   });
 
+  it('marks only a manual refresh as a user action when it reads credentials', async () => {
+    const { deps } = makeDeps();
+    const reader = createXaiSubscriptionUsageReader(deps);
+    await reader.read();
+    reader.triggerRefresh();
+    await settle();
+    expect(deps.readCredentials).toHaveBeenCalled();
+    expect(deps.readCredentials).not.toHaveBeenCalledWith({ userInitiated: true });
+
+    const manual = makeDeps();
+    createXaiSubscriptionUsageReader(manual.deps).triggerRefresh({ manual: true });
+    await settle();
+    expect(manual.deps.readCredentials).toHaveBeenNthCalledWith(1, { userInitiated: true });
+  });
+
   it('applies exponential failure backoff on transient null and generic errors instead of waiting 25m idle TTL', async () => {
     let now = 1_000_000;
     const fetchSnapshot = vi.fn()
