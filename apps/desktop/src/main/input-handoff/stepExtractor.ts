@@ -26,6 +26,11 @@ export interface ExtractedStep {
   hiddenFields?: string[];
   hiddenTaken?: number;
   hiddenCandidates?: string[];
+  uncappedControls?: ScreenControl[];
+  cappedBindings?: ReadonlyMap<string, ControlBinding>;
+  planControls?: ScreenControl[];
+  awayFieldIds?: ReadonlySet<string>;
+  controlAreas?: ReadonlyMap<string, string>;
 }
 
 export class IncompleteFormError extends Error {
@@ -50,8 +55,24 @@ const SIGN_IN_SECRETS = new Set<InputHandoffContentType>(['password', 'one-time-
 const SIGN_IN_ACCOUNTS = new Set<InputHandoffContentType>(['username', 'email']);
 const LOGIN_WORDS = /\b(?:sign ?in|log ?in|log ?on)\b|登录|登入|登陆/i;
 const LOGIN_ADDRESS = /(?:^|[./_-])(?:login|log-in|signin|sign-in|sso|auth|oauth\d*|passport|accounts?)(?=$|[./_-])/i;
+const OTP_LABEL =
+  /(one[- ]?time|\botp\b|verification code|security code|auth(entication)? code|2fa|two[- ]?(factor|step)|\d+[- ]?digit\s+(?:(?:verification|security|login|sign-?in|authentication|auth|confirmation|one-time|access)\s+)*(?:code|pin|otp)|验证码|动态码|校验码|安全码)/i;
 const PRIMARY_LABEL =
-  /^(next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|approve|ok|done|verify|send|proceed|下一步|继续|登录|登入|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)\b/i;
+  /^(?:(?:next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|approve|ok|done|verify|send|proceed)\b|下一步|继续|登录|登入|登陆|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)/i;
+const ASCII_BOUNDED_LABEL =
+  /^(?:next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|approve|ok|done|verify|send|proceed|下一步|继续|登录|登入|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)\b/i;
+const ALTERNATE_SIGN_IN_LABEL =
+  /^(?:continue|sign ?in|log ?in|login) (?:with|using|via|without|as(?: a)? guest|(?:in )?another way)\b(?!.*\b(?:code|otp|pin)\b)/i;
+const INTERMEDIATE_LABEL = /^(?:(?:next|continue|verify|proceed)\b|下一步|继续|验证)/i;
+const PASSWORD_LABEL = /\bpassword\b|密码/i;
+const CJK_BARE_SEND_LABEL = /^发送\s*[!！>›→]*$/;
+const BARE_SEND_LABEL = /^(?:send|发送\s*[!！>›→]*)$/i;
+const SEND_CODE_HELPER_LABEL =
+  /^(?:send\s+(?:(?:a|new|the|me)\s+)*(?:(?:verification|security|confirmation|auth(?:entication)?|login|sign-?in|one[- ]time|sms|text|email|\d+[- ]?digit)\s+)*(?:code|otp|pin)\b|发送.*(?:验证码|校验码|动态码|安全码|确认码|(?<![A-Za-z0-9_])otp\b))/i;
+const CJK_SUBMIT_LABEL =
+  /^(?:下一步|继续|登录|登入|登陆|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入|(?:登录|登入|登陆)\s*(?:[/|｜]|或|并|和)?\s*注册|(?:验证|继续|授权)并?(?:登录|登入|登陆|注册|提交|继续)|(?:确认|确定)并?(?:支付|付款|修改|重置|授权|注册)|提交(?:审核|订单|留言|评论|反馈)|允许访问|发送(?:消息|信息|邮件|留言|反馈|(?:短信|语音|手机|邮箱|邮件)?(?:验证码|校验码|动态码|安全码|确认码)))\s*[!！>›→]*$/;
+const CJK_FINAL_SUBMIT_LABEL =
+  /^(?:(?:登录|登入|登陆)(?:账号|帐号|账户|系统|应用)|提交(?:表单|申请|订单|信息|内容)|(?:确认|确定)并?(?:提交|登录|登入|登陆|授权|支付|继续)|(?:同意|授权)并?(?:登录|登入|登陆|继续|提交|授权)|(?:同意|确认|确定|授权).{1,20}并(?:登录|登入|登陆|注册|提交|继续|授权|进入)|完成(?:登录|注册|验证|提交|设置)|进入(?:系统|应用|首页|主页))$/;
 
 const clip = (text: string) =>
   text.replace(/\s+/g, ' ').trim().slice(0, INPUT_HANDOFF_LABEL_MAX_CHARS);
@@ -137,8 +158,7 @@ function nearbyLabel(field: NativeAxNode, texts: Array<{ node: NativeAxNode; ind
 export function contentTypeFor(node: NativeAxNode, label: string): InputHandoffContentType {
   if (node.secure) return 'password';
   const hint = [label, node.placeholder, node.domId, node.desc, node.title].filter(Boolean).join(' ');
-  if (/(one[- ]?time|\botp\b|verification code|security code|auth(entication)? code|2fa|two[- ]?(factor|step)|\d+[- ]?digit\s+(?:(?:verification|security|login|sign-?in|authentication|auth|confirmation|one-time|access)\s+)*(?:code|pin|otp)|验证码|动态码|校验码|安全码)/i.test(hint))
-    return 'one-time-code';
+  if (OTP_LABEL.test(hint)) return 'one-time-code';
   if (/(e-?mail|邮箱|邮件)/i.test(hint)) return 'email';
   if (/(phone|mobile|\btel\b|手机|电话)/i.test(hint)) return 'tel';
   if (/(user ?name|\blogin\b|account|用户名|账号|帐号|工号|登录名)/i.test(hint)) return 'username';
@@ -362,7 +382,15 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
     refs.set(controlId, group.members[0].ref);
   }
 
-  const away = fieldsOutOfView(controls, offscreen);
+  const controlAreas = new Map<string, string>();
+  if (nestedAreas.length) {
+    for (const [controlId, ref] of refs) {
+      const area = documents.find((candidate) => isWithin(ref, candidate.ref));
+      controlAreas.set(controlId, area && area !== topWeb ? area.ref : '');
+    }
+  }
+
+  const away = fieldsOutOfView(controls, offscreen, controlAreas);
 
   const interactive = controls.filter((control) => control.kind !== 'note').length;
   if (interactive <= 12 && textNodes.length <= 24) {
@@ -378,7 +406,7 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
     }
   }
 
-  const primary = primaryActionIndex(controls, away);
+  const primary = primaryActionIndex(controls, away, undefined, controlAreas);
   if (primary >= 0) (controls[primary] as Extract<ScreenControl, { kind: 'button' }>).primary = true;
 
   const source: InputHandoffSource = {
@@ -408,6 +436,7 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
       signIn: signIn || (!!snapshot.truncated && /^https?:/i.test(topWeb?.url ?? '')),
     });
   }
+  const uncappedBindings = controls.length > INPUT_HANDOFF_MAX_CONTROLS ? new Map(bindings) : undefined;
   const capped = capControls(controls, bindings, away);
   const deviceCode = findDeviceCode(inScope, controls.some((control) => control.kind === 'text'));
   return {
@@ -425,6 +454,9 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
     ...(hiddenFields.length ? { hiddenFields } : {}),
     ...(hiddenNodes.length ? { hiddenTaken: hiddenNodes.length } : {}),
     ...(hiddenCandidates.length ? { hiddenCandidates: hiddenCandidates.map((node) => JSON.stringify([node.domId ?? null, node.fp])) } : {}),
+    ...(capped !== controls && uncappedBindings ? { uncappedControls: controls, cappedBindings: uncappedBindings } : {}),
+    ...(away.size ? { awayFieldIds: away } : {}),
+    ...(controlAreas.size ? { controlAreas } : {}),
   };
 }
 
@@ -454,31 +486,242 @@ function controlIndexAfter(
 }
 
 function isSubmitAction(control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> {
-  return control.kind === 'button' && !control.link && PRIMARY_LABEL.test(control.label);
+  return control.kind === 'button' && !control.link &&
+    (ASCII_BOUNDED_LABEL.test(control.label) || CJK_SUBMIT_LABEL.test(control.label) || CJK_FINAL_SUBMIT_LABEL.test(control.label));
+}
+
+function isAddedSubmitAction(control: ScreenControl): boolean {
+  return isSubmitAction(control) && !ASCII_BOUNDED_LABEL.test(control.label);
+}
+
+function isExactFormEndAction(control: ScreenControl): boolean {
+  return isSubmitAction(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
+    !INTERMEDIATE_LABEL.test(control.label);
 }
 
 function isFormEndAction(control: ScreenControl): boolean {
-  return isSubmitAction(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
-    !/^(?:next|continue|verify|proceed)$/i.test(control.label);
+  return isExactFormEndAction(control) ||
+    (isSubmitAction(control) && CJK_FINAL_SUBMIT_LABEL.test(control.label));
 }
 
-function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>): number {
+function isContactField(control: ScreenControl): boolean {
+  return isOwnerField(control) && !control.multiline &&
+    (control.contentType === 'tel' || control.contentType === 'email' || control.contentType === 'username');
+}
+
+function isCodeDestination(control: ScreenControl): boolean {
+  return isContactField(control) && control.kind === 'text' && control.contentType !== 'username';
+}
+
+function isPasswordField(control: Extract<InputHandoffControl, { kind: 'text' }>): boolean {
+  return control.contentType === 'password' || PASSWORD_LABEL.test(control.label);
+}
+
+function isOtpCodeField(
+  control: ScreenControl,
+  hasContact: boolean,
+  otpFieldIds?: ReadonlySet<string>,
+): boolean {
+  return isOwnerField(control) && !control.multiline && (
+    control.contentType === 'one-time-code' ||
+    !!otpFieldIds?.has(control.id) ||
+    OTP_LABEL.test(control.label) ||
+    (!!control.placeholder && OTP_LABEL.test(control.placeholder)) ||
+    (hasContact && /^(?:code|pin|otp|口令)$/i.test(control.label))
+  );
+}
+
+function isBareSendAction(control: ScreenControl): boolean {
+  return control.kind === 'button' && !control.link && BARE_SEND_LABEL.test(control.label);
+}
+
+function isSendCodeHelper(control: ScreenControl): boolean {
+  return isSubmitAction(control) &&
+    (SEND_CODE_HELPER_LABEL.test(control.label) || CJK_BARE_SEND_LABEL.test(control.label));
+}
+
+function areaOf(control: ScreenControl, controlAreas?: ReadonlyMap<string, string>): string {
+  return controlAreas?.size ? (controlAreas.get(control.id) ?? '') : '';
+}
+
+function sameWebArea(a: ScreenControl, b: ScreenControl, controlAreas?: ReadonlyMap<string, string>): boolean {
+  return areaOf(a, controlAreas) === areaOf(b, controlAreas);
+}
+
+function formContext(
+  fields: Array<Extract<InputHandoffControl, { kind: 'text' }>>,
+  anchor: ScreenControl | undefined,
+  otpFieldIds?: ReadonlySet<string>,
+  controlAreas?: ReadonlyMap<string, string>,
+) {
+  const scoped = anchor ? fields.filter((field) => sameWebArea(field, anchor, controlAreas)) : fields;
+  const hasContact = scoped.some(isContactField);
+  const hasCodeField = scoped.some((field) => isOtpCodeField(field, hasContact, otpFieldIds));
+  return { scoped, hasContact, hasCodeField };
+}
+
+function isEmbeddedOtpContinuation(
+  controls: readonly ScreenControl[],
+  index: number,
+  otpFieldIds?: ReadonlySet<string>,
+  controlAreas?: ReadonlyMap<string, string>,
+): boolean {
+  const candidate = controls[index];
+  return isOtpCodeField(candidate, false, otpFieldIds) && !controls.some((control, j) =>
+    j > index && sameWebArea(control, candidate, controlAreas) &&
+    isSubmitAction(control) && !isSendCodeHelper(control) && !isBareSendAction(control));
+}
+
+function isInlineOtpSend(
+  controls: ScreenControl[],
+  index: number,
+  run: Array<Extract<InputHandoffControl, { kind: 'text' }>>,
+  otpFieldIds?: ReadonlySet<string>,
+  controlAreas?: ReadonlyMap<string, string>,
+): boolean {
+  const button = controls[index];
+  if (button.kind !== 'button' || button.link || button.label !== '发送' || !run.length) return false;
+  const { scoped: runInArea, hasContact, hasCodeField: hasOtp } = formContext(run, button, otpFieldIds, controlAreas);
+  if (!runInArea.length || (!hasContact && !hasOtp)) return false;
+  if (!hasOtp) {
+    if (runInArea.some((field) => field.multiline)) return false;
+    const previous = runInArea[runInArea.length - 1];
+    if (!isContactField(previous) && !isPasswordField(previous)) return false;
+  }
+  const sendsCode = hasOtp || runInArea.some(isCodeDestination);
+  let sawField = false;
+  let loneDestination = false;
+  for (let i = index + 1; i < controls.length; i++) {
+    const candidate = controls[i];
+    if (!sameWebArea(candidate, button, controlAreas)) {
+      if (!hasOtp && isEmbeddedOtpContinuation(controls, i, otpFieldIds, controlAreas)) return true;
+      continue;
+    }
+    if (isOwnerField(candidate)) {
+      if (isOtpCodeField(candidate, true, otpFieldIds)) return true;
+      if (candidate.multiline) return false;
+      if (isCodeDestination(candidate)) loneDestination = !hasOtp || !sawField;
+      else if (hasOtp && !loneDestination && isPasswordField(candidate)) return true;
+      else if (hasOtp) loneDestination = false;
+      sawField = true;
+      continue;
+    }
+    if ((!sawField || loneDestination) && isBareSendAction(candidate)) continue;
+    if (sendsCode && sawField && !loneDestination && isSubmitAction(candidate) && !isSendCodeHelper(candidate) && !isBareSendAction(candidate)) return true;
+    if (isFormEndAction(candidate)) return false;
+  }
+  return sendsCode && sawField && !loneDestination;
+}
+
+function isForeignNestedAddedAction(
+  control: ScreenControl,
+  fields: readonly ScreenControl[],
+  controlAreas?: ReadonlyMap<string, string>,
+): boolean {
+  return isAddedSubmitAction(control) && !!areaOf(control, controlAreas) &&
+    fields.some((field) => !sameWebArea(field, control, controlAreas));
+}
+
+function isDetachedAddedAction(
+  control: ScreenControl,
+  fields: readonly ScreenControl[],
+  controlAreas?: ReadonlyMap<string, string>,
+): boolean {
+  return isForeignNestedAddedAction(control, fields, controlAreas) ||
+    (isAddedSubmitAction(control) && fields.length > 0 && fields.every((field) => !sameWebArea(field, control, controlAreas)));
+}
+
+function primaryActionIndex(
+  controls: ScreenControl[],
+  away: ReadonlySet<string>,
+  otpFieldIds?: ReadonlySet<string>,
+  controlAreas?: ReadonlyMap<string, string>,
+): number {
   const lastField = controls.reduce((last, control, i) =>
     isOwnerField(control) && !away.has(control.id) ? i : last, -1);
   const nextField = lastField < 0 ? -1 : controls.findIndex((control, i) =>
     i > lastField && isOwnerField(control));
   const end = nextField < 0 ? controls.length : nextField;
-  if (lastField >= 0) {
-    const submit = controls.findIndex((control, i) =>
-      i > lastField && i < end && isFormEndAction(control));
-    if (submit >= 0) return submit;
+  const areaForms = new Map<string, { fields: Array<Extract<InputHandoffControl, { kind: 'text' }>>; sawPostOtpSubmit: boolean }>();
+  const formOf = (control: ScreenControl) => {
+    const area = areaOf(control, controlAreas);
+    let form = areaForms.get(area);
+    if (!form) {
+      form = { fields: [], sawPostOtpSubmit: false };
+      areaForms.set(area, form);
+    }
+    return form;
+  };
+  for (let i = 0; i <= lastField; i++) {
+    const control = controls[i];
+    const form = formOf(control);
+    if (isOwnerField(control) && !away.has(control.id)) {
+      if (form.sawPostOtpSubmit && (isContactField(control) || control.multiline)) {
+        form.fields.length = 0;
+        form.sawPostOtpSubmit = false;
+      }
+      form.fields.push(control);
+    } else if (isFormEndAction(control) && !isInlineOtpSend(controls, i, form.fields, otpFieldIds, controlAreas)) {
+      form.fields.length = 0;
+      form.sawPostOtpSubmit = false;
+    } else if (
+      isSubmitAction(control) && !isSendCodeHelper(control) && !isBareSendAction(control) &&
+      formContext(form.fields, undefined, otpFieldIds).hasCodeField
+    ) {
+      form.sawPostOtpSubmit = true;
+    }
   }
+  const areaHasCode = (control: ScreenControl) => {
+    const fields = areaForms.get(areaOf(control, controlAreas))?.fields;
+    return !!fields?.length && formContext(fields, undefined, otpFieldIds).hasCodeField;
+  };
+  const lastAreaHasCode = lastField >= 0 && areaHasCode(controls[lastField]);
+  const hasCodeFor = (control: ScreenControl) => lastAreaHasCode || areaHasCode(control);
   const lastInput = controls.reduce((last, control, i) =>
     i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
-  return controls.findIndex((control, i) => i > lastInput && i < end && isSubmitAction(control));
+  const activeFields = controls.filter((control) => isOwnerField(control) && !away.has(control.id));
+  const choose = (allowed: (control: ScreenControl) => boolean): number => {
+    const search = (from: number, match: (control: ScreenControl) => boolean) =>
+      controls.findIndex((control, i) => i > from && i < end && allowed(control) && match(control));
+    const isSkipped = (control: ScreenControl) => hasCodeFor(control) && control.kind === 'button' &&
+      (isSendCodeHelper(control) || isBareSendAction(control) || ALTERNATE_SIGN_IN_LABEL.test(control.label));
+    const isAscii = (control: ScreenControl) => isSubmitAction(control) && !isAddedSubmitAction(control);
+    const exactAscii = search(lastField, (control) => isAscii(control) && isExactFormEndAction(control));
+    const usual = exactAscii >= 0 ? exactAscii : search(lastInput, isAscii);
+    const replaced = usual >= 0 && isSkipped(controls[usual]) ? controls[usual] : undefined;
+    const find = (from: number, match: (control: ScreenControl) => boolean) =>
+      search(from, (control) => match(control) && (!replaced || sameWebArea(control, replaced, controlAreas) ||
+        (lastField >= 0 && sameWebArea(control, controls[lastField], controlAreas))));
+    if (lastField >= 0) {
+      const canEnd = (control: ScreenControl) => !hasCodeFor(control) || !isBareSendAction(control);
+      const exact = find(lastField, (control) => isExactFormEndAction(control) && canEnd(control));
+      if (exact >= 0) return exact;
+      const submit = find(lastField, (control) => isFormEndAction(control) && canEnd(control));
+      if (submit >= 0) return submit;
+    }
+    const isCandidate = (control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> =>
+      isSubmitAction(control) && !isSkipped(control);
+    const bareSend = find(lastField, (control) =>
+      hasCodeFor(control) && isBareSendAction(control) && !isSendCodeHelper(control));
+    if (bareSend >= 0) {
+      const exact = find(lastInput, (control) =>
+        isCandidate(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label);
+      return exact >= 0 ? exact : bareSend;
+    }
+    const submitAction = find(lastInput, (control) =>
+      isCandidate(control) && !(isSendCodeHelper(control) && isAddedSubmitAction(control)));
+    if (submitAction >= 0) return submitAction;
+    return find(lastInput, isCandidate);
+  };
+  const attached = choose((control) => !isDetachedAddedAction(control, activeFields, controlAreas));
+  return attached >= 0 ? attached : choose(() => true);
 }
 
-function fieldsOutOfView(controls: ScreenControl[], offscreen: ReadonlySet<string>): Set<string> {
+function fieldsOutOfView(
+  controls: ScreenControl[],
+  offscreen: ReadonlySet<string>,
+  controlAreas?: ReadonlyMap<string, string>,
+): Set<string> {
   const fields = controls.filter(isOwnerField);
   if (!offscreen.size || !fields.some((field) => !offscreen.has(field.id))) return new Set();
   const away = new Set<string>();
@@ -487,9 +730,14 @@ function fieldsOutOfView(controls: ScreenControl[], offscreen: ReadonlySet<strin
     if (run.every((field) => offscreen.has(field.id))) for (const field of run) away.add(field.id);
     run = [];
   };
-  for (const control of controls) {
+  for (let i = 0; i < controls.length; i++) {
+    const control = controls[i];
     if (isOwnerField(control)) run.push(control);
-    else if (isFormEndAction(control)) finish();
+    else if (
+      isFormEndAction(control) &&
+      !isForeignNestedAddedAction(control, run, controlAreas) &&
+      !isInlineOtpSend(controls, i, run, undefined, controlAreas)
+    ) finish();
   }
   finish();
   return away;
@@ -545,6 +793,7 @@ function planTargets(fields: Array<Extract<InputHandoffControl, { kind: 'text' }
 export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): boolean {
   const fields = step.shown.filter((c): c is Extract<InputHandoffControl, { kind: 'text' }> => c.kind === 'text');
   const used = new Set<string>();
+  const plannedOtpFieldIds = new Set<string>();
   const replacements: Array<{ control: typeof fields[number]; binding: ControlBinding }> = [];
   for (const field of plan) {
     const matches = field.targets.map((target) => planTargets(fields, target.label, step.bindings));
@@ -563,12 +812,24 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
     const secure = textBindings.some((b) => b.secure) || field.contentType === 'password';
     const control = { ...originals[0], label: clip(field.label), contentType: secure ? 'password' as const : field.contentType };
     if (!originals.every((c) => c.filled)) delete control.filled;
+    if (field.contentType === 'one-time-code') {
+      for (const original of originals) plannedOtpFieldIds.add(original.id);
+    }
     replacements.push({ control, binding: {
       ...textBindings[0], secure, nativeSecure: textBindings[0].secure,
       ...(split ? { segments: textBindings.map((b, i) => ({ ...b, length: field.targets[i].length! })) } : {}),
     } });
   }
   if (!used.size || used.size !== fields.length) return false;
+  const originalControls = step.planControls ?? step.uncappedControls ?? step.controls;
+  const shownIds = new Set(step.shown.map((control) => control.id));
+  const away = step.awayFieldIds ?? new Set(
+    originalControls.filter((control) => isOwnerField(control) && !shownIds.has(control.id)).map((control) => control.id),
+  );
+  const primaryIndex = primaryActionIndex(originalControls, away, plannedOtpFieldIds, step.controlAreas);
+  const primaryId = primaryIndex >= 0 ? originalControls[primaryIndex].id : undefined;
+  if (!step.uncappedControls) step.planControls = originalControls;
+  step.awayFieldIds ??= away;
   const replacementById = new Map(replacements.map((r) => [r.control.id, r.control]));
   step.controls = step.controls.flatMap((c) => {
     if (!used.has(c.id)) return [c];
@@ -584,6 +845,25 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
   for (const { control, binding } of replacements) step.bindings.set(control.id, binding);
   step.hasSecure ||= replacements.some((r) => r.control.contentType === 'password');
   if (step.hasSecure || replacements.some((r) => r.control.contentType === 'one-time-code')) step.signIn = true;
+  const previous = step.controls.find((control) => control.kind === 'button' && control.primary);
+  for (const control of step.controls) if (control.kind === 'button') delete control.primary;
+  const primaryBinding = primaryId ? step.cappedBindings?.get(primaryId) : undefined;
+  if (primaryId && primaryBinding && !step.controls.some((control) => control.id === primaryId)) {
+    const dropped = previous ?? step.controls.findLast((control) => control.kind !== 'text');
+    if (dropped && step.controls.length >= INPUT_HANDOFF_MAX_CONTROLS) {
+      step.controls = step.controls.filter((control) => control !== dropped);
+      step.bindings.delete(dropped.id);
+    }
+    const order = new Map(originalControls.map((control, index) => [control.id, index]));
+    const at = step.controls.findIndex((control) => (order.get(control.id) ?? -1) > primaryIndex);
+    step.controls.splice(at < 0 ? step.controls.length : at, 0, { ...originalControls[primaryIndex] });
+    step.bindings.set(primaryId, primaryBinding);
+  }
+  if (primaryId) {
+    const target = step.controls.find((control): control is Extract<ScreenControl, { kind: 'button' }> =>
+      control.id === primaryId && control.kind === 'button');
+    if (target) target.primary = true;
+  }
   warnForEmbeddedPasswords(step.source, step.controls, step.bindings);
   step.signature = signatureOf(step.source, step.controls);
   return true;

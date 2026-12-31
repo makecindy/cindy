@@ -1000,7 +1000,7 @@ export interface AgentDeps {
     reasoningEffort?: Effort | '';
   }) => void;
 
-  getCodexBudgetResponse?: (sessionId: string, threadId: string, turnId: string) => { requestId?: string | null; normalized?: true } | undefined;
+  getCodexBudgetResponse?: (sessionId: string, threadId: string, turnId: string) => { requestId?: string | null; normalized?: true; usageResetAt?: number } | undefined;
   getCodexLocalRequestBodyLimit?: (
     sessionId: string, threadId: string, turnId: string, receipt: string,
   ) => import('@cindy/maker-shared/context-overflow-error').LocalRequestBodyLimit | undefined;

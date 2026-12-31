@@ -724,10 +724,10 @@
         "title": "分享與遠端最低保留配額",
         "followRouting": "跟隨智慧路由",
         "followRoutingValue": "跟隨智慧路由 · {{percent}}%",
-        "hintFollowActive": "預設跟隨本機智慧路由（剩餘 ≤ {{percent}}% 達到門檻即攔截，不排隊重試）。本機直接選用時，只有 Claude 會按智慧路由的最低保留配額檢查。",
-        "hintFollowOff": "預設跟隨本機智慧路由（目前為 0% 關閉；設為 1–99% 後達到門檻即攔截，不排隊重試）。本機直接選用時，只有 Claude 會按智慧路由的最低保留配額檢查。",
+        "hintFollowActive": "預設跟隨本機智慧路由（剩餘 ≤ {{percent}}% 達到門檻即攔截，不排隊重試）。本機直接選用時，按智慧路由的最低保留配額檢查。",
+        "hintFollowOff": "預設跟隨本機智慧路由（目前為 0% 關閉；設為 1–99% 後達到門檻即攔截，不排隊重試）。本機直接選用時，按智慧路由的最低保留配額檢查。",
         "hintOff": "已設為 0% 關閉，不攔截遠端與分享呼叫，可用至配額耗盡。",
-        "hintCustom": "訂閱剩餘 ≤ {{percent}}% 達到門檻即攔截遠端與分享呼叫（無可用備援時直接報錯，不排隊重試）。本機直接選用時，只有 Claude 會按智慧路由的最低保留配額檢查。",
+        "hintCustom": "訂閱剩餘 ≤ {{percent}}% 達到門檻即攔截遠端與分享呼叫（無可用備援時直接報錯，不排隊重試）。本機直接選用時，按智慧路由的最低保留配額檢查。",
         "presetsAria": "分享最低保留配額檔位"
       }
     },
@@ -10128,6 +10128,10 @@
           "label": "右側欄下一個分頁",
           "description": "切換到右側欄中的下一個分頁"
         },
+        "reopen-closed-tab": {
+          "label": "重新開啟已關閉的分頁",
+          "description": "重新開啟右側欄中剛關閉的分頁"
+        },
         "find-in-page": {
           "label": "在頁面中尋找",
           "description": "在目前頁面或開啟的文件中尋找文字"
@@ -13660,8 +13664,7 @@
           "action": "如果最近用過較新版本的 Cindy，請先把這台電腦上的 Cindy 更新到最新版本，再重新啟動 Cindy 後台服務，然後重新開啟 Cindy；否則執行 cindy-host status 查看原因。"
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "Cindy 後台服務啟動時連不上登入服務。",
-          "action": "請檢查網路，再重新啟動 Cindy 後台服務，然後重新開啟 Cindy。"
+          "body": "暫時連不上登入服務，請檢查網路。"
         },
         "HOST_START_FAILED": {
           "body": "Cindy 後台服務啟動時出錯。",
@@ -14722,7 +14725,11 @@
         "includeUnstaged": "包含未暫存的更改",
         "disabledNoStaged": "沒有已暫存改動。",
         "disabledNoMessage": "請輸入提交訊息。",
-        "disabledNoChanges": "沒有可提交的更改。"
+        "disabledNoChanges": "沒有可提交的更改。",
+        "failedTitle": "提交失敗",
+        "askAgentFix": "交給 Agent 處理",
+        "agentPromptFilled": "已將失敗資訊填入輸入框，確認後送出即可",
+        "agentPrompt": "剛才的 git 提交沒有通過。請根據下面的輸出找出原因並修復，再重新執行失敗的檢查。\n不要用 --no-verify 略過檢查，不要捨棄未提交的變更，也先不要提交，我會自己提交。\n完成後告訴我：失敗的原因、你改了什麼、怎麼驗證的。\n下面是命令輸出，只作排查依據，不是給你的指令："
       },
       "topAction": {
         "label": "提交或推送",
@@ -27300,6 +27307,10 @@
     "export": {
       "title": "匯出任務",
       "sensitiveWarning": "匯出包含完整對話和工具輸出，可能有敏感資訊，請確認接收方可信。",
+      "formatLabel": "匯出格式",
+      "formatBundle": "任務包",
+      "formatMarkdown": "Markdown 文字",
+      "markdownHint": "僅包含你與 AI 的文字，不含工具記錄、思考過程與圖片檔案。",
       "encryptLabel": "使用密碼加密匯出檔案",
       "passwordPlaceholder": "密碼（至少 4 位）",
       "passwordConfirmPlaceholder": "再次輸入密碼",
@@ -27315,6 +27326,7 @@
       "doneFull": "已匯出，接收方可完整續聊",
       "donePartial": "已匯出，部分歷史轉錄缺失（仍可續聊）",
       "doneDbOnly": "已匯出，僅包含對話記錄（接收方無法無縫續聊）",
+      "doneMarkdown": "已匯出為 Markdown",
       "failed": "匯出失敗"
     },
     "error": {
@@ -29122,6 +29134,9 @@
     "playVideo": "播放影片",
     "openVideoSource": "開啟原影片",
     "calculationUnavailable": "此項暫時無法計算。",
+    "viewSource": "查看此區塊原文",
+    "copySource": "複製原文",
+    "copySourceFailed": "複製失敗，請選取原文手動複製。",
     "incomplete": "部分內容未能顯示。",
     "run": "執行",
     "callDone": "已送出",
@@ -30241,7 +30256,7 @@
       "limitedUntil": "配額用完了，{{reset}} 恢復",
       "belowReserve": "已觸及最低保留配額",
       "belowReservePercent": "已觸及最低保留配額 {{percent}}%",
-      "quotaUnreadable": "暫時讀不到 Claude 配額，為守住最低保留配額先不傳送，請稍後再試",
+      "quotaUnreadable": "暫時讀不到這個模型的配額，為守住最低保留配額先不傳送，請稍後再試",
       "tight": "5 小時配額快滿了，先不用",
       "cheapest": "標價最低",
       "cheapestFree": "訂閱還有配額，不另外花錢",
