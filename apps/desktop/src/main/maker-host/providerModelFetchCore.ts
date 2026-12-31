@@ -9,6 +9,7 @@ import type { DiscoveredModel } from '@cindy/model-providers';
 
 import {
   parseModelsListResponse,
+  vertexPublisherModelsUrl,
   isLoopbackProviderUrl,
   isOpenRouterModelsUrl,
   type AgentKind,
@@ -216,7 +217,8 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
       ? deriveModelsDiscoveryUrl(spec.baseUrl, { clientVersion: codexCatalogVersion() })
       : explicit && modelsUrl?.origin === baseUrl.origin
       ? explicit : spec.wireProtocol === 'google-generative-ai'
-        ? `${spec.baseUrl.replace(/\/+$/, '')}/models` : deriveModelsDiscoveryUrl(
+        ? vertexPublisherModelsUrl(spec.baseUrl) ?? `${spec.baseUrl.replace(/\/+$/, '')}/models`
+        : deriveModelsDiscoveryUrl(
           spec.baseUrl,
           !explicit && spec.agent === 'codex'
             && (spec.wireProtocol ?? 'openai-responses') === 'openai-responses'

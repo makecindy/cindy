@@ -5751,7 +5751,7 @@ SECTION 2: npm packages (936 packages)
 - workerpool@9.1.1 — Apache-2.0 — https://github.com/josdejong/workerpool
 - wrap-ansi@6.2.0 — MIT — https://github.com/chalk/wrap-ansi
 - wrappy@1.0.2 — ISC — https://github.com/npm/wrappy
-- ws@8.23.2 — MIT — https://github.com/websockets/ws
+- ws@8.23.4 — MIT — https://github.com/websockets/ws
 - xml@1.0.1 — MIT — http://github.com/dylang/node-xml
 - xml-js@1.6.11 — MIT — https://github.com/nashwaan/xml-js
 - xmlchars@2.2.0 — MIT — https://github.com/lddubeau/xmlchars
@@ -59565,7 +59565,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[630] Applies to: npm:ws@8.23.2
+[630] Applies to: npm:ws@8.23.4
 ------------------------------------------------------------------------------
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
 Copyright (c) 2013 Arnout Kazemier and contributors
