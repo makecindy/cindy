@@ -330,6 +330,23 @@ describe.runIf(isDarwin)('generated script behavior (darwin)', () => {
     }, false);
   }, 60_000);
 
+  it('keeps the old bundle when the prepared app is a link', async () => {
+    await withSandbox('noop', async (sb) => {
+      sb.params.pid = requirePid(startFakeProcess(sb, '/bin/sleep', ['1']));
+      const updateRoot = path.dirname(sb.params.zipPath);
+      const stage = path.join(updateRoot, 'stage');
+      const preparedDir = path.join(updateRoot, 'cindy-parts');
+      sb.params.preparedApp = path.join(preparedDir, 'Cindy.app');
+      fs.mkdirSync(preparedDir);
+      fs.symlinkSync(path.join(stage, fs.readdirSync(stage)[0]!), sb.params.preparedApp);
+
+      await runScript(sb);
+
+      expect(fs.readFileSync(sb.logPath, 'utf8')).toContain(`FATAL: no .app found in ${preparedDir}`);
+      expect(fs.readFileSync(path.join(sb.appPath, 'Contents', 'version.txt'), 'utf8')).toBe('old');
+    });
+  }, 60_000);
+
   it.each([
     ['installs an update signed by the same developer', 'TEAMAAAAAA', 'TEAMAAAAAA', 'new', 'signature verified for team TEAMAAAAAA'],
     ['rejects an update signed by another developer', 'TEAMAAAAAA', 'TEAMBBBBBB', 'old', 'SIGNATURE REJECTED'],

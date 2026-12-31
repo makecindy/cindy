@@ -26,7 +26,7 @@ vi.mock('../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion';
 import { DownloadError, type DownloadErrorCode } from '../downloader/index';
 import * as service from '../updateParts';
-import type { UpdatePart } from '../updatePartsCore';
+import { parseUpdatePartsIndex, type UpdatePart } from '../updatePartsCore';
 
 const VERSION = '1.2.4';
 const MAIN = 'Contents/MacOS/Cindy';
@@ -222,10 +222,6 @@ describe('stageUpdateParts', () => {
     ['the index is for another chip', () => { index.arch = 'other'; }],
     ['a path leaves the app', () => { index.files[0]!.path = '../../outside'; }],
     ['the edges do not cover every file', () => { index.files[0]!.head += 1; }],
-    ['the index lists too many files', () => { index.files = Array(2_001).fill(0).map((_, i) => ({ ...index.files[1]!, path: `Contents/${i}` })); }],
-    ['the index lists a file that is too large', () => { index.files[1]!.size = 2 * 1024 ** 3 + 1; }],
-    ['the listed files are too large together', () => { for (let i = 0; i < 5; i++) index.files.push({ ...index.files[1]!, path: `Contents/${i}`, size: 2 * 1024 ** 3 }); }],
-    ['the listed edges are too large together', () => { Object.assign(index.files[1]!, { size: 1024 ** 3, tail: 1024 ** 3 / 16 }); }],
     ['the package holds too many files', () => { archiveSummary = '200001 files, 300 bytes uncompressed'; }],
     ['the package unpacks to too much', () => { archiveSummary = `3 files, ${4 * 1024 ** 3 + 1} bytes uncompressed`; }],
     ['the size of the package is unknown', () => { archiveSummary = 'Empty zipfile.'; }],
@@ -336,6 +332,22 @@ describe('version 0.1.218 reading a manifest that lists parts', () => {
     const chosen = resolveUpdateAsset(JSON.parse(JSON.stringify({ app: { version: VERSION, hotfix: asset, installer: asset } })))!;
     expect([chosen.file, chosen.sha256, chosen.size]).toEqual([full.file, full.sha256, full.size]);
   });
+});
+
+const GIB = 1024 ** 3;
+it.each([
+  ['another app', () => { index.app = 'Other.app'; }],
+  ['too many files', () => { index.files = Array.from({ length: 2_001 }, (_, i) => ({ ...index.files[1]!, path: `Contents/${i}` })); }],
+  ['a file that is too large', () => { index.files[1]!.size = 2 * GIB + 1; }],
+  ['files that are too large together', () => {
+    index.files.push(...Array.from({ length: 4 }, (_, i) => ({ ...index.files[1]!, path: `Contents/${i}`, size: 2 * GIB })));
+  }],
+  ['edges that are too large together', () => { Object.assign(index.files[1]!, { size: GIB, tail: GIB / 16 }); }],
+])('refuses an index with %s', (_name, change) => {
+  const parse = () => parseUpdatePartsIndex(index, { version: VERSION, arch: process.arch, app: 'Cindy.app' });
+  expect(parse().files).toHaveLength(2);
+  change();
+  expect(parse).toThrow('invalid_update_parts');
 });
 
 it('removes prepared apps that no longer belong to the current download', async () => {
