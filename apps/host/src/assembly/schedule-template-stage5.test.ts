@@ -188,6 +188,11 @@ test('offline companion cleanup removes schedules by effective workspace and cle
     session.run('inside', path.join(dir, 'nested'), null);
     session.run('remote', dir, 'ssh-host');
     session.run('recovered', dir, null);
+    const inactive = f.db.prepare('INSERT INTO sessions (id, status, working_dir, source) VALUES (?, ?, ?, ?)');
+    inactive.run('deleted-inside', 'deleted', dir, 'desktop');
+    inactive.run('deleted-outside', 'deleted', other, 'desktop');
+    inactive.run('restorable', 'archived', other, 'desktop');
+    inactive.run('managed', 'archived', dir, 'bot');
     recoveredDirs.set('recovered', other);
     const bound = f.db.prepare("INSERT INTO schedules (id, name, status, source, working_dir, target_session_id) VALUES (?, 'bound', 'paused', 'user', ?, ?)");
     bound.run('moved-out', dir, 'outside');
@@ -196,6 +201,18 @@ test('offline companion cleanup removes schedules by effective workspace and cle
     bound.run('recovered', dir, 'recovered');
     bound.run('remote', dir, 'remote');
     bound.run('unknown', dir, 'missing');
+    const persistent = f.db.prepare("INSERT INTO schedules (id, name, status, source, working_dir, target_session_id, persistent_session) VALUES (?, 'persistent', 'paused', 'user', ?, ?, 1)");
+    persistent.run('fallback-outside', other, 'deleted-inside');
+    persistent.run('fallback-inside', dir, 'deleted-outside');
+    persistent.run('fallback-missing', dir, 'missing');
+    persistent.run('fallback-managed', other, 'managed');
+    persistent.run('restorable', dir, 'restorable');
+    persistent.run('persistent-remote', dir, 'remote');
+    persistent.run('dialogue', dir, 'deleted-inside');
+    f.db.prepare("UPDATE schedules SET workspace_kind = 'dialogue' WHERE id = 'dialogue'").run();
+    persistent.run('remote-primary', dir, 'deleted-outside');
+    f.db.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'deleted-outside'").run();
+    f.db.prepare("UPDATE schedules SET primary_host_key = 'local' WHERE id = 'remote-primary'").run();
     bound.run('script-inside', dir, 'outside');
     bound.run('script-outside', other, 'inside');
     f.db.prepare("UPDATE schedules SET execution_mode = 'script' WHERE id IN ('script-inside', 'script-outside')").run();
@@ -203,7 +220,10 @@ test('offline companion cleanup removes schedules by effective workspace and cle
     consent.run(dir.replaceAll('\\', '/'));
     consent.run(other.replaceAll('\\', '/'));
     const remaining = () => f.db.prepare('SELECT id FROM schedules ORDER BY id').pluck().all();
-    const expected = ['moved-out', 'peer', 'recovered', 'remote', 'script-outside', 'unknown'];
+    const expected = [
+      'dialogue', 'fallback-managed', 'fallback-outside', 'moved-out', 'peer', 'persistent-remote',
+      'recovered', 'remote', 'remote-primary', 'restorable', 'script-outside', 'unknown',
+    ];
     const schedules = services.capture()!.companionSchedules();
     let finishes = 0;
     await schedules.remove(dir, {

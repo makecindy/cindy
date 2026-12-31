@@ -27,6 +27,8 @@ import { migrateLegacyXdmakerDir } from '../utils/legacyXdmakerMigration';
 import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage';
 import { assertProjectWrite, projectHasResource, projectOperationPath } from '../utils/importProjectOperationLease.js';
 import type { TeammateProjectState } from './ownTeammateProject';
+import { isManagedScheduledTarget } from './restore-target';
+import { primaryHostTargetIsRemote } from './pluginAutomationHostGuard';
 
 const AUTOMATIONS_REL_PATH = path.join(...PROJECT_AUTOMATION_REL_SEGMENTS);
 const CACHE_TTL_MS = 5_000;
@@ -682,21 +684,23 @@ export class ProjectAutomationLoader {
     return matches;
   }
 
-  private async boundUserWorkingDirs(items: Schedule[]): Promise<Map<string, string>> {
+  private async boundUserSessions(items: Schedule[]) {
     const ids = [...new Set(items.map(boundUserSessionId).filter((id): id is string => !!id))];
-    const dirs = new Map<string, string>();
+    const columns = {
+      id: sessions.id, status: sessions.status, workingDir: sessions.workingDir,
+      remoteHostId: sessions.remoteHostId, agentDeviceId: sessions.agentDeviceId,
+      source: sessions.source, orcaRole: sessions.orcaRole, orcaRemoteLead: sessions.orcaRemoteLead,
+    };
+    const targets = new Map<string, Pick<typeof sessions.$inferSelect, keyof typeof columns>>();
     const batchSize = 500;
     for (let i = 0; i < ids.length; i += batchSize) {
       const rows = await this.deps.getDb()
-        .select({ id: sessions.id, workingDir: sessions.workingDir, remoteHostId: sessions.remoteHostId })
+        .select(columns)
         .from(sessions)
         .where(inArray(sessions.id, ids.slice(i, i + batchSize)));
-      for (const { id, workingDir, remoteHostId } of rows) {
-        if (remoteHostId || !workingDir?.trim()) continue;
-        dirs.set(id, this.deps.resolveRecoveredWorkingDir?.(id, workingDir) ?? workingDir);
-      }
+      for (const row of rows) targets.set(row.id, row);
     }
-    return dirs;
+    return targets;
   }
 
   private async workspaceSchedulesIn(workingDir: string): Promise<Schedule[]> {
@@ -712,12 +716,22 @@ export class ProjectAutomationLoader {
     const bySpelling = new Map<string, string>();
     const matches: Schedule[] = [];
     const items = await this.deps.storage.list();
-    const boundDirs = await this.boundUserWorkingDirs(items);
+    const targets = await this.boundUserSessions(items);
     for (const schedule of items) {
       if (schedule.source === 'bot') continue;
       const targetId = boundUserSessionId(schedule);
-      const dir = targetId ? boundDirs.get(targetId) : schedule.workingDir;
-      if (!dir) continue;
+      let dir = schedule.workingDir;
+      if (targetId) {
+        const target = targets.get(targetId);
+        if (primaryHostTargetIsRemote(schedule, target)) continue;
+        if (!target || target.status === 'deleted' || (target.status === 'archived' && isManagedScheduledTarget(target))) {
+          if (!schedule.persistentSession || schedule.workspaceKind === 'dialogue') continue;
+        } else {
+          if (target.remoteHostId || !target.workingDir?.trim()) continue;
+          dir = this.deps.resolveRecoveredWorkingDir?.(targetId, target.workingDir) ?? target.workingDir;
+        }
+      }
+      if (!dir?.trim()) continue;
       const logical = normalizedWorkingDirKey(dir);
       let physical = bySpelling.get(dir);
       if (physical === undefined) {
