@@ -562,10 +562,12 @@ describe('scheduler queue wiring', () => {
         INSERT INTO sessions (id, status, created_at, source, worktree_path) VALUES
           ('per-round-pr', 'active', 500, 'scheduler', '/repo/.cindy-worktrees/w-pr'),
           ('per-round-plain', 'active', 500, 'scheduler', '/repo/.cindy-worktrees/w-plain'),
-          ('bound-restored', 'active', 500, 'desktop', '/repo/.cindy-worktrees/w-bound');
+          ('bound-restored', 'active', 500, 'desktop', '/repo/.cindy-worktrees/w-bound'),
+          ('bound-pr-restored', 'active', 500, 'desktop', '/repo/.cindy-worktrees/w-bound-pr');
         INSERT INTO schedules VALUES
           ('sched-pr-follow', 'per-round-pr', 'active', '{"url":"https://github.com/makecindy/cindy/pull/1","change":"any"}'),
-          ('sched-bound', 'bound-restored', 'active', NULL);
+          ('sched-bound', 'bound-restored', 'active', NULL),
+          ('sched-bound-pr', 'bound-pr-restored', 'active', '{"url":"https://github.com/makecindy/cindy/pull/28604","change":"any"}');
       `);
       mocks.dbQueryOne.mockImplementation(async (sql: string, params: unknown[]) => db.prepare(sql).get(...params) ?? null);
       mocks.patchSessionMetaInDb.mockImplementation(async (_id: string, _patch: unknown, options?: { beforeWrite?: () => void }) => {
@@ -613,6 +615,18 @@ describe('scheduler queue wiring', () => {
         'bound-restored',
         { status: 'archived' },
         expect.objectContaining({ routeLockHeld: true, archivedAt: 500 }),
+      );
+
+      mocks.patchSessionMetaInDb.mockClear();
+      mocks.runnerFire.mockImplementationOnce(async (_schedule: Schedule, ctx: FireContext) => {
+        ctx.onTargetRestoredFromArchive?.('bound-pr-restored', 420);
+        return { sessionId: 'bound-pr-restored' };
+      });
+      await runner.fire({ id: 'sched-bound-pr', targetSessionId: 'bound-pr-restored' } as Schedule, { ...baseCtx, runId: 'run-bound-pr' });
+      expect(mocks.patchSessionMetaInDb).toHaveBeenCalledExactlyOnceWith(
+        'bound-pr-restored',
+        { status: 'archived' },
+        expect.objectContaining({ routeLockHeld: true, archivedAt: 420 }),
       );
     } finally {
       db.close();
