@@ -119,12 +119,111 @@ static void testStartFailure(BOOL retired) {
   dispatch_sync(queue, ^{ CHECK(dispatch_group_wait(draining, DISPATCH_TIME_NOW) == 0); });
 }
 
+static void testPendingStartTrackingAndLateStop(void) {
+  dispatch_queue_t queue = dispatch_queue_create("test.h264.pending", DISPATCH_QUEUE_SERIAL);
+  dispatch_group_t draining = dispatch_group_create();
+  FakeH264Stream *stream = [FakeH264Stream new];
+  NSError *userError = [NSError errorWithDomain:@"test" code:6 userInfo:nil];
+  static atomic_int pendingStarts;
+  atomic_init(&pendingStarts, 0);
+  __block int settledCount = 0;
+  __block int settledPending = -1;
+  __block NSError *settledError = nil;
+  __block int failedCount = 0;
+  __block dispatch_block_t retire = nil;
+  dispatch_sync(queue, ^{
+    retire = startH264StreamTracked(
+        (id)stream, queue, draining, &pendingStarts,
+        ^(NSError *err) { (void)err; failedCount++; },
+        ^(NSError *err) {
+          settledCount++;
+          settledPending = atomic_load(&pendingStarts);
+          settledError = err;
+        });
+    CHECK(atomic_load(&pendingStarts) == 1);
+    retire();
+    CHECK(atomic_load(&pendingStarts) == 1);
+    CHECK(stream.stops == 0);
+    stream.startReply(userError);
+    stream.startReply = nil;
+  });
+  dispatch_sync(queue, ^{
+    CHECK(atomic_load(&pendingStarts) == 0);
+    CHECK(stream.stops == 1);
+    CHECK(settledCount == 1);
+    CHECK(settledPending == 0);
+    CHECK(settledError == userError);
+    CHECK(failedCount == 0);
+    stream.stopReply(nil);
+  });
+  dispatch_sync(queue, ^{ CHECK(dispatch_group_wait(draining, DISPATCH_TIME_NOW) == 0); });
+}
+
+static void testShutdownExitCodeUpgrade(void) {
+  atomic_int code;
+  atomic_init(&code, -1);
+  CHECK(recordH264ShutdownExitCode(&code, 0, 6));
+  CHECK(atomic_load(&code) == 0);
+  CHECK(!recordH264ShutdownExitCode(&code, 5, 6));
+  CHECK(atomic_load(&code) == 0);
+  CHECK(!recordH264ShutdownExitCode(&code, 6, 6));
+  CHECK(atomic_load(&code) == 6);
+  CHECK(!recordH264ShutdownExitCode(&code, 0, 6));
+  CHECK(atomic_load(&code) == 6);
+
+  atomic_store(&code, -1);
+  CHECK(recordH264ShutdownExitCode(&code, 5, 6));
+  CHECK(!recordH264ShutdownExitCode(&code, 6, 6));
+  CHECK(atomic_load(&code) == 6);
+
+  CHECK(h264ShutdownTimeoutNs(0) == kH264ShutdownDrainTimeoutNs);
+  CHECK(h264ShutdownTimeoutNs(1) == kH264ShutdownPendingStartTimeoutNs);
+}
+
+static void testShutdownWatchdogIndependentAndPhased(void) {
+  dispatch_queue_t blockedControl = dispatch_queue_create("test.h264.blocked", DISPATCH_QUEUE_SERIAL);
+  dispatch_semaphore_t holdControl = dispatch_semaphore_create(0);
+  dispatch_semaphore_t controlEntered = dispatch_semaphore_create(0);
+  dispatch_semaphore_t fired = dispatch_semaphore_create(0);
+  __block int fireCount = 0;
+
+  dispatch_async(blockedControl, ^{
+    dispatch_semaphore_signal(controlEntered);
+    dispatch_semaphore_wait(holdControl, DISPATCH_TIME_FOREVER);
+  });
+  CHECK(dispatch_semaphore_wait(controlEntered, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
+
+  H264ShutdownWatchdog *watchdog = [[H264ShutdownWatchdog alloc] initWithAction:^{
+    fireCount++;
+    dispatch_semaphore_signal(fired);
+  }];
+  [watchdog armWithTimeoutNs:2 * NSEC_PER_SEC];
+  [watchdog armWithTimeoutNs:40 * NSEC_PER_MSEC];
+  CHECK(dispatch_semaphore_wait(fired, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC)) == 0);
+  CHECK(fireCount == 1);
+
+  dispatch_semaphore_signal(holdControl);
+  dispatch_sync(blockedControl, ^{});
+
+  __block int cancelledFires = 0;
+  H264ShutdownWatchdog *cancelled = [[H264ShutdownWatchdog alloc] initWithAction:^{
+    cancelledFires++;
+  }];
+  [cancelled armWithTimeoutNs:60 * NSEC_PER_MSEC];
+  [cancelled cancel];
+  usleep(120000);
+  CHECK(cancelledFires == 0);
+}
+
 int main(void) {
   @autoreleasepool {
     testRetirement();
     testShutdownDuringRetry();
     testStartFailure(NO);
     testStartFailure(YES);
+    testPendingStartTrackingAndLateStop();
+    testShutdownExitCodeUpgrade();
+    testShutdownWatchdogIndependentAndPhased();
     return 0;
   }
 }

@@ -60,11 +60,32 @@ use crate::protocol::{
 };
 
 async fn send_h264_child_cmd(stdin_slot: &Arc<Mutex<Option<ChildStdin>>>, cmd: &[u8]) {
-    let mut guard = stdin_slot.lock().await;
+    let Ok(mut guard) = tokio::time::timeout(
+        crate::mac_capture::CAPTURE_HELPER_STDIN_TIMEOUT,
+        stdin_slot.lock(),
+    )
+    .await
+    else {
+        return;
+    };
     if let Some(stdin) = guard.as_mut() {
-        if stdin.write_all(cmd).await.is_ok() {
-            let _ = stdin.flush().await;
-        }
+        let _ = tokio::time::timeout(crate::mac_capture::CAPTURE_HELPER_STDIN_TIMEOUT, async {
+            if stdin.write_all(cmd).await.is_ok() {
+                let _ = stdin.flush().await;
+            }
+        })
+        .await;
+    }
+}
+
+async fn close_h264_child_stdin(stdin_slot: &Arc<Mutex<Option<ChildStdin>>>) {
+    if let Ok(mut guard) = tokio::time::timeout(
+        crate::mac_capture::CAPTURE_HELPER_STDIN_CLOSE_TIMEOUT,
+        stdin_slot.lock(),
+    )
+    .await
+    {
+        let _ = guard.take();
     }
 }
 
@@ -966,6 +987,8 @@ struct ActiveSession {
     settings: Arc<Mutex<VideoSettings>>,
     latest_cursor: Arc<Mutex<Option<Value>>>,
     h264_stdin: Arc<Mutex<Option<ChildStdin>>>,
+    h264_stop: Arc<tokio::sync::Notify>,
+    h264_capture_task: Arc<Mutex<Option<JoinHandle<()>>>>,
     data_channel: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
     pending_channel_requests: Arc<AtomicUsize>,
     disconnect_task: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -980,9 +1003,10 @@ struct ActiveSession {
 impl ActiveSession {
     async fn shutdown(self) {
         self.stopped.store(true, Ordering::SeqCst);
+        self.h264_stop.notify_waiters();
         #[cfg(target_os = "windows")]
         self.stop_capture.notify_one();
-        let _ = self.h264_stdin.lock().await.take();
+        close_h264_child_stdin(&self.h264_stdin).await;
         if let Some(dt) = self.disconnect_task.lock().await.take() {
             dt.abort();
         }
@@ -992,6 +1016,9 @@ impl ActiveSession {
         }
         for task in handles {
             let _ = task.await;
+        }
+        if let Some(capture_task) = self.h264_capture_task.lock().await.take() {
+            let _ = capture_task.await;
         }
         if let Some(dc) = self.data_channel.lock().await.take() {
             let _ = dc.close().await;
@@ -1148,6 +1175,9 @@ pub struct MediaHost {
     ice_mode: IceMode,
     events_tx: mpsc::UnboundedSender<HostEvent>,
     failure_tx: mpsc::UnboundedSender<MediaFailure>,
+    capture_reaper: Arc<crate::mac_capture::CaptureReaper>,
+    #[cfg(test)]
+    h264_first_frame_budget_override: Option<Duration>,
     sessions: HashMap<String, ActiveSession>,
 }
 
@@ -1178,8 +1208,23 @@ impl MediaHost {
             ice_mode: IceMode::current(),
             events_tx,
             failure_tx,
+            capture_reaper: Arc::new(crate::mac_capture::CaptureReaper::new(
+                crate::mac_capture::CaptureTeardownPolicy::default(),
+            )),
+            #[cfg(test)]
+            h264_first_frame_budget_override: None,
             sessions: HashMap::new(),
         }
+    }
+
+    #[cfg(test)]
+    fn set_capture_teardown_policy(&mut self, policy: crate::mac_capture::CaptureTeardownPolicy) {
+        self.capture_reaper = Arc::new(crate::mac_capture::CaptureReaper::new(policy));
+    }
+
+    #[cfg(test)]
+    fn set_h264_first_frame_budget_override(&mut self, budget: Option<Duration>) {
+        self.h264_first_frame_budget_override = budget;
     }
 
     pub async fn handle_failure(&mut self, failure: MediaFailure) {
@@ -1411,6 +1456,8 @@ impl MediaHost {
         let gathering_complete = Arc::new(AtomicBool::new(false));
         let latest_cursor = Arc::new(Mutex::new(None::<Value>));
         let h264_stdin = Arc::new(Mutex::new(None::<ChildStdin>));
+        let h264_stop = Arc::new(tokio::sync::Notify::new());
+        let h264_capture_task = Arc::new(Mutex::new(None::<JoinHandle<()>>));
         let data_channel = Arc::new(Mutex::new(None::<Arc<RTCDataChannel>>));
         let pending_channel_requests = Arc::new(AtomicUsize::new(0));
         let encoder = Arc::new(Mutex::new(H264Encoder::new(
@@ -2285,10 +2332,16 @@ impl MediaHost {
                         }));
                     }
                     let stopped_ref = Arc::clone(&stopped);
+                    let h264_stop_ref = Arc::clone(&h264_stop);
                     let hidden_ref = Arc::clone(&viewer_hidden);
                     let cursor_ref = Arc::clone(&latest_cursor);
                     let stdin_slot = Arc::clone(&h264_stdin);
                     let failure_tx = self.failure_tx.clone();
+                    let events_tx_ref = self.events_tx.clone();
+                    let reaper = Arc::clone(&self.capture_reaper);
+                    let lease_ref = lease.clone();
+                    #[cfg(test)]
+                    let first_frame_budget_override = self.h264_first_frame_budget_override;
                     let background = Arc::clone(&bg_flag);
                     let mut args = args;
                     if audio_track.is_none() {
@@ -2299,7 +2352,7 @@ impl MediaHost {
                         &mut args,
                         mac_h264_profile_for_fmtp(high_h264_fmtp),
                     );
-                    tasks.lock().await.push(tokio::spawn(async move {
+                    *h264_capture_task.lock().await = Some(tokio::spawn(async move {
                         let mut failure_reason = "capture-helper-exited";
                         for retry in [false, true] {
                             if stopped_ref.load(Ordering::SeqCst) {
@@ -2313,26 +2366,45 @@ impl MediaHost {
                                 .stdin(std::process::Stdio::piped())
                                 .stdout(std::process::Stdio::piped())
                                 .stderr(std::process::Stdio::null())
-                                .kill_on_drop(true)
+                                .kill_on_drop(false)
                                 .spawn()
                             else {
                                 fail_session(&failure_tx, &stopped_ref, "capture-helper-spawn-failed");
                                 return;
                             };
                             if let Some(child_stdin) = child.stdin.take() {
-                                *stdin_slot.lock().await = Some(child_stdin);
+                                if !stopped_ref.load(Ordering::SeqCst) {
+                                    *stdin_slot.lock().await = Some(child_stdin);
+                                }
                             }
-                            let Some(mut stdout) = child.stdout.take() else {
-                                let _ = child.kill().await;
+                            let Some(stdout) = child.stdout.take() else {
+                                close_h264_child_stdin(&stdin_slot).await;
+                                let _ = reaper
+                                    .teardown_child(child, None, lease_ref.clone(), events_tx_ref.clone())
+                                    .await;
                                 fail_session(&failure_tx, &stopped_ref, "capture-helper-no-stdout");
                                 return;
                             };
+                            let mut stdout = Some(stdout);
                             if hidden_ref.load(Ordering::SeqCst) {
                                 send_h264_child_cmd(&stdin_slot, b"p").await;
                             }
                             let mut control = crate::mac_capture::CaptureControl::new(
                                 settings.clone(), target_bitrate.clone(),
                             );
+                            #[cfg(test)]
+                            let mut startup = match first_frame_budget_override {
+                                Some(budget) => crate::mac_capture::FirstFrameTimeout::with_budget(
+                                    budget,
+                                    std::time::Instant::now(),
+                                ),
+                                None => crate::mac_capture::FirstFrameTimeout::new(
+                                    &args,
+                                    retry,
+                                    std::time::Instant::now(),
+                                ),
+                            };
+                            #[cfg(not(test))]
                             let mut startup = crate::mac_capture::FirstFrameTimeout::new(
                                 &args, retry, std::time::Instant::now(),
                             );
@@ -2344,7 +2416,15 @@ impl MediaHost {
                             let mut tick = tokio::time::interval(Duration::from_millis(16));
                             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                             'capture: while !stopped_ref.load(Ordering::SeqCst) {
+                                let stop_notified = h264_stop_ref.notified();
+                                tokio::pin!(stop_notified);
+                                stop_notified.as_mut().enable();
+                                if stopped_ref.load(Ordering::SeqCst) {
+                                    break;
+                                }
+                                let reader = stdout.as_mut().expect("stdout open");
                                 let read = tokio::select! {
+                                    _ = &mut stop_notified => break,
                                     _ = async {
                                         tokio::select! {
                                             _ = tick.tick() => {},
@@ -2382,10 +2462,13 @@ impl MediaHost {
                                         }
                                         continue;
                                     }
-                                    read = stdout.read(&mut buf) => read,
+                                    read = reader.read(&mut buf) => read,
                                 };
                                 match read {
-                                    Ok(0) | Err(_) => break,
+                                    Ok(0) | Err(_) => {
+                                        stdout = None;
+                                        break;
+                                    }
                                     Ok(n) => {
                                         let Ok(packets) = framer.push(&buf[..n]) else {
                                             break;
@@ -2436,27 +2519,38 @@ impl MediaHost {
                                     }
                                 }
                             }
-                            let _ = stdin_slot.lock().await.take();
-                            let killed = if !timed_out && !stopped_ref.load(Ordering::SeqCst) {
-                                match tokio::time::timeout(
-                                    Duration::from_millis(500),
-                                    child.wait(),
-                                )
-                                .await
-                                {
-                                    Ok(Ok(status)) => {
-                                        failure_reason =
-                                            crate::mac_capture::capture_exit_failure_reason(
-                                                status.code(),
-                                            );
-                                        false
+                            close_h264_child_stdin(&stdin_slot).await;
+                            let outcome = reaper
+                                .teardown_child(child, stdout, lease_ref.clone(), events_tx_ref.clone())
+                                .await;
+                            let stopped_now = stopped_ref.load(Ordering::SeqCst);
+                            match outcome {
+                                crate::mac_capture::CaptureTeardownOutcome::Exited(code) => {
+                                    failure_reason =
+                                        crate::mac_capture::capture_exit_failure_reason(code);
+                                    if stopped_now {
+                                        if code == Some(crate::mac_capture::CAPTURE_USER_STOPPED_EXIT_CODE) {
+                                            let _ = events_tx_ref.send(HostEvent::Stopped {
+                                                lease: lease_ref.clone(),
+                                                reason: "capture-user-stopped".to_string(),
+                                            });
+                                        }
+                                        return;
                                     }
-                                    _ => child.kill().await.is_ok(),
                                 }
-                            } else {
-                                child.kill().await.is_ok()
-                            };
-                            if !timed_out || !killed || retry {
+                                crate::mac_capture::CaptureTeardownOutcome::ReapingInBackground => {
+                                    if stopped_now {
+                                        return;
+                                    }
+                                    failure_reason = "capture-helper-exited";
+                                }
+                            }
+                            if !crate::mac_capture::should_retry_capture_helper(
+                                timed_out,
+                                retry,
+                                stopped_now,
+                                outcome,
+                            ) {
                                 break;
                             }
                             *cursor_ref.lock().await = None;
@@ -2737,6 +2831,8 @@ impl MediaHost {
             settings: shared_settings,
             latest_cursor,
             h264_stdin,
+            h264_stop,
+            h264_capture_task,
             data_channel,
             pending_channel_requests,
             disconnect_task,
@@ -5122,6 +5218,283 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
         host.stop(None, "test-done").await;
     }
 
+    #[cfg(unix)]
+    async fn build_loopback_video_offer() -> String {
+        let mut me = MediaEngine::default();
+        me.register_default_codecs().unwrap();
+        let api = APIBuilder::new()
+            .with_media_engine(me)
+            .with_setting_engine(IceMode::LoopbackOnly.settings())
+            .build();
+        let pc = api
+            .new_peer_connection(RTCConfiguration::default())
+            .await
+            .unwrap();
+        pc.add_transceiver_from_kind(RTPCodecType::Video, None)
+            .await
+            .unwrap();
+        let offer = pc.create_offer(None).await.unwrap();
+        let mut gather = pc.gathering_complete_promise().await;
+        pc.set_local_description(offer).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(3), gather.recv()).await;
+        let sdp = pc.local_description().await.unwrap().sdp;
+        let _ = pc.close().await;
+        sdp
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn h264_session_shutdown_gives_graceful_window_and_reports_late_user_stop() {
+        let dir = std::env::temp_dir().join(format!(
+            "cindy-peer-graceful-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("cleaned");
+        let ready = dir.join("ready");
+        let offer_sdp = build_loopback_video_offer().await;
+
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+        let (failure_tx, _failure_rx) = mpsc::unbounded_channel();
+        let mut host = MediaHost::new(events_tx, failure_tx);
+        host.set_capture_teardown_policy(crate::mac_capture::CaptureTeardownPolicy {
+            quick_wait: Duration::from_secs(1),
+            reaper_timeout: Duration::from_secs(2),
+            max_reaping: 4,
+        });
+
+        host.handle_offer(
+            "lease-graceful".to_string(),
+            None,
+            offer_sdp.clone(),
+            vec![],
+            false,
+            VideoSettings::default(),
+            false,
+            false,
+            Some(VideoSourceConfig::H264Command {
+                executable: "/bin/sh".to_string(),
+                args: vec![
+                    "-c".to_string(),
+                    format!(
+                        "trap 'sleep 0.12; printf ok > \"{}\"; exit 0' TERM; printf ok > \"{}\"; while :; do sleep 0.05; done",
+                        marker.display(),
+                        ready.display()
+                    ),
+                ],
+            }),
+        )
+        .await
+        .expect("offer starts helper");
+
+        for _ in 0..40 {
+            if ready.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ready.exists());
+        host.stop(Some("lease-graceful"), "disconnect").await;
+        assert!(marker.exists());
+
+        let ready_late = dir.join("ready-late");
+        host.set_capture_teardown_policy(crate::mac_capture::CaptureTeardownPolicy {
+            quick_wait: Duration::from_millis(50),
+            reaper_timeout: Duration::from_secs(2),
+            max_reaping: 4,
+        });
+        host.handle_offer(
+            "lease-late-stop".to_string(),
+            None,
+            offer_sdp,
+            vec![],
+            false,
+            VideoSettings::default(),
+            false,
+            false,
+            Some(VideoSourceConfig::H264Command {
+                executable: "/bin/sh".to_string(),
+                args: vec![
+                    "-c".to_string(),
+                    format!(
+                        "trap 'sleep 0.18; exit 6' TERM; printf ok > \"{}\"; while :; do sleep 0.05; done",
+                        ready_late.display()
+                    ),
+                ],
+            }),
+        )
+        .await
+        .expect("offer starts slow helper");
+
+        for _ in 0..40 {
+            if ready_late.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ready_late.exists());
+        let stop_started = std::time::Instant::now();
+        host.stop(Some("lease-late-stop"), "disconnect").await;
+        assert!(stop_started.elapsed() < Duration::from_millis(600));
+
+        let mut saw_late_user_stop = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(HostEvent::Stopped { lease, reason })) =
+                tokio::time::timeout(Duration::from_millis(200), events_rx.recv()).await
+            {
+                if lease == "lease-late-stop" && reason == "capture-user-stopped" {
+                    saw_late_user_stop = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_late_user_stop);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn h264_first_frame_timeout_gates_retry_on_fast_non_user_stop_exit() {
+        let dir = std::env::temp_dir().join(format!(
+            "cindy-peer-timeout-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let offer_sdp = build_loopback_video_offer().await;
+
+        let (events_tx, _events_rx) = mpsc::unbounded_channel();
+        let (failure_tx, mut failure_rx) = mpsc::unbounded_channel();
+        let mut host = MediaHost::new(events_tx, failure_tx);
+        host.set_h264_first_frame_budget_override(Some(Duration::from_millis(60)));
+        host.set_capture_teardown_policy(crate::mac_capture::CaptureTeardownPolicy {
+            quick_wait: Duration::from_millis(50),
+            reaper_timeout: Duration::from_secs(2),
+            max_reaping: 4,
+        });
+
+        let slow_spawns = dir.join("slow-spawns");
+        let slow_cleaned = dir.join("slow-cleaned");
+        host.handle_offer(
+            "lease-slow-timeout".to_string(),
+            None,
+            offer_sdp.clone(),
+            vec![],
+            false,
+            VideoSettings::default(),
+            false,
+            false,
+            Some(VideoSourceConfig::H264Command {
+                executable: "/bin/sh".to_string(),
+                args: vec![
+                    "-c".to_string(),
+                    format!(
+                        "printf x >> \"{}\"; trap 'sleep 0.16; printf ok > \"{}\"; exit 0' TERM; while :; do sleep 0.05; done",
+                        slow_spawns.display(),
+                        slow_cleaned.display()
+                    ),
+                ],
+            }),
+        )
+        .await
+        .expect("offer starts slow timeout helper");
+
+        let slow_failure = tokio::time::timeout(Duration::from_secs(2), failure_rx.recv())
+            .await
+            .expect("slow timeout fails promptly")
+            .expect("failure channel open");
+        assert_eq!(slow_failure.reason, "capture-helper-exited");
+        host.handle_failure(slow_failure).await;
+        for _ in 0..30 {
+            if slow_cleaned.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(slow_cleaned.exists());
+        assert_eq!(std::fs::read_to_string(&slow_spawns).unwrap(), "x");
+
+        host.set_capture_teardown_policy(crate::mac_capture::CaptureTeardownPolicy {
+            quick_wait: Duration::from_millis(600),
+            reaper_timeout: Duration::from_secs(2),
+            max_reaping: 4,
+        });
+        let fast_spawns = dir.join("fast-spawns");
+        host.handle_offer(
+            "lease-fast-timeout".to_string(),
+            None,
+            offer_sdp.clone(),
+            vec![],
+            false,
+            VideoSettings::default(),
+            false,
+            false,
+            Some(VideoSourceConfig::H264Command {
+                executable: "/bin/sh".to_string(),
+                args: vec![
+                    "-c".to_string(),
+                    format!(
+                        "printf x >> \"{}\"; trap 'exit 0' TERM; while :; do sleep 0.05; done",
+                        fast_spawns.display()
+                    ),
+                ],
+            }),
+        )
+        .await
+        .expect("offer starts fast timeout helper");
+
+        let fast_failure = tokio::time::timeout(Duration::from_secs(2), failure_rx.recv())
+            .await
+            .expect("fast timeout retries and fails")
+            .expect("failure channel open");
+        assert_eq!(fast_failure.reason, "capture-helper-exited");
+        host.handle_failure(fast_failure).await;
+        assert_eq!(std::fs::read_to_string(&fast_spawns).unwrap(), "xx");
+
+        let user_spawns = dir.join("user-spawns");
+        host.handle_offer(
+            "lease-user-timeout".to_string(),
+            None,
+            offer_sdp,
+            vec![],
+            false,
+            VideoSettings::default(),
+            false,
+            false,
+            Some(VideoSourceConfig::H264Command {
+                executable: "/bin/sh".to_string(),
+                args: vec![
+                    "-c".to_string(),
+                    format!(
+                        "printf x >> \"{}\"; trap 'exit 6' TERM; while :; do sleep 0.05; done",
+                        user_spawns.display()
+                    ),
+                ],
+            }),
+        )
+        .await
+        .expect("offer starts user-stopped timeout helper");
+
+        let user_failure = tokio::time::timeout(Duration::from_secs(2), failure_rx.recv())
+            .await
+            .expect("user stop fails without retry")
+            .expect("failure channel open");
+        assert_eq!(user_failure.reason, "capture-user-stopped");
+        host.handle_failure(user_failure).await;
+        assert_eq!(std::fs::read_to_string(&user_spawns).unwrap(), "x");
+
+        host.stop(None, "test-done").await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn windows_high_resolution_timer_keeps_short_sleeps_under_frame_budget() {
@@ -5263,6 +5636,10 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
             ice_mode: IceMode::Normal,
             events_tx,
             failure_tx,
+            capture_reaper: Arc::new(crate::mac_capture::CaptureReaper::new(
+                crate::mac_capture::CaptureTeardownPolicy::default(),
+            )),
+            h264_first_frame_budget_override: None,
             sessions: HashMap::new(),
         };
 
