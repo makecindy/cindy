@@ -70,6 +70,7 @@ interface ParseContext {
   textEntries: number;
   textLength: number;
   tableCells: number;
+  tableCellLimit: number;
 }
 
 interface ElementRange {
@@ -327,7 +328,6 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
   const scopes = [root];
   const alternatives: { depth: number; selected: boolean }[] = [];
   let inBody = false;
-  let paragraphDepth = 0;
   let skipDepth = 0;
   const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<(\/?)([^\s/<>!?]+)((?:[^<>"']|"[^"]*"|'[^']*')*)>/y;
   const attribute = /\s([^\s=]+)\s*=\s*("[^"]*"|'[^']*')/g;
@@ -385,7 +385,6 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
         scopes.pop();
         normalized = '</' + tag + '>';
         if (tag === 'w:body') inBody = false;
-        if (tag === 'w:p') paragraphDepth--;
         if (alternate && scopes.length <= alternate.depth) {
           if (scopes.length < alternate.depth) alternatives.pop();
           normalized = '';
@@ -412,14 +411,13 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
           if (!alternate.selected && (supportedChoice || tag === 'mc:Fallback')) alternate.selected = true;
           else if (!empty) skipDepth = 1;
           normalized = '';
-        } else if (inBody && !paragraphDepth && tag === 'mc:AlternateContent') {
+        } else if (inBody && tag === 'mc:AlternateContent') {
           if (!empty) alternatives.push({ depth: scopes.length + 1, selected: false });
           normalized = '';
         }
         if (!empty && !skipDepth) {
           scopes.push(scope);
           if (tag === 'w:body') inBody = true;
-          if (tag === 'w:p') paragraphDepth++;
         }
       }
     }
@@ -1240,28 +1238,34 @@ function parseTable(
     if (isDeletedTableRow(rawRowXml)) continue;
     const rowXml = stripIgnoredElements(removeDeletedTableRowsAndCells(rawRowXml), true);
     const leading = parseTableGridBefore(rawRowXml);
-    const cells: string[] = Array(leading).fill('');
-    const spans: number[] = Array(leading).fill(1);
+    const remainingCells = Math.max(0, ctx.tableCellLimit - ctx.tableCells);
+    const leadingCount = Math.min(leading, remainingCells);
+    if (leadingCount < leading) ctx.truncated = true;
+    ctx.tableCells += leadingCount;
+    const cells: string[] = Array(leadingCount).fill('');
+    const spans: number[] = Array(leadingCount).fill(1);
     const cellPattern = /<w:tc(?=[\s/>])/g;
     let cellCursor = 0;
     let cellMatch: RegExpExecArray | null;
-    while ((cellMatch = cellPattern.exec(rowXml))) {
-      if (cellMatch.index < cellCursor) continue;
-      if (cells.length >= MAX_DOCX_TABLE_COLUMNS || ctx.tableCells >= MAX_DOCX_TABLE_CELLS) {
-        ctx.truncated = true;
-        break;
+    if (!ctx.truncated) {
+      while ((cellMatch = cellPattern.exec(rowXml))) {
+        if (cellMatch.index < cellCursor) continue;
+        if (cells.length >= MAX_DOCX_TABLE_COLUMNS || ctx.tableCells >= ctx.tableCellLimit) {
+          ctx.truncated = true;
+          break;
+        }
+        const cellRange = findElementRange(rowXml, cellMatch.index, 'tc');
+        if (!cellRange) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
+        cellCursor = cellRange.end;
+        cellPattern.lastIndex = cellRange.end;
+        const cellXml = rowXml.slice(cellRange.contentStart, cellRange.contentEnd);
+        const span = parseTableCellGridSpan(cellXml);
+        ctx.tableCells += 1;
+        cells.push(extractCellText(cellXml, ctx));
+        spans.push(span);
+        if (span > 1) hasColumnSpan = true;
+        if (ctx.truncated) break;
       }
-      const cellRange = findElementRange(rowXml, cellMatch.index, 'tc');
-      if (!cellRange) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
-      cellCursor = cellRange.end;
-      cellPattern.lastIndex = cellRange.end;
-      const cellXml = rowXml.slice(cellRange.contentStart, cellRange.contentEnd);
-      const span = parseTableCellGridSpan(cellXml);
-      cells.push(extractCellText(cellXml, ctx));
-      spans.push(span);
-      if (span > 1) hasColumnSpan = true;
-      ctx.tableCells++;
-      if (ctx.truncated) break;
     }
     if (cells.length > 0) {
       rows.push(cells);
@@ -1304,7 +1308,6 @@ function extractBody(documentXml: string, ctx: ParseContext): DocxPreviewBlock[]
     if (!range) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
     cursor = range.end;
     tokenPattern.lastIndex = range.end;
-    if (range.contentStart === range.contentEnd) continue;
     const content = bodyContent.slice(range.contentStart, range.contentEnd);
     if (tag === 'tbl') {
       const table = parseTable(content, ctx);
@@ -1329,9 +1332,16 @@ function extractBody(documentXml: string, ctx: ParseContext): DocxPreviewBlock[]
 
 export async function parseDocxBuffer(
   bytes: Uint8Array,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; tableCellLimit?: number } = {},
 ): Promise<DocxPreviewData> {
   const timeoutMs = options.timeoutMs ?? DOCX_READ_TIMEOUT_MS;
+  const requestedCellLimit = options.tableCellLimit;
+  const tableCellLimit =
+    typeof requestedCellLimit === 'number' &&
+    Number.isSafeInteger(requestedCellLimit) &&
+    requestedCellLimit >= 0
+      ? Math.min(requestedCellLimit, MAX_DOCX_TABLE_CELLS)
+      : MAX_DOCX_TABLE_CELLS;
   const deadline = Date.now() + timeoutMs;
   try {
     const entries = inspectZipDirectory(bytes);
@@ -1363,6 +1373,7 @@ export async function parseDocxBuffer(
       textEntries: 0,
       textLength: 0,
       tableCells: 0,
+      tableCellLimit,
     };
     const blocks = extractBody(documentXml, ctx);
     return {

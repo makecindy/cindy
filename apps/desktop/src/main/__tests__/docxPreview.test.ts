@@ -311,6 +311,53 @@ describe('readDocxPreview', () => {
     });
   });
 
+  it('resolves textual alternate content inside paragraphs without reviving excluded content', async () => {
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document xmlns:w="${wordNamespace}" xmlns:ext="urn:unsupported"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><w:body>
+        <w:p><w:r><w:t>Before </w:t></w:r>
+          <mc:AlternateContent>
+            <mc:Choice Requires="ext"><w:r><w:t>Unsupported</w:t></w:r></mc:Choice>
+            <mc:Fallback>
+              <w:r><w:t>Fallback</w:t></w:r>
+              <w:r><w:drawing><w:txbxContent><w:p><w:r><w:t>Textbox</w:t></w:r></w:p></w:txbxContent></w:drawing></w:r>
+              <w:r><w:object><w:r><w:t>Object</w:t></w:r></w:object></w:r>
+              <w:r><w:instrText>PAGE</w:instrText></w:r>
+              <w:del><w:r><w:t>Deleted</w:t></w:r></w:del>
+              <w:r><w:t xml:space="preserve"> Tail</w:t></w:r>
+            </mc:Fallback>
+          </mc:AlternateContent>
+          <w:r><w:t xml:space="preserve"> After</w:t></w:r>
+        </w:p>
+        <w:p><w:r><w:t>Left </w:t></w:r>
+          <mc:AlternateContent>
+            <mc:Choice Requires="w"><w:r><w:t>Choice</w:t></w:r></mc:Choice>
+            <mc:Fallback><w:r><w:t>Duplicate</w:t></w:r></mc:Fallback>
+          </mc:AlternateContent>
+          <mc:AlternateContent>
+            <mc:Choice Requires="ext"><w:r><w:t>Lost</w:t></w:r></mc:Choice>
+            <mc:Fallback><w:r><w:t xml:space="preserve"> Right</w:t></w:r></mc:Fallback>
+          </mc:AlternateContent>
+          <w:r><w:t xml:space="preserve"> End</w:t></w:r>
+        </w:p>
+        <w:p><mc:AlternateContent>
+          <mc:Choice Requires="w"><w:r><w:t>Only </w:t></w:r></mc:Choice>
+          <mc:Fallback><w:r><w:t>Hidden fallback</w:t></w:r></mc:Fallback>
+        </mc:AlternateContent><mc:AlternateContent>
+          <mc:Choice Requires="ext"><w:r><w:t>Not</w:t></w:r></mc:Choice>
+          <mc:Fallback><w:r><w:t>Visible</w:t></w:r></mc:Fallback>
+        </mc:AlternateContent></w:p>
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBuffer(buffer);
+    expect(data.blocks).toEqual([
+      { kind: 'paragraph', text: 'Before Fallback Tail After' },
+      { kind: 'paragraph', text: 'Left Choice Right End' },
+      { kind: 'paragraph', text: 'Only Visible' },
+    ]);
+    expect(data.truncated).toBe(false);
+  });
+
   it('ignores commented paragraphs and runs before counting and extracting text', async () => {
     const props = '<w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>';
     const buffer = await buildZip({
@@ -982,6 +1029,57 @@ describe('readDocxPreview', () => {
     expect(table.columnSpans?.[1]).toEqual(Array((table.rows[1] ?? []).length).fill(1));
   });
 
+  it('counts gridBefore placeholders against a small global cell budget and truncates rows', async () => {
+    const cell = (text: string) =>
+      `<w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+    const row = (leading: number, cells: string) =>
+      `<w:tr>${leading > 0 ? `<w:trPr><w:gridBefore w:val="${leading}"/></w:trPr>` : ''}${cells}</w:tr>`;
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        <w:tbl>${row(2, cell('A') + cell('B'))}${row(3, cell('Dropped'))}</w:tbl>
+        <w:tbl>${row(0, cell('Later'))}</w:tbl>
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBuffer(buffer, { tableCellLimit: 5 });
+    expect(data).toEqual({
+      blocks: [
+        {
+          kind: 'table',
+          rows: [
+            ['', '', 'A', 'B'],
+            [''],
+          ],
+        },
+      ],
+      truncated: true,
+    });
+  });
+
+  it('counts real cells across tables against a small global cell budget at the exact boundary', async () => {
+    const cell = (text: string) =>
+      `<w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        <w:tbl>
+          <w:tr><w:trPr><w:gridBefore w:val="1"/></w:trPr>${cell('A')}${cell('B')}</w:tr>
+        </w:tbl>
+        <w:tbl>
+          <w:tr>${cell('C')}</w:tr>
+          <w:tr>${cell('D')}</w:tr>
+        </w:tbl>
+      </w:body></w:document>`,
+    });
+    expect(await parseDocxBuffer(buffer, { tableCellLimit: 3 })).toEqual({
+      blocks: [
+        {
+          kind: 'table',
+          rows: [['', 'A', 'B']],
+        },
+      ],
+      truncated: true,
+    });
+  });
+
   it('ignores old paragraph properties inside w:pPrChange', async () => {
     const documentXml = `<w:document><w:body>
       <w:p>
@@ -1211,6 +1309,62 @@ describe('readDocxPreview', () => {
       { kind: 'listItem', ordered: true, level: 0, text: 'Explicit clause', marker: '2.' },
     ]);
     expect(data.numberingIncomplete).toBeFalsy();
+  });
+
+  it('counts self-closing, empty, and whitespace paragraphs inheriting default numbering', async () => {
+    const buffer = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="paragraph" w:default="1" w:styleId="DefaultClause"><w:pPr><w:numPr><w:numId w:val="1"/><w:ilvl w:val="0"/></w:numPr></w:pPr></w:style>
+      </w:styles>`,
+      'word/numbering.xml': orderedNumbering,
+      'word/document.xml': `<w:document><w:body>
+        <w:p/>
+        <w:p></w:p>
+        <w:p>   </w:p>
+        <w:p><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr></w:p>
+        <w:p><w:r><w:t>After</w:t></w:r></w:p>
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: '', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '', marker: '2.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '', marker: '3.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'After', marker: '4.' },
+    ]);
+    expect(data.truncated).toBe(false);
+    expect(data.numberingIncomplete).toBeFalsy();
+  });
+
+  it('keeps unnumbered empty paragraphs omitted and explicit cancellation uncounted', async () => {
+    const withoutDefault = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        <w:p/>
+        <w:p></w:p>
+        <w:p>   </w:p>
+        <w:p><w:r><w:t>After</w:t></w:r></w:p>
+      </w:body></w:document>`,
+    });
+    expect(await parseDocxBuffer(withoutDefault)).toEqual({
+      blocks: [{ kind: 'paragraph', text: 'After' }],
+      truncated: false,
+    });
+
+    const cancelledDefault = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="paragraph" w:default="1" w:styleId="DefaultClause"><w:pPr><w:numPr><w:numId w:val="1"/><w:ilvl w:val="0"/></w:numPr></w:pPr></w:style>
+      </w:styles>`,
+      'word/numbering.xml': orderedNumbering,
+      'word/document.xml': `<w:document><w:body>
+        <w:p/>
+        <w:p><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr></w:p>
+        <w:p><w:r><w:t>After</w:t></w:r></w:p>
+      </w:body></w:document>`,
+    });
+    expect((await parseDocxBuffer(cancelledDefault)).blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: '', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'After', marker: '2.' },
+    ]);
   });
 
   it('ignores non-paragraph default styles and documents without styles.xml', async () => {
