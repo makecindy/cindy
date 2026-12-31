@@ -223,6 +223,26 @@ describe('sending a message whose attachment is gone from this computer', () => 
     expect(shown()).not.toContain('未发送');
   });
 
+  it('names the missing file on every retry while an earlier result is still unknown', async () => {
+    put('notes.txt');
+    beforeUpload = () => { throw new Error('[DEVICE_LINK_TIMEOUT] no answer'); };
+    await send([attach('notes.txt')]);
+    await settled();
+    rmSync(path.join(root, 'notes.txt'));
+    beforeUpload = () => {};
+    for (const attempt of [1, 2]) {
+      historyMisses = 1;
+      await makerChatStore.retryRemotePendingMessage(sessionId, pending()[0]!.clientId);
+      await vi.waitFor(() => expect(uploadFailures).toHaveLength(attempt));
+      await settled();
+      expect(shown()).toContain('发送结果未确认');
+      expect(shown()).toContain('找不到附件「notes.txt」的文件');
+      expect(shown()).not.toContain('未发送');
+      expect(pending()).toHaveLength(1);
+      expect(delivered).toEqual([]);
+    }
+  });
+
   it('names the missing file when adding to the current turn', async () => {
     await makerChatStore.steerMessage(sessionId, 'look', 'model', 'medium', 'default', '/work', [attach('notes.txt')]);
     await vi.waitFor(() => expect(makerChatStore.getSnapshot(sessionId).error).toBeTruthy());
