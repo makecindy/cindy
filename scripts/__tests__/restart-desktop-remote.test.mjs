@@ -1781,6 +1781,25 @@ test("process scans ask ps for more than the 1 MiB spawnSync default", () => {
 	for (const call of calls) assert.ok(call.options.maxBuffer >= 4 * 1024 * 1024);
 });
 
+test("scanProcessTable passes -ww to ps on darwin and linux to avoid COLUMNS truncation", () => {
+	const longCommand = `/Applications/Cindy.app/Contents/MacOS/Cindy --user-data-dir=/tmp/${"segment-".repeat(20)}profile --remote-debugging-port=9222`;
+	const fullRow = `  777   501 ${longCommand}\n`;
+	for (const platform of ["darwin", "linux"]) {
+		const calls = [];
+		const runCommand = (command, args, options) => {
+			calls.push({ command, args, options });
+			const unlimited = args.includes("-ww");
+			return { status: 0, stdout: unlimited ? fullRow : `${fullRow.slice(0, 80)}\n` };
+		};
+		const scan = scanProcessTable({ platform, runCommand });
+		assert.equal(scan.error, null);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0].command, "ps");
+		assert.ok(calls[0].args.includes("-ww"), `expected -ww on ${platform}, got ${JSON.stringify(calls[0].args)}`);
+		assert.equal(scan.processes[0].command, longCommand);
+	}
+});
+
 test("Windows scans read process tables larger than the spawnSync default", () => {
 	const commandLine = `node ${"x".repeat(1024 * 1024)}`;
 	const stdout = JSON.stringify({ ProcessId: 777, ParentProcessId: 501, CommandLine: commandLine });

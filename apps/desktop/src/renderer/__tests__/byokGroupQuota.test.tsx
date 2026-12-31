@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-li
 import type { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ByokGroupQuotaSnapshot } from '../../shared/modelAccess';
-import { groupQuotaAmount, groupQuotaMeter } from '../components/new-chat/byokGroupQuotaPresentation';
+import { groupQuotaAmount, groupQuotaMeter, isGroupQuotaProvider } from '../components/new-chat/byokGroupQuotaPresentation';
 import { useByokGroupQuota } from '../components/new-chat/useByokGroupQuota';
 import { UnifiedModelRow } from '../components/new-chat/UnifiedModelRow';
 
@@ -125,6 +125,31 @@ describe('quota within the model row', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('shows only managed and enterprise plugin names even with identical IDs on personal and route providers', () => {
+    const props = rowProps();
+    const managed = { id: 'managed/astra', name: 'Astra', contextWindow: 16_384, efforts: [], defaultEffort: null };
+    const plugin = { ...managed, id: 'byok-acme/sonnet', name: 'Sonnet', byokPluginOnly: true };
+    const xd: (typeof props.providers)[number] = {
+      id: 'xd', source: 'builtin', name: 'XD Gateway', agents: ['codex'], auth: { method: 'managed' },
+      connected: true, routing: {}, models: { codex: [managed] },
+    };
+    const providers: typeof props.providers = [
+      xd,
+      { ...xd, id: 'byok-acme', source: 'organization', name: 'Studio', models: {}, byokPluginModels: [plugin] },
+      { ...xd, id: 'custom', source: 'user', name: 'Personal', models: { codex: [managed, plugin] } },
+      { ...xd, id: 'sroute:local', source: 'organization', name: 'Route' },
+      { ...xd, id: 'openai', name: 'Other built-in' },
+    ];
+    expect(providers.filter(isGroupQuotaProvider).map(provider => provider.id)).toEqual(['xd', 'byok-acme']);
+    const group = { ...quota.group, modelIds: [managed.id, plugin.id], models: ['Fallback A', 'Fallback B'] };
+    const view = render(<UnifiedModelRow {...props} entry={{ ...props.entry, providerId: 'xd', modelId: managed.id }}
+      providers={providers} groupQuota={{ ...quota, group }} />);
+    fireEvent.click(view.container.querySelector('[data-byok-group-quota]')!);
+    const names = screen.getAllByRole('listitem', { hidden: true }).map(item => item.title);
+    expect(names).toEqual(['settings.providers.xd.title · Astra', 'Studio · Sonnet']);
+    expect(props.onSelect).not.toHaveBeenCalled();
   });
 
   it('identifies the organization model in quota details when a custom source uses the same model ID', () => {

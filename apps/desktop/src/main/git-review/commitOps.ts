@@ -69,6 +69,7 @@ export async function commitStagedChanges(
       await runGit(['add', '-A', '--', ':/'], {
         cwd: repoRoot,
         timeoutMs: 120_000,
+        settleAfterExit: true,
       });
     }
     const result = await runGit(['commit', '-F', '-'], {

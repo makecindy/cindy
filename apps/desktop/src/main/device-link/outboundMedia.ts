@@ -657,7 +657,21 @@ async function rewriteQueued(item: unknown, existing: ReadonlySet<string> = new 
   return { ...(it as object), files, persistedContent };
 }
 
-export async function rewriteOutboundMedia(channel: string, args: unknown[], existing: ReadonlySet<string> = new Set()): Promise<unknown[]> {
+async function uploadDraftAttachment(src: AttachmentSource, signal?: AbortSignal): Promise<string> {
+  if (!signal) return uploadAttachment(src);
+  const discards: Array<() => void> = [];
+  try {
+    signal.throwIfAborted();
+    const ref = await uploadAttachment(src, { signal, onDiscard: (cleanup) => { discards.push(cleanup); } });
+    signal.throwIfAborted();
+    return ref;
+  } catch (error) {
+    for (const cleanup of discards) cleanup();
+    throw error;
+  }
+}
+
+export async function rewriteOutboundMedia(channel: string, args: unknown[], existing: ReadonlySet<string> = new Set(), signal?: AbortSignal): Promise<unknown[]> {
   if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
     const mutation = args[0];
     if (
@@ -669,14 +683,19 @@ export async function rewriteOutboundMedia(channel: string, args: unknown[], exi
       const att = (mutation as { attachment?: unknown }).attachment;
       if (att && typeof att === 'object' && !Array.isArray(att)) {
         const src = att as Record<string, unknown>;
+        if (src.remoteMaterializedOnTarget === true) {
+          const nextAtt: Record<string, unknown> = { ...src };
+          delete nextAtt.remoteMaterializedOnTarget;
+          return [{ ...(mutation as Record<string, unknown>), attachment: nextAtt }, ...args.slice(1)];
+        }
         if (!src.remoteRef && (src.mediaUrl || src.stagedPath || src.path)) {
-          const ref = await uploadAttachment({
+          const ref = await uploadDraftAttachment({
             url: src.mediaUrl,
             path: src.stagedPath ?? src.path,
             name: src.name,
             originalName: src.originalName,
             mimeType: src.mimeType,
-          });
+          }, signal);
           const uploadedMimeType = resolvedRefMimeType(ref);
           const nextAtt: Record<string, unknown> = {
             ...src,

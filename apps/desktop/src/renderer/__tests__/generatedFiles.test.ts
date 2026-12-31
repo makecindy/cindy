@@ -31,6 +31,15 @@ describe('isExplicitFailedToolResult', () => {
 });
 
 describe('collectGeneratedFiles', () => {
+  it('does not promote failed or unpaired results to delivered files', () => {
+    const content = JSON.stringify({ ok: true, xdt_delivered_files: [{ url: 'xdt-file://open?path=%2Fexports%2Fa.pdf' }] });
+    expect(collectGeneratedFiles([
+      { ...toolUse('mcp__cindy__deliver_files', {}), toolUseId: 'failed' },
+      { role: 'tool_result', toolUseId: 'failed', content, toolResultIsError: true },
+      { role: 'tool_result', toolUseId: 'orphan', content },
+    ], WORKDIR)).toEqual([]);
+  });
+
   it('leads with explicit originals in delivery order and keeps other downloaded files', () => {
     const a = { url: 'xdt-file://local/?path=%2Fwork%2Fa.pdf' };
     const b = { url: 'xdt-file://local/?path=%2Fwork%2Fb.docx' };
@@ -43,6 +52,17 @@ describe('collectGeneratedFiles', () => {
     ], WORKDIR);
     expect(refs.map(file => file.name)).toEqual(['c.zip', 'a.pdf', 'b.docx']);
     expect(refs[1]).toMatchObject({ delivered: true, displayTitle: 'Report' });
+  });
+
+  it('shows a file once when it is copied as ./name and then delivered', () => {
+    const refs = collectGeneratedFiles([
+      { ...toolUse('Bash', { command: 'cp /media/original.svg "./apple.svg"' }), toolUseId: 'copy' },
+      { role: 'tool_result', toolUseId: 'copy', content: '' },
+      { ...toolUse('mcp__cindy__deliver_files', {}), toolUseId: 'send' },
+      { role: 'tool_result', toolUseId: 'send', content: JSON.stringify({ ok: true,
+        xdt_delivered_files: [{ url: `xdt-file://open?path=${encodeURIComponent(`${WORKDIR}/apple.svg`)}`, title: 'Apple' }] }) },
+    ], WORKDIR);
+    expect(refs).toEqual([expect.objectContaining({ path: `${WORKDIR}/apple.svg`, delivered: true, displayTitle: 'Apple' })]);
   });
 
   it.each(['Write', 'write'])('retains the generated ACP %s target across repeated compaction', toolName => {
@@ -672,6 +692,9 @@ describe('extractCommandOutputPathCandidates', () => {
       'report.txt',
     ]);
     expect(extractCommandOutputPathCandidates('cp source.txt report.txt')).toEqual(['report.txt']);
+    expect(extractCommandOutputPathCandidates(
+      'cp "/media/My Files/a.svg" "green.svg" && cp "/media/My Files/b.svg" red.svg && ls -l green.svg red.svg',
+    )).toEqual(['green.svg', 'red.svg']);
     expect(extractCommandOutputPathCandidates('copy source.txt report.txt')).toEqual([
       'report.txt',
     ]);

@@ -7,6 +7,10 @@ import type { InputHandoffSnapshot } from "@cindy/device-link";
 let platform: "android" | "ios" = "android";
 let isPad = false;
 let viewport = { width: 390, height: 844 };
+let keyboardVisible = false;
+vi.mock("@/session/useMobileKeyboardState", () => ({
+  useMobileKeyboardState: (enabled: boolean) => ({ visible: enabled && keyboardVisible }),
+}));
 vi.mock("@/inputHandoff/InputHandoffSheet", async (importOriginal) => {
   const android = await importOriginal<typeof import("@/inputHandoff/InputHandoffSheet")>();
   const ios = await import("@/inputHandoff/InputHandoffSheet.ios");
@@ -23,12 +27,16 @@ vi.mock("@expo/ui/swift-ui", () => {
     BottomSheet: ({ isPresented, children }: { isPresented: boolean; children: ReactNode }) =>
       isPresented ? createElement("div", { "data-testid": "interaction.inputHandoff.sheet" }, children) : null,
     Button: ({ children, onPress }: { children: ReactNode; onPress(): void }) => createElement("button", { onClick: onPress }, children),
+    SecureField: () => createElement("input", { type: "password" }),
+    TextField: () => createElement("input"),
+    useNativeState: (value: string) => ({ value, set() {} }),
   };
 });
 vi.mock("@expo/ui/swift-ui/modifiers", () => ({
   ...Object.fromEntries(("accessibilityLabel background buttonStyle contentShape disabled fixedSize font foregroundStyle frame " +
     "layoutPriority lineLimit multilineTextAlignment onGeometryChange padding presentationDetents presentationDragIndicator " +
-    "scrollDismissesKeyboard strokeBorder useScrollGeometryChange").split(/ +/).map(key => [key, () => undefined])),
+    "scrollDismissesKeyboard strokeBorder useScrollGeometryChange autocorrectionDisabled keyboardType onSubmit submitLabel " +
+    "textContentType textInputAutocapitalization").split(/ +/).map(key => [key, () => undefined])),
   shapes: { capsule: () => null, rectangle: () => null, roundedRectangle: () => null },
 }));
 
@@ -152,6 +160,7 @@ afterEach(() => {
   platform = "android";
   isPad = false;
   viewport = { width: 390, height: 844 };
+  keyboardVisible = false;
   for (const fn of [push, openURL, setStringAsync, submit, shareAsync, writeAsStringAsync, openPicture]) fn.mockClear();
   answers.length = 0;
 });
@@ -406,6 +415,73 @@ it("keeps iPhone actions fixed below the scroll area", async () => {
   expect(modal.querySelector('[data-icon="qrcode"]')).not.toBeNull();
   expect(buttons(modal)).toContain("interaction.inputHandoff.action.close");
   expect(buttons(modal.querySelector('[data-testid="ios.scroll"]')!)).not.toContain("interaction.inputHandoff.action.close");
+});
+
+it("keeps the password field reachable on iPhone while the keyboard is up", async () => {
+  platform = "ios";
+  viewport = { width: 669, height: 951 };
+  const snapshot = step({ controls: [{ id: "c0", kind: "text", label: "Password", contentType: "password" }] });
+  const { container, render } = mount(snapshot);
+  await press(container, "interaction.inputHandoff.action.fill");
+  const modal = () => sheet(container)!;
+  const scroll = () => modal().querySelector('[data-testid="ios.scroll"]')!;
+  const field = modal().querySelector("input");
+  const footer = ["interaction.inputHandoff.action.continue", "interaction.inputHandoff.action.close"];
+  expect(field).not.toBeNull();
+  expect(modal().querySelector('[data-icon="macwindow"], [data-icon="globe"]')).not.toBeNull();
+  for (const label of footer) expect(buttons(scroll())).not.toContain(label);
+
+  keyboardVisible = true;
+  render({ ...snapshot });
+  expect(modal().querySelector('[data-icon="macwindow"], [data-icon="globe"]')).toBeNull();
+  expect(buttons(scroll())).toEqual(expect.arrayContaining(footer));
+  expect(scroll().querySelector("input")).toBe(field);
+
+  keyboardVisible = false;
+  render({ ...snapshot });
+  for (const label of footer) expect(buttons(scroll())).not.toContain(label);
+  expect(buttons(modal())).toEqual(expect.arrayContaining(footer));
+  expect(scroll().querySelector("input")).toBe(field);
+});
+
+it("keeps the QR preview and its actions in one scroll area in a short iPhone landscape window", async () => {
+  platform = "ios";
+  viewport = { width: 844, height: 390 };
+  const { container } = mount(step({ controls: [], picture: true, qr: "scan" }));
+  await press(container, "interaction.inputHandoff.action.scan");
+  const modal = sheet(container)!;
+  const scroll = modal.querySelector('[data-testid="ios.scroll"]')!;
+  const preview = modal.querySelector<HTMLElement>('[data-testid="interaction.inputHandoff.qr.code"]')!;
+  expect(modal.querySelector('[data-icon="qrcode"]')).toBeNull();
+  expect(preview.style.width).toBe("156px");
+  expect(preview.style.height).toBe("156px");
+  expect(buttons(scroll)).toEqual(expect.arrayContaining([
+    "interaction.inputHandoff.qr.open",
+    "interaction.inputHandoff.qr.share",
+    "interaction.inputHandoff.qr.copyLink",
+    "interaction.inputHandoff.action.close",
+  ]));
+  await press(scroll, "interaction.inputHandoff.action.close");
+  expect(sheet(container)).toBeNull();
+});
+
+it("shrinks the QR preview and scrolls its actions in a short iPhone portrait window", async () => {
+  platform = "ios";
+  viewport = { width: 375, height: 568 };
+  const { container } = mount(step({ controls: [], picture: true, qr: "scan" }));
+  await press(container, "interaction.inputHandoff.action.scan");
+  const modal = sheet(container)!;
+  const scroll = modal.querySelector('[data-testid="ios.scroll"]')!;
+  const preview = modal.querySelector<HTMLElement>('[data-testid="interaction.inputHandoff.qr.code"]')!;
+  expect(preview.style.width).toBe("227px");
+  expect(preview.style.height).toBe("227px");
+  expect(buttons(scroll)).toEqual(expect.arrayContaining([
+    "interaction.inputHandoff.qr.open",
+    "interaction.inputHandoff.qr.share",
+    "interaction.inputHandoff.action.close",
+  ]));
+  await press(scroll, "interaction.inputHandoff.action.close");
+  expect(sheet(container)).toBeNull();
 });
 
 it("retains the Android preview size in a short window", async () => {

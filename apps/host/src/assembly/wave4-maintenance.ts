@@ -15,6 +15,17 @@ const tidyStatus = { result: {
   cadence: 'required', isCustomCadence: 'required', running: 'required', lastRunAt: 'required',
   lastOutcome: 'required', lastSummary: 'required', lastTouchedBots: 'required', nextEligibleAt: 'required',
 } } as const;
+const tidyStatusWithRuns = {
+  result: { ...tidyStatus.result, recentRuns: 'optional' },
+  'result.recentRuns[]': {
+    trigger: 'required', startedAt: 'required', finishedAt: 'required', outcome: 'required', reason: 'optional',
+  },
+} as const;
+function withoutRecentRuns(status: unknown): unknown {
+  if (!status || typeof status !== 'object') return status;
+  const { recentRuns: _recentRuns, ...legacy } = status as Record<string, unknown>;
+  return legacy;
+}
 const tidyRun = { result: {
   outcome: 'required', summary: 'required', touchedBots: 'required',
 } } as const;
@@ -46,6 +57,7 @@ export const wave4MaintenanceAssembly = {
     'maker:memory:tidy-run': tidyRun,
     'maker:memory:tidy-set-cadence': tidyStatus,
     'maker:memory:tidy-status': tidyStatus,
+    'maker:memory:tidy-status:v2': tidyStatusWithRuns,
     'maker:turn-change-set:apply': {
       result: { action: 'required', changed: 'required', summary: 'required' },
       'result.summary': {
@@ -85,8 +97,11 @@ export const wave4MaintenanceAssembly = {
         ctx.maintenanceOperation(req, 'local-db:bots:workspace-migration:status', id),
       'local-db:maintenance:last-result': (_, req) => ctx.maintenanceOperation(req, 'local-db:maintenance:last-result'),
       'maker:memory:tidy-run': (_, req) => ctx.maintenanceOperation(req, 'maker:memory:tidy-run'),
-      'maker:memory:tidy-set-cadence': ([cadence], req) => ctx.maintenanceOperation(req, 'maker:memory:tidy-set-cadence', cadence),
-      'maker:memory:tidy-status': (_, req) => ctx.maintenanceOperation(req, 'maker:memory:tidy-status'),
+      'maker:memory:tidy-set-cadence': async ([cadence], req) =>
+        withoutRecentRuns(await ctx.maintenanceOperation(req, 'maker:memory:tidy-set-cadence', cadence)),
+      'maker:memory:tidy-status': async (_, req) =>
+        withoutRecentRuns(await ctx.maintenanceOperation(req, 'maker:memory:tidy-status')),
+      'maker:memory:tidy-status:v2': (_, req) => ctx.maintenanceOperation(req, 'maker:memory:tidy-status'),
       'maker:turn-change-set:apply': (args, req) => ctx.maintenanceOperation(req, 'maker:turn-change-set:apply', args),
       'worktree-recycle:control': ([input], req) => ctx.maintenanceOperation(req, 'worktree-recycle:control', input),
       'worktree-recycle:list': (_, req) => ctx.maintenanceOperation(req, 'worktree-recycle:list'),

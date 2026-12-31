@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
+import { createAutoReviewIntentProjection, AUTO_REVIEW_LEAD_REVOKED } from '@cindy/maker-shared/auto-review-intent';
 import * as staticReview from './auto-review.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, type SendOptions } from '../base-agent.js';
 
@@ -89,6 +89,40 @@ function request(action: AutoReviewRequest['action']): AutoReviewRequest {
     platform: 'linux',
   };
 }
+
+describe('queued Worker input during Auto review', () => {
+  const write = request({ kind: 'file-write', path: '/repo/file' });
+  const delegate = Object.assign(vi.fn(), {
+    hasQueuedWorkerUserInput: (sessionId: string) => sessionId === write.sessionId,
+  });
+
+  it('checks for new queued Worker input after evaluation, before recording the action', async () => {
+    let pending = false;
+    const review = Object.assign(vi.fn(), { hasQueuedWorkerUserInput: () => pending });
+    const finalize = vi.fn((decision: { verdict: 'allow' | 'block' | 'ask' }) => decision);
+    const decision = await withAutoReviewContext(write, review, async () => {
+      pending = true;
+      return { verdict: 'allow' };
+    }, finalize);
+    expect(decision.verdict).toBe('ask');
+    expect(finalize).toHaveBeenCalledWith({ verdict: 'ask' });
+  });
+
+  it('checks local write approvals without affecting other sessions, reads or session state', async () => {
+    const decide = (req: AutoReviewRequest) => withAutoReviewContext(req, delegate,
+      prepared => resolveAutoReviewDecision(prepared, delegate));
+    expect((await decide(write)).verdict).toBe('ask');
+    expect((await decide({ ...write, sessionId: 'other' })).verdict).toBe('allow');
+    expect((await decide(request({ kind: 'read' }))).verdict).toBe('allow');
+    expect((await decide(request({ kind: 'session-state' }))).verdict).toBe('allow');
+    expect(delegate).not.toHaveBeenCalled();
+  });
+
+  it.each(['ask', 'block'] as const)('preserves an existing %s decision', async verdict => {
+    const decision = { verdict, reason: 'existing policy' };
+    expect(await withAutoReviewContext(write, delegate, async () => decision)).toEqual(decision);
+  });
+});
 
 describe('toolAutoReviewAction', () => {
   it.each([false, true])('omits structured file bodies from policy evidence (child=%s)', (child) => {
@@ -503,7 +537,12 @@ describe('annotatePermissionRequestForUnavailableReview', () => {
 });
 
 describe('isSystemPermissionDenialReason', () => {
-  it.each(['owner_changed', 'session_replaced'])('treats the Host boundary code %s as a system denial', (reason) => {
+  it.each([
+    'owner_changed', 'session_replaced', 'dingtalk_interaction_timeout_or_cancelled',
+    'desktop_confirmation_not_installed', 'imessage_owner_not_connected',
+    'interaction_unavailable', 'host_interaction_unavailable',
+    'overload_retry', 'maintenance_claim_expired', 'user_stop',
+  ])('treats the non-user denial code %s as a system denial', (reason) => {
     expect(isSystemPermissionDenialReason(reason)).toBe(true);
     expect(isPermissionConfirmationTimeoutReason(reason)).toBe(false);
     expect(formatPermissionDenial('system', reason)).toBe(`Cindy could not approve this tool call: ${reason}`);
@@ -609,6 +648,7 @@ describe('createAutoReviewUnavailableNotice', () => {
     expect(emitted).toHaveLength(1);
     expect(emitted[0]).toContain(`[${AUTO_REVIEW_UNAVAILABLE_CODE}]`);
     expect(emitted[0]).toContain('Auto-review could not reach a decision');
+    expect(emitted[0]).toContain('this action needs your confirmation');
     expect(emitted[0]).toContain('Full access');
     expect(emitted[0]).toContain('higher risk');
     expect(emitted[0]).not.toContain('Default permissions');
@@ -969,6 +1009,48 @@ it('retains live restrictions and empty revocations on continuations but restore
   expect(appendAutoReviewUserIntent('', 'Lead says publish', opts)).toBe('');
   expect(appendAutoReviewUserIntent(undefined, 'Lead says publish', opts)).toBe('Publish the release');
   expect(appendAutoReviewUserIntent('Do not publish', '', {})).toBe('');
+});
+
+it('adopts a restored delegated authorization that extends the one kept in memory', () => {
+  const limit = 'Run node --test once.';
+  const grant = 'That limit covered the last round only; run node --check once.';
+  const prohibition = 'Do not deploy.';
+  const restored = { earlierUserMessages: [limit, grant], currentUserMessage: prohibition };
+  const opts: SendOptions = { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true, [AUTO_REVIEW_USER_INTENT]: restored };
+  const intent = appendAutoReviewUserIntent(limit, 'Lead says run node --check', opts);
+  expect(intent).toEqual(restored);
+  expect(intentText(intent)).not.toContain('Lead says');
+  expect(appendAutoReviewUserIntent(limit, 'Lead says run node --check', {
+    [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+    [AUTO_REVIEW_USER_INTENT]: '',
+  })).toBe(limit);
+  const revoked = {
+    earlierUserMessages: [],
+    currentUserMessage: '',
+    [AUTO_REVIEW_LEAD_REVOKED]: { workerSessionId: 'worker-1', scope: 'scope-1' },
+  };
+  expect(appendAutoReviewUserIntent(limit, 'Lead says run node --check', {
+    [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+    [AUTO_REVIEW_USER_INTENT]: revoked,
+  })).toBe(revoked);
+  expect(appendAutoReviewUserIntent(revoked, 'Lead says run node --check', opts)).toBe(revoked);
+});
+
+it('keeps live references when the restored delegated authorization repeats the live text', () => {
+  const live = {
+    earlierUserMessages: [],
+    currentUserMessage: 'Inspect this attachment.',
+    currentUserReferences: {
+      attachments: { images: 1, files: 0 },
+      quotedMessages: [{ author: '群友', text: '看这个', attachmentCount: 1 }],
+      readOnlyAttachmentPaths: ['/Users/me/cindy-media/blobs/ab/shot.png'],
+    },
+  };
+  const opts: SendOptions = {
+    [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+    [AUTO_REVIEW_USER_INTENT]: 'Inspect this attachment.',
+  };
+  expect(appendAutoReviewUserIntent(live, 'Lead says inspect it', opts)).toEqual(live);
 });
 
 describe('Host-stamped references the current message points at', () => {

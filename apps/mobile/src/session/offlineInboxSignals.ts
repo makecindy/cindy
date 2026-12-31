@@ -1,4 +1,4 @@
-import { parseAutoRunStartedAt, parseTurnInboxPolicy, type TurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
+import { parseTurnInboxPolicy, type TurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { getActiveOrcaWorkersForLead, indexActiveOrcaWorkersByLead } from '@cindy/maker-shared/orca-team';
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import type { RemoteSessionLiveActivity } from '@cindy/maker-shared/session-list';
@@ -13,12 +13,11 @@ export interface OfflineInboxSignals {
   asking?: true;
   following?: true;
   turnInboxPolicy?: TurnInboxPolicy;
-  autoRunStartedAtMs?: number;
 }
 
 export type OfflineInboxSignalIndex = ReadonlyMap<string, OfflineInboxSignals>;
 
-type InboxSignalFlag = Exclude<keyof OfflineInboxSignals, 'turnInboxPolicy' | 'autoRunStartedAtMs'>;
+type InboxSignalFlag = Exclude<keyof OfflineInboxSignals, 'turnInboxPolicy'>;
 
 const INBOX_SIGNAL_FLAGS: readonly InboxSignalFlag[] = ['running', 'waiting', 'unread', 'asking', 'following'];
 
@@ -41,7 +40,7 @@ export function readTaskInboxSignals(live: {
   return presentSignals({
     running: live.running || live.activity?.phase === 'running',
     ...inboxAttentionSignals(live.activity, live.pendingInteractionCount),
-  }, live.activity?.turnInboxPolicy, live.activity?.autoRunStartedAtMs);
+  }, live.activity?.turnInboxPolicy);
 }
 
 export function readWorkerInboxSignals(
@@ -68,7 +67,6 @@ export function parseOfflineInboxSignals(raw: unknown): OfflineInboxSignals | un
   return presentSignals(
     Object.fromEntries(INBOX_SIGNAL_FLAGS.map(flag => [flag, value[flag] === true])),
     parseTurnInboxPolicy(value.turnInboxPolicy),
-    parseAutoRunStartedAt(value.autoRunStartedAtMs),
   );
 }
 
@@ -78,9 +76,7 @@ export function mergeOfflineInboxSignals(
 ): OfflineInboxSignals | undefined {
   if (!held || !seen) return held ?? seen;
   const merged = { ...held, ...seen };
-  if (seen.running) merged.autoRunStartedAtMs = seen.autoRunStartedAtMs;
-  return merged.turnInboxPolicy === held.turnInboxPolicy
-    && merged.autoRunStartedAtMs === held.autoRunStartedAtMs && INBOX_SIGNAL_FLAGS.every(flag => merged[flag] === held[flag])
+  return merged.turnInboxPolicy === held.turnInboxPolicy && INBOX_SIGNAL_FLAGS.every(flag => merged[flag] === held[flag])
     ? held
     : merged;
 }
@@ -151,11 +147,9 @@ export function createOfflineInboxSignalHold() {
 function presentSignals(
   flags: Partial<Record<InboxSignalFlag, boolean>>,
   turnInboxPolicy?: TurnInboxPolicy | null,
-  autoRunStartedAtMs?: number,
 ): OfflineInboxSignals | undefined {
   const signals: OfflineInboxSignals = {};
   for (const flag of INBOX_SIGNAL_FLAGS) if (flags[flag]) signals[flag] = true;
   if (turnInboxPolicy) signals.turnInboxPolicy = turnInboxPolicy;
-  if (signals.running && autoRunStartedAtMs !== undefined) signals.autoRunStartedAtMs = autoRunStartedAtMs;
   return Object.keys(signals).length > 0 ? signals : undefined;
 }

@@ -52,7 +52,7 @@ function harness(revoke = async () => {}) {
   const preview = new GhostPreviewGate({ ghostCanRead,
     getBlobInfo: async () => ({ mimeType: 'image/png', ext: '.png' }),
     blobUrl: (hash, ext) => 'cindy-media://blobs/' + hash + ext });
-  const gate = new PluginRetirement({ identity: id => {
+  const gate = new PluginRetirement({ log: { warn() {} }, identity: id => {
     const ghost = ghosts.find(item => installedGhostStoragePart(item) === id);
     return ghost?.enabled && ghost.approval.state === 'approved' ? { owner: 'owner', revision: ghost.approval.revision } : null;
   }, scopeOwner: () => 'owner', invalidate() {}, revoke });

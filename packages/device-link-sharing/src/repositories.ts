@@ -3,9 +3,44 @@ import type { SharedTaskRepository, StoredSharedTask, StoredSharedTaskInvitation
 import type { ProviderShareRepository, StoredProviderShare, StoredProviderShareLink,
   StoredProviderShareRequest, StoredGuestCredential } from './providerShares.js';
 
-export interface ResourceBinding { kind: 'shared-task' | 'provider-share'; resourceId: string; networkId: string; }
+export interface ResourceBinding { kind: 'shared-task' | 'provider-share' | 'device-share'; resourceId: string; networkId: string; }
 export interface LinkedProviderShare { shareId: string; networkId: string; hostDeviceId: string; ownerAccountId: string; linkedAt: number; generation: number; removedAt?: number; }
+export interface ProviderPoolRoute {
+  pin: { certificate: object; signature: string };
+  shareId: string;
+  memberId: string;
+  memberVersion: number;
+  sourceShareId: string;
+  sourceMemberId: string;
+  sourceVersion: number;
+  sourceDeviceId: string;
+  networkId: string;
+  key: string;
+  models: string[] | null;
+  limit: number | null;
+  approval?: { resourceId: string; generation: string };
+}
+export interface StoredDeviceShare {
+  shareId: string;
+  ownerAccountId: string;
+  hostDeviceId: string;
+  deviceName: string;
+  access: { status: 'pending'; digest: string; expiresAt: number }
+    | { status: 'joined'; memberId: string; guestSubject: string; memberVersion: number; deviceIds: string[] };
+}
 export interface SharingState {
+  deviceShares?: StoredDeviceShare[];
+  poolRoutes?: ProviderPoolRoute[];
+  poolDecisions?: {
+    sourceShareId: string;
+    shareId: string;
+    key: string;
+    generation: string;
+    approvedAt: number;
+    sourceJoinedAt: number;
+    guestJoinedAt: number;
+    revoked: boolean;
+  }[];
   version: 1;
   tasks: StoredSharedTask[];
   invitations: StoredSharedTaskInvitation[];

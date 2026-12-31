@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import { isValidPluginResourceId } from '@cindy/plugin-protocol';
 
-import { handleIncomingDeepLink, openMainWindowDeviceManagement, openMainWindowPluginEngineSettings, openMainWindowSession, setDeepLinkMainWindow, takePendingDeepLink } from '../../main/deepLink';
+import { handleIncomingDeepLink, openMainWindowDeviceManagement, openMainWindowPluginEngineSettings, openMainWindowSession, setDeepLinkMainWindow, takePendingDeepLink, takePendingDeepLinkFromRenderer } from '../../main/deepLink';
+import { commitVolatileAppSession } from '../../main/appSessionState';
 
 vi.mock('electron', () => ({ app: { focus: vi.fn() }, BrowserWindow: class {} }));
 vi.mock('../../main/logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn() }) }));
@@ -39,9 +40,11 @@ function connect() {
     moveTop: vi.fn(),
     focus: vi.fn(),
     show: vi.fn(),
-    webContents: { isLoading: () => false, send: (_channel: string, payload: unknown) => listener?.(payload) },
+    webContents: { mainFrame: {}, isLoading: () => false, send: (_channel: string, payload: unknown) => listener?.(payload) },
   } as unknown as BrowserWindow;
+  commitVolatileAppSession('cloud', 'fixture-owner');
   setDeepLinkMainWindow(win);
+  takePendingDeepLinkFromRenderer({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
   return { received, deliver: (payload: unknown) => listener?.(payload) };
 }
 

@@ -647,6 +647,45 @@ test("database CI gates sources outside localDb that DB-tier tests import direct
 	assert.ok(discordRuns[2].pnpmArgs.includes("src/main/im/discord/context.ts"));
 });
 
+test("database CI gates desktop files and shared packages imported directly by localDb sources", () => {
+	const files = readAllFiles(path.join(ROOT, "apps/desktop")).map(file => `apps/desktop/${file}`);
+	const entrypoints = databaseEntrypoints(files, ROOT);
+	const fullDbFiles = databaseTestRuns(ROOT, files, os.tmpdir())[1].selected;
+
+	const sharedPkgSource = "packages/maker-shared/src/agentCapabilities.ts";
+	assert.equal(classifyCiChanges([sharedPkgSource]).database_maybe, true);
+	assert.equal(needsDatabaseTests([sharedPkgSource], entrypoints), true);
+	const sharedPkgRuns = databaseTestRuns(ROOT, files, os.tmpdir(), [sharedPkgSource]);
+	assert.deepEqual(sharedPkgRuns.map(run => run.tier), ["migration", "db"]);
+	assert.deepEqual(sharedPkgRuns[1].selected, fullDbFiles);
+
+	const aliasedPkgSource = "packages/lizi-mcps/src/index.ts";
+	assert.equal(classifyCiChanges([aliasedPkgSource]).database_maybe, true);
+	assert.equal(needsDatabaseTests([aliasedPkgSource], entrypoints), true);
+
+	const sharedPkgTest = "packages/maker-shared/src/__tests__/agentCapabilities.test.ts";
+	assert.equal(classifyCiChanges([sharedPkgTest]).database_maybe, false);
+
+	const unrelatedPkgSource = "packages/frontmatter/src/index.ts";
+	assert.equal(classifyCiChanges([unrelatedPkgSource]).database_maybe, true);
+	assert.equal(needsDatabaseTests([unrelatedPkgSource], entrypoints), false);
+	assert.equal(needsDatabaseTests(["packages/maker-shared-other/src/index.ts"], entrypoints), false);
+
+	const localDbDep = "apps/desktop/src/shared/botProjectMode.ts";
+	assert.equal(classifyCiChanges([localDbDep]).database_maybe, true);
+	assert.equal(needsDatabaseTests([localDbDep], entrypoints), true);
+	const localDbDepRuns = databaseTestRuns(ROOT, files, os.tmpdir(), [localDbDep]);
+	assert.deepEqual(localDbDepRuns.map(run => run.tier), ["migration", "db", "db-related"]);
+	assert.ok(localDbDepRuns[2].pnpmArgs.includes("src/shared/botProjectMode.ts"));
+
+	const localDbSource = "apps/desktop/src/main/localDb/conversationSearch.ts";
+	assert.equal(classifyCiChanges([localDbSource]).database_maybe, true);
+	assert.equal(needsDatabaseTests([localDbSource], entrypoints), true);
+
+	const rendererEntry = "apps/desktop/src/renderer/main.tsx";
+	assert.equal(needsDatabaseTests([rendererEntry], entrypoints), false);
+});
+
 test("database CI compares each event base to the checked-out head and preserves removed paths", () => {
 	const base = "a".repeat(40);
 	const head = "b".repeat(40);
@@ -996,6 +1035,9 @@ test("real agent integration tests are explicit tiers outside unit", () => {
 	assert.deepEqual(desktop.tiers.e2e.include, [
 		"src/main/maker-host/__tests__/*.e2e.test.ts",
 		"src/main/maker-host/__tests__/codexTerraProxy.integration.test.ts",
+		"src/main/remote-agent/__tests__/codexHostedMcp.e2e.test.ts",
+		"src/main/remote-agent/__tests__/execServerDiscovery.e2e.test.ts",
+		"src/main/remote-agent/__tests__/execServerHttp.e2e.test.ts",
 		"src/main/remote-agent/__tests__/execServerProjection.e2e.test.ts",
 		"src/main/remote-agent/__tests__/groupRelayClaudeFork.e2e.test.ts",
 		"src/main/remote-agent/__tests__/startupProbe.e2e.test.ts",
@@ -2849,6 +2891,28 @@ test("buildPnpmArgs rejects selected files outside the workspace", () => {
 			),
 		/Selected test file is outside workspace packages\/orca-workflow: packages\/other\/src\/foo\.test\.ts/,
 	);
+});
+
+test("Vitest and its runner share the same timer state within each workspace", () => {
+	for (const cwd of ["apps/desktop", "packages/frontmatter"]) {
+		const workspace = createRequire(path.join(ROOT, cwd, "package.json"));
+		const vitest = createRequire(workspace.resolve("vitest/package.json"));
+		const runner = createRequire(vitest.resolve("@vitest/runner/package.json"));
+		assert.equal(runner.resolve("@vitest/utils"), vitest.resolve("@vitest/utils"), cwd);
+	}
+});
+
+test("Windows uses the Vitest CLI declared by the selected workspace", (t) => {
+	const workspace = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cindy-vitest-cli-")));
+	t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+	const vitest = path.join(workspace, "node_modules", "vitest");
+	fs.mkdirSync(vitest, { recursive: true });
+	fs.writeFileSync(path.join(vitest, "package.json"), JSON.stringify({
+		exports: { "./package.json": "./package.json" },
+		bin: { vitest: "./cli.mjs" },
+	}));
+	const invocation = resolveTestInvocation(["--dir", workspace, "exec", "vitest", "run"], { platform: "win32" });
+	assert.deepEqual(invocation.args, [path.join(vitest, "cli.mjs"), "run"]);
 });
 
 test("Windows long Vitest arguments reach the test process without cmd truncation", async () => {

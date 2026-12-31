@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  authLoopbackResultPageUrl,
+  closeAuthLoopbackServer,
   createAuthBrowserAuthorizationSlot,
   createAuthLoopbackDevBridgeSlot,
+  handleAuthLoopbackRequest,
   parseAuthLoopbackCallback,
   raceAuthBrowserCancellation,
   renderAuthLoopbackPage,
@@ -223,5 +229,75 @@ describe('auth loopback dev bridge seam (v6.13)', () => {
     expect(readyCalls).toBe(0);
     expect(htmlCalls).toBe(0);
     expect(finished).toBe(0);
+  });
+});
+
+describe('auth loopback callback over HTTP', () => {
+  const servers: Server[] = [];
+  afterEach(() => {
+    for (const server of servers.splice(0)) closeAuthLoopbackServer(server);
+  });
+
+  async function listen() {
+    const results: AuthLoopbackResult[] = [];
+    const server = createServer((request, response) => {
+      const result = handleAuthLoopbackRequest(request, response, {
+        state: 'own-state',
+        authApiBaseUrl: 'https://auth.example.invalid/',
+      });
+      if (result) results.push(result);
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const open = (path: string, init?: RequestInit) =>
+      fetch(`${base}${path}`, { redirect: 'manual', ...init });
+    return { results, open, server };
+  }
+
+  it('hands the code to the app and sends the browser to a page without it', async () => {
+    const { results, open } = await listen();
+    const response = await open('/auth/callback?code=fixture-code&state=own-state');
+    expect(results).toEqual([{ code: 'fixture-code' }]);
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe(
+      'https://auth.example.invalid/desktop/login-callback?status=ok',
+    );
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+  });
+
+  it('shows the error page without ending the sign-in when the state is not its own', async () => {
+    const { results, open } = await listen();
+    const other = await open('/auth/callback?code=other-code&state=other-state');
+    expect(other.headers.get('location')).toMatch(/\?status=error&detail=STATE_MISMATCH$/);
+    expect(results).toEqual([]);
+    await open('/auth/callback?code=own-code&state=own-state');
+    expect(results).toEqual([{ code: 'own-code' }]);
+  });
+
+  it('ignores other paths and methods', async () => {
+    const { results, open } = await listen();
+    expect((await open('/favicon.ico')).status).toBe(404);
+    expect(
+      (await open('/auth/callback?code=own-code&state=own-state', { method: 'POST' })).status,
+    ).toBe(404);
+    expect(results).toEqual([]);
+  });
+
+  it('only forwards plain error codes to the result page', () => {
+    const base = 'https://auth.example.invalid';
+    expect(authLoopbackResultPageUrl(base, { error: 'USER_CANCELLED' })).toBe(
+      `${base}/desktop/login-callback?status=error&detail=USER_CANCELLED`,
+    );
+    expect(authLoopbackResultPageUrl(base, { error: '<b>https://example.com</b>' })).toBe(
+      `${base}/desktop/login-callback?status=error`,
+    );
+  });
+
+  it('stops listening once closed', async () => {
+    const { open, server } = await listen();
+    closeAuthLoopbackServer(server);
+    await expect(open('/auth/callback?code=late&state=own-state')).rejects.toThrow();
   });
 });

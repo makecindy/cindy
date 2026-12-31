@@ -61,6 +61,29 @@ export interface ShareOutboundRun {
   readonly opened: Record<string, unknown>;
 }
 
+export interface ShareOutboundTransportInput {
+  readonly shareId: string;
+  readonly sessionId: string;
+  readonly memberKey?: string;
+}
+
+export interface ShareOutboundTransport {
+  readonly shareId: string;
+  readonly sessionId: string;
+  readonly memberKey?: string;
+  readonly wirePeer: string;
+  readonly executorDeviceId: string;
+  readonly generation: number;
+  readonly signal: AbortSignal;
+  readonly invoke: RemoteAgentInvoke;
+  readonly poller: RemoteAgentPoller;
+  check(): void;
+  alive(): boolean;
+  setActiveCheck(check: (() => boolean) | null): void;
+  onInvalid(listener: (reason: Error) => void): Unsubscribe;
+  release(reason?: string): void;
+}
+
 const UNAVAILABLE = 'PROVIDER_SHARE_OUTBOUND_UNAVAILABLE';
 const REPLAY = 'PROVIDER_SHARE_OUTBOUND_REPLAY_REFUSED';
 const CONTRACT = 'PROVIDER_SHARE_OUTBOUND_LINK_CONTRACT';
@@ -95,6 +118,7 @@ function replayKey(args: unknown[]): string | null {
 interface Connection {
   readonly shareId: string;
   readonly wirePeer: string;
+  readonly executorDeviceId: string;
   readonly generation: number;
   readonly signal: AbortSignal;
   readonly poller: RemoteAgentPoller;
@@ -107,6 +131,7 @@ interface Connection {
 
 interface Entry {
   readonly sessionId: string;
+  readonly memberKey?: string;
   readonly runId: string;
   readonly connection: Connection;
   readonly client: RemoteAgentRunClient;
@@ -118,11 +143,22 @@ interface Entry {
   release(): void;
 }
 
+interface TransportEntry {
+  readonly sessionId: string;
+  readonly memberKey?: string;
+  readonly connection: Connection;
+  released: boolean;
+  activeCheck: (() => boolean) | null;
+  release(reason?: string): void;
+  fail(reason: Error): void;
+}
+
 export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) {
   let generations = 0;
   let disposed = false;
   const connections = new Map<string, Connection>();
   const entries = new Map<string, Entry>();
+  const transports = new Map<string, TransportEntry>();
 
   function connect(input: Pick<ShareOutboundStart, 'shareId' | 'sessionId' | 'memberKey'>): Connection {
     const { shareId } = input;
@@ -144,6 +180,7 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
       throw outboundError(UNAVAILABLE, 'the shared task has no current executor on this computer', 'share-access-changed');
     }
     const wirePeer = grant ? grant.executorPeer : providerShareHostPeer(shareId, access.hostDeviceId);
+    const executorDeviceId = grant ? grant.executorDeviceId : access.hostDeviceId;
     const generation = ++generations;
     const abort = new AbortController();
     const listeners = new Set<(reason: Error) => void>();
@@ -260,7 +297,7 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
       try { check(); } catch { }
     };
     const created: Connection = {
-      shareId, wirePeer, generation, signal: abort.signal, poller, check,
+      shareId, wirePeer, executorDeviceId, generation, signal: abort.signal, poller, check,
       alive: () => {
         try { check(); return true; } catch { return false; }
       },
@@ -309,7 +346,9 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
   }
 
   async function start(input: ShareOutboundStart): Promise<ShareOutboundRun> {
-    if (entries.has(input.sessionId)) throw outboundError(UNAVAILABLE, 'the shared conversation is already running');
+    if (entries.has(input.sessionId) || transports.has(input.sessionId)) {
+      throw outboundError(UNAVAILABLE, 'the shared conversation is already running');
+    }
     const connection = connect(input);
     const runId = ports.newId();
     const stop = new AbortController();
@@ -331,7 +370,8 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
     };
     const client = new RemoteAgentRunClient(runId, connection.poller, handlers, ports.newId, ports.log);
     const created: Entry = {
-      sessionId: input.sessionId, runId, connection, client, stop,
+      sessionId: input.sessionId, ...(input.memberKey !== undefined ? { memberKey: input.memberKey } : {}),
+      runId, connection, client, stop,
       state: 'opening', stopping: null, closedNotified: false, unwritten: new Set(), release: () => {},
     };
     entry = created;
@@ -441,19 +481,163 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
     }
   }
 
+  function acquireTransport(input: ShareOutboundTransportInput): ShareOutboundTransport {
+    if (disposed) throw outboundError(UNAVAILABLE, 'shared provider outbound was disposed');
+    if (entries.has(input.sessionId) || transports.has(input.sessionId)) {
+      throw outboundError(UNAVAILABLE, 'the shared conversation is already running');
+    }
+    const connection = connect(input);
+    const leaseAbort = new AbortController();
+    const signal = AbortSignal.any([connection.signal, leaseAbort.signal]);
+    const listeners = new Set<(reason: Error) => void>();
+    const unwritten = new Set<AbortController>();
+    let offConnection: Unsubscribe = () => {};
+    let record: TransportEntry;
+    const assertHeld = () => {
+      if (record.released || leaseAbort.signal.aborted) {
+        throw leaseAbort.signal.reason instanceof Error
+          ? leaseAbort.signal.reason
+          : outboundError(UNAVAILABLE, 'the shared transport was released');
+      }
+      connection.check();
+    };
+    const teardown = (reason: Error, notify: boolean) => {
+      if (record.released) return;
+      record.released = true;
+      offConnection();
+      if (transports.get(input.sessionId) === record) transports.delete(input.sessionId);
+      const gates = [...unwritten];
+      unwritten.clear();
+      for (const gate of gates) gate.abort(cancelledSendError());
+      if (!leaseAbort.signal.aborted) leaseAbort.abort(reason);
+      if (notify) {
+        for (const listener of [...listeners]) {
+          try { listener(reason); } catch { }
+        }
+      }
+      listeners.clear();
+    };
+    record = {
+      sessionId: input.sessionId,
+      ...(input.memberKey !== undefined ? { memberKey: input.memberKey } : {}),
+      connection,
+      released: false,
+      activeCheck: null,
+      release(reason = 'shared transport released') {
+        teardown(outboundError(UNAVAILABLE, reason), false);
+      },
+      fail(reason: Error) {
+        teardown(reason, true);
+      },
+    };
+    transports.set(input.sessionId, record);
+    offConnection = connection.onInvalid(reason => record.fail(reason));
+    const invoke: RemoteAgentInvoke = async (args, options) => {
+      assertHeld();
+      const gate = new AbortController();
+      unwritten.add(gate);
+      const cancel = AbortSignal.any([
+        gate.signal,
+        leaseAbort.signal,
+        ...(options?.cancelBeforeWrite ? [options.cancelBeforeWrite] : []),
+      ]);
+      try {
+        return await connection.poller.invoke(args, {
+          ...options,
+          beforeDispatch() {
+            assertHeld();
+            options?.beforeDispatch?.();
+          },
+          preSend() {
+            assertHeld();
+            options?.preSend?.();
+          },
+          cancelBeforeWrite: cancel,
+          onRequestWritten() {
+            unwritten.delete(gate);
+            options?.onRequestWritten?.();
+          },
+        });
+      } finally {
+        unwritten.delete(gate);
+      }
+    };
+    const rawPoller = new RemoteAgentPoller(invoke, ports.log);
+    const admission = { current: assertHeld, admit: assertHeld };
+    const poller = new Proxy(rawPoller, {
+      get(target, property) {
+        if (property === 'register') {
+          return (run: Parameters<RemoteAgentPoller['register']>[0]) => {
+            assertHeld();
+            target.register(run, admission);
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    return {
+      shareId: connection.shareId,
+      sessionId: input.sessionId,
+      ...(input.memberKey !== undefined ? { memberKey: input.memberKey } : {}),
+      wirePeer: connection.wirePeer,
+      executorDeviceId: connection.executorDeviceId,
+      generation: connection.generation,
+      signal,
+      invoke,
+      poller,
+      check: assertHeld,
+      alive: () => {
+        try { assertHeld(); return true; } catch { return false; }
+      },
+      setActiveCheck(check) {
+        record.activeCheck = check;
+      },
+      onInvalid(listener) {
+        if (record.released || connection.signal.aborted) {
+          if (connection.signal.aborted) {
+            listener(connection.signal.reason as Error);
+          }
+          return () => {};
+        }
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+      release(reason) {
+        record.release(reason);
+      },
+    };
+  }
+
   function dispose(reason = 'share-outbound-disposed') {
     disposed = true;
+    const error = outboundError(UNAVAILABLE, reason);
     for (const entry of [...entries.values()]) finish(entry, reason);
-    for (const connection of [...connections.values()]) connection.invalidate(outboundError(UNAVAILABLE, reason));
+    for (const connection of [...connections.values()]) connection.invalidate(error);
+    for (const transport of [...transports.values()]) transport.fail(error);
+  }
+
+  function isActive(sessionId: string, memberKey?: string): boolean {
+    const entry = entries.get(sessionId);
+    if (entry) {
+      const open = entry.state === 'opening' || entry.state === 'open' || entry.state === 'stopping';
+      return open && (memberKey === undefined || entry.memberKey === memberKey);
+    }
+    const transport = transports.get(sessionId);
+    if (!transport || transport.released || transport.connection.signal.aborted) return false;
+    if (memberKey !== undefined && transport.memberKey !== memberKey) return false;
+    try {
+      return transport.activeCheck ? transport.activeCheck() === true : true;
+    } catch {
+      return false;
+    }
   }
 
   return {
-    start, send, stop, close, dispose,
+    start, send, stop, close, dispose, acquireTransport,
+    disposed: () => disposed,
     running: (sessionId: string) => entries.get(sessionId)?.state === 'open',
-    active: (sessionId: string) => {
-      const state = entries.get(sessionId)?.state;
-      return state === 'opening' || state === 'open' || state === 'stopping';
-    },
+    active: isActive,
     connectionGeneration: (shareId: string) => connections.get(shareId)?.generation ?? null,
   };
 }

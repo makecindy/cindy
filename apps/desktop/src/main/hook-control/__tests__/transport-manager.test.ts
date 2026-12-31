@@ -2143,6 +2143,23 @@ describe('Telegram provider capability, binding and prefs', () => {
     });
   });
 
+  it('未配置 Slack 端点时明确报错且不建连接，退出账号后不留旧错误', async () => {
+    const manager = makeManager(memoryStore({ url: '', enabled: true }), {
+      createTransport: () => {
+        throw new Error('transport must not be created without a Slack endpoint');
+      },
+    });
+    cleanups.push(() => manager.dispose());
+
+    manager.sync();
+    expect(manager.snapshot()).toMatchObject({
+      enabled: true, status: 'error', lastError: 'Slack service endpoint is not configured',
+    });
+
+    await manager.deactivateAccount();
+    expect(manager.snapshot()).toMatchObject({ enabled: true, lastError: null });
+  });
+
   it('provider lane 的 hello 各带自己那份默认工作目录, 互不串', async () => {
     const { wss, url } = await startServer();
     const store = memoryStore({
@@ -4098,6 +4115,20 @@ function discordLaneHarness(
 }
 
 describe('官方 Discord provider lane', () => {
+  it('网络断开与主动停用分开通知 dispatcher', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports } = discordLaneHarness({ dispatcher }, { enabled: true, discordEnabled: true });
+    manager.sync();
+    expect(transports).toHaveLength(2);
+    vi.mocked(dispatcher.onDisconnected).mockClear();
+    for (const opts of transports) opts.onStatus('connecting', null);
+    expect(vi.mocked(dispatcher.onDisconnected).mock.calls.map(([, retired]) => retired)).toEqual([undefined, undefined]);
+    vi.mocked(dispatcher.onDisconnected).mockClear();
+    manager.setProviderEnabled('slack', false);
+    manager.setProviderEnabled('discord', false);
+    expect(vi.mocked(dispatcher.onDisconnected).mock.calls.map(([, retired]) => retired)).toEqual([true, true]);
+  });
+
   it.each(['connecting', 'error', 'standby'] as const)('失租后的 %s 只清理连接，不推进绑定', (status) => {
     let admitted = true;
     const dispatcher = stubDispatcher();
@@ -6667,6 +6698,38 @@ describe('official Feishu group settings negotiation', () => {
       ok: true, workingDevice: { name: 'This computer', isCurrent: true },
     }), () => true);
     await checkSync();
+  });
+
+  it('keeps local Feishu group settings on a non-working computer until it becomes the working computer', async () => {
+    const appId = FEISHU_CONFIRMED.scopeId!;
+    const { manager, transports, sent } = feishuLaneHarness({}, {
+      feishuEnabled: true,
+      feishuGroupSettings: { [appId]: { requireMention: true, alwaysUseThread: false, overrides: {} } },
+    });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu', features: [...FEISHU_FEATURES, HOOK_FEATURE_FEISHU_GROUP_SETTINGS, HOOK_FEATURE_IM_OUTBOUND] });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({
+      ...FEISHU_CONFIRMED,
+      workingDevice: { name: 'Office PC', isCurrent: false },
+    }), () => true);
+    const syncFrames = () => sent.filter(frame => frame.type === 'tool.request' && frame.payload.tool === FEISHU_GROUP_SETTINGS_SYNC);
+    await Promise.resolve();
+    expect(syncFrames()).toHaveLength(0);
+    await expect(manager.syncFeishuGroupSettings!(appId)).resolves.toMatchObject({ ok: true });
+    expect(syncFrames()).toHaveLength(0);
+
+    opts.onMessage(makeProviderBindSelection({
+      requestId: 'working-computer-changed', provider: 'feishu', bindingId: FEISHU_CONFIRMED.bindingId!,
+      ok: true, workingDevice: { name: 'This computer', isCurrent: true },
+    }), () => true);
+    await vi.waitFor(() => expect(syncFrames()).toHaveLength(1));
+    const frame = syncFrames()[0]!;
+    if (frame.type !== 'tool.request') throw new Error('Missing group settings sync');
+    expect(frame.payload).toMatchObject({ tool: FEISHU_GROUP_SETTINGS_SYNC,
+      args: { scopeId: appId, requireMention: true, allGroups: false, groupIds: [] } });
+    opts.onMessage(makeToolResponse({ replyTo: frame.payload.requestId, ok: true, result: {} }), () => true);
   });
 
   it('answers group decisions only for a confirmed binding and applies explicit settings per app and group', () => {

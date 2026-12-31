@@ -113,6 +113,8 @@ async function main() {
     [
       '/WX',
       '/V2',
+      '/INPUTCHARSET',
+      'UTF8',
       `/DTEST_ROOT=${root}`,
       `/DBUILD_RESOURCES_DIR=${resources}`,
       `/X!addincludedir "${resources}"`,
@@ -252,6 +254,96 @@ async function main() {
   assert.deepEqual(await fs.readdir(writable), ['uninstallerIcon.ico']);
   console.log(
     'PASS: directory access, locked/read-only files, cancellation, child exit and identity/scope preservation',
+  );
+
+  const { getBinFromUrl } = require('app-builder-lib/out/binDownload');
+  const nsisResources = await getBinFromUrl(
+    'nsis-resources',
+    '3.4.1',
+    'Dqd6g+2buwwvoG1Vyf6BHR1b+25QMmPcwZx40atOT57gH27rkjOei1L0JTldxZu4NFoEmW4kJgZ3DlSWVON3+Q==',
+  );
+  const compileHostStop = spawnSync(
+    path.join(nsis, 'Bin', 'makensis.exe'),
+    [
+      '/WX',
+      '/V2',
+      '/INPUTCHARSET',
+      'UTF8',
+      `/DTEST_ROOT=${root}`,
+      `/DBUILD_RESOURCES_DIR=${resources}`,
+      `/X!addincludedir "${resources}"`,
+      `/X!addincludedir "${path.join(nsisTemplatesDir, 'include')}"`,
+      `/X!addplugindir /x86-unicode "${path.join(nsisResources, 'plugins', 'x86-unicode')}"`,
+      path.join(desktop, 'scripts', 'fixtures', 'installer-host-stop-check.nsi'),
+    ],
+    { encoding: 'utf8', windowsHide: true, timeout: 30_000 },
+  );
+  assert.equal(
+    compileHostStop.status,
+    0,
+    compileHostStop.error?.message ?? compileHostStop.stdout + compileHostStop.stderr,
+  );
+
+  async function runHostStopCase(name, directory) {
+    const ini = `[input]\r\ncase=${name}\r\ndirectory=${directory}\r\n`;
+    await fs.writeFile(path.join(root, 'host-stop-case.ini'), '\ufeff' + ini, 'utf16le');
+    await fs.writeFile(path.join(root, 'host-stop-result.ini'), '\ufeff', 'utf16le');
+    const processResult = spawnSync(path.join(root, 'host-stop-check.exe'), [], {
+      windowsHide: true,
+      timeout: 15_000,
+      encoding: 'utf8',
+    });
+    assert.ifError(processResult.error);
+    const resultText = await fs.readFile(path.join(root, 'host-stop-result.ini'), 'utf16le');
+    const result = Object.fromEntries(
+      resultText
+        .split(/\r?\n/)
+        .filter((line) => line.includes('='))
+        .map((line) => {
+          const split = line.indexOf('=');
+          return [line.slice(0, split), line.slice(split + 1)];
+        }),
+    );
+    console.log(`Native host-stop case: ${name} (exit ${processResult.status})`);
+    return { ...result, exit: processResult.status };
+  }
+
+  const legacyDir = path.join(root, 'legacy-no-host');
+  await fs.mkdir(legacyDir, { recursive: true });
+  const legacyRes = await runHostStopCase('legacy-no-host', legacyDir);
+  assert.equal(legacyRes.exit, 0);
+  assert.equal(legacyRes.clean, '1');
+  assert.equal(legacyRes.checkedDir, legacyDir);
+
+  const lockedHostDir = path.join(root, 'locked-host-no-script');
+  await fs.mkdir(path.join(lockedHostDir, 'resources', 'cindy-host', 'bin'), { recursive: true });
+  await fs.writeFile(
+    path.join(lockedHostDir, 'resources', 'cindy-host', 'bin', 'node.exe'),
+    'locked host exe fixture',
+  );
+
+  const lockedWithoutScript = await runHostStopCase('locked-without-script', lockedHostDir);
+  assert.equal(lockedWithoutScript.exit, 1602);
+  assert.equal(lockedWithoutScript.clean, undefined);
+  assert.equal(lockedWithoutScript.hostExit, 'missing_script');
+  assert.equal(lockedWithoutScript.probeErr, '32');
+  assert.equal(lockedWithoutScript.messageKey, 'cindyHostRestartRequired');
+
+  const recheckAfterUninstall = await runHostStopCase('recheck-after-uninstall', lockedHostDir);
+  assert.equal(recheckAfterUninstall.exit, 1602);
+  assert.equal(recheckAfterUninstall.clean, undefined);
+  assert.equal(recheckAfterUninstall.hostExit, 'reopened');
+  assert.equal(recheckAfterUninstall.probeErr, '32');
+  assert.equal(recheckAfterUninstall.messageKey, 'cindyHostRestartReinstall');
+
+  const recheckLaunchFailed = await runHostStopCase('recheck-launch-failed', lockedHostDir);
+  assert.equal(recheckLaunchFailed.exit, 1602);
+  assert.equal(recheckLaunchFailed.clean, undefined);
+  assert.equal(recheckLaunchFailed.hostExit, 'reopened');
+  assert.equal(recheckLaunchFailed.probeErr, '32');
+  assert.equal(recheckLaunchFailed.messageKey, 'cindyHostRestartRequired');
+  console.log(
+    'PASS: locked Host without host.mjs aborts safely and post-uninstall recheck selects the right recovery message',
   );
   } finally {
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));

@@ -194,7 +194,7 @@ export type WorktreeMode = 'main' | 'on-demand' | 'immediate';
 
 export function remoteWorktreeProjectKey(deviceId: string, path?: string | null): string | null {
   if (!deviceId.trim() || !path?.trim()) return null;
-  const normalized = path.trim().replace(/\\/g, '/');
+  const normalized = (path.startsWith('/') ? path : path.trim()).replace(/\\/g, '/');
   let end = normalized.length;
   while (end > 0 && normalized.charCodeAt(end - 1) === 47) end -= 1;
   const root = normalized.slice(0, end) || normalized;
@@ -210,4 +210,20 @@ export function onDemandWorktreeRequest(onDemand: boolean, agentKind: unknown, a
   const kind = agentKind === 'cc' ? 'claude-code' : agentKind;
   if (!onDemand || agentDeviceId || (kind !== 'claude-code' && kind !== 'codex' && kind !== 'pi')) return {};
   return { onDemand: true as const, agentKind: kind };
+}
+
+export const WORKTREE_SPARSE_PROFILE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+export function isValidWorktreeSparseProfileId(value: unknown): value is string {
+  return typeof value === 'string' && WORKTREE_SPARSE_PROFILE_ID_RE.test(value);
+}
+
+export function checkWorktreeSparseProfileArg(value: unknown, useWorktree: boolean | undefined) {
+  if (value === undefined) return;
+  if (useWorktree !== true) {
+    return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: 'sparse_profile requires a new task with use_worktree=true.' };
+  }
+  if (!isValidWorktreeSparseProfileId(value)) {
+    return { ok: false as const, errorCode: 'WORKTREE_UNAVAILABLE' as const, message: 'Invalid sparse_profile ID. Use list_worktree_sparse_profiles to find available IDs.' };
+  }
 }

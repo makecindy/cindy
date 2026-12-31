@@ -23,6 +23,7 @@ interface Entry {
   spawnCallId: string;
   finishedAt?: number;
   timer?: unknown;
+  holdingForRestore?: boolean;
 }
 
 export interface CardActionPendingChange {
@@ -44,6 +45,13 @@ export class CardActionPendingTracker {
   private readonly byCall = new Map<string, Entry>();
 
   constructor(private readonly deps: CardActionPendingTrackerDeps) {}
+
+  hasPendingForGhost(ghostId: string): boolean {
+    for (const entry of this.byCall.values()) {
+      if (entry.ghostId === ghostId && isGhostCardPendingLocking(entry.record)) return true;
+    }
+    return false;
+  }
 
   isLocked(callId: string): boolean {
     const entry = this.byCall.get(callId);
@@ -115,9 +123,42 @@ export class CardActionPendingTracker {
     return false;
   }
 
+  holdForRestore(ghostId: string, clickId: string): boolean {
+    for (const [callId, entry] of this.byCall) {
+      if (entry.record.clickId !== clickId) continue;
+      if (entry.ghostId !== ghostId || !isGhostCardPendingLocking(entry.record)) return false;
+      entry.holdingForRestore = true;
+      const next = acknowledgeGhostCardPending(entry.record, { status: 'accepted' }, this.deps.now());
+      if (next !== entry.record) {
+        entry.record = next;
+        this.schedule(callId, entry);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  releaseRestoreHold(callId: string, clickId: string, label?: string): void {
+    const entry = this.byCall.get(callId);
+    if (entry?.record.clickId !== clickId) return;
+    entry.holdingForRestore = false;
+    if (!isGhostCardPendingLocking(entry.record) || entry.record.label === label) return;
+    const next = { ...entry.record };
+    if (label) next.label = label;
+    else {
+      delete next.label;
+      delete next.acceptedAt;
+      next.phase = 'pending';
+    }
+    entry.record = next;
+    this.schedule(callId, entry);
+    this.emit(callId, entry);
+  }
+
   cardUpdated(callId: string, html: string): void {
     for (const [ownerCallId, entry] of [...this.byCall]) {
       if (ownerCallId !== callId && entry.spawnCallId !== callId) continue;
+      if (entry.holdingForRestore) continue;
       if (isGhostCardPendingLocking(entry.record) && ownerCallId === callId && !ghostCardUpdateAnswersPending(entry.record, html)) continue;
       this.drop(ownerCallId, entry, true);
     }

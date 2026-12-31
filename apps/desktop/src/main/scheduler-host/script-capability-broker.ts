@@ -122,7 +122,7 @@ async function callGhostForScript(
   bucket.add(callId);
   try {
     return await runtime.getGhostPipeDispatcher().callGhostTool({
-      ghostId, tool: request.tool, args: request.args, callId,
+      ghostId, tool: request.tool, args: request.args, callId, usageSource: 'automatic',
     });
   } finally {
     bucket.delete(callId);

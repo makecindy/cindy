@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 
@@ -31,17 +31,32 @@ interface LimitsDraft {
   guestHomeRetentionDays?: string;
 }
 
+export type RemoteAgentLimitsDrafts = Readonly<Record<string, LimitsDraft | undefined>>;
+export type RemoteAgentLimitsDraftsState = [RemoteAgentLimitsDrafts, Dispatch<SetStateAction<RemoteAgentLimitsDrafts>>];
+
+function withoutWritten(current: LimitsDraft | undefined, sent: LimitsDraft, written: (key: string) => boolean): LimitsDraft | undefined {
+  const left = Object.entries(current ?? {}).filter(([key, value]) => !written(key) || sent[key as keyof LimitsDraft] !== value);
+  return left.length > 0 ? Object.fromEntries(left) : undefined;
+}
+
 export function RemoteAgentLimitsSection({
   deviceId,
+  drafts: sharedDrafts,
   remoteInvocationEnabled = true,
 }: {
   deviceId?: string;
+  drafts?: RemoteAgentLimitsDraftsState;
   remoteInvocationEnabled?: boolean;
 }) {
   const { t } = useTranslation();
   const retentionCheckboxId = useId();
   const [view, setView] = useState<RemoteAgentLimitsView | null>(null);
-  const [draft, setDraft] = useState<LimitsDraft | null>(null);
+  const draftKey = deviceId ?? '';
+  const ownDrafts = useState<RemoteAgentLimitsDrafts>({});
+  const [drafts, setDrafts] = sharedDrafts ?? ownDrafts;
+  const draft = drafts[draftKey];
+  const setDraft = (update: (previous: LimitsDraft | undefined) => LimitsDraft | undefined) =>
+    setDrafts(current => ({ ...current, [draftKey]: update(current[draftKey]) }));
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
@@ -114,6 +129,7 @@ export function RemoteAgentLimitsSection({
     setBusy(true);
     const seq = ++sequence.current;
     const owner = getDataOwnerGeneration();
+    const sent = draft ?? {};
     try {
       const patch: Partial<RemoteAgentLimits> = {};
       if (!reset) {
@@ -127,9 +143,10 @@ export function RemoteAgentLimitsSection({
       }
       const next = await providerShareManagementCommand(reset
         ? { action: 'reset-run-limits' } : { action: 'set-run-limits', limits: patch }, deviceId);
-      if (seq !== sequence.current || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      setDraft(current => withoutWritten(current, sent, key => reset || key in patch));
+      if (seq !== sequence.current) return;
       setView(next);
-      setDraft(null);
       setErrorKey(null);
       toast.success(t('providerShare.runLimits.saved'));
     } catch (error) {
@@ -152,7 +169,7 @@ export function RemoteAgentLimitsSection({
         <Button variant="secondary" size="sm" onClick={() => void load()}>{t(errorKey ? 'providerShare.runLimits.retry' : 'providerShare.runLimits.loading')}</Button>
       ) : (
         <form className="mt-4 flex flex-col gap-3" onSubmit={event => { event.preventDefault(); void save(false); }}>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 [@container(min-width:480px)]:grid-cols-2">
             {(['perDevice', 'total'] as const).map(key => (
               <FormField key={key} label={t(`providerShare.runLimits.${key}`)}>
                 {control => <Input {...control} type="number" min={1} max={REMOTE_AGENT_LIMIT_MAX} step={1}
@@ -166,7 +183,7 @@ export function RemoteAgentLimitsSection({
             {t('providerShare.runLimits.usage', { used: view.usage.total, total: view.value.total, devices: view.usage.devices, largest: view.usage.largestDevice })}
           </p>
           {idleSupported && (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 [@container(min-width:480px)]:grid-cols-2">
               <FormField label={t('providerShare.runLimits.idleMinutes')} hint={t('providerShare.runLimits.idleHint')}
                 error={draft?.idleMinutes !== undefined && !idleValid
                   ? t('providerShare.runLimits.idleInvalid', { max: REMOTE_AGENT_IDLE_MINUTES_MAX }) : undefined}>
@@ -198,7 +215,7 @@ export function RemoteAgentLimitsSection({
                 />
                 <span>{t('providerShare.runLimits.guestHomeRetentionEnabled')}</span>
               </label>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 [@container(min-width:480px)]:grid-cols-2">
                 <FormField
                   label={t('providerShare.runLimits.guestHomeRetentionDays')}
                   hint={t('providerShare.runLimits.guestHomeRetentionHint')}

@@ -7,7 +7,7 @@ import { useWindowShown } from '@/hooks/useWindowVisible';
 import { cn } from '@/lib/utils';
 import type { AuthorDepartment, PluginAuthorRendererApi } from '../../../../shared/pluginAuthor';
 import type { PublisherAudienceUnresolved } from '../../../../shared/pluginPublisher';
-import { audienceOf, audienceOverLimit, draftItemCount, type AudienceDraft } from '@cindy/plugin-protocol/audience-draft';
+import { audienceOf, draftItemCount, type AudienceDraft, type AudienceLimit } from '@cindy/plugin-protocol/audience-draft';
 import { AudienceSelectionSummary } from './AudienceSelectionSummary';
 import { PluginAudiencePicker } from './PluginAudiencePicker';
 import { useOwnedRead, type OwnedRead } from '../team/useOwnedRead';
@@ -16,6 +16,7 @@ const copy = 'settings.ghosts.audience';
 
 export function AudienceEditor({
   draft,
+  overLimit,
   onChange,
   unresolved = [],
   api,
@@ -25,6 +26,7 @@ export function AudienceEditor({
   onNeedsDepartmentsChange,
 }: {
   draft: AudienceDraft;
+  overLimit: AudienceLimit | null;
   onChange: (draft: AudienceDraft) => void;
   unresolved?: readonly PublisherAudienceUnresolved[];
   api: Pick<PluginAuthorRendererApi, 'departments' | 'departmentMembers' | 'searchColleagues'>;
@@ -62,7 +64,6 @@ export function AudienceEditor({
   }, [draft, pickerOpen]);
 
   const complete = audienceOf(draft) !== null;
-  const overLimit = audienceOverLimit(draft);
   const empty = draftItemCount(draft) === 0;
   const choose = (mode: AudienceDraft['mode']) => {
     if (mode === draft.mode) return;
@@ -111,7 +112,8 @@ export function AudienceEditor({
                 ) : null}
                 {overLimit ? (
                   <p role="alert" className="text-12 leading-[1.667] text-[var(--text-secondary)]">
-                    {t(`${copy}.tooMany`, { kind: t(`${copy}.picker.${overLimit.kind}`), max: overLimit.max, count: overLimit.count })}
+                    {overLimit.kind === 'payload' ? t(`${copy}.payloadTooLarge`)
+                      : t(`${copy}.tooMany`, { kind: t(`${copy}.picker.${overLimit.kind}`), max: overLimit.max, count: overLimit.count })}
                   </p>
                 ) : null}
               </div>

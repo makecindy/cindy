@@ -472,6 +472,67 @@ describe('readFile binary detection', () => {
   });
 });
 
+describe('file-browser scanner text encodings', () => {
+  const MAX_BYTES = 2 * 1024 * 1024;
+
+  async function withFile(bytes: Uint8Array, run: (root: string, file: string) => Promise<void>) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    const file = path.join(root, 'note.txt');
+    try {
+      await fsWriteFile(file, bytes);
+      await run(root, file);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  it.each([
+    ['GBK', Buffer.from('c4e3bac3cac0bde70a61626364650a', 'hex')],
+    ['Big5', Buffer.from('a741a66ea540acc90a', 'hex')],
+    ['Latin-1', Buffer.from('café crème\n', 'latin1')],
+    ['Latin-1 past the binary probe', Buffer.concat([Buffer.alloc(8192, 'a'), Buffer.from([0xe9])])],
+    ['UTF-8 cut inside a character', Buffer.from('你好').subarray(0, 5)],
+  ])('marks %s text and refuses to overwrite it', async (_name, bytes) => {
+    await withFile(bytes, async (root, file) => {
+      const read = await readFile(root, 'note.txt');
+      expect(read).toMatchObject({ notUtf8: true, truncated: false });
+      await expect(writeFile(root, 'note.txt', `${read.content}x`)).rejects.toThrow('FILE_NOT_UTF8');
+      expect((await fsReadFile(file)).equals(bytes)).toBe(true);
+      expect(await fsReaddir(root)).toEqual(['note.txt']);
+    });
+  });
+
+  it.each([
+    ['plain UTF-8', '你好 café 😀\r\n'],
+    ['UTF-8 with a BOM', '\uFEFF你好\n'],
+    ['a literal replacement character', 'a\uFFFDb\n'],
+    ['an empty file', ''],
+  ])('round-trips %s byte for byte', async (_name, text) => {
+    await withFile(Buffer.from(text), async (root, file) => {
+      const read = await readFile(root, 'note.txt');
+      expect(read).toMatchObject({ content: text, notUtf8: false });
+      await writeFile(root, 'note.txt', `${read.content}x`);
+      expect((await fsReadFile(file)).equals(Buffer.from(`${text}x`))).toBe(true);
+    });
+  });
+
+  it.each([1, 2, 3])('accepts UTF-8 whose character is cut after %i bytes at the read limit', async (kept) => {
+    const head = 'a'.repeat(MAX_BYTES - kept);
+    await withFile(Buffer.from(`${head}😀tail`), async (root) => {
+      const read = await readFile(root, 'note.txt');
+      expect(read).toMatchObject({ truncated: true, notUtf8: false });
+      expect(read.content === head).toBe(true);
+    });
+  });
+
+  it('still marks other encodings when the read is truncated', async () => {
+    const bytes = Buffer.concat([Buffer.from('c4e3bac3', 'hex'), Buffer.alloc(MAX_BYTES, 'a')]);
+    await withFile(bytes, async (root) => {
+      expect(await readFile(root, 'note.txt')).toMatchObject({ truncated: true, notUtf8: true });
+    });
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('file-browser scanner saved file permissions', () => {
   const permissions = async (file: string) => (await fsStat(file)).mode & 0o777;
 
@@ -608,6 +669,61 @@ describe.skipIf(process.platform === 'win32')('file-browser scanner saved file p
       }
       expect(await fsReadFile(file, 'utf8')).toBe('edited');
     });
+  });
+});
+
+describe('writeFile text encoding', () => {
+  const gbkRows = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0x0a]);
+
+  it.each([
+    ['a GBK file', Buffer.concat([Buffer.from('name\n'), gbkRows])],
+    ['GBK bytes after the first 4 KiB', Buffer.concat([Buffer.from('name\n'.repeat(1_000)), gbkRows])],
+  ])('keeps %s unchanged when the decoded text is edited and saved', async (_label, bytes) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    try {
+      await fsWriteFile(path.join(root, 'list.csv'), bytes);
+      const opened = await readFile(root, 'list.csv');
+      const error = await writeFile(root, 'list.csv', opened.content.replace('name', 'title'), opened.resolvedPath)
+        .then(() => null, (reason: unknown) => reason);
+      expect(await fsReadFile(path.join(root, 'list.csv'))).toEqual(bytes);
+      expect(String(error)).toContain('FILE_NOT_UTF8');
+      expect(await fsReaddir(root)).toEqual(['list.csv']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects saving when a file opened as UTF-8 is replaced by non-UTF-8 bytes before save', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    try {
+      const file = path.join(root, 'list.csv');
+      await fsWriteFile(file, 'name\n');
+      const opened = await readFile(root, 'list.csv');
+      const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0x0a]);
+      await fsWriteFile(file, gbk);
+      const error = await writeFile(root, 'list.csv', `${opened.content}edited\n`, opened.resolvedPath)
+        .then(() => null, (reason: unknown) => reason);
+      expect(await fsReadFile(file)).toEqual(gbk);
+      expect(String(error)).toContain('FILE_NOT_UTF8');
+      expect(await fsReaddir(root)).toEqual(['list.csv']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['UTF-8 with a BOM', '\ufeff中文\n'],
+    ['an empty file', ''],
+  ])('still saves %s', async (_label, original) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    try {
+      await fsWriteFile(path.join(root, 'note.txt'), original);
+      const opened = await readFile(root, 'note.txt');
+      await writeFile(root, 'note.txt', `${opened.content}新增\n`, opened.resolvedPath);
+      expect(await fsReadFile(path.join(root, 'note.txt'))).toEqual(Buffer.from(`${original}新增\n`));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 

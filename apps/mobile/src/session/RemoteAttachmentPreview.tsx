@@ -37,6 +37,7 @@ import {
 import { PdfDocumentPreview } from "./PdfDocumentPreview";
 import { ModelDocumentPreview } from "./ModelDocumentPreview";
 import { NativeVideoPlayer } from "./NativeVideoPlayer";
+import { useVideoPreviewChrome } from "./useVideoPreviewChrome";
 import { AudioAttachmentPlayer } from "./AudioAttachmentPlayer";
 import { RemoteMediaPlayerWebView } from "./mediaPlayerWebView";
 import type { MobileMediaPlayerStatus } from "./mediaPlayerWebViewHtml";
@@ -44,11 +45,16 @@ import { isIosUnplayableWebm } from "./videoCompat";
 import { resolvedUrlKind } from "@/debug/fileDiagnostics";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
 import { downloadRemoteMediaShareTemp } from "./remoteMediaDiskCacheExpo";
+import { nativeFileSave, safeSaveFileName } from "./nativeFileSave";
+import { removeShareTempFile, saveMediaUrlToPhone } from "./saveFileToPhone";
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from "@/auth/authOwnerGeneration";
 
 export interface ResolvedPreviewFile {
   url: string;
   mimeType?: string;
   size?: number;
+  isAvailable?(): boolean;
+  closeUnusedStream?(): void;
   protectLocalFile?(): () => void;
 }
 
@@ -117,6 +123,7 @@ export function RemoteAttachmentGallery({ items, selectedId, annotation, imageOp
   });
   const initial = pages.find(page => page.key === selectedId);
   if (!initial) return null;
+  const saveAvailable = !!nativeFileSave();
   return <ImageLightbox
     images={pages}
     annotation={annotation}
@@ -137,6 +144,10 @@ export function RemoteAttachmentGallery({ items, selectedId, annotation, imageOp
       const item = byUrl.get(media.url);
       await shareItem(uri, item?.name ?? media.title ?? initial.title, mimeType);
     }}
+    onSaveFile={saveAvailable ? async (media, uri, mimeType, signal) => {
+      const item = byUrl.get(media.url);
+      await saveMediaUrlToPhone(uri, mimeType ?? item?.mimeType, item?.name ?? media.title ?? initial.title, signal);
+    } : undefined}
     onClose={onClose}
   />;
 }
@@ -160,7 +171,10 @@ export function RemoteAttachmentPreview(props: RemoteAttachmentProps) {
     try {
       if (signal?.aborted) throw new Error("ABORTED");
       const result = await resolver.current(controller.signal, forceRefresh);
-      if (controller.signal.aborted) throw new Error("ABORTED");
+      if (controller.signal.aborted) {
+        result.closeUnusedStream?.();
+        throw new Error("ABORTED");
+      }
       return result;
     } finally {
       requests.current.delete(controller);
@@ -214,6 +228,9 @@ export function RemoteAttachmentPreview(props: RemoteAttachmentProps) {
         onShareImage={async (_image, uri, mimeType) => {
           await shareItem(uri, props.name, mimeType);
         }}
+        onSaveFile={nativeFileSave() ? async (_image, uri, mimeType, signal) => {
+          await saveMediaUrlToPhone(uri, mimeType, props.name, signal);
+        } : undefined}
         onClose={props.onClose}
       />
     );
@@ -260,7 +277,7 @@ function RemoteAttachmentBody({
   const [file, setFile] = useState<ResolvedPreviewFile | null>(null);
   const [local, setLocal] = useState<string | null>(null);
   const [failure, setFailure] = useState<ReturnType<typeof attachmentFailureKey> | null>(null);
-  const [videoChrome, setVideoChrome] = useState(true);
+  const videoChrome = useVideoPreviewChrome();
   const [nativeFailed, setNativeFailed] = useState(false);
   const [webFailed, setWebFailed] = useState(false);
   const lastAudioPhase = useRef<AudioAttachmentPhase>('idle');
@@ -283,6 +300,8 @@ function RemoteAttachmentBody({
   const refreshOnRetry = useRef(false);
   const videoRetriedRef = useRef(false);
   const [sharing, setSharing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const saveAvailable = !!nativeFileSave();
   const alive = useRef(true);
   const shareWork = useRef<Promise<void> | null>(null);
   const kind = mediaKind ?? attachmentPreviewKind(name, file?.mimeType);
@@ -308,7 +327,10 @@ function RemoteAttachmentBody({
     void resolver
       .current(abort.signal, refreshOnRetry.current)
       .then(async (value) => {
-        if (abort.signal.aborted) return;
+        if (abort.signal.aborted) {
+          value.closeUnusedStream?.();
+          return;
+        }
         releaseSource = value.protectLocalFile?.();
         setFile(value);
         if (mediaKind === 'audio') mobileDebugLog('debug', 'files', 'audio attachment source resolved', {
@@ -388,10 +410,69 @@ function RemoteAttachmentBody({
         if (uri && uri !== local) remove(uri);
         releaseShareSource?.();
         if (alive.current) setSharing(false);
-        shareWork.current = null;
       }
     })();
     shareWork.current = work;
+    void work.finally(() => {
+      if (shareWork.current === work) shareWork.current = null;
+    }).catch(() => {});
+  }, [file, local, name, t]);
+  const save = useCallback(() => {
+    const saveMethod = nativeFileSave();
+    if (shareWork.current || !file || !saveMethod) return;
+    setSaving(true);
+    const request = new AbortController();
+    shareAbort.current = request;
+    const owner = getMobileAuthOwner();
+    const checkOwner = () => {
+      if (owner.switching || !isMobileAuthOwnerCurrent(owner)) throw new Error('FILE_SAVE_CANCELLED');
+    };
+    const work = (async () => {
+      let uri = local;
+      let stage: 'resolve' | 'download' | 'save' = 'resolve';
+      let releaseShareSource: (() => void) | undefined;
+      try {
+        checkOwner();
+        let saveTarget = file;
+        const alreadyOriginalWebm = Boolean(file.mimeType && /^video\/webm(?:\s*;|$)/i.test(file.mimeType.trim()));
+        if (shareResolver.current && !alreadyOriginalWebm) {
+          saveTarget = await shareResolver.current(request.signal);
+          releaseShareSource = saveTarget.protectLocalFile?.();
+          uri = null;
+        }
+        if (request.signal.aborted || !alive.current) return;
+        checkOwner();
+        stage = 'download';
+        if (!uri) uri = await downloadRemoteMediaShareTemp(
+          saveTarget.url,
+          saveTarget.mimeType ?? 'application/octet-stream',
+          safeSaveFileName(name),
+          request.signal,
+        );
+        if (!uri) throw new Error('FILE_DOWNLOAD_FAILED');
+        if (request.signal.aborted || !alive.current) return;
+        checkOwner();
+        stage = 'save';
+        const mime = saveTarget.mimeType?.trim() || 'application/octet-stream';
+        const outcome = await saveMethod(uri, safeSaveFileName(name), mime);
+        if (outcome !== 'saved' && outcome !== 'cancelled') throw new Error('FILE_SAVE_FAILED');
+      } catch (error) {
+        if (alive.current && !request.signal.aborted
+          && !(error instanceof Error && error.message === 'FILE_SAVE_CANCELLED')) {
+          const key = stage === 'resolve' ? attachmentFailureKey(error)
+            : stage === 'download' ? 'files.preview.downloadFailed' : 'files.preview.saveFailed';
+          presentNativeInformationalAlert(t(key));
+        }
+      } finally {
+        if (uri && uri !== local) removeShareTempFile(uri);
+        releaseShareSource?.();
+        if (alive.current) setSaving(false);
+      }
+    })();
+    shareWork.current = work;
+    void work.finally(() => {
+      if (shareWork.current === work) shareWork.current = null;
+    }).catch(() => {});
   }, [file, local, name, t]);
   return (
     <View style={[styles.root, { backgroundColor: colors.surface }]}>
@@ -484,7 +565,7 @@ function RemoteAttachmentBody({
         ) : kind === "video" && !nativeFailed ? (
           <NativeVideoPlayer
             key={file.url}
-            preview={{ onControlsVisible: setVideoChrome }}
+            preview={videoChrome.preview}
             url={file.url}
             visible
             onError={() => setNativeFailed(true)}
@@ -507,8 +588,8 @@ function RemoteAttachmentBody({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("files.preview.a11yExportShareFile")}
-              accessibilityState={{ busy: sharing, disabled: sharing }}
-              disabled={sharing}
+              accessibilityState={{ busy: sharing, disabled: sharing || saving }}
+              disabled={sharing || saving}
               onPress={share}
               style={({ pressed }) => [styles.retry, styles.primary, { backgroundColor: colors.cta }, pressed && mobileInteractionStyles.pressed]}
               testID="message.attachmentPreviewShare"
@@ -517,21 +598,43 @@ function RemoteAttachmentBody({
                 <Text style={[textStyles.body, { color: colors.ctaText }]}>{t("files.preview.exportShare")}</Text>
               )}
             </Pressable>
+            {saveAvailable ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("files.preview.saveToPhone")}
+                accessibilityState={{ busy: saving, disabled: sharing || saving }}
+                disabled={sharing || saving}
+                onPress={save}
+                style={({ pressed }) => [styles.retry, styles.primary, { backgroundColor: colors.cta }, pressed && mobileInteractionStyles.pressed]}
+                testID="message.attachmentPreviewSave"
+              >
+                {saving ? <ActivityIndicator color={colors.ctaText} /> : (
+                  <Text style={[textStyles.body, { color: colors.ctaText }]}>{t("files.preview.saveToPhone")}</Text>
+                )}
+              </Pressable>
+            ) : null}
           </View>
         )}
       </View>
       <PreviewFooter />
-      {videoChrome || sharing ? <PreviewHeader quickShare
+      {videoChrome.visible || sharing || saving ? <PreviewHeader quickShare
+        onMenuOpenChange={videoChrome.onMenuOpenChange}
         name={name}
         showTitle={kind !== "audio"}
         detail={file?.mimeType}
         onClose={onClose}
         actions={[
+          ...(saveAvailable ? [{
+            key: "save",
+            label: t("files.preview.saveToPhone"),
+            onPress: save,
+            disabled: !file || sharing || saving,
+          }] : []),
           {
             key: "share",
             label: t("message.attachmentPreview.share"),
             onPress: share,
-            disabled: !file || sharing,
+            disabled: !file || sharing || saving,
           },
         ]}
       /> : null}

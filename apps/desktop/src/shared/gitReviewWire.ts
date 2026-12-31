@@ -250,6 +250,7 @@ export interface ReviewBranchBaseCandidate {
   refName: string;
   shortName: string;
   kind: ReviewBranchBaseCandidateKind;
+  isLocalUpstream?: boolean;
   remote: string | null;
   oid: string;
   isStaleRisk?: boolean;
@@ -357,10 +358,27 @@ export interface DiffSelection {
   lines: DiffLineSelection[];
 }
 
+export interface ReviewFileDiscardSnapshot {
+  status: DiffChangeKind;
+  kind: DiffFileKind;
+  size: number | null;
+  oldOid: string | null;
+  newOid: string | null;
+  rawPatchSha256?: string | null;
+  modeOld?: string | null;
+  modeNew?: string | null;
+}
+
 export interface ReviewFileTarget {
   path: string;
   oldPath: string | null;
   source: 'staged' | 'unstaged';
+  expected?: ReviewFileDiscardSnapshot;
+}
+
+export interface ReviewFileOperationOptions {
+  expectedRepoRoot?: string | null;
+  ignoreWhitespace?: boolean;
 }
 
 export interface ReviewHunkOperationRequest {
@@ -428,3 +446,15 @@ export interface ReviewPushNeedsForceResult {
 }
 
 export type ReviewPushResult = ReviewPushPushedResult | ReviewPushNeedsForceResult;
+
+export interface LocalMergeRequest {
+  sessionId: string;
+  target: string;
+}
+
+export type LocalMergeResult =
+  | { kind: 'ready'; source: string; target: string; sourceOid: string; targetOid: string;
+      commits: number; files: number; dirty: boolean; lease: string }
+  | { kind: 'merged'; pushed: false; removedWorktree: false }
+  | { kind: 'conflict'; paths: string[] }
+  | { kind: 'blocked' | 'dirty' | 'operation' | 'stale' | 'diverged' | 'current' | 'running' };

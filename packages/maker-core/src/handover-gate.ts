@@ -48,12 +48,13 @@ export interface AdmissionLease {
 
 export interface ProfileOccupancy {
   readonly admission: AdmissionLease | null;
+  readonly attachedAdmission: AdmissionLease | null;
   release(): void;
 }
 
 export interface HandoverGate {
   assertWritable?(): void;
-  verifyRetirement(profile: string): Promise<void>;
+  verifyRetirement(profile: string, hostOwned?: boolean): Promise<void>;
   fenceDatabases(profile: string): Promise<void>;
   prepareProfile?(profile: string): Promise<void>;
   sealRetirement?(): void;
@@ -447,7 +448,13 @@ export async function acquireHostAdmission(profile: string, gate: HandoverGate, 
       if (!readLockedLedger(db, root, checkIdentity)) {
         if (readAdoptionMarker(root) !== 'absent') throw new AdmissionError('HANDOVER_UNVERIFIED');
         assertUnfencedProfile(root, 'HANDOVER_UNVERIFIED');
-        return { admission: null, release: lease(root, close).release };
+        const attachedAdmission = lease(root, close, () => {
+          const stat = checkIdentity();
+          if (stat.size !== 0n || readAdoptionMarker(root) !== 'absent') throw new AdmissionError('HANDOVER_UNVERIFIED');
+          assertUnfencedProfile(root, 'HANDOVER_UNVERIFIED');
+          gate.assertWritable?.();
+        });
+        return { admission: null, attachedAdmission, release: attachedAdmission.release };
       }
       db.exec('ROLLBACK');
       upgradeToExclusive();
@@ -460,7 +467,7 @@ export async function acquireHostAdmission(profile: string, gate: HandoverGate, 
       if (marker !== 'absent') throw new AdmissionError('HANDOVER_UNVERIFIED');
       assertUnfencedProfile(root, 'HANDOVER_UNVERIFIED');
     }
-    await gate.verifyRetirement(root);
+    await gate.verifyRetirement(root, state === 'host');
     checkIdentity();
     if (!state) {
       db.exec('CREATE TABLE handover(minimum INTEGER NOT NULL, state TEXT NOT NULL, profile TEXT NOT NULL)');
@@ -471,13 +478,13 @@ export async function acquireHostAdmission(profile: string, gate: HandoverGate, 
     ensureAdoptionMarker(root);
     if (state !== 'host') await gate.prepareProfile?.(root);
     await gate.fenceDatabases(root);
-    await gate.verifyRetirement(root);
+    await gate.verifyRetirement(root, state === 'host');
     checkIdentity();
     gate.sealRetirement?.();
     const completed = db.prepare("UPDATE handover SET state = 'host' WHERE state IN ('pending', 'host') AND profile = ?").run(root);
     if (completed.changes !== 1) throw new AdmissionError('HANDOVER_UNVERIFIED');
     const admission = lease(root, close, () => { checkIdentity(); gate.assertWritable?.(); });
-    return { admission, release: admission.release };
+    return { admission, attachedAdmission: null, release: admission.release };
   } catch (error) {
     close();
     return fail(error);

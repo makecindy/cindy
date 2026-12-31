@@ -62,6 +62,59 @@ describe('mounted remote catalog recovery', () => {
     other.unmount();
   });
 
+  it('retries a busy queue with growing gaps and stops after recovery', async () => {
+    const f = await fixture();
+    f.invoke.mockRejectedValue(new Error('[DEVICE_LINK_BUSY] busy'));
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await act(async () => {
+      foreground();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    let count = f.invoke.mock.calls.length;
+    for (const delay of [2_000, 5_000, 10_000, 20_000, 30_000, 60_000, 60_000]) {
+      await advance(delay - 1);
+      expect(f.invoke.mock.calls.length).toBe(count);
+      await advance(1);
+      expect(f.invoke.mock.calls.length).toBe(count + 1);
+      count += 1;
+    }
+    f.invoke.mockResolvedValue({ providers: [] });
+    await advance(60_000);
+    expect(f.latest().error).toBeNull();
+    expect(f.invoke.mock.calls.length).toBe(count + 1);
+    await advance(300_000);
+    expect(f.invoke.mock.calls.length).toBe(count + 1);
+  });
+
+  it('keeps authorization retries available after many busy retries', async () => {
+    const { trackCatalogRecovery, cancelCatalogRecovery } = await import('@/lib/catalogRecovery');
+    const key = {};
+    const read = vi.fn().mockResolvedValue(undefined);
+    for (let i = 0; i < 8; i++) {
+      trackCatalogRecovery(key, { status: 'error', error: '[DEVICE_LINK_BUSY] busy' }, 'a', () => true, read);
+    }
+    trackCatalogRecovery(key, {
+      status: 'error',
+      error: '[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_authorization] [SHARED_TASK_STAGE_owner]',
+    }, 'a', () => true, read);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(read).toHaveBeenCalledTimes(1);
+    cancelCatalogRecovery(key);
+  });
+
+  it('does not retry a busy queue while the window is hidden', async () => {
+    const f = await fixture();
+    f.invoke.mockRejectedValue(new Error('[DEVICE_LINK_BUSY] busy'));
+    await act(async () => {
+      foreground();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const count = f.invoke.mock.calls.length;
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(f.invoke.mock.calls.length).toBe(count);
+  });
+
   it.each([
     '[DEVICE_LINK_CHANNEL_NOT_ALLOWED] old host',
     '[ACCESS_REVOKED] denied',

@@ -1,5 +1,11 @@
-import { isByokProviderId } from '@cindy/model-providers';
-import { AgentStartupStoppedError, PiByomRouteAbsentError } from '@cindy/maker-core';
+import {
+  isByokProviderId,
+  LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID,
+  storedCustomProviderId,
+  type AgentKind,
+  type CustomProviderConfig,
+} from '@cindy/model-providers';
+import { AgentStartupStoppedError, PiByomModelAbsentError, PiByomRouteAbsentError } from '@cindy/maker-core';
 import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 
 export type ColdPiRehydrationFailureCategory =
@@ -43,24 +49,91 @@ const CUSTOM_PROVIDER_ID_RE = /^[a-z0-9_-]{1,40}$/;
 const SPLIT_SUBSCRIPTION_PROVIDER_ID_RE = /^(openai|anthropic)-sub-[a-f0-9]{8}$/;
 const RESERVED_BUILTIN_PROVIDER_IDS = new Set(['anthropic', 'openai', 'gemini', 'xai', 'xd', 'cindy']);
 
+function isCustomProviderRuntimeId(providerId: string | null | undefined): providerId is string {
+  const isLegacyXaiCustom = providerId === LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID;
+  return Boolean(
+    providerId &&
+    (isLegacyXaiCustom || (
+      CUSTOM_PROVIDER_ID_RE.test(providerId) &&
+      !SPLIT_SUBSCRIPTION_PROVIDER_ID_RE.test(providerId) &&
+      !RESERVED_BUILTIN_PROVIDER_IDS.has(providerId) &&
+      !isByokProviderId(providerId)
+    )),
+  );
+}
+
+function storedIdForCustomProviderRuntimeId(providerId: string): string {
+  return providerId === LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID
+    ? storedCustomProviderId(providerId)
+    : providerId;
+}
+
 export async function isMissingSavedCustomProvider(input: {
   providerId: string | null | undefined;
   providers: readonly { id: string }[];
   providerExists: (id: string) => Promise<boolean>;
 }): Promise<boolean> {
   const { providerId } = input;
+  if (!isCustomProviderRuntimeId(providerId) || input.providers.some(provider => provider.id === providerId)) {
+    return false;
+  }
+  const exists = await input.providerExists(storedIdForCustomProviderRuntimeId(providerId)).catch(() => undefined);
+  return exists === false;
+}
+
+export interface CustomModelCatalogProvider {
+  id: string;
+  source?: string;
+  connected?: boolean;
+  suspended?: boolean;
+  removed?: boolean;
+  auth?: { native?: string };
+  subscriptionPool?: string;
+  models?: Partial<Record<AgentKind, readonly { id: string }[]>>;
+}
+
+function matchesSavedCustomModelId(candidateId: string, modelId: string, agentKind: AgentKind): boolean {
+  if (candidateId === modelId) return true;
+  return agentKind === 'claude-code' && modelId.endsWith('[1m]') && candidateId === modelId.slice(0, -'[1m]'.length);
+}
+
+export async function isMissingSavedCustomModel(input: {
+  providerId: string | null | undefined;
+  modelId: string | null | undefined;
+  agentKind: AgentKind;
+  providers: readonly CustomModelCatalogProvider[];
+  getCustomProvider: (id: string) => Promise<CustomProviderConfig | null>;
+  log?: { warn(...args: unknown[]): void };
+}): Promise<boolean> {
+  const { providerId, modelId, agentKind } = input;
+  if (!isCustomProviderRuntimeId(providerId) || !modelId) return false;
+  const provider = input.providers.find(item => item.id === providerId);
   if (
-    !providerId ||
-    !CUSTOM_PROVIDER_ID_RE.test(providerId) ||
-    SPLIT_SUBSCRIPTION_PROVIDER_ID_RE.test(providerId) ||
-    RESERVED_BUILTIN_PROVIDER_IDS.has(providerId) ||
-    isByokProviderId(providerId) ||
-    input.providers.some(provider => provider.id === providerId)
+    !provider ||
+    provider.source !== 'user' ||
+    provider.connected !== true ||
+    provider.suspended === true ||
+    provider.removed === true ||
+    Boolean(provider.auth?.native) ||
+    Boolean(provider.subscriptionPool)
   ) {
     return false;
   }
-  const exists = await input.providerExists(providerId).catch(() => undefined);
-  return exists === false;
+  if ((provider.models?.[agentKind] ?? []).some(candidate => matchesSavedCustomModelId(candidate.id, modelId, agentKind))) {
+    return false;
+  }
+  const stored = await input.getCustomProvider(storedIdForCustomProviderRuntimeId(providerId)).catch((error: unknown) => {
+    input.log?.warn('set-model: custom provider lookup failed while verifying missing model', {
+      providerId,
+      agentKind,
+      detail: redactLocalPaths(describeCauseForIpc(error)),
+    });
+    return undefined;
+  });
+  if (!stored || stored.auth?.native) return false;
+  return !(stored.runtimes[agentKind]?.models ?? []).some(candidate =>
+    matchesSavedCustomModelId(candidate.id, modelId, agentKind),
+  );
 }
 
 export async function describeMissingColdPiConnection(input: {
@@ -84,6 +157,42 @@ export async function describeMissingColdPiConnection(input: {
   return {
     category: 'current-provider-missing',
     detail: `the previous model connection '${currentProviderId}' is missing on this computer` +
+      (input.applyingOnSend ? '; the message was not sent' : ''),
+  };
+}
+
+export async function describeMissingColdPiModel(input: {
+  error: unknown;
+  currentProviderId: string | null | undefined;
+  currentModelId: string | null | undefined;
+  providers: readonly CustomModelCatalogProvider[];
+  getCustomProvider: (id: string) => Promise<CustomProviderConfig | null>;
+  log?: { warn(...args: unknown[]): void };
+  applyingOnSend?: boolean;
+}): Promise<{ category: string; detail: string } | null> {
+  const { error, currentProviderId, currentModelId } = input;
+  if (!(error instanceof ColdPiRehydrationError) || error.category !== 'bootstrap-failed') return null;
+  const cause = error.cause instanceof AgentStartupStoppedError ? error.cause.cause : error.cause;
+  if (
+    !(cause instanceof PiByomModelAbsentError) ||
+    cause.providerId !== currentProviderId ||
+    cause.modelId !== currentModelId
+  ) {
+    return null;
+  }
+  if (!await isMissingSavedCustomModel({
+    providerId: currentProviderId,
+    modelId: currentModelId,
+    agentKind: 'pi',
+    providers: input.providers,
+    getCustomProvider: input.getCustomProvider,
+    log: input.log,
+  })) {
+    return null;
+  }
+  return {
+    category: 'current-model-missing',
+    detail: `the previous model '${currentModelId}' is no longer available on connection '${currentProviderId}'` +
       (input.applyingOnSend ? '; the message was not sent' : ''),
   };
 }

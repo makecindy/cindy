@@ -225,6 +225,27 @@ describe('git-review statusReader', () => {
     ]);
   });
 
+  it('ignores orphan REBASE_HEAD while still reporting active rebase-merge and rebase-apply', async () => {
+    const repo = await makeTempDir('cindy-status-orphan-rebase-');
+    const gitDir = path.join(repo, '.git');
+    await fs.mkdir(gitDir, { recursive: true });
+    await fs.writeFile(path.join(gitDir, 'REBASE_HEAD'), 'deadbeef\n');
+
+    expect(await readInProgressState(repo)).toEqual([]);
+
+    await fs.mkdir(path.join(gitDir, 'rebase-merge'), { recursive: true });
+    expect(await readInProgressState(repo)).toEqual([
+      { kind: 'rebase', marker: 'rebase-merge', path: path.join(gitDir, 'rebase-merge') },
+    ]);
+
+    await fs.rm(path.join(gitDir, 'rebase-merge'), { recursive: true, force: true });
+    await fs.mkdir(path.join(gitDir, 'rebase-apply'), { recursive: true });
+    expect(await readInProgressState(repo)).toEqual([
+      { kind: 'rebase', marker: 'rebase-apply', path: path.join(gitDir, 'rebase-apply') },
+    ]);
+    expect(runGitMock).not.toHaveBeenCalled();
+  });
+
   it('resolves linked worktree gitfiles with both relative and absolute gitdir targets without spawning git', async () => {
     const base = await makeTempDir('cindy-status-worktree-');
     const mainGitDir = path.join(base, 'main', '.git', 'worktrees', 'wt-rel');
@@ -277,7 +298,6 @@ describe('git-review statusReader', () => {
     expect(runGitMock.mock.calls[0]?.[0]).toEqual([
       'rev-parse',
       '--git-path', 'MERGE_HEAD',
-      '--git-path', 'REBASE_HEAD',
       '--git-path', 'rebase-merge',
       '--git-path', 'rebase-apply',
       '--git-path', 'CHERRY_PICK_HEAD',

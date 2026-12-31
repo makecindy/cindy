@@ -6,6 +6,7 @@ import { acquireHostAdmission, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker
 import { createLspSettingsOwner } from '../lspSettingsOwnerCore.js';
 import { applyAttachedClientElectronPaths, resetAttachedClientDataForTest } from '../../attachedClientDataCore.js';
 import { setHostClientMode } from '../../host-client-mode.js';
+import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 import * as desktop from '../lsp-mode-store.js';
 
 const observed = vi.hoisted(() => ({ listeners: 0, profile: '' }));
@@ -283,4 +284,86 @@ it('reads portable LSP choices from the shared profile in an attached client wit
   await expect(desktop.lspModePortableSettings.applyPatch(() => ({ enabled: false }))).rejects.toThrow(/Host/);
   expect(fs.readFileSync(f.file, 'utf8')).toBe('{"enabled":true}');
   expect(fs.readFileSync(clientFile, 'utf8')).toBe('{"enabled":false}');
+});
+
+it('writes LSP settings through a startup-approved linked userData root and rejects retargeting or unapproved links', async () => {
+  const previousUserDataDir = getUserDataDir();
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'lsp-linked-owner-')));
+  cleanup.push(() => {
+    configureUserDataDir(previousUserDataDir);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const physical = path.join(root, 'physical-profile');
+  const alternate = path.join(root, 'alternate-profile');
+  const linked = path.join(root, 'linked-profile');
+  const otherLink = path.join(root, 'other-link');
+  fs.mkdirSync(physical, { recursive: true });
+  fs.mkdirSync(alternate, { recursive: true });
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(physical, linked, linkType);
+  fs.symlinkSync(physical, otherLink, linkType);
+
+  configureUserDataDir(linked);
+  const occupancy = await acquireHostAdmission(physical, {
+    async verifyRetirement() {}, async fenceDatabases() {}, assertWritable() {},
+  }, true);
+  cleanup.push(occupancy.release);
+  const admission = occupancy.admission!;
+  const abort = new AbortController();
+  const authority = {
+    lease: {
+      profile: admission.profile,
+      assertCurrent: admission.assertCurrent,
+      assertDeliveryCurrent: admission.assertCurrent,
+    },
+    signal: abort.signal,
+    assertWritable() {},
+    assertCallerCurrent() {},
+  };
+  const owner = createLspSettingsOwner(() => linked, { info() {}, warn() {} }, 'host');
+  const writer = owner.captureWriter(authority);
+  writer.writeLspModeEnabled(true);
+  expect(JSON.parse(fs.readFileSync(path.join(physical, 'lsp-mode-settings.json'), 'utf8'))).toEqual({ enabled: true });
+  expect(fs.readdirSync(physical).filter(name => name.endsWith('.tmp'))).toEqual([]);
+
+  const unapprovedOwner = createLspSettingsOwner(() => otherLink, { info() {}, warn() {} }, 'host');
+  expect(() => unapprovedOwner.captureWriter(authority)).toThrow('directory changed');
+
+  fs.unlinkSync(linked);
+  fs.symlinkSync(alternate, linked, linkType);
+  expect(() => writer.writeLspModeEnabled(false)).toThrow('directory changed');
+  expect(JSON.parse(fs.readFileSync(path.join(physical, 'lsp-mode-settings.json'), 'utf8'))).toEqual({ enabled: true });
+  expect(fs.existsSync(path.join(alternate, 'lsp-mode-settings.json'))).toBe(false);
+});
+
+it('rejects a previously captured writer when an approved linked userData target directory is replaced', () => {
+  const previousUserDataDir = getUserDataDir();
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'lsp-linked-replace-')));
+  cleanup.push(() => {
+    configureUserDataDir(previousUserDataDir);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const physical = path.join(root, 'physical-profile');
+  const moved = path.join(root, 'moved-profile');
+  const linked = path.join(root, 'linked-profile');
+  fs.mkdirSync(physical, { recursive: true });
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(physical, linked, linkType);
+
+  configureUserDataDir(linked);
+  const authority = {
+    lease: { profile: fs.realpathSync.native(physical), assertCurrent() {} },
+    signal: new AbortController().signal,
+    assertWritable() {},
+    assertCallerCurrent() {},
+  };
+  const owner = createLspSettingsOwner(() => linked, { info() {}, warn() {} }, 'host');
+  const writer = owner.captureWriter(authority);
+
+  expect(fs.existsSync(path.join(physical, WRITER_ADMISSION_LEDGER_FILE))).toBe(false);
+  fs.renameSync(physical, moved);
+  fs.mkdirSync(physical, { recursive: true });
+  expect(() => writer.writeLspModeEnabled(true)).toThrow('directory changed');
+  expect(fs.existsSync(path.join(physical, 'lsp-mode-settings.json'))).toBe(false);
+  expect(fs.existsSync(path.join(moved, 'lsp-mode-settings.json'))).toBe(false);
 });

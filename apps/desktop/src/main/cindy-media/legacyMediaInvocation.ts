@@ -141,6 +141,7 @@ export async function invokeLegacyMedia(
   const context: MediaDownloadContext = {
     approvals: deps.downloadContext?.approvals ?? new Set<string>(),
     assertActive: deps.assertCurrent,
+    assertLedgerWritable: deps.assertCurrent,
     confirm: async input => {
       deps.assertCurrent();
       if (!deps.downloadContext) {

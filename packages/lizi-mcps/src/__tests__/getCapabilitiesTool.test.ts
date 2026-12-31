@@ -82,6 +82,8 @@ describe('capabilities data source', () => {
       expect(oneLiner).toContain('当前任务');
       expect(detail).toContain('check_permissions');
       expect(detail).toContain('osascript');
+      expect(detail).toContain('支持自动更新的运行中会话会在空闲或下一轮时自动同步');
+      expect(detail).not.toContain('MCP 列表在任务启动时固定');
       const page = detail.match(/get_settings_link\(page="([^"]+)"\)/)?.[1];
       const link = parsePayload(await server.hostTools.call('get_settings_link', { page }));
       expect(link.markdown).toContain('cindy://settings-link/computer-use?device=computer-a');
@@ -99,7 +101,9 @@ describe('capabilities data source', () => {
         expect(detail, key).toContain('send_to_session 指定 device');
         expect(detail, key).toContain('检出、构建、测试和桌面自动操作');
         expect(detail, key).toContain('Windows 上自动操作默认关闭，无需额外系统权限');
-        expect(detail, key).toContain('开启后只对新开或重启的会话生效（Claude Code 的 MCP 列表在会话启动时固定）');
+        expect(detail, key).toContain('新会话使用当前设置，支持自动更新的运行中会话会在空闲或下一轮时同步，不支持的会话需新建会话后生效');
+        expect(detail, key).not.toContain('开启后只对新开或重启的会话生效');
+        expect(detail, key).not.toContain('MCP 列表在会话启动时固定');
         expect(detail, key).toContain('改走远程桌面或请用户在目标机协助');
         expect(detail, key).toContain('不继承源端路径');
         expect(detail, key).toContain('结果和文件留在目标机');
@@ -260,5 +264,52 @@ describe('get_capabilities tool', () => {
     } finally {
       await h.cleanup();
     }
+  });
+});
+
+describe('capability text follows the tools this host registered', () => {
+  const capability = async (server: ReturnType<typeof createXdtHelperMcpServer>, key: string) =>
+    parsePayload(await server.hostTools.call('get_capabilities', { key })).capability as { oneLiner: string; detail: string };
+  const listToolsText = async (server: ReturnType<typeof createXdtHelperMcpServer>) => {
+    const h = await connect(server);
+    try { return (await h.client.listTools()).tools.find((tool) => tool.name === 'list_tools')!.description!; }
+    finally { await h.cleanup(); }
+  };
+  const noop = vi.fn(async () => ({ ok: true as const }));
+  const fullDeps = () => ({
+    github: { call: vi.fn() },
+    githubIssue: { call: noop },
+    inputHandoff: { start: noop, startImage: noop },
+  } as unknown as Parameters<typeof createXdtHelperMcpServer>[0]);
+
+  it('without issue, GitHub and input-handoff tools nothing tells the task to call them', async () => {
+    const server = createXdtHelperMcpServer({}, sessionCtx);
+    try {
+      const issue = await capability(server, 'issue-tracker');
+      const about = await capability(server, 'about-cindy');
+      expect(issue.detail).toContain('反馈交流群');
+      expect(about.detail).toContain('https://github.com/makecindy/cindy');
+      const index = JSON.stringify(parsePayload(await server.hostTools.call('get_capabilities', {})));
+      for (const text of [issue.oneLiner, issue.detail, about.detail, index]) expect(text).not.toContain('submit_github_issue');
+      expect(issue.detail).not.toContain('/issue');
+    } finally { await server.close(); }
+    const described = await listToolsText(createXdtHelperMcpServer({}, sessionCtx));
+    expect(described).not.toContain('request_input_handoff');
+    expect(described).not.toContain('github 类目');
+    expect(described).toContain('connect_account');
+  });
+
+  it('with those tools registered the text is the same as the shared catalogue', async () => {
+    const server = createXdtHelperMcpServer(fullDeps(), sessionCtx);
+    try {
+      for (const key of ['issue-tracker', 'about-cindy']) {
+        const entry = CAPABILITIES.find((c) => c.key === key)!;
+        expect(await capability(server, key)).toEqual({ key, title: entry.title, oneLiner: entry.oneLiner, detail: entry.detail });
+      }
+      expect(JSON.stringify(parsePayload(await server.hostTools.call('get_capabilities', {})))).toContain('经确认卡片提交 GitHub issue');
+    } finally { await server.close(); }
+    const described = await listToolsText(createXdtHelperMcpServer(fullDeps(), sessionCtx));
+    expect(described).toContain('request_input_handoff');
+    expect(described).toContain('github 类目');
   });
 });

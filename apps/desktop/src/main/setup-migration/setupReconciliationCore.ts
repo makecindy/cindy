@@ -1,7 +1,12 @@
 import type { SetupMigrationResult } from '../../shared/setupMigration.js';
+import { collaborationPortableOptions } from '../maker-host/collaborationSettingsStoreCore.js';
 import type { SetupApplyDeps, SetupApplyInput } from './apply.js';
 import type { SetupReadBack } from './setupExecutionCore.js';
 import { splitSettingsValues } from './plan.js';
+
+export function settingsValuesForImport(id: string, values: Record<string, unknown>) {
+  return id === 'collaboration' ? collaborationPortableOptions.filter(values) : values;
+}
 
 function codeOf(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
@@ -56,7 +61,8 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
     if (keys.has(item.key) && item.state === 'ready' && item.localTransfer && execution.pending(item.key)) {
       let resumed = false;
       try {
-        resumed = await execution.resume(item.key, async () => !await deps.findSkill(item.name));
+        resumed = await execution.resume(item.key, async () =>
+          !await deps.findSkill(item.name, snapshot.skills.find((candidate) => candidate.name === item.name)));
       } catch {
         await execution.check();
       }
@@ -69,7 +75,7 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
     let disable: string | null = null;
     const finishDisable = !item.enabledOnSource && input.keys.has(item.key) && execution.importedAwaitingDisable(item.key);
     await reconcile(item.key, target, async () => {
-      const skill = await deps.findSkill(item.name);
+      const skill = await deps.findSkill(item.name, snapshot.skills.find((candidate) => candidate.name === item.name));
       const unversionedLocal = item.catalogScope === null && item.version === null;
       if (!skill || skill.catalogScope !== item.catalogScope || !(skill.version === item.version || unversionedLocal)) return false;
       if (skill.enabled === item.enabledOnSource) return true;
@@ -103,7 +109,7 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
       let edited = false;
       const changed = await group.applyPatch(local => {
         deps.assertCurrent();
-        const { apply, kept } = splitSettingsValues(values, local);
+        const { apply, kept } = splitSettingsValues(settingsValuesForImport(item.id, values), local);
         if (recorded) {
           const names = Object.keys(values).filter(name => recorded.has(name));
           edited = names.some(name => kept.includes(name));
