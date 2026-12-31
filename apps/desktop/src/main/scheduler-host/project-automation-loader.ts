@@ -386,7 +386,7 @@ export class ProjectAutomationLoader {
   }): Promise<number> {
     return this.serializeProjectMutation(workingDir, async () => {
       cleanup?.assertCurrent();
-      const existing = await this.projectSchedulesIn(workingDir);
+      const existing = await this.projectSchedulesIn(workingDir, { includeUserSchedules: cleanup !== undefined });
       for (const schedule of existing) {
         cleanup?.assertCurrent();
         await this.deps.scheduler.delete(schedule.id);
@@ -649,12 +649,13 @@ export class ProjectAutomationLoader {
     } finally { for (const pin of pins.reverse()) pin.close(); }
   }
 
-  private async projectSchedulesIn(workingDir: string): Promise<Schedule[]> {
+  private async projectSchedulesIn(workingDir: string, { includeUserSchedules = false } = {}): Promise<Schedule[]> {
     const target = await physicalWorkingDir(workingDir);
     const bySpelling = new Map<string, string>();
     const matches: Schedule[] = [];
     for (const schedule of await this.deps.storage.list()) {
-      if (schedule.source !== 'project' || !schedule.workingDir) continue;
+      if (!schedule.workingDir) continue;
+      if (schedule.source !== 'project' && !(includeUserSchedules && schedule.source === 'user')) continue;
       let physical = bySpelling.get(schedule.workingDir);
       if (physical === undefined) {
         physical = await physicalWorkingDir(schedule.workingDir);

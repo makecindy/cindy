@@ -329,6 +329,7 @@ test('extra Claude subscription accounts merge with Desktop pool rules across ma
       facts: {
         known: (_kind, accountId) => factsByAccount.get(accountId) ?? null,
         facts: async (_kind, accountId) => factsByAccount.get(accountId) ?? null,
+        rejectCredential: () => false,
         onAccountChange: () => () => {},
       },
     }),
@@ -695,6 +696,7 @@ test('signing-in account skips model probes and keeps its previous list intact u
       facts: {
         known: () => ({ authenticated: true, identity: 'extra@example.test' }),
         facts: async () => ({ authenticated: true, identity: 'extra@example.test' }),
+        rejectCredential: () => false,
         onAccountChange: () => () => {},
       },
     }),
@@ -773,6 +775,7 @@ test('pool account login and removal flow from changed notification to window pr
       facts: {
         known: (_kind, accountId) => factsByAccount.get(accountId) ?? null,
         facts: async (_kind, accountId) => factsByAccount.get(accountId) ?? null,
+        rejectCredential: () => false,
         onAccountChange: () => () => {},
       },
     }),

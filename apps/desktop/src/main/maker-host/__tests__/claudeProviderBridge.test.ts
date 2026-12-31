@@ -111,9 +111,12 @@ describe('Claude Code custom provider translation', () => {
     ['aliyun-bailian-token-plan-team-cn', 'low'],
     ['aliyun-bailian-token-plan-team-cn', 'high'],
     ['aliyun-bailian-token-plan-team-cn', 'max'],
-  ] as const)('preserves %s DeepSeek reasoning and tools at %s through the native Chat bridge', async (providerId, effort) => {
+  ].flatMap(([providerId, effort]) =>
+    ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1214'].map(modelId => [providerId, effort, modelId] as const),
+  ))('preserves %s reasoning and tools at %s for %s through the native Chat bridge', async (providerId, effort, modelId) => {
+    const wireEffort = modelId === 'deepseek-v4.1-flash-1214' && effort === 'low' ? 'high' : effort;
     const base = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1';
-    const model = providerModelRecord('deepseek-v4.1-flash', base, 'openai-chat')!;
+    const model = providerModelRecord(modelId, base, 'openai-chat')!;
     expect(model.execution.pi.compat).toMatchObject({ thinkingFormat: 'qwen', supportsReasoningEffort: true });
     const extras = {
       url: base + '/chat/completions', model, providerId, nativeUpstream: base,
@@ -157,7 +160,7 @@ describe('Claude Code custom provider translation', () => {
     expect(second.body).toContain('done');
     expect(second.body).toContain('message_stop');
     expect(sent).toHaveLength(2);
-    for (const request of sent) expect(request).toMatchObject({ model: model.id, stream: true, reasoning_effort: effort, enable_thinking: true });
+    for (const request of sent) expect(request).toMatchObject({ model: model.id, stream: true, reasoning_effort: wireEffort, enable_thinking: true });
     expect(sent[1].messages).toEqual(expect.arrayContaining([
       expect.objectContaining({ role: 'assistant', reasoning_content: 'fixture thought', tool_calls: [
         expect.objectContaining({ id: tool.id, function: { name: 'lookup', arguments: '{"key":"demo"}' } }),
