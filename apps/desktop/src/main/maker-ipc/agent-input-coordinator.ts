@@ -798,6 +798,7 @@ interface ActiveTurn {
   persisting: boolean;
   sendStarted: boolean;
   dispatchLifecycle: ActiveTurnDispatchLifecycle;
+  awaitingInitialBeforeDispatchHook?: boolean;
   pendingTerminalEvent: ActiveTurnTerminalEvent | null;
   continuationOwnerClientId: string | null;
   controlKind?: 'compact';
@@ -8230,7 +8231,15 @@ export class AgentInputCoordinator {
     if (preserveUndispatchedAutoResume && active) {
       this.requeuePreservedUndispatchedAutoResume(sessionId, state, active);
     } else if (active && !isActiveTurnDispatched(active)) {
-      if (active.sendStarted) {
+      if (
+        !opts?.preserveInputBoundary && !opts?.preserveAutoResumeIntent && !opts?.wakeQueuedInput &&
+        active.awaitingInitialBeforeDispatchHook && active.persisted && !active.pendingTerminalEvent &&
+        !active.batchItems && active.item && !active.item.origin && !active.item.autoResume &&
+        !active.item.originalSyntheticTrigger && !active.item.botTaskCoordination && !active.item.deliveryUncertain
+      ) {
+        state.generation += 1;
+        this.handleActiveTurnClosedBeforeDispatch(sessionId, state, active);
+      } else if (active.sendStarted) {
         this.recordActiveTurnClosedBeforeSendOutcome(state, active, opts?.preserveInputBoundary === true);
       } else if (
         opts?.preserveInputBoundary === true &&
@@ -10007,6 +10016,7 @@ export class AgentInputCoordinator {
             }
           },
           onPersisted: async (signal) => {
+            const wasPersisted = active.persisted;
             const firstAcceptance = !acceptedClientIds?.has(item.clientId);
             if (firstAcceptance) this.notifyUserMessagePersisted(sessionId, item);
             if (this.isTurnGenerationCurrent(sessionId, active)) {
@@ -10027,7 +10037,14 @@ export class AgentInputCoordinator {
             }
             const beforeRecoveryDispatch = this.pendingAutoResumeRecoveries.get(item.clientId)?.beforeDispatch;
             if (beforeRecoveryDispatch) await beforeRecoveryDispatch();
-            if (item === head) await this.deps.beforeDispatchUserTurn?.(sessionId, item, signal ?? this.getInputAbortSignal(sessionId, active.generation));
+            if (item === head && this.deps.beforeDispatchUserTurn) {
+              active.awaitingInitialBeforeDispatchHook = !wasPersisted;
+              try {
+                await this.deps.beforeDispatchUserTurn(sessionId, item, signal ?? this.getInputAbortSignal(sessionId, active.generation));
+              } finally {
+                delete active.awaitingInitialBeforeDispatchHook;
+              }
+            }
             if (!this.isActiveTurnCurrent(sessionId, active)) {
               throw new Error(
                 '[SEND_CANCELLED_BEFORE_DISPATCH] User turn was cancelled before vendor dispatch',
