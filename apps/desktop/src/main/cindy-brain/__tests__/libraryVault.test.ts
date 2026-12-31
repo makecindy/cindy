@@ -3969,5 +3969,103 @@ describe('LibraryVault', () => {
         fileCount: 0,
       });
     });
+
+    it('tolerates reboot st_dev drift in customParentGrant while rejecting same-run drift, legacy records missing birthtimeNs, and birthtime mismatch', async () => {
+      if (process.platform === 'win32') return;
+      const customParent = path.join(tmpRoot, 'custom-drive');
+      await fs.promises.mkdir(customParent, { recursive: true });
+      const realParent = await fs.promises.realpath(customParent);
+      const customLib = path.join(realParent, 'mivo-canvas');
+      const initialStat = await fs.promises.lstat(realParent, { bigint: true });
+      const grant = {
+        realPathAtGrant: realParent,
+        identity: {
+          dev: Number(initialStat.dev),
+          ino: Number(initialStat.ino),
+          birthtimeNs: initialStat.birthtimeNs.toString(),
+        },
+      };
+
+      const realLstat = fs.promises.lstat.bind(fs.promises);
+      let devShift = 0n;
+      let birthOverride: bigint | null = null;
+      const rewriteParentStat = <T extends fs.Stats | fs.BigIntStats>(st: T): T => {
+        let nextDev = typeof st.dev === 'bigint' ? st.dev : BigInt(st.dev);
+        if (nextDev === initialStat.dev) nextDev = initialStat.dev + devShift;
+        const hasBirth = 'birthtimeNs' in st && typeof st.birthtimeNs === 'bigint';
+        const nextBirth = birthOverride !== null ? birthOverride : (hasBirth ? st.birthtimeNs : undefined);
+        return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+          dev: typeof st.dev === 'bigint' ? nextDev : Number(nextDev),
+          ...(hasBirth && nextBirth !== undefined ? { birthtimeNs: nextBirth } : {}),
+        });
+      };
+      vi.spyOn(fs.promises, 'lstat').mockImplementation((async (target: fs.PathLike, options?: fs.StatOptions) => {
+        const st = await realLstat(target, options as never);
+        if (typeof target !== 'string') return st;
+        if (path.resolve(target) !== realParent) return st;
+        return rewriteParentStat(st);
+      }) as typeof fs.promises.lstat);
+      const probeHandle = await fs.promises.open(realParent, 'r');
+      const fileHandleProto = Object.getPrototypeOf(probeHandle) as { stat: (...args: unknown[]) => Promise<fs.Stats | fs.BigIntStats> };
+      await probeHandle.close();
+      const origHandleStat = fileHandleProto.stat;
+      fileHandleProto.stat = async function (this: unknown, ...args: unknown[]) {
+        const st = await Reflect.apply(origHandleStat, this, args) as fs.Stats | fs.BigIntStats;
+        const curIno = typeof st.ino === 'bigint' ? st.ino : BigInt(st.ino);
+        return curIno === initialStat.ino ? rewriteParentStat(st) : st;
+      };
+      try {
+        const first = makeVault({
+          rootDir: () => customLib,
+          locationKind: 'custom',
+          allowCustomInit: true,
+          customParentGrant: grant,
+          ghostId: 'mivo-canvas',
+        });
+        const firstOpen = await first.open();
+        expect(firstOpen).toMatchObject({ ok: true, state: 'ready' });
+        await first.invalidate();
+
+        devShift = 11n;
+        const afterReboot = makeVault({
+          rootDir: () => customLib,
+          locationKind: 'custom',
+          allowCustomInit: false,
+          customParentGrant: grant,
+          ghostId: 'mivo-canvas',
+        });
+        expect(await afterReboot.open()).toMatchObject({ ok: true, state: 'ready' });
+
+        devShift = 22n;
+        expect(await afterReboot.open()).toMatchObject({ ok: true, state: 'unavailable', reason: 'binding-moved' });
+        await afterReboot.invalidate();
+
+        const legacyVault = makeVault({
+          rootDir: () => customLib,
+          locationKind: 'custom',
+          allowCustomInit: false,
+          customParentGrant: {
+            realPathAtGrant: realParent,
+            identity: { dev: Number(initialStat.dev), ino: Number(initialStat.ino) },
+          },
+          ghostId: 'mivo-canvas',
+        });
+        expect(await legacyVault.open()).toMatchObject({ ok: true, state: 'unavailable', reason: 'binding-moved' });
+        await legacyVault.invalidate();
+
+        birthOverride = initialStat.birthtimeNs + 500n;
+        const swappedVault = makeVault({
+          rootDir: () => customLib,
+          locationKind: 'custom',
+          allowCustomInit: false,
+          customParentGrant: grant,
+          ghostId: 'mivo-canvas',
+        });
+        expect(await swappedVault.open()).toMatchObject({ ok: true, state: 'unavailable', reason: 'binding-moved' });
+        await swappedVault.invalidate();
+      } finally {
+        fileHandleProto.stat = origHandleStat;
+      }
+    });
   });
 });

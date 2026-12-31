@@ -9,27 +9,80 @@ import { libraryOrphanStateFile, readBoundedSettingsFileStrict, readEffectiveLib
 
 import { isArchiveInstanceKey, isPluginInstanceKey } from '../../shared/pluginIdentity.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
+import {
+  samePersistedDirectoryAuthorization,
+  type LiveDirectoryAuthorization,
+  type PersistedDirectoryAuthorization,
+} from '../restartStableIdentityCore.js';
 
 export function isLibraryOwnerId(value: unknown): value is string {
   return isPluginInstanceKey(value) || isArchiveInstanceKey(value);
 }
 
-interface DirectoryIdentity {
+export interface DirectoryIdentity {
   dev: number;
   ino: number;
   exact?: [string, string];
+  birthtimeNs?: string;
 }
 
-function diskIdentity({ dev, ino }: fs.BigIntStats): DirectoryIdentity {
-  const legacy = { dev: Number(dev), ino: Number(ino) };
+function diskIdentity({ dev, ino, birthtimeNs }: fs.BigIntStats): DirectoryIdentity {
+  const legacy: DirectoryIdentity = {
+    dev: Number(dev),
+    ino: Number(ino),
+    birthtimeNs: birthtimeNs.toString(),
+  };
   if (Number.isSafeInteger(legacy.dev) && Number.isSafeInteger(legacy.ino)) return legacy;
   return { ...legacy, exact: [dev.toString(), ino.toString()] };
 }
 
-function matchesDirectory(actual: DirectoryIdentity | null, saved: DirectoryIdentity | null): boolean {
-  if (!actual || !saved) return actual === saved;
-  if (actual.dev !== saved.dev || actual.ino !== saved.ino) return false;
-  return saved.exact === undefined || isDeepStrictEqual(actual.exact, saved.exact);
+function toPersistedDirectoryAuthorization(saved: DirectoryIdentity): PersistedDirectoryAuthorization {
+  return {
+    dev: saved.exact ? saved.exact[0] : saved.dev,
+    ino: saved.exact ? saved.exact[1] : saved.ino,
+    ...(saved.birthtimeNs !== undefined ? { birthtimeNs: saved.birthtimeNs } : {}),
+  };
+}
+
+export function matchesPersistedLibraryDirectory(
+  live: LiveDirectoryAuthorization | null,
+  saved: DirectoryIdentity | null,
+): boolean {
+  if (!live || !saved) return live === saved;
+  return samePersistedDirectoryAuthorization(live, toPersistedDirectoryAuthorization(saved));
+}
+
+export function sameLiveLibraryDirectory(
+  a: LiveDirectoryAuthorization | null,
+  b: LiveDirectoryAuthorization | null,
+): boolean {
+  if (!a || !b) return a === b;
+  return a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
+}
+
+export async function readLiveDirectoryAuthorization(
+  dir: string,
+  statOverride?: fs.BigIntStats,
+): Promise<LiveDirectoryAuthorization | null> {
+  let stat: fs.BigIntStats;
+  if (statOverride) {
+    stat = statOverride;
+  } else {
+    try {
+      stat = await fs.promises.lstat(dir, { bigint: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+  if (!stat.isDirectory() || stat.isSymbolicLink() || stat.ino === 0n) {
+    throw new Error('library relocation directory identity unavailable');
+  }
+  return {
+    dev: stat.dev,
+    ino: stat.ino,
+    birthtimeNs: stat.birthtimeNs,
+  };
 }
 
 export interface LibraryBindingRecord {
@@ -82,10 +135,25 @@ export async function syncDirectory(root: string): Promise<void> {
 
 function isDirectoryIdentity(value: unknown, allowZeroInode = false): value is DirectoryIdentity {
   if (!value || typeof value !== 'object') return false;
-  const identity = value as { dev?: unknown; ino?: unknown };
-  return typeof identity.dev === 'number' && Number.isFinite(identity.dev) &&
-    typeof identity.ino === 'number' && Number.isFinite(identity.ino) &&
-    (identity.ino !== 0 || allowZeroInode);
+  const identity = value as { dev?: unknown; ino?: unknown; exact?: unknown; birthtimeNs?: unknown };
+  if (typeof identity.dev !== 'number' || !Number.isFinite(identity.dev) ||
+      typeof identity.ino !== 'number' || !Number.isFinite(identity.ino) ||
+      (identity.ino === 0 && !allowZeroInode)) {
+    return false;
+  }
+  if (identity.exact !== undefined) {
+    if (!Array.isArray(identity.exact) || identity.exact.length !== 2 ||
+        typeof identity.exact[0] !== 'string' || !/^-?\d+$/.test(identity.exact[0]) ||
+        typeof identity.exact[1] !== 'string' || !/^-?\d+$/.test(identity.exact[1])) {
+      return false;
+    }
+  }
+  if (identity.birthtimeNs !== undefined) {
+    if (typeof identity.birthtimeNs !== 'string' || !/^(0|[1-9][0-9]*)$/.test(identity.birthtimeNs)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function isLibraryBindingRecord(value: unknown): value is LibraryBindingRecord {
@@ -622,14 +690,20 @@ export class LibraryBindingStore {
     if (expected !== undefined) this.originals.set(data, stamp);
   }
 
-  private async assertRelocationRoot(pending: LibraryBindingRelocation): Promise<void> {
+  private async assertRelocationRoot(
+    pending: LibraryBindingRelocation,
+    expectedLive?: LiveDirectoryAuthorization | null,
+  ): Promise<LiveDirectoryAuthorization> {
     const realRoot = await fs.promises.realpath(pending.record.root);
-    const identity = await directoryIdentity(realRoot);
+    const live = await readLiveDirectoryAuthorization(realRoot);
     if (realRoot !== pending.record.realPathAtGrant ||
-        !matchesDirectory(identity, pending.rootIdentity) ||
-        (pending.record.identity?.ino && !matchesDirectory(identity, pending.record.identity))) {
+        !live ||
+        !matchesPersistedLibraryDirectory(live, pending.rootIdentity) ||
+        (pending.record.identity?.ino && !matchesPersistedLibraryDirectory(live, pending.record.identity)) ||
+        (expectedLive !== undefined && !sameLiveLibraryDirectory(live, expectedLive))) {
       throw new Error('library relocation root identity changed');
     }
+    return live;
   }
 
   private async recoverRelocation(data: LibraryBindingFileData, file: string): Promise<LibraryBindingFileData> {
@@ -653,25 +727,29 @@ export class LibraryBindingStore {
     const afterCommit = sourceBinding === undefined && targetBinding !== undefined &&
       isDeepStrictEqual(targetBinding, pending.record);
     if (!beforeCommit && !afterCommit) throw new Error('library relocation binding generation changed');
-    await this.assertRelocationRoot(pending);
+    const verifiedRoot = await this.assertRelocationRoot(pending);
     const fromRoot = path.join(pending.record.realPathAtGrant, pending.fromGhostId);
     const toRoot = path.join(pending.record.realPathAtGrant, pending.toGhostId);
-    const sourceIdentity = await directoryIdentity(fromRoot);
-    const targetIdentity = await directoryIdentity(toRoot);
+    const sourceLive = await readLiveDirectoryAuthorization(fromRoot);
+    const targetLive = await readLiveDirectoryAuthorization(toRoot);
+    let expectedTargetLive: LiveDirectoryAuthorization | null = null;
     if (pending.libraryIdentity === null) {
-      if (sourceIdentity !== null || targetIdentity !== null || pending.record.libraryReady !== false) {
+      if (sourceLive !== null || targetLive !== null || pending.record.libraryReady !== false) {
         throw new Error('library relocation directory identity changed');
       }
-    } else if (beforeCommit && matchesDirectory(sourceIdentity, pending.libraryIdentity) && targetIdentity === null) {
+    } else if (beforeCommit && matchesPersistedLibraryDirectory(sourceLive, pending.libraryIdentity) && targetLive === null) {
+      expectedTargetLive = sourceLive;
       this.assertOwnerFile(file);
       await fs.promises.rename(fromRoot, toRoot);
-    } else if (sourceIdentity !== null || !matchesDirectory(targetIdentity, pending.libraryIdentity)) {
+    } else if (sourceLive !== null || !matchesPersistedLibraryDirectory(targetLive, pending.libraryIdentity)) {
       throw new Error('library relocation directory identity changed');
+    } else {
+      expectedTargetLive = targetLive;
     }
     await syncDirectory(pending.record.realPathAtGrant);
-    await this.assertRelocationRoot(pending);
-    if (!matchesDirectory(await directoryIdentity(toRoot), pending.libraryIdentity) ||
-        await directoryIdentity(fromRoot) !== null) {
+    await this.assertRelocationRoot(pending, verifiedRoot);
+    if (!sameLiveLibraryDirectory(await readLiveDirectoryAuthorization(toRoot), expectedTargetLive) ||
+        await readLiveDirectoryAuthorization(fromRoot) !== null) {
       throw new Error('library relocation directory identity changed');
     }
     if (beforeCommit) {
@@ -837,12 +915,16 @@ export class LibraryBindingStore {
     if (realRoot !== record.realPathAtGrant) {
       return { kind: 'custom', root: null, drift: 'binding-moved', record };
     }
-    if (
-      record.identity !== null &&
-      record.identity.ino !== 0 &&
-      !matchesDirectory(diskIdentity(st), record.identity)
-    ) {
-      return { kind: 'custom', root: null, drift: 'binding-moved', record };
+    if (record.identity !== null && record.identity.ino !== 0) {
+      let live: LiveDirectoryAuthorization | null;
+      try {
+        live = await readLiveDirectoryAuthorization(realRoot, st);
+      } catch {
+        return { kind: 'custom', root: null, drift: 'binding-moved', record };
+      }
+      if (!matchesPersistedLibraryDirectory(live, record.identity)) {
+        return { kind: 'custom', root: null, drift: 'binding-moved', record };
+      }
     }
     return { kind: 'custom', root: path.join(realRoot, ghostId), record };
   }
