@@ -1,4 +1,5 @@
 import { stripChatQuoteMarkerLines } from "@cindy/maker-shared/chat-quotes";
+import { redactSensitiveText } from "@cindy/maker-shared/error-redaction";
 import {
   lexMarkdownStructure,
   normalizeMarkdownRefLabel,
@@ -84,8 +85,8 @@ export function buildConversationShareMarkdownFilename(
   fallbackTitle: string,
 ): string {
   const base =
-    sanitizeFilenameCandidate(title)
-    || sanitizeFilenameCandidate(fallbackTitle)
+    sanitizeFilenameCandidate(title ? redactSensitiveText(title) : title)
+    || sanitizeFilenameCandidate(redactSensitiveText(fallbackTitle))
     || FALLBACK_FILENAME_BASE;
   return `${base}.md`;
 }
@@ -160,10 +161,12 @@ function safeAttachmentDisplayName(raw: string): string {
   if (!normalized) return "";
   if (/^data:/i.test(normalized)) return "";
   if (HIERARCHICAL_URL_RE.test(normalized)) {
-    return extractUrlPathnameBasename(normalized);
+    const basename = extractUrlPathnameBasename(normalized);
+    return basename ? sanitizeSingleLine(redactSensitiveText(basename)) : "";
   }
   const parts = normalized.split(/[\\/]/).filter(Boolean);
-  return (parts[parts.length - 1] ?? normalized).trim();
+  const leaf = (parts[parts.length - 1] ?? normalized).trim();
+  return leaf ? sanitizeSingleLine(redactSensitiveText(leaf)) : "";
 }
 
 function destinationLabel(destination: string): string {
@@ -185,7 +188,7 @@ function destinationLabel(destination: string): string {
 
 function decodeHtmlEntities(value: string): string {
   return value.replace(
-    /&(?:(amp|lt|gt|quot|apos|colon|sol|equals|quest|num)|#(\d+)|#x([0-9a-fA-F]+));/gi,
+    /&(?:(amp|lt|gt|quot|apos|colon|sol|equals|quest|num);|#(\d+);?|#x([0-9a-fA-F]+);?)/gi,
     (entity, named?: string, dec?: string, hex?: string) => {
       if (named) {
         switch (named.toLowerCase()) {
@@ -216,7 +219,12 @@ function decodeHtmlEntities(value: string): string {
       const codePoint = dec
         ? Number.parseInt(dec, 10)
         : Number.parseInt(hex ?? "", 16);
-      if (!Number.isFinite(codePoint) || codePoint <= 0 || codePoint > 0x10ffff) {
+      if (
+        !Number.isFinite(codePoint)
+        || codePoint <= 0
+        || codePoint > 0x10ffff
+        || (codePoint >= 0xd800 && codePoint <= 0xdfff)
+      ) {
         return entity;
       }
       return String.fromCodePoint(codePoint);
@@ -226,7 +234,7 @@ function decodeHtmlEntities(value: string): string {
 
 function decodeMarkdownDestination(raw: string): string {
   return raw.replace(
-    /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])|&(?:(?:amp|lt|gt|quot|apos|colon|sol|equals|quest|num)|#\d+|#x[0-9a-fA-F]+);/gi,
+    /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])|&(?:(?:amp|lt|gt|quot|apos|colon|sol|equals|quest|num);|#\d+;?|#x[0-9a-fA-F]+;?)/gi,
     (match, escaped?: string) => {
       if (escaped !== undefined) return escaped;
       return decodeHtmlEntities(match);
@@ -1002,13 +1010,27 @@ function isolateReferenceDefinitions(input: string, scopeId: number): string {
     .join("\n");
 }
 
+function closeUnclosedBlocks(input: string, closeTopLevelHtml: boolean): string {
+  const normalized = normalizeLineEndings(input);
+  const { openFence, openHtmlBlock } = lexMarkdownStructure(normalized);
+  const closing =
+    openFence?.closingLine ?? (closeTopLevelHtml ? openHtmlBlock?.closingLine : undefined);
+  if (!closing) return normalized;
+  return normalized.endsWith("\n") ? `${normalized}${closing}` : `${normalized}\n${closing}`;
+}
+
+function prepareMarkdownBlock(raw: string, scopeId: number, closeTopLevelHtml: boolean): string {
+  const stripped = stripChatQuoteMarkerLines(normalizeLineEndings(raw));
+  const firstSanitized = sanitizeUnsafeInlineMedia(stripped);
+  const redacted = redactSensitiveText(firstSanitized);
+  const mediaSanitized =
+    redacted === firstSanitized ? redacted : sanitizeUnsafeInlineMedia(redacted);
+  const isolated = isolateReferenceDefinitions(mediaSanitized, scopeId);
+  return closeUnclosedBlocks(isolated, closeTopLevelHtml);
+}
+
 function formatMarkdownBlockquote(raw: string, scopeId: number): string {
-  const cleaned = closeUnclosedCodeFences(
-    isolateReferenceDefinitions(
-      sanitizeUnsafeInlineMedia(stripChatQuoteMarkerLines(normalizeLineEndings(raw))),
-      scopeId,
-    ),
-  ).trim();
+  const cleaned = prepareMarkdownBlock(raw, scopeId, false).trim();
   if (!cleaned) return "";
   return cleaned
     .split("\n")
@@ -1017,12 +1039,7 @@ function formatMarkdownBlockquote(raw: string, scopeId: number): string {
 }
 
 function formatTextBlock(raw: string, scopeId: number): string {
-  const normalized = closeUnclosedCodeFences(
-    isolateReferenceDefinitions(
-      sanitizeUnsafeInlineMedia(stripChatQuoteMarkerLines(normalizeLineEndings(raw))),
-      scopeId,
-    ),
-  );
+  const normalized = prepareMarkdownBlock(raw, scopeId, true);
   if (!normalized.trim()) return "";
   return normalized.replace(/^\n+|\n+$/g, "");
 }
@@ -1075,7 +1092,10 @@ export function formatConversationShareMarkdown(
 ): string {
   const sections: string[] = [];
   const headingTitle =
-    sanitizeSingleLine(options.title) || sanitizeSingleLine(options.fallbackTitle);
+    sanitizeSingleLine(options.title ? redactSensitiveText(options.title) : options.title)
+    || sanitizeSingleLine(
+      options.fallbackTitle ? redactSensitiveText(options.fallbackTitle) : options.fallbackTitle,
+    );
   if (headingTitle) {
     sections.push(`# ${headingTitle}`);
   }
@@ -1088,10 +1108,12 @@ export function formatConversationShareMarkdown(
 
   for (const message of messages) {
     const speaker =
-      sanitizeSingleLine(message.author?.name)
+      sanitizeSingleLine(
+        message.author?.name ? redactSensitiveText(message.author.name) : message.author?.name,
+      )
       || (message.kind === "assistant"
-        ? sanitizeSingleLine(options.assistantLabel)
-        : sanitizeSingleLine(options.userLabel));
+        ? sanitizeSingleLine(redactSensitiveText(options.assistantLabel))
+        : sanitizeSingleLine(redactSensitiveText(options.userLabel)));
 
     const messageBlocks: string[] = [`## ${speaker}`];
 

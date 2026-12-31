@@ -1574,7 +1574,7 @@ describe("formatConversationShareMarkdown", () => {
       "![div-img](https://cdn.example.com/div.png?token=demo-tok)",
       "",
       "```md",
-      "![keep-code](https://cdn.example.com/keep.png?token=demo-keep)",
+      "![keep-code](cindy-media://blobs/keep.png)",
       "```",
       "",
       "<pre>",
@@ -1596,9 +1596,7 @@ describe("formatConversationShareMarkdown", () => {
     expect(markdown).toContain("[div-img]");
     expect(markdown).toContain("[unclosed-pre]");
     expect(markdown).not.toContain("demo-tok");
-    expect(markdown).toContain(
-      "```md\n![keep-code](https://cdn.example.com/keep.png?token=demo-keep)\n```",
-    );
+    expect(markdown).toContain("```md\n![keep-code](cindy-media://blobs/keep.png)\n```");
 
     const unclosedCommentBody = [
       "<!--",
@@ -1838,7 +1836,7 @@ describe("formatConversationShareMarkdown", () => {
 
   it("filters credentials and signed parameters from rich video and audio media links without affecting prose links", () => {
     const richBody = [
-      "See [Report](https://cdn.example/doc?token=keep-prose-link)",
+      "See [Report](https://cdn.example/doc?sig=keep-prose-link)",
       "",
       "```cindy-ui",
       JSON.stringify({ seq: 1, version: 1, op: "create", id: "root", kind: "stack" }),
@@ -1919,7 +1917,7 @@ describe("formatConversationShareMarkdown", () => {
     expect(markdown).toContain(
       "[https://cdn.example/public-audio.mp3](https://cdn.example/public-audio.mp3)",
     );
-    expect(markdown).toContain("[Report](https://cdn.example/doc?token=keep-prose-link)");
+    expect(markdown).toContain("[Report](https://cdn.example/doc?sig=keep-prose-link)");
     expect(markdown).not.toContain("demo-pass");
     expect(markdown).not.toContain("demo-tok");
     expect(markdown).not.toContain("demo-sig");
@@ -1949,9 +1947,9 @@ describe("formatConversationShareMarkdown", () => {
       "",
       "`same",
       "paragraph",
-      "![in-multiline-code](https://cdn.example/keep1.png?token=keep-code)`",
+      "![in-multiline-code](cindy-media://blobs/keep1.png)`",
       "",
-      "Inline example: `![in-singleline-code](https://cdn.example/keep2.png?token=keep-inline)`",
+      "Inline example: `![in-singleline-code](cindy-media://blobs/keep2.png)`",
     ].join("\n");
 
     const markdown = formatConversationShareMarkdown(
@@ -1965,10 +1963,229 @@ describe("formatConversationShareMarkdown", () => {
     expect(markdown).toContain("> [bq-chart] `");
     expect(markdown).not.toContain("demo-token");
     expect(markdown).toContain(
-      "`same\nparagraph\n![in-multiline-code](https://cdn.example/keep1.png?token=keep-code)`",
+      "`same\nparagraph\n![in-multiline-code](cindy-media://blobs/keep1.png)`",
     );
     expect(markdown).toContain(
-      "`![in-singleline-code](https://cdn.example/keep2.png?token=keep-inline)`",
+      "`![in-singleline-code](cindy-media://blobs/keep2.png)`",
     );
+  });
+
+  it("redacts sensitive credentials across body, quotes, code, rich answers, headers, attachments, and filenames while preserving fence and image safety", () => {
+    const richBody = [
+      "```cindy-ui",
+      JSON.stringify({ seq: 1, version: 1, op: "create", id: "root", kind: "stack" }),
+      JSON.stringify({
+        seq: 2,
+        op: "create",
+        id: "txt",
+        kind: "text",
+        parent: "root",
+        props: { text: "Config password: demo-rich-secret" },
+      }),
+      "```",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "redact-1",
+          kind: "user",
+          author: { name: "Alice token=demo-author-secret" },
+          body: "password: demo-private-secret\n\n`Authorization: Bearer demo-private-token`\n\n```sh\npassword=demo-code-secret\n```",
+          secondaryBody: "Backup password=demo-secondary-secret",
+          attachments: [{ name: "notes password=demo-file-secret.txt" }],
+        },
+        {
+          clientId: "redact-2",
+          kind: "user",
+          body: "ignored",
+          bodyParts: [
+            { kind: "quote", label: "Quoted password: demo-quote-secret" },
+            { kind: "text", text: "Hello world, normal sentence." },
+          ],
+        },
+        {
+          clientId: "redact-3",
+          kind: "assistant",
+          body: richBody,
+        },
+      ],
+      {
+        title: "Debug password=demo-title-secret",
+        userLabel: "You",
+        assistantLabel: "Cindy",
+      },
+    );
+
+    expect(markdown).toContain("[REDACTED]");
+    expect(markdown).toContain("Hello world, normal sentence.");
+    expect(markdown).not.toContain("demo-private-secret");
+    expect(markdown).not.toContain("demo-private-token");
+    expect(markdown).not.toContain("demo-code-secret");
+    expect(markdown).not.toContain("demo-secondary-secret");
+    expect(markdown).not.toContain("demo-file-secret");
+    expect(markdown).not.toContain("demo-quote-secret");
+    expect(markdown).not.toContain("demo-rich-secret");
+    expect(markdown).not.toContain("demo-title-secret");
+    expect(markdown).not.toContain("demo-author-secret");
+
+    const filename = buildConversationShareMarkdownFilename(
+      "Debug password=demo-title-secret",
+      "Fallback",
+    );
+    expect(filename).not.toContain("demo-title-secret");
+    expect(buildConversationShareMarkdownFilename("Weekly Notes", "Fallback")).toBe(
+      "Weekly Notes.md",
+    );
+
+    const fenceInteractionMd = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "redact-fence-1",
+          kind: "assistant",
+          body: "password:\n```js\n![inside](cindy-media://blobs/leak.png)\n```",
+        },
+        {
+          clientId: "redact-fence-2",
+          kind: "user",
+          body: "Follow up",
+        },
+      ],
+      { title: "FenceRedact", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(fenceInteractionMd).toContain("[inside]");
+    expect(fenceInteractionMd).not.toContain("cindy-media://");
+    const tokens = marked.lexer(fenceInteractionMd);
+    const headings = tokens
+      .filter((token): token is Tokens.Heading => token.type === "heading")
+      .map((token) => `${token.depth}:${token.text}`);
+    expect(headings).toEqual(["1:FenceRedact", "2:Cindy", "2:You"]);
+    let swallowed = false;
+    marked.walkTokens(tokens, (token: Token) => {
+      if (token.type === "code" && (token as Tokens.Code).text.includes("Follow up")) {
+        swallowed = true;
+      }
+    });
+    expect(swallowed).toBe(false);
+  });
+
+  it("blocks unknown named HTML entities and semicolon-less numeric entities in image URLs while preserving amp and multi-param URLs", () => {
+    const body = [
+      'Html lowbar: <img src="https://e.com/h1.png?access&lowbar;token=demo-ent" alt="H1">',
+      'Html dec no semi: <img src="https://e.com/h2.png?access&#95token=demo-ent" alt="H2">',
+      'Html hex no semi: <img src="https://e.com/h3.png?access&#x5ftoken=demo-ent" alt="H3">',
+      'Srcset lowbar: <img src="https://example.com/base.png" srcset="https://e.com/s1.png?access&lowbar;token=demo-ent 1x" alt="S1">',
+      'Srcset dec no semi: <img src="https://example.com/base.png" srcset="https://e.com/s2.png?access&#95token=demo-ent 2x" alt="S2">',
+      "Md lowbar: ![M1](https://e.com/m1.png?access&lowbar;token=demo-ent)",
+      "Md dec no semi: ![M2](https://e.com/m2.png?access&#95token=demo-ent)",
+      "Ref lowbar: ![R1][ref-lowbar]",
+      "Ref dec no semi: ![R2][ref-nosemi]",
+      'Keep html amp: <img src="https://example.com/ok1.png?a=1&amp;b=2" alt="AmpOk">',
+      "Keep md multi: ![MultiOk](https://example.com/ok2.png?a=1&b=2)",
+      "Keep md amp: ![AmpMdOk](https://example.com/ok3.png?a=1&amp;b=2)",
+      "",
+      "[ref-lowbar]: https://e.com/r1.png?access&lowbar;token=demo-ent",
+      "[ref-nosemi]: https://e.com/r2.png?access&#95token=demo-ent",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "entity-bypass", kind: "assistant", body }],
+      { title: "Entities", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("Html lowbar: [H1]");
+    expect(markdown).toContain("Html dec no semi: [H2]");
+    expect(markdown).toContain("Html hex no semi: [H3]");
+    expect(markdown).toContain("Srcset lowbar: [S1]");
+    expect(markdown).toContain("Srcset dec no semi: [S2]");
+    expect(markdown).toContain("Md lowbar: [M1]");
+    expect(markdown).toContain("Md dec no semi: [M2]");
+    expect(markdown).toContain("Ref lowbar: [R1]");
+    expect(markdown).toContain("Ref dec no semi: [R2]");
+    expect(markdown).not.toContain("demo-ent");
+    expect(markdown).toContain(
+      'Keep html amp: <img src="https://example.com/ok1.png?a=1&amp;b=2" alt="AmpOk">',
+    );
+    expect(markdown).toContain("Keep md multi: ![MultiOk](https://example.com/ok2.png?a=1&b=2)");
+    expect(markdown).toContain(
+      "Keep md amp: ![AmpMdOk](https://example.com/ok3.png?a=1&amp;b=2)",
+    );
+  });
+
+  it("closes unterminated top-level HTML blocks before joining messages while leaving closed, quoted, div, and fenced HTML untouched", () => {
+    const followUp = { clientId: "html-next", kind: "user" as const, body: "Follow up" };
+    const unclosedCases: Array<[string, string]> = [
+      ["<!-- note", "-->"],
+      ["<?php echo 1", "?>"],
+      ["<![CDATA[raw", "]]>"],
+      ["<!DOCTYPE html", ">"],
+      ["<script>const a = 1", "</script>"],
+      ["<pre>raw text", "</pre>"],
+      ["<style>body { color: red }", "</style>"],
+      ["<textarea>draft", "</textarea>"],
+    ];
+
+    for (const [body, expectedClose] of unclosedCases) {
+      const markdown = formatConversationShareMarkdown(
+        [{ clientId: `unclosed-${expectedClose}`, kind: "assistant", body }, followUp],
+        { title: "HtmlClose", userLabel: "You", assistantLabel: "Cindy" },
+      );
+
+      expect(markdown, body).toContain(expectedClose);
+      const tokens = marked.lexer(markdown);
+      const headings = tokens
+        .filter((token): token is Tokens.Heading => token.type === "heading")
+        .map((token) => `${token.depth}:${token.text}`);
+      expect(headings, body).toEqual(["1:HtmlClose", "2:Cindy", "2:You"]);
+      const paragraphs = tokens
+        .filter((token): token is Tokens.Paragraph => token.type === "paragraph")
+        .map((token) => token.text);
+      expect(paragraphs, body).toContain("Follow up");
+    }
+
+    const closedMd = formatConversationShareMarkdown(
+      [{ clientId: "closed-comment", kind: "assistant", body: "<!-- closed -->" }, followUp],
+      { title: "HtmlCtrl", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(closedMd.match(/-->/g)).toHaveLength(1);
+
+    const divMd = formatConversationShareMarkdown(
+      [{ clientId: "open-div", kind: "assistant", body: "<div>hello" }, followUp],
+      { title: "HtmlDiv", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(divMd).toContain("<div>hello\n\n## You");
+    expect(
+      marked
+        .lexer(divMd)
+        .filter((token): token is Tokens.Heading => token.type === "heading")
+        .map((token) => `${token.depth}:${token.text}`),
+    ).toEqual(["1:HtmlDiv", "2:Cindy", "2:You"]);
+
+    const quotedMd = formatConversationShareMarkdown(
+      [{ clientId: "quoted-comment", kind: "assistant", body: "> <!-- note" }, followUp],
+      { title: "HtmlQuote", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(quotedMd).not.toContain("-->");
+    expect(
+      marked
+        .lexer(quotedMd)
+        .filter((token): token is Tokens.Heading => token.type === "heading")
+        .map((token) => `${token.depth}:${token.text}`),
+    ).toEqual(["1:HtmlQuote", "2:Cindy", "2:You"]);
+
+    const fencedMd = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "fenced-comment",
+          kind: "assistant",
+          body: "```html\n<!-- inside fence\n```",
+        },
+        followUp,
+      ],
+      { title: "HtmlFenceCtrl", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(fencedMd).toContain("```html\n<!-- inside fence\n```");
+    expect(fencedMd).not.toContain("-->");
   });
 });

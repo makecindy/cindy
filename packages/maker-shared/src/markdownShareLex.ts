@@ -18,10 +18,15 @@ export interface LexedMarkdownOpenFence {
   closingLine: string;
 }
 
+export interface LexedMarkdownOpenHtmlBlock {
+  closingLine: string;
+}
+
 export interface LexedMarkdownStructure {
   chunks: LexedMarkdownChunk[];
   defs: LexedMarkdownRefDef[];
   openFence: LexedMarkdownOpenFence | null;
+  openHtmlBlock: LexedMarkdownOpenHtmlBlock | null;
   blockStartLines: ReadonlySet<number>;
 }
 
@@ -55,6 +60,29 @@ function listItemIndentPrefix(itemRaw: string): string {
   const postCols = measureColumns(match[3]);
   const consumeCols = postCols >= 5 ? 1 : Math.max(1, postCols);
   return " ".repeat(leadCols + markerCols + consumeCols);
+}
+
+function detectUnclosedHtmlBlockClosing(raw: string): string | null {
+  const firstLine = raw.split("\n", 1)[0] ?? "";
+  if (/^ {0,3}<!--/.test(firstLine)) {
+    return /-->/.test(raw) ? null : "-->";
+  }
+  if (/^ {0,3}<\?/.test(firstLine)) {
+    return /\?>/.test(raw) ? null : "?>";
+  }
+  if (/^ {0,3}<!\[CDATA\[/.test(firstLine)) {
+    return /\]\]>/.test(raw) ? null : "]]>";
+  }
+  if (/^ {0,3}<![A-Za-z]/.test(firstLine)) {
+    return />/.test(raw) ? null : ">";
+  }
+  const type1Match = firstLine.match(/^ {0,3}<(script|pre|style|textarea)(?:[\s>]|$)/i);
+  if (type1Match) {
+    const tag = type1Match[1].toLowerCase();
+    const closeRe = new RegExp(`</${tag}>`, "i");
+    return closeRe.test(raw) ? null : `</${tag}>`;
+  }
+  return null;
 }
 
 export function lexMarkdownStructure(input: string): LexedMarkdownStructure {
@@ -190,6 +218,15 @@ export function lexMarkdownStructure(input: string): LexedMarkdownStructure {
     }
   }
 
+  let openHtmlBlock: LexedMarkdownOpenHtmlBlock | null = null;
+  const lastTopToken = tokens[tokens.length - 1];
+  if (lastTopToken?.type === "html") {
+    const closingLine = detectUnclosedHtmlBlockClosing(lastTopToken.raw ?? "");
+    if (closingLine) {
+      openHtmlBlock = { closingLine };
+    }
+  }
+
   if (appended) {
     const last = chunks[chunks.length - 1];
     if (last) {
@@ -198,5 +235,5 @@ export function lexMarkdownStructure(input: string): LexedMarkdownStructure {
     }
   }
 
-  return { chunks, defs, openFence, blockStartLines };
+  return { chunks, defs, openFence, openHtmlBlock, blockStartLines };
 }

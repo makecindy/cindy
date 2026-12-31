@@ -8,6 +8,8 @@ const AUTH_QUERY_PARAM_NAME_RE = new RegExp(
   `^(?:${AUTH_QUERY_PARAM_NAME_PATTERN})$`,
   "i",
 );
+const UNRESOLVED_HTML_ENTITY_RE =
+  /&(?:[A-Za-z][A-Za-z0-9]{1,31};|#[0-9]+;?|#[xX][0-9a-fA-F]+;?)/;
 
 function hasSensitiveQueryParams(rawPart: string): boolean {
   if (!rawPart) return false;
@@ -38,6 +40,7 @@ export function isPortableHttpMediaUrl(rawDestination: string): boolean {
   if (target.startsWith("<") && target.endsWith(">")) {
     target = target.slice(1, -1).trim();
   }
+  if (UNRESOLVED_HTML_ENTITY_RE.test(target)) return false;
   if (!/^https?:\/\//i.test(target)) return false;
   let parsed: URL;
   try {
