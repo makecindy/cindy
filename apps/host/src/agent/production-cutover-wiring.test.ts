@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import childProcess, { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
 import { connect, createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import { AdmissionError, enterLegacyWriter, isHostProfileAdopted, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK, authenticateCutoverClient, attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope, cutoverSocket, retireDesktopTransports, hasCutoverWitness } from '../../../desktop/src/main/host-cutover-launch.js';
 import { createDesktopScanner, observeProfileSingleton } from './profile-coexistence.js';
@@ -416,6 +418,43 @@ test('an attached client singleton stays outside the shutdown fingerprint while 
   await assert.rejects(verify('later'), { code: 'HANDOVER_UNVERIFIED' });
   rmSync(join(root, 'lock-alias'));
   await verify('later');
+});
+
+test('a slow SQLite program still writes the Desktop close receipt, but only within the time to quit', {
+  skip: process.platform !== 'darwin', timeout: 30_000,
+}, async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'slow-receipt-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const program = join(root, 'slow-sqlite3');
+  type Run = (file: string, args: string[], options: { timeout: number }) => Promise<unknown>;
+  const execFile = childProcess.execFile;
+  const run: Run = Reflect.get(execFile, promisify.custom);
+  const limits: number[] = [];
+  const replaced: Run = (file, args, options) => {
+    if (file !== '/usr/bin/sqlite3') return run(file, args, options);
+    limits.push(options.timeout);
+    return run(program, args, options);
+  };
+  Reflect.set(childProcess, 'execFile', Object.assign(() => assert.fail('unexpected program'), { [promisify.custom]: replaced }));
+  syncBuiltinESMExports();
+  t.after(() => { childProcess.execFile = execFile; syncBuiltinESMExports(); });
+  const retire = (name: string, slow: string, closing = 0) => {
+    const profile = join(root, name);
+    mkdirSync(profile);
+    writeFileSync(program, '#!/bin/sh\n' + slow, { mode: 0o700 });
+    return retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {
+      const now = performance.now;
+      if (closing) t.mock.method(performance, 'now', () => now.call(performance) + closing);
+    }).finally(() => t.mock.restoreAll());
+  };
+
+  await retire('slow', 'sleep 4; exec /usr/bin/sqlite3 "$@"');
+  assert.ok(limits[0] > 7_000 && limits[0] <= 10_000, String(limits));
+  assert.deepEqual(readdirSync(join(root, 'slow')), ['handover-reboot.sqlite']);
+
+  await assert.rejects(retire('late', 'exec sleep 20', 8_000), { killed: true });
+  assert.ok(limits[1] > 3_000 && limits[1] <= 5_000, String(limits));
+  assert.deepEqual(readdirSync(join(root, 'late')), []);
 });
 
 test('first admission consumes a scoped Desktop close receipt and a clean shutdown permits a new lease', {
