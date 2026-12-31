@@ -7,7 +7,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { AgentActionRow } from '@/components/chat/AgentActionRow';
-import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
+import {
+  ChatSessionFileProvider,
+  useChatSessionFile,
+} from '@/components/chat/ChatSessionFileContext';
 import { TextLightbox } from '@/components/chat/TextLightbox';
 import {
   FilePreviewLightboxProvider,
@@ -168,9 +171,16 @@ function RemoteHarness({ message, result }: { message?: ChatMessage; result?: st
 
 function OpenDocxPreview() {
   const previewHost = useFilePreviewLightbox();
+  const file = useChatSessionFile();
   useEffect(() => {
-    previewHost?.open({ kind: 'document', sessionId: SESSION_ID, filePath: DOCX_FILE });
-  }, [previewHost]);
+    const request = {
+      kind: 'document' as const,
+      sessionId: file.sessionId,
+      filePath: DOCX_FILE,
+      file,
+    };
+    previewHost?.open(request);
+  }, [previewHost, file]);
   return null;
 }
 
