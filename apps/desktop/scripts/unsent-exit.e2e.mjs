@@ -148,8 +148,14 @@ try {
   const notes = path.join(out, 'notes.txt');
   await writeFile(notes, 'sample attachment for the exit check\n');
   app = await open(1);
+  const provider = await app.page.evaluate(() => window.electronAPI.maker.createCustomProvider({
+    id: 'unsent-exit-fixture', name: 'Unsent exit fixture', auth: { method: 'apiKey' },
+    runtimes: { codex: { baseUrl: 'http://127.0.0.1:9/v1', wireProtocol: 'openai-responses', models: [{ id: 'fixture-model', name: 'fixture-model' }] } },
+  }, { codex: 'unsent-exit-not-a-credential' }));
+  assert.ok(provider.ok, 'fixture provider');
   const session = await app.page.evaluate(async dir => (await window.electronAPI.localDb.sessions.create({
-    title: 'Unsent exit check', workingDir: dir, workspaceKind: 'project', agentKind: 'codex', model: 'xai/grok-4.7' })).id, out);
+    title: 'Unsent exit check', workingDir: dir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture-model',
+    providerId: 'unsent-exit-fixture', effort: 'medium' })).id, out);
   note('window before typing', await ask(app.main));
   let box = await composer(app.page, '#/cc-agent/' + session);
   await box.click();

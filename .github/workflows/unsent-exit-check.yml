@@ -23,16 +23,21 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm install:ripgrep
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - if: runner.os == 'Linux'
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           xvfb-run -a -s '-screen 0 1280x900x24' node apps/desktop/scripts/unsent-exit.e2e.mjs
         env:
           EVIDENCE_DIR: ${{ runner.temp }}/evidence
+          GITHUB_TOKEN: ${{ github.token }}
       - if: runner.os == 'macOS'
         run: script -q /dev/null node apps/desktop/scripts/unsent-exit.e2e.mjs
         env:
           EVIDENCE_DIR: ${{ runner.temp }}/evidence
+          GITHUB_TOKEN: ${{ github.token }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
