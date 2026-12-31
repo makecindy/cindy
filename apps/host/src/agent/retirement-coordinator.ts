@@ -95,8 +95,27 @@ function isReleasedDailyLog(name: string, today: string) {
   return day <= today && localLogDate(new Date(day + 'T12:00:00')) === day;
 }
 
-export async function sharedProfileFingerprint(root: string, fencedRegistry?: string) {
-  return (await scanSharedProfile(root, false, fencedRegistry)).fingerprint;
+export async function sharedProfileFingerprint(
+  root: string,
+  fencedRegistry?: string,
+  platform: NodeJS.Platform = process.platform,
+) {
+  return (await scanSharedProfile(root, false, fencedRegistry, undefined, undefined, undefined, platform)).fingerprint;
+}
+
+function isWindowsSingletonLockfile(
+  platform: NodeJS.Platform,
+  directory: string,
+  allowedDirectory: string,
+  name: string,
+  stat: BigIntStats,
+): boolean {
+  return platform === 'win32'
+    && directory === allowedDirectory
+    && name === 'lockfile'
+    && stat.isFile()
+    && stat.nlink === 1n
+    && stat.size === 0n;
 }
 
 type ShmFields = Map<string, string>;
@@ -229,9 +248,17 @@ async function verifyManagedRemoteDaemonLink(
   return raw;
 }
 
-export async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry?: string, original?: ShmFields, lockedWalIndex?: LockedWalIndex, openPool = openProfileScanPool) {
+export async function scanSharedProfile(
+  root: string,
+  hostOwned = false,
+  fencedRegistry?: string,
+  original?: ShmFields,
+  lockedWalIndex?: LockedWalIndex,
+  openPool = openProfileScanPool,
+  platform: NodeJS.Platform = process.platform,
+) {
   const scan = (pool?: ProfileScanPool, limit = Infinity) =>
-    scanProfile(root, hostOwned, fencedRegistry, original, lockedWalIndex, pool, limit);
+    scanProfile(root, hostOwned, fencedRegistry, original, lockedWalIndex, pool, limit, platform);
   try { return await scan(undefined, SINGLE_THREAD_ENTRIES); }
   catch (error) { if (error !== TOO_MANY_ENTRIES) throw error; }
   const pool = openPool(root, hostOwned);
@@ -241,8 +268,16 @@ export async function scanSharedProfile(root: string, hostOwned = false, fencedR
   return scan();
 }
 
-async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: string | undefined, original: ShmFields | undefined,
-  lockedWalIndex: LockedWalIndex | undefined, pool: ProfileScanPool | undefined, limit: number) {
+async function scanProfile(
+  root: string,
+  hostOwned: boolean,
+  fencedRegistry: string | undefined,
+  original: ShmFields | undefined,
+  lockedWalIndex: LockedWalIndex | undefined,
+  pool: ProfileScanPool | undefined,
+  limit: number,
+  platform: NodeJS.Platform,
+) {
   let reading: string | undefined;
   const [managedLinks, managedCodexLinks] = await Promise.all([
     readManagedSkillLinks(root),
@@ -278,6 +313,9 @@ async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: str
   async function skipClientRegistration(path: string, name: string, stat: BigIntStats) {
     if (/^Singleton(?:Lock|Cookie|Socket)$/.test(name)) {
       if (!stat.isSymbolicLink()) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      return true;
+    }
+    if (isWindowsSingletonLockfile(platform, dirname(path), clients, name, stat)) {
       return true;
     }
     if (clientLocks.includes(name)) {
@@ -364,6 +402,7 @@ async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: str
           /^Singleton(?:Lock|Cookie|Socket)$/.test(name) ||
           /^cindy-.+\.db\.migration-runtime\.json$/.test(name))) continue;
       const stat = lstatSync(path, { bigint: true });
+      if (isWindowsSingletonLockfile(platform, directory, root, name, stat)) continue;
       if (isFinderFile(name, stat)) continue;
       if (path === proxyHelper) {
         if (!stat.isDirectory() || await realpath(path) !== path) throw new AdmissionError('HANDOVER_UNVERIFIED');
