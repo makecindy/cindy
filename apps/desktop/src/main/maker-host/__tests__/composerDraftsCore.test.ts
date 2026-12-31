@@ -2657,41 +2657,62 @@ describe('composerDraftsCore', () => {
     expect((await makeStore().get('sess-rc')).draft).toBeNull();
   });
 
+  const makeComment = (id: string, text: string) => ({
+    id,
+    markerNumber: 1,
+    pageUrl: 'https://example.com/app',
+    target: {
+      kind: 'element' as const,
+      point: { x: 10, y: 20 },
+      viewport: { width: 1280, height: 720 },
+      region: null,
+      selectedText: null,
+      immediate: false,
+      targetTag: 'button',
+      targetLabel: 'Save',
+      targetRole: 'button',
+      targetSelector: '#save',
+      targetPath: 'html > body > button',
+      nearbyText: null,
+      themeVariant: 'light' as const,
+      designBaseline: null,
+      markerNumber: 1,
+    },
+    comment: text,
+    screenshot: {
+      id: `shot-${id}`,
+      name: `${id}.png`,
+      mimeType: 'image/png',
+      size: 1024,
+      ext: '.png',
+      category: 'image' as const,
+      mediaUrl: BLOB_A,
+      addedAt: 1000,
+    },
+  });
+
+  it('keeps local clear attribution after removing the last browser comment across Host restart', async () => {
+    const sessionKey = 'sent';
+    const local = { caller: 'local' } as const;
+    clock = 4000;
+    const cleared = await makeStore().mutate({ op: 'clear', sessionKey, reason: 'sent', updatedAt: 2000 }, local);
+    for (const browserComments of [[makeComment('new', 'after clear')], []]) {
+      clock += 100;
+      expect((await makeStore().mutate({ op: 'setBrowserComments', sessionKey, browserComments, updatedAt: clock }, local)).applied).toBe(true);
+    }
+    const restarted = makeStore();
+    const listed = await restarted.listSnapshot();
+    expect(listed.drafts).toEqual([]);
+    expect(listed.localClearRequestedAtBySessionKey?.sent).toBe(2000);
+    expect(listed.clearedBySessionKey?.sent).toBe(cleared.clearedAt);
+    const replay = await restarted.mutate({
+      op: 'setText', sessionKey, text: 'successor', baseRevision: cleared.revision, updatedAt: 3000,
+    }, local);
+    expect(replay.draft?.text).toBe('successor');
+  });
+
   it('rejects stale pre-clear setBrowserComments after clear plus setText while allowing post-clear comments, concurrent text edits, and remote-clear-preserved comment writes', async () => {
     const store = makeStore();
-    const makeComment = (id: string, text: string) => ({
-      id,
-      markerNumber: 1,
-      pageUrl: 'https://example.com/app',
-      target: {
-        kind: 'element' as const,
-        point: { x: 10, y: 20 },
-        viewport: { width: 1280, height: 720 },
-        region: null,
-        selectedText: null,
-        immediate: false,
-        targetTag: 'button',
-        targetLabel: 'Save',
-        targetRole: 'button',
-        targetSelector: '#save',
-        targetPath: 'html > body > button',
-        nearbyText: null,
-        themeVariant: 'light' as const,
-        designBaseline: null,
-        markerNumber: 1,
-      },
-      comment: text,
-      screenshot: {
-        id: `shot-${id}`,
-        name: `${id}.png`,
-        mimeType: 'image/png',
-        size: 1024,
-        ext: '.png',
-        category: 'image' as const,
-        mediaUrl: BLOB_A,
-        addedAt: 1000,
-      },
-    });
     const oldComment = makeComment('bc-old', 'already sent');
     const freshComment = makeComment('bc-fresh', 'new comment after clear');
 

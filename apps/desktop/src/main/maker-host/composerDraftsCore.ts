@@ -1199,6 +1199,13 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       const sourceKey = effectiveSourceDeviceId ?? '__local__';
       const scopeSessionKey = clearEpochKey(target.scope, sessionKey);
 
+      const removeLastNonTextContent = (draft: PersistedDraft) => {
+        state.clearedTextCursor[sessionKey] = preserveTextWriteCursor(scopeSessionKey, draft);
+        delete state.drafts[sessionKey];
+        state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
+        delete state.clearedRevision[sessionKey];
+      };
+
       const recordLocalClearRequest = () => {
         if (context.caller === 'local' && !effectiveSourceDeviceId && parsed.updatedAt !== undefined) {
           state.localClearRequestedAt[sessionKey] = parsed.updatedAt;
@@ -1531,10 +1538,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         }
         const revision = state.nextRevision++;
         if (existing.text.trim().length === 0 && nextAttachments.length === 0 && !existing.browserComments?.length) {
-          state.clearedTextCursor[sessionKey] = preserveTextWriteCursor(scopeSessionKey, existing);
-          delete state.drafts[sessionKey];
-          state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
-          delete state.clearedRevision[sessionKey];
+          removeLastNonTextContent(existing);
           recordWriteCursor(
             lastAnyWriteByScopeSession,
             scopeSessionKey,
@@ -1687,9 +1691,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             };
           }
           const revision = state.nextRevision++;
-          state.clearedTextCursor[sessionKey] = preserveTextWriteCursor(scopeSessionKey, existing);
-          delete state.drafts[sessionKey];
-          state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
+          removeLastNonTextContent(existing);
           recordWriteCursor(
             lastBrowserCommentsWriteByScopeSession,
             scopeSessionKey,

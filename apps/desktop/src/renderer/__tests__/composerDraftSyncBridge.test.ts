@@ -1536,11 +1536,21 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
-  it.each(['own-clear', 'later-deletion', 'unverified-peer-clear', 'matched-push', 'peer-push', 'later-push'] as const)(
-    'replays a queued successor beside an attachment only with a verified clear baseline: %s',
-    async mode => {
+  it.each([
+    ['own-clear', true],
+    ['later-deletion', true],
+    ['unverified-peer-clear', true],
+    ['matched-push', true],
+    ['peer-push', true],
+    ['later-push', true],
+    ['matched-push', false],
+    ['peer-push', false],
+    ['later-push', false],
+  ] as const)(
+    'replays a queued successor beside an attachment only with a verified clear baseline: %s, hostClientMode=%s',
+    async (mode, hostClientMode) => {
       setDataOwnerGeneration(ownerId, 1);
-      Object.assign(window.electronAPI!, { hostClientMode: true });
+      Object.assign(window.electronAPI!, { hostClientMode });
       const sessionKey = `restart-clear-attachment-${mode}`;
       const bridge = createBridge({ isKnownLocalSession: () => true });
       await bridge.hydrateOwner(ownerId, ownerPrefix);
@@ -1557,7 +1567,7 @@ describe('composerDraftSyncBridge', () => {
         sessionKey, op: 'clear', revision: 2, draft: null, clearedAt, updatedAt: clearedAt,
       }, { dataOwnerId: ownerId, ownerGeneration: 1 });
       if (mode === 'unverified-peer-clear' || mode.endsWith('-push')) {
-        bridge.stageLocalTextEdit(sessionKey, next);
+        if (hostClientMode) bridge.stageLocalTextEdit(sessionKey, next);
         expect(readMissingHostDrafts(ownerPrefix)).toEqual([expect.objectContaining({
           sessionId: sessionKey,
           text: next,
@@ -17494,6 +17504,7 @@ describe('composerDraftSyncBridge', () => {
   it.each([
     'marked-replay-reconciles',
     'matched-clear',
+    'standalone-matched-clear',
     'legacy-import-reconciles',
     'marked-replay-deferred-ownership',
     'marked-replay-preserved-when-reconcile-fails',
@@ -17501,12 +17512,12 @@ describe('composerDraftSyncBridge', () => {
     'protects and reconciles recoveries against newer browser-comment-only host hydration: %s',
     async (mode) => {
       setDataOwnerGeneration(ownerId, 1);
-      Object.assign(window.electronAPI!, { hostClientMode: true });
+      Object.assign(window.electronAPI!, { hostClientMode: mode !== 'standalone-matched-clear' });
       const sessionKey = `browser-comment-only-hydration-${mode}`;
       const key = ownerPrefix + sessionKey;
       const now = Date.now();
       const recoveredDoc = plainTextToComposerDocument('recovered body over browser comment');
-      const matchedClear = mode === 'matched-clear';
+      const matchedClear = mode === 'matched-clear' || mode === 'standalone-matched-clear';
       const isLegacy = mode === 'legacy-import-reconciles';
       const failReconcile = mode === 'marked-replay-preserved-when-reconcile-fails';
 

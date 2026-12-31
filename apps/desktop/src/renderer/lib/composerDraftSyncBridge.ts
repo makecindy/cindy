@@ -4941,6 +4941,22 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     };
   }
 
+  function recoverableLocalDrafts(prefix: string, hostClient: boolean) {
+    const recoverable = new Map<string, PersistedComposerDraft>();
+    if (hostClient) {
+      for (const [key, imported] of failedLocalImports) {
+        if (key.startsWith(prefix)) recoverable.set(key, imported);
+      }
+    }
+    for (const item of readMissingHostDrafts(prefix)) {
+      if (!hostClient && !item.localClearBaseline) continue;
+      const key = prefix + item.sessionId;
+      const imported = recoverable.get(key);
+      if (!imported || !isDraftNewer(imported, item)) recoverable.set(key, item);
+    }
+    return recoverable;
+  }
+
   function restoreMissingHostDrafts(
     prefix: string,
     listed?: ComposerDraftListResult,
@@ -4948,13 +4964,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   ): void {
     const hostClient = Boolean(window.electronAPI?.hostClientMode);
     const records = new Map(listed?.drafts.map(draft => [draft.sessionKey, draft]));
-    const recoverable = new Map(hostClient ? failedLocalImports : []);
-    for (const item of readMissingHostDrafts(prefix)) {
-      if (!hostClient && !item.localClearBaseline) continue;
-      const key = prefix + item.sessionId;
-      const imported = recoverable.get(key);
-      if (!imported || !isDraftNewer(imported, item)) recoverable.set(key, item);
-    }
+    const recoverable = recoverableLocalDrafts(prefix, hostClient);
     const retainInitialKeys = new Set<string>();
     for (const item of recoverable.values()) {
       const { sessionId, text } = item;
@@ -5168,7 +5178,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       let reconciledClearedBySessionKey = listed.clearedBySessionKey
         ? { ...listed.clearedBySessionKey }
         : undefined;
-      if (window.electronAPI?.hostClientMode) {
+      const hostClient = Boolean(window.electronAPI?.hostClientMode);
+      const recoverableByKey = recoverableLocalDrafts(prefix, hostClient);
+      if (recoverableByKey.size > 0) {
         const coveredBySessionKey = new Map<string, { updatedAt: number; gestureAt?: number }>();
         const legacyRetiredCoverageBySessionKey = new Map<
           string,
@@ -5199,20 +5211,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             }
           }
         }
-        const recoverableByKey = new Map<string, { item: PersistedComposerDraft; legacyImport?: FailedLocalImport }>();
-        for (const [key, imported] of failedLocalImports) {
-          if (key.startsWith(prefix)) {
-            recoverableByKey.set(key, { item: imported, legacyImport: imported });
-          }
-        }
-        for (const item of readMissingHostDrafts(prefix)) {
-          const key = prefix + item.sessionId;
-          const existing = recoverableByKey.get(key);
-          if (!existing || !isDraftNewer(existing.item, item)) {
-            recoverableByKey.set(key, { item });
-          }
-        }
-        for (const [key, { item, legacyImport }] of recoverableByKey) {
+        for (const [key, item] of recoverableByKey) {
+          const legacyImport = failedLocalImports.get(key) === item ? item : undefined;
           if (item.pendingClear) continue;
           const plain = composerDocumentToPlainText(item.text);
           if (plain.trim().length === 0) continue;
@@ -5227,7 +5227,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             listedDraft.updatedAt >= effectiveDraftTime(item) &&
             recordHasNonTextContent(listedDraft),
           );
-          if (!needsHostTextReconciliation(listedDraft, plain, itemRichKey, !legacyImport || reconcileLegacyNonEmpty)) continue;
+          if (!needsHostTextReconciliation(listedDraft, plain, itemRichKey, hostClient && (!legacyImport || reconcileLegacyNonEmpty))) continue;
           const covered = coveredBySessionKey.get(sessionKey);
           if (covered && !isDraftNewer(item, covered)) continue;
           const retiredCoverage = !legacyImport ? legacyRetiredCoverageBySessionKey.get(sessionKey) : undefined;
