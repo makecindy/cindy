@@ -6,9 +6,10 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { cleanProcessEnv } from '@cindy/maker-core';
 import { stringify } from 'smol-toml';
+import { codexLoginProxyEnv } from '../maker-host/codex-cli-proxy-env.js';
 import { parseCodexConfigToml } from '../maker-host/codex-config-toml.js';
 
-const UNREACHABLE_CLI_ERROR = /time(?:d)?\s*out|timeout|network|connect|dns|unreachable|sending request|tls|certificate|proxy|offline/i;
+const UNREACHABLE_CLI_ERROR = /time(?:d)?\s*out|timeout|network|connect|dns|unreachable|sending request|routing discovery failed|tls|certificate|proxy|offline/i;
 
 export function classifyCodexDiagnostic(message: string): string | undefined {
   if (/error loading config|failed to (?:load|parse|read) (?:codex )?config|invalid (?:codex )?config|toml parse error/i.test(message))
@@ -50,11 +51,12 @@ export function codexProfileEnv(directory: string): Record<string, string> {
 
 export async function runCodexProfileLogin(binary: string, directory: string, signal: AbortSignal,
   codexFailure: (reason: string) => Error): Promise<void> {
+  const proxyEnv = await codexLoginProxyEnv(directory);
   if (signal.aborted) throw new Error('login_cancelled');
   await new Promise<void>((resolve, reject) => {
     const child = spawn(binary, ['login'], {
       cwd: homedir(),
-      env: codexProfileEnv(directory),
+      env: { ...codexProfileEnv(directory), ...proxyEnv },
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
     });
