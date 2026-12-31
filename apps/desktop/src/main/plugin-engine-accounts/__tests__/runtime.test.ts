@@ -4914,6 +4914,20 @@ describe('plugin model reserve on this computer', () => {
     await expect(readBoundPluginEngineBelowReserve(PROVIDER, 'held', 'flash', 10)).resolves.toBe(true);
   });
 
+  it('keeps judging by the last quota for ten minutes once a plugin stops returning it', async () => {
+    const hold = (percent: number) => readPluginEngineAccountReserveHold(ENGINE, A, 'flash', percent);
+    await expect(hold(10)).resolves.toBeNull();
+    h.usage.delete(A);
+    vi.setSystemTime(start + 5 * 60_000);
+    await expect(hold(10)).resolves.toBeNull();
+    await expect(hold(60)).resolves.toBe('belowReserve');
+    vi.setSystemTime(start + 11 * 60_000);
+    await expect(hold(10)).resolves.toBe('quotaUnreadable');
+    h.usage.set(A, { updatedAt: Date.now(), balances: [{ currency: 'USD', amount: '3' }] });
+    vi.setSystemTime(start + 13 * 60_000);
+    await expect(hold(10)).resolves.toBeNull();
+  });
+
   it('starts on an account with a readable balance and explains when none is readable', async () => {
     for (const id of [A, B]) await readPluginEngineAccountReserveHold(ENGINE, id, 'flash', 10);
     vi.setSystemTime(start + 11 * 60_000);

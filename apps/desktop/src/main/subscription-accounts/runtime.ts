@@ -168,7 +168,7 @@ import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
   clearLegacyApiKeyPoolBinding, detachApiKeyMembersOfRemovedProviders, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
-import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolQuotaReadable, poolReserveHold, poolReserveHoldError, type PoolReserveHold, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
+import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolQuotaCurrent, poolReserveHold, poolReserveHoldError, type PoolReserveHold, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderRouteCredentialRevision, hasCustomProviderKey } from '../maker-host/provider-route.js';
@@ -2684,7 +2684,7 @@ async function reserveSnapshot(
   fresh = false, verifyLogin = fresh, quota: CodexSelectionQuota = 'read',
 ): Promise<AccountSnapshot> {
   let info = await snapshot(state, provider, id, verifyLogin, fresh, quota, undefined, false, false, false, reservePercent);
-  const settled = () => !info.auth.authenticated || info.unavailable === true || poolQuotaReadable(provider, info.usage, Date.now());
+  const settled = () => !info.auth.authenticated || info.unavailable === true || poolQuotaCurrent(provider, info.usage, Date.now());
   if (reservePercent <= 0 || fresh || settled()) return info;
   const key = keyOf(provider, id);
   if (provider === 'openai') {

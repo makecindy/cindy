@@ -9276,6 +9276,22 @@ describe('native account assignment on the executing computer', () => {
       h.usage.mockImplementation(read);
     });
 
+    it.each([
+      ['the next reading refreshes it', 'belowReserve'], ['it stays out of date', 'quotaUnreadable'],
+    ] as const)('does not let the shared limit stand in for an old limit of the chosen model when %s', async (_name, expected) => {
+      let reads = 0;
+      h.usage.mockImplementation(async () => {
+        const window = (usedPercent: number) => ({ usedPercent, windowMinutes: 10_080, resetsAt: now / 1000 + 86_400 });
+        const fresh = ++reads > 1 && expected === 'belowReserve';
+        return { codexUsage: { webSnapshot: null, appServerBuckets: {
+          codex: { limitId: 'codex', updatedAt: now, primary: window(20), secondary: null },
+          own: { limitId: 'own', limitName: model, updatedAt: fresh ? now : now - 11 * 60_000, primary: window(97), secondary: null },
+        } } };
+      });
+      await expect(readSubscriptionAccountReserveHold('openai', 'default', model, 5)).resolves.toBe(expected);
+      expect(reads).toBe(2);
+    });
+
     it('allows an account whose successful reading reports no quota windows', async () => {
       h.usage.mockImplementation(async () => ({ codexUsage: null }));
       await expect(readSubscriptionAccountReserveHold('openai', 'default', model, 5)).resolves.toBeNull();

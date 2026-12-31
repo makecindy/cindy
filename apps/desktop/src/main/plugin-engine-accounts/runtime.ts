@@ -168,12 +168,20 @@ interface LoginState {
 
 const QUOTA_FOCUS_MAX_AGE_MS = 7 * 86_400_000;
 
+interface PluginUsageEntry {
+  usage: GhostHarnessUsage | null;
+  at: number;
+  timedOut?: boolean;
+  failed?: boolean;
+  lastQuota?: { usage: GhostHarnessUsage; at: number };
+}
+
 interface RuntimeState {
   owner: string;
   status: Map<string, StatusSnapshot>;
   modelCatalogs: Map<string, { key?: string; pending?: unknown[] }>;
   statusFlights: Map<string, Promise<StatusSnapshot>>;
-  usage: Map<string, { usage: GhostHarnessUsage | null; at: number; timedOut?: boolean; failed?: boolean }>;
+  usage: Map<string, PluginUsageEntry>;
   usageFlights: Map<string, {
     complete: Promise<GhostHarnessUsage | null>;
     firstReading: Promise<GhostHarnessUsage | null>;
@@ -769,7 +777,7 @@ async function readStatus(
       if (hadUsage) {
         state.usage.set(key, { usage: null, at: Date.now() });
         changed(ref.engineKey, 'usage');
-      }
+      } else if (state.usage.get(key)?.lastQuota) state.usage.set(key, { usage: null, at: Date.now() });
     }
     if (needsVerification(previous) && !needsVerification(snapshot) && snapshot.status?.state === 'signed-in')
       void (async () => {
@@ -905,9 +913,11 @@ async function readUsageOutcome(
     }
     if (failed && usage === null) usage = cached?.usage ?? null;
     const readAt = Date.now();
-    const previousUsage = state.usage.get(key)?.usage ?? null;
-    state.usage.set(key, { usage, at: failed ? cached?.at ?? 0 : readAt, timedOut, ...(failed ? { failed: true } : {}) });
-    if (!failed) {
+    const previous = state.usage.get(key);
+    const previousUsage = previous?.usage ?? null;
+    const lastQuota = usage || blocksUsage(state.status.get(key)) ? undefined : lastPluginQuota(previous);
+    state.usage.set(key, { usage, at: failed ? cached?.at ?? 0 : readAt, timedOut, ...(failed ? { failed: true } : {}), ...(lastQuota ? { lastQuota } : {}) });
+    if (!failed && !lastQuota) {
       void writePersistedUsageSnapshot(persistKey, routableHarnessUsage(usage) ?? null, {
         isCurrent: () => runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending(),
       });
@@ -985,15 +995,25 @@ export function pluginUsageState(
   };
 }
 
+function lastPluginQuota(entry: PluginUsageEntry | undefined): PluginUsageEntry['lastQuota'] {
+  return entry?.usage?.windows?.length ? { usage: entry.usage, at: entry.at } : entry?.lastQuota;
+}
+
 function pluginQuotaUnreadable(state: RuntimeState, engineKey: string, accountId: string, now: number): boolean {
   const key = accountKey(engineKey, accountId);
   if (!liveEngine(engineKey)?.reportsUsage || blocksUsage(state.status.get(key))) return false;
   const cached = state.usage.get(key);
   if (!cached) return true;
-  if (!cached.failed) return false;
-  if (cached.usage?.windows?.length) return now - cached.at > PROVIDER_GROUP_USAGE_MAX_AGE_MS;
-  return effectivePluginEnginePool(engineKey).accounts
-    .some(account => !!state.usage.get(accountKey(engineKey, account.id))?.usage?.windows?.length);
+  if (cached.usage && !cached.failed) return false;
+  const lastQuota = lastPluginQuota(cached);
+  if (lastQuota) return now - lastQuota.at > PROVIDER_GROUP_USAGE_MAX_AGE_MS;
+  return cached.failed === true && effectivePluginEnginePool(engineKey).accounts
+    .some(account => !!lastPluginQuota(state.usage.get(accountKey(engineKey, account.id))));
+}
+
+function pluginReserveUsageState(state: RuntimeState, engineKey: string, accountId: string, model: string | undefined, now: number) {
+  const entry = state.usage.get(accountKey(engineKey, accountId));
+  return pluginUsageState(entry?.usage ?? entry?.lastQuota?.usage, model, now, engineKey);
 }
 
 function pluginReserveHold(
@@ -1001,7 +1021,7 @@ function pluginReserveHold(
 ): PoolReserveHold | null {
   if (reservePercent <= 0) return null;
   if (pluginQuotaUnreadable(state, engineKey, accountId, now)) return 'quotaUnreadable';
-  const usage = pluginUsageState(state.usage.get(accountKey(engineKey, accountId))?.usage, model, now, engineKey);
+  const usage = pluginReserveUsageState(state, engineKey, accountId, model, now);
   return usage.limited || (usage.minWindowLeft != null && usage.minWindowLeft <= reservePercent) ? 'belowReserve' : null;
 }
 
@@ -1792,7 +1812,7 @@ export async function readBoundPluginEngineReserveHold(
   if (!accountId) return undefined;
   const hold = await readPluginEngineAccountReserveHold(ref.engineKey, accountId, model, reservePercent);
   if (hold) return hold;
-  const usage = pluginUsageState(state.usage.get(accountKey(ref.engineKey, accountId))?.usage, model, Date.now(), ref.engineKey);
+  const usage = pluginReserveUsageState(state, ref.engineKey, accountId, model, Date.now());
   return usage.minWindowLeft != null ? false : undefined;
 }
 

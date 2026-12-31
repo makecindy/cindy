@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { providerGroupCodexUsageSnapshot, type providerGroupMemberUsageState } from '../../../../../desktop/src/main/provider-group/usage.js';
-import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolQuotaReadable } from '../../../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
+import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolQuotaCurrent } from '../../../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { SUBSCRIPTION_USAGE_TTL_MS } from '../../../../../desktop/src/main/subscription-accounts/usageView.js';
 import { subscriptionUsageFingerprint } from '../../../../../desktop/src/main/subscription-accounts/usageFingerprint.js';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
@@ -359,7 +359,7 @@ export function createHostSubscriptionAccountFacts(
     async facts(provider, accountId, check, options = {}) {
       const info = await readFacts(provider, accountId, check, options);
       if (provider !== 'openai' || !options.reservePercent || options.cacheOnly || options.fresh
-        || !info?.authenticated || info.signingIn || poolQuotaReadable(provider, info.usage, now())) return info;
+        || !info?.authenticated || info.signingIn || poolQuotaCurrent(provider, info.usage, now())) return info;
       const key = keyOf(provider, accountId);
       if (now() - (usageRetried.get(key) ?? -Infinity) < SUBSCRIPTION_ACCOUNT_FACTS_FAILURE_TTL_MS) return info;
       const retried = await readFacts(provider, accountId, check, { ...options, fresh: true });
