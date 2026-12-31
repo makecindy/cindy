@@ -3,6 +3,7 @@ import { useFocusEffect } from 'expo-router';
 import { isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { remoteSessionStore } from './remoteSessionStore';
+import { loadSideChatRows } from './sideChatEntry';
 import {
   captureSideChatsCacheScope,
   getCachedSideChats,
@@ -13,7 +14,7 @@ import {
 export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, remoteAvailable, refreshKey, readPendingIds, subscribePending }: {
   deviceId: string;
   sessionId: string;
-  maker: Pick<MobileMakerTransport, 'listSideChats'>;
+  maker: Pick<MobileMakerTransport, 'listSideChats'> & Partial<Pick<MobileMakerTransport, 'getSession'>>;
   owner: MobileAuthOwnerGeneration;
   enabled: boolean;
   remoteAvailable: boolean;
@@ -89,6 +90,9 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
             }
             return { deviceId, sessionId, owner, confirmedHostIds, count };
           });
+          if (hostIds?.size && maker.getSession) {
+            void loadSideChatRows({ deviceId, parentId: sessionId, hostIds, maker: { getSession: maker.getSession } });
+          }
         }
       });
     };

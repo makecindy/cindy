@@ -1,19 +1,32 @@
 import type { JSONContent } from '@tiptap/core';
 import {
+  COMPOSER_DRAFT_BROWSER_COMMENT_MAX_EDITABLE_TEXT_LENGTH,
+  COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PAGE_URL_LENGTH,
+  COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PROVENANCE_LENGTH,
+  COMPOSER_DRAFT_BROWSER_COMMENT_MAX_ROLE_LENGTH,
+  COMPOSER_DRAFT_BROWSER_COMMENT_MAX_SELECTOR_LENGTH,
+  COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH,
   COMPOSER_DRAFT_GET_CHANNEL,
+  COMPOSER_DRAFT_MAX_BROWSER_COMMENTS,
+  COMPOSER_DRAFT_MAX_BROWSER_COMMENTS_BYTES,
   COMPOSER_DRAFT_MUTATE_CHANNEL,
   COMPOSER_DRAFT_NEW_SESSION_KEY,
   createComposerDraftUnsupportedPeers,
   isScopedPeer,
   isValidComposerDraftBlobUrl,
   isValidComposerDraftSessionKey,
+  parseComposerDraftAnnotationImageSize,
+  parseComposerDraftAnnotationStrokes,
+  parseComposerDraftBrowserComment,
   parseComposerDraftChangedEvent,
   parseComposerDraftGetResult,
   parseComposerDraftMutateResult,
   shouldPreuploadComposerDraftAttachment,
+  utf16ByteLength,
   type ComposerDraftAttachment,
   type ComposerDraftAttachmentCategory,
   type ComposerDraftAttachmentInput,
+  type ComposerDraftBrowserComment,
   type ComposerDraftChangedEvent,
   type ComposerDraftClearReason,
   type ComposerDraftMutateResult,
@@ -42,12 +55,14 @@ import {
   composerDocumentToPlainText,
   plainTextToComposerDocument,
 } from '@/lib/composerListDocument';
+import type { BrowserCommentDraftItem } from '@/lib/browserComments';
 import type { AttachedFile, FileCategory } from '@/lib/fileTypes';
 import { createLogger } from '@/lib/logger';
 import { isRemoteMaterializationValid } from '@/lib/messageAttachmentPayload';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { rewriteToRemoteMedia } from '../../shared/remoteMediaUrl';
+import { extractIpcError } from '../../shared/ipcError';
 
 const log = createLogger('composerDraftSyncBridge');
 
@@ -83,12 +98,14 @@ export type DraftSyncTarget =
 
 export interface DraftSyncAdapter {
   beginLocalImageAdd?: (localKey: string, id: string, url: string | null, knownIds: Iterable<string>) => { url?: string; confirm: () => void } | undefined;
+  migrateLocalImageUrl?: (localKey: string, id: string, info: { fromUrl: string; toUrl: string; ext: string; mimeType: string; size: number; knownIds: Iterable<string> }) => AttachedFile | null;
   observeLocalImage?: (localKey: string, incoming: AttachedFile) => (() => void) | undefined;
   getActiveOwnerId: () => string | null;
   getOwnerPrefix: () => string;
   getDraftSnapshot: (localKey: string) => {
     text: JSONContent | null;
     attachments: AttachedFile[];
+    browserComments?: BrowserCommentDraftItem[];
     hasPendingLocalTextTimer: boolean;
   };
   flushEditor: (localKey: string) => void;
@@ -98,8 +115,11 @@ export interface DraftSyncAdapter {
       op: 'hydrate' | 'setText' | 'addAttachment' | 'removeAttachment' | 'clear';
       text?: JSONContent | null;
       attachments?: AttachedFile[];
+      browserComments?: BrowserCommentDraftItem[];
       preserveLocalOnlyAttachments?: boolean;
       unconfirmedLocalAttachmentIds?: ReadonlySet<string>;
+      preserveLocalAnnotationIds?: ReadonlySet<string>;
+      hostAuthoritativeAnnotationIds?: ReadonlySet<string>;
       targetDeviceId?: string;
     },
   ) => void;
@@ -170,12 +190,24 @@ interface RemoteDraftDeviceFlush {
   done: Promise<void>;
 }
 
+interface PendingRemoteRemoval {
+  awaitingLateAdd: boolean;
+  landedRevision?: number;
+  addedBack?: 'shown' | 'hidden';
+}
+
+interface UncertainRemoteAdd {
+  lateAdds: number;
+  hostHasCopy: boolean;
+  unattributedRevision?: number;
+}
+
 interface PendingRemoteRemovedAttachmentsEntry {
   ownerId: string;
   localKey: string;
   deviceId: string;
   sessionKey: string;
-  ids: Set<string>;
+  ids: Map<string, PendingRemoteRemoval>;
 }
 
 const VALID_ATTACHMENT_CATEGORIES = new Set<ComposerDraftAttachmentCategory>([
@@ -223,6 +255,14 @@ function toAttachedFile(
     mimeType: att.mimeType,
     ...(displayUrl ? { url: displayUrl } : {}),
     ...(att.originalName ? { originalName: att.originalName } : {}),
+    ...(att.cacheUrlShared ? { cacheUrlShared: true } : {}),
+    ...(att.stagedPathShared ? { stagedPathShared: true } : {}),
+    ...(category === 'image' && att.annotationStrokes?.length
+      ? {
+          annotationStrokes: structuredClone(att.annotationStrokes),
+          ...(att.annotationImageSize ? { annotationImageSize: { ...att.annotationImageSize } } : {}),
+        }
+      : {}),
     ...(remoteDeviceId
       ? {
           remoteTargetDeviceId: remoteDeviceId,
@@ -243,6 +283,10 @@ function toAttachedFile(
   };
 }
 
+function isLegacyXdtImageUrl(value: string | undefined): value is string {
+  return typeof value === 'string' && value.startsWith('xdt-image://');
+}
+
 function resolveHostAttachmentSource(
   file: { url?: string; path?: string },
   targetKind: DraftSyncTarget['kind'],
@@ -251,24 +295,111 @@ function resolveHostAttachmentSource(
   const stagedPath =
     file.path &&
     !file.path.startsWith('clipboard://') &&
-    (targetKind === 'remote' || !file.path.startsWith('cindy-media://'))
+    (targetKind === 'remote' || (!file.path.startsWith('cindy-media://') && !file.path.startsWith('xdt-image://')))
       ? file.path
       : undefined;
   return { mediaUrl, stagedPath };
 }
 
+type OutboundDraftAttachmentInput = ComposerDraftAttachmentInput & {
+  remoteMaterializedOnTarget?: true;
+};
+
+function normalizedDraftAttachmentAnnotations(file: {
+  category?: string;
+  annotated?: boolean;
+  annotationStrokes?: unknown;
+  annotationImageSize?: unknown;
+}): Pick<ComposerDraftAttachmentInput, 'annotationStrokes' | 'annotationImageSize'> {
+  if (file.category !== 'image' || file.annotated === true) return {};
+  const annotationStrokes = parseComposerDraftAnnotationStrokes(file.annotationStrokes);
+  if (!annotationStrokes) return {};
+  const annotationImageSize = parseComposerDraftAnnotationImageSize(file.annotationImageSize);
+  return {
+    annotationStrokes,
+    ...(annotationImageSize ? { annotationImageSize } : {}),
+  };
+}
+
+function annotationSignaturePart(file: {
+  category?: string;
+  annotated?: boolean;
+  annotationStrokes?: unknown;
+  annotationImageSize?: unknown;
+}): string {
+  const annotations = normalizedDraftAttachmentAnnotations(file);
+  if (!annotations.annotationStrokes) return '';
+  return JSON.stringify(annotations);
+}
+
+function signatureHasAnnotations(signature: string | undefined): boolean {
+  if (!signature) return false;
+  return Boolean(signature.split('\u0000')[3]);
+}
+
+function signatureBasePart(signature: string): string {
+  return signature.split('\u0000').slice(0, 3).join('\u0000');
+}
+
+function isRemoteDraftBaseImageMaterialized(
+  file: AttachedFile,
+  targetRemoteDeviceId: string,
+): boolean {
+  if (file.category !== 'image') return false;
+  if (file.remoteTargetDeviceId !== targetRemoteDeviceId) return false;
+  if (!file.remoteMediaUrl || !isValidComposerDraftBlobUrl(file.remoteMediaUrl)) return false;
+  if (
+    file.remoteMaterializedSourceUrl !== undefined &&
+    file.url !== file.remoteMaterializedSourceUrl
+  ) {
+    return false;
+  }
+  if (
+    file.remoteMaterializedSourcePath !== undefined &&
+    file.path !== file.remoteMaterializedSourcePath
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function toHostAttachmentInput(
   file: AttachedFile,
   target: DraftSyncTarget,
-): ComposerDraftAttachmentInput | null {
+  prevSignature?: string,
+  ignoreAnnotations = false,
+): OutboundDraftAttachmentInput | null {
   const category = toDraftAttachmentCategory(file.category);
+  const annotations = ignoreAnnotations ? {} : normalizedDraftAttachmentAnnotations(file);
   if (target.kind === 'remote') {
     if (!shouldPreuploadComposerDraftAttachment(category, file.size)) return null;
+    if (isRemoteDraftBaseImageMaterialized(file, target.deviceId)) {
+      const hasAnnotations = Boolean(annotations.annotationStrokes?.length);
+      const prevHadAnnotations = !ignoreAnnotations && signatureHasAnnotations(prevSignature);
+      if (!hasAnnotations && !prevHadAnnotations) return null;
+      return {
+        id: file.id,
+        name: file.name,
+        mimeType: file.mimeType,
+        size: file.size,
+        ext: file.ext,
+        category,
+        mediaUrl: file.remoteMediaUrl!,
+        ...(file.originalName ? { originalName: file.originalName } : {}),
+        ...(file.cacheUrlShared ? { cacheUrlShared: true as const } : {}),
+        ...annotations,
+        remoteMaterializedOnTarget: true,
+      };
+    }
     if (isRemoteMaterializationValid(file, target.deviceId)) {
       return null;
     }
   }
-  const { mediaUrl, stagedPath } = resolveHostAttachmentSource(file, target.kind);
+  const source = resolveHostAttachmentSource(file, target.kind);
+  const mediaUrl = source.mediaUrl;
+  const pathFromOtherDevice = target.kind === 'remote' &&
+    Boolean(file.remoteTargetDeviceId) && file.path === file.remoteStagedPath;
+  const stagedPath = pathFromOtherDevice ? undefined : source.stagedPath;
   if (!mediaUrl && !stagedPath) return null;
   return {
     id: file.id,
@@ -280,7 +411,179 @@ function toHostAttachmentInput(
     ...(mediaUrl ? { mediaUrl } : {}),
     ...(stagedPath ? { stagedPath } : {}),
     ...(file.originalName ? { originalName: file.originalName } : {}),
+    ...(file.cacheUrlShared ? { cacheUrlShared: true as const } : {}),
+    ...(file.stagedPathShared ? { stagedPathShared: true as const } : {}),
+    ...annotations,
   };
+}
+
+function truncateOptionalString(value: string | null, maxLen: number): string | null {
+  if (value === null) return null;
+  return value.length > maxLen ? value.slice(0, maxLen) : value;
+}
+
+function truncateStringRecord(
+  record: Record<string, string>,
+  maxValueLen: number,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(record)) {
+    if (count >= 64) break;
+    const safeKey = key.length > 128 ? key.slice(0, 128) : key;
+    if (
+      safeKey.length === 0 ||
+      safeKey === '__proto__' ||
+      safeKey === 'constructor' ||
+      safeKey === 'prototype'
+    ) {
+      continue;
+    }
+    out[safeKey] = value.length > maxValueLen ? value.slice(0, maxValueLen) : value;
+    count += 1;
+  }
+  return out;
+}
+
+function toHostBrowserComment(item: BrowserCommentDraftItem): ComposerDraftBrowserComment {
+  const mediaUrl =
+    item.screenshot.url && isValidComposerDraftBlobUrl(item.screenshot.url)
+      ? item.screenshot.url
+      : undefined;
+  const baseline = item.target.designBaseline;
+  const target: ComposerDraftBrowserComment['target'] = {
+    kind: item.target.kind,
+    point: { x: item.target.point.x, y: item.target.point.y },
+    viewport: { width: item.target.viewport.width, height: item.target.viewport.height },
+    region: item.target.region
+      ? {
+          x: item.target.region.x,
+          y: item.target.region.y,
+          width: item.target.region.width,
+          height: item.target.region.height,
+        }
+      : null,
+    selectedText: truncateOptionalString(item.target.selectedText, 32_768),
+    immediate: item.target.immediate,
+    targetTag: truncateOptionalString(item.target.targetTag, 128),
+    targetLabel: truncateOptionalString(item.target.targetLabel, 2048),
+    targetRole: truncateOptionalString(item.target.targetRole, COMPOSER_DRAFT_BROWSER_COMMENT_MAX_ROLE_LENGTH),
+    targetSelector: truncateOptionalString(
+      item.target.targetSelector,
+      COMPOSER_DRAFT_BROWSER_COMMENT_MAX_SELECTOR_LENGTH,
+    ),
+    targetPath: truncateOptionalString(
+      item.target.targetPath,
+      COMPOSER_DRAFT_BROWSER_COMMENT_MAX_SELECTOR_LENGTH,
+    ),
+    nearbyText: truncateOptionalString(item.target.nearbyText, 4096),
+    themeVariant: item.target.themeVariant,
+    designBaseline: baseline
+      ? {
+          styles: truncateStringRecord(baseline.styles, 2048),
+          editableText:
+            baseline.editableText === null ||
+            baseline.editableText.length > COMPOSER_DRAFT_BROWSER_COMMENT_MAX_EDITABLE_TEXT_LENGTH
+              ? null
+              : baseline.editableText,
+          provenance: truncateStringRecord(
+            baseline.provenance,
+            COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PROVENANCE_LENGTH,
+          ),
+        }
+      : null,
+    markerNumber: item.target.markerNumber,
+  };
+  const styleChanges = item.styleChanges?.length
+    ? item.styleChanges.slice(0, 64).map((change) => ({
+        property: change.property.length > 128 ? change.property.slice(0, 128) : change.property,
+        previousValue:
+          change.previousValue.length > COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH
+            ? change.previousValue.slice(0, COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH)
+            : change.previousValue,
+        value:
+          change.value.length > COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH
+            ? change.value.slice(0, COMPOSER_DRAFT_BROWSER_COMMENT_MAX_STYLE_VALUE_LENGTH)
+            : change.value,
+      }))
+    : undefined;
+  return {
+    id: item.id,
+    markerNumber: item.markerNumber,
+    pageUrl:
+      item.pageUrl.length > COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PAGE_URL_LENGTH
+        ? item.pageUrl.slice(0, COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PAGE_URL_LENGTH)
+        : item.pageUrl,
+    target,
+    comment: item.comment,
+    screenshot: {
+      id: item.screenshot.id,
+      name: item.screenshot.name,
+      mimeType: item.screenshot.mimeType || 'image/png',
+      size: Number.isFinite(item.screenshot.size) && item.screenshot.size >= 0
+        ? Math.floor(item.screenshot.size)
+        : 0,
+      ext: item.screenshot.ext || '.png',
+      category: 'image',
+      ...(mediaUrl ? { mediaUrl } : {}),
+      ...(item.screenshot.originalName ? { originalName: item.screenshot.originalName } : {}),
+      ...(item.screenshot.cacheUrlShared ? { cacheUrlShared: true as const } : {}),
+      addedAt: 0,
+    },
+    ...(styleChanges ? { styleChanges } : {}),
+  };
+}
+
+function fromHostBrowserComment(item: ComposerDraftBrowserComment): BrowserCommentDraftItem {
+  const mediaUrl = item.screenshot.mediaUrl;
+  return {
+    id: item.id,
+    markerNumber: item.markerNumber,
+    pageUrl: item.pageUrl,
+    target: structuredClone(item.target),
+    comment: item.comment,
+    screenshot: {
+      id: item.screenshot.id,
+      name: item.screenshot.name,
+      path: mediaUrl ?? '',
+      ext: item.screenshot.ext,
+      size: item.screenshot.size,
+      category: 'image',
+      mimeType: item.screenshot.mimeType,
+      ...(mediaUrl ? { url: mediaUrl } : {}),
+      ...(item.screenshot.originalName ? { originalName: item.screenshot.originalName } : {}),
+      ...(item.screenshot.cacheUrlShared ? { cacheUrlShared: true } : {}),
+    },
+    ...(item.styleChanges?.length ? { styleChanges: structuredClone(item.styleChanges) } : {}),
+  };
+}
+
+function normalizeHostBrowserComments(
+  items: readonly BrowserCommentDraftItem[],
+): { comments: ComposerDraftBrowserComment[]; complete: boolean } {
+  if (items.length === 0) return { comments: [], complete: true };
+  const comments: ComposerDraftBrowserComment[] = [];
+  for (const item of items) {
+    if (comments.length >= COMPOSER_DRAFT_MAX_BROWSER_COMMENTS) break;
+    const parsed = parseComposerDraftBrowserComment(toHostBrowserComment(item));
+    if (!parsed) continue;
+    const candidate = [...comments, parsed];
+    try {
+      if (utf16ByteLength(JSON.stringify(candidate)) > COMPOSER_DRAFT_MAX_BROWSER_COMMENTS_BYTES) {
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    comments.push(parsed);
+  }
+  return { comments, complete: comments.length === items.length };
+}
+
+function browserCommentsSignature(items: readonly BrowserCommentDraftItem[]): string {
+  const { comments, complete } = normalizeHostBrowserComments(items);
+  if (items.length > 0 && comments.length === 0 && !complete) return '';
+  return JSON.stringify(comments);
 }
 
 function isChannelNotAllowedError(error: unknown): boolean {
@@ -289,6 +592,11 @@ function isChannelNotAllowedError(error: unknown): boolean {
     message.includes('CHANNEL_NOT_ALLOWED') ||
     message.includes('No handler registered')
   );
+}
+
+function mayStillLandOnHost(error: unknown): boolean {
+  const ipc = extractIpcError(error);
+  return ipc?.code === 'DEVICE_LINK_TIMEOUT' && !/\bno link-accept\b/i.test(ipc.message);
 }
 
 function normalizePeerAppVersion(raw: string | null | undefined): string | undefined {
@@ -325,10 +633,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     retained?: { richKey: string; edit: number };
   }>();
   const observedLocalSpills = new Map<string, Map<string, () => void>>();
+  const localRemovalsByKey = new Map<string, { revision: number; ids: Set<string> }>();
   const syncedAttachmentIdsByKey = new Map<string, Map<string, string>>();
+  const syncedBrowserCommentsSigByKey = new Map<string, string>();
+  const inFlightBrowserCommentsByKey = new Map<string, { sig: string; clearEpoch: number }>();
+  const queuedBrowserCommentsByKey = new Map<
+    string,
+    { comments: BrowserCommentDraftItem[]; clearEpoch: number; localOwner?: DataOwnerGeneration }
+  >();
+  const dirtyBrowserCommentsKeys = new Set<string>();
   const pendingRemoteClearsByKey = new Map<string, PendingRemoteClearEntry>();
   const dirtyRemoteTextByKey = new Map<string, DirtyRemoteTextEntry>();
   const pendingRemoteRemovedByKey = new Map<string, PendingRemoteRemovedAttachmentsEntry>();
+  const uncertainRemoteAddsByKey = new Map<string, Map<string, UncertainRemoteAdd>>();
   const knownRemoteDeviceByKey = new Map<string, string>();
   const legacyRemoteDeviceByKey = new Map<string, string>();
   const watchedRemoteDrafts = new Set<{ deviceId: string; sessionKey: string }>();
@@ -363,9 +680,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const consumedHostClearByRevKey = new Map<string, { revision: number; clearedAt: number }>();
   const liveHostDraftFloorByRevKey = new Map<string, number>();
   const inFlightAddIdsByKey = new Map<string, Set<string>>();
+  const dirtyAnnotationIdsByKey = new Map<string, Set<string>>();
   const cancelledAddIdsByKey = new Map<string, Set<string>>();
   const inFlightAttachmentAdds = new Map<string, Promise<void> | null>();
+  const removedAttachmentAdds = new Set<string>();
+  const settlingAttachmentRemovals = new Set<string>();
+  const legacyImageMigrations = new Map<string, Map<string, { url: string; clearEpoch: number; status: 'pending' | 'failed'; cancelled?: boolean }>>();
   const unsupportedRemoteDevices = createComposerDraftUnsupportedPeers();
+  const annotationUnsupportedRemoteDevices = createComposerDraftUnsupportedPeers();
   const remotePeers = new Map<string, RemoteDraftPeerState>();
   const remoteDeviceFlushes = new Map<string, RemoteDraftDeviceFlush>();
   const localEdits = new Map<string, number>();
@@ -401,11 +723,20 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   }
 
   function attachmentSignature(
-    file: { url?: string; path?: string },
+    file: {
+      url?: string;
+      path?: string;
+      category?: string;
+      annotated?: boolean;
+      annotationStrokes?: unknown;
+      annotationImageSize?: unknown;
+    },
     targetKind: DraftSyncTarget['kind'],
+    ignoreAnnotations = false,
   ): string {
     const { mediaUrl, stagedPath } = resolveHostAttachmentSource(file, targetKind);
-    return `${mediaUrl ?? ''}\u0000${stagedPath ?? ''}\u0000${file.url ?? ''}`;
+    const annotations = ignoreAnnotations ? '' : annotationSignaturePart(file);
+    return `${mediaUrl ?? ''}\u0000${stagedPath ?? ''}\u0000${file.url ?? ''}\u0000${annotations}`;
   }
 
   function rememberRemotePeer(deviceId: string, peer: RemoteDraftPeerState): void {
@@ -415,6 +746,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (oldest !== undefined) {
         remotePeers.delete(oldest);
         unsupportedRemoteDevices.delete(oldest);
+        annotationUnsupportedRemoteDevices.delete(oldest);
       }
     }
     remotePeers.set(deviceId, peer);
@@ -434,6 +766,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   function recordRemoteDeviceUnsupported(deviceId: string, epochAtRequest: number): void {
     if (remotePeers.get(deviceId)?.epoch !== epochAtRequest) return;
     unsupportedRemoteDevices.add(deviceId, epochAtRequest);
+  }
+
+  function isRemoteAnnotationUnsupported(deviceId: string): boolean {
+    const peer = remotePeers.get(deviceId);
+    return peer !== undefined && annotationUnsupportedRemoteDevices.has(deviceId, peer.epoch);
+  }
+
+  function recordRemoteAnnotationUnsupported(deviceId: string, epochAtRequest: number): void {
+    if (remotePeers.get(deviceId)?.epoch !== epochAtRequest) return;
+    annotationUnsupportedRemoteDevices.add(deviceId, epochAtRequest);
   }
 
   function scopedKey(localKey: string): string {
@@ -487,9 +829,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return target.kind === 'remote' ? target.deviceId : undefined;
   }
 
+  function clearLegacyConversionsForKey(key: string): void {
+    const migrations = legacyImageMigrations.get(key);
+    if (!migrations) return;
+    for (const entry of migrations.values()) entry.cancelled = true;
+    legacyImageMigrations.delete(key);
+  }
+
   function bumpClearEpoch(key: string): number {
     const next = (clearEpochByKey.get(key) ?? 0) + 1;
     clearEpochByKey.set(key, next);
+    localRemovalsByKey.delete(key);
     return next;
   }
 
@@ -525,7 +875,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           : adapter.getDraftSnapshot(localKey).text;
     const plain = composerDocumentToPlainText(textDoc);
     const hasText = plain.trim().length > 0;
-    const removedIds = pendingRemoved ? [...pendingRemoved.ids] : [];
+    const removedIds = pendingRemoved ? [...pendingRemoved.ids.keys()] : [];
     if (!hasText && !dirty && !pendingClear && removedIds.length === 0 && !confirmation) {
       removePersistedRemoteComposerDraft(key);
       retireRemoteLegacyDraft(key, localKey, deviceId);
@@ -655,6 +1005,118 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
   }
 
+  function settleLateAdd(key: string, attachmentId: string, add: UncertainRemoteAdd): void {
+    add.lateAdds -= 1;
+    if (add.lateAdds > 0) return;
+    const adds = uncertainRemoteAddsByKey.get(key);
+    adds?.delete(attachmentId);
+    if (adds?.size === 0) uncertainRemoteAddsByKey.delete(key);
+  }
+
+  function recordUncertainRemoteAdd(key: string, attachmentId: string, mayReplaceHostCopy: boolean): void {
+    const adds = uncertainRemoteAddsByKey.get(key) ?? new Map<string, UncertainRemoteAdd>();
+    if (
+      !mayReplaceHostCopy &&
+      adds.get(attachmentId)?.unattributedRevision === undefined &&
+      syncedAttachmentIdsByKey.get(key)?.has(attachmentId)
+    ) return;
+    uncertainRemoteAddsByKey.set(key, adds);
+    const add = adds.get(attachmentId);
+    if (add) add.lateAdds += 1;
+    else adds.set(attachmentId, { lateAdds: 1, hostHasCopy: mayReplaceHostCopy });
+  }
+
+  function recordAppliedRemoteAdd(key: string, attachmentId: string, revision: number): void {
+    const add = uncertainRemoteAddsByKey.get(key)?.get(attachmentId);
+    if (!add) return;
+    add.hostHasCopy = true;
+    if (add.unattributedRevision !== undefined && add.unattributedRevision >= revision) add.unattributedRevision = undefined;
+  }
+
+  function settleUnattributedCopy(key: string, attachmentId: string): void {
+    const add = uncertainRemoteAddsByKey.get(key)?.get(attachmentId);
+    if (add?.unattributedRevision === undefined) return;
+    add.unattributedRevision = undefined;
+    settleLateAdd(key, attachmentId, add);
+  }
+
+  function rememberHostCopy(key: string, attachmentId: string): void {
+    const synced = syncedAttachmentIdsByKey.get(key) ?? new Map<string, string>();
+    if (!synced.has(attachmentId)) synced.set(attachmentId, '');
+    syncedAttachmentIdsByKey.set(key, synced);
+  }
+
+  function landedAfterRemoval(removal: PendingRemoteRemoval | undefined, revision: number): boolean {
+    if (removal?.landedRevision === undefined) return false;
+    const landed = removal.landedRevision > revision;
+    removal.landedRevision = undefined;
+    return landed;
+  }
+
+  function isRemoteRemovalFinal(key: string, attachmentId: string, applied: boolean): boolean {
+    const add = uncertainRemoteAddsByKey.get(key)?.get(attachmentId);
+    if (!add) return true;
+    if (applied && !add.hostHasCopy) settleLateAdd(key, attachmentId, add);
+    add.hostHasCopy = false;
+    return add.lateAdds <= 0;
+  }
+
+  function observeLateRemoteAdds(key: string, { attachments, revision }: ComposerDraftRecord): string[] {
+    const landed: string[] = [];
+    for (const { id } of attachments) {
+      const add = uncertainRemoteAddsByKey.get(key)?.get(id);
+      if (add && !add.hostHasCopy) {
+        add.hostHasCopy = true;
+        if (inFlightAddIdsByKey.get(key)?.has(id) && add.unattributedRevision === undefined) add.unattributedRevision = revision;
+        else settleLateAdd(key, id, add);
+      }
+      const removal = pendingRemoteRemovedByKey.get(key)?.ids.get(id);
+      if (add && removal && !removal.awaitingLateAdd) removal.landedRevision = revision;
+      if (!removal?.awaitingLateAdd) continue;
+      removal.awaitingLateAdd = false;
+      landed.push(id);
+    }
+    return landed;
+  }
+
+  async function retryRemoteRemoval(
+    key: string,
+    entry: PendingRemoteRemovedAttachmentsEntry,
+    attachmentId: string,
+    generation: number,
+  ): Promise<'done' | 'failed' | 'stale'> {
+    const { localKey, deviceId, sessionKey, ownerId } = entry;
+    const removal = entry.ids.get(attachmentId);
+    if (!removal || removal.awaitingLateAdd || removal.addedBack) return 'done';
+    const clearEpochAtStart = clearEpochByKey.get(key) ?? 0;
+    const target: DraftSyncTarget = { kind: 'remote', deviceId, sessionKey };
+    try {
+      const baseRevision = lastRevisionByKey.get(hostRevisionKey(key, deviceId));
+      const res = await invokeMutate(target, {
+        op: 'removeAttachment',
+        sessionKey,
+        attachmentId,
+        ...(baseRevision !== undefined ? { baseRevision } : {}),
+        updatedAt: Date.now(),
+      });
+      if (!isOwnerGenerationCurrent(ownerId, generation) || !isClearEpochCurrent(key, clearEpochAtStart)) return 'stale';
+      if (!res) return 'failed';
+      applyAttachmentResponse(localKey, target, res, 'removeAttachment');
+      if (entry.ids.get(attachmentId) === removal && !removal.addedBack) {
+        if (landedAfterRemoval(removal, res.revision)) return await retryRemoteRemoval(key, entry, attachmentId, generation);
+        if (isRemoteRemovalFinal(key, attachmentId, res.applied)) entry.ids.delete(attachmentId);
+        else removal.awaitingLateAdd = true;
+      }
+      if (entry.ids.size === 0 && pendingRemoteRemovedByKey.get(key) === entry) {
+        pendingRemoteRemovedByKey.delete(key);
+      }
+      persistRemoteSnapshot(key, localKey, deviceId, sessionKey);
+      return 'done';
+    } catch {
+      return 'failed';
+    }
+  }
+
   function applyRecord(
     record: ComposerDraftRecord,
     op: 'hydrate' | 'setText' | 'addAttachment' | 'removeAttachment',
@@ -686,25 +1148,33 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const attachmentEvent = op === 'addAttachment' || op === 'removeAttachment';
     const syncText = Boolean(remoteDeviceId) || !attachmentEvent;
 
+    const landedRemovedIds = remoteDeviceId ? observeLateRemoteAdds(key, record) : [];
     const pendingRemovedIds = pendingRemoteRemovedByKey.get(key)?.ids;
     const cancelledAddIds = cancelledAddIdsByKey.get(key);
-    const filtered = pendingRemovedIds?.size || cancelledAddIds?.size
-      ? record.attachments.filter((att) => !pendingRemovedIds?.has(att.id) && !cancelledAddIds?.has(att.id))
+    const removals = remoteDeviceId ? undefined : localRemovalsByKey.get(key);
+    if (removals && record.revision > removals.revision) localRemovalsByKey.delete(key);
+    const removedIds = removals?.revision === record.revision ? removals.ids : undefined;
+    const filtered = pendingRemovedIds?.size || cancelledAddIds?.size || removedIds?.size
+      ? record.attachments.filter((att) =>
+          !pendingRemovedIds?.has(att.id) && !cancelledAddIds?.has(att.id) && !removedIds?.has(att.id))
       : record.attachments;
     const hostAttachments = filtered.map((att) => toAttachedFile(att, remoteDeviceId));
     const previouslySynced = syncedAttachmentIdsByKey.get(key);
     const hostAttachmentIds = new Set(hostAttachments.map((att) => att.id));
     const removedLastAttachment = op === 'removeAttachment' &&
       record.text.trim().length === 0 && hostAttachments.length === 0;
-    const unconfirmedLocalAttachmentIds = remoteDeviceId || removedLastAttachment
+    const hasConvertingImage = [...(legacyImageMigrations.get(key)?.values() ?? [])].some((entry) => !entry.cancelled);
+    const unconfirmedLocalAttachmentIds = remoteDeviceId
       ? undefined
-      : new Set(adapter.getDraftSnapshot(localKey).attachments
-          .filter((att) =>
-            !previouslySynced?.has(att.id) &&
-            !hostAttachmentIds.has(att.id) &&
-            !pendingRemovedIds?.has(att.id) &&
-            !cancelledAddIds?.has(att.id))
-          .map((att) => att.id));
+      : removedLastAttachment && !hasConvertingImage
+        ? undefined
+        : new Set(adapter.getDraftSnapshot(localKey).attachments
+            .filter((att) =>
+              !previouslySynced?.has(att.id) &&
+              !hostAttachmentIds.has(att.id) &&
+              !pendingRemovedIds?.has(att.id) &&
+              !cancelledAddIds?.has(att.id))
+            .map((att) => att.id));
     if (!remoteDeviceId) {
       const previous = observedLocalSpills.get(key);
       const observed = new Map<string, () => void>();
@@ -718,16 +1188,78 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       else observedLocalSpills.delete(key);
     }
     const targetKind: DraftSyncTarget['kind'] = remoteDeviceId ? 'remote' : 'local';
+    const ignoreAnnotations = Boolean(remoteDeviceId && isRemoteAnnotationUnsupported(remoteDeviceId));
+    const currentSnapshotAttachments = adapter.getDraftSnapshot(localKey).attachments;
+    const currentById = new Map(currentSnapshotAttachments.map((att) => [att.id, att]));
+    const inFlightForKey = inFlightAddIdsByKey.get(key);
+    const preserveLocalAnnotationIds = new Set<string>();
+    const hostAuthoritativeAnnotationIds = new Set<string>();
+    for (const att of hostAttachments) {
+      const localPrev = currentById.get(att.id);
+      if (!localPrev || localPrev.category !== 'image' || localPrev.annotated) continue;
+      const hasLocalStrokes = (localPrev.annotationStrokes?.length ?? 0) > 0;
+      const localSig = attachmentSignature(localPrev, targetKind, false);
+      const hasUnsyncableLocalStrokes = hasLocalStrokes && !signatureHasAnnotations(localSig);
+      const dirtySet = dirtyAnnotationIdsByKey.get(key);
+      if (
+        dirtySet?.has(att.id) &&
+        !inFlightForKey?.has(att.id) &&
+        annotationSignaturePart(att) === annotationSignaturePart(localPrev)
+      ) {
+        dirtySet.delete(att.id);
+        if (dirtySet.size === 0) dirtyAnnotationIdsByKey.delete(key);
+      }
+      if (
+        inFlightForKey?.has(att.id) ||
+        Boolean(dirtyAnnotationIdsByKey.get(key)?.has(att.id)) ||
+        (ignoreAnnotations && hasLocalStrokes) ||
+        hasUnsyncableLocalStrokes
+      ) {
+        preserveLocalAnnotationIds.add(att.id);
+        continue;
+      }
+      if (!att.annotationStrokes?.length && hasLocalStrokes) {
+        if (previouslySynced?.get(att.id) === localSig) {
+          hostAuthoritativeAnnotationIds.add(att.id);
+        }
+      }
+    }
     syncedAttachmentIdsByKey.set(
       key,
-      new Map(hostAttachments.map((att) => [att.id, attachmentSignature(att, targetKind)])),
+      new Map(hostAttachments.map((att) => [att.id, attachmentSignature(att, targetKind, ignoreAnnotations)])),
     );
+
+    let nextBrowserComments: BrowserCommentDraftItem[] | undefined;
+    if (!remoteDeviceId) {
+      const hostBrowserComments = (record.browserComments ?? []).map(fromHostBrowserComment);
+      const hostCommentsSig = browserCommentsSignature(hostBrowserComments);
+      syncedBrowserCommentsSigByKey.set(key, hostCommentsSig);
+      const currentComments = adapter.getDraftSnapshot(localKey).browserComments ?? [];
+      const normalizedLocal = normalizeHostBrowserComments(currentComments);
+      const localCommentsSig = browserCommentsSignature(currentComments);
+      const hasUnsyncableLocalComments = !normalizedLocal.complete;
+      const hasLocalCommentFlight =
+        inFlightBrowserCommentsByKey.has(key) || queuedBrowserCommentsByKey.has(key);
+      if (dirtyBrowserCommentsKeys.has(key) && !hasLocalCommentFlight && hostCommentsSig === localCommentsSig) {
+        dirtyBrowserCommentsKeys.delete(key);
+      }
+      const preserveLocalComments =
+        hasLocalCommentFlight ||
+        dirtyBrowserCommentsKeys.has(key) ||
+        hasUnsyncableLocalComments;
+      if (!preserveLocalComments) {
+        nextBrowserComments = hostBrowserComments;
+      }
+    }
 
     const update: Parameters<DraftSyncAdapter['applySyncedState']>[1] = {
       op: syncText ? op : 'addAttachment',
       attachments: hostAttachments,
+      ...(nextBrowserComments !== undefined ? { browserComments: nextBrowserComments } : {}),
       preserveLocalOnlyAttachments: true,
       unconfirmedLocalAttachmentIds,
+      ...(preserveLocalAnnotationIds.size > 0 ? { preserveLocalAnnotationIds } : {}),
+      ...(hostAuthoritativeAnnotationIds.size > 0 ? { hostAuthoritativeAnnotationIds } : {}),
       targetDeviceId: remoteDeviceId,
     };
 
@@ -767,6 +1299,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         localUpdatedAt === undefined ? undefined : { revision: record.revision, localUpdatedAt });
       retireRemoteLegacyDraft(key, localKey, remoteDeviceId);
     }
+    const pendingRemoved = pendingRemoteRemovedByKey.get(key);
+    if (remoteDeviceId && pendingRemoved) {
+      const shownIds = new Set(adapter.getDraftSnapshot(localKey).attachments.map((file) => file.id));
+      for (const [id, removal] of pendingRemoved.ids) {
+        if (removal.addedBack === 'shown' && !shownIds.has(id)) removal.addedBack = 'hidden';
+      }
+      for (const id of landedRemovedIds) void retryRemoteRemoval(key, pendingRemoved, id, ownerGeneration);
+    }
   }
 
   function settleRemoteClear(
@@ -792,6 +1332,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     revision: number,
     remoteDeviceId?: string,
     sourceDeviceId?: string,
+    preservedBrowserComments?: BrowserCommentDraftItem[],
   ): void {
     const localKey = fromHostDraftSessionKey(sessionKey, remoteDeviceId);
     const key = scopedKey(localKey);
@@ -812,6 +1353,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       localClearRevisionByKey.set(revKey, Math.max(localClearedRev, revision));
       return;
     }
+    const hadPendingLocalComments =
+      !remoteDeviceId &&
+      Boolean(preservedBrowserComments?.length) &&
+      (inFlightBrowserCommentsByKey.has(key) ||
+        queuedBrowserCommentsByKey.has(key) ||
+        dirtyBrowserCommentsKeys.has(key));
+    const hasUnsyncableLocalComments =
+      !remoteDeviceId &&
+      Boolean(preservedBrowserComments?.length) &&
+      !normalizeHostBrowserComments(adapter.getDraftSnapshot(localKey).browserComments ?? []).complete;
     lastRevisionByKey.set(revKey, revision);
     localClearRevisionByKey.set(revKey, Math.max(localClearedRev, revision));
     bumpClearEpoch(key);
@@ -819,6 +1370,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     else syncedTextByHostKey.delete(revKey);
     observedLocalSpills.delete(key);
     syncedAttachmentIdsByKey.delete(key);
+    inFlightBrowserCommentsByKey.delete(key);
+    queuedBrowserCommentsByKey.delete(key);
+    if (preservedBrowserComments?.length) {
+      syncedBrowserCommentsSigByKey.set(key, browserCommentsSignature(preservedBrowserComments));
+      if (!hadPendingLocalComments) dirtyBrowserCommentsKeys.delete(key);
+    } else {
+      syncedBrowserCommentsSigByKey.delete(key);
+      dirtyBrowserCommentsKeys.delete(key);
+    }
     dirtyRemoteTextByKey.delete(key);
     imeDeferredTextKeys.delete(key);
     imeCommittedTextByKey.delete(key);
@@ -826,8 +1386,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     imeConfirmedTextKeys.delete(key);
     pendingRemoteClearsByKey.delete(key);
     pendingRemoteRemovedByKey.delete(key);
+    uncertainRemoteAddsByKey.delete(key);
     inFlightAddIdsByKey.delete(key);
+    dirtyAnnotationIdsByKey.delete(key);
     cancelledAddIdsByKey.delete(key);
+    clearLegacyConversionsForKey(key);
     if (remoteDeviceId) {
       removePersistedRemoteComposerDraft(key);
       retireRemoteLegacyDraft(key, localKey, remoteDeviceId);
@@ -837,8 +1400,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       op: 'clear',
       text: null,
       attachments: [],
+      ...(remoteDeviceId
+        ? {}
+        : preservedBrowserComments?.length
+          ? hadPendingLocalComments || hasUnsyncableLocalComments
+            ? {}
+            : { browserComments: preservedBrowserComments }
+          : { browserComments: [] }),
       targetDeviceId: remoteDeviceId,
     });
+    if (hadPendingLocalComments) {
+      void syncBrowserCommentsDiff(localKey, adapter.getDraftSnapshot(localKey).browserComments ?? []);
+    }
     if (!remoteDeviceId && sessionKey === COMPOSER_DRAFT_NEW_SESSION_KEY && sourceDeviceId) {
       for (const listener of [...remoteNewSessionClearedListeners]) {
         try {
@@ -862,11 +1435,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (window.electronAPI?.hostClientMode && !remoteDeviceId && !isDataOwnerPushStampCurrent(ownerStamp)) return;
     const event = parseComposerDraftChangedEvent(rawEvent);
     if (!event) return;
+    const preservedComments =
+      !remoteDeviceId && event.op === 'clear' && event.draft?.browserComments?.length
+        ? event.draft.browserComments.map(fromHostBrowserComment)
+        : undefined;
     if (!remoteDeviceId && window.electronAPI?.hostClientMode) {
       const key = scopedKey(fromHostDraftSessionKey(event.sessionKey));
       if ((lastRevisionByKey.get(hostRevisionKey(key)) ?? -1) >= event.revision) return;
       if (event.op === 'clear' && event.clearedAt !== undefined) recordConsumedHostClear(hostRevisionKey(key), event.revision, event.clearedAt);
-      if (event.op === 'clear' && !canWithdrawProjection(fromHostDraftSessionKey(event.sessionKey))) {
+      if (
+        event.op === 'clear' &&
+        !canWithdrawProjection(fromHostDraftSessionKey(event.sessionKey), Boolean(preservedComments?.length))
+      ) {
         retainLocalDraftOverClear(event.sessionKey, event.revision);
         return;
       }
@@ -876,7 +1456,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return;
     }
     if (event.op === 'clear') {
-      applyClearEvent(event.sessionKey, event.revision, remoteDeviceId, event.sourceDeviceId);
+      applyClearEvent(
+        event.sessionKey,
+        event.revision,
+        remoteDeviceId,
+        event.sourceDeviceId,
+        preservedComments,
+      );
       return;
     }
     applyRecord(event.draft ?? {
@@ -908,18 +1494,29 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     queuedLocalTextByKey.delete(key);
     observedLocalSpills.delete(key);
     syncedAttachmentIdsByKey.delete(key);
+    syncedBrowserCommentsSigByKey.delete(key);
   }
 
-  function canWithdrawProjection(localKey: string): boolean {
+  function canWithdrawProjection(localKey: string, ignoreBrowserComments = false): boolean {
     if (isComposingDraft(localKey)) return false;
     adapter.flushEditor(localKey);
     const key = scopedKey(localKey);
     const current = adapter.getDraftSnapshot(localKey);
     const synced = syncedTextByHostKey.get(hostRevisionKey(key));
     const attachments = syncedAttachmentIdsByKey.get(key);
+    const localCommentsSig = browserCommentsSignature(current.browserComments ?? []);
+    const syncedCommentsSig = syncedBrowserCommentsSigByKey.get(key) ?? '[]';
+    const commentsSynced =
+      ignoreBrowserComments ||
+      (!inFlightBrowserCommentsByKey.has(key) &&
+        !queuedBrowserCommentsByKey.has(key) &&
+        !dirtyBrowserCommentsKeys.has(key) &&
+        localCommentsSig !== '' &&
+        localCommentsSig === syncedCommentsSig);
     return Boolean(synced && !current.hasPendingLocalTextTimer
       && confirmedEdits.get(key) === (localEdits.get(key) ?? 0)
       && !inFlightTextByKey.has(key) && !queuedLocalTextByKey.has(key)
+      && commentsSynced
       && !captureLocalComposerDraftStaging(key, current.text)
       && synced.richKey === JSON.stringify(current.text ?? null)
       && current.attachments.every(file => attachments?.get(file.id) === attachmentSignature(file, 'local'))
@@ -1155,7 +1752,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     generation: number,
   ): Promise<boolean> {
     if (!isOwnerGenerationCurrent(ownerId, generation)) return false;
-    const revKey = hostRevisionKey(key, deviceId);
     const clearEpochAtStart = clearEpochByKey.get(key) ?? 0;
     if (pendingRemoteClearsByKey.has(key)) {
       const cleared = await flushPendingClearForKey(key, ownerId, generation);
@@ -1170,41 +1766,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
     const pendingRemoved = pendingRemoteRemovedByKey.get(key);
     if (pendingRemoved && pendingRemoved.ownerId === ownerId && pendingRemoved.deviceId === deviceId) {
-      for (const attachmentId of [...pendingRemoved.ids]) {
+      for (const attachmentId of [...pendingRemoved.ids.keys()]) {
         if (
           !isOwnerGenerationCurrent(ownerId, generation) ||
           !isClearEpochCurrent(key, clearEpochAtStart)
         ) {
           return false;
         }
-        try {
-          const baseRevision = lastRevisionByKey.get(revKey);
-          const res = await invokeMutate(
-            { kind: 'remote', deviceId, sessionKey },
-            {
-              op: 'removeAttachment',
-              sessionKey,
-              attachmentId,
-              ...(baseRevision !== undefined ? { baseRevision } : {}),
-              updatedAt: Date.now(),
-            },
-          );
-          if (
-            !isOwnerGenerationCurrent(ownerId, generation) ||
-            !isClearEpochCurrent(key, clearEpochAtStart)
-          ) {
-            return false;
-          }
-          if (!res) break;
-          applyAttachmentResponse(localKey, { kind: 'remote', deviceId, sessionKey }, res, 'removeAttachment');
-          pendingRemoved.ids.delete(attachmentId);
-          if (pendingRemoved.ids.size === 0) {
-            pendingRemoteRemovedByKey.delete(key);
-          }
-          persistRemoteSnapshot(key, localKey, deviceId, sessionKey);
-        } catch {
-          break;
-        }
+        const outcome = await retryRemoteRemoval(key, pendingRemoved, attachmentId, generation);
+        if (outcome === 'stale') return false;
+        if (outcome === 'failed') break;
       }
     }
 
@@ -1273,7 +1844,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           localKey,
           deviceId: snapshot.deviceId,
           sessionKey: snapshot.sessionKey,
-          ids: new Set(snapshot.pendingRemovedAttachmentIds),
+          ids: new Map(snapshot.pendingRemovedAttachmentIds.map((id) => [id, { awaitingLateAdd: false }])),
         });
       }
       if (snapshot.dirtyText) {
@@ -1488,9 +2059,22 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     target: DraftSyncTarget,
     synced: ReadonlyMap<string, string> | undefined,
   ) {
-    const signature = attachmentSignature(file, target.kind);
-    if (synced?.get(file.id) === signature) return null;
-    const input = toHostAttachmentInput(file, target);
+    const ignoreAnnotations = target.kind === 'remote' && isRemoteAnnotationUnsupported(target.deviceId);
+    const signature = attachmentSignature(file, target.kind, ignoreAnnotations);
+    const prevSignature = synced?.get(file.id);
+    if (prevSignature === signature) return null;
+    if (
+      !ignoreAnnotations &&
+      file.category === 'image' &&
+      file.annotated !== true &&
+      (file.annotationStrokes?.length ?? 0) > 0 &&
+      !signatureHasAnnotations(signature) &&
+      prevSignature !== undefined &&
+      signatureBasePart(prevSignature) === signatureBasePart(signature)
+    ) {
+      return null;
+    }
+    const input = toHostAttachmentInput(file, target, prevSignature, ignoreAnnotations);
     return input ? { input, signature } : null;
   }
 
@@ -1499,6 +2083,20 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return adapter.getDraftSnapshot(localKey).attachments.some((file) =>
       getPendingAttachmentUpload(file, target, synced) !== null,
     );
+  }
+
+  function restoreAwaitedRemovals(
+    key: string,
+    removed: PendingRemoteRemovedAttachmentsEntry | undefined,
+    uncertain: ReadonlyMap<string, UncertainRemoteAdd> | undefined,
+  ): void {
+    if (!removed || pendingRemoteRemovedByKey.has(key)) return;
+    const ids = new Map([...removed.ids].filter(([, removal]) => removal.awaitingLateAdd));
+    if (ids.size === 0) return;
+    pendingRemoteRemovedByKey.set(key, { ...removed, ids });
+    const adds = new Map([...(uncertain ?? [])].filter(([id]) => ids.has(id)));
+    if (adds.size > 0) uncertainRemoteAddsByKey.set(key, adds);
+    persistRemoteSnapshot(key, removed.localKey, removed.deviceId, removed.sessionKey);
   }
 
   async function syncRemoteDraft(
@@ -1554,7 +2152,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         const knownClear = parsed.clearedAt !== undefined && lastRevisionByKey.has(revKey);
         if (knownClear) adapter.flushEditor(localKey);
         if (knownClear && !readLocalDraftText(localKey, key, revKey).pending) {
+          const removed = pendingRemoteRemovedByKey.get(key);
+          const uncertain = uncertainRemoteAddsByKey.get(key);
           applyClearEvent(sessionKey, parsed.revision, deviceId);
+          restoreAwaitedRemovals(key, removed, uncertain);
         } else {
           lastRevisionByKey.set(revKey, parsed.revision);
           rememberSyncedText(revKey, parsed.revision, '', 'null');
@@ -1752,20 +2353,26 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           localKey,
           deviceId: target.deviceId,
           sessionKey: target.sessionKey,
-          ids: new Set(),
+          ids: new Map(),
         };
         pendingRemoteRemovedByKey.set(key, entry);
       }
-      entry.ids.add(attachmentId);
+      const removal = entry.ids.get(attachmentId);
+      if (removal?.addedBack === 'shown') removal.addedBack = undefined;
+      if (!removal) entry.ids.set(attachmentId, { awaitingLateAdd: false });
       persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey);
     };
 
-    const clearCancelledAndPendingRemoval = (attachmentId: string) => {
+    const clearCancelled = (attachmentId: string) => {
       const cancelledSet = cancelledAddIdsByKey.get(key);
       if (cancelledSet) {
         cancelledSet.delete(attachmentId);
         if (cancelledSet.size === 0) cancelledAddIdsByKey.delete(key);
       }
+    };
+
+    const clearCancelledAndPendingRemoval = (attachmentId: string) => {
+      clearCancelled(attachmentId);
       if (target.kind === 'remote') {
         const entry = pendingRemoteRemovedByKey.get(key);
         if (entry) {
@@ -1777,21 +2384,40 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     };
 
     const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
-    const sendRemoveAttachment = (attachmentId: string, baseRevisionOverride?: number) => {
+    const sendRemoveAttachment = (
+      attachmentId: string,
+      baseRevisionOverride?: number,
+      uploads: ReadonlyArray<Promise<void> | null> = [],
+    ): Promise<void> => {
       const baseRevision = baseRevisionOverride ?? lastRevisionByKey.get(revKey);
       const clearEpochAtRequest = clearEpochByKey.get(key) ?? 0;
-      void invokeMutate(target, {
+      const pendingAtRequest = pendingRemoteRemovedByKey.get(key)?.ids.get(attachmentId);
+      const removal = invokeMutate(target, {
         op: 'removeAttachment',
         sessionKey: target.sessionKey,
         attachmentId,
         ...(baseRevision !== undefined ? { baseRevision } : {}),
         updatedAt: Date.now(),
-      }, localOwner)
-        .then((res) => {
+      }, localOwner);
+      return Promise.all([removal, ...uploads])
+        .then(([res]) => {
           if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner)) return;
           if (!isClearEpochCurrent(key, clearEpochAtRequest)) return;
           if (!res) return;
           applyAttachmentResponse(localKey, target, res, 'removeAttachment');
+          const pendingEntry = pendingRemoteRemovedByKey.get(key);
+          if (pendingEntry?.ids.get(attachmentId) !== pendingAtRequest) return;
+          if (pendingAtRequest?.addedBack) return;
+          if (pendingEntry && landedAfterRemoval(pendingAtRequest, res.revision)) {
+            clearCancelled(attachmentId);
+            void retryRemoteRemoval(key, pendingEntry, attachmentId, generation);
+            return;
+          }
+          if (target.kind === 'remote' && !isRemoteRemovalFinal(key, attachmentId, res.applied) && pendingAtRequest) {
+            pendingAtRequest.awaitingLateAdd = true;
+            clearCancelled(attachmentId);
+            return;
+          }
           clearCancelledAndPendingRemoval(attachmentId);
         })
         .catch((err) => {
@@ -1803,11 +2429,58 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         });
     };
 
+    const forgetRemoval = (attachmentId: string) => {
+      const removal = pendingRemoteRemovedByKey.get(key)?.ids.get(attachmentId);
+      if (!removal) return;
+      if (!removal.awaitingLateAdd) rememberHostCopy(key, attachmentId);
+      clearCancelledAndPendingRemoval(attachmentId);
+    };
+
+    const stopAttachmentUpload = (attachmentId: string) => {
+      const settlingKey = `${key}\u0000${attachmentId}\u0000${clearEpochByKey.get(key) ?? 0}`;
+      if (settlingAttachmentRemovals.has(settlingKey)) return;
+      const uploads = [...inFlightAttachmentAdds].filter(([flightKey]) => flightKey.startsWith(`${settlingKey}\u0000`));
+      if (uploads.length === 0) return;
+      settlingAttachmentRemovals.add(settlingKey);
+      for (const [flightKey] of uploads) removedAttachmentAdds.add(flightKey);
+      void sendRemoveAttachment(attachmentId, undefined, uploads.map(([, upload]) => upload)).then(() => {
+        if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner)) return;
+        settlingAttachmentRemovals.delete(settlingKey);
+        if (pendingRemoteRemovedByKey.get(key)?.ids.get(attachmentId)?.addedBack) forgetRemoval(attachmentId);
+        const current = adapter.getDraftSnapshot(localKey).attachments;
+        if (current.some((file) => file.id === attachmentId)) void syncAttachmentDiff(localKey, current);
+      });
+    };
+
+    const localRevision = target.kind === 'local' ? lastRevisionByKey.get(revKey) : undefined;
+    let removals = localRemovalsByKey.get(key);
+    if (removals && target.kind === 'local') {
+      for (const id of currentIds) removals.ids.delete(id);
+    }
     for (const prevId of [...prevMap.keys()]) {
       if (currentIds.has(prevId)) continue;
       prevMap.delete(prevId);
+      if (localRevision !== undefined) {
+        if (removals?.revision !== localRevision) {
+          removals = { revision: localRevision, ids: new Set() };
+          localRemovalsByKey.set(key, removals);
+        }
+        removals.ids.add(prevId);
+      }
       recordPendingRemoteRemoval(prevId);
-      sendRemoveAttachment(prevId);
+      void sendRemoveAttachment(prevId);
+    }
+
+    for (const [removedId, removal] of pendingRemoteRemovedByKey.get(key)?.ids ?? []) {
+      if (removal.addedBack === 'shown' && !currentIds.has(removedId)) removal.addedBack = undefined;
+    }
+
+    const dirtyAnnotations = dirtyAnnotationIdsByKey.get(key);
+    if (dirtyAnnotations) {
+      for (const dirtyId of [...dirtyAnnotations]) {
+        if (!currentIds.has(dirtyId)) dirtyAnnotations.delete(dirtyId);
+      }
+      if (dirtyAnnotations.size === 0) dirtyAnnotationIdsByKey.delete(key);
     }
 
     const inFlightForKey = inFlightAddIdsByKey.get(key);
@@ -1821,7 +2494,23 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         }
         cancelled.add(pendingId);
         recordPendingRemoteRemoval(pendingId);
+        if (target.kind === 'remote') stopAttachmentUpload(pendingId);
       }
+    }
+    for (const uncertainId of [...(uncertainRemoteAddsByKey.get(key)?.keys() ?? [])]) {
+      if (currentIds.has(uncertainId) || pendingRemoteRemovedByKey.get(key)?.ids.has(uncertainId)) continue;
+      recordPendingRemoteRemoval(uncertainId);
+      void sendRemoveAttachment(uncertainId);
+    }
+
+    const migrationsForKey = legacyImageMigrations.get(key);
+    if (migrationsForKey) {
+      for (const [id, entry] of migrationsForKey) {
+        if (currentIds.has(id)) continue;
+        entry.cancelled = true;
+        migrationsForKey.delete(id);
+      }
+      if (!migrationsForKey.size) legacyImageMigrations.delete(key);
     }
 
     const clearEpochAtStart = clearEpochByKey.get(key) ?? 0;
@@ -1836,11 +2525,90 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     }
 
+    let hasPendingLegacy = false;
     for (const file of attachments) {
+      if (settlingAttachmentRemovals.has(`${key}\u0000${file.id}\u0000${clearEpochAtStart}`)) {
+        const removal = pendingRemoteRemovedByKey.get(key)?.ids.get(file.id);
+        if (removal) removal.addedBack = 'shown';
+        continue;
+      }
+      if (target.kind === 'local' && file.category === 'image' && isLegacyXdtImageUrl(file.url)) {
+        const legacyUrl = file.url;
+        let migrations = legacyImageMigrations.get(key);
+        const existing = migrations?.get(file.id);
+        if (existing && !existing.cancelled && existing.url === legacyUrl && (existing.status === 'failed' || existing.clearEpoch === clearEpochAtStart)) {
+          if (existing.status === 'pending') hasPendingLegacy = true;
+          continue;
+        }
+        if (!migrations) {
+          migrations = new Map();
+          legacyImageMigrations.set(key, migrations);
+        }
+        const entry: { url: string; clearEpoch: number; status: 'pending' | 'failed'; cancelled?: boolean } = {
+          url: legacyUrl, clearEpoch: clearEpochAtStart, status: 'pending',
+        };
+        migrations.set(file.id, entry);
+        const cacheMedia = window.electronAPI?.cacheMediaForSession;
+        if (!cacheMedia) {
+          entry.status = 'failed';
+          log.warn('legacy draft image migration unavailable', { localKey, id: file.id });
+          continue;
+        }
+        hasPendingLegacy = true;
+        const isCurrentMigration = () =>
+          !entry.cancelled && legacyImageMigrations.get(key)?.get(file.id) === entry &&
+          isRequestOwnerCurrent(ownerAtStart, generation, localOwner) && isClearEpochCurrent(key, clearEpochAtStart);
+        const dropMigrationEntry = () => {
+          if (migrations?.get(file.id) === entry) {
+            migrations.delete(file.id);
+            if (!migrations.size && legacyImageMigrations.get(key) === migrations) legacyImageMigrations.delete(key);
+          }
+        };
+        void cacheMedia({ url: legacyUrl, sessionId: target.sessionKey })
+          .then((meta) => {
+            if (!isCurrentMigration()) {
+              const retry = !entry.cancelled && legacyImageMigrations.get(key)?.get(file.id) === entry;
+              dropMigrationEntry();
+              if (retry) void syncAttachmentDiff(localKey, adapter.getDraftSnapshot(localKey).attachments);
+              return;
+            }
+            if (!isValidComposerDraftBlobUrl(meta?.url)) {
+              entry.status = 'failed';
+              log.warn('legacy draft image migration returned invalid blob url', { localKey, id: file.id });
+              void syncAttachmentDiff(localKey, adapter.getDraftSnapshot(localKey).attachments);
+              return;
+            }
+            const latestSynced = syncedAttachmentIdsByKey.get(key) ?? new Map<string, string>();
+            adapter.migrateLocalImageUrl?.(localKey, file.id, {
+              fromUrl: legacyUrl, toUrl: meta.url, ext: meta.ext, mimeType: meta.mimeType, size: meta.size, knownIds: latestSynced.keys(),
+            });
+            dropMigrationEntry();
+            void syncAttachmentDiff(localKey, adapter.getDraftSnapshot(localKey).attachments);
+          })
+          .catch((err) => {
+            if (!isCurrentMigration()) {
+              const retry = !entry.cancelled && legacyImageMigrations.get(key)?.get(file.id) === entry;
+              dropMigrationEntry();
+              if (retry) void syncAttachmentDiff(localKey, adapter.getDraftSnapshot(localKey).attachments);
+              return;
+            }
+            entry.status = 'failed';
+            log.warn('legacy draft image migration failed', { code: extractIpcError(err)?.code ?? 'UNKNOWN' });
+            void syncAttachmentDiff(localKey, adapter.getDraftSnapshot(localKey).attachments);
+          });
+        continue;
+      }
+      if (target.kind === 'local' && hasPendingLegacy) continue;
       const upload = getPendingAttachmentUpload(file, target, prevMap);
-      if (!upload) continue;
+      if (!upload) {
+        if (target.kind === 'remote' && isRemoteMaterializationValid(file, target.deviceId)) forgetRemoval(file.id);
+        continue;
+      }
       const flightKey = `${key}\u0000${file.id}\u0000${clearEpochAtStart}\u0000${upload.signature}`;
       if (inFlightAttachmentAdds.has(flightKey)) continue;
+      if (target.kind === 'remote' && upload.input.remoteMaterializedOnTarget && inFlightAddIdsByKey.get(key)?.has(file.id)) {
+        continue;
+      }
       if (target.kind === 'remote') knownRemoteDeviceByKey.set(key, target.deviceId);
       inFlightAttachmentAdds.set(flightKey, null);
       let activeIds = inFlightAddIdsByKey.get(key);
@@ -1849,15 +2617,33 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         inFlightAddIdsByKey.set(key, activeIds);
       }
       activeIds.add(file.id);
-      const cancelledOnStart = cancelledAddIdsByKey.get(key);
-      if (cancelledOnStart) {
-        cancelledOnStart.delete(file.id);
-        if (cancelledOnStart.size === 0) cancelledAddIdsByKey.delete(key);
+      const prevSyncedAnnotation = prevMap.get(file.id)?.split('\u0000')[3] ?? '';
+      if (
+        file.category === 'image' &&
+        !file.annotated &&
+        annotationSignaturePart(file) !== prevSyncedAnnotation
+      ) {
+        let dirtyIds = dirtyAnnotationIdsByKey.get(key);
+        if (!dirtyIds) {
+          dirtyIds = new Set();
+          dirtyAnnotationIdsByKey.set(key, dirtyIds);
+        }
+        dirtyIds.add(file.id);
       }
+      const replacedRemoval = pendingRemoteRemovedByKey.get(key)?.ids.get(file.id);
+      const replacesPendingRemoval = target.kind === 'remote' && Boolean(replacedRemoval);
+      const mayReplaceHostCopy = prevMap.has(file.id) || replacedRemoval?.awaitingLateAdd === false;
+      const keepStaleHostCopyRemovable = () => {
+        if (!replacesPendingRemoval || removedAttachmentAdds.has(flightKey)) return;
+        rememberHostCopy(key, file.id);
+      };
+      clearCancelledAndPendingRemoval(file.id);
       const baseRevision = lastRevisionByKey.get(revKey);
+      const peerEpochAtAdd = target.kind === 'remote' ? remotePeerEpochAtRequest(target.deviceId) : 0;
       const inlinePath = !file.url && !file.remoteTargetDeviceId && file.base64 && upload.input.stagedPath;
       const spill = target.kind === 'local' && file.category === 'image' && (upload.input.mediaUrl || inlinePath)
         ? adapter.beginLocalImageAdd?.(localKey, file.id, upload.input.mediaUrl ?? null, prevMap.keys()) : undefined;
+      let resyncAfterSettle = false;
       const flight = invokeMutate(target, {
         op: 'addAttachment',
         sessionKey: target.sessionKey,
@@ -1869,18 +2655,28 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner)) return;
           if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
           if (res) applyAttachmentResponse(localKey, target, res, 'addAttachment');
+          if (res?.applied) recordAppliedRemoteAdd(key, file.id, res.revision);
           const wasCancelled =
+            removedAttachmentAdds.has(flightKey) ||
             Boolean(cancelledAddIdsByKey.get(key)?.has(file.id)) ||
             Boolean(pendingRemoteRemovedByKey.get(key)?.ids.has(file.id));
           if (wasCancelled) {
+            const dirtyIds = dirtyAnnotationIdsByKey.get(key);
+            if (dirtyIds) {
+              dirtyIds.delete(file.id);
+              if (dirtyIds.size === 0) dirtyAnnotationIdsByKey.delete(key);
+            }
             if (res?.applied) {
-              sendRemoveAttachment(file.id, res.revision);
-            } else {
+              void sendRemoveAttachment(file.id, res.revision);
+            } else if (!res || !uncertainRemoteAddsByKey.get(key)?.has(file.id)) {
               clearCancelledAndPendingRemoval(file.id);
             }
             return;
           }
-          if (!res?.applied) return;
+          if (!res?.applied) {
+            keepStaleHostCopyRemovable();
+            return;
+          }
           if (target.kind === 'local') {
             const current = adapter.getDraftSnapshot(localKey).attachments.find(item => item.id === file.id);
             if (!current || attachmentSignature(current, 'local') !== upload.signature || !isDraftSnapshotCurrent(revKey, res.revision)) return;
@@ -1894,10 +2690,47 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               if (matches) spill.confirm();
             }
           }
+          const confirmedRemote =
+            target.kind === 'remote'
+              ? (res.attachment ?? res.draft?.attachments.find((item) => item.id === file.id))
+              : undefined;
+          if (
+            target.kind === 'remote' &&
+            upload.input.annotationStrokes?.length &&
+            confirmedRemote &&
+            !confirmedRemote.annotationStrokes?.length
+          ) {
+            recordRemoteAnnotationUnsupported(target.deviceId, peerEpochAtAdd);
+          }
+          const latestAttachments = adapter.getDraftSnapshot(localKey).attachments;
+          const latestFile = latestAttachments.find((item) => item.id === file.id);
+          const ignoreLatestAnnotations =
+            target.kind === 'remote' && isRemoteAnnotationUnsupported(target.deviceId);
+          const hostProjected =
+            target.kind === 'remote' &&
+            Boolean(latestFile && confirmedRemote) &&
+            isRemoteDraftBaseImageMaterialized(latestFile!, target.deviceId) &&
+            latestFile!.remoteMediaUrl === confirmedRemote!.mediaUrl;
+          let confirmedSignature: string;
+          if (hostProjected && latestFile) {
+            const projectedSource = resolveHostAttachmentSource(latestFile, 'remote');
+            const confirmedAnnotations = ignoreLatestAnnotations ? '' : annotationSignaturePart(file);
+            confirmedSignature = `${projectedSource.mediaUrl ?? ''}\u0000${projectedSource.stagedPath ?? ''}\u0000${latestFile.url ?? ''}\u0000${confirmedAnnotations}`;
+          } else {
+            confirmedSignature = ignoreLatestAnnotations
+              ? attachmentSignature(file, 'remote', true)
+              : upload.signature;
+          }
           const map = syncedAttachmentIdsByKey.get(key) ?? new Map<string, string>();
-          map.set(file.id, upload.signature);
+          map.set(file.id, confirmedSignature);
           syncedAttachmentIdsByKey.set(key, map);
-          if (target.kind === 'remote' && res.attachment) {
+          if (
+            target.kind === 'remote' &&
+            res.attachment &&
+            (!isRemoteDraftBaseImageMaterialized(file, target.deviceId) ||
+              file.remoteMediaUrl !== res.attachment.mediaUrl ||
+              file.remoteStagedPath !== res.attachment.stagedPath)
+          ) {
             adapter.tagAttachmentMaterialized(localKey, file.id, {
               deviceId: target.deviceId,
               mediaUrl: res.attachment.mediaUrl,
@@ -1906,21 +2739,32 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               sourcePath: file.path,
             });
           }
+          if (
+            latestFile &&
+            attachmentSignature(latestFile, target.kind, ignoreLatestAnnotations) !== confirmedSignature
+          ) {
+            resyncAfterSettle = true;
+          } else {
+            const dirtyIds = dirtyAnnotationIdsByKey.get(key);
+            if (dirtyIds) {
+              dirtyIds.delete(file.id);
+              if (dirtyIds.size === 0) dirtyAnnotationIdsByKey.delete(key);
+            }
+          }
         })
         .catch((err) => {
-          if (
-            target.kind === 'local' &&
-            isRequestOwnerCurrent(ownerAtStart, generation, localOwner) &&
-            isClearEpochCurrent(key, clearEpochAtStart) &&
-            cancelledAddIdsByKey.get(key)?.has(file.id)
-          ) {
-            clearCancelledAndPendingRemoval(file.id);
+          if (isRequestOwnerCurrent(ownerAtStart, generation, localOwner) && isClearEpochCurrent(key, clearEpochAtStart)) {
+            if (target.kind === 'remote') {
+              if (mayStillLandOnHost(err)) recordUncertainRemoteAdd(key, file.id, mayReplaceHostCopy);
+              keepStaleHostCopyRemovable();
+            } else if (cancelledAddIdsByKey.get(key)?.has(file.id)) clearCancelledAndPendingRemoval(file.id);
           }
           log.debug('addAttachment sync failed', { localKey, id: file.id, error: String(err) });
         })
         .finally(() => {
           if (inFlightAttachmentAdds.get(flightKey) !== flight) return;
           inFlightAttachmentAdds.delete(flightKey);
+          removedAttachmentAdds.delete(flightKey);
           const idPrefix = `${key}\u0000${file.id}\u0000`;
           let stillActive = false;
           for (const activeFlight of inFlightAttachmentAdds.keys()) {
@@ -1930,14 +2774,135 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             }
           }
           if (!stillActive) {
+            settleUnattributedCopy(key, file.id);
             const set = inFlightAddIdsByKey.get(key);
             if (set) {
               set.delete(file.id);
               if (set.size === 0) inFlightAddIdsByKey.delete(key);
             }
           }
+          if (
+            resyncAfterSettle &&
+            isRequestOwnerCurrent(ownerAtStart, generation, localOwner) &&
+            isClearEpochCurrent(key, clearEpochAtStart)
+          ) {
+            void syncAttachmentDiff(localKey, adapter.getDraftSnapshot(localKey).attachments);
+          }
         });
       inFlightAttachmentAdds.set(flightKey, flight);
+    }
+  }
+
+  async function syncBrowserCommentsDiff(
+    localKey: string,
+    browserComments: readonly BrowserCommentDraftItem[],
+  ): Promise<void> {
+    const target = resolveTarget(localKey);
+    const ownerAtStart = adapter.getActiveOwnerId();
+    if (!target || target.kind !== 'local' || !ownerAtStart) return;
+    const generation = ownerGeneration;
+    const localOwner = captureLocalDraftOwner(ownerAtStart);
+    const key = scopedKey(localKey);
+    const revKey = hostRevisionKey(key);
+    const clearEpochAtStart = clearEpochByKey.get(key) ?? 0;
+
+    const { comments: normalized, complete } = normalizeHostBrowserComments(browserComments);
+    const nextSig = JSON.stringify(normalized);
+    const prevSig = syncedBrowserCommentsSigByKey.get(key) ?? '[]';
+    if (browserComments.length > 0 && normalized.length === 0 && !complete && prevSig === '[]') {
+      return;
+    }
+    const inFlight = inFlightBrowserCommentsByKey.get(key);
+    if (!inFlight && !queuedBrowserCommentsByKey.has(key) && nextSig === prevSig) {
+      dirtyBrowserCommentsKeys.delete(key);
+      return;
+    }
+
+    dirtyBrowserCommentsKeys.add(key);
+    if (inFlight) {
+      queuedBrowserCommentsByKey.set(key, {
+        comments: [...browserComments],
+        clearEpoch: clearEpochAtStart,
+        localOwner,
+      });
+      return;
+    }
+
+    inFlightBrowserCommentsByKey.set(key, { sig: nextSig, clearEpoch: clearEpochAtStart });
+    const baseRevision = lastRevisionByKey.get(revKey);
+    let settledOk = false;
+    try {
+      const res = await invokeMutate(
+        target,
+        {
+          op: 'setBrowserComments',
+          sessionKey: target.sessionKey,
+          browserComments: normalized,
+          ...(baseRevision !== undefined ? { baseRevision } : {}),
+          updatedAt: Date.now(),
+        },
+        localOwner,
+      );
+      if (
+        !isRequestOwnerCurrent(ownerAtStart, generation, localOwner) ||
+        !isClearEpochCurrent(key, clearEpochAtStart)
+      ) {
+        return;
+      }
+      if (res) {
+        settledOk = true;
+        applyAttachmentResponse(
+          localKey,
+          target,
+          res,
+          'addAttachment',
+        );
+        const confirmedComments = (res.draft?.browserComments ?? []).map(fromHostBrowserComment);
+        const confirmedSig = browserCommentsSignature(confirmedComments);
+        if (res.applied || confirmedSig === nextSig) {
+          syncedBrowserCommentsSigByKey.set(key, nextSig);
+          if (
+            res.applied &&
+            complete &&
+            confirmedSig !== nextSig &&
+            !queuedBrowserCommentsByKey.has(key) &&
+            browserCommentsSignature(adapter.getDraftSnapshot(localKey).browserComments ?? []) === nextSig
+          ) {
+            syncedBrowserCommentsSigByKey.set(key, confirmedSig);
+            adapter.applySyncedState(localKey, {
+              op: 'addAttachment',
+              browserComments: confirmedComments,
+            });
+          }
+        }
+      }
+    } catch (err) {
+      log.debug('setBrowserComments sync failed', { localKey, error: String(err) });
+    } finally {
+      if (inFlightBrowserCommentsByKey.get(key)?.sig === nextSig) {
+        inFlightBrowserCommentsByKey.delete(key);
+      }
+      const queued = queuedBrowserCommentsByKey.get(key);
+      if (queued) {
+        queuedBrowserCommentsByKey.delete(key);
+        if (
+          isRequestOwnerCurrent(ownerAtStart, generation, queued.localOwner ?? localOwner) &&
+          isClearEpochCurrent(key, queued.clearEpoch)
+        ) {
+          void syncBrowserCommentsDiff(localKey, queued.comments);
+        }
+      } else if (
+        isRequestOwnerCurrent(ownerAtStart, generation, localOwner) &&
+        isClearEpochCurrent(key, clearEpochAtStart)
+      ) {
+        const latestComments = adapter.getDraftSnapshot(localKey).browserComments ?? [];
+        const latestSig = browserCommentsSignature(latestComments);
+        if (latestSig === (syncedBrowserCommentsSigByKey.get(key) ?? '[]')) {
+          dirtyBrowserCommentsKeys.delete(key);
+        } else if (settledOk && latestSig !== nextSig && latestSig !== '') {
+          void syncBrowserCommentsDiff(localKey, latestComments);
+        }
+      }
     }
   }
 
@@ -1958,6 +2923,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     syncedTextByHostKey.delete(revKey);
     observedLocalSpills.delete(key);
     syncedAttachmentIdsByKey.delete(key);
+    syncedBrowserCommentsSigByKey.delete(key);
+    inFlightBrowserCommentsByKey.delete(key);
+    queuedBrowserCommentsByKey.delete(key);
+    dirtyBrowserCommentsKeys.delete(key);
     dirtyRemoteTextByKey.delete(key);
     queuedLocalTextByKey.delete(key);
     imeDeferredTextKeys.delete(key);
@@ -1965,8 +2934,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     imeLocalBaselineByKey.delete(key);
     imeConfirmedTextKeys.delete(key);
     pendingRemoteRemovedByKey.delete(key);
+    uncertainRemoteAddsByKey.delete(key);
     inFlightAddIdsByKey.delete(key);
+    dirtyAnnotationIdsByKey.delete(key);
     cancelledAddIdsByKey.delete(key);
+    clearLegacyConversionsForKey(key);
 
     if (target.kind === 'remote') {
       retireRemoteLegacyDraft(key, localKey, target.deviceId);
@@ -2302,7 +3274,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     }
     for (const [key, entry] of pendingRemoteRemovedByKey.entries()) {
-      if (entry.ownerId === ownerId && entry.deviceId === deviceId) {
+      if (entry.ownerId === ownerId && entry.deviceId === deviceId &&
+          (refreshDrafts || [...entry.ids.values()].some((removal) => !removal.awaitingLateAdd))) {
         targets.set(key, { localKey: entry.localKey, sessionKey: entry.sessionKey });
       }
     }
@@ -2459,6 +3432,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     pendingRemoteClearsByKey.clear();
     dirtyRemoteTextByKey.clear();
     pendingRemoteRemovedByKey.clear();
+    uncertainRemoteAddsByKey.clear();
     knownRemoteDeviceByKey.clear();
     legacyRemoteDeviceByKey.clear();
     watchedRemoteDrafts.clear();
@@ -2469,14 +3443,25 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     pendingLocalClearRecoveriesByKey.clear();
     localClearRecoveryRunToken = null;
     localClearRevisionByKey.clear();
+    localRemovalsByKey.clear();
     consumedHostClearByRevKey.clear();
     liveHostDraftFloorByRevKey.clear();
     inFlightTextByKey.clear();
     queuedLocalTextByKey.clear();
+    syncedBrowserCommentsSigByKey.clear();
+    inFlightBrowserCommentsByKey.clear();
+    queuedBrowserCommentsByKey.clear();
+    dirtyBrowserCommentsKeys.clear();
     inFlightAddIdsByKey.clear();
+    dirtyAnnotationIdsByKey.clear();
     cancelledAddIdsByKey.clear();
     inFlightAttachmentAdds.clear();
+    removedAttachmentAdds.clear();
+    settlingAttachmentRemovals.clear();
+    for (const migrations of legacyImageMigrations.values()) for (const entry of migrations.values()) entry.cancelled = true;
+    legacyImageMigrations.clear();
     unsupportedRemoteDevices.clear();
+    annotationUnsupportedRemoteDevices.clear();
     remotePeers.clear();
     remoteDeviceFlushes.clear();
     hydratedOwners.clear();
@@ -2507,6 +3492,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     watchRemoteDraft,
     pushText,
     syncAttachmentDiff,
+    syncBrowserCommentsDiff,
     pushClear,
     handleIncomingEvent,
     setImeComposing,

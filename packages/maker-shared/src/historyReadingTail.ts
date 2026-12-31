@@ -139,15 +139,24 @@ export function resolveHistoryReadingTail<T extends HistoryMessageSource, R exte
   });
 }
 
-export function historyReadingTailChanged(previous?: HistoryReadingTail, current?: HistoryReadingTail): boolean {
-  if (!previous || !current) return false;
+function readingTailProgress(previous?: HistoryReadingTail, current?: HistoryReadingTail): 'none' | 'newer' | 'unordered' {
+  if (!previous || !current) return 'none';
   const same = sameIdentity(previous, current);
-  if (same === true || hasPredecessor(previous, current)) return false;
-  if (hasPredecessor(current, previous)) return true;
+  if (same === true || hasPredecessor(previous, current)) return 'none';
+  if (hasPredecessor(current, previous)) return 'newer';
   const before = previous.range;
   const after = current.range;
   if (before && after && after.count !== before.count && sameRangeStart(before, after)) {
-    return after.count > before.count;
+    return after.count > before.count ? 'newer' : 'none';
   }
-  return same === false || current.hasEarlier?.(previous) === true;
+  if (current.hasEarlier?.(previous) === true) return 'newer';
+  return same === false ? 'unordered' : 'none';
+}
+
+export function historyReadingTailChanged(previous?: HistoryReadingTail, current?: HistoryReadingTail): boolean {
+  return readingTailProgress(previous, current) !== 'none';
+}
+
+export function historyReadingTailAdvanced(previous?: HistoryReadingTail, current?: HistoryReadingTail): boolean {
+  return readingTailProgress(previous, current) === 'newer';
 }

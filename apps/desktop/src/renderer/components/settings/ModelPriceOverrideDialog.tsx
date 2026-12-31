@@ -107,21 +107,26 @@ function formFromView(view: ModelPriceOverrideView | null | undefined): FormStat
     : empty;
 }
 
-function parseRequiredPrice(value: string): number | null {
-  if (!value.trim()) return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
-}
+const DECIMAL_PRICE = /^([+-]?)(\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
 function parseOptionalPrice(value: string): number | null | 'invalid' {
-  if (!value.trim()) return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 'invalid';
+  const text = value.trim().replace(/[０-９．]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0));
+  if (!text) return null;
+  const match = DECIMAL_PRICE.exec(text);
+  if (!match) return 'invalid';
+  if (!/[1-9]/.test(match[2])) return 0;
+  const parsed = match[1] === '-' ? Number.NaN : Number(text);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 'invalid';
+}
+
+function parseRequiredPrice(value: string): number | null {
+  const parsed = parseOptionalPrice(value);
+  return parsed === 'invalid' ? null : parsed;
 }
 
 export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, presentation = 'dialog', referenceDetails, subscriptionPricing, onPendingChange }: Props) {
   const inline = presentation === 'inline';
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const pricingSetting = useSettingDefinition(providersSettings.modelPricing, t);
   const [agent, setAgent] = useState<AgentKind>(row.avail[0]);
   const [loadedQuote, setLoadedQuote] = useState<{
@@ -255,13 +260,29 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
       ))
     ) {
       if (inline) setForm(formFromView(view));
-      toast.error(
-        t(
-          useTimeOfUse
-            ? 'settings.providers.models.priceOverride.invalidTimeOfUse'
-            : 'settings.providers.models.priceOverride.invalid',
-        ),
-      );
+      const invalidLabels = [
+        inputPerMtok === null && ['input', activeForm.input, 'peakRates'],
+        outputPerMtok === null && ['output', activeForm.output, 'peakRates'],
+        cacheReadPerMtok === 'invalid' && ['cacheRead', activeForm.cacheRead, 'peakRates'],
+        cacheCreatePerMtok === 'invalid' && ['cacheWrite', activeForm.cacheCreate, 'peakRates'],
+        useTimeOfUse && offPeakInputPerMtok === null && ['input', activeForm.offPeakInput, 'offPeakRates'],
+        useTimeOfUse && offPeakOutputPerMtok === null && ['output', activeForm.offPeakOutput, 'offPeakRates'],
+        useTimeOfUse && offPeakCacheReadPerMtok === 'invalid' && ['cacheRead', activeForm.offPeakCacheRead, 'offPeakRates'],
+        useTimeOfUse && offPeakCacheCreatePerMtok === 'invalid' && ['cacheWrite', activeForm.offPeakCacheCreate, 'offPeakRates'],
+      ].filter((entry): entry is [string, string, string] => Boolean(entry));
+      const fields = (labels: [string, string, string][]) => ({
+        fields: new Intl.ListFormat(i18n?.resolvedLanguage ?? i18n?.language, { style: 'short', type: 'conjunction' })
+          .format(labels.map(([label, , period]) => {
+            const fieldLabel = t('settings.providers.models.priceOverride.' + label);
+            return useTimeOfUse ? `${t('settings.providers.models.priceOverride.' + period)} · ${fieldLabel}` : fieldLabel;
+          })),
+      });
+      const commaLabels = invalidLabels.filter(([, text]) => /[,，]/.test(text));
+      const otherLabels = invalidLabels.filter(([, text]) => !/[,，]/.test(text));
+      if (commaLabels.length) toast.error(t('settings.providers.models.priceOverride.invalidSeparator', fields(commaLabels)));
+      if (otherLabels.length) toast.error(!useTimeOfUse && otherLabels.map(([label]) => label).join() === 'input,output'
+        ? t('settings.providers.models.priceOverride.invalid')
+        : t('settings.providers.models.priceOverride.invalidFields', fields(otherLabels)));
       return false;
     }
     const desired: ModelPriceOverrideDesiredQuote = {
@@ -461,7 +482,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
             <span className="shrink-0 text-13 text-[var(--text-secondary)]">{t('settings.providers.models.priceOverride.' + label)}</span>
             <span className="ml-auto inline-flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1 text-13 text-[var(--text-primary)]">
               <span aria-hidden className="shrink-0">{form.currency === 'CNY' ? '¥' : '$'}</span>
-              <input ref={field === 'input' ? primaryInputRef : undefined} {...pricingSetting.controlProps} data-model-price-input type="number" min="0" step="any" inputMode="decimal"
+              <input ref={field === 'input' ? primaryInputRef : undefined} {...pricingSetting.controlProps} data-model-price-input type="text" inputMode="decimal"
                 value={form[field]} placeholder="—" disabled={unavailable} readOnly={saving || !canWriteCurrency}
                 aria-label={
                   supportsTimeOfUse && form.timeOfUseEnabled
@@ -484,7 +505,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
               <span className="shrink-0 text-13 text-[var(--text-secondary)]">{t('settings.providers.models.priceOverride.' + label)}</span>
               <span className="ml-auto inline-flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1 text-13 text-[var(--text-primary)]">
                 <span aria-hidden className="shrink-0">{form.currency === 'CNY' ? '¥' : '$'}</span>
-                <input {...pricingSetting.controlProps} data-model-price-input type="number" min="0" step="any" inputMode="decimal"
+                <input {...pricingSetting.controlProps} data-model-price-input type="text" inputMode="decimal"
                   value={form[field]} placeholder="—" disabled={unavailable} readOnly={saving || !canWriteCurrency}
                   aria-label={`${t('settings.providers.models.priceOverride.offPeakRates')} · ${t('settings.providers.models.priceOverride.' + label)}`}
                   onChange={(event) => setForm(current => ({ ...current, [field]: event.target.value }))}
@@ -633,9 +654,8 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
                   <input
                     {...pricingSetting.controlProps}
                     ref={field === 'input' ? primaryInputRef : undefined}
-                    type="number"
-                    min="0"
-                    step="any"
+                    type="text"
+                    inputMode="decimal"
                     value={form[field]}
                     readOnly={!canWriteCurrency}
                     aria-label={
@@ -663,9 +683,8 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
                       </span>
                       <input
                         {...pricingSetting.controlProps}
-                        type="number"
-                        min="0"
-                        step="any"
+                        type="text"
+                        inputMode="decimal"
                         value={form[field]}
                         readOnly={!canWriteCurrency}
                         aria-label={`${t('settings.providers.models.priceOverride.offPeakRates')} · ${t(`settings.providers.models.priceOverride.${label}`)}`}

@@ -2,8 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { RemoteDesktopController, type DesktopControllerDeps } from '../controller';
 import { DesktopFileHost } from '../desktopFilesTransportCore';
 import { enumerateDesktopSources } from '../captureSource';
-import type { RemoteDesktopIceReply, RemoteDesktopLease } from '@cindy/device-link';
+import { DESKTOP_FILE_CHUNK, type RemoteDesktopIceReply, type RemoteDesktopLease } from '@cindy/device-link';
 import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 
 const diagnosticWarn = vi.hoisted(() => vi.fn());
 const diagnosticLog = vi.hoisted(() => vi.fn());
@@ -2208,6 +2211,30 @@ it('clears masks kept for picture-in-picture when control cannot be reacquired',
   expect(h.deps.stopPrivacyScreen).toHaveBeenCalledOnce();
   expect(h.deps.stopHostMute).toHaveBeenCalledOnce();
 });
+it('checks cached manual privacy before acknowledging it and rejects a late reply after disable', async () => {
+  const { controller, deps, start } = harness();
+  const { lease } = await start();
+  await controller.request('phone', { op: 'control', lease, enabled: true });
+  deps.privacyScreen = vi.fn(async () => {});
+  const enable = () => controller.request('phone', { op: 'privacyScreen', lease, enabled: true });
+  const check = vi.fn(async () => {});
+  deps.recheckPrivacyScreen = check;
+  await enable();
+  expect(check).not.toHaveBeenCalled();
+  await expect(enable()).resolves.toEqual({ enabled: true });
+  expect(deps.privacyScreen).toHaveBeenCalledOnce();
+  expect(check).toHaveBeenCalledOnce();
+  check.mockRejectedValueOnce(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+  await expect(enable()).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  let finish!: () => void;
+  check.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+  const pending = enable();
+  await controller.request('phone', { op: 'privacyScreen', lease, enabled: false });
+  finish();
+  await expect(pending).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+  expect(deps.privacyScreen).toHaveBeenCalledTimes(2);
+});
+
 it('joins duplicate privacy initialization and invalidates it on control loss', async () => {
   const h = harness(),
     { lease } = await h.start();
@@ -2437,6 +2464,48 @@ it('refuses a control start that waited through a revoke instead of switching co
   expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
   await failing;
   expect(h.controller.state?.controlling).toBe(false);
+});
+
+it('refuses a control start that waited through a lock-screen stop instead of switching control back on', async () => {
+  const h = harness(),
+    { lease } = await h.start();
+  let started!: () => void;
+  let finishLock!: () => void;
+  h.deps.startInput = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          started = resolve;
+        }),
+    )
+    .mockResolvedValue(undefined);
+  h.deps.lockScreen = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finishLock = resolve;
+      }),
+  );
+  h.deps.videoBackground = vi.fn();
+  const starting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  await Promise.resolve();
+  const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  await Promise.resolve();
+  const stopping = h.controller.request('phone', { op: 'stop', lease, lockScreen: true });
+  try {
+    const failing = Promise.all([
+      expect(starting).rejects.toThrow('DESKTOP_LEASE_EXPIRED'),
+      expect(waiting).rejects.toThrow('DESKTOP_LEASE_EXPIRED'),
+    ]);
+    started();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
+    expect(h.controller.state?.controlling).toBe(false);
+    await failing;
+  } finally {
+    finishLock();
+    await stopping;
+  }
 });
 
 it('rejects a queued media control start whose caller already gave up waiting', async () => {
@@ -2739,6 +2808,300 @@ describe('host-enforced idle lock', () => {
     h.controller.tick();
     await h.controller.stop();
     expect(h.deps.lockScreen).toHaveBeenCalledOnce();
+  });
+  it('keeps the lease alive across active file upload chunks and resumes idle lock after commit', async () => {
+    const h = await setup();
+    let boardVersion = 1;
+    let retainedDir: string | undefined;
+    h.deps.input = vi.fn(async () => true);
+    h.deps.files = new DesktopFileHost(vi.fn(async (next) => {
+      if (next.paths) {
+        boardVersion += 1;
+        if (next.paths[0]) retainedDir = dirname(next.paths[0]);
+      }
+      return { version: String(boardVersion), paths: next.paths ?? [] };
+    }));
+    try {
+      const { id } = await h.controller.request('phone', {
+        op: 'desktopFiles', lease: h.lease, action: 'begin', entries: [{ path: 'payload.bin', size: 6 }],
+      }) as { id: string };
+      await h.keepAlive(45000);
+      await h.controller.request('phone', {
+        op: 'desktopFiles', lease: h.lease, action: 'write', id, offset: 0,
+        data: Buffer.from('ab').toString('base64'),
+      });
+      await h.keepAlive(45000);
+      expect(h.deps.lockScreen).not.toHaveBeenCalled();
+      await h.controller.request('phone', {
+        op: 'desktopFiles', lease: h.lease, action: 'write', id, offset: 2,
+        data: Buffer.from('cd').toString('base64'),
+      });
+      await h.controller.request('phone', {
+        op: 'desktopFiles', lease: h.lease, action: 'write', id, offset: 4,
+        data: Buffer.from('ef').toString('base64'),
+      });
+      await h.controller.request('phone', { op: 'desktopFiles', lease: h.lease, action: 'commit', id });
+      await h.keepAlive(57000);
+      expect(h.deps.lockScreen).not.toHaveBeenCalled();
+      h.advance(3000);
+      await expect(h.controller.request('phone', { op: 'heartbeat', lease: h.lease })).rejects.toThrow('DESKTOP_IDLE_TIMEOUT');
+      await h.controller.stop();
+      expect(h.deps.lockScreen).toHaveBeenCalledOnce();
+    } finally {
+      if (retainedDir) await rm(retainedDir, { recursive: true, force: true });
+    }
+  });
+  it('keeps the lease alive across active file download chunks and resumes idle lock after completion', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cindy-rd-idle-'));
+    try {
+      const filePath = join(dir, 'sample.bin');
+      await writeFile(filePath, Buffer.alloc(DESKTOP_FILE_CHUNK + 4, 0x61));
+      const h = await setup();
+      let copied = false;
+      h.deps.input = vi.fn(async () => {
+        copied = true;
+        return true;
+      });
+      h.deps.files = new DesktopFileHost(vi.fn(async () => (
+        copied ? { version: '2', paths: [filePath] } : { version: '1', paths: [] }
+      )));
+      const { id } = await h.controller.request('phone', {
+        op: 'desktopFiles', lease: h.lease, action: 'offer', drag: false,
+      }) as { id: string };
+      await h.keepAlive(45000);
+      await h.controller.request('phone', {
+        op: 'desktopFiles', lease: h.lease, action: 'read', id, offset: 0,
+      });
+      await h.keepAlive(45000);
+      expect(h.deps.lockScreen).not.toHaveBeenCalled();
+      const tail = await h.controller.request('phone', {
+        op: 'desktopFiles', lease: h.lease, action: 'read', id, offset: DESKTOP_FILE_CHUNK,
+      }) as { data: string };
+      expect(Buffer.from(tail.data, 'base64').length).toBe(4);
+      await h.keepAlive(57000);
+      expect(h.deps.lockScreen).not.toHaveBeenCalled();
+      h.advance(3000);
+      await expect(h.controller.request('phone', { op: 'heartbeat', lease: h.lease })).rejects.toThrow('DESKTOP_IDLE_TIMEOUT');
+      await h.controller.stop();
+      expect(h.deps.lockScreen).toHaveBeenCalledOnce();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it('does not extend idle lock on invalid file transfer requests or cancel cleanup', async () => {
+    const h = await setup();
+    h.deps.input = vi.fn(async () => true);
+    h.deps.files = new DesktopFileHost(vi.fn(async () => ({ version: '1', paths: [] })));
+    await h.keepAlive(45000);
+    await expect(h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'write', id: '00000000-0000-0000-0000-000000000000',
+      offset: 0, data: Buffer.from('a').toString('base64'),
+    })).rejects.toThrow('CLIPBOARD_EXPIRED');
+    await expect(h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'read', id: '00000000-0000-0000-0000-000000000000',
+      offset: 0,
+    })).rejects.toThrow('CLIPBOARD_EXPIRED');
+    await expect(h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'resume', id: '00000000-0000-0000-0000-000000000000',
+      stream: true,
+    })).rejects.toThrow('CLIPBOARD_EXPIRED');
+    await h.keepAlive(12000);
+    h.advance(3000);
+    await expect(h.controller.request('phone', { op: 'heartbeat', lease: h.lease })).rejects.toThrow('DESKTOP_IDLE_TIMEOUT');
+    await h.controller.stop();
+    expect(h.deps.lockScreen).toHaveBeenCalledOnce();
+
+    const h2 = await setup();
+    h2.deps.input = vi.fn(async () => true);
+    h2.deps.files = new DesktopFileHost(vi.fn(async () => ({ version: '1', paths: [] })));
+    const { id } = await h2.controller.request('phone', {
+      op: 'desktopFiles', lease: h2.lease, action: 'begin', entries: [{ path: 'f.bin', size: 4 }],
+    }) as { id: string };
+    await h2.keepAlive(45000);
+    await expect(h2.controller.request('phone', {
+      op: 'desktopFiles', lease: h2.lease, action: 'write', id, offset: 1,
+      data: Buffer.from('a').toString('base64'),
+    })).rejects.toThrow('CLIPBOARD_UNSUPPORTED');
+    await h2.controller.request('phone', { op: 'desktopFiles', lease: h2.lease, action: 'cancel', id });
+    await h2.keepAlive(12000);
+    h2.advance(3000);
+    await expect(h2.controller.request('phone', { op: 'heartbeat', lease: h2.lease })).rejects.toThrow('DESKTOP_IDLE_TIMEOUT');
+    await h2.controller.stop();
+    expect(h2.deps.lockScreen).toHaveBeenCalledOnce();
+
+    const h3 = await setup();
+    h3.deps.input = vi.fn(async () => true);
+    h3.deps.files = new DesktopFileHost(vi.fn(async () => ({ version: '1', paths: [] })));
+    const { id: dupId } = await h3.controller.request('phone', {
+      op: 'desktopFiles', lease: h3.lease, action: 'begin', entries: [{ path: 'dup.bin', size: 4 }],
+    }) as { id: string };
+    const chunk = Buffer.from('ab').toString('base64');
+    await h3.controller.request('phone', {
+      op: 'desktopFiles', lease: h3.lease, action: 'write', id: dupId, offset: 0, data: chunk,
+    });
+    await h3.keepAlive(45000);
+    await h3.controller.request('phone', {
+      op: 'desktopFiles', lease: h3.lease, action: 'write', id: dupId, offset: 0, data: chunk,
+    });
+    await h3.keepAlive(12000);
+    h3.advance(3000);
+    await expect(h3.controller.request('phone', { op: 'heartbeat', lease: h3.lease })).rejects.toThrow('DESKTOP_IDLE_TIMEOUT');
+    await h3.controller.stop();
+    expect(h3.deps.lockScreen).toHaveBeenCalledOnce();
+
+    const dir = await mkdtemp(join(tmpdir(), 'cindy-rd-idle-dup-read-'));
+    try {
+      const filePath = join(dir, 'sample.bin');
+      await writeFile(filePath, Buffer.alloc(DESKTOP_FILE_CHUNK + 4, 0x62));
+      const h4 = await setup();
+      let copied = false;
+      h4.deps.input = vi.fn(async () => {
+        copied = true;
+        return true;
+      });
+      h4.deps.files = new DesktopFileHost(vi.fn(async () => (
+        copied ? { version: '2', paths: [filePath] } : { version: '1', paths: [] }
+      )));
+      const { id: readId } = await h4.controller.request('phone', {
+        op: 'desktopFiles', lease: h4.lease, action: 'offer', drag: false,
+      }) as { id: string };
+      await h4.controller.request('phone', { op: 'desktopFiles', lease: h4.lease, action: 'read', id: readId, offset: 0 });
+      await h4.keepAlive(45000);
+      await h4.controller.request('phone', { op: 'desktopFiles', lease: h4.lease, action: 'read', id: readId, offset: 0 });
+      await h4.keepAlive(12000);
+      h4.advance(3000);
+      await expect(h4.controller.request('phone', { op: 'heartbeat', lease: h4.lease })).rejects.toThrow('DESKTOP_IDLE_TIMEOUT');
+      await h4.controller.stop();
+      expect(h4.deps.lockScreen).toHaveBeenCalledOnce();
+
+      const h5 = await setup();
+      let copied5 = false;
+      h5.deps.input = vi.fn(async () => {
+        copied5 = true;
+        return true;
+      });
+      h5.deps.files = new DesktopFileHost(vi.fn(async () => (
+        copied5 ? { version: '2', paths: [filePath] } : { version: '1', paths: [] }
+      )));
+      const { id: concurrentId } = await h5.controller.request('phone', {
+        op: 'desktopFiles', lease: h5.lease, action: 'offer', drag: false,
+      }) as { id: string };
+      await h5.keepAlive(45000);
+      const firstRead = h5.controller.request('phone', {
+        op: 'desktopFiles', lease: h5.lease, action: 'read', id: concurrentId, offset: 0,
+      });
+      const secondRead = h5.controller.request('phone', {
+        op: 'desktopFiles', lease: h5.lease, action: 'read', id: concurrentId, offset: 0,
+      });
+      await firstRead;
+      h5.advance(5000);
+      await secondRead;
+      await h5.keepAlive(52000);
+      h5.advance(3000);
+      await expect(h5.controller.request('phone', { op: 'heartbeat', lease: h5.lease })).rejects.toThrow('DESKTOP_IDLE_TIMEOUT');
+      await h5.controller.stop();
+      expect(h5.deps.lockScreen).toHaveBeenCalledOnce();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it('rejects late or mid-flight expired file transfers without resurrecting the session', async () => {
+    const h = await setup();
+    h.deps.input = vi.fn(async () => true);
+    h.deps.files = new DesktopFileHost(vi.fn(async () => ({ version: '1', paths: [] })));
+    const { id } = await h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'begin', entries: [{ path: 'f.bin', size: 4 }],
+    }) as { id: string };
+    await h.keepAlive(57000);
+    h.advance(3000);
+    await expect(h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'write', id, offset: 0,
+      data: Buffer.from('ab').toString('base64'),
+    })).rejects.toThrow('DESKTOP_IDLE_TIMEOUT');
+    await h.controller.stop();
+    expect(h.deps.lockScreen).toHaveBeenCalledOnce();
+    expect(h.controller.state).toBeNull();
+
+    const h2 = await setup();
+    let finishWrite!: () => void;
+    h2.deps.files = {
+      handle: vi.fn(async () => {
+        await new Promise<void>((resolve) => { finishWrite = resolve; });
+        return { offset: 2 };
+      }),
+      reset: vi.fn(async () => {}),
+      disconnect: vi.fn(),
+    } as unknown as DesktopFileHost;
+    const inflight = h2.controller.request('phone', {
+      op: 'desktopFiles', lease: h2.lease, action: 'write', id: '00000000-0000-0000-0000-000000000000',
+      offset: 0, data: Buffer.from('ab').toString('base64'),
+    });
+    await Promise.resolve();
+    await h2.controller.request('phone', { op: 'control', lease: h2.lease, enabled: false });
+    finishWrite();
+    await expect(inflight).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+  });
+  it('refreshes idle deadline before slow target lookup on a valid begin near expiry', async () => {
+    const h = await setup();
+    h.deps.input = vi.fn(async () => true);
+    let resolveBoard!: (value: { version: string; paths: string[] }) => void;
+    h.deps.files = new DesktopFileHost(vi.fn(() => new Promise<{ version: string; paths: string[] }>((resolve) => {
+      resolveBoard = resolve;
+    })));
+    await h.keepAlive(57000);
+    const pending = h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'begin', entries: [{ path: 'late.bin', size: 4 }],
+    }) as Promise<{ id: string }>;
+    await Promise.resolve();
+    h.advance(5000);
+    resolveBoard({ version: '1', paths: [] });
+    const { id } = await pending;
+    await h.controller.request('phone', { op: 'desktopFiles', lease: h.lease, action: 'cancel', id });
+    expect(h.deps.lockScreen).not.toHaveBeenCalled();
+    await h.controller.stop();
+  });
+  it('refreshes idle deadline on a successful non-file copy shortcut and rejects stalled I/O past expiry', async () => {
+    const h = await setup();
+    let copied = false;
+    h.deps.input = vi.fn(async () => {
+      copied = true;
+      return true;
+    });
+    h.deps.files = new DesktopFileHost(vi.fn(async () => (
+      copied ? { version: '2', paths: [] } : { version: '1', paths: [] }
+    )));
+    await h.keepAlive(50000);
+    await expect(h.controller.request('phone', {
+      op: 'desktopFiles', lease: h.lease, action: 'offer', drag: false,
+    })).resolves.toEqual({ files: false });
+    await h.keepAlive(50000);
+    expect(h.deps.lockScreen).not.toHaveBeenCalled();
+    await h.controller.stop();
+
+    const h2 = await setup();
+    let finishWrite!: () => void;
+    h2.deps.files = {
+      handle: vi.fn(async (_req, current, _input, _peer, _display, _direct, onActivity) => {
+        onActivity?.('pending');
+        await new Promise<void>((resolve) => { finishWrite = resolve; });
+        onActivity?.('commit');
+        if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+        return { offset: 2 };
+      }),
+      reset: vi.fn(async () => {}),
+      disconnect: vi.fn(),
+    } as unknown as DesktopFileHost;
+    const inflight = h2.controller.request('phone', {
+      op: 'desktopFiles', lease: h2.lease, action: 'write', id: '00000000-0000-0000-0000-000000000000',
+      offset: 0, data: Buffer.from('ab').toString('base64'),
+    });
+    await Promise.resolve();
+    await h2.keepAlive(55000);
+    h2.advance(6000);
+    finishWrite();
+    await expect(inflight).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    await h2.controller.stop();
+    expect(h2.deps.lockScreen).toHaveBeenCalledOnce();
   });
 });
 
@@ -3554,6 +3917,29 @@ describe('multi-display concurrent leases', () => {
     expect(h.deps.lockScreen).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps manual Mac privacy on the surviving control lease after unplugging the first display', async () => {
+    const { controller, deps } = multiHarness();
+    const capabilities = deps.capabilities;
+    deps.capabilities = async () => ({ ...await capabilities(), platform: 'darwin' });
+    deps.privacyScreen = vi.fn(async () => {});
+    deps.stopPrivacyScreen = vi.fn();
+    deps.recheckPrivacyScreen = vi.fn(async () => {});
+    const start = (displayId: string) => controller.request('viewer', {
+      op: 'start', displayId, multiDisplay: true, control: true,
+    }) as Promise<RemoteDesktopLease>;
+    const first = await start('1');
+    const second = await start('2');
+    await controller.request('viewer', { op: 'privacyScreen', lease: first.lease, enabled: true });
+    controller.stopDisplay('1');
+    expect(controller.displayIds).toEqual(['2']);
+    expect(deps.stopPrivacyScreen).not.toHaveBeenCalled();
+    await controller.request('viewer', { op: 'privacyScreen', lease: second.lease, enabled: true });
+    expect(deps.recheckPrivacyScreen).toHaveBeenCalledOnce();
+    expect(deps.privacyScreen).toHaveBeenCalledOnce();
+    controller.stopDisplay('2');
+    expect(deps.stopPrivacyScreen).toHaveBeenCalledOnce();
+  });
+
   it('keeps sibling lease alive across single-lease heartbeat expiry and shares idle activity across displays', async () => {
     const h = multiHarness();
     const lease1 = (await h.controller.request('viewer', {
@@ -3980,6 +4366,202 @@ describe('multi-display concurrent leases', () => {
     const lease2 = await queued;
     expect(h.controller.hasLease(lease1.lease)).toBe(true);
     expect(h.controller.hasLease(lease2.lease)).toBe(true);
+  });
+
+  it('lists active sessions without leaking leases, force-stops another peer without allowing silent resume, and supports standalone lockScreen', async () => {
+    const lockScreen = vi.fn(async () => {});
+    const h = harness();
+    h.deps.multiDisplay = true;
+    h.deps.lockScreen = lockScreen;
+    h.deps.capabilities = vi.fn(async () => ({
+      version: 1 as const,
+      enabled: true,
+      canControl: true,
+      platform: 'darwin',
+      displays: [
+        { id: '1', name: 'Main', width: 1440, height: 900 },
+        { id: '2', name: 'Side', width: 1920, height: 1080 },
+      ],
+    }));
+
+    const caps = (await h.controller.request('admin-peer', { op: 'capabilities' })) as {
+      sessionControl?: boolean;
+      standaloneLock?: boolean;
+    };
+    expect(caps.sessionControl).toBe(true);
+    expect(caps.standaloneLock).toBe(true);
+
+    const lease1 = (await h.controller.request('viewer-a', {
+      op: 'start',
+      displayId: '1',
+      multiDisplay: true,
+      control: true,
+    })) as RemoteDesktopLease;
+    await h.controller.request('viewer-a', {
+      op: 'start',
+      displayId: '2',
+      multiDisplay: true,
+    });
+
+    const listed = await h.controller.request('admin-peer', { op: 'sessions' });
+    expect(listed).toEqual({
+      sessions: [
+        {
+          peerDeviceId: 'viewer-a',
+          displayIds: ['1', '2'],
+          controlling: true,
+          kind: 'desktop',
+        },
+      ],
+    });
+    expect(JSON.stringify(listed)).not.toContain(lease1.lease);
+
+    expect(
+      await h.controller.request('admin-peer', {
+        op: 'forceStop',
+        peerDeviceId: 'other-peer',
+      }),
+    ).toEqual({ stopped: 0 });
+    expect(h.controller.hasLease(lease1.lease)).toBe(true);
+
+    expect(
+      await h.controller.request('admin-peer', {
+        op: 'forceStop',
+        peerDeviceId: 'viewer-a',
+        lockScreen: true,
+      }),
+    ).toEqual({ stopped: 2, locked: true });
+    expect(lockScreen).toHaveBeenCalledTimes(1);
+    expect(h.controller.hasLease(lease1.lease)).toBe(false);
+    expect(await h.controller.request('admin-peer', { op: 'sessions' })).toEqual({ sessions: [] });
+
+    await expect(
+      h.controller.request('viewer-a', { op: 'start', displayId: '1', resume: true }),
+    ).rejects.toThrow('DESKTOP_STOPPED');
+
+    expect(await h.controller.request('admin-peer', { op: 'lockScreen' })).toEqual({ locked: true });
+    expect(lockScreen).toHaveBeenCalledTimes(2);
+  });
+
+  it('enforces authenticationSession on sessions, forceStop, and lockScreen', async () => {
+    const h = harness();
+    const lockScreen = vi.fn(async () => {});
+    h.deps.lockScreen = lockScreen;
+    h.deps.authenticationSession = (peer) => (peer === 'authed-peer' ? 'sess-1' : null);
+
+    const lease = (await h.controller.request('authed-peer', {
+      op: 'start',
+      displayId: '1',
+      control: true,
+    })) as RemoteDesktopLease;
+
+    await expect(h.controller.request('unauthed-peer', { op: 'sessions' })).rejects.toThrow(
+      'DESKTOP_AUTHENTICATION_REQUIRED',
+    );
+    await expect(
+      h.controller.request('unauthed-peer', { op: 'forceStop', lockScreen: true }),
+    ).rejects.toThrow('DESKTOP_AUTHENTICATION_REQUIRED');
+    await expect(h.controller.request('unauthed-peer', { op: 'lockScreen' })).rejects.toThrow(
+      'DESKTOP_AUTHENTICATION_REQUIRED',
+    );
+    expect(h.controller.hasLease(lease.lease)).toBe(true);
+    expect(lockScreen).not.toHaveBeenCalled();
+
+    expect(await h.controller.request('authed-peer', { op: 'sessions' })).toEqual({
+      sessions: [{ peerDeviceId: 'authed-peer', displayIds: ['1'], controlling: true, kind: 'desktop' }],
+    });
+  });
+
+  it('locks and blocks cover resume when forceStop races an in-flight cover exit, and validates caller auth rather than kicked peer', async () => {
+    const h = harness();
+    let releaseCover!: (outcome: 'covered' | void) => void;
+    let revokeViewerDuringLock = false;
+    let viewerAuthorized = true;
+    h.deps.authorized = (peer) => (peer === 'viewer-a' ? viewerAuthorized : true);
+    const lockScreen = vi.fn(async (current?: () => boolean) => {
+      if (revokeViewerDuringLock) viewerAuthorized = false;
+      expect(current?.()).toBe(true);
+    });
+    h.deps.protectOnExit = vi.fn(
+      () =>
+        new Promise<'covered' | void>((resolve) => {
+          releaseCover = resolve;
+        }),
+    );
+    h.deps.lockScreen = lockScreen;
+
+    await h.controller.request('viewer-a', { op: 'start', displayId: '1', control: true });
+    const coverStop = h.controller.stop('viewer-a', true, 'peer-offline');
+    await Promise.resolve();
+
+    const forcePromise = h.controller.request('admin-peer', {
+      op: 'forceStop',
+      peerDeviceId: 'viewer-a',
+      lockScreen: true,
+    });
+    releaseCover('covered');
+    await coverStop;
+    expect(await forcePromise).toEqual({ stopped: 1, locked: true });
+    expect(lockScreen).toHaveBeenCalledTimes(1);
+    await expect(
+      h.controller.request('viewer-a', { op: 'start', displayId: '1', resume: true }),
+    ).rejects.toThrow('DESKTOP_STOPPED');
+
+    viewerAuthorized = true;
+    await h.controller.request('viewer-a', { op: 'start', displayId: '1', control: true });
+    revokeViewerDuringLock = true;
+    expect(
+      await h.controller.request('admin-peer', {
+        op: 'forceStop',
+        peerDeviceId: 'viewer-a',
+        lockScreen: true,
+      }),
+    ).toEqual({ stopped: 1, locked: true });
+    expect(lockScreen).toHaveBeenCalledTimes(2);
+  });
+
+  it('blocks start during standalone lockScreen, aborts standalone lock on revocation, and cancels in-flight start on forceStop', async () => {
+    const h = harness();
+    let releaseLock!: () => void;
+    let observedSignal: AbortSignal | undefined;
+    h.deps.lockScreen = vi.fn(
+      (_current, signal) =>
+        new Promise<void>((resolve) => {
+          observedSignal = signal;
+          releaseLock = resolve;
+        }),
+    );
+    let adminAuthorized = true;
+    h.deps.authorized = (peer) => (peer === 'admin-peer' ? adminAuthorized : true);
+
+    const lockPromise = h.controller.request('admin-peer', { op: 'lockScreen' });
+    await Promise.resolve();
+    await expect(
+      h.controller.request('viewer-a', { op: 'start', displayId: '1' }),
+    ).rejects.toThrow('DESKTOP_BUSY');
+
+    adminAuthorized = false;
+    h.controller.tick();
+    expect(observedSignal?.aborted).toBe(true);
+    releaseLock();
+    await lockPromise;
+
+    adminAuthorized = true;
+    let releasePrepare!: () => void;
+    h.deps.prepare = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releasePrepare = resolve;
+        }),
+    );
+    const starting = h.controller.request('viewer-a', { op: 'start', displayId: '1' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(
+      await h.controller.request('admin-peer', { op: 'forceStop', peerDeviceId: 'viewer-a' }),
+    ).toEqual({ stopped: 0 });
+    releasePrepare();
+    await expect(starting).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
   });
 
   it('unblocks switchDisplay, moveWindowHere, and switchInputSource after privacyScreen settles while keeping in-flight gating and settled idempotency', async () => {

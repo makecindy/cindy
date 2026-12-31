@@ -18,10 +18,41 @@ describe('shared scheduler event projection', () => {
       type: 'unknown',
       rawType: 'completed',
     });
+    expect(normalizeSchedulerEvent({ type: 'session-bound', scheduleId: 's1', runId: 'r1', sessionId: '' })).toEqual({
+      type: 'unknown',
+      rawType: 'session-bound',
+    });
     expect(normalizeSchedulerEvent({ type: 'future-event', scheduleId: 's1' })).toEqual({
       type: 'unknown',
       rawType: 'future-event',
     });
+  });
+
+  it('keeps manual fire timing and refreshes the schedule list when a start is reverted', () => {
+    expect(projectScheduleEvent({
+      type: 'fired', scheduleId: 's1', runId: 'r1', lastFiredAt: 20,
+    })).toMatchObject({
+      event: { type: 'fired', scheduleId: 's1', runId: 'r1', lastFiredAt: 20 },
+      refresh: { scheduleList: true },
+    });
+    expect(normalizeSchedulerEvent({
+      type: 'fired', scheduleId: 's1', runId: 'r1', lastFiredAt: Number.NaN,
+    })).toEqual({ type: 'fired', scheduleId: 's1', runId: 'r1' });
+    expect(projectScheduleEvent({
+      type: 'deferred', scheduleId: 's1', runId: 'r1', revertedFire: { firedAt: 20, lastFiredAt: 10 },
+    })).toMatchObject({
+      event: { type: 'deferred', scheduleId: 's1', runId: 'r1', revertedFire: { firedAt: 20, lastFiredAt: 10 } },
+      refresh: { scheduleList: true },
+    });
+    expect(projectScheduleEvent({
+      type: 'deferred', scheduleId: 's1', runId: 'r1', revertedFire: { firedAt: 20 },
+    })).toMatchObject({
+      event: { type: 'deferred', scheduleId: 's1', runId: 'r1', revertedFire: { firedAt: 20 } },
+      refresh: { scheduleList: true },
+    });
+    expect(normalizeSchedulerEvent({
+      type: 'deferred', scheduleId: 's1', runId: 'r1', revertedFire: { firedAt: 20, lastFiredAt: Number.NaN },
+    })).toEqual({ type: 'deferred', scheduleId: 's1', runId: 'r1' });
   });
 
   it('routes changed and ready events to schedule-list refreshes', () => {
@@ -146,6 +177,13 @@ describe('shared scheduler event projection', () => {
       },
       unreadImpact: 'none',
     });
+  });
+
+  it('recognises the completion of a script-only run that has no session', () => {
+    const projected = projectScheduleEvent({ type: 'completed', scheduleId: 's1', runId: 'r1', sessionId: '' });
+    expect(projected.event).toEqual({ type: 'completed', scheduleId: 's1', runId: 'r1', sessionId: '' });
+    expect(projected.refresh).toMatchObject({ scheduleList: false, sessionIndex: true });
+    expect(projected.runPatch).toEqual({ scheduleId: 's1', runId: 'r1', sessionId: null, status: 'terminal' });
   });
 
   it('routes skipped (pre-run hook) events without touching unread badges', () => {

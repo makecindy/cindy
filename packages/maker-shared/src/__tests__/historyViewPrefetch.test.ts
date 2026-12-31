@@ -1,5 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
-import { historyPrefetchVersion, historySnapshotCovers, historySnapshotForCache, historySnapshotFromPage, selectHistoryPrefetchSessions, mergeHistoryPrefetchRequest } from '../historyViewPrefetch.js';
+import {
+  classifyHistoryPrefetchError,
+  createHistoryPrefetchNegativeCache,
+  extractRemoteHistoryError,
+  historyPrefetchVersion,
+  historySnapshotCovers,
+  historySnapshotForCache,
+  historySnapshotFromPage,
+  selectHistoryPrefetchSessions,
+  mergeHistoryPrefetchRequest,
+} from '../historyViewPrefetch.js';
 import { HistoryViewController, type HistoryViewSnapshot } from '../historyViewController.js';
 import { HISTORY_VIEW_GAP_MAX_PAGES, readContinuousHistoryPage, type HistoryMessageSource, type HistoryViewItem, type HistoryViewPage, type HistoryWorkSummary } from '../historyView.js';
 
@@ -858,5 +868,424 @@ describe('history read ahead', () => {
       source: 'older',
       gap: { pages: HISTORY_VIEW_GAP_MAX_PAGES, capped: true, fallbackOnError: false },
     }));
+  });
+
+  describe('already read history while newer pages are missing', () => {
+    const timedWork = (id: number, streaming = false): HistoryViewItem<HistoryMessageSource> => ({
+      type: 'work',
+      key: `w-${id}`,
+      summary: { ...summary(`w-${id}`, 'r1', id * 1000), startedAtMs: id * 1000, isStreaming: streaming,
+        ...(streaming ? { hasRunningTools: true } : {}) },
+    });
+    const keys = (items: readonly HistoryViewItem<HistoryMessageSource>[]) => items.map((item) => item.key);
+    const shown = (controller: HistoryViewController<HistoryMessageSource>) => {
+      const { earlier, items } = controller.getSnapshot();
+      return [...(earlier?.windows ?? []).map((window) => keys(window.items)), keys(items)];
+    };
+    const cached = (items: HistoryViewItem<HistoryMessageSource>[]): HistoryViewSnapshot<HistoryMessageSource> => ({
+      items, hasMore: true, nextCursor: 'before-cached', details: new Map(), expanded: new Set(),
+      ready: true, loading: false, error: null,
+    });
+    const open = async (options: {
+      latest(): number[];
+      older(before: number): Promise<number[]>;
+      items?: HistoryViewItem<HistoryMessageSource>[];
+    }) => {
+      const page = (ids: number[]): HistoryViewPage<HistoryMessageSource> => ({
+        version: 1, items: ids.map((id) => timedWork(id)), hasMore: ids[0] > 0, nextCursor: String(ids[0]),
+      });
+      const controller = new HistoryViewController<HistoryMessageSource>({
+        refreshOnResume: false,
+        maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
+        publishLatestBeforeGap: true,
+        fallbackOnGapError: true,
+        page: async (before) => page(before ? await options.older(Number(before)) : options.latest()),
+        details: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+        expanded: vi.fn(async () => undefined),
+      });
+      await controller.restoreCachedView(async () => cached(options.items ?? [timedWork(1), timedWork(2)]));
+      return controller;
+    };
+
+    it('stays on screen in every update until the missing pages arrive', async () => {
+      let release!: (ids: number[]) => void;
+      const controller = await open({
+        latest: () => [9],
+        older: () => new Promise((resolve) => { release = resolve; }),
+        items: [timedWork(1), timedWork(2, true)],
+      });
+      const seen: boolean[] = [];
+      controller.subscribe(() => { seen.push(shown(controller).flat().includes('w-1')); });
+      await controller.refresh();
+      expect(shown(controller)).toEqual([['w-1', 'w-2'], ['w-9']]);
+      expect(controller.getSnapshot().earlier?.loading).toBe(true);
+      const settled = controller.getSnapshot().earlier!.windows[0].items[1] as { summary: HistoryWorkSummary };
+      expect(settled.summary.isStreaming).toBe(false);
+      expect(settled.summary.hasRunningTools).toBeUndefined();
+      release([2, 5]);
+      await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+      expect(shown(controller)).toEqual([['w-1', 'w-2', 'w-5', 'w-9']]);
+      expect(controller.getSnapshot().earlier).toBeUndefined();
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every(Boolean)).toBe(true);
+    });
+
+    it('pauses at the page limit and continues from the same place when asked', async () => {
+      const older = vi.fn(async (before: number) => [before - 1]);
+      const controller = await open({ latest: () => [12], older });
+      await controller.refresh();
+      await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+      expect(shown(controller)).toEqual([['w-1', 'w-2'], ['w-8', 'w-9', 'w-10', 'w-11', 'w-12']]);
+      expect(controller.getSnapshot().earlier?.loading).toBe(false);
+      await controller.refresh();
+      expect(older).toHaveBeenCalledTimes(HISTORY_VIEW_GAP_MAX_PAGES);
+      await controller.loadOlder();
+      await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+      await controller.loadOlder();
+      await vi.waitFor(() => expect(controller.getSnapshot().earlier).toBeUndefined());
+      expect(older.mock.calls.map(([before]) => before)).toEqual([12, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
+      expect(shown(controller)).toEqual([Array.from({ length: 12 }, (_, index) => `w-${index + 1}`)]);
+      expect(controller.getSnapshot().nextCursor).toBe('before-cached');
+    });
+
+    it('survives repeated failures and resumes when the task is opened again', async () => {
+      vi.useFakeTimers();
+      try {
+        let online = false;
+        const controller = await open({
+          latest: () => [9],
+          older: async () => { if (!online) throw new Error('[INVOKE_TIMEOUT] offline'); return [2, 5]; },
+        });
+        await controller.refresh();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(controller.isBridgingGap()).toBe(false);
+        expect(shown(controller)).toEqual([['w-1', 'w-2'], ['w-9']]);
+        expect(controller.getSnapshot().earlier?.loading).toBe(false);
+        online = true;
+        controller.setActive(false);
+        controller.setActive(true);
+        await controller.refresh();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(shown(controller)).toEqual([['w-1', 'w-2', 'w-5', 'w-9']]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['reopened', 'reconnected', 'restored'] as const)(
+      'offers to continue instead of loading forever when the newest page fails (%s)', async (mode) => {
+        let failing = false;
+        const older = vi.fn(async (before: number) => [before - 1]);
+        const controller = await open({
+          latest: () => {
+            if (failing) throw new Error('[TIMEOUT] slow');
+            return [12];
+          },
+          older,
+        });
+        if (mode === 'restored') {
+          controller.setActive(false);
+          controller.reset();
+          controller.setActive(true);
+          await controller.restoreCachedView(async () => ({
+            ...cached([timedWork(12)]), nextCursor: '12',
+            earlier: { windows: [{ items: [timedWork(1), timedWork(2)], hasMore: true, nextCursor: 'before-cached' }], loading: false },
+          }));
+        } else {
+          await controller.refresh();
+          await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+          if (mode === 'reopened') {
+            controller.setActive(false);
+            controller.setActive(true);
+          } else {
+            controller.setNetworkAvailable(false);
+            expect(controller.getSnapshot().earlier?.loading).toBe(false);
+            controller.setNetworkAvailable(true);
+          }
+        }
+        failing = true;
+        await controller.refresh();
+        expect(controller.getSnapshot().error).not.toBeNull();
+        expect(controller.getSnapshot().earlier?.windows).toHaveLength(1);
+        expect(controller.getSnapshot().earlier?.loading).toBe(false);
+        failing = false;
+        const reads = older.mock.calls.length;
+        await controller.refresh();
+        await vi.waitFor(() => expect(older.mock.calls.length).toBeGreaterThan(reads));
+        for (let index = 0; index < 3 && controller.getSnapshot().earlier; index += 1) {
+          await controller.loadOlder();
+          await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+        }
+        expect(shown(controller)).toEqual([Array.from({ length: 12 }, (_, index) => `w-${index + 1}`)]);
+      },
+    );
+
+    it('stops reporting a gap fill while the newest page failed to refresh', async () => {
+      let failing = false;
+      const controller = await open({
+        latest: () => {
+          if (failing) throw new Error('[TIMEOUT] slow');
+          return [12];
+        },
+        older: async (before) => [before - 1],
+      });
+      await controller.refresh();
+      await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+      controller.setActive(false);
+      controller.setActive(true);
+      failing = true;
+      await controller.refresh();
+      expect(controller.getSnapshot().earlier?.loading).toBe(false);
+      expect(controller.isBridgingGap()).toBe(false);
+      failing = false;
+      await controller.refresh();
+      await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+    });
+
+    it('reloads work details inside a retained window after leaving mid-load', async () => {
+      let release!: (ids: number[]) => void;
+      const detailReads = vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }));
+      const page = (ids: number[]): HistoryViewPage<HistoryMessageSource> => ({
+        version: 1, items: ids.map((id) => timedWork(id)), hasMore: ids[0] > 0, nextCursor: String(ids[0]),
+      });
+      const controller = new HistoryViewController<HistoryMessageSource>({
+        refreshOnResume: false,
+        maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
+        publishLatestBeforeGap: true,
+        fallbackOnGapError: true,
+        page: async (before) => before ? new Promise<HistoryViewPage<HistoryMessageSource>>((resolve) => {
+          release = (ids) => resolve(page(ids));
+        }) : page([9]),
+        details: detailReads,
+        expanded: vi.fn(async () => undefined),
+      });
+      await controller.restoreCachedView(async () => cached([timedWork(1), timedWork(2)]));
+      await controller.refresh();
+      controller.setExpanded('w-1', true);
+      controller.setActive(false);
+      controller.setActive(true);
+      detailReads.mockClear();
+      await controller.refresh();
+      await vi.waitFor(() => expect(controller.getSnapshot().details.get('w-1')?.complete).toBe(true));
+      expect(detailReads).toHaveBeenCalled();
+      expect(release).toBeDefined();
+    });
+
+    it('drops pages fetched before a jump to an older message so later fills stay in order', async () => {
+      const message = (id: number): HistoryViewItem<HistoryMessageSource> => ({
+        type: 'messages', key: `m-${id}`,
+        messages: [{ id: `m${id}`, clientId: `m${id}`, role: 'user', createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, id)).toISOString() } as HistoryMessageSource],
+      });
+      const page = (ids: number[]): HistoryViewPage<HistoryMessageSource> => ({
+        version: 1, items: ids.map(message), hasMore: ids[0] > 0, nextCursor: String(ids[0]),
+      });
+      let hung = false;
+      const controller = new HistoryViewController<HistoryMessageSource>({
+        refreshOnResume: false,
+        maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
+        publishLatestBeforeGap: true,
+        fallbackOnGapError: true,
+        page: async (before) => {
+          if (!before) return page([20]);
+          if (before === '19' && !hung) { hung = true; return new Promise<never>(() => undefined); }
+          return page([Number(before) - 1]);
+        },
+        details: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+        expanded: vi.fn(async () => undefined),
+      });
+      await controller.restoreCachedView(async () => ({
+        ...cached([message(1), message(2)]), nextCursor: '1',
+      }));
+      await controller.refresh();
+      await vi.waitFor(() => expect(hung).toBe(true));
+      controller.setNetworkAvailable(false);
+      controller.setNetworkAvailable(true);
+      expect(await controller.locate('m15', new Date(Date.UTC(2026, 0, 1, 0, 0, 15)).toISOString(), () => true)).not.toBeNull();
+      await controller.loadOlder();
+      const ids = shown(controller).flat().map((key) => Number(key.slice(2)));
+      expect(ids).toEqual([...ids].sort((left, right) => left - right));
+      expect(new Set(ids).size).toBe(ids.length);
+    });
+
+    it('keeps both windows when the newest page jumps ahead again', async () => {
+      let latest = [20];
+      let held: Array<() => void> | null = [];
+      const controller = await open({
+        latest: () => latest,
+        older: (before) => new Promise((resolve) => {
+          const answer = () => resolve([before - 1]);
+          if (held) held.push(answer);
+          else answer();
+        }),
+      });
+      await controller.refresh();
+      latest = [23];
+      await controller.refresh();
+      expect(shown(controller)).toEqual([['w-1', 'w-2'], ['w-20'], ['w-23']]);
+      const waiting = held;
+      held = null;
+      for (const answer of waiting) answer();
+      await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+      for (let turn = 0; turn < 6 && controller.getSnapshot().earlier; turn += 1) {
+        await controller.loadOlder();
+        await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+      }
+      expect(shown(controller)).toEqual([Array.from({ length: 23 }, (_, index) => `w-${index + 1}`)]);
+    });
+
+    it('opens work inside the earlier window and drops it on a reset', async () => {
+      const controller = await open({ latest: () => [9], older: () => new Promise(() => undefined) });
+      await controller.refresh();
+      controller.setExpanded('w-1', true);
+      await vi.waitFor(() => expect(controller.getSnapshot().details.get('w-1')?.complete).toBe(true));
+      await controller.refresh();
+      expect(controller.getSnapshot().details.get('w-1')?.complete).toBe(true);
+      controller.setActive(false);
+      controller.reset();
+      expect(controller.getSnapshot().earlier).toBeUndefined();
+      expect(controller.getSnapshot().items).toEqual([]);
+    });
+
+    it('carries through background read ahead and back into the controller', async () => {
+      const latest = { version: 1 as const, items: [timedWork(9)], hasMore: true, nextCursor: '9' };
+      const merged = historySnapshotFromPage(latest, cached([timedWork(1), timedWork(2)]), { keepEarlier: true });
+      expect(merged.earlier?.windows.map((window) => keys(window.items))).toEqual([['w-1', 'w-2']]);
+      expect(historySnapshotFromPage(latest, cached([timedWork(1)])).earlier).toBeUndefined();
+      const controller = await open({ latest: () => [9], older: async () => [2, 5] });
+      controller.setActive(false);
+      controller.applyPrefetchedSnapshot(merged);
+      expect(shown(controller)).toEqual([['w-1', 'w-2'], ['w-9']]);
+      controller.setActive(true);
+      await controller.refresh();
+      await vi.waitFor(() => expect(shown(controller)).toEqual([['w-1', 'w-2', 'w-5', 'w-9']]));
+    });
+  });
+
+  it('classifies structured device-unsupported, plain scan-budget, IPC_ERROR-wrapped, and transient errors', () => {
+    const channelErr = Object.assign(new Error("channel 'local-db:messages:view' not allowed remotely"), {
+      code: 'CHANNEL_NOT_ALLOWED',
+    });
+    expect(classifyHistoryPrefetchError(channelErr)).toEqual({
+      kind: 'device-unsupported',
+      code: 'CHANNEL_NOT_ALLOWED',
+    });
+
+    expect(classifyHistoryPrefetchError({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: 'History view scan budget exceeded',
+    })).toEqual({
+      kind: 'session-limit',
+      code: 'UNSUPPORTED_CAPABILITY',
+      reason: 'scan-budget',
+    });
+
+    expect(classifyHistoryPrefetchError({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: 'Capability is not supported by this Host',
+    })).toEqual({
+      kind: 'device-unsupported',
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+
+    expect(extractRemoteHistoryError({ code: 'IPC_ERROR', message: '[NOT_FOUND] Session does not exist' })).toEqual({
+      code: 'NOT_FOUND',
+      message: '[NOT_FOUND] Session does not exist',
+    });
+    expect(classifyHistoryPrefetchError(new Error('[IPC_ERROR] [NOT_FOUND] History is unavailable'))).toEqual({
+      kind: 'session-terminal',
+      code: 'NOT_FOUND',
+    });
+    expect(
+      classifyHistoryPrefetchError(
+        new Error(
+          "Error invoking remote method 'device-link:invoke': Error: [IPC_ERROR] [NOT_FOUND] no local IPC handler for channel 'local-db:messages:view'",
+        ),
+      ),
+    ).toEqual({
+      kind: 'device-unsupported',
+      code: 'NOT_FOUND',
+    });
+    expect(
+      classifyHistoryPrefetchError({ code: 'IPC_ERROR', message: '[NOT_FOUND] History range changed' }),
+    ).toEqual({
+      kind: 'session-transient',
+      code: 'NOT_FOUND',
+    });
+    expect(classifyHistoryPrefetchError(new Error('[INVOKE_TIMEOUT] timed out'))).toEqual({
+      kind: 'transient',
+      code: 'INVOKE_TIMEOUT',
+    });
+  });
+
+  it('enforces monotonic fences across clearDeviceCapability, clearDevice, clearSession, and fence eviction', () => {
+    let clock = 1_000;
+    const cache = createHistoryPrefetchNegativeCache({
+      sessionTtlMs: 60_000,
+      deviceTtlMs: 60_000,
+      maxEntries: 2,
+      now: () => clock,
+    });
+
+    const sessionFence = cache.begin();
+    expect(cache.recordSession('dev-1', 'huge', sessionFence)).toBe(true);
+    expect(cache.recordSession('dev-1', 'huge', sessionFence)).toBe(false);
+
+    const staleDeviceFence = cache.begin();
+    cache.clearDeviceCapability('dev-1');
+    expect(cache.recordDevice('dev-1', staleDeviceFence)).toBe(false);
+    expect(cache.isDeviceActive('dev-1')).toBe(false);
+    expect(cache.isSessionActive('dev-1', 'huge')).toBe(true);
+
+    const freshDeviceFence = cache.begin();
+    expect(cache.recordDevice('dev-1', freshDeviceFence)).toBe(true);
+    expect(cache.recordDevice('dev-1', freshDeviceFence)).toBe(false);
+
+    const inFlightUncachedOnDev1 = cache.begin();
+    const inFlightOnDev2 = cache.begin();
+    expect(cache.recordSession('dev-2', 'other', inFlightOnDev2)).toBe(true);
+    cache.clearDevice('dev-1');
+    expect(cache.isDeviceActive('dev-1')).toBe(false);
+    expect(cache.isSessionActive('dev-1', 'huge')).toBe(false);
+    expect(cache.recordSession('dev-1', 'uncached', inFlightUncachedOnDev1)).toBe(false);
+    expect(cache.recordDevice('dev-1', inFlightUncachedOnDev1)).toBe(false);
+    expect(cache.isSessionActive('dev-2', 'other')).toBe(true);
+
+    const staleS1 = cache.begin();
+    cache.clearSession('dev-3', 's1');
+    cache.clearSession('dev-3', 's2');
+    cache.clearSession('dev-3', 's3');
+    expect(cache.recordSession('dev-3', 's1', staleS1)).toBe(false);
+    expect(cache.recordSession('dev-3', 's1', cache.begin())).toBe(true);
+
+    clock += 60_000;
+    expect(cache.isSessionActive('dev-3', 's1')).toBe(false);
+    expect(cache.recordSession('dev-3', 's1', cache.begin())).toBe(true);
+
+    let valid = false;
+    expect(cache.recordSession('dev-3', 's4', cache.begin(), { isValid: () => valid })).toBe(false);
+    valid = true;
+    expect(cache.recordSession('dev-3', 's4', cache.begin(), { isValid: () => valid })).toBe(true);
+    valid = false;
+    expect(cache.isSessionActive('dev-3', 's4')).toBe(false);
+  });
+
+  it('suppresses consecutive identical transient failure logs per device until code changes, fence advances, or device recovers', () => {
+    const cache = createHistoryPrefetchNegativeCache({ maxEntries: 2 });
+    const fence = cache.begin();
+    expect(cache.noteTransientFailure('dev-1', 'abort:INVOKE_TIMEOUT', fence)).toBe(true);
+    expect(cache.noteTransientFailure('dev-1', 'abort:INVOKE_TIMEOUT', fence)).toBe(false);
+    expect(cache.noteTransientFailure('dev-1', 'abort:OFFLINE', fence)).toBe(true);
+    expect(cache.noteTransientFailure('dev-1', 'abort:OFFLINE', fence)).toBe(false);
+
+    cache.clearDeviceCapability('dev-1');
+    expect(cache.noteTransientFailure('dev-1', 'abort:OFFLINE', fence)).toBe(false);
+    expect(cache.noteTransientFailure('dev-1', 'abort:OFFLINE', cache.begin())).toBe(true);
+
+    cache.clearDevice('dev-1');
+    expect(cache.noteTransientFailure('dev-1', 'abort:OFFLINE', cache.begin())).toBe(true);
+
+    expect(cache.noteTransientFailure('dev-2', 'abort:INVOKE_TIMEOUT')).toBe(true);
+    expect(cache.noteTransientFailure('dev-3', 'abort:INVOKE_TIMEOUT')).toBe(true);
+    expect(cache.noteTransientFailure('dev-1', 'abort:OFFLINE')).toBe(true);
   });
 });

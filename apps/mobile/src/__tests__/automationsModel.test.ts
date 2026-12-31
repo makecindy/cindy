@@ -130,6 +130,24 @@ describe('automationsModel', () => {
     }
   });
 
+  it.each([90_000, 84_000])(
+    'preserves a sub-minute interval when editing other fields on mobile: %sms',
+    (intervalMs) => {
+      const schedule = makeSchedule({ id: `sub-minute-${intervalMs}`, intervalMs });
+      const initial = createInitialAutomationFormState(schedule);
+      const built = buildValidatedAutomationWriteInput({
+        draft: { ...initial.draft, name: 'Renamed on mobile' },
+        cadence: initial.cadence,
+        cadenceTouched: false,
+        invalidClockMessage: 'Invalid time',
+      });
+      expect(built.ok).toBe(true);
+      if (!built.ok) return;
+      expect(built.payload.name).toBe('Renamed on mobile');
+      expect(built.payload.intervalMs).toBe(intervalMs);
+    },
+  );
+
   it('validates daily/weekdays clock format and builds clean payloads for interval and manual modes', () => {
     const initial = createInitialAutomationFormState(null);
     const badClock = buildValidatedAutomationWriteInput({

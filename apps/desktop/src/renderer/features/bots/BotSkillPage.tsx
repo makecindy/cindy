@@ -4,6 +4,7 @@ import { ChevronRight, PenLine } from 'lucide-react';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { Input, Textarea } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
@@ -124,6 +125,7 @@ function LearnedPage({ bot, slug, editing, onEdit, onDeleted, onChanged, editorD
   const { confirm } = useConfirmDialog();
   const updated = useUpdatedLabel();
   const [detail, setDetail] = useState<BotSkillDetail | null | undefined>(undefined);
+  const [failed, setFailed] = useState(false);
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
   const skills = target.skills;
@@ -131,12 +133,30 @@ function LearnedPage({ bot, slug, editing, onEdit, onDeleted, onChanged, editorD
   useEffect(() => {
     let live = true;
     setDetail(undefined);
+    setFailed(false);
     skills?.read(bot.id, slug)
       .then((value) => { if (live) setDetail(value); })
-      .catch(() => { if (live) setDetail(null); });
+      .catch((error) => {
+        if (!live) return;
+        if (extractIpcError(error)?.code === 'NOT_FOUND') setDetail(null);
+        else setFailed(true);
+      });
     return () => { live = false; };
   }, [skills, bot.id, slug, reload]);
 
+  if (failed) {
+    return (
+      <ErrorNotice
+        role="alert"
+        message={t('bots.capabilities.learned.loadFailed')}
+        actions={(
+          <Button variant="secondary" size="sm" onClick={() => setReload((value) => value + 1)}>
+            {t('bots.retry')}
+          </Button>
+        )}
+      />
+    );
+  }
   if (detail === undefined) {
     return <div className="flex justify-center py-10"><Spinner size={16} /></div>;
   }

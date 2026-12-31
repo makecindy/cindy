@@ -2,16 +2,13 @@ import { useLayoutEffect, type RefObject } from 'react';
 
 import { acquireAppInteractionLock } from '@/lib/appInteractionLock';
 
-export function useExclusiveLayer(
-  rootRef: RefObject<HTMLElement | null>,
-  focusTargetRef?: RefObject<HTMLElement | null>,
-): void {
+export function useExclusiveLayer(rootRef: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return undefined;
     const releaseLock = acquireAppInteractionLock();
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const focusInside = () => (focusTargetRef?.current ?? root).focus();
+    const focusInside = () => root.focus();
     focusInside();
 
     const inerted = new Set<HTMLElement>();
@@ -42,5 +39,5 @@ export function useExclusiveLayer(
       releaseLock();
       opener?.focus();
     };
-  }, [rootRef, focusTargetRef]);
+  }, [rootRef]);
 }

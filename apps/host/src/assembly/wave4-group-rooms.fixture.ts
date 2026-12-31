@@ -51,6 +51,7 @@ export interface RoomFixtureOptions {
   family?: 'wave4-group-rooms' | 'wave4-cloud-windows';
   mode?: RoomMode;
   includeProposedPlan?: boolean;
+  topicRename?: boolean;
   allowExecutorWarn?: boolean;
   extraEndpoints?: Record<string, string>;
   deviceLink?: Parameters<typeof batchThreeSources>[1]['deviceLink'];
@@ -170,7 +171,8 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   const actors = [person, ...bots];
   const members = actors.map(actor => ({ ...actor, ownerActorId: self, state: 'joined', guestAccess: 'none',
     accessRevision: 1, role: actor === person ? 'owner' : 'member' }));
-  const room = { id: groupId, kind: 'group', name: 'Group', state: 'joined', revision: 1, archived: false };
+  const room = { id: groupId, kind: 'group', name: 'Group', state: 'joined', revision: 1, archived: false,
+    ...(options.topicRename !== undefined ? { chat_mode: 'topic' } : {}) };
   const topicRoot = { id: rootId, conversationId: groupId, authorId: self, author: person, origin: 'user',
     threadRootId: null as string | null, seq: '1', revision: 1, createdAt: new Date().toISOString(),
     content: [{ type: 'text', text: 'Topic' }] };
@@ -200,7 +202,9 @@ export async function createRoomFixture(context: TestContext, announce: Announce
       throw new ServerApiError('RATE_LIMITED', 429, 'deferred', hooks.retryAt);
     if (route === '/me') return { actor: person, deviceId: 'device', capabilities: { companionHome: true,
       workAvailabilityVersion: 1, workNotificationsVersion: 1, independentReplies: 1, groupDiscussionParity: 1,
-      groupThreadIndex: 1, messageReaders: 1, groupSlowmode: 1 } };
+      groupThreadIndex: 1, messageReaders: 1, groupSlowmode: 1,
+      ...(options.topicRename !== undefined ? { groupTopicMode: 1 } : {}),
+      ...(options.topicRename ? { groupTopicRename: 1 } : {}) } };
     if (route === '/actors') return actors;
     if (route === '/executions/availability') return { items: [] };
     if (route === '/invite-links/preview') return { groupId, name: 'Group', inviterName: 'Ann',

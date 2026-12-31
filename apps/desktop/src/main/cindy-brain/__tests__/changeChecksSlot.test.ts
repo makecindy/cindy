@@ -200,4 +200,56 @@ describe('content-free change checks', () => {
     ).toEqual({ ok: false, errorCode: 'INVALID_REQUEST' });
     expect(f.sent).toHaveLength(0);
   });
+
+  it('ends a pending history probe when the slot disposes', async () => {
+    const history = Promise.withResolvers<boolean>();
+    const f = fixture(() => history.promise);
+    const probe = f.slot.request('caller', {
+      action: 'probe',
+      checks: [{ ...f.check, providerId: '@cindy/local-history', source: 'cindy' }],
+    });
+    f.slot.dispose();
+    expect(await probe).toMatchObject({ ok: true, results: [{ state: 'unknown' }] });
+    history.resolve(false);
+  });
+
+  it('ends pending history and existing-tool probes when their plugin is cancelled', async () => {
+    const history = Promise.withResolvers<boolean>();
+    const f = fixture(() => history.promise);
+    const historyProbe = f.slot.request('caller', {
+      action: 'probe',
+      checks: [{ ...f.check, providerId: '@cindy/local-history', source: 'cindy' }],
+    });
+    f.slot.cancelFor('@cindy/local-history');
+    expect(await historyProbe).toMatchObject({ ok: true, results: [{ state: 'unknown' }] });
+    history.resolve(false);
+
+    const source = {
+      enabled: true,
+      namespace: null,
+      approval: { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' },
+      manifest: {
+        id: 'google-gmail',
+        name: 'Gmail',
+        tools: [{ name: 'gmail_accounts' }, { name: 'gmail_run' }],
+      },
+    } as InstalledGhost;
+    f.ghosts.push(source);
+    const release = Promise.withResolvers<unknown>();
+    const slot = new GhostChangeChecksSlot({
+      owner: () => 'owner-a',
+      list: () => f.ghosts,
+      wake: async () => {},
+      send: () => false,
+      readTool: () => release.promise,
+    });
+    const legacyProbe = slot.request('caller', {
+      action: 'probe',
+      checks: [{ ...f.check, providerId: 'google-gmail' }],
+    });
+    slot.cancelFor('google-gmail');
+    expect(await legacyProbe).toMatchObject({ ok: true, results: [{ state: 'unknown' }] });
+    release.resolve({ ok: false });
+    slot.dispose();
+  });
 });

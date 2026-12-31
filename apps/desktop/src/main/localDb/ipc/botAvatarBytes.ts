@@ -3,7 +3,7 @@ import { BOT_AVATAR_MAX_BYTES } from '../../../shared/botAvatarValue.js';
 import { sniffMediaMime } from '../../cindy-media/sniffMediaMime.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 
-const BOT_AVATAR_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const BOT_AVATAR_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 export function validateBotAvatarBuffer(buffer: Buffer): string {
   if (buffer.byteLength === 0 || buffer.byteLength > BOT_AVATAR_MAX_BYTES) {
@@ -11,7 +11,7 @@ export function validateBotAvatarBuffer(buffer: Buffer): string {
   }
   const mimeType = sniffMediaMime(buffer);
   if (!mimeType || !BOT_AVATAR_MIME_TYPES.has(mimeType)) {
-    throwIpcError('INVALID_PARAMS', '头像只支持 PNG、JPEG 或 WebP 图片');
+    throwIpcError('INVALID_PARAMS', '头像只支持 PNG、JPEG、WebP 或 GIF 图片');
   }
   return mimeType;
 }
@@ -25,7 +25,7 @@ export function decodeBotAvatarImage(value: unknown): { buffer: Buffer; mimeType
     value.length % 4 !== 0 ||
     !isStrictBase64Chars(value)
   ) {
-    throwIpcError('INVALID_PARAMS', '头像图片格式无效，请重新选择 PNG、JPEG 或 WebP 图片');
+    throwIpcError('INVALID_PARAMS', '头像图片格式无效，请重新选择 PNG、JPEG、WebP 或 GIF 图片');
   }
   const buffer = Buffer.from(value, 'base64');
   return { buffer, mimeType: validateBotAvatarBuffer(buffer) };

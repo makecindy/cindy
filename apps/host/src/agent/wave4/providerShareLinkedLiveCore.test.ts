@@ -13,29 +13,40 @@ const link = (overrides: Partial<JoinedLink> = {}): JoinedLink => ({ shareId: 's
   ...overrides });
 const hostPeer = providerShareHostPeer('share-1', 'host-1');
 
-function fixture(options: { failClient?: boolean; afterOpen?: () => void } = {}) {
+function fixture(options: {
+  failClient?: boolean;
+  afterOpen?: () => void;
+  openSocketImpl?: (api: unknown, assertCurrent: () => void, onRelayClosed?: (code: number, serverReason?: string, localReason?: string, grant?: { id: string; expiresAt: number }) => void) => Promise<unknown>;
+  replaceClientImpl?: (socket: { closeListeners: Array<() => void>; replaced: unknown[]; targets: Set<string>; closed: number }, api: unknown) => Promise<void>;
+} = {}) {
   const state = { owner: true, joined: [link()] as JoinedLink[], noted: new Set<string>(), now: 1_000_000, bindingOn: true, nodeOn: true };
   const timers: Array<{ run: () => void; at: number; handle: number; live: boolean }> = [];
   let nextHandle = 0;
   const clients: Array<{ options: DeviceLinkClientOptions; started: number; stopped: number; calls: string[]; issue: { kind: string } | null;
     issueListeners: Set<(issue: { kind: string } | null) => void> }> = [];
-  const leases: Array<{ acquires: Array<{ resolve(d: Delegation): void; reject(e: unknown): void }>; closed: boolean }> = [];
-  const sockets: Array<{ closeListeners: Array<() => void>; replaced: unknown[]; targets: Set<string>; closed: number }> = [];
+  const leases: Array<{ acquires: Array<{ resolve(d: Delegation): void; reject(e: unknown): void }>; invalidated: Array<unknown>; closed: boolean }> = [];
+  const sockets: Array<{ closeListeners: Array<() => void>; replaced: unknown[]; targets: Set<string>; closed: number;
+    onRelayClosed?: (code: number, serverReason?: string, localReason?: string, grant?: { id: string; expiresAt: number }) => void }> = [];
   const events: string[] = [];
   const businesses: Array<{ closed: boolean }> = [];
   const left: string[] = [];
   const unavailable: string[] = [];
   const binding = { scopedOptions: () => ({ timing: { pingIntervalMs: 15_000 } }) as Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> };
   const node = {
-    async openScopedSocket(_api: unknown, assertCurrent: () => void) {
+    async openScopedSocket(api: unknown, assertCurrent: () => void, socketOptions?: { onRelayClosed?: (code: number, serverReason?: string, localReason?: string, grant?: { id: string; expiresAt: number }) => void }) {
+      const onRelayClosed = socketOptions?.onRelayClosed;
+      if (options.openSocketImpl) return options.openSocketImpl(api, assertCurrent, onRelayClosed) as never;
       assertCurrent();
-      const socket = { closeListeners: [] as Array<() => void>, replaced: [] as unknown[], targets: new Set<string>(), closed: 0 };
+      const socket = { closeListeners: [] as Array<() => void>, replaced: [] as unknown[], targets: new Set<string>(), closed: 0, onRelayClosed };
       sockets.push(socket);
       options.afterOpen?.();
       return {
         close: () => { socket.closed++; },
         once: (event: string, listener: () => void) => { if (event === 'close') socket.closeListeners.push(listener); },
-        replaceClient: async (api: unknown) => { socket.replaced.push(api); },
+        replaceClient: async (nextApi: unknown) => {
+          if (options.replaceClientImpl) return options.replaceClientImpl(socket, nextApi);
+          socket.replaced.push(nextApi);
+        },
         scopedPeerTarget: (peer: string) => socket.targets.has(peer) ? {} : null,
       } as never;
     },
@@ -76,10 +87,17 @@ function fixture(options: { failClient?: boolean; afterOpen?: () => void } = {})
       } as never;
     },
     createLease: () => {
-      const l = { acquires: [] as Array<{ resolve(d: Delegation): void; reject(e: unknown): void }>, closed: false };
+      const l = { acquires: [] as Array<{ resolve(d: Delegation): void; reject(e: unknown): void }>, invalidated: [] as Array<unknown>, closed: false, cached: null as Delegation | null };
       leases.push(l);
       return {
-        acquire: () => new Promise<Delegation>((resolve, reject) => { l.acquires.push({ resolve, reject }); }),
+        acquire: () => new Promise<Delegation>((resolve, reject) => { l.acquires.push({ resolve: (d: Delegation) => { l.cached = d; resolve(d); }, reject }); }),
+        invalidate: (grant?: { id?: string }) => {
+          l.invalidated.push(grant ?? 'all');
+          if (!l.cached) return false;
+          if (grant?.id !== undefined && l.cached.id !== grant.id) return false;
+          l.cached = null;
+          return true;
+        },
         close: () => { l.closed = true; },
       } as never;
     },
@@ -88,7 +106,7 @@ function fixture(options: { failClient?: boolean; afterOpen?: () => void } = {})
   const live = createLinkedLive(sources);
   live.onSocketState(event => { events.push(`${event.kind}:${event.shareId}`); });
   const tick = () => new Promise(resolve => setImmediate(resolve));
-  const delegation = (expiresAt: number) => ({ expiresAt, issuerCertificate: {} }) as unknown as Delegation;
+  const delegation = (expiresAt: number, id = 'grant-1') => ({ id, expiresAt, issuerCertificate: {} }) as unknown as Delegation;
   async function connect(c = clients[clients.length - 1]!, l = leases[leases.length - 1]!, expiresAt = state.now + 10 * 60_000) {
     const opening = (c.options.createWebSocket as () => Promise<unknown>)();
     await tick();
@@ -479,4 +497,108 @@ test('a cooldown longer than the delegation closes the socket when the delegatio
   assert.equal(f.leases[0]!.acquires.length, 1);
   f.leases[0]!.acquires.shift()!.reject(new AgentNetSharingError(500, 'X'));
   await assert.rejects(reopening);
+});
+
+test('deduplicates handshake auth-rejection counting, preserves failure streak across rapid device-removed reinstalls, and resets after 60s stability', async () => {
+  let openMode: 'fail-4401' | 'open' = 'fail-4401';
+  const f = fixture({
+    openSocketImpl: async (api, assertCurrent, onRelayClosed) => {
+      assertCurrent();
+      const del = (api as { delegation: { id: string; expiresAt: number } }).delegation;
+      if (openMode === 'fail-4401') {
+        onRelayClosed?.(4401, 'access revoked', undefined, { id: del.id, expiresAt: del.expiresAt });
+        throw new Error('AGENT_NET_CLOSED_4401');
+      }
+      const socket = { closeListeners: [] as Array<() => void>, replaced: [] as unknown[], targets: new Set<string>(), closed: 0, onRelayClosed };
+      f.sockets.push(socket);
+      return {
+        close: () => { socket.closed++; },
+        once: (event: string, listener: () => void) => { if (event === 'close') socket.closeListeners.push(listener); },
+        replaceClient: async (nextApi: unknown) => { socket.replaced.push(nextApi); },
+        scopedPeerTarget: (peer: string) => socket.targets.has(peer) ? {} : null,
+      };
+    },
+  });
+  f.live.port.install(link());
+  const firstAttempt = (f.clients[0]!.options.createWebSocket as () => Promise<unknown>)();
+  await f.tick();
+  f.leases[0]!.acquires.shift()!.resolve(f.delegation(f.state.now + 600_000, 'g-handshake'));
+  await assert.rejects(firstAttempt, /AGENT_NET_CLOSED_4401/);
+  assert.equal(f.leases[0]!.invalidated.length >= 1, true);
+  assert.deepEqual(f.left, []);
+
+  openMode = 'open';
+  const opened = (f.clients[0]!.options.createWebSocket as () => Promise<unknown>)();
+  await f.tick();
+  f.leases[0]!.acquires.shift()!.resolve(f.delegation(f.state.now + 600_000, 'g-live-1'));
+  await opened;
+  f.state.now += 61_000;
+  f.sockets[0]!.onRelayClosed?.(4410, 'access unavailable', undefined, { id: 'g-live-1', expiresAt: f.state.now + 500_000 });
+  await f.tick();
+  assert.deepEqual(f.left, []);
+
+  f.live.port.stop('share-1');
+  f.live.port.install(link());
+  assert.equal(f.clients.length, 2);
+  assert.equal(f.leases.length, 2);
+  const secondOpened = (f.clients[1]!.options.createWebSocket as () => Promise<unknown>)();
+  await f.tick();
+  f.leases[1]!.acquires.shift()!.resolve(f.delegation(f.state.now + 600_000, 'g-live-2'));
+  await secondOpened;
+  f.state.now += 5_000;
+  f.sockets[1]!.onRelayClosed?.(4410, 'access unavailable', undefined, { id: 'g-live-2', expiresAt: f.state.now + 500_000 });
+  await f.tick();
+  assert.deepEqual(f.left, ['share-1']);
+});
+
+test('ignores delayed relay auth closes carrying a grant that is no longer the cached one so they never count against a valid grant', async () => {
+  const f = fixture();
+  f.live.port.install(link());
+  const first = (f.clients[0]!.options.createWebSocket as () => Promise<unknown>)();
+  await f.tick();
+  f.leases[0]!.acquires.shift()!.resolve(f.delegation(f.state.now + 600_000, 'g-live-1'));
+  await first;
+  f.state.now += 61_000;
+  f.sockets[0]!.onRelayClosed?.(4410, 'access unavailable', undefined, { id: 'g-stale', expiresAt: f.state.now + 500_000 });
+  await f.tick();
+  assert.deepEqual(f.left, []);
+
+  f.live.port.stop('share-1');
+  f.live.port.install(link());
+  const second = (f.clients[1]!.options.createWebSocket as () => Promise<unknown>)();
+  await f.tick();
+  f.leases[1]!.acquires.shift()!.resolve(f.delegation(f.state.now + 600_000, 'g-live-2'));
+  await second;
+  f.state.now += 5_000;
+  f.sockets[1]!.onRelayClosed?.(4410, 'access unavailable', undefined, { id: 'g-live-2', expiresAt: f.state.now + 500_000 });
+  await f.tick();
+  assert.deepEqual(f.left, []);
+});
+
+test('invalidates lease and counts auth rejection when renewal fails with 401 after socket already closed', async () => {
+  let rejectReplace!: (err: Error) => void;
+  const f = fixture({
+    replaceClientImpl: () => new Promise<void>((_resolve, reject) => { rejectReplace = reject; }),
+  });
+  f.live.port.install(link());
+  const expiresAt = f.state.now + 10 * 60_000;
+  await f.connect(undefined, undefined, expiresAt);
+  f.fire();
+  await f.tick();
+  f.leases[0]!.acquires.shift()!.resolve(f.delegation(f.state.now + 600_000, 'g-renew-1'));
+  await f.tick();
+  for (const listener of f.sockets[0]!.closeListeners) listener();
+  rejectReplace(new Error('AGENT_NET_UPGRADE_401'));
+  await f.tick();
+  await f.tick();
+  assert.equal(f.leases[0]!.invalidated.length, 1);
+  assert.deepEqual(f.left, []);
+
+  const second = (f.clients[0]!.options.createWebSocket as () => Promise<unknown>)();
+  await f.tick();
+  f.leases[0]!.acquires.shift()!.resolve(f.delegation(f.state.now + 600_000, 'g-after-renew'));
+  await second;
+  f.sockets[1]!.onRelayClosed?.(4401, 'access revoked', undefined, { id: 'g-after-renew', expiresAt: f.state.now + 600_000 });
+  await f.tick();
+  assert.deepEqual(f.left, ['share-1']);
 });

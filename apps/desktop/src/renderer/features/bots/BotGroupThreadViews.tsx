@@ -18,6 +18,7 @@ import {
 } from '../../../shared/botGroupChat';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupSelectionQuoteBlock } from './BotGroupQuote';
+import { GroupPluginCard, useGroupPluginPreview, useGroupPluginSummary } from './GroupPluginShare';
 
 const key = (name: string) => `bots.groupChat.server.thread.${name}`;
 const FOCUS = 'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
@@ -37,7 +38,8 @@ function memberFor(members: readonly BotGroupMemberView[], botId: string | null)
 
 function ReplySummary({ reply }: { reply: BotGroupThreadPreviewReply }) {
   const { t } = useTranslation();
-  if (reply.text) return <>{reply.text}</>;
+  const summary = useGroupPluginSummary(reply.text);
+  if (summary) return <>{summary}</>;
   const first = reply.attachments[0];
   if (!first) return <span className="italic">{t(key('emptyReply'))}</span>;
   const label = t(key(first.category === 'image' ? 'image' : 'file'));
@@ -273,8 +275,10 @@ export function botGroupThreadShareLabel(share: BotGroupThreadShareView, t: (key
   return share.sharedByAuthor ? t(key('alsoSent')) : t(key('sharedReplyFrom'), { name: share.authorName });
 }
 
-export function BotGroupThreadShareQuote({ share, members, attachments, onOpenThread, inset = false, richScope, corner, resolveInlineAttachment, onOpenInlineAttachment }: {
+export function BotGroupThreadShareQuote({ share, members, attachments, onOpenThread, inset = false, richScope, sidebarSessionId, corner, resolveInlineAttachment, onOpenInlineAttachment, pluginShares }: {
+  pluginShares?: boolean;
   richScope?: string;
+  sidebarSessionId?: string;
   corner?: ReactNode;
   share: BotGroupThreadShareView; members: readonly BotGroupMemberView[]; attachments: ReactNode;
   onOpenThread?: () => void;
@@ -286,7 +290,9 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
   const createdAt = share.createdAt ? new Date(share.createdAt).toISOString() : undefined;
   const member = memberFor(members, share.authorBotId);
   const available = share.status === 'available';
-  const { quotes, body } = share.authorKind === 'user' ? parseBotGroupSelectionQuotes(share.content) : { quotes: [], body: share.content };
+  const { quotes, body: source } = share.authorKind === 'user' ? parseBotGroupSelectionQuotes(share.content) : { quotes: [], body: share.content };
+  const preview = useGroupPluginPreview(source, !!pluginShares && available && (share.authorKind === 'user' || share.authorKind === 'bot'), share.pluginCard);
+  const body = preview?.caption ?? source;
   return (
     <figure className={cn('relative flex w-full min-w-0 flex-col gap-1.5 px-3 py-2.5',
       inset ? 'rounded-lg bg-[var(--surface)]' : 'max-w-[560px] rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]')}>
@@ -307,12 +313,14 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
               {body ? <SessionQuickSendProvider value={null}>
                 <div data-selection-quote-body="" data-selection-quote-author={share.authorName || undefined}>
                 <MarkdownRenderer workingDir="" content={body} allowPrivilegedLinks={false}
+                  currentSessionId={sidebarSessionId}
                   resolveInlineAttachment={resolveInlineAttachment}
                   onOpenInlineAttachment={onOpenInlineAttachment}
                   preserveGroupMessageLines={share.authorKind === 'user'}
                   renderRichAnswers={share.authorKind === 'bot'} streamFadeKey={`group:${richScope}:${share.messageId}`} />
                 </div>
               </SessionQuickSendProvider> : null}
+              {preview && <GroupPluginCard {...preview} />}
             </blockquote>
           ) : null}
           {attachments}

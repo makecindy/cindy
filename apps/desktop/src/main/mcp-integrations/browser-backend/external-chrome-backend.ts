@@ -148,7 +148,10 @@ export class ExternalChromeBackend implements BrowserBackend {
       this.trackTabOpen(request, async () => {
         options?.assertBeforeStart?.();
         const res = await this.handleCall(request, options);
-        if (request.action === 'status' && !isRunning(res)) {
+        if (
+          (request.action === 'status' && !isRunning(res))
+          || (request.action === 'start' && !res.ok)
+        ) {
           shouldEnsureHandoff = false;
         }
         return res;
@@ -409,12 +412,14 @@ export class ExternalChromeBackend implements BrowserBackend {
           };
         }
       }
+      this.linkHandoff?.dispose();
       await this.disposeAuth();
       this.route = undefined;
     } else if (processMayExist || this.route) {
       assertBeforeStart?.();
       const stopped = await this.stopCurrentRuntime();
       if (!stopped.ok) return { ...stopped, action: 'start' };
+      this.linkHandoff?.dispose();
     }
 
     assertBeforeStart?.();

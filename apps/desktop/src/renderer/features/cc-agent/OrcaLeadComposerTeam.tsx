@@ -23,17 +23,18 @@ type LeadTeamPopoverConfig = Pick<CreateWorkerPopoverProps,
   'leadAgentDeviceId' | 'actualLeadAgentDeviceId' | 'remoteAgentDevices' | 'catalogHostDeviceId'
   | 'leadPermissionMode' | 'leadModel' | 'excludeBotId'>;
 
-export function OrcaLeadComposerTeam({ leadSessionId, leadTitle, deviceId, roster, ...config }: LeadTeamPopoverConfig & {
+export function OrcaLeadComposerTeam({ leadSessionId, leadTitle, deviceId, roster, sshRemote = false, ...config }: LeadTeamPopoverConfig & {
   leadSessionId: string;
   leadTitle: string;
   deviceId: string | null;
   roster: WorkersSnapshot;
+  sshRemote?: boolean;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const refresh = useCallback(() => refreshWorkerCreationState(leadSessionId), [leadSessionId]);
   const { openCreate, dialog } = useOrcaWorkerCreationDialog({
-    leadSessionId, leadTitle, deviceId, viewVisible: true, open, setOpen, refreshCreationState: refresh,
+    leadSessionId, leadTitle, deviceId, sshRemote, viewVisible: true, open, setOpen, refreshCreationState: refresh,
   });
   useLayoutEffect(() => registerLeadWorkerCreationDialog(leadSessionId, deviceId, openCreate), [leadSessionId, deviceId, openCreate]);
   const currentDialog = useRef(dialog);
@@ -63,9 +64,10 @@ export function OrcaLeadComposerTeam({ leadSessionId, leadTitle, deviceId, roste
         {...dialog}
         onCreate={onCreate}
         deviceId={deviceId ?? undefined}
-        executionDevicesEnabled
-        projectSelectionEnabled
-        pluginEnginesEnabled
+        sshRemote={sshRemote}
+        executionDevicesEnabled={!sshRemote}
+        projectSelectionEnabled={!sshRemote}
+        pluginEnginesEnabled={!sshRemote}
         excludeBotIds={activeBotIds}
       />}
     </>

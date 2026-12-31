@@ -9,7 +9,10 @@ const h = vi.hoisted(() => ({
   cloud: { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] } as CompanionCloudSnapshot,
   cloudListeners: new Set<() => void>(),
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', async importOriginal => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 vi.mock('../companionCloudStore', async () => {
   const { useSyncExternalStore } = await import('react');
   return {

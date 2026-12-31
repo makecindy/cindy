@@ -17,6 +17,7 @@ import {
   ANNOTATED_IMAGE_REGIONS_PREFIX,
   buildMakerUserMessage,
   canEditQueuedMessage,
+  extractSessionRefDevices,
   getAgentFacingText,
   MAX_SESSION_REFERENCES,
   reconcileSessionRefsForText,
@@ -707,6 +708,57 @@ describe('agentInputQueue', () => {
     ]);
   });
 
+  describe('plain session link origins through queue and projection', () => {
+    const bare = 'cindy://session/A';
+    const remote = bare + '?device=other';
+    const sessionRead = {
+      agentKind: 'pi' as const, supportsRemote: false, supportsTaskDigest: false, selfDeviceId: 'here',
+    };
+
+    function project(text: string, previous?: { sessionId: string; deviceId: string }[]) {
+      const refs = reconcileSessionRefsForText(text, previous);
+      const entry = { ...queuedMessage([]), text, sessionRefDevices: extractSessionRefDevices(refs) };
+      return { devices: entry.sessionRefDevices, projected: getAgentFacingText(entry, { sessionRead }) };
+    }
+
+    it.each([true, false])('keeps same-ID targets distinct (remote first: %s)', (remoteFirst) => {
+      const text = (remoteFirst ? [remote, bare] : [bare, remote]).join('\n');
+      const { projected, devices } = project(text);
+      expect(projected.startsWith(text + '\n\n')).toBe(true);
+      expect(projected).toContain('"' + bare + '" -> local task (use session_id "A")');
+      expect(projected).toContain('"' + remote + '" -> another computer (device "other", unavailable to read in this task)');
+      expect(devices).toBeUndefined();
+    });
+
+    it('keeps single origins', () => {
+      expect(project(bare).devices).toBeUndefined();
+      expect(project(bare).projected.startsWith(bare + '\n')).toBe(true);
+      expect(project(remote).devices).toEqual({ A: 'other' });
+      expect(project(remote).projected).toContain('unavailable');
+    });
+
+    it('keeps the existing remote origin of a bare link', () => {
+      const previous = [{ sessionId: 'A', deviceId: 'known' }];
+      expect(project(bare, previous).projected).toContain(bare + '?device=known');
+      const mixed = project(remote + '\n' + bare, previous);
+      expect(mixed.devices).toEqual({ A: 'known' });
+      expect(mixed.projected).toContain(remote + '\n' + bare + '?device=known');
+    });
+
+    it('looks up the bare origin once and preserves the saved origin on queue edits', () => {
+      const text = [remote, bare, bare, remote].join('\n');
+      let lookups = 0;
+      const refs = reconcileSessionRefsForText(text, undefined, () => {
+        lookups += 1;
+        return 'known';
+      });
+      expect(lookups).toBe(1);
+      expect(refs).toEqual([{ sessionId: 'A', deviceId: 'known' }]);
+      const entry = updateQueuedMessageText({ ...queuedMessage([]), sessionRefDevices: { A: 'known' } }, text);
+      expect(getAgentFacingText(entry, { sessionRead })).toContain(remote + '\n' + bare + '?device=known');
+    });
+  });
+
   it('binds the device frozen into the link even when the live lookup misses', () => {
     expect(
       reconcileSessionRefsForText(
@@ -905,6 +957,49 @@ describe('agentInputQueue', () => {
     const updated = updateQueuedMessageContent(dictated, edited);
     expect(updated.voiceDictation).toBe(true);
   });
+
+  it('retains the original queued plan mode on chatMessage.retryPlanMode across edits', () => {
+    const normalQueued = queuedMessage(undefined);
+    normalQueued.createOpts.planMode = false;
+    normalQueued.chatMessage.retryPlanMode = false;
+    const normalEdit = queuedMessage(undefined);
+    normalEdit.text = 'edited normal';
+    normalEdit.persistedContent = normalEdit.text;
+    normalEdit.chatMessage.content = normalEdit.text;
+    normalEdit.createOpts.planMode = true;
+    normalEdit.chatMessage.retryPlanMode = true;
+
+    const updatedNormal = updateQueuedMessageContent(normalQueued, normalEdit);
+    expect(updatedNormal.createOpts.planMode).toBe(false);
+    expect(updatedNormal.chatMessage.retryPlanMode).toBe(false);
+
+    const planQueued = queuedMessage(undefined);
+    planQueued.createOpts.planMode = true;
+    planQueued.chatMessage.retryPlanMode = true;
+    const planEdit = queuedMessage(undefined);
+    planEdit.text = 'edited plan';
+    planEdit.persistedContent = planEdit.text;
+    planEdit.chatMessage.content = planEdit.text;
+    planEdit.createOpts.planMode = false;
+    planEdit.chatMessage.retryPlanMode = false;
+
+    const updatedPlan = updateQueuedMessageContent(planQueued, planEdit);
+    expect(updatedPlan.createOpts.planMode).toBe(true);
+    expect(updatedPlan.chatMessage.retryPlanMode).toBe(true);
+
+    const legacyQueued = queuedMessage(undefined);
+    delete legacyQueued.createOpts.planMode;
+    delete legacyQueued.chatMessage.retryPlanMode;
+    const legacyEdit = queuedMessage(undefined);
+    legacyEdit.text = 'edited legacy';
+    legacyEdit.persistedContent = legacyEdit.text;
+    legacyEdit.chatMessage.content = legacyEdit.text;
+    legacyEdit.chatMessage.retryPlanMode = true;
+
+    const updatedLegacy = updateQueuedMessageContent(legacyQueued, legacyEdit);
+    expect(updatedLegacy.chatMessage.retryPlanMode).toBeUndefined();
+    expect('retryPlanMode' in updatedLegacy.chatMessage).toBe(false);
+  });
 });
 
 describe('properties from fix history', () => {
@@ -944,7 +1039,7 @@ describe('properties from fix history', () => {
           const text = segments.map(([prose, link]) => `${prose}${renderLink(link)}`).join('') + ' ';
           const previous = Object.entries(hints).map(([sessionId, deviceId]) => ({ sessionId, deviceId }));
           const expected: Array<{ sessionId: string; messageClientId?: string; deviceId?: string }> = [];
-          const seen = new Set<string>();
+          const seen = new Map<string, number>();
           for (const [, link] of segments) {
             const sessionId = safeDecode(link.sessionId);
             if (!sessionId) continue;
@@ -955,15 +1050,16 @@ describe('properties from fix history', () => {
               if (param.key === 'device' && device === undefined) device = safeDecode(param.value);
             }
             const key = `${sessionId}\u0000${message ?? ''}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
+            const index = seen.get(key) ?? expected.length;
+            if (index < expected.length && (message || device)) continue;
+            seen.set(key, index);
             const deviceId = device ?? (Object.hasOwn(live, sessionId) ? live[sessionId] : undefined)
               ?? (Object.hasOwn(hints, sessionId) ? hints[sessionId] : undefined);
-            expected.push({
+            expected[index] = {
               sessionId,
               ...(message ? { messageClientId: message } : {}),
               ...(deviceId ? { deviceId } : {}),
-            });
+            };
           }
           const actual = reconcileSessionRefsForText(
             text,

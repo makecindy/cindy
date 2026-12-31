@@ -17,10 +17,12 @@ for (const [name, source] of files) {
 }
 const manifest = JSON.parse(execFileSync('unzip', ['-p', hap, 'module.json'], { encoding: 'utf8' }));
 const entry = manifest.module.abilities.find(ability => ability.name === 'EntryAbility');
-const invitation = entry?.skills?.some(skill => skill.actions?.includes('ohos.want.action.viewData') &&
-  skill.entities?.includes('entity.system.browsable') && skill.uris?.some(uri =>
-    uri.scheme === 'cindycn' && uri.host === 'shared-task' && uri.path === 'join'));
-assert.ok(invitation, 'The installed entry ability must accept cindycn://shared-task/join');
+for (const host of ['shared-task', 'relay']) {
+  const invitation = entry?.skills?.some(skill => skill.actions?.includes('ohos.want.action.viewData') &&
+    skill.entities?.includes('entity.system.browsable') && skill.uris?.some(uri =>
+      uri.scheme === 'cindycn' && uri.host === host && uri.path === 'join'));
+  assert.ok(invitation, 'The installed entry ability must accept cindycn://' + host + '/join');
+}
 const fileOpen = entry?.skills?.some(skill => skill.actions?.includes('ohos.want.action.viewData') &&
   skill.uris?.some(uri => uri.scheme === 'file' && uri.linkFeature === 'FileOpen' && uri.utd === 'com.adobe.pdf'));
 assert.ok(fileOpen, 'The installed entry ability must accept file viewData with linkFeature FileOpen');

@@ -3,12 +3,14 @@ import { execFileSync } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { RemoteDaemonBridgeClient, waitForBridgeConnect, type RemoteDaemonBridgeClientOptions } from '../../../../remote-daemon/src/bridgeClient.js';
+import { discoverRemoteDaemon, RemoteDaemonBridgeClient, waitForBridgeConnect, type RemoteDaemonBridgeClientOptions } from '../../../../remote-daemon/src/bridgeClient.js';
 import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../../../remote-daemon/src/protocol.js';
 import {
   assertDaemonRootOutsideAppInstall,
+  contentTaggedVersion,
   isPathInsideDirectory,
   resolveRemoteDaemonRoot,
+  versionDirectoryFor,
 } from '../../../../remote-daemon/src/paths.js';
 import {
   DeviceLinkError,
@@ -31,15 +33,19 @@ import type {
 } from '../../../../remote-daemon/src/protocol.js';
 import {
   compareSemver,
+  computeDirectorySha256,
   VersionedDaemonStore,
 } from '../../../../remote-daemon/src/upgrade/versionedStore.js';
 import { readDaemonRelease, type DaemonRelease } from '../../../../remote-daemon/src/service/release.js';
 import {
+  describeWindowsTaskMigrationFailure,
   type InstallServiceOptions,
   installDaemonSupervisor,
   installPlatformService,
   installSupervisorRuntime,
   migrateWindowsDaemonTask,
+  restartPlatformService,
+  wasWindowsTaskMigrationFailureLogged,
   spawnDetachedCurrentDaemon,
 } from '../../../../remote-daemon/src/service/serviceManager.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
@@ -417,7 +423,10 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
     if (process.platform === 'win32' && options.registerService && bundled && options.authorized) {
       await migrateWindowsDaemonTask({
         daemonRoot: rootDir, brandSlug: options.serviceName, release: bundled, authorized: options.authorized,
-      }).catch(() => log.warn('could not update the Windows remote desktop task action'));
+      }).catch(error => {
+        if (wasWindowsTaskMigrationFailureLogged(error)) return;
+        log.warn('could not update the Windows remote desktop task action', describeWindowsTaskMigrationFailure(error));
+      });
     }
     return true;
   };
@@ -442,6 +451,9 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
         if (await attachExisting()) return true;
 
         if (options.authorized && !options.authorized()) return false;
+        const replacement = await replaceUnverifiableDaemon(store, bundled, options);
+        if (replacement === 'deferred') return false;
+        if (replacement === 'restarted') return attachAfterStart();
         const ready = await bootstrapIndependentRemoteDaemon(store, bundled, nodeExecutable, options);
         if (!ready) return false;
         return attachAfterStart();
@@ -453,6 +465,61 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
     });
     return false;
   }
+}
+
+const DAEMON_REPLACEMENT_RETRY_MS = 2 * 60_000;
+const nextDaemonReplacement = new Map<string, number>();
+
+function isProcessRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+async function replaceUnverifiableDaemon(
+  store: VersionedDaemonStore,
+  bundled: BundledRemoteDaemonRelease,
+  options: { registerService?: boolean; serviceName?: string; authorized?: () => boolean },
+): Promise<'not-needed' | 'restarted' | 'deferred'> {
+  const endpoint = (await discoverRemoteDaemon(store.paths.root))?.endpoint;
+  if (!endpoint || endpoint.mutualAuth === true) return 'not-needed';
+  const now = performance.now();
+  if (now < (nextDaemonReplacement.get(store.paths.root) ?? 0)) return 'deferred';
+  nextDaemonReplacement.set(store.paths.root, now + DAEMON_REPLACEMENT_RETRY_MS);
+
+  const activeVersion = await store.readActiveVersion();
+  const activeSha256 = activeVersion
+    ? await computeDirectorySha256(versionDirectoryFor(store.paths, activeVersion)).catch(() => null)
+    : null;
+  let version = bundled.version;
+  if (activeSha256 === bundled.sha256) {
+    version = activeVersion!;
+  } else {
+    const runningVersion = activeVersion ?? endpoint.daemonVersion;
+    if (version === activeVersion || version === endpoint.daemonVersion) {
+      version = contentTaggedVersion(version, bundled.sha256);
+    }
+    await store.stageVersion({
+      version,
+      sourceDir: bundled.sourceDir,
+      expectedSha256: bundled.sha256,
+      runningVersion,
+      allowSameOrOlder: true,
+    });
+    await store.activateStagedVersion(runningVersion);
+  }
+  if (options.authorized && !options.authorized()) return 'deferred';
+  if (options.registerService) {
+    const restarted = await restartPlatformService({ daemonRoot: store.paths.root, brandSlug: options.serviceName });
+    log.info('replaced a remote daemon that cannot confirm its identity', { version, restarted });
+    return restarted ? 'restarted' : 'not-needed';
+  }
+  if (!isProcessRunning(endpoint.pid)) return 'not-needed';
+  log.warn('remote daemon must be restarted before the desktop can attach', { version });
+  return 'deferred';
 }
 
 async function bootstrapIndependentRemoteDaemon(

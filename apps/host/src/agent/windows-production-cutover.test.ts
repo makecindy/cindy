@@ -10,7 +10,9 @@ import {
   AdmissionError, enterLegacyWriter, isHostProfileAdopted, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE,
 } from '@cindy/maker-core/handover-gate';
 import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import { readManagedReceipt } from '../../../desktop/src/main/profileHandoverLauncher.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
+import { replacementStopPorts } from '../assembly/host-replacement-stop.js';
 import { captureCutoverStartup, startHostProfileCutover } from './production-cutover.js';
 import { verifyWindowsProfileName, type WindowsCutoverPorts } from './windows-production-cutover.js';
 
@@ -204,6 +206,7 @@ test('full reboot admits once, fences downgrades, supports clean restart and rev
     await first.finishCleanShutdown();
   } finally { await first.closeAfterShutdown(first.release); }
   assert.throws(() => enterLegacyWriter(f.profile), { code: 'HOST_PROFILE_ADOPTED' });
+  assert.equal(readManagedReceipt(f.file, true).cleanExit, true);
   const next = await f.launch();
   try {
     next.admission!.assertCurrent();
@@ -212,6 +215,7 @@ test('full reboot admits once, fences downgrades, supports clean restart and rev
     assert.throws(() => next.admission!.assertCurrent(), denied);
   } finally { await next.closeAfterShutdown(next.release); }
   await assert.rejects(f.launch(), reboot);
+  assert.equal(readManagedReceipt(f.file, true).cleanExit, false);
   if (process.env.CINDY_TEST_SLOW_FS === '1') {
     const slow = (globalThis as Record<symbol, { first: number[]; seed: number }>)[Symbol.for('cindy.testSlowFs')];
     assert.ok(slow.first.some(n => n > 0));
@@ -317,3 +321,24 @@ test('changed account contents cannot reuse an older reboot fingerprint', inPlac
   await assert.rejects(f.launch(), reboot);
   f.unchanged();
 });
+
+test('only a finished clean shutdown lets Windows replace the installed files, not a lost or running Host',
+  { skip: process.platform !== 'win32' && 'reads the receipt through Windows physical paths' }, async t => {
+    const f = fixture(t);
+    const recorded = () => replacementStopPorts(f.profile).cleanExitRecorded();
+    await f.prepare();
+    assert.equal(recorded(), false);
+    const first = await f.launch();
+    try {
+      assert.equal(recorded(), false);
+      await first.finishCleanShutdown();
+    } finally { await first.closeAfterShutdown(first.release); }
+    assert.equal(recorded(), true);
+    const lost = await f.launch();
+    try {
+      assert.equal(recorded(), false);
+      f.state.lock.abort(new AdmissionError('HANDOVER_UNVERIFIED'));
+      await lost.finishCleanShutdown();
+    } finally { await lost.closeAfterShutdown(lost.release); }
+    assert.equal(recorded(), false);
+  });

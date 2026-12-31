@@ -2,9 +2,10 @@ import { captureImContext } from '../../../shared/imMessageSource';
 
 import fs from 'node:fs';
 import type { TelegramIM } from '@cindy/im';
-import { decodeTelegramLaneUserId, decodeTelegramMessageId } from '@cindy/im';
+import { decodeTelegramLaneUserId, decodeTelegramMessageId, encodeTelegramLaneUserId } from '@cindy/im';
 
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
+import { companionConnectionRouteKeyPrefix, parseLaneRouteKey } from '../shared/imBotBindingRoute';
 import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import {
   buildTelegramGroupContextPrefix,
@@ -53,6 +54,7 @@ export const TELEGRAM_TOOLS_HINT =
 
 export interface TelegramAdapterOptions {
   supportsChannelTools?: boolean;
+  historyMediaToolsAvailable?: boolean;
   companionBotId?: string | (() => string | null);
   ambientReplyJudge?: AmbientReplyJudge;
   describeSelfForAmbientJudge?: () => Promise<{ name: string; description: string }>;
@@ -72,7 +74,8 @@ export function buildTelegramAdapter(
   const connectedBotContext = (botId: string) => {
     const companion = typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId;
     const status = telegramIm.getStatus?.();
-    return botId && companion === botId && status?.kind === 'connected' ? status.appId : null;
+    return botId && companion === botId && status?.kind === 'connected' && telegramIm.getOwnerUserId()
+      ? status.appId : null;
   };
   return {
     channel: 'telegram',
@@ -108,6 +111,19 @@ export function buildTelegramAdapter(
       const appId = owner ? connectedBotContext(botId) : null;
       return appId && direct?.companionId === botId && direct.botContextId === appId &&
         direct.userId === owner ? direct.userId : undefined;
+    },
+    connectedChatForLane(botId, routeKey) {
+      const appId = connectedBotContext(botId);
+      if (!appId) return undefined;
+      const prefix = companionConnectionRouteKeyPrefix('telegram', appId);
+      const lane = parseLaneRouteKey(prefix, routeKey);
+      if (!lane || lane.kind === 'guest-dm') return undefined;
+      if (!/^-?\d+$/.test(lane.chatId) || (lane.threadId !== null && !/^\d+$/.test(lane.threadId))) return undefined;
+      const canonicalRouteKey = lane.threadId === null
+        ? `${prefix}g:${lane.chatId}`
+        : `${prefix}g:${lane.chatId}:t:${lane.threadId}`;
+      if (routeKey !== canonicalRouteKey) return undefined;
+      return encodeTelegramLaneUserId(lane.chatId, lane.threadId);
     },
     companionLane: (userId) => {
       const lane = decodeTelegramLaneUserId(userId);
@@ -161,8 +177,7 @@ export function buildTelegramAdapter(
       if (event.speaker.isOwner === true) return undefined;
       return createTelegramGuestTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
     },
-    turnPolicyOptionalForMode: (mode) =>
-      mode === 'bypassPermissions' && isCompanion(),
+    isCompanionBot: isCompanion,
     groupHistoryAccessFor: (event): GroupHistoryAccessScope | undefined => {
       const lane = decodeTelegramLaneUserId(event.senderId);
       if (
@@ -269,7 +284,8 @@ export function buildTelegramAdapter(
         replyMessageId: event.replyContext?.messageId,
         reservedChars: replyBlock.length,
         reservedMessages: event.replyContext ? 1 : 0,
-        historyMediaToolsAvailable: options.supportsChannelTools !== false,
+        historyMediaToolsAvailable:
+          options.historyMediaToolsAvailable ?? (options.supportsChannelTools !== false),
       });
       const historyMedia = event.ambient
         ? event.speaker?.id && (assembly.messageIds?.length ?? 0) > 0

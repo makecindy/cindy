@@ -168,7 +168,8 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed', 'bare'] as const)('For
     ghostInstallApprovalToken, obtainGhostInstallConsent, findInstalledGhostForDeliveryTarget,
     forgeOidcInstallConfirmFacts: () => null, confirmForgeOidcInstall, beginGhostMutation: () => () => {},
     withGhostInstallLock: async (_id: string, fn: () => unknown) => fn(), installAndDock: install,
-    updateLocalGhostPackageLocked: update, markGhostRecommendationInstalled() {},
+    updateLocalGhostPackageLocked: update, markGhostRecommendationInstalled() {}, broadcastGhostsChanged() {},
+    isSameGhostMutationOwner: () => true,
     syncForgeDebugIdentityConfirmation: syncConfirmation,
     throwIpcError: (code: string) => { throw new Error(code); }, log: { warn() {} },
   }).installOrUpdateLocalGhostPackageFromForge;
@@ -262,7 +263,7 @@ it.each([
       };
       return installedGhost;
     },
-    markGhostRecommendationInstalled() {}, syncForgeDebugIdentityConfirmation() {},
+    markGhostRecommendationInstalled() {}, broadcastGhostsChanged() {}, isSameGhostMutationOwner: () => true, syncForgeDebugIdentityConfirmation() {},
     hasForgeInstallAutoConsent: store.has,
     grantForgeInstallAutoConsent: store.grant,
     subscribeForgeInstallAutoConsentGrant: subscribe,
@@ -358,6 +359,7 @@ it.each(['new', 'update', 'cancel', 'cancel-update', 'different-bytes', 'owner-c
     }), authorizationOverrides: {} }),
     obtainGhostInstallConsent, withGhostInstallLock: async (_id: string, run: () => unknown) => run(),
     installAndDock: install, updateLocalGhostPackageLocked: update,
+    isSameGhostMutationOwner: () => true, broadcastGhostsChanged() {},
   }).installLocalPluginSharePackage;
   const result = entry('/tmp/shared.cindy', { ghostId: 'helper', version: '1.0.0', sha256: digest, prompt,
     assertCurrent() { if (!current) throw new Error('OWNER_CHANGED'); } });
@@ -405,6 +407,7 @@ it.each([false, true])('commits a shared archive with its exact digest (missing 
       throwInstallError: (value: { reason: string }) => { throw new Error(value.reason); },
       throwIpcError: (code: string) => { throw new Error(code); },
       recordGhostAdded() {}, installedGhostStoragePart, spawnIfResident() {}, bindPluginUsage: async () => {}, log: { warn() {} },
+      isSameGhostMutationOwner: () => true, broadcastGhostsChanged() {},
     }).installLocalPluginSharePackage;
     const installed = await install(file, { ghostId: 'shared-example', version: '1.0.0', sha256, prompt: async () => true, assertCurrent() {} });
     expect(installed.approval.state).toBe('approved');
@@ -512,6 +515,7 @@ it('keeps remote share installation separate from later page capability approval
       rejectReservedGhostId() {}, rejectBrokerWithoutDeclaredRedirectPort() {}, rejectUnauthorizedTokenBroker() {},
       throwInstallError: (value: { reason: string }) => { throw new Error(value.reason); },
       recordGhostAdded() {}, installedGhostStoragePart, spawnIfResident() {}, bindPluginUsage: async () => {}, log: { warn() {} },
+      isSameGhostMutationOwner: () => true,
       findGhostForInstanceId: (id: string) => manager.findInstalledInstance(id), pluginHasToolUi, ghostPermissionItems,
       getDeepLinkMainWindow: () => null, getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'viewer', ownerGeneration: 1 }),
       isGhostBoundaryPending: () => false, taskApprovalGate: new PluginTaskApprovalGate(), broadcastGhostsChanged() {},
@@ -777,7 +781,7 @@ it.each([
     ghostInstallApprovalToken, obtainGhostInstallConsent, findInstalledGhostForDeliveryTarget, forgeOidcInstallConfirmFacts,
     confirmForgeOidcInstall, ensureForgeOidcInstallConfirmBridge: () => ({ request }),
     beginGhostMutation: () => () => {}, withGhostInstallLock: async (_id: string, run: () => unknown) => run(),
-    installAndDock: install, markGhostRecommendationInstalled() {}, syncForgeDebugIdentityConfirmation: syncConfirmation,
+    installAndDock: install, markGhostRecommendationInstalled() {}, broadcastGhostsChanged() {}, isSameGhostMutationOwner: () => true, syncForgeDebugIdentityConfirmation: syncConfirmation,
     throwIpcError: (code: string) => { throw new Error(code); }, log: { info() {}, warn() {} },
   }).installOrUpdateLocalGhostPackageFromForge;
   const pending = entry('/tmp/helper.cindy', { ghostId: 'helper', packageSha256: 'a'.repeat(64), mutationOwner: {},
@@ -812,7 +816,8 @@ it('Forge debug identity confirmation of an updated copy is recorded before the 
     ghostInstallApprovalToken, obtainGhostInstallConsent, findInstalledGhostForDeliveryTarget, forgeOidcInstallConfirmFacts,
     confirmForgeOidcInstall, ensureForgeOidcInstallConfirmBridge: () => ({ request: async () => true }),
     beginGhostMutation: () => () => {}, withGhostInstallLock: async (_id: string, run: () => unknown) => run(),
-    updateLocalGhostPackageLocked: update, markGhostRecommendationInstalled() {}, syncForgeDebugIdentityConfirmation: syncConfirmation,
+    updateLocalGhostPackageLocked: update, markGhostRecommendationInstalled() {}, broadcastGhostsChanged() {},
+    isSameGhostMutationOwner: () => true, syncForgeDebugIdentityConfirmation: syncConfirmation,
     throwIpcError: (code: string) => { throw new Error(code); }, log: { info() {}, warn() {} },
   }).installOrUpdateLocalGhostPackageFromForge;
   await expect(entry('/tmp/helper.cindy', { ghostId: 'helper', packageSha256: 'b'.repeat(64), mutationOwner: {},
@@ -835,7 +840,8 @@ it.each([false, true])('Forge same local instance with another copy: sourceChang
     readLocalGhostUpdateSource: () => ({ sourceChanged, authorizationOverrides: {} }),
     ghostInstallApprovalToken, obtainGhostInstallConsent, forgeOidcInstallConfirmFacts: () => null, confirmForgeOidcInstall,
     beginGhostMutation: () => () => {}, withGhostInstallLock: async (_id: string, run: () => unknown) => run(),
-    updateLocalGhostPackageLocked: update, markGhostRecommendationInstalled() {},
+    updateLocalGhostPackageLocked: update, markGhostRecommendationInstalled() {}, broadcastGhostsChanged() {},
+    isSameGhostMutationOwner: () => true,
     syncForgeDebugIdentityConfirmation() {},
     throwIpcError: (code: string) => { throw new Error(code); }, log: { warn() {} },
   }).installOrUpdateLocalGhostPackageFromForge;

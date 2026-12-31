@@ -19,6 +19,7 @@ import {
   applyModelMetadata,
   pickModelMetadata,
   findBaseModel,
+  catalogModelIdentity,
 } from '@cindy/model-providers';
 
 import { isDeepStrictEqual } from 'node:util';
@@ -1645,6 +1646,7 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
       }),
     ])) };
   });
+  const recognizedFamily = catalogModelIdentity(b).recognizedFamily;
   const OPENAI_DEFAULT_CONTEXT_WINDOW = 272_000;
   const CLAUDE_DEFAULT_CONTEXT_WINDOW = 400_000;
   providers = providers.map(provider => ({
@@ -1663,11 +1665,11 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
         const identity = matched?.entry.modelRef ?? findBaseModel(b.modelRegistry, rootId)?.id;
         const openAiModel = identity !== undefined
           ? identity.startsWith('openai/')
-          : /^(?:(?:openai-codex|codex|openai|chatgpt)\/)?(?:gpt-|codex-|o\d+(?:[.-]|$))/.test(model.id);
+          : recognizedFamily(model.id) === 'openai';
         const claudeModel = !openAiModel && (
           identity !== undefined
             ? identity.startsWith('anthropic/')
-            : /^(?:anthropic\/)?claude-/.test(model.id)
+            : recognizedFamily(model.id) === 'anthropic'
         );
         const defaultLimit = openAiModel
           ? OPENAI_DEFAULT_CONTEXT_WINDOW

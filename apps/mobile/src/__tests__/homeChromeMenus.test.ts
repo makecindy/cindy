@@ -124,6 +124,7 @@ describe("home chrome menus", () => {
       ["hide.im", "off", true],
       ["hide.taskCreated", "off", true],
       ["hide.teammates", "off", true],
+      ["hide.groupChat", "off", true],
     ]);
 
     const hiddenAll: HomeDisplayMenuState = {
@@ -132,6 +133,7 @@ describe("home chrome menus", () => {
       ...homeDisplayActionPatch("hide.im", inboxState),
       ...homeDisplayActionPatch("hide.taskCreated", inboxState),
       ...homeDisplayActionPatch("hide.teammates", inboxState),
+      ...homeDisplayActionPatch("hide.groupChat", inboxState),
     };
     const hiddenActions = build(hiddenAll);
     expect(find(hiddenActions, "hide")?.subtitle).toBe(
@@ -140,11 +142,13 @@ describe("home chrome menus", () => {
         "devices.list.menu.hideOptions.im",
         "devices.list.menu.hideOptions.taskCreated",
         "devices.list.menu.hideOptions.teammates",
+        "devices.list.menu.hideOptions.groupChat",
       ].join("devices.list.menu.summarySeparator"),
     );
     expect(find(hiddenActions, "filter")?.subtitle).toBe("devices.list.menu.summaryNone");
     expect(find(hiddenActions, "filter.reset")?.disabled).toBe(true);
     expect(find(hiddenActions, "hide.teammates")?.state).toBe("on");
+    expect(find(hiddenActions, "hide.groupChat")?.state).toBe("on");
     expect(find(hiddenActions, "filter.teammates")).toBeDefined();
     expect(homeDisplayActionPatch("filter.reset", {
       ...hiddenAll,

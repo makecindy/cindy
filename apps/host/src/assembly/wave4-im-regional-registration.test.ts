@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -50,6 +50,7 @@ import { deactivateImAccountBoundary } from '../../../desktop/src/main/im/accoun
 import { bindImRuntimePorts, type ImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimePorts.js';
 import { listBotImConnections } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
 import { readPersonalChannelChoice, writePersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
+import { writeImChatSettings } from '../../../desktop/src/main/im/shared/chatSettingsStore.js';
 import type { ImOrchestrator } from '../../../desktop/src/main/im/shared/orchestrator.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { createEventHub } from '../events.mjs';
@@ -1051,6 +1052,59 @@ test('personal WeCom QR success hands the socket to the connection lease: status
   assert.deepEqual((status.body.result as { status: unknown; botId: string }).status, { kind: 'connected', appId: 'wx-qr-bot' });
   assert.equal(socket.isConnected, true);
   assert.equal(h.socketState.disconnectCalls, 0);
+});
+
+test('regional personal WeCom companion member admission follows the selected buddy and group switch', async t => {
+  const h = await setupHarness(t);
+  writePersonalChannelChoice('wecom', { companionBotId: 'buddy-a' }, h.ownerRoot);
+  const win = h.openDirectDocument('win-members');
+  const botId = 'wx-companion';
+  const saved = await win.call('wecomBot:set-config', [{ botId, secret: 'sec-companion' }]);
+  assert.equal(saved.status, 200);
+  await waitUntil(() => (h.socketState.sockets.at(-1)?.isConnected ?? false) && h.personalRuntimes.length > 0);
+  const im = h.personalRuntimes.at(-1)!;
+  assert.equal(im.presetOwnerUserId('owner'), true);
+  const socket = h.socketState.sockets.at(-1)!;
+  const received: IMMessageEvent[] = [];
+  im.onMessage(event => { received.push(event); });
+  const chatId = 'wr-regional-companion';
+  const settingsKey = (buddy: string) => `companion.${createHash('sha256')
+    .update(JSON.stringify([botId, buddy])).digest('hex')}`;
+  const sendGroup = async (id: string, sender: string) => {
+    socket.emit('message.text', {
+      body: {
+        msgid: id, aibotid: botId, chattype: 'group', chatid: chatId,
+        from: { userid: sender }, msgtype: 'text', text: { content: id },
+      },
+    });
+    for (let i = 0; i < 6; i += 1) await setImmediate();
+  };
+
+  writeImChatSettings('wecom', settingsKey('buddy-a'), chatId, { members: true }, null, h.ownerRoot);
+  await sendGroup('member-a', 'member');
+  assert.deepEqual(received.map(event => [event.text, event.speaker?.isOwner]), [['member-a', false]]);
+
+  writeImChatSettings('wecom', settingsKey('buddy-a'), chatId, { members: false }, null, h.ownerRoot);
+  await sendGroup('member-off', 'member');
+  assert.equal(received.length, 1);
+
+  writeImChatSettings('wecom', settingsKey('buddy-a'), chatId, { members: true }, null, h.ownerRoot);
+  writePersonalChannelChoice('wecom', { companionBotId: 'buddy-b' }, h.ownerRoot);
+  await sendGroup('member-other-buddy', 'member');
+  assert.equal(received.length, 1);
+
+  writeImChatSettings('wecom', settingsKey('buddy-b'), chatId, { members: true }, null, h.ownerRoot);
+  await sendGroup('member-b', 'member');
+  assert.deepEqual(received.map(event => [event.text, event.speaker?.isOwner]), [['member-a', false], ['member-b', false]]);
+
+  writePersonalChannelChoice('wecom', { companionBotId: null }, h.ownerRoot);
+  await sendGroup('member-no-buddy', 'member');
+  assert.equal(received.length, 2);
+
+  await sendGroup('owner-message', 'owner');
+  assert.deepEqual(received.map(event => [event.text, event.speaker?.isOwner]), [
+    ['member-a', false], ['member-b', false], ['owner-message', true],
+  ]);
 });
 
 test('personal WeCom QR success refuses a bot a teammate already holds (APP_IN_USE) and leaves only the teammate connected', async t => {
