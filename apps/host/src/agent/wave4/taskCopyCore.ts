@@ -10,6 +10,7 @@ import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '.
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { withSessionRouteLocks } from '../../../../desktop/src/main/localDb/sessionRouteLock.js';
 import { migrationScope } from '../../../../desktop/src/main/task-migration/journal.js';
+import { restartStableIdentity, samePersistedDigest } from '../../../../desktop/src/main/restartStableIdentityCore.js';
 import { createTaskSourceInspection, estimateTaskSource, persistedQueuedInputState, type SourceSession } from '../../../../desktop/src/main/task-migration/sourceInspectionCore.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import type { Wave4Scope } from './runtimeOwners.js';
@@ -19,7 +20,7 @@ import { providers } from './taskReceiveCore.js';
 import { captureTaskPeer, captureTaskSettlement, preflightTaskCopy, sendTaskCopy, type CopyProgress, type OutgoingCopy, type TaskCopySourceLink, type TaskSettlement } from './taskSendCore.js';
 import type { RestoredBindings, TaskMoveBindingsBundle } from '../../../../desktop/src/main/task-migration/moveBindingsBundle.js';
 import { readTaskBindings, settleTaskBindings, validGoalBeforeStop, type GoalBeforeStop, type TaskBindingOwners } from './taskBindingsCore.js';
-import { bindingMark, checkMoveSource, finishPeerMove, movableBindings, moveRevision, sameBindingMark } from './taskMoveCore.js';
+import { bindingMark, checkMoveSource, finishPeerMove, movableBindings, moveRevisionDigests, sameBindingMark } from './taskMoveCore.js';
 import { assertCopyableSource, assertPortableMessages, checkSentImages } from './taskSnapshotCore.js';
 import { openTaskProject } from './taskWorkspaceCore.js';
 import { taskWaitFailure, taskWaitInputs, taskWaitWitness, validTaskWait, validTaskWaitError, type TaskTurns, type Turn } from './taskWaitingCore.js';
@@ -75,6 +76,21 @@ function directory(dir: string) {
   if (!info) return;
   if (!info.isDirectory() || !info.ino) denied();
   return info.dev + ':' + info.ino;
+}
+
+function waitDirectoryWitnesses(
+  owner: string,
+  record: OutgoingCopy,
+  workingDir: string,
+  providerId: string | null | undefined,
+) {
+  const info = lstatSync(workingDir, { bigint: true, throwIfNoEntry: false });
+  if (!info?.isDirectory() || !info.ino) denied();
+  const legacy = taskWaitWitness(owner, record, `${info.dev}:${info.ino}`, providerId);
+  const stable = process.platform !== 'win32' && info.birthtimeNs > 0n
+    ? taskWaitWitness(owner, record, restartStableIdentity(info), providerId)
+    : legacy;
+  return { stable, legacy };
 }
 
 function fileIdentity(file: string) {
@@ -336,9 +352,13 @@ export function createTaskCopySource(input: {
           exact();
           return found;
         };
+        let liveMoveRevision: string | undefined;
         const idle = async () => {
-          if (move && record.peerMove && await moveRevision(db.client, source.profile, member, exact, record.id) !== record.peerMove)
-            changed();
+          if (move && record.peerMove) {
+            const currentRevision = await moveRevisionDigests(db.client, source.profile, member, exact, record.id);
+            if (liveMoveRevision ? currentRevision.legacy !== liveMoveRevision : currentRevision.stable !== record.peerMove)
+              changed();
+          }
           const found = await settled();
           if (found && record.peerMove && !sameBindingMark(found, record)) changed();
         };
@@ -347,9 +367,11 @@ export function createTaskCopySource(input: {
         await settled();
         let bindings: TaskMoveBindingsBundle | undefined;
         if (move) {
-          record.peerMove = await moveRevision(db.client, source.profile, member, exact, record.id, {
+          const initialRevision = await moveRevisionDigests(db.client, source.profile, member, exact, record.id, {
             capture(proof) { record.peerGit = proof; },
           });
+          record.peerMove = initialRevision.stable;
+          liveMoveRevision = initialRevision.legacy;
           const found = await settled() ?? changed();
           Object.assign(record, bindingMark(found));
           if (record.peerBindings) bindings = found.bundle;
@@ -418,13 +440,14 @@ export function createTaskCopySource(input: {
       const watch = (waiting: OutgoingCopy, revision: string, turn: Turn, stop: boolean, authority: TaskSettlement) => {
         const controller = new AbortController();
         const signal = AbortSignal.any([input.background.signal, controller.signal]);
+        const workingDirPin = directory(waiting.workingDir) ?? denied();
         const localCurrent = () => {
           signal.throwIfAborted();
           input.background.writable();
           source.check();
           journal.assertCurrent();
           if (generation !== input.holdGeneration() || db !== getCurrentDbClientSnapshot() || db.userId !== owner ||
-              !isDeepStrictEqual(pins, dirs.map(directory))) denied();
+              !isDeepStrictEqual(pins, dirs.map(directory)) || directory(waiting.workingDir) !== workingDirPin) denied();
         };
         const waitingStill = () => {
           localCurrent();
@@ -551,7 +574,7 @@ export function createTaskCopySource(input: {
           }, exact, 0, !!found && !!bindingMark(found).peerBindings);
           const waiting: OutgoingCopy = { ...record, ...(goalBeforeStop && { goalBeforeStop }), peerWait: {
             inputs: await taskWaitInputs(db.client, id, exact),
-            witness: taskWaitWitness(owner, record, directory(member.workingDir) ?? denied(), member.providerId),
+            witness: waitDirectoryWitnesses(owner, record, member.workingDir, member.providerId).stable,
           } };
           exact();
           journal.save(waiting, exact);
@@ -671,7 +694,8 @@ export function createTaskCopySource(input: {
           const lockedQueueState = await readQueueState(guard);
           if (lockedQueueState === 'queued') return keepHere(waiting, guard, 'MIGRATION_KEPT_HERE');
           if (lockedQueueState === 'corrupt') throw new Error('MIGRATION_TASK_QUEUED');
-          if (taskWaitWitness(owner, waiting, directory(member.workingDir) ?? denied(), member.providerId) !== waiting.peerWait?.witness)
+          const witnesses = waitDirectoryWitnesses(owner, waiting, member.workingDir, member.providerId);
+          if (!samePersistedDigest(witnesses.stable, witnesses.legacy, waiting.peerWait?.witness))
             changed();
           if (source.busy(id)) {
             rearm.turn = source.turns?.capture(id, member.workingDir);
@@ -747,8 +771,9 @@ export function createTaskCopySource(input: {
                 const member = members[0];
                 const images = await checkSentImages(db.client, id, expected.peerImages, pending);
                 if (expected.move) {
-                  if (await moveRevision(db.client, source.profile, member, pending, expected.id,
-                    expected.peerGit && { sent: expected.peerGit }) !== expected.peerMove) changed();
+                  const currentRevision = await moveRevisionDigests(db.client, source.profile, member, pending, expected.id,
+                    expected.peerGit && { sent: expected.peerGit });
+                  if (!samePersistedDigest(currentRevision.stable, currentRevision.legacy, expected.peerMove)) changed();
                   await recheck();
                   if (!sameBindingMark(await movableBindings(db.client, id, pending, owners(), expected.goalBeforeStop), expected)) changed();
                 }

@@ -3,7 +3,7 @@ import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger'
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { readInputDeliveryReceipts } from '../../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { getSessionRowSnapshotStrict, type SessionRowSnapshot } from '../../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
-import { copyDirectory } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
+import { samePersistedCopyDirectory } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import { continuationPrompt } from '../../../../desktop/src/main/task-migration/continuationPromptCore.js';
 import type { IncomingMigration } from '../../../../desktop/src/main/task-migration/journal.js';
 import { movedTaskRejection } from '../../../../desktop/src/main/task-migration/moveFence.js';
@@ -26,7 +26,7 @@ function accepts(row: SessionRowSnapshot | null, record: IncomingMigration) {
 
 function sameDirectory(directory: string, expected: string) {
   try {
-    return copyDirectory(directory) === expected;
+    return samePersistedCopyDirectory(directory, expected);
   } catch {
     return false;
   }
