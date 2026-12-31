@@ -1013,10 +1013,18 @@ function isolateReferenceDefinitions(input: string, scopeId: number): string {
 function closeUnclosedBlocks(input: string, closeTopLevelHtml: boolean): string {
   const normalized = normalizeLineEndings(input);
   const { openFence, openHtmlBlock } = lexMarkdownStructure(normalized);
-  const closing =
-    openFence?.closingLine ?? (closeTopLevelHtml ? openHtmlBlock?.closingLine : undefined);
-  if (!closing) return normalized;
-  return normalized.endsWith("\n") ? `${normalized}${closing}` : `${normalized}\n${closing}`;
+  let out = normalized;
+  if (openFence) {
+    out = out.endsWith("\n")
+      ? `${out}${openFence.closingLine}`
+      : `${out}\n${openFence.closingLine}`;
+  }
+  if (closeTopLevelHtml && openHtmlBlock) {
+    out = out.endsWith("\n")
+      ? `${out}${openHtmlBlock.closingLine}`
+      : `${out}\n${openHtmlBlock.closingLine}`;
+  }
+  return out;
 }
 
 function prepareMarkdownBlock(raw: string, scopeId: number, closeTopLevelHtml: boolean): string {

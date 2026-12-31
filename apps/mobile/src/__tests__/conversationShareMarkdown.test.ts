@@ -1990,10 +1990,10 @@ describe("formatConversationShareMarkdown", () => {
         {
           clientId: "redact-1",
           kind: "user",
-          author: { name: "Alice token=demo-author-secret" },
+          author: { key: "user:alice", name: "Alice token=demo-author-secret", avatarText: "A" },
           body: "password: demo-private-secret\n\n`Authorization: Bearer demo-private-token`\n\n```sh\npassword=demo-code-secret\n```",
           secondaryBody: "Backup password=demo-secondary-secret",
-          attachments: [{ name: "notes password=demo-file-secret.txt" }],
+          attachments: [{ kind: "file", name: "notes password=demo-file-secret.txt" }],
         },
         {
           clientId: "redact-2",
@@ -2187,5 +2187,64 @@ describe("formatConversationShareMarkdown", () => {
     );
     expect(fencedMd).toContain("```html\n<!-- inside fence\n```");
     expect(fencedMd).not.toContain("-->");
+  });
+
+  it("closes unterminated HTML blocks following text, lists, or quotes while keeping closed, fenced, indented, and plain text intact", () => {
+    const followUp = { clientId: "html-after", kind: "user" as const, body: "Follow up" };
+    const interruptedCases: Array<[string, string]> = [
+      ["帮我看看：\n<?php\n$a = 1;", "?>"],
+      ["text\n<![CDATA[ x", "]]>"],
+      ["text\n<!DOCTYPE x", ">"],
+      ["- item\n<?php", "?>"],
+      ["> q\n<?php", "?>"],
+      ['text\n<PRE class="a">', "</pre>"],
+    ];
+
+    for (const [body, expectedClose] of interruptedCases) {
+      const markdown = formatConversationShareMarkdown(
+        [{ clientId: `interrupted-${body.slice(0, 8)}`, kind: "assistant", body }, followUp],
+        { title: "InterruptedHtml", userLabel: "You", assistantLabel: "Cindy" },
+      );
+
+      expect(markdown, body).toContain(`${body}\n${expectedClose}\n\n## You`);
+      const tokens = marked.lexer(markdown);
+      const headings = tokens
+        .filter((token): token is Tokens.Heading => token.type === "heading")
+        .map((token) => `${token.depth}:${token.text}`);
+      expect(headings, body).toEqual(["1:InterruptedHtml", "2:Cindy", "2:You"]);
+      const paragraphs = tokens
+        .filter((token): token is Tokens.Paragraph => token.type === "paragraph")
+        .map((token) => token.text);
+      expect(paragraphs, body).toContain("Follow up");
+    }
+
+    const closedPhpMd = formatConversationShareMarkdown(
+      [{ clientId: "ctrl-closed-php", kind: "assistant", body: "text\n<?php echo 1; ?>" }, followUp],
+      { title: "CtrlClosedPhp", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(closedPhpMd.match(/\?>/g)).toHaveLength(1);
+
+    const fencedPhpMd = formatConversationShareMarkdown(
+      [
+        { clientId: "ctrl-fenced-php", kind: "assistant", body: "```php\n<?php\n$a = 1;\n```" },
+        followUp,
+      ],
+      { title: "CtrlFencedPhp", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(fencedPhpMd).toContain("```php\n<?php\n$a = 1;\n```");
+    expect(fencedPhpMd).not.toContain("?>");
+
+    const indentedPhpMd = formatConversationShareMarkdown(
+      [{ clientId: "ctrl-indented-php", kind: "assistant", body: "    <?php\n    $a = 1;" }, followUp],
+      { title: "CtrlIndentedPhp", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(indentedPhpMd).toContain("    <?php\n    $a = 1;\n\n## You");
+    expect(indentedPhpMd).not.toContain("?>");
+
+    const plainMd = formatConversationShareMarkdown(
+      [{ clientId: "ctrl-plain", kind: "assistant", body: "帮我看看：\n普通文字" }, followUp],
+      { title: "CtrlPlain", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(plainMd).toContain("帮我看看：\n普通文字\n\n## You");
   });
 });

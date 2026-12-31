@@ -62,27 +62,41 @@ function listItemIndentPrefix(itemRaw: string): string {
   return " ".repeat(leadCols + markerCols + consumeCols);
 }
 
-function detectUnclosedHtmlBlockClosing(raw: string): string | null {
-  const firstLine = raw.split("\n", 1)[0] ?? "";
-  if (/^ {0,3}<!--/.test(firstLine)) {
-    return /-->/.test(raw) ? null : "-->";
+const HTML_BLOCK_OPENERS: ReadonlyArray<readonly [RegExp, RegExp, string]> = [
+  [/^ {0,3}<!--/, /-->/, "-->"],
+  [/^ {0,3}<\?/, /\?>/, "?>"],
+  [/^ {0,3}<!\[CDATA\[/, /\]\]>/, "]]>"],
+  [/^ {0,3}<![A-Za-z]/, />/, ">"],
+];
+
+function detectOpenHtmlBlock(
+  chunks: readonly LexedMarkdownChunk[],
+): LexedMarkdownOpenHtmlBlock | null {
+  let open: { closeRe: RegExp; closingLine: string } | null = null;
+  for (const chunk of chunks) {
+    if (chunk.kind !== "text" && !open) continue;
+    for (const line of chunk.lines) {
+      if (!open) {
+        const hit = HTML_BLOCK_OPENERS.find(([openRe]) => openRe.test(line));
+        if (hit) {
+          open = { closeRe: hit[1], closingLine: hit[2] };
+        } else {
+          const type1Match = /^ {0,3}<(script|pre|style|textarea)(?:[ \t>]|$)/i.exec(line);
+          if (type1Match) {
+            open = {
+              closeRe: /<\/(?:script|pre|style|textarea)>/i,
+              closingLine: `</${type1Match[1].toLowerCase()}>`,
+            };
+          }
+        }
+        if (!open) continue;
+      }
+      if (open.closeRe.test(line)) {
+        open = null;
+      }
+    }
   }
-  if (/^ {0,3}<\?/.test(firstLine)) {
-    return /\?>/.test(raw) ? null : "?>";
-  }
-  if (/^ {0,3}<!\[CDATA\[/.test(firstLine)) {
-    return /\]\]>/.test(raw) ? null : "]]>";
-  }
-  if (/^ {0,3}<![A-Za-z]/.test(firstLine)) {
-    return />/.test(raw) ? null : ">";
-  }
-  const type1Match = firstLine.match(/^ {0,3}<(script|pre|style|textarea)(?:[\s>]|$)/i);
-  if (type1Match) {
-    const tag = type1Match[1].toLowerCase();
-    const closeRe = new RegExp(`</${tag}>`, "i");
-    return closeRe.test(raw) ? null : `</${tag}>`;
-  }
-  return null;
+  return open ? { closingLine: open.closingLine } : null;
 }
 
 export function lexMarkdownStructure(input: string): LexedMarkdownStructure {
@@ -218,15 +232,6 @@ export function lexMarkdownStructure(input: string): LexedMarkdownStructure {
     }
   }
 
-  let openHtmlBlock: LexedMarkdownOpenHtmlBlock | null = null;
-  const lastTopToken = tokens[tokens.length - 1];
-  if (lastTopToken?.type === "html") {
-    const closingLine = detectUnclosedHtmlBlockClosing(lastTopToken.raw ?? "");
-    if (closingLine) {
-      openHtmlBlock = { closingLine };
-    }
-  }
-
   if (appended) {
     const last = chunks[chunks.length - 1];
     if (last) {
@@ -234,6 +239,8 @@ export function lexMarkdownStructure(input: string): LexedMarkdownStructure {
       if (last.lines.length === 0) chunks.pop();
     }
   }
+
+  const openHtmlBlock = detectOpenHtmlBlock(chunks);
 
   return { chunks, defs, openFence, openHtmlBlock, blockStartLines };
 }
