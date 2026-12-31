@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
-  chmodSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync,
+  chmodSync, cpSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -29,7 +29,9 @@ import {
 } from '@cindy/maker-core/handover-gate';
 import {
   cutoverProof, cutoverScope, cutoverSocket, proofMatches, publishWindowsTransportClose, retirementFileIdentity,
+  type CutoverEndpoint,
 } from '../host-cutover-launch';
+import { cutoverProofV2, parseCutoverReleaseIdentity } from '../hostReleaseIdentityCore';
 import { linuxCutoverPaths, publishLinuxRecord, publishLinuxRetirement, readLinuxCutover } from '../linuxCutoverBinding';
 import { recoveryMessage, recoveryStage } from '../profileHandoverRecovery';
 import {
@@ -105,6 +107,7 @@ async function createCutoverFixture(platform: 'win32' | 'darwin' | 'linux') {
     writers: [] as number[],
     held: true,
     version: '1.2.3',
+    commit: undefined as string | undefined,
   };
 
   async function openGate() {
@@ -177,6 +180,7 @@ async function createCutoverFixture(platform: 'win32' | 'darwin' | 'linux') {
     windowsEnabled: platform === 'win32',
     platform,
     version: state.version,
+    ...(state.commit ? { commit: state.commit } : {}),
     region,
     appData,
     source,
@@ -185,17 +189,20 @@ async function createCutoverFixture(platform: 'win32' | 'darwin' | 'linux') {
   });
 
   const liveClosers: Array<() => Promise<void>> = [];
-  const startLiveServer = async (endpoint: { instanceId: string; pid: number; baseUrl: string }) => {
+  const startLiveServer = async (endpoint: CutoverEndpoint) => {
     const token = randomUUID();
     const scope = cutoverScope(target);
+    const release = parseCutoverReleaseIdentity(endpoint);
+    const proof = (role: 'client' | 'host', nonce: string) => release
+      ? cutoverProofV2(token, role, scope, endpoint, release, nonce) : cutoverProof(token, role, scope, endpoint, nonce);
     writeFileSync(join(target, 'host-api-token'), token);
     const server = createServer((req, res) => {
       const nonce = String(req.headers['x-cindy-challenge']);
-      if (!proofMatches(req.headers['x-cindy-proof'], cutoverProof(token, 'client', scope, endpoint, nonce))) {
+      if (!proofMatches(req.headers['x-cindy-proof'], proof('client', nonce))) {
         res.writeHead(403).end();
         return;
       }
-      res.writeHead(204, { 'x-cindy-proof': cutoverProof(token, 'host', scope, endpoint, nonce) }).end();
+      res.writeHead(204, { 'x-cindy-proof': proof('host', nonce), ...(release ? { 'x-cindy-cutover-version': '2' } : {}) }).end();
     });
     const sock = cutoverSocket(scope, endpoint.instanceId);
     server.listen(sock);
@@ -230,7 +237,7 @@ async function createCutoverFixture(platform: 'win32' | 'darwin' | 'linux') {
     });
   }
 
-  async function admitAndServe(endpoint: { instanceId: string; pid: number; baseUrl: string }) {
+  async function admitAndServe(endpoint: CutoverEndpoint) {
     const gate = await openGate();
     let lease: { release(): void } | undefined;
     try {
@@ -441,7 +448,7 @@ posixReceipt('G1 macOS: adopted abnormal exit survives quietSinceBoot=false repe
   expect(await managedRoute(f.context())).toBe('attach');
 });
 
-it('G1 negative controls: never enters REBOOT on bare exit 75, forged witness, clean row, wrong version, signal kill or exit 1', async () => {
+it('G1 negative controls: never enters REBOOT on bare exit 75, forged witness, clean row, signal kill or exit 1', async () => {
   const f = await createCutoverFixture('win32');
   const retired = await exitedChild(0);
   const binding = managedBinding(f.context());
@@ -499,10 +506,8 @@ it('G1 negative controls: never enters REBOOT on bare exit 75, forged witness, c
     async start() { return bare75; },
   })).toBe('REBOOT');
 
-  const wrongVersion = await managedRoute({ ...f.context(), version: '9.9.9' }, 'REBOOT').catch(e => e);
-  expect(wrongVersion).toBeInstanceOf(Error);
-  expect(wrongVersion.message).toBe('HANDOVER_UNVERIFIED');
-  expect(recoveryStage(wrongVersion)).toBeUndefined();
+  const otherVersion = await managedRoute({ ...f.context(), version: '9.9.9' }, 'REBOOT').catch(e => e);
+  expect(recoveryStage(otherVersion)).toBe('REBOOT');
 });
 
 it('G2 Windows Fast Startup BootType=1 allows safe REBOOT repeat and full BootType=0 cold reboot admits once', async () => {
@@ -862,7 +867,7 @@ posixReceipt('G2 fail-closed negative matrix on darwin: a late process never get
   let storedLate: ReturnType<ProfileHandoverPorts['load']> = null;
   const { transport, reboot } = readManagedReceipt(fLate.file, false);
   const lateCp = (await import('node:crypto')).createHash('sha256')
-    .update(JSON.stringify([fLate.context().platform, fLate.context().version, fLate.context().region, fLate.context().machine, cutoverScope(fLate.source), cutoverScope(fLate.target)]))
+    .update(JSON.stringify([fLate.context().platform, fLate.context().region, fLate.context().machine, cutoverScope(fLate.source), cutoverScope(fLate.target)]))
     .digest('hex');
   storedLate = {
     id: transport.id, owner: transport.owner, generation: transport.generation, boot: transport.boot,
@@ -895,7 +900,6 @@ const unexpectedStart = () => { throw new Error('unexpected start'); };
 async function slowHost(platform: 'win32' | 'darwin', port: number) {
   const f = await createCutoverFixture(platform);
   const retired = await exitedChild(0);
-  const binding = managedBinding(f.context());
   const endpoint = { instanceId: randomUUID(), pid: process.pid + port, baseUrl: `http://127.0.0.1:${port}` };
   const lock = serviceLock(f.target);
   lock.exec('CREATE TABLE ownership_lock(id INTEGER)');
@@ -906,10 +910,12 @@ async function slowHost(platform: 'win32' | 'darwin', port: number) {
   let untilPoll = Infinity;
   const untilPlan = () => Math.max(100, Math.min(2_000, ...plans.map(({ at }) => at - elapsed)));
   polling.pause = ms => untilPoll = Math.max(ms, untilPlan());
-  const open = async (start: () => ReturnType<typeof running> | Promise<ReturnType<typeof running>>, preflight?: () => Promise<number>) => {
+  const open = async (start: () => ReturnType<typeof running> | Promise<ReturnType<typeof running>>, preflight?: () => Promise<number>,
+    stopHost?: Parameters<typeof runManagedCoordinator>[3]['stopHost']) => {
     let settled = false;
     const from = elapsed;
-    const run = runManagedCoordinator(f.context(), retired.pid!, binding, {
+    const run = runManagedCoordinator(f.context(), retired.pid!, managedBinding(f.context()), {
+      stopHost,
       async preflight() {
         if (!preflight) throw new Error('unexpected preflight');
         polling.waiting++;
@@ -941,7 +947,7 @@ async function slowHost(platform: 'win32' | 'darwin', port: number) {
       try { await gate.cutover.verifyRetirement(f.target); } catch {} finally { await gate.release(); }
     },
     async ready() {
-      expect(await f.runPreflight(binding, retired.pid!)).toBe('REBOOT');
+      expect(await f.runPreflight(managedBinding(f.context()), retired.pid!)).toBe('REBOOT');
       restart();
     },
   };
@@ -1387,22 +1393,174 @@ const wrongBindingNeverStarts = async (platform: 'win32' | 'darwin') => {
   const retired = await exitedChild(0);
   const fWrong = await createCutoverFixture(platform);
   const bindWrong = managedBinding(fWrong.context());
+  let starts = 0;
+  const open = (binding: string) => runManagedCoordinator(fWrong.context(), retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected'); },
+    async start() { starts++; return exitedChild(1); },
+  });
   expect(await fWrong.runPreflight(bindWrong, retired.pid!)).toBe('REBOOT');
+  expect(recoveryStage(await managedRoute(fWrong.context(), 'REBOOT').catch(e => e))).toBe('REBOOT');
   rebootedAfterPreflight(fWrong, platform);
   fWrong.state.version = '2.0.0';
-  expect(await runManagedCoordinator(fWrong.context(), retired.pid!, bindWrong, {
-    async preflight() { throw new Error('unexpected'); },
-    async start() { throw new Error('must-not-start'); },
-  })).toBe('VERIFY');
+  expect(await open(bindWrong)).toBe('VERIFY');
   fWrong.state.version = '1.2.3';
   renameSync(fWrong.source, fWrong.source + '-swapped');
   mkdirSync(fWrong.source);
-  expect(await runManagedCoordinator(fWrong.context(), retired.pid!, bindWrong, {
-    async preflight() { throw new Error('unexpected'); },
-    async start() { throw new Error('must-not-start'); },
-  })).toBe('VERIFY');
+  expect(await open(bindWrong)).toBe('VERIFY');
+  rmSync(fWrong.source, { recursive: true });
+  cpSync(fWrong.source + '-swapped', fWrong.source, { recursive: true });
+  expect(await open(bindWrong)).toBe('VERIFY');
+  expect(recoveryStage(await managedRoute(fWrong.context(), 'REBOOT').catch(e => e))).toBeUndefined();
+  expect(starts).toBe(0);
   expect(isHostProfileAdopted(fWrong.target)).toBe(false);
 };
-const wrongBindingTitle = 'G2 fail-closed wrong binding on %s: changed version or swapped physical source never starts the Host';
+const wrongBindingTitle = 'G2 fail-closed wrong binding on %s: another package or a swapped physical source never starts the Host';
 it.each(['win32'] as const)(wrongBindingTitle, wrongBindingNeverStarts);
 posixReceipt.each(['darwin'] as const)(wrongBindingTitle, wrongBindingNeverStarts);
+
+const otherVersions = [['an update', '1.2.4'], ['a downgrade', '1.2.2']] as const;
+const shownFor = async (f: Awaited<ReturnType<typeof createCutoverFixture>>, result: string) =>
+  managedRoute(f.context(), result).catch((error: unknown) => recoveryStage(error));
+
+const versionStops = {
+  'before the restart': { restarts: true, starts: [0, 0, 1] },
+  'after the restart': { restarts: false, starts: [1] },
+  'after a start that failed': { restarts: false, starts: [1] },
+  'together with a changed file': { restarts: true, starts: [1, 1, 2] },
+  'after a second restart was asked for': { restarts: true, starts: [0, 0, 1] },
+  'in the middle of the takeover': { restarts: false, starts: [1] },
+  'after the takeover when a restart was asked for': { restarts: true, starts: [0, 0, 1] },
+  'after the takeover when the restart did not count': { restarts: true, starts: [1, 2, 3] },
+} as const;
+type VersionStop = keyof typeof versionStops;
+
+async function changesVersion(platform: 'win32' | 'darwin' | 'linux', stop: VersionStop, version: string) {
+  const f = await createCutoverFixture(platform);
+  const retired = await exitedChild(0);
+  let starts = 0;
+  let host!: Awaited<ReturnType<typeof f.admitAndServe>>;
+  const ended = (exitCode: number) => ({ ...running(process.pid + 42130), exitCode });
+  const start = async () => {
+    const endpoint = { instanceId: randomUUID(), pid: process.pid + 42130, baseUrl: 'http://127.0.0.1:42130' };
+    try { host = await f.admitAndServe(endpoint); }
+    catch (error) {
+      expect(error).toMatchObject({ code: 'WRITER_RESTART_REQUIRED' });
+      return ended(75);
+    }
+    return running(endpoint.pid);
+  };
+  const open = (run: () => Promise<ReturnType<typeof running>> = start) =>
+    runManagedCoordinator(f.context(), retired.pid!, managedBinding(f.context()), {
+      async preflight() { throw new Error('unexpected preflight'); },
+      async start() { starts++; return run(); },
+    });
+  const restart = (counts = true) => {
+    f.state.boot = `${platform}:${randomUUID()}`;
+    vi.setSystemTime(Date.now() + 60_000);
+    f.state.started = Date.now() - 1_000;
+    f.state.bootType = counts ? 0 : 1;
+    f.state.quietSinceBoot = counts;
+  };
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
+  expect(await f.runPreflight(managedBinding(f.context()), retired.pid!)).toBe('REBOOT');
+  if (stop !== 'before the restart') restart();
+  if (stop === 'after a start that failed') expect(await open(async () => ended(1))).toBe('OFFLINE');
+  if (stop === 'together with a changed file' || stop === 'after a second restart was asked for')
+    writeFileSync(join(f.source, 'notes.json'), '{}');
+  if (stop === 'after a second restart was asked for') expect(await open()).toBe('REBOOT');
+  if (stop === 'in the middle of the takeover') {
+    const gate = await f.openGate();
+    try {
+      await expect(acquireHostAdmission(f.target, {
+        verifyRetirement: root => gate.cutover.verifyRetirement(root),
+        fenceDatabases: async () => { throw new Error('the power went out'); },
+      }, true)).rejects.toThrow(AdmissionError);
+    } finally { await gate.release(); }
+    expect(isHostProfileAdopted(f.target)).toBe(true);
+  }
+  if (stop.startsWith('after the takeover')) {
+    expect(await open()).toBe('CLIENT');
+    await host.crash();
+    expect(await open()).toBe('REBOOT');
+    if (stop === 'after the takeover when the restart did not count') restart(false);
+  }
+
+  f.state.version = version;
+  starts = 0;
+  const { restarts, starts: expected } = versionStops[stop];
+  if (restarts) {
+    for (const count of expected.slice(0, -1)) {
+      expect(await open()).toBe('REBOOT');
+      expect(await shownFor(f, 'REBOOT')).toBe('REBOOT');
+      expect(starts).toBe(count);
+    }
+    restart();
+  }
+  expect(await open()).toBe('CLIENT');
+  expect(await shownFor(f, 'CLIENT')).toBe('attach');
+  expect(starts).toBe(expected.at(-1));
+}
+
+for (const [change, version] of otherVersions) {
+  for (const stop of Object.keys(versionStops) as VersionStop[]) {
+    const title = `${change} ${stop} still finishes the switch on`;
+    it(`${title} win32`, () => changesVersion('win32', stop, version));
+    posixReceipt(`${title} darwin`, () => changesVersion('darwin', stop, version));
+    if (['before the restart', 'after the restart', 'after a start that failed', 'in the middle of the takeover'].includes(stop))
+      linuxOwnedDirectory(`${title} linux`, () => changesVersion('linux', stop, version));
+  }
+
+  slowly(`${change} opened while the old Host is still reading says to try again and then replaces that Host`, async platform => {
+    const f = await slowHost(platform, 42131);
+    f.state.commit = 'a'.repeat(40);
+    await f.ready();
+    let release!: () => void;
+    expect((await f.open(() => { release = holdService(f.target); return running(f.endpoint.pid); })).result).toBe('BUSY');
+    const old = { ...f.endpoint, version: f.state.version, commit: f.state.commit, region: 'global' };
+    f.state.version = version;
+    f.state.commit = 'b'.repeat(40);
+    let host: Awaited<ReturnType<typeof f.admitAndServe>> | undefined;
+    f.after(20, async () => { host = await f.admitAndServe(old); });
+    expect(await f.open(unexpectedStart)).toEqual({ result: 'CLIENT', seconds: 20 });
+    expect(await shownFor(f, 'CLIENT')).toBe('BUSY');
+    expect(await managedRoute(f.context())).toBe('coordinate');
+    expect(host).toBeDefined();
+
+    const replaced = { ...old, instanceId: randomUUID(), pid: old.pid + 1, version, commit: f.state.commit };
+    expect((await f.open(async () => {
+      expect(host).toBeUndefined();
+      await f.startLiveServer(replaced);
+      return running(replaced.pid);
+    }, undefined, async endpoint => {
+      expect(endpoint).toEqual(old);
+      await host!.crash();
+      host = undefined;
+      release();
+      return { status: 'stopped', alreadyStopped: false };
+    })).result).toBe('CLIENT');
+    expect(await shownFor(f, 'CLIENT')).toBe('attach');
+    expect(f.starts()).toBe(2);
+  });
+}
+
+const otherComputerNeverStarts = async (platform: 'win32' | 'darwin' | 'linux') => {
+  const f = await createCutoverFixture(platform);
+  const retired = await exitedChild(0);
+  expect(await f.runPreflight(managedBinding(f.context()), retired.pid!)).toBe('REBOOT');
+  f.state.boot = `${platform}:${randomUUID()}`;
+  let starts = 0;
+  for (const version of ['1.2.3', '1.2.4', '1.2.2']) {
+    f.state.version = version;
+    const elsewhere = { ...f.context(), machine: 'd'.repeat(64) };
+    expect(await runManagedCoordinator(elsewhere, retired.pid!, managedBinding(elsewhere), {
+      async preflight() { throw new Error('unexpected preflight'); },
+      async start() { starts++; return exitedChild(1); },
+    })).toBe('VERIFY');
+  }
+  expect(starts).toBe(0);
+  expect(isHostProfileAdopted(f.target)).toBe(false);
+};
+const otherComputerTitle = 'a switch started on another computer never starts the Host, whichever version opens it, on %s';
+it.each(['win32'] as const)(otherComputerTitle, otherComputerNeverStarts);
+posixReceipt.each(['darwin'] as const)(otherComputerTitle, otherComputerNeverStarts);
+linuxOwnedDirectory.each(['linux'] as const)(otherComputerTitle, otherComputerNeverStarts);
