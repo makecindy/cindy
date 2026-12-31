@@ -112,7 +112,8 @@ describe('resolveSelectedTaskItem', () => {
         taskUpdates: new Map(),
         messages,
       }),
-    ).toBe(bashItem);
+    ).toEqual({ ...bashItem, taskId: 'job-1' });
+    expect(bashItem.taskId).toBeUndefined();
   });
 
   it('does not match an ambiguous receipt shared by two launches', () => {

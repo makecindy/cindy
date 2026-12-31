@@ -711,6 +711,10 @@ export function BackgroundTasksBody({
     () => findUnconfirmedCommands(completedResolved, inputs.messages, inputs.taskUpdates),
     [completedResolved, inputs.messages, inputs.taskUpdates],
   );
+  const unconfirmedKeys = useMemo(
+    () => new Set([...unconfirmedCommands].map((item) => item.key)),
+    [unconfirmedCommands],
+  );
   const settledItems = useMemo(
     () => unconfirmedCommands.size === 0
       ? completedResolved
@@ -809,7 +813,7 @@ export function BackgroundTasksBody({
       <BashCommandDetail
         key={selectedItem.key}
         item={selectedItem}
-        unconfirmed={unconfirmedCommands.has(selectedItem)}
+        unconfirmed={unconfirmedCommands.has(selectedItem) || unconfirmedKeys.has(selectedItem.key)}
         sessionId={sessionId}
         messages={inputs.messages}
         remote={remote}

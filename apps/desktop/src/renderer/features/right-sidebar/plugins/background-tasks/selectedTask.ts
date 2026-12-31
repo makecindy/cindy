@@ -69,7 +69,9 @@ export function findUniqueReceiptBashItem(
       it.toolUseId === ownerToolUseId &&
       (!it.taskId || it.taskId === focusTaskId),
   );
-  return matched.length === 1 ? matched[0] : null;
+  if (matched.length !== 1) return null;
+  const item = matched[0];
+  return item.taskId ? item : { ...item, taskId: focusTaskId };
 }
 
 export function resolveTaskFocusTarget(input: {
@@ -94,7 +96,7 @@ export function resolveTaskFocusTarget(input: {
     ...running,
     ...completed,
   ]);
-  return receiptTarget ? { key: receiptTarget.key } : null;
+  return receiptTarget ? { key: focusTaskId } : null;
 }
 
 export function canLocateBashTaskInSession(input: {

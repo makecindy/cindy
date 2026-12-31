@@ -414,16 +414,33 @@ describe('BackgroundTasksBody 通过 focusTaskId 定位后台命令', () => {
 
   it('只剩聊天启动回执时也能定位到命令详情且不显示空白工作流', async () => {
     h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
+    h.readTail.mockResolvedValueOnce({
+      ok: true,
+      text: 'receipt output line\n',
+      size: 20,
+      ageMs: 1_000,
+      truncated: false,
+    });
     await mount({ focusTaskId: 'job-a' });
-    expect(openedTask()).toBe('tu-a');
+    expect(openedTask()).toBe('job-a');
+    expect(h.readTail).toHaveBeenCalledWith(sid, 'job-a');
     expect(text()).toContain('构建');
     expect(text()).toContain('run-a');
+    expect(text()).toContain('receipt output line');
+    expect(text()).toContain(UNCONFIRMED);
     expect(text()).not.toContain('暂无进度');
     expect(text()).not.toContain('run-b');
   });
 
   it('独立窗口消息晚于 focusTaskId 到达时仍会升级为命令详情', async () => {
     h.rows = [launch('a', '构建', 0), result('a', 1)];
+    h.readTail.mockResolvedValueOnce({
+      ok: true,
+      text: 'delayed output line\n',
+      size: 20,
+      ageMs: 1_000,
+      truncated: false,
+    });
     type MessagesResult = Awaited<ReturnType<typeof listMessagesFor>>;
     let releaseMessages: (rows: MessagesResult) => void = () => {};
     vi.mocked(listMessagesFor).mockImplementationOnce(
@@ -434,9 +451,11 @@ describe('BackgroundTasksBody 通过 focusTaskId 定位后台命令', () => {
       releaseMessages(structuredClone(h.rows) as MessagesResult);
     });
     await flush();
-    expect(openedTask()).toBe('tu-a');
+    expect(openedTask()).toBe('job-a');
+    expect(h.readTail).toHaveBeenCalledWith(sid, 'job-a');
     expect(text()).toContain('构建');
     expect(text()).toContain('run-a');
+    expect(text()).toContain('delayed output line');
   });
 
   it('两条启动共用回执编号时不跳到任何一条命令', async () => {
@@ -522,7 +541,7 @@ describe('BackgroundTasksBody 通过 focusTaskId 定位后台命令', () => {
       async () => {
         h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
       },
-      'tu-a',
+      'job-a',
     ],
   ] as const)(
     '卡片判断能定位时右侧栏都能打开到同一条命令：%s',
