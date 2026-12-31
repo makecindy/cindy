@@ -1090,6 +1090,24 @@ describe('Auto-review wiring: lightweight reviewer controls gray actions', () =>
     await handle.close();
   });
 
+  it('keeps counting returns across a clarification answer', async () => {
+    const { handle, canUseTool, seen } = await startSession('auto', {
+      reviewVerdict: 'ask',
+      interactionResolver: async (req) => req.kind === 'ask_user_question'
+        ? { kind: 'ask_user_question', answers: { 'Which target?': 'staging' } }
+        : { kind: 'permission', behavior: 'allow' },
+    });
+    await returnTwoActions(canUseTool);
+    await expect(canUseTool(
+      'AskUserQuestion',
+      { questions: [{ question: 'Which target?', options: [{ label: 'staging' }, { label: 'production' }] }] },
+      { toolUseID: 'q-target' },
+    )).resolves.toMatchObject({ behavior: 'allow' });
+    await canUseTool('Bash', { command: 'npm install left-pad' }, { toolUseID: 't-after-answer' });
+    expect(permissionRequests(seen)).toHaveLength(1);
+    await handle.close();
+  });
+
   it('sends privilege operations to the reviewer with the exact command', async () => {
     const { handle, canUseTool, reviewAutoPermissionAction, seen } = await startSession('auto');
     await canUseTool('Bash', { command: 'sudo rm -rf build' }, { toolUseID: 't6', suggestions: SESSION_SUGGESTION });
