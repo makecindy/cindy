@@ -47,7 +47,19 @@ export default {
     await longNameEl.hover();
     const tooltip = page.locator('[role="tooltip"]').first();
     await tooltip.waitFor();
-    assert.match(await tooltip.innerText(), /全套说明汇编_v02\.pdf/);
+    const fullName = await longNameEl.getAttribute('data-full-name');
+    assert.match(fullName, /全套说明汇编_v02\.pdf/);
+    assert.equal(await tooltip.innerText(), fullName);
+    const visibleTip = await tooltip.evaluate((label) => {
+      const content = label.parentElement;
+      const rect = content.getBoundingClientRect();
+      return {
+        text: content.firstChild.textContent,
+        inside: rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= window.innerWidth
+          && rect.top >= 0 && rect.bottom <= window.innerHeight && content.scrollWidth <= content.clientWidth + 1,
+      };
+    });
+    assert.deepEqual(visibleTip, { text: fullName, inside: true });
     await ui.capture('long-name');
 
     await page.getByTestId('scenario-main-one').click();

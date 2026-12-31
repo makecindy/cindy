@@ -552,7 +552,7 @@ export function PermissionPrompt({
                           <Tip
                             text={file.name}
                             side="top"
-                            contentClassName="max-w-[480px] break-all text-left"
+                            contentClassName="max-w-[min(480px,var(--radix-tooltip-content-available-width))] break-all text-left"
                           >
                             {fileNameNode}
                           </Tip>
