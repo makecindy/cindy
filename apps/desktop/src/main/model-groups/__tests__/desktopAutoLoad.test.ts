@@ -1998,8 +1998,7 @@ it('reads remote plugin engines for admission unless the read is a background re
     clock += 61_000;
     await desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
     await vi.waitFor(() => expect(optionsFor()).toHaveLength(2));
-    expect(optionsFor()[1]).toMatchObject({ catalog: true, live: true });
-    expect(optionsFor()[1]).not.toHaveProperty('forAdmission');
+    expect(optionsFor()[1]).toEqual({ catalog: true });
   } finally {
     now.mockRestore();
   }

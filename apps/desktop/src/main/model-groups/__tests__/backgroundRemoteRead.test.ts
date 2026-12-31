@@ -138,6 +138,16 @@ describe('background remote plugin reads', () => {
     runtime.dispose();
   });
 
+  it('asks for source status only when reading live, so background reads can reuse an unchanged reply', async () => {
+    const { runtime, settle, kinds, remotePluginEngines, refreshInBackground } = setup();
+    await settle(runtime.refreshAutoModelGroupRoutes({ waitRemote: true }));
+    await refreshInBackground();
+    await settle(runtime.refreshAutoModelGroupRoutes({ waitRemote: true }));
+    expect(kinds()).toEqual(['live', 'background', 'live']);
+    expect(remotePluginEngines.mock.calls.map(([, capture]) => capture)).toEqual([expect.any(Function), undefined, expect.any(Function)]);
+    runtime.dispose();
+  });
+
   it('checks live when settings open right after a background read, then reuses that check', async () => {
     const { runtime, handlers, remote, settle, kinds, listed, refreshInBackground } = setup();
     writeModelGroupsConfig({ routes: [ROUTE] });

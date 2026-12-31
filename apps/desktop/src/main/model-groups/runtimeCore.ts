@@ -270,7 +270,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
         const [catalog, plugins] = await Promise.all([
           !isPluginShare && ports.remoteViews ? timeout(ports.remoteViews(agentDeviceId)) : Promise.resolve(null),
           !isProviderOnlyShare && ports.remotePluginEngines
-            ? timeout(readPlugins(agentDeviceId, isShare ? undefined : views => { if (live) pluginStatus = views; }))
+            ? timeout(readPlugins(agentDeviceId, isShare || !live ? undefined : views => { pluginStatus = views; }))
             : Promise.resolve(null),
         ]);
         if ((!isPluginShare && ports.remoteViews && (!catalog || catalog.stale))
