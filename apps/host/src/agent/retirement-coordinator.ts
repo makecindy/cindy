@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { constants, lstatSync, readdirSync, realpathSync, type BigIntStats } from 'node:fs';
 import { lstat, open, readdir, readlink, realpath } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { createRequire } from 'node:module';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
@@ -13,6 +13,8 @@ import { rememberRefusedPath } from '../../../desktop/src/main/managedProfileChe
 import { restartStableLocation } from '../../../desktop/src/main/restartStableIdentityCore.js';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from '../runtime-lock.js';
 import { isUserFile } from './userFilesCore.js';
+import { openProfileScanPool } from './profile-scan-pool.js';
+import { encodeFields, isFinderFile as isFinderEntry } from './profile-scan-worker.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
 import { readManagedCodexLinks } from './managedCodexLinksCore.js';
 import { readManagedSkillLinks } from './managedSkillLinksCore.js';
@@ -97,11 +99,6 @@ export async function sharedProfileFingerprint(root: string, fencedRegistry?: st
   return (await scanSharedProfile(root, false, fencedRegistry)).fingerprint;
 }
 
-function encodeFields(path: string, stat: BigIntStats) {
-  const fields = [stat.ino, stat.birthtimeNs, stat.mode];
-  if (stat.isFile()) fields.push(stat.size, stat.mtimeNs, stat.ctimeNs);
-  return JSON.stringify([path, ...fields.map(String)]);
-}
 type ShmFields = Map<string, string>;
 
 const MANAGED_REMOTE_DAEMON_DIRS = new Set(['remote-daemon', 'remote-desktop-service']);
@@ -111,6 +108,8 @@ const RECOVERY_GRANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 const RECOVERY_SCOPE = /^[0-9a-f]{64}$/;
 const RECOVERY_JSON_MAX_BYTES = 64n * 1024n;
 const MAX_BLOCKING_MS = 10;
+const SINGLE_THREAD_ENTRIES = 2_000;
+const TOO_MANY_ENTRIES = new Error('Profile needs a threaded scan');
 const DEVICE_LINK_SETTINGS_MAX_BYTES = 1024n * 1024n;
 
 async function pathExistsNoFollow(path: string): Promise<boolean> {
@@ -231,6 +230,19 @@ async function verifyManagedRemoteDaemonLink(
 }
 
 export async function scanSharedProfile(root: string, hostOwned = false, fencedRegistry?: string, original?: ShmFields, lockedWalIndex?: LockedWalIndex) {
+  const scan = (pool?: ReturnType<typeof openProfileScanPool>, limit = Infinity) =>
+    scanProfile(root, hostOwned, fencedRegistry, original, lockedWalIndex, pool, limit);
+  try { return await scan(undefined, SINGLE_THREAD_ENTRIES); }
+  catch (error) { if (error !== TOO_MANY_ENTRIES) throw error; }
+  const pool = openProfileScanPool(root, hostOwned);
+  try { return await scan(pool); }
+  catch (error) { if (!pool.failed()) throw error; }
+  finally { await pool.close(); }
+  return scan();
+}
+
+async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: string | undefined, original: ShmFields | undefined,
+  lockedWalIndex: LockedWalIndex | undefined, pool: ReturnType<typeof openProfileScanPool> | undefined, limit: number) {
   let reading: string | undefined;
   const [managedLinks, managedCodexLinks] = await Promise.all([
     readManagedSkillLinks(root),
@@ -262,8 +274,7 @@ export async function scanSharedProfile(root: string, hostOwned = false, fencedR
     daemonRuntimeFiles.add(join(paths.logsDir, 'startup.log.1'));
     daemonTokens.add(paths.tokenFile);
   }
-  const isFinderFile = (name: string, stat: BigIntStats) =>
-    hostOwned && name === '.DS_Store' && stat.isFile() && stat.nlink === 1n;
+  const isFinderFile = (name: string, stat: BigIntStats) => hostOwned && isFinderEntry(name, stat);
   async function skipClientRegistration(path: string, name: string, stat: BigIntStats) {
     if (/^Singleton(?:Lock|Cookie|Socket)$/.test(name)) {
       if (!stat.isSymbolicLink()) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -319,12 +330,26 @@ export async function scanSharedProfile(root: string, hostOwned = false, fencedR
     }
   }
   let turnStarted = performance.now();
-  async function visit(directory: string) {
+  const keptHere = new Set([logs, clients, customVersions, proxyHelper, ...managedDaemonDirs]);
+  async function visitFolder(folder: string) {
+    if (!pool || keptHere.has(folder) || [...managedDaemonDirs].some(directory => folder.startsWith(directory + sep))) return visit(folder);
+    for (const part of await pool.scan(folder)) {
+      if (part instanceof Uint8Array) hash.update(part);
+      else if ('folder' in part) await visitFolder(part.folder);
+      else await visit(part.directory, [part.name]);
+    }
+  }
+  async function visit(directory: string, only?: string[]) {
     const names = new Set(readdirSync(directory).sort());
+    if (pool && directory === root) for (const name of names) {
+      const path = join(root, name);
+      if (!keptHere.has(path) && lstatSync(path, { bigint: true, throwIfNoEntry: false })?.isDirectory()) void pool.scan(path).catch(() => {});
+    }
     const recoveryFileName = directory === desktopServiceStateDir
       ? await authorizedRecoveryFileName(root, desktopServiceDir)
       : null;
-    for (const name of names) {
+    for (const name of only ?? names) {
+      if (--limit < 0) throw TOO_MANY_ENTRIES;
       if (performance.now() - turnStarted >= MAX_BLOCKING_MS) {
         await nextTurn();
         turnStarted = performance.now();
@@ -439,7 +464,7 @@ export async function scanSharedProfile(root: string, hostOwned = false, fencedR
       hash.update(encoded);
       if (stat.isDirectory()) {
         if (realpathSync.native(path) !== path) throw new AdmissionError('HANDOVER_UNVERIFIED');
-        await visit(path);
+        await visitFolder(path);
       }
     }
   }

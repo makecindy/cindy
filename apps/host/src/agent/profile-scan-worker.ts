@@ -1,0 +1,51 @@
+import { lstatSync, readdirSync, realpathSync, type BigIntStats } from 'node:fs';
+import { join } from 'node:path';
+import { parentPort, workerData } from 'node:worker_threads';
+import { isUserFile } from './userFilesCore.ts';
+
+export type ScanPart = Uint8Array | { folder: string } | { directory: string; name: string };
+const ENTRIES_PER_JOB = 1_000;
+
+export function encodeFields(path: string, stat: BigIntStats) {
+  const fields = [stat.ino, stat.birthtimeNs, stat.mode];
+  if (stat.isFile()) fields.push(stat.size, stat.mtimeNs, stat.ctimeNs);
+  return JSON.stringify([path, ...fields.map(String)]);
+}
+
+export const isFinderFile = (name: string, stat: BigIntStats) => name === '.DS_Store' && stat.isFile() && stat.nlink === 1n;
+
+function scanFolder(root: string, hostOwned: boolean, folder: string): ScanPart[] {
+  const parts: ScanPart[] = [];
+  let text = '';
+  let left = ENTRIES_PER_JOB;
+  const leave = (part?: ScanPart) => {
+    if (text) parts.push(new TextEncoder().encode(text));
+    text = '';
+    if (part) parts.push(part);
+  };
+  const visit = (directory: string) => {
+    for (const name of readdirSync(directory).sort()) {
+      const path = join(directory, name);
+      if (hostOwned && isUserFile(root, path)) continue;
+      const stat = lstatSync(path, { bigint: true });
+      left--;
+      if (hostOwned && isFinderFile(name, stat)) continue;
+      if (!stat.isFile() && !stat.isDirectory()) { leave({ directory, name }); continue; }
+      text += encodeFields(path, stat);
+      if (stat.isFile()) continue;
+      if (realpathSync.native(path) !== path) throw new Error('Folder is not at its own path');
+      if (left > 0) visit(path); else leave({ folder: path });
+    }
+  };
+  visit(folder);
+  leave();
+  return parts;
+}
+
+const port = parentPort;
+if (port && workerData?.profileScanRoot) {
+  port.on('message', (folder: string) => {
+    const parts = scanFolder(workerData.profileScanRoot, workerData.hostOwned, folder);
+    port.postMessage({ folder, parts }, parts.flatMap(part => part instanceof Uint8Array ? [part.buffer as ArrayBuffer] : []));
+  });
+}

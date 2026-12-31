@@ -1,0 +1,46 @@
+name: Exit timing (temporary)
+on:
+  push:
+    branches: ['test/host-exit-timing-1231']
+permissions:
+  contents: read
+jobs:
+  timing:
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [chats, even, strict]
+        what: [scan, exit]
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+      EXIT_LAYOUT: ${{ matrix.layout }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: true
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize kern.maxvnodes
+      - if: matrix.what == 'scan'
+        working-directory: apps/host
+        run: |
+          mkdir "$RUNNER_TEMP/p" && node ../../exit-timing/make.mjs "$RUNNER_TEMP/p" "$EXIT_LAYOUT"
+          run() { node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs ../../exit-timing/bench-scan.mts "$RUNNER_TEMP/p" "$1" "$2"; }
+          echo WARM; run 2,3,4,6,8 4
+          echo COLD; PURGE=1 run 3,4,6,8 3
+      - if: matrix.what == 'exit'
+        working-directory: apps/host
+        run: |
+          python3 ../../exit-timing/apply.py "$GITHUB_WORKSPACE"
+          node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test src/agent/exit-timing.test.ts
+        env:
+          EXIT_ROUNDS: '8'
+          EXIT_PURGE: '1'
+          EXIT_MARK_MODULE: ${{ github.workspace }}/exit-timing/mark.mjs
+          EXIT_MAKE: ${{ github.workspace }}/exit-timing/make.mjs
