@@ -27491,6 +27491,10 @@
     "export": {
       "title": "Aufgabe exportieren",
       "sensitiveWarning": "Der Export enthält den vollständigen Chatverlauf und alle Tool-Ausgaben, möglicherweise mit sensiblen Informationen. Teile ihn nur mit vertrauenswürdigen Empfängern.",
+      "formatLabel": "Exportformat",
+      "formatBundle": "Aufgabenpaket",
+      "formatMarkdown": "Markdown-Text",
+      "markdownHint": "Enthält nur deine Nachrichten und AI-Antworten – keine Werkzeugprotokolle, Denkschritte oder Bilddateien.",
       "encryptLabel": "Exportierte Datei mit einem Passwort verschlüsseln",
       "passwordPlaceholder": "Passwort (mindestens 4 Zeichen)",
       "passwordConfirmPlaceholder": "Passwort bestätigen",
@@ -27506,6 +27510,7 @@
       "doneFull": "Exportiert. Der Empfänger kann den Chat nahtlos fortsetzen.",
       "donePartial": "Exportiert. Ein Teil des aufgezeichneten Verlaufs fehlt (Fortsetzen ist weiterhin möglich).",
       "doneDbOnly": "Nur mit Chatverlauf exportiert (der Empfänger kann den Chat nicht nahtlos fortsetzen).",
+      "doneMarkdown": "Als Markdown exportiert",
       "failed": "Export fehlgeschlagen"
     },
     "error": {

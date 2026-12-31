@@ -27304,6 +27304,10 @@
     "export": {
       "title": "输出差事",
       "sensitiveWarning": "所输含完整言谈与工具输出，或有敏感信息，请确认受者可信。",
+      "formatLabel": "输出格式",
+      "formatBundle": "差事包",
+      "formatMarkdown": "Markdown 文本",
+      "markdownHint": "仅录君与 AI 之言，不含器用记录、思虑过程及图画档案。",
       "encryptLabel": "以密码加密所输之卷",
       "passwordPlaceholder": "密码（至少 4 位）",
       "passwordConfirmPlaceholder": "再书密码",
@@ -27319,6 +27323,7 @@
       "doneFull": "已输。彼方接手，可无缝续谈",
       "donePartial": "已输，部分历史转录有缺（仍可续谈）",
       "doneDbOnly": "已输，唯含言谈录（受者不能无缝续谈）",
+      "doneMarkdown": "已输为 Markdown",
       "failed": "输之未成"
     },
     "error": {

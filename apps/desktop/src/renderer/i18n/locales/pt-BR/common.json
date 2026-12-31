@@ -27830,6 +27830,10 @@
     "export": {
       "title": "Exportar tarefa",
       "sensitiveWarning": "A exportação inclui todo o histórico da conversa e as saídas das ferramentas, possivelmente com informações sensíveis. Compartilhe apenas com destinatários de confiança.",
+      "formatLabel": "Formato de exportação",
+      "formatBundle": "Pacote de tarefa",
+      "formatMarkdown": "Texto Markdown",
+      "markdownHint": "Inclui apenas suas mensagens e respostas da IA, sem registros de ferramentas, raciocínio ou arquivos de imagem.",
       "encryptLabel": "Criptografar o arquivo exportado com uma senha",
       "passwordPlaceholder": "Senha (pelo menos 4 caracteres)",
       "passwordConfirmPlaceholder": "Confirmar senha",
@@ -27845,6 +27849,7 @@
       "doneFull": "Exportado. O destinatário pode continuar a conversa sem interrupções.",
       "donePartial": "Exportado. Parte do histórico de transcrições está ausente (ainda é possível retomar).",
       "doneDbOnly": "Exportado apenas com o histórico da conversa (o destinatário não pode continuar sem interrupções).",
+      "doneMarkdown": "Exportado como Markdown",
       "failed": "Falha na exportação"
     },
     "error": {
