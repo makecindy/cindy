@@ -70,7 +70,8 @@
     "SERVICE_CONNECTED": "Terhubung ke layanan Cindy di komputer ini",
     "SERVICE_HISTORY": "Desktop dan perangkat jarak jauh kini berbagi tugas yang sama. Tugas latar belakang terus berjalan saat aplikasi desktop ditutup. Riwayat lama disimpan terpisah. Untuk melihatnya, nonaktifkan layanan saat boot dan buka kembali Cindy.",
     "SERVICE_UPDATE": "Build desktop dan layanan latar belakang berbeda. Instal build yang sama untuk wilayah yang sama, lalu buka kembali Cindy.",
-    "WRITER_RESTART_REQUIRED": "Serah terima telah dicatat. Mulai ulang komputer sekali, lalu jalankan layanan latar belakang Cindy. Jika sudah memulai ulang, kirim kode di bawah ke tim dukungan.",
+    "WRITER_RESTART_REQUIRED": "Peralihan sudah dimulai. Mulai ulang komputer ini satu kali, lalu buka Cindy dulu sebelum mengubah berkas di dalamnya. Pembukaan pertama bisa memakan waktu satu atau dua menit tanpa menampilkan jendela, jadi jangan membuka Cindy berulang kali. Jika pesan ini muncul lagi setelah memulai ulang, mulai ulang sekali lagi. Jika terus muncul, kirim kode di bawah ke tim dukungan.",
+    "HOST_RESTART_REQUIRED": "Layanan latar belakang Cindy tidak dapat dimulai dan komputer perlu dimulai ulang satu kali. Setelah itu, buka Cindy lagi. Jika sudah memulai ulang, kirim kode di bawah ke tim dukungan dan jangan memulai ulang lagi.",
     "WRITER_UPGRADE_REQUIRED": "Perbarui Cindy, lalu buka kembali untuk menggunakan profil ini.",
     "HOST_PROFILE_ADOPTED": "Profil ini sekarang menggunakan layanan latar belakang Cindy. Tutup aplikasi lama dan buka klien Cindy yang sudah diperbarui.",
     "WRITER_STILL_RUNNING": "Versi lama atau proses Cindy lain masih menggunakan profil ini. Tutup sepenuhnya, termasuk dari baki sistem, lalu coba lagi.",
@@ -80,6 +81,11 @@
     "KEYCHAIN_UNREADABLE": "Cindy tidak dapat membaca info masuk Anda di Mac ini, jadi belum dibuka. Info masuk dan data Anda tidak berubah. Buka kunci Mac, lalu buka kembali Cindy. Jika macOS menanyakan apakah Cindy boleh memakai rantai kunci, pilih Izinkan. Jika pesan ini muncul lagi, kirim kode di bawah ke tim dukungan.",
     "HANDOVER_PENDING": "Serah terima profil belum selesai. Jalankan layanan latar belakang Cindy dengan versi yang sama atau lebih baru untuk melanjutkan. Jangan kembali ke versi lama atau menghapus berkas secara manual.",
     "ROUTINES_WAITING": "Beberapa Rekan masih memiliki Rutinitas lama yang belum diubah menjadi Otomasi, sehingga Cindy belum beralih ke layanan latar belakang. Rutinitas dan data Anda tidak berubah. Buka kembali Cindy untuk mencoba lagi. Jika pesan ini muncul lagi, kirim nama Rekan di bawah ini ke tim dukungan.",
+    "SWITCH_POSTPONED": "Kali ini Cindy belum berhasil beralih ke layanan latar belakang. Anda tetap dapat memakai Cindy seperti biasa. Cindy akan mencoba lagi saat dibuka berikutnya.",
+    "ENTRY_REFUSED": "Cindy tidak mengenali berkas ini di folder datanya. Untuk melindungi data Anda, Cindy tidak dibuka kali ini:",
+    "ENTRY_REFUSED_HELP": "Tutup program yang mungkin sedang memakainya, pindahkan berkas itu ke tempat lain tanpa menghapusnya, lalu buka Cindy lagi. Jika Cindy masih tidak terbuka, mulai ulang komputer dan coba lagi.",
+    "ENTRY_LINKED": "Berkas di folder data Cindy ini tertaut dengan berkas di tempat lain. Untuk melindungi data Anda, Cindy tidak dibuka kali ini:",
+    "ENTRY_LINKED_HELP": "Tutup program yang mungkin sedang memakainya, buat salinan berkas itu, ganti berkas aslinya dengan salinan tersebut tanpa mengubah namanya, lalu buka Cindy lagi. Jika Cindy masih tidak terbuka, mulai ulang komputer dan coba lagi.",
     "WINDOW_DATA_COPY_FAILED": "Tidak dapat menyalin data jendela sebelumnya (login peramban bawaan, pengaturan tampilan, draf, dan posisi jendela). Berkas asli tetap utuh. Anda dapat mencoba lagi atau membuka Cindy tanpa menyalinnya.",
     "WINDOW_DATA_COPY_RETRY": "Coba lagi",
     "WINDOW_DATA_COPY_SKIP": "Lanjut tanpa menyalin",
@@ -3113,9 +3119,6 @@
       "sessionDoneLabel": "Notifikasi sistem",
       "sessionDoneHint": "Beri tahu ketika tugas selesai, error, atau butuh balasan. Tugas biasa hanya memberi tahu ketika jendela berada di latar belakang. Ketika Agent Notch atau Dynamic Island aktif, fitur tersebut yang mengingatkan; jika hanya Dynamic Island aktif, error tetap dikirim sebagai notifikasi sistem.",
       "sessionDoneAria": "Alihkan notifikasi sistem untuk tugas",
-      "strongReminderLabel": "Pengingat kuat",
-      "strongReminderHint": "Ketika tugas selesai, error, atau butuh balasan, baris tugas di daftar dan bingkai percakapannya berkedip sebentar, lalu tetap disorot sampai kamu melihatnya. Berguna saat membuka beberapa panel atau jendela.",
-      "strongReminderAria": "Alihkan pengingat kuat",
       "feishuLabel": "Kirim pesan Feishu / Lark ketika tugas selesai atau butuh balasan",
       "feishuHint": "Mengirim pesan pribadi lewat bot Feishu atau Lark yang tertaut; hanya ketika jendela tidak fokus.",
       "feishuDisabledHint": "Atur dulu bot di “Feishu / Lark Bot”, lalu kirim satu pesan ke bot untuk menyelesaikan penautan.",
@@ -5316,6 +5319,7 @@
         "refreshNoNew": "Daftar model sudah terbaru, tidak ada tambahan",
         "refreshFailed": "Gagal menyegarkan daftar model, coba lagi nanti",
         "refreshReconnect": "Gagal memuat daftar model. Sambungkan ulang penyedia ini lalu coba lagi.",
+        "vertexCatalogUnavailable": "Daftar model Vertex AI tidak dapat diambil dengan kunci API ini. Periksa kunci dan izinnya atau tambahkan ID model secara manual.",
         "refreshFetchDisabled": "Pengambilan katalog model jarak jauh tidak aktif, penyegaran dilewati",
         "withdrawn": {
           "rowStatus": "Tidak terdaftar saat penyegaran terakhir",
@@ -6013,6 +6017,16 @@
         "disabled": "LSP dinonaktifkan — berlaku di sesi Agent baru",
         "toggleFailed": "Gagal mengubah LSP"
       }
+    },
+    "hostSwitch": {
+      "title": "Beralih ke layanan latar belakang Cindy",
+      "description": "Tugas berjalan di layanan latar belakang dan tetap berlanjut setelah Anda keluar dari Cindy. Peralihan dimulai saat Cindy dibuka berikutnya. Setelah itu, Anda tidak bisa kembali ke versi lama.",
+      "confirmTitle": "Beralih ke layanan latar belakang Cindy?",
+      "confirmDescription": "Cindy dimulai ulang dan memulai peralihan, lalu meminta Anda memulai ulang komputer satu kali. Setelah itu, Anda tidak bisa kembali ke versi lama Cindy. Semua akun di komputer ini beralih bersamaan.",
+      "confirmAction": "Aktifkan dan mulai ulang Cindy",
+      "notStarted": "Peralihan tidak dapat dimulai terakhir kali, jadi pengaturan ini dinonaktifkan. Anda tetap dapat menggunakan Cindy seperti biasa atau mencoba lagi.",
+      "disabled": "Dinonaktifkan. Komputer ini tidak akan beralih",
+      "failed": "Pengaturan ini tidak dapat disimpan. Coba lagi"
     },
     "betaChannel": {
       "title": "Saluran Beta",
@@ -13697,6 +13711,11 @@
         "HOST_START_FAILED": {
           "body": "Layanan latar Cindy mengalami error saat mulai.",
           "action": "Mulai ulang layanan latar Cindy dan buka lagi Cindy. Jika terulang, jalankan cindy-host status untuk melihat penyebabnya."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Masuk lagi",
+          "body": "Info masuk yang tersimpan di komputer ini tidak dapat dibaca. Data lokal dan percakapan Anda masih ada, dan Anda dapat melanjutkan setelah masuk lagi.",
+          "multipleAccounts": "Akun lain juga perlu masuk lagi masing-masing."
         }
       }
     },
@@ -15368,6 +15387,7 @@
     "rosterLoadFailed": "Tidak dapat membaca daftar rekan",
     "rosterReload": "Baca ulang rekan",
     "decisions": {
+      "label": "Keputusan",
       "waiting_other": "{{count}} menunggu keputusan Anda",
       "allDone": "Semua sudah diputuskan",
       "mainChat": "Obrolan utama",
@@ -15401,6 +15421,8 @@
       "denied": "Tidak diizinkan",
       "answered": "Dijawab: {{answer}}",
       "unconfirmed": "Belum dipastikan terkirim. Lihat hasilnya di topik.",
+      "offlineUnconfirmed": "Komputer itu sedang offline. Pengiriman belum terkonfirmasi. Sambungkan kembali komputer itu sebelum memeriksa hasilnya di topik awal.",
+      "noLongerPending": "Permintaan ini sudah tidak tertunda.",
       "retry": "Tidak terkirim. Anda bisa mencoba lagi.",
       "open": {
         "complex": "Ini harus ditangani di topik aslinya.",
@@ -23018,8 +23040,6 @@
         "needsAttention": "Menunggu tindakanmu",
         "done": "Selesai — klik untuk melihat",
         "error": "Gagal — klik untuk melihat",
-        "needsAttentionShort": "Perlu balasan",
-        "errorShort": "Gagal",
         "autoContinuePending": "Menunggu dilanjutkan otomatis"
       },
       "scheduleBinding": {
@@ -30318,7 +30338,10 @@
       "refused": "Model menolak permintaan",
       "location": "Lokasi ini tidak tersedia untuk tugas ini"
     },
+    "cooldownKind": {"connection": "Kegagalan koneksi", "billing": "Kegagalan penagihan", "model": "Kegagalan model", "device": "Kegagalan perangkat"},
+    "cooldownScope": {"device": "Perangkat", "provider": "Penyedia", "account": "Akun", "model": "Model"},
     "why": {
+      "cooldownUntil": "Dilewati sementara setelah kegagalan baru-baru ini; waktu tunggu dibagikan antar tugas. Saat pemilihan, tersisa sekitar {{seconds}} detik sebelum dapat dicoba lagi.",
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",
       "expiring": "Teratas menurut kuota",
       "order": "Sumber pertama yang tersedia",

@@ -28,6 +28,7 @@ import {
   attachAdoptedDesktop,
   authenticatedClientSingleton,
   cutoverScope,
+  recordedCutoverScope,
   retireDesktopTransports,
 } from '../../../desktop/src/main/host-cutover-launch.js';
 import { linuxCutoverPaths, linuxDesktopTarget, publishLinuxRetirement } from '../../../desktop/src/main/linuxCutoverBinding.js';
@@ -151,7 +152,7 @@ function createWindowsCutoverFixture(t: TestContext) {
   const stat = fs.lstatSync(receipt, { bigint: true });
   rdb.exec('CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
   rdb.prepare('INSERT INTO transport_close VALUES (?,?,?,?,?,?)')
-    .run(randomBytes(24).toString('hex'), state.boot, cutoverScope(profile), [stat.dev, stat.ino, stat.birthtimeNs].join('/'), 'example', 1);
+    .run(randomBytes(24).toString('hex'), state.boot, recordedCutoverScope(profile), [stat.ino, stat.birthtimeNs].join('/'), 'example', 1);
   rdb.close();
   const ports: WindowsCutoverPorts = {
     async boot() { return { boot: state.boot, machine: state.machine }; },

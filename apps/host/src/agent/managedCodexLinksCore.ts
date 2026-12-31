@@ -8,6 +8,7 @@ import {
   type AdmissionDiagnosticCode,
 } from '@cindy/maker-core/handover-gate';
 import { createLogger } from '../../../desktop/src/main/logger.js';
+import { refuseProfile } from '../../../desktop/src/main/managedProfileCheckCore.js';
 import { sharedBuiltInSkillsRoot } from '../../../desktop/src/main/maker-host/built-in-skill-activation.js';
 import {
   CODEX_LEGACY_CODEX_SKILLS_LINK_NAME,
@@ -78,7 +79,7 @@ function failWithDiagnostic(stage: ManagedCodexLinkDiagnosticStage, error: unkno
     code: admissionDiagnosticCode(error) ?? 'UNKNOWN',
   };
   log.warn('managed codex link verification failed', JSON.stringify(diagnostic));
-  throw new AdmissionError('HANDOVER_UNVERIFIED');
+  throw refuseProfile(diagnostic);
 }
 
 function isErrnoCode(error: unknown, code: string): boolean {

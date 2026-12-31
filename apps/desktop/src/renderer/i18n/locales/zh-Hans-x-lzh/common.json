@@ -70,7 +70,8 @@
     "SERVICE_CONNECTED": "已接本机 Cindy 后台",
     "SERVICE_HISTORY": "桌面与远端共用诸务。虽退桌面，后台仍行。旧录另存，停用开机服务，重启 Cindy 即可阅之。",
     "SERVICE_UPDATE": "桌面与后台版本有异。请同其区与构建版本，复启 Cindy。",
-    "WRITER_RESTART_REQUIRED": "交接已记。请重启电脑一次，再启 Cindy 后台服务。若已重启，勿再重启，请以下码告客服。",
+    "WRITER_RESTART_REQUIRED": "切换已始。请重启此电脑一次，重启后先启 Cindy，再动其中文件。初启或须候一二分钟，其间不见窗，勿复启之。若重启后复见此示，请再重启一次。若屡见，请以下码告客服。",
+    "HOST_RESTART_REQUIRED": "Cindy 后台服务此番未能启，须重启电脑一次。请重启后复启 Cindy。若已重启，勿再重启，请以下码告客服。",
     "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重开此配置。",
     "HOST_PROFILE_ADOPTED": "此配置已转由 Cindy 后台服务承载。请关闭旧版桌面，开启新版 Cindy 客户端。",
     "WRITER_STILL_RUNNING": "旧版或他处 Cindy 尚用此配置。请尽退之，再试。",
@@ -80,6 +81,11 @@
     "KEYCHAIN_UNREADABLE": "Cindy 未能读此 Mac 所存登录之信，故未启。登录与资料皆如旧。请解锁 Mac，重开 Cindy。若系统问可否用钥匙串，请允之。若仍见此示，以下码告客服。",
     "HANDOVER_PENDING": "配置交接未竟。请启同版或新版 Cindy 后台服务以续之。勿退旧版，勿自行删档。",
     "ROUTINES_WAITING": "有同伴之旧常务未转为自运，Cindy 故未移至后台服务，诸务与资料皆存原处。请重开 Cindy 再试。若仍见此示，请将下列同伴之名送交支援。",
+    "SWITCH_POSTPONED": "此次未能移至后台服务，Cindy 照常可用。下次开启时当再试。",
+    "ENTRY_REFUSED": "Cindy 不识资料目录中此档，为护资料，此次未启：",
+    "ENTRY_REFUSED_HELP": "请先退或正用此档之程序，移之他处，勿删，再重开 Cindy。若仍不能开，请重启电脑再试。",
+    "ENTRY_LINKED": "资料目录中此档与他处之档相连，为护资料，此次未启：",
+    "ENTRY_LINKED_HELP": "请先退或正用此档之程序，抄录一份，以所抄者代原档，其名不改，再重开 Cindy。若仍不能开，请重启电脑再试。",
     "WINDOW_DATA_COPY_FAILED": "未能携入旧窗资料（内嵌浏览器登录、界面设置、草稿与窗位等）。原处资料无损。可重试，或暂不携入而径启 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重试",
     "WINDOW_DATA_COPY_SKIP": "暂不携入",
@@ -3078,9 +3084,6 @@
       "sessionDoneLabel": "系统之告",
       "sessionDoneHint": "差事毕、生谬或待回复时提醒。寻常差事唯窗口退居背景时告之；启任务胶囊或于灵动岛显任务，则改由其提醒；唯启灵动岛者，生谬仍发系统之告。",
       "sessionDoneAria": "切换差事系统之告",
-      "strongReminderLabel": "强提醒",
-      "strongReminderHint": "差事毕、生谬或待回复时，列中其行与对谈之框闪烁数次，而后长明，候君览之乃止。多栏多窗并开时宜用。",
-      "strongReminderAria": "切换强提醒",
       "feishuLabel": "差事毕或待回复时遣飞书 / Lark 讯",
       "feishuHint": "经已系之飞书或 Lark 机器人，私遣一讯于君；唯窗口失焦时遣之。",
       "feishuDisabledHint": "须先于「飞书 / Lark 机器人」中配 bot，并遣一讯予之以成绑定。",
@@ -5269,6 +5272,7 @@
         "refreshNoNew": "模型清单已是最新，无所增",
         "refreshFailed": "模型清单重整未成，请稍后再试",
         "refreshReconnect": "模型清单重整未成。请重连此供方，再试。",
+        "vertexCatalogUnavailable": "此 API Key 未能取 Vertex AI 模型清单。请核密钥及权限，或手添模型 ID。",
         "refreshFetchDisabled": "模型目录远程获取未启，已略重整",
         "withdrawn": {
           "rowStatus": "上次刷新未列",
@@ -5966,6 +5970,16 @@
         "disabled": "LSP 已阖，新开 Agent 会话后生效",
         "toggleFailed": "LSP 开关切换未成"
       }
+    },
+    "hostSwitch": {
+      "title": "转由 Cindy 后台服务",
+      "description": "差事改由后台服务行之，虽退 Cindy，其事不辍。下次启时始转，既转则不可复归旧版。",
+      "confirmTitle": "转由 Cindy 后台服务乎？",
+      "confirmDescription": "Cindy 将先重启而后转，其间请重启电脑一次。既转，则不可复归旧版 Cindy，此机诸账号皆同转。",
+      "confirmAction": "启之并重启 Cindy",
+      "notStarted": "前次未能始转，此设已自闭，Cindy 如常可用。可再试之。",
+      "disabled": "已闭，此机不转",
+      "failed": "此设未能存，请再试"
     },
     "betaChannel": {
       "title": "Beta 试行之道",
@@ -13650,6 +13664,11 @@
         "HOST_START_FAILED": {
           "body": "Cindy 后台服务启动时出错。",
           "action": "请重新启动 Cindy 后台服务，然后重新打开 Cindy。如果还是出错，运行 cindy-host status 查看原因。"
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "须重登录",
+          "body": "此电脑所存登录之信已不可读。君之本地资料与对话俱在，重登即可续用。",
+          "multipleAccounts": "其余账号亦须各重登一次。"
         }
       }
     },
@@ -15317,6 +15336,7 @@
     "rosterLoadFailed": "未能读取同伴名册",
     "rosterReload": "重读同伴名册",
     "decisions": {
+      "label": "待答之事",
       "waiting_other": "{{count}} 事待君决",
       "allDone": "诸事已决",
       "mainChat": "正谈",
@@ -15350,6 +15370,8 @@
       "denied": "已拒",
       "answered": "已答：{{answer}}",
       "unconfirmed": "未知达否，往原题观之。",
+      "offlineUnconfirmed": "彼机已离线，未知达否。俟其复连，再于原题核实。",
+      "noLongerPending": "此事已无需答复。",
       "retry": "未达，可再点。",
       "open": {
         "complex": "此事须往原题处之。",
@@ -22922,8 +22944,6 @@
         "needsAttention": "候君处置",
         "done": "已毕 — 点而览之",
         "error": "差事有谬 — 点而览之",
-        "needsAttentionShort": "候君回复",
-        "errorShort": "有谬",
         "autoContinuePending": "候自续"
       },
       "scheduleBinding": {
@@ -30196,7 +30216,10 @@
       "refused": "模型拒此请",
       "location": "此务不可用此处"
     },
+    "cooldownKind": {"connection": "连接失败", "billing": "计费失败", "model": "模型失败", "device": "设备失败"},
+    "cooldownScope": {"device": "设备范围", "provider": "供应商范围", "account": "账号范围", "model": "模型范围"},
     "why": {
+      "cooldownUntil": "近因失败暂跳过，冷却诸差事共享；选择时距可重试约 {{seconds}} 秒。",
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",
       "expiring": "依限额居首",
       "order": "居首之可用者",

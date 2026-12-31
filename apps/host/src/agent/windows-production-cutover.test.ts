@@ -9,7 +9,8 @@ import test, { type TestContext } from 'node:test';
 import {
   AdmissionError, enterLegacyWriter, isHostProfileAdopted, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE,
 } from '@cindy/maker-core/handover-gate';
-import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import { recordedCutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import { readManagedReceipt } from '../../../desktop/src/main/profileHandoverLauncher.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { replacementStopPorts } from '../assembly/host-replacement-stop.js';
 import { captureCutoverStartup, startHostProfileCutover } from './production-cutover.js';
@@ -43,13 +44,13 @@ function fixture(t: TestContext, journal: 'delete' | 'wal' = 'delete') {
   const state = {
     boot: bootId(), machine: '1'.repeat(64), lock: new AbortController(), releases: 0, services: 0,
     acquired: true, held: true, probes: 0, during: (_round: number, _exclusive: boolean) => {},
-    sample: { started: Date.now() - 60000, bootType: 0, singleton: '123456', writers: [] as number[] },
+    sample: { started: Date.now() - 60000, bootType: 0, singleton: '123456', writers: [] as number[], onlyProxyHelper: false },
   };
   const db = new DatabaseSync(file);
   const stat = lstatSync(file, { bigint: true });
   db.exec('CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
   db.prepare('INSERT INTO transport_close VALUES (?,?,?,?,?,?)')
-    .run(randomBytes(24).toString('hex'), state.boot, cutoverScope(profile), [stat.dev, stat.ino, stat.birthtimeNs].join('/'), 'fixture', 3);
+    .run(randomBytes(24).toString('hex'), state.boot, recordedCutoverScope(profile), [stat.ino, stat.birthtimeNs].join('/'), 'fixture', 3);
   db.close();
   const ports: WindowsCutoverPorts = {
     async boot() { return { boot: state.boot, machine: state.machine }; },
@@ -205,6 +206,7 @@ test('full reboot admits once, fences downgrades, supports clean restart and rev
     await first.finishCleanShutdown();
   } finally { await first.closeAfterShutdown(first.release); }
   assert.throws(() => enterLegacyWriter(f.profile), { code: 'HOST_PROFILE_ADOPTED' });
+  assert.equal(readManagedReceipt(f.file, true).cleanExit, true);
   const next = await f.launch();
   try {
     next.admission!.assertCurrent();
@@ -213,6 +215,7 @@ test('full reboot admits once, fences downgrades, supports clean restart and rev
     assert.throws(() => next.admission!.assertCurrent(), denied);
   } finally { await next.closeAfterShutdown(next.release); }
   await assert.rejects(f.launch(), reboot);
+  assert.equal(readManagedReceipt(f.file, true).cleanExit, false);
   if (process.env.CINDY_TEST_SLOW_FS === '1') {
     const slow = (globalThis as Record<symbol, { first: number[]; seed: number }>)[Symbol.for('cindy.testSlowFs')];
     assert.ok(slow.first.some(n => n > 0));
@@ -257,6 +260,28 @@ test('busy mutex, foreign desktop session, changed singleton creation time and l
   assert.equal(state.services, 6);
   assert.equal(state.releases, 5);
   f.unchanged();
+});
+
+test('the proxy helper of a Host that crashed may finish quitting, then the answer is a computer restart; anything else is refused at once', inPlace, async t => {
+  const f = fixture(t);
+  await f.prepare();
+  const { state } = f;
+  const leavesAfterOneLook = (onlyProxyHelper: boolean) => {
+    Object.assign(state.sample, { writers: [101, 102, 103], onlyProxyHelper });
+    state.during = round => { if (round === 2) state.sample.writers = []; };
+  };
+  leavesAfterOneLook(false);
+  await assert.rejects(f.launch(), busy);
+  assert.equal(state.probes, 1);
+  leavesAfterOneLook(true);
+  const crashed = await f.launch();
+  assert.equal(state.probes, 4);
+  await crashed.closeAfterShutdown(crashed.release);
+  leavesAfterOneLook(true);
+  await assert.rejects(f.launch(), reboot);
+  Object.assign(state.sample, { writers: [101], onlyProxyHelper: true });
+  state.during = () => {};
+  await assert.rejects(f.launch(), busy);
 });
 
 test('an interrupted second verification leaves pending, protects original bytes and prevents fallback', inPlace, async t => {

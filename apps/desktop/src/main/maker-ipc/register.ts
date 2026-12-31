@@ -1668,6 +1668,8 @@ import {
   type MakerSessionAgentSwitchHandlerDeps,
 } from './sessionAgentSwitchHandler.js';
 import {
+  isLocalWorkerAcpExit,
+  LOCAL_WORKER_ACP_EXIT_REQUIRED,
   pendingHarnessRuntimeMutation,
   userStagedSelectionProjection,
   workerModelGroupRouteAxes,
@@ -5497,7 +5499,7 @@ interface OrcaCollabService {
     };
   }) => Promise<
     | ({ workerId: string; sessionId: string; modelGroup?: string } & Extract<
-        import('./sessionControlService.js').SessionRuntimeSetResult, { ok: true }>)
+        import('./sessionControlService.js').SessionRuntimeSetResult<EngineKind>, { ok: true }>)
     | { ok: false; errorCode: string; message: string }
   >;
   listAvailableModels: (params: {
@@ -24758,30 +24760,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             message: 'This Worker runs on another computer; change its model on that computer.' };
         }
         const workerRow = await getSessionRowSnapshot(found.sessionId);
-        if (workerRow?.agentKind === 'acp') {
-          return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
-            message: 'This Worker runs on a plugin engine; its model can only be changed in its own task window.' };
+        const exitsAcp = workerRow?.agentKind === 'acp';
+        if (exitsAcp && !isLocalWorkerAcpExit(patch, getSelfDeviceId())) {
+          return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LOCAL_WORKER_ACP_EXIT_REQUIRED };
         }
         await assertCurrent();
         const generation = expectedGeneration ?? getSessionRuntimeControlSnapshot(found.sessionId).generation;
         const assertGenerationCurrent = () => {
           if (!sessionRuntimeGenerationMatches(found.sessionId, generation)) throw generationConflict;
         };
-        const setBuiltinWorkerRuntime = async (params: Parameters<typeof sessionControlService.setSessionRuntime>[0]) => {
-          const result = await sessionControlService.setSessionRuntime({ ...params, builtinSourceOnly: true });
-          if (!result.ok) return result;
-          const agentKind = builtinAgentKindOrNull(result.effectiveProfile.agentKind);
-          if (!agentKind) {
-            return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'This Worker now runs on a plugin engine.' };
-          }
-          const pendingAgentKind = result.pendingMutation
-            ? builtinAgentKindOrNull(result.pendingMutation.profile.agentKind)
-            : null;
-          const pendingMutation = result.pendingMutation && pendingAgentKind
-            ? { ...result.pendingMutation, profile: { ...result.pendingMutation.profile, agentKind: pendingAgentKind } }
-            : null;
-          return { ...result, effectiveProfile: { ...result.effectiveProfile, agentKind }, pendingMutation };
-        };
+        const setBuiltinWorkerRuntime = (params: Parameters<typeof sessionControlService.setSessionRuntime>[0]) =>
+          sessionControlService.setSessionRuntime({
+            ...params,
+            ...(exitsAcp ? { patch: { ...params.patch, agentDeviceId: null } } : { builtinSourceOnly: true }),
+          });
         assertGenerationCurrent();
         const requestedModelGroup = patch.modelGroup?.trim() || undefined;
         if (requestedModelGroup) {

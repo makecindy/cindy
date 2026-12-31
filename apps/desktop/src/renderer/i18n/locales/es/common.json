@@ -70,7 +70,8 @@
     "SERVICE_CONNECTED": "Conexión establecida con el servicio local de Cindy",
     "SERVICE_HISTORY": "La aplicación de escritorio y los dispositivos remotos comparten las tareas. Las tareas en segundo plano continúan al cerrar la aplicación. Tu historial anterior se guarda por separado. Para verlo, desactiva el servicio de arranque y vuelve a abrir Cindy.",
     "SERVICE_UPDATE": "El escritorio y el servicio en segundo plano usan compilaciones distintas. Instala la misma compilación para la misma región y vuelve a abrir Cindy.",
-    "WRITER_RESTART_REQUIRED": "Se registró la transferencia. Reinicia el equipo una vez e inicia el servicio en segundo plano de Cindy. Si ya reiniciaste, envía el código de abajo a soporte.",
+    "WRITER_RESTART_REQUIRED": "El cambio ya empezó. Reinicia este equipo una vez y, después, abre Cindy antes de cambiar archivos dentro de Cindy. La primera vez puede tardar uno o dos minutos sin mostrar ninguna ventana; no vuelvas a abrirlo mientras tanto. Si vuelves a ver este mensaje tras reiniciar, reinicia una vez más. Si sigue apareciendo, envía el código de abajo a soporte.",
+    "HOST_RESTART_REQUIRED": "El servicio en segundo plano de Cindy no pudo iniciarse y hay que reiniciar el equipo una vez. Después, vuelve a abrir Cindy. Si ya lo reiniciaste, envía el código de abajo a soporte en lugar de reiniciarlo otra vez.",
     "WRITER_UPGRADE_REQUIRED": "Actualiza Cindy y ábrelo de nuevo para usar este perfil.",
     "HOST_PROFILE_ADOPTED": "Este perfil ahora usa el servicio en segundo plano de Cindy. Cierra la aplicación anterior y abre el cliente actualizado de Cindy.",
     "WRITER_STILL_RUNNING": "Otra instancia o una versión anterior de Cindy sigue usando este perfil. Ciérrala por completo, también en la bandeja del sistema, e inténtalo de nuevo.",
@@ -80,6 +81,11 @@
     "KEYCHAIN_UNREADABLE": "Cindy no pudo leer tu inicio de sesión en este Mac, por lo que no se abrió. Tu sesión y tus datos siguen intactos. Desbloquea el Mac y vuelve a abrir Cindy. Si macOS pregunta si Cindy puede usar el llavero, elige Permitir. Si el mensaje reaparece, envía el código de abajo a soporte.",
     "HANDOVER_PENDING": "La transferencia del perfil está pendiente. Inicia la misma versión del servicio en segundo plano de Cindy o una posterior para continuar. No vuelvas a una versión anterior ni borres archivos manualmente.",
     "ROUTINES_WAITING": "Algunos Amigos aún tienen rutinas antiguas sin convertir en automatizaciones, así que Cindy no ha cambiado a su servicio en segundo plano. Tus rutinas y datos siguen intactos. Abre Cindy de nuevo para volver a intentarlo. Si el mensaje reaparece, envía a soporte los nombres de los Amigos que aparecen abajo.",
+    "SWITCH_POSTPONED": "Esta vez no se pudo cambiar al servicio en segundo plano. Puedes seguir usando Cindy con normalidad. Se volverá a intentar la próxima vez que lo abras.",
+    "ENTRY_REFUSED": "Cindy no reconoce este archivo de su carpeta de datos. Para proteger tus datos, esta vez no se ha abierto:",
+    "ENTRY_REFUSED_HELP": "Cierra los programas que puedan estar usándolo, mueve el archivo a otro lugar sin eliminarlo y vuelve a abrir Cindy. Si sigue sin abrirse, reinicia el ordenador e inténtalo de nuevo.",
+    "ENTRY_LINKED": "Este archivo de la carpeta de datos de Cindy está enlazado con un archivo de otro lugar. Para proteger tus datos, esta vez no se ha abierto:",
+    "ENTRY_LINKED_HELP": "Cierra los programas que puedan estar usándolo, haz una copia del archivo, sustituye el original por la copia con el mismo nombre y vuelve a abrir Cindy. Si sigue sin abrirse, reinicia el ordenador e inténtalo de nuevo.",
     "WINDOW_DATA_COPY_FAILED": "No se pudieron copiar los datos anteriores de la ventana (inicios de sesión del navegador integrado, ajustes de interfaz, borradores y posiciones de ventana). Los archivos originales siguen intactos. Puedes reintentar o abrir Cindy sin copiarlos.",
     "WINDOW_DATA_COPY_RETRY": "Reintentar",
     "WINDOW_DATA_COPY_SKIP": "Continuar sin copiar",
@@ -3164,9 +3170,6 @@
       "sessionDoneLabel": "Notificaciones del sistema",
       "sessionDoneHint": "Avisa cuando una tarea finaliza, encuentra un error o necesita una respuesta. Las tareas normales solo avisan mientras la ventana está en segundo plano. Cuando Agent Notch o la Dynamic Island están activados, se encargan de estas alertas; con solo la Dynamic Island activada, los errores siguen llegando como notificación del sistema.",
       "sessionDoneAria": "Alternar notificaciones del sistema para tareas",
-      "strongReminderLabel": "Avisos destacados",
-      "strongReminderHint": "Cuando una tarea finaliza, encuentra un error o necesita una respuesta, su fila en la lista y el borde de su conversación parpadean unos instantes y quedan resaltados hasta que la veas. Útil con varios paneles o ventanas abiertos.",
-      "strongReminderAria": "Alternar avisos destacados",
       "feishuLabel": "Enviar un mensaje directo de Feishu / Lark cuando una tarea finalice o necesite una respuesta",
       "feishuHint": "Envía un mensaje privado a través del bot de Feishu o Lark vinculado; solo cuando la ventana no tiene el foco.",
       "feishuDisabledHint": "Primero configura el bot en “Feishu / Lark Bot” y envíale un mensaje directo una vez para completar la vinculación.",
@@ -5405,6 +5408,7 @@
         "refreshNoNew": "La lista de modelos está actualizada, nada nuevo",
         "refreshFailed": "No se pudo actualizar la lista de modelos. Vuelve a intentarlo más tarde.",
         "refreshReconnect": "No se pudo actualizar la lista de modelos. Vuelve a conectar este proveedor e inténtalo de nuevo.",
+        "vertexCatalogUnavailable": "No se pudo obtener la lista de modelos de Vertex AI con esta clave de API. Revisa la clave y sus permisos o añade un ID de modelo manualmente.",
         "refreshFetchDisabled": "La recuperación remota del catálogo de modelos está deshabilitada: se omitió la actualización",
         "withdrawn": {
           "rowStatus": "Ausente en la última actualización",
@@ -6105,6 +6109,16 @@
         "disabled": "LSP deshabilitado: entra en vigor en sesiones nuevas",
         "toggleFailed": "No se pudo alternar LSP"
       }
+    },
+    "hostSwitch": {
+      "title": "Cambiar al servicio en segundo plano de Cindy",
+      "description": "Las tareas se ejecutan en el servicio en segundo plano y continúan aunque cierres Cindy. El cambio empieza la próxima vez que abras Cindy y después no podrás volver a una versión anterior.",
+      "confirmTitle": "¿Cambiar al servicio en segundo plano de Cindy?",
+      "confirmDescription": "Cindy se reinicia y empieza el cambio; después te pedirá reiniciar el equipo una vez. Luego no podrás volver a una versión anterior de Cindy. Todas las cuentas de este equipo cambian a la vez.",
+      "confirmAction": "Activar y reiniciar Cindy",
+      "notStarted": "La última vez no se pudo iniciar el cambio, por lo que se desactivó. Puedes seguir usando Cindy con normalidad o intentarlo de nuevo.",
+      "disabled": "Desactivado. Este equipo no cambiará",
+      "failed": "No se pudo guardar este ajuste. Inténtalo de nuevo"
     },
     "betaChannel": {
       "title": "Canal beta",
@@ -13887,6 +13901,11 @@
         "HOST_START_FAILED": {
           "body": "El servicio en segundo plano de Cindy encontró un error al iniciarse.",
           "action": "Reinicia el servicio en segundo plano de Cindy y vuelve a abrir Cindy. Si vuelve a ocurrir, ejecuta cindy-host status para ver el motivo."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Vuelve a iniciar sesión",
+          "body": "No se pudo leer el inicio de sesión guardado en este equipo. Tus datos locales y conversaciones siguen aquí y podrás continuar después de volver a iniciar sesión.",
+          "multipleAccounts": "Las demás cuentas también tendrán que volver a iniciar sesión por separado."
         }
       }
     },
@@ -15576,6 +15595,7 @@
     "rosterLoadFailed": "No se pudieron cargar los amigos",
     "rosterReload": "Volver a cargar amigos",
     "decisions": {
+      "label": "Decisiones",
       "waiting_one": "{{count}} decisión te espera",
       "waiting_other": "{{count}} decisiones te esperan",
       "waiting_many": "{{count}} decisiones te esperan",
@@ -15613,6 +15633,8 @@
       "denied": "No permitido",
       "answered": "Respondido: {{answer}}",
       "unconfirmed": "Aún no se ha confirmado la entrega. Comprueba el resultado en el tema.",
+      "offlineUnconfirmed": "Ese equipo está desconectado. La entrega sigue sin confirmarse. Vuelve a conectarlo antes de comprobar el resultado en el tema original.",
+      "noLongerPending": "Esta solicitud ya no está pendiente.",
       "retry": "No se entregó. Puedes volver a intentarlo.",
       "open": {
         "complex": "Esto debe resolverse en el tema original.",
@@ -23342,8 +23364,6 @@
         "needsAttention": "Esperando tu respuesta",
         "done": "Completada: haz clic para ver",
         "error": "Fallida: haz clic para ver",
-        "needsAttentionShort": "Responder",
-        "errorShort": "Fallida",
         "autoContinuePending": "Esperando para continuar automáticamente"
       },
       "scheduleBinding": {
@@ -30800,7 +30820,10 @@
       "refused": "El modelo rechazó la solicitud",
       "location": "Esta tarea no puede usar esta ubicación"
     },
+    "cooldownKind": {"connection": "Error de conexión", "billing": "Error de facturación", "model": "Error del modelo", "device": "Error del dispositivo"},
+    "cooldownScope": {"device": "Dispositivo", "provider": "Proveedor", "account": "Cuenta", "model": "Modelo"},
     "why": {
+      "cooldownUntil": "Omitido temporalmente tras un fallo reciente; la espera se comparte entre tareas. Al seleccionar, faltaban unos {{seconds}} segundos para reintentar.",
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",
       "expiring": "Primera por cuota",
       "order": "La primera fuente disponible",
