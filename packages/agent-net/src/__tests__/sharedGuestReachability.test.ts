@@ -266,6 +266,23 @@ it.each([
   } finally { h.dispose(); }
 });
 
+it.each([500, 3_000, 10_000])('leaves the delivery of a written message open when the directory then lists the host offline (dials take %i ms to fail)', async dialMs => {
+  const h = await openGuest('shared-task');
+  try {
+    const live = await h.connect();
+    const settled = h.send();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(h.written.filter(kind => kind === 'invoke')).toHaveLength(1);
+    h.failDialsAfter(dialMs);
+    live.drop();
+    h.listHost(false);
+    const error = await settled();
+    expect(error).toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(error?.message).not.toBe(PEER_NOT_REACHED_UNSENT_MESSAGE);
+    expect(h.routes).toContain('offline');
+  } finally { h.dispose(); }
+});
+
 it('does not vouch for a message behind a failed read once ten thousand requests were written', async () => {
   const h = await openGuest('shared-task');
   try {
@@ -275,6 +292,37 @@ it('does not vouch for a message behind a failed read once ten thousand requests
     live.drop();
     h.read();
     const error = await h.send()();
+    expect(error).toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(error?.message).not.toBe(PEER_NOT_REACHED_UNSENT_MESSAGE);
+  } finally { h.dispose(); }
+});
+
+it.each([500, 3_000, 10_000])('reports a message that was never written as undelivered when the directory lists the host offline (dials take %i ms to fail)', async dialMs => {
+  const h = await openGuest('shared-task');
+  try {
+    const live = await h.connect();
+    h.failDialsAfter(dialMs);
+    live.drop();
+    const settled = h.send();
+    h.listHost(false);
+    expect(await settled()).toMatchObject({ code: 'DEVICE_OFFLINE' });
+    expect(h.written).not.toContain('invoke');
+  } finally { h.dispose(); }
+});
+
+it.each(['written', 'never written'] as const)('leaves a %s message open once ten thousand requests were written and the host is listed offline', async state => {
+  const h = await openGuest('shared-task');
+  try {
+    const live = await h.connect();
+    await h.exchangeOthers(10_000);
+    h.failDialsAfter(3_000);
+    if (state === 'never written') live.drop();
+    const settled = h.send();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(h.written.includes('invoke')).toBe(state === 'written');
+    if (state === 'written') live.drop();
+    h.listHost(false);
+    const error = await settled();
     expect(error).toMatchObject({ code: 'NOT_CONNECTED' });
     expect(error?.message).not.toBe(PEER_NOT_REACHED_UNSENT_MESSAGE);
   } finally { h.dispose(); }
