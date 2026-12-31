@@ -700,6 +700,12 @@
       "progressUnavailable": "Limit {{limit}} · Nutzungsdaten nicht verfügbar",
       "paused": "Dieser geteilte Anbieter hat das von der teilenden Person festgelegte 30-Tage-Nutzungslimit erreicht. Wechsle zu einem anderen Anbieter oder bitte um Anpassung des Limits."
     },
+    "accountPick": {
+      "title": "Kontoauswahl für Remote & Teilen",
+      "description": "Neue Aufgaben über Freigaben oder von deinen anderen Computern wählen das Konto auf diese Weise. Das gilt auch für Aufgaben auf dem Computer des Anbieters, die kein smartes Routing verwenden.",
+      "saveFailed": "Die Auswahl konnte nicht gespeichert werden. Versuche es erneut.",
+      "unsupported": "Auf dem Computer des Anbieters lässt sich das hier noch nicht ändern."
+    },
     "modelAccess": {
       "title": "Für Remote-Nutzung zugelassene Modelle",
       "description": "Schränkt nur die Remote-Nutzung ein. Die lokale Nutzung bleibt unverändert. Gespeicherte Änderungen gelten beim Erstellen einer Aufgabe, beim Wechseln von Modellen oder beim Senden der nächsten Nachricht.",
@@ -7021,7 +7027,7 @@
         "quota": "Prüfen Sie Guthaben und Kontingent beim Anbieter."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },

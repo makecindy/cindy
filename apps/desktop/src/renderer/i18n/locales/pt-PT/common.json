@@ -706,6 +706,12 @@
       "progressUnavailable": "Limite {{limit}} · dados indisponíveis",
       "paused": "Este fornecedor partilhado atingiu o limite de utilização de 30 dias definido por quem partilhou. Mude para outro fornecedor ou peça para ajustar o limite."
     },
+    "accountPick": {
+      "title": "Conta para uso remoto e partilhado",
+      "description": "As novas tarefas vindas de partilhas ou dos seus outros computadores escolhem a conta desta forma. As tarefas no computador do fornecedor que não usam roteamento inteligente também.",
+      "saveFailed": "Não foi possível guardar esta opção. Tente novamente.",
+      "unsupported": "O computador do fornecedor ainda não permite alterar isto aqui."
+    },
     "modelAccess": {
       "title": "Modelos permitidos para utilização remota",
       "description": "Limita apenas a utilização remota. A utilização local mantém-se inalterada. As alterações guardadas aplicam-se ao criar uma tarefa, mudar de modelo ou enviar a mensagem seguinte.",
@@ -7100,7 +7106,7 @@
         "quota": "Verifique o saldo e a quota junto do fornecedor."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },

@@ -700,6 +700,12 @@
       "progressUnavailable": "上限 {{limit}} · 用量数据不可用",
       "paused": "此分享已达到分享者设置的近 30 天用量上限。可切换其他供应商继续，或联系分享者调整上限。"
     },
+    "accountPick": {
+      "title": "分享与远程用哪个账号",
+      "description": "通过分享或从其他电脑发来的新任务，按这个选法分配账号。供应商所在的电脑上，没走智能路由的任务也按它选。",
+      "saveFailed": "未能保存选法，请重试。",
+      "unsupported": "供应商所在的电脑暂不支持在这里修改选法。"
+    },
     "modelAccess": {
       "title": "允许远程调用的模型",
       "description": "只限制远程调用，本机使用不受影响。保存后，创建任务、切换模型和发送下一条消息时生效。",
@@ -6959,7 +6965,7 @@
         "quota": "请到供应商处检查余额和剩余配额。"
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 Flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },
