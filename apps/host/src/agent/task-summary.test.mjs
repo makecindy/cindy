@@ -389,9 +389,9 @@ async function seedRecapTask(database, id, { minutesAgo = 30, rows, ...session }
 }
 
 async function addRows(database, id, at, rows) {
-  await database.drizzle.insert(messages).values(rows.map(([role, content], index) => ({
+  await database.drizzle.insert(messages).values(rows.map(([role, content, extra], index) => ({
     id: `${id}-${at}-${index}`, clientId: `${id}-${at}-${index}`, sessionId: id, role,
-    content: JSON.stringify(content), createdAt: at + index,
+    content: JSON.stringify(content), createdAt: at + index, ...extra,
   })));
 }
 
@@ -531,4 +531,110 @@ test('recap text of deleted or cleared tasks is removed from disk on the next op
   await generate(f.summary, 'kept');
   const saved = JSON.parse(readFileSync(ownerScopedUserDataPath('session-recaps.json'), 'utf8'));
   assert.deepEqual(Object.keys(saved.recaps), ['kept']);
+});
+
+function buildLongTurns(openingRow, extraTurns = 5) {
+  const completed = { agentMeta: JSON.stringify({ turnCompleted: true }) };
+  const rows = [openingRow, ['assistant', '已收到最初要求。', completed]];
+  for (let turn = 1; turn <= extraTurns; turn += 1) {
+    rows.push(['user', `第 ${turn} 轮跟进`]);
+    rows.push(['assistant', `第 ${turn} 轮已完成。`, completed]);
+  }
+  return rows;
+}
+
+test('recap includes the initial user request for long tasks without repeating it on short tasks', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const db = f.ownerA.database;
+  const prompts = new Map();
+  f.setAnswer(async (text, opts) => {
+    prompts.set(opts.sessionId, text);
+    return { ok: true, text: '搭建导出流水线，已完成第 5 轮验证。' };
+  });
+
+  await seedRecapTask(db, 'short');
+  await seedRecapTask(db, 'long', {
+    rows: buildLongTurns(['user', { text: '搭建自动化导出流水线' }]),
+  });
+
+  assert.ok((await generate(f.summary, 'short')).recap);
+  assert.ok((await generate(f.summary, 'long')).recap);
+  assert.ok((await generate(f.summary, 'long')).recap);
+
+  assert.doesNotMatch(prompts.get('short'), /<initial_request>/);
+  assert.match(prompts.get('long'), /<initial_request>搭建自动化导出流水线<\/initial_request>/);
+  assert.doesNotMatch(prompts.get('long'), /<user>搭建自动化导出流水线<\/user>/);
+  assert.match(prompts.get('long'), /<user>第 5 轮跟进<\/user>/);
+  assert.deepEqual(f.dispatches, ['short', 'long']);
+});
+
+test('recap uses the first user message after clearedAt for cleared long tasks', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const db = f.ownerA.database;
+  const clearTime = Date.now() - 40 * MINUTE;
+  let prompt = '';
+  f.setAnswer(async text => {
+    prompt = text;
+    return { ok: true, text: '整理清空后的新目标，已完成第五轮。' };
+  });
+
+  await seedRecapTask(db, 'cleared-long', {
+    minutesAgo: 30,
+    clearedAt: clearTime,
+    rows: buildLongTurns(['user', { text: '清空后的新目标' }]),
+  });
+  await addRows(db, 'cleared-long', clearTime - 10 * MINUTE, [
+    ['user', { text: '清空前的旧目标' }],
+    ['assistant', '旧目标的回复。'],
+  ]);
+
+  assert.ok((await generate(f.summary, 'cleared-long')).recap);
+  assert.match(prompt, /<initial_request>清空后的新目标<\/initial_request>/);
+  assert.doesNotMatch(prompt, /清空前的旧目标/);
+  assert.deepEqual(f.dispatches, ['cleared-long']);
+});
+
+test('recap skips rewound, system-triggered and attachment-only openings and uses hook userText', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const db = f.ownerA.database;
+  const prompts = new Map();
+  f.setAnswer(async (text, opts) => {
+    prompts.set(opts.sessionId, text);
+    return { ok: true, text: '重写导出并发控制，已完成第五轮。' };
+  });
+
+  await seedRecapTask(db, 'filtered', {
+    rows: [
+      ['user', { text: '已回退的最初需求' }, { rewindAt: Date.now() - 25 * MINUTE }],
+      ['user', { text: '继续' }, { agentMeta: JSON.stringify({ autoResume: true }) }],
+      ['user', { text: '[UI_ACTION_TRIGGER] 自动巡检' }],
+      ['user', { text: '', images: ['screenshot.png'] }],
+      ...buildLongTurns([
+        'user',
+        { text: '<group_chat_context>很长的群聊历史背景</group_chat_context>重写导出工具的并发控制' },
+        { agentMeta: JSON.stringify({ hookSource: { im: 'telegram', userText: '重写导出工具的并发控制' } }) },
+      ]),
+    ],
+  });
+
+  await seedRecapTask(db, 'no-opening', {
+    rows: [
+      ['user', { text: '继续' }, { agentMeta: JSON.stringify({ autoResume: true }) }],
+      ['user', { text: '[UI_ACTION_TRIGGER] 自动检查' }],
+      ['user', { text: '', images: ['only-attachment.png'] }],
+      ['tool_use', { name: 'Read', input: {} }],
+      ['assistant', '已检查图片里的配置，下一步确认是否覆盖旧文件。'],
+    ],
+  });
+
+  assert.ok((await generate(f.summary, 'filtered')).recap);
+  assert.ok((await generate(f.summary, 'no-opening')).recap);
+
+  const filteredPrompt = prompts.get('filtered');
+  assert.match(filteredPrompt, /<initial_request>重写导出工具的并发控制<\/initial_request>/);
+  assert.doesNotMatch(filteredPrompt, /已回退的最初需求/);
+  assert.doesNotMatch(filteredPrompt, /UI_ACTION_TRIGGER/);
+  assert.doesNotMatch(filteredPrompt, /group_chat_context/);
+  assert.doesNotMatch(prompts.get('no-opening'), /<initial_request>/);
+  assert.deepEqual(f.dispatches, ['filtered', 'no-opening']);
 });
