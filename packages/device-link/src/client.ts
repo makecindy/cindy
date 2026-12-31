@@ -254,6 +254,7 @@ export interface TransportCloseReceipt {
 }
 
 export interface WsLike extends Partial<TransportCloseReceipt> {
+  setControllerRedialHandler?(prepare: (deviceId: string) => (() => void) | undefined): void;
   pathTo?(deviceId: string): 'direct' | 'relay' | null;
   directStalled?(deviceId: string): void;
   send(data: string): void;
@@ -509,7 +510,7 @@ export interface DeviceLinkPeerRouteStateChanged {
 
 export interface DeviceLinkPeerTransportReset {
   deviceId: string;
-  reason: 'ack-timeout';
+  reason: 'ack-timeout' | 'peer-redial';
   connectionEpoch: number;
   linkGeneration: number;
   seq: number;
@@ -710,6 +711,7 @@ interface PeerTransportState {
   sendPhaseSince: number;
   linkDown?: { reason: LinkDownReason; since: number };
   relayPeerWentOffline?: boolean;
+  heldWrites?: Set<number>;
   receiveReady: boolean;
   stalledRecovery?: {
     resets: number;
@@ -1820,15 +1822,49 @@ export class DeviceLinkClient {
     }
   }
 
+  private onlyInvokesPending(id: string, peer: PeerTransportState): boolean {
+    for (const { envelope } of peer.pending.values()) {
+      if (envelope.kind !== 'invoke' || envelope.dst !== id) return false;
+    }
+    return true;
+  }
+
+  private holdUnconfirmedWrites(peer: PeerTransportState): void {
+    for (const [seq, entry] of peer.pending) {
+      const { channel } = (entry.envelope.payload ?? {}) as Partial<InvokePayload>;
+      if ((!entry.sent && !entry.writtenPreviously) || isTransportSkipPayload(entry.envelope.payload)
+        || channel === DL_SUBSCRIBE_CHANNEL || isRetirableReadChannel(channel ?? '')) continue;
+      (peer.heldWrites ??= new Set()).add(seq);
+    }
+  }
+
+  private settleHeldWrites(id: string, peer: PeerTransportState): void {
+    const held = peer.heldWrites;
+    peer.heldWrites = undefined;
+    if (!held || (peer.remoteStreamId !== null && peer.lastReplayRemoteStreamId === peer.remoteStreamId)) return;
+    for (const seq of held) {
+      const entry = peer.pending.get(seq);
+      if (!entry || isTransportSkipPayload(entry.envelope.payload)) continue;
+      const requestId = entry.envelope.id;
+      this.replacePendingWithSkip(peer, seq, entry);
+      const request = requestId ? this.pending.get(requestId) : undefined;
+      if (!requestId || request?.dst !== id || request.expectKind !== 'invoke-result') continue;
+      this.pending.delete(requestId);
+      this.settleOutboundRouteAttemptsForId(id, requestId);
+      request.reject(new DeviceLinkError('DEVICE_OFFLINE', 'peer reconnected before answering'));
+    }
+  }
+
   private notifyPeerTransportReset(
     deviceId: string,
     seq: number,
     linkGeneration: number,
+    reason: DeviceLinkPeerTransportReset['reason'] = 'ack-timeout',
   ): void {
     if (this.peerTransportResetHandlers.size === 0) return;
     const change: DeviceLinkPeerTransportReset = {
       deviceId,
-      reason: 'ack-timeout',
+      reason,
       connectionEpoch: this.connEpoch,
       linkGeneration,
       seq,
@@ -2134,8 +2170,9 @@ export class DeviceLinkClient {
     dst: string,
     payload: InvokePayload,
     timeoutMs?: number,
-    options?: { canRerouteBeforeWrite?: () => boolean; preSend?: () => void; preSendAsync?: () => Promise<void>; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
+    options?: { canRerouteBeforeWrite?: () => boolean; singleHistoryRead?: boolean; preSend?: () => void; preSendAsync?: () => Promise<void>; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
       onRequestWritten?: () => void;
+      requireConnected?: boolean;
       onRequestTiming?: (timing: InvokeRequestTiming) => void;
       cancelBeforeWrite?: AbortSignal;
       cancelWhileQueued?: AbortSignal;
@@ -2145,6 +2182,7 @@ export class DeviceLinkClient {
       skipScheduledModelRetry?: true;
       allowClosedTargetTransport?: boolean },
   ): Promise<InvokeResultPayload> {
+    const singleHistoryRead = options?.singleHistoryRead === true && isLatestHistoryRead(payload);
     options?.cancelWait?.throwIfAborted();
     assertViewPackageActive(options?.cancelBeforeWrite);
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) {
@@ -2268,7 +2306,7 @@ export class DeviceLinkClient {
         const attemptTimeout = packageBlock ? remainingPackageMs() : wireTimeoutMs;
         if (packageBlock && attemptTimeout !== undefined && attemptTimeout <= 0)
           throw new DeviceLinkError('BACKPRESSURE', 'view package block expired before write');
-        outcome = await attempt(requestId, false, attemptTimeout);
+        outcome = await attempt(requestId, singleHistoryRead, attemptTimeout);
       } catch (error) {
         if (error instanceof CatalogReadHandoff && hooks.checkCatalogHandoff) {
           const recheck = hooks.checkCatalogHandoff;
@@ -2298,7 +2336,7 @@ export class DeviceLinkClient {
         });
         outcome = await attempt(sentId, false, remaining);
       }
-      if (outcome.retry) {
+      if (outcome.retry && !singleHistoryRead) {
         const remainingMs = effectiveSlotBudgetMs - Math.round(this.monotonicNow() - sentAt);
         const timeout = outcome.retry === 'full-timeout' ? wireTimeoutMs : remainingMs;
         if (outcome.retry === 'full-timeout' || remainingMs >= 100) {
@@ -3313,7 +3351,12 @@ export class DeviceLinkClient {
     if (!peer) return 0;
     const stillHeld = (gate === 'receive-window' && this.isOutsideReceiveWindow(peer, seq))
       || (gate === 'recovery-ack' && this.shouldHoldRecoverySend(peer, 1));
-    if (!stillHeld || this.status !== 'online' || !this.isPeerSendReady(peer)
+    return stillHeld ? this.getReliableAckWaitMs(dst) : 0;
+  }
+
+  getReliableAckWaitMs(dst: string): number {
+    const peer = this.peerTransport.get(dst);
+    if (!peer || this.status !== 'online' || !this.isPeerSendReady(peer)
       || this.hasActiveRelayReassembly(dst, 'lastProgressAt')) return 0;
     const head = peer.pending.values().next().value;
     if (!head?.sent || head.ackWaitSince === undefined) return 0;
@@ -3437,6 +3480,25 @@ export class DeviceLinkClient {
     this.localSendBudget.reset();
     this.relayBurstBudget.reset();
     this.armHandshakeTimeout(epoch);
+
+    ws.setControllerRedialHandler?.(id => {
+      const peer = this.peerTransport.get(id);
+      if (!peer) return;
+      const generation = peer.linkGeneration;
+      const allowed = () => epoch === this.connEpoch && ws === this.ws && !this.stopped && this.status === 'online'
+        && this.peerTransport.get(id) === peer && peer.linkGeneration === generation && !isScopedPeer(id)
+        && peer.linkOpenedOutbound && !peer.outboundExplicitlyClosed && !peer.linkAcceptedInbound && !peer.controllerOpen
+        && !this.remoteControlDisabled.has(id) && this.isLinkReady(id)
+        && this.peerTransportResetHandlers.size > 0 && this.getPeerPath(id) !== 'direct'
+        && this.opts.transportAllowed?.() !== false && this.onlyInvokesPending(id, peer);
+      if (!allowed()) return;
+      return () => {
+        if (!allowed()) return;
+        this.holdUnconfirmedWrites(peer);
+        peer.relayPeerWentOffline = true;
+        this.notifyPeerTransportReset(id, 0, generation, 'peer-redial');
+      };
+    });
 
     ws.on('open', () => {
       if (epoch !== this.connEpoch) return;
@@ -5475,6 +5537,7 @@ export class DeviceLinkClient {
     pending: PendingReliableMessage,
     opts?: { preSendVerified?: boolean; initialEncoded?: InitialReliableSend },
   ): number {
+    if (peer.heldWrites?.has(pending.seq) && !isTransportSkipPayload(pending.envelope.payload)) return 0;
     const frameAuth = this.opts.frameAuth?.(this.ws);
     if (pending.relaySigningSession !== frameAuth?.peerChallenge?.session) {
       pending.relaySigningSession = frameAuth?.peerChallenge?.session;
@@ -7477,6 +7540,7 @@ export class DeviceLinkClient {
           currentAttemptToAckMs: pending.firstSentAt === undefined ? null : Math.round(acknowledgedAt - pending.firstSentAt) });
       }
       peer.pending.delete(seq);
+      peer.heldWrites?.delete(seq);
       peer.pendingBytes -= pending.bytes;
       if (peer.stalledBypassHead === pending) peer.stalledBypassHead = null;
     }
@@ -8080,6 +8144,7 @@ export class DeviceLinkClient {
     }
     this.cancelStalledPeerTimer(peer);
     if (peer.stalledRecovery) peer.stalledRecovery.hasStagedPush = undefined;
+    this.settleHeldWrites(dst, peer);
     this.setSendPhase(peer, 'ready');
     peer.relayPeerWentOffline = false;
     peer.pendingLinkConfirmation = null;
@@ -8458,6 +8523,7 @@ export class DeviceLinkClient {
         }
       }
       peer.pending.clear();
+      peer.heldWrites = undefined;
       peer.pendingBytes = 0;
       peer.stalledBypassHead = null;
     }

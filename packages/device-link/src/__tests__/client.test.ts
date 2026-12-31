@@ -80,6 +80,8 @@ class FakeWs implements WsLike {
   bufferedAmount = 0;
   closed: { code?: number; reason?: string } | null = null;
   terminated = false;
+  prepareRedial?: (deviceId: string) => (() => void) | undefined;
+  setControllerRedialHandler(prepare: (deviceId: string) => (() => void) | undefined): void { this.prepareRedial = prepare; }
   private handlers = new Map<string, Handler[]>();
 
   send(data: string): void {
@@ -3439,6 +3441,145 @@ describe('DeviceLinkClient', () => {
     h.client.stop();
   });
 
+  describe.each([false, true])('confirmed peer redial, restarted=%s', restarted => it.each([
+    'idle', 'page', 'list', 'writing', 'mixed', 'subscription', 'status', 'queued', 'custom',
+    'missing stream', 'result during recovery', 'ack during recovery',
+    'direct', 'newer link', 'closed', 'denied', 'stale', 'inbound', 'close after', 'deny after', 'write after',
+  ] as const)('isolates a confirmed peer redial from other links and pending writes (%s)', async mode => {
+    let permitted = true;
+    const h = makeHarness({ reliablePeerTransport: () => true, transportAllowed: () => permitted,
+      timing: { pingIntervalMs: 60_000, requestTimeoutMs: 60_000 } });
+    const reset = vi.fn();
+    h.client.onPeerTransportReset(reset);
+    h.client.start();
+    try {
+      await tick();
+      const socket = h.current();
+      socket.ack();
+      const openPeer = async (stream = 'remote-stream') => {
+        const opening = h.client.openLink('dev-b', { controllerName: 'Mobile', protocolVersion: 1, appVersion: '1' });
+        const frame = socket.sent.filter(env => env.kind === 'link-open').at(-1)!;
+        socket.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: frame.id, src: 'dev-b', payload: {
+          appVersion: 'desktop', allowlistHash: 'hash', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+          transportStreamId: mode === 'missing stream' && (!restarted || stream === 'restarted-stream') ? undefined : stream,
+          transportBaseSeq: 1,
+        } });
+        await opening;
+      };
+      if (mode === 'inbound') await establishInboundReliableLink(h, 'remote-stream');
+      else await openPeer();
+      const read = mode === 'list' ? 'local-db:sessions:list' : mode === 'subscription' ? 'device-link:subscribe'
+        : mode === 'status' ? 'local-db:sessions:get' : mode === 'page' || mode === 'mixed' ? 'local-db:messages:view' : undefined;
+      if (read) {
+        void h.client.invoke('dev-b', { channel: read, args: ['current', { limit: 50 }] }).catch(() => {});
+        await tick();
+        expect(h.client.hasPendingRequestsTo('dev-b')).toBe(true);
+      }
+      const channel = mode === 'custom' ? 'custom:mutate' : 'maker:send-message';
+      let release: (() => void) | undefined;
+      const barrier = mode === 'queued' ? new Promise<void>(resolve => { release = resolve; }) : undefined;
+      const write = () => h.client.invoke('dev-b', { channel, args: ['current', 'hi'] }, undefined,
+        barrier ? { preSendAsync: () => barrier } : undefined).catch((err: unknown) => err);
+      let result: ReturnType<typeof write> | undefined;
+      if (mode === 'writing' || mode === 'mixed' || mode === 'custom' || mode === 'queued'
+        || mode === 'missing stream' || mode === 'result during recovery' || mode === 'ack during recovery') {
+        result = write();
+        await tick();
+        if (mode !== 'queued') expect(h.client.hasPendingRequestsTo('dev-b')).toBe(true);
+      }
+      if (mode === 'closed') h.client.closeLink('dev-b', 'user');
+      if (mode === 'denied') permitted = false;
+      if (mode === 'stale') h.client.stop();
+      expect(socket.prepareRedial?.('dev-other')).toBeUndefined();
+      const recover = socket.prepareRedial?.('dev-b');
+      if (mode.endsWith('after') || mode === 'direct' || mode === 'newer link') expect(recover).toBeTypeOf('function');
+      if (mode === 'close after') h.client.closeLink('dev-b', 'user');
+      if (mode === 'deny after') permitted = false;
+      if (mode === 'direct') {
+        h.client.attachDirectPath('dev-b', { send: () => {}, close: () => {} });
+        expect(h.client.getPeerPath('dev-b')).toBe('direct');
+      }
+      if (mode === 'newer link') await openPeer();
+      if (mode === 'write after') {
+        result = write();
+        await tick();
+      }
+      const sent = socket.sent.length;
+      const invokes = (from: number) => socket.sent.slice(from).filter(e => e.kind === 'invoke' && e.dst === 'dev-b')
+        .map(e => {
+          const p = parseTransportPayload(e.payload)!;
+          return { id: e.id, stream: p.meta.streamId, seq: p.meta.seq, body: JSON.parse(p.data) };
+        });
+      const written = invokes(0).find(e => e.body.channel === channel);
+      if (result) expect(!!written).toBe(mode !== 'queued');
+      recover?.();
+      const allowed = mode === 'idle' || !!read || !!result;
+      expect(reset).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      if (allowed) expect(reset).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'dev-b', reason: 'peer-redial' }));
+      expect(socket.sent.length).toBe(sent);
+      if (allowed) {
+        expect(h.client.needsLinkRecovery('dev-b')).toBe(true);
+        let settled = false;
+        void result?.then(() => { settled = true; });
+        (h.client as unknown as { retryPending(dst: string, opts: { ignoreInterval: boolean }): void })
+          .retryPending('dev-b', { ignoreInterval: true });
+        await tick();
+        if (written) expect(invokes(sent).some(e => e.seq === written.seq)).toBe(false);
+        expect(settled).toBe(false);
+        const answer = (stream: string) => encodeReliableFrames({
+          v: PROTOCOL_VERSION, kind: 'invoke-result', id: written!.id, src: 'dev-b', payload: { ok: true, result: 'accepted' },
+        }, stream, 1).forEach(frame => socket.push(frame));
+        if (mode === 'result during recovery') {
+          answer('remote-stream');
+          await expect(result).resolves.toMatchObject({ ok: true, result: 'accepted' });
+        }
+        if (mode === 'ack during recovery') {
+          socket.push({ v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b', payload: {
+            channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId: written!.stream, ackSeq: written!.seq },
+          } });
+          expect(h.client.getReliableSendQueueDepth('dev-b')).toBe(0);
+        }
+        const nextStream = restarted ? 'restarted-stream' : 'remote-stream';
+        await openPeer(nextStream);
+        const unknown = restarted || mode === 'missing stream';
+        if (written && unknown && mode !== 'result during recovery' && mode !== 'ack during recovery') {
+          expect(invokes(sent).some(e => e.body.channel === channel)).toBe(false);
+          await expect(result).resolves.toMatchObject({ code: 'DEVICE_OFFLINE', inFlight: true });
+        }
+        release?.();
+        await tick();
+        const resumed = invokes(sent);
+        if (mode === 'result during recovery' || mode === 'ack during recovery') {
+          expect(resumed.some(e => e.body.channel === channel)).toBe(false);
+          if (mode === 'ack during recovery') {
+            expect(settled).toBe(false);
+            answer(nextStream);
+          }
+          await expect(result).resolves.toMatchObject({ ok: true, result: 'accepted' });
+        } else if (written && !unknown) {
+          expect(settled).toBe(false);
+          expect(resumed.filter(e => e.seq === written.seq)).toEqual([written]);
+          answer(nextStream);
+          await expect(result).resolves.toMatchObject({ ok: true, result: 'accepted' });
+        } else if (written) {
+          const replacements = resumed.filter(e => e.seq === written.seq);
+          if (read) {
+            expect(replacements).toHaveLength(1);
+            expect(isTransportSkipPayload(replacements[0]!.body)).toBe(true);
+          } else {
+            expect(replacements).toHaveLength(0);
+            expect(h.client.getReliableSendQueueDepth('dev-b')).toBe(0);
+          }
+          expect(invokes(0).filter(e => e.body.channel === channel)).toHaveLength(1);
+        }
+        if (read) expect(resumed.some(e => e.body.channel === read)).toBe(true);
+        if (mode === 'queued') expect(invokes(0).filter(e => e.body.channel === channel)).toHaveLength(1);
+        expect(h.client.needsLinkRecovery('dev-b')).toBe(false);
+      }
+      expect(h.sockets).toHaveLength(1);
+    } finally { h.client.stop(); }
+  }));
+
   it.each(['isolate-peer', 'isolate-outbound'] as const)('%s:出站 peer ACK 超时只复位该 peer,旧 Desktop 可用既有 link-open 恢复且邻居零感知', async (peerFailurePolicy) => {
     const h = makeHarness({
       peerFailurePolicy,
@@ -3451,7 +3592,7 @@ describe('DeviceLinkClient', () => {
     });
     const resets: Array<{
       deviceId: string;
-      reason: 'ack-timeout';
+      reason: 'ack-timeout' | 'peer-redial';
       connectionEpoch: number;
       linkGeneration: number;
       seq: number;
@@ -12783,6 +12924,27 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
       expect(h.client.isLinkReady('dev-healthy')).toBe(true);
       expect(ws.closed).toBeNull();
       expect(h.sockets).toHaveLength(1);
+    }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
+  });
+
+  it('measures only the current uninterrupted wait for an acknowledgement', async () => {
+    await withFakeTimers(async (h, advance) => {
+      const ws = h.current();
+      expect(h.client.getReliableAckWaitMs('dev-b')).toBe(0);
+      for (const id of ['one', 'two']) h.client.sendInvokeResult('dev-b', id, { ok: true, result: id });
+      const meta = parseTransportPayload(ws.sent.find(env => env.kind === 'invoke-result')!.payload)!.meta;
+      const seqs = [...sendsBySeq(ws).keys()].sort((a, b) => a - b);
+      await advance(1100);
+      expect(h.client.getReliableAckWaitMs('dev-b')).toBe(1100);
+      const ack = (ackSeq: number) => ws.push({ v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b',
+        payload: { channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId: meta.streamId, ackSeq } } });
+      ack(seqs[0]!);
+      expect(h.client.getReliableAckWaitMs('dev-b')).toBe(0);
+      await advance(150);
+      expect(h.client.getReliableAckWaitMs('dev-b')).toBe(150);
+      ack(seqs[1]!);
+      await advance(2000);
+      expect(h.client.getReliableAckWaitMs('dev-b')).toBe(0);
     }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
   });
 

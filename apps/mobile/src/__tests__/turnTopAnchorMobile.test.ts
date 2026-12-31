@@ -1089,9 +1089,11 @@ function productionHarness(options: {
 
     describe('when the native list starts moving long after the task opened', () => {
       afterEach(() => vi.useRealTimers());
-      const openTask = () => {
+      const openTask = (positioned?: Promise<void>) => {
         vi.useFakeTimers();
-        const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+        const h = productionHarness({
+          topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800, scrollToIndexImpl: () => positioned,
+        });
         const longBody = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1} with detailed explanation`).join('\n');
         h.listDataRef.current = [makeMessageItem('u1', 'user', 'Question'), makeMessageItem('a1', 'assistant', longBody)];
         const nativeScrollTo = vi.fn();
@@ -1117,6 +1119,28 @@ function productionHarness(options: {
         frames(4);
         h.callbacks.handleScroll(h.scrollEvent(960, 2600));
       };
+
+      it.each(['missed', 'arrived', 'touched', 'older', 'hidden', 'expired', 'late-touch', 'late-older'] as const)(
+        'verifies native position after the index promise settles without a scroll event (%s)', async state => {
+          let settle!: () => void;
+          const task = openTask(new Promise<void>(done => { settle = done; }));
+          task.frames(4);
+          expect(task.nativeScrollTo).not.toHaveBeenCalled();
+          if (state === 'touched') task.h.callbacks.handleHistoryTouchStart({ nativeEvent: { pageY: 400 } });
+          if (state === 'arrived') task.h.scrollMetricsRef.current.offsetY = 600;
+          if (state === 'older') task.h.readingOlderRef.current = true;
+          if (state === 'hidden') task.h.historyPositioningRef.current = false;
+          if (state === 'expired') vi.advanceTimersByTime(scrollModel.MOBILE_TURN_TOP_ANCHOR_MAX_MS);
+          settle();
+          await Promise.resolve();
+          task.frames(2);
+          expect(task.nativeScrollTo).not.toHaveBeenCalled();
+          if (state === 'late-touch') task.h.callbacks.handleHistoryTouchStart({ nativeEvent: { pageY: 400 } });
+          if (state === 'late-older') task.h.readingOlderRef.current = true;
+          task.frames(10);
+          if (state === 'missed') expect(task.nativeScrollTo).toHaveBeenCalledExactlyOnceWith({ y: 600, animated: false });
+          else expect(task.nativeScrollTo).not.toHaveBeenCalled();
+        });
 
       it('still moves on to the reply top when it stops partway', () => {
         const task = openTask();

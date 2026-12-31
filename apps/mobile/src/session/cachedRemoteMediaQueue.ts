@@ -305,9 +305,11 @@ export function createCachedRemoteMediaQueue(
       const resolved = await resolveMobileRemoteMedia(media, {
         fetchRemoteMedia: (url, options) => {
           assertCurrent();
+          const request = hooks?.videoUploadRequested
+            ? { ...options, videoUploadRequested: hooks.videoUploadRequested } : options;
           return deps.fetchRemoteMedia(url, imageOpen
-            ? { ...options, onFileTrace: trace => { imageOpen.details.trace = trace; } }
-            : options);
+            ? { ...request, onFileTrace: trace => { imageOpen.details.trace = trace; } }
+            : request);
         },
         ...(retainImage ? {
           retainLocalImage: async (image: MobileResolvedRemoteMedia) => {

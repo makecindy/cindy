@@ -538,6 +538,11 @@ it('keeps media on the relay when the client cannot bind chunks with MD5', async
 it.each([
   ['verifies a stalled request against a silent relay', 'probe-silent'],
   ['keeps the relay after a probe reply', 'probe-answered'],
+  ['detects an exclusively silent controller path early', 'probe-open'],
+  ['keeps a relay carrying other valid traffic', 'probe-traffic'],
+  ['keeps the regular deadline on a shared relay when early recovery becomes unsafe', 'probe-changed'],
+  ['accepts a late pong between the two deadlines', 'probe-late-pong'],
+  ['cancels both deadlines on inbound traffic after the early check', 'probe-late-traffic'],
   ['closes the half-open socket after 45 s', 'dead'],
   ['recovers once bufferedAmount drains', 'drains'],
   ['keeps sending when bufferedAmount is undefined (React Native)', 'undefined'],
@@ -574,6 +579,36 @@ it.each([
     const closed = vi.fn(() => uplink.once('close', closed));
     uplink.once('close', closed);
     try {
+      if (mode === 'probe-open' || mode === 'probe-traffic' || mode === 'probe-changed' || mode.startsWith('probe-late-')) {
+        let allowed = true;
+        const result = vi.fn();
+        uplink.probeRelay?.({ allowRecovery: () => allowed, onResult: result });
+        expect(send).toHaveBeenCalledExactlyOnceWith('{"type":"relay-probe"}');
+        await vi.advanceTimersByTimeAsync(2999);
+        expect(closed).not.toHaveBeenCalled();
+        if (mode === 'probe-changed' || mode.startsWith('probe-late-')) allowed = false;
+        if (mode === 'probe-traffic') ws.onmessage!({ data: JSON.stringify({ type: 'directory', devices: [
+          { certificate: bootstrap.ownerCertificate, name: 'Phone', online: true, remoteControlEnabled: false, capabilities: [] },
+        ], delegations: [] }) });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(closed).toHaveBeenCalledTimes(mode === 'probe-open' ? 1 : 0);
+        if (!allowed) {
+          expect(result.mock.calls).toEqual([['started']]);
+          uplink.probeRelay?.();
+          expect(send).toHaveBeenCalledOnce();
+        }
+        await vi.advanceTimersByTimeAsync(11_999);
+        expect(closed).toHaveBeenCalledTimes(mode === 'probe-open' ? 1 : 0);
+        if (mode === 'probe-late-pong') ws.onmessage!({ data: '{"type":"relay-pong"}' });
+        if (mode === 'probe-late-traffic') ws.onmessage!({ data: JSON.stringify({ type: 'directory', devices: [
+          { certificate: bootstrap.ownerCertificate, name: 'Phone', online: true, remoteControlEnabled: false, capabilities: [] },
+        ], delegations: [] }) });
+        await vi.advanceTimersByTimeAsync(1);
+        const timedOut = mode === 'probe-open' || mode === 'probe-changed';
+        expect(closed).toHaveBeenCalledTimes(timedOut ? 1 : 0);
+        expect(result.mock.calls).toEqual([['started'], [timedOut ? 'timeout' : mode === 'probe-late-pong' ? 'answered' : 'kept']]);
+        return;
+      }
       uplink.probeRelay?.();
       uplink.probeRelay?.();
       if (mode === 'probe-silent' || mode === 'probe-answered') {

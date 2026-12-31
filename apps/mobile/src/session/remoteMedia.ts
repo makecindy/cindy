@@ -74,6 +74,7 @@ export interface MobileResolvedRemoteMedia {
 }
 
 export interface MobileRemoteMediaFetchOptions {
+  videoUploadRequested?: () => boolean;
   metadataOnly?: boolean;
   yieldsToReads?: boolean;
   onFileTrace?: (trace: number) => void;
