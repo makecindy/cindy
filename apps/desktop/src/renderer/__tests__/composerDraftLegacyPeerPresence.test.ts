@@ -632,6 +632,91 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
     expect(mutateCalls().length).toBeGreaterThan(0);
   });
 
+  it('keeps a new link link-scoped refusal when an older link accepted call settles before it', async () => {
+    ownerSeq += 1;
+    const ownerId = `legacy-peer-owner-${ownerSeq}`;
+    peerVersion = UPGRADED_VERSION;
+    writePersistedRemoteComposerDraft(`${ownerPrefix(ownerId)}${sessionKey(0)}`, {
+      v: 1,
+      deviceId: LEGACY_PEER,
+      sessionKey: sessionKey(0),
+      text: plainTextToComposerDocument(draftText(0)),
+      updatedAt: Date.now(),
+      revision: 0,
+      dirtyText: true,
+    });
+    let acceptOldLink!: (value: unknown) => void;
+    let refuseNewLink!: (error: Error) => void;
+    remoteInvoke
+      .mockImplementationOnce(() => new Promise((resolve) => { acceptOldLink = resolve; }))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { refuseNewLink = reject; }));
+    setComposerDraftOwner(ownerId);
+    renderHook(() => useComposerDraftHost());
+    await settle();
+    await emitPresence({ appVersion: UPGRADED_VERSION });
+
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    transientFailure = true;
+    saveDraft(remoteNewMakerDraftKey(LEGACY_PEER), {
+      text: plainTextToComposerDocument('probing new link'),
+      attachments: [],
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    acceptOldLink({
+      applied: true,
+      revision: 1,
+      draft: {
+        sessionKey: sessionKey(0),
+        text: draftText(0),
+        attachments: [],
+        revision: 1,
+        updatedAt: Date.now(),
+      },
+    });
+    await settle();
+    transientFailure = false;
+
+    refuseNewLink(
+      new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required"),
+    );
+    await settle();
+
+    remoteInvoke.mockClear();
+    saveDraft(remoteNewMakerDraftKey(LEGACY_PEER), {
+      text: plainTextToComposerDocument('still blocked on untrusted new link'),
+      attachments: [],
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(remoteInvoke).not.toHaveBeenCalled();
+
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+    expect(mutateCalls().length).toBeGreaterThan(0);
+  });
+
+  it('does not let a stale same-link link-scoped refusal override a newer accepted call on the same link', async () => {
+    peerVersion = UPGRADED_VERSION;
+    let refuseSameLink!: (error: Error) => void;
+    remoteInvoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuseSameLink = reject; }));
+    await startWithDirtyDrafts();
+    await emitPresence({ appVersion: UPGRADED_VERSION });
+
+    saveDraft(sessionKey(1), { text: plainTextToComposerDocument('accepted on current link'), attachments: [] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(mutateCalls().length).toBeGreaterThan(1);
+
+    refuseSameLink(
+      new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required"),
+    );
+    await settle();
+
+    remoteInvoke.mockClear();
+    saveDraft(sessionKey(1), { text: plainTextToComposerDocument('still allowed on current link'), attachments: [] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(mutateCalls().length).toBeGreaterThan(0);
+  });
+
   it('records an annotation verdict when an annotated upload finishes after a reconnect', async () => {
     const adds: Array<Extract<ComposerDraftMutation, { op: 'addAttachment' }>> = [];
     let record: ComposerDraftRecord | null = null;
