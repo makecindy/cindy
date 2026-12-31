@@ -59,7 +59,8 @@ const OTP_LABEL =
   /(one[- ]?time|\botp\b|verification code|security code|auth(entication)? code|2fa|two[- ]?(factor|step)|\d+[- ]?digit\s+(?:(?:verification|security|login|sign-?in|authentication|auth|confirmation|one-time|access)\s+)*(?:code|pin|otp)|验证码|动态码|校验码|安全码)/i;
 const PRIMARY_LABEL =
   /^(?:(?:next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|approve|ok|done|verify|send|proceed)\b|下一步|继续|登录|登入|登陆|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)/i;
-const ASCII_BOUNDED_LABEL = new RegExp(`${PRIMARY_LABEL.source}\\b`, 'i');
+const ASCII_BOUNDED_LABEL =
+  /^(?:next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|approve|ok|done|verify|send|proceed|下一步|继续|登录|登入|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)\b/i;
 const ALTERNATE_SIGN_IN_LABEL =
   /^(?:continue|sign ?in|log ?in|login) (?:with|using|via|without|as(?: a)? guest|(?:in )?another way)\b(?!.*\b(?:code|otp|pin)\b)/i;
 const INTERMEDIATE_LABEL = /^(?:(?:next|continue|verify|proceed)\b|下一步|继续|验证)/i;
@@ -661,7 +662,7 @@ function primaryActionIndex(
       (isSendCodeHelper(control) || isBareSendAction(control) || ALTERNATE_SIGN_IN_LABEL.test(control.label));
     const isAscii = (control: ScreenControl) => isSubmitAction(control) && !isAddedSubmitAction(control);
     const exactAscii = search(lastField, (control) => isAscii(control) && isExactFormEndAction(control));
-    const usual = exactAscii >= 0 ? exactAscii : search(lastField, isAscii);
+    const usual = exactAscii >= 0 ? exactAscii : search(lastInput, isAscii);
     const replaced = usual >= 0 && isSkipped(controls[usual]) ? controls[usual] : undefined;
     const find = (from: number, match: (control: ScreenControl) => boolean) =>
       search(from, (control) => match(control) && (!replaced || sameWebArea(control, replaced, controlAreas) ||

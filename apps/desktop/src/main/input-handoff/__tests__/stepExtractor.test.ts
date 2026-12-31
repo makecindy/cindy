@@ -2720,6 +2720,49 @@ describe('logical field plans', () => {
       }
     });
 
+    it.each(['https://example.test/f', 'https://other.test/f'])(
+      'keeps iframe Next after a trailing checkbox and defers newly added 登陆QQ in foreign frames (%s)',
+      (iframeUrl) => {
+        for (const earlierButton of ['Continue with password', 'Send code']) {
+          const withCheckbox = extractStep(snapshot([
+            node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+            node('0.1', 'AXTextField', { title: 'Verification code', frame: [100, 100, 300, 30] }),
+            node('0.2', 'AXButton', { title: earlierButton, frame: [100, 150, 220, 36] }),
+            node('0.3', 'AXCheckBox', { title: 'Remember this device', value: '0', frame: [100, 200, 220, 30] }),
+            node('0.4', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 260, 600, 80] }),
+            node('0.4.1', 'AXButton', { title: 'Next', depth: 3, frame: [100, 280, 140, 36] }),
+          ]));
+          expect(withCheckbox.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Next']);
+        }
+
+        const foreignAddedDengLu = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: 'Phone', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 160, 600, 80] }),
+          node('0.2.1', 'AXButton', { title: '登陆QQ', depth: 3, frame: [100, 180, 160, 36] }),
+          node('0.3', 'AXButton', { title: 'Continue', frame: [100, 260, 160, 36] }),
+        ]));
+        expect(foreignAddedDengLu.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Continue']);
+
+        const foreignLegacyDengLu = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: 'Phone', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXWebArea', { url: iframeUrl, depth: 2, frame: [0, 160, 600, 80] }),
+          node('0.2.1', 'AXButton', { title: '登录QQ', depth: 3, frame: [100, 180, 160, 36] }),
+          node('0.3', 'AXButton', { title: 'Continue', frame: [100, 260, 160, 36] }),
+        ]));
+        expect(foreignLegacyDengLu.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录QQ']);
+
+        const topLevelDengLu = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+          node('0.1', 'AXTextField', { title: '手机号', frame: [100, 100, 300, 30] }),
+          node('0.2', 'AXTextField', { title: '密码', secure: true, frame: [100, 150, 300, 30] }),
+          node('0.3', 'AXButton', { title: '登陆', frame: [100, 210, 140, 36] }),
+        ]));
+        expect(topLevelDengLu.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登陆']);
+      },
+    );
+
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
       const sameForm = page([node('0.5', 'AXTextField', { desc: 'Company', fp: 'company', frame: [100, 340, 300, 30] })]);
       const before = JSON.stringify(sameForm.shown);
