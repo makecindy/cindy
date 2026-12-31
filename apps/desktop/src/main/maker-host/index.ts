@@ -341,6 +341,7 @@ import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js'
 import { withholdAccountMemoryIndexInSharedConversation } from './shared-conversation-memory.js';
 import {
   getCodexBudgetResponse,
+  getCodexLocalRequestBodyLimit,
   hasCodexUpstreamServerError,
   getRejectedCodexDownshiftModel,
   getObservedCodexUpstreamCapacity,
@@ -1825,6 +1826,7 @@ export function getMaker(): Maker {
       getCodexSubagentIdentity: ({ childThreadId }) =>
         getObservedCodexSubagentIdentity(childThreadId),
       getCodexBudgetResponse,
+      getCodexLocalRequestBodyLimit,
       hasCodexUpstreamServerError,
       getRejectedCodexDownshiftModel,
       getObservedCodexUpstreamCapacity,

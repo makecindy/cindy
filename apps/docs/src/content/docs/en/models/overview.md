@@ -57,6 +57,8 @@ Return to a new task, pick a model from this connection and send “Reply with O
 
 To see the latest models from another computer signed in to your account, select its provider in **Settings → Model Providers**. In **Available Models**, click **Refresh Model List**. If the refresh fails, select **Retry** in the notification.
 
+If you can’t get the model list when adding or refreshing a Google Vertex AI connection, check your API key and its permissions. A key that works for chat may lack permission to list models. You can enter a model ID manually when adding or editing the connection.
+
 ## Limit thinking on a self-hosted vLLM model
 
 If the model exhausts its output allowance before returning an answer, first check that the service accepts `thinking_token_budget`. Services without support may reject the request. For custom Chat Completions models, Pi sends your budget even if the model lists no reasoning levels or you select **Unspecified**. Pi skips the budget for models explicitly marked as unable to reason.

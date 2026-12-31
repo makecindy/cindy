@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/7c7bba3494e98841c6eccdebe7f5fd3b7e31a23d8771c6e6556ca5395ab202cf",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/5df17c808db2733223e8a47090ad703612997ecd22ba01a9b24a466dc556bbf2",
   "creationInfo": {
-    "created": "2026-12-30T04:35:39Z",
+    "created": "2026-12-30T23:46:17Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -24593,8 +24593,8 @@
     },
     {
       "name": "ws",
-      "SPDXID": "SPDXRef-Package-4dddb3a9ee1ca430",
-      "versionInfo": "8.23.2",
+      "SPDXID": "SPDXRef-Package-d28ad0d3c05b4ed4",
+      "versionInfo": "8.23.4",
       "downloadLocation": "https://github.com/websockets/ws",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -24604,7 +24604,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/ws@8.23.2"
+          "referenceLocator": "pkg:npm/ws@8.23.4"
         }
       ]
     },
@@ -32085,7 +32085,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-4dddb3a9ee1ca430"
+      "relatedSpdxElement": "SPDXRef-Package-d28ad0d3c05b4ed4"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

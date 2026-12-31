@@ -48,6 +48,7 @@ import {
   openMainWindowPluginEngineSettings,
   openMainWindowDeviceManagement,
   resolveDockActivationTarget,
+  sendMainWindowMessage,
   sendWindowDeepLink,
   setDeepLinkMainWindow,
   takePendingDeepLink,
@@ -1708,5 +1709,60 @@ describe('topic reply links', () => {
     setDeepLinkMainWindow(null);
     openMcpAppCindyLink(link!, 'other');
     expect(takePendingDeepLink()).toEqual({ type: 'session', id: 'topic', messageClientId: 'second', deviceId: 'desk' });
+  });
+});
+
+describe('sendMainWindowMessage', () => {
+  afterEach(() => {
+    setDeepLinkMainWindow(null);
+  });
+
+  it('sends while only a subframe is loading and defers when the main frame is loading', () => {
+    const send = vi.fn();
+    let mainLoading = false;
+    const win = {
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => false,
+        isLoading: () => true,
+        isLoadingMainFrame: () => mainLoading,
+        send,
+      },
+    } as unknown as BrowserWindow;
+    setDeepLinkMainWindow(win);
+
+    expect(sendMainWindowMessage('region-screenshot:compose-wake', null)).toBe(true);
+    expect(send).toHaveBeenCalledExactlyOnceWith('region-screenshot:compose-wake', null);
+
+    mainLoading = true;
+    expect(sendMainWindowMessage('region-screenshot:compose-wake', null)).toBe(false);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to isLoading and rejects missing or destroyed main windows', () => {
+    expect(sendMainWindowMessage('region-screenshot:compose-wake', null)).toBe(false);
+
+    const send = vi.fn();
+    let loading = false;
+    let contentsDestroyed = false;
+    const win = {
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => contentsDestroyed,
+        isLoading: () => loading,
+        send,
+      },
+    } as unknown as BrowserWindow;
+    setDeepLinkMainWindow(win);
+
+    expect(sendMainWindowMessage('test:channel', { ok: true })).toBe(true);
+    expect(send).toHaveBeenCalledExactlyOnceWith('test:channel', { ok: true });
+
+    loading = true;
+    expect(sendMainWindowMessage('test:channel', { ok: true })).toBe(false);
+
+    loading = false;
+    contentsDestroyed = true;
+    expect(sendMainWindowMessage('test:channel', { ok: true })).toBe(false);
   });
 });

@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-ios",
-  "documentNamespace": "https://cindy.app/spdx/mobile-ios/e2d00f56e1c9ff470cb7d80c1aaac3bc32df5a82446eba78b116bb534751e6e3",
+  "documentNamespace": "https://cindy.app/spdx/mobile-ios/31347a3369c0859b4dc90d91a86b170b506d207510b2940b3e041035bdf74f3d",
   "creationInfo": {
-    "created": "2026-12-30T04:35:39Z",
+    "created": "2026-12-31T02:15:34Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -2223,23 +2223,6 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/%40expo/xcpretty@4.4.7"
-        }
-      ]
-    },
-    {
-      "name": "@isaacs/nonrecursive-glob-match",
-      "SPDXID": "SPDXRef-Package-78d7f77828a0ab36",
-      "versionInfo": "1.1.0",
-      "downloadLocation": "NOASSERTION",
-      "filesAnalyzed": false,
-      "licenseConcluded": "BlueOak-1.0.0",
-      "licenseDeclared": "BlueOak-1.0.0",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/%40isaacs/nonrecursive-glob-match@1.1.0"
         }
       ]
     },
@@ -7736,23 +7719,6 @@
     },
     {
       "name": "minimatch",
-      "SPDXID": "SPDXRef-Package-2a529497ae758abf",
-      "versionInfo": "11.0.13",
-      "downloadLocation": "https://github.com/isaacs/minimatch",
-      "filesAnalyzed": false,
-      "licenseConcluded": "BlueOak-1.0.0",
-      "licenseDeclared": "BlueOak-1.0.0",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/minimatch@11.0.13"
-        }
-      ]
-    },
-    {
-      "name": "minimatch",
       "SPDXID": "SPDXRef-Package-06d0723cf662026b",
       "versionInfo": "11.0.31",
       "downloadLocation": "https://github.com/isaacs/minimatch",
@@ -10439,8 +10405,8 @@
     },
     {
       "name": "ws",
-      "SPDXID": "SPDXRef-Package-3a09bf7e8fd1a8d0",
-      "versionInfo": "7.5.15",
+      "SPDXID": "SPDXRef-Package-334f1e1b139a4a0b",
+      "versionInfo": "7.5.16",
       "downloadLocation": "https://github.com/websockets/ws",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10450,14 +10416,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/ws@7.5.15"
+          "referenceLocator": "pkg:npm/ws@7.5.16"
         }
       ]
     },
     {
       "name": "ws",
-      "SPDXID": "SPDXRef-Package-4dddb3a9ee1ca430",
-      "versionInfo": "8.23.2",
+      "SPDXID": "SPDXRef-Package-d28ad0d3c05b4ed4",
+      "versionInfo": "8.23.4",
       "downloadLocation": "https://github.com/websockets/ws",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10467,7 +10433,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/ws@8.23.2"
+          "referenceLocator": "pkg:npm/ws@8.23.4"
         }
       ]
     },
@@ -11312,11 +11278,6 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-3038983da7195a33"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-78d7f77828a0ab36"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -12936,11 +12897,6 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-2a529497ae758abf"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-06d0723cf662026b"
     },
     {
@@ -13731,12 +13687,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-3a09bf7e8fd1a8d0"
+      "relatedSpdxElement": "SPDXRef-Package-334f1e1b139a4a0b"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-4dddb3a9ee1ca430"
+      "relatedSpdxElement": "SPDXRef-Package-d28ad0d3c05b4ed4"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
