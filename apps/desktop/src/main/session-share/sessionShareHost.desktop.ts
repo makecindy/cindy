@@ -39,16 +39,14 @@ async function finalizeSessionShareOnHost(
 ): Promise<CommitShareImportResult> {
   const guard = guarded ? assertStillValid : undefined;
   const mediaDb = drizzleForWrite(importDbClient, guard);
-  const compactionClient = guard ? {
-    ...importDbClient,
-    tx: <R>(name: string, args: unknown) => importDbClient.tx<R>(name, args, undefined, guard),
-  } : importDbClient;
   for (const replaced of result.replacedSessions) {
     if (!isStillCurrent()) break;
     guard?.();
     clearSessionAttention(replaced.id, 'explicit');
     broadcastSessionPatched(replaced.id, { status: 'deleted' }, recycleScope.ownerScope);
-    void compactSessionToolResultsBestEffort({ client: compactionClient, sessionId: replaced.id });
+    void compactSessionToolResultsBestEffort({
+      client: importDbClient, sessionId: replaced.id, ...(guard ? { assertCurrent: guard } : {}),
+    });
     await recycleSessionWorktreeForStatusChange(replaced.id, 'deleted', guard ? { ...recycleScope, guard } : recycleScope);
   }
   if (isStillCurrent()) await cleanupReplacedSessionMediaRefs(result.replacedSessions, mediaDb, guard);
