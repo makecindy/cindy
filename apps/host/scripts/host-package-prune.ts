@@ -6,11 +6,124 @@ import { prunePackagedRuntime } from '../../desktop/forge-prune-runtime.ts';
 const CLAUDE_AGENT_SDK_BINARY_PACKAGE_RE =
   /^@anthropic-ai\/claude-agent-sdk-(?:darwin|linux|win32)-[a-z0-9-]+$/;
 
+const LICENSE_FILE_RE =
+  /(?:^|[-_.])(?:licen[cs]e|copying|notice|notices|patents|authors|unlicense)(?:$|[-_.])/i;
+const SOURCE_MAP_FILE_RE = /\.(?:[cm]?js|css|d\.[cm]?ts|min)\.map$/i;
+const TYPE_DECLARATION_FILE_RE = /\.(?:d\.[cm]?ts|tsbuildinfo)$/i;
+const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+const DOC_FILE_RE =
+  /^(?:readme|changelog|history|changes|contributing|code_of_conduct|security|migration|upgrading|governance|news|todo|roadmap|release[-_ ]?notes|releases|sponsors|pull_request_template|issue_template|funding)(?:[-_][a-z0-9_-]+)?(?:\.(?:md|markdown|txt|rst))?$/i;
+
+const PACKAGE_ROOT_PRUNE_DIRS = new Set<string>([
+  '__tests__',
+  '__mocks__',
+  'test',
+  'tests',
+  'spec',
+  'specs',
+  'doc',
+  'docs',
+  'example',
+  'examples',
+  'benchmark',
+  'benchmarks',
+  'coverage',
+  '.github',
+]);
+
+const NESTED_PACKAGE_PRUNE_DIRS = new Set<string>([
+  '__tests__',
+  '__mocks__',
+  'test',
+  'tests',
+  'examples',
+  'benchmark',
+  'benchmarks',
+  'coverage',
+  '.github',
+]);
+
 export function shouldSkipHostRuntimeDependency(
   packageName: string,
   options: { isOptional?: boolean } = {},
 ): boolean {
   return options.isOptional === true && CLAUDE_AGENT_SDK_BINARY_PACKAGE_RE.test(packageName);
+}
+
+function isLicenseFile(fileName: string): boolean {
+  return LICENSE_FILE_RE.test(fileName);
+}
+
+function isPrunableDependencyFile(fileName: string): boolean {
+  if (isLicenseFile(fileName)) return false;
+  return (
+    SOURCE_MAP_FILE_RE.test(fileName) ||
+    TYPE_DECLARATION_FILE_RE.test(fileName) ||
+    TEST_FILE_RE.test(fileName) ||
+    DOC_FILE_RE.test(fileName)
+  );
+}
+
+function pruneDirectoryPreservingLicenses(dirPath: string): boolean {
+  let removedAny = false;
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
+    const fullPath = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      if (pruneDirectoryPreservingLicenses(fullPath)) removedAny = true;
+    } else if (entry.isFile() && !isLicenseFile(entry.name)) {
+      fs.rmSync(fullPath, { force: true });
+      removedAny = true;
+    }
+  }
+  removeIfEmptyDir(dirPath);
+  return removedAny;
+}
+
+function prunePackageTree(dirPath: string, packageRoot: string): boolean {
+  let removedAny = false;
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
+    const fullPath = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === 'node_modules') {
+        pruneNodeModulesRuntimeJunk(fullPath);
+        continue;
+      }
+      const lower = entry.name.toLowerCase();
+      const shouldPruneDir = dirPath === packageRoot
+        ? PACKAGE_ROOT_PRUNE_DIRS.has(lower)
+        : NESTED_PACKAGE_PRUNE_DIRS.has(lower);
+      if (shouldPruneDir) {
+        if (pruneDirectoryPreservingLicenses(fullPath)) removedAny = true;
+      } else if (prunePackageTree(fullPath, packageRoot)) {
+        removeIfEmptyDir(fullPath);
+        removedAny = true;
+      }
+    } else if (entry.isFile() && isPrunableDependencyFile(entry.name)) {
+      fs.rmSync(fullPath, { force: true });
+      removedAny = true;
+    }
+  }
+  return removedAny;
+}
+
+export function pruneNodeModulesRuntimeJunk(modulesDir: string): void {
+  if (!fs.existsSync(modulesDir)) return;
+  for (const entry of fs.readdirSync(modulesDir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+    if (entry.name.startsWith('.')) continue;
+    const fullPath = path.join(modulesDir, entry.name);
+    if (entry.name.startsWith('@')) {
+      for (const scoped of fs.readdirSync(fullPath, { withFileTypes: true })) {
+        if (scoped.isSymbolicLink() || !scoped.isDirectory()) continue;
+        const scopedPath = path.join(fullPath, scoped.name);
+        prunePackageTree(scopedPath, scopedPath);
+      }
+    } else {
+      prunePackageTree(fullPath, fullPath);
+    }
+  }
 }
 
 function isNonEmptyFile(filePath: string): boolean {
@@ -86,5 +199,6 @@ export function pruneHostPackagedRuntime(
   removeIfEmptyDir(path.join(nodePtyDir, 'build', 'Debug'));
   removeIfEmptyDir(path.join(nodePtyDir, 'build'));
   prunePackagedRuntime(stagingDir);
+  pruneNodeModulesRuntimeJunk(path.join(stagingDir, 'node_modules'));
   return { nodePtyNativePath };
 }
