@@ -1536,7 +1536,7 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
-  it('keeps a queued clear successor beside a new attachment when the Host stream reconnects before the clear reply', async () => {
+  it.each(['before', 'same-ms', 'after', 'later-clear', 'peer-clear'] as const)('checks the queued body against the clear on reconnect with an attachment: %s', async (timing) => {
     setDataOwnerGeneration(ownerId, 1);
     let notify!: (state: { status: string; connection: number }) => void;
     Object.assign(window.electronAPI!, { hostClientMode: true, hostConnection: {
@@ -1550,20 +1550,29 @@ describe('composerDraftSyncBridge', () => {
     const clear = Promise.withResolvers<unknown>();
     localMutate.mockReturnValueOnce(clear.promise);
     const clearing = bridge.pushClear(sessionKey, 'sent');
-    const clearedAt = Date.now() - 1000;
-    localPushCb?.({
+    const requestedAt = (localMutate.mock.calls[0]?.[0] as { updatedAt: number }).updatedAt;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const clearedAt = timing === 'after' ? now - 1000 : timing === 'same-ms' ? now : now + 1;
+    const pushClear = () => localPushCb?.({
       sessionKey, op: 'clear', revision: 2, draft: null, clearedAt, updatedAt: clearedAt,
     }, { dataOwnerId: ownerId, ownerGeneration: 1 });
-    const next = plainTextToComposerDocument('typed after push');
+    if (timing === 'same-ms' || timing === 'after') pushClear();
+    const next = plainTextToComposerDocument('queued body');
     activeText.set(sessionKey, next);
     bridge.stageLocalTextEdit(sessionKey, next);
     await bridge.pushText(sessionKey, next);
+    if (timing !== 'same-ms' && timing !== 'after') pushClear();
+    clock.mockRestore();
     expect(localMutate).toHaveBeenCalledOnce();
     expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: next }]);
 
     localList.mockResolvedValueOnce({
       revision: 3,
-      clearedBySessionKey: { [sessionKey]: clearedAt },
+      clearedBySessionKey: { [sessionKey]: timing === 'later-clear' ? clearedAt + 1 : clearedAt },
+      ...(timing === 'after' ? {} : {
+        localClearRequestedAtBySessionKey: { [sessionKey]: timing === 'peer-clear' ? requestedAt + 1 : requestedAt },
+      }),
       drafts: [{
         sessionKey, text: '', revision: 3, updatedAt: Date.now() + 10,
         attachments: [{
@@ -1576,13 +1585,20 @@ describe('composerDraftSyncBridge', () => {
     await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(localMutate).toHaveBeenCalledOnce();
+    if (timing === 'later-clear' || timing === 'peer-clear') {
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+      bridge.resetForTest();
+      clear.resolve({ applied: true, revision: 2, draft: null, clearedAt });
+      await clearing;
+      return;
+    }
     expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: next }]);
     expect(activeText.get(sessionKey)).toEqual(next);
 
     clear.resolve({ applied: true, revision: 2, draft: null, clearedAt });
     await clearing;
     await vi.waitFor(() => expect(localMutate).toHaveBeenLastCalledWith(
-      expect.objectContaining({ op: 'setText', text: 'typed after push' }),
+      expect.objectContaining({ op: 'setText', text: 'queued body' }),
       { dataOwnerId: ownerId, ownerGeneration: 1 },
     ));
   });

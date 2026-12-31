@@ -1964,6 +1964,27 @@ describe('composerDraftsCore', () => {
     expect((await makeStore().listSnapshot()).localClearRequestedAtBySessionKey?.sent).toBeUndefined();
   });
 
+  it('keeps the text clear time when re-adding the last attachment across Host restarts', async () => {
+    const sessionKey = 're-add';
+    const local = { caller: 'local' } as const;
+    const attachment = { id: 'a', name: 'a.png', mimeType: 'image/png', size: 128, ext: '.png', category: 'image', mediaUrl: BLOB_A } as const;
+    clock = 4000;
+    const cleared = await makeStore().mutate({ op: 'clear', sessionKey, reason: 'sent', updatedAt: 2000 }, local);
+    for (const change of [
+      { op: 'addAttachment', attachment },
+      { op: 'removeAttachment', attachmentId: attachment.id },
+      { op: 'addAttachment', attachment },
+    ] as const) {
+      clock += 100;
+      expect((await makeStore().mutate({ ...change, sessionKey, updatedAt: clock }, local)).applied).toBe(true);
+    }
+    const restarted = makeStore();
+    const listed = await restarted.list();
+    expect(listed.localClearRequestedAtBySessionKey?.[sessionKey]).toBe(2000);
+    expect(listed.clearedBySessionKey?.[sessionKey]).toBe(cleared.clearedAt);
+    expect((await restarted.get(sessionKey)).clearedAt).toBe(cleared.clearedAt);
+  });
+
   it('only identifies the current local clear across Host restart', async () => {
     clock = 4000;
     const clear = { op: 'clear', sessionKey: 'sent', updatedAt: 2000 } as const;

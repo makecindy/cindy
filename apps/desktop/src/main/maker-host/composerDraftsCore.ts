@@ -1495,7 +1495,11 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
         };
         state.drafts[sessionKey] = nextRecord;
-        if (state.localClearRequestedAt[sessionKey] === undefined) delete state.clearedAt[sessionKey];
+        if (state.localClearRequestedAt[sessionKey] === undefined) {
+          delete state.clearedAt[sessionKey];
+        } else if (existingTextClearedAt !== undefined) {
+          state.clearedAt[sessionKey] = existingTextClearedAt;
+        }
         delete state.clearedTextCursor[sessionKey];
         delete state.clearedRevision[sessionKey];
         recordWriteCursor(

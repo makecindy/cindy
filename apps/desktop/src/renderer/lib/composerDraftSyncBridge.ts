@@ -1290,16 +1290,26 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     });
   }
 
-  function isRecoveryCleared(key: string, updatedAt: number, importEpoch = 0, ignorePendingLocalClear = false): boolean {
+  function isRecoveryCleared(
+    key: string,
+    updatedAt: number,
+    importEpoch = 0,
+    queuedSuccessor?: { verifiedBaseline?: PersistedLocalClearBaseline },
+  ): boolean {
     const revKey = hostRevisionKey(key);
-    if (!ignorePendingLocalClear && isLocalClearPending(revKey)) return true;
+    if (!queuedSuccessor && isLocalClearPending(revKey)) return true;
+    const baseline = queuedSuccessor?.verifiedBaseline;
+    const coversEntry = (clearedAt: number) =>
+      updatedAt <= clearedAt && (baseline?.clearedAt === undefined || clearedAt > baseline.clearedAt);
     const state = recoveryClearStateByKey.get(key);
     if (state) {
       if (state.unconditionalEpoch > importEpoch) return true;
-      if (state.maxClearedAt !== undefined && updatedAt <= state.maxClearedAt) return true;
+      if (state.maxClearedAt !== undefined && coversEntry(state.maxClearedAt)) return true;
     }
     const consumed = consumedHostClearByRevKey.get(revKey);
-    return Boolean(consumed && updatedAt <= consumed.clearedAt);
+    if (!consumed || updatedAt > consumed.clearedAt) return false;
+    return coversEntry(consumed.clearedAt) ||
+      (baseline?.revision !== undefined && consumed.revision > baseline.revision);
   }
 
   function hasPendingRemoteOwnership(localKey: string): boolean {
@@ -5017,6 +5027,35 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return recoverable;
   }
 
+  function isQueuedClearSuccessor(key: string, text: JSONContent | null): boolean {
+    const queued = queuedLocalTextByKey.get(key);
+    return Boolean(
+      queued &&
+      isLocalClearPending(hostRevisionKey(key)) &&
+      JSON.stringify(queued.textDoc ?? null) === JSON.stringify(text) &&
+      composerDocumentToPlainText(text).trim().length > 0,
+    );
+  }
+
+  function verifiedNonTextClearBaseline(
+    baseline: PersistedLocalClearBaseline | undefined,
+    draft: ComposerDraftRecord,
+    sessionKey: string,
+    listed: ComposerDraftListResult,
+    clearedAt: number | undefined,
+  ): PersistedLocalClearBaseline | undefined {
+    if (!baseline?.revision || baseline.revision >= draft.revision || !isNonTextOnlyHostDraft(draft)) {
+      return undefined;
+    }
+    if (clearedAt !== undefined && clearedAt !== baseline.clearedAt) return undefined;
+    if (baseline.requestedAt !== undefined && (
+      clearedAt === undefined ||
+      clearedAt !== listed.clearedBySessionKey?.[sessionKey] ||
+      listed.localClearRequestedAtBySessionKey?.[sessionKey] !== baseline.requestedAt
+    )) return undefined;
+    return baseline;
+  }
+
   function restoreMissingHostDrafts(
     prefix: string,
     listed?: ComposerDraftListResult,
@@ -5062,7 +5101,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         lastRevisionByKey.set(revKey, baselineRevision);
         localClearRevisionByKey.set(revKey, baselineRevision);
       }
-      const clearedAt = matchesBaseline ? undefined : listedClear;
+      const queuedOnOwnClear = record && listed && unreconciledTextSessionKeys?.has(sessionKey) &&
+        isQueuedClearSuccessor(key, text) &&
+        verifiedNonTextClearBaseline(baseline, record, sessionKey, listed, listedClear);
+      const clearedAt = matchesBaseline || queuedOnOwnClear ? undefined : listedClear;
       const synced = syncedTextByHostKey.get(revKey);
       const legacyOnly = failedLocalImports.get(key) === item;
       const plain = composerDocumentToPlainText(text);
@@ -5307,23 +5349,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         }
       }
       if (remainingReconciliations.size > 0) {
-        const verifiedClearRevision = (
-          entry: PendingImportReconciliation,
-          draft: ComposerDraftRecord,
-        ): number | undefined => {
-          const baseline = entry.localClearBaseline;
-          if (!baseline?.revision || baseline.revision >= draft.revision || !isNonTextOnlyHostDraft(draft)) {
-            return undefined;
-          }
-          const clearedAt = reconciledClearedBySessionKey?.[entry.sessionKey];
-          if (clearedAt !== undefined && clearedAt !== baseline.clearedAt) return undefined;
-          if (baseline.requestedAt !== undefined && (
-            clearedAt === undefined ||
-            clearedAt !== listed.clearedBySessionKey?.[entry.sessionKey] ||
-            listed.localClearRequestedAtBySessionKey?.[entry.sessionKey] !== baseline.requestedAt
-          )) return undefined;
-          return baseline.revision;
-        };
+        const verifiedClearBaseline = (entry: PendingImportReconciliation, draft: ComposerDraftRecord) =>
+          verifiedNonTextClearBaseline(
+            entry.localClearBaseline, draft, entry.sessionKey, listed, reconciledClearedBySessionKey?.[entry.sessionKey],
+          );
         const evaluateReconciliation = (
           entry: PendingImportReconciliation,
           listedDraft: ComposerDraftRecord,
@@ -5338,19 +5367,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           const revKey = hostRevisionKey(key);
           const entryTime = effectiveDraftTime(entry);
           const listedClear = reconciledClearedBySessionKey?.[entry.sessionKey];
-          // A successor typed after a local clear is queued until that clear replies; this
-          // entry is its only durable copy, so the pending clear itself must not retire it.
-          const queued = queuedLocalTextByKey.get(key);
-          const queuedClearSuccessor = Boolean(
-            queued &&
-            isLocalClearPending(revKey) &&
-            JSON.stringify(queued.textDoc ?? null) === JSON.stringify(entry.text) &&
-            composerDocumentToPlainText(entry.text).trim().length > 0,
-          );
+          const queuedClearSuccessor = isQueuedClearSuccessor(key, entry.text);
+          const verifiedBaseline = verifiedClearBaseline(entry, listedDraft);
           if (
             entry.inFlightImport?.retired ||
-            isRecoveryCleared(key, entryTime, entry.importEpoch, queuedClearSuccessor) ||
-            (listedClear !== undefined && listedClear >= entryTime && verifiedClearRevision(entry, listedDraft) === undefined)
+            isRecoveryCleared(key, entryTime, entry.importEpoch, queuedClearSuccessor ? { verifiedBaseline } : undefined) ||
+            (listedClear !== undefined && listedClear >= entryTime && !verifiedBaseline)
           ) {
             return 'retire';
           }
@@ -5540,7 +5562,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           }
           const key = prefix + entry.sessionId;
           const revKey = hostRevisionKey(key);
-          const baseRevision = verifiedClearRevision(entry, listedDraft) ?? 0;
+          const baseRevision = verifiedClearBaseline(entry, listedDraft)?.revision ?? 0;
           const reconciliationWrite: DraftTextWrite = {
             textDoc: entry.text,
             plain,
