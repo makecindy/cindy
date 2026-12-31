@@ -19,6 +19,7 @@ import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/local
 import { admitHostProfile, type LockedWalIndex } from './handover-admission.js';
 import { retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
 import { captureCutoverStartup, openProductionCutover } from './production-cutover.js';
+import { bootNamed } from '../test-support/boot-identity.js';
 
 function fixture(t: TestContext) {
   const appData = mkdtempSync(join(tmpdir(), 'writer-admission-'));
@@ -806,7 +807,7 @@ for (const scenario of fenceScenarios) {
     await assert.rejects(attempt(original), { code: 'WRITER_RESTART_REQUIRED' });
     if (scenario === 'before lock') openWalInChild(dbPath, true);
     checks = 0;
-    const reboot = { ...original, boot: { ...original.boot, boot: 'next-boot' }, quietSinceBoot: true };
+    const reboot = { ...original, boot: { ...original.boot, boot: bootNamed('next-boot') }, quietSinceBoot: true };
     const succeeds = ['delete', 'wal', 'stale shm'].includes(scenario);
     if (succeeds) await attempt(reboot, scenario === 'wal');
     else {
@@ -840,7 +841,7 @@ for (const scenario of fenceScenarios) {
 async function openMatrixBoot(profile: string, boot?: string) {
   const startup = await captureCutoverStartup(profile, true);
   assert.ok(startup && !('linux' in startup));
-  const snapshot = boot ? { ...startup, boot: { ...startup.boot, boot }, quietSinceBoot: true } : startup;
+  const snapshot = boot ? { ...startup, boot: { ...startup.boot, boot: bootNamed(boot) }, quietSinceBoot: true } : startup;
   const barrier = async () => ({ signal: new AbortController().signal, assertCurrent() {}, async release() {} });
   const runtime = await openProductionCutover(profile, snapshot, barrier, async () => new Map());
   assert.ok(runtime?.cutover);
@@ -922,7 +923,7 @@ for (const journal of ['delete', 'wal']) {
         import { writeSync } from 'node:fs';
         const [profile, drizzle] = process.argv.slice(1);
         const first = await captureCutoverStartup(profile, true);
-        const next = { ...first, boot: { ...first.boot, boot: 'before-power-loss' }, quietSinceBoot: true };
+        const next = { ...first, boot: { ...first.boot, boot: '${bootNamed('before-power-loss')}' }, quietSinceBoot: true };
         const barrier = async () => ({ signal: new AbortController().signal, assertCurrent() {}, async release() {} });
         const runtime = await openProductionCutover(profile, next, barrier, async () => new Map());
         let count = 0;
@@ -948,7 +949,7 @@ for (const journal of ['delete', 'wal']) {
       try { await assert.rejects(admitHostProfile(profile, drizzle, retry.cutover), { code: 'WRITER_RESTART_REQUIRED' }); }
       finally { await retry.release(); }
       const witness = new DatabaseSync(join(profile, 'handover-reboot.sqlite'), { readOnly: true });
-      try { assert.equal(witness.prepare('SELECT boot FROM reboot').get()?.boot, 'after-power-loss'); }
+      try { assert.equal(witness.prepare('SELECT boot FROM reboot').get()?.boot, bootNamed('after-power-loss')); }
       finally { witness.close(); }
       assert.throws(() => enterLegacyWriter(profile), { code: 'HOST_PROFILE_ADOPTED' });
     }

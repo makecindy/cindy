@@ -32,6 +32,7 @@ it.skipIf(!binary).each([
   { routeKind: 'hosted', truncationOnly: false },
   { routeKind: 'namespaced', truncationOnly: true },
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'message' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'current_minute' },
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_in_seconds' },
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_in_seconds_zero' },
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_at' },
@@ -48,7 +49,7 @@ it.skipIf(!binary).each([
     ? ['orphan']
     : ['orphan', 'valid', 'done-only', 'missing-done', 'empty', 'incomplete'];
   const recoveryNow = Date.now();
-  const resetTime = new Date(recoveryNow + 15 * 60_000);
+  const resetTime = new Date(quotaHint === 'current_minute' ? recoveryNow : recoveryNow + 15 * 60_000);
   resetTime.setSeconds(0, 0);
   const resetClock = resetTime.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
   const absoluteResetTime = new Date(resetTime.getTime() + 7 * 60_000);
@@ -70,7 +71,7 @@ it.skipIf(!binary).each([
       res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: {
         type: 'usage_limit_reached',
         message: withTextHint ? `The usage limit has been reached. Try again at ${resetClock}.` : 'The usage limit has been reached.',
-        ...(quotaHint === 'resets_at' ? { resets_at: resetTime.getTime() / 1000 } : {}),
+        ...(quotaHint === 'resets_at' || quotaHint === 'current_minute' ? { resets_at: resetTime.getTime() / 1000 } : {}),
         ...(quotaHint === 'resets_at_priority' ? { resets_at: absoluteResetTime.getTime() / 1000 } : {}),
         ...(resetsInSeconds !== undefined ? { resets_in_seconds: resetsInSeconds } : {}),
       } }));
@@ -212,7 +213,7 @@ it.skipIf(!binary).each([
               expect(setTimer).not.toHaveBeenCalled();
             } else {
               const expectedResetTime = quotaHint === 'resets_at_priority' ? absoluteResetTime : resetTime;
-              const resumeAt = expectedResetTime.getTime() + USAGE_LIMIT_RESUME_BUFFER_MS;
+              const resumeAt = Math.max(recoveryNow, expectedResetTime.getTime()) + USAGE_LIMIT_RESUME_BUFFER_MS;
               expect(armWait, message).toHaveBeenCalledExactlyOnceWith(sessionId, 1, resumeAt);
               expect(setTimer).toHaveBeenCalledExactlyOnceWith(expect.any(Function), resumeAt - recoveryNow);
             }

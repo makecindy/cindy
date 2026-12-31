@@ -1,4 +1,4 @@
-import type { DeviceLinkErrorCode } from '@cindy/device-link';
+import { REMOTE_DESKTOP_CHANNEL, type DeviceLinkErrorCode } from '@cindy/device-link';
 import { PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS } from '@cindy/maker-shared/device-link-contract';
 import {
   bucketMediaSizeBytes,
@@ -9,6 +9,7 @@ import {
   type TurnErrorInput,
 } from '@cindy/maker-shared/diagnostic-events';
 import { CONTROLLED_MODEL_CATALOG_CHANNEL } from '../../shared/controlledModelCatalog.js';
+import { desktopDiagnosticCode } from '../../shared/remoteDesktopDiagnostics.js';
 import type { AgentNetDialEvidence } from '../device-link/agentNetDialEvidence.js';
 import { agentNetMediaFailureReason } from '../device-link/agentNetMediaFailure.js';
 import { METADATA_SCOPE_CHANGED_MESSAGE, metadataScopeChangeOf, type MetadataScopeChange } from '../device-link/metadataScopeChange.js';
@@ -118,6 +119,21 @@ function modelCatalogCause(rawError: string): string | undefined {
   return code && MODEL_CATALOG_CAUSE_CODES.has(code) ? code : undefined;
 }
 
+const REMOTE_DESKTOP_REFUSALS = new Set([
+  'DESKTOP_DELEGATED_TO_DAEMON', 'DESKTOP_SCREEN_UNAVAILABLE', 'INVALID_REQUEST',
+  'REMOTE_DAEMON_NOT_CONNECTED',
+]);
+
+function remoteDesktopCause(rawError: string): string | undefined {
+  const text = rawError.replace(/^\[IPC_ERROR\]\s*/, '');
+  if (text.startsWith('[NOT_SUPPORTED] requestRemoteDesktop ')) return 'HOST_NOT_SUPPORTED';
+  if (REMOTE_DESKTOP_REFUSALS.has(text)) return text;
+  if (text.startsWith('Command failed: ') || /^spawn .{1,400} EACCES$/.test(text)) return 'PEER_COMMAND_FAILED';
+  if (/^spawn .{1,400} ENOENT$/.test(text)) return 'PEER_COMMAND_MISSING';
+  const known = desktopDiagnosticCode(text);
+  return known.startsWith('DESKTOP_') ? known : undefined;
+}
+
 const NAMED_CHANNEL_DENIAL = /^(\[DEVICE_LINK_CHANNEL_NOT_ALLOWED\] )?channel '([^']{1,200})' not allowed( remotely| for shared providers)?$/;
 const REDACTED_CHANNEL = 'UNKNOWN';
 
@@ -208,6 +224,8 @@ function syncFailureCause(code: string, channel: string, rawError?: string): str
   const text = rawError ?? '';
   const catalogCause = channel === CONTROLLED_MODEL_CATALOG_CHANNEL ? modelCatalogCause(text) : undefined;
   if (catalogCause) return catalogCause;
+  const desktopCause = channel === REMOTE_DESKTOP_CHANNEL ? remoteDesktopCause(text) : undefined;
+  if (desktopCause) return desktopCause;
   const head = text.slice(0, IPC_CAUSE_SCAN_CHARS);
   if (/(?:localDb|DbClient) not ready/i.test(head)) return 'DB_NOT_READY';
   if (head.startsWith("[NOT_FOUND] no local IPC handler for channel '")) return 'NO_LOCAL_HANDLER';

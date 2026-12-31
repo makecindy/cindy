@@ -42,7 +42,9 @@ describe('self-host native OTA build contract', () => {
     expect(patcher.replaceChecked('a a', 'a', 'b', 'two audited hooks', 2)).toBe('b b');
     const android = 'android/src/main/java/expo/modules/updates/';
     expect(patched.get(android + 'loader/LoaderTask.kt')).toContain('.observeEmbedded(embeddedUpdate)');
-    expect(patched.get(android + 'procedures/FetchUpdateProcedure.kt')).toContain('loadUpdateWithId(availableUpdate.id)');
+    const androidFetch = patched.get(android + 'procedures/FetchUpdateProcedure.kt');
+    expect(androidFetch).toContain('private val database: UpdatesDatabase');
+    expect(androidFetch).toContain('checkNotNull(database.updateDao().loadUpdateWithId(availableUpdate.id))');
     const fetch = patched.get('ios/EXUpdates/Procedures/FetchUpdateProcedure.swift');
     expect(fetch).toContain('self.database.update(withId: update.updateId');
     expect(fetch).not.toContain('databaseQueue.sync');

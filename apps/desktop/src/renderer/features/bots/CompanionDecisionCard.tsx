@@ -181,11 +181,15 @@ function problemText({ error, errorReason, cause }: CompanionProblem, t: ReturnT
 function settledText(
   item: DecisionPanelItem,
   submission: DecisionSubmission | undefined,
+  offline: boolean,
   t: ReturnType<typeof useTranslation>['t'],
 ): string {
-  if (item.state === 'offline') return t('bots.decisions.offline');
+  if (offline) {
+    return t(submission?.status === 'unconfirmed' ? 'bots.decisions.offlineUnconfirmed' : 'bots.decisions.offline');
+  }
   if (item.decision.kind === 'problem') return t('bots.decisions.recovered');
   if (item.state === 'elsewhere') return t('bots.decisions.elsewhere');
+  if (item.state === 'noLongerPending') return t('bots.decisions.noLongerPending');
   if (item.state === 'ended' || !submission) return t('bots.decisions.ended');
   if (submission.answer.kind === 'allow') return t('bots.decisions.allowed');
   if (submission.answer.kind === 'deny') return t('bots.decisions.denied');
@@ -196,9 +200,11 @@ export function FailedDot() {
   return <span className="size-1.5 shrink-0 rounded-full bg-[var(--card-status-error)]" aria-hidden />;
 }
 
-export function CompanionDecisionCard({ item, submission, entering, inMainChat, allowClick, onAnswered, onOpenTopic }: {
+export function CompanionDecisionCard({ item, submission, sourceOffline, useOriginalTopic, entering, inMainChat, allowClick, onAnswered, onOpenTopic }: {
   item: DecisionPanelItem;
   submission?: DecisionSubmission;
+  sourceOffline: boolean;
+  useOriginalTopic?: boolean;
   entering: boolean;
   inMainChat: boolean;
   allowClick: () => boolean;
@@ -213,8 +219,12 @@ export function CompanionDecisionCard({ item, submission, entering, inMainChat, 
     heldHeight.current = node.current?.offsetHeight ?? 0;
     onAnswered();
   }, [onAnswered]);
-  const settled = item.state !== 'waiting' || submission?.status === 'accepted';
+  const pendingInTopic = item.state === 'pendingInTopic';
+  const settled = (item.state !== 'waiting' && !pendingInTopic) || submission?.status === 'accepted';
   const unconfirmed = !settled && submission?.status === 'unconfirmed';
+  const offline = item.state === 'offline' || (!settled && sourceOffline && decision.kind !== 'problem');
+  const topicOnly = !offline && (pendingInTopic || (!settled && useOriginalTopic
+    && (decision.kind === 'question' || decision.kind === 'permission')));
   const answer = { busy: submission?.status === 'submitting', allowClick, onAnswered: holdHeight };
   const problem = decision.kind === 'problem' ? decision : null;
   const place = [
@@ -260,13 +270,17 @@ export function CompanionDecisionCard({ item, submission, entering, inMainChat, 
         </button>}
       </div>
       {details}
-      {settled ? (
+      {settled || offline || topicOnly ? (
         <p role="status" className="flex min-w-0 animate-fade-in items-start gap-1.5 text-13 text-[var(--text-secondary)] motion-reduce:animate-none">
           {item.state === 'answered' || submission?.status === 'accepted' ? <Check size={14} className="mt-0.5 shrink-0" aria-hidden /> : null}
-          <span className="min-w-0 break-words">{settledText(item, submission, t)}</span>
+          <span className="min-w-0 break-words">
+            {topicOnly ? t('bots.decisions.open.complex') : settledText(item, submission, offline, t)}
+          </span>
         </p>
       ) : unconfirmed ? (
-        <p role="status" className="text-13 text-[var(--text-secondary)]">{t('bots.decisions.unconfirmed')}</p>
+        <p role="status" className="text-13 text-[var(--text-secondary)]">
+          {t('bots.decisions.unconfirmed')}
+        </p>
       ) : (
         <>
           {decision.kind === 'question' ? <QuestionAnswer decision={decision} submission={submission} {...answer} /> : null}

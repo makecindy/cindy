@@ -1,4 +1,4 @@
-import { ACP_SPEED_UNAVAILABLE_CODE } from '@cindy/maker-shared/error-redaction';
+import { ACP_SPEED_UNAVAILABLE_CODE, formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
 import { acpCompanyTokens, parseAcpTurnUsage } from '../../usage/acpPromptUsage.js';
 import { recordCompanyPiRoots } from '../../usage/companyPiReceipts.js';
 import { companyExecutionReporting, companyModelTokens, type CaptureCompanyUsage } from '../../usage/companyTokenFacts.js';
@@ -392,7 +392,7 @@ export interface RemoteAgentHostDeps {
     model: string;
     nativeSessionId?: string | null;
     controllerReservePercent?: number;
-  }): Promise<'ok' | 'below-reserve'>;
+  }): Promise<'ok' | 'below-reserve' | 'quota-unreadable'>;
   groupContinuity?(): boolean;
   directGuestExecution?: {
     ownerScope(): string;
@@ -4670,7 +4670,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (run.providerId !== providerId || run.hostSessionId !== hostSessionId || currentReserveModel() !== reserveModel) {
             continue;
           }
-          if (reserveStatus !== 'below-reserve') return;
+          if (reserveStatus === 'ok') return;
           if (allowReplacement && run.lastSendCallId === callId
             && (run.relay || run.acceptsGroupSwitch || run.groupLoad || run.localAccountSwitchOnly)) {
             const replacementFailure: RelayRunFailure = {
@@ -4691,7 +4691,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'Account reached quota reserve');
             }
           }
-          fail('MODEL_SELECTION_UNAVAILABLE', 'Route unavailable: {"name":"","reasons":["belowReserve"]}');
+          fail('MODEL_SELECTION_UNAVAILABLE',
+            formatUnavailableModelGroup('', [reserveStatus === 'quota-unreadable' ? 'quotaUnreadable' : 'belowReserve']));
         }
         fail('MODEL_SELECTION_UNAVAILABLE', 'Route unavailable: {"name":"","reasons":["belowReserve"]}');
       };
