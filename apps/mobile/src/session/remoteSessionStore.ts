@@ -103,7 +103,12 @@ import {
   type OfflineInboxSignalIndex,
   type OfflineInboxSignals,
 } from '@/session/offlineInboxSignals';
-import { createSessionStartingTracker, isInputHeldByHost, setSessionStartingSink } from '@/session/sessionStarting';
+import {
+  createSessionStartingTracker,
+  isInputHeldByHost,
+  setSessionStartingSink,
+  type SessionStartMeta,
+} from '@/session/sessionStarting';
 import { clearRemoteHistoryViews, findRemoteHistoryView, releaseRetainedHistory, resetRemoteHistoryViews, subscribeRemoteHistoryViewPage } from '@/session/remoteHistoryViews';
 import { claimMessageDeletionReadingPosition, observeMessageDeletion, trackMessageDeletion, type MessageDeletionReceipt } from '@/session/messageDeletionReceipt';
 import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
@@ -1159,6 +1164,7 @@ const pendingRefreshSessions = new Map<string, object>();
 const reseedHandlers = new Map<string, Set<() => void>>();
 const sessionListRefreshListeners = new Set<(deviceId: string, sessionId?: string) => void>();
 const sessionRemovalListeners = new Set<(deviceId: string, sessionId: string) => void>();
+const deviceRemovalListeners = new Set<(deviceId: string) => void>();
 const sessionListRefreshArmed = new Set<string>();
 const sessionListRefreshSeen = new Set<string>();
 const subs = new Set<() => void>();
@@ -6975,10 +6981,17 @@ export const remoteSessionStore = {
     if (channel === 'maker:goal:status-changed' && isRecord(payload)) {
       const sessionId = readString(payload, 'sessionId');
       if (sessionId) {
-        this.setGoalStatus(
-          sessionId,
-          isRecord(payload.goal) ? (payload.goal as unknown as MobileGoalStatusPayload) : null,
-        );
+        const goal = isRecord(payload.goal) ? (payload.goal as unknown as MobileGoalStatusPayload) : null;
+        if (goal && goal.sessionId !== sessionId) return;
+        const startingDeviceId = startingSessions.deviceId(sessionId);
+        if (!sessionStateWriteAllowed(sessionId, deviceId)) return;
+        if (startingDeviceId && startingDeviceId !== deviceId) return;
+        const existing = sessionGoalStatus.get(sessionId);
+        const statusChanged = !(sessionGoalStatus.has(sessionId) && deepValueEqual(existing, goal));
+        if (statusChanged) sessionGoalStatus.set(sessionId, goal);
+        const settled = goal ? startingSessions.settleGoalTerminal(sessionId, goal, deviceId) : false;
+        if (settled) noteSessionStartingChanged(sessionId);
+        if (statusChanged || settled) emit();
       }
     }
   },
@@ -7561,6 +7574,7 @@ export const remoteSessionStore = {
       }
     }
     const removedSession = indexedDeviceSessionIds.size > 0 || removedTransportState;
+    deviceRemovalListeners.forEach((listener) => listener(deviceId));
     if (
       !hadShard
       && !removedSession
@@ -7720,6 +7734,11 @@ export const remoteSessionStore = {
   onSessionRemoved(listener: (deviceId: string, sessionId: string) => void): () => void {
     sessionRemovalListeners.add(listener);
     return () => { sessionRemovalListeners.delete(listener); };
+  },
+
+  onDeviceRemoved(listener: (deviceId: string) => void): () => void {
+    deviceRemovalListeners.add(listener);
+    return () => { deviceRemovalListeners.delete(listener); };
   },
 
   getSessionDeviceId(sessionId: string): string | undefined {
@@ -8017,14 +8036,14 @@ export const remoteSessionStore = {
     return sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources) && sessionRunning.get(sessionId) === true;
   },
 
-  markSessionStarting(sessionId: string, clientId: string): void {
+  markSessionStarting(sessionId: string, clientId: string, meta?: SessionStartMeta): void {
     if (!sessionId || !clientId || sessionRunning.get(sessionId) === true) return;
     const sentAt = sessionById(sessionId)?.userSendAt;
     const baseline = {
       completionToken: sessionLiveActivity.get(sessionId)?.completionToken ?? lastCompletionTokens.get(sessionId),
       userSendAtMs: (typeof sentAt === 'string' ? Date.parse(sentAt) : 0) || 0,
     };
-    if (!startingSessions.mark(sessionId, clientId, baseline)) return;
+    if (!startingSessions.mark(sessionId, clientId, baseline, meta)) return;
     noteSessionStartingChanged(sessionId);
     emit();
   },
@@ -9127,7 +9146,7 @@ export function useSessionInputProjection(sessionId: string): InputProjection {
 }
 
 setSessionStartingSink({
-  mark: (sessionId, clientId) => remoteSessionStore.markSessionStarting(sessionId, clientId),
+  mark: (sessionId, clientId, meta) => remoteSessionStore.markSessionStarting(sessionId, clientId, meta),
   clear: (sessionId, clientId) => remoteSessionStore.clearSessionStarting(sessionId, clientId),
 });
 

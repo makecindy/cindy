@@ -611,10 +611,10 @@ test('a fast policy bind stuck on the other computer gives up at the next rechec
   never.resolve();
 });
 
-test('the provider group command assembly stays dormant until the cutover package', () => {
-  assert.equal(HOST_IPC_ENTRIES.some(item => item.channel === PROVIDER_GROUP_COMMAND_CHANNEL), false);
+test('the production Host answers the provider group command only through its named assembly', () => {
+  assert.equal(HOST_IPC_ENTRIES.filter(item => item.channel === PROVIDER_GROUP_COMMAND_CHANNEL).length, 1);
   const hostSrc = path.join(import.meta.dirname, '..');
-  const dormant = [
+  const inside = [
     path.join('assembly', 'provider-group-command.ts'),
     path.join('assembly', 'provider-group-wiring.ts'),
     path.join('agent', 'wave4', 'providerGroup', 'hostRuntimeCore.ts'),
@@ -634,10 +634,10 @@ test('the provider group command assembly stays dormant until the cutover packag
   ];
   const users = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support'))
-    .filter(file => !dormant.includes(file))
+    .filter(file => !inside.includes(file))
     .filter(file => {
       const text = fs.readFileSync(path.join(hostSrc, file), 'utf8').replace(/^import type [^;]+;$/gm, '');
-      return /(provider-group-command|provider-group-wiring|provider-group-inputs|provider-group-scheduling|hostRuntimeCore|hostOwnerCore|rebalanceCore|quotaRefreshCore|hostInputsCore|ownerLoadCore|schedulingCore|executionCore|rebalanceMoveCore)(\.[jt]s)?['"]|createHostProviderGroupCommand|wireProviderGroup\b|createProviderGroupHostInputs|hostProviderGroupInputs\b|hostProviderGroupScheduling\b|createProviderGroupScheduling\b|createProviderGroupLocalLoad\b|createProviderGroupRebalanceEligibility\b|createProviderExecutionCore\b|moveForRebalance\b/.test(text);
+      return /(provider-group-command|provider-group-wiring|provider-group-inputs|provider-group-scheduling|hostRuntimeCore|hostOwnerCore|rebalanceCore|quotaRefreshCore|hostInputsCore|ownerLoadCore|schedulingCore|executionCore|rebalanceMoveCore)(\.[jt]s)?['"]|createHostProviderGroupCommand|wireProviderGroup\b|wireProviderGroupServices\b|createProviderGroupHostInputs|hostProviderGroupInputs\b|hostProviderGroupScheduling\b|createProviderGroupScheduling\b|createProviderGroupLocalLoad\b|createProviderGroupRebalanceEligibility\b|createProviderExecutionCore\b|moveForRebalance\b/.test(text);
     });
-  assert.deepEqual(users, []);
+  assert.deepEqual(users, [path.join('assembly', 'provider-group', 'provider-group-recovery.ts'), path.join('assembly', 'wiring', 'index.ts'), path.join('assembly', 'wiring', 'provider-group.ts')]);
 });

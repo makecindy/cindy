@@ -1,4 +1,42 @@
 {
+  "deviceShare": {
+    "title": "共用裝置",
+    "refresh": "重整",
+    "join": "加入裝置",
+    "invite": "邀人",
+    "linux": "Linux (bubblewrap / bwrap + Python 3) - 命令限於所選目錄，不可聯網取碼、裝依賴。",
+    "trust": "唯讀僅可存取所選目錄。其他兩種模式只適合完全信任的人。受邀者能以你目前系統使用者的權限執行命令、讀寫目錄外的檔案。需要確認時，由受邀者本人確認。",
+    "directories": "工作目錄（以首項為常用）",
+    "remove": "移除",
+    "add": "添目錄",
+    "enterPath": "手書路徑",
+    "permissions": "權限上限",
+    "plan": "唯讀",
+    "ask": "由受邀者確認寫入和命令",
+    "bypassPermissions": "全權",
+    "tree": "Git worktree",
+    "optional": "可選",
+    "required": "必用",
+    "disabled": "禁用",
+    "cancel": "取消",
+    "generate": "建邀請",
+    "oneUse": "此連結僅可用一次，宜私授受邀者。",
+    "close": "關閉",
+    "copy": "複製連結",
+    "invitation": "邀請連結",
+    "accept": "受邀加入",
+    "unavailable": "未能連線，請核實邀請、權限及裝置狀態後重整。",
+    "pending": "待受邀",
+    "runningCount": " · {{total}} 事進行中",
+    "edit": "編輯",
+    "revoke": "撤權",
+    "received": "與我共用之裝置",
+    "revokeHint": "邀請將失效，所行之事將停。",
+    "joinHint": "惟加入可信之裝置。遠端電腦將處理任務內容及檔案。",
+    "directory": "工作目錄",
+    "modelHint": "檔案內容及指令所出將傳於所選模型。供應商離線則暫停。",
+    "send": "傳送"
+  },
   "unattendedService": {
     "title": "無人值守啟動",
     "hint": "開機毋須登入桌面，即可自他機辦事。",
@@ -33,15 +71,26 @@
     "SERVICE_CONNECTED": "已接本機 Cindy 後臺",
     "SERVICE_HISTORY": "桌面與遠端共用諸務。雖退桌面，後臺仍行。舊錄另存，停用開機服務，重啟 Cindy 即可閱之。",
     "SERVICE_UPDATE": "桌面與後臺版本有異。請同其區與建置版本，復啟 Cindy。",
-    "WRITER_RESTART_REQUIRED": "交接已記。請重啟電腦一次，再啟 Cindy 背景服務。若已重啟，勿再重啟，請以下碼告客服。",
+    "WRITER_RESTART_REQUIRED": "切換已始。請重啟此電腦一次，重啟後先啟 Cindy，再動其中檔案。初啟或須候一二分鐘，其間不見窗，勿復啟之。若重啟後復見此示，請再重啟一次。若屢見，請以下碼告客服。",
+    "HOST_RESTART_REQUIRED": "Cindy 背景服務此番未能啟，須重啟電腦一次。請重啟後復啟 Cindy。若已重啟，勿再重啟，請以下碼告客服。",
     "WRITER_UPGRADE_REQUIRED": "請更新 Cindy，再重開此配置。",
     "HOST_PROFILE_ADOPTED": "此配置已轉由 Cindy 背景服務承載。請關閉舊版桌面，開啟新版 Cindy 用戶端。",
     "WRITER_STILL_RUNNING": "舊版或他處 Cindy 尚用此配置。請盡退之，再試。",
     "HANDOVER_UNVERIFIED": "配置所在或背景服務身分未明。請留原件，核其所在，以下碼告客服。",
     "HOST_OFFLINE": "未接 Cindy 背景服務。請先啟本機背景服務，再開 Cindy。",
     "HOST_BUSY": "Cindy 背景服務初啟或正忙。請稍候再試，若仍未應，以下碼告客服。",
+    "KEYCHAIN_UNREADABLE": "Cindy 未能讀此 Mac 所存登入之信，故未啟。登入與資料皆如舊。請解鎖 Mac，重開 Cindy。若系統問可否用鑰匙圈，請允之。若仍見此示，以下碼告客服。",
     "HANDOVER_PENDING": "配置交接未竟。請啟同版或新版 Cindy 背景服務以續之。勿退舊版，勿自行刪檔。",
-    "ROUTINES_WAITING": "有同伴之舊常務未轉為自運，Cindy 故未移至背景服務，諸務與資料皆存原處。請重開 Cindy 再試。若仍見此示，請將下列同伴之名送交支援。"
+    "ROUTINES_WAITING": "有同伴之舊常務未轉為自運，Cindy 故未移至背景服務，諸務與資料皆存原處。請重開 Cindy 再試。若仍見此示，請將下列同伴之名送交支援。",
+    "SWITCH_POSTPONED": "此次未能移至背景服務，Cindy 照常可用。下次開啟時當再試。",
+    "ENTRY_REFUSED": "Cindy 不識資料目錄中此檔，為護資料，此次未啟：",
+    "ENTRY_REFUSED_HELP": "請先退或正用此檔之程式，移之他處，勿刪，再重開 Cindy。若仍不能開，請重啟電腦再試。",
+    "ENTRY_LINKED": "資料目錄中此檔與他處之檔相連，為護資料，此次未啟：",
+    "ENTRY_LINKED_HELP": "請先退或正用此檔之程式，抄錄一份，以所抄者代原檔，其名不改，再重開 Cindy。若仍不能開，請重啟電腦再試。",
+    "WINDOW_DATA_COPY_FAILED": "未能攜入舊窗資料（內嵌瀏覽器登入、介面設定、草稿與窗位等）。原處資料無損。可重試，或暫不攜入而徑啟 Cindy。",
+    "WINDOW_DATA_COPY_RETRY": "重試",
+    "WINDOW_DATA_COPY_SKIP": "暫不攜入",
+    "WINDOW_DATA_COPY_CANCEL": "退"
   },
   "antigravityVerification": {
     "title": "驗 Google 帳戶",
@@ -407,6 +456,9 @@
       "moved": "已自 {{from}} 移至 {{to}}",
       "modelChanged": "此處無 {{from}}，改以 {{to}} 續之",
       "anotherComputer": "他機"
+    },
+    "headerChip": {
+      "waiting": "待移至 {{name}}"
     }
   },
   "taskMigration": {
@@ -672,10 +724,10 @@
         "title": "分享與遠程最低留額",
         "followRouting": "隨智慧路由",
         "followRoutingValue": "隨智慧路由 · {{percent}}%",
-        "hintFollowActive": "預設隨本機智慧路由（餘 ≤ {{percent}}% 達限即攔，不候隊重試），本機直選不礙。",
-        "hintFollowOff": "預設隨本機智慧路由（今為 0% 閉；設 1–99% 後達限即攔，不候隊重試），本機直選不礙。",
+        "hintFollowActive": "預設隨本機智慧路由（餘 ≤ {{percent}}% 達限即攔，不候隊重試）。本機直選者，依智慧路由之最低留額而察。",
+        "hintFollowOff": "預設隨本機智慧路由（今為 0% 閉；設 1–99% 後達限即攔，不候隊重試）。本機直選者，依智慧路由之最低留額而察。",
         "hintOff": "已設 0% 閉，不攔遠程與分享，可盡用其額。",
-        "hintCustom": "訂閱餘 ≤ {{percent}}% 達限即攔遠程與分享（無備則直報，不候隊重試），本機直選不礙。",
+        "hintCustom": "訂閱餘 ≤ {{percent}}% 達限即攔遠程與分享（無備則直報，不候隊重試）。本機直選者，依智慧路由之最低留額而察。",
         "presetsAria": "分享最低留額檔位"
       }
     },
@@ -695,6 +747,8 @@
       "loadFailed": "分享資訊未載，請稍後再試。",
       "gateRemoteControl": "此機尚未許遠端控制，既有分享暫不可用，亦不能生新連結。",
       "gateInvocation": "此供方尚未啟「允許遠端呼叫」，既有分享暫不可用，亦不能生新連結。",
+      "unavailable": "此供方今不可遠端用之，亦不可分享。若未連或已停用，請先返詳情處之。",
+      "unavailableReceived": "此供方乃他人分享於君，分享之設由其人掌之。",
       "pending": {
         "title": "待理",
         "applying": "請用",
@@ -3139,6 +3193,7 @@
         "preview": "即試之",
         "previewStarting": "正啟隱私畫面。既蔽，按任意鍵，即可試鎖屏。",
         "previewUnavailable": "未能啟隱私畫面，機屏或仍可見。",
+        "lockerUnavailable": "當前環境未得可用之鎖屏程式，隱私畫面暫不可用。",
         "delay": {
           "30": "30 秒",
           "60": "1 分",
@@ -5218,6 +5273,7 @@
         "refreshNoNew": "模型清單已是最新，無所增",
         "refreshFailed": "模型清單重整未成，請稍後再試",
         "refreshReconnect": "模型清單重整未成。請重連此供方，再試。",
+        "vertexCatalogUnavailable": "此 API Key 未能取 Vertex AI 模型清單。請核密鑰及權限，或手添模型 ID。",
         "refreshFetchDisabled": "模型目錄遠端擷取未啟，已略重整",
         "withdrawn": {
           "rowStatus": "上次重整未列",
@@ -5347,6 +5403,7 @@
           "antigravityHydrogenDescription": "宜日常編程，執行迅捷。",
           "contextLimitRoute": "今 {{tokens}} tokens",
           "contextLimitOverWindow": "已逾上游所宣之長度，請求或將未成。",
+          "contextLimitOllamaNote": "此數唯行於 Cindy，不廣 Ollama 服務端之上下文窗口。欲增其長，請察 Ollama 設定，或啟動設定之 OLLAMA_CONTEXT_LENGTH。",
           "restoreDefault": "復預設",
           "engines": "引擎所支",
           "enginesHint": "相容模式由 Cindy 於此機轉換請求，預設為闔，可依需啟之。",
@@ -5915,6 +5972,16 @@
         "disabled": "LSP 已闔，新開 Agent 會話後生效",
         "toggleFailed": "LSP 開關切換未成"
       }
+    },
+    "hostSwitch": {
+      "title": "轉由 Cindy 背景服務",
+      "description": "差事改由背景服務行之，雖退 Cindy，其事不輟。下次啟時始轉，既轉則不可復歸舊版。",
+      "confirmTitle": "轉由 Cindy 背景服務乎？",
+      "confirmDescription": "Cindy 將先重啟而後轉，其間請重啟電腦一次。既轉，則不可復歸舊版 Cindy，此機諸帳號皆同轉。",
+      "confirmAction": "啟之並重啟 Cindy",
+      "notStarted": "前次未能始轉，此設已自閉，Cindy 如常可用。可再試之。",
+      "disabled": "已閉，此機不轉",
+      "failed": "此設未能存，請再試"
     },
     "betaChannel": {
       "title": "Beta 試行之道",
@@ -11047,8 +11114,8 @@
         "cindyVideoEdit": "以圖生影(託 Cindy 代辦，參考圖僅限其名下之圖)",
         "cindyMediaDeposit": "可將其手中之圖、影、聲存入君之媒體庫",
         "cindyMediaDepositDetail": "使君於法器中貼上或拖入之素材亦可經 AI 加工。存入之內容記於此法器名下，至多佔 {{quota}}，卸除法器時一併清除。",
-        "cindyTextOneshot": "可向 Cindy 快速通道發問，得文字之答",
-        "cindyTextOneshotDetail": "行系統之輕量任務模型鏈(與自動擬題同一通道)，不動 Agent，不觸君之卷，或生模型費用。",
+        "cindyTextOneshot": "可傳圖文於所用模型之供方，得文字之答",
+        "cindyTextOneshotDetail": "快問快答不動 Agent，不讀君之卷，或生模型費用。",
         "cindyEmbedText": "可將文字送算為向量（用於語義檢索）",
         "cindyModelsDecisions": "可用決策模型（耗模型額度）",
         "cindyModelsRerank": "可用重排模型（耗模型額度）",
@@ -11056,7 +11123,7 @@
         "cindyEmbedTextDetail": "文字將送至系統之向量模型算為一串數字，每次至多 {{max}} 條，或生模型費用。所得向量僅交法器自存，不寫入君之資料庫。",
         "cindySearchWeb": "可用 Cindy AI 搜尋公網",
         "cindySearchWebDetail": "查詢將存取公網，或耗 Cindy AI 限額。",
-        "cindyTextOneshotModelDetail": "行系統之輕量任務模型鏈(與自動擬題同一通道)，不動 Agent，不觸君之卷，或生模型費用。法器宣告偏好模型：{{model}}(當前目錄可用時生效；君之釘選為先)。",
+        "cindyTextOneshotModelDetail": "快問快答不動 Agent，不讀君之卷，或生模型費用。法器宣告偏好模型：{{model}}(當前目錄可用時生效；君之釘選為先)。",
         "agentUserAction": "使用者點法器卡片後，可令 Agent 新起一輪",
         "agentUserActionDetail": "每點僅許起一次，且僅可用此卡所屬之差事。",
         "agentBackground": "可於背後自令 Agent 新起一輪",
@@ -11614,7 +11681,7 @@
         "revertDefault": "復預設之處",
         "unbind": "解位置之記",
         "relocateConfirmTitle": "遷作品庫乎？",
-        "relocateConfirmDescription": "將以全部作品資料複製至新處並逐項校驗；原目錄留存 14 天，以備回滾。資料量大時或需數分鐘，其間請儘量勿用此法器。",
+        "relocateConfirmDescription": "將以全部作品資料複製至新處並逐項校驗；原目錄將改名留存，不會自動清除，確認新處無礙後可自行刪去。資料量大時或需數分鐘，其間請儘量勿用此法器。",
         "relocateConfirmText": "始遷",
         "relocateDone": "作品庫已喬遷",
         "relocateFailed": "遷之未成",
@@ -11630,7 +11697,7 @@
         "deleteData": "刪所儲之資料…",
         "deleteBusy": "方刪…",
         "deleteConfirmTitle": "刪此法器之全部作品資料乎？",
-        "deleteConfirmDescription": "此與卸除法器為兩事。刪之則資料移入回收站，留存 30 天，期滿徹底清除；卸除或重納法器，皆不影響此等資料。",
+        "deleteConfirmDescription": "此與卸除法器為兩事。刪之則資料移入回收站，不會自動清除；卸除或重納法器，皆不影響此等資料。",
         "deleteConfirmText": "刪資料",
         "deleteDone": "作品資料已移入回收站",
         "deleteFailed": "刪之未成",
@@ -11650,7 +11717,7 @@
         "legacyReattach": "接回昔日作品資料",
         "legacyReattachBusy": "方接回…",
         "legacyReattachConfirmTitle": "接回昔日作品資料乎？",
-        "legacyReattachConfirmDescription": "法器將改用昔日所遺之作品資料。當前作品資料移入回收站，留存 30 天，期滿徹底清除。",
+        "legacyReattachConfirmDescription": "法器將改用昔日所遺之作品資料。當前作品資料將移入回收站，不會自動清除。",
         "legacyReattachConfirmText": "復接",
         "legacyReattachDone": "昔日作品，已完璧歸趙",
         "legacyReattachFailed": "接回未成",
@@ -12269,6 +12336,9 @@
         "keepCurrent": "仍舊域",
         "requireOne": "請至少擇一部或一人",
         "tooMany": "{{kind}}至多 {{max}} 項，今有 {{count}} 項，請先刪之。",
+        "payloadTooLarge": "所選逾 512 KiB，請刪減再試。",
+        "previousPage": "前頁",
+        "nextPage": "後頁",
         "notFound": "未尋得",
         "ambiguous": "同名者眾，請於擇器中擇之",
         "unresolvedLabel": "未合之名",
@@ -12341,6 +12411,7 @@
         "server": "伺服器有誤，稍後再試。",
         "network": "連線未成，請核網路與網址。"
       },
+      "headersUnreadable": "所存標頭於此機不可讀。請修而重填，或刪此伺服器。",
       "editAria": "修",
       "deleteAria": "刪",
       "addCustom": {
@@ -12366,6 +12437,7 @@
         "tokenSaved": "已存",
         "tokenHelp": "用於鑑權：Claude 以 Authorization: Bearer 頭遣之；Codex 僅支援 Bearer 型鑑權。",
         "headers": "請求頭(可略)",
+        "headersUnreadableHelp": "所存標頭於此機不可讀。填新標頭存之可覆而復；留空存之則保原密文。",
         "headerNamePlaceholder": "Header 名",
         "headerValuePlaceholder": "值",
         "addHeader": "增請求頭",
@@ -13152,6 +13224,9 @@
           "title": "連線屢斷屢續",
           "body": "請先察網路。若久而不愈，則重啟 Cindy。"
         },
+        "enrollment-untrusted": {
+          "line": "Agent-Net 註冊未驗訖"
+        },
         "relay-down": {
           "state": "此機，唯餘直連",
           "line": "中轉不能連，方重連",
@@ -13591,6 +13666,11 @@
         "HOST_START_FAILED": {
           "body": "Cindy 後臺服務啟動時出錯。",
           "action": "請重新啟動 Cindy 後臺服務，然後重新開啟 Cindy。如果還是出錯，執行 cindy-host status 查看原因。"
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "須重登入",
+          "body": "此電腦所存登入之信已不可讀。君之本機資料與對話俱在，重登即可續用。",
+          "multipleAccounts": "其餘帳號亦須各重登一次。"
         }
       }
     },
@@ -15257,6 +15337,50 @@
   "bots": {
     "rosterLoadFailed": "未能讀取同伴名冊",
     "rosterReload": "重讀同伴名冊",
+    "decisions": {
+      "label": "待答之事",
+      "waiting_other": "{{count}} 事待君決",
+      "allDone": "諸事已決",
+      "mainChat": "正談",
+      "thisComputer": "此機",
+      "runsOn": "行於{{device}}",
+      "recommended": "薦",
+      "condition": "可附一約",
+      "reply": "書君之答",
+      "send": "發",
+      "deny": "不許",
+      "allowOnce": "許此一次",
+      "visual": "須觀圖而後擇。",
+      "failed_other": "{{count}} 事有誤",
+      "openTask": "啟其任務",
+      "openMain": "啟主對話",
+      "recovered": "已復原，或已處之",
+      "problem": {
+        "interrupted": "中道而斷。",
+        "attention": "有事待君處之。",
+        "blocked": "事有所阻，待君處之。",
+        "config": "配置未全，暫不能行。",
+        "signIn": "模型之賬登錄已失，或無其權。",
+        "quota": "模型之額已盡。"
+      },
+      "openTopic": "觀原題",
+      "openToChoose": "觀圖而擇",
+      "offline": "彼機已離線，復連而後處之。",
+      "elsewhere": "已決於他處",
+      "ended": "此事已畢，此答未用",
+      "allowed": "已許此一次",
+      "denied": "已拒",
+      "answered": "已答：{{answer}}",
+      "unconfirmed": "未知達否，往原題觀之。",
+      "offlineUnconfirmed": "彼機已離線，未知達否。俟其復連，再於原題核實。",
+      "noLongerPending": "此事已無需答覆。",
+      "retry": "未達，可再點。",
+      "open": {
+        "complex": "此事須往原題處之。",
+        "long": "文長，往原題盡覽而後決。",
+        "unavailable": "其文暫不可得，往原題觀之。"
+      }
+    },
     "avatarStatus": {
       "awaiting": "待君確認",
       "error": "須留意",
@@ -17632,7 +17756,7 @@
     },
     "projects": {
       "title": "關聯之案",
-      "description": "需時讀案中資料。關聯而不接手案內差事，亦不啟背景工作。",
+      "description": "需時讀案中資料。關聯之案若供唯讀參照，縱其上級目錄可寫，自動覆核亦可能阻止寫入。能否寫入，視所用工具與差事權限而定。關聯而不接手案內差事，亦不啟背景工作。",
       "empty": "尚未關聯案",
       "choose": "擇案",
       "add": "增",
@@ -19503,6 +19627,15 @@
       "progressCheckout": "方檢出檔案",
       "progressRefreshingIndex": "方更新索引"
     },
+    "repositoryTrust": {
+      "title": "信此 git 倉庫乎？",
+      "description": "此文件夾所在之 git 倉庫，屬他系統賬號。凡管理員所建，或存於移動硬碟、網絡盤者，常有此事。",
+      "effect": "既信之，倉庫中之配置可於此電腦運行程序。此擇將書於 git 全域設置，終端與他工具亦皆信之。來歷明者，方可信。",
+      "declineHint": "不信，亦可作尋常文件夾用，惟無 git 之能。",
+      "confirm": "信此倉庫",
+      "decline": "不信",
+      "failed": "未能存汝之擇，將作尋常文件夾開之。"
+    },
     "worktree": {
       "detecting": "方察環境…",
       "gitMissing": "未察得 git，請先安裝",
@@ -19738,6 +19871,7 @@
       "credentialSwitchDeferred": "模型來源已切換，將於今之差事畢後生效。",
       "effortRuntimeDirty": "思之深淺尚在更新，稍候再遣",
       "steerNotSent": "未遣，暫不能插話，草稿已留",
+      "clearNotDelivered": "未曾清空，請重行之。",
       "credentialSwitchApplied": "模型所出已易，即行生效。",
       "credentialSwitchFailed": "模型來源切換未成，請重擇。",
       "credentialSwitchKeptSettings": "此次更易未成，任務仍循舊設。",
@@ -20700,6 +20834,7 @@
       "targetModelLabel": "欲用模型：{{model}}",
       "companionModelRequired": "請為此言談擇可用模型，或於主力電腦「規制 → 模型供方 → 智能路由 → 同伴之模型」設定後，重試原訊息。",
       "companionDefaultModelHint": "{{message}}。若方易同伴之預設模型，可於「模型供方 → 智慧路由」復其原模型。若仍不能易，可至同伴之設置擇「重啟同伴」以重構上下文（言談錄與待發之訊皆存，敗而待易之選則清），重啟後再擇可用或窗更小之模而發。",
+      "codexLocalRequestBodyLimit": "Codex 之請凡 {{observed}} 位元組，逾本機 Proxy 之限 {{limit}} 位元組。發一短文，可續此事。",
       "codexCompactProxyLimit": "Codex 壓縮之請（{{observed}} 位元組）逾本機 Proxy 之限（{{limit}} 位元組）。續此事時，Cindy 將據舊錄重建上下文。",
       "companionRequestTooLarge": "此同伴之往來已逾本機 Proxy 所限。可壓縮或重建當前對話，以留文字進度與待發佇列而續之。",
       "requestStillTooLarge": "壓縮或重建之後仍逾其限，請刪繁就簡或去大附件再試，已免徒然重發。",
@@ -20714,6 +20849,7 @@
       "piRetryHistoryTooLarge": "此信未發。Pi 讀取舊錄以重試時，一幀逾本機 16 MiB 之限。可另啟任務。",
       "piRetryHistoryUnavailable": "此信未發。Pi 讀舊錄以發信時失誤。可再試，或另啟任務。",
       "piRetryContextUnavailable": "此信未發。Pi 未能確知重試未竟之復所需上下文之空間。請壓縮此任務，或另啟任務續之。",
+      "piRetryContextCompactionNoop": "此信未發。Pi 無可壓之對話以騰空間。請另啟任務續之。",
       "claudeSessionLoginMismatch": "今所登入者不可續此 Claude Code 差事。請復用初建時之帳號或 API 金鑰，或另開差事。",
       "requestBudgetExceeded": "此請逾可用之資。",
       "upstreamServerError": "模型供方返異（server_error），此覆未竟。",
@@ -20724,6 +20860,7 @@
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本輪中斷。重啟後，可於原任務續行。",
       "acpInlineMediaLimit": "所談圖像諸物，合計已逾引擎之限。",
       "continueWithText": "僅以文字續行",
+      "acpUnreadableMedia": "引擎未能讀取對話中文件或影音。可先發文字以續，若仍不成，另起差事。",
       "acpExecutorStepInterrupted": "法器引擎內部執行狀態有異，本輪回覆中斷。於此差事重試或續行，Cindy 自當重建引擎程序。",
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
       "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",
@@ -20847,6 +20984,7 @@
       "contextOverflow": "此請已逾模型上下文之限。可另立任務，述其所求，附所需之要。若輸入或附件過大，可分次發送。",
       "piContextWindowEstimate": "本機估之，附工具所得，恐逾模型上下文之限，故此請未發。可先壓縮上下文再試，或另立任務，略述其要。",
       "piContextWindowBudget": "本機估之，雖節工具所得，此請尚需約 {{estimatedInput, number}} tokens，可納輸入至多 {{availableInput, number}} tokens（上下文容 {{contextWindow, number}}，留 {{outputReserve, number}} 以供輸出）。故此請未發。可先壓縮上下文再試，或另立任務，略述其要。",
+      "piOllamaContextNearLimit": "上下文恐近其限，本機模型報模板之誤。可先壓縮上下文再試，或縮小單次工具所出，必要時另立任務，述繼續所需。",
       "attachmentAccessDeniedTitle": "Cindy 不能讀來源附件，訊未遣出。",
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
@@ -21129,6 +21267,7 @@
       "openModelFailed": "模型未能開",
       "modelLoading": "方載 3D 模型…",
       "modelLoadFailed": "3D 模型載入未成",
+      "modelRemoteOnly": "3D 模型今唯可於差事所在之機旋觀。",
       "videoCopied": "影已錄",
       "copyVideo": "錄此影",
       "revealVideo": "開影所在目錄",
@@ -21138,6 +21277,11 @@
       "audioDescriptionCopied": "述已錄",
       "revealAudio": "開聲所在目錄",
       "audioUnavailable": "聲不可用",
+      "audioLoading": "方載其聲，點之可止",
+      "audioSlow": "網路遲緩，猶在載入…",
+      "audioUnreachable": "差事所在之機未通，待其上線再試。",
+      "audioMissing": "差事所在之機已無此聲卷。",
+      "audioLoadFailed": "聲載入未成。",
       "audioUntitled": "無題",
       "soundEffectUntitled": "無題音效",
       "revealSoundEffect": "開音效所在目錄"
@@ -22948,7 +23092,8 @@
         "unarchived_one": "已復 {{count}} 個差事",
         "unarchived_other": "已復 {{count}} 個差事",
         "partialFailure": "已復 {{ok}} 個，{{fail}} 個未成，請再試",
-        "empty": "此案下無可解封存之差事"
+        "empty": "此案下無可解封存之差事",
+        "nothingToRestore": "無可復原之差事"
       },
       "bulkSelection": {
         "selected": "已擇 {{count}} 個",
@@ -23945,6 +24090,17 @@
     "max": "至深",
     "ultra": "窮極",
     "persistent": "恆久"
+  },
+  "effortLevelDescriptions": {
+    "codex": {
+      "low": "疾應淺思",
+      "medium": "速與思兼顧",
+      "high": "深思熟慮，宜於繁務",
+      "xhigh": "極意深研，宜於難題",
+      "max": "單 Agent 至深籌思，不自遣 Subagent 並作",
+      "ultra": "自遣 Subagent 並行分治，宜於繁複重務",
+      "persistent": "長時自進重務，不自遣 Subagent"
+    }
   },
   "scheduler": {
     "piModelSelection": {
@@ -26469,7 +26625,7 @@
       "title": {
         "permissionDenied": "無權入 worktree 目錄",
         "gitCryptLocked": "git-crypt 倉庫尚未解鎖",
-        "dubiousOwnership": "git 倉庫之歸屬可疑",
+        "dubiousOwnership": "此 git 倉庫屬他系統賬號",
         "lfsError": "git-lfs 同步未成",
         "notAGitRepo": "今之目錄非 git 倉庫",
         "gitNotInstalled": "未察得 git",
@@ -26478,7 +26634,7 @@
       "hint": {
         "permissionDenied": "請察目錄權柄，或易工作目錄再試。",
         "gitCryptLocked": "請於終端行 `git-crypt unlock`，再試之。",
-        "dubiousOwnership": "已試自增 safe.directory 而仍未成，請手察 git 全域配置。",
+        "dubiousOwnership": "請於倉庫所在之電腦開 Cindy，復擇此文件夾而確認信之。",
         "lfsError": "請確認 git-lfs 已裝且能達遠端，或行 `git lfs pull`。",
         "notAGitRepo": "請將工作目錄移至某 git 倉庫之根目錄。",
         "gitNotInstalled": "請裝 git，並確保其在系統 PATH 之中。",
@@ -30065,7 +30221,10 @@
       "refused": "模型拒此請",
       "location": "此務不可用此處"
     },
+    "cooldownKind": {"connection": "連線失敗", "billing": "計費失敗", "model": "模型失敗", "device": "裝置失敗"},
+    "cooldownScope": {"device": "裝置範圍", "provider": "供應商範圍", "account": "帳號範圍", "model": "模型範圍"},
     "why": {
+      "cooldownUntil": "近因失敗暫略過，冷卻諸差事共享；選擇時距可重試約 {{seconds}} 秒。",
       "expiringQuota": "限額尚餘 {{left}}%，{{reset}} 重設，故先用之",
       "expiring": "依限額居首",
       "order": "居首之可用者",
@@ -30083,6 +30242,7 @@
       "limitedUntil": "限額已盡，{{reset}} 復",
       "belowReserve": "已及最低留額",
       "belowReservePercent": "已及最低留額 {{percent}}%",
+      "quotaUnreadable": "暫不能讀此模型之額，為守最低留額，姑不發，請稍後再試",
       "tight": "五小時限額將滿，姑不用",
       "cheapest": "標價最低",
       "cheapestFree": "訂閱尚有限額，不另費錢",

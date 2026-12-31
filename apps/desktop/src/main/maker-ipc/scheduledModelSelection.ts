@@ -50,6 +50,8 @@ export function formatScheduledModelSelectionFailure(
   return `Scheduled model selection could not be applied (model: ${displayDiagnosticModel(model, catalogConfirmed)}, source: ${displayScheduledSource(providerId, runtimeConfirmed)}; reason: ${scheduledModelSelectionFailureReasons[reason]})`;
 }
 
+export class PiModelWindowConfirmationError extends Error {}
+
 export class ScheduledModelSelectionApplyError extends Error {
   constructor(
     selection: Pick<ScheduledModelSelection, 'model' | 'providerId'>,

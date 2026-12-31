@@ -234,6 +234,359 @@ describe("bundled OpenCLI recipes", () => {
     })));
   });
 
+  it('scopes twitter/reply fallback clicks to the target tweet article and fails when missing or disabled', async () => {
+    const createReplyFixture = (options: {
+      composerTimesOut: boolean;
+      articles: Array<{
+        id: string;
+        href: string;
+        hasReplyButton?: boolean;
+        replyDisabled?: boolean;
+        replyVisible?: boolean;
+      }>;
+    }) => {
+      const visited: string[] = [];
+      const clickedArticles: string[] = [];
+      let composerOpen = false;
+      let sent = false;
+      let draft = '';
+      const composerBox = {
+        offsetParent: {},
+        getClientRects: () => [{}],
+        focus: () => {},
+        get innerText() { return draft; },
+        get textContent() { return draft; },
+      };
+      const submitButton = {
+        offsetParent: {},
+        getClientRects: () => [{}],
+        disabled: false,
+        getAttribute: () => null,
+        click: () => { sent = true; },
+      };
+      const toastAttributes = new Set<string>();
+      const successToast = {
+        offsetParent: {},
+        getClientRects: () => [{}],
+        textContent: 'Your post was sent',
+        hasAttribute: (name: string) => toastAttributes.has(name),
+        setAttribute: (name: string) => { toastAttributes.add(name); },
+        querySelectorAll: (selector: string) => selector === 'a[href*="/status/"]'
+          ? [{ href: 'https://x.com/me/status/999', getAttribute: () => '/me/status/999' }]
+          : [],
+      };
+      const fakeArticles = options.articles.map((spec) => {
+        const article: {
+          querySelectorAll: (selector: string) => unknown[];
+          replyButton?: {
+            offsetParent: unknown;
+            getClientRects: () => unknown[];
+            disabled: boolean;
+            getAttribute: (name: string) => string | null;
+            closest: (selector: string) => unknown;
+            click: () => void;
+          };
+        } = {
+          querySelectorAll: (selector: string) => {
+            if (selector === 'a[href*="/status/"]') {
+              return [{ href: spec.href, getAttribute: () => spec.href }];
+            }
+            if (selector === '[data-testid="reply"]') {
+              return article.replyButton ? [article.replyButton] : [];
+            }
+            return [];
+          },
+        };
+        if (spec.hasReplyButton !== false) {
+          const isVisible = spec.replyVisible !== false;
+          article.replyButton = {
+            offsetParent: isVisible ? {} : null,
+            getClientRects: () => (isVisible ? [{}] : []),
+            disabled: Boolean(spec.replyDisabled),
+            getAttribute: (name: string) => name === 'aria-disabled' && spec.replyDisabled ? 'true' : null,
+            closest: (selector: string) => selector === 'article' ? article : null,
+            click: () => {
+              clickedArticles.push(spec.id);
+              composerOpen = true;
+            },
+          };
+        }
+        return article;
+      });
+      const document = {
+        querySelectorAll: (selector: string) => {
+          if (selector === 'article') return fakeArticles;
+          if (selector === '[data-testid="reply"]') {
+            return fakeArticles.flatMap((article) => article.replyButton ? [article.replyButton] : []);
+          }
+          if (selector === '[data-testid="tweetTextarea_0"]') return composerOpen ? [composerBox] : [];
+          if (selector === '[data-testid="tweetButton"], [data-testid="tweetButtonInline"]') {
+            return composerOpen ? [submitButton] : [];
+          }
+          if (selector === '[role="alert"], [data-testid="toast"]') return sent ? [successToast] : [];
+          return [];
+        },
+        execCommand: (_command: string, _ui: boolean, value: string) => {
+          draft = value;
+          return true;
+        },
+      };
+      let waitCalls = 0;
+      const page = {
+        goto: async (url: string) => {
+          visited.push(url);
+          if (url.startsWith('https://x.com/compose/post?in_reply_to=') && !options.composerTimesOut) {
+            composerOpen = true;
+          }
+        },
+        wait: async () => {
+          waitCalls += 1;
+          if (waitCalls === 1 && options.composerTimesOut) {
+            throw new Error('Timed out waiting for composer');
+          }
+          if (!composerOpen) {
+            throw new Error('Composer did not open');
+          }
+        },
+        evaluate: async (js: string) => runInNewContext(js, {
+          document,
+          window: { location: { origin: 'https://x.com' } },
+          URL,
+          setTimeout: (run: () => void) => run(),
+        }),
+      } as unknown as IPage;
+      return { page, visited, clickedArticles };
+    };
+
+    const threadFallback = createReplyFixture({
+      composerTimesOut: true,
+      articles: [
+        { id: '100', href: 'https://x.com/alice/status/100' },
+        { id: '200', href: 'https://x.com/bob/status/200' },
+      ],
+    });
+    const fallbackResult = await executeAdapter(
+      'twitter/reply',
+      { url: 'https://x.com/bob/status/200', text: 'Reply to bob' },
+      threadFallback.page,
+    );
+    expect(threadFallback.visited).toEqual([
+      'https://x.com/compose/post?in_reply_to=200',
+      'https://x.com/bob/status/200',
+    ]);
+    expect(threadFallback.clickedArticles).toEqual(['200']);
+    expect(fallbackResult).toEqual([{
+      status: 'success',
+      message: 'Reply posted successfully.',
+      text: 'Reply to bob',
+      url: 'https://x.com/me/status/999',
+    }]);
+
+    const missingTarget = createReplyFixture({
+      composerTimesOut: true,
+      articles: [
+        { id: '100', href: 'https://x.com/alice/status/100' },
+        { id: '2001', href: 'https://x.com/bob/status/2001' },
+      ],
+    });
+    await expect(executeAdapter(
+      'twitter/reply',
+      { url: 'https://x.com/bob/status/200', text: 'Should not post' },
+      missingTarget.page,
+    )).rejects.toThrow(CommandExecutionError);
+    expect(missingTarget.clickedArticles).toEqual([]);
+
+    const disabledTarget = createReplyFixture({
+      composerTimesOut: true,
+      articles: [
+        { id: '100', href: 'https://x.com/alice/status/100' },
+        { id: '200', href: 'https://x.com/bob/status/200', replyDisabled: true },
+      ],
+    });
+    await expect(executeAdapter(
+      'twitter/reply',
+      { url: 'https://x.com/bob/status/200', text: 'Should not fall back to parent' },
+      disabledTarget.page,
+    )).rejects.toThrow(CommandExecutionError);
+    expect(disabledTarget.clickedArticles).toEqual([]);
+
+    const directComposer = createReplyFixture({
+      composerTimesOut: false,
+      articles: [
+        { id: '100', href: 'https://x.com/alice/status/100' },
+        { id: '200', href: 'https://x.com/bob/status/200' },
+      ],
+    });
+    const directResult = await executeAdapter(
+      'twitter/reply',
+      { url: 'https://x.com/bob/status/200', text: 'Direct reply' },
+      directComposer.page,
+    );
+    expect(directComposer.visited).toEqual(['https://x.com/compose/post?in_reply_to=200']);
+    expect(directComposer.clickedArticles).toEqual([]);
+    expect(directResult).toEqual([{
+      status: 'success',
+      message: 'Reply posted successfully.',
+      text: 'Direct reply',
+      url: 'https://x.com/me/status/999',
+    }]);
+  });
+
+  it('interprets endoflife boolean eol flags without inverting lts or support fields', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-15T00:00:00.000Z'));
+    const cycles = [
+      {
+        cycle: '4.0',
+        releaseDate: '2026-01-10',
+        latest: '4.0.2',
+        latestReleaseDate: '2026-06-01',
+        lts: true,
+        support: true,
+        eol: false,
+        extendedSupport: false,
+      },
+      {
+        cycle: '3.0',
+        releaseDate: '2025-01-10',
+        latest: '3.0.5',
+        latestReleaseDate: '2026-05-01',
+        lts: '2025-10-01',
+        support: '2026-10-01',
+        eol: '2027-04-30',
+        extendedSupport: true,
+      },
+      {
+        cycle: '2.5',
+        releaseDate: '2024-06-15',
+        latest: '2.5.1',
+        latestReleaseDate: '2025-12-01',
+        lts: false,
+        support: false,
+        eol: '2026-06-15',
+        extendedSupport: false,
+      },
+      {
+        cycle: '2.0',
+        releaseDate: '2023-01-10',
+        latest: '2.0.9',
+        latestReleaseDate: '2025-04-01',
+        lts: false,
+        support: false,
+        eol: '2025-04-30',
+        extendedSupport: '2028-04-30',
+      },
+      {
+        cycle: '1.0',
+        releaseDate: '2021-01-10',
+        latest: '1.0.4',
+        latestReleaseDate: '2022-01-10',
+        lts: false,
+        support: false,
+        eol: true,
+        extendedSupport: false,
+      },
+      {
+        cycle: '0.9',
+        releaseDate: '2020-01-10',
+        latest: '0.9.1',
+        latestReleaseDate: '2020-06-01',
+        lts: false,
+        support: false,
+        eol: null,
+        extendedSupport: false,
+      },
+    ];
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(cycles), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await executeAdapter('endoflife/product', { product: 'fixture-app' }, {} as IPage);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://endoflife.date/api/fixture-app.json');
+    expect(result).toEqual([
+      {
+        product: 'fixture-app',
+        cycle: '4.0',
+        releaseDate: '2026-01-10',
+        latest: '4.0.2',
+        latestReleaseDate: '2026-06-01',
+        lts: 'ongoing',
+        support: 'ongoing',
+        eol: null,
+        extendedSupport: null,
+        eolStatus: 'ongoing',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '3.0',
+        releaseDate: '2025-01-10',
+        latest: '3.0.5',
+        latestReleaseDate: '2026-05-01',
+        lts: '2025-10-01',
+        support: '2026-10-01',
+        eol: '2027-04-30',
+        extendedSupport: 'ongoing',
+        eolStatus: 'active',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '2.5',
+        releaseDate: '2024-06-15',
+        latest: '2.5.1',
+        latestReleaseDate: '2025-12-01',
+        lts: null,
+        support: null,
+        eol: '2026-06-15',
+        extendedSupport: null,
+        eolStatus: 'active',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '2.0',
+        releaseDate: '2023-01-10',
+        latest: '2.0.9',
+        latestReleaseDate: '2025-04-01',
+        lts: null,
+        support: null,
+        eol: '2025-04-30',
+        extendedSupport: '2028-04-30',
+        eolStatus: 'eol',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '1.0',
+        releaseDate: '2021-01-10',
+        latest: '1.0.4',
+        latestReleaseDate: '2022-01-10',
+        lts: null,
+        support: null,
+        eol: 'ended',
+        extendedSupport: null,
+        eolStatus: 'eol',
+        url: 'https://endoflife.date/fixture-app',
+      },
+      {
+        product: 'fixture-app',
+        cycle: '0.9',
+        releaseDate: '2020-01-10',
+        latest: '0.9.1',
+        latestReleaseDate: '2020-06-01',
+        lts: null,
+        support: null,
+        eol: null,
+        extendedSupport: null,
+        eolStatus: null,
+        url: 'https://endoflife.date/fixture-app',
+      },
+    ]);
+  });
+
   function createFakeBilibiliPage(
     searchResults: Array<{ mid: number | string; uname: string }>,
     initialRelations: Record<string, number> = {},
@@ -658,6 +1011,134 @@ describe("bundled OpenCLI recipes", () => {
 
     const v2exNodes = await executeAdapter('v2ex/nodes', { limit: 3 }, {} as IPage) as Array<{ name: string; topics: number }>;
     expect(v2exNodes.map(row => [row.name, row.topics])).toEqual([['large', 120], ['mid', 42], ['small', 5]]);
+  });
+
+  it.each([
+    ['single line', '你好，请问还在吗'],
+    ['multiline', '第一行\n第二行'],
+    ['consecutive spaces', '你好  请问还在吗'],
+  ])('sends xianyu chat message once and observes normalized postcondition (%s)', async (_kind, text) => {
+    const messages = ['旧消息'];
+    const sentPayloads: string[] = [];
+    const textarea = {
+      disabled: false,
+      value: '',
+      click: () => {},
+      focus: () => {},
+      dispatchEvent: () => true,
+    };
+    const proto = {};
+    Object.defineProperty(proto, 'value', {
+      configurable: true,
+      set(this: { value: string }, next: string) { this.value = next; },
+    });
+    const sendButton = {
+      textContent: '发送',
+      click: () => {
+        sentPayloads.push(textarea.value);
+        messages.push(textarea.value);
+      },
+    };
+    const messageRoot = {
+      querySelectorAll: (selector: string) => selector === '[class*="message-row"]'
+        ? messages.map(msg => ({
+          querySelector: (inner: string) => inner === '[class*="message-text"]' ? { textContent: msg } : null,
+        }))
+        : [],
+    };
+    const topbar = {
+      querySelector: (selector: string) => selector === '[class*="text1"]' ? { textContent: 'Fixture Buyer' } : null,
+    };
+    const document = {
+      title: '闲鱼消息',
+      body: { innerText: '' },
+      querySelector: (selector: string) => {
+        if (selector === 'textarea') return textarea;
+        if (selector === '#message-list-scrollable') return messageRoot;
+        if (selector === '[class*="message-topbar"]') return topbar;
+        return null;
+      },
+      querySelectorAll: (selector: string) => selector === 'button' ? [sendButton] : [],
+    };
+    const page = {
+      goto: async () => {},
+      wait: async () => {},
+      evaluate: async (js: string) => runInNewContext(js, {
+        document,
+        window: { HTMLTextAreaElement: { prototype: proto } },
+        Event,
+        setTimeout: (run: () => void) => run(),
+      }),
+    } as unknown as IPage;
+    const result = await executeAdapter('xianyu/chat', {
+      item_id: '1038951278192',
+      user_id: '3650092411',
+      text,
+    }, page);
+    expect(sentPayloads).toEqual([text]);
+    expect(result).toEqual([expect.objectContaining({
+      status: 'sent',
+      peer_name: 'Fixture Buyer',
+      message: text,
+      item_id: '1038951278192',
+      peer_user_id: '3650092411',
+    })]);
+  });
+
+  it('warns that xianyu chat message may already have been sent when postcondition times out', async () => {
+    const messages = ['旧消息'];
+    const sentPayloads: string[] = [];
+    const textarea = {
+      disabled: false,
+      value: '',
+      click: () => {},
+      focus: () => {},
+      dispatchEvent: () => true,
+    };
+    const proto = {};
+    Object.defineProperty(proto, 'value', {
+      configurable: true,
+      set(this: { value: string }, next: string) { this.value = next; },
+    });
+    const sendButton = {
+      textContent: '发送',
+      click: () => {
+        sentPayloads.push(textarea.value);
+      },
+    };
+    const messageRoot = {
+      querySelectorAll: (selector: string) => selector === '[class*="message-row"]'
+        ? messages.map(msg => ({
+          querySelector: (inner: string) => inner === '[class*="message-text"]' ? { textContent: msg } : null,
+        }))
+        : [],
+    };
+    const document = {
+      title: '闲鱼消息',
+      body: { innerText: '' },
+      querySelector: (selector: string) => {
+        if (selector === 'textarea') return textarea;
+        if (selector === '#message-list-scrollable') return messageRoot;
+        return null;
+      },
+      querySelectorAll: (selector: string) => selector === 'button' ? [sendButton] : [],
+    };
+    const page = {
+      goto: async () => {},
+      wait: async () => {},
+      evaluate: async (js: string) => runInNewContext(js, {
+        document,
+        window: { HTMLTextAreaElement: { prototype: proto } },
+        Event,
+        setTimeout: (run: () => void) => run(),
+      }),
+    } as unknown as IPage;
+    await expect(executeAdapter('xianyu/chat', {
+      item_id: '1038951278192',
+      user_id: '3650092411',
+      text: '第一行\n第二行',
+    }, page)).rejects.toThrow('消息可能已经发出，请先查看对话再决定是否重试');
+    expect(sentPayloads).toEqual(['第一行\n第二行']);
   });
 
   it('preserves mapped fields across the second map step in binance 24hr recipes', async () => {
@@ -1111,6 +1592,142 @@ describe("bundled OpenCLI recipes", () => {
     await gemini.ensureGeminiPage(page);
     expect(await page.evaluate('fixture-response')).toBe('ready');
     expect(page.getActivePage()).toBe('gemini-target');
+  });
+
+  describe('gemini deep research export tab matching', () => {
+    const geminiUrl = 'https://gemini.google.com/app/research-1';
+    const userDocUrl = 'https://docs.google.com/document/d/user-private-doc/edit';
+    const reportDocUrl = 'https://docs.google.com/document/d/new-research-report/edit';
+
+    const createGeminiExportPage = (options: {
+      tabsBefore: Array<Record<string, unknown>> | Error;
+      tabsAfter: Array<Record<string, unknown>> | Error;
+      exportResult?: Record<string, unknown> | null;
+    }) => {
+      let exported = false;
+      return {
+        tabs: async () => {
+          const snapshot = exported ? options.tabsAfter : options.tabsBefore;
+          if (snapshot instanceof Error) throw snapshot;
+          return snapshot;
+        },
+        evaluate: async (js: string) => {
+          if (js === 'window.location.href') return geminiUrl;
+          exported = true;
+          return options.exportResult ?? { ok: false, step: 'export-docs', currentUrl: geminiUrl, urls: [] };
+        },
+      } as unknown as IPage;
+    };
+
+    it('ignores pre-existing Google Docs tabs when export opens no new tab', async () => {
+      const existingTabs = [
+        { page: 'gemini-1', url: geminiUrl, active: true },
+        { page: 'user-doc', url: userDocUrl, active: false },
+      ];
+      const page = createGeminiExportPage({
+        tabsBefore: existingTabs,
+        tabsAfter: existingTabs,
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(page, 1)).resolves.toEqual({
+        url: '',
+        source: 'none',
+      });
+    });
+
+    it('falls through to currentUrl and captured urls instead of returning a pre-existing Docs tab', async () => {
+      const existingTabs = [
+        { page: 'user-doc', url: userDocUrl, active: false },
+        { page: 'gemini-1', url: geminiUrl, active: true },
+      ];
+      const currentUrlPage = createGeminiExportPage({
+        tabsBefore: existingTabs,
+        tabsAfter: existingTabs,
+        exportResult: {
+          ok: true,
+          step: 'same-tab-docs',
+          currentUrl: reportDocUrl,
+          urls: [],
+        },
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(currentUrlPage, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'window-open',
+      });
+
+      const networkUrlPage = createGeminiExportPage({
+        tabsBefore: existingTabs,
+        tabsAfter: existingTabs,
+        exportResult: {
+          ok: true,
+          step: 'done',
+          currentUrl: geminiUrl,
+          urls: [`fetch-body-docs-id::${reportDocUrl}`],
+        },
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(networkUrlPage, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'network',
+      });
+    });
+
+    it('returns the newly opened report tab rather than an earlier user Docs tab', async () => {
+      const tabsBefore = [
+        { page: 'user-doc', url: userDocUrl, active: false },
+        { page: 'gemini-1', url: geminiUrl, active: true },
+      ];
+      const tabsAfter = [
+        ...tabsBefore,
+        { page: 'report-doc', url: reportDocUrl, active: true },
+      ];
+      const page = createGeminiExportPage({ tabsBefore, tabsAfter });
+      await expect(gemini.exportGeminiDeepResearchReport(page, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'tab',
+      });
+    });
+
+    it('returns the newly opened report tab when no Docs tab existed before export', async () => {
+      const page = createGeminiExportPage({
+        tabsBefore: [{ page: 'gemini-1', url: geminiUrl, active: true }],
+        tabsAfter: [
+          { page: 'gemini-1', url: geminiUrl, active: false },
+          { page: 'report-doc', url: reportDocUrl, active: true },
+        ],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(page, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'tab',
+      });
+    });
+
+    it('ignores a pre-existing Docs tab whose fragment changed or when baseline tabs cannot be read', async () => {
+      const fragmentChangedPage = createGeminiExportPage({
+        tabsBefore: [{ page: 'user-doc', url: userDocUrl, active: false }],
+        tabsAfter: [{ page: 'user-doc', url: `${userDocUrl}#heading=h.1`, active: false }],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(fragmentChangedPage, 1)).resolves.toEqual({
+        url: '',
+        source: 'none',
+      });
+
+      const failedBaselinePage = createGeminiExportPage({
+        tabsBefore: new Error('tabs unavailable'),
+        tabsAfter: [{ page: 'user-doc', url: userDocUrl, active: false }],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(failedBaselinePage, 1)).resolves.toEqual({
+        url: '',
+        source: 'none',
+      });
+
+      const idlessTabsPage = createGeminiExportPage({
+        tabsBefore: [{ url: userDocUrl }],
+        tabsAfter: [{ url: userDocUrl }, { url: reportDocUrl }],
+      });
+      await expect(gemini.exportGeminiDeepResearchReport(idlessTabsPage, 1)).resolves.toEqual({
+        url: reportDocUrl,
+        source: 'tab',
+      });
+    });
   });
 
   it.each(['target-id', 1])('preserves tab binding if explicit selection %s cannot focus', async target => {
@@ -2162,6 +2779,82 @@ describe("bundled OpenCLI recipes", () => {
       await client.close();
       await server.close();
     }
+  });
+
+  it.each([
+    {
+      market: 'hk',
+      key: '09988',
+      suggestUrl: 'https://suggest3.sinajs.cn/suggest/type=31&key=09988',
+      suggestBody: 'var suggestvalue="09988,31,09988,09988,Alibaba,,Alibaba,99,1,,,;";',
+      hqUrl: 'https://hq.sinajs.cn/list=hk09988',
+      hqBody: 'var hq_str_hk09988="BABA-W,Alibaba,82.300,81.200,82.400,81.550,82.000,0.800,0.985,82.00000,82.05000,1434001449,17493014,0.000,0.000,172.671,79.500,2026/12/29,13:16";',
+      expected: {
+        Symbol: '09988',
+        Name: 'Alibaba',
+        Price: '82.000',
+        Change: '0.800',
+        ChangePercent: '0.985%',
+        Open: '82.300',
+        High: '82.400',
+        Low: '81.550',
+        Volume: '17493014',
+        MarketCap: '',
+      },
+    },
+    {
+      market: 'us',
+      key: 'AAPL',
+      suggestUrl: 'https://suggest3.sinajs.cn/suggest/type=41&key=AAPL',
+      suggestBody: 'var suggestvalue="aapl,41,aapl,aapl,Apple,,Apple,99,1,,,;";',
+      hqUrl: 'https://hq.sinajs.cn/list=gb_aapl',
+      hqBody: 'var hq_str_gb_aapl="Apple,343.7600,-0.55,2026-12-29 13:35:13,-1.9100,346.9200,347.9900,342.7000,360.8300,242.3500,22997826,50106782,4995609353840,9.01,38.150000,0.00,0.00,0.00,0.00,14532259000,63,343.6400,-0.03,-0.12,Dec 29 12:35AM EST,Dec 28 04:00PM EST,345.6700,0,1,2026,7916218284.7369,345.7400,342.9600,10788277.4741,343.9750,343.7600,31401,1798522513";',
+      expected: {
+        Symbol: 'AAPL',
+        Name: 'Apple',
+        Price: '343.7600',
+        Change: '-1.9100',
+        ChangePercent: '-0.55%',
+        Open: '346.9200',
+        High: '347.9900',
+        Low: '342.7000',
+        Volume: '22997826',
+        MarketCap: '5.00T',
+      },
+    },
+    {
+      market: 'cn',
+      key: '600519',
+      suggestUrl: 'https://suggest3.sinajs.cn/suggest/type=11&key=600519',
+      suggestBody: 'var suggestvalue="600519,11,600519,sh600519,Moutai,,Moutai,99,1,,,;";',
+      hqUrl: 'https://hq.sinajs.cn/list=sh600519',
+      hqBody: 'var hq_str_sh600519="Moutai,1528.000,1528.000,1535.010,1538.000,1523.000,1535.010,1535.570,1602264,2453636203.000,100,1535.010,220,1535.000,900,1534.600,700,1534.140,100,1534.110,200,1535.570,200,1535.600,100,1535.610,100,1535.680,400,1535.700,2026-12-29,13:36:46,00,";',
+      expected: {
+        Symbol: 'SH600519',
+        Name: 'Moutai',
+        Price: '1535.010',
+        Change: '7.01',
+        ChangePercent: '0.46%',
+        Open: '1528.000',
+        High: '1538.000',
+        Low: '1523.000',
+        Volume: '1602264',
+        MarketCap: '',
+      },
+    },
+  ])('maps Sinafinance $market quote fields to the right columns', async ({ market, key, suggestUrl, suggestBody, hqUrl, hqBody, expected }) => {
+    const responses = new Map<string, string>([
+      [suggestUrl, suggestBody],
+      [hqUrl, hqBody],
+    ]);
+    const fetch = vi.fn(async (url: string | URL) => {
+      const body = responses.get(String(url));
+      if (!body) throw new Error(`Unexpected Sina quote URL: ${String(url)}`);
+      return new Response(Buffer.from(body, 'ascii'));
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    expect(await executeAdapter('sinafinance/stock', { key, market }, {} as IPage)).toEqual([expected]);
   });
 
   it("propagates explicit non-positional option sources to deepseek/ask model selection", async () => {

@@ -1,4 +1,5 @@
-import fs from 'node:fs/promises';
+import nodeFs, { promises as fs } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,7 +12,7 @@ import { configureSqliteVecExtPath } from '../sqliteVecLoader.js';
 import { createWorkspaceMigrationCommands } from '../../workspace-migration/ipc.js';
 import { subscribeWorkspaceMigrationStartupProgress } from '../../workspace-migration/startupState.js';
 import { ensureBotWorkspaceDir } from '../../maker-ipc/botProfileFolder.js';
-import { captureWorkspaceResources, provisionDecoupledWorkspace, requestWorkspaceMove, workspaceMoveStatus } from '../../workspace-migration/service.js';
+import { assertWorkspaceMoveReady, captureWorkspaceResources, provisionDecoupledWorkspace, recoverProvisionedWorkspace, requestWorkspaceMove, workspaceMoveStatus } from '../../workspace-migration/service.js';
 
 vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }), maskPath: (value: string) => value }));
 
@@ -278,5 +279,272 @@ describe('Desktop database startup with workspace moves', () => {
     }
     expect((await workspaceMoveStatus(owner, bot)).phase).toBe('cancelled');
     await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  function installVitestDevRenumbering(targetRoot: string) {
+    const realDev = nodeFs.lstatSync(targetRoot, { bigint: true }).dev;
+    let shift = 0n;
+    const translatePath = (value: unknown): unknown => {
+      if (shift === 0n || process.platform !== 'darwin') return value;
+      const shiftedPrefix = `/.vol/${realDev + shift}/`;
+      const realPrefix = `/.vol/${realDev}/`;
+      if (typeof value === 'string' && value.startsWith(shiftedPrefix)) {
+        return realPrefix + value.slice(shiftedPrefix.length);
+      }
+      if (Buffer.isBuffer(value)) {
+        const text = value.toString('utf8');
+        if (text.startsWith(shiftedPrefix)) {
+          return Buffer.from(realPrefix + text.slice(shiftedPrefix.length), 'utf8');
+        }
+      }
+      return value;
+    };
+    const rewriteStat = <T>(stat: T): T => {
+      if (shift === 0n || !stat || typeof stat !== 'object' || !('dev' in stat)) return stat;
+      const entry = stat as { dev: bigint | number };
+      if (BigInt(entry.dev) !== realDev) return stat;
+      entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
+      return stat;
+    };
+    const originals: Array<[object, string, unknown]> = [];
+    const patch = (owner: object, name: string, wrap: (orig: (...args: unknown[]) => unknown) => (...args: unknown[]) => unknown) => {
+      const orig = Reflect.get(owner, name) as (...args: unknown[]) => unknown;
+      originals.push([owner, name, orig]);
+      Reflect.set(owner, name, wrap(orig));
+    };
+    for (const [owner, name] of [[nodeFs, 'lstatSync'], [nodeFs, 'statSync']] as Array<[object, string]>) {
+      patch(owner, name, orig => function (this: unknown, ...args: unknown[]) {
+        if (args.length > 0) args[0] = translatePath(args[0]);
+        return rewriteStat(Reflect.apply(orig, this, args));
+      });
+    }
+    patch(nodeFs, 'fstatSync', orig => function (this: unknown, ...args: unknown[]) {
+      return rewriteStat(Reflect.apply(orig, this, args));
+    });
+    for (const [owner, name] of [[fs, 'lstat'], [fs, 'stat']] as Array<[object, string]>) {
+      patch(owner, name, orig => function (this: unknown, ...args: unknown[]) {
+        if (args.length > 0) args[0] = translatePath(args[0]);
+        return Promise.resolve(Reflect.apply(orig, this, args)).then(rewriteStat);
+      });
+    }
+    const origRealpath = nodeFs.realpathSync;
+    const origRealpathNative = nodeFs.realpathSync.native;
+    originals.push([nodeFs, 'realpathSync', origRealpath]);
+    Reflect.set(nodeFs, 'realpathSync', Object.assign(
+      function (this: unknown, ...args: unknown[]) {
+        if (args.length > 0) args[0] = translatePath(args[0]);
+        return Reflect.apply(origRealpath, this, args);
+      },
+      {
+        native(this: unknown, ...args: unknown[]) {
+          if (args.length > 0) args[0] = translatePath(args[0]);
+          return Reflect.apply(origRealpathNative, this, args);
+        },
+      },
+    ));
+    for (const [owner, name] of [
+      [nodeFs, 'openSync'], [nodeFs, 'mkdirSync'], [nodeFs, 'readdirSync'], [nodeFs, 'unlinkSync'], [nodeFs, 'rmSync'],
+      [nodeFs, 'renameSync'], [nodeFs, 'linkSync'], [nodeFs, 'symlinkSync'], [nodeFs, 'readlinkSync'], [nodeFs, 'writeFileSync'], [nodeFs, 'readFileSync'],
+      [fs, 'mkdir'], [fs, 'readdir'], [fs, 'unlink'], [fs, 'rm'], [fs, 'rename'],
+      [fs, 'symlink'], [fs, 'readlink'], [fs, 'writeFile'], [fs, 'readFile'], [fs, 'realpath'],
+    ] as Array<[object, string]>) {
+      patch(owner, name, orig => function (this: unknown, ...args: unknown[]) {
+        if (args.length > 0) args[0] = translatePath(args[0]);
+        if ((name === 'renameSync' || name === 'linkSync' || name === 'symlinkSync' || name === 'rename' || name === 'symlink') && args.length > 1) {
+          args[1] = translatePath(args[1]);
+        }
+        return Reflect.apply(orig, this, args);
+      });
+    }
+    patch(fs, 'open', orig => async function (this: unknown, ...args: unknown[]) {
+      if (args.length > 0) args[0] = translatePath(args[0]);
+      const handle = await (Reflect.apply(orig, this, args) as Promise<nodeFs.promises.FileHandle>);
+      const origStat = handle.stat.bind(handle);
+      handle.stat = ((...statArgs: Parameters<typeof handle.stat>) =>
+        Promise.resolve(origStat(...statArgs)).then(rewriteStat)) as typeof handle.stat;
+      return handle;
+    });
+    syncBuiltinESMExports();
+    return {
+      restore() {
+        for (const [owner, name, orig] of originals.reverse()) Reflect.set(owner, name, orig);
+        syncBuiltinESMExports();
+      },
+      bump(files: readonly string[]) {
+        const before = files.map(file => nodeFs.lstatSync(file, { bigint: true }));
+        shift += 3n;
+        for (const [index, file] of files.entries()) {
+          const after = nodeFs.lstatSync(file, { bigint: true });
+          expect(after.dev).not.toBe(before[index]!.dev);
+          expect([after.ino, after.birthtimeNs]).toEqual([before[index]!.ino, before[index]!.birthtimeNs]);
+        }
+      },
+    };
+  }
+
+  it.skipIf(process.platform === 'win32')('completed workspace move stays usable across multiple reboot st_dev changes and rejects replaced target or same-run dev drift', async () => {
+    await expect(ensureReady(user)).resolves.toEqual({ ready: true });
+    closeDb();
+    const workspace = path.join(owner, 'bots', bot, 'workspace');
+    await fs.mkdir(workspace, { recursive: true });
+    await fs.writeFile(path.join(workspace, 'note.txt'), 'buddy-data');
+    await requestWorkspaceMove(owner, bot, target, () => {});
+    const journals = path.join(owner, 'workspace-migrations');
+    const journal = path.join(journals, (await fs.readdir(journals)).find(name => name.endsWith('.json'))!);
+    const rawReceipt = JSON.parse(await fs.readFile(journal, 'utf8'));
+    delete rawReceipt.processIdentity;
+    await fs.writeFile(journal, JSON.stringify({ ...rawReceipt, processToken: 'previous-process', pid: 2147483000 }));
+    vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error('gone'), { code: 'ESRCH' }); });
+    await expect(ensureReady(user)).resolves.toEqual({ ready: true });
+    closeDb();
+
+    const dev = installVitestDevRenumbering(root);
+    try {
+      for (let reboot = 0; reboot < 2; reboot += 1) {
+        dev.bump([target]);
+        configureUserDataDir(path.join(root, `__reboot_${reboot}__`));
+        configureUserDataDir(root);
+        await expect(ensureReady(user)).resolves.toEqual({ ready: true });
+        await expect(assertWorkspaceMoveReady(owner, bot)).resolves.toBeUndefined();
+        const resources = await captureWorkspaceResources(owner, bot);
+        expect(resources.directory).toBe(await fs.realpath(target));
+        resources.assertCurrent();
+        closeDb();
+      }
+
+      const resources = await captureWorkspaceResources(owner, bot);
+      resources.assertCurrent();
+      dev.bump([target]);
+      expect(() => resources.assertCurrent()).toThrow();
+
+      configureUserDataDir(path.join(root, '__reboot_replace__'));
+      configureUserDataDir(root);
+      await fs.rename(target, `${target}.orig`);
+      await fs.mkdir(target);
+      await expect(assertWorkspaceMoveReady(owner, bot)).rejects.toThrow('MOVED_WORKSPACE_UNAVAILABLE');
+    } finally {
+      dev.restore();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('pending scheduled workspace move completes on ensureReady after reboot st_dev change and previously failed-after-reboot move keeps original workspace usable', async () => {
+    await expect(ensureReady(user)).resolves.toEqual({ ready: true });
+    closeDb();
+    const workspace = path.join(owner, 'bots', bot, 'workspace');
+    await fs.mkdir(workspace, { recursive: true });
+    await fs.writeFile(path.join(workspace, 'note.txt'), 'buddy-data');
+    await requestWorkspaceMove(owner, bot, target, () => {});
+    const journals = path.join(owner, 'workspace-migrations');
+    const journal = path.join(journals, (await fs.readdir(journals)).find(name => name.endsWith('.json'))!);
+    const rawReceipt = JSON.parse(await fs.readFile(journal, 'utf8'));
+    delete rawReceipt.processIdentity;
+    await fs.writeFile(journal, JSON.stringify({ ...rawReceipt, processToken: 'previous-process', pid: 2147483000 }));
+    vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error('gone'), { code: 'ESRCH' }); });
+
+    const dev = installVitestDevRenumbering(root);
+    try {
+      dev.bump([workspace, path.dirname(target)]);
+      configureUserDataDir(path.join(root, '__reboot_pending__'));
+      configureUserDataDir(root);
+      await expect(ensureReady(user)).resolves.toEqual({ ready: true });
+      await expect(workspaceMoveStatus(owner, bot)).resolves.toMatchObject({ phase: 'completed', workspaceAvailable: true });
+      closeDb();
+
+      const botFailed = 'failed-after-reboot-buddy';
+      const failedWorkspace = path.join(owner, 'bots', botFailed, 'workspace');
+      const failedTarget = path.join(root, 'external', botFailed);
+      await fs.mkdir(failedWorkspace, { recursive: true });
+      await fs.writeFile(path.join(failedWorkspace, 'keep.txt'), 'original');
+      await requestWorkspaceMove(owner, botFailed, failedTarget, () => {});
+      const failedJournal = path.join(journals, (await fs.readdir(journals)).find(name => name.endsWith('.json') && name !== path.basename(journal))!);
+      const failedReceipt = JSON.parse(await fs.readFile(failedJournal, 'utf8'));
+      await fs.writeFile(failedJournal, JSON.stringify({ ...failedReceipt, phase: 'failed', error: 'SOURCE_PATH_CHANGED' }));
+
+      dev.bump([failedWorkspace]);
+      configureUserDataDir(path.join(root, '__reboot_failed__'));
+      configureUserDataDir(root);
+      await expect(ensureReady(user)).resolves.toEqual({ ready: true });
+      await expect(workspaceMoveStatus(owner, botFailed)).resolves.toMatchObject({ phase: 'failed', workspaceAvailable: true });
+      await expect(fs.lstat(failedTarget)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(assertWorkspaceMoveReady(owner, botFailed)).resolves.toBeUndefined();
+      const failedResources = await captureWorkspaceResources(owner, botFailed);
+      expect(failedResources.directory).toBe(failedWorkspace);
+      await expect(requestWorkspaceMove(owner, botFailed, failedTarget, () => {})).resolves.toMatchObject({ phase: 'pending', workspaceAvailable: true });
+    } finally {
+      dev.restore();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('provisioned decoupled workspace recovers missing symlink after reboot st_dev change and rejects replaced target', async () => {
+    const customRoot = path.join(root, 'custom-workspaces');
+    await fs.mkdir(customRoot, { recursive: true });
+    await provisionDecoupledWorkspace(owner, bot, customRoot);
+    const workspace = path.join(owner, 'bots', bot, 'workspace');
+    const physicalTarget = await fs.realpath(workspace);
+    await fs.unlink(workspace);
+
+    const dev = installVitestDevRenumbering(root);
+    try {
+      dev.bump([customRoot, physicalTarget]);
+      configureUserDataDir(path.join(root, '__reboot_provisioned__'));
+      configureUserDataDir(root);
+      await expect(recoverProvisionedWorkspace(owner, bot)).resolves.toBe(true);
+      await expect(assertWorkspaceMoveReady(owner, bot)).resolves.toBeUndefined();
+
+      await fs.unlink(workspace);
+      await fs.rename(physicalTarget, `${physicalTarget}.orig`);
+      await fs.mkdir(physicalTarget);
+      await expect(recoverProvisionedWorkspace(owner, bot)).rejects.toThrow('MOVED_WORKSPACE_UNAVAILABLE');
+    } finally {
+      dev.restore();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('workspace move interrupted in switching phase recovers cleanly after reboot st_dev change and still blocks when backup is replaced', async () => {
+    await expect(ensureReady(user)).resolves.toEqual({ ready: true });
+    closeDb();
+    const workspace = path.join(owner, 'bots', bot, 'workspace');
+    await fs.mkdir(workspace, { recursive: true });
+    await fs.writeFile(path.join(workspace, 'note.txt'), 'buddy-data');
+    await requestWorkspaceMove(owner, bot, target, () => {});
+    const journals = path.join(owner, 'workspace-migrations');
+    const journal = path.join(journals, (await fs.readdir(journals)).find(name => name.endsWith('.json'))!);
+    const rawReceipt = JSON.parse(await fs.readFile(journal, 'utf8'));
+    delete rawReceipt.processIdentity;
+    const backupDir = path.join(path.dirname(workspace), `.workspace-before-move-${rawReceipt.id}`);
+    await fs.rename(workspace, backupDir);
+    await fs.writeFile(journal, JSON.stringify({
+      ...rawReceipt,
+      phase: 'switching',
+      processToken: 'previous-process',
+      pid: 2147483000,
+    }));
+    vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error('gone'), { code: 'ESRCH' }); });
+
+    const dev = installVitestDevRenumbering(root);
+    try {
+      dev.bump([backupDir]);
+      configureUserDataDir(path.join(root, '__reboot_switch__'));
+      configureUserDataDir(root);
+      await expect(ensureReady(user)).resolves.toEqual({ ready: true });
+      await expect(fs.readFile(path.join(workspace, 'note.txt'), 'utf8')).resolves.toBe('buddy-data');
+      await expect(assertWorkspaceMoveReady(owner, bot)).resolves.toBeUndefined();
+      closeDb();
+
+      await fs.rename(workspace, `${backupDir}.orig`);
+      await fs.mkdir(backupDir);
+      await fs.writeFile(journal, JSON.stringify({
+        ...rawReceipt,
+        phase: 'switching',
+        processToken: 'previous-process',
+        pid: 2147483000,
+      }));
+      await expect(ensureReady(user)).resolves.toMatchObject({
+        ready: false,
+        error: { code: 'DB_INIT_FAILED', message: expect.stringContaining('WORKSPACE_MOVE_RECOVERY_REQUIRED') },
+      });
+    } finally {
+      dev.restore();
+    }
   });
 });

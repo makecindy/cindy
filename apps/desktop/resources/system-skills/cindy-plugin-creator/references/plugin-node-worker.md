@@ -55,7 +55,8 @@ function reply(message) {
   process.stdout.write(JSON.stringify(message) + '\n');
 }
 
-readline.createInterface({ input: process.stdin }).on('line', async (line) => {
+const input = readline.createInterface({ input: process.stdin });
+input.on('line', async (line) => {
   const request = JSON.parse(line);
   if (request.method === 'taptap/connect') {
     const result = await connectTapTap(request.params); // 这里可用完整 Node/CLI 能力
@@ -268,8 +269,8 @@ MCP server 的 sampling / elicitation / roots 等 server→client 反向请求�
   `npm install`、`npx`、`postinstall` 或从网络下载可执行代码；
 - Forge 会跳过 `node_modules`，推荐用 esbuild/rollup 预打包成 `worker.cjs`。Node 包
   最多 2048 个文件、解压后 256MB、.cindy 128MB；超限直接拒绝；
-- `on-demand` 首次 `cindy.node.request` 才启动，缺省空闲 120 秒关闭；停用、更新、
-  卸载、退出 Cindy 都立即关闭。`resident` 会随插件启用一直运行，详情页单独显示；
+- `on-demand` 首次 `cindy.node.request` 才启动，缺省空闲 120 秒关闭。
+  `resident` 会随插件启用一直运行，详情页单独显示。
   插件交互视图的状态恢复规则与回收验收见 [§4.23](plugin-interactive-pages.md)；
 - 每个插件最多 32 条在途请求；单次 params 256KB、单行 stdout 1MB。未收齐换行的 stdout 缓冲区超限会
   杀掉该工作进程，使它的全部在途请求失败。输出前检查完整 JSON 行的字节数，多份响应合并也按总量计。单次请求缺省
@@ -282,6 +283,39 @@ MCP server 的 sampling / elicitation / roots 等 server→client 反向请求�
 - macOS 的 Node 工作进程及宿主代启的 Node 子进程保留 Cindy 的系统权限责任归属，
   可在系统允许范围内使用 Cindy 已获得的系统授权。尚未取得的权限仍由系统决定是否需要
   授权；原生子进程的签名与用途声明也会影响结果。这不额外开放 Cindy IPC 或托管凭证。
+
+#### 停用时如何收尾
+
+停用、更新、卸载插件或空闲回收时，Cindy 停止给原 worker 发送请求，立即拒绝尚未完成的
+请求，然后关闭已启动 worker 的标准输入（EOF）。JSON-RPC 和 stdio MCP 都用这个通知。
+宿主等待进程退出，不会调用名为 `deactivate` 的导出函数。
+
+已有 `readline` 接口的 worker 可以监听它的 `close` 事件。把同一个收尾函数也注册给
+`SIGTERM`，可兼容直接发送信号的旧版宿主。收尾只执行一次，完成后主动退出。
+
+```js
+let stopping = false;
+async function stop() {
+  if (stopping) return;
+  stopping = true;
+  try {
+    await closeConnections();
+    process.exit(0);
+  } catch {
+    process.exit(1);
+  }
+}
+input.once('close', stop);
+process.once('SIGTERM', stop);
+```
+
+这里的 `input` 是处理请求的 `readline.Interface`，`closeConnections` 由插件实现。
+从停止开始计时，1 秒后仍未退出，macOS 和 Linux 上会发送 `SIGTERM`，Windows 上会
+调用系统终止进程，不能依赖信号回调。到第 2 秒仍未退出，宿主会强制终止进程。
+无法通知 EOF 时直接走原有终止方式。退出 Cindy、启动中断或进程异常时不保证有收尾时间。
+
+重要数据应在处理请求时保存。收尾阶段只做简短的本地清理，不依赖新的宿主调用或宿主代启的
+子进程。不要把异步保存放在 `process.on('exit')` 里。
 
 ### 4.12.4 宿主代启子进程(childSpawn)
 

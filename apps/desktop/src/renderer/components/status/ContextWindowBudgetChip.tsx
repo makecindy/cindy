@@ -111,6 +111,7 @@ export function ContextWindowBudgetChip({
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const cardHandleRef = useRef<StatusBarCardHandle | null>(null);
+  const closedByCoordinatorRef = useRef(false);
   const tierRowRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [tierTabStopIndex, setTierTabStopIndex] = useState(0);
   const clearCardTimers = useCallback(() => {
@@ -127,6 +128,7 @@ export function ContextWindowBudgetChip({
   const openCard = useCallback((source: 'hover' | 'focus') => {
     if (!visibleRef.current) return;
     clearCardTimers();
+    closedByCoordinatorRef.current = false;
     cardOpenSourceRef.current = source;
     refreshIfStaleRef.current?.();
     onInspect?.();
@@ -135,6 +137,7 @@ export function ContextWindowBudgetChip({
   }, [clearCardTimers, onInspect]);
   const closeCard = useCallback(() => {
     clearCardTimers();
+    closedByCoordinatorRef.current = false;
     cardHandleRef.current?.release();
     setCardOpen(false);
   }, [clearCardTimers]);
@@ -171,6 +174,7 @@ export function ContextWindowBudgetChip({
   }, [visible, cardOpen]);
   useEffect(() => {
     const handle = registerStatusBarCard('context-window', () => {
+      closedByCoordinatorRef.current = true;
       clearCardTimers();
       setCardOpen(false);
     });
@@ -207,7 +211,9 @@ export function ContextWindowBudgetChip({
     refresh: refreshBounds,
     refreshIfStale: refreshBoundsIfStale,
   } = useSessionContextWindowBounds(deviceId, sessionId, model, makerAgent, providerId ?? null, agentDeviceId, useSavedTaskRoute);
-  const authoritativeBounds = agentDeviceId ? null : taskBounds;
+  const authoritativeBounds = !agentDeviceId && (taskBounds?.defaultWindow || taskBounds?.maxWindow)
+    ? taskBounds
+    : null;
   useEffect(() => {
     refreshIfStaleRef.current = refreshBoundsIfStale;
     return () => {
@@ -445,7 +451,9 @@ export function ContextWindowBudgetChip({
           if (cardOpenSourceRef.current === 'hover') event.preventDefault();
         }}
         onCloseAutoFocus={(event) => {
-          if (!visibleRef.current || cardOpenSourceRef.current === 'hover' || openedByPointerRef.current) {
+          const closedByCoordinator = closedByCoordinatorRef.current;
+          closedByCoordinatorRef.current = false;
+          if (!visibleRef.current || closedByCoordinator || cardOpenSourceRef.current === 'hover' || openedByPointerRef.current) {
             event.preventDefault();
           }
         }}
@@ -709,12 +717,18 @@ async function queryAuthoritativeBounds(
   route: { agent: MakerAgentKindWire; providerId: string | null; model: string } | undefined,
   agentDeviceId?: string,
 ): Promise<SessionContextWindowBounds | null> {
-  const raw = deviceId
-    ? await window.electronAPI.deviceLink.invoke(
-        deviceId, 'maker:get-context-window-bounds', [sessionId, route],
-      )
-    : await window.electronAPI.maker.getSessionContextWindowBounds(sessionId, route);
-  return normalizeSessionContextWindowBounds(raw, { allowBudgetOnly: Boolean(agentDeviceId) });
+  if (deviceId) {
+    const raw = await window.electronAPI.deviceLink.invoke(
+      deviceId, 'maker:get-context-window-bounds', [sessionId, route],
+    );
+    return normalizeSessionContextWindowBounds(raw, { allowBudgetOnly: Boolean(agentDeviceId) });
+  }
+  const raw = await window.electronAPI.maker.getSessionContextWindowBounds(sessionId, route);
+  const hasLocalBudget = raw?.defaultWindow === null && raw.maxWindow === null
+    && (raw.budget === null
+      ? raw.budgetCustomized === false
+      : raw.budgetCustomized === true && normalizeContextWindowBudget(raw.budget) === raw.budget);
+  return normalizeSessionContextWindowBounds(raw, { allowBudgetOnly: Boolean(agentDeviceId) || hasLocalBudget });
 }
 
 export function useSessionContextWindowBounds(

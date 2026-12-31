@@ -191,9 +191,10 @@ export class PublisherAudienceInvalidError extends Error {}
 export function audienceToSend(
   context: PublisherAudienceContext | null,
   decision: PluginPublisherConfirmDecision,
+  explicit = false,
 ): VisibilityAudience | undefined {
   if (!context || context.kind !== 'editable' || decision.visibilityAudience === undefined) return undefined;
-  if (sameAuthorAudience(decision.visibilityAudience, context.current)) return undefined;
+  if (!explicit && sameAuthorAudience(decision.visibilityAudience, context.current)) return undefined;
   let chosen: VisibilityAudience;
   try {
     const existingRoles = context.current.type === 'matchAny' ? context.current.roles ?? [] : [];
@@ -201,6 +202,7 @@ export function audienceToSend(
   } catch {
     throw new PublisherAudienceInvalidError('Invalid visibility audience');
   }
+  if (explicit) return chosen;
   if (context.isNew && chosen.type === 'all') return undefined;
   if (sameAuthorAudience(chosen, context.current)) return undefined;
   return chosen;

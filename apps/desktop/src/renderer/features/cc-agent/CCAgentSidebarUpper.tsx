@@ -2634,7 +2634,7 @@ function ExpandedView({
         if (targetDeviceId) {
           clearSystemSessionAttention(id, 'passive', targetDeviceId);
         } else {
-          clearSystemSessionAttention(id);
+          clearSystemSessionAttention(id, 'passive', undefined, { dismissReadCompletions: true });
         }
       }
       if (target?.orcaRole === 'lead') {
@@ -3131,7 +3131,6 @@ function ExpandedView({
           localTask: session,
           choice,
           name,
-          t,
           move,
           onFailed: reportFailure,
         });
