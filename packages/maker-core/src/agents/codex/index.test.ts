@@ -21358,6 +21358,60 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.close();
   });
 
+  it.each([undefined, '123e4567-e89b-12d3-a456-426614174000'])(
+    'uses the official reviewer on XD once the host can route it (resume %s)', async (resumeSessionId) => {
+      const agent = new CodexAgent(createDeps({}, { registerCodexReviewerRouteContext: vi.fn() }));
+      const host = installFakeHost(agent, (method) => method === Method.TurnStart ? { turn: { id: 'turn-xd-native' } } : undefined);
+      const handle = await agent.startSession({
+        sessionId: 'session-xd-native', model: 'openai/gpt-6.3-astra', providerId: 'xd', workingDir: '/repo',
+        permissionMode: 'auto', ...(resumeSessionId ? { resumeSessionId } : {}),
+      });
+      const started = resumeSessionId ? Method.ThreadResume : Method.ThreadStart;
+      expect(host.request.mock.calls.find(([method]) => method === started)?.[1])
+        .toMatchObject({ approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' });
+      expect(handle.getAutoReviewOwner?.()).toBe('native');
+
+      await handle.send({ type: 'user', content: 'hello' }, { turnPermissionPolicy: {
+        origin: { kind: 'im', channel: 'wechat', taskId: 'task-xd' }, confirmationSurface: 'channel', forceConfirmToolCall: () => false,
+      } });
+      expect(host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1])
+        .toMatchObject({ approvalPolicy: 'untrusted', sandboxPolicy: { type: 'readOnly' } });
+      expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+      await handle.close();
+    });
+
+  it('returns XD to the Cindy reviewer after the official reviewer fails', async () => {
+    const agent = new CodexAgent(createDeps({}, { registerCodexReviewerRouteContext: vi.fn() }));
+    const host = installFakeHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-xd-native-failed', model: 'openai/gpt-6.3-astra', providerId: 'xd', workingDir: '/repo', permissionMode: 'auto',
+    });
+    expect(handle.getAutoReviewOwner?.()).toBe('native');
+    host.getThreadHandlers()?.autoApprovalReviewCompleted?.({
+      threadId: 'start-thread-id', turnId: 'turn-1', startedAtMs: 1, completedAtMs: 2, reviewId: 'review-xd', targetItemId: 'item-1',
+      decisionSource: 'agent', review: { status: 'timedOut', riskLevel: null, userAuthorization: null, rationale: null },
+      action: { type: 'networkAccess', target: 'https://example.com', host: 'example.com', protocol: 'https', port: 443 },
+    } as never);
+    expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+    await handle.send({ type: 'user', content: 'hello' });
+    expect(host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1])
+      .toMatchObject({ approvalPolicy: 'on-request', approvalsReviewer: 'user' });
+    await handle.close();
+  });
+
+  it.each([
+    ['a remote task', { providerId: 'xd', remoteHostId: 'gpu-box' }],
+    ['another gateway provider', { providerId: 'custom-gateway' }],
+  ])('keeps the Cindy reviewer for %s', async (_label, route) => {
+    const agent = new CodexAgent(createDeps({}, { registerCodexReviewerRouteContext: vi.fn() }));
+    installFakeHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-not-native', model: 'openai/gpt-6.3-astra', workingDir: '/repo', permissionMode: 'auto', ...route,
+    });
+    expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+    await handle.close();
+  });
+
   it('falls back to user approvals on XD without interrupting when the UI switches to Ask', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent, (method) => {

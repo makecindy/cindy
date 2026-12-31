@@ -6360,7 +6360,10 @@ assertRouteCurrent();
       );
     }
     let nativeAutoReviewUnavailable = false;
-    let nativeApprovalsReviewerRouteSupported = sessionCredentialMode === 'oauth-bearer';
+    const nativeReviewerAvailable = (providerId: string | null | undefined, credentialMode: AgentCredentialMode | undefined): boolean =>
+      credentialMode === 'oauth-bearer' ||
+      (providerId === 'xd' && !opts.remoteHostId && this.deps.registerCodexReviewerRouteContext !== undefined);
+    let nativeApprovalsReviewerRouteSupported = nativeReviewerAvailable(opts.providerId, sessionCredentialMode);
     let approvalsReviewerRouteSupported = nativeApprovalsReviewerRouteSupported;
     let nativeContinuationConfig: Record<string, unknown> = {};
     if (!reviewMode && nativeApprovalsReviewerRouteSupported) {
@@ -7716,7 +7719,7 @@ assertRouteCurrent();
         model: mutableModel,
       }) ?? sessionCredentialMode;
       nativeApprovalsReviewerRouteSupported =
-        !nativeAutoReviewUnavailable && routeCredentialMode === 'oauth-bearer';
+        !nativeAutoReviewUnavailable && nativeReviewerAvailable(mutableProviderId, routeCredentialMode);
       approvalsReviewerRouteSupported = nativeApprovalsReviewerRouteSupported;
       log.debug('codex Auto reviewer route refreshed', {
         threadId: prefixId(targetThreadId),
@@ -14385,7 +14388,7 @@ assertRouteCurrent();
     const handle: AgentSessionHandle = {
       setSubscriptionTurnGuard(admit) { subscriptionGuard = admit; },
       disabledSkillPaths: disabledSkillSnapshot,
-      getAutoReviewOwner: () => currentApprovalConfig().approvalsReviewer === 'auto_review' ? 'native' : 'cindy',
+      getAutoReviewOwner: () => currentApprovalConfig().approvalsReviewer === 'auto_review' && !activeTurnPermissionPolicy ? 'native' : 'cindy',
       reviewAutoPermissionAction: async (action) => {
         const decision = await reviewAutoAction(action, false, false, false, true);
         if (decision.unavailable) autoReviewUnavailableNotice.notify(decision);
