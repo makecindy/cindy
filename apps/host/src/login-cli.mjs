@@ -16,11 +16,12 @@ import { AuthApiError, CindyAuthClient, discoverSsoOrgRealm, parseAuthSessionRec
 import { readAuthEndpoints } from './auth/endpoints.mjs';
 import { runHostLogin } from './auth/login.mjs';
 import { hostPackageRegion } from './auth/region-policy.ts';
-import { hasLocalModeTransition, persistHostSessionMode } from './auth/local-mode.ts';
+import { hasLocalModeTransition, pendingCloudToLocalTransitionOwner, persistedCloudOwnerProof, persistHostSessionMode } from './auth/local-mode.ts';
 import { readBoundedFileNoFollowSyncWithStat } from '../../desktop/src/main/utils/readBoundedFile.js';
-import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
+import { AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, AUTH_ACCOUNT_VAULT_KEY, AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
 import {
   applyLoginCredentialsToVault,
+  readAuthAccountVaultFromStore,
 } from '../../desktop/src/main/authAccountVaultCore.ts';
 import { prepareExplicitLoginRecovery } from './auth/unreadable-login-recovery.ts';
 import { isGhostSkillProjectionBoundaryStableForOwner, readGhostSkillProjectionBoundaryState, withGhostSkillProjectionOwnerCommit } from '../../desktop/src/main/authBoundaryQuarantine.ts';
@@ -76,6 +77,18 @@ export function openInSystemBrowser(url, { platform = process.platform, spawnPro
 const PERSONAL_PROVIDER_NAMES = { apple: 'Apple', google: 'Google', wechat: 'WeChat' };
 const STARTUP_SESSION_MAX_BYTES = 64 * 1024;
 const STARTUP_READ_ATTEMPTS = 3;
+
+function cannotProveSwitchOwnerLocally(store, owner) {
+  try {
+    if (typeof store.readDetailed !== 'function' || typeof store.probe !== 'function') return false;
+    const [session, vault, tombstones] = [AUTH_SESSION_KEY, AUTH_ACCOUNT_VAULT_KEY, AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY].map(key => store.readDetailed(key));
+    if ([session, vault, tombstones].some(read => read.status === 'io-error') || !store.probe().ok) return false;
+    const record = session.status === 'ok' ? parseAuthSessionRecord(session.value) : null;
+    if (!record || vault.status !== 'ok' || tombstones.status === 'decrypt-failed') return true;
+    try { return persistedCloudOwnerProof(record, readAuthAccountVaultFromStore({ read: key => (key === AUTH_ACCOUNT_VAULT_KEY ? vault : tombstones).value ?? null }), owner) !== 'match'; }
+    catch { return true; }
+  } catch { return false; }
+}
 
 export class LoginMethodRequiredError extends Error {
   constructor(message) {
@@ -318,10 +331,20 @@ export async function runLoginCommand(argv, io = {}) {
       if (now.running === true && now.runtime?.owner && !isGhostSkillProjectionBoundaryStableForOwner(membership.id)) {
         throw new Error('Stop Cindy Host (cindy-host stop), run cindy-host login again, then start it: this sign-in needs to set up the account\'s Skills.');
       }
-      if (hasLocalModeTransition(userDataDir))
-        throw new Error('A switch to or from the local space has not finished. Start Cindy Host to finish it, then run cindy-host login again.');
+      const unfinishedLocalSwitch = () => new Error('A switch to or from the local space has not finished. Start Cindy Host to finish it, then run cindy-host login again.');
+      let repairOwner = null;
+      if (hasLocalModeTransition(userDataDir)) {
+        try { repairOwner = pendingCloudToLocalTransitionOwner(userDataDir, lease); } catch { throw unfinishedLocalSwitch(); }
+        if (!repairOwner || repairOwner !== membership.id || !cannotProveSwitchOwnerLocally(store, repairOwner)) throw unfinishedLocalSwitch();
+      }
+      const checkRepair = () => {
+        if (!repairOwner) return;
+        let owner = null;
+        try { owner = pendingCloudToLocalTransitionOwner(userDataDir, lease); } catch { owner = null; }
+        if (owner !== repairOwner || membership.id !== owner || !cannotProveSwitchOwnerLocally(store, repairOwner)) throw unfinishedLocalSwitch();
+      };
       const stable = readGhostSkillProjectionBoundaryState();
-      const previousOwnerId = stable?.phase === 'stable' ? stable.ownerId : discoverHostOwner(userDataDir).ownerId;
+      const previousOwnerId = repairOwner ?? (stable?.phase === 'stable' ? stable.ownerId : discoverHostOwner(userDataDir).ownerId);
       let recovery = null;
       await commitLoginSessionAndOwner({
         userDataDir, record, nextOwnerId: membership.id, store, sessionKey: AUTH_SESSION_KEY, previousOwnerId,
@@ -329,6 +352,7 @@ export async function runLoginCommand(argv, io = {}) {
         withVaultLock: (task) => withCrossProcessLock(path.join(userDataDir, AUTH_ACCOUNT_VAULT_LOCK_FILE),
           { label: 'auth-account-vault', waitMs: 5000 }, async (lock) => {
             if (!lock.held) throw new Error('Saved account credentials are busy; retry cindy-host login');
+            checkRepair();
             return task();
           }),
         writeVault: () => {
@@ -358,6 +382,7 @@ export async function runLoginCommand(argv, io = {}) {
         commitOwner: (options) => withGhostSkillProjectionOwnerCommit(options),
       });
       recovery?.finalizeSuccess();
+      if (repairOwner) return err('Saved account credentials were repaired. Restart Cindy Host to return to this account, then switch to the local space again if you still want it.');
       if (startup.mode === 'local') {
         try {
           const unchanged = () => {
@@ -370,8 +395,16 @@ export async function runLoginCommand(argv, io = {}) {
         }
       } else if (startup.mode === undefined) {
         err('Signed in, but the startup mode could not be updated. If Cindy Host still opens the local space after a restart, sign in again.');
-      } else if (hasLocalModeTransition(userDataDir) || readStartup().mode === 'local') {
-        err('Signed in, but Cindy Host switched to the local space meanwhile and stays in the local space. To use this account, stop Cindy Host and run cindy-host login again.');
+      } else {
+        let switchedToLocal = false;
+        try {
+          switchedToLocal = hasLocalModeTransition(userDataDir) || readStartup().mode === 'local';
+        } catch {
+          err('Signed in, but could not check whether Cindy Host switched to the local space meanwhile. If Cindy Host opens the local space after a restart, sign in again.');
+        }
+        if (switchedToLocal) {
+          err('Signed in, but Cindy Host switched to the local space meanwhile and stays in the local space. To use this account, stop Cindy Host and run cindy-host login again.');
+        }
       }
     },
     authApiBaseUrl: endpoints.authApiBaseUrl,
@@ -408,7 +441,13 @@ export async function runLoginCommand(argv, io = {}) {
       : undefined,
     onSignedIn: async (token) => {
       if (!endpoints.deviceLinkApiBaseUrl) return;
-      if ((await readHostProcessStatus(userDataDir)).running !== false) return;
+      let status;
+      try { status = await readHostProcessStatus(userDataDir); }
+      catch {
+        err('This computer could not register with remote connections now; start Cindy Host and try signing in again if it stays unavailable.');
+        return;
+      }
+      if (status.running !== false) return;
       let registration = 'failed';
       try {
         registration = await restoreDeviceLinkRegistration({ apiBaseUrl: endpoints.deviceLinkApiBaseUrl, token,

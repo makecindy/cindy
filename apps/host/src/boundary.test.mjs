@@ -305,7 +305,7 @@ async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social 
   const server = createServer((request, response) => {
     hits.push(request.url);
     const json = (value) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
-    const membership = { id: member, kind, role: 'owner', displayName: 'Fixture', email: null, orgId: null, orgName: null };
+    const membership = { id: member, passportId: `passport-${member}`, kind, role: 'owner', displayName: 'Fixture', email: null, orgId: null, orgName: null };
     if (request.url === '/api/auth/providers') return json({ region, attribution: 'email', email: true, phone, social });
     if (request.url === '/api/auth/phone/request-code') return json({ status: 'sent' });
     if (request.url === '/api/auth/sso/discovery') {
@@ -369,6 +369,77 @@ async function loginEnvironment(t, root, profile, port) {
     createAuthClient: (options) => new CindyAuthClient({ ...options, fetch: (input, init) => fetch(String(input).replace(/^https:/, 'http:'), init) }),
     ...deps } });
   return { login, records, diagnostics };
+}
+
+async function seedCloudCredentials(profile, codecKey, owner = 'member-a', { vaultRefreshToken } = {}) {
+  const { createCredentialStore } = await import('./credentials/store.mjs');
+  const { macCodec } = await import('./credentials/desktop-key.ts');
+  const { AUTH_ACCOUNT_VAULT_KEY, AUTH_SESSION_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  const { serializeHostSession } = await import('./auth/device-identity.mjs');
+  const { applyLoginCredentialsToVault, emptyAuthAccountVault } = await import('../../desktop/src/main/authAccountVaultCore.ts');
+  const store = await createCredentialStore({ userDataDir: profile, codec: macCodec(codecKey) });
+  const membership = { id: owner, passportId: `passport-${owner}`, kind: 'personal', role: 'owner', displayName: 'Fixture', email: null, orgId: null, orgName: null };
+  const pair = { accessToken: 'old-access', refreshToken: `old-refresh-${owner}`, membership };
+  const vaultPair = { ...pair, refreshToken: vaultRefreshToken ?? pair.refreshToken };
+  const vault = emptyAuthAccountVault();
+  applyLoginCredentialsToVault(vault, { pair: vaultPair, realm: 'global', passportId: membership.passportId, accountRefreshToken: vaultPair.refreshToken, memberships: [membership] });
+  store.write(AUTH_SESSION_KEY, serializeHostSession('global', pair.refreshToken, 'device-old'));
+  store.write(AUTH_ACCOUNT_VAULT_KEY, JSON.stringify({ ...vault, version: 1 }));
+  return store;
+}
+
+async function seedCloudToLocalTransition(profile, owner = 'member-a') {
+  const { createHostLocalMode } = await import('./auth/local-mode.ts');
+  const { createOwnerBoundaryStop } = await import('./agent/owner-boundary.ts');
+  const session = path.join(profile, 'app-session.json');
+  const intent = path.join(profile, '.host-local-mode-transition.json');
+  fs.writeFileSync(session, JSON.stringify({ activeMode: 'cloud', preserved: 42 }));
+  const lease = { profile: fs.realpathSync.native(profile), assertCurrent() {} };
+  let active = { mode: 'cloud', owner, generation: 1, dbEpoch: 1 };
+  const core = createHostLocalMode({
+    profile, admission: () => lease, snapshot: () => ({ ...active }),
+    boundary: createOwnerBoundaryStop({ beginStop() {} }),
+    beginHostOwnerHandoff: async () => () => {},
+    drain: async () => {}, closeRuntime: async () => { throw new Error('simulated interruption after intent write'); },
+    prepare: async () => {}, verifyCloudOwner: async () => {}, retireCloudSession: async () => {},
+    confirmNewLocalProfile: () => true,
+    publish(target) { active = { ...target, generation: active.generation + 1, dbEpoch: active.dbEpoch + 1 }; },
+    state: () => active,
+  });
+  await assert.rejects(core.enterLocal(() => {}), /simulated interruption/);
+  assert.equal(fs.existsSync(intent), true);
+  assert.equal(JSON.parse(fs.readFileSync(session, 'utf8')).activeMode, 'cloud');
+  return { intent, session };
+}
+
+async function recoverCloudTransition(profile, codecKey, resolveAccountUser = async expectedOwner => ({ id: expectedOwner })) {
+  const { createHostLocalMode, verifyPersistedCloudOwner } = await import('./auth/local-mode.ts');
+  const { createOwnerBoundaryStop } = await import('./agent/owner-boundary.ts');
+  const { createCredentialStore } = await import('./credentials/store.mjs');
+  const { macCodec } = await import('./credentials/desktop-key.ts');
+  const lease = { profile: fs.realpathSync.native(profile), assertCurrent() {} };
+  let state = { mode: 'cloud', owner: 'member-a', generation: 1, dbEpoch: 1 };
+  const core = createHostLocalMode({
+    profile, admission: () => lease, snapshot: () => ({ ...state }),
+    boundary: createOwnerBoundaryStop({ beginStop() {} }),
+    beginHostOwnerHandoff: async () => () => {},
+    drain: async () => {}, closeRuntime: async () => {}, prepare: async () => {},
+    verifyCloudOwner: async (owner) => {
+      await verifyPersistedCloudOwner(owner, {
+        readStore: () => createCredentialStore({ userDataDir: profile, codec: macCodec(codecKey) }),
+        resolveAccountUser,
+      });
+    },
+    retireCloudSession: async () => {}, confirmNewLocalProfile: () => true,
+    publish(target) { state = { ...target, generation: state.generation + 1, dbEpoch: state.dbEpoch + 1 }; },
+    state: () => state,
+  });
+  return core.recover();
+}
+
+function ciphertextBytes(profile) {
+  return ['cindy_auth_session_v1', 'cindy_auth_accounts_v1']
+    .map(key => fs.readFileSync(path.join(profile, 'safe-storage', `${key}.enc`), 'utf8'));
 }
 
 function phoneTerminal(answers, lines) {
@@ -611,6 +682,360 @@ test('CLI login keeps a local transition that starts while the startup mode is b
   assert.deepEqual(JSON.parse(fs.readFileSync(session, 'utf8')), { activeMode: 'local' });
   assert.equal(fs.existsSync(intent), true);
   assert.match(diagnostics.join('\n'), /startup mode could not be updated/);
+});
+
+for (const initialMode of ['cloud', 'signed-out']) {
+  test(`CLI login keeps the saved session when the post-commit local-mode probe fails with EIO (${initialMode})`, async t => {
+    const { root, profile } = await skillBoundaryProfile(t);
+    const auth = await fakeLoginAuth({ social: [], phone: true });
+    t.after(auth.close);
+    const { login, records, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+    const { AUTH_SESSION_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+    const session = path.join(profile, 'app-session.json');
+    const intent = path.join(profile, '.host-local-mode-transition.json');
+    if (initialMode === 'cloud') fs.writeFileSync(session, JSON.stringify({ activeMode: 'cloud' }));
+    let committed = false;
+    const store = {
+      read: key => records.get(key) ?? null,
+      write: (key, value) => {
+        if (key === AUTH_SESSION_KEY) committed = true;
+        records.set(key, value);
+      },
+      remove: key => records.delete(key),
+    };
+    const originalLstat = fs.lstatSync;
+    const faultPath = initialMode === 'cloud' ? intent : session;
+    fs.lstatSync = function (file, ...args) {
+      if (committed && path.resolve(String(file)) === path.resolve(faultPath)) {
+        throw Object.assign(new Error(`fixture EIO reading ${path.basename(faultPath)}`), { code: 'EIO' });
+      }
+      return originalLstat.call(fs, file, ...args);
+    };
+    t.after(() => { fs.lstatSync = originalLstat; });
+    const lines = [];
+    const result = await login({ store }, line => lines.push(line), ['--method=phone'],
+      phoneTerminal(['13800138000', '012345'], []));
+    assert.equal(result.authenticated, true);
+    assert.equal(records.has(AUTH_SESSION_KEY), true);
+    assert.equal(auth.hits.includes('/api/auth/logout'), false);
+    assert.equal(lines.some(line => line.startsWith('Signed in (')), true);
+    assert.match(diagnostics.join('\n'), /could not check whether Cindy Host switched to the local space/);
+  });
+}
+
+test('CLI login keeps the saved session when checking Host status for device registration fails with EIO', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, records, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const { AUTH_SESSION_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  const endpointFile = path.join(root, 'endpoints', 'endpoint.global.json');
+  fs.writeFileSync(endpointFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(endpointFile, 'utf8')), deviceLinkApiBaseUrl: 'https://127.0.0.1:1' }));
+  let committed = false;
+  const store = {
+    read: key => records.get(key) ?? null,
+    write: (key, value) => {
+      if (key === AUTH_SESSION_KEY) committed = true;
+      records.set(key, value);
+    },
+    remove: key => records.delete(key),
+  };
+  const hostEndpoint = path.join(profile, 'host-endpoint.json');
+  const originalReadFileSync = fs.readFileSync;
+  fs.readFileSync = function (file, ...args) {
+    if (committed && path.resolve(String(file)) === path.resolve(hostEndpoint)) {
+      throw Object.assign(new Error('fixture EIO reading Host endpoint'), { code: 'EIO' });
+    }
+    return originalReadFileSync.call(fs, file, ...args);
+  };
+  t.after(() => { fs.readFileSync = originalReadFileSync; });
+  const lines = [];
+  const result = await login({ store }, line => lines.push(line), ['--method=phone'],
+    phoneTerminal(['13800138000', '012345'], []));
+  assert.equal(result.authenticated, true);
+  assert.equal(records.has(AUTH_SESSION_KEY), true);
+  assert.equal(lines.some(line => line.startsWith('Signed in (')), true);
+  assert.match(diagnostics.join('\n'), /could not register with remote connections/);
+});
+
+async function unreadableRepairFixture(t, { owner = 'member-a', boundary = 'stable', credentials = 'decrypt' } = {}) {
+  const { root, profile, commitOwner, boundary: boundaryApi, observer } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const { AUTH_ACCOUNT_VAULT_KEY, AUTH_SESSION_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  const { createCredentialStore } = await import('./credentials/store.mjs');
+  const { macCodec } = await import('./credentials/desktop-key.ts');
+  const oldKey = Buffer.alloc(16, 0x5a);
+  const newKey = Buffer.alloc(16, 0x6b);
+  await seedCloudCredentials(profile, credentials === 'decrypt' ? oldKey : newKey, owner);
+  const files = await seedCloudToLocalTransition(profile, owner);
+  const removeEntry = key => {
+    for (const suffix of ['.enc', '.enc.bak', '.bak']) {
+      fs.rmSync(path.join(profile, 'safe-storage', `${key}${suffix}`), { force: true });
+    }
+  };
+  if (credentials === 'files') { removeEntry(AUTH_SESSION_KEY); removeEntry(AUTH_ACCOUNT_VAULT_KEY); }
+  else if (credentials === 'session') removeEntry(AUTH_SESSION_KEY);
+  else if (credentials === 'vault') removeEntry(AUTH_ACCOUNT_VAULT_KEY);
+  if (boundary === 'stable') await commitOwner(owner);
+  else if (boundary === 'other') await commitOwner('member-b');
+  else if (boundary === 'pending') {
+    fs.writeFileSync(boundaryApi.__testing.filePath(), JSON.stringify({
+      version: 1, transitionId: 'fixture-transition', updatedAt: 1,
+      phase: 'pending', previousOwnerId: 'member-b', nextOwnerId: owner,
+    }));
+  }
+  const store = await createCredentialStore({ userDataDir: profile, codec: macCodec(newKey) });
+  if (credentials === 'decrypt') assert.equal(store.readDetailed(AUTH_SESSION_KEY).status, 'decrypt-failed');
+  if (credentials === 'files') {
+    assert.equal(store.readDetailed(AUTH_SESSION_KEY).status, 'absent');
+    assert.equal(store.readDetailed(AUTH_ACCOUNT_VAULT_KEY).status, 'absent');
+  }
+  if (credentials === 'session') {
+    assert.equal(store.readDetailed(AUTH_SESSION_KEY).status, 'absent');
+    assert.equal(store.readDetailed(AUTH_ACCOUNT_VAULT_KEY).status, 'ok');
+  }
+  if (credentials === 'vault') {
+    assert.equal(store.readDetailed(AUTH_SESSION_KEY).status, 'ok');
+    assert.equal(store.readDetailed(AUTH_ACCOUNT_VAULT_KEY).status, 'absent');
+  }
+  const signIn = (deps = {}) => login({ store, ...deps }, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+  return { auth, diagnostics, files, oldKey, newKey, profile, store, signIn, boundaryApi, observer };
+}
+
+test('CLI login repairs unreadable credentials for the same account and a restart returns to that account', async t => {
+  const { auth, diagnostics, files, newKey, profile, signIn } = await unreadableRepairFixture(t);
+  const { AUTH_ACCOUNT_VAULT_KEY, AUTH_SESSION_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  const { parseAuthSessionRecord } = await import('@cindy/auth-client');
+  const beforeIntent = fs.readFileSync(files.intent, 'utf8');
+  const beforeSession = fs.readFileSync(files.session, 'utf8');
+  const result = await signIn();
+  assert.equal(result.authenticated, true);
+  assert.equal(auth.hits.includes('/api/auth/logout'), false);
+  assert.equal(fs.readFileSync(files.intent, 'utf8'), beforeIntent);
+  assert.equal(fs.readFileSync(files.session, 'utf8'), beforeSession);
+  assert.match(diagnostics.join('\n'), /Saved account credentials were repaired\. Restart Cindy Host to return to this account/);
+  const store = await (await import('./credentials/store.mjs')).createCredentialStore({ userDataDir: profile, codec: (await import('./credentials/desktop-key.ts')).macCodec(newKey) });
+  assert.equal(store.readDetailed(AUTH_ACCOUNT_VAULT_KEY).status, 'ok');
+  assert.equal(parseAuthSessionRecord(store.read(AUTH_SESSION_KEY))?.refreshToken, 'fixture-refresh-member-a');
+  const recovered = await recoverCloudTransition(profile, newKey);
+  assert.equal(recovered.mode, 'cloud');
+  assert.equal(recovered.owner, 'member-a');
+  assert.equal(fs.existsSync(files.intent), false);
+  assert.equal(JSON.parse(fs.readFileSync(files.session, 'utf8')).activeMode, 'cloud');
+});
+
+test('CLI login refuses a different account while a pending local switch has unreadable credentials', async t => {
+  const { auth, files, profile, signIn } = await unreadableRepairFixture(t);
+  const { AUTH_SESSION_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  const { createCredentialStore } = await import('./credentials/store.mjs');
+  const { macCodec } = await import('./credentials/desktop-key.ts');
+  const before = { intent: fs.readFileSync(files.intent, 'utf8'), session: fs.readFileSync(files.session, 'utf8'), ciphertexts: ciphertextBytes(profile) };
+  auth.setMember('member-b');
+  await assert.rejects(signIn(), /has not finished/);
+  assert.equal(auth.hits.includes('/api/auth/logout'), true);
+  assert.equal(fs.readFileSync(files.intent, 'utf8'), before.intent);
+  assert.equal(fs.readFileSync(files.session, 'utf8'), before.session);
+  assert.deepEqual(ciphertextBytes(profile), before.ciphertexts);
+  const store = await createCredentialStore({ userDataDir: profile, codec: macCodec(Buffer.alloc(16, 0x6b)) });
+  assert.equal(store.readDetailed(AUTH_SESSION_KEY).status, 'decrypt-failed');
+});
+
+test('CLI login still refuses a pending local switch when credentials are readable', async t => {
+  const { root, profile, commitOwner } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const newKey = Buffer.alloc(16, 0x6b);
+  const store = await seedCloudCredentials(profile, newKey, 'member-a');
+  const files = await seedCloudToLocalTransition(profile, 'member-a');
+  await commitOwner('member-a');
+  const { AUTH_SESSION_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  const { parseAuthSessionRecord } = await import('@cindy/auth-client');
+  const { readAuthAccountVaultFromStore } = await import('../../desktop/src/main/authAccountVaultCore.ts');
+  const session = parseAuthSessionRecord(store.read(AUTH_SESSION_KEY));
+  const vault = readAuthAccountVaultFromStore(store);
+  const active = vault.resources[vault.activeAccountKey];
+  assert.equal(active.realm, session.realm);
+  assert.equal(active.refreshToken, session.refreshToken);
+  assert.equal(active.metadata.membershipId, 'member-a');
+  const before = { intent: fs.readFileSync(files.intent, 'utf8'), session: fs.readFileSync(files.session, 'utf8'), ciphertexts: ciphertextBytes(profile) };
+  await assert.rejects(login({ store }, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], [])), /has not finished/);
+  assert.equal(auth.hits.includes('/api/auth/logout'), true);
+  assert.equal(fs.readFileSync(files.intent, 'utf8'), before.intent);
+  assert.equal(fs.readFileSync(files.session, 'utf8'), before.session);
+  assert.deepEqual(ciphertextBytes(profile), before.ciphertexts);
+  assert.doesNotMatch(diagnostics.join('\n'), /credentials were repaired/);
+});
+
+test('CLI login repairs a pending local switch when readable credentials belong to another account', async t => {
+  const { root, profile, commitOwner } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const newKey = Buffer.alloc(16, 0x6b);
+  const files = await seedCloudToLocalTransition(profile, 'member-a');
+  const store = await seedCloudCredentials(profile, newKey, 'member-b');
+  await commitOwner('member-a');
+  const before = { intent: fs.readFileSync(files.intent, 'utf8'), session: fs.readFileSync(files.session, 'utf8'), ciphertexts: ciphertextBytes(profile) };
+  await assert.rejects(recoverCloudTransition(profile, newKey, async () => { throw new Error('fixture offline'); }), /Signed-in account changed/);
+  const result = await login({ store }, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+  assert.equal(result.authenticated, true);
+  assert.equal(auth.hits.includes('/api/auth/logout'), false);
+  assert.equal(fs.readFileSync(files.intent, 'utf8'), before.intent);
+  assert.equal(fs.readFileSync(files.session, 'utf8'), before.session);
+  assert.match(diagnostics.join('\n'), /Saved account credentials were repaired/);
+  const recovered = await recoverCloudTransition(profile, newKey, async () => { throw new Error('fixture offline'); });
+  assert.equal(recovered.mode, 'cloud');
+  assert.equal(recovered.owner, 'member-a');
+  assert.equal(fs.existsSync(files.intent), false);
+  assert.equal(JSON.parse(fs.readFileSync(files.session, 'utf8')).activeMode, 'cloud');
+});
+
+test('CLI login repairs a pending local switch when session and vault cannot prove the owner', async t => {
+  const { root, profile, commitOwner } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const newKey = Buffer.alloc(16, 0x6b);
+  const files = await seedCloudToLocalTransition(profile, 'member-a');
+  const store = await seedCloudCredentials(profile, newKey, 'member-a', { vaultRefreshToken: 'different-refresh-a' });
+  await commitOwner('member-a');
+  const resolveAccountUser = async () => null;
+  const before = { intent: fs.readFileSync(files.intent, 'utf8'), session: fs.readFileSync(files.session, 'utf8'), ciphertexts: ciphertextBytes(profile) };
+  await assert.rejects(recoverCloudTransition(profile, newKey, resolveAccountUser), /Signed-in account changed/);
+  const result = await login({ store }, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+  assert.equal(result.authenticated, true);
+  assert.equal(auth.hits.includes('/api/auth/logout'), false);
+  assert.equal(fs.readFileSync(files.intent, 'utf8'), before.intent);
+  assert.equal(fs.readFileSync(files.session, 'utf8'), before.session);
+  assert.match(diagnostics.join('\n'), /Saved account credentials were repaired/);
+  const recovered = await recoverCloudTransition(profile, newKey, resolveAccountUser);
+  assert.equal(recovered.mode, 'cloud');
+  assert.equal(recovered.owner, 'member-a');
+  assert.equal(fs.existsSync(files.intent), false);
+  assert.equal(JSON.parse(fs.readFileSync(files.session, 'utf8')).activeMode, 'cloud');
+});
+
+test('CLI login repairs logged-out credentials during a pending local switch', async t => {
+  const { root, profile, commitOwner } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const newKey = Buffer.alloc(16, 0x6b);
+  const files = await seedCloudToLocalTransition(profile, 'member-a');
+  const store = await seedCloudCredentials(profile, newKey, 'member-a');
+  const { AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, AUTH_ACCOUNT_VAULT_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  const activeAccountKey = JSON.parse(store.read(AUTH_ACCOUNT_VAULT_KEY)).activeAccountKey;
+  assert.equal(typeof activeAccountKey, 'string');
+  store.write(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, JSON.stringify({ version: 1, accountKeys: [activeAccountKey] }));
+  await commitOwner('member-a');
+  const resolveAccountUser = async () => { throw new Error('fixture offline'); };
+  const before = { intent: fs.readFileSync(files.intent, 'utf8'), session: fs.readFileSync(files.session, 'utf8') };
+  await assert.rejects(recoverCloudTransition(profile, newKey, resolveAccountUser), /Signed-in account changed/);
+  const result = await login({ store }, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+  assert.equal(result.authenticated, true);
+  assert.equal(auth.hits.includes('/api/auth/logout'), false);
+  assert.equal(fs.readFileSync(files.intent, 'utf8'), before.intent);
+  assert.equal(fs.readFileSync(files.session, 'utf8'), before.session);
+  assert.match(diagnostics.join('\n'), /Saved account credentials were repaired\. Restart Cindy Host to return to this account/);
+  const recovered = await recoverCloudTransition(profile, newKey, resolveAccountUser);
+  assert.equal(recovered.mode, 'cloud');
+  assert.equal(recovered.owner, 'member-a');
+  assert.equal(fs.existsSync(files.intent), false);
+  assert.equal(JSON.parse(fs.readFileSync(files.session, 'utf8')).activeMode, 'cloud');
+});
+
+test('CLI login repairs corrupt logout tombstones during a pending local switch', async t => {
+  const { root, profile, commitOwner } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const newKey = Buffer.alloc(16, 0x6b);
+  const files = await seedCloudToLocalTransition(profile, 'member-a');
+  const store = await seedCloudCredentials(profile, newKey, 'member-a');
+  const { AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  store.write(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, JSON.stringify({ version: 1, accountKeys: [] }));
+  fs.writeFileSync(path.join(profile, 'safe-storage', `${AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY}.enc`), 'not-decryptable-tombstone-fixture');
+  await commitOwner('member-a');
+  const before = { intent: fs.readFileSync(files.intent, 'utf8'), session: fs.readFileSync(files.session, 'utf8') };
+  const result = await login({ store }, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+  assert.equal(result.authenticated, true);
+  assert.equal(auth.hits.includes('/api/auth/logout'), false);
+  assert.equal(fs.readFileSync(files.intent, 'utf8'), before.intent);
+  assert.equal(fs.readFileSync(files.session, 'utf8'), before.session);
+  assert.match(diagnostics.join('\n'), /Saved account credentials were repaired/);
+  const recovered = await recoverCloudTransition(profile, newKey, async () => null);
+  assert.equal(recovered.mode, 'cloud');
+  assert.equal(recovered.owner, 'member-a');
+  assert.equal(fs.existsSync(files.intent), false);
+  assert.equal(JSON.parse(fs.readFileSync(files.session, 'utf8')).activeMode, 'cloud');
+});
+
+for (const boundaryState of ['missing', 'other', 'pending']) {
+  test(`CLI login repairs unreadable credentials and joins the owner when the ghost projection boundary is ${boundaryState}`, async t => {
+    const { auth, diagnostics, files, newKey, profile, signIn, observer } = await unreadableRepairFixture(t, { boundary: boundaryState });
+    const beforeIntent = fs.readFileSync(files.intent, 'utf8');
+    const beforeSession = fs.readFileSync(files.session, 'utf8');
+    const result = await signIn();
+    assert.equal(result.authenticated, true);
+    assert.equal(auth.hits.includes('/api/auth/logout'), false);
+    assert.equal(fs.readFileSync(files.intent, 'utf8'), beforeIntent);
+    assert.equal(fs.readFileSync(files.session, 'utf8'), beforeSession);
+    assert.equal(observer.readSkillProjectionBoundaryStatus('member-a'), 'stable');
+    assert.match(diagnostics.join('\n'), /Saved account credentials were repaired\. Restart Cindy Host to return to this account/);
+    const recovered = await recoverCloudTransition(profile, newKey);
+    assert.equal(recovered.mode, 'cloud');
+    assert.equal(recovered.owner, 'member-a');
+    assert.equal(observer.readSkillProjectionBoundaryStatus('member-a'), 'stable');
+    assert.equal(fs.existsSync(files.intent), false);
+    assert.equal(JSON.parse(fs.readFileSync(files.session, 'utf8')).activeMode, 'cloud');
+  });
+}
+
+for (const absent of ['files', 'session', 'vault']) {
+  test(`CLI login repairs a pending local switch when credentials are absent (${absent})`, async t => {
+    const { auth, diagnostics, files, newKey, profile, signIn } = await unreadableRepairFixture(t, { credentials: absent });
+    const beforeIntent = fs.readFileSync(files.intent, 'utf8');
+    const beforeSession = fs.readFileSync(files.session, 'utf8');
+    const result = await signIn();
+    assert.equal(result.authenticated, true);
+    assert.equal(auth.hits.includes('/api/auth/logout'), false);
+    assert.equal(fs.readFileSync(files.intent, 'utf8'), beforeIntent);
+    assert.equal(fs.readFileSync(files.session, 'utf8'), beforeSession);
+    assert.match(diagnostics.join('\n'), /Saved account credentials were repaired\. Restart Cindy Host to return to this account/);
+    const recovered = await recoverCloudTransition(profile, newKey);
+    assert.equal(recovered.mode, 'cloud');
+    assert.equal(recovered.owner, 'member-a');
+    assert.equal(fs.existsSync(files.intent), false);
+    assert.equal(JSON.parse(fs.readFileSync(files.session, 'utf8')).activeMode, 'cloud');
+  });
+}
+
+test('CLI login rechecks the pending local switch inside the vault lock and refuses if it changed', async t => {
+  const { auth, files, profile, store, signIn } = await unreadableRepairFixture(t);
+  const before = { session: fs.readFileSync(files.session, 'utf8'), ciphertexts: ciphertextBytes(profile) };
+  let mutated = false;
+  const changingStore = {
+    read: key => store.read(key), write: (...args) => store.write(...args), remove: (...args) => store.remove(...args),
+    readDetailed: key => store.readDetailed(key),
+    probe: () => {
+      const result = store.probe();
+      if (!mutated) {
+        mutated = true;
+        const intent = JSON.parse(fs.readFileSync(files.intent, 'utf8'));
+        intent.from = { mode: 'cloud', owner: 'member-b' };
+        fs.writeFileSync(files.intent, JSON.stringify(intent));
+      }
+      return result;
+    },
+  };
+  await assert.rejects(signIn({ store: changingStore }), /has not finished/);
+  assert.equal(mutated, true);
+  assert.equal(auth.hits.includes('/api/auth/logout'), true);
+  assert.equal(fs.readFileSync(files.session, 'utf8'), before.session);
+  assert.deepEqual(ciphertextBytes(profile), before.ciphertexts);
 });
 
 function replaceFileAtomically(file, content) {
