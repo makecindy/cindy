@@ -32,6 +32,14 @@ export function toSessionDispatchOutcome(
       message: '[PI_RETRY_HISTORY_FRAME_TOO_LARGE] Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new task.',
     };
   }
+  if (result.reason === 'provider-rejected-before-dispatch' && result.diagnostic === 'pi-retry-context-compaction-noop') {
+    return {
+      dispatched: false,
+      reason: result.reason,
+      context,
+      message: '[PI_RETRY_CONTEXT_COMPACTION_NOOP] Your message was not sent. Pi found no history it could compact to make room. Continue in a new task.',
+    };
+  }
   if (result.reason === 'provider-rejected-before-dispatch' && result.diagnostic === 'pi-retry-context-unavailable') {
     return {
       dispatched: false,

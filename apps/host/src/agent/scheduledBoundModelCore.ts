@@ -43,6 +43,7 @@ export function createScheduledBoundModel(ports: ScheduledBoundModelPorts) {
   };
   const apply = (sessionId: string, selection: ScheduledModelSelection, options: ScheduledBoundModelApply) =>
     applyScheduledModelSelection(selection, {
+      restoring: options.restoring,
       getTarget: () => ports.readTask(sessionId),
       isBusy: () => ports.isTurnRunning(sessionId),
       assertAccount: ports.accounts.assertAvailable,

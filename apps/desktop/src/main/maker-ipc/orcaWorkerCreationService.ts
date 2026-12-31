@@ -13,6 +13,8 @@ import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 import { isCredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
 import { isSubscriptionDirectModel } from '../../shared/subscriptionModels.js';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission.js';
+import type { PluginEngineHostCatalog } from './pluginEngineHostCatalog.js';
+import type { PluginEngineCatalogCandidate, PluginEngineView } from '../../shared/pluginEngines.js';
 import type { DispatchWorkerTaskResult, OrcaWorkerEffort, OrcaWorkerStatus } from './orcaTeamService.js';
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { createLogger } from '../logger.js';
@@ -40,6 +42,7 @@ export interface OrcaLeadSessionSnapshot {
   hiddenAt?: number | null;
   model: string;
   effort: string | null;
+  pluginEffort?: string | null;
   permissionMode: string;
   fastMode: boolean | 'ultrafast';
   providerId: string | null;
@@ -57,6 +60,7 @@ export interface OrcaLeadSessionRowInput {
   hiddenAt?: number | null;
   model: string;
   effort: string | null;
+  pluginEffort?: string | null;
   permissionMode: string;
   fastMode?: boolean | 'ultrafast' | null;
   providerId?: string | null;
@@ -155,6 +159,7 @@ export function buildOrcaLeadSessionSnapshot(
     ...(leadRow.hiddenAt != null ? { hiddenAt: leadRow.hiddenAt } : {}),
     model: leadRow.model,
     effort: isAcpLead ? '' : leadRow.effort,
+    ...(isAcpLead && leadRow.effort ? { pluginEffort: leadRow.effort } : {}),
     permissionMode: leadRow.permissionMode,
     fastMode: isAcpLead ? false : (leadRow.fastMode ?? false),
     providerId: leadRow.providerId ?? null,
@@ -470,6 +475,15 @@ export interface OrcaWorkerCreationDeps {
   }):
     | { model: string; effort: string; fastMode: boolean | 'ultrafast'; permissionMode: string }
     | Promise<{ model: string; effort: string; fastMode: boolean | 'ultrafast'; permissionMode: string }>;
+  readLocalPluginEngines?(
+    providerId?: string | null,
+    model?: string | null,
+  ): readonly PluginEngineView[] | Promise<readonly PluginEngineView[]>;
+  readLocalPluginHostCatalog?(): Promise<PluginEngineHostCatalog>;
+  readRemotePluginEngineSupport?(deviceId: string): Promise<{
+    supportsPluginEngines: boolean;
+    pluginEngines?: readonly PluginEngineCatalogCandidate[];
+  } | null>;
   addOrUpdateWorker(worker: OrcaWorkerRecordInput, assertLease?: () => void): Promise<void>;
   markOrcaRoleIfNeeded(sessionId: string, role: 'worker', assertLease?: () => void): Promise<void>;
   resolveBotWorkerSpec?(botId: string): Promise<

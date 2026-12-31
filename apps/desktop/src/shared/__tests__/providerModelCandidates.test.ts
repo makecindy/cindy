@@ -212,4 +212,16 @@ describe('supplemental preset candidates', () => {
     expect(models.some(m => m.id === 'gpt-5.6-luna')).toBe(true);
     expect(models.some(m => m.id === 'grok-4.6')).toBe(true);
   });
+
+  it('excludes OpenRouter batch-only models from supplemental preset candidates across harnesses', () => {
+    const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openrouter')!);
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      preset.runtimes[agent]!.models = [];
+      const models = presetSupplementalModels(preset, agent, BUNDLED_CATALOG.modelRegistry);
+      expect(models.some(m => /:batch$/i.test(m.id))).toBe(false);
+      expect(models.some(m => m.id === 'google/gemini-helium')).toBe(true);
+      expect(models.some(m => m.id === 'google/gemini-nano-banana-2.1')).toBe(true);
+      expect(models.some(m => m.id === 'google/gemini-3-pro-image')).toBe(true);
+    }
+  });
 });

@@ -168,13 +168,20 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     const base = cloud.supported ? cloudCompanionRows(roster.items, cloud.actors, cloud.deviceNames, cloud.retiredBotIds) : roster.items;
     return dedupeMigratedTeammateRows(base, roster.isOnline);
   }, [cloud.actors, cloud.deviceNames, cloud.retiredBotIds, cloud.supported, roster.isOnline, roster.items]);
+  const owner = navigation.owner;
   const listedCompanions = roster.items.map(row => `${row.key}\t${row.item.revision}`).sort().join('\n');
   const refreshCloud = cloud.refresh;
-  useEffect(() => { if (cloud.supported) void refreshCloud(); }, [cloud.supported, listedCompanions, refreshCloud, refreshKey]);
+  const lastCloudSyncRef = useRef<{ owner: string; listed: string; refreshKey: number } | null>(null);
+  useEffect(() => {
+    const previous = lastCloudSyncRef.current;
+    lastCloudSyncRef.current = { owner, listed: listedCompanions, refreshKey };
+    if (!cloud.supported || !previous || previous.owner !== owner) return;
+    if (previous.listed === listedCompanions && previous.refreshKey === refreshKey) return;
+    void refreshCloud();
+  }, [cloud.supported, listedCompanions, owner, refreshCloud, refreshKey]);
   const quietPresence = (row: HostedRemoteCollectionItem) => cloud.supported && !!cloudActorForRow(cloud.actors, row);
   const showGroups = groups.supported || groups.items.length > 0;
   const search = query.trim();
-  const owner = navigation.owner;
   const ownerRef = useRef(owner);
   ownerRef.current = owner;
   const mountedRef = useRef(true);

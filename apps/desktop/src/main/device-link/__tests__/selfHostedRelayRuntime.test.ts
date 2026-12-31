@@ -1420,6 +1420,13 @@ it('exposes agentNetIdentityRefused and reason in getState() and reacts to refus
   expect(getState().agentNetIdentityRefusedReason).toBe('refused');
 
   h.identityRefused = false;
+  h.identityRefusalReason = 'UNTRUSTED_ENROLLMENT';
+  h.identityRefusedListener?.();
+  expect(getState()).toMatchObject({
+    agentNetIdentityRefused: true,
+    agentNetIdentityRefusedReason: 'enrollment-untrusted',
+  });
+
   h.identityRefusalReason = null;
   h.identityRefusedListener?.();
   expect(getState().agentNetIdentityRefused).toBeUndefined();

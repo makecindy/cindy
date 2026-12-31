@@ -29,7 +29,6 @@ interface InjectionLogContext extends Record<string, unknown> {
 
 const DEFAULT_HEADER_NAMES = ['thread-id', 'x-client-request-id'] as const;
 
-const LINKED_INSTRUCTIONS_SEPARATOR = '\n\n';
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -95,6 +94,36 @@ export function inputHasDeveloperInstructions(
   return false;
 }
 
+function mergeDeveloperInstructions(input: unknown[], instructions: string): unknown[] {
+  const items = [...input];
+  let index = 0;
+  let base = items[index];
+  while (isPlainObject(base) && base.type === 'additional_tools') {
+    index++;
+    base = items[index];
+  }
+  if (isPlainObject(base) && base.role === 'developer' && (base.type === 'message' || base.type === undefined)) {
+    if (typeof base.content === 'string') {
+      items[index] = { ...base, content: appendInstructions(base.content, instructions) };
+      return items;
+    }
+    if (Array.isArray(base.content)) {
+      const last = base.content.at(-1);
+      if (isPlainObject(last) && last.type === 'input_text' && typeof last.text === 'string') {
+        const content = base.content.with(-1, { ...last, text: appendInstructions(last.text, instructions) });
+        items[index] = { ...base, content };
+        return items;
+      }
+    }
+  }
+  items.splice(index, 0, { type: 'message', role: 'developer', content: [{ type: 'input_text', text: instructions }] });
+  return items;
+}
+
+function appendInstructions(before: string, text: string): string {
+  return before ? `${before}\n\n${text}` : text;
+}
+
 function instructionsText(body: unknown): string {
   if (!isPlainObject(body) || typeof body.instructions !== 'string') return '';
   return body.instructions;
@@ -109,22 +138,12 @@ function hasLinkedResponseHistory(body: unknown): boolean {
     && body.conversation.id.trim().length > 0);
 }
 
-function appendTurnInstructions(before: string, productInstructions: string): string {
-  return before
-    ? `${before}${LINKED_INSTRUCTIONS_SEPARATOR}${productInstructions}`
-    : productInstructions;
-}
-
 function findHeader(
-  headers: Readonly<Record<string, string>>,
+  headers: ReadonlyMap<string, string>,
   headerNames: readonly string[],
 ): { name: string; value: string } | null {
-  const normalized = new Map<string, string>();
-  for (const [key, value] of Object.entries(headers)) {
-    normalized.set(key.toLowerCase(), value);
-  }
   for (const name of headerNames) {
-    const value = normalized.get(name.toLowerCase())?.trim();
+    const value = headers.get(name.toLowerCase())?.trim();
     if (value) return { name, value };
   }
   return null;
@@ -216,7 +235,11 @@ export function createInstructionsInjectionTransform(
     const inputDeveloperCount = countInputDeveloperMessages(body);
     const before = instructionsText(body);
     const beforeBytes = textBytes(before);
-    const selected = findHeader(ctx.headers, headerNames);
+    const headers = new Map<string, string>();
+    for (const [key, value] of Object.entries(ctx.headers)) {
+      headers.set(key.toLowerCase(), value);
+    }
+    const selected = findHeader(headers, headerNames);
 
     if (!selected) {
       logInjection(buildInjectionLog({
@@ -260,7 +283,9 @@ export function createInstructionsInjectionTransform(
       return null;
     }
 
-    if (before.includes(productInstructions) || inputHasDeveloperInstructions(body, productInstructions)) {
+    const lite = headers.get('x-openai-internal-codex-responses-lite')?.trim() === 'true';
+    const alreadyPresent = before.includes(productInstructions) || inputHasDeveloperInstructions(body, productInstructions);
+    if (alreadyPresent && (!lite || body.instructions === undefined)) {
       logInjection(buildInjectionLog({
         selected, registryHit: true, beforeBytes, afterBytes: beforeBytes,
         inputDeveloperCount, appended: false, alreadyPresent: true,
@@ -268,8 +293,28 @@ export function createInstructionsInjectionTransform(
       return null;
     }
 
+    if (lite) {
+      const { input: rawInput = [] } = body;
+      const input = typeof rawInput === 'string'
+        ? [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: rawInput }] }]
+        : rawInput;
+      if (!Array.isArray(input)) {
+        emitInjectionError('responses lite input is not an array or string');
+        return null;
+      }
+      const existing = inputHasDeveloperInstructions(body, before) ? '' : before;
+      const text = alreadyPresent ? existing : appendInstructions(existing, productInstructions);
+      logInjection(buildInjectionLog({
+        selected, registryHit: true, beforeBytes, afterBytes: 0,
+        inputDeveloperCount, appended: !alreadyPresent, alreadyPresent,
+      }));
+      const next: Record<string, unknown> = { ...body, input: text ? mergeDeveloperInstructions(input, text) : input };
+      delete next.instructions;
+      return next;
+    }
+
     if (hasLinkedResponseHistory(body)) {
-      const nextInstructions = appendTurnInstructions(before, productInstructions);
+      const nextInstructions = appendInstructions(before, productInstructions);
       const afterBytes = textBytes(nextInstructions);
       logInjection(buildInjectionLog({
         selected, registryHit: true, beforeBytes, afterBytes,
@@ -280,11 +325,8 @@ export function createInstructionsInjectionTransform(
 
     const inputItems = typeof body.input === 'string'
       ? [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: body.input }] }]
-      : body.input ?? [];
-    const nextInput = [
-      { type: 'message', role: 'developer', content: [{ type: 'input_text', text: productInstructions }] },
-      ...inputItems,
-    ];
+      : Array.isArray(body.input) ? body.input : [];
+    const nextInput = mergeDeveloperInstructions(inputItems, productInstructions);
     logInjection(buildInjectionLog({
       selected, registryHit: true, beforeBytes, afterBytes: beforeBytes,
       inputDeveloperCount, appended: true, alreadyPresent: false,

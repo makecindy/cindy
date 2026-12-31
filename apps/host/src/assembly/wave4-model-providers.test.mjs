@@ -308,10 +308,6 @@ test('provider catalog contracts preserve legacy results and negotiate image dis
   const document = new AbortController();
   t.after(() => document.abort());
   const paths = [];
-  const client = createHostIpcProxy({ ...f.proxyOptions, fetch: async (url, init) => {
-    paths.push(decodeURIComponent(new URL(url).pathname));
-    return fetch(url, init);
-  } });
   const requests = [];
   t.mock.method(hostOutbound, 'outboundFetch', async (address, options, check) => {
     check();
@@ -327,7 +323,17 @@ test('provider catalog contracts preserve legacy results and negotiate image dis
     if (modality === 'speech') return Response.json({ data: [row('voice', ['speech'])] });
     return Response.json({ data: [row('chat', ['text']), row('mixed', ['text'])] });
   });
-  for (const extended of [false, true]) {
+  for (const version of [1, 2, 3]) {
+    const extended = version >= 2;
+    const client = createHostIpcProxy({ ...f.proxyOptions, fetch: async (url, init) => {
+      const pathname = decodeURIComponent(new URL(url).pathname);
+      paths.push(pathname);
+      const response = await fetch(url, init);
+      if (version !== 2 || pathname !== '/control/ipc-manifest') return response;
+      const manifest = await response.json();
+      manifest.entries = manifest.entries.filter(entry => entry.channel !== detect + ':v3' && entry.channel !== list + ':v3');
+      return Response.json(manifest);
+    } });
     for (const baseUrl of ['https://ordinary.test/v1', 'https://openrouter.ai/api/v1']) {
       const official = new URL(baseUrl).hostname === 'openrouter.ai';
       for (const channel of [detect, list]) {
@@ -335,9 +341,9 @@ test('provider catalog contracts preserve legacy results and negotiate image dis
         const spec = { baseUrl, agent: 'pi', authMethod: 'apiKey', ...(channel === detect && { requestId: 'probe' }) };
         const args = [spec];
         const result = extended
-          ? await client.invoke(entries.find(entry => entry.channel === channel), args, { id: 'current-catalog', signal: document.signal })
+          ? await client.invoke(entries.find(entry => entry.channel === channel), args, { id: 'catalog-v' + version, signal: document.signal })
           : await legacyWindow.run(channel, args);
-        if (extended) assert.ok(paths.includes('/api/ipc/' + channel + ':v2'), paths.join(', '));
+        if (extended) assert.ok(paths.includes('/api/ipc/' + channel + ':v' + version), paths.join(', '));
         const catalog = channel === detect ? result.catalog : result;
         assert.equal(catalog.ok, true);
         const expectedComplete = extended ? true : channel === list ? !official : undefined;
@@ -401,7 +407,8 @@ test('native provider documents isolate draft tickets, outbound probes and commi
   assert.deepEqual(f.pushes[0].ownerStamp, f.owner);
   const cases = [[scan, []], [edit, [id, changes]], [preview, [id]], [cancel, [id]], [probe, [connection]],
     [probe + ':v2', [{ ...connection, savedProviderId: 'fixture' }]],
-    [list, [spec]], [list + ':v2', [spec]], [detect, [detection]], [detect + ':v2', [detection]],
+    [list, [spec]], [list + ':v2', [spec]], [list + ':v3', [spec]],
+    [detect, [detection]], [detect + ':v2', [detection]], [detect + ':v3', [detection]],
     [memory, [snapshot('low')]], [note, [f.owner, 'shared', 'lost']], ...commands, ...quotaCommands];
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);
@@ -1114,7 +1121,7 @@ for (const state of ['pooled', 'signed out']) {
     const { win, pool, calls, read } = await codexFixture(t, state !== 'signed out', true);
     if (state === 'pooled') pool();
     assert.deepEqual(await win.run(auto, ['model-selector-open']), { ok: true });
-    assert.deepEqual(calls, []);
+    assert.deepEqual(calls, state === 'pooled' ? [undefined] : [], 'a pooled account is refreshed as part of the main ChatGPT connection');
     assert.deepEqual(await read(), ['old-model']);
   });
 }
@@ -1305,7 +1312,11 @@ test('PLAN observe disabled provider and manual refresh', async t => {
 async function eligibilityFixture(t) {
   const f = await codexFixture(t, true, true);
   const queries = [];
-  f.rpc.list = async ({ cursor }) => { queries.push(cursor); return { data: [f.item('fresh')] }; };
+  f.rpc.list = async ({ cursor }, account) => {
+    if (account !== f.id) return { data: [] };
+    queries.push(cursor);
+    return { data: [f.item('fresh')] };
+  };
   t.after(() => { afterViews = undefined; });
   const marker = path.join(f.f.providerConfig.codexAccounts.codexAccountHome(f.id), 'disconnected');
   const states = {
@@ -1335,7 +1346,7 @@ for (const state of ['suspended', 'pooled', 'disconnected']) {
       else f.rpc.start = once;
       assert.deepEqual(await f.open(), { ok: true });
       assert.ok(applied);
-      assert.equal(f.calls.length, when === 'while the account host starts' ? 1 : 0);
+      assert.equal(f.calls.filter(account => account === f.id).length, when === 'while the account host starts' ? 1 : 0);
       assert.deepEqual(f.queries, []);
       assert.deepEqual(await f.read(), ['old-model']);
       afterViews = undefined;
@@ -1425,7 +1436,8 @@ for (const state of ['suspended', 'pooled']) {
       const accounts = f.f.providerConfig.codexAccounts, readState = accounts.codexAccountState;
       t.after(() => { accounts.codexAccountState = readState; });
       let checks = 0;
-      f.rpc.list = async ({ cursor }) => {
+      f.rpc.list = async ({ cursor }, account) => {
+        if (account !== f.id) return { data: [] };
         f.queries.push(cursor);
         if (f.queries.length > 1) return { data: [f.item('fresh')] };
         if (when === 'before the reply') apply();

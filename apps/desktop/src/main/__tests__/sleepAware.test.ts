@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
+import { createHeldRequests, loadHostConnectivity } from '../maker-ipc/__tests__/hostConnectivityHarness.js';
 import {
   createSleepAware,
   createSleepSchedulerGate,
@@ -606,11 +607,14 @@ describe('sleep-aware enforcement', () => {
 });
 
 describe('sleep-aware scheduler gate', () => {
-  function schedulerGate(mode?: SleepAwareMode, probeConnectivity = vi.fn(async () => true), platform: NodeJS.Platform = 'darwin') {
+  function schedulerGate(
+    mode?: SleepAwareMode, probeConnectivity = vi.fn(async () => true), platform: NodeJS.Platform = 'darwin',
+    isSystemReportedOffline?: () => boolean,
+  ) {
     const h = sleepEvents(1_000);
     const dispose = installSleepAware({ ...h.deps, platform, mode });
     const log = vi.fn();
-    const canTick = createSleepSchedulerGate({ now: h.getNow, probeConnectivity, log });
+    const canTick = createSleepSchedulerGate({ now: h.getNow, probeConnectivity, isSystemReportedOffline, log });
     const due = { scheduleId: 'poll-5min', plannedFireAt: 2_000, lateMs: 500 };
     return {
       ...h, canTick, dispose, due, log, probeConnectivity,
@@ -645,6 +649,66 @@ describe('sleep-aware scheduler gate', () => {
       expect(preRun).toHaveReturnedWith(true);
       expect(probe).toHaveBeenCalledTimes(4);
       expect(h.log).toHaveBeenCalledWith('scheduler released after wake', expect.objectContaining({ reason: 'network-ready', sinceWakeMs: 10_000 }));
+    } finally { h.dispose(); }
+  });
+
+  it('spaces failed probes out while the system reports offline and checks at once when it reports online', async () => {
+    let systemOffline = true;
+    let online = false;
+    const probe = vi.fn(async () => online);
+    const h = schedulerGate(undefined, probe, 'darwin', () => systemOffline);
+    const tickFor = async (seconds: number) => {
+      for (let elapsed = 0; elapsed < seconds; elapsed += 1) {
+        expect(h.canTick(h.due)).toBe(false);
+        await h.advance(1_000);
+      }
+    };
+    try {
+      h.wake();
+      await tickFor(60);
+      expect(probe).toHaveBeenCalledTimes(4);
+      systemOffline = false;
+      online = true;
+      await tickFor(1);
+      expect(probe).toHaveBeenCalledTimes(5);
+      expect(h.canTick(h.due)).toBe('sleep-catch-up');
+    } finally { h.dispose(); }
+  });
+
+  it('waits the full interval after a slow failed probe while the system reports offline', async () => {
+    let fail!: (online: boolean) => void;
+    const probe = vi.fn(() => new Promise<boolean>((resolve) => { fail = resolve; }));
+    const h = schedulerGate(undefined, probe, 'darwin', () => true);
+    try {
+      h.wake();
+      expect(h.canTick(h.due)).toBe(false);
+      await h.advance(4_000);
+      fail(false);
+      await h.advance(0);
+      await h.advance(14_000);
+      expect(h.canTick(h.due)).toBe(false);
+      expect(probe).toHaveBeenCalledOnce();
+      await h.advance(1_000);
+      expect(h.canTick(h.due)).toBe(false);
+      expect(probe).toHaveBeenCalledTimes(2);
+    } finally { h.dispose(); }
+  });
+
+  it('keeps scheduled tasks held when an outage is reported before an older probe succeeds', async () => {
+    const { requests, outboundFetch } = createHeldRequests();
+    const host = loadHostConnectivity({ outboundFetch });
+    const h = schedulerGate(undefined, vi.fn(() => host.check()));
+    try {
+      h.wake();
+      expect(h.canTick(h.due)).toBe(false);
+      host.noteFailure({ message: 'ENOTFOUND' });
+      requests[0].resolve({ status: 200 });
+      await vi.waitFor(() => expect(outboundFetch).toHaveBeenCalledTimes(2));
+      await h.advance(1_000);
+      expect(h.canTick(h.due)).toBe(false);
+      requests[1].resolve({ status: 200 });
+      await vi.waitFor(() => expect(h.canTick(h.due)).toBe('sleep-catch-up'));
+      expect(outboundFetch).toHaveBeenCalledTimes(2);
     } finally { h.dispose(); }
   });
 

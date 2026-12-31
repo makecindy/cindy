@@ -3,11 +3,14 @@ import type { ProviderView } from '@cindy/model-providers';
 import {
   expandMergedSources,
   modelGroupCandidateKey,
+  modelGroupResolveResultForRemote,
+  modelGroupResolveResultFromRemote,
   normalizeModelGroupsConfig,
   type ModelGroupCandidate,
   type ModelGroupRoute,
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
+import { buildModelGroupRouteNote, modelGroupSkippedSourcesText, modelGroupWhyText } from '../../../shared/modelGroupRouteNoteText.js';
 import { candidateReservePercent, pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver } from '../resolver.js';
 import { beginRouteObservation, observeRouteEvent } from '../routeQuality.js';
@@ -17,6 +20,7 @@ import {
   recordRouteSourceFailure,
   resetRouteSourceCooldownsForTests,
   routeSourceCooldownUntil,
+  routeSourceCooldownDetails,
 } from '../sourceCooldown.js';
 import { augmentRouteWithSameAccountRemoteFailovers, effectiveModelGroupsConfig } from '../sourceRoutes.js';
 import { computeModelGroupSwitchOffer } from '../switchOffer.js';
@@ -110,6 +114,53 @@ describe('sourceCooldown and same-account remote failover', () => {
       NOW + 2_000,
     );
     expect(routeSourceCooldownUntil(scope, acct2, NOW + 2_000)).toBeNull();
+  });
+
+  it('explains a shared connection cooldown in the skipped source trace until it expires', () => {
+    const route: ModelGroupRoute = {
+      id: 'shared-cooldown', name: 'Route', strategy: 'order',
+      candidates: [
+        { agentKind: 'codex', providerId: 'openai-a', model: 'gpt-6.2-sol' },
+        { agentKind: 'codex', providerId: 'openai-b', model: 'gpt-6.2-sol' },
+      ],
+    };
+    const scope = 'shared-session-scope';
+    const until = recordRouteSourceFailure(scope, route.candidates[0], 'connection', { now: NOW });
+    expect(until).toBe(NOW + 120_000);
+    const now = NOW + 78_000;
+    const details = routeSourceCooldownDetails(scope, route.candidates[0], now);
+    expect(details).toEqual({ untilMs: until, kind: 'connection', scope: 'provider' });
+    const facts: ModelGroupCandidateFacts[] = [
+      { available: true, modelName: 'Sol', sourceName: 'A', windows: null, coolingUntilMs: details?.untilMs, cooldownKind: details?.kind, cooldownScope: details?.scope },
+      { available: true, modelName: 'Sol', sourceName: 'B', windows: null },
+    ];
+    const result = pickModelGroupCandidate(route, facts, { now });
+    expect(result.index).toBe(1);
+    expect(result.trace[0]).toMatchObject({ state: 'skipped', why: 'cooldown', coolingUntilMs: until });
+    const t = (key: string, values?: Record<string, unknown>) => `${key}:${JSON.stringify(values ?? {})}`;
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    expect(modelGroupSkippedSourcesText(result.trace, t, 'en', () => '')).toContain('42');
+    expect(modelGroupSkippedSourcesText(result.trace, t, 'en', () => '')).toContain('modelGroups.cooldownKind.connection');
+    expect(modelGroupSkippedSourcesText(result.trace, t, 'en', () => '')).toContain('modelGroups.cooldownScope.provider');
+    const routed = {
+      outcome: 'routed' as const, groupName: 'Route', route: route.candidates[1],
+      modelName: 'Sol', sourceName: 'B', why: 'order' as const, quota: null, trace: result.trace,
+    };
+    expect(buildModelGroupRouteNote(routed, 'Sol', t, 'en', () => '')?.reason).toContain('42');
+    const wire = modelGroupResolveResultForRemote(routed);
+    expect(wire.trace[0].why).toBe('unavailable');
+    expect(modelGroupResolveResultFromRemote(wire).trace[0]).toMatchObject({ why: 'cooldown', coolingUntilMs: until });
+    expect(modelGroupWhyText({ why: 'cooldown', quota: null, coolingUntilMs: until }, t, 'en')).toContain('modelGroups.settings.temporarilyUnavailable');
+    vi.setSystemTime(now + 30_000);
+    expect(modelGroupWhyText(result.trace[0], t, 'en')).toContain('42');
+    expect(buildModelGroupRouteNote(routed, 'Sol', t, 'en', () => '')?.reason).toContain('42');
+    expect(buildModelGroupRouteNote(routed, 'Sol', t, 'en', () => '')?.reason).not.toContain('12');
+    vi.useRealTimers();
+    facts[0].coolingUntilMs = routeSourceCooldownUntil(scope, route.candidates[0], until);
+    expect(pickModelGroupCandidate(route, facts, { now: until }).index).toBe(0);
+    facts[0].available = false;
+    expect(pickModelGroupCandidate(route, facts, { now: until }).trace[0].why).toBe('unavailable');
   });
 
   it('demotes cooling candidates behind healthy ones and falls back to earliest-expiring when all candidates are cooling', () => {
@@ -212,6 +263,7 @@ describe('sourceCooldown and same-account remote failover', () => {
     if (failoverPick.outcome === 'routed') {
       expect(failoverPick.route.agentDeviceId).toBe('company-studio');
       expect(failoverPick.route.providerId).toBe('openai');
+      expect(failoverPick.trace.some(entry => entry.why === 'cooldown' && entry.cooldownKind === 'connection' && entry.cooldownScope === 'provider' && entry.coolingUntilMs === NOW + 120_000)).toBe(true);
     }
     expect(remoteViewsSpy).toHaveBeenCalledTimes(1);
 

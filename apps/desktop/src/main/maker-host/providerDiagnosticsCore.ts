@@ -574,7 +574,12 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
       ...(billingCode ? { billingCode } : {}), ...(retryAt !== undefined ? { retryAt } : {}) };
   }
 
-  async function resolveSavedProbeSpec(providerId: string, agent: AgentKind, probeModelId?: string): Promise<ProviderProbeSpec> {
+  async function resolveSavedProbeSpec(
+    providerId: string,
+    agent: AgentKind,
+    probeModelId?: string,
+    tokenOptions?: { userInitiated?: boolean },
+  ): Promise<ProviderProbeSpec> {
     const provider = getActiveCatalog().providers.find((p) => p.id === providerId);
     if (!provider) throw new Error(`provider '${providerId}' not found`);
     if (provider.source !== 'user')
@@ -582,6 +587,9 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     const routing = provider.routing[agent];
     if (!routing) throw new Error(`provider '${providerId}' has no runtime for '${agent}'`);
     if (routing.disabled) throw new Error(`provider '${providerId}' runtime '${agent}' is disabled`);
+    if (routing.headerOverrideState === 'unknown') {
+      throw new Error(`provider '${providerId}' runtime '${agent}' has unreadable custom headers`);
+    }
     const candidates = provider.models[agent] ?? [];
     const selectable = (m: (typeof candidates)[number]): boolean =>
       isAgentSelectableModel(m, { userProvider: provider.source === 'user' });
@@ -628,7 +636,7 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
       const revision = getProviderRouteCredentialRevision(providerId);
       const connectionSignature = JSON.stringify({ auth: provider.auth, routing, route: model.route, api: modelApi });
       const oauthToken = grokSubscription
-        ? await readProviderOAuthToken(providerId, agent)
+        ? await readProviderOAuthToken(providerId, agent, tokenOptions)
         : await oauthProbeTokenReader(providerId);
       const currentProvider = getActiveCatalog().providers.find(p => p.id === providerId);
       const currentModel = currentProvider?.models[agent]?.find(m => m.id === model.id);
@@ -710,7 +718,7 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     const started = Date.now();
     try {
       return await runProviderConnectionTest(
-        () => input.kind === 'saved' ? resolveSavedProbeSpec(input.providerId, input.agent) : input.spec,
+        () => input.kind === 'saved' ? resolveSavedProbeSpec(input.providerId, input.agent, undefined, { userInitiated: true }) : input.spec,
         async spec => ({ ...(await probeConnection(input, spec, fetchImpl, signal)), modelId: spec.modelId }),
         () => signal?.throwIfAborted());
     } catch (error) {

@@ -404,11 +404,17 @@ export function findMobileRenderItemKeyByClientId(
   clientId: string | null | undefined,
 ): string | null {
   if (!clientId) return null;
+  let foldedFallbackKey: string | null = null;
   for (const item of items) {
     const key = findClientIdInRenderItem(item, clientId, item.key);
-    if (key) return key;
+    if (!key) continue;
+    if (item.type === 'work_group' || item.type === 'subagent_group') {
+      if (!foldedFallbackKey) foldedFallbackKey = key;
+      continue;
+    }
+    return key;
   }
-  return null;
+  return foldedFallbackKey;
 }
 
 function findClientIdInRenderItem(
@@ -423,7 +429,7 @@ function findClientIdInRenderItem(
   if (item.type === 'thinking' && mobileMessageClientId(item.message) === clientId) {
     return scrollTargetKey;
   }
-  if (item.type === 'tool_group') {
+  if (item.type === 'tool_group' || item.type === 'tool_media') {
     return item.tools.some((tool) => (tool.source.clientId || tool.source.id || tool.key) === clientId)
       ? scrollTargetKey
       : null;

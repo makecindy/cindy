@@ -1,0 +1,4 @@
+{
+  "replyChannels": ["provider-group:command"],
+  "nativeOwnerPush": ["provider-group:changed"]
+}

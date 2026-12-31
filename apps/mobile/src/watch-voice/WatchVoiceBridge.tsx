@@ -6,6 +6,7 @@ import { AppState } from 'react-native';
 import {
   DL_VOICE_CALL_CHANNEL,
   isInFlightDeviceLinkError,
+  type RemoteVoiceCallHandoff,
   type RemoteVoiceCallSelection,
 } from '@cindy/device-link';
 import { isDeviceUnresponsiveRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
@@ -225,35 +226,70 @@ export function buildWatchTranscriptItems(
 ): { liveDraft: string; items: WatchTranscriptItem[] } {
   if (!isLive) return { liveDraft: '', items: [] };
   const turns = snapshot.callRecord?.turns ?? [];
-  const handoffs = new Map(
-    (snapshot.callRecord?.handoffs ?? []).map((h) => [h.inputId, h]),
-  );
+  const handoffsByInput = new Map<string, RemoteVoiceCallHandoff[]>();
+  for (const handoff of snapshot.callRecord?.handoffs ?? []) {
+    const list = handoffsByInput.get(handoff.inputId);
+    if (list) {
+      const idx = list.findIndex((item) => item.id === handoff.id);
+      if (idx >= 0) list[idx] = handoff;
+      else list.push(handoff);
+    } else {
+      handoffsByInput.set(handoff.inputId, [handoff]);
+    }
+  }
   const chronological: WatchTranscriptItem[] = [];
 
   for (const turn of turns) {
-    const handoff = handoffs.get(turn.id);
-    handoffs.delete(turn.id);
-    const text = (turn.text.trim() || handoff?.text.trim() || '').trim();
-    if (!text && !handoff) continue;
-    chronological.push({
-      id: turn.id,
-      kind: turn.role,
-      text: (text || handoff?.text.trim() || '').slice(0, 512),
-      ...(handoff ? { handoffState: handoff.state } : {}),
-      ...(turn.failed && turn.role === 'user' && !handoff ? { failed: true } : {}),
-      time: formatWatchClock(turn.at),
-    });
+    const turnHandoffs = handoffsByInput.get(turn.id) ?? [];
+    handoffsByInput.delete(turn.id);
+    const time = formatWatchClock(turn.at);
+    if (turnHandoffs.length <= 1) {
+      const handoff = turnHandoffs[0];
+      const text = (turn.text.trim() || handoff?.text.trim() || '').trim();
+      if (!text && !handoff) continue;
+      chronological.push({
+        id: turn.id,
+        kind: turn.role,
+        text: (text || handoff?.text.trim() || '').slice(0, 512),
+        ...(handoff ? { handoffState: handoff.state } : {}),
+        ...(turn.failed && turn.role === 'user' && !handoff ? { failed: true } : {}),
+        time,
+      });
+    } else {
+      const turnText = turn.text.trim();
+      if (turnText) {
+        chronological.push({
+          id: turn.id,
+          kind: turn.role,
+          text: turnText.slice(0, 512),
+          time,
+        });
+      }
+      for (const handoff of turnHandoffs) {
+        const taskText = (handoff.text.trim() || turnText).trim();
+        if (!taskText) continue;
+        chronological.push({
+          id: handoff.id,
+          kind: 'task',
+          text: taskText.slice(0, 512),
+          handoffState: handoff.state,
+          time,
+        });
+      }
+    }
   }
 
-  for (const handoff of handoffs.values()) {
-    const text = handoff.text.trim();
-    if (!text) continue;
-    chronological.push({
-      id: handoff.id,
-      kind: 'task',
-      text: text.slice(0, 512),
-      handoffState: handoff.state,
-    });
+  for (const list of handoffsByInput.values()) {
+    for (const handoff of list) {
+      const text = handoff.text.trim();
+      if (!text) continue;
+      chronological.push({
+        id: handoff.id,
+        kind: 'task',
+        text: text.slice(0, 512),
+        handoffState: handoff.state,
+      });
+    }
   }
 
   return {
