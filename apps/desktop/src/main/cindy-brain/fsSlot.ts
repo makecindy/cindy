@@ -978,8 +978,5 @@ export class GhostFsSlot {
 
   disposePlugin(ghostId: string): void {
     for (const watch of this.watches.values()) if (watch.ghostId === ghostId) watch.close();
-    for (const key of Array.from(this.pinnedPickedRoots.keys())) {
-      if (key.split('\u0000')[1] === ghostId) this.pinnedPickedRoots.delete(key);
-    }
   }
 }

@@ -389,6 +389,8 @@ describe('GhostFsSlot', () => {
         devShift = 5n;
         const afterRebootNew = makePickedSlot(newRecord);
         expect(await afterRebootNew.list()).toMatchObject({ ok: true });
+        afterRebootNew.slot.disposePlugin(GHOST_ID);
+        expect(await afterRebootNew.list()).toMatchObject({ ok: true });
         devShift = 9n;
         expect(await afterRebootNew.list()).toMatchObject({ ok: false });
         afterRebootNew.slot.disposeAll();
