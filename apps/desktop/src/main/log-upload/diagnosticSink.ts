@@ -9,7 +9,7 @@ import {
   type TurnErrorInput,
 } from '@cindy/maker-shared/diagnostic-events';
 import { CONTROLLED_MODEL_CATALOG_CHANNEL } from '../../shared/controlledModelCatalog.js';
-import { desktopDiagnosticCode } from '../../shared/remoteDesktopDiagnostics.js';
+import { desktopDiagnosticCode, isHostWithoutRemoteDesktop } from '../../shared/remoteDesktopDiagnostics.js';
 import type { AgentNetDialEvidence } from '../device-link/agentNetDialEvidence.js';
 import { agentNetMediaFailureReason } from '../device-link/agentNetMediaFailure.js';
 import { METADATA_SCOPE_CHANGED_MESSAGE, metadataScopeChangeOf, type MetadataScopeChange } from '../device-link/metadataScopeChange.js';
@@ -126,7 +126,7 @@ const REMOTE_DESKTOP_REFUSALS = new Set([
 
 function remoteDesktopCause(rawError: string): string | undefined {
   const text = rawError.replace(/^\[IPC_ERROR\]\s*/, '');
-  if (text.startsWith('[NOT_SUPPORTED] requestRemoteDesktop ')) return 'HOST_NOT_SUPPORTED';
+  if (isHostWithoutRemoteDesktop(text)) return 'HOST_NOT_SUPPORTED';
   if (REMOTE_DESKTOP_REFUSALS.has(text)) return text;
   if (text.startsWith('Command failed: ') || /^spawn .{1,400} EACCES$/.test(text)) return 'PEER_COMMAND_FAILED';
   if (/^spawn .{1,400} ENOENT$/.test(text)) return 'PEER_COMMAND_MISSING';
