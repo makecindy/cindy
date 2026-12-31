@@ -1061,7 +1061,11 @@ function ensureClient(): Lark.Client {
   return client;
 }
 
-export async function sendText(userId: string, text: string, opts?: { threadTs?: string; replyToMessageId?: string }): Promise<{ messageId: string }> {
+export async function sendText(
+  userId: string,
+  text: string,
+  opts?: { threadTs?: string; advanceRound?: boolean; replyTo?: ReplyPin },
+): Promise<{ messageId: string }> {
   return withSendTarget(userId, opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
 }
 

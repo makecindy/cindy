@@ -109,6 +109,7 @@ vi.mock('../moduleScope.js', async (importOriginal) => ({
 import * as outbound from '../outbound.js';
 import { start } from '../streamingText.js';
 import { createFeishuScope, getScope, runInScope } from '../moduleScope.js';
+import { FeishuIM } from '../index.js';
 import type { IMHost } from '../../types.js';
 
 const creds = { appId: 'cli_test', appSecret: 'secret', service: 'feishu' as const };
@@ -492,12 +493,16 @@ describe('feishu outbound lane routing', () => {
 
   it('quotes the transferred question first without consuming the waiting group trigger', async () => {
     const lane = 'g/oc_group';
-    outbound.pushReplyAnchor(lane, 'om_a');
-    outbound.pushReplyAnchor(lane, 'om_b');
-    await outbound.sendInteractive(lane, { body: 'question', buttons: [] }, { replyToMessageId: 'om_b' });
-    await outbound.sendText(lane, 'answer', { replyToMessageId: 'om_a' });
+    const im = new FeishuIM({ paths: { feishuMediaDir: '' } } as IMHost, { ipc: false });
+    runInScope(im.scope, () => {
+      rebindFresh();
+      for (const id of ['om_a', 'om_b', 'om_c']) outbound.pushReplyAnchor(lane, id);
+    });
+    await im.sendInteractiveCard(lane, { body: 'question', buttons: [] }, { replyToMessageId: 'om_b' });
+    await im.sendText(lane, 'other answer', { replyToMessageId: 'om_c' });
+    await im.sendMarkdownText(lane, 'answer', { replyToMessageId: 'om_a' });
     expect(larkMocks.reply.mock.calls.map(call => (call[0] as { path: { message_id: string } }).path.message_id))
-      .toEqual(['om_b', 'om_a']);
+      .toEqual(['om_b', 'om_c', 'om_a']);
   });
 
   it.each([true, false])('keeps a question after a member stream off the next trigger (result-only %s)', async resultOnly => {
