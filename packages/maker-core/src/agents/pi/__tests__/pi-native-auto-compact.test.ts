@@ -1772,6 +1772,46 @@ describe("PiAgent native auto-compaction ownership", () => {
     }
   });
 
+  it('keeps a concurrent host stop classified as cancelled even when the payload control blocks', async () => {
+    const handle = await start();
+    try {
+      const done = (async () => { for await (const event of handle.events()) {
+        if (event.type === 'done') return event as { type: string; data?: { status?: string } };
+      } })();
+      await handle.send(
+        { type: 'user', content: 'Concurrent stop' },
+        {
+          [MODEL_REQUEST_CONTROL]: async () => {
+            await handle.abort();
+            throw Object.assign(new Error('blocked after stop'), { action: 'block' });
+          },
+        },
+      );
+      knobs.onEvent?.({ type: 'agent_start' });
+      knobs.onEvent?.({
+        type: 'extension_ui_request',
+        method: 'input',
+        id: 'mrc-stop-blocked',
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({ phase: 'payload', provider: 'cindy', model: 'm', request: { max_tokens: 1_000 } }),
+      });
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-stop-blocked')).toBe(true);
+      });
+      const blockedResponse = knobs.sentMessages.find((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-stop-blocked');
+      expect(JSON.parse(String(blockedResponse?.value))).toEqual({
+        blocked: true,
+        error: 'Model request blocked by task plugin',
+      });
+      knobs.onEvent?.({ type: 'agent_settled' });
+      const settled = await done;
+      expect(settled?.data).toMatchObject({ status: 'cancelled' });
+      expect(JSON.stringify(knobs.sentMessages)).not.toContain('blocked after stop');
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('ignores stale blocked control rejections after a newer turn installs its own control and payload limits', async () => {
     const handle = await start();
     try {

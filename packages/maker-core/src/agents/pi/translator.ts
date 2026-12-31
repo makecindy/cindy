@@ -1813,6 +1813,8 @@ function translatePiEventInternal(
         reason: CONTEXT_OVERFLOW_REASON,
       } : ctx.pendingAssistantError;
       ctx.requestWindowExceeded = false;
+      const pluginBlockedTurn = ctx.pluginBlockedTurn;
+      ctx.pluginBlockedTurn = false;
       const contextOverflowedLength = !hostAbortRequested
         && !ctx.terminalAssistantErrorEmitted
         && ctx.finalAssistantStopReason === 'length'
@@ -1834,7 +1836,7 @@ function translatePiEventInternal(
           : {}),
         ...(generationTrace ? { generationTrace } : {}),
       };
-      const terminalError = ctx.pluginBlockedTurn
+      const terminalError = !hostAbortRequested && pluginBlockedTurn
         ? { ...PI_PLUGIN_BLOCKED_TERMINAL_ERROR, usage }
         : pendingAssistantError ?? (contextOverflowedLength ? {
         message: 'Pi request exceeded the configured context window.',

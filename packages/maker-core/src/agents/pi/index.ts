@@ -4622,15 +4622,13 @@ export class PiAgent extends BaseAgent {
             throw new Error('Model request control expired');
           }
           if (!subagent && error instanceof Error && 'action' in error && error.action === 'block') {
-            if (requestIdentity !== undefined) {
-              if (ctx.pendingModelRequest === requestIdentity) {
-                ctx.pendingModelRequest = undefined;
-                ctx.pendingDispatchedRequestLimits = undefined;
-              }
-            } else if (ctx.pendingModelRequest === undefined) {
+            if (requestIdentity !== undefined
+              ? ctx.pendingModelRequest === requestIdentity
+              : ctx.pendingModelRequest === undefined) {
+              ctx.pendingModelRequest = undefined;
               ctx.pendingDispatchedRequestLimits = undefined;
+              ctx.pluginBlockedTurn = true;
             }
-            ctx.pluginBlockedTurn = true;
           }
           throw error;
         }
