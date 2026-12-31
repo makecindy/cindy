@@ -389,6 +389,33 @@ describe('import discovery limits', () => {
     expect(filtered).toHaveBeenCalledExactlyOnceWith(filteredUrl, expect.anything());
   });
 
+  it.each(['claude-code', 'codex', 'pi'] as const)('keeps ModelScope public discovery separate from %s account inventory', async agent => {
+    const runtime = BUNDLED_CATALOG.presets!.find(preset => preset.id === 'modelscope')!.runtimes[agent]!;
+    const url = 'https://api-inference.modelscope.cn/v1/models';
+    const model = 'Qwen/Qwen3.8-27B';
+    const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+      fakeResponse(200, JSON.stringify({ object: 'list', data: [{ id: model }] })));
+    expect(await fetchProviderModels(spec({ agent, ...runtime }), fetcher)).toMatchObject({
+      ok: true, complete: false, models: [{ id: model }],
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls[0]?.[0]).toBe(url);
+    expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer sk-test');
+  });
+
+  it.each([
+    [200, { object: 'list', data: [] }, true],
+    [200, { object: 'list', data: [], error_code: 9 }, false],
+    [200, { data: [] }, false],
+    [401, { error: 'invalid token' }, false],
+  ])('distinguishes ModelScope empty inventory from errors (%i %j)', async (status, body, ok) => {
+    const fetcher = vi.fn(async () => fakeResponse(status, JSON.stringify(body)));
+    const route = spec({ agent: 'pi', baseUrl: 'https://api-inference.modelscope.cn/v1', wireProtocol: 'openai-chat' });
+    const result = await fetchProviderModels(route, fetcher);
+    expect(result).toMatchObject(ok ? { ok: true, complete: false, models: [] } : { ok: false });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('applies Voight catalog semantics to the requested origin after rejecting a cross-origin override', async () => {
     const official = 'https://gateway.voight.xyz/v1/models';
     const custom = 'https://tenant.gateway.voight.xyz/v1/models';
@@ -819,6 +846,46 @@ describe('fetchProviderModels', () => {
   });
 });
 
+
+describe('Vertex publisher model discovery', () => {
+  const baseUrl = 'https://aiplatform.eu.rep.googleapis.com';
+  const path = '/v1beta1/publishers/google/models';
+  const google = { wireProtocol: 'google-generative-ai', authMethod: 'apiKey', baseUrl } as const;
+
+  it('reads paged publisherModels at the explicitly configured URL', async () => {
+    const modelsUrl = baseUrl + path + '?pageSize=4';
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
+      publisherModels: [
+        { name: 'publishers/google/models/gemini-2.5-pro', displayName: 'Gemini Pro' },
+        { name: 'publishers/google/models/text-embedding-005' },
+        { name: 'publishers/google/models/gemini-embedding-001' },
+        { name: 'publishers/other/models/gemini-invalid' },
+      ], nextPageToken: 'page+2',
+    })).mockResolvedValueOnce(Response.json({ publisherModels: [
+      { name: 'publishers/google/models/gemini-2.5-flash' },
+      { name: 'publishers/google/models/gemini' },
+      { name: 'publishers/google/models/gemma-3', displayName: 'Gemini' },
+      { name: 'publishers/google/models/gemini-invalid/extra' }, null,
+    ] }));
+    const result = await fetchProviderModels(spec({ ...google, modelsUrl }), fetcher);
+    expect(result).toMatchObject({ ok: true, models: [
+      { id: 'gemini-2.5-pro', name: 'Gemini Pro' },
+      { id: 'gemini-2.5-flash', name: 'gemini-2.5-flash' },
+      { id: 'gemini', name: 'gemini' },
+    ] });
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([modelsUrl, modelsUrl + '&pageToken=page%2B2']);
+  });
+
+  it('keeps discovery on the configured origin and honors custom catalogs', () => {
+    const url = (baseUrl: string, modelsUrl?: string) => buildModelsFetchRequest(spec({ ...google, baseUrl, modelsUrl })).url;
+    expect(url('https://aiplatform.googleapis.com/v1')).toBe('https://aiplatform.googleapis.com' + path);
+    expect(url('https://us-central1-aiplatform.googleapis.com/')).toBe('https://us-central1-aiplatform.googleapis.com' + path);
+    expect(url(baseUrl, baseUrl + '/custom')).toBe(baseUrl + '/custom');
+    expect(url(baseUrl, 'https://other.example/models')).toBe(baseUrl + path);
+    expect(url(baseUrl + '.example')).toBe(baseUrl + '.example/models');
+    expect(url(baseUrl + '/proxy')).toBe(baseUrl + '/proxy/models');
+  });
+});
 
 it('discovers native Google models with Google auth and exact declared limits', async () => {
   const result = await fetchProviderModels(spec({ agent: 'pi', wireProtocol: 'google-generative-ai',

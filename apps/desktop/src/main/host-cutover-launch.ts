@@ -13,6 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { recoveryFailure, unavailableHost } from './profileHandoverRecovery.js';
+import { restartStableIdentity, restartStableScope } from './restartStableIdentityCore.js';
 import { readSchemaMigrationBootIdentity } from './localDb/schemaMigrationBootIdentity.js';
 import { publishLinuxRetirement, type LinuxPaths } from './linuxCutoverBinding.js';
 import { request } from 'node:http';
@@ -37,16 +38,26 @@ export interface AuthenticatedHostAttachment {
   readonly release?: CutoverReleaseIdentity;
 }
 
-export function cutoverScope(directory: string): string {
+function profileDirectory(directory: string) {
   try {
     const profile = realpathSync.native(directory);
     const stat = lstatSync(profile, { bigint: true });
     if (!stat.isDirectory() || !stat.ino) throw recoveryFailure('DIRECTORY');
-    return createHash('sha256').update(JSON.stringify([profile, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)])).digest('hex');
+    return { profile, stat };
   } catch (error) {
     if (error instanceof AdmissionError) throw error;
     throw recoveryFailure('DIRECTORY');
   }
+}
+
+export function cutoverScope(directory: string): string {
+  const { profile, stat } = profileDirectory(directory);
+  return createHash('sha256').update(JSON.stringify([profile, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)])).digest('hex');
+}
+
+export function recordedCutoverScope(directory: string): string {
+  const { profile, stat } = profileDirectory(directory);
+  return restartStableScope(profile, stat);
 }
 
 export function cutoverSocket(scope: string, instanceId: string): string {
@@ -236,11 +247,20 @@ function windowsIdentity(path: string, kind: 'directory' | 'file', maxLinks = 1n
   }
 }
 
-export function retirementFileIdentity(file: string, links = 1n, windows = process.platform === 'win32') {
+function retirementFile(file: string, links: bigint, windows: boolean) {
   const stat = windows ? windowsIdentity(file, 'file', links).stat : lstatSync(file, { bigint: true });
   if (!stat.isFile() || !stat.ino || stat.nlink !== links || (!windows &&
       ((stat.mode & 0o077n) || !process.getuid || Number(stat.uid) !== process.getuid()))) throw new AdmissionError('HANDOVER_UNVERIFIED');
-  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+  return stat;
+}
+
+export function retirementFileIdentity(file: string, links = 1n, windows = process.platform === 'win32') {
+  const stat = retirementFile(file, links, windows);
+  return [stat.dev, restartStableIdentity(stat)].join('/');
+}
+
+export function recordedFileIdentity(file: string, links = 1n, windows = process.platform === 'win32') {
+  return restartStableIdentity(retirementFile(file, links, windows));
 }
 
 const insertClose = 'INSERT INTO transport_close VALUES(?,?,?,?,?,?)';
@@ -271,7 +291,7 @@ function publishWindowsReceipt(rawProfile: string, boot: string, owner: string, 
     const db = new DatabaseSync(stage);
     try {
       db.exec('PRAGMA synchronous=FULL; BEGIN IMMEDIATE; CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
-      db.prepare(insertClose).run(id, boot, scope, identity, owner, generation);
+      db.prepare(insertClose).run(id, boot, recordedCutoverScope(profile), recordedFileIdentity(stage, 1n, true), owner, generation);
       assertCurrent();
       checkRoot();
       db.exec('COMMIT');
@@ -343,7 +363,7 @@ export async function retireDesktopTransports(profile: string, owner: () => { da
       timeout: 3000, maxBuffer: 4096, env: { LC_ALL: 'C' },
     });
     write.child.stdin?.on('error', () => {});
-    write.child.stdin?.end(transportCloseSql([id, boot, scope, identity, before.dataOwnerId], before.generation, shared) + pluginTaskRetirementSql());
+    write.child.stdin?.end(transportCloseSql([id, boot, recordedCutoverScope(profile), recordedFileIdentity(file), before.dataOwnerId], before.generation, shared) + pluginTaskRetirementSql());
     await write;
     const current = owner();
     if (!holdsSingleton() || current.generation !== before.generation || current.dataOwnerId !== before.dataOwnerId)

@@ -41,6 +41,11 @@ export const OWNERSHIP_RULES = [
     reason: '本机桌面任务工作树与本地分支间的快进预览与执行，Host 客户端明确拒绝，设备链路不转发',
   },
   {
+    owner: 'B', kind: 'invoke', onlyModule: 'worktree/index.ts',
+    channel: /^worktree:repository-trust$/,
+    reason: '信任其他系统账号的仓库须由本机窗口里的用户当面确认',
+  },
+  {
     owner: 'B', reason: '可信桌面窗口撤销本机失败的待切换意图，不改生效路由或输入队列',
     kind: 'invoke', onlyModule: 'maker-ipc/register.ts',
     channel: /^maker:withdraw-failed-agent-switch$/,
@@ -72,10 +77,9 @@ export const OWNERSHIP_RULES = [
   },
   {
     owner: 'B',
-    reason: '桌面内嵌插件逻辑页（ghostPreload）内部探活管道；客户端附着模式拒绝该管道，Host 进程内经 Chromium 沙箱 __cindyPluginRequest(ping) 承担',
-    kind: 'invoke', onlyModule: 'cindy-brain/index.ts', embeddedPluginPipeOnly: true, channel: /^ghost-pipe:ping$/,
+    reason: '桌面内嵌插件逻辑页（ghostPreload）内部探活与消息管道；客户端附着模式拒绝该管道，Host 进程内经 Chromium 沙箱 __cindyPluginRequest(ping/send) 承担',
+    kind: 'invoke', onlyModule: 'cindy-brain/index.ts', embeddedPluginPipeOnly: true, channel: /^ghost-pipe:(ping|send)$/,
   },
-  { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
   { owner: 'W', reason: '当前可信窗口的浏览器标签与桌面窗口目录', channel: /^maker:at-context:list$/ },
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },
@@ -1157,8 +1161,8 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
     return false;
   }
 
-  function guardedForEmbeddedPluginPipe(call) {
-    const fn = functionBody(call.arguments[1]);
+  function hasEmbeddedPluginPipeGuard(handlerArg) {
+    const fn = functionBody(handlerArg);
     if (!fn || !ts.isBlock(fn.body) || fn.body.statements.length === 0) return false;
     const first = fn.body.statements[0];
     if (!ts.isExpressionStatement(first) || !ts.isCallExpression(first.expression)) return false;
@@ -1174,6 +1178,163 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
     return Boolean(modeDecl && ts.isImportSpecifier(modeDecl)
       && (modeDecl.propertyName ?? modeDecl.name).text === 'isHostClientMode'
       && /^\.\.\/host-client-mode(?:\.js)?$/.test(modeDecl.parent.parent.parent.moduleSpecifier.text));
+  }
+
+  function hasReassignment(rootNode, paramSymbol) {
+    let reassigned = false;
+    const visit = (node) => {
+      if (reassigned) return;
+      if (ts.isBinaryExpression(node)
+        && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
+        && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+        && ts.isIdentifier(node.left)
+        && checker.getSymbolAtLocation(node.left) === paramSymbol) {
+        reassigned = true;
+        return;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(rootNode);
+    return reassigned;
+  }
+
+  function isDirectCallToSymbol(expr, sym) {
+    const unwrapped = unwrapExpr(expr);
+    return Boolean(unwrapped && ts.isCallExpression(unwrapped) && ts.isIdentifier(unwrapped.expression)
+      && checker.getSymbolAtLocation(unwrapped.expression) === sym);
+  }
+
+  function isUnconditionalCommandExpr(expr, commandSymbol) {
+    const unwrapped = unwrapExpr(expr);
+    if (!unwrapped) return false;
+    if (isDirectCallToSymbol(unwrapped, commandSymbol)) return true;
+    if (!ts.isCallExpression(unwrapped) || !ts.isIdentifier(unwrapped.expression) || unwrapped.arguments.length < 2) {
+      return false;
+    }
+    const runnerDecl = checker.getSymbolAtLocation(unwrapped.expression)?.declarations?.[0];
+    if (!runnerDecl || !ts.isImportSpecifier(runnerDecl)
+      || (runnerDecl.propertyName ?? runnerDecl.name).text !== 'runPluginInteraction'
+      || !/^\.\/pluginInteractionCommandsCore(?:\.js)?$/.test(runnerDecl.parent.parent.parent.moduleSpecifier.text)) {
+      return false;
+    }
+    const thunk = functionBody(unwrapped.arguments[1]);
+    if (!thunk) return false;
+    return isUnconditionalCommandBody(thunk.body, commandSymbol);
+  }
+
+  function isUnconditionalCommandBody(body, commandSymbol) {
+    if (!ts.isBlock(body)) return isUnconditionalCommandExpr(body, commandSymbol);
+    if (body.statements.length === 0) return false;
+    const returns = [];
+    const collectReturns = (node) => {
+      if (ts.isFunctionLike(node)) return;
+      if (ts.isReturnStatement(node)) returns.push(node);
+      ts.forEachChild(node, collectReturns);
+    };
+    collectReturns(body);
+    const last = body.statements[body.statements.length - 1];
+    if (returns.length !== 1 || returns[0] !== last || !last.expression) return false;
+    return isUnconditionalCommandExpr(last.expression, commandSymbol);
+  }
+
+  function pluginCommandInvokesCallback(calleeIdent) {
+    const decl = checker.getSymbolAtLocation(calleeIdent)?.valueDeclaration;
+    if (!decl || !ts.isFunctionDeclaration(decl) || !decl.body || decl.parameters.length < 2) return false;
+    if (decl.getSourceFile() !== calleeIdent.getSourceFile()) return false;
+    const commandParam = decl.parameters[1];
+    if (!ts.isIdentifier(commandParam.name)) return false;
+    const commandSymbol = checker.getSymbolAtLocation(commandParam.name);
+    if (!commandSymbol || hasReassignment(decl.body, commandSymbol)) return false;
+    const returns = [];
+    const collectReturns = (node) => {
+      if (ts.isFunctionLike(node) && node !== decl) return;
+      if (ts.isReturnStatement(node)) returns.push(node);
+      ts.forEachChild(node, collectReturns);
+    };
+    collectReturns(decl.body);
+    const last = decl.body.statements[decl.body.statements.length - 1];
+    if (returns.length !== 1 || returns[0] !== last || !last.expression) return false;
+    const returnedFn = functionBody(last.expression);
+    if (!returnedFn) return false;
+    return isUnconditionalCommandBody(returnedFn.body, commandSymbol);
+  }
+
+  function forwardsEmbeddedPluginPipeHandler(call, channel) {
+    const keyParam = parameterOf(call.arguments[0]);
+    const wrapperFn = keyParam?.parent;
+    if (!wrapperFn || !ts.isArrowFunction(wrapperFn) || ts.isBlock(wrapperFn.body)
+      || wrapperFn.parameters[0] !== keyParam || wrapperFn.parameters.length < 2) {
+      return false;
+    }
+    const listenerParam = wrapperFn.parameters[1];
+    if (!ts.isIdentifier(listenerParam.name)) return false;
+    const listenerSymbol = checker.getSymbolAtLocation(listenerParam.name);
+    if (!listenerSymbol) return false;
+    const handlerExpr = unwrapExpr(call.arguments[1]);
+    if (!ts.isCallExpression(handlerExpr) || !ts.isIdentifier(handlerExpr.expression)
+      || handlerExpr.expression.text !== 'pluginCommand' || handlerExpr.arguments.length < 2) {
+      return false;
+    }
+    if (!pluginCommandInvokesCallback(handlerExpr.expression)) return false;
+    const innerFn = functionBody(handlerExpr.arguments[1]);
+    if (!innerFn) return false;
+    let bodyExpr = innerFn.body;
+    if (ts.isBlock(bodyExpr)) {
+      if (bodyExpr.statements.length !== 1 || !ts.isReturnStatement(bodyExpr.statements[0]) || !bodyExpr.statements[0].expression) {
+        return false;
+      }
+      bodyExpr = bodyExpr.statements[0].expression;
+    }
+    const forwarded = unwrapExpr(bodyExpr);
+    if (!ts.isCallExpression(forwarded) || !ts.isIdentifier(forwarded.expression)
+      || checker.getSymbolAtLocation(forwarded.expression) !== listenerSymbol) {
+      return false;
+    }
+    if (hasReassignment(wrapperFn.body, listenerSymbol)) return false;
+    const prop = wrapperFn.parent;
+    if (!prop || !ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) return false;
+    const handleMethodName = prop.name.text;
+    const obj = prop.parent;
+    if (!obj || !ts.isObjectLiteralExpression(obj) || !obj.parent || !ts.isCallExpression(obj.parent)
+      || obj.parent.arguments[0] !== obj) return false;
+    const registerParam = parameterOf(obj.parent.expression);
+    if (!registerParam) return false;
+    const callbacks = wrapperArguments(registerParam);
+    if (!callbacks || callbacks.length === 0) return false;
+    let matched = 0;
+    for (const cbArg of callbacks) {
+      const cb = functionBody(cbArg);
+      if (!cb || cb.parameters.length < 1 || !ts.isIdentifier(cb.parameters[0].name)) return false;
+      const regParam = cb.parameters[0].name;
+      const sf = regParam.getSourceFile();
+      const refs = service.getReferencesAtPosition(sf.fileName, regParam.getStart()) ?? [];
+      for (const ref of refs) {
+        if (ref.fileName === sf.fileName && ref.textSpan.start === regParam.getStart()) continue;
+        const refFile = program.getSourceFile(ref.fileName);
+        if (!refFile || isTestFile(ref.fileName)) continue;
+        const node = findNode(refFile, ref.textSpan.start);
+        const access = node?.parent;
+        const invoke = access?.parent;
+        if (!access || !ts.isPropertyAccessExpression(access) || access.expression !== node
+          || access.name.text !== handleMethodName || !invoke || !ts.isCallExpression(invoke)
+          || invoke.expression !== access || invoke.arguments.length < 2) {
+          return false;
+        }
+        const channels = constValues(invoke.arguments[0]);
+        if (!channels) return false;
+        if (!channels.includes(channel)) continue;
+        if (!hasEmbeddedPluginPipeGuard(invoke.arguments[1])) return false;
+        matched += 1;
+      }
+    }
+    return matched > 0;
+  }
+
+  function guardedForEmbeddedPluginPipe(call, site, channel) {
+    if (site.parent === call && call.arguments.length >= 2 && hasEmbeddedPluginPipeGuard(call.arguments[1])) {
+      return true;
+    }
+    return forwardsEmbeddedPluginPipeHandler(call, channel);
   }
 
   function register(call, method, scope, bound = false, receiver) {
@@ -1201,7 +1362,7 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
       for (const channel of values) registrations.push({
         gui, sync, channel, kind, ...at, enclosing, perWebContents: atWindow,
         ...(channel === 'ghosts:dev-runtime' && registeredInUnpackagedApp(call) && { developmentOnly: true }),
-        ...(channel === 'ghost-pipe:ping' && guardedForEmbeddedPluginPipe(call) && { embeddedPluginPipeOnly: true }),
+        ...((channel === 'ghost-pipe:ping' || channel === 'ghost-pipe:send') && guardedForEmbeddedPluginPipe(call, site, channel) && { embeddedPluginPipeOnly: true }),
         registeredAt: at.file === registeredAt.file && at.line === registeredAt.line ? undefined : `${registeredAt.file}:${registeredAt.line}`,
       });
     }

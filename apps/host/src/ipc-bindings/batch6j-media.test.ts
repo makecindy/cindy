@@ -49,7 +49,7 @@ function localLog() {
   return fs.readFileSync(getCurrentMainLogPath(), 'utf8');
 }
 
-function put(file: string, bytes: string, mtime?: Date) {
+function put(file: string, bytes: string | Buffer, mtime?: Date) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, bytes);
   if (mtime) fs.utimesSync(file, mtime, mtime);
@@ -147,6 +147,9 @@ async function fixture(context: TestContext) {
     call: <Channel extends keyof MediaResults>(channel: Channel) =>
       proxy.invoke(findHostIpcEntry(channel)!, [], { id: 'doc', signal: new AbortController().signal }) as Promise<MediaResults[Channel]>,
     route,
+    readSize: (url: string) => proxy.invoke(findHostIpcEntry('image-cache:preview-size')!, [{ url }], {
+      id: 'doc', signal: new AbortController().signal,
+    }),
     readImage: (url: string) => proxy.invoke(findHostIpcEntry('image-cache:read-base64')!, [{ url }], {
       id: 'doc', signal: new AbortController().signal,
     }),
@@ -216,6 +219,20 @@ test('held profile returns owner media stats and path-safe reconciliation withou
     missingSamples: [ledgerOnlyHash + '.png'],
   });
   assert.deepEqual(fingerprint(root, { ignoreShm: true }), before);
+});
+
+test('preview dimensions cross the native host route only for the current account', async t => {
+  const f = await fixture(t);
+  const peer = f.openLedger('fixture-owner-b');
+  const header = Buffer.from('89504e470d0a1a0a0000000d494844520000200000002000', 'hex');
+  const hash = createHash('sha256').update(header).digest('hex');
+  const url = 'cindy-media://blobs/' + hash + '.png';
+  putBlob(f.profile, hash, header);
+  f.db.prepare("INSERT INTO media_blobs VALUES (?, '.png', 'image/png', ?, 1, 1, 1)").run(hash, header.length);
+  assert.deepEqual(await f.readSize(url), { width: 8192, height: 8192 });
+  await assert.rejects(f.readSize(f.filename), { code: 'NOT_FOUND' });
+  f.attachOwner('fixture-owner-b', peer.client);
+  await assert.rejects(f.readSize(url), { code: 'NOT_FOUND' });
 });
 
 test('held image reads use the current ledger or the precise historical task attachment', async t => {
@@ -384,7 +401,7 @@ function assertOrphans(report: StorageReconcileResult, count: number, bytes: num
 const reconcile = 'cindy-media:storage-reconcile';
 const stats = 'cindy-media:storage-stats';
 const oldMediaDate = new Date('2024-01-01T00:00:00Z');
-function putBlob(profile: string, hash: string, data: string) {
+function putBlob(profile: string, hash: string, data: string | Buffer) {
   put(path.join(profile, 'cindy-media', 'blobs', hash.slice(0, 2), hash + '.png'), data, oldMediaDate);
 }
 

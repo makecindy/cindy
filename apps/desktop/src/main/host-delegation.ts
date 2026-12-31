@@ -10,7 +10,7 @@ import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/dev
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_PROJECT_SEARCH, HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
 import { isPluginInstallAlwaysAllowForge } from '@cindy/maker-shared/interaction';
-import { matchesHostIpcOwnerStamp, HOST_GIT_WATCH_STREAM_HEADER, HOST_STARTUP_RESUME_CAPABILITY, HOST_WINDOW_KEY_HEADER, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { matchesHostIpcOwnerStamp, HOST_GIT_WATCH_STREAM_HEADER, HOST_GUEST_ADOPTION_CAPABILITY, HOST_STARTUP_RESUME_CAPABILITY, HOST_WINDOW_KEY_HEADER, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
@@ -233,7 +233,7 @@ export const HOST_CLIENT_CAPABILITIES = {
   ghostComposerList: 'ghosts-composer-list',
 } as const;
 
-export const HOST_ATTACHMENT_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY] } as const;
+export const HOST_ATTACHMENT_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY, HOST_GUEST_ADOPTION_CAPABILITY] } as const;
 
 export async function readHostCapability(client: HostClient, name: string): Promise<boolean | undefined> {
   try {
@@ -437,6 +437,7 @@ export function createHostRelaunchActivityClientDelegate(
 }
 
 export interface HostDelegatedIpcDeps {
+  readonly readTaskPrPlugins?: () => Promise<[string, string][]>;
   readonly forwardProjectWrite?: (client: HostClient, event: IpcMainInvokeEvent, input: unknown) => Promise<unknown>;
   readonly createWindowTask?: (event: IpcMainInvokeEvent, body: unknown) => Promise<unknown>;
   readonly assertTrusted?: (event: IpcMainInvokeEvent) => void;
@@ -525,6 +526,17 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
       if (entry.trustedRenderer || entry.channel === 'local-db:messages:work-details') {
         if (!deps.assertTrusted) throw new Error('Trusted renderer admission is required');
         deps.assertTrusted(event);
+      }
+      if (entry.channel === 'ghosts:card:list-by-session' && typeof args[0] === 'object') {
+        if (!deps.assertTrusted) throw new Error('Trusted renderer admission is required');
+        deps.assertTrusted(event);
+        const owner = deps.readOwnerStamp?.();
+        if (!owner?.dataOwnerId) throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        const result = await requestHostDelegatedEntry(deps, entry, args);
+        const taskPrPlugins = await deps.readTaskPrPlugins?.() ?? [];
+        if (!matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), owner))
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        return { ...(result as object), taskPrPlugins };
       }
       if (entry.channel === 'local-db:sessions:create' && deps.createWindowTask && needsWindowTask(args[0])) {
         if (!deps.assertTrusted) throw new Error('Trusted renderer admission is required');
@@ -732,6 +744,7 @@ export function installUnsupportedMakerFallbacks(deps: UnsupportedMakerFallbackD
 }
 
 export interface HostDelegatedSyncHandle {
+  readCurrent(): Promise<unknown>;
   readonly ready: Promise<void>;
   refresh(): Promise<void>;
   clear(): void;
@@ -749,7 +762,7 @@ export function registerHostDelegatedSync(input: {
   let installed = false;
   let hasValue = false;
   let current: unknown = input.fallback;
-  let generation = 0;
+  let snapshot: Promise<void> | undefined;
 
   const ensureListener = () => {
     if (installed) return;
@@ -761,24 +774,37 @@ export function registerHostDelegatedSync(input: {
   };
 
   const refresh = (): Promise<void> => {
-    const token = ++generation;
-    return input.client.request(input.path).then((response) => {
-      if (token !== generation) return;
+    const request = input.client.request(input.path).then((response) => {
+      if (request !== snapshot) return;
       current = input.map ? input.map(response) : response;
       hasValue = true;
       ensureListener();
     });
+    snapshot = request;
+    return request;
+  };
+
+  const readCurrent = async () => {
+    const request = snapshot ?? refresh();
+    try {
+      await request;
+    } catch {
+      if (request === snapshot) snapshot = undefined;
+      throw createIpcError('CONNECTION_FAILED', 'Host snapshot unavailable');
+    }
+    if (request !== snapshot) throw createIpcError('PRECONDITION_FAILED', 'Host snapshot changed');
+    return current;
   };
 
   const clear = () => {
-    generation += 1;
+    snapshot = undefined;
     hasValue = false;
     current = input.fallback;
   };
 
   ensureListener();
   const ready = refresh().catch(() => undefined);
-  return { ready, refresh, clear };
+  return { ready, refresh, clear, readCurrent };
 }
 
 export function pushBelongsToOwner(
@@ -962,6 +988,8 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
         input.onPluginPush?.('maker:bot-group:changed', { groupId: payload.groupId, change: 'updated' }, payload.ownerStamp);
       } else if (payload?.type === 'new_maker_worktree_branch_changed') {
         input.onPluginPush?.('maker:new-maker-worktree-branch:changed', payload.snapshot, payload.ownerStamp);
+      } else if (payload?.type === 'new_maker_defaults_changed') {
+        input.onPluginPush?.('maker:new-maker-draft:changed', payload.defaults, payload.ownerStamp);
       } else if (payload?.type === 'terminal_data') {
         input.onTerminalData?.({ id: payload.id, chunk: payload.chunk, generation: payload.generation, sequence: payload.sequence }, payload.ownerStamp);
       } else if (payload?.type === 'terminal_exit') {

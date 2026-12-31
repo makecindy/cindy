@@ -6,6 +6,9 @@ import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-l
 import { SHARED_TASK_CAPABILITY, type SharedTaskQueueItem } from '@cindy/device-link';
 import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { assertProjectRootSync, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import { deviceShareCommandSchema } from '../../../../desktop/src/shared/deviceShare.js';
+import { prepareDeviceShareBinding } from '../../../../desktop/src/main/device-link/deviceShareBindingCore.js';
+import { deviceShareSnapshot } from '../../../../desktop/src/main/device-link/deviceShareManagementCore.js';
 import { activeOwnerScopeKey } from '../../../../desktop/src/main/appSessionState.js';
 import { createProjectFromTask, type CreateProjectFromTaskDeps } from '../../../../desktop/src/main/createProjectFromTask.js';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
@@ -95,6 +98,8 @@ export interface TaskSharingTransportSource {
   closeConnection?(): void | Promise<void>;
   assertCurrent: Check;
   bindSharedTaskHandler?: DeviceLinkTransport['bindSharedTaskHandler'];
+  deviceShareOwner?: DeviceLinkTransport['deviceShareOwner'];
+  deviceShareGuest?: DeviceLinkTransport['deviceShareGuest'];
 }
 
 export interface SharedTasksDirectPorts {
@@ -1041,6 +1046,50 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
     });
   }
 
+  async function deviceShareCommand(request: HostIpcHandlerContext, grant: TaskSharingScope, raw: unknown) {
+    if (retired || stopping || closing) unavailable();
+    const scope = captureWindow(windowAuthority(request, grant), request);
+    const { dataOwnerId, ownerGeneration } = scope.owner;
+    const direct = ports.sharedTasks;
+    const transport = direct?.transport();
+    const service = transport?.deviceShareOwner;
+    const db = getCurrentDbClientSnapshot();
+    const lease = ports.admission();
+    if (!dataOwnerId || !direct || !transport || !service || !db || db.userId !== dataOwnerId || !lease) unavailable();
+    const assertOwner = () => {
+      assertOwnerLive(dataOwnerId, ownerGeneration, db, lease);
+      transport.assertCurrent();
+      if (direct.transport()?.deviceShareOwner !== service) unavailable();
+    };
+    request.registerReplyCheck?.(() => current(scope.deliver));
+    const command = deviceShareCommandSchema.parse(raw);
+    const guest = transport.deviceShareGuest;
+    const guard = () => {
+      scope.check();
+      assertOwner();
+      if (!guest || direct.transport()?.deviceShareGuest !== guest) unavailable();
+    };
+    if (command.op === 'received' || command.op === 'join' || command.op === 'prepare') {
+      if (!guest) unavailable();
+      guard();
+      if (command.op === 'received') return guest.received(guard);
+      if (command.op === 'join') return guest.join(command.invitation, guard);
+      const remote = await guest.invoke(command.shareId, command, guard);
+      guard();
+      return prepareDeviceShareBinding(ownerScopedPath(ports.profileDir, dataOwnerId), command, remote);
+    }
+    if (command.op === 'list' && guest) {
+      return deviceShareSnapshot(async () => {
+        const result = await service.manage(command, direct, dataOwnerId, assertOwner, scope.check);
+        if (!('owned' in result) || !result.owned) unavailable();
+        return result.owned;
+      }, () => guest.received(guard), () => { guard(); scope.deliver(); });
+    }
+    const result = await service.manage(command, direct, dataOwnerId, assertOwner, scope.check);
+    scope.deliver();
+    return result;
+  }
+
   async function sharedTaskCommand(
     request: HostIpcHandlerContext,
     grant: TaskSharingScope,
@@ -1597,6 +1646,7 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
 
   return {
     startSharing,
+    deviceShareCommand,
     sharedTaskCommand,
     pairedSharedTaskCommand,
     authorizeTransport,

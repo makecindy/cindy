@@ -214,6 +214,22 @@ const raw = JSON.stringify({ error: {
 } });
 afterEach(cleanup);
 
+it.each(['live', 'tail', 'history'] as const)('shows the measured lower bound and limit without a replay button in %s', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const reason = 'codex-local-request-body-limit';
+  const message = 'request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes';
+  const retry = vi.fn();
+  render(<I18nextProvider i18n={i18n}>{surface === 'live'
+    ? <ErrorBanner error={message} errorReason={reason} agentKind="codex" retryText="original" onRetry={retry} />
+    : surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={message} errorReason={reason} onContinue={retry} onDismiss={vi.fn()} />
+      : <ErrorMessageCard message={message} reason={reason} onRetry={retry} />}</I18nextProvider>);
+  expect(screen.getByText(/≥48000000 字节.*上限 44040192 字节/)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  expect(retry).not.toHaveBeenCalled();
+});
+
 it.each(['live', 'tail', 'history'] as const)('preserves explicit Codex model access denial in the %s translation', async surface => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -1386,15 +1402,20 @@ it.each(['live', 'history'] as const)('explains a refused Pi history read in %s'
   expect(screen.getByText(zhCN.chat.errorBanner.piRetryHistoryUnavailable)).toBeTruthy();
 });
 
-it.each(['live', 'history'] as const)('explains a Pi retry refused for unavailable context in %s', async surface => {
+it.each([
+  ['live', 'PI_RETRY_CONTEXT_UNAVAILABLE', 'piRetryContextUnavailable'],
+  ['history', 'PI_RETRY_CONTEXT_UNAVAILABLE', 'piRetryContextUnavailable'],
+  ['live', 'PI_RETRY_CONTEXT_COMPACTION_NOOP', 'piRetryContextCompactionNoop'],
+  ['history', 'PI_RETRY_CONTEXT_COMPACTION_NOOP', 'piRetryContextCompactionNoop'],
+] as const)('explains a refused Pi retry in %s (%s)', async (surface, code, key) => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
-  const message = 'provider-rejected-before-dispatch: [PI_RETRY_CONTEXT_UNAVAILABLE] Your message was not sent. Pi could not confirm enough context space to retry the incomplete response. Compact the task or continue in a new task.';
+  const message = `provider-rejected-before-dispatch: [${code}] Your message was not sent.`;
   const retry = vi.fn();
   render(<I18nextProvider i18n={i18n}>{surface === 'history'
     ? <ErrorMessageCard message={message} />
     : <ErrorBanner error={message} agentKind="pi" retryText="原消息" onRetry={retry} />}</I18nextProvider>);
-  expect(screen.getByText(zhCN.chat.errorBanner.piRetryContextUnavailable)).toBeTruthy();
+  expect(screen.getByText(zhCN.chat.errorBanner[key])).toBeTruthy();
 });
 
 it.each([

@@ -38,11 +38,13 @@ vi.mock('@/lib/memorySettingsStore', () => ({
   getMakerMemoryEnabled: () => true,
 }));
 
+const logWarn = vi.hoisted(() => vi.fn());
+
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({
     debug: vi.fn(),
     info: vi.fn(),
-    warn: vi.fn(),
+    warn: logWarn,
     error: vi.fn(),
   }),
 }));
@@ -184,6 +186,7 @@ describe('ask_user 与 done 的时序', () => {
     makerChatStore.__teardownGlobalListeners();
     makerChatStore.purgeSession(SESSION_ID);
     makerChatStore.initGlobalListeners();
+    logWarn.mockClear();
   });
 
   afterEach(() => {
@@ -407,6 +410,24 @@ describe('ask_user 与 done 的时序', () => {
     }
   });
 
+  it('logs only a safe diagnostic before reporting an unconfirmed supplement when formatting throws', async () => {
+    emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, { requestId: 'async-1', currentIndex: 0, answers: {}, started: true });
+    onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-1', reason: 'turn_completed' });
+    const onOutcome = vi.fn();
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', {
+      get 'Original?'(): string { throw new SyntaxError('private answer'); },
+    }, { onOutcome });
+
+    await vi.waitFor(() => expect(onOutcome).toHaveBeenCalledExactlyOnceWith('unconfirmed'));
+    expect(logWarn.mock.calls).toEqual([
+      ['Async question supplement was not confirmed', { stage: 'prepare', code: 'SUPPLEMENT_REJECTED' }],
+    ]);
+    expect(logWarn).toHaveBeenCalledBefore(onOutcome);
+    expect(window.electronAPI.maker.resolveInteraction).not.toHaveBeenCalled();
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-1');
+  });
+
   it('keeps the same delivery ID when a supplemental receipt is lost and retried', async () => {
     emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
     makerChatStore.setAskUserDraft(SESSION_ID, { requestId: 'async-1', currentIndex: 0, answers: {}, started: true });
@@ -415,6 +436,9 @@ describe('ask_user 与 done 的时序', () => {
     vi.mocked(window.electronAPI.maker.input.enqueue).mockRejectedValueOnce(new Error('lost receipt'));
     makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', { 'Original?': 'Finished' });
     await vi.waitFor(() => expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledOnce());
+    expect(logWarn.mock.calls).toEqual([
+      ['Async question supplement was not confirmed', { stage: 'submit', code: 'SUPPLEMENT_UNCONFIRMED' }],
+    ]);
     expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-1');
     onEvent?.({ sessionId: SESSION_ID, event: { type: 'status', source: 'codex', data: { isRunning: true } } });
     makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', { 'Original?': 'Finished' });
@@ -1197,6 +1221,140 @@ describe('ask_user 与 done 的时序', () => {
       ).toMatchObject({ askUserStatus: 'answered', askUserAnswers: { q2: 'Proceed' } });
     });
     expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull();
+  });
+
+  it('reports ended instead of accepted when a protected async question was already answered elsewhere', async () => {
+    emitAskUserRequest('async-race-db', [{ question: '选择交付方式', options: [{ label: '方案甲' }, { label: '方案乙' }] }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-race-db',
+      currentIndex: 0,
+      answers: {},
+      customInput: '甲条件',
+      showCustomInput: true,
+      started: true,
+    });
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValueOnce({ accepted: false });
+    vi.mocked(aroundClientId).mockResolvedValueOnce([{
+      clientId: 'persist-async-race-db',
+      role: 'ask_user',
+      content: { requestId: 'async-race-db', status: 'answered', answers: { 选择交付方式: '方案乙' } },
+    }] as never);
+    const dbOutcome = vi.fn();
+
+    makerChatStore.answerUserQuestion(
+      SESSION_ID,
+      'async-race-db',
+      { 选择交付方式: JSON.stringify(['方案甲', '甲条件']) },
+      { onOutcome: dbOutcome },
+    );
+
+    await vi.waitFor(() => expect(dbOutcome).toHaveBeenCalledTimes(1));
+    expect(dbOutcome).toHaveBeenCalledWith('ended');
+    expect(
+      makerChatStore.getSnapshot(SESSION_ID).messages.find((m) => m.askUserRequestId === 'async-race-db'),
+    ).toMatchObject({ askUserStatus: 'answered', askUserAnswers: { 选择交付方式: '方案乙' } });
+
+    emitAskUserRequest('async-race-event', [{ question: '选择交付方式', options: [{ label: '方案甲' }, { label: '方案乙' }] }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-race-event',
+      currentIndex: 0,
+      answers: {},
+      customInput: '甲条件',
+      showCustomInput: true,
+      started: true,
+    });
+    let resolveLosing!: (value: { accepted: boolean }) => void;
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockImplementationOnce(
+      () => new Promise<{ accepted: boolean }>((resolve) => { resolveLosing = resolve; }),
+    );
+    const eventOutcome = vi.fn();
+
+    makerChatStore.answerUserQuestion(
+      SESSION_ID,
+      'async-race-event',
+      { 选择交付方式: JSON.stringify(['方案甲', '甲条件']) },
+      { onOutcome: eventOutcome },
+    );
+    onInteractionDismissed?.({
+      sessionId: SESSION_ID,
+      requestId: 'async-race-event',
+      reason: 'resolved',
+      resolved: { answers: { 选择交付方式: '方案乙' } },
+    });
+    resolveLosing({ accepted: false });
+
+    await vi.waitFor(() => expect(eventOutcome).toHaveBeenCalledTimes(1));
+    expect(eventOutcome).toHaveBeenCalledWith('ended');
+
+    emitAskUserRequest('async-race-self-win', [{ question: '选择交付方式', options: [{ label: '方案甲' }, { label: '方案乙' }] }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-race-self-win',
+      currentIndex: 0,
+      answers: {},
+      customInput: '甲条件',
+      showCustomInput: true,
+      started: true,
+    });
+    let resolveWinning!: (value: { accepted: boolean }) => void;
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockImplementationOnce(
+      () => new Promise<{ accepted: boolean }>((resolve) => { resolveWinning = resolve; }),
+    );
+    const winOutcome = vi.fn();
+
+    makerChatStore.answerUserQuestion(
+      SESSION_ID,
+      'async-race-self-win',
+      { 选择交付方式: JSON.stringify(['方案甲', '甲条件']) },
+      { onOutcome: winOutcome },
+    );
+    onInteractionDismissed?.({
+      sessionId: SESSION_ID,
+      requestId: 'async-race-self-win',
+      reason: 'resolved',
+      resolved: { answers: { 选择交付方式: JSON.stringify(['方案甲', '甲条件']) } },
+    });
+    resolveWinning({ accepted: true });
+
+    await vi.waitFor(() => expect(winOutcome).toHaveBeenCalledTimes(1));
+    expect(winOutcome).toHaveBeenCalledWith('accepted');
+
+    emitAskUserRequest('async-race-supplement', [{ question: '选择交付方式', options: [{ label: '方案甲' }, { label: '方案乙' }] }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-race-supplement',
+      currentIndex: 0,
+      answers: {},
+      customInput: '甲条件',
+      showCustomInput: true,
+      started: true,
+    });
+    onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-race-supplement', reason: 'turn_completed' });
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValueOnce({ accepted: false });
+    vi.mocked(aroundClientId).mockResolvedValueOnce([{
+      clientId: 'persist-async-race-supplement',
+      role: 'ask_user',
+      content: { requestId: 'async-race-supplement', status: 'cancelled' },
+    }] as never);
+    vi.mocked(window.electronAPI.maker.input.enqueue).mockImplementationOnce(async () => {
+      onInteractionDismissed?.({
+        sessionId: SESSION_ID,
+        requestId: 'async-race-supplement',
+        reason: 'resolved',
+        resolved: { answers: { 选择交付方式: '方案乙' } },
+      });
+      return emptyProjection(SESSION_ID) as never;
+    });
+    const supplementOutcome = vi.fn();
+
+    makerChatStore.answerUserQuestion(
+      SESSION_ID,
+      'async-race-supplement',
+      { 选择交付方式: JSON.stringify(['方案甲', '甲条件']) },
+      { onOutcome: supplementOutcome },
+    );
+
+    await vi.waitFor(() => expect(supplementOutcome).toHaveBeenCalledTimes(1));
+    expect(supplementOutcome).toHaveBeenCalledWith('accepted');
+    expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledTimes(1);
   });
 
 });

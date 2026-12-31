@@ -809,6 +809,22 @@ test('refuses peer direct refs, encrypted Agent-Net refs, oversize refs, tampere
         persistedContent: JSON.stringify({ text: 'steal owner media', images: [{ url: privateRef }], files: [] }),
       }),
     ),
+    /PERMISSION_DENIED/,
+  );
+  h.queue.setInteractionLock('s-shared-edit', 'hold', true);
+  const editContext = sharedContext('task-1');
+  Object.assign(editContext.sharedTask!.author, { sessionId: 's-shared-edit' });
+  await runDeviceLinkInvokeContext(editContext, () =>
+    h.queue.enqueue('s-shared-edit', { clientId: 'c-guest-edit', text: 'before the edit' }));
+  await assert.rejects(
+    runDeviceLinkInvokeContext(editContext, () =>
+      h.queue.updateContent('s-shared-edit', 'c-guest-edit', {
+        clientId: 'c-guest-edit',
+        text: 'after the edit',
+        files: [{ path: privateRef, name: 'private.png', category: 'image', ext: '.png' }],
+        persistedContent: JSON.stringify({ text: 'after the edit', images: [{ url: privateRef }], files: [] }),
+      }),
+    ),
     { code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' },
   );
   assert.equal(h.relay.presigned.length, 0);
