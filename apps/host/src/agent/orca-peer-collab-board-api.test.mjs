@@ -259,7 +259,10 @@ async function openHostBoardEnv(opts = {}) {
       );
     };
 
-    let awaitingPostDispatchEmit = false;
+    const isTurnDispatched = () => {
+      const clientIds = coordinator.getActiveInputClientIds(sessionId);
+      return clientIds.length > 0 && Boolean(coordinator.getDispatchedInput(sessionId, clientIds));
+    };
     let settleScheduled = false;
     let resolveIdle;
     const idlePromise = new Promise((resolve) => {
@@ -274,7 +277,7 @@ async function openHostBoardEnv(opts = {}) {
       queueMicrotask(() => {
         settleScheduled = false;
         const live = maker.getSession(sessionId);
-        if (live?.running) {
+        if (live?.running && isTurnDispatched()) {
           live.running = false;
           live.emit({ type: 'done' });
           coordinator.onTurnEvent(sessionId, 'done');
@@ -283,13 +286,9 @@ async function openHostBoardEnv(opts = {}) {
       });
     };
 
-    const offSent = maker.onSent((sentSessionId) => {
-      if (sentSessionId === sessionId) awaitingPostDispatchEmit = true;
-    });
     const offPublish = onPublish((ev) => {
       if (ev?.type !== 'input_projection' || ev.sessionId !== sessionId) return;
-      if (awaitingPostDispatchEmit) {
-        awaitingPostDispatchEmit = false;
+      if (isTurnDispatched()) {
         scheduleSettle();
         return;
       }
@@ -312,7 +311,6 @@ async function openHostBoardEnv(opts = {}) {
       }
     } finally {
       coordinator.wakeSession = origWakeSession;
-      offSent();
       offPublish();
     }
     const finalProj = coordinator.getProjection(sessionId);
@@ -1161,6 +1159,73 @@ test('PR 5 Host assembly serializes toggles, voids stale cross-account queued pe
     await envA2?.close(true).catch(() => {});
     await envRev?.close().catch(() => {});
     fs.rmSync(sharedProfile, { recursive: true, force: true });
+    if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+    else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
+  }
+});
+
+test('PR 5 Host drainSessionToIdle only finishes the turn after the coordinator marks it dispatched, even when another input_projection arrives first', async () => {
+  const prevEnv = process.env.CINDY_ORCA_PEER_COLLAB;
+  process.env.CINDY_ORCA_PEER_COLLAB = '1';
+  let env = null;
+  try {
+    env = await openHostBoardEnv();
+    seedTeam(env.rawDb, 'team-hd', 'lead-hd', [
+      { workerId: 'whd1', sessionId: 'shd-1', label: 'D1' },
+      { workerId: 'whd2', sessionId: 'shd-2', label: 'D2' },
+    ]);
+    await env.invoke('maker:orca-peer-collab:set-team-links', [{
+      teamId: 'team-hd',
+      actor: 'user',
+      changes: [{ memberASessionId: 'shd-1', memberBSessionId: 'shd-2', action: 'connect' }],
+    }]);
+    await env.setBusy('shd-2', true);
+    const queued = await env.orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'shd-1',
+      recipientSessionId: 'shd-2',
+      requestId: 'hd-m1',
+      body: 'HD_QUEUED',
+    });
+    assert.equal(queued.ok, true);
+
+    const coordinator = env.inputQueue.orcaCoordinator();
+    const injections = [];
+    const doneEvents = [];
+    const origOnTurnEvent = coordinator.onTurnEvent;
+    coordinator.onTurnEvent = (id, type, ...rest) => {
+      if (id === 'shd-2' && type === 'done') {
+        const clientIds = coordinator.getActiveInputClientIds(id);
+        if (clientIds.length > 0) {
+          doneEvents.push({ dispatched: Boolean(coordinator.getDispatchedInput(id, clientIds)) });
+        }
+      }
+      return origOnTurnEvent.call(coordinator, id, type, ...rest);
+    };
+    const draining = env.drainSessionToIdle('shd-2');
+    const offSent = env.maker.onSent((sentSessionId) => {
+      if (sentSessionId !== 'shd-2' || injections.length > 0) return;
+      const clientIds = coordinator.getActiveInputClientIds('shd-2');
+      injections.push({
+        dispatchedAtInjection: Boolean(coordinator.getDispatchedInput('shd-2', clientIds)),
+        runningAtInjection: env.maker.getSession('shd-2').running,
+      });
+      coordinator.refreshProjection('shd-2');
+    });
+    try {
+      await draining;
+    } finally {
+      offSent();
+      coordinator.onTurnEvent = origOnTurnEvent;
+    }
+
+    assert.equal(injections.length, 1);
+    assert.deepEqual(doneEvents, [{ dispatched: true }]);
+    assert.deepEqual(injections[0], { dispatchedAtInjection: false, runningAtInjection: true });
+    assert.equal(env.maker.getSession('shd-2').sent.some((text) => text.includes('HD_QUEUED')), true);
+    assert.deepEqual(coordinator.getActiveInputClientIds('shd-2'), []);
+    assert.equal(coordinator.getProjection('shd-2').turnInProgress, false);
+  } finally {
+    await env?.close().catch(() => {});
     if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
     else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
   }
