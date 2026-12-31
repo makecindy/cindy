@@ -424,7 +424,6 @@ inPlace('the real Host refuses a profile without touching it and the desktop log
   symlinkSync(path.join(f.source, 'safe-storage'), link, 'junction');
   const before = snapshot();
   const logs = desktopLogDir;
-  // initLogger() is one-shot per process; keep a stable log directory across Vitest retries and slice per attempt.
   initLogger({ isDev: false, level: 'info', logDir: logs });
   flushMainLogSync();
   const logOffsets = new Map<string, number>();
