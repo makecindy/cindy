@@ -61,6 +61,7 @@ import {
   type HostIpcEntry,
   type HostIpcSchema,
   type HostIpcSenderKind,
+  HOST_GUEST_ADOPTION_CAPABILITY,
   HOST_STARTUP_RESUME_CAPABILITY,
 } from '@cindy/maker-shared/host-ipc-registry';
 
@@ -222,7 +223,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   let manifest: { instanceId: string; load: Promise<NegotiatedHost> } | null = null;
   const mismatched = new Set<string>();
   let startupResume: { instance: string; confirmed: boolean } | null = null;
-  const STARTUP_RESUME_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY] };
+  const STARTUP_RESUME_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY, HOST_GUEST_ADOPTION_CAPABILITY] };
   const noteStartupResume = (instance: string, capabilities: unknown) => {
     startupResume = { instance, confirmed: Array.isArray(capabilities) && capabilities.includes(HOST_STARTUP_RESUME_CAPABILITY) };
   };
@@ -907,8 +908,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       entry = findHostIpcEntry('local-agent:confirmation:answer')!;
     }
     if (entry.channel === 'maker:memory:tidy-status') {
-      const extended = findHostIpcEntry('maker:memory:tidy-status:v2')!;
-      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
+      const v3 = findHostIpcEntry('maker:memory:tidy-status:v3')!;
+      const v2 = findHostIpcEntry('maker:memory:tidy-status:v2')!;
+      if (offered.get(v3.channel) === hostIpcFingerprint(v3) && !mismatched.has(v3.channel)) entry = v3;
+      else if (offered.get(v2.channel) === hostIpcFingerprint(v2) && !mismatched.has(v2.channel)) entry = v2;
     }
     if (entry.channel === 'maker:mcp:custom:list') {
       const extended = findHostIpcEntry('maker:mcp:custom:list:v2')!;

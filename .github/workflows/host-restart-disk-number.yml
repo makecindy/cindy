@@ -1,0 +1,54 @@
+name: Host restart disk number check
+on:
+  pull_request:
+    paths: &inputs
+      - 'apps/desktop/src/main/attachedClientDataCore.ts'
+      - 'apps/desktop/src/main/host-cutover-launch.ts'
+      - 'apps/desktop/src/main/linuxCutoverBinding.ts'
+      - 'apps/desktop/src/main/profileHandoverLauncher.ts'
+      - 'apps/desktop/src/main/profileHandoverRecoveryCore.ts'
+      - 'apps/desktop/src/main/restartStableIdentityCore.ts'
+      - 'apps/desktop/src/main/sharedTaskRetirementProofCore.ts'
+      - 'apps/host/src/agent/handover-admission.ts'
+      - 'apps/host/src/agent/linux-production-cutover.ts'
+      - 'apps/host/src/agent/linux-profile-import.ts'
+      - 'apps/host/src/agent/m7/linuxPluginRetirementCore.ts'
+      - 'apps/host/src/agent/m7/pluginTaskRetirementCore.ts'
+      - 'apps/host/src/agent/production-cutover.ts'
+      - 'apps/host/src/agent/reboot-witness.ts'
+      - 'apps/host/src/agent/restart-disk-number.test.ts'
+      - 'apps/host/src/agent/retirement-coordinator.ts'
+      - 'packages/maker-core/src/handover-gate.ts'
+      - '.github/workflows/host-restart-disk-number.yml'
+  push:
+    branches: [main]
+    paths: *inputs
+permissions:
+  contents: read
+concurrency:
+  group: host-restart-disk-number-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+jobs:
+  disk-number:
+    name: Switch survives a new disk number (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Remount a real disk image between simulated restarts
+        working-directory: apps/host
+        env:
+          CINDY_DISK_IMAGE_CHECK: '1'
+        run: node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test src/agent/restart-disk-number.test.ts

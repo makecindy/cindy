@@ -104,6 +104,7 @@ import type { ConfiguredHttpServer } from './execServerDiscovery';
 import { httpServersForTask } from './execServerHttpServers';
 import { ExecServerRelay } from './execServerRelay';
 import type { ManagedSkillOverlay } from './managedSkillOverlay';
+import { sharedModelRouter } from '../host/deviceShareTunnelCore.js';
 import { createReverseHttpRouter, type LocalMcpTarget } from './router';
 import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
 import type { RemoteSendHop } from '../sendDiagnostics';
@@ -623,7 +624,12 @@ async function prepareAndStartRemoteAgentSession(
   const applicationClient = opts[LOCAL_AGENT_CLIENT];
   const startupHandoff = reconnectHandoff.getStore();
   const assertQuotaReopenOffer = startupHandoff?.sessionId === opts.sessionId ? startupHandoff?.assertQuotaReopenOffer : undefined;
-  const hostToolsOnly = applicationClient?.hostToolsOnly === true;
+  const shared = opts.deviceHosted;
+  if (shared && (applicationClient || deps.groupAssigned || deps.commandShareId || kind !== 'pi' && kind !== 'claude-code')) {
+    throw Error('DEVICE_SHARE_CONFLICTING_EXECUTOR');
+  }
+  const forward = shared ? sharedModelRouter(shared, deps.runtimeSelectionDeviceId) : undefined;
+  const hostToolsOnly = !!shared || applicationClient?.hostToolsOnly === true;
   const pluginEngine = kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
   const builtinKind: RemoteAgentKind = pluginEngine ? 'pi' : kind;
   if (pluginEngine && applicationClient && (!hostToolsOnly || applicationClient.groupAssigned || deps.groupAssigned)) {
@@ -785,16 +791,22 @@ async function prepareAndStartRemoteAgentSession(
     const probe = sharedReconnectQuotaProbe.getStore();
     if (probe && probe.sessionId === opts.sessionId) probe.assertCurrent?.();
   };
-  const codexPath = kind === 'codex' && !hostToolsOnly ? deps.codexPath?.() : undefined;
-  const readingHttpServers = codexPath
-    ? httpServersForTask(opts, { codexPath, cwd: workspace.workingDir, onLocalProcess, log: deps.log }) : undefined;
+  const resolveCodexPath = kind === 'codex' && !hostToolsOnly && deps.codexPath
+    ? () => {
+        try { return deps.codexPath?.(); }
+        catch { return undefined; }
+      }
+    : undefined;
+  const initialCodexPath = resolveCodexPath?.();
+  const readingHttpServers = resolveCodexPath && initialCodexPath
+    ? httpServersForTask(opts, { codexPath: resolveCodexPath, cwd: workspace.workingDir, onLocalProcess, log: deps.log }) : undefined;
   let mcp: PreparedRemoteMcp;
   let httpServers: ConfiguredHttpServer[] | undefined;
   try {
     assertQuotaProbeCurrent();
     if (signal.aborted) throw signal.reason;
     deps.assertStartupCurrent?.();
-    mcp = await startupTiming.measure('mcp-prepare', () => deps.prepareMcp({ kind: builtinKind, opts, vendorOptions }));
+    mcp = shared ? { servers: new Map(), dispose() {} } : await startupTiming.measure('mcp-prepare', () => deps.prepareMcp({ kind: builtinKind, opts, vendorOptions }));
     preparedMcp = mcp;
     httpServers = await readingHttpServers;
     assertQuotaProbeCurrent();
@@ -807,7 +819,11 @@ async function prepareAndStartRemoteAgentSession(
   } finally {
     signal.removeEventListener('abort', cancelPreparation);
   }
-  const router = createReverseHttpRouter({
+  const router: ReturnType<typeof createReverseHttpRouter> = forward ? async (request, stop) => {
+    const response = await forward.route({ ...request, body: request.body ? Buffer.from(request.body, 'base64') : undefined },
+      stop ?? signal);
+    return { type: 'http', status: response.status, headers: response.headers, body: response.body?.toString('base64') };
+  } : createReverseHttpRouter({
     executor,
     mcpTarget: (name) => mcp.servers.get(name),
     ...(mcp.customMcpServerNames ? { customMcpServerNames: mcp.customMcpServerNames } : {}),
@@ -862,9 +878,9 @@ async function prepareAndStartRemoteAgentSession(
     if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
   };
   const activeNow = (): RemoteAgentRunClient | null => active;
-  const relay = codexPath
+  const relay = resolveCodexPath && initialCodexPath
     ? new ExecServerRelay({
-        codexPath,
+        codexPath: resolveCodexPath,
         onLocalProcess,
         cwd: workspace.workingDir,
         workspace,
@@ -1098,6 +1114,7 @@ async function prepareAndStartRemoteAgentSession(
     const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
       const aliases = shadowAliases(projection, workspace.workingDir, personalRoots, openedDirs);
       const twin = projection.mirrorRoot ? twinWorkspaceDir(projection.shadowDir, projection.mirrorRoot) : null;
+      forward?.setShadow(projection.shadowDir, twin, virtualRoot ? virtualRoot + '/workspace' : projection.mirrorRoot);
       const managed = new Set([projection.shadowDir, ...(twin ? [twin] : [])]
         .flatMap((workspace) => [...managedAliasSources(workspace, personalRoots)]));
       if (reconnect) {
@@ -1585,7 +1602,7 @@ async function prepareAndStartRemoteAgentSession(
       : { personal, hitCount: 0 };
     const finalPersonal = cachedPersonal.personal;
     const acceptsCacheMiss = cachedPersonal.hitCount > 0;
-    const gitRepo = await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
+    const gitRepo = shared?.isGitRepo ?? await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
     requireOpen();
     const homeDir = os.homedir();
     const homePath = process.platform === 'win32' ? path.win32 : path.posix;
@@ -1602,7 +1619,14 @@ async function prepareAndStartRemoteAgentSession(
       ...(acceptsCacheMiss ? { acceptsCacheMiss: true as const } : {}),
       ...(!reconnect && opts.requireRemoteRuntimeSelection ? { requireRuntimeSelection: true } : {}),
       options: encodeStartOptions(startOptions, kind),
-      workspace: {
+      workspace: shared ? {
+        workingDir: shared.workingDir, extraDirs: [], writableDirs: [], platform: shared.platform,
+        shell: shared.shell, isGitRepo: shared.isGitRepo,
+        ...(caps.deviceShareWorkspace === true ? {
+          ...(shared.projectContext ? { projectContext: shared.projectContext } : {}),
+          ...(kind === 'pi' && shared.piReadRanges ? { piReadRanges: true as const } : {}),
+        } : {}),
+      } : {
         workingDir: opts.workingDir,
         ...openedDirs,
         platform: process.platform,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -25,6 +25,8 @@ function aiRenameFailureKey(err: unknown): string {
   const code = extractIpcError(err)?.code;
   return (code && AI_RENAME_ERROR_I18N[code]) || 'ccAgent.rename.aiRenameFailed';
 }
+
+export const SessionRenameEditingContext = createContext<((rowKey: string, editing: boolean) => void) | null>(null);
 
 interface SessionRenameInputProps {
   sessionId: string;
@@ -56,6 +58,13 @@ export function SessionRenameInput({
   const { t } = useTranslation(['common', 'aiRename']);
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const reportRenameEditing = useContext(SessionRenameEditingContext);
+  useEffect(() => {
+    const rowKey = containerRef.current?.closest<HTMLElement>('[data-sidebar-session-key]')?.dataset.sidebarSessionKey;
+    if (!reportRenameEditing || !rowKey) return;
+    reportRenameEditing(rowKey, true);
+    return () => reportRenameEditing(rowKey, false);
+  }, [reportRenameEditing]);
   const [generating, setGenerating] = useState(false);
   const [keyboardFocusVisible, setKeyboardFocusVisible] = useState(false);
   const applyingInitialFocusRef = useRef(true);

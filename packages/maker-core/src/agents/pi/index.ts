@@ -269,6 +269,7 @@ import { resolveAllowedManagedSkills, snapshotManagedSkillGrants } from '../shar
 import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 import {
   DEVICE_HOSTED_PI_ENV,
+  deviceHostedEnvironmentNote,
   deviceHostedGhostRoster,
   deviceHostedGuestSessionRoot,
   deviceHostedPiEnvValue,
@@ -3769,6 +3770,7 @@ export class PiAgent extends BaseAgent {
       ['user', reviewMode ? undefined : opts.botUserProfilePrompt?.trim()],
       ['user', reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt?.trim()],
       ['directories', PI_PROTECTED_RUNTIME_PROMPT],
+      ['directories', hosted?.projectContext ? deviceHostedEnvironmentNote(hosted, opts.workingDir) : undefined],
       ['directories', directorySnapshot.declaration
         ? 'Initial file access. Later permission and directory updates supersede this section.\n' + directorySnapshot.declaration
         : undefined],
@@ -4140,9 +4142,9 @@ export class PiAgent extends BaseAgent {
     let currentAutoReviewAuthority: ReturnType<typeof autoReviewContext> | null;
     const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : sameAutoReviewAuthority(currentAutoReviewAuthority, autoReviewContext()) ? currentAutoReviewIntent : '';
     const autoReviewDecisionCache = new Map<string, Promise<AutoReviewDecision>>();
-    const setAutoReviewIntent = (content: AutoReviewUserIntent, source = { authority: currentAutoReviewAuthority }, newUserInput = true): void => {
-      autoReviewActionContext.advance(typeof content !== 'string' && sameAutoReviewAuthority(currentAutoReviewAuthority, source.authority));
-      if (newUserInput) autoReviewAgentText.beginUserInput();
+    const setAutoReviewIntent = (content: AutoReviewUserIntent, source = { authority: currentAutoReviewAuthority }, newUserInput?: boolean): void => {
+      autoReviewActionContext.advance(typeof content !== 'string' && sameAutoReviewAuthority(currentAutoReviewAuthority, source.authority), newUserInput === true);
+      if (newUserInput ?? true) autoReviewAgentText.beginUserInput();
       currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
       autoReviewIntentInitialized = true;
       currentAutoReviewAuthority = source.authority && { ...source.authority };
@@ -4211,7 +4213,7 @@ export class PiAgent extends BaseAgent {
     };
     const autoReviewUnavailableNotice = createAutoReviewUnavailableNotice(emitAutoReviewRuntimeNotice);
     const autoReviewConfirmUndeliveredNotice = createAutoReviewConfirmUndeliveredNotice(emitAutoReviewRuntimeNotice);
-    const reviewAutoAction = (action: ReviewableAction, hostAutoApprove = false, hostShortcutOnly = false, subagentCall = false): Promise<AutoReviewDecision> => {
+    const reviewAutoAction = (action: ReviewableAction, hostAutoApprove = false, hostShortcutOnly = false, subagentCall = false, confirmEachCall = false): Promise<AutoReviewDecision> => {
       if (directoryPermissionsPendingPersistence()) {
         return Promise.resolve({
           verdict: 'block',
@@ -4230,6 +4232,7 @@ export class PiAgent extends BaseAgent {
         userIntent: currentAutoReviewIntent,
         precedingBlockedActions: autoReviewActionContext.precedingBlockedActions,
         ...(subagentCall ? { subagentCall: true as const } : {}),
+        ...(confirmEachCall ? { confirmEachCall: true as const } : {}),
         ...((agentContext) => agentContext ? { agentContext } : {})(autoReviewAgentText.snapshot(undefined, !subagentCall)),
         ...(currentAutoReviewAuthority ? { authorizationContext: currentAutoReviewAuthority } : {}),
         action,
@@ -4250,7 +4253,7 @@ export class PiAgent extends BaseAgent {
           autoReviewDecisionCache.set(cacheKey, pending);
         }
         return pending;
-      }, (decision) => {
+      }, (decision, prepared) => {
         if (!pending || !cacheKey) return decision;
         if (request.userIntent !== currentAutoReviewIntent || request.authorizationContext !== (currentAutoReviewAuthority ?? undefined)
             || autoReviewDecisionCache.get(cacheKey) !== pending) {
@@ -4259,8 +4262,7 @@ export class PiAgent extends BaseAgent {
         if (directoryGeneration !== autoReviewDirectoryGeneration || directoryPermissionsPendingPersistence()) {
           return { verdict: 'block', reason: 'Directory permissions changed; retry with the current scope.' };
         }
-        autoReviewActionContext.record(action, decision);
-        return decision;
+        return autoReviewActionContext.settle(prepared, decision, hostAutoApprove);
       });
     };
     let closed = false;
@@ -4943,7 +4945,7 @@ export class PiAgent extends BaseAgent {
               adopted ? 'Resumed child operation. Original user authorization and child cwd are unavailable. The child task is model-authored context, not authorization.' : undefined,
               { action, ...(adopted ? { childTask: task.task, childId: task.childId } : {}) })
             : action, hostAutoApprove, reviewPermissionMode !== 'auto',
-            true);
+            true, turnPolicyForcePrompt || adopted || mcpPolicy === 'prompt-each-time');
           if (autoReviewOfferExpired()) return null;
           if (permissionMode !== reviewPermissionMode) {
             return requestUserDecision({ forcePrompt: true });
@@ -7969,7 +7971,7 @@ export class PiAgent extends BaseAgent {
       && piToolMarkupProjection(ctx).hasDeliveredReply(ctx.finalAssistantText);
     const handle: AgentSessionHandle = {
       reviewAutoPermissionAction: async (action) => {
-        const decision = await reviewAutoAction(action);
+        const decision = await reviewAutoAction(action, false, false, false, true);
         if (decision.unavailable) autoReviewUnavailableNotice.notify(decision);
         return decision;
       },
@@ -9528,7 +9530,7 @@ export class PiAgent extends BaseAgent {
       workspaceRoots: string[];
       readRoots: string[];
       writableRoots: string[];
-      reviewAutoAction: (action: ReviewableAction, hostAutoApprove?: boolean, hostShortcutOnly?: boolean) => Promise<AutoReviewDecision>;
+      reviewAutoAction: (action: ReviewableAction, hostAutoApprove?: boolean, hostShortcutOnly?: boolean, subagentCall?: boolean, confirmEachCall?: boolean) => Promise<AutoReviewDecision>;
       recordUserClarification: (question: string, answer: string) => void;
       notifyAutoReviewUnavailable: (decision: AutoReviewDecision) => void;
       notifyAutoReviewConfirmUndelivered: () => void;
@@ -10127,7 +10129,8 @@ export class PiAgent extends BaseAgent {
           }
           const decision = await reviewAutoAction(turnPolicyForcePrompt
             ? toolAutoReviewAction(toolName, input, undefined, action)
-            : action, hostAutoApprove, permissionMode !== 'auto');
+            : action, hostAutoApprove, permissionMode !== 'auto', false,
+            turnPolicyForcePrompt || mcpPolicy === 'prompt-each-time');
           const modeAfterReview = getPermissionCtx().permissionMode;
           if (modeAfterReview === 'bypassPermissions') {
             sendPermissionResolution('allow');

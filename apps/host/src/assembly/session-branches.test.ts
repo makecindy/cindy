@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { CodexResumePreparationBlockedError } from '@cindy/maker-core';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
 import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
@@ -372,6 +372,37 @@ test('a fork still in its native write across a hold and release neither fails n
   assert.equal(state(await body(await a.call([{ ...first, action: 'status' }], fork))), 'unknown');
   assert.deepEqual(f.children().map(row => row.id), [session.id]);
   slowFs(t);
+});
+
+test('Host opens an ACP side chat after deleting a reply', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  const parent = 'acp-deleted';
+  await f.seed(parent, 'acp');
+  await f.client.drizzle.update(sessions).set({ providerId: 'acp-plugin:dsh-acp:dsh' }).where(eq(sessions.id, parent));
+  await f.client.drizzle.insert(messages).values([
+    { id: 'u2', clientId: 'u2', sessionId: parent, role: 'user', content: '"next question"', createdAt: 3 },
+    { id: 'a2', clientId: 'a2', sessionId: parent, role: 'assistant', content: '"deleted reply"', createdAt: 4 },
+  ]);
+  await f.client.tx('message.delete', {
+    sessionId: parent, clientIds: ['a2'], updatedAt: 5, contextMarker: {
+      id: 'deletion', clientId: 'context-rebuild:deletion', createdAt: 5,
+      content: JSON.stringify({ handoff: 'parent history', consumed: false, reason: 'message-deletion' }),
+    },
+  });
+
+  const opened = await body(await a.call([parent], side));
+  assert.equal(opened.status, 200, JSON.stringify(opened));
+  const child = opened.result as { id: string; parentSessionId: string; sdkSessionId: string | null };
+  assert.equal(child.parentSessionId, parent);
+  assert.equal(child.sdkSessionId, null);
+  const rows = await f.client.drizzle.select().from(messages).where(eq(messages.sessionId, child.id))
+    .orderBy(messages.createdAt, sql`rowid`);
+  assert.deepEqual(rows.map(row => row.role), ['user', 'assistant', 'context_rebuild', 'assistant']);
+  assert.deepEqual(rows.slice(0, 2).map(row => JSON.parse(row.content)), ['question', 'answer']);
+  assert.equal(JSON.parse(rows[2].content).reason, 'native-session-recovery');
+  assert.equal(JSON.parse(rows[3].agentMeta!).contextRebuild.reason, 'native-session-recovery');
+  assert.equal(f.forks.calls, 0);
 });
 
 test('Host side-chat preserves actionable history errors and opens ACP side chats after message-rewind', async t => {

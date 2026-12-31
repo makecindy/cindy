@@ -22,6 +22,7 @@ import {
   type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
 import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
+import { pluginEngineHarnessIconDataUrl, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { type PluginEngineEffort, isPluginEngineEffort, pluginEngineHostProviderIdFromProviderId, pluginEngineHostRoutedProviderId } from '../../../shared/pluginEngines';
 import {
   boundByokEngineMessage,
@@ -2473,6 +2474,11 @@ function UnifiedModelPanelContent({
       : undefined;
     const recentRow = !!row.recent;
     const starredFavorite = row.favorite ?? matchingFavorite;
+    const activePlugin = row.anchor.kind === 'model' && effectiveRail.kind !== 'engine'
+      && pluginEngineHostProviderIdFromProviderId(pluginEngines?.active?.providerId ?? '') === row.entry.providerId
+      ? hostRoutedPluginOptions(row.entry, config).find(option => option.active)
+      : undefined;
+    const pluginLabel = activePlugin && pluginEngineHarnessName(activePlugin.engine);
     return (
       <UnifiedModelRow
         key={key}
@@ -2482,13 +2488,18 @@ function UnifiedModelPanelContent({
         entry={row.entry}
         anchor={row.anchor}
         config={config}
+        pluginLabel={pluginLabel}
+        pluginMark={activePlugin && <>
+          <PluginEngineIcon iconDataUrl={pluginEngineHarnessIconDataUrl(activePlugin.engine)} size={12} />
+          <span className="truncate">{pluginLabel}</span>
+        </>}
         sourceLabel={sourceRouteLabel?.(row.entry.providerId, config.wireModelId ?? row.entry.modelId)
           ?? (showsSourceRow ? aggregateSourceLabel(row.entry.providerId) : undefined)}
         sourceNotice={rowBlockedReason(row) ?? (remoteActiveDeviceId
           ? remoteSources?.homeUnavailableReasonOf?.(remoteActiveDeviceId, row.entry.providerId)
           : undefined)}
         modelNotice={rowNoticeOf?.(row.entry, config, deviceId ?? null)}
-        selected={!row.entry.upstreamAccess && isSelectedRow(row.anchor, row.entry)}
+        selected={!row.entry.upstreamAccess && (Boolean(activePlugin) || isSelectedRow(row.anchor, row.entry))}
         active={sameAnchor(flyAnchor, row.anchor)}
         isFavoriteRow={!!starredFavorite}
         justFavorited={justFavorited === key}
@@ -2503,7 +2514,9 @@ function UnifiedModelPanelContent({
         providers={providers}
         onReveal={recentRow ? noop : revealFlyout}
         onRevealForKeyboard={recentRow ? noop : revealFlyoutForKeyboard}
-        onSelect={() => selectRow(row.anchor, config, starredFavorite, row.entry)}
+        onSelect={() => activePlugin
+          ? activePlugin.onSelect(pluginEngines?.active?.effort ?? null)
+          : selectRow(row.anchor, config, starredFavorite, row.entry)}
         {...(configurationEnabled === true && !recentRow ? {
           onQuickConfig: toggleQuickMenu,
           quickConfigOpen: quickMenu.isOpen(row.anchor),
