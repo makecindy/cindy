@@ -706,6 +706,12 @@
       "progressUnavailable": "Limite {{limit}} · dados indisponíveis",
       "paused": "Este provedor compartilhado atingiu o limite de uso de 30 dias definido por quem compartilhou. Troque para outro provedor ou peça para ajustar o limite."
     },
+    "accountPick": {
+      "title": "Conta para uso remoto e compartilhado",
+      "description": "Novas tarefas vindas de compartilhamentos ou dos seus outros computadores escolhem a conta desta forma. As tarefas no computador do provedor que não usam roteamento inteligente também.",
+      "saveFailed": "Não foi possível salvar esta opção. Tente novamente.",
+      "unsupported": "O computador do provedor ainda não permite alterar isto aqui."
+    },
     "modelAccess": {
       "title": "Modelos permitidos para uso remoto",
       "description": "Limita apenas o uso remoto. O uso local não muda. As alterações salvas são aplicadas ao criar uma tarefa, trocar de modelo ou enviar a próxima mensagem.",
