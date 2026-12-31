@@ -1,4 +1,4 @@
-import { isRemovedApiKeyAccount, legacyApiKeyPoolBindingRemoved } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
+import { clearLegacyApiKeyPoolBinding, isRemovedApiKeyAccount, legacyApiKeyPoolBindingRemoved } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { accountProviderId, resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { deleteAccountBindings, readAccountBinding, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.js';
 
@@ -26,6 +26,8 @@ export async function forgetRemovedApiKey(sessionId: string, task: { providerId?
   const keys = [`task:${sessionId}`, ...(task.sdkSessionId ? [`native:${task.sdkSessionId}`] : [])];
   try { if (!removedApiKey(keys)) return; } catch { return; }
   const chosen = resolveSubscriptionPoolProvider(task.providerId);
-  if (chosen?.kind === 'openai' && !chosen.apiKey) await writeAccountBindings(keys, 'openai', 'default', undefined, assertCurrent);
+  const mainAccountHome = accountProviderId('openai', 'default');
+  if (chosen?.kind === 'openai' && !chosen.apiKey) await writeAccountBindings(keys, 'openai', 'default', mainAccountHome, assertCurrent);
   else await deleteAccountBindings(keys, 'openai', assertCurrent);
+  await clearLegacyApiKeyPoolBinding(sessionId, assertCurrent);
 }

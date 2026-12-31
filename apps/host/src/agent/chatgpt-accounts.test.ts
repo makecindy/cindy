@@ -36,8 +36,9 @@ import { createCustomProvider } from '../../../desktop/src/main/maker-host/custo
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
 import { bindNativeProviderAuth, isNativeProviderAuthBound, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { bindModelGroupSession, readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
+import { setSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
 import { createSubscriptionProvider, detachRemovedProviders, placeSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/placement.ts';
-import { apiKeyMemberForConnection, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
+import { apiKeyMemberForConnection, legacyApiKeyPoolBindingRemoved, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
 import { accountDirectory, deleteAccountBindings, readAccountBinding, readLegacyCodexProviderId, readOpenAiLegacyAccountsIfReadable, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
 import { hostedStartOptions } from '../../../desktop/src/main/remote-agent/host/hostedStartOptions.ts';
 import type { HostedStartInput } from '../../../desktop/src/main/remote-agent/host/runHost.ts';
@@ -829,24 +830,59 @@ for (const [place, signedIn, runsOn] of [
   });
 }
 
-test('a conversation whose API key was deleted goes on with another API key connection its user picks', unix, async t => {
-  const f = await fixture(t);
-  const thread = await f.startedTask('task', 'openai');
-  await createCustomProvider({ id: 'other-key', name: 'Other', auth: { method: 'apiKey' },
-    runtimes: { codex: { baseUrl: 'https://fixture.invalid/v1', models: [{ id: MODEL, name: MODEL }] } } } as never);
-  f.config.mutationSecrets.writeKey('other-key', 'codex', 'fake-test-key-other');
-  await f.config.list();
-  await saveApiKeyPoolMembers('openai', [{ connectionId: 'my-key' }], () => {});
-  await writeAccountBindings(['task:task', `native:${thread}`], 'openai', apiKeyMemberForConnection('my-key')!.id);
-  await saveApiKeyPoolMembers('other-key', [{ connectionId: 'other-key' }], () => {});
-  await detachRemovedProviders(providerId => providerId === 'my-key', () => {});
+for (const [name, picked, runsOn] of [
+  ['goes on in its separate connection when its user picks that one again', 'work', SECOND],
+  ['stays on the main connection its user picks, even after the main account moved to another connection', 'openai', THIRD],
+] as const) {
+  test(`a conversation whose API key was deleted ${name}`, unix, async t => {
+    const f = await fixture(t);
+    t.after(() => setDiscoveredCodexModels([]));
+    assert.equal(await f.graph.maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer' }), true);
+    const chat = await f.chat('task', 'openai');
+    assert.equal(await chat.say('first'), null);
+    const work = await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa');
+    const chosen = picked === 'work' ? work : 'openai';
+    if (picked === 'openai') await placeSubscriptionAccount('openai', 'default', work);
+    await saveApiKeyPoolMembers(chosen, [{ connectionId: 'my-key' }], () => {});
+    await writeAccountBindings(['task:task', `native:${(await f.taskRow('task')).sdkSessionId}`], 'openai', apiKeyMemberForConnection('my-key')!.id, chosen);
+    await f.chooseConnection('task', chosen);
+    setSessionProvider('task', chosen);
+    await detachRemovedProviders(providerId => providerId === 'my-key', () => {});
+    assert.match(await chat.say('question') ?? '', /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
 
-  await f.pickConnection('task', 'other-key');
-  await f.sendNext('task');
+    await f.pickConnection('task', chosen);
+    setSessionProvider('task', chosen);
+    assert.equal(await chat.retry(), null);
 
-  assert.deepEqual([f.calls('turn').length, f.launchedAs()], [2, [MAIN, 'none']]);
-  assert.notEqual(readAccountBinding('task:task', 'openai')?.accountId, 'default');
-});
+    assert.deepEqual([f.launchedAs(), f.calls('launch').map(call => call.resumed)], [[MAIN, runsOn], [null, null]]);
+    assert.deepEqual([f.calls('reply').length, await chat.said()], [2, ['first', 'question']]);
+    assert.equal(readAccountBinding('task:task', 'openai')?.accountId, runsOn);
+  });
+}
+
+for (const older of [false, true]) {
+  test(`a conversation whose API key${older ? ', recorded by an older version,' : ''} was deleted goes on with another API key connection its user picks`, unix, async t => {
+    const f = await fixture(t);
+    const thread = await f.startedTask('task', 'openai');
+    await createCustomProvider({ id: 'other-key', name: 'Other', auth: { method: 'apiKey' },
+      runtimes: { codex: { baseUrl: 'https://fixture.invalid/v1', models: [{ id: MODEL, name: MODEL }] } } } as never);
+    f.config.mutationSecrets.writeKey('other-key', 'codex', 'fake-test-key-other');
+    await f.config.list();
+    const keys = ['task:task', `native:${thread}`];
+    await saveApiKeyPoolMembers('openai', [{ connectionId: 'my-key' }], () => {}, undefined, older ? { task: { source: 'openai', connectionId: 'my-key' } } : undefined);
+    if (older) await deleteAccountBindings(keys, 'openai');
+    else await writeAccountBindings(keys, 'openai', apiKeyMemberForConnection('my-key')!.id);
+    await saveApiKeyPoolMembers('other-key', [{ connectionId: 'other-key' }], () => {});
+    await detachRemovedProviders(providerId => providerId === 'my-key', () => {});
+
+    await f.pickConnection('task', 'other-key');
+    await f.sendNext('task');
+
+    assert.deepEqual([f.calls('turn').length, f.launchedAs()], [2, [MAIN, 'none']]);
+    assert.notEqual(readAccountBinding('task:task', 'openai')?.accountId, 'default');
+    assert.equal(legacyApiKeyPoolBindingRemoved('task'), false);
+  });
+}
 
 test('a message sent after its API key was deleted stays unanswered, and is answered once its user picks another account', unix, async t => {
   const f = await fixture(t);
