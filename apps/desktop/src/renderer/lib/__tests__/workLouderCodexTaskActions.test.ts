@@ -188,7 +188,7 @@ describe('workLouderCodexTaskActions', () => {
     mocks.listMessagesFor.mockResolvedValueOnce([
       {
         role: 'assistant',
-        content: 'Payload:\n{"goal_status":"draft","count":2}',
+        content: 'Payload:\n{"goal_status":"complete","count":2}',
         id: 'assistant-1',
         createdAt: '2026-08-18T02:00:00.000Z',
       },
@@ -203,7 +203,7 @@ describe('workLouderCodexTaskActions', () => {
     await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
 
     expect(mocks.writeText).toHaveBeenCalledWith(
-      '## Cindy\n\n{"goal_setup":"ready"}\n\n## Cindy\n\nPayload:\n{"goal_status":"draft","count":2}',
+      '## Cindy\n\n{"goal_setup":"ready"}\n\n## Cindy\n\nPayload:\n{"goal_status":"complete","count":2}',
     );
   });
 
