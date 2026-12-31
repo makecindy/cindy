@@ -362,6 +362,8 @@ function isExplicitPiGatewayProviderId(providerId: string | null | undefined): b
 const PI_API_KEY_ENV = 'CINDY_PI_API_KEY';
 const PI_SESSION_ID_ENV = 'CINDY_PI_SESSION_ID';
 const PI_SESSION_TOKEN_ENV = 'CINDY_PI_SESSION_TOKEN';
+const PI_MODEL_REQUEST_RETENTION_SECRET_ENV = 'CINDY_PI_MODEL_REQUEST_RETENTION_SECRET';
+const PI_MODEL_REQUEST_RETENTION_SECRET_HEX_RE = /^[0-9a-f]{64}$/;
 const PI_MCP_BRIDGE_ENV = 'CINDY_PI_MCP_BRIDGE';
 const PI_SECRET_ENV_NAMES_ENV = 'CINDY_PI_SECRET_ENV_NAMES';
 const PI_MANAGED_RG_PATH_ENV = 'CINDY_PI_MANAGED_RG_PATH';
@@ -5724,6 +5726,7 @@ export class PiAgent extends BaseAgent {
         PI_API_KEY_ENV,
         PI_SESSION_ID_ENV,
         PI_SESSION_TOKEN_ENV,
+        PI_MODEL_REQUEST_RETENTION_SECRET_ENV,
         ...(piPackageManagementToken ? [PI_PACKAGE_MANAGEMENT_ENV] : []),
         PI_BASH_PACKAGE_HOME_ENV,
         ...Object.keys(authEnv),
@@ -5792,6 +5795,7 @@ export class PiAgent extends BaseAgent {
           || normalizedKey === PI_TASK_SYSTEM_PROMPT_FILE_ENV.toLowerCase()
           || normalizedKey === PI_LEGACY_SUBAGENT_NODE_ENV.toLowerCase()
           || normalizedKey === PI_ELECTRON_RUN_AS_NODE_ENV.toLowerCase()
+          || normalizedKey === PI_MODEL_REQUEST_RETENTION_SECRET_ENV.toLowerCase()
         ) {
           delete spawnEnv[key];
         }
@@ -5825,6 +5829,12 @@ export class PiAgent extends BaseAgent {
         applyMacOsPkillGuardEnv(spawnEnv, { mode: 'path-only' });
       }
       durableSpawnEnv = spawnEnv;
+      const derivedRetentionSecret = !remote && !hosted && opts.sessionId
+        ? this.deps.derivePiModelRequestRetentionSecret?.(opts.sessionId)
+        : undefined;
+      const transportEnv = derivedRetentionSecret && PI_MODEL_REQUEST_RETENTION_SECRET_HEX_RE.test(derivedRetentionSecret)
+        ? { ...spawnEnv, [PI_MODEL_REQUEST_RETENTION_SECRET_ENV]: derivedRetentionSecret }
+        : spawnEnv;
       const initialHostProxyForward = nativeProviderById.get(initialProvider)?.hostProxyForward;
       companionEnvironment?.assertCurrent?.();
       startupNativeAuth?.assertCurrent();
@@ -5834,7 +5844,7 @@ export class PiAgent extends BaseAgent {
         {
           args,
           cwd: opts.workingDir,
-          env: spawnEnv,
+          env: transportEnv,
           sessionId: opts.sessionId,
           hostProxyForwards: initialHostProxyForward ? [initialHostProxyForward] : [],
         },

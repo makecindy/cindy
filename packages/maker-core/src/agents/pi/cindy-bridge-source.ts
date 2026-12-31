@@ -265,6 +265,7 @@ const SECRET_ENV_NAMES = new Set<string>([
   'CINDY_PI_IM_PROJECT_QUERY',
   'CINDY_PI_IM_QUERY_TOOLS',
   'CINDY_PI_TOOL_LIFECYCLE',
+  'CINDY_PI_MODEL_REQUEST_RETENTION_SECRET',
   PI_PACKAGE_MANAGEMENT_ENV,
   PI_BASH_PACKAGE_HOME_ENV,
   MANAGED_RG_PATH_ENV,
@@ -290,6 +291,7 @@ function withoutPiSecrets(env: Record<string, string | undefined>): Record<strin
   for (const name of Object.keys(clean)) {
     if (/^CINDY_PI_KEY_[A-Z0-9_]+$/.test(name)
       || name === 'CINDY_PI_SESSION_TOKEN' || name === 'CINDY_PI_API_KEY'
+      || name === 'CINDY_PI_MODEL_REQUEST_RETENTION_SECRET'
       || name === 'CINDY_PI_OPENAI_PROXY_KEY' || name === 'CINDY_PI_XAI_PROXY_API_KEY') delete clean[name];
   }
   return clean;
@@ -2059,7 +2061,12 @@ function installRuntimeModelControl(pi: any) {
 const bridgeRetainedDir = process.env.PI_CODING_AGENT_DIR
   ? path.join(process.env.PI_CODING_AGENT_DIR, 'tool-retention') : '';
 const BRIDGE_MODEL_RETENTION_MAX_BYTES = 512 * 1024 * 1024;
-const modelRequestRetentionSecret = randomBytes(32);
+const rawModelRequestRetentionSecret = process.env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET;
+delete process.env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET;
+const modelRequestRetentionSecret = typeof rawModelRequestRetentionSecret === 'string'
+  && /^[0-9a-f]{64}$/.test(rawModelRequestRetentionSecret)
+  ? Buffer.from(rawModelRequestRetentionSecret, 'hex')
+  : randomBytes(32);
 const bridgeRetainedWritten = new Map<string, { file: string; chars: number }>();
 let bridgeRetainedBytes = 0;
 let bridgeRetainedPruned = false;

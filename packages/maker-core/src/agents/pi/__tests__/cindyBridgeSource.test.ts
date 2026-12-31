@@ -5394,3 +5394,106 @@ it('restores the active model and thinking level when cindy-branch-switch naviga
   expect(setModel).not.toHaveBeenCalled();
   expect(setThinkingLevel).not.toHaveBeenCalled();
 });
+
+it('loads and scrubs the session retention secret in bridge source for stable tokens across restarts', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const secretStart = source.indexOf('const SECRET_ENV_NAMES = new Set<string>([');
+  const secretEnd = source.indexOf('function isolatedBashEnvironment(', secretStart);
+  expect(secretStart).toBeGreaterThan(-1);
+  expect(secretEnd).toBeGreaterThan(secretStart);
+  const secretCompiled = ts.transpileModule(
+    'const PI_PACKAGE_MANAGEMENT_ENV = "CINDY_PI_PACKAGE_MANAGEMENT";\n'
+      + 'const PI_BASH_PACKAGE_HOME_ENV = "CINDY_PI_BASH_PACKAGE_HOME";\n'
+      + 'const MANAGED_RG_PATH_ENV = "CINDY_PI_MANAGED_RG_PATH";\n'
+      + 'const SUBAGENT_RUN_DIR_ENV = "CINDY_PI_SUBAGENT_RUN_DIR";\n'
+      + source.slice(secretStart, secretEnd)
+      + '\n(globalThis as any).withoutPiSecrets = withoutPiSecrets;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const scrubSandbox: Record<string, any> = { process: { env: {} } };
+  runInNewContext(secretCompiled, scrubSandbox);
+  const cleaned = scrubSandbox.withoutPiSecrets({
+    PATH: '/usr/bin',
+    CINDY_PI_MODEL_REQUEST_RETENTION_SECRET: 'a'.repeat(64),
+  });
+  expect(cleaned.PATH).toBe('/usr/bin');
+  expect(cleaned.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET).toBeUndefined();
+
+  const retainStart = source.indexOf('const bridgeRetainedDir = process.env.PI_CODING_AGENT_DIR');
+  const retainEnd = source.indexOf('function currentPermissionState()', retainStart);
+  expect(retainStart).toBeGreaterThan(-1);
+  expect(retainEnd).toBeGreaterThan(retainStart);
+  const retainCompiled = ts.transpileModule(
+    source.slice(retainStart, retainEnd)
+      + '\n(globalThis as any).runtimeModelControl = runtimeModelControl;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+
+  const { createHmac, randomBytes } = await import('node:crypto');
+  const runBridge = async (secretEnv?: string) => {
+    const env: Record<string, string | undefined> = {
+      CINDY_PI_SESSION_ID: 'session-pi-1',
+      ...(secretEnv !== undefined ? { CINDY_PI_MODEL_REQUEST_RETENTION_SECRET: secretEnv } : {}),
+    };
+    const sandbox: Record<string, any> = {
+      process: { env },
+      path,
+      Buffer,
+      createHmac,
+      randomBytes,
+      existsSync: () => false,
+      mkdirSync: () => {},
+      readdirSync: () => [],
+      statSync: () => ({ mtimeMs: Date.now() }),
+      rmSync: () => {},
+      writeFileSync: () => {},
+    };
+    runInNewContext(retainCompiled, sandbox);
+    expect(env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET).toBeUndefined();
+    let captured: any;
+    await sandbox.runtimeModelControl(
+      {
+        abort: () => {},
+        ui: {
+          input: async (_title: string, serialized: string) => {
+            captured = JSON.parse(serialized);
+            return JSON.stringify({ request: captured.request });
+          },
+        },
+      },
+      {
+        phase: 'payload',
+        provider: 'p',
+        model: 'm',
+        request: {
+          model: 'm',
+          messages: [
+            { role: 'user', content: 'A'.repeat(600_000) },
+            { role: 'user', content: 'B'.repeat(600_000) },
+          ],
+        },
+      },
+    );
+    return (captured.retained as Array<{ token: string }>).map((item) => item.token);
+  };
+
+  const sessionSecretHex = '0123456789abcdef'.repeat(4);
+  const first = await runBridge(sessionSecretHex);
+  const second = await runBridge(sessionSecretHex);
+  expect(first).toHaveLength(2);
+  expect(second).toEqual(first);
+  const expectedFirst = createHmac('sha256', Buffer.from(sessionSecretHex, 'hex'))
+    .update('session-pi-1')
+    .update('\u0000')
+    .update('A'.repeat(600_000))
+    .digest('hex')
+    .slice(0, 16);
+  expect(first[0]).toBe(expectedFirst);
+
+  const fallbackFirst = await runBridge('not-a-valid-hex-secret');
+  const fallbackSecond = await runBridge(undefined);
+  expect(fallbackFirst[0]).toMatch(/^[0-9a-f]{16}$/);
+  expect(fallbackSecond[0]).toMatch(/^[0-9a-f]{16}$/);
+  expect(fallbackFirst[0]).not.toBe(first[0]);
+  expect(fallbackSecond[0]).not.toBe(fallbackFirst[0]);
+});

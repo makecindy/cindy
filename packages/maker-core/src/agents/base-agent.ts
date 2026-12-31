@@ -723,6 +723,8 @@ export interface AgentDeps {
 
   derivePiProxySessionToken?: (sessionId: string) => string;
 
+  derivePiModelRequestRetentionSecret?: (sessionId: string) => string | undefined;
+
   resolvePiNativeProviders?: (
     ctx: {
       workingDir: string;
