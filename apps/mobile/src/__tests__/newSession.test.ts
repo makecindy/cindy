@@ -589,6 +589,12 @@ describe('isNewSessionRuntimePending', () => {
     expect(source).toContain('const recoveredPluginEngineCatalogueSettled = pluginEngineCatalogueReady({');
   });
 
+  it('derives recovered plugin route availability from the retained plugin selection', () => {
+    expect(newSessionSources).toContain('const recoveredPluginEngineRouteAvailable = useMemo');
+    expect(newSessionSources).toContain('routeAvailable: recoveredPluginEngineRouteAvailable,');
+    expect(newSessionSources).not.toContain('routeAvailable: !!activeDraftSourceRouteId,');
+  });
+
   it('allows usable cached plugin-engine choices to queue while offline', () => {
     expect(newSessionSources).toContain('const recoveredPluginEngineOfflineQueueable = selectedDeviceOfflineOrUnreachable && !!activePluginEngineRaw;');
     expect(newSessionSources).toContain("recoveredPluginEngineState === 'pending' && !recoveredPluginEngineOfflineQueueable;");

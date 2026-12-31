@@ -1099,6 +1099,16 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [effectiveModelGroupId, sourcePinned, remoteAgentPick, draft.agentKind, draft.providerId, draft.model,
     pluginEnginePick, hostModelGroupsPayload, attachedSourceRouteChoice, selectedDeviceId]);
   const activeDraftSourceRouteId = activeDraftSourceRoute?.id ?? null;
+  const recoveredPluginEngineRouteAvailable = useMemo(() => {
+    if (!pluginEngineChoice || pluginEngineChoice.controlledDeviceId !== selectedDeviceId || effectiveModelGroupId || sourcePinned) return false;
+    const selection = pluginEngineChoice.selection;
+    return Boolean(mobileSourceRouteForModel(hostModelGroupsPayload, {
+      agent: 'acp',
+      providerId: selection.providerId,
+      modelId: selection.modelId,
+      agentDeviceId: selection.deviceId ?? null,
+    }, attachedSourceRouteChoice?.controlledDeviceId === selectedDeviceId ? attachedSourceRouteChoice.id : null));
+  }, [pluginEngineChoice, selectedDeviceId, effectiveModelGroupId, sourcePinned, hostModelGroupsPayload, attachedSourceRouteChoice]);
   const collabLeadModel = useMemo<OrcaWorkerLeadModelDefault | null>(() => {
     if (effectiveModelGroupId) {
       return {
@@ -1962,7 +1972,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     controlledDeviceId: pluginEngineChoice?.controlledDeviceId,
     selectedDeviceId,
     engineAvailable: !!activePluginEngineRaw,
-    routeAvailable: !!activeDraftSourceRouteId,
+    routeAvailable: recoveredPluginEngineRouteAvailable,
     catalogueSettled: recoveredPluginEngineCatalogueSettled,
   });
   const recoveredPluginEngineOfflineQueueable = selectedDeviceOfflineOrUnreachable && !!activePluginEngineRaw;
