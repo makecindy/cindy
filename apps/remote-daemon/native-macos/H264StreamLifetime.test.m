@@ -132,8 +132,9 @@ static void testPendingStartTrackingAndLateStop(void) {
   __block int failedCount = 0;
   __block dispatch_block_t retire = nil;
   dispatch_sync(queue, ^{
+    atomic_fetch_add(&pendingStarts, 1);
     retire = startH264StreamTracked(
-        (id)stream, queue, draining, &pendingStarts,
+        (id)stream, queue, draining, &pendingStarts, YES,
         ^(NSError *err) { (void)err; failedCount++; },
         ^(NSError *err) {
           settledCount++;
@@ -176,8 +177,9 @@ static void testShutdownExitCodeUpgrade(void) {
   CHECK(!recordH264ShutdownExitCode(&code, 6, 6));
   CHECK(atomic_load(&code) == 6);
 
-  CHECK(h264ShutdownTimeoutNs(0) == kH264ShutdownDrainTimeoutNs);
-  CHECK(h264ShutdownTimeoutNs(1) == kH264ShutdownPendingStartTimeoutNs);
+  CHECK(h264ShutdownTimeoutNs(0, NO) == kH264ShutdownDrainTimeoutNs);
+  CHECK(h264ShutdownTimeoutNs(1, NO) == kH264ShutdownPendingStartTimeoutNs);
+  CHECK(h264ShutdownTimeoutNs(1, YES) == kH264ShutdownDrainTimeoutNs);
 }
 
 static void testShutdownWatchdogIndependentAndPhased(void) {
@@ -199,11 +201,27 @@ static void testShutdownWatchdogIndependentAndPhased(void) {
   }];
   [watchdog armWithTimeoutNs:2 * NSEC_PER_SEC];
   [watchdog armWithTimeoutNs:40 * NSEC_PER_MSEC];
+  [watchdog armWithTimeoutNs:5 * NSEC_PER_SEC];
   CHECK(dispatch_semaphore_wait(fired, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC)) == 0);
   CHECK(fireCount == 1);
 
   dispatch_semaphore_signal(holdControl);
   dispatch_sync(blockedControl, ^{});
+
+  dispatch_semaphore_t flushFired = dispatch_semaphore_create(0);
+  dispatch_semaphore_t holdFlush = dispatch_semaphore_create(0);
+  dispatch_queue_t encodeQueue = dispatch_queue_create("test.h264.encode", DISPATCH_QUEUE_SERIAL);
+  dispatch_group_t draining = dispatch_group_create();
+  H264ShutdownWatchdog *flushWatchdog = [[H264ShutdownWatchdog alloc] initWithAction:^{
+    dispatch_semaphore_signal(flushFired);
+  }];
+  [flushWatchdog armWithTimeoutNs:50 * NSEC_PER_MSEC];
+  dispatch_group_notify(draining, encodeQueue, ^{
+    dispatch_semaphore_wait(holdFlush, DISPATCH_TIME_FOREVER);
+  });
+  CHECK(dispatch_semaphore_wait(flushFired, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC)) == 0);
+  dispatch_semaphore_signal(holdFlush);
+  dispatch_sync(encodeQueue, ^{});
 
   __block int cancelledFires = 0;
   H264ShutdownWatchdog *cancelled = [[H264ShutdownWatchdog alloc] initWithAction:^{

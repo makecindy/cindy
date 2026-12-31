@@ -1925,8 +1925,8 @@ int main(int argc, const char *argv[]) {
     void (^shutdown)(int) = ^(int code) {
       if (!recordH264ShutdownExitCode(&exitCode, code, kExitUserStopped)) return;
       atomic_store(&stopping, true);
+      [shutdownWatchdog armWithTimeoutNs:h264ShutdownTimeoutNs(atomic_load(&pendingStarts), snapshot)];
       releasePowerAssertions();
-      [shutdownWatchdog armWithTimeoutNs:h264ShutdownTimeoutNs(atomic_load(&pendingStarts))];
       dispatch_async(controlQueue, ^{
         if (cursorTimer) {
           dispatch_source_cancel(cursorTimer);
@@ -1935,9 +1935,8 @@ int main(int argc, const char *argv[]) {
         [recovery invalidate];
         retireCapture();
         releasePowerAssertions();
-        [shutdownWatchdog armWithTimeoutNs:h264ShutdownTimeoutNs(atomic_load(&pendingStarts))];
+        [shutdownWatchdog armWithTimeoutNs:h264ShutdownTimeoutNs(atomic_load(&pendingStarts), snapshot)];
         dispatch_group_notify(draining, encodeQueue, ^{
-          [shutdownWatchdog cancel];
           [encoder flushAndInvalidate];
           _exit(atomic_load(&exitCode));
         });
@@ -2152,8 +2151,14 @@ int main(int argc, const char *argv[]) {
               [stream addStreamOutput:out type:SCStreamOutputTypeAudio sampleHandlerQueue:audioQueue error:&audioErr];
             }
           }
-          if (atomic_load(&stopping) || recovery.generation != thisGen) return;
           if (@available(macOS 12.3, *)) {
+            atomic_fetch_add(&pendingStarts, 1);
+            if (atomic_load(&stopping) || recovery.generation != thisGen) {
+              if (atomic_fetch_sub(&pendingStarts, 1) - 1 == 0 && atomic_load(&stopping)) {
+                [shutdownWatchdog armWithTimeoutNs:kH264ShutdownDrainTimeoutNs];
+              }
+              return;
+            }
             activeStream = stream;
             activeOutput = out;
             recovery.startInFlight = YES;
@@ -2162,6 +2167,7 @@ int main(int argc, const char *argv[]) {
               controlQueue,
               draining,
               &pendingStarts,
+              YES,
               ^(NSError *err) {
                 if (out.onStreamStopped) out.onStreamStopped(isUserStoppedStreamError(err));
               },
