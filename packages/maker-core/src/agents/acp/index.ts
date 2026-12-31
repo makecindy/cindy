@@ -115,6 +115,7 @@ export {
   expandPluginEngineSkillInvocation,
 } from './skill-invocation.js';
 export {
+  ACP_MCP_INVOCATION_ID_META_KEY,
   ACP_MCP_RECEIPT_MAX_TEXT_CHARS,
   canonicalizeMcpToolInput,
   clipMcpToolResultText,
@@ -124,6 +125,7 @@ export {
   hasHostPresentationTokens,
   parseAcpMcpToolName,
   preservesHostPresentationTokens,
+  readAcpMcpInvocationId,
   shouldAttachHostMcpProcessMedia,
   shouldUseHostMcpReceipt,
   type CreateMcpToolResultBucketOptions,

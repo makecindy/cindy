@@ -1519,7 +1519,8 @@ export async function sendInteractive(
   const assertCurrent = () => {
     if (ownerGuard.firstAllowed() !== owner) throw new Error('[feishu/outbound] owner changed — send aborted');
   };
-  if (opts?.deliverToOwnerDm && decodeLaneUserId(userId) && owner) {
+  if (opts?.deliverToOwnerDm && decodeLaneUserId(userId)) {
+    if (!owner) throw new Error('[feishu/outbound] owner DM delivery requires a bound owner');
     const dmSpec: InteractiveCardSpec = opts.ownerDmNote
       ? { ...spec, body: `${opts.ownerDmNote}\n\n${spec.body}` }
       : spec;

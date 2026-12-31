@@ -132,7 +132,8 @@ test('a Host that still holds the profile in another process is told apart from 
   const lock = JSON.stringify(new URL('../runtime-lock.ts', import.meta.url).href);
   const host = spawn(process.execPath, ['--import', import.meta.resolve('tsx'), '--input-type=module', '-e', `
 const { acquireHostServiceLease } = await import(${lock});
-process.stdout.write(String(acquireHostServiceLease(process.argv[1]).held));
+globalThis.lease = acquireHostServiceLease(process.argv[1]);
+process.stdout.write(String(globalThis.lease.held));
 process.stdin.resume();
 `, profile], { stdio: ['pipe', 'pipe', 'inherit'] });
   t.after(() => host.kill());

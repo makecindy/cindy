@@ -1,4 +1,4 @@
-import { DeviceLinkError, DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
+import { DeviceLinkError, DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, isPeerOfflineUnconfirmedError, providerShareHostPeer, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { afterEach, expect, it, vi } from 'vitest';
 import { EXPIRED_BEFORE_DELIVERY, SessionPeer, type SessionHandle, type SessionResult } from '../session/peer.js';
 import { AgentNetSessionLinks } from '../session/sessionLinks.js';
@@ -614,4 +614,33 @@ it('marks Agent-Net NOT_SENT and pre-send LINK_NOT_OPEN failures as inFlight=fal
   } finally {
     links.stop();
   }
+});
+
+it.each([
+  ['a message a shared task host may have received', 'shared', ['DEVICE_OFFLINE'], 'NOT_CONNECTED', true, true],
+  ['a message that never left for a shared task host', 'shared', ['NOT_SENT'], 'LINK_NOT_OPEN', false, false],
+  ['a message an own computer may have received', 'own', ['DEVICE_OFFLINE'], 'DEVICE_OFFLINE', true, false],
+] as const)('classifies %s when its session is lost', async (_name, kind, codes, code, inFlight, unconfirmed) => {
+  const outcomes: string[] = [...codes];
+  const session: SessionHandle = {
+    bufferedAmount: 0, closedReason: null,
+    open: async () => ({ agentNetResumeOnly: true, agentNetInvokeEpoch: 'epoch-1' }),
+    accept: vi.fn(), reject: vi.fn(), close: vi.fn(), presence: vi.fn(), respond: vi.fn(),
+    push: vi.fn(), dispose: vi.fn(), cancelRequest: vi.fn(),
+    request: async () => ({ ok: false, error: { code: outcomes.shift()!, message: 'session lost' } }),
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
+  const links = new AgentNetSessionLinks({
+    session: () => session, connectionEpoch: () => 1, selfDeviceId: () => 'self', path: () => 'relay', rttMs: () => 100,
+    log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  const peer = kind === 'shared' ? sharedTaskHostPeer('task', 'peer') : 'peer';
+  try {
+    await links.openLink(peer, {});
+    const pending = links.invoke(peer, { channel: 'maker:input:enqueue', args: [] }, 1_000).catch(err => err);
+    await vi.advanceTimersByTimeAsync(1_500);
+    const error = await pending;
+    expect(error).toMatchObject({ code, inFlight });
+    expect(isPeerOfflineUnconfirmedError(error)).toBe(unconfirmed);
+  } finally { links.stop(); }
 });

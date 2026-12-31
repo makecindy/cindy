@@ -12,7 +12,8 @@ import { createMakerSendTransaction, type MakerSendTransactionDeps, type MakerSe
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 
 const owner = vi.hoisted(() => ({ generation: 1, pending: false }));
-vi.mock('../../appSessionState.js', () => ({
+vi.mock(import('../../appSessionState.js'), async importOriginal => ({
+  ...await importOriginal(),
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'test-owner', ownerGeneration: owner.generation }),
   isAppSessionBoundaryPending: () => owner.pending,
 }));

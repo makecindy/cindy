@@ -98,6 +98,15 @@ async function openHostBoardEnv(opts = {}) {
 
   const maker = createFakeMaker();
   const publishedEvents = [];
+  const publishListeners = new Set();
+  const publishEvent = (ev) => {
+    publishedEvents.push(ev);
+    for (const listener of [...publishListeners]) listener(ev);
+  };
+  const onPublish = (listener) => {
+    publishListeners.add(listener);
+    return () => publishListeners.delete(listener);
+  };
   let orcaRef = null;
   let ownerStamp = { dataOwnerId: ownerId, ownerGeneration: 1 };
   let boundaryPending = false;
@@ -133,7 +142,7 @@ async function openHostBoardEnv(opts = {}) {
     }),
     sent: () => {},
     admitLocalRoute: async () => {},
-    hub: { publish: (ev) => publishedEvents.push(ev) },
+    hub: { publish: publishEvent },
     loadQueueSnapshot: (id) => loadAgentInputQueueSnapshotState(id),
     persistQueueSnapshot: (id, items, stopped, paused) => saveAgentInputQueueSnapshot(id, items, stopped, paused),
     getPersistedClientIds: getPersistedInputClientIds,
@@ -171,7 +180,7 @@ async function openHostBoardEnv(opts = {}) {
     hasConfirmationChannel: () => false,
     readOwnerStamp: () => ownerStamp,
     t: (key) => key,
-    publish: (ev) => publishedEvents.push(ev),
+    publish: publishEvent,
   });
   orcaRef = orca;
   await orca.initialize();
@@ -179,7 +188,7 @@ async function openHostBoardEnv(opts = {}) {
   const ctx = testAssemblyContext({
     profileDir,
     runtime: { owner: ownerId },
-    eventHub: { publish: (ev) => publishedEvents.push(ev) },
+    eventHub: { publish: publishEvent },
     assertWritable: () => {
       if (!writable) throw Object.assign(new Error('profile held'), { code: 'PROFILE_HELD' });
     },
@@ -237,6 +246,83 @@ async function openHostBoardEnv(opts = {}) {
     }
   }
 
+  async function drainSessionToIdle(sessionId) {
+    const coordinator = inputQueue.orcaCoordinator();
+    const isIdle = () => {
+      const proj = coordinator.getProjection(sessionId);
+      const live = maker.getSession(sessionId);
+      return (
+        proj.pendingQueue.length === 0 &&
+        !proj.turnInProgress &&
+        coordinator.getActiveInputClientIds(sessionId).length === 0 &&
+        !live?.running
+      );
+    };
+
+    const isTurnDispatched = () => {
+      const clientIds = coordinator.getActiveInputClientIds(sessionId);
+      return clientIds.length > 0 && Boolean(coordinator.getDispatchedInput(sessionId, clientIds));
+    };
+    let settleScheduled = false;
+    let resolveIdle;
+    const idlePromise = new Promise((resolve) => {
+      resolveIdle = resolve;
+    });
+    const checkIdle = () => {
+      if (isIdle()) resolveIdle();
+    };
+    const scheduleSettle = () => {
+      if (settleScheduled) return;
+      settleScheduled = true;
+      queueMicrotask(() => {
+        settleScheduled = false;
+        const live = maker.getSession(sessionId);
+        if (live?.running && isTurnDispatched()) {
+          live.running = false;
+          live.emit({ type: 'done' });
+          coordinator.onTurnEvent(sessionId, 'done');
+        }
+        checkIdle();
+      });
+    };
+
+    const offPublish = onPublish((ev) => {
+      if (ev?.type !== 'input_projection' || ev.sessionId !== sessionId) return;
+      if (isTurnDispatched()) {
+        scheduleSettle();
+        return;
+      }
+      checkIdle();
+    });
+    const origWakeSession = coordinator.wakeSession;
+    coordinator.wakeSession = (id, reason) => {
+      origWakeSession.call(coordinator, id, reason);
+      if (id === sessionId) checkIdle();
+    };
+
+    try {
+      await setBusy(sessionId, false);
+      if (!isIdle()) {
+        await coordinator.drain(sessionId);
+        checkIdle();
+      }
+      if (!isIdle()) {
+        await idlePromise;
+      }
+    } finally {
+      coordinator.wakeSession = origWakeSession;
+      offPublish();
+    }
+    const finalProj = coordinator.getProjection(sessionId);
+    assert.equal(finalProj.pendingQueue.length, 0, `expected empty pendingQueue for ${sessionId}`);
+    assert.equal(finalProj.turnInProgress, false, `expected idle turnInProgress for ${sessionId}`);
+    assert.deepEqual(
+      coordinator.getActiveInputClientIds(sessionId),
+      [],
+      `expected no active input client ids for ${sessionId}`,
+    );
+  }
+
   return {
     profileDir,
     ownerId,
@@ -249,6 +335,7 @@ async function openHostBoardEnv(opts = {}) {
     publishedEvents,
     invoke,
     setBusy,
+    drainSessionToIdle,
     setOwnerStamp(next) {
       ownerStamp = next;
     },
@@ -1029,16 +1116,7 @@ test('PR 5 Host assembly serializes toggles, voids stale cross-account queued pe
     assert.equal(pending1.reviews[0]?.receiptsByCorrectionId[corr1.message.id]?.lead?.errorCode, 'DELIVERY_REMOVED');
     assert.equal(pending1.reviews[0]?.receiptsByCorrectionId[corr1.message.id]?.reporter?.state, 'queued');
 
-    for (let i = 0; i < 40; i++) {
-      const proj = envRev.inputQueue.orcaCoordinator().getProjection('shr-2');
-      if (proj.pendingQueue.length === 0 && !proj.turnInProgress) {
-        await envRev.setBusy('shr-2', false);
-        break;
-      }
-      await envRev.setBusy('shr-2', false);
-      await envRev.inputQueue.orcaCoordinator().drain('shr-2');
-      await new Promise((r) => setImmediate(r));
-    }
+    await envRev.drainSessionToIdle('shr-2');
     const corr2 = await envRev.orca.peerCollabHub.sendPeerMessage({
       senderSessionId: 'shr-1',
       recipientSessionId: 'shr-2',
@@ -1057,13 +1135,7 @@ test('PR 5 Host assembly serializes toggles, voids stale cross-account queued pe
     const reporterNotice2 = pendingInit2.reviews[0].receiptsByCorrectionId[corr2.message.id].reporter.clientId;
 
     await envRev.invoke('maker:orca-peer-collab:set-settings', [{ enabled: false }]);
-    for (let i = 0; i < 40; i++) {
-      await envRev.setBusy('lead-hr', false);
-      await envRev.inputQueue.orcaCoordinator().drain('lead-hr');
-      await new Promise((r) => setImmediate(r));
-      const proj = envRev.inputQueue.orcaCoordinator().getProjection('lead-hr');
-      if (proj.pendingQueue.length === 0 && !proj.turnInProgress) break;
-    }
+    await envRev.drainSessionToIdle('lead-hr');
     await awaitAgentInputQueueSnapshotPersistence('lead-hr');
     envRev.inputQueue.orcaCoordinator().remove('shr-2', reporterNotice2);
     await awaitAgentInputQueueSnapshotPersistence('shr-2');
@@ -1087,6 +1159,73 @@ test('PR 5 Host assembly serializes toggles, voids stale cross-account queued pe
     await envA2?.close(true).catch(() => {});
     await envRev?.close().catch(() => {});
     fs.rmSync(sharedProfile, { recursive: true, force: true });
+    if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+    else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
+  }
+});
+
+test('PR 5 Host drainSessionToIdle only finishes the turn after the coordinator marks it dispatched, even when another input_projection arrives first', async () => {
+  const prevEnv = process.env.CINDY_ORCA_PEER_COLLAB;
+  process.env.CINDY_ORCA_PEER_COLLAB = '1';
+  let env = null;
+  try {
+    env = await openHostBoardEnv();
+    seedTeam(env.rawDb, 'team-hd', 'lead-hd', [
+      { workerId: 'whd1', sessionId: 'shd-1', label: 'D1' },
+      { workerId: 'whd2', sessionId: 'shd-2', label: 'D2' },
+    ]);
+    await env.invoke('maker:orca-peer-collab:set-team-links', [{
+      teamId: 'team-hd',
+      actor: 'user',
+      changes: [{ memberASessionId: 'shd-1', memberBSessionId: 'shd-2', action: 'connect' }],
+    }]);
+    await env.setBusy('shd-2', true);
+    const queued = await env.orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'shd-1',
+      recipientSessionId: 'shd-2',
+      requestId: 'hd-m1',
+      body: 'HD_QUEUED',
+    });
+    assert.equal(queued.ok, true);
+
+    const coordinator = env.inputQueue.orcaCoordinator();
+    const injections = [];
+    const doneEvents = [];
+    const origOnTurnEvent = coordinator.onTurnEvent;
+    coordinator.onTurnEvent = (id, type, ...rest) => {
+      if (id === 'shd-2' && type === 'done') {
+        const clientIds = coordinator.getActiveInputClientIds(id);
+        if (clientIds.length > 0) {
+          doneEvents.push({ dispatched: Boolean(coordinator.getDispatchedInput(id, clientIds)) });
+        }
+      }
+      return origOnTurnEvent.call(coordinator, id, type, ...rest);
+    };
+    const draining = env.drainSessionToIdle('shd-2');
+    const offSent = env.maker.onSent((sentSessionId) => {
+      if (sentSessionId !== 'shd-2' || injections.length > 0) return;
+      const clientIds = coordinator.getActiveInputClientIds('shd-2');
+      injections.push({
+        dispatchedAtInjection: Boolean(coordinator.getDispatchedInput('shd-2', clientIds)),
+        runningAtInjection: env.maker.getSession('shd-2').running,
+      });
+      coordinator.refreshProjection('shd-2');
+    });
+    try {
+      await draining;
+    } finally {
+      offSent();
+      coordinator.onTurnEvent = origOnTurnEvent;
+    }
+
+    assert.equal(injections.length, 1);
+    assert.deepEqual(doneEvents, [{ dispatched: true }]);
+    assert.deepEqual(injections[0], { dispatchedAtInjection: false, runningAtInjection: true });
+    assert.equal(env.maker.getSession('shd-2').sent.some((text) => text.includes('HD_QUEUED')), true);
+    assert.deepEqual(coordinator.getActiveInputClientIds('shd-2'), []);
+    assert.equal(coordinator.getProjection('shd-2').turnInProgress, false);
+  } finally {
+    await env?.close().catch(() => {});
     if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
     else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
   }
@@ -1898,10 +2037,18 @@ test('PR 5 Host real createInputQueue + OrcaPeerCollabHub enforces per-message s
         const text = typeof msg === 'string' ? msg : JSON.stringify(msg);
         observedSteers.push({ text });
       };
+      let resolveRealWorkSend;
+      const realWorkSent = new Promise((resolve) => {
+        resolveRealWorkSend = resolve;
+      });
       hostCoord.deps.sendToAgent = async (sid, msg, opts) => {
         const text = typeof msg === 'string' ? msg : JSON.stringify(msg);
         observedSends.push({ sid, text });
-        return origSendToAgent(sid, msg, opts);
+        try {
+          return await origSendToAgent(sid, msg, opts);
+        } finally {
+          if (text.includes('DO_REAL_WORK')) resolveRealWorkSend();
+        }
       };
       hostCoord.deps.validatePeerDequeue = async (sid, item, m) => {
         validateCount += 1;
@@ -2025,9 +2172,7 @@ test('PR 5 Host real createInputQueue + OrcaPeerCollabHub enforces per-message s
         liveB.running = false;
         hostCoord.onExternalTurnSettled('hb');
         await e.inputQueue.resume('hb');
-        for (let i = 0; i < 40 && observedSends.filter((s) => s.text.includes('DO_REAL_WORK')).length === 0; i += 1) {
-          await new Promise((r) => setImmediate(r));
-        }
+        await realWorkSent;
         assert.equal(observedSends.filter((s) => s.text.includes('DO_REAL_WORK')).length, 1);
         assert.equal(observedSteers.length, 0);
       } else if (op === 'stopKeepFalseFast' || op === 'stopKeepFalseDelayed') {

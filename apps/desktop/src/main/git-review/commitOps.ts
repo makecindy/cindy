@@ -1,20 +1,17 @@
 import { GitRunError, runGit } from './gitRunner.js';
+import {
+  commitErrorFromGit,
+  GitReviewCommitError,
+  type GitReviewCommitErrorKind,
+} from './commitOpsCore.js';
 import type { ReviewScope, ReviewStatus } from './types.js';
+
+export { commitErrorFromGit, GitReviewCommitError, type GitReviewCommitErrorKind };
 
 const GIT_WRITE_MAX_STDOUT_BYTES = 4 * 1024 * 1024;
 
 export interface CommitStagedChangesOptions {
   includeUnstaged?: boolean;
-}
-
-export class GitReviewCommitError extends Error {
-  readonly stderr?: string;
-
-  constructor(message: string, stderr?: string) {
-    super(message);
-    this.name = 'GitReviewCommitError';
-    this.stderr = stderr;
-  }
 }
 
 function assertCanCommit(
@@ -65,7 +62,7 @@ export async function commitStagedChanges(
     return { commitOid: stdout.trim(), stdout: result.stdout, stderr: result.stderr };
   } catch (err) {
     if (err instanceof GitRunError) {
-      throw new GitReviewCommitError(err.stderr || err.message, err.stderr);
+      throw commitErrorFromGit(err);
     }
     throw err;
   }

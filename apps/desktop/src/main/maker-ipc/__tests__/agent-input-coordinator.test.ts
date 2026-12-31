@@ -20,6 +20,7 @@ import {
 import { createSessionActivityReader } from '../sessionActivityReader.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { canStartBackgroundWake, type RemoteExecBackgroundDispatchInput } from '../../remote-agent/controller/backgroundJobWakeup.js';
+import { sharedAccountSessionTool } from '../../remote-agent/__tests__/poolHarness.js';
 import * as sendDiagnostics from '../../remote-agent/sendDiagnostics.js';
 import { decideProviderGroupFailure } from '../../provider-group/failurePolicy.js';
 import { findErrorTailMessage } from '../../../renderer/lib/errorTailMessage.js';
@@ -4903,6 +4904,45 @@ function createHarness(opts?: {
     },
   };
 }
+
+it.each(['local', 'remote', 'unknown', 'plugin'] as const)(
+  'binds the Codex body-limit failure only to the exact delivered local input (%s)', async origin => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setTurnGeneration(9);
+    h.coordinator.enqueue('limit-task', makeItem('failed-input', 'A synthetic request', {
+      ...(origin !== 'unknown' ? { localRendererInput: true } : {}),
+      fromMobileClient: origin === 'remote',
+      ...(origin === 'plugin' ? { sourcePlugin: { pluginId: 'fixture' } } : {}),
+    }));
+    await vi.waitFor(() => expect(h.onDispatchedUserTurn).toHaveBeenCalled());
+    expect(h.coordinator.getLocalCodexBodyLimitInput('limit-task', 9, 'harness-session'))
+      .toBe(origin === 'local' ? 'failed-input' : undefined);
+    expect(h.coordinator.getLocalCodexBodyLimitInput('limit-task', 8, 'harness-session')).toBeUndefined();
+    expect(h.coordinator.getLocalCodexBodyLimitInput('limit-task', 9, 'other-session')).toBeUndefined();
+    expect(h.coordinator.getLocalCodexBodyLimitInput('limit-task', undefined, 'harness-session')).toBeUndefined();
+  },
+);
+
+it('binds the Codex body-limit failure while the local send is still resolving after persistence', async () => {
+  const h = createHarness();
+  h.setAgentKind('codex');
+  h.setTurnGeneration(9);
+  const persisted = deferred<void>();
+  const sendSettled = deferred<void>();
+  h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+    sendOpts.onVendorTurnReserved?.(9);
+    await persistQueuedUserMessage(sessionId, sendOpts);
+    persisted.resolve();
+    await sendSettled.promise;
+    return sendSuccess();
+  });
+  h.coordinator.enqueue('limit-task', makeItem('failed-input', 'A synthetic request', { localRendererInput: true }));
+  await persisted.promise;
+  expect(h.coordinator.getLocalCodexBodyLimitInput('limit-task', 9, 'harness-session')).toBe('failed-input');
+  sendSettled.resolve();
+  await flush();
+});
 
 describe('async question input admission', () => {
   it.each(['send', 'steer'] as const)('passes question identity through ordinary %s admission and persistence', async (action) => {
@@ -13591,6 +13631,67 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'background command finished' });
     expect(surfaced()).toBe(false);
+  });
+
+  it.each([
+    { target: 'a shared model', agentDeviceId: 'share:fixture' },
+    { target: 'another own computer', agentDeviceId: 'own-device' },
+  ])('delivers a finished background command once to a task on $target', async ({ agentDeviceId }) => {
+    const h = createHarness();
+    const sid = `bg-wake-${agentDeviceId}`;
+    const clientId = 'remote-exec-bg:finished';
+    const session = { id: sid, agentKind: 'claude-code', agentDeviceId, remoteHostId: null,
+      getStatus: () => 'active', isTurnRunning: () => false, hasReclaimedSharedRun: () => false };
+    const sendTool = sharedAccountSessionTool(sid, {
+      maker: {
+        getSession: () => session,
+        getSessionMeta: async () => ({ id: sid, agentKind: 'claude-code', workDir: '/work', model: 'fixture-model' }),
+      },
+      getSessionRowSnapshot: async () => ({ id: sid, status: 'active', title: 'Task', userSendAt: null, agentDeviceId, remoteHostId: null }),
+      buildCreateOptsForQueuedSession: async () => makeItem('fixture', '').createOpts,
+      readAutoReviewHistory: async () => [],
+      inputCoordinator: h.coordinator,
+    });
+    const sendInternal = sendTool.sendInternal as unknown as (input: {
+      targetSessionId: string; message: string; clientId: string; forceQueue: boolean; assertDispatchCurrent?: () => void;
+    }) => Promise<{ ok: boolean }>;
+    const wakes = new TaskEventInbox<RemoteExecBackgroundDispatchInput>({
+      settleMs: 0,
+      maxAttempts: 3,
+      policy: {
+        eligible: (id) => canStartBackgroundWake(id, {
+          canDispatchImmediately: (sessionId) => h.coordinator.canDispatchImmediately(sessionId),
+          isIdleForRouteApply: () => true,
+          pendingNativeWakes: () => 0,
+        }),
+        prepare: (id) => h.coordinator.ensureQueueRestored(id),
+        deliver: async (input) => {
+          const sent = await sendInternal({
+            targetSessionId: input.sessionId,
+            message: input.message,
+            clientId: input.clientId,
+            forceQueue: true,
+            assertDispatchCurrent: input.assertDispatchCurrent,
+          });
+          return { ok: sent.ok };
+        },
+      },
+    });
+
+    h.coordinator.setInteractionLock(sid, 'question', true);
+    await wakes.dispatch({ sessionId: sid, clientId, message: 'background command finished' });
+    wakes.notifyAvailability(sid);
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    h.coordinator.setInteractionLock(sid, 'question', false);
+    wakes.notifyAvailability(sid);
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    wakes.notifyAvailability(sid);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(wakes.withdrawQueued(sid, clientId)).toBe('absent');
   });
 
   it('still surfaces a queued projection while the agent is busy', async () => {

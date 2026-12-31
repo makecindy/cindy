@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DeviceLinkError, PROVIDER_SHARE_GROUP_STATUS_REQUEST } from '@cindy/device-link';
+import { DeviceLinkError, PROVIDER_SHARE_GROUP_STATUS_REQUEST, REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { StructuredDiagnosticsReporter } from '@cindy/maker-shared/diagnostic-events';
 import { setStructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
 import { CONTROLLED_MODEL_CATALOG_RETRY_SHARE, LIVE_SHARE_CATALOG_REQUEST, modelCatalogKey } from '../../../shared/controlledModelCatalog';
@@ -394,6 +394,40 @@ describe('device-link IPC diagnostics', () => {
     }
     expect(onFailure.mock.calls.map(([failure]) => failure.kind)).toEqual(['share-providers', 'share-providers-group-status']);
     diagnostics.flush();
+  });
+
+  it('separates remote desktop probes from user actions and names the refusal without its text', async () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    try {
+      const h = harness();
+      const read = (request: unknown, message: string) => {
+        h.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message } });
+        return h.observed.invoke('private-peer', REMOTE_DESKTOP_CHANNEL, [request]);
+      };
+      const refused = '[NOT_SUPPORTED] requestRemoteDesktop is not available on this Host';
+      await read({ op: 'capabilities' }, refused);
+      await read({ op: 'capabilities' }, refused);
+      await read({ op: 'screens' }, 'DESKTOP_SCREEN_UNAVAILABLE');
+      await read({ op: 'sessions' }, 'DESKTOP_UNAVAILABLE');
+      await read({ op: 'forceStop', lease: 'private-lease' }, 'DESKTOP_LEASE_EXPIRED');
+      await read({ op: 'lockScreen' }, 'DESKTOP_LOCK_UNAVAILABLE');
+      await read({ op: 'private-op' }, 'private failure');
+      await read(null, 'private failure');
+      expect(h.invoke).toHaveBeenCalledTimes(8);
+      expect(recorder.mock.calls.map(([event]) => [event.meta.kind, event.meta.code])).toEqual([
+        ['capabilities', 'HOST_NOT_SUPPORTED'],
+        ['screens', 'DESKTOP_SCREEN_UNAVAILABLE'],
+        ['sessions', 'DESKTOP_UNAVAILABLE'],
+        ['forceStop', 'DESKTOP_LEASE_EXPIRED'],
+        ['lockScreen', 'DESKTOP_LOCK_UNAVAILABLE'],
+        ['other', 'OTHER'],
+      ]);
+      h.diagnostics.flush();
+      expect(JSON.stringify([h.emit.mock.calls, recorder.mock.calls.map(([event]) => event.meta)])).not.toMatch(/private/);
+    } finally {
+      setStructuredDiagnosticRecorder(null);
+    }
   });
 
   it('gives every uncoded local failure a closed-set reason, still once per bucket and without its text', async () => {

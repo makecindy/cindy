@@ -1,3 +1,4 @@
+import { attachmentSummary, type AttachmentSummary } from './teammateAttachmentRefs.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { ToolCallAuthorizer } from '@cindy/mcps';
@@ -481,8 +482,24 @@ export function taskActionFingerprint(call: Pick<Call, 'tool' | 'args'>): string
     .digest('hex');
 }
 
+const confirmationAttachments = new WeakMap<object, AttachmentSummary>();
+
+export function getConfirmationAttachments(input: unknown) {
+  return input && typeof input === 'object' ? confirmationAttachments.get(input) : undefined;
+}
+
+export function hasGroupAttachments(call: Call): boolean {
+  if (call.tool !== 'send_group_message' && call.tool !== 'reply_group_thread') return false;
+  const refs = (call.args as Record<string, unknown>)?.attachment_refs;
+  return refs !== undefined && (!Array.isArray(refs) || refs.length > 0);
+}
+
+type TaskActionCapture = TaskActionScope | null
+  | { rejected: Extract<Decision, { ok: false }> }
+  | { scheduledAttachment: TaskActionScope; fingerprint: string };
+
 export function createTaskActionAuthorizer(deps: {
-  capture(call: Call): Promise<TaskActionScope | null>;
+  capture(call: Call): Promise<TaskActionCapture>;
   confirm(sessionId: string, tool: string, args: unknown): Promise<boolean>;
 }): ToolCallAuthorizer {
   return async (call) => {
@@ -513,16 +530,34 @@ export function createTaskActionAuthorizer(deps: {
         ))
     )
       return { ok: true };
-    const scope = await deps.capture(call);
-    if (!scope) return { ok: true };
+    const captured = await deps.capture(call);
+    if (captured && 'rejected' in captured) return captured.rejected;
+    const scheduled = captured && 'scheduledAttachment' in captured;
+    const scope = scheduled ? captured.scheduledAttachment : captured;
+    const attached = hasGroupAttachments(call);
+    if (!scope && !attached) return { ok: true };
     if (!call.sessionId) return denied();
     const fingerprint = taskActionFingerprint(call);
-    if (!scope.delegated) {
+    if (scheduled && (!attached || captured.fingerprint !== fingerprint)) return denied('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    if (attached) {
+      if (!scheduled && scope && !scope.delegated && !scope.ownerInput) return denied(undefined, scope.deniedReason);
+      const input = structuredClone(call.args) as Record<string, unknown>;
+      const result = await attachmentSummary(call.sessionId, call.tool === 'reply_group_thread', input);
+      if (!result.ok) return denied(result.errorCode);
+      if (scheduled) {
+        const admission = await admitTaskAction(call, captured.scheduledAttachment, fingerprint);
+        if (!admission.ok) return admission;
+        if (taskActionFingerprint(call) !== fingerprint) return denied('TASK_ACTION_AUTHORIZATION_EXPIRED');
+      }
+      confirmationAttachments.set(input, result.summary);
+      if (!(await deps.confirm(call.sessionId, call.tool, input))) return denied('USER_CANCELLED');
+      if (taskActionFingerprint(call) !== fingerprint) return denied();
+    } else if (scope && !scope.delegated) {
       if (!scope.ownerInput) return denied(undefined, scope.deniedReason);
       if (!(await deps.confirm(call.sessionId, call.tool, structuredClone(call.args))))
         return denied('USER_CANCELLED');
     }
-    return admitTaskAction(call, scope, fingerprint);
+    return scope ? admitTaskAction(call, scope, fingerprint) : { ok: true };
   };
 }
 
