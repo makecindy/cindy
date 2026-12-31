@@ -26,6 +26,8 @@ const outboundProxyUrl = new URL('../outbound-proxy.ts', import.meta.url).href;
 const VIRTUAL_CHROMIUM_PROXY = 'cindy:host-chromium-proxy-fixture';
 const VIRTUAL_MAC_SYSTEM_PROXY = 'cindy:host-mac-system-proxy-fixture';
 const PROXY_HELPER = process.env.CINDY_HOST_TEST_PROXY_HELPER;
+const SLOW_LISTING = process.env.CINDY_HOST_TEST_SLOW_LISTING;
+const listingUrl = new URL('../agent/process-listing.ts', import.meta.url).href;
 
 function eventsFile(): string | undefined {
   const dir = process.env.CINDY_HOST_PROCESS_EVENTS_DIR;
@@ -103,6 +105,7 @@ if (isMainThread && process.execArgv.some(arg => arg.includes('host-cutover-proc
   logHostProcessEvent({ type: 'process_boot', slowFsSeed: slowFs?.seed ?? null });
   installLoopbackOnlyNetwork();
   observeDefaultCompanion();
+  if (SLOW_LISTING) await import('./slow-process-listing.ts');
   const registerHooks = (nodeModule as unknown as {
     registerHooks?: (hooks: { resolve: typeof resolve; load: typeof load }) => void;
   }).registerHooks;
@@ -156,11 +159,12 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
       import { CLIENT_REGISTRY_DIRECTORY } from ${JSON.stringify(new URL('../../../desktop/src/main/host-cutover-launch.ts', import.meta.url).href)};
       import { bootNamed } from ${JSON.stringify(new URL('./boot-identity.ts', import.meta.url).href)};
       import { join } from 'node:path';
-      ${PROXY_HELPER ? `import { userProcessTable } from ${JSON.stringify(cutoverUrl)};` : ''}
+      import { userProcessTable } from ${JSON.stringify(cutoverUrl)};
+      import { limitStopListings } from ${JSON.stringify(listingUrl)};
       import { logHostProcessEvent } from ${JSON.stringify(import.meta.url)};
       import { createLogger } from ${JSON.stringify(new URL('../../../desktop/src/main/logger.ts', import.meta.url).href)};
       const taskLog = message => { if (process.env.CINDY_HOST_TEST_TASK_LOG) createLogger('maker/s:' + process.env.CINDY_HOST_TEST_TASK_LOG).info(message); };
-      const realProcesses = ${PROXY_HELPER ? 'userProcessTable' : 'null'};
+      const realProcesses = ${PROXY_HELPER || SLOW_LISTING ? 'userProcessTable' : 'null'};
       const above = (rows, pid) => {
         const chain = [];
         for (let at = pid; rows.has(at) && !chain.includes(at); at = rows.get(at).parent) chain.push(at);
@@ -168,9 +172,9 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
       };
       const startedHere = (rows, pid) => pid !== process.pid && above(rows, pid).includes(process.pid);
       const ownProcesses = rows => new Map([...rows].filter(([pid]) => above(rows, process.pid).includes(pid) || startedHere(rows, pid)));
-      const inventory = async profile => {
+      const inventory = async (profile, options) => {
         if (!realProcesses) return new Map();
-        const rows = ownProcesses(await realProcesses(profile));
+        const rows = ownProcesses(await realProcesses(profile, undefined, options));
         logHostProcessEvent({ type: 'process_check', desktop: [...rows].filter(([pid, row]) => row.desktop && startedHere(rows, pid)).length });
         return rows;
       };
@@ -185,7 +189,7 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
         return snapshot;
       }
       export async function startHostProfileCutover(profile, startup, drizzle, held, releaseServiceLease) {
-        const cutover = await realOpen(profile, startup, undefined, () => inventory(profile))
+        const cutover = await realOpen(profile, startup, undefined, options => inventory(profile, options))
           .catch(error => { releaseServiceLease(); throw error; });
         const occupancy = await admitHostProfile(profile, drizzle, cutover?.cutover, held).catch(async error => {
           try { await cutover?.release(); } finally { releaseServiceLease(); }
@@ -194,6 +198,7 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
         const bind = cutover && 'bindSharedTaskRetirement' in cutover && cutover.bindSharedTaskRetirement;
         const lease = occupancy.admission;
         const runtimeAdmission = lease ?? occupancy.attachedAdmission;
+        ${SLOW_LISTING ? 'limitStopListings(0);' : ''}
         let opening;
         return {
           admission: lease,

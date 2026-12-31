@@ -11,6 +11,7 @@ import { discoverLinuxCutover, openLinuxCutover } from './linux-production-cutov
 import { openRebootWitness } from './reboot-witness.js';
 import { localWriterBoot, prepareRetirementCutover } from './retirement-coordinator.js';
 import { createDesktopScanner } from './profile-coexistence.js';
+import { listProcesses } from './process-listing.js';
 import { admitHostProfile } from './handover-admission.js';
 import { once } from 'node:events';
 import { chmodSync, existsSync, lstatSync, realpathSync, unlinkSync, watch, type BigIntStats } from 'node:fs';
@@ -223,6 +224,7 @@ type UserProcessTableOptions = {
   runPs?: RunPs;
   known?: ReadonlyMap<number, Pick<ProcessRow, 'identity' | 'stable' | 'launched'>>;
   skipStableServices?: boolean;
+  stepsAfterMs?: number;
 };
 
 let cachedHomeDir: string | undefined;
@@ -277,10 +279,13 @@ export async function userProcessTable(
   const { executable } = remoteService(directory);
   const selfUid = process.getuid?.();
   if (selfUid === undefined) throw new AdmissionError('HANDOVER_UNVERIFIED');
-  const sampledAt = Date.now();
-  const output = await (options?.runPs ?? runPs)('/bin/ps', ['-Ax', '-o', 'uid=,pid=,ppid=,lstart=,comm='], {
-    timeout: 4000, maxBuffer: 4 * 1024 * 1024, env: { LC_ALL: 'C', TZ: 'UTC0' },
-  });
+  let sampledAt = 0;
+  const output = await listProcesses(timeout => {
+    sampledAt = Date.now();
+    return (options?.runPs ?? runPs)('/bin/ps', ['-Ax', '-o', 'uid=,pid=,ppid=,lstart=,comm='], {
+      timeout, maxBuffer: 4 * 1024 * 1024, env: { LC_ALL: 'C', TZ: 'UTC0' },
+    });
+  }, 4000, options?.stepsAfterMs);
   const rows: ProcessTable = new Map();
   const services: number[] = [];
   for (const line of output.stdout.trimEnd().split('\n')) {
@@ -376,7 +381,7 @@ async function captureDefaultStartup(profile: string, requested: boolean) {
 
 export async function openProductionCutover(profile: string, snapshot: Awaited<ReturnType<typeof captureCutoverStartup>>,
   acquire = acquireDesktopStartupBarrier,
-  inventory: (options?: Pick<UserProcessTableOptions, 'known' | 'skipStableServices'>) => Promise<ProcessTable> = options =>
+  inventory: (options?: Omit<UserProcessTableOptions, 'runPs'>) => Promise<ProcessTable> = options =>
     userProcessTable(profile, runLaunchctl, options)) {
   if (!snapshot || 'linux' in snapshot) return;
   if ('windows' in snapshot) return openWindowsCutover(profile, snapshot.windows, monitorOriginalRegistration);
@@ -415,7 +420,7 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       }
       return merged;
     };
-    const sample = async (options?: Pick<UserProcessTableOptions, 'known' | 'skipStableServices'>) =>
+    const sample = async (options?: Parameters<typeof inventory>[0]) =>
       rememberTrustedRemote(await inventory(options));
     const unexpected = (after: ProcessTable, known: ProcessTable) => [...after].some(([pid]) => {
       const visited = new Set<number>();
@@ -534,7 +539,7 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       async checkpoint(assertCanPublish?: () => void) {
         verifyReceipt();
         assertCanPublish?.();
-        const processes = sample({ known: withTrustedRemote(snapshot.before), skipStableServices: true });
+        const processes = sample({ known: withTrustedRemote(snapshot.before), skipStableServices: true, stepsAfterMs: 5_000 });
         processes.catch(() => {});
         const fingerprint = await proof.rememberShutdown(processes);
         const cohort = await processes;

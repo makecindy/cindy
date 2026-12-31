@@ -1,3 +1,4 @@
+import { slowListings } from '../test-support/slow-process-listing.js';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
@@ -5,6 +6,7 @@ import test, { type TestContext } from 'node:test';
 import type { OsProcessRow } from '../../../desktop/src/main/process-monitor/agent-scan.js';
 import { registerAgentProcess } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
 import { trackAgentProcesses } from './agent-process-shutdown.js';
+import { limitStopListings } from './process-listing.js';
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const COMMAND = `process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 1000);`;
@@ -72,4 +74,45 @@ test('an agent process that cannot be ended fails the shutdown', async context =
   for (let turn = 0; turn < 4; turn++) { await new Promise(resolve => setImmediate(resolve)); context.mock.timers.tick(100); }
   await refused;
   assert.deepEqual(stuck.killed, [10]);
+});
+
+test('a listing that times out once is repeated, and what it finds is still ended', { skip: process.platform === 'win32' }, async context => {
+  const agent = await start(context, AGENT);
+  const command = Number(agent.text);
+  context.after(() => { if (alive(command)) process.kill(command, 'SIGKILL'); });
+  context.after(registerAgentProcess(agent.child.pid!, 'claude', 'task-host', 'task'));
+  limitStopListings(30_000);
+  const tracking = slowListings(1);
+  const end = await trackAgentProcesses();
+  assert.deepEqual(tracking, [5_000, 10_000]);
+  const exited = once(agent.child, 'exit');
+  agent.child.kill('SIGTERM');
+  await exited;
+  slowListings(1);
+  await end(0);
+  assert.equal(alive(command), false);
+});
+
+test('a listing that times out twice fails the shutdown instead of counting as no processes', { skip: process.platform === 'win32' }, async context => {
+  const agent = await start(context, AGENT);
+  const command = Number(agent.text);
+  context.after(() => { if (alive(command)) process.kill(command, 'SIGKILL'); });
+  context.after(registerAgentProcess(agent.child.pid!, 'claude', 'task-host', 'task'));
+  limitStopListings(30_000);
+  const end = await trackAgentProcesses();
+  slowListings(2);
+  await assert.rejects(end(0), { killed: true });
+  slowListings(2);
+  await assert.rejects(trackAgentProcesses(), { killed: true });
+});
+
+test('a listing slower than the whole wait still leaves time to end the agent', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  context.mock.method(performance, 'now', () => now += 6_000);
+  const slow = processes([row(10, process.pid)], [row(10, process.pid)], []);
+  const ending = (await trackAgentProcesses(slow))(3_000);
+  for (let turn = 0; turn < 3; turn++) { await new Promise(resolve => setImmediate(resolve)); context.mock.timers.tick(100); }
+  await ending;
+  assert.deepEqual(slow.killed, [10]);
 });
