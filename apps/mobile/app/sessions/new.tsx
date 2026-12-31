@@ -543,7 +543,7 @@ import {
   useHostModelGroupsState,
   watchMissingHostModelGroup,
 } from '@/session/hostModelGroups';
-import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
+import { implicitMobileSourceRouteSelection, matchingMobileAttachedSourceRouteId } from '@/session/sourceRouteProviders';
 import {
   findPluginEngine,
   pluginEngineModelName,
@@ -1080,9 +1080,18 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     : null;
   const activeAttachedSourceRouteId = useMemo(
     () => (attachedSourceRouteChoice && attachedSourceRouteChoice.controlledDeviceId === selectedDeviceId
-      ? hostModelGroupsPayload?.expandedRoutes.find((route) => route.id === attachedSourceRouteChoice.id)?.id ?? null
+      ? matchingMobileAttachedSourceRouteId(
+          hostModelGroupsPayload,
+          attachedSourceRouteChoice.id,
+          {
+            agent: pluginEnginePick ? 'acp' : (remoteAgentPick?.agentKind ?? draft.agentKind),
+            providerId: pluginEnginePick ? pluginEnginePick.providerId : (remoteAgentPick ?? draft).providerId,
+            modelId: pluginEnginePick ? pluginEnginePick.model : (remoteAgentPick ?? draft).model,
+            agentDeviceId: pluginEnginePick ? (pluginEnginePick.agentDeviceId ?? null) : (remoteAgentPick?.deviceId ?? null),
+          },
+        )
       : null),
-    [attachedSourceRouteChoice, hostModelGroupsPayload, selectedDeviceId],
+    [attachedSourceRouteChoice, hostModelGroupsPayload, selectedDeviceId, pluginEnginePick, remoteAgentPick, draft.agentKind, draft.providerId, draft.model],
   );
   const activeImplicitSourceRouteId = useMemo(
     () => (!effectiveModelGroupId && !activeAttachedSourceRouteId && !sourcePinned

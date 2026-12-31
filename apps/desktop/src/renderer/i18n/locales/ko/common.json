@@ -9,6 +9,7 @@
     "directories": "작업 폴더 (첫 번째 항목이 기본값)",
     "remove": "제거",
     "add": "폴더 추가",
+    "enterPath": "경로 입력",
     "permissions": "권한 상한",
     "plan": "읽기 전용",
     "ask": "초대받은 사용자가 쓰기와 명령 승인",

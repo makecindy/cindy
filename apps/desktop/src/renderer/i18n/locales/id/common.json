@@ -9,6 +9,7 @@
     "directories": "Folder kerja (yang pertama menjadi default)",
     "remove": "Hapus",
     "add": "Tambah folder",
+    "enterPath": "Masukkan jalur",
     "permissions": "Batas izin",
     "plan": "Hanya baca",
     "ask": "Tamu mengonfirmasi penulisan dan perintah",

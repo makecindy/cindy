@@ -9,6 +9,7 @@
     "directories": "主要工作目录（第一项为默认目录）",
     "remove": "移除",
     "add": "添加目录",
+    "enterPath": "手动输入路径",
     "permissions": "权限上限",
     "plan": "只读",
     "ask": "由受邀方确认写入和命令",

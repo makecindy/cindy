@@ -9,6 +9,7 @@
     "directories": "Pastas de trabalho (a primeira é a padrão)",
     "remove": "Remover",
     "add": "Adicionar pasta",
+    "enterPath": "Inserir caminho",
     "permissions": "Limite de permissões",
     "plan": "Somente leitura",
     "ask": "O convidado confirma gravações e comandos",

@@ -9,6 +9,7 @@
     "directories": "Dossiers de travail (le premier par défaut)",
     "remove": "Retirer",
     "add": "Ajouter un dossier",
+    "enterPath": "Saisir le chemin",
     "permissions": "Droits maximum",
     "plan": "Lecture seule",
     "ask": "L’invité confirme les écritures et commandes",

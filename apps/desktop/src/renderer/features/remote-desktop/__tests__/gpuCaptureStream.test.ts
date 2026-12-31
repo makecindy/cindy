@@ -170,3 +170,21 @@ it('waits for a fresh GPU frame across hold and resume during in-place display s
   await expect(resuming).resolves.toBe(true);
   stream.stop();
 });
+
+it('reports a failed display swap when only the previous GPU frame is available', async () => {
+  vi.useFakeTimers();
+  stubCanvasCapture();
+  const stream = await gpuCaptureStream(async () => {
+    canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+    return true;
+  }, () => true);
+  stream.hold();
+  const stalled = stream.resume(120);
+  await vi.advanceTimersByTimeAsync(120);
+  await expect(stalled).resolves.toBe(false);
+
+  stream.hold();
+  canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+  await expect(stream.resume(120)).resolves.toBe(true);
+  stream.stop();
+});
