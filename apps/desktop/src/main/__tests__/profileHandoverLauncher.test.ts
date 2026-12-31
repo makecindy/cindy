@@ -13,7 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
 import { acquireHostAdmission, AdmissionError, isHostProfileAdopted, type HandoverGate } from '@cindy/maker-core/handover-gate';
 import {
-  publishWindowsTransportClose, cutoverProof, cutoverScope, cutoverSocket, proofMatches, retirementFileIdentity, retireDesktopTransports,
+  publishWindowsTransportClose, cutoverProof, cutoverScope, cutoverSocket, proofMatches, recordedCutoverScope, recordedFileIdentity, retirementFileIdentity, retireDesktopTransports,
 } from '../host-cutover-launch';
 import { linuxCutoverPaths, publishLinuxRecord, publishLinuxRetirement, readLinuxCutover } from '../linuxCutoverBinding';
 import { recoveryMessage } from '../profileHandoverRecovery';
@@ -142,7 +142,7 @@ async function fixture(platform: 'darwin' | 'win32' | 'linux' = 'darwin') {
         try {
           db.exec('CREATE TABLE transport_close(id,boot,scope,identity,owner,generation)');
           db.prepare('INSERT INTO transport_close VALUES(?,?,?,?,?,?)').run(randomBytes(24).toString('hex'),
-            boot, cutoverScope(source), retirementFileIdentity(file), account.dataOwnerId!, account.generation);
+            boot, recordedCutoverScope(source), recordedFileIdentity(file), account.dataOwnerId!, account.generation);
         } finally { db.close(); }
       }
     },
@@ -701,7 +701,7 @@ async function windowsAlias() {
 posix('Windows profile alias publishes the physical transport receipt', async () => {
   const f = await windowsAlias();
   publishWindowsTransportClose(f.sourceAlias, f.input.boot, 'owner', 2, () => {});
-  expect(readManagedReceipt(f.file, true).transport.scope).toBe(cutoverScope(f.source));
+  expect(readManagedReceipt(f.file, true).transport.scope).toBe(recordedCutoverScope(f.source));
 });
 
 posix('Windows profile alias reads the same single-link SQLite receipt', async () => {
