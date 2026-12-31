@@ -60,7 +60,16 @@ export function SidebarWindowLayout() {
   const isMac = window.electronAPI?.platform === 'darwin';
   const [ctx, setContextState] = useState<SidebarWindowContext | null>(null);
   const contextRef = useRef<SidebarWindowContext | null>(null);
+  const restoredRevision = useRef<number | null>(null);
+  const hostRevision = useRef(0);
+  const [renderedHostRevision, setRenderedHostRevision] = useState(0);
   const setCtx = useCallback((next: SidebarWindowContext | null) => {
+    const previous = contextRef.current;
+    if ((previous?.available ? previous.sessionId : null) !== (next?.available ? next.sessionId : null)) {
+      hostRevision.current += 1;
+      setRenderedHostRevision(hostRevision.current);
+      restoredRevision.current = null;
+    }
     contextRef.current = next;
     setContextState(next);
   }, []);
@@ -71,7 +80,6 @@ export function SidebarWindowLayout() {
   }, []);
   const [visibleRevision, setVisibleRevision] = useState<number | null>(null);
   const windowVisible = visibleRevision !== null;
-  const restoredRevision = useRef<number | null>(null);
   const pendingViews = useRef<Array<{ command: RsbWindowCommand; run: () => void }>>([]);
   useDeviceLinkRemoteProjects(windowVisible, 'sidebar');
   const visibilityRevisionRef = useRef(0);
@@ -169,8 +177,8 @@ export function SidebarWindowLayout() {
 
     const offVisibility = window.electronAPI.rightSidebarWindow.onVisibilityChanged((payload) => {
       const revision = ++visibilityRevisionRef.current;
+      pendingViews.current = [];
       if (!payload.visible) {
-        pendingViews.current = [];
         clearRetryTimer();
         setVisibleRevision(null);
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -195,12 +203,12 @@ export function SidebarWindowLayout() {
   const interactiveSessionId = windowVisible ? sessionId : null;
 
   useEffect(() => {
-    if (visibleRevision !== null && visibleRevision !== visibilityRevisionRef.current) return;
+    if (visibleRevision !== null && (visibleRevision !== visibilityRevisionRef.current || renderedHostRevision !== hostRevision.current)) return;
     setActiveSidebarSessionId(interactiveSessionId, { restoreSelection: true });
     restoredRevision.current = visibleRevision;
     if (visibleRevision === null) return;
     for (const { run } of pendingViews.current.splice(0)) run();
-  }, [interactiveSessionId, visibleRevision]);
+  }, [renderedHostRevision, interactiveSessionId, visibleRevision]);
   useEffect(() => () => setActiveSidebarSessionId(undefined), []);
 
   useEffect(() => {
@@ -232,18 +240,21 @@ export function SidebarWindowLayout() {
           command.type !== 'ensure-orca-workers-tab' || command.sessionId !== cmd.sessionId);
       }
       const revision = visibilityRevisionRef.current;
-      if (waitsForSelection(cmd) && restoredRevision.current !== revision) {
+      const target = cmd.type === 'open-plugin-view' ? null
+        : cmd.type === 'open-turn-review' ? cmd.hostSessionId ?? cmd.sessionId : cmd.sessionId;
+      const host = hostRevision.current;
+      const matchesHost = contextRef.current?.available && contextRef.current.sessionId === target;
+      if (waitsForSelection(cmd) && (revision !== 0 || !target) && restoredRevision.current !== revision) {
         const run = () => {
           if (revision !== visibilityRevisionRef.current) return;
-          if (cmd.type !== 'open-plugin-view') {
-            const host = cmd.type === 'open-turn-review' ? cmd.hostSessionId ?? cmd.sessionId : cmd.sessionId;
-            if (!contextRef.current?.available || contextRef.current.sessionId !== host) return;
-          }
+          if (target && (!contextRef.current?.available || contextRef.current.sessionId !== target)) return;
+          if (matchesHost && host !== hostRevision.current) return;
           runCommand(cmd);
         };
         pendingViews.current.push({ command: cmd, run });
         return;
       }
+      if (revision && target && waitsForSelection(cmd) && !matchesHost) return;
       runCommand(cmd);
     });
     return () => {

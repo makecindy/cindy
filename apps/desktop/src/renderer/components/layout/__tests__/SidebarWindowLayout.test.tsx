@@ -57,11 +57,12 @@ afterEach(cleanup);
 async function showWithPendingContext() {
   const subscribe = () => () => {};
   const context = { sessionId: 'host', available: true, workdir: null, remoteHostId: null };
+  let change!: (next: Omit<typeof context, 'workdir'> & { workdir: string | null }) => void;
   const pending = Promise.withResolvers<typeof context>();
   let command!: (value: RsbWindowCommand) => void;
   const getContext = vi.fn(async () => context);
   window.electronAPI = { platform: 'darwin', rightSidebarWindow: {
-    getContext, onContextChanged: subscribe, onTabHandoff: subscribe,
+    getContext, onContextChanged(listener: typeof change) { change = listener; return subscribe(); }, onTabHandoff: subscribe,
     rendererReady: async () => {}, presentationReady: async () => {},
     onCommand(listener: typeof command) { command = listener; return subscribe(); },
     onVisibilityChanged(listener: typeof h.visibility) { h.visibility = listener; return subscribe(); },
@@ -75,8 +76,44 @@ async function showWithPendingContext() {
   getContext.mockReturnValueOnce(pending.promise);
   execute.mockClear();
   restore.mockClear();
-  return { command, context, pending, restore, execute };
+  return { command, context, pending, restore, execute, change };
 }
+
+it('restores a visible new host before team selection and ignores late commands from the previous host', async () => {
+  const { command, context, pending, restore, execute, change } = await showWithPendingContext();
+  await act(async () => { h.visibility?.({ visible: true }); pending.resolve(context); });
+  const next = { ...context, sessionId: 'next' };
+  const team = { type: 'ensure-orca-workers-tab', sessionId: 'next', focusTab: true } as const;
+  const stale = { ...team, sessionId: 'host' };
+  restore.mockClear();
+  await act(async () => {
+    change(next);
+    command(stale);
+    command(team);
+    expect(execute).not.toHaveBeenCalled();
+  });
+  expect(restore).toHaveBeenCalledWith('next', { restoreSelection: true });
+  expect(restore.mock.invocationCallOrder[0]).toBeLessThan(execute.mock.invocationCallOrder[0]);
+  expect(execute.mock.calls.map(([cmd]) => cmd)).toEqual([team]);
+  await act(async () => {
+    change({ ...next, workdir: '/other' });
+    command(stale);
+    command(team);
+    expect(execute.mock.calls.map(([cmd]) => cmd)).toEqual([team, team]);
+  });
+});
+
+it('drops a queued team reveal after a visible host round trip', async () => {
+  const { command, context, pending, execute, change } = await showWithPendingContext();
+  await act(async () => { h.visibility?.({ visible: true }); pending.resolve(context); });
+  await act(async () => {
+    change({ ...context, sessionId: 'next' });
+    command({ type: 'ensure-orca-workers-tab', sessionId: 'next', focusTab: true });
+    change(context);
+    change({ ...context, sessionId: 'next' });
+  });
+  expect(execute).not.toHaveBeenCalled();
+});
 
 it.each(['show', 'hide', 'unmount'])('restores before opening a named view and discards stale commands on %s', async action => {
   const { command, context, pending, restore, execute } = await showWithPendingContext();
