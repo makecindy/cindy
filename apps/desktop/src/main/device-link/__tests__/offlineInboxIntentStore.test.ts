@@ -896,6 +896,132 @@ describe('createOfflineInboxIntentStore', () => {
     }
   });
 
+  it('throttles clearAll scan failures per directory and records recovery after a successful scan', async () => {
+    const { dir, store } = makeStore('clear-scan-throttle');
+    await fsp.mkdir(dir, { recursive: true });
+    warn.mockClear();
+    info.mockClear();
+    const failing = (code: string) => vi.spyOn(fsp, 'readdir').mockImplementation(async () => {
+      throw Object.assign(new Error('scan failed'), { code });
+    });
+    let readdir = failing('EACCES');
+    try {
+      await store.clearAll();
+      await store.clearAll();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        `offline inbox intent cleanup scan failed code=EACCES path=...${path.sep}${path.basename(tmpDir)}${path.sep}clear-scan-throttle`,
+      );
+      expect(info).not.toHaveBeenCalled();
+      readdir.mockRestore();
+      readdir = failing('ENOENT');
+      await store.clearAll();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      readdir.mockRestore();
+    }
+    await store.clearAll();
+    await store.clearAll();
+    expect(info).toHaveBeenCalledExactlyOnceWith('offline inbox intent cleanup scan recovered');
+    readdir = failing('EBUSY');
+    try {
+      await store.clearAll();
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn.mock.calls.at(-1)?.[0]).toBe(
+        `offline inbox intent cleanup scan failed code=EBUSY path=...${path.sep}${path.basename(tmpDir)}${path.sep}clear-scan-throttle`,
+      );
+    } finally {
+      readdir.mockRestore();
+    }
+  });
+
+  it('throttles clearAll delete failures per main file and recovers only after a complete success', async () => {
+    const { dir, filePath, store } = makeStore('clear-delete-throttle');
+    await fsp.mkdir(dir, { recursive: true });
+    const target = `${filePath}.bak`;
+    await fsp.writeFile(target, 'keep');
+    const originalRm = fsp.rm.bind(fsp);
+    let failTarget: string | null = target;
+    let failCode = 'EPERM';
+    const rm = vi.spyOn(fsp, 'rm').mockImplementation(async (file, options) => {
+      if (failTarget !== null && String(file) === failTarget) {
+        throw Object.assign(new Error('delete failed'), { code: failCode });
+      }
+      return originalRm(file as string, options);
+    });
+    warn.mockClear();
+    info.mockClear();
+    try {
+      await store.clearAll();
+      await store.clearAll();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        `offline inbox intent cleanup failed code=EPERM path=...${path.sep}clear-delete-throttle${path.sep}${path.basename(target)}`,
+      );
+      expect(info).not.toHaveBeenCalled();
+      failTarget = null;
+      await store.clearAll();
+      await store.clearAll();
+      expect(info).toHaveBeenCalledExactlyOnceWith('offline inbox intent cleanup recovered');
+      failTarget = filePath;
+      failCode = 'EACCES';
+      await store.clearAll();
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn.mock.calls.at(-1)?.[0]).toBe(
+        `offline inbox intent cleanup failed code=EACCES path=...${path.sep}clear-delete-throttle${path.sep}${path.basename(filePath)}`,
+      );
+      const readdir = vi.spyOn(fsp, 'readdir').mockImplementation(async () => {
+        throw Object.assign(new Error('scan failed'), { code: 'EACCES' });
+      });
+      try {
+        failTarget = null;
+        await store.clearAll();
+        expect(info).toHaveBeenCalledTimes(1);
+      } finally {
+        readdir.mockRestore();
+      }
+      await store.clearAll();
+      expect(info).toHaveBeenCalledTimes(3);
+      expect(info).toHaveBeenCalledWith('offline inbox intent cleanup scan recovered');
+      expect(info).toHaveBeenCalledWith('offline inbox intent cleanup recovered');
+    } finally {
+      rm.mockRestore();
+    }
+  });
+
+  it('logs one clearAll warning for multiple failed deletes and recovers only after all succeed', async () => {
+    const { dir, filePath, store } = makeStore('clear-multi-delete');
+    await fsp.mkdir(dir, { recursive: true });
+    const second = `${filePath}.corrupt-1.bak`;
+    await fsp.writeFile(filePath, 'main');
+    await fsp.writeFile(`${filePath}.bak`, 'backup');
+    await fsp.writeFile(second, 'keep');
+    const failed = new Set([filePath, `${filePath}.bak`, second]);
+    const originalRm = fsp.rm.bind(fsp);
+    const rm = vi.spyOn(fsp, 'rm').mockImplementation(async (file, options) => {
+      if (failed.has(String(file))) {
+        throw Object.assign(new Error('delete failed'), { code: 'EPERM' });
+      }
+      return originalRm(file as string, options);
+    });
+    warn.mockClear();
+    info.mockClear();
+    try {
+      await store.clearAll();
+      expect(warn).toHaveBeenCalledTimes(1);
+      failed.delete(filePath);
+      failed.delete(`${filePath}.bak`);
+      await store.clearAll();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(info).not.toHaveBeenCalled();
+      failed.clear();
+      await store.clearAll();
+      await store.clearAll();
+      expect(info).toHaveBeenCalledExactlyOnceWith('offline inbox intent cleanup recovered');
+    } finally {
+      rm.mockRestore();
+    }
+  });
+
   it('evicts the oldest tracked prune failure path once the bound is exceeded', async () => {
     const dirs = Array.from({ length: 65 }, (_, index) => path.join(tmpDir, `prune-bound-${index}`));
     const paths = dirs.map((dir) => path.join(dir, 'offline-inbox-intents.json'));

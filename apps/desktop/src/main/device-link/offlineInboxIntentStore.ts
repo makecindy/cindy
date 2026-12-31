@@ -86,6 +86,8 @@ export function createOfflineInboxIntentStore(
   const failedWritePaths = new Set<string>();
   const failedPrunePaths = new Set<string>();
   const failedScanPaths = new Set<string>();
+  const failedClearScanPaths = new Set<string>();
+  const failedClearDeletePaths = new Set<string>();
 
   function enqueue<T>(task: () => Promise<T>): Promise<T> {
     const next = chain.then(task, task);
@@ -291,24 +293,34 @@ export function createOfflineInboxIntentStore(
         const prefix = corruptBackupPrefix(filePath);
         const dir = path.dirname(filePath);
         const targets = [filePath, `${filePath}.bak`];
+        let scanSucceeded = false;
         try {
           for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
             if (entry.isFile() && entry.name.startsWith(prefix)) {
               targets.push(path.join(dir, entry.name));
             }
           }
+          scanSucceeded = true;
+          if (failedClearScanPaths.delete(dir)) log.info('offline inbox intent cleanup scan recovered');
         } catch (error) {
-          if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT' && markFailurePath(failedClearScanPaths, dir)) {
             log.warn(`offline inbox intent cleanup scan failed code=${diagnosticCodeFor(error)} path=${maskPath(dir)}`);
           }
         }
+        let deleteFailed = false;
         await Promise.all(targets.map(async (target) => {
           try {
             await fsp.rm(target, { force: true });
           } catch (error) {
-            log.warn(`offline inbox intent cleanup failed code=${diagnosticCodeFor(error)} path=${maskPath(target)}`);
+            deleteFailed = true;
+            if (markFailurePath(failedClearDeletePaths, filePath)) {
+              log.warn(`offline inbox intent cleanup failed code=${diagnosticCodeFor(error)} path=${maskPath(target)}`);
+            }
           }
         }));
+        if (scanSucceeded && !deleteFailed && failedClearDeletePaths.delete(filePath)) {
+          log.info('offline inbox intent cleanup recovered');
+        }
       });
     },
   };
