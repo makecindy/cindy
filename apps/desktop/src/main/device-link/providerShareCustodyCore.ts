@@ -498,7 +498,8 @@ export function createProviderShareCustodyService(
   let consoleUrlPath = CUSTODY_DEFAULT_CONSOLE_PATH;
   const items = new Map<string, ProviderShareCustodyItem>();
   let loadFlight: Promise<void> | null = null;
-  let startupDiscoveryFlight: Promise<void> | null = null;
+  let startupDiscoverySeq = 0;
+  let startupDiscoveryId: number | null = null;
   let startupRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let startupRetryAttempts = 0;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -540,7 +541,7 @@ export function createProviderShareCustodyService(
     consoleUrlPath = CUSTODY_DEFAULT_CONSOLE_PATH;
     items.clear();
     loadFlight = null;
-    startupDiscoveryFlight = null;
+    startupDiscoveryId = null;
     reporting.clear();
     activitySeq.clear();
     reportedActivitySeq.clear();
@@ -589,14 +590,16 @@ export function createProviderShareCustodyService(
   function runStartupDiscovery(opEpoch: number, opScope: string): void {
     if (stopped || loaded || epoch !== opEpoch || activeScope !== opScope || ports.scopeKey() !== opScope) return;
     if (boundaryPending() || !ports.isOrgMember()) return;
-    if (startupDiscoveryFlight) return;
+    if (startupDiscoveryId !== null) return;
     cancelStartupRetryTimer();
-    const discovery = (async () => {
+    const discoveryId = ++startupDiscoverySeq;
+    startupDiscoveryId = discoveryId;
+    void (async () => {
       try {
         await refreshList();
       } catch (error: unknown) {
-        if (epoch === opEpoch && startupDiscoveryFlight === discovery) {
-          startupDiscoveryFlight = null;
+        if (epoch === opEpoch && startupDiscoveryId === discoveryId) {
+          startupDiscoveryId = null;
         }
         const info = errorRecord(error);
         ports.logWarn?.('provider share custody startup sync failed', {
@@ -607,17 +610,16 @@ export function createProviderShareCustodyService(
         }
         return;
       }
-      if (epoch === opEpoch && startupDiscoveryFlight === discovery) {
-        startupDiscoveryFlight = null;
+      if (epoch === opEpoch && startupDiscoveryId === discoveryId) {
+        startupDiscoveryId = null;
       }
     })();
-    startupDiscoveryFlight = discovery;
   }
 
   function scheduleBackfillAfterWrite(opEpoch: number, opScope: string): void {
     if (stopped || loaded || epoch !== opEpoch || activeScope !== opScope || ports.scopeKey() !== opScope) return;
     if (boundaryPending() || !ports.isOrgMember()) return;
-    if (!startupDiscoveryFlight) {
+    if (startupDiscoveryId === null) {
       startupRetryAttempts = 0;
     }
     runStartupDiscovery(opEpoch, opScope);
@@ -905,6 +907,9 @@ export function createProviderShareCustodyService(
         throw createIpcError('PRECONDITION_FAILED', 'Account transition in progress');
       }
       if (!ports.isOrgMember()) return false;
+      if (activeScope === ports.scopeKey() && items.get(providerId)?.everHosted === true) {
+        return true;
+      }
       await ensureLoaded();
       assertCurrent();
       if (activeScope !== ports.scopeKey() || !loaded) {

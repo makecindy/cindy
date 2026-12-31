@@ -910,7 +910,7 @@ describe('providerShareCustodyCore', () => {
       readiness: twoProvidersReadiness,
       fetchCustodyList: vi.fn(async () => {
         retryFetchCalls += 1;
-        if (retryFetchCalls <= 2) {
+        if (retryFetchCalls <= 3) {
           throw new ServerApiError('HTTP_503', 503, 'unavailable');
         }
         return {
@@ -934,13 +934,17 @@ describe('providerShareCustodyCore', () => {
     await flushMicrotasks();
     expect(retryFetchCalls).toBe(2);
     expect(initialRetryTimer.cancelled).toBe(true);
+    expect(await retrySvc.shouldForceV1('openai')).toBe(true);
+    expect(retryFetchCalls).toBe(2);
+    await expect(retrySvc.shouldForceV1('anthropic')).rejects.toMatchObject({ code: 'SHARE_READ_FAILED' });
+    expect(retryFetchCalls).toBe(3);
     const retryAfterSetTimer = [...retryCase.timers.values()].find(
       (t) => !t.cancelled && t.delayMs === CUSTODY_STARTUP_RETRY_BASE_MS,
     );
     expect(retryAfterSetTimer).toBeDefined();
     retryAfterSetTimer!.fn();
     await flushMicrotasks();
-    expect(retryFetchCalls).toBe(3);
+    expect(retryFetchCalls).toBe(4);
     expect(await retrySvc.shouldForceV1('anthropic')).toBe(true);
     expect(retrySvc.isEverHosted('anthropic')).toBe(true);
     retrySvc.stop();
