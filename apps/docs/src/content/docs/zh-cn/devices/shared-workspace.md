@@ -8,9 +8,10 @@ sources:
   - "apps/desktop/src/renderer/features/device-link/DeviceShareDraft.tsx"
   - "apps/desktop/src/main/device-link/deviceShareSessionCore.ts"
   - "apps/desktop/src/main/device-link/deviceShareWorkspaceCore.ts"
+  - "apps/desktop/src/main/device-link/deviceShareCore.ts"
   - "apps/desktop/src/main/device-link/deviceShareContextCore.ts"
 verified: 2026-12-31
-verifiedRevision: d45f9250723542bcfb382ac7ea4ad6f33cdef0b2
+verifiedRevision: cbc44ef16fc7d5065e58aca8c0c4bb69a6828cce
 ---
 
 ## 选择设备和目录
@@ -29,4 +30,4 @@ verifiedRevision: d45f9250723542bcfb382ac7ea4ad6f33cdef0b2
 
 提供方切换账号后，先等原账号恢复在线，再检查工作区和上次操作结果。提交、发布等操作可能已经生效，不要直接重试。原会话所在电脑离线时，新电脑不能直接接续该会话。
 
-删除任务或撤销授权时，Cindy 会尝试移除干净的托管工作树并保留分支。离线或工作树有改动时，请在提供方电脑核对文件。
+删除任务或撤销授权时，Cindy 会尝试移除干净的托管工作树并保留分支。如果任务已在 Windows 或 macOS 上启动过命令，Cindy 会保留工作树，因为命令退出后仍可能有子进程在使用它。清理前，请在提供方电脑确认相关进程已结束，并核对未保存的改动。离线时请等设备重新上线后再检查。

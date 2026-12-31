@@ -8,9 +8,10 @@ sources:
   - "apps/desktop/src/renderer/features/device-link/DeviceShareDraft.tsx"
   - "apps/desktop/src/main/device-link/deviceShareSessionCore.ts"
   - "apps/desktop/src/main/device-link/deviceShareWorkspaceCore.ts"
+  - "apps/desktop/src/main/device-link/deviceShareCore.ts"
   - "apps/desktop/src/main/device-link/deviceShareContextCore.ts"
 verified: 2026-12-31
-verifiedRevision: d45f9250723542bcfb382ac7ea4ad6f33cdef0b2
+verifiedRevision: cbc44ef16fc7d5065e58aca8c0c4bb69a6828cce
 ---
 
 ## Choose a device and folder
@@ -29,4 +30,4 @@ Read-only mode blocks writes and commands. When confirmation is required, the gu
 
 If the provider switches accounts, wait for the original account to come back online. Check the workspace and the last action before retrying a submission or release. The action may have completed. Another computer cannot resume a session while the computer holding it is offline.
 
-Deleting the task or revoking the share attempts to remove clean managed worktrees while keeping their branches. If the device is offline or the worktree has changes, check the files on the provider computer.
+Deleting the task or revoking the share attempts to remove clean managed worktrees while keeping their branches. Cindy keeps the worktree if the task has started a command on Windows or macOS. A child process may still be using the files after the command exits. Before cleanup, check for running processes and unsaved changes on the provider computer. If it is offline, wait until it reconnects.
