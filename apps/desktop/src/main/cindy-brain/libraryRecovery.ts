@@ -9,7 +9,6 @@ import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
 import { assertLibraryMetaOwner, isLibraryBindingRecord, isLibraryOwnerId, relocateLibraryMetaOwner, syncDirectory,
   type LibraryBindingFileData } from './libraryBinding.js';
 import {
-  isVolumeRootDirectory,
   samePersistedDigest,
   samePersistedDirectoryAuthorization,
   type PersistedDirectoryAuthorization,
@@ -26,7 +25,7 @@ import { tryAcquirePluginStorageLock, type PluginStorageResources, type PluginSt
 type Pending = NonNullable<LibraryBindingFileData['pendingRelocation']>;
 type Endpoint = Parameters<typeof holdBothLibrarySlots>[1];
 type Exact = { dev: string; ino: string; birthtimeNs?: string };
-type Identity = { dev: bigint; ino: bigint; birthtimeNs?: bigint; isVolumeRoot?: boolean };
+type Identity = { dev: bigint; ino: bigint; birthtimeNs?: bigint };
 type Paths = {
   bindingFile: string; reattachFile: string;
   defaultRoot(id: string): string; stagingRoot(id: string): string; trashRoot: string;
@@ -127,21 +126,10 @@ export async function readLibraryDirectoryIdentity(dir: string): Promise<Identit
       const named = await fs.promises.lstat(dir, { bigint: true });
       requireEvidence(stat.isDirectory() && named.isDirectory() && stat.ino !== 0n && stat.dev >= 0n &&
         sameLibraryFilesystemEntry(stat,named));
-      const parentDir = path.dirname(dir);
-      let parentStat: fs.BigIntStats | null = null;
-      if (parentDir !== dir) {
-        try {
-          const candidate = await fs.promises.lstat(parentDir, { bigint: true });
-          if (!candidate.isSymbolicLink() && candidate.isDirectory()) parentStat = candidate;
-        } catch {
-          parentStat = null;
-        }
-      }
       return {
         dev: stat.dev,
         ino: stat.ino,
         birthtimeNs: stat.birthtimeNs,
-        isVolumeRoot: isVolumeRootDirectory(dir, stat, parentStat),
       };
     } finally { await handle.close(); }
   } catch (error) {
@@ -211,7 +199,6 @@ function matchesPersistedIdentity(
       dev: live.dev,
       ino: live.ino,
       birthtimeNs: live.birthtimeNs ?? 0n,
-      isVolumeRoot: live.isVolumeRoot ?? true,
     },
     saved,
   );

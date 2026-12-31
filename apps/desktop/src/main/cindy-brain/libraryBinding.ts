@@ -10,7 +10,6 @@ import { libraryOrphanStateFile, readBoundedSettingsFileStrict, readEffectiveLib
 import { isArchiveInstanceKey, isPluginInstanceKey } from '../../shared/pluginIdentity.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import {
-  isVolumeRootDirectory,
   samePersistedDirectoryAuthorization,
   type LiveDirectoryAuthorization,
   type PersistedDirectoryAuthorization,
@@ -79,23 +78,10 @@ export async function readLiveDirectoryAuthorization(
   if (!stat.isDirectory() || stat.isSymbolicLink() || stat.ino === 0n) {
     throw new Error('library relocation directory identity unavailable');
   }
-  const parentDir = path.dirname(dir);
-  let parentStat: fs.BigIntStats | null = null;
-  if (parentDir !== dir) {
-    try {
-      const candidate = await fs.promises.lstat(parentDir, { bigint: true });
-      if (!candidate.isSymbolicLink() && candidate.isDirectory()) {
-        parentStat = candidate;
-      }
-    } catch {
-      parentStat = null;
-    }
-  }
   return {
     dev: stat.dev,
     ino: stat.ino,
     birthtimeNs: stat.birthtimeNs,
-    isVolumeRoot: isVolumeRootDirectory(dir, stat, parentStat),
   };
 }
 

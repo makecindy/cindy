@@ -1411,7 +1411,7 @@ describe('validateLibraryCandidateLocation', () => {
     expect(allowed.ok).toBe(true);
   });
 
-  it('tolerates reboot st_dev drift for custom binding and interrupted pendingRelocation while rejecting volume-root legacy swap, recreated dir, and same-run drift', async () => {
+  it('tolerates reboot st_dev drift for custom binding and interrupted pendingRelocation while rejecting legacy records missing birthtimeNs, recreated dir, and same-run drift', async () => {
     if (process.platform === 'win32') return;
     const candidate = path.join(tmp, 'picked-parent');
     await fs.promises.mkdir(candidate, { recursive: true });
@@ -1426,24 +1426,19 @@ describe('validateLibraryCandidateLocation', () => {
     expect((await store.setBinding('plugin-b', candidate)).ok).toBe(true);
 
     const realCandidate = await fs.promises.realpath(candidate);
-    const realParent = path.dirname(realCandidate);
     const realLstat = fs.promises.lstat.bind(fs.promises);
     const realStat = fs.promises.stat.bind(fs.promises);
     const realDev = (await realLstat(realCandidate, { bigint: true })).dev;
     let devShift = 0n;
-    let simulateVolumeRoot = false;
     let birthOverride: bigint | null = null;
     const rewriteStat = <T extends fs.Stats | fs.BigIntStats>(target: string, stat: T): T => {
       const resolved = path.resolve(target);
       const isCandidateOrChild = resolved === realCandidate || resolved.startsWith(realCandidate + path.sep);
-      const isParent = resolved === realParent;
-      if (!isCandidateOrChild && !isParent) return stat;
+      if (!isCandidateOrChild) return stat;
       let nextDev = typeof stat.dev === 'bigint' ? stat.dev : BigInt(stat.dev);
-      if (isCandidateOrChild || (isParent && !simulateVolumeRoot)) {
-        if (nextDev === realDev) nextDev = realDev + devShift;
-      }
+      if (nextDev === realDev) nextDev = realDev + devShift;
       const hasBirth = 'birthtimeNs' in stat && typeof stat.birthtimeNs === 'bigint';
-      const nextBirth = isCandidateOrChild && birthOverride !== null
+      const nextBirth = birthOverride !== null
         ? birthOverride
         : (hasBirth ? stat.birthtimeNs : undefined);
       return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
@@ -1470,11 +1465,6 @@ describe('validateLibraryCandidateLocation', () => {
     };
     expect(await store.resolveSnapshotRoot('plugin-a', legacyRecord)).toMatchObject({
       kind: 'custom',
-      root: path.join(realCandidate, 'plugin-a'),
-    });
-    simulateVolumeRoot = true;
-    expect(await store.resolveSnapshotRoot('plugin-a', legacyRecord)).toMatchObject({
-      kind: 'custom',
       root: null,
       drift: 'binding-moved',
     });
@@ -1488,9 +1478,8 @@ describe('validateLibraryCandidateLocation', () => {
       root: null,
       drift: 'binding-moved',
     });
-    simulateVolumeRoot = false;
     birthOverride = 0n;
-    expect(await store.resolveSnapshotRoot('plugin-a', legacyRecord)).toMatchObject({
+    expect(await store.resolveSnapshotRoot('plugin-a', boundA.record)).toMatchObject({
       kind: 'custom',
       root: null,
       drift: 'binding-moved',

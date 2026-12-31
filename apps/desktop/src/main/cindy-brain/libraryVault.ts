@@ -20,10 +20,7 @@ import {
   openExistingCustomLibrary,
   type CustomTreeInitResult,
 } from './libraryDirFd.js';
-import {
-  isVolumeRootDirectory,
-  samePersistedDirectoryAuthorization,
-} from '../restartStableIdentityCore.js';
+import { samePersistedDirectoryAuthorization } from '../restartStableIdentityCore.js';
 
 export type LibraryErrorCode =
   | 'LIBRARY_UNAVAILABLE'
@@ -875,22 +872,11 @@ export class LibraryVault {
         return this.customRootUnavailable('binding-moved');
       }
       if (grant?.identity && grant.identity.ino !== 0) {
-        const parentOfReal = path.dirname(real);
-        let grandParentStat: fs.BigIntStats | null = null;
-        if (parentOfReal !== real) {
-          try {
-            const candidate = await fs.promises.lstat(parentOfReal, { bigint: true });
-            if (!candidate.isSymbolicLink() && candidate.isDirectory()) grandParentStat = candidate;
-          } catch {
-            grandParentStat = null;
-          }
-        }
         const matched = samePersistedDirectoryAuthorization(
           {
             dev: stAfter.dev,
             ino: stAfter.ino,
             birthtimeNs: stAfter.birthtimeNs,
-            isVolumeRoot: isVolumeRootDirectory(real, stAfter, grandParentStat),
           },
           {
             dev: grant.identity.exact ? grant.identity.exact[0] : grant.identity.dev,

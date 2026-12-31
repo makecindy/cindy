@@ -1554,7 +1554,7 @@ async function stagedDefaultRecovery(t: TestContext, mode = 'local', sides = 'so
   const stagingId = sides === 'displaced' ? '' : await stage(staging,from);
   const displacedId = sides === 'source' ? '' : await stage(destination,to);
   fs.writeFileSync(deps.bindingFile,JSON.stringify({ version: 1, bindings: {} }));
-  const identify = (dir: string) => {
+  const identify = (dir: string): { dev: string; ino: string; birthtimeNs?: string } => {
     const stats = fs.statSync(dir,{ bigint: true });
     return { dev: stats.dev.toString(), ino: stats.ino.toString() };
   };
@@ -1820,7 +1820,7 @@ for (const mode of ['local','cloud'] as const) {
         assert.equal(fs.existsSync(path.join(staging,'tasks',upload.stagingId)),false);
       } finally { await store.disposeStrict(); }
       assert.deepEqual(fs.readFileSync(stream),content);
-      const identify = (dir: string) => {
+      const identify = (dir: string): { dev: string; ino: string; birthtimeNs?: string } => {
         const stats = fs.statSync(dir,{ bigint: true });
         return { dev: stats.dev.toString(), ino: stats.ino.toString() };
       };
@@ -2129,7 +2129,7 @@ test('late maintenance close leaves a replacement vault registered for the same 
   assert.equal(creates,2);
 });
 
-test('A9 library recovery survives reboot st_dev drift, second crash mid-staging-park + reboot, and rejects dual-anchor conflicts, volume-root legacy swap, and same-run drift', async t => {
+test('A9 library recovery survives reboot st_dev drift, second crash mid-staging-park + reboot, and rejects dual-anchor conflicts, legacy records missing birthtimeNs, and same-run drift', async t => {
   if (process.platform === 'win32') return;
   const shiftStats = async (rootDir: string, getShift: () => bigint) => {
     const baseDev = fs.lstatSync(rootDir, { bigint: true }).dev;
@@ -2206,9 +2206,15 @@ test('A9 library recovery survives reboot st_dev drift, second crash mid-staging
   };
 
   {
-    const { deps, fixture, to, stagingId, exactSource, request, operationId, write } = await stagedDefaultRecovery(t);
+    const { deps, fixture, library, staging, to, stagingId, exactSource, request, operationId, write } = await stagedDefaultRecovery(t);
     assert.equal(deps.operations.accept(operationId, request), 'execute');
-    write(exactSource);
+    const libStat = fs.lstatSync(library, { bigint: true });
+    const stageStat = fs.lstatSync(staging, { bigint: true });
+    write({
+      ...exactSource,
+      library: { ...exactSource.library, birthtimeNs: libStat.birthtimeNs.toString() },
+      staging: exactSource.staging ? { ...exactSource.staging, birthtimeNs: stageStat.birthtimeNs.toString() } : null,
+    });
     deps.readIdentity = readLibraryDirectoryIdentity;
 
     let devShift = 0n;
@@ -2276,14 +2282,11 @@ test('A9 library recovery survives reboot st_dev drift, second crash mid-staging
     delete raw.pendingRelocation.record.identity.birthtimeNs;
     raw.bindings[raw.pendingRelocation.fromGhostId] = raw.pendingRelocation.record;
     fs.writeFileSync(deps.bindingFile, JSON.stringify(raw));
-    const customParent = raw.pendingRelocation.record.realPathAtGrant as string;
     const origRead = deps.readIdentity;
     deps.readIdentity = async dir => {
       const id = await origRead(dir);
       if (!id) return null;
-      return dir === customParent
-        ? { ...id, dev: id.dev + 5n, isVolumeRoot: true }
-        : { ...id, dev: id.dev + 5n, isVolumeRoot: false };
+      return { ...id, dev: id.dev + 5n };
     };
     const view = await discoverLibraryRecovery(deps);
     await assert.rejects(beginLibraryRecovery(deps, view)!.finish(), /evidence/);
