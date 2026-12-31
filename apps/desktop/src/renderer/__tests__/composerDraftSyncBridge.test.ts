@@ -1622,14 +1622,49 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
-  it.each(['ack', 'lost-reply', 'lost-both', 'push-peer', 'push-failed-list', 'new-session', 'peer-clear', 'list-peer', 'failed-list', 'failed-list-edit', 'new-session-peer'] as const)(
+  it.each([
+    { gestureAt: 3001, firstRejected: true, text: 'next', writes: 2 },
+    { gestureAt: 3001, firstRejected: true, text: 'first', writes: 2 },
+    { gestureAt: 3001, firstRejected: false, text: 'next', writes: 3 },
+    { gestureAt: 3000, firstRejected: false, text: 'next', writes: 2 },
+    { gestureAt: 2999, firstRejected: true, text: 'next', writes: 2 },
+  ])('rebases queued local text $text at $gestureAt only after a missed clear (first rejected: $firstRejected)',
+    async ({ gestureAt, firstRejected, text, writes }) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const bridge = createBridge();
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      const first = Promise.withResolvers<unknown>();
+      const tombstone = { applied: false, draft: null, revision: 7, clearedAt: 3000 };
+      localMutate.mockReturnValueOnce(first.promise).mockImplementation(async mutation =>
+        mutation.baseRevision === 7
+          ? { applied: true, revision: 8, draft: { sessionKey: 'kept', text, revision: 8, updatedAt: gestureAt, attachments: [] } }
+          : tombstone,
+      );
+      const writing = bridge.pushText('kept', plainTextToComposerDocument('first'), { gestureAt: 2000 });
+      const queued = plainTextToComposerDocument(text);
+      activeText.set('kept', queued);
+      bridge.stageLocalTextEdit('kept', queued);
+      await bridge.pushText('kept', queued, { gestureAt, minUpdatedAt: 4000 });
+      first.resolve(firstRejected ? tombstone : {
+        applied: true, revision: 6, draft: { sessionKey: 'kept', text: 'first', revision: 6, updatedAt: 2000, attachments: [] },
+      });
+      await writing;
+      await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(writes));
+      expect(localMutate.mock.calls.at(-1)?.[0]).toMatchObject({
+        op: 'setText', text, updatedAt: gestureAt, baseRevision: gestureAt > 3000 ? 7 : firstRejected ? 0 : 6,
+      });
+    },
+  );
+
+  it.each(['ack', 'empty-manual', 'lost-reply', 'lost-both', 'push-peer', 'push-failed-list', 'new-session', 'peer-clear', 'list-peer', 'failed-list', 'failed-list-edit', 'new-session-peer'] as const)(
     'keeps a queued local successor behind its clear until confirmed: %s', async mode => {
       setDataOwnerGeneration(ownerId, 1);
       Object.assign(window.electronAPI!, { hostClientMode: true });
       const bridge = createBridge();
       const sessionKey = 'local-successor';
       const stamp = { dataOwnerId: ownerId, ownerGeneration: 1 };
-      if (!mode.startsWith('new-session')) {
+      if (!mode.startsWith('new-session') && mode !== 'empty-manual') {
         localList.mockResolvedValueOnce({ revision: 1, drafts: [
           { sessionKey, text: 'sent', attachments: [], updatedAt: Date.now(), revision: 1 },
         ] });
@@ -1639,7 +1674,7 @@ describe('composerDraftSyncBridge', () => {
       const list = Promise.withResolvers<unknown>();
       localMutate.mockReturnValueOnce(clear.promise);
       localList.mockReturnValueOnce(list.promise);
-      const clearing = bridge.pushClear(sessionKey, 'sent');
+      const clearing = bridge.pushClear(sessionKey, mode === 'empty-manual' ? 'manual' : 'sent');
       const next = plainTextToComposerDocument('next');
       activeText.set(sessionKey, next);
       bridge.stageLocalTextEdit(sessionKey, next);
@@ -1648,16 +1683,17 @@ describe('composerDraftSyncBridge', () => {
       const push = (revision: number) => localPushCb?.({
         sessionKey, op: 'clear', revision, draft: null, clearedAt: clearedAt + revision, updatedAt: clearedAt + revision,
       }, stamp);
-      if (mode === 'ack' || mode === 'lost-reply' || mode === 'peer-clear' || mode.startsWith('push-')) push(2);
+      const acknowledged = mode === 'ack' || mode === 'empty-manual';
+      if (acknowledged || mode === 'lost-reply' || mode === 'peer-clear' || mode.startsWith('push-')) push(2);
       if (mode === 'peer-clear') push(3);
-      if (mode === 'ack' || mode === 'peer-clear') clear.resolve({ applied: true, draft: null, revision: 2, clearedAt: clearedAt + 2 });
+      if (acknowledged || mode === 'peer-clear') clear.resolve({ applied: mode !== 'empty-manual', draft: null, revision: 2, clearedAt: clearedAt + 2 });
       else clear.reject(new Error('timeout'));
       await clearing;
       if (mode === 'peer-clear') {
         expect(localMutate).toHaveBeenCalledOnce();
         return;
       }
-      if (mode !== 'ack') {
+      if (!acknowledged) {
         expect(localMutate).toHaveBeenCalledOnce();
         const peer = mode === 'push-peer' || mode === 'list-peer' || mode === 'new-session-peer';
         const result = {

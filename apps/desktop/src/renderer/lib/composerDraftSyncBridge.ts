@@ -6129,6 +6129,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const finishLocalText = target.kind === 'local' ? beginInFlightLocalText(key, edit) : undefined;
     if (!finishLocalText) inFlightTextByKey.set(key, edit);
     const clearEpochAtStart = clearEpochByKey.get(key) ?? 0;
+    let skipIfUnchanged = true;
     try {
       if (target.kind === 'remote' && pendingRemoteClearsByKey.has(key)) {
         const cleared = await flushPendingClearForKey(key, ownerAtStart, generation);
@@ -6164,11 +6165,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         updatedAt: hostUpdatedAt,
       }, localOwner);
       if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target) || inFlightTextByKey.get(key) !== edit) return;
-      const currentDirty = target.kind === 'remote' ? dirtyRemoteTextByKey.get(key) : undefined;
       if (
-        target.kind === 'remote' &&
         isClearEpochCurrent(key, clearEpochAtStart) &&
-        matchesDirtyRemoteVersion(currentDirty, edit) &&
         edit.baseRevision !== undefined &&
         baseRevision !== undefined &&
         res &&
@@ -6178,7 +6176,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         hostUpdatedAt > res.clearedAt &&
         res.revision > baseRevision &&
         plain.trim().length > 0 &&
-        !isRemoteDeviceUnsupported(target.deviceId)
+        (target.kind === 'remote'
+          ? matchesDirtyRemoteVersion(dirtyRemoteTextByKey.get(key), edit) && !isRemoteDeviceUnsupported(target.deviceId)
+          : !queuedLocalTextByKey.has(key) && (localEdits.get(key) ?? 0) === editAtDispatch &&
+            isDraftSnapshotCurrent(revKey, res.revision))
       ) {
         lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
         baseRevision = res.revision;
@@ -6225,6 +6226,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
       if (res.applied || isExactSetTextNoOpConfirmation(res, target.sessionKey, edit, baseRevision)) {
         advanceQueuedLocalBaseline(key, res.revision);
+      } else if (!res.draft && res.clearedAt !== undefined && isDraftSnapshotCurrent(revKey, res.revision)) {
+        const queued = queuedLocalTextByKey.get(key);
+        if (queued && effectiveDraftTime(queued) > res.clearedAt) {
+          advanceQueuedLocalBaseline(key, res.revision);
+          skipIfUnchanged = false;
+        }
       }
       if (res.applied && res.draft) observeLiveHostDraft(revKey, res.revision);
       const confirmedEmpty = !res.draft && plain.trim().length === 0;
@@ -6317,11 +6324,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             });
           }
         } else {
-          drainQueuedLocalText(localKey, key, ownerAtStart, generation, {
+          drainQueuedLocalText(localKey, key, ownerAtStart, generation, skipIfUnchanged ? {
             clearEpoch: clearEpochAtStart,
             plain,
             richKey,
-          });
+          } : undefined);
         }
       }
     }
@@ -7199,10 +7206,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         if (!res.draft && res.clearedAt !== undefined) recordConsumedHostClear(revKey, res.revision, res.clearedAt);
         if (res.applied || (!res.draft && res.clearedAt !== undefined && reason === 'manual')) {
           const queued = queuedLocalTextByKey.get(key);
-          if (res.applied && queued && queued.unverifiedClearRevision === res.revision) {
+          if (queued && queued.unverifiedClearRevision === res.revision) {
             delete queued.unverifiedClearRevision;
           }
-          if (res.applied && !res.draft && res.clearedAt !== undefined && queued) {
+          if (!res.draft && res.clearedAt !== undefined && queued) {
             upgradeQueuedLocalClearBaseline(localKey, key, queued.textDoc, {
               revision: res.revision,
               clearedAt: res.clearedAt,
