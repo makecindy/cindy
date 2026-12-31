@@ -9,7 +9,7 @@ import {
   DESKTOP_REMOTE_OUTBOX_MAX_DEVICE_ID_LENGTH,
   DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
   normalizeDesktopRemoteOutboxId,
-  stopDesktopRemoteOutboxMessage,
+  mergeDesktopRemoteOutboxMessage,
 } from '../../shared/desktopRemoteOutboxContract.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
@@ -234,13 +234,18 @@ function sanitizeMessagePayload(raw: unknown): DesktopRemoteOutboxMessagePayload
   };
 }
 
-export function mergeStoppedOutboxMessage(
+export function mergeOutboxRecord(
   existing: DesktopRemoteOutboxRecord | undefined,
   incoming: DesktopRemoteOutboxRecord,
 ): DesktopRemoteOutboxRecord {
-  if (incoming.kind !== 'message' || incoming.state !== 'failed') return incoming;
-  if (existing?.kind !== 'message') throwIpcError('NOT_FOUND', 'remote outbox message no longer exists');
-  return stopDesktopRemoteOutboxMessage(incoming, existing);
+  if (incoming.kind !== 'message') return incoming;
+  const saved = existing?.kind === 'message' ? existing : undefined;
+  if (!saved && incoming.state === 'failed') throwIpcError('NOT_FOUND', 'remote outbox message no longer exists');
+  return saved ? mergeDesktopRemoteOutboxMessage(saved, incoming) : incoming;
+}
+
+export function nextOutboxVersion(existing: DesktopRemoteOutboxRecord | undefined, now: number): number {
+  return existing ? Math.max(now, existing.updatedAt + 1) : now;
 }
 
 export function parseDesktopRemoteOutboxRecord(raw: unknown): DesktopRemoteOutboxRecord | null {
@@ -674,7 +679,9 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
       for (const url of urls) deps.assertMediaAvailable?.(url);
       const key = recordKey(parsed);
       const idx = state.records.findIndex((rec) => recordKey(rec) === key);
-      const next = mergeStoppedOutboxMessage(state.records[idx], parsed);
+      const existing = state.records[idx];
+      const next = mergeOutboxRecord(existing, parsed);
+      if (next === existing) return structuredClone(existing);
       const localSeq =
         idx >= 0
           ? state.records[idx]!.localSeq
@@ -685,7 +692,7 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
       const stored: DesktopRemoteOutboxRecord = {
         ...next,
         localSeq,
-        updatedAt: now(),
+        updatedAt: nextOutboxVersion(existing, now()),
       };
       if (idx >= 0) state.records[idx] = stored;
       else state.records.push(stored);

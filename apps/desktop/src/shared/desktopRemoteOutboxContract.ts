@@ -29,6 +29,21 @@ export function stopDesktopRemoteOutboxMessage<T extends StoppableOutboxMessage>
   };
 }
 
+export function mergeDesktopRemoteOutboxMessage<
+  T extends StoppableOutboxMessage & { updatedAt: number; queued: unknown },
+>(saved: T, incoming: T): T {
+  if (incoming.state !== 'failed') {
+    const outdated = incoming.updatedAt < saved.updatedAt
+      && (saved.state === 'failed' || (saved.state === 'confirming' && incoming.state === 'queued'));
+    return outdated ? saved : incoming;
+  }
+  const withdrawsOwnClaim = !incoming.needsDeliveryProof && incoming.updatedAt === saved.updatedAt;
+  return stopDesktopRemoteOutboxMessage(
+    incoming.updatedAt < saved.updatedAt ? { ...incoming, queued: saved.queued } : incoming,
+    withdrawsOwnClaim ? { deliveryMode: 'queue', state: 'queued' } : saved,
+  );
+}
+
 export function isValidDesktopRemoteOutboxSessionId(value: unknown): value is string {
   return (
     normalizeDesktopRemoteOutboxId(value, DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH) !== null

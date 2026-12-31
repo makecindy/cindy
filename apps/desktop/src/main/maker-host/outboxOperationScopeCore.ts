@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { bindOutboxFile, serializeOutboxOperation, DESKTOP_REMOTE_OUTBOX_TTL_MS, outboxMediaUrls, mergeStoppedOutboxMessage, parseDesktopRemoteOutboxRecord,
+import { bindOutboxFile, serializeOutboxOperation, DESKTOP_REMOTE_OUTBOX_TTL_MS, mergeOutboxRecord, nextOutboxVersion, outboxMediaUrls, parseDesktopRemoteOutboxRecord,
   type DesktopRemoteOutboxRecord as Row } from './remoteOutboxStoreCore.js';
 import { DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH, DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
   normalizeDesktopRemoteOutboxId } from '../../shared/desktopRemoteOutboxContract.js';
@@ -81,10 +81,12 @@ export function createScopedOutbox(ports: Ports) {
       return run(scope, true, state => {
         for (const url of outboxMediaUrls({ version: 1, nextSeq: 1, records: [parsed] })) ports.assertMediaAvailable(url);
         const index = state.records.findIndex(r => key(r) === key(parsed));
-        const row = mergeStoppedOutboxMessage(state.records[index], parsed);
-        row.localSeq = index >= 0 ? state.records[index].localSeq : row.localSeq || state.nextSeq;
+        const existing = state.records[index];
+        const row = mergeOutboxRecord(existing, parsed);
+        if (row === existing) return { value: structuredClone(existing), updated: false };
+        row.localSeq = existing ? existing.localSeq : row.localSeq || state.nextSeq;
         state.nextSeq = Math.max(state.nextSeq, row.localSeq + 1);
-        row.updatedAt = now();
+        row.updatedAt = nextOutboxVersion(existing, now());
         if (index < 0) state.records.push(row);
         else state.records[index] = row;
         state.records.sort((a, b) => a.localSeq - b.localSeq);

@@ -5,6 +5,7 @@ import type {
   DesktopRemoteOutboxDeliveryMode,
   DesktopRemoteOutboxMessagePayload,
   DesktopRemoteOutboxMessageRecord,
+  DesktopRemoteOutboxRecord,
 } from '../../main/maker-host/remoteOutboxStoreCore';
 import {
   DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
@@ -25,6 +26,7 @@ export interface DesktopRemoteOutboxHandlers {
   onCreationCompleted?: (sessionId: string) => void;
   onRehydrateCreation?: (record: DesktopRemoteOutboxCreationRecord) => void;
   onRehydrateMessage?: (record: DesktopRemoteOutboxMessageRecord) => void;
+  onMessageMaybeDelivered?: (sessionId: string, clientId: string) => void;
 }
 
 interface PendingRemovalState {
@@ -44,7 +46,9 @@ const creationWaiters = new Map<string, Set<() => void>>();
 const persistedMessagesByKey = new Map<string, DesktopRemoteOutboxMessageRecord>();
 const pendingMessageRemovals = new Map<string, PendingRemovalState>();
 const pendingSessionRemovals = new Map<string, PendingSessionRemovalState>();
-const sessionsStoppedBeforeHydration = new Set<string>();
+const sessionsStoppedBeforeHydration = new Map<string, Set<string>>();
+const savedStoppedMessages = new WeakSet<DesktopRemoteOutboxMessageRecord>();
+const stoppedMessageWrites = new Map<string, Promise<void>>();
 let handlers: DesktopRemoteOutboxHandlers = {};
 let nextLocalSeq = 1;
 let nextRemovalToken = 1;
@@ -624,7 +628,7 @@ export async function persistRemoteOutboxMessage(input: {
   persistedMessagesByKey.set(key, record);
   const epoch = hydrationEpoch;
   try {
-    await window.electronAPI!.remoteOutbox!.upsert(record);
+    adoptSavedMessage(record, await window.electronAPI!.remoteOutbox!.upsert(record));
     return epoch === hydrationEpoch && persistedMessagesByKey.get(key) === record;
   } catch (err) {
     if (epoch === hydrationEpoch && persistedMessagesByKey.get(key) === record) {
@@ -641,59 +645,131 @@ export async function persistRemoteDispatchState(
   state: 'queued' | 'confirming',
 ): Promise<boolean> {
   const key = messageRecordKey(sessionId, clientId);
+  if (stoppedMessageWrites.has(key)) await stoppedMessageWrites.get(key);
   const existing = persistedMessagesByKey.get(key);
   if (!existing || existing.deviceId !== deviceId || !isRemoteOutboxPersistenceAvailable()) return false;
   const updated: DesktopRemoteOutboxMessageRecord = {
     ...existing, deliveryMode: 'queue', state, needsDeliveryProof: state === 'confirming',
-    expectedClearBoundaryMs, updatedAt: Date.now(),
+    expectedClearBoundaryMs,
   };
   const owner = getDataOwnerGeneration();
+  let saved: DesktopRemoteOutboxRecord | undefined;
   try {
-    await window.electronAPI!.remoteOutbox!.upsert(updated);
+    saved = await window.electronAPI!.remoteOutbox!.upsert(updated);
   } catch {
     log.warn('remote outbox dispatch state not saved');
     return false;
   }
   if (persistedMessagesByKey.get(key) !== existing || !isDataOwnerGenerationCurrent(owner)) return false;
+  if (saved?.kind === 'message') {
+    if (saved.state !== state) {
+      if (saved.state === 'failed') {
+        savedStoppedMessages.add(saved);
+        persistedMessagesByKey.set(key, saved);
+      }
+      return false;
+    }
+    updated.updatedAt = saved.updatedAt;
+  }
   persistedMessagesByKey.set(key, updated);
   return true;
 }
 
 async function saveStoppedMessage(
   key: string,
-  existing: DesktopRemoteOutboxMessageRecord,
-  onMaybeDelivered?: (clientId: string) => void,
+  stopped: DesktopRemoteOutboxMessageRecord,
+  neverSent: boolean,
 ): Promise<void> {
-  const stopped = { ...stopDesktopRemoteOutboxMessage(existing), updatedAt: Date.now() };
-  persistedMessagesByKey.set(key, stopped);
   const epoch = hydrationEpoch;
-  const request = { ...stopped, state: 'failed' as const };
+  const isCurrent = () => epoch === hydrationEpoch && persistedMessagesByKey.get(key) === stopped;
+  const request = { ...stopped, state: 'failed' as const, needsDeliveryProof: !neverSent };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const saved = await window.electronAPI!.remoteOutbox!.upsert(request);
-      if (epoch !== hydrationEpoch || persistedMessagesByKey.get(key) !== stopped) return;
-      if (saved?.kind !== 'message' || saved.state !== 'confirming') return;
-      persistedMessagesByKey.set(key, { ...stopped, state: 'confirming' });
-      onMaybeDelivered?.(existing.clientId);
+      if (isCurrent()) {
+        savedStoppedMessages.add(stopped);
+        if (saved.kind === 'message') stopped.updatedAt = saved.updatedAt;
+        adoptSavedMessage(stopped, saved);
+      }
       return;
     } catch (err) {
-      if (epoch !== hydrationEpoch || persistedMessagesByKey.get(key) !== stopped
-        || extractIpcError(err)?.code === 'NOT_FOUND') return;
+      if (!isCurrent() || extractIpcError(err)?.code === 'NOT_FOUND') return;
       if (attempt > 0) log.warn('remote outbox stopped message not saved', err);
     }
   }
 }
 
-export function stopRemoteOutboxSession(
-  sessionId: string,
-  deviceId: string,
-  onMaybeDelivered?: (clientId: string) => void,
+function adoptSavedMessage(
+  message: DesktopRemoteOutboxMessageRecord,
+  saved: DesktopRemoteOutboxRecord | undefined,
 ): void {
+  if (saved?.kind !== 'message') return;
+  if (saved.state === message.state) message.updatedAt = saved.updatedAt;
+  if (message.state !== 'failed' || saved.state !== 'confirming') return;
+  message.updatedAt = saved.updatedAt;
+  message.state = 'confirming';
+  handlers.onMessageMaybeDelivered?.(message.sessionId, message.clientId);
+}
+
+export function stopRemoteOutboxMessage(sessionId: string, clientId: string, neverSent = false): void {
+  const key = messageRecordKey(sessionId, clientId);
+  const existing = persistedMessagesByKey.get(key);
+  if (!existing || !isRemoteOutboxPersistenceAvailable()
+    || savedStoppedMessages.has(existing) || stoppedMessageWrites.has(key)) return;
+  const stopped = stopDesktopRemoteOutboxMessage(
+    existing, neverSent ? { deliveryMode: 'queue', state: 'queued' } : existing,
+  );
+  persistedMessagesByKey.set(key, stopped);
+  const write = saveStoppedMessage(key, stopped, neverSent).finally(() => {
+    if (stoppedMessageWrites.get(key) === write) stoppedMessageWrites.delete(key);
+  });
+  stoppedMessageWrites.set(key, write);
+}
+
+export function stopRemoteOutboxMessageBeingSaved(sessionId: string, clientId: string): void {
+  const saving = persistedMessagesByKey.get(messageRecordKey(sessionId, clientId));
+  if (!saving || !isRemoteOutboxPersistenceAvailable()) return;
+  void window.electronAPI!.remoteOutbox!.upsert({ ...saving, state: 'failed', needsDeliveryProof: true }).catch(() => {
+    log.warn('remote outbox message stopped while saving not saved');
+  });
+}
+
+async function stopSavedMessagesBeforeHydration(sessionId: string, deviceId: string): Promise<void> {
   if (!isRemoteOutboxPersistenceAvailable()) return;
-  if (hydrationState !== 'hydrated') sessionsStoppedBeforeHydration.add(messageRecordKey(deviceId, sessionId));
-  for (const [key, message] of [...persistedMessagesByKey]) {
-    if (message.sessionId !== sessionId || message.deviceId !== deviceId || message.state === 'failed') continue;
-    void saveStoppedMessage(key, message, onMaybeDelivered);
+  const owner = getDataOwnerGeneration();
+  try {
+    for (const row of await window.electronAPI!.remoteOutbox!.list()) {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (row.kind !== 'message' || row.sessionId !== sessionId || row.deviceId !== deviceId || row.state === 'failed'
+        || persistedMessagesByKey.has(messageRecordKey(row.sessionId, row.clientId))) continue;
+      await window.electronAPI!.remoteOutbox!.upsert({ ...row, state: 'failed', needsDeliveryProof: true });
+    }
+  } catch {
+    log.warn('remote outbox messages not stopped before loading');
+  }
+}
+
+export function stopRemoteOutboxMessagesOnceLoaded(sessionId: string, deviceId: string): void {
+  const ownerId = getDataOwnerGeneration().dataOwnerId;
+  if (hydrationState === 'hydrated' || !ownerId) return;
+  const stopped = sessionsStoppedBeforeHydration.get(ownerId) ?? new Set();
+  sessionsStoppedBeforeHydration.set(ownerId, stopped.add(messageRecordKey(deviceId, sessionId)));
+  void stopSavedMessagesBeforeHydration(sessionId, deviceId);
+}
+
+export function isRemoteOutboxMessageStopped(sessionId: string, clientId: string): boolean {
+  return persistedMessagesByKey.get(messageRecordKey(sessionId, clientId))?.state === 'failed';
+}
+
+export async function mayRemoteOutboxMessageBeSentElsewhere(sessionId: string, clientId: string): Promise<boolean> {
+  await stoppedMessageWrites.get(messageRecordKey(sessionId, clientId));
+  try {
+    const saved = (await window.electronAPI!.remoteOutbox!.list())
+      .find(row => row.kind === 'message' && row.sessionId === sessionId && row.clientId === clientId);
+    return saved?.kind !== 'message' || stopDesktopRemoteOutboxMessage(saved).state !== 'failed';
+  } catch {
+    log.warn('remote outbox message state not read');
+    return true;
   }
 }
 
@@ -725,12 +801,15 @@ export function updateRemoteOutboxMessageAttachments(
   }
   const updated: DesktopRemoteOutboxMessageRecord = {
     ...existing,
-    updatedAt: Date.now(),
     queued: nextQueued,
   };
   persistedMessagesByKey.set(key, updated);
+  if (savedStoppedMessages.has(existing)) savedStoppedMessages.add(updated);
   if (!isRemoteOutboxPersistenceAvailable()) return;
-  void window.electronAPI!.remoteOutbox!.upsert(updated).catch((err) => {
+  const epoch = hydrationEpoch;
+  void window.electronAPI!.remoteOutbox!.upsert({ ...updated }).then((saved) => {
+    if (epoch === hydrationEpoch && persistedMessagesByKey.get(key) === updated) adoptSavedMessage(updated, saved);
+  }).catch((err) => {
     log.warn('remote outbox update message attachments failed', err);
   });
 }
@@ -913,7 +992,7 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
     pendingMessageRemovals.clear();
     pendingSessionRemovals.clear();
     failedCreationRemovals.clear();
-    sessionsStoppedBeforeHydration.clear();
+    stoppedMessageWrites.clear();
     removedCreationsDuringHydration = null;
     removedMessagesDuringHydration = null;
     removedSessionsDuringHydration = null;
@@ -1023,14 +1102,15 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
         continue;
       }
       persistedMessagesByKey.set(key, msg);
-      if (sessionsStoppedBeforeHydration.has(messageRecordKey(msg.deviceId, normalizedSessionId))) {
-        stopRemoteOutboxSession(normalizedSessionId, msg.deviceId);
+      if (msg.state === 'failed') savedStoppedMessages.add(msg);
+      if (sessionsStoppedBeforeHydration.get(ownerId)?.has(messageRecordKey(msg.deviceId, normalizedSessionId))) {
+        stopRemoteOutboxMessage(normalizedSessionId, normalizedClientId);
       }
       handlers.onRehydrateMessage?.(persistedMessagesByKey.get(key) ?? msg);
     }
     if (epoch === hydrationEpoch && hydratedOwnerId === ownerId) {
       hydrationState = 'hydrated';
-      sessionsStoppedBeforeHydration.clear();
+      sessionsStoppedBeforeHydration.delete(ownerId);
       removedCreationsDuringHydration = null;
       removedMessagesDuringHydration = null;
       removedSessionsDuringHydration = null;
@@ -1057,7 +1137,7 @@ export function clearDesktopRemoteOutboxRuntimeState(): void {
   pendingMessageRemovals.clear();
   pendingSessionRemovals.clear();
   failedCreationRemovals.clear();
-  sessionsStoppedBeforeHydration.clear();
+  stoppedMessageWrites.clear();
   hydratedOwnerId = undefined;
   hydrationState = 'idle';
   removedCreationsDuringHydration = null;
@@ -1067,6 +1147,7 @@ export function clearDesktopRemoteOutboxRuntimeState(): void {
 
 export function resetDesktopRemoteOutboxForTest(): void {
   clearDesktopRemoteOutboxRuntimeState();
+  sessionsStoppedBeforeHydration.clear();
   handlers = {};
   nextLocalSeq = 1;
   nextRemovalToken = 1;

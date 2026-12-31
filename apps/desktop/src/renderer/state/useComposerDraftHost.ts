@@ -176,6 +176,7 @@ export function useComposerDraftHost(): void {
       onRehydrateMessage: (record) => {
         makerChatStore.rehydratePersistedRemoteOptimisticSend(record);
       },
+      onMessageMaybeDelivered: makerChatStore.markRemoteMessageMaybeDelivered,
     });
 
     const syncOwnerOutbox = () => {

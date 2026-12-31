@@ -112,12 +112,14 @@ import {
 import * as messageService from '@/lib/messageService';
 import * as sessionService from '@/lib/sessionService';
 import * as sessionsBus from '@/lib/sessionsBus';
-import { stopDesktopRemoteOutboxMessage } from '../../shared/desktopRemoteOutboxContract';
+import { mergeDesktopRemoteOutboxMessage } from '../../shared/desktopRemoteOutboxContract';
 import { restoreRemoteOptimisticDraft, setRemoteOptimisticAttachmentUrls } from '@/lib/composerDraftStore';
 import {
   hasPersistedRemoteOutboxMessage,
   hydrateDesktopRemoteOutbox,
+  clearDesktopRemoteOutboxRuntimeState,
   registerDesktopRemoteOutboxHandlers,
+  updateRemoteOutboxMessageAttachments,
   resetDesktopRemoteOutboxForTest,
 } from '@/lib/desktopRemoteOutbox';
 import { getToastSnapshot, toast } from '@/lib/toast';
@@ -9140,8 +9142,12 @@ describe('makerChatStore text delta batching', () => {
       disk.clear();
       for (const record of saved) disk.set(record.clientId, record);
       makerChatStore.initGlobalListeners();
-      registerDesktopRemoteOutboxHandlers({ onRehydrateMessage: makerChatStore.rehydratePersistedRemoteOptimisticSend });
+      registerDesktopRemoteOutboxHandlers({
+        onRehydrateMessage: makerChatStore.rehydratePersistedRemoteOptimisticSend,
+        onMessageMaybeDelivered: makerChatStore.markRemoteMessageMaybeDelivered,
+      });
       beforeLoading?.();
+      await vi.advanceTimersByTimeAsync(0);
       await hydrateDesktopRemoteOutbox('owner-a');
       await vi.advanceTimersByTimeAsync(0);
     };
@@ -9156,16 +9162,20 @@ describe('makerChatStore text delta batching', () => {
 
     beforeEach(() => {
       resetDesktopRemoteOutboxForTest();
+      registerDesktopRemoteOutboxHandlers({ onMessageMaybeDelivered: makerChatStore.markRemoteMessageMaybeDelivered });
       disk.clear();
       sent.length = 0;
       const outbox = window.electronAPI!.remoteOutbox!;
       vi.mocked(outbox.list).mockImplementation(async () => [...disk.values()]);
       vi.mocked(outbox.upsert).mockImplementation(async record => {
         if (record.kind !== 'message') return record;
-        const stored = record.state === 'failed'
-          ? stopDesktopRemoteOutboxMessage(record, disk.get(record.clientId)) : record;
-        disk.set(record.clientId, structuredClone(stored));
-        return stored;
+        const existing = disk.get(record.clientId);
+        if (!existing && record.state === 'failed') throw new Error('[NOT_FOUND] missing');
+        const stored = existing ? mergeDesktopRemoteOutboxMessage(existing, record) : record;
+        if (stored === existing) return structuredClone(existing);
+        const saved = { ...stored, updatedAt: existing ? existing.updatedAt + 1 : 1 };
+        disk.set(record.clientId, saved);
+        return structuredClone(saved);
       });
       vi.mocked(outbox.remove).mockImplementation(async ({ clientId }) => disk.delete(clientId));
       vi.mocked(outbox.removeSession).mockImplementation(async () => {
@@ -9307,10 +9317,14 @@ describe('makerChatStore text delta batching', () => {
       makerChatStore.purgeSession(SESSION_ID);
       makerChatStore.__teardownGlobalListeners();
       resetDesktopRemoteOutboxForTest();
+      for (const record of saved) disk.set(record.clientId, record);
       let loaded!: (records: DesktopRemoteOutboxMessageRecord[]) => void;
       vi.mocked(window.electronAPI!.remoteOutbox!.list).mockImplementationOnce(() => new Promise(resolve => { loaded = resolve; }));
       makerChatStore.initGlobalListeners();
-      registerDesktopRemoteOutboxHandlers({ onRehydrateMessage: makerChatStore.rehydratePersistedRemoteOptimisticSend });
+      registerDesktopRemoteOutboxHandlers({
+        onRehydrateMessage: makerChatStore.rehydratePersistedRemoteOptimisticSend,
+        onMessageMaybeDelivered: makerChatStore.markRemoteMessageMaybeDelivered,
+      });
       const hydration = hydrateDesktopRemoteOutbox('owner-a');
       archive();
       await unarchive();
@@ -9320,6 +9334,45 @@ describe('makerChatStore text delta batching', () => {
       expect(sent).toEqual([]);
       expectKept('loading', 'failed');
       expect(disk.get(pending()[0]!.clientId)?.state).toBe('failed');
+    });
+
+    it('saves the stop for other windows when the archive arrives while saved messages are still loading', async () => {
+      await send('from last run', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      const list = vi.mocked(window.electronAPI!.remoteOutbox!.list);
+      let loaded!: () => void;
+      const other = { ...[...disk.values()][0]!, clientId: 'other', sessionId: 'other-task' };
+      await restart(() => {
+        disk.set('other', other);
+        const before = structuredClone([...disk.values()]);
+        list.mockImplementationOnce(() => new Promise(resolve => { loaded = () => resolve(before); }));
+        void hydrateDesktopRemoteOutbox('owner-a');
+        archive();
+      });
+      expect([...disk.values()].find(row => row.sessionId === SESSION_ID)).toMatchObject({ state: 'failed' });
+      expect(disk.get('other')).toEqual(other);
+      loaded();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pending()).toMatchObject([{ text: 'from last run', remoteDelivery: { state: 'failed' } }]);
+      disk.delete('other');
+    });
+
+    it('remembers an archive that arrived while saved messages were loading when the account is switched away and back', async () => {
+      await send('from last run', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      const list = vi.mocked(window.electronAPI!.remoteOutbox!.list);
+      await restart(() => {
+        list.mockImplementationOnce(() => new Promise(() => {}));
+        void hydrateDesktopRemoteOutbox('owner-a');
+        archive();
+        clearDesktopRemoteOutboxRuntimeState();
+        list.mockImplementationOnce(async () => []);
+        void hydrateDesktopRemoteOutbox('owner-b');
+        patchStatus({ status: 'active', archivedAt: null });
+        listTask('active', 'Restored');
+      });
+      await unarchive();
+      expect(sent).toEqual([]);
+      expectKept('from last run', 'failed');
+      expect([...disk.values()]).toMatchObject([{ state: 'failed' }]);
     });
 
     it('keeps a steered message from the last run as unconfirmed because it may have arrived', async () => {
@@ -9343,7 +9396,7 @@ describe('makerChatStore text delta batching', () => {
 
     it('shows unconfirmed when another window already started sending the message', async () => {
       await send('sent elsewhere', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
-      for (const record of disk.values()) disk.set(record.clientId, { ...record, state: 'confirming', needsDeliveryProof: true });
+      for (const record of disk.values()) disk.set(record.clientId, { ...record, state: 'confirming', needsDeliveryProof: true, updatedAt: record.updatedAt + 1 });
       archive();
       await vi.advanceTimersByTimeAsync(0);
       expectKept('sent elsewhere', 'unconfirmed');
@@ -9445,7 +9498,7 @@ describe('makerChatStore text delta batching', () => {
       expect([...disk.values()]).toMatchObject([{ state: 'failed', needsDeliveryProof: true }]);
     });
 
-    it('hands the message back to the composer when it was not saved before the archive', async () => {
+    it('keeps the message in place when the archive arrives before it is saved', async () => {
       let saved!: () => void;
       vi.mocked(window.electronAPI!.remoteOutbox!.upsert).mockImplementationOnce(record => new Promise(resolve => {
         saved = () => {
@@ -9456,10 +9509,10 @@ describe('makerChatStore text delta batching', () => {
       const result = send('not saved yet');
       archive();
       saved();
-      await expect(result).resolves.toBe(false);
+      await expect(result).resolves.toBe(true);
       await vi.advanceTimersByTimeAsync(0);
-      expect(pending()).toHaveLength(0);
-      expect(disk.size).toBe(0);
+      expectKept('not saved yet', 'failed');
+      expect(makerChatStore.getSnapshot(SESSION_ID).messages).toHaveLength(0);
       expect(sent).toEqual([]);
     });
 
@@ -9483,6 +9536,419 @@ describe('makerChatStore text delta batching', () => {
       expectKept('archived here', 'failed');
       expect(changed).toHaveBeenCalled();
       unsubscribe();
+    });
+
+    const listTask = (status: 'active' | 'archived', title = 'Task') => remoteProjectsStore.setDeviceSessions('device-1', 'Test Mac', [
+      { id: SESSION_ID, status, title } as Session,
+    ], status);
+
+    it.each(['online', 'offline'])('does not send a restored message when the list already shows the archive (%s)', async network => {
+      await send('from last run', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      await restart(() => {
+        listTask('archived');
+        if (network === 'offline') onDeviceLinkStatusChanged?.({ status: 'offline' });
+      });
+      onDeviceLinkStatusChanged?.({ status: 'online' });
+      makerChatStore.resumeRemoteOptimisticSends(SESSION_ID);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(sent).toEqual([]);
+      expectKept('from last run', 'failed');
+    });
+
+    it('stops a message the user retried while the task was still active', async () => {
+      listTask('active');
+      let ready!: (value: boolean) => void;
+      await send('retried early', { beforeEnqueue: () => new Promise<boolean>(resolve => { ready = resolve; }) });
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      const { clientId } = pending()[0]!;
+      patchStatus({ status: 'active', archivedAt: null });
+      listTask('active', 'Restored');
+      ready(true);
+      let release!: () => void;
+      const outbox = window.electronAPI!.remoteOutbox!;
+      const save = vi.mocked(outbox.upsert).getMockImplementation()!;
+      vi.mocked(outbox.upsert).mockImplementationOnce(async record => {
+        await new Promise<void>(resolve => { release = resolve; });
+        return save(record);
+      });
+      const retry = makerChatStore.retryRemotePendingMessage(SESSION_ID, clientId);
+      await vi.advanceTimersByTimeAsync(0);
+      listTask('archived');
+      release();
+      await retry;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(sent).toEqual([]);
+      expectKept('retried early', 'failed');
+    });
+
+    it.each(['sent', 'steered'] as const)('stops a %s message when the list shows the archive while it is being saved', async mode => {
+      const outbox = window.electronAPI!.remoteOutbox!;
+      const save = vi.mocked(outbox.upsert).getMockImplementation()!;
+      let saved!: () => void;
+      vi.mocked(outbox.upsert).mockImplementationOnce(async record => {
+        await new Promise<void>(resolve => { saved = resolve; });
+        return save(record);
+      });
+      const steered = vi.fn();
+      const invoke = deviceLinkInvoke.getMockImplementation()!;
+      deviceLinkInvoke.mockImplementation(async (...args) => {
+        if (args[1] === 'maker:input:steer') { steered(); return true; }
+        return invoke(...args);
+      });
+      listTask('active');
+      const result = mode === 'sent' ? send('being saved')
+        : makerChatStore.steerMessage(SESSION_ID, 'being saved', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR, [attachment]);
+      listTask('archived');
+      saved();
+      await result;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(steered).not.toHaveBeenCalled();
+      expect(sent).toEqual([]);
+      expect(pending()).toMatchObject([{ text: 'being saved', remoteDelivery: { state: expect.stringMatching(/^(failed|unconfirmed)$/) } }]);
+      if (mode === 'sent') expectKept('being saved', 'failed');
+    });
+
+    it.each(['push', 'list'] as const)('keeps the loaded conversation on screen when the archive arrives by %s', async source => {
+      const history = [
+        serverMessage({ id: 'h1', sessionId: SESSION_ID, clientId: 'h1', role: 'user', content: 'earlier question', createdAt: '2026-08-01T00:00:00.000Z' }),
+        serverMessage({ id: 'h2', sessionId: SESSION_ID, clientId: 'h2', role: 'assistant', content: 'earlier answer', createdAt: '2026-08-01T00:00:01.000Z' }),
+      ];
+      const invoke = deviceLinkInvoke.getMockImplementation()!;
+      deviceLinkInvoke.mockImplementation(async (...args) => {
+        if (args[1] === 'local-db:messages:view') return { version: 1, hasMore: false, items: [{ type: 'messages', messages: history }] };
+        if (args[1] === 'local-db:messages:list') return history;
+        return invoke(...args);
+      });
+      listTask('active');
+      const shown = () => makerChatStore.getSnapshot(SESSION_ID).messages.map(message => message.clientId);
+      const changed = vi.fn();
+      const unsubscribe = makerChatStore.subscribe(SESSION_ID, changed);
+      const leave = makerChatStore.enterView(SESSION_ID);
+      makerChatStore.ensureInitialMessages(SESSION_ID);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown()).toEqual(['h1', 'h2']);
+      await send('left behind', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      const seen: number[] = [];
+      const stopWatching = makerChatStore.subscribe(SESSION_ID, () => seen.push(shown().filter(id => id.startsWith('h')).length));
+      if (source === 'push') archive();
+      else listTask('archived');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen.length).toBeGreaterThan(0);
+      expect(new Set(seen)).toEqual(new Set([2]));
+      expect(shown()).toEqual(['h1', 'h2']);
+      expectKept('left behind', 'failed');
+      expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.isRunning).toBe(false);
+      stopWatching();
+      leave();
+      const leaveAgain = makerChatStore.enterView(SESSION_ID);
+      makerChatStore.ensureInitialMessages(SESSION_ID);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown()).toEqual(['h1', 'h2']);
+      expectKept('left behind', 'failed');
+      leaveAgain();
+      unsubscribe();
+    });
+
+    it('stops again when a restored task is archived a second time', async () => {
+      listTask('archived');
+      await send('sent on purpose', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      expect(pending().some(entry => entry.remoteDelivery)).toBe(false);
+      patchStatus({ status: 'active', archivedAt: null });
+      listTask('active', 'Restored');
+      listTask('archived', 'Archived again');
+      await vi.advanceTimersByTimeAsync(0);
+      expectKept('sent on purpose', 'failed');
+      expect(sent).toEqual([]);
+    });
+
+    it('writes a stopped message once however often the archive is reported', async () => {
+      enqueue = async () => { throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] reply lost'); };
+      lookup = async () => { throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] unavailable'); };
+      await send('maybe arrived');
+      await vi.advanceTimersByTimeAsync(0);
+      const upsert = vi.mocked(window.electronAPI!.remoteOutbox!.upsert);
+      const before = upsert.mock.calls.length;
+      archive();
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(upsert.mock.calls).toHaveLength(before + 1);
+      expectKept('maybe arrived', 'unconfirmed');
+    });
+
+    it.each(['this window only', 'another window started sending'])('keeps an unsent message honest after an offline retry (%s)', async owner => {
+      await send('never left', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      if (owner !== 'this window only') {
+        for (const record of disk.values()) disk.set(record.clientId, { ...record, state: 'confirming', needsDeliveryProof: true, updatedAt: record.updatedAt + 1 });
+      }
+      deviceLinkInvoke.mockImplementation(async () => { throw new Error('[DEVICE_LINK_NOT_CONNECTED] offline'); });
+      await makerChatStore.retryRemotePendingMessage(SESSION_ID, pending()[0]!.clientId);
+      await vi.advanceTimersByTimeAsync(0);
+      expectKept('never left', owner === 'this window only' ? 'failed' : 'unconfirmed');
+      expect(sent).toEqual([]);
+    });
+
+    it('stops a waiting message even when the task is restored before the save finishes', async () => {
+      const outbox = window.electronAPI!.remoteOutbox!;
+      const save = vi.mocked(outbox.upsert).getMockImplementation()!;
+      let saved!: () => void;
+      vi.mocked(outbox.upsert).mockImplementationOnce(async record => {
+        await new Promise<void>(resolve => { saved = resolve; });
+        return save(record);
+      });
+      listTask('active');
+      const result = send('archived and restored');
+      listTask('archived');
+      listTask('active', 'Restored');
+      saved();
+      await result;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(sent).toEqual([]);
+      expectKept('archived and restored', 'failed');
+    });
+
+    it('stops a message archived between claiming it and sending it, and a restart does not send it', async () => {
+      const outbox = window.electronAPI!.remoteOutbox!;
+      const save = vi.mocked(outbox.upsert).getMockImplementation()!;
+      let claimed!: () => void;
+      const states: string[] = [];
+      vi.mocked(outbox.upsert).mockImplementation(async record => {
+        if (record.kind === 'message') states.push(record.state);
+        if (record.state === 'confirming') await new Promise<void>(resolve => { claimed = resolve; });
+        return save(record);
+      });
+      listTask('active');
+      await send('claimed only');
+      await vi.advanceTimersByTimeAsync(0);
+      archive();
+      await unarchive();
+      claimed();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(states).toEqual(['queued', 'confirming', 'failed']);
+      expect(sent).toEqual([]);
+      expectKept('claimed only', 'failed');
+      expect([...disk.values()]).toMatchObject([{ state: 'failed' }]);
+      await restart();
+      await unarchive();
+      expect(sent).toEqual([]);
+      expectKept('claimed only', 'failed');
+    });
+
+    it('keeps a message the user sent to the archived task when an older list still shows it active', async () => {
+      const listAt = (status: 'active' | 'archived', title: string, archivedAt: string | null) =>
+        remoteProjectsStore.setDeviceSessions('device-1', 'Test Mac', [{ id: SESSION_ID, status, title, archivedAt } as Session], status);
+      listAt('archived', 'Task', '2026-08-02T00:00:00.000Z');
+      let release!: (ready: boolean) => void;
+      await send('on purpose', { beforeEnqueue: () => new Promise<boolean>(resolve => { release = resolve; }) });
+      listAt('active', 'Stale', null);
+      listAt('archived', 'Again', '2026-08-02T00:00:00.000Z');
+      archive();
+      expect(pending().some(entry => entry.remoteDelivery)).toBe(false);
+      release(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toHaveLength(1);
+    });
+
+    it('sends a new message without waiting for the ones that were stopped earlier', async () => {
+      await send('left behind', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      await send('new one');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toHaveLength(1);
+      expect(pending().find(entry => entry.text === 'left behind')?.remoteDelivery).toEqual({ state: 'failed' });
+    });
+
+    it('does not skip the check that was still running when the user retries', async () => {
+      let release!: (ready: boolean) => void;
+      await send('needs approval', { beforeEnqueue: () => new Promise<boolean>(resolve => { release = resolve; }) });
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      void makerChatStore.retryRemotePendingMessage(SESSION_ID, pending()[0]!.clientId);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual([]);
+      release(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual([]);
+      expect(restoreRemoteOptimisticDraft).toHaveBeenLastCalledWith(SESSION_ID, expect.objectContaining({
+        attachments: [expect.objectContaining({ name: 'notes.txt' })],
+      }));
+    });
+
+    it.each(['queued', 'confirming'] as const)('sends a new message while the stopped one was still saving as %s', async state => {
+      const outbox = window.electronAPI!.remoteOutbox!;
+      const save = vi.mocked(outbox.upsert).getMockImplementation()!;
+      let saved: (() => void) | undefined;
+      vi.mocked(outbox.upsert).mockImplementation(async record => {
+        if (!saved && record.state === state) await new Promise<void>(resolve => { saved = resolve; });
+        return save(record);
+      });
+      const first = send('left behind');
+      await vi.advanceTimersByTimeAsync(0);
+      archive();
+      const second = send('new one');
+      await vi.advanceTimersByTimeAsync(0);
+      saved!();
+      await Promise.all([first, second]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toHaveLength(1);
+      expect(pending().find(entry => entry.text === 'left behind')?.remoteDelivery).toEqual({ state: 'failed' });
+      expect(pending().find(entry => entry.text === 'new one')?.remoteDelivery).toBeUndefined();
+    });
+
+    it.each(['push', 'list'] as const)('stops a message still being prepared when the archive arrives by %s and is undone', async source => {
+      listTask('active');
+      await send('left behind', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      const restore = vi.fn();
+      const release = makerChatStore.beginRemoteOptimisticComposerTransition(SESSION_ID, undefined, restore);
+      if (source === 'push') archive();
+      else listTask('archived');
+      patchStatus({ status: 'active', archivedAt: null });
+      listTask('active', 'Restored');
+      await send('being prepared', { onRemoteOptimisticFailure: restore });
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      const [first] = pending();
+      makerChatStore.discardRemotePendingMessage(SESSION_ID, first!.clientId, first!.remoteDelivery as { state: 'failed' });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(sent).toEqual([]);
+      expectKept('being prepared', 'failed');
+    });
+
+    it('stops a message prepared during an earlier archive when the task is archived again', async () => {
+      await send('left behind', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      listTask('archived');
+      await vi.advanceTimersByTimeAsync(0);
+      const restore = vi.fn();
+      const release = makerChatStore.beginRemoteOptimisticComposerTransition(SESSION_ID, undefined, restore);
+      listTask('active', 'Restored');
+      archive();
+      await send('being prepared', { onRemoteOptimisticFailure: restore });
+      release();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(sent).toEqual([]);
+      expect(pending().find(entry => entry.text === 'being prepared')?.remoteDelivery).toEqual({ state: 'failed' });
+    });
+
+    it('saves the stop at once when the archive arrives before the first save returns', async () => {
+      const outbox = window.electronAPI!.remoteOutbox!;
+      const save = vi.mocked(outbox.upsert).getMockImplementation()!;
+      let reply!: () => void;
+      vi.mocked(outbox.upsert).mockImplementationOnce(async record => {
+        const stored = await save(record);
+        await new Promise<void>(resolve => { reply = resolve; });
+        return stored;
+      });
+      const result = send('saved but not confirmed');
+      await vi.advanceTimersByTimeAsync(0);
+      expect([...disk.values()]).toMatchObject([{ state: 'queued' }]);
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      expect([...disk.values()]).toMatchObject([{ state: 'failed' }]);
+      reply();
+      await result;
+      await vi.advanceTimersByTimeAsync(0);
+      expectKept('saved but not confirmed', 'failed');
+      expect(sent).toEqual([]);
+      await makerChatStore.retryRemotePendingMessage(SESSION_ID, pending()[0]!.clientId);
+      expect(sent).toHaveLength(1);
+    });
+
+    it.each(['was still being prepared', 'is going back to the queue'])('saves the stop at once when the archive arrives while the message %s', async moment => {
+      const outbox = window.electronAPI!.remoteOutbox!;
+      const save = vi.mocked(outbox.upsert).getMockImplementation()!;
+      const goingBack = moment === 'is going back to the queue';
+      let reply: (() => void) | undefined;
+      const holdReply = () => vi.mocked(outbox.upsert).mockImplementation(async record => {
+        const stored = await save(record);
+        const hold = !reply && record.kind === 'message' && record.queued.content === 'in between'
+          && record.state === 'queued' && (!goingBack || sent.length > 0);
+        if (hold) await new Promise<void>(resolve => { reply = resolve; });
+        return stored;
+      });
+      let result: Promise<boolean>;
+      if (goingBack) {
+        enqueue = async () => { throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline'); };
+        holdReply();
+        result = send('in between');
+        await vi.advanceTimersByTimeAsync(0);
+        archive();
+      } else {
+        await send('left behind', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+        const restore = vi.fn();
+        const release = makerChatStore.beginRemoteOptimisticComposerTransition(SESSION_ID, undefined, restore);
+        archive();
+        holdReply();
+        result = send('in between', { onRemoteOptimisticFailure: restore });
+        release();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reply).toBeDefined();
+      expect([...disk.values()].find(row => row.queued.content === 'in between')).toMatchObject({ state: 'failed' });
+      reply!();
+      await result;
+      const attempts = sent.length;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(sent).toHaveLength(attempts);
+      expect(pending().find(entry => entry.text === 'in between')?.remoteDelivery).toEqual({ state: 'failed' });
+    });
+
+    it('saves the stopped state on the next archive notice after both writes failed', async () => {
+      await send('disk full', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      const upsert = vi.mocked(window.electronAPI!.remoteOutbox!.upsert);
+      upsert.mockRejectedValueOnce(new Error('disk full')).mockRejectedValueOnce(new Error('disk full'));
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      expect([...disk.values()]).toMatchObject([{ state: 'queued' }]);
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      expect([...disk.values()]).toMatchObject([{ state: 'failed' }]);
+      const writes = upsert.mock.calls.length;
+      archive();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(upsert.mock.calls).toHaveLength(writes);
+    });
+
+    it('does not send a message another window already stopped', async () => {
+      await send('stopped elsewhere', { beforeEnqueue: async () => {
+        for (const record of disk.values()) disk.set(record.clientId, { ...record, state: 'failed', needsDeliveryProof: true, updatedAt: record.updatedAt + 1 });
+        return true;
+      } });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(sent).toEqual([]);
+      expectKept('stopped elsewhere', 'failed');
+      await makerChatStore.retryRemotePendingMessage(SESSION_ID, pending()[0]!.clientId);
+      expect(sent).toHaveLength(1);
+    });
+
+    it.each(['loading', 'updating attachments'])('shows unconfirmed when saving while %s finds the message was being sent elsewhere', async moment => {
+      await send('sent elsewhere', { beforeEnqueue: () => new Promise<boolean>(() => {}) });
+      const claimElsewhere = () => {
+        for (const record of disk.values()) disk.set(record.clientId, { ...record, state: 'confirming', needsDeliveryProof: true, updatedAt: record.updatedAt + 1 });
+      };
+      if (moment === 'loading') {
+        const outbox = window.electronAPI!.remoteOutbox!;
+        await restart(() => {
+          vi.mocked(outbox.list).mockImplementationOnce(async () => {
+            const loaded = structuredClone([...disk.values()]);
+            claimElsewhere();
+            return loaded;
+          });
+          archive();
+        });
+      } else {
+        archive();
+        await vi.advanceTimersByTimeAsync(0);
+        claimElsewhere();
+        updateRemoteOutboxMessageAttachments(SESSION_ID, pending()[0]!.clientId, [attachment]);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expectKept('sent elsewhere', 'unconfirmed');
+      expect(sent).toEqual([]);
     });
 
     it('still drops the message when the task is deleted instead', async () => {

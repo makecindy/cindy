@@ -128,6 +128,22 @@ test('stopping an outbox message keeps its delivery doubt and never brings back 
   assert.deepEqual((await a['desktop:remote-outbox:list']()).map(row => row.state), ['confirming']);
 });
 
+test('a late queued write or claim never overrides a stopped outbox message', needsNoFollow, async t => {
+  const f = await fixture(t), a = f.actions;
+  const upsert = a['desktop:remote-outbox:upsert'], list = a['desktop:remote-outbox:list'];
+  const record = { ...pending, id: 'message:s:c', updatedAt: 1000, localSeq: 0, deliveryMode: 'queue' };
+  const base = await upsert(record);
+  const stopped = await upsert({ ...record, state: 'failed', needsDeliveryProof: true });
+  assert.ok(stopped.updatedAt > base.updatedAt);
+  for (const late of [{ state: 'queued' }, { state: 'confirming', needsDeliveryProof: true }]) {
+    assert.deepEqual(await upsert({ ...record, ...late, updatedAt: base.updatedAt }), stopped);
+    assert.deepEqual(await list(), [stopped]);
+  }
+  const claimed = await upsert({ ...record, state: 'confirming', needsDeliveryProof: true, updatedAt: stopped.updatedAt });
+  await upsert({ ...record, updatedAt: claimed.updatedAt });
+  assert.deepEqual((await list()).map(row => row.state), ['queued']);
+});
+
 test('a reinstalled database client retires old operations even with the identical handle', async t => {
   const f = await fixture(t);
   f.reinstall();

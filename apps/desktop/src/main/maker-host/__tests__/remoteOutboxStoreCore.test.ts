@@ -259,6 +259,60 @@ describe('remoteOutboxStoreCore', () => {
     ]);
   });
 
+  describe('when another window saves a queued message late', () => {
+    const queued: DesktopRemoteOutboxMessageRecord = {
+      kind: 'message', id: 'm', deviceId: 'd', sessionId: 's', clientId: 'c', createdAt: 1, updatedAt: 1, localSeq: 0,
+      deliveryMode: 'queue', state: 'queued', queued: { clientId: 'c', content: 'keep me', createdAt: new Date(1).toISOString() },
+    };
+
+    it.each([
+      ['later', 1000],
+      ['in the same millisecond', 0],
+      ['after the clock moved back', -60_000],
+    ])('keeps the stopped message when it was stopped %s', async (_name, step) => {
+      for (const started of [false, true]) {
+        const store = makeStore();
+        let base = await store.upsert(queued);
+        if (started) base = await store.upsert({ ...queued, state: 'confirming', needsDeliveryProof: true });
+        clock += step;
+        const stopped = await store.upsert({ ...queued, state: 'failed', needsDeliveryProof: true });
+        await expect(store.upsert({ ...queued, updatedAt: base.updatedAt })).resolves.toMatchObject({ state: started ? 'confirming' : 'failed' });
+        expect(await makeStore().list()).toEqual([stopped]);
+        await store.remove({ sessionId: 's', clientId: 'c' });
+      }
+    });
+
+    it.each([0, -60_000])('still saves a message sent back to the queue after a retry (clock step %s)', async step => {
+      const store = makeStore();
+      await store.upsert(queued);
+      const stopped = await store.upsert({ ...queued, state: 'failed', needsDeliveryProof: true });
+      clock += step;
+      const sending = await store.upsert({ ...queued, state: 'confirming', needsDeliveryProof: true, updatedAt: stopped.updatedAt });
+      expect(sending).toMatchObject({ state: 'confirming' });
+      await store.upsert({ ...queued, updatedAt: sending.updatedAt });
+      expect(await store.list()).toMatchObject([{ state: 'queued' }]);
+    });
+
+    it('does not let a window that missed the stop start sending', async () => {
+      const store = makeStore();
+      const base = await store.upsert(queued);
+      const stopped = await store.upsert({ ...queued, state: 'failed', needsDeliveryProof: true });
+      await expect(store.upsert({ ...queued, state: 'confirming', needsDeliveryProof: true, updatedAt: base.updatedAt }))
+        .resolves.toEqual(stopped);
+      expect(await makeStore().list()).toEqual([stopped]);
+    });
+
+    it('takes back only its own claim when nothing was sent', async () => {
+      const store = makeStore();
+      await store.upsert(queued);
+      const claim = await store.upsert({ ...queued, state: 'confirming', needsDeliveryProof: true });
+      const giveUp = { ...queued, state: 'failed' as const, needsDeliveryProof: false };
+      await expect(store.upsert({ ...giveUp, updatedAt: claim.updatedAt - 1 })).resolves.toMatchObject({ state: 'confirming' });
+      const [current] = await store.list();
+      await expect(store.upsert({ ...giveUp, updatedAt: current!.updatedAt })).resolves.toMatchObject({ state: 'failed', needsDeliveryProof: true });
+    });
+  });
+
   it('does not bring back a message another window already removed', async () => {
     const store = makeStore();
     await expect(store.upsert({
