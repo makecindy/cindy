@@ -31,6 +31,7 @@ import {
   type RichStepStatus,
   type RichValues,
 } from "@cindy/maker-shared/rich-answer";
+import { isPortableHttpMediaUrl } from "@/session/conversationSharePortableUrl";
 import type { ConversationShareMessage } from "@/session/conversationShareWebViewHtml";
 
 const STEP_MARKS: Record<RichStepStatus, string> = {
@@ -159,7 +160,7 @@ export function conversationShareMarkdownRichBody(
             media = `![${alt}](<${safeSrc}>)`;
           } else if (node.kind !== "image" && /^https?:\/\//i.test(safeSrc)) {
             const webUrl = richSafeUrl(safeSrc);
-            if (webUrl) {
+            if (webUrl && isPortableHttpMediaUrl(webUrl)) {
               const destination = /[()]/.test(webUrl) ? `<${webUrl}>` : webUrl;
               media = `[${alt || webUrl}](${destination})`;
             }

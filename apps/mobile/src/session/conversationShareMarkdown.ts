@@ -5,6 +5,7 @@ import {
   type LexedMarkdownRefDef,
 } from "@cindy/maker-shared/markdown-share-lex";
 import { conversationShareMarkdownRichBody } from "@/session/conversationShareMarkdownRichAnswer";
+import { isPortableHttpMediaUrl } from "@/session/conversationSharePortableUrl";
 import type {
   ConversationShareAttachment,
   ConversationShareBodyPart,
@@ -15,16 +16,6 @@ const MAX_FILENAME_CODE_POINTS = 60;
 const MAX_FILENAME_UTF8_BYTES = 180;
 const FALLBACK_FILENAME_BASE = "conversation";
 
-const AUTH_QUERY_PARAM_NAME_PATTERN =
-  "x-amz-(?:signature|credential|security-token)|x-oss-(?:signature|security-token|credential)|x-goog-(?:signature|credential)|ossaccesskeyid|signature|sig|token|access_token|auth|api[_-]?key|apikey|secret|expires|se|sp|sv|sr";
-const AUTH_QUERY_PARAM_RE = new RegExp(
-  `(?:^|[?&])(?:${AUTH_QUERY_PARAM_NAME_PATTERN})=`,
-  "i",
-);
-const AUTH_QUERY_PARAM_NAME_RE = new RegExp(
-  `^(?:${AUTH_QUERY_PARAM_NAME_PATTERN})$`,
-  "i",
-);
 const HTML_IMG_ATTR_RE =
   /([A-Za-z_:][A-Za-z0-9:._-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s<>]+)))?/g;
 
@@ -173,49 +164,6 @@ function safeAttachmentDisplayName(raw: string): string {
   }
   const parts = normalized.split(/[\\/]/).filter(Boolean);
   return (parts[parts.length - 1] ?? normalized).trim();
-}
-
-function hasSensitiveQueryParams(rawPart: string): boolean {
-  if (!rawPart) return false;
-  if (AUTH_QUERY_PARAM_RE.test(`?${rawPart}`)) return true;
-  for (const entry of rawPart.split("&")) {
-    const eqIndex = entry.indexOf("=");
-    if (eqIndex < 0) continue;
-    const rawKey = entry.slice(0, eqIndex);
-    const questionIndex = rawKey.lastIndexOf("?");
-    const candidates =
-      questionIndex >= 0 ? [rawKey, rawKey.slice(questionIndex + 1)] : [rawKey];
-    for (const candidate of candidates) {
-      let decoded: string;
-      try {
-        decoded = decodeURIComponent(candidate.replace(/\+/g, " "));
-      } catch {
-        return true;
-      }
-      if (AUTH_QUERY_PARAM_NAME_RE.test(decoded.trim())) return true;
-    }
-  }
-  return false;
-}
-
-function isPortableHttpImageUrl(rawDestination: string): boolean {
-  let target = rawDestination.trim();
-  if (!target) return false;
-  if (target.startsWith("<") && target.endsWith(">")) {
-    target = target.slice(1, -1).trim();
-  }
-  if (!/^https?:\/\//i.test(target)) return false;
-  let parsed: URL;
-  try {
-    parsed = new URL(target);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-  if (parsed.username || parsed.password) return false;
-  if (parsed.search && hasSensitiveQueryParams(parsed.search.slice(1))) return false;
-  if (parsed.hash && hasSensitiveQueryParams(parsed.hash.slice(1))) return false;
-  return true;
 }
 
 function destinationLabel(destination: string): string {
@@ -438,7 +386,29 @@ function findClosingTicksInRange(
   return -1;
 }
 
-function findInlineCodeSpanEnd(source: string, tickStart: number): number {
+interface InlineCodeBlockContext {
+  chunkStartLine: number;
+  lineOffsets: readonly number[];
+  blockStartLines: ReadonlySet<number>;
+  baseOffset: number;
+}
+
+function findLineIndexAtOffset(lineOffsets: readonly number[], offset: number): number {
+  let lo = 0;
+  let hi = lineOffsets.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (lineOffsets[mid] <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+function findInlineCodeSpanEnd(
+  source: string,
+  tickStart: number,
+  blockContext?: InlineCodeBlockContext,
+): number {
   let tickCount = 0;
   while (tickStart + tickCount < source.length && source[tickStart + tickCount] === "`") {
     tickCount += 1;
@@ -460,8 +430,17 @@ function findInlineCodeSpanEnd(source: string, tickStart: number): number {
   if (firstNewline < 0) return -1;
 
   const { startBqDepth, startMaxIndent } = computeInlineCodeStartContext(source, tickStart);
+  let relLine = blockContext
+    ? findLineIndexAtOffset(blockContext.lineOffsets, blockContext.baseOffset + tickStart)
+    : -1;
   let lineStart = firstNewline + 1;
   while (lineStart <= source.length) {
+    if (blockContext) {
+      relLine += 1;
+      if (blockContext.blockStartLines.has(blockContext.chunkStartLine + relLine)) {
+        return -1;
+      }
+    }
     const nextNewline = source.indexOf("\n", lineStart);
     const lineEnd = nextNewline < 0 ? source.length : nextNewline;
     const line = source.slice(lineStart, lineEnd);
@@ -474,7 +453,11 @@ function findInlineCodeSpanEnd(source: string, tickStart: number): number {
   return -1;
 }
 
-function findMatchingBracket(source: string, openIndex: number): number {
+function findMatchingBracket(
+  source: string,
+  openIndex: number,
+  blockContext?: InlineCodeBlockContext,
+): number {
   let depth = 0;
   for (let i = openIndex; i < source.length; i += 1) {
     const ch = source[i];
@@ -483,7 +466,7 @@ function findMatchingBracket(source: string, openIndex: number): number {
       continue;
     }
     if (ch === "`") {
-      const codeEnd = findInlineCodeSpanEnd(source, i);
+      const codeEnd = findInlineCodeSpanEnd(source, i, blockContext);
       if (codeEnd >= 0) {
         i = codeEnd - 1;
         continue;
@@ -617,6 +600,7 @@ function sanitizeImagesInText(
   refDefs: ReadonlyMap<string, string>,
   strippedRefKeys: Set<string>,
   protectedDefLabelEnds?: ReadonlyMap<number, number>,
+  blockContext?: InlineCodeBlockContext,
 ): string {
   let output = "";
   let index = 0;
@@ -627,7 +611,7 @@ function sanitizeImagesInText(
       continue;
     }
     if (text[index] === "`") {
-      const codeEnd = findInlineCodeSpanEnd(text, index);
+      const codeEnd = findInlineCodeSpanEnd(text, index, blockContext);
       if (codeEnd >= 0) {
         output += text.slice(index, codeEnd);
         index = codeEnd;
@@ -648,17 +632,26 @@ function sanitizeImagesInText(
       }
     }
     if (text[index] === "!" && text[index + 1] === "[") {
-      const altEnd = findMatchingBracket(text, index + 1);
+      const altEnd = findMatchingBracket(text, index + 1, blockContext);
       if (altEnd >= 0) {
         const alt = text.slice(index + 2, altEnd);
+        const altContext = blockContext
+          ? { ...blockContext, baseOffset: blockContext.baseOffset + index + 2 }
+          : undefined;
         const afterAlt = text[altEnd + 1];
         if (afterAlt === "(") {
           const closeParen = findMarkdownLinkCloseParen(text, altEnd + 2);
           if (closeParen >= 0) {
             const rawInside = text.slice(altEnd + 2, closeParen).trim();
             const destination = extractMarkdownLinkDestination(rawInside);
-            const sanitizedAlt = sanitizeImagesInText(alt, refDefs, strippedRefKeys);
-            if (!isPortableHttpImageUrl(destination)) {
+            const sanitizedAlt = sanitizeImagesInText(
+              alt,
+              refDefs,
+              strippedRefKeys,
+              undefined,
+              altContext,
+            );
+            if (!isPortableHttpMediaUrl(destination)) {
               const label =
                 sanitizeSingleLine(sanitizedAlt) || destinationLabel(destination) || "image";
               output += `[${label}]`;
@@ -670,15 +663,21 @@ function sanitizeImagesInText(
             continue;
           }
         } else if (afterAlt === "[") {
-          const refEnd = findMatchingBracket(text, altEnd + 1);
+          const refEnd = findMatchingBracket(text, altEnd + 1, blockContext);
           if (refEnd >= 0) {
             const rawRef = text.slice(altEnd + 2, refEnd);
             if (!rawRef.startsWith("^")) {
               const refKey = normalizeMarkdownRefLabel(rawRef || alt);
               const destination = refDefs.get(refKey);
               if (destination !== undefined) {
-                const sanitizedAlt = sanitizeImagesInText(alt, refDefs, strippedRefKeys);
-                if (!isPortableHttpImageUrl(destination)) {
+                const sanitizedAlt = sanitizeImagesInText(
+                  alt,
+                  refDefs,
+                  strippedRefKeys,
+                  undefined,
+                  altContext,
+                );
+                if (!isPortableHttpMediaUrl(destination)) {
                   strippedRefKeys.add(refKey);
                   const label =
                     sanitizeSingleLine(sanitizedAlt) || destinationLabel(destination) || "image";
@@ -696,8 +695,14 @@ function sanitizeImagesInText(
           const refKey = normalizeMarkdownRefLabel(alt);
           const destination = refDefs.get(refKey);
           if (destination !== undefined) {
-            const sanitizedAlt = sanitizeImagesInText(alt, refDefs, strippedRefKeys);
-            if (!isPortableHttpImageUrl(destination)) {
+            const sanitizedAlt = sanitizeImagesInText(
+              alt,
+              refDefs,
+              strippedRefKeys,
+              undefined,
+              altContext,
+            );
+            if (!isPortableHttpMediaUrl(destination)) {
               strippedRefKeys.add(refKey);
               const label =
                 sanitizeSingleLine(sanitizedAlt) || destinationLabel(destination) || "image";
@@ -723,8 +728,8 @@ function sanitizeImagesInText(
           text.slice(index + 4, tagEnd),
         );
         const allUrls = [...srcs, ...srcsetUrls];
-        if (allUrls.length > 0 && allUrls.some((url) => !isPortableHttpImageUrl(url))) {
-          const firstUnsafe = allUrls.find((url) => !isPortableHttpImageUrl(url)) ?? "";
+        if (allUrls.length > 0 && allUrls.some((url) => !isPortableHttpMediaUrl(url))) {
+          const firstUnsafe = allUrls.find((url) => !isPortableHttpMediaUrl(url)) ?? "";
           const sanitizedAlt = alt ? sanitizeImagesInText(alt, refDefs, strippedRefKeys) : "";
           const sanitizedTitle = title
             ? sanitizeImagesInText(title, refDefs, strippedRefKeys)
@@ -752,7 +757,7 @@ function sanitizeImagesInText(
 
 function sanitizeUnsafeInlineMedia(input: string): string {
   const normalized = normalizeLineEndings(input);
-  const { chunks, defs } = lexMarkdownStructure(normalized);
+  const { chunks, defs, blockStartLines } = lexMarkdownStructure(normalized);
   const refDefs = new Map<string, string>();
   for (const def of defs) {
     if (!refDefs.has(def.key)) refDefs.set(def.key, decodeHtmlEntities(def.href));
@@ -765,10 +770,10 @@ function sanitizeUnsafeInlineMedia(input: string): string {
       if (chunk.kind !== "text") return chunk.lines.join("\n");
       const text = chunk.lines.join("\n");
       if (!text.includes("![") && !/<img(?=[\s/>])/i.test(text)) return text;
+      const lineOffsets = computeLineOffsets(chunk.lines);
       const chunkDefs = defsWithinChunk(defs, chunk.startLine, chunk.lines.length);
       let protectedDefLabelEnds: Map<number, number> | undefined;
       if (chunkDefs.length > 0) {
-        const lineOffsets = computeLineOffsets(chunk.lines);
         for (const def of chunkDefs) {
           const span = findDefLabelSpan(
             text,
@@ -785,7 +790,12 @@ function sanitizeUnsafeInlineMedia(input: string): string {
           hadProtectedLabels = true;
         }
       }
-      return sanitizeImagesInText(text, refDefs, strippedRefKeys, protectedDefLabelEnds);
+      return sanitizeImagesInText(text, refDefs, strippedRefKeys, protectedDefLabelEnds, {
+        chunkStartLine: chunk.startLine,
+        lineOffsets,
+        blockStartLines,
+        baseOffset: 0,
+      });
     })
     .join("\n");
 
@@ -837,6 +847,7 @@ function rewriteReferencesInSegment(
   segment: string,
   labelMap: ReadonlyMap<string, string>,
   imagesOnly = false,
+  blockContext?: InlineCodeBlockContext,
 ): string {
   let output = "";
   let index = 0;
@@ -847,7 +858,7 @@ function rewriteReferencesInSegment(
       continue;
     }
     if (segment[index] === "`") {
-      const codeEnd = findInlineCodeSpanEnd(segment, index);
+      const codeEnd = findInlineCodeSpanEnd(segment, index, blockContext);
       if (codeEnd >= 0) {
         output += segment.slice(index, codeEnd);
         index = codeEnd;
@@ -862,22 +873,25 @@ function rewriteReferencesInSegment(
     const isImage = segment[index] === "!" && segment[index + 1] === "[";
     const openBracket = isImage ? index + 1 : segment[index] === "[" ? index : -1;
     if (openBracket >= 0 && (!imagesOnly || isImage)) {
-      const closeBracket = findMatchingBracket(segment, openBracket);
+      const closeBracket = findMatchingBracket(segment, openBracket, blockContext);
       if (closeBracket >= 0) {
         const inner = segment.slice(openBracket + 1, closeBracket);
+        const innerContext = blockContext
+          ? { ...blockContext, baseOffset: blockContext.baseOffset + openBracket + 1 }
+          : undefined;
         const after = segment[closeBracket + 1];
         if (after === "(") {
           const closeParen = findMarkdownLinkCloseParen(segment, closeBracket + 2);
           if (closeParen >= 0) {
             const rewrittenInner = isImage
               ? inner
-              : rewriteReferencesInSegment(inner, labelMap, true);
+              : rewriteReferencesInSegment(inner, labelMap, true, innerContext);
             output += `${isImage ? "!" : ""}[${rewrittenInner}]${segment.slice(closeBracket + 1, closeParen + 1)}`;
             index = closeParen + 1;
             continue;
           }
         } else if (after === "[") {
-          const refEnd = findMatchingBracket(segment, closeBracket + 1);
+          const refEnd = findMatchingBracket(segment, closeBracket + 1, blockContext);
           if (refEnd >= 0) {
             const rawRef = segment.slice(closeBracket + 2, refEnd);
             if (!rawRef.startsWith("^")) {
@@ -886,7 +900,7 @@ function rewriteReferencesInSegment(
               if (scoped) {
                 const rewrittenInner = isImage
                   ? inner
-                  : rewriteReferencesInSegment(inner, labelMap, true);
+                  : rewriteReferencesInSegment(inner, labelMap, true, innerContext);
                 output += `${isImage ? "!" : ""}[${rewrittenInner}][${scoped}]`;
                 index = refEnd + 1;
                 continue;
@@ -911,7 +925,7 @@ function rewriteReferencesInSegment(
 }
 
 function isolateReferenceDefinitions(input: string, scopeId: number): string {
-  const { chunks, defs } = lexMarkdownStructure(input);
+  const { chunks, defs, blockStartLines } = lexMarkdownStructure(input);
   const refKeys = new Set<string>();
   for (const def of defs) refKeys.add(def.key);
   if (refKeys.size === 0) return input;
@@ -932,12 +946,19 @@ function isolateReferenceDefinitions(input: string, scopeId: number): string {
     .map((chunk) => {
       if (chunk.kind !== "text") return chunk.lines.join("\n");
       const text = chunk.lines.join("\n");
+      const lineOffsets = computeLineOffsets(chunk.lines);
       const chunkDefs = defsWithinChunk(defs, chunk.startLine, chunk.lines.length);
       if (chunkDefs.length === 0) {
-        return text.includes("[") ? rewriteReferencesInSegment(text, labelMap) : text;
+        return text.includes("[")
+          ? rewriteReferencesInSegment(text, labelMap, false, {
+              chunkStartLine: chunk.startLine,
+              lineOffsets,
+              blockStartLines,
+              baseOffset: 0,
+            })
+          : text;
       }
 
-      const lineOffsets = computeLineOffsets(chunk.lines);
       let output = "";
       let cursor = 0;
 
@@ -953,7 +974,12 @@ function isolateReferenceDefinitions(input: string, scopeId: number): string {
         if (span.start > cursor) {
           const before = text.slice(cursor, span.start);
           output += before.includes("[")
-            ? rewriteReferencesInSegment(before, labelMap)
+            ? rewriteReferencesInSegment(before, labelMap, false, {
+                chunkStartLine: chunk.startLine,
+                lineOffsets,
+                blockStartLines,
+                baseOffset: cursor,
+              })
             : before;
         }
         output += `[${scoped}]:${text.slice(span.end, defEndOffset)}`;
@@ -963,7 +989,12 @@ function isolateReferenceDefinitions(input: string, scopeId: number): string {
       if (cursor < text.length) {
         const tail = text.slice(cursor);
         output += tail.includes("[")
-          ? rewriteReferencesInSegment(tail, labelMap)
+          ? rewriteReferencesInSegment(tail, labelMap, false, {
+              chunkStartLine: chunk.startLine,
+              lineOffsets,
+              blockStartLines,
+              baseOffset: cursor,
+            })
           : tail;
       }
       return output;

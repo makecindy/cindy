@@ -1746,7 +1746,14 @@ describe("formatConversationShareMarkdown", () => {
       ],
       { title: "BqCtrlInside", userLabel: "You", assistantLabel: "Cindy" },
     );
-    expect(insideQuoteMd).toContain("> ```js\n> const x = 1;\n> ```");
+    expect(insideQuoteMd).toContain("> ```js\n> const x = 1;");
+    expect(insideQuoteMd).not.toContain("\n```\n");
+    const insideQuoteTokens = marked.lexer(insideQuoteMd);
+    expect(
+      insideQuoteTokens
+        .filter((token): token is Tokens.Heading => token.type === "heading")
+        .map((token) => `${token.depth}:${token.text}`),
+    ).toEqual(["1:BqCtrlInside", "2:Cindy", "2:You"]);
 
     const insideQuoteAfterImageMd = formatConversationShareMarkdown(
       [
@@ -1759,12 +1766,209 @@ describe("formatConversationShareMarkdown", () => {
       ],
       { title: "BqCtrlInsideImg", userLabel: "You", assistantLabel: "Cindy" },
     );
-    expect(insideQuoteAfterImageMd).toContain("> [a]\n>\n> ```js\n> ```");
+    expect(insideQuoteAfterImageMd).toContain("> [a]\n>\n> ```js");
     expect(insideQuoteAfterImageMd).not.toContain("demo-tok");
+    expect(insideQuoteAfterImageMd).not.toContain("\n```\n");
     const insideHeadings = marked
       .lexer(insideQuoteAfterImageMd)
       .filter((token): token is Tokens.Heading => token.type === "heading")
       .map((token) => `${token.depth}:${token.text}`);
     expect(insideHeadings).toEqual(["1:BqCtrlInsideImg", "2:Cindy", "2:You"]);
+  });
+
+  it("closes trailing unclosed fences after plain text and nested quote-list items without swallowing subsequent messages", () => {
+    const followUp = { clientId: "after-msg", kind: "user" as const, body: "Follow up" };
+
+    for (const [openFence, closeFence] of [
+      ["```js", "```"],
+      ["```", "```"],
+      ["~~~", "~~~"],
+    ] as const) {
+      const markdown = formatConversationShareMarkdown(
+        [
+          {
+            clientId: `text-eof-${openFence}`,
+            kind: "assistant",
+            body: `text\n${openFence}`,
+          },
+          followUp,
+        ],
+        { title: "TextFence", userLabel: "You", assistantLabel: "Cindy" },
+      );
+
+      expect(markdown).toContain(`text\n${openFence}\n${closeFence}`);
+      const tokens = marked.lexer(markdown);
+      const headings = tokens
+        .filter((token): token is Tokens.Heading => token.type === "heading")
+        .map((token) => `${token.depth}:${token.text}`);
+      expect(headings).toEqual(["1:TextFence", "2:Cindy", "2:You"]);
+      let swallowed = false;
+      marked.walkTokens(tokens, (token: Token) => {
+        if (token.type === "code" && (token as Tokens.Code).text.includes("Follow up")) {
+          swallowed = true;
+        }
+      });
+      expect(swallowed).toBe(false);
+    }
+
+    const nestedMd = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "list-quote-fence",
+          kind: "assistant",
+          body: "- item\n> - ```",
+        },
+        followUp,
+      ],
+      { title: "NestedFence", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    const nestedTokens = marked.lexer(nestedMd);
+    const nestedHeadings = nestedTokens
+      .filter((token): token is Tokens.Heading => token.type === "heading")
+      .map((token) => `${token.depth}:${token.text}`);
+    expect(nestedHeadings).toEqual(["1:NestedFence", "2:Cindy", "2:You"]);
+    let nestedSwallowed = false;
+    marked.walkTokens(nestedTokens, (token: Token) => {
+      if (token.type === "code" && (token as Tokens.Code).text.includes("Follow up")) {
+        nestedSwallowed = true;
+      }
+    });
+    expect(nestedSwallowed).toBe(false);
+  });
+
+  it("filters credentials and signed parameters from rich video and audio media links without affecting prose links", () => {
+    const richBody = [
+      "See [Report](https://cdn.example/doc?token=keep-prose-link)",
+      "",
+      "```cindy-ui",
+      JSON.stringify({ seq: 1, version: 1, op: "create", id: "root", kind: "stack" }),
+      JSON.stringify({
+        seq: 2,
+        op: "create",
+        id: "vid-secret",
+        kind: "video",
+        parent: "root",
+        props: {
+          label: "Demo clip",
+          src: "https://alice:demo-pass@cdn.example/clip.mp4?token=demo-tok",
+        },
+      }),
+      JSON.stringify({
+        seq: 3,
+        op: "create",
+        id: "aud-signed",
+        kind: "audio",
+        parent: "root",
+        props: {
+          alt: "Voice note",
+          src: "https://cdn.example/voice.mp3?sig=demo-sig",
+        },
+      }),
+      JSON.stringify({
+        seq: 4,
+        op: "create",
+        id: "vid-unlabeled",
+        kind: "video",
+        parent: "root",
+        props: {
+          src: "https://cdn.example/unlabeled.mp4?token=demo-tok",
+        },
+      }),
+      JSON.stringify({
+        seq: 5,
+        op: "create",
+        id: "aud-encoded",
+        kind: "audio",
+        parent: "root",
+        props: {
+          src: "https://cdn.example/encoded.mp3?%74oken=demo-tok",
+        },
+      }),
+      JSON.stringify({
+        seq: 6,
+        op: "create",
+        id: "vid-public",
+        kind: "video",
+        parent: "root",
+        props: {
+          label: "Public clip",
+          src: "https://cdn.example/public-clip.mp4",
+        },
+      }),
+      JSON.stringify({
+        seq: 7,
+        op: "create",
+        id: "aud-public",
+        kind: "audio",
+        parent: "root",
+        props: {
+          src: "https://cdn.example/public-audio.mp3",
+        },
+      }),
+      "```",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "rich-media-creds", kind: "assistant", body: richBody }],
+      { title: "RichMedia", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("Demo clip");
+    expect(markdown).toContain("Voice note");
+    expect(markdown).toContain("[Public clip](https://cdn.example/public-clip.mp4)");
+    expect(markdown).toContain(
+      "[https://cdn.example/public-audio.mp3](https://cdn.example/public-audio.mp3)",
+    );
+    expect(markdown).toContain("[Report](https://cdn.example/doc?token=keep-prose-link)");
+    expect(markdown).not.toContain("demo-pass");
+    expect(markdown).not.toContain("demo-tok");
+    expect(markdown).not.toContain("demo-sig");
+    expect(markdown).not.toContain("/clip.mp4");
+    expect(markdown).not.toContain("voice.mp3");
+    expect(markdown).not.toContain("unlabeled.mp4");
+    expect(markdown).not.toContain("encoded.mp3");
+  });
+
+  it("stops inline code matching at HTML block boundaries while keeping same-paragraph code spans intact", () => {
+    const body = [
+      "`unfinished",
+      "<pre>literal</pre>",
+      "![chart](https://cdn.example/a.png?token=demo-token) `",
+      "",
+      "`unfinished-div",
+      "<div>literal</div>",
+      "![div-chart](https://cdn.example/b.png?token=demo-token) `",
+      "",
+      "`unfinished-comment",
+      "<!-- comment -->",
+      "![comment-chart](https://cdn.example/c.png?token=demo-token) `",
+      "",
+      "> `unfinished-bq",
+      "> <pre>literal</pre>",
+      "> ![bq-chart](https://cdn.example/d.png?token=demo-token) `",
+      "",
+      "`same",
+      "paragraph",
+      "![in-multiline-code](https://cdn.example/keep1.png?token=keep-code)`",
+      "",
+      "Inline example: `![in-singleline-code](https://cdn.example/keep2.png?token=keep-inline)`",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "html-inline-code", kind: "assistant", body }],
+      { title: "HtmlInlineCode", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("[chart] `");
+    expect(markdown).toContain("[div-chart] `");
+    expect(markdown).toContain("[comment-chart] `");
+    expect(markdown).toContain("> [bq-chart] `");
+    expect(markdown).not.toContain("demo-token");
+    expect(markdown).toContain(
+      "`same\nparagraph\n![in-multiline-code](https://cdn.example/keep1.png?token=keep-code)`",
+    );
+    expect(markdown).toContain(
+      "`![in-singleline-code](https://cdn.example/keep2.png?token=keep-inline)`",
+    );
   });
 });
