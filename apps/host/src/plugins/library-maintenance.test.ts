@@ -2129,7 +2129,7 @@ test('late maintenance close leaves a replacement vault registered for the same 
   assert.equal(creates,2);
 });
 
-test('A9 library recovery survives reboot st_dev drift, second crash mid-staging-park + reboot, and rejects dual-anchor conflicts, legacy records missing birthtimeNs, and same-run drift', async t => {
+test('A9 library recovery survives reboot st_dev drift, second crash mid-staging-park + reboot, resumes pre-upgrade binding-only recovery rows with legacy [undefined, pending] fingerprint, and rejects dual-anchor conflicts, legacy records missing birthtimeNs, and same-run drift', async t => {
   if (process.platform === 'win32') return;
   const shiftStats = async (rootDir: string, getShift: () => bigint) => {
     const baseDev = fs.lstatSync(rootDir, { bigint: true }).dev;
@@ -2276,7 +2276,6 @@ test('A9 library recovery survives reboot st_dev drift, second crash mid-staging
   }
 
   {
-    // 升级前已登记的「只有绑定、没有重附日志」的恢复行，指纹是旧版的 [undefined, pending]，升级后必须仍能续跑。
     const { deps, target } = await recoveryFixture(t);
     fs.unlinkSync(deps.reattachFile);
     const view = await discoverLibraryRecovery(deps);
