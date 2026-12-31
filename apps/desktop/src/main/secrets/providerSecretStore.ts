@@ -579,7 +579,22 @@ export function customMcpOAuthStorage(digest: string) {
   };
 }
 
-const customMcpTokenReadOverrides = new Map<string, { value: string | null; committed: boolean }>();
+const customMcpTokenReadOverrides = new Map<string, {
+  value: string | null;
+  committedValue: string | null;
+  committed: boolean;
+}>();
+
+export function readCustomMcpTokenCommitted(mcpId: string): string | null {
+  try {
+    const logicalKey = customMcpSecretStorageKey(mcpId);
+    const scopedKey = resolveOwnerScopedSecretStorageKey(logicalKey);
+    const override = scopedKey ? customMcpTokenReadOverrides.get(scopedKey) : undefined;
+    if (override?.committed) return override.committedValue;
+  } catch {
+  }
+  return readCustomMcpToken(mcpId);
+}
 
 export function releaseCommittedCustomMcpTokenOverrides(): void {
   for (const [key, override] of customMcpTokenReadOverrides) {
@@ -732,6 +747,8 @@ export function captureCustomMcpTokenMutation(mcpId: string): CustomMcpTokenMuta
     && resolveOwnerScopedSecretStorageKey(logicalKey) === scopedKey;
   const result = (
     previousRaw: string | null,
+    committedValue: string | null,
+    previousOverride: { value: string | null; committedValue: string | null; committed: boolean } | undefined,
     operation: 'write' | 'remove',
   ): CustomMcpTokenMutationResult => ({
     commit() {
@@ -743,8 +760,9 @@ export function captureCustomMcpTokenMutation(mcpId: string): CustomMcpTokenMuta
       if (override?.committed) customMcpTokenReadOverrides.delete(scopedKey);
     },
     rollback() {
+      if (previousOverride) customMcpTokenReadOverrides.set(scopedKey, previousOverride);
+      else customMcpTokenReadOverrides.delete(scopedKey);
       if (!current()) {
-        customMcpTokenReadOverrides.delete(scopedKey);
         logCustomMcpTokenMutationFailure(operation, 'rollback', 'owner_changed');
         return;
       }
@@ -753,7 +771,6 @@ export function captureCustomMcpTokenMutation(mcpId: string): CustomMcpTokenMuta
       } catch {
         logCustomMcpTokenMutationFailure(operation, 'rollback', 'rollback_failed');
       }
-      customMcpTokenReadOverrides.delete(scopedKey);
     },
   });
   return {
@@ -770,12 +787,15 @@ export function captureCustomMcpTokenMutation(mcpId: string): CustomMcpTokenMuta
         return null;
       }
       const previousReadable = readCustomMcpToken(mcpId);
-      customMcpTokenReadOverrides.set(scopedKey, { value: previousReadable, committed: false });
-      if (!writeScopedCustomMcpToken(scopedKey, token.trim())) {
-        customMcpTokenReadOverrides.delete(scopedKey);
+      const previousOverride = customMcpTokenReadOverrides.get(scopedKey);
+      const trimmed = token.trim();
+      customMcpTokenReadOverrides.set(scopedKey, { value: previousReadable, committedValue: trimmed, committed: false });
+      if (!writeScopedCustomMcpToken(scopedKey, trimmed)) {
+        if (previousOverride) customMcpTokenReadOverrides.set(scopedKey, previousOverride);
+        else customMcpTokenReadOverrides.delete(scopedKey);
         return null;
       }
-      return result(previousRaw, 'write');
+      return result(previousRaw, trimmed, previousOverride, 'write');
     },
     remove(): CustomMcpTokenMutationResult | null {
       if (!current()) {
@@ -789,17 +809,21 @@ export function captureCustomMcpTokenMutation(mcpId: string): CustomMcpTokenMuta
         logCustomMcpTokenMutationFailure('remove', 'snapshot', 'read_failed');
         return null;
       }
+      const previousOverride = customMcpTokenReadOverrides.get(scopedKey);
+      customMcpTokenReadOverrides.set(scopedKey, { value: null, committedValue: null, committed: false });
       const filepath = path.join(secretDir(), `${scopedKey}.enc`);
       oauthAccountsManifestCache.delete(filepath);
       try {
         fs.unlinkSync(filepath);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          if (previousOverride) customMcpTokenReadOverrides.set(scopedKey, previousOverride);
+          else customMcpTokenReadOverrides.delete(scopedKey);
           logCustomMcpTokenMutationFailure('remove', 'unlink', 'remove_failed');
           return null;
         }
       }
-      return result(previousRaw, 'remove');
+      return result(previousRaw, null, previousOverride, 'remove');
     },
   };
 }

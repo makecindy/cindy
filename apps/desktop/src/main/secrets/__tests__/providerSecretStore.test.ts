@@ -46,6 +46,7 @@ import {
   providerSecretSavedForSetup,
   storeCustomMcpToken,
   readCustomMcpToken,
+  readCustomMcpTokenCommitted,
   releaseCommittedCustomMcpTokenOverrides,
   captureCustomMcpTokenMutation,
   botEnvironmentSecretIo,
@@ -760,6 +761,7 @@ describe('custom MCP token replacement', () => {
       expect(readCustomMcpToken('test-mcp')).toBe('old-token');
       writeTx.commit();
       expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      expect(readCustomMcpTokenCommitted('test-mcp')).toBe('new-token');
       releaseCommittedCustomMcpTokenOverrides();
       expect(readCustomMcpToken('test-mcp')).toBe('new-token');
 

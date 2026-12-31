@@ -64,6 +64,7 @@ vi.mock('../custom-provider-header-secrets.js', () => ({
   ],
 }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({
+  readCustomMcpTokenCommitted: () => null,
   releaseCommittedCustomMcpTokenOverrides: () => {},
   migrateInstalledGhostSecretAliases: vi.fn(() => true),
   readCustomProviderKey: (providerId: string) =>

@@ -278,6 +278,7 @@ vi.mock('../generic-oauth.desktop.js', () => ({
   resetGenericOAuthMemoryCache: () => undefined,
 }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({
+  readCustomMcpTokenCommitted: () => null,
   releaseCommittedCustomMcpTokenOverrides: () => {},
   genericOAuthSecretIo: {},
   readCustomProviderHeaders: () => null,

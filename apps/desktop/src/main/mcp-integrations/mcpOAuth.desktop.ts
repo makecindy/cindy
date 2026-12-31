@@ -49,9 +49,9 @@ export function forgetMcpOAuth(id: string, next?: CustomMcpConfig) {
   storage(id).write('');
 }
 
-export function desktopMcpOAuth(config: CustomMcpConfig): DesktopMcpOAuth | undefined {
+export function desktopMcpOAuth(config: CustomMcpConfig, readToken: (id: string) => string | null = readCustomMcpToken): DesktopMcpOAuth | undefined {
   const owner = getCurrentDbClientSnapshot();
-  if (!owner || config.transport === 'stdio' || config.headersUnreadable || hasAuthorizationHeader(config.headers) || readCustomMcpToken(config.id) ||
+  if (!owner || config.transport === 'stdio' || config.headersUnreadable || hasAuthorizationHeader(config.headers) || readToken(config.id) ||
       !oauthSecureStorageAvailable({ platform: process.platform, available: safeStorage.isEncryptionAvailable(),
         backend: safeStorage.getSelectedStorageBackend?.() })) return;
   const { id, url, transport } = config;
@@ -62,7 +62,7 @@ export function desktopMcpOAuth(config: CustomMcpConfig): DesktopMcpOAuth | unde
   if (current?.binding === binding) return current;
   const store = storage(id);
   const assertCurrent = () => {
-    if (owner !== getCurrentDbClientSnapshot() || entries.get(id) !== ports || readCustomMcpToken(id))
+    if (owner !== getCurrentDbClientSnapshot() || entries.get(id) !== ports || readToken(id))
       throw new Error('MCP_OAUTH_CHANGED');
   };
   const readRecord = (): StoredOAuth | 'unreadable' | undefined => {

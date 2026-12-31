@@ -48,6 +48,7 @@ vi.mock('electron', async (importOriginal) => {
 
 vi.mock('../../secrets/providerSecretStore.js', () => ({
   readCustomMcpToken: () => null,
+  readCustomMcpTokenCommitted: () => null,
   releaseCommittedCustomMcpTokenOverrides: () => {},
   customMcpOAuthStorage: () => ({ read: () => '', write: vi.fn() }),
 }));
