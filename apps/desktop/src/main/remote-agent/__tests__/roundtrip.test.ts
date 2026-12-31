@@ -7375,6 +7375,31 @@ describe('shared startup lease budget', () => {
     } finally { await handle.close(); }
   });
 
+  it.each([
+    { name: 'pending wake', busy: { pendingWake: 1 }, turn: false },
+    { name: 'background task', busy: { backgroundTasks: [{ taskId: 'agent-task' }] }, turn: false },
+    { name: 'background task with an undrained turn', busy: { backgroundTasks: [{ taskId: 'agent-task' }] }, turn: true },
+  ])('forgets the last reported $name when the other computer reclaims the idle run', async ({ busy, turn }) => {
+    const f = fixture(); f.state.ready = true;
+    const handle = await f.open('historical');
+    const session = new Session({ id: 'historical', agentKind: 'codex', workDir: project,
+      handle, capabilities: {} as never, logger: historyLogger as never, turnStallMs: 0 });
+    try {
+      if (turn) await session.send('first');
+      const run = [...f.runs.values()].at(-1)!;
+      f.emit(run, { t: 'state', state: { turnRunning: turn, ...busy } });
+      run.onData(Buffer.from([
+        ...(turn ? [JSON.stringify({ t: 'event', event: { type: 'done', source: 'codex', data: {} } })] : []),
+        JSON.stringify({ t: 'closed', reason: 'closed', idleReclaimed: true }), '',
+      ].join('\n')), false);
+      await flush();
+      expect(f.maybeIdle).toHaveBeenCalledExactlyOnceWith('historical');
+      expect(session.listBackgroundTasks()).toEqual([]);
+      expect(session.countPendingWakeContinuations()).toBe(0);
+      expect(f.disposed).toEqual([]);
+    } finally { await session.close(); }
+  });
+
   it.each([false, true])('reconnects after idle reclaim with a stale busy snapshot (done drained=%s)', async drained => {
     const f = fixture(); f.state.ready = true;
     const handle = await f.open('historical');

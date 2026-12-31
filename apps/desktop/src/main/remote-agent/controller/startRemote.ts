@@ -92,6 +92,7 @@ import { isRemoteRunLimitError, type PooledRemoteConnection, type RemoteConnecti
 import { RemoteExecBackgroundNotifier, type RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import {
   createRemoteAgentHandle,
+  idleAgentActivity,
   localizeRemoteError,
   parseStartedInfo,
   type LocalConfirmation,
@@ -1287,7 +1288,7 @@ async function prepareAndStartRemoteAgentSession(
               if (unfinished) controller?.onClosed(reason, error?.message, client.runId, error?.code);
               else {
                 resetPluginEngineBackground();
-                controller?.onState({ turnRunning: false, preparing: false });
+                controller?.onState(idleAgentActivity());
               }
             }
             if (releasing === pendingRelease) releasing = null;
@@ -1300,7 +1301,7 @@ async function prepareAndStartRemoteAgentSession(
           relay?.reset();
           linkState = 'released';
           idleReclaimedByHost = !restart;
-          if (!restart) controller.onState({ turnRunning: false, preparing: false });
+          if (!restart) controller.onState(idleAgentActivity());
           deps.log?.info('remote agent connection released by the other computer', { kind, runId: client.runId, reason });
           if (restart) {
             controller.onInterrupted({

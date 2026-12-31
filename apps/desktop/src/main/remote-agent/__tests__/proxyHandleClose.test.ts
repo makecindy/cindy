@@ -101,6 +101,48 @@ describe('remote agent settled signal', () => {
     await f.session.close();
   });
 
+  it('reports a turn whose output came before its state as unfinished when the run ends', async () => {
+    const f = fixture();
+    f.deliver({ t: 'event', event: { type: 'text', source: 'codex', data: { text: 'hi' } } });
+    f.deliver({ t: 'state', state: { turnRunning: true } });
+    f.deliver({ t: 'state', state: { turnRunning: false } });
+    expect(f.controller.hasActiveTurn()).toBe(true);
+    f.deliver({ t: 'closed', reason: 'ended' });
+    await f.finish();
+    expect(f.seen.map((event) => event.type)).toEqual(['text', 'error']);
+  });
+
+  it('follows a turn the new run already had running until it really ends', async () => {
+    const f = fixture();
+    reconnect(f, { turnRunning: true });
+    expect(f.controller.hasActiveTurn()).toBe(true);
+    f.deliver({ t: 'event', event: { type: 'text', source: 'codex', data: { text: 'hi' } } });
+    f.deliver({ t: 'state', state: { turnRunning: false } });
+    expect(f.controller.hasActiveTurn()).toBe(true);
+    f.deliver({ t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+    expect(f.controller.hasActiveTurn()).toBe(false);
+    await f.session.close();
+  });
+
+  it.each([
+    { name: 'produced output', item: { t: 'event', event: { type: 'text', source: 'codex', data: { text: 'hi' } } }, active: true },
+    { name: 'turned idle', item: { t: 'state', state: { turnRunning: false } }, active: false },
+  ])('restores the earlier turn correctly when it $name before a message was rejected', async ({ item, active }) => {
+    const f = fixture();
+    f.deliver({ t: 'state', state: { turnRunning: true } });
+    f.invoke.mockImplementationOnce(async (args: unknown[], options?: { beforeDispatch?: () => void }) => {
+      options?.beforeDispatch?.();
+      f.deliver(item);
+      f.deliver({ t: 'result', callId: (args[0] as { callId: string }).callId, ok: false,
+        error: { code: 'TURN_DISPATCH_REJECTED', message: 'busy' } });
+      return {};
+    });
+    await expect(f.controller.handle.send({ type: 'user', content: 'work' })).rejects.toThrow('busy');
+    f.deliver({ t: 'state', state: { turnRunning: false } });
+    expect(f.controller.hasActiveTurn()).toBe(active);
+    await f.session.close();
+  });
+
   it('still follows a state-only turn after the other computer rejects a message', async () => {
     const f = fixture();
     f.deliver({ t: 'state', state: { turnRunning: true } });

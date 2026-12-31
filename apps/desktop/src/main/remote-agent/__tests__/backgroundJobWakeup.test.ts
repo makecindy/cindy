@@ -427,6 +427,19 @@ describe('BackgroundWakeDeferral', () => {
     expect(t.sent).toEqual([]);
   });
 
+  it.each([
+    { name: 'stopped', drop: (n: RemoteExecBackgroundNotifier) => n.onAbort() },
+    { name: 'archived', drop: (n: RemoteExecBackgroundNotifier) => n.dispose() },
+  ])('sends nothing when the task is $name between the idle signal and the delivery', async ({ drop }) => {
+    const t = setup();
+    await t.exit('bash_tests');
+    t.state.ready = true;
+    const delivery = t.signal();
+    drop(t.notifier);
+    await delivery;
+    expect(t.sent).toEqual([]);
+  });
+
   it('excludes observed jobs from a merged wake while it is held', async () => {
     const t = setup();
     await t.exit('bash_read');

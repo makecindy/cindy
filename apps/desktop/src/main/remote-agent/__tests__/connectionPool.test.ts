@@ -2476,6 +2476,7 @@ describe('remote connection pool with a real host', () => {
   async function startWithWakes(pendingInteraction: () => boolean = () => false) {
     const sessionId = randomUUID();
     const woken: string[] = [];
+    const accepted: string[] = [];
     let session: Session | undefined;
     const wakes = new BackgroundWakeDeferral({
       port: {
@@ -2488,10 +2489,17 @@ describe('remote connection pool with a real host', () => {
         send: async (input) => {
           input.assertDispatchCurrent?.();
           woken.push(input.message);
+          await session!.send({ type: 'user', content: input.message });
           return { ok: true, queuedMessageId: input.clientId };
         },
       },
     });
+    const dispatch = wakes.dispatch.bind(wakes);
+    wakes.dispatch = async (input) => {
+      const result = await dispatch(input);
+      if (result.ok) accepted.push(input.clientId);
+      return result;
+    };
     const handle = await startRemoteAgentSession('claude-code', {
       sessionId, workingDir: project, model: 'm1',
     } as StartSessionOptions, { ...deps(undefined), backgroundContinuation: wakes });
@@ -2517,9 +2525,7 @@ describe('remote connection pool with a real host', () => {
       await vi.waitFor(() => expect(session!.countPendingWakeContinuations()
         + session!.listBackgroundTasks().filter((task) => task.taskId === 'agent-task').length).toBeGreaterThan(0), { timeout: 3_000 });
       fs.writeFileSync(goFile, '');
-      await vi.waitFor(() => expect(session!.listBackgroundTasks().some((task) => task.taskId.startsWith('bash_'))).toBe(false), { timeout: 5_000 });
-      // real-wait: outlast the wake debounce of a real child process exit
-      await sleep(1_300);
+      await vi.waitFor(() => expect(accepted).toHaveLength(1), { timeout: 5_000 });
       expect(woken).toEqual([]);
     };
     return { session, woken, finishCommandWhileBusy };
@@ -2545,20 +2551,29 @@ describe('remote connection pool with a real host', () => {
 
   it('delivers a held wake when the remote run that owned the background task is lost', async () => {
     let loseRun = false;
+    const lost = new Set<string>();
     intercept = (request) => request.op !== 'poll'
       ? undefined
-      : host.handle(CONTROLLER, request).then((result) => loseRun
-        ? { runs: (request.runs as Array<{ runId: string; cursor: number }>).map((run) => ({ ...run, missing: true })) }
-        : result);
+      : host.handle(CONTROLLER, request).then((result) => {
+        const polled = request.runs as Array<{ runId: string; cursor: number }>;
+        if (loseRun && lost.size === 0) for (const run of polled) lost.add(run.runId);
+        return polled.some((run) => lost.has(run.runId))
+          ? { runs: polled.map((run) => ({ ...run, missing: true })) }
+          : result;
+      });
     try {
       const { session, woken, finishCommandWhileBusy } = await startWithWakes();
       scenario.backgroundTasks = [agentTask];
       await finishCommandWhileBusy();
+      const startedRuns = scenario.started.length;
+      scenario.backgroundTasks = [];
       loseRun = true;
       await host.abortAll();
       await vi.waitFor(() => expect(woken).toHaveLength(1), { timeout: 5_000 });
+      await vi.waitFor(() => expect(scenario.calls.filter((call) => call.method === 'send')
+        .map((call) => (call.args[0] as { content: string }).content)).toEqual(['bg', woken[0]]), { timeout: 5_000 });
+      expect(scenario.started).toHaveLength(startedRuns + 1);
       expect(session.listBackgroundTasks()).toEqual([]);
-      expect(session.getStatus()).not.toBe('closed');
     } finally {
       intercept = null;
     }
