@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   isDeterministicRemoteRefusalError,
+  isPeerOfflineError,
   isRemoteDisabledError,
   isTransientPeerUnreachableError,
   PEER_UNREACHABLE_BACKOFF_BASE_MS,
@@ -57,6 +58,21 @@ describe('isTransientPeerUnreachableError', () => {
     ['null', null, false],
   ])('classifies %s -> %s', (_label, input, expected) => {
     expect(isTransientPeerUnreachableError(input)).toBe(expected);
+  });
+});
+
+describe('isPeerOfflineError', () => {
+  it.each([
+    ['DEVICE_OFFLINE code', Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' }), true],
+    ['DEVICE_LINK_DEVICE_OFFLINE code', Object.assign(new Error('offline'), { code: 'DEVICE_LINK_DEVICE_OFFLINE' }), true],
+    ['IPC-encoded message', new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_DEVICE_OFFLINE] DEVICE_OFFLINE"), true],
+    ['NOT_CONNECTED code', Object.assign(new Error('not online'), { code: 'NOT_CONNECTED' }), false],
+    ['INVOKE_TIMEOUT code', Object.assign(new Error('timeout'), { code: 'INVOKE_TIMEOUT' }), false],
+    ['REMOTE_DISABLED code', Object.assign(new Error('disabled'), { code: 'REMOTE_DISABLED' }), false],
+    ['unmarked text', new Error('DEVICE_OFFLINE'), false],
+    ['null', null, false],
+  ])('classifies %s -> %s', (_label, input, expected) => {
+    expect(isPeerOfflineError(input)).toBe(expected);
   });
 });
 
