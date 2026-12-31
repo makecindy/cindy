@@ -1,3 +1,9 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { RemoteAgentPoller, RemoteAgentRunClient } from '../../../desktop/src/main/remote-agent/controller/runClient.js';
+import { createRemoteAgentHost } from '../../../desktop/src/main/remote-agent/host/runHost.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { providerShareGuestPeer } from '@cindy/device-link';
@@ -70,6 +76,9 @@ function harness(overrides: Partial<HostBuiltinRemoteHostingPorts> = {}) {
     ],
     isRemoteProviderInvocationAllowed: providerId => providerId === 'provider-a',
     modelAccess: () => modelAccess(),
+    readInheritedReserve: () => 0,
+    readBoundSubscriptionBelowReserve: async () => undefined,
+    readBoundPluginEngineBelowReserve: async () => undefined,
     piAgentHome: () => '/profile/pi-agent-home',
     createFastModePolicy: (sessionId, provider, requireGroup) => {
       policyCalls.push({ sessionId, provider: provider(), requireGroup });
@@ -119,6 +128,18 @@ test('omits the fast policy when the Host has no subscription fast policy runtim
   await hosting.startHosted(startInput({ options: { model: 'model-a', providerId: 'provider-a' } as never }));
   assert.equal('fastModePolicy' in starts[0]!.options, false);
   assert.equal('contextWindowBudget' in starts[0]!.options, false);
+});
+
+test('a task that needs the group Fast switch does not start without a Fast policy runtime', async () => {
+  const { hosting, starts } = harness({ createFastModePolicy: undefined });
+  await assert.rejects(hosting.startHosted(startInput({ requireGroupFastPolicy: true })), /REMOTE_AGENT_UNAVAILABLE/);
+  assert.equal(starts.length, 0);
+});
+
+test('takes group Fast policies from other computers only when the Host can store them', () => {
+  const receiveGroupFastPolicy: HostBuiltinRemoteHostingPorts['receiveGroupFastPolicy'] = async (_origin, command) => command;
+  assert.equal(harness({ receiveGroupFastPolicy }).hosting.fastPolicy, receiveGroupFastPolicy);
+  assert.equal('fastPolicy' in harness().hosting, false);
 });
 
 test('refuses shared-provider guests and provider groups before touching the runtime', async () => {
@@ -200,13 +221,14 @@ test('marks a provider restricted when it has a model allow-list or budget rules
   assert.equal(restricted({ ...OPEN_RULE, memberTokenLimit: { enabled: false } }), false);
 });
 
-test('purges hosted Claude transcripts, Claude artifacts and Pi subagent runs', async () => {
-  const { hosting, purged } = harness();
+test('purges hosted Claude transcripts, Claude artifacts, Pi subagent runs and group Fast bindings', async () => {
+  const { hosting, purged } = harness({ forgetGroupFastPolicy: async ids => { purged.push(['fast-bindings', ids]); } });
   await hosting.purgeHostedTranscripts(['host-session-1'], ['native-1']);
   assert.deepEqual(purged, [
     ['claude-transcripts', ['host-session-1']],
     ['claude-artifacts', ['native-1']],
     ['pi-runs', ['host-session-1'], '/profile/pi-agent-home'],
+    ['fast-bindings', ['host-session-1']],
   ]);
 });
 
@@ -215,3 +237,149 @@ test('passes the configured context window settlement through unchanged', () => 
   assert.equal(harness({ settleContextWindowBudget: settle }).hosting.settleContextWindowBudget, settle);
   assert.equal('settleContextWindowBudget' in harness().hosting, false);
 });
+
+test('enforces saved share reserve and controller reserve through checkHostedReserve for subscription and plugin providers', async () => {
+  const seen: Array<{ kind: 'sub' | 'plugin'; reserve: number }> = [];
+  const { hosting } = harness({
+    modelAccess: () => modelAccess({
+      read: providerId => ({
+        ...OPEN_RULE,
+        shareReservePercent: providerId === 'anthropic' ? 15 : null,
+      }),
+    }),
+    readInheritedReserve: () => 5,
+    readBoundSubscriptionBelowReserve: async (_p, _s, _m, reserve) => {
+      seen.push({ kind: 'sub', reserve });
+      return reserve >= 15;
+    },
+    readBoundPluginEngineBelowReserve: async (_p, _s, _m, reserve) => {
+      seen.push({ kind: 'plugin', reserve });
+      return reserve >= 5;
+    },
+  });
+
+  assert.equal(await hosting.checkHostedReserve!({
+    controller: OWNER,
+    trust: 'owner',
+    kind: 'claude-code',
+    providerId: 'anthropic',
+    hostSessionId: 'h1',
+    model: 'claude-opus-4-7',
+    controllerReservePercent: 25,
+  }), 'below-reserve');
+  assert.equal(await hosting.checkHostedReserve!({
+    controller: GUEST,
+    trust: 'guest',
+    kind: 'claude-code',
+    providerId: 'anthropic',
+    hostSessionId: 'h1',
+    model: 'claude-opus-4-7',
+    controllerReservePercent: 80,
+  }), 'below-reserve');
+  assert.equal(await hosting.checkHostedReserve!({
+    controller: OWNER,
+    trust: 'owner',
+    kind: 'acp',
+    providerId: 'acp-plugin:antigravity:agy',
+    hostSessionId: 'h2',
+    model: 'gemini-3-pro',
+  }), 'below-reserve');
+  assert.deepEqual(seen, [
+    { kind: 'sub', reserve: 25 },
+    { kind: 'sub', reserve: 15 },
+    { kind: 'plugin', reserve: 5 },
+  ]);
+});
+
+const RESERVE_TARGETS = [
+  { kind: 'claude-code', providerId: 'anthropic', reader: 'readBoundSubscriptionBelowReserve' },
+  { kind: 'acp', providerId: 'acp-plugin:antigravity:agy', reader: 'readBoundPluginEngineBelowReserve' },
+] as const;
+
+function reserveCheck(target: typeof RESERVE_TARGETS[number], overrides: Partial<HostBuiltinRemoteHostingPorts>) {
+  return harness(overrides).hosting.checkHostedReserve({
+    controller: OWNER, trust: 'owner', kind: target.kind, providerId: target.providerId, hostSessionId: 'h1', model: 'model-a',
+  });
+}
+
+for (const target of RESERVE_TARGETS) {
+  test(`does not clear a ${target.kind} message to send when its account cannot be read`, async () => {
+    await assert.rejects(reserveCheck(target, {
+      readInheritedReserve: () => 10,
+      [target.reader]: async () => { throw new Error('[ACCOUNT_UNREADABLE] store closed'); },
+    }), /ACCOUNT_UNREADABLE/);
+  });
+
+  for (const [name, failure] of [
+    ['smart routing settings', { readInheritedReserve: () => { throw new Error('[SETTING_UNREADABLE] settings'); } }],
+    ['sharing settings', { modelAccess: () => modelAccess({ read: () => { throw new Error('[SETTING_UNREADABLE] settings'); } }) }],
+    ['saved share reserve', { modelAccess: () => modelAccess({ read: () => ({ ...OPEN_RULE, shareReservePercentUnreadable: true }) }) }],
+  ] satisfies Array<[string, Partial<HostBuiltinRemoteHostingPorts>]>) {
+    test(`does not clear a ${target.kind} message to send when the ${name} cannot be read`, async () => {
+      const readingWith = (percentLeft: number | undefined) => ({ ...failure,
+        [target.reader]: async (_p: string, _s: string, _m: string, reserve: number) =>
+          percentLeft === undefined ? undefined : percentLeft <= reserve });
+
+      await assert.rejects(reserveCheck(target, readingWith(90)), /SETTING_UNREADABLE/);
+      assert.equal(await reserveCheck(target, readingWith(undefined)), 'ok');
+    });
+  }
+}
+
+test('uses a saved share reserve without reading the smart routing settings', async () => {
+  const check = (shareReservePercent: number) => reserveCheck(RESERVE_TARGETS[0], {
+    modelAccess: () => modelAccess({ read: () => ({ ...OPEN_RULE, shareReservePercent }) }),
+    readInheritedReserve: () => { throw new Error('unreadable'); },
+    readBoundSubscriptionBelowReserve: async (_p, _s, _m, reserve) => reserve >= 15,
+  });
+  assert.equal(await check(0), 'ok');
+  assert.equal(await check(10), 'ok');
+  assert.equal(await check(15), 'below-reserve');
+});
+
+async function remoteChat(overrides: Partial<HostBuiltinRemoteHostingPorts>) {
+  const reached: string[] = [];
+  let finish!: () => void;
+  const closed = new Promise<void>(resolve => { finish = resolve; });
+  const handle = { id: 'native', agentKind: 'claude-code', model: 'model-a', setInteractionResolver() {},
+    send: async () => { reached.push('send'); }, steer: async () => { reached.push('steer'); }, abort: async () => {}, close: async () => finish(),
+    events: () => ({ async *[Symbol.asyncIterator]() { await closed; } }),
+    getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }) };
+  const { hosting } = harness({
+    getMaker: () => ({ listAvailableAgents: () => ['claude-code'], startHostedAgentSession: async () => handle }) as never, ...overrides });
+  const runsRoot = await mkdtemp(path.join(tmpdir(), 'host-reserve-'));
+  const host = createRemoteAgentHost({ ...hosting, runsRoot, captureOwner: () => 'owner', isOwnerCurrent: () => true,
+    isControllerAuthorized: () => true, controllerTrust: () => 'owner' });
+  const poller = new RemoteAgentPoller(async args =>
+    JSON.parse(JSON.stringify(await host.handle(OWNER, JSON.parse(JSON.stringify(args[0]))) ?? null)));
+  const client = new RemoteAgentRunClient(randomUUID(), poller, { onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+    onRequest: async () => ({ type: 'callback', value: undefined }) }, randomUUID);
+  await client.open('claude-code', { sessionId: 'task', virtualWorkspace: true, options: { model: 'model-a', providerId: 'provider-a' },
+    workspace: { workingDir: '/controller/work', platform: 'darwin', shell: 'bash' },
+    projectFiles: [], ancestorFiles: [], personal: { files: [] }, mcpServers: [] });
+  return { reached, call: (method: 'send' | 'steer') => client.call(method, [{ content: 'hello', attachments: [] }]),
+    async close() { client.abandon('test-finished'); await host.dispose(); await rm(runsRoot, { recursive: true, force: true }); } };
+}
+
+for (const method of ['send', 'steer'] as const) {
+  test(`another computer's ${method} reaches the engine only while the reserve can be read and is not used up`, async t => {
+    let reserve = async () => 20;
+    let percentLeft = 50;
+    const task = await remoteChat({ requireInheritedReserve: () => reserve(), readInheritedReserve: () => 0,
+      readBoundSubscriptionBelowReserve: async (_p, _s, _m, minimum) => percentLeft <= minimum });
+    t.after(() => task.close());
+    await task.call(method);
+    assert.deepEqual(task.reached, [method]);
+
+    percentLeft = 5;
+    await assert.rejects(task.call(method), /belowReserve/);
+    percentLeft = 50;
+    reserve = async () => { throw new Error('[RESERVE_SETTING_UNREADABLE] settings'); };
+    await assert.rejects(task.call(method), /quotaUnreadable/);
+    assert.deepEqual(task.reached, [method]);
+
+    reserve = async () => 20;
+    await task.call(method);
+    assert.deepEqual(task.reached, [method, method]);
+  });
+}

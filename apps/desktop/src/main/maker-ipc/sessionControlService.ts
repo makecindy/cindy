@@ -165,6 +165,7 @@ export type SessionControlRemoteSteerSender =
       senderSessionTitle?: string;
       senderMessageClientId?: string;
       replyUnavailable?: true;
+      groupReplyUnavailable?: true;
       autoReviewUserText: AgentRequestReceipt | string;
     }
   | {
@@ -189,7 +190,12 @@ export interface SessionControlServiceDeps {
   getSessionActivitySnapshot(sessionId: string): Promise<SessionActivitySnapshot>;
   readQueueBlock(sessionId: string): Promise<SessionQueueBlock | undefined>;
   getSessionRuntimeDetails(sessionId: string): Promise<SessionRuntimeDetails>;
-  setSessionPermissionMode?(params: { sessionId: string; mode: PermissionMode; beforeMutation?: () => Promise<void> }): Promise<unknown>;
+  setSessionPermissionMode?(params: {
+    sessionId: string;
+    mode: PermissionMode;
+    beforeMutation?: () => Promise<void>;
+    reportUnsupportedPiPermissionMode?: true;
+  }): Promise<unknown>;
   setSessionRuntime(params: {
     targetSessionId: string;
     expectedGeneration?: number;
@@ -679,6 +685,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       targetSessionId: string;
       expectedGeneration?: number;
       beforeMutation?: () => Promise<void>;
+      reportUnsupportedPiPermissionMode?: true;
       preserveModelGroupBinding?: boolean;
       modelGroupPickedKey?: string;
       builtinSourceOnly?: true;
@@ -759,7 +766,10 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         if (!result.ok) return result;
         try {
           await beforeMutation?.();
-          await deps.setSessionPermissionMode({ sessionId: params.targetSessionId, mode: permissionMode, beforeMutation });
+          await deps.setSessionPermissionMode({
+            sessionId: params.targetSessionId, mode: permissionMode, beforeMutation,
+            ...(!hasRuntimePatch && params.reportUnsupportedPiPermissionMode && { reportUnsupportedPiPermissionMode: true }),
+          });
         } catch (error) {
           if (!hasRuntimePatch) throw error;
           return { ok: false, errorCode: 'INTERNAL',
@@ -846,6 +856,7 @@ export function sessionQueueOriginForDispatcher(params: {
   explicitOrigin?: AgentInputQueuedMessage['origin'];
   pluginReply?: Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'session' }>['pluginReply'];
   dispatchReceipt?: Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'session' }>['dispatchReceipt'];
+  groupTaskReturnUnavailable?: true;
 }): AgentInputQueuedMessage['origin'] | undefined {
   if (params.explicitOrigin) return params.explicitOrigin;
   if (!params.dispatcherSessionId) return undefined;
@@ -866,5 +877,6 @@ export function sessionQueueOriginForDispatcher(params: {
     ...(params.dispatchReceipt
       ? { dispatchReceipt: params.dispatchReceipt.status ? { status: params.dispatchReceipt.status } : {} }
       : {}),
+    ...(params.groupTaskReturnUnavailable ? { groupTaskReturnUnavailable: true } : {}),
   };
 }

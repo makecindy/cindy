@@ -162,6 +162,18 @@ describe('group history FTS', () => {
     });
   });
 
+  it('下划线标识符在群历史 FTS 中保持整体，不拆成零散子词', async () => {
+    installGroupHistoryMigrations();
+    insertRaw({ messageId: 'exact-underscore', text: 'run ios_build_manifest now' });
+    insertRaw({
+      messageId: 'scattered-words',
+      text: 'ios only then build only then manifest only',
+    });
+
+    const hits = await searchGroupHistory({ lane: LANE, query: 'ios_build_manifest' });
+    expect(hits.map((hit) => hit.messageId)).toEqual(['exact-underscore']);
+  });
+
   it('MATCH 与 LIKE 都在 SQL 内强制 provider/chat/thread lane 隔离', async () => {
     installGroupHistoryMigrations();
     insertRaw({ messageId: 'allowed', text: 'deploy rollback checklist' });

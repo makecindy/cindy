@@ -18,6 +18,7 @@ export default {
     default: { about: 'Unavailable model; status belongs to the model' },
     available: { about: 'Long available name with reasoning effort; no unavailable status on this model' },
     'plugin-primary': { about: 'Choose a plugin engine as the buddy model' },
+    'plugin-speed': { about: 'A plugin engine model with thinking levels and all three speeds; the next model has none' },
     loading: { about: '#10207: local first snapshot pending, then ready while the saved model picker stays open' },
     'loading-remote-favorite': { about: '#10207 review: ready other-computer favorite remains selectable while local catalog is pending' },
     'stored-backups': { about: 'A chain an older version saved with backups shows only its first model, with no backup controls' },
@@ -44,6 +45,21 @@ export default {
       await pickers.first().getByText('Sample Model', { exact: false }).waitFor();
       assert.equal(await pickers.count(), 1, 'A buddy has one model');
       await ui.capture('plugin-model');
+      return;
+    }
+    if (ui.case === 'plugin-speed') {
+      await pickers.first().click();
+      const row = (id) => page.locator(`[data-plugin-engine-model="acp-plugin:sample:engine#${id}"]`).first();
+      await row('sample-model').scrollIntoViewIfNeeded();
+      assert.equal(await row('basic-model').locator('[data-row-quick-config]').count(), 0, 'No speed control without speeds');
+      await row('sample-model').locator('[data-row-quick-config]').click();
+      const speeds = page.getByRole('radio');
+      await speeds.first().waitFor();
+      assert.equal(await speeds.count(), 3, 'Only the declared speeds are offered');
+      await ui.capture('choose-speed');
+      await speeds.last().click();
+      await page.locator('[data-plugin-engine-speed="ultrafast"]').first().waitFor();
+      await ui.capture('speed-selected');
       return;
     }
     if (ui.case === 'loading-remote-favorite') {

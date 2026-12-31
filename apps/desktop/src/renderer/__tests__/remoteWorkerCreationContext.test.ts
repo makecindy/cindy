@@ -40,7 +40,7 @@ describe('remote Orca Worker creation context', () => {
     const popover = read('features/cc-agent/CreateWorkerPopover.tsx');
 
     expect(popover).toContain(
-      'const catalogDeviceId = modelCatalogKey(deviceId, executionDeviceId ? undefined : catalogHostDeviceId);',
+      'const catalogDeviceId = modelCatalogKey(deviceId, executionDeviceId ? executionCatalogHostDeviceId : catalogHostDeviceId);',
     );
     expect(popover).toContain("useAgentCapabilities(executionDeviceUnavailable ? null : 'claude-code', catalogDeviceId)");
     expect(popover).toContain("useAgentCapabilities(executionDeviceUnavailable ? null : 'codex', catalogDeviceId)");
@@ -64,7 +64,7 @@ describe('remote Orca Worker creation context', () => {
       'if (sshCodexSourceUnsupported && enforceConnectedSourceGate && !canAttemptBaselineRecovery) {',
     );
     const sendPreflightEnd = chatInput.indexOf(
-      'const commentScreenshots = commentsForSend.map((c) => c.screenshot);',
+      'const commentScreenshots = commentsForSend\n          .filter(hasBrowserCommentScreenshot)\n          .map((c) => c.screenshot);',
       sendPreflightStart,
     );
     expect(sendPreflightStart).toBeGreaterThan(-1);

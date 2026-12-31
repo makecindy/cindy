@@ -25,7 +25,7 @@ export function handleWindowsSelectedTextInput(view: EditorView, event: InputEve
   event.preventDefault();
   const text = event.data;
   const { from, to } = selection;
-  const insertText = () => view.state.tr.insertText(text, from, to).scrollIntoView();
+  const insertText = () => view.state.tr.insertText(text, from, to);
   if (!view.someProp('handleTextInput', (handler) => handler(view, from, to, text, insertText))) {
     view.dispatch(insertText());
   }

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DingTalkIM } from '@cindy/im';
 
 import { __testing, handleDingTalkTextInteraction } from '../interaction';
+import { beginInteractionRoute, requestHostInteraction } from '../../../maker-ipc/interactionRouter';
 import { createSharedPermission } from '../../../maker-ipc/sharedPermission';
 import { setMainLocale } from '../../../i18n.desktop';
 
@@ -38,6 +39,30 @@ describe('dingtalk text interactions', () => {
       behavior: 'deny',
       reason: 'dingtalk_user_denied',
     });
+  });
+
+  it.each(['拒绝', '取消', 'deny'])('dismisses the plan instead of revising it when the reply is %s', (text) => {
+    expect(__testing.parseInteractionReply({ kind: 'plan_review', requestId: 'plan', plan: 'Plan' }, text)).toEqual({
+      kind: 'plan_review', behavior: 'deny', reason: 'dingtalk_user_denied', dismissed: true,
+    });
+    expect(__testing.parseInteractionReply({ kind: 'plan_review', requestId: 'plan', plan: 'Plan' }, 'timeout')).toBeNull();
+  });
+
+  it.each(['DINGTALK_INTERACTION_TIMEOUT', 'DINGTALK_SEND_FAILED'])('dismisses the plan when the prompt ends with %s', async (code) => {
+    const im = {
+      requestTextReply: vi.fn(async () => { throw new Error(code); }),
+      sendText: vi.fn(async () => {}),
+    } as unknown as DingTalkIM;
+    const session = { id: 'dingtalk-plan-' + code, setInteractionListener: vi.fn() };
+    const lease = beginInteractionRoute(session, {
+      route: { sessionId: session.id, turnId: 'turn', origin: { kind: 'im', channel: 'dingtalk' },
+        interactionSurface: 'channel-card' },
+      handle: (request) => handleDingTalkTextInteraction(im, 'owner', request),
+    });
+    try {
+      await expect(requestHostInteraction(session, { kind: 'plan_review', requestId: 'plan', plan: 'Plan' },
+        new AbortController().signal)).resolves.toMatchObject({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    } finally { lease.release(); }
   });
 
   it('确认提示显示要执行的具体操作和审核原因', () => {
@@ -88,6 +113,42 @@ describe('dingtalk text interactions', () => {
       kind: 'ask_user_question',
       answers: { 选择方向: 'B' },
     });
+  });
+
+  it('only maps exact option numbers and keeps digit-prefixed free text verbatim', async () => {
+    const question = {
+      question: '什么时候上线？',
+      options: [{ label: '今天' }, { label: '明天' }, { label: '取消上线' }],
+    };
+    const request = {
+      kind: 'ask_user_question' as const,
+      requestId: 'request-exact-option',
+      questions: [question],
+    };
+
+    expect(__testing.parseQuestionAnswer(question, '1')).toBe('今天');
+    expect(__testing.parseQuestionAnswer(question, ' 2 ')).toBe('明天');
+    expect(__testing.parseQuestionAnswer(question, '0')).toBe('0');
+    expect(__testing.parseQuestionAnswer(question, '99')).toBe('99');
+    expect(__testing.parseQuestionAnswer(question, '下周')).toBe('下周');
+
+    for (const freeText of ['3 天后再上线', '1个都不要', '2点前必须完成', '1.5 小时后', '+1', '2\n顺便加日志']) {
+      expect(__testing.parseQuestionAnswer(question, freeText)).toBe(freeText);
+      expect(__testing.parseInteractionReply(request, freeText)).toEqual({
+        kind: 'ask_user_question',
+        answers: { '什么时候上线？': freeText },
+      });
+      const im = {
+        sendText: vi.fn(async () => {}),
+        requestTextReply: vi.fn(async <T>(_u: string, _p: string, parse: (text: string, isOwner?: boolean) => T | null) =>
+          parse(freeText, true) as T),
+      } as unknown as DingTalkIM;
+      await expect(handleDingTalkTextInteraction(im, 'owner-1', request)).resolves.toEqual({
+        kind: 'ask_user_question',
+        answers: { '什么时候上线？': freeText },
+        answeredBy: { kind: 'owner' },
+      });
+    }
   });
 
   it('asks multiple questions one at a time', async () => {

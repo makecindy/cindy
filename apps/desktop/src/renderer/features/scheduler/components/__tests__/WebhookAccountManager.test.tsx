@@ -73,6 +73,73 @@ it('结果未知时隐藏旧用量，要求刷新再操作', async () => {
   await waitFor(() => expect(dialog.queryByRole('alert')).toBeNull());
 });
 
+function deferReads() {
+  const reads: Array<(value: unknown) => void> = [];
+  read.mockImplementation(() => new Promise((resolve) => { reads.push(resolve); }));
+  return reads;
+}
+const buttonNamed = (dialog: Awaited<ReturnType<typeof open>>, name: string) =>
+  dialog.getByRole('button', { name }) as HTMLButtonElement;
+
+it.each(['完成', 'Escape'])('释放成功后不等刷新，也能用%s关闭', async (way) => {
+  render(element());
+  const dialog = await open();
+  const reads = deferReads();
+  fireEvent.click(buttonNamed(dialog, '释放'));
+  fireEvent.click(buttonNamed(dialog, '释放地址'));
+  await dialog.findByText(/已释放/);
+  expect(reads).toHaveLength(1);
+
+  expect(buttonNamed(dialog, '释放').disabled).toBe(true);
+  fireEvent.click(buttonNamed(dialog, '释放'));
+  expect(dialog.queryByRole('button', { name: '释放地址' })).toBeNull();
+  if (way === 'Escape') fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+  else fireEvent.click(buttonNamed(dialog, way));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+  const reopened = await open();
+  expect(reads).toHaveLength(2);
+  expect(buttonNamed(reopened, '释放').disabled).toBe(true);
+  await act(async () => reads[1]!({ used: 0, limit: 10, endpoints: [] }));
+  await act(async () => reads[0]!(overview));
+  expect(reopened.queryByText('旧电脑巡检')).toBeNull();
+  expect(reopened.getByText('接收地址 0 / 10')).toBeTruthy();
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
+it('释放请求返回前不能关闭或重复释放', async () => {
+  render(element());
+  const dialog = await open();
+  let finish!: () => void;
+  release.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+  fireEvent.click(buttonNamed(dialog, '释放'));
+  const confirm = buttonNamed(dialog, '释放地址');
+  fireEvent.click(confirm);
+  expect(confirm.disabled).toBe(true);
+  fireEvent.click(confirm);
+  expect(buttonNamed(dialog, '完成').disabled).toBe(true);
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  expect(release).toHaveBeenCalledTimes(1);
+  await act(async () => finish());
+  await waitFor(() => expect(buttonNamed(dialog, '完成').disabled).toBe(false));
+});
+
+it('释放后切换账号，迟到的刷新不写入新账号', async () => {
+  const view = render(element());
+  const dialog = await open();
+  const reads = deferReads();
+  fireEvent.click(buttonNamed(dialog, '释放'));
+  fireEvent.click(buttonNamed(dialog, '释放地址'));
+  await waitFor(() => expect(reads).toHaveLength(1));
+  state.owner = 1;
+  view.rerender(element());
+  await waitFor(() => expect(reads).toHaveLength(2));
+  await act(async () => reads[1]!({ used: 0, limit: 10, endpoints: [] }));
+  await act(async () => reads[0]!(overview));
+  expect(screen.getByText('接收地址 0 / 10')).toBeTruthy();
+});
+
 it('切换账号时丢弃旧清单与迟到的响应', async () => {
   let finish!: (value: typeof overview) => void;
   read.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));

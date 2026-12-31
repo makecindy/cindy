@@ -15,6 +15,7 @@ const ledgerRead = (ledger: ReadLedger) =>
 type Entry = {
   groupId: string;
   group?: BotGroupDetail;
+  stale?: boolean;
   latestRead?: symbol;
   pending?: Promise<BotGroupDetail | undefined>;
   cacheMissAt?: number;
@@ -148,8 +149,11 @@ function applyChange(payload: BotGroupChangedPayload) {
         entry.group = { ...group, messages: page, hasMoreBefore: group.hasMoreBefore || messages.length > page.length,
           pageOldestSequence: messages.length > page.length ? page[0]?.sequence : group.pageOldestSequence,
           pageNewestSequence: added.at(-1)?.sequence ?? group.pageNewestSequence };
+        entry.stale = false;
         notifyDetail(key, entry.group);
       }
+    } else if (group && (payload.change === 'messages' || payload.change === 'updated' || payload.change === 'round' || payload.change === 'plan')) {
+      entry.stale = true;
     } else {
       entries.delete(key);
     }
@@ -211,6 +215,7 @@ export function beginBotGroupDetailRead(owner: DataOwnerGeneration, groupId: str
     }
     if (group.id === groupId) {
       entry.group = group;
+      entry.stale = false;
       entry.read = undefined;
       entry.cacheMissAt = undefined;
       notifyDetail(key, group);
@@ -224,21 +229,25 @@ export function preloadBotGroupDetail(groupId: string, direct: boolean): Promise
   const owner = getDataOwnerGeneration();
   const key = cacheKey(owner, groupId, direct);
   const entry = entryFor(owner, groupId, direct);
-  if (entry.group) return Promise.resolve(entry.group);
+  if (entry.group && !entry.stale) return Promise.resolve(entry.group);
   if (entry.pending) return entry.pending;
   if (entry.cacheMissAt !== undefined && Date.now() - entry.cacheMissAt < CACHE_MISS_TTL_MS) {
-    return Promise.resolve(undefined);
+    return Promise.resolve(entry.group);
   }
   entry.pending = api.getBotGroup(groupId, { cacheOnly: true, ...(direct ? { conversationKind: 'direct' } : {}) })
     .then(result => {
       if (!isDataOwnerGenerationCurrent(owner) || entries.get(key) !== entry) return undefined;
       if (!result.ok) {
         entry.cacheMissAt = Date.now();
-        return undefined;
+        return entry.group;
       }
       entry.cacheMissAt = undefined;
       if (!owner.dataOwnerId || result.group.id !== groupId) return result.group;
-      return entry.group ??= result.group;
-    }).catch(() => undefined).finally(() => { entry.pending = undefined; });
+      if (!entry.group || entry.stale) {
+        entry.group = result.group;
+        entry.stale = false;
+      }
+      return entry.group;
+    }).catch(() => entry.group).finally(() => { entry.pending = undefined; });
   return entry.pending;
 }

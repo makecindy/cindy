@@ -2,6 +2,7 @@ import fs, { type FileHandle } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { ghostCanRead } from '../cindy-media/ledger.js';
 import { buildRangedFileResponse } from '../cindy-media/rangeResponse.js';
+import { restrictSvg } from '../cindy-media/svgDocument.js';
 import type { PluginFileAccess } from './pluginFiles.js';
 
 export function createPluginFileAccessCore(media: {
@@ -20,7 +21,7 @@ export function createPluginFileAccessCore(media: {
       const blob = media.resolveSafe(uri);
       if (!(await ghostCanRead(blob.hash, instance))) return null;
       const opened = await media.openBlobFile(uri);
-      return { file: opened.file, size: opened.totalSize, mimeType: opened.mimeType };
+      return { file: opened.file, size: opened.totalSize, mimeType: opened.mimeType, etag: blob.hash };
     } else if (uri.startsWith('library:')) {
       const relativePath = uri.slice('library:'.length);
       path = await deps.libraryPath(instance, relativePath);
@@ -44,7 +45,12 @@ export function createPluginFileAccessCore(media: {
         await file.close();
         return null;
       }
-      return { file, size: Number(stat.size), mimeType };
+      return {
+        file,
+        size: Number(stat.size),
+        mimeType,
+        etag: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`,
+      };
     } catch (error) {
       await file.close();
       throw error;
@@ -68,17 +74,23 @@ export function createPluginFileAccessCore(media: {
         if (request.method === 'HEAD') {
           await info.file.close();
           return new Response(null, {
-            headers: { 'Content-Type': info.mimeType, 'Content-Length': String(info.size) },
+            headers: {
+              'Content-Type': info.mimeType,
+              'Content-Length': String(info.size),
+              ...('etag' in info && info.etag ? { ETag: info.etag } : {}),
+            },
           });
         }
-        return await buildRangedFileResponse({
+        const response = await buildRangedFileResponse({
           file: info.file,
           totalSize: info.size,
           mimeType: info.mimeType,
           rangeHeader: request.headers.get('range'),
           cacheControl: 'no-store',
           signal: request.signal,
+          ...('etag' in info && info.etag ? { etag: info.etag } : {}),
         });
+        return uri.startsWith('cindy-media:') ? restrictSvg(response) : response;
       } catch {
         return new Response(null, { status: 404 });
       }

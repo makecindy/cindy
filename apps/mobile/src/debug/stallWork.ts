@@ -1,13 +1,31 @@
-export type StallWork = { storeNotifyMs: number; storeRebuildMs: number; homeBuildMs: number };
+import { mobileDebugLog } from './mobileDebugLog';
+
+const additionalWork = {
+  home_restore: 0, home_build: 0, store_notify: 0, code_lex: 0, history_fit: 0, history_json: 0, history_fs: 0,
+};
+export const stallPhases = Object.freeze(Object.keys(additionalWork));
+export type StallWork = typeof additionalWork & { frameHandleMs: number; messageBuildMs: number; cryptoMs: number };
 
 function emptyWork(): StallWork {
-  return { storeNotifyMs: 0, storeRebuildMs: 0, homeBuildMs: 0 };
+  return { ...additionalWork, frameHandleMs: 0, messageBuildMs: 0, cryptoMs: 0 };
 }
 
 let active: ReturnType<typeof createWindow> | undefined;
 
 function createWindow(now: () => number) {
-  return { now, totals: emptyWork(), parent: undefined as keyof StallWork | undefined };
+  const window = { now: readClock, totals: emptyWork(), parent: undefined as keyof StallWork | undefined, failed: false };
+  function readClock(): number {
+    try {
+      return now();
+    } catch {
+      if (!window.failed) {
+        window.failed = true;
+        mobileDebugLog('warn', 'performance', 'stall timing stopped', { reason: 'clock_failed' });
+      }
+      return NaN;
+    }
+  }
+  return window;
 }
 
 export function startStallWork(now: () => number) {
@@ -15,6 +33,7 @@ export function startStallWork(now: () => number) {
   active = window;
   return {
     take() {
+      if (window.failed) return undefined;
       const totals = window.totals;
       window.totals = emptyWork();
       return totals;
@@ -25,15 +44,15 @@ export function startStallWork(now: () => number) {
   };
 }
 
-export function timedStallWork<T, A = void>(key: keyof StallWork, work: (arg: A) => T) {
-  return (arg: A): T => {
+export function timedStallWork<A extends unknown[], T>(key: keyof StallWork, work: (...args: A) => T) {
+  return (...args: A): T => {
     const window = active;
-    if (!window) return work(arg);
+    if (!window || window.failed) return work(...args);
     const { parent, totals, now } = window;
     const started = now();
     window.parent = key;
     try {
-      return work(arg);
+      return work(...args);
     } finally {
       const elapsed = now() - started;
       window.parent = parent;

@@ -1,7 +1,8 @@
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
+import { botDmThreadVisibleAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
 import { ensureDmThread, listDmThreads } from '../../../desktop/src/main/localDb/botDmThreadOperationsCore.js';
+import type { BotTopicActivity } from '../../../desktop/src/main/localDb/ipc/botDirectoryCore.js';
 import { isBotVisibleRemotely } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import { createBotPermissionSync } from '../../../desktop/src/main/maker-ipc/botPermissionSyncCore.js';
 import { requireBoundedString, requireObject, throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -17,7 +18,7 @@ import { MODEL_ROUTE_FIELDS } from './bot-im-settings.js';
 type Directory = ReturnType<typeof createHostBotDirectory>;
 type Profile = Omit<Awaited<ReturnType<Directory['list']>>[number], 'dmThreadsSupported'>;
 type Scope = Awaited<ReturnType<Directory['followScopes']>>[number];
-type Session = Profile['sessions'][number];
+type Session = Omit<Profile['sessions'][number], keyof BotTopicActivity>;
 type WireFields<T> = { [K in keyof T]-?: undefined extends T[K] ? 'optional' : 'required' };
 
 export interface BotProfilesDeps {
@@ -148,7 +149,7 @@ export function createBotProfilesDeviceLinkBindings(deps: BotProfilesDeps & {
     };
     const read = async () => {
       assertCurrent();
-      const authority = await owner.client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [rootSessionId]);
+      const authority = await owner.client.queryOne<BotDmThreadAuthority>(botDmThreadVisibleAuthoritySql, [rootSessionId]);
       const profile = await owner.client.queryOne<{ hiddenAt: number | null; status: string }>(
         'SELECT hidden_at AS hiddenAt, status FROM bot_profiles WHERE id = ?', [botId]);
       assertCurrent();

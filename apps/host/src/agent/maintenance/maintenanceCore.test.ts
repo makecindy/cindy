@@ -59,7 +59,7 @@ function fixture(t: test.TestContext) {
     memory: {
       getMaker: () => ({ resetAgentMemory: async () => ({ removedEntries: 1 }) }),
       profiles: { demotedBotIds: () => [], readProfile: async () => ({ capabilities: {} }) },
-      turn: { getMaker: () => null, resolveRoute: async () => null, hide: async () => {}, archive: async () => {}, warn() {} },
+      turn: { getMaker: () => null, resolveRoutes: async () => [], hide: async () => {}, archive: async () => {}, warn() {} },
       tidy: { readOwnerRoot: () => root, assertCurrent: lease.assertCurrent, globalSkillsDir: path.join(root, 'skills') },
     },
     webhooks: { scheduler, lifetime: lease, logger: {}, options: { local: true }, ownerRoot: root, credentials: {
@@ -77,11 +77,11 @@ function fixture(t: test.TestContext) {
   return { root, sqlite, options, service, ops: service.operations, controls };
 }
 
-test('all twenty internal operations refuse missing admission before touching their resources', async t => {
+test('all twenty-two internal operations refuse missing admission before touching their resources', async t => {
   const { root, options } = fixture(t);
   const before = fs.readdirSync(root);
   const blocked = assembleWorktreeAutomation({ ...options, admission: undefined });
-  assert.equal(Object.keys(blocked.operations).length, 20);
+  assert.equal(Object.keys(blocked.operations).length, 22);
   for (const operation of Object.values(blocked.operations)) {
     await assert.rejects(Reflect.apply(operation, undefined, []), { code: 'PRECONDITION_FAILED' });
   }
@@ -274,7 +274,7 @@ test('tidy checks admission at dispatch and cleans up the created session withou
   } as Pick<Session, 'id' | 'onEvent' | 'send'> as Session;
   const turn = executeGlobalTidyPrompt({
     getMaker: () => ({ createSession: async () => session, closeSession: async () => { lifecycle.push('close'); } }),
-    resolveRoute: async () => ({ agentKind: 'codex', model: 'fixture' }),
+    resolveRoutes: async () => [{ agentKind: 'codex', model: 'fixture' }],
     hide: async () => { lifecycle.push('hide'); },
     archive: async () => { lifecycle.push('archive'); },
     warn: message => assert.fail(message),

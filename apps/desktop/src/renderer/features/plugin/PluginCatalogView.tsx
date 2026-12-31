@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode, RefObject, UIEventHandler } from 'react';
+import { useLayoutEffect, type ComponentProps, type ReactNode, type RefObject, type UIEventHandler } from 'react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { PluginCatalogPublishButton } from './GhostPluginActions';
@@ -104,6 +104,11 @@ function PluginCatalogList({ catalog, aside, overlay }: {
     installedGrid, installedSentinel, installedNotice, installedEmpty, recommendations, market, wrapSections,
   } = catalog;
   const searching = Boolean(query.trim());
+  const order = recommendations?.order;
+  const inMarket = tab === 'market' && recommendations?.active;
+  useLayoutEffect(() => {
+    if (order && !inMarket) order.shuffleOnEntry = true;
+  }, [inMarket, order]);
   const showInstalled = !market || searching || tab === 'installed';
   const title = t(searching ? 'settings.ghosts.page.searchResults' : !market ? 'settings.ghosts.title'
     : tab === 'market' ? 'settings.ghosts.page.marketSection' : 'settings.ghosts.page.installedSection');
@@ -183,7 +188,7 @@ function PluginCatalogList({ catalog, aside, overlay }: {
                   installedCount={installedTotal}
                   marketCount={market.total}
                   onValueChange={value => {
-                    if (value === 'market' && tab !== 'market') market.onScope('official');
+                    if (value === 'market' && tab !== 'market') market.onScope('all');
                     onSelectTab(value);
                     alignTabs();
                   }}

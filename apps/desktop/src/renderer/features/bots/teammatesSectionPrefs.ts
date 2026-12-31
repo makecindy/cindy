@@ -14,25 +14,46 @@ export function writeTeammatesSectionCollapsed(ownerId: string | null, collapsed
   writeSidebarOwnerStorage(KEY, ownerId, collapsed ? 'collapsed' : 'expanded');
 }
 
-export type TeammatesViewMode = 'icons' | 'list';
+export type TeammatesViewMode = 'icons' | 'list' | 'compact';
 const VIEW_KEY = 'sidebar.teammatesView.v1';
+const LAST_LIST_KEY = 'sidebar.teammatesLastList.v1';
+
+export function readLastTeammatesListMode(ownerId: string | null): 'compact' | 'list' {
+  return readSidebarOwnerStorage(LAST_LIST_KEY, ownerId) === 'compact' ? 'compact' : 'list';
+}
 
 export function readTeammatesViewMode(ownerId: string | null): TeammatesViewMode {
-  return readSidebarOwnerStorage(VIEW_KEY, ownerId) === 'icons' ? 'icons' : 'list';
+  const mode = readSidebarOwnerStorage(VIEW_KEY, ownerId);
+  return mode === 'icons' || mode === 'compact' ? mode : 'list';
 }
 
 export function writeTeammatesViewMode(ownerId: string | null, mode: TeammatesViewMode): void {
+  if (mode === 'icons') {
+    const previous = readTeammatesViewMode(ownerId);
+    if (previous !== 'icons') writeSidebarOwnerStorage(LAST_LIST_KEY, ownerId, previous);
+  }
   writeSidebarOwnerStorage(VIEW_KEY, ownerId, mode);
 }
 
 const COLLAPSED_AVATARS_KEY = 'sidebar.teammatesCollapsedAvatars.v1';
 
-export function readCollapsedTeammateAvatars(ownerId: string | null): boolean {
-  return readSidebarOwnerStorage(COLLAPSED_AVATARS_KEY, ownerId) === 'true';
+export function readCollapsedTeammateAvatarsPreference(ownerId: string | null): boolean | null {
+  const raw = readSidebarOwnerStorage(COLLAPSED_AVATARS_KEY, ownerId);
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  return null;
 }
 
-export function writeCollapsedTeammateAvatars(ownerId: string | null, enabled: boolean): void {
-  writeSidebarOwnerStorage(COLLAPSED_AVATARS_KEY, ownerId, String(enabled));
+export function readCollapsedTeammateAvatars(ownerId: string | null): boolean {
+  return readCollapsedTeammateAvatarsPreference(ownerId) === true;
+}
+
+export function writeCollapsedTeammateAvatars(ownerId: string | null, enabled: boolean): boolean {
+  return writeSidebarOwnerStorage(COLLAPSED_AVATARS_KEY, ownerId, String(enabled));
+}
+
+export function isCollapsedTeammateAvatarsStorageEvent(event: StorageEvent, ownerId: string | null): boolean {
+  return Boolean(ownerId) && (event.key === null || event.key === sidebarOwnerStorageKey(COLLAPSED_AVATARS_KEY, ownerId!));
 }
 
 const HIDDEN_REMOTE_BOTS_KEY = 'sidebar.hiddenRemoteBots.v1';

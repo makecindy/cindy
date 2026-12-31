@@ -47,7 +47,24 @@ interface OAuthTokenBlob {
   refresh_token?: string;
   expires_at?: number;
   obtained_at?: number;
+  expires_in_provided?: boolean;
   scope?: string;
+}
+
+export interface OAuthCredentialTiming {
+  providerId: string;
+  obtainedAt: number | null;
+  expiresAt: number | null;
+  expiresInProvided: boolean | null;
+}
+
+function credentialTiming(providerId: string, blob: OAuthTokenBlob): OAuthCredentialTiming {
+  return {
+    providerId,
+    obtainedAt: Number.isFinite(blob.obtained_at) ? blob.obtained_at! : null,
+    expiresAt: Number.isFinite(blob.expires_at) ? blob.expires_at! : null,
+    expiresInProvided: typeof blob.expires_in_provided === 'boolean' ? blob.expires_in_provided : null,
+  };
 }
 
 interface TokenResponse {
@@ -77,6 +94,7 @@ export interface GenericOAuthLoginOptions {
     device(code: GenericOAuthDeviceCodeProgress): Promise<void>;
     beforeCommit?(): Promise<void>;
   };
+  assertCurrent?(): void;
   onProgress?: (progress: GenericOAuthDeviceCodeProgress) => void;
   onCredentialPersisted?: (rollback: () => boolean) => void;
 }
@@ -145,6 +163,7 @@ function blobFromTokenResponse(t: TokenResponse, prev?: OAuthTokenBlob | null): 
     refresh_token: t.refresh_token ?? prev?.refresh_token,
     expires_at: t.expires_at ?? (now + (t.expires_in ? t.expires_in * 1000 : DEFAULT_TOKEN_TTL_MS)),
     obtained_at: now,
+    expires_in_provided: Object.hasOwn(t, 'expires_in'),
     scope: t.scope ?? prev?.scope,
   };
 }
@@ -221,7 +240,12 @@ function removeGenericOAuthCredentialsReversibly(
   };
 }
 
-function resetGenericOAuthMemoryCache(): void {
+function resetGenericOAuthMemoryCache(providerId?: string): void {
+  if (providerId !== undefined) {
+    blobCache.delete(providerId);
+    loginGenerations.set(providerId, ++nextLoginGeneration);
+    return;
+  }
   blobCache.clear();
   refreshInFlight.clear();
   cacheGeneration = ++nextLoginGeneration;
@@ -279,7 +303,11 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
   try {
     if (providerOAuthContract(oauth) === 'copilot') {
       const tok = await copilotToken(refreshToken, oauth, AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS));
-      if (readBlob(providerId) === fresh) writeBlob(providerId, blobFromTokenResponse(tok, fresh));
+      if (readBlob(providerId) === fresh) {
+        const updated = blobFromTokenResponse(tok, fresh);
+        writeBlob(providerId, updated);
+        log.info('generic oauth token 刷新成功', { ...credentialTiming(providerId, updated), placeholder: false });
+      }
       return;
     }
     const nous = providerOAuthContract(oauth) === 'nous';
@@ -312,9 +340,11 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
   }
   if (!tok.access_token) return;
   if (readBlob(providerId) !== fresh) return;
-  if (!writeBlob(providerId, blobFromTokenResponse(tok, fresh))) {
+  const updated = blobFromTokenResponse(tok, fresh);
+  if (!writeBlob(providerId, updated)) {
     log.warn('generic oauth 刷新凭证落盘失败,仅内存态生效', { providerId });
   }
+  log.info('generic oauth token 刷新成功', { ...credentialTiming(providerId, updated), placeholder: false });
 }
 
 function refreshGenericOAuthIfNeeded(
@@ -338,6 +368,7 @@ function refreshGenericOAuthIfNeeded(
 async function readGenericOAuthAccessToken(
   providerId: string,
   oauth: OAuthProviderDescriptor | undefined,
+  captureTiming?: (timing: OAuthCredentialTiming) => void,
 ): Promise<string | null> {
   const generation = getGenericOAuthLoginGeneration(providerId);
   const blob = readBlob(providerId);
@@ -353,6 +384,7 @@ async function readGenericOAuthAccessToken(
   if (current.expires_at !== undefined && io.now() >= current.expires_at) {
     throw new Error('provider_oauth_refresh_failed');
   }
+  if (captureTiming) captureTiming(credentialTiming(providerId, current));
   return current.access_token;
 }
 
@@ -767,6 +799,7 @@ async function runGenericOAuthLogin(
     if (options?.window?.beforeCommit) await options.window.beforeCommit();
     assertManagementAuthorizationCurrent();
     options?.window?.check();
+    options?.assertCurrent?.();
     const persistedBlob = blobFromTokenResponse(tok);
     loginGenerations.set(provider.id, ++nextLoginGeneration);
     if (!writeBlob(provider.id, persistedBlob, options?.window?.check)) {

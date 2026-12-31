@@ -1,4 +1,5 @@
 mod args;
+mod host_stop;
 mod installation_version;
 mod installer;
 pub(crate) mod logger;

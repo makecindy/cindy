@@ -6,13 +6,20 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Select } from '@/components/ui/select';
 import type { ProviderShareBudgetRule, ProviderShareBudgetStatus, ProviderShareMemberBudget } from '../../../shared/providerShareBudget';
 
+type BudgetRuleDraft = Omit<ProviderShareBudgetRule, 'maxPercent'> & { maxPercent: string | number };
+export type MemberBudgetDraft = Omit<ProviderShareMemberBudget, 'rules'> & { rules: BudgetRuleDraft[] };
+
+export function parseBudgetPercent(value: string | number): number {
+  return value === '' ? NaN : Number(value);
+}
+
 const key = 'providerShare.memberBudget.';
 const empty: ProviderShareMemberBudget = { basis: 'member-input-output-7d', enabled: false, recommendedModel: null, rules: [] };
 const NO_RECOMMENDATION = '__none';
 
 export function MemberBudgetEditor({ value, onChange, models, budgetModelIds, recommendationModelIds, disabled, canAddRules, status }: {
-  value: ProviderShareMemberBudget | null;
-  onChange(value: ProviderShareMemberBudget): void;
+  value: MemberBudgetDraft | null;
+  onChange(value: MemberBudgetDraft): void;
   models: Array<{ id: string; name: string }>;
   budgetModelIds?: string[];
   recommendationModelIds?: string[];
@@ -24,9 +31,9 @@ export function MemberBudgetEditor({ value, onChange, models, budgetModelIds, re
   const policy = value ?? empty;
   const budgetModels = models.filter(model => !budgetModelIds || budgetModelIds.includes(model.id));
   const recommendations = models.filter(model => !recommendationModelIds || recommendationModelIds.includes(model.id));
-  const patch = (next: Partial<ProviderShareMemberBudget>) => onChange({ ...policy, ...next });
+  const patch = (next: Partial<MemberBudgetDraft>) => onChange({ ...policy, ...next });
   const hasRule = (model: string) => policy.rules.some(rule => rule.models.some(id => unifiedModelKeyId(id) === unifiedModelKeyId(model)));
-  const updateRule = (id: string, next: Partial<ProviderShareBudgetRule>) =>
+  const updateRule = (id: string, next: Partial<BudgetRuleDraft>) =>
     patch({ rules: policy.rules.map(rule => rule.id === id ? { ...rule, ...next } : rule) });
   return <section className="mt-5 shrink-0 space-y-4 border-t border-[var(--border-default)] pt-4">
     <div className="flex flex-wrap items-center justify-between gap-3 text-13 text-[var(--text-primary)]">
@@ -53,6 +60,7 @@ export function MemberBudgetEditor({ value, onChange, models, budgetModelIds, re
       const usedPercent = status?.modelUsage && status.state === 'recorded' && status.totalTokens
         ? (status.modelUsage.find(item => item.model === unifiedModelKeyId(selected))?.tokens ?? 0) / status.totalTokens * 100
         : used?.usedPercent;
+      const limit = usedPercent == null ? NaN : parseBudgetPercent(rule.maxPercent);
       return <div key={rule.id} className="space-y-3 rounded-xl border border-[var(--border-default)] p-4">
         <Select label={t(key + 'chooseModels')} width="full" truncateOptions value={selected} disabled={disabled}
           onValueChange={next => updateRule(rule.id, { models: [next] })}
@@ -66,8 +74,8 @@ export function MemberBudgetEditor({ value, onChange, models, budgetModelIds, re
           <label htmlFor={`budget-percent-${rule.id}`} className="text-13 text-[var(--text-primary)]">{t(key + 'maxPercent')}</label>
           <div className="w-24">
             <Input id={`budget-percent-${rule.id}`} type="number" min={1} max={100} step={1}
-              value={Number.isFinite(rule.maxPercent) ? String(rule.maxPercent) : ''} disabled={disabled}
-              onChange={text => updateRule(rule.id, { maxPercent: text === '' ? NaN : Number(text) })} size="md" trailing={<span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-12 text-[var(--text-secondary)]">%</span>} />
+              value={String(rule.maxPercent)} disabled={disabled}
+              onChange={text => updateRule(rule.id, { maxPercent: text })} size="md" trailing={<span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-12 text-[var(--text-secondary)]">%</span>} />
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -79,7 +87,7 @@ export function MemberBudgetEditor({ value, onChange, models, budgetModelIds, re
           <Button variant="secondary" size="sm" disabled={disabled} aria-label={t(key + 'removeGroup', { index: index + 1 })}
             onClick={() => patch({ rules: policy.rules.filter(item => item.id !== rule.id), ...(policy.rules.length === 1 ? { enabled: false } : {}) })}>{t(key + 'remove')}</Button>
         </div>
-        {usedPercent != null && Number.isFinite(rule.maxPercent) && rule.maxPercent < 100 && usedPercent >= rule.maxPercent
+        {usedPercent != null && Number.isFinite(limit) && limit < 100 && usedPercent >= limit
           && <p className="text-12 text-[var(--text-secondary)]">{t(key + (policy.enabled ? 'pausedOnSave' : 'draftExceeded'))}</p>}
       </div>;
     })}

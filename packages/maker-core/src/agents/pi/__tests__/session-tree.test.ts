@@ -3,6 +3,7 @@ import { isInputItemLimitRejection } from '@cindy/maker-shared/context-overflow-
 
 import {
   activePiHistoryFromTree,
+  activePiUserEntryIdsFromTree,
   normalizePiSessionTree,
   piContextTokensFromTree,
   piRetryBranch,
@@ -105,6 +106,16 @@ describe('pi session tree adapter', () => {
   });
 
   it.each([
+    { spelling: 'the proxy fallback', errorMessage: 'Upstream rejected this request as too large.', requestTooLarge: true },
+    { spelling: 'a JSON error detail', errorMessage: 'Request body too large', requestTooLarge: true },
+    { spelling: 'a gzip 413 detail', errorMessage: 'The upstream request is too large.', requestTooLarge: true },
+    { spelling: 'a request size error', errorMessage: 'request too large', requestTooLarge: true },
+    { spelling: 'a plain response', errorMessage: 'Payload Too Large', requestTooLarge: true },
+    { spelling: 'the post-recovery budget', errorMessage: 'Request text exceeds the local 32 MiB request budget after image recovery.', requestTooLarge: true },
+    { spelling: 'an unrelated upload', errorMessage: 'upload failed: Payload Too Large', requestTooLarge: false },
+    { spelling: 'a below-limit proxy message', errorMessage: 'request body too large: 10 bytes exceeds proxy limit of 100 bytes', requestTooLarge: false },
+    { spelling: 'an exact byte count at the proxy limit', errorMessage: 'request body too large: 100 bytes exceeds proxy limit of 100 bytes', requestTooLarge: false },
+    { spelling: 'a strict lower bound at the proxy limit', errorMessage: 'request body too large: >100 bytes exceeds proxy limit of 100 bytes', requestTooLarge: true },
     { spelling: 'the BadRequest.TooLarge error type', errorMessage: '400 {"error":{"message":"Bad Request","type":"BadRequest.TooLarge"}}', requestTooLarge: true },
     { spelling: 'the max-bytes request-body wording', errorMessage: '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216"}}', requestTooLarge: true },
     { spelling: 'the decoded body exceeds bytes wording', errorMessage: '400 {"error":{"message":"[invalid_request_error] decoded body exceeds 50331648 bytes"}}', requestTooLarge: true },
@@ -121,7 +132,17 @@ describe('pi session tree adapter', () => {
 
   it.each([
     { spelling: 'the 400 InvalidParameter text form', errorMessage: '400 InvalidParameter: ' + itemLimitText, requestTooLarge: true },
+    { spelling: 'the API Error prefixed item limit', errorMessage: 'API Error: 400 Invalid input: Maximum of 256 items allowed in input.', requestTooLarge: true },
+    { spelling: 'the lowercase API Error prefixed item limit', errorMessage: 'API Error: 400 Invalid input: maximum of 32 items allowed in input.', requestTooLarge: true },
+    { spelling: 'a nested gateway JSON item limit', errorMessage: 'OpenAI API error (400): ' + JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message: 'Invalid input: maximum of 91 items allowed in input.' } }) }), requestTooLarge: true },
+    { spelling: 'a user_message alongside the error message', errorMessage: '400: ' + JSON.stringify({ user_message: 'Request failed', error: { message: 'Invalid input: Maximum of 1000 items allowed in input.' } }), requestTooLarge: true },
     { spelling: 'a nested input field', errorMessage: '400 Invalid input: Maximum of 1000 items allowed in input.images.', requestTooLarge: false },
+    { spelling: 'a lowercase OpenAI prefix', errorMessage: 'openai API error (400): ' + JSON.stringify({ message: 'Invalid input: Maximum of 1000 items allowed in input.' }), requestTooLarge: false },
+    { spelling: 'a nested 429 under a 400 prefix', errorMessage: '400: ' + JSON.stringify({ message: '429 Too Many Requests - ' + JSON.stringify({ error: { message: 'Invalid input: Maximum of 1000 items allowed in input.' } }) }), requestTooLarge: false },
+    { spelling: 'a bare nested 429', errorMessage: JSON.stringify({ message: '429 Too Many Requests - ' + JSON.stringify({ error: { message: 'Invalid input: Maximum of 1000 items allowed in input.' } }) }), requestTooLarge: false },
+    { spelling: 'an item limit quoted inside surrounding text', errorMessage: '400: ' + JSON.stringify({ message: 'tool failed: {"message":"Invalid input: Maximum of 1000 items allowed in input."} while parsing' }), requestTooLarge: false },
+    { spelling: 'an item limit embedded in another field error', errorMessage: '400: ' + JSON.stringify({ error: { message: 'The parameter `tools` is invalid: {"message":"Invalid input: Maximum of 1000 items allowed in input."}' } }), requestTooLarge: false },
+    { spelling: 'an item limit under another API error prefix inside the message', errorMessage: 'OpenAI API error (400): ' + JSON.stringify({ message: 'Other API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}' }), requestTooLarge: false },
     { spelling: 'a limit for input attachments', errorMessage: 'Invalid input: Maximum of 1000 items allowed in input attachments.', requestTooLarge: false },
     { spelling: 'the JSON input item limit', errorMessage: itemLimitJson, requestTooLarge: true },
     { spelling: 'the plain-text input item limit', errorMessage: itemLimitText, requestTooLarge: true },
@@ -164,6 +185,7 @@ describe('pi session tree adapter', () => {
     { spelling: 'a gateway failure without a provider', provider: undefined, errorMessage: cindyLimit, requestTooLarge: false },
     { spelling: 'an empty provider', provider: '', errorMessage: cindyLimit.replace('cindy', ''), requestTooLarge: false },
     { spelling: 'a different provider', provider: 'gw', errorMessage: cindyLimit, requestTooLarge: false },
+    { spelling: 'a lowercase OpenAI prefix for another provider', provider: 'gw', errorMessage: 'openai API error (400): ' + JSON.stringify({ message: bareLimit }), requestTooLarge: false },
     { spelling: 'a provider that is only a prefix', provider: 'cin', errorMessage: cindyLimit, requestTooLarge: false },
     { spelling: 'a provider used as a pattern', provider: 'c.ndy', errorMessage: cindyLimit, requestTooLarge: false },
     { spelling: 'a different provider case', provider: 'Cindy', errorMessage: cindyLimit, requestTooLarge: false },
@@ -302,9 +324,126 @@ describe('pi session tree adapter', () => {
     expect(piContextTokensFromTree(treeData)).toBe(69);
   });
 
+  it('retains the last positive usage across failed empty responses on the active branch', () => {
+    const usage = { type: 'message', message: { role: 'assistant', usage: { input: 180_000 } } };
+    const failed = { ...emptyFailure, message: { ...emptyFailure.message, usage: { input: 0, cacheRead: 0, cacheWrite: 0 } } };
+    expect(piContextTokensFromTree(retryTree([usage, failed, failed]))).toBe(180_000);
+    expect(piContextTokensFromTree(retryTree([failed]))).toBe(0);
+    expect(piContextTokensFromTree(retryTree([usage, { type: 'compaction' }, failed]))).toBe(0);
+    expect(piContextTokensFromTree(retryTree([usage, { type: 'compaction' },
+      { type: 'message', message: { role: 'assistant', usage: { input: 12_000 } } }, failed]))).toBe(12_000);
+  });
+
+  it.each([
+    { format: 'text', errorMessage: 'request (47011 tokens) exceeds the available context size (40960 tokens)' },
+    { format: 'json', errorMessage: JSON.stringify({ error: {
+      type: 'exceed_context_size_error', n_prompt_tokens: 47_011, n_ctx: 40_960,
+    } }) },
+  ])('restores a newer $format rejection measurement within the active compaction boundary', ({ errorMessage }) => {
+    const usage = { type: 'message', message: { role: 'assistant', usage: { input: 33_375 } } };
+    const rejection = { type: 'message', message: { role: 'assistant', stopReason: 'error', errorMessage, usage: { input: 0 } } };
+    expect(piContextTokensFromTree(retryTree([usage, rejection, emptyFailure]))).toBe(47_011);
+    for (const type of ['compaction', 'branch_summary']) {
+      expect(piContextTokensFromTree(retryTree([usage, rejection, { type }, emptyFailure]))).toBe(0);
+    }
+    const smaller = { type: 'message', message: { role: 'assistant', usage: { input: 12_000 } } };
+    expect(piContextTokensFromTree(retryTree([usage, rejection, smaller, emptyFailure]))).toBe(12_000);
+    expect(piContextTokensFromTree(retryTree([usage, { ...rejection,
+      message: { ...rejection.message, stopReason: 'stop' } }]))).toBe(33_375);
+  });
+
   it('drops malformed nodes rather than exposing arbitrary raw entry data', () => {
     expect(normalizePiSessionTree({ tree: [{ entry: { type: 'message' }, children: [] }] })).toEqual({
       roots: [], leafId: null, activePathIds: [],
     });
+  });
+
+  it('extracts active-branch user entry ids while ignoring abandoned branches and keeping image-only turns', () => {
+    const branchedTree = {
+      leafId: 'a3-ok',
+      tree: [
+        {
+          entry: { type: 'message', id: 'u1', parentId: null, message: { role: 'user', content: 'first' } },
+          children: [
+            {
+              entry: { type: 'message', id: 'a1', parentId: 'u1', message: { role: 'assistant', content: [] } },
+              children: [
+                {
+                  entry: {
+                    type: 'message',
+                    id: 'u2-img',
+                    parentId: 'a1',
+                    message: { role: 'user', content: [{ type: 'image', data: 'abc', mimeType: 'image/png' }] },
+                  },
+                  children: [
+                    {
+                      entry: { type: 'message', id: 'a2', parentId: 'u2-img', message: { role: 'assistant', content: [] } },
+                      children: [
+                        {
+                          entry: { type: 'message', id: 'u3-failed', parentId: 'a2', message: { role: 'user', content: 'third' } },
+                          children: [
+                            {
+                              entry: {
+                                type: 'message',
+                                id: 'a3-failed',
+                                parentId: 'u3-failed',
+                                message: { role: 'assistant', stopReason: 'error', content: [] },
+                              },
+                              children: [],
+                            },
+                          ],
+                        },
+                        {
+                          entry: { type: 'compaction', id: 'c1', parentId: 'a2', summary: 'summary' },
+                          children: [
+                            {
+                              entry: { type: 'message', id: 'u3-ok', parentId: 'c1', message: { role: 'user', content: 'third' } },
+                              children: [
+                                {
+                                  entry: { type: 'message', id: 'a3-ok', parentId: 'u3-ok', message: { role: 'assistant', content: [] } },
+                                  children: [],
+                                },
+                              ],
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(activePiUserEntryIdsFromTree(branchedTree)).toEqual(['u1', 'u2-img', 'u3-ok']);
+    expect(activePiUserEntryIdsFromTree(treeData)).toEqual(['root-user']);
+  });
+
+  it('traverses a 10,000-entry linear tree iteratively without stack overflow and preserves parent links across hidden subagent entries', () => {
+    const total = 10_000;
+    let current: { entry: Record<string, unknown>; children: unknown[] } | null = null;
+    const expectedUserIds: string[] = [];
+    for (let i = total - 1; i >= 0; i -= 1) {
+      const id = `e-${i}`;
+      const parentId = i === 0 ? null : `e-${i - 1}`;
+      const mod = i % 3;
+      const entry = mod === 0
+        ? { type: 'message', id, parentId, message: { role: 'user', content: `u${i}` } }
+        : mod === 1
+          ? { type: 'custom', id, parentId, customType: 'cindy-native-subagent-call', data: { toolCallId: `tc-${i}` } }
+          : { type: 'message', id, parentId, message: { role: 'assistant', content: [] } };
+      if (mod === 0) expectedUserIds.push(id);
+      current = { entry, children: current ? [current] : [] };
+    }
+    expectedUserIds.reverse();
+    const deepTree = { leafId: `e-${total - 1}`, tree: current ? [current] : [] };
+    const result = activePiUserEntryIdsFromTree(deepTree);
+    expect(result).toHaveLength(expectedUserIds.length);
+    expect(result[0]).toBe(expectedUserIds[0]);
+    expect(result.at(-1)).toBe(expectedUserIds.at(-1));
+    expect(result).toEqual(expectedUserIds);
   });
 });

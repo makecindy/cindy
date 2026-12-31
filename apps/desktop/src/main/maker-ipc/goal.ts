@@ -1,9 +1,9 @@
-import { createSessionGoalControls, throwGoalControllerIpcError } from './sessionGoalControlCore.js';
+import { createSessionGoalControls, readSetGoalInput, throwGoalControllerIpcError } from './sessionGoalControlCore.js';
 import { ipcMain, BrowserWindow } from 'electron';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
-import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
+import { throwIpcError, requireString } from '../utils/ipcValidate.js';
 import {
   GoalControllerInputError,
   GoalSessionRestoreError,
@@ -26,12 +26,6 @@ async function readGoalStatusForIpc(
   } catch {
     throwIpcError('INTERNAL', 'failed to read goal status');
   }
-}
-
-function readLimitValue(value: unknown, name: string): number | null {
-  if (value === null) return null;
-  if (typeof value === 'number') return value;
-  throwIpcError('INVALID_PARAMS', `${name} must be a number or null`);
 }
 
 export function broadcastGoalStatus(update: GoalStatusUpdate): void {
@@ -64,23 +58,11 @@ async function requireGoalController() {
 export function registerGoalHandlers(): void {
   const controls = createSessionGoalControls(requireGoalController, assertTaskAcceptsInput);
   ipcMain.handle(MAKER_INVOKE.GOAL_SET, async (_e, input: unknown) => {
-    const obj = requireObject(input, 'goal');
-    const sessionId = requireString(obj.sessionId, 'sessionId');
-    const objective = requireString(obj.objective, 'objective');
-    if (!objective.trim()) throwIpcError('INVALID_PARAMS', 'objective must not be empty');
-    let limits: { maxTurns: number | null; budgetTokens: number | null; noProgressLimit: number | null } | undefined;
-    if (obj.limits !== undefined) {
-      const lim = requireObject(obj.limits, 'limits');
-      limits = {
-        maxTurns: readLimitValue(lim.maxTurns, 'maxTurns'),
-        budgetTokens: readLimitValue(lim.budgetTokens, 'budgetTokens'),
-        noProgressLimit: readLimitValue(lim.noProgressLimit, 'noProgressLimit'),
-      };
-    }
-    assertTaskAcceptsInput(sessionId);
+    const goal = readSetGoalInput(input);
+    assertTaskAcceptsInput(goal.sessionId);
     const controller = await requireGoalController();
     try {
-      await controller.setGoal({ sessionId, objective, ...(limits ? { limits } : {}) });
+      await controller.setGoal(goal);
     } catch (err) {
       throwGoalControllerIpcError(err);
     }

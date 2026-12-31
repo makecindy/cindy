@@ -615,9 +615,45 @@ it('never automatically reconnects after the host idle deadline', async () => {
   const current = await fixture({ heartbeat: async () => { throw new Error('DESKTOP_IDLE_TIMEOUT'); } });
   runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
   await vi.advanceTimersByTimeAsync(3000);
-  expect(snapshot.error).toBe('idleDisconnected');
+  expect(snapshot).toMatchObject({ status: 'stopped', error: 'idleDisconnected', ready: false });
   await vi.advanceTimersByTimeAsync(60000);
   expect(current.requests.filter((r) => r.op === 'start')).toHaveLength(1);
+});
+
+it('reconnects cleanly on manual retry after an idle disconnect', async () => {
+  let idle = true;
+  const options = {
+    busy: false,
+    heartbeat: async () => {
+      if (idle) throw new Error('DESKTOP_IDLE_TIMEOUT');
+      return { controlling: true };
+    },
+  };
+  const current = await fixture(options);
+  runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(snapshot).toMatchObject({ status: 'stopped', error: 'idleDisconnected', ready: false });
+  idle = false;
+  options.busy = true;
+  controller.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ status: 'stopped', error: 'connectionBusy', ready: false });
+  expect(current.requests.filter((r) => r.op === 'start').at(-1)).toEqual({
+    op: 'start',
+    displayId: 'one',
+    lockOnExit: false,
+  });
+  options.busy = false;
+  controller.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(current.requests.filter((r) => r.op === 'start').at(-1)).toEqual({
+    op: 'start',
+    displayId: 'one',
+    takeover: true,
+    lockOnExit: false,
+  });
+  runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
+  expect(snapshot).toMatchObject({ status: 'live', error: null, ready: true, controlling: true });
 });
 
 it('retains the protected host lease while retrying a transient connection failure', async () => {

@@ -2,6 +2,7 @@ vi.mock('../device-link/crossProcessLock.js', () => ({
   withCrossProcessLock: async (_file: string, _options: unknown, work: (status: { held: true }) => unknown) => work({ held: true }),
 }));
 vi.mock('../device-link/providerShareAvailabilityTransport.js', () => ({ disableShareAvailability: vi.fn() }));
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -87,12 +88,12 @@ vi.mock('../logger', () => ({
   createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }),
 }));
 
-async function load() {
+async function load(mode: 'cloud' | 'signed-out' = 'cloud') {
   vi.resetModules();
   const { configureUserDataDir } = await import('../userDataPath.js');
   configureUserDataDir('/tmp/userdata');
   const { commitVolatileAppSession } = await import('../appSessionState.js');
-  commitVolatileAppSession('cloud', 'settings-test-account', true);
+  commitVolatileAppSession(mode, mode === 'cloud' ? 'settings-test-account' : null, true);
   h.readFileSync.mockClear();
   return import('../device-link/settings-store.desktop.js');
 }
@@ -111,8 +112,9 @@ describe('readDeviceLinkSettings', () => {
     expect(h.writeFileSync).not.toHaveBeenCalled();
     await writeDeviceLinkSetting('keepAwake', !legacy, { preserveBattery: true });
     expect(readDeviceLinkSettings()).toMatchObject({
-      keepAwake: !legacy, keepAwakeOnBattery: legacy, remoteControlEnabled: true,
+      keepAwake: !legacy, keepAwakeOnBattery: legacy, remoteControlEnabled: false,
     });
+    expect(JSON.parse(h.readFileSync(SETTINGS_PATH))).toMatchObject({ remoteControlEnabled: true });
   });
 
   it('ignores a malformed battery policy and preserves independent concurrent edits', async () => {
@@ -134,7 +136,7 @@ describe('readDeviceLinkSettings', () => {
 
   it('合法 JSON → normalize(remoteControlEnabled 严格 === true)', async () => {
     h.seed(SETTINGS_PATH, JSON.stringify({ remoteControlEnabled: true, junk: 1 }));
-    const { readDeviceLinkSettings } = await load();
+    const { readDeviceLinkSettings } = await load('signed-out');
     expect(readDeviceLinkSettings()).toEqual({
       ...DEFAULT_SETTINGS,
       remoteControlEnabled: true,
@@ -153,7 +155,7 @@ describe('readDeviceLinkSettings', () => {
       SETTINGS_PATH,
       JSON.stringify({ remoteControlEnabled: true, revokedControllers: ['dev-1', 42, 'dev-2', null] }),
     );
-    const { readDeviceLinkSettings } = await load();
+    const { readDeviceLinkSettings } = await load('signed-out');
     expect(readDeviceLinkSettings()).toEqual({
       agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
@@ -221,9 +223,11 @@ describe('writeDeviceLinkSetting', () => {
     expect(h.openSync).toHaveBeenCalledTimes(1);
     expect(h.files.has(`${SETTINGS_PATH}.lock`)).toBe(false);
 
+    const account = createHash('sha256').update('settings-test-account').digest('hex').slice(0, 24);
     expect(readDeviceLinkSettings()).toEqual({
       ...DEFAULT_SETTINGS,
       remoteControlEnabled: true,
+      remoteControlAccounts: { legacyDefault: false, active: account, choices: { [account]: true } },
       memberEpochs: { 'orca-member:remote-control': 1 },
     });
   });
@@ -338,5 +342,49 @@ describe('writeDeviceLinkSetting', () => {
     await expect(setDeviceControlEnabled('dev-1', false)).resolves.toEqual(['dev-1']);
     await expect(setDeviceControlEnabled('dev-1', true)).resolves.toEqual([]);
     expect(readDeviceLinkSettings().disabledControlDeviceIds).toEqual([]);
+  });
+
+  it.each([
+    { initial: [] as string[], first: false, expected: [] as string[] },
+    { initial: ['dev-1'], first: true, expected: ['dev-1'] },
+  ])('首次切换未落盘时立刻反向切换,以第二次操作为准: first=$first', async ({ initial, first, expected }) => {
+    h.seed(SETTINGS_PATH, JSON.stringify({ disabledControlDeviceIds: initial }));
+    const { readDeviceLinkSettings, setDeviceControlEnabled } = await load();
+
+    const firstWrite = setDeviceControlEnabled('dev-1', first);
+    const secondWrite = setDeviceControlEnabled('dev-1', !first);
+    expect(readDeviceLinkSettings().disabledControlDeviceIds).toEqual(initial);
+
+    await expect(firstWrite).resolves.toEqual(first ? [] : ['dev-1']);
+    await expect(secondWrite).resolves.toEqual(expected);
+    expect(readDeviceLinkSettings().disabledControlDeviceIds).toEqual(expected);
+  });
+
+  it('多台设备交错切换时各自保留最后一次操作', async () => {
+    const { readDeviceLinkSettings, setDeviceControlEnabled } = await load();
+
+    const writes = [
+      setDeviceControlEnabled('dev-1', false),
+      setDeviceControlEnabled('dev-2', false),
+      setDeviceControlEnabled('dev-1', true),
+    ];
+    await Promise.all(writes);
+
+    expect(readDeviceLinkSettings().disabledControlDeviceIds).toEqual(['dev-2']);
+  });
+
+  it('首次写入失败后仍执行第二次操作,且后续无变化的切换不再写盘', async () => {
+    const { readDeviceLinkSettings, setDeviceControlEnabled } = await load();
+    h.renameSync.mockImplementationOnce(() => { throw new Error('EIO'); });
+
+    const firstWrite = setDeviceControlEnabled('dev-1', false);
+    const secondWrite = setDeviceControlEnabled('dev-1', true);
+    await expect(firstWrite).rejects.toThrow('EIO');
+    await expect(secondWrite).resolves.toEqual([]);
+    expect(readDeviceLinkSettings().disabledControlDeviceIds).toEqual([]);
+
+    h.renameSync.mockClear();
+    await expect(setDeviceControlEnabled('dev-1', true)).resolves.toEqual([]);
+    expect(h.renameSync).not.toHaveBeenCalled();
   });
 });

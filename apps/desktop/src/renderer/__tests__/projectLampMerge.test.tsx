@@ -68,6 +68,10 @@ describe('project lamp after upstream sidebar merge', () => {
     const header = container.querySelector('[data-project-header]')!;
     const slot = header.querySelector('.group\\/slot')!;
     const titleGroup = header.querySelector('.flex-1')!;
+    const name = titleGroup.querySelector('span[data-native-title="truncated-text"]')!;
+    expect(name.textContent).toBe('Demo project');
+    expect(name.getAttribute('title')).toBe(name.textContent);
+    expect(name.compareDocumentPosition(slot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(slot.querySelectorAll('.rounded-full').length).toBe(1);
     expect(titleGroup.querySelectorAll('.rounded-full').length).toBe(0);
     expect(header.querySelector('.session-status-breathing')).not.toBeNull();

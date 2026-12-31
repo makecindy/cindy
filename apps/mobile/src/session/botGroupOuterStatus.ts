@@ -9,6 +9,7 @@ export interface MobileBotGroupOuterState {
   unread: boolean;
   mentioned: boolean;
   ordinaryUnreadCount: number;
+  mutedUnread: boolean;
   mutedMode: 'none' | 'mentions' | null;
   status: TeammateStatus;
 }
@@ -27,7 +28,7 @@ export function resolveMobileBotGroupOuterState(
   );
   const unreadCount = row.chatUnread
     ? (mainUnread ? row.chatUnread.count : row.chatUnread.threadCount)
-    : undefined;
+    : mainUnread ? 1 : undefined;
   const rawUnread = unreadCount !== undefined ? unreadCount > 0 : mainUnread;
   const rawMentioned = Boolean(
     rawUnread
@@ -43,6 +44,7 @@ export function resolveMobileBotGroupOuterState(
       unread: false,
       mentioned: false,
       ordinaryUnreadCount: 0,
+      mutedUnread: false,
       mutedMode: 'none',
       status: resolveTeammateStatus({ online, unread: false }),
     };
@@ -56,6 +58,7 @@ export function resolveMobileBotGroupOuterState(
       unread: mentioned,
       mentioned,
       ordinaryUnreadCount: 0,
+      mutedUnread: rawUnread && !rawMentioned,
       mutedMode: mentioned ? null : 'mentions',
       status: resolveTeammateStatus({ online, unread: mentioned }),
     };
@@ -68,6 +71,7 @@ export function resolveMobileBotGroupOuterState(
     unread: rawUnread,
     mentioned: rawMentioned,
     ordinaryUnreadCount,
+    mutedUnread: false,
     mutedMode: null,
     status: resolveTeammateStatus({ online, unread: rawUnread }),
   };

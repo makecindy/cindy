@@ -43,11 +43,15 @@ export const NATIVE_SUBSCRIPTION_ACCOUNT = Symbol('native-subscription-account')
 export interface AuthAdapter {
   getState(options?: AuthAdapterOptions): Promise<AuthState>;
 
+  peekState?(options?: AuthAdapterOptions): Promise<AuthState>;
+
   triggerLogin(opts?: AuthLoginOptions): Promise<AuthState>;
 
   logout(): Promise<void>;
 
   getAuthEnv(options?: AuthAdapterOptions): Promise<Record<string, string>>;
+
+  getSignedInAccountKey?(options?: AuthAdapterOptions): Promise<string | undefined>;
 
   getOneShotAuth?(): Promise<{ apiKey: string; baseURL?: string } | null>;
 

@@ -111,7 +111,7 @@ function frozenRoutingDescriptor(
 function routeForProvider(provider: Provider): CodexCustomProviderRoute | null {
   if (!isCustomRoutedProvider(provider) || !provider.agents.includes('codex')) return null;
   const routing = provider.routing.codex;
-  if (!routing || routing.disabled) return null;
+  if (!routing || routing.disabled || routing.headerOverrideState === 'unknown') return null;
   const capabilities: CodexCustomProviderCapabilities = {
     imageGeneration: routing.supportsImageGeneration === true,
   };
@@ -286,7 +286,8 @@ export function crossesCodexAppliedCustomProviderIdentity(
 
 export function isAppliedCodexCustomProviderIdentity(providerId: string | null | undefined): boolean {
   const actual = providerId?.trim() || null;
-  return actual !== null && appliedCustomProviderRoutes.some(
+  if (actual === null) return false;
+  return [...appliedCustomProviderRoutes, ...Array.from(scopedAppliedCustomProviderRoutes.values()).flat()].some(
     (route) => route.modelProviderId === actual,
   );
 }

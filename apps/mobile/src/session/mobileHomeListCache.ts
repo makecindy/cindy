@@ -1,3 +1,4 @@
+import { timedStallWork } from '@/debug/stallWork';
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { utf8ByteLength } from './utf8ByteLength';
 export { utf8ByteLength } from './utf8ByteLength';
@@ -6,8 +7,8 @@ import { projectAliasesForCache } from './remoteProjectAliases';
 import { cachedProjectAliases, projectAliasesForSessionList } from '@cindy/maker-shared/project-alias-sync';
 import { normalizeHomeDisplayOrder, type HomeDisplayOrder } from './homeProjectOrder';
 import { parseTaskCompanion, parseTaskTeammate } from './teammateTaskSource';
-import { getSessionListActivityAt, hasPendingSessionInterruption, isSessionRightStatusWaitingOrError } from '@cindy/maker-shared/session-activity';
-import { compareSessionListStrings, type RemoteSessionScheduleInfo } from '@cindy/maker-shared/session-list';
+import { getSessionListActivityAt, pendingSessionInterruptionKind, isSessionRightStatusWaitingOrError } from '@cindy/maker-shared/session-activity';
+import { compareSessionListStrings, type RemoteScheduleAutoRun, type RemoteSessionScheduleInfo } from '@cindy/maker-shared/session-list';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { sha256 } from '@noble/hashes/sha256';
@@ -37,6 +38,7 @@ export const MAX_CACHED_HOME_TEXT_CHARS = 240;
 export const MAX_CACHED_HOME_PREVIEW_CHARS = 120;
 export const MAX_CACHED_HOME_LIST_BYTES = 768 * 1024;
 export const MAX_CACHED_UNREAD_RUN_IDS = 50;
+export const MAX_CACHED_AUTO_RUNS = 20;
 const MAX_CACHED_CREATOR_ID_CHARS = 512;
 const HOME_LIST_PERSIST_DEBOUNCE_MS = 1200;
 const UPDATED_AT_BYTES = 32;
@@ -95,9 +97,7 @@ function storageKeyForUser(userId: string, scopeKey = userId): string {
     : `${legacyKey}.scope.${homeListScopeOwner(scopeKey)}`;
 }
 
-export function getHomeDeviceDirectoryScopeKey(accountKey: string): string {
-  return JSON.stringify([accountKey, coldStartRelayKey(getActiveSelfHostedRelay())]);
-}
+export { getHomeDeviceDirectoryScopeKey } from './homeDeviceDirectoryScope';
 
 export async function getCachedHomeListSnapshot(userId: string, scopeKey = userId): Promise<CachedHomeDeviceSnapshot[]> {
   return (await getCachedHomeListState(userId, scopeKey)).devices;
@@ -143,7 +143,7 @@ export function reconcileHomeDeviceDeletions(
   if (remaining.size !== current.size) publishHomeDeviceDeletions(scopeKey, remaining);
 }
 
-function parseCachedHomeListState(
+const parseCachedHomeListState = timedStallWork('home_restore', function (
   raw: string,
   expectedScopeOwner?: string,
   allowLegacyVersion = false,
@@ -161,7 +161,7 @@ function parseCachedHomeListState(
   } catch {
     return null;
   }
-}
+});
 
 async function claimLegacyHomeListScopeDirect(userId: string, scopeKey: string): Promise<boolean> {
   if (scopeKey === userId) return true;
@@ -788,10 +788,25 @@ function coerceCachedScheduleInfo(value: unknown): RemoteSessionScheduleInfo | u
   if (nextFireAt !== undefined) info.nextFireAt = nextFireAt;
   if (value.allSchedulesStopped === true) info.allSchedulesStopped = true;
   if (value.hasActiveFollowUp === true) info.hasActiveFollowUp = true;
+  if (!isRecord(value.latestFailedRun)) {
+    const autoRuns = cachedAutoRuns(value.autoRuns);
+    if (autoRuns) info.autoRuns = autoRuns;
+  }
   if (value.hasUnreadFailedRun === true) info.hasUnreadFailedRun = true;
   const unreadFailedRunIds = cachedRunIds(value.unreadFailedRunIds);
   if (unreadFailedRunIds.length > 0) info.unreadFailedRunIds = unreadFailedRunIds;
   return info;
+}
+
+function cachedAutoRuns(value: unknown): RemoteScheduleAutoRun[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const runs: RemoteScheduleAutoRun[] = [];
+  for (const run of value.slice(0, MAX_CACHED_AUTO_RUNS)) {
+    if (!isRecord(run) || typeof run.scheduleId !== 'string' || !run.scheduleId) continue;
+    const nextFireAt = finiteNumber(run.nextFireAt);
+    runs.push({ scheduleId: run.scheduleId, ...(nextFireAt !== undefined ? { nextFireAt } : {}) });
+  }
+  return runs.length > 0 ? runs : undefined;
 }
 
 function cachedRunIds(value: unknown): string[] {
@@ -894,9 +909,11 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
   }
   if (session.pinnedAt && typeof item.summary === 'string') session.summary = truncateText(item.summary);
   if (typeof item.preview === 'string') session.preview = item.preview.slice(0, MAX_CACHED_HOME_PREVIEW_CHARS);
-  if (hasPendingSessionInterruption(item)) {
+  const interruption = pendingSessionInterruptionKind(item);
+  if (interruption) {
     session.activeTurnStartedAt = finiteNumber(item.activeTurnStartedAt);
     session.interruptedTurnStartedAt = finiteNumber(item.interruptedTurnStartedAt);
+    if (interruption === 'awaiting-answer') session.interruptedAwaitingAnswerAt = session.interruptedTurnStartedAt;
   }
 
   const extras: Record<string, unknown> = {};

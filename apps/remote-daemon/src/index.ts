@@ -14,4 +14,5 @@ export * from './platform/nativeInputBridge.js';
 export * from './platform/windowsPlatform.js';
 export * from './service/platformService.js';
 export * from './service/serviceManager.js';
+export * from './bridgeAuth.js';
 export * from './bridgeClient.js';

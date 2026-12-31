@@ -56,12 +56,17 @@ export default {
       const scroller = page.locator('[data-model-list-scroll]');
       const scrollerBox = await scroller.boundingBox();
       assert.ok(pinnedBefore && searchBefore && scrollerBox);
-      await scroller.evaluate((el) => { el.scrollTop = 180; });
+      const offset = await scroller.evaluate((el) => {
+        el.scrollTop = 180;
+        return el.scrollTop;
+      });
+      assert.ok(offset > 0, 'the model list must actually scroll');
       const pinnedAfter = await page.locator('[data-pinned-sub-tabs]').boundingBox();
       const searchAfter = await page.locator('[data-model-search-row]').boundingBox();
       assert.ok(pinnedAfter && searchAfter);
       assert.ok(Math.abs(pinnedAfter.y - pinnedBefore.y) <= 1, `pinned sub-tabs moved on scroll: ${pinnedBefore.y} -> ${pinnedAfter.y}`);
-      assert.ok(searchAfter.y + searchAfter.height <= scrollerBox.y + 1, `search row did not scroll out of view: ${searchAfter.y} vs ${scrollerBox.y}`);
+      assert.ok(Math.abs(searchAfter.y - searchBefore.y) <= 1, `search row moved on scroll: ${searchBefore.y} -> ${searchAfter.y}`);
+      assert.ok(searchAfter.y + searchAfter.height <= scrollerBox.y + 1, 'search row overlaps the model list');
       await ui.capture('makers-scrolled');
       await scroller.evaluate((el) => { el.scrollTop = 0; });
       const deepseek = tabs.locator('[data-picker-sub-tab="deepseek"]');

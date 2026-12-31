@@ -1,6 +1,13 @@
+import type { GenerateRemoteText } from '../../../desktop/src/main/utility-model/remoteTextJobs.js';
 import { isProviderSharePeer } from '@cindy/device-link';
 import type { Maker, StartSessionOptions } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
+import {
+  requireHostShareReserve,
+  resolveEffectiveHostShareReserve,
+  resolveEffectiveHostedReservePercent,
+  UNKNOWN_RESERVE_HOLD_PERCENT,
+} from '../../../desktop/src/main/device-link/providerShareReserveCore.js';
 import { hostedProviderOffersModel } from '../../../desktop/src/main/maker-host/guest-provider-route-store.js';
 import {
   bindHostedSessionProvider,
@@ -9,6 +16,7 @@ import {
 } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import {
   hostedStartOptions,
+  startHostedAfterFastPolicy,
   type HostedContextWindowBudgetResolver,
 } from '../../../desktop/src/main/remote-agent/host/hostedStartOptions.js';
 import { guestProviderModelIds, resolveSharedProviderId } from '../../../desktop/src/main/remote-agent/host/providerAccess.js';
@@ -18,6 +26,7 @@ import {
   purgeClaudeHostedTranscripts,
   purgePiHostedSubagentRuns,
 } from '../../../desktop/src/main/remote-agent/host/transcripts.js';
+import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 
 export interface HostRemoteModelAccess {
   allows(providerId: string, model: string): boolean;
@@ -26,21 +35,44 @@ export interface HostRemoteModelAccess {
     providerModels: readonly string[] | null;
     memberBudget?: { enabled: boolean; rules: readonly unknown[] } | null;
     memberTokenLimit?: { enabled: boolean } | null;
+    shareReservePercent?: number | null;
+    shareReservePercentUnreadable?: true;
   };
 }
 
 export interface HostBuiltinRemoteHostingPorts {
+  textAdmission?: RemoteAgentHostDeps['textAdmission'];
+  getOneShot?(): { requestExplicitUtilityText: GenerateRemoteText } | undefined;
   getMaker(): Pick<Maker, 'listAvailableAgents' | 'startHostedAgentSession' | 'forkSdkSession'> | null;
   readProviders(): Promise<readonly ProviderView[]>;
   isRemoteProviderInvocationAllowed(providerId: string): boolean;
   modelAccess(): HostRemoteModelAccess | null;
   piAgentHome(): string;
   settleContextWindowBudget?: HostedContextWindowBudgetResolver;
+  readInheritedReserve(providerId: string): number;
+  requireInheritedReserve?(providerId: string): Promise<number>;
+  readBoundSubscriptionBelowReserve(
+    providerId: string,
+    sessionId: string,
+    model: string,
+    reservePercent: number,
+    nativeSessionId?: string | null,
+  ): Promise<boolean | undefined>;
+  readBoundPluginEngineBelowReserve(
+    providerId: string,
+    sessionId: string,
+    model: string | undefined,
+    reservePercent: number,
+    nativeSessionId?: string | null,
+  ): Promise<boolean | undefined>;
   createFastModePolicy?(
     hostSessionId: string,
     providerId: () => string | null | undefined,
     requireGroupPolicy?: boolean,
   ): StartSessionOptions['fastModePolicy'] | undefined;
+  bindLocalGroupFastPolicy?(providerId: string, hostSessionId: string): Promise<void>;
+  receiveGroupFastPolicy?: RemoteAgentHostDeps['fastPolicy'];
+  forgetGroupFastPolicy?(hostSessionIds: readonly string[]): Promise<void>;
   purge?: {
     claudeTranscripts(hostSessionIds: readonly string[]): Promise<void>;
     claudeArtifacts(nativeIds: readonly string[]): Promise<void>;
@@ -57,7 +89,7 @@ export type HostBuiltinRemoteHosting = Required<Pick<RemoteAgentHostDeps,
   | 'ownerModelAllowed'
   | 'readHostedSessionProvider'
   | 'purgeHostedTranscripts'
->> & Pick<RemoteAgentHostDeps, 'settleContextWindowBudget'>;
+>> & Pick<RemoteAgentHostDeps, 'fastPolicy' | 'settleContextWindowBudget' | 'checkHostedReserve' | 'getTextGenerator' | 'textAdmission' | 'textReservePercent'>;
 
 const DEFAULT_PURGE: NonNullable<HostBuiltinRemoteHostingPorts['purge']> = {
   claudeTranscripts: ids => purgeClaudeHostedTranscripts(ids),
@@ -74,29 +106,59 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
   };
   const providerOpenTo = (controller: string, providerId: string): boolean =>
     !isProviderSharePeer(controller) && ports.isRemoteProviderInvocationAllowed(providerId);
+  const hostReserveFor = (providerId: string) => {
+    const inherited = ports.readInheritedReserve(providerId);
+    let hostReserve = inherited;
+    try {
+      const rule = ports.modelAccess()?.read(providerId);
+      if (rule && !rule.shareReservePercentUnreadable) {
+        hostReserve = resolveEffectiveHostShareReserve(rule.shareReservePercent, inherited);
+      }
+    } catch {
+      hostReserve = inherited;
+    }
+    return hostReserve;
+  };
   const modelAllowed = (providerId: string, model: string): boolean => {
     try { return ports.modelAccess()?.allows(providerId, model) === true; }
     catch { return false; }
   };
   return {
+    ...(ports.receiveGroupFastPolicy ? { fastPolicy: ports.receiveGroupFastPolicy } : {}),
+    textAdmission: ports.textAdmission,
+    getTextGenerator: () => ports.textAdmission ? ports.getOneShot?.()?.requestExplicitUtilityText : undefined,
     isAgentAvailable: kind => {
       try { return ports.getMaker()?.listAvailableAgents().includes(kind) === true; }
       catch { return false; }
     },
     async startHosted(input) {
       if (input.guest) throw new Error('[REMOTE_AGENT_UNSUPPORTED] Shared-provider guests cannot start tasks on this computer yet');
-      if (input.groupProviderId) throw new Error('[REMOTE_AGENT_UNSUPPORTED] Provider groups are not available on this computer');
-      input.assertStartupCurrent?.();
-      const fastModePolicy = ports.createFastModePolicy?.(
-        input.hostSessionId,
-        () => getSessionProvider(input.hostSessionId) ?? input.options.providerId,
-        input.requireGroupFastPolicy,
+      if (input.groupProviderId && !ports.bindLocalGroupFastPolicy) {
+        throw new Error('[REMOTE_AGENT_UNSUPPORTED] Provider groups are not available on this computer');
+      }
+      maker();
+      return startHostedAfterFastPolicy(
+        input,
+        async (providerId, hostSessionId) => {
+          input.assertStartupCurrent?.();
+          await ports.bindLocalGroupFastPolicy!(providerId, hostSessionId);
+        },
+        () => {
+          const fastModePolicy = ports.createFastModePolicy?.(
+            input.hostSessionId,
+            () => getSessionProvider(input.hostSessionId) ?? input.options.providerId,
+            input.requireGroupFastPolicy,
+          );
+          if (input.requireGroupFastPolicy && !fastModePolicy) {
+            throw new Error('[REMOTE_AGENT_UNAVAILABLE] Subscription Fast policy is not ready');
+          }
+          return maker().startHostedAgentSession(input.kind, {
+            ...hostedStartOptions(input),
+            ...(input.options.contextWindowBudget !== undefined ? { contextWindowBudget: input.options.contextWindowBudget } : {}),
+            ...(fastModePolicy ? { fastModePolicy } : {}),
+          });
+        },
       );
-      return maker().startHostedAgentSession(input.kind, {
-        ...hostedStartOptions(input),
-        ...(input.options.contextWindowBudget !== undefined ? { contextWindowBudget: input.options.contextWindowBudget } : {}),
-        ...(fastModePolicy ? { fastModePolicy } : {}),
-      });
     },
     forkHosted: async (kind, options) => maker().forkSdkSession(kind, options),
     ...(ports.settleContextWindowBudget ? { settleContextWindowBudget: ports.settleContextWindowBudget } : {}),
@@ -105,6 +167,9 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
       bindHostedSessionProvider(hostSessionId, providerId, allowsModel),
     ownerModelAllowed: (hostSessionId, providerId, kind, model) => hasHostedSessionModelAccess(hostSessionId)
       && hostedProviderOffersModel(hostSessionId, providerId, kind, model),
+    textReservePercent: providerId => resolveEffectiveHostedReservePercent({
+      hostReserve: hostReserveFor(providerId), guest: false,
+    }),
     providerAccess: {
       async models(kind, providerId, controller) {
         if (!providerOpenTo(controller, providerId)) return [];
@@ -141,6 +206,31 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
       await purge.claudeTranscripts(hostSessionIds);
       await purge.claudeArtifacts(nativeIds);
       await purge.piSubagentRuns(hostSessionIds, ports.piAgentHome());
+      await ports.forgetGroupFastPolicy?.(hostSessionIds);
+    },
+    async checkHostedReserve({ trust, providerId, hostSessionId, model, nativeSessionId, controllerReservePercent }) {
+      let effectiveReserve: number | undefined;
+      let settingFailure: { error: unknown } | undefined;
+      try {
+        effectiveReserve = resolveEffectiveHostedReservePercent({
+          hostReserve: await requireHostShareReserve(
+            ports.modelAccess()?.read(providerId),
+            () => (ports.requireInheritedReserve ?? ports.readInheritedReserve)(providerId),
+          ),
+          controllerReserve: controllerReservePercent,
+          guest: trust === 'guest',
+        });
+      } catch (error) {
+        settingFailure = { error };
+        effectiveReserve = UNKNOWN_RESERVE_HOLD_PERCENT;
+      }
+      if (!effectiveReserve) return 'ok';
+      const readBelowReserve = pluginEngineKeyFromProviderId(providerId)
+        ? ports.readBoundPluginEngineBelowReserve : ports.readBoundSubscriptionBelowReserve;
+      const below = await readBelowReserve(providerId, hostSessionId, model, effectiveReserve, nativeSessionId);
+      if (below !== true) return 'ok';
+      if (settingFailure) throw settingFailure.error;
+      return 'below-reserve';
     },
   };
 }

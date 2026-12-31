@@ -15,6 +15,7 @@ interface BlockState {
   argsSent?: number;
   pending?: string;
   refusals?: Map<number, string>;
+  summaryIndex?: number;
 }
 
 function asRecord(v: unknown): Record<string, unknown> {
@@ -202,12 +203,13 @@ export class SseTranslator {
         }
       } else if (itemType === 'reasoning') {
         const summary = Array.isArray(item.summary) ? item.summary : [];
-        for (const partValue of summary) {
+        for (const [summaryIndex, partValue] of summary.entries()) {
           const part = asRecord(partValue);
           if (part.type === 'summary_text' && typeof part.text === 'string') {
             out.push(...this.push({
               type: 'response.reasoning_summary_text.delta',
               output_index: outputIndex,
+              summary_index: summaryIndex,
               delta: part.text,
             }));
           }
@@ -354,8 +356,13 @@ export class SseTranslator {
   private onReasoningSummaryDelta(e: Record<string, unknown>, out: AnthropicSseEvent[]): void {
     const outputIndex = typeof e.output_index === 'number' ? e.output_index : -1;
     const st = this.blocks.get(outputIndex);
-    const delta = typeof e.delta === 'string' ? e.delta : '';
+    const text = typeof e.delta === 'string' ? e.delta : '';
     if (!st || st.kind !== 'thinking') return;
+    const summaryIndex = typeof e.summary_index === 'number' ? e.summary_index : st.summaryIndex;
+    const startsNextPart = text.length > 0 && st.opened
+      && st.summaryIndex !== undefined && summaryIndex !== st.summaryIndex;
+    if (text) st.summaryIndex = summaryIndex;
+    const delta = startsNextPart ? `\n\n${text}` : text;
     if (!st.opened) {
       this.closeOpenBlockForOtherItem(outputIndex, out);
       this.openOutputIndex = outputIndex;

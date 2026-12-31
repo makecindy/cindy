@@ -39,4 +39,21 @@ describe('capRenderedText', () => {
     expect(out).toBe(expected);
     expect(out.length).toBeLessThanOrEqual(maxChars);
   });
+
+  it('截点落在 Emoji 代理对中间时退回字符边界, 不产生孤立代理码元', () => {
+    const html = `<b>${'a'.repeat(10)}🎉${'b'.repeat(10)}</b>`;
+    const out = capRenderedText(html, 19);
+    expect(out).toBe(`<b>${'a'.repeat(10)}…</b>`);
+    expect(out.isWellFormed()).toBe(true);
+    expect(out.length).toBeLessThanOrEqual(19);
+
+    const tight = capRenderedText('🎉🎉🎉', 2);
+    expect(tight).toBe('…');
+    expect(tight.isWellFormed()).toBe(true);
+
+    const wrapped = capRenderedText('<b>🎉🎉🎉</b>', 9);
+    expect(wrapped).toBe('<b>…</b>');
+    expect(wrapped.isWellFormed()).toBe(true);
+    expect(wrapped.length).toBeLessThanOrEqual(9);
+  });
 });

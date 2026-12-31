@@ -635,4 +635,27 @@ describe('model catalog failure recovery', () => {
     await render('a', false);
     expect(values.a.loading).toBe(false);
   });
+
+  it('keeps loading true when evictDeviceProviders replaces an in-flight stale reread', async () => {
+    const read = state.makers.get('a')!.listProviders;
+    read.mockResolvedValueOnce(catalog('cached'));
+    await render('a', false);
+    expect(values.a.ready).toBe(true);
+
+    await act(async () => { markDeviceProvidersStale('a'); });
+    read.mockImplementationOnce(() => new Promise(() => undefined));
+    await render('a', true);
+    expect(values.a.loading).toBe(true);
+
+    let resolveEvict!: (value: ReturnType<typeof catalog>) => void;
+    read.mockImplementationOnce(() => new Promise((resolve) => { resolveEvict = resolve; }));
+    await act(async () => { evictDeviceProviders('a'); });
+    expect(values.a.providers).toEqual([]);
+    expect(values.a.ready).toBe(false);
+    expect(values.a.loading).toBe(true);
+
+    await act(async () => { resolveEvict(catalog('reloaded')); });
+    expect(values.a.ready).toBe(true);
+    expect(values.a.loading).toBe(false);
+  });
 });

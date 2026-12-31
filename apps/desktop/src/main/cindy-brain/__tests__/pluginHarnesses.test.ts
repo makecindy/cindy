@@ -349,6 +349,45 @@ describe('plugin harness registry', () => {
     expect(read).toHaveBeenCalledTimes(6);
   });
 
+  it.each([
+    { windows: [] },
+    { windows: [{ label: 'Weekly', remainingPercent: -1 }] },
+  ])('keeps account snapshots isolated and retries invalid usage after backoff ($windows)', async ({ windows }) => {
+    const root = path.resolve('/data/accounts');
+    const first = path.join(root, 'first');
+    const second = path.join(root, 'second');
+    const key = 'dsh-plugin:dsh';
+    let now = 1_000_000;
+    const quota = (remainingPercent: number) => ({ updatedAt: now, windows: [{ label: 'Weekly', remainingPercent }] });
+    const previous = quota(73);
+    const other = quota(42);
+    const read = vi.fn().mockResolvedValueOnce(previous).mockResolvedValueOnce(other);
+    const write = vi.fn(async () => {});
+    const { registry } = setup(
+      [ghost()],
+      { harnesses: [{ id: 'dsh', available: true, reportsUsage: true, accounts: { methods: [{ id: 'google', label: 'Google', kind: 'browser' }] } }] },
+      'en',
+      { now: () => now, accountRoot: () => root, readUsage: read, usagePersistence: { read: async () => null, write } },
+    );
+    expect(await registry.readUsage(key, first)).toEqual(previous);
+    expect(await registry.readUsage(key, second)).toEqual(other);
+    now += 20_000;
+    const onProbeResult = vi.fn();
+    read.mockResolvedValueOnce({ updatedAt: now, windows });
+    expect(await registry.readUsage(key, first, { force: true, onProbeResult })).toEqual(previous);
+    expect(onProbeResult).toHaveBeenCalledExactlyOnceWith(null, now);
+    expect(write).toHaveBeenCalledTimes(2);
+    now += 299_999;
+    expect(await registry.readUsage(key, first)).toEqual(previous);
+    expect(read).toHaveBeenCalledTimes(3);
+    now++;
+    const recovered = quota(0);
+    read.mockResolvedValueOnce(recovered);
+    expect(await registry.readUsage(key, first)).toEqual(recovered);
+    expect(await registry.readUsage(key, second)).toEqual(other);
+    expect(read.mock.calls.map(call => call[2])).toEqual([first, second, first, first]);
+  });
+
   it('preserves last snapshot and backs off 5m when a plugin usage probe transiently returns null', async () => {
     let now = 1_000_000;
     const good = { updatedAt: now, windows: [{ label: 'Gemini · 5h', remainingPercent: 95 }] };
@@ -847,4 +886,67 @@ it('keeps an active task on the three-minute quota tier without bypassing sharin
   now += 29 * 60_000;
   await registry.readUsage('dsh-plugin:dsh');
   expect(probes).toHaveLength(7);
+});
+
+it('serves stale plugin usage immediately via SWR with dedup, explicit force bypass, and owner isolation', async () => {
+  const start = 1_770_000_000_000;
+  let now = start;
+  let owner = 'owner-1';
+  let probeCount = 0;
+  const deferred: Array<PromiseWithResolvers<unknown>> = [];
+  const { registry } = setup(
+    [ghost()],
+    { harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] },
+    'en',
+    {
+      ownerScopeKey: () => owner,
+      now: () => now,
+      readUsage: async () => {
+        probeCount += 1;
+        const gate = Promise.withResolvers<unknown>();
+        deferred.push(gate);
+        return gate.promise;
+      },
+    },
+  );
+
+  const cold = registry.readUsage('dsh-plugin:dsh', undefined, { staleWhileRevalidate: true });
+  expect(probeCount).toBe(1);
+  deferred[0]!.resolve({ updatedAt: now, windows: [{ label: '5h', remainingPercent: 80 }] });
+  await expect(cold).resolves.toMatchObject({ windows: [{ label: '5h', remainingPercent: 80 }] });
+
+  now += 60_000;
+  await expect(registry.readUsage('dsh-plugin:dsh', undefined, { staleWhileRevalidate: true })).resolves.toMatchObject({
+    windows: [{ label: '5h', remainingPercent: 80 }],
+  });
+  expect(probeCount).toBe(1);
+
+  now += 35 * 60_000;
+  const [swrA, swrB] = await Promise.all([
+    registry.readUsage('dsh-plugin:dsh', undefined, { staleWhileRevalidate: true }),
+    registry.readUsage('dsh-plugin:dsh', undefined, { staleWhileRevalidate: true }),
+  ]);
+  expect(swrA).toMatchObject({ windows: [{ label: '5h', remainingPercent: 80 }] });
+  expect(swrB).toMatchObject({ windows: [{ label: '5h', remainingPercent: 80 }] });
+  expect(probeCount).toBe(2);
+
+  deferred[1]!.resolve({ updatedAt: now, windows: [{ label: '5h', remainingPercent: 60 }] });
+  await Promise.resolve();
+  await Promise.resolve();
+  await expect(registry.readUsage('dsh-plugin:dsh', undefined, { staleWhileRevalidate: true })).resolves.toMatchObject({
+    windows: [{ label: '5h', remainingPercent: 60 }],
+  });
+  expect(probeCount).toBe(2);
+
+  now += 2 * 60_000;
+  const forced = registry.readUsage('dsh-plugin:dsh', undefined, { force: true });
+  expect(probeCount).toBe(3);
+  deferred[2]!.resolve({ updatedAt: now, windows: [{ label: '5h', remainingPercent: 50 }] });
+  await expect(forced).resolves.toMatchObject({ windows: [{ label: '5h', remainingPercent: 50 }] });
+
+  owner = 'owner-2';
+  const afterSwitch = registry.readUsage('dsh-plugin:dsh', undefined, { staleWhileRevalidate: true });
+  expect(probeCount).toBe(4);
+  deferred[3]!.resolve({ updatedAt: now, windows: [{ label: '5h', remainingPercent: 99 }] });
+  await expect(afterSwitch).resolves.toMatchObject({ windows: [{ label: '5h', remainingPercent: 99 }] });
 });

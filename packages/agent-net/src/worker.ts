@@ -35,6 +35,7 @@ let sessionMessage: ((message: unknown) => boolean) | undefined;
 let rtcBridge: ReturnType<typeof createAgentNetRtcBridge> | undefined;
 let detachRtcBridge: (() => void) | undefined;
 let receivedDirectory = false;
+let relayCloseReported = false;
 const ids = new Set<string>();
 const code = (error: unknown) => error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'AGENT_NET_WORKER_FAILED';
 class NetworkSocket extends EventEmitter {
@@ -42,7 +43,8 @@ class NetworkSocket extends EventEmitter {
   readyState: number = WebSocket.CONNECTING;
   bufferedAmount = 0;
   constructor(url: string, headers: unknown, grant?: Pick<Delegation, 'id' | 'expiresAt'>) {
-    super(); network.set(this.id, this); send({ type: 'ws-open', id: this.id, url, headers, grant });
+    super(); network.set(this.id, this);
+    send({ type: 'ws-open', id: this.id, url, headers, grant, ...(socket?.relayConnected() ? { standby: true } : {}) });
   }
   send(data: unknown) { if (this.readyState === WebSocket.OPEN) send({ type: 'ws-send', id: this.id, data }); }
   close(code = 1000, reason = '') {
@@ -119,7 +121,12 @@ port.on('message', (message) => {
       headers: typeof message.date === 'string' ? { date: message.date } : {},
       resume() {},
     });
-    if (message.event === 'close') { ws.readyState = WebSocket.CLOSED; network.delete(ws.id); ws.emit('close', message.value); }
+    if (message.event === 'close') {
+      ws.readyState = WebSocket.CLOSED; network.delete(ws.id);
+      relayCloseReported = false;
+      ws.emit('close', message.value);
+      send({ type: 'ws-closed', id: ws.id, reported: relayCloseReported });
+    }
     return;
   }
   if (message.type === 'rtc-event') {
@@ -144,8 +151,12 @@ port.on('message', (message) => {
       onDelegationRequests(requests) { send({ type: 'delegation-requests', requests }); },
       onDelegations(delegations) { send({ type: 'delegations', delegations }); },
       onPathChanged(id, path) { ids.add(id); send({ type: 'path', id, path }); snapshot(); },
+      onPeerDial(id, report) { send({ type: 'peer-dial', id, report }); },
       onRelayReplaced() { if (message.reportRelayReplacements) send({ type: 'relay-replaced' }); },
-      onRelayClosed(closeCode, serverReason, localReason, grant) { send({ type: 'relay-closed', code: closeCode, serverReason, localReason, grant }); },
+      onRelayClosed(closeCode, serverReason, localReason, grant) {
+        relayCloseReported = true;
+        send({ type: 'relay-closed', code: closeCode, serverReason, localReason, grant });
+      },
       onUdpRebound(reason) { send({ type: 'udp-rebound', reason }); },
       ...(message.tap ? { tap: (data, via) => send({ type: 'tap', data, via }) } : {}),
     }).then((value) => {

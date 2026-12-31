@@ -7,6 +7,7 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current.js';
 import { createMessage } from '../localDb/ipc/messages.js';
+import { serializeMessageContent } from '../localDb/mapper.js';
 import { readSessionSenderMessageAnchor } from './senderMessageAnchor.js';
 import type { DataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import {
@@ -19,6 +20,17 @@ import type { BotDirectMessageThreadResult } from '../../shared/botDirectMessage
 import { readBotDirectMessageThread } from './botDirectMessageThreadRead.js';
 
 const MAX_MESSAGE_CHARS = 16_000;
+
+function isPrivateTextEncodedMeta(rawAgentMeta: string | null): boolean {
+  if (!rawAgentMeta) return false;
+  try {
+    const parsed: unknown = JSON.parse(rawAgentMeta);
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      && (parsed as { privateTextEncoded?: unknown }).privateTextEncoded === true;
+  } catch {
+    return false;
+  }
+}
 
 export interface TeammateDirectory {
   list(): Promise<{
@@ -170,7 +182,9 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
         const current = await loadCaller(input.callerSessionId);
         const target = await loadTargetCanonicalSession(caller.botId);
         const clientId = `bot-group-private:${input.callerSessionId}:${input.idempotencyKey}`;
-        const [existing] = target ? await getDbClient().drizzle.select({ id: messages.id, content: messages.content, sessionId: messages.sessionId })
+        const [existing] = target ? await getDbClient().drizzle.select({
+          id: messages.id, content: messages.content, agentMeta: messages.agentMeta, sessionId: messages.sessionId,
+        })
           .from(messages)
           .innerJoin(botSessionLinks, eq(botSessionLinks.sessionId, messages.sessionId))
           .innerJoin(sessions, eq(sessions.id, messages.sessionId))
@@ -182,15 +196,25 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
         if (!target || !current || current.botId !== caller.botId || current.role !== 'group'
           || current.linkArchivedAt !== null || current.botStatus !== 'active' || current.sessionStatus !== 'active')
           return { ok: false as const, errorCode: 'TARGET_CANONICAL_UNAVAILABLE', message: t('groupTools.privateUnavailable') };
-        if (existing) return existing.content === message
-          ? { ok: true as const, messageId: existing.id, targetSessionId: existing.sessionId, delivered: true }
-          : { ok: false as const, errorCode: 'IDEMPOTENCY_CONFLICT', message: t('groupTools.idempotencyConflict') };
+        const serialized = serializeMessageContent('assistant', message);
+        if (existing) {
+          const matched = isPrivateTextEncodedMeta(existing.agentMeta)
+            ? existing.content === serialized
+            : existing.content === message;
+          return matched
+            ? { ok: true as const, messageId: existing.id, targetSessionId: existing.sessionId, delivered: true }
+            : { ok: false as const, errorCode: 'IDEMPOTENCY_CONFLICT', message: t('groupTools.idempotencyConflict') };
+        }
         const senderMessageClientId = await readSessionSenderMessageAnchor(getDbClient().drizzle, input.callerSessionId);
         const saved = await createMessage(target.sessionId, {
           clientId, role: 'assistant', content: message, agentKind: null,
-          agentMeta: { sourceGroup: authority.sourceGroup, origin: { kind: 'session', senderSessionId: input.callerSessionId,
-            ...(senderMessageClientId ? { senderMessageClientId } : {}),
-            senderBotId: caller.botId, senderBotName: caller.botName } },
+          agentMeta: {
+            sourceGroup: authority.sourceGroup,
+            ...(serialized !== message ? { privateTextEncoded: true } : {}),
+            origin: { kind: 'session', senderSessionId: input.callerSessionId,
+              ...(senderMessageClientId ? { senderMessageClientId } : {}),
+              senderBotId: caller.botId, senderBotName: caller.botName },
+          },
         }, { broadcastOwnerScope: scope, beforePublish: async () => {
           await authority.refresh();
           if (scope !== undefined && deps.isOwnerScopeCurrent && !deps.isOwnerScopeCurrent(scope))

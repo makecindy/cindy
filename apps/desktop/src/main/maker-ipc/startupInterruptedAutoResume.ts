@@ -44,6 +44,7 @@ export class StartupInterruptedAutoResumeRunner {
   private readonly covering = new Set<string>();
   private readonly waitingWorkers = new Set<string>();
   private readonly pendingWorkers = new Set<string>();
+  private readonly imageChecks = new Map<string, { count: number; ready: PromiseWithResolvers<void> }>();
   private earlyUserInputs: Set<string> | null = new Set();
   private networkTimer: unknown = null;
   private networkProbePending = false;
@@ -65,11 +66,29 @@ export class StartupInterruptedAutoResumeRunner {
     this.timers.clear();
     this.waitingWorkers.clear();
     this.pendingWorkers.clear();
+    for (const check of this.imageChecks.values()) check.ready.resolve();
+    this.imageChecks.clear();
     this.earlyUserInputs = null;
     this.covering.clear();
     this.clearNetworkTimer();
     this.pendingDispatches = 0;
     this.flushSettledWaiters();
+  }
+
+  holdWorkerForImageCheck(sessionId: string): () => void {
+    const check = this.imageChecks.get(sessionId) ?? { count: 0, ready: Promise.withResolvers<void>() };
+    this.imageChecks.set(sessionId, check);
+    check.count++;
+    return () => {
+      if (--check.count === 0) {
+        this.imageChecks.delete(sessionId);
+        check.ready.resolve();
+      }
+    };
+  }
+
+  pendingImageCheck(sessionId: string): Promise<void> | undefined {
+    return this.imageChecks.get(sessionId)?.ready.promise;
   }
 
   noteUserInput(sessionId: string): boolean {

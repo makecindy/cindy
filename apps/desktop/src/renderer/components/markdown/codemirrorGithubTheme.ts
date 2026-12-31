@@ -427,6 +427,16 @@ function makeMarkdownEditorTheme(isDark: boolean) {
         outline: `2px solid var(--focus-ring)`,
         outlineOffset: '2px',
       },
+      '.cm-md-image-unloaded': {
+        cursor: 'pointer',
+        textDecoration: 'underline',
+        textUnderlineOffset: '2px',
+        overflowWrap: 'anywhere',
+      },
+      '.cm-md-image-unloaded:focus-visible': {
+        outline: `2px solid var(--focus-ring)`,
+        outlineOffset: '2px',
+      },
       '.cm-md-image-error': {
         padding: 'var(--space-2_5) var(--space-3_5)',
         borderRadius: 'var(--radius)',

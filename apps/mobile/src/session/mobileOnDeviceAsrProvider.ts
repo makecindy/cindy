@@ -89,9 +89,9 @@ export async function checkOnDeviceSpeechAvailability(
   if (!mod || typeof mod.availability !== 'function') return 'unsupported';
   try {
     const raw = await mod.availability(normalized);
-    const result = raw === 'ready' || raw === 'needsDownload' ? raw : 'unsupported';
-    availabilityCache.set(normalized, result);
-    return result;
+    if (raw !== 'ready' && raw !== 'needsDownload' && raw !== 'unsupported') return 'unsupported';
+    availabilityCache.set(normalized, raw);
+    return raw;
   } catch {
     return 'unsupported';
   }
@@ -104,7 +104,13 @@ export function warmOnDeviceSpeechAssets(locale: string): void {
   if (!mod || mod.pcmSpeechSupported !== true || typeof mod.prepareAssets !== 'function') return;
   assetWarmupRequested.add(normalized);
   void checkOnDeviceSpeechAvailability(normalized).then((status) => {
-    if (status !== 'needsDownload') return;
+    if (status !== 'needsDownload') {
+      const cached = availabilityCache.get(normalized);
+      if (cached !== 'ready' && cached !== 'unsupported') {
+        assetWarmupRequested.delete(normalized);
+      }
+      return;
+    }
     return mod.prepareAssets?.(normalized).then((installed) => {
       if (installed) {
         availabilityCache.set(normalized, 'ready');
