@@ -5,7 +5,6 @@ import { HANDOVER_SWITCH_REQUIRES_BETA, installedHandoverSwitch, type HandoverSw
 import { createLogger } from './logger.js';
 import { hasManagedRetirement, managedSwitchPostponed } from './profileHandoverLauncher.js';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
-import { readUpdateChannelSettings } from './updateChannelStore.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 
 const log = createLogger('host-handover-switch');
@@ -20,17 +19,9 @@ export function reopenAfterFailedSwitch(): void {
   app.relaunch({ args: process.argv.slice(1) });
 }
 
-function betaUpdatesEnabled(): boolean {
-  try {
-    return readUpdateChannelSettings().enableBeta === true;
-  } catch {
-    return false;
-  }
-}
-
 function betaGateOpen(choice: HandoverSwitch): boolean {
   if (!HANDOVER_SWITCH_REQUIRES_BETA) return true;
-  return betaUpdatesEnabled() || choice.chosen() || choice.started() || choice.failed()
+  return choice.beta() || choice.chosen() || choice.started() || choice.failed()
     || hasManagedRetirement() || managedSwitchPostponed();
 }
 

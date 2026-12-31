@@ -130,6 +130,30 @@ describe('the switch that lets this computer move to the Host', () => {
     expect(start('off', [], 'global', () => true, () => false).started()).toBe(true);
   });
 
+  it('reads beta state once per launch so turning beta off mid-session keeps a default-on switch visible and withdrawable until relaunch', () => {
+    let betaOn = true;
+    const readBeta = vi.fn(() => betaOn);
+    const first = start('on', [], 'global', () => false, readBeta);
+    expect(first.open()).toBe(true);
+    expect(first.beta()).toBe(true);
+    betaOn = false;
+    expect(first.open()).toBe(true);
+    expect(first.beta()).toBe(true);
+    expect(readBeta).toHaveBeenCalledOnce();
+    first.choose(false);
+    expect([first.open(), first.withdrawn()]).toEqual([false, true]);
+    const relaunchAppData = mkdtempSync(join(tmpdir(), 'handover-switch-relaunch-'));
+    try {
+      const nextWithoutSave = createHandoverSwitch({
+        packaged: 'on', appData: relaunchAppData, region: 'global', argv: [],
+        started: () => false, beta: () => betaOn,
+      });
+      expect([nextWithoutSave.beta(), nextWithoutSave.open(), nextWithoutSave.chosen()]).toEqual([false, false, false]);
+    } finally {
+      rmSync(relaunchAppData, { recursive: true, force: true });
+    }
+  });
+
   it.each(['off', 'on', 'stop'] as const)('keeps --handover-to-host working for %s packages even when beta updates are off or unreadable', packaged => {
     expect(start(packaged, ['/app/Cindy', ARGUMENT], 'global', () => false, () => false).open()).toBe(true);
     expect(start(packaged, ['/app/Cindy', ARGUMENT], 'global', () => false, () => { throw new Error('unreadable'); }).open()).toBe(true);

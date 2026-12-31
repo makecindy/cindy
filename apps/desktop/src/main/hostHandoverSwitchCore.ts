@@ -42,16 +42,20 @@ export function createHandoverSwitch(input: {
   const requested = packaged !== null && takeArgument(input.argv);
   let withdrawn = false;
   const save = (state: { enabled: boolean; failed?: true }) => atomicWriteFileSync(file, `${JSON.stringify(state)}\n`);
-  const defaultOpen = () => {
-    if (packaged !== 'on') return false;
-    if (!HANDOVER_SWITCH_REQUIRES_BETA) return true;
-    try { return input.beta ? input.beta() : true; } catch { return false; }
+  let betaResult: boolean | undefined;
+  const beta = (): boolean => {
+    if (betaResult === undefined) {
+      try { betaResult = input.beta ? input.beta() : true; } catch { betaResult = false; }
+    }
+    return betaResult;
   };
+  const defaultOpen = () => packaged === 'on' && (!HANDOVER_SWITCH_REQUIRES_BETA || beta());
   const open = () => packaged !== null && !withdrawn &&
     (requested || (packaged !== 'stop' && (readSaved(file).enabled ?? defaultOpen())));
   return {
     open,
     offered: packaged === 'off' || packaged === 'on',
+    beta,
     chosen: () => readSaved(file).enabled === true,
     started: () => input.started(),
     withdrawn: () => withdrawn,
