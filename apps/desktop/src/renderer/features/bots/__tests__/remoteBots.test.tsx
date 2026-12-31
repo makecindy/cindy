@@ -45,6 +45,7 @@ import { DeviceLinkError, PEER_NOT_REACHED_MESSAGE, parseRemoteCollectionListReq
 import { parseRemoteBots, remoteBotKey, isRemoteBotUnread, remoteBotUnread } from '../remoteBotRoster';
 import { setDataOwnerGeneration, getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { clearAllPeerUpstreamDisconnected, clearPeerUpstreamDisconnected, isPeerUpstreamDisconnected } from '@/features/device-link/remoteChannelBackoff';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { resetBotReadStateForTests, startBotReadStateSync, getBotReadStateSyncStatus, subscribeBotReadState } from '../botReadState';
 import { botReadStateFixture } from './botReadStateFixture';
@@ -1663,6 +1664,27 @@ describe.each([
       expect(result.current.groups.size).toBe(1);
       await advance(3_600_000);
       expect(calls()).toEqual({ teammates: 2, groups: 2 });
+    });
+
+    it('still reads once the probe succeeds after the record expired with a disconnect', async () => {
+      let reachable = false;
+      onList(async (collectionId) => {
+        if (!reachable) throw notReached();
+        return healthy(collectionId);
+      });
+      const { result } = mount();
+      await advance(0);
+      act(() => {
+        remoteProjectsStore.markDeviceDisconnected('a');
+        expect(isPeerUpstreamDisconnected('a')).toBe(false);
+      });
+      await advance(60_000);
+      expect(calls()).toEqual({ teammates: 1, groups: 1 });
+      reachable = true;
+      act(() => clearPeerUpstreamDisconnected('a'));
+      await advance(0);
+      expect(calls()).toEqual({ teammates: 2, groups: 2 });
+      expect(result.current.bots).toHaveLength(1);
     });
 
     it('waits again after every probe that turns out not to have reached it', async () => {

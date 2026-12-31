@@ -47,6 +47,7 @@ const peerUpstreamDisconnectedByDevice = new Map<
   string,
   { owner: DataOwnerGeneration; lifecycleEpoch: number; generation: number }
 >();
+const peerUpstreamExpiredUnnotified = new Set<string>();
 const peerUpstreamGenerations = new Map<string, number>();
 let peerUpstreamGenerationSeq = 0;
 let peerUpstreamFloor = 0;
@@ -127,6 +128,7 @@ export function isPeerUpstreamDisconnected(deviceId: string): boolean {
     currentPeerUpstreamGeneration(deviceId) !== entry.generation
   ) {
     peerUpstreamDisconnectedByDevice.delete(deviceId);
+    peerUpstreamExpiredUnnotified.add(deviceId);
     return false;
   }
   return true;
@@ -140,7 +142,8 @@ export function subscribePeerUpstreamCleared(listener: (deviceId: string) => voi
 }
 
 export function clearPeerUpstreamDisconnected(deviceId: string): void {
-  const wasDisconnected = peerUpstreamDisconnectedByDevice.delete(deviceId);
+  const expiredUnnotified = peerUpstreamExpiredUnnotified.delete(deviceId);
+  const wasDisconnected = peerUpstreamDisconnectedByDevice.delete(deviceId) || expiredUnnotified;
   peerUpstreamGenerations.set(deviceId, ++peerUpstreamGenerationSeq);
   if (wasDisconnected) {
     for (const listener of upstreamClearedListeners) listener(deviceId);
@@ -149,6 +152,7 @@ export function clearPeerUpstreamDisconnected(deviceId: string): void {
 
 export function clearAllPeerUpstreamDisconnected(): void {
   peerUpstreamDisconnectedByDevice.clear();
+  peerUpstreamExpiredUnnotified.clear();
   peerUpstreamGenerations.clear();
   peerUpstreamFloor = ++peerUpstreamGenerationSeq;
 }
