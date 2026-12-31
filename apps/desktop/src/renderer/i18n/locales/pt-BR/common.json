@@ -20129,6 +20129,7 @@
       "attachmentMissingNamed": "O arquivo do anexo “{{name}}” não foi encontrado. Ele pode ter sido movido ou excluído. Coloque-o de volta no lugar e tente novamente.",
       "attachmentMissingList": "Os arquivos destes anexos não foram encontrados: {{names}}. Eles podem ter sido movidos ou excluídos. Coloque-os de volta no lugar e tente novamente.",
       "attachmentMissingUnnamed": "O arquivo de um anexo não foi encontrado. Ele pode ter sido movido ou excluído. Coloque-o de volta no lugar e tente novamente.",
+      "attachmentMissingMayHaveArrived": "O computador pode já ter recebido esta mensagem. Ao tentar novamente, isso é verificado primeiro.",
       "invalidInput": "O computador recusou a mensagem porque o conteúdo é inválido.",
       "maintenanceRetry": "O host está se preparando para manutenção. Seu rascunho foi mantido. Tente novamente mais tarde.",
       "profileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",

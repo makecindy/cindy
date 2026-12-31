@@ -14,6 +14,8 @@ export const HISTORY_OUTLINE_QUERY_CHUNK = 200;
 export const HISTORY_OUTLINE_BATCH_SIZE = 1000;
 const MAX_HISTORY_OUTLINE_SCAN_ROWS = 12000;
 const MAX_HISTORY_SCAN_BYTES = 8 * 1024 * 1024;
+const LATEST_PAGE_FOLD_BYTES = 128 * 1024;
+const HYDRATE_BATCH_IDS = 64;
 const WORK_LINE_SOURCE_BATCH = 24;
 const MAX_WORK_LINE_SOURCE_ROWS = 384;
 
@@ -175,19 +177,27 @@ function historyPageBoundary(rows: readonly HistoryMessageSource[], calls: reado
 
 function historyPageStart<T extends HistoryMessageSource>(
   items: readonly HistoryViewItem<T>[], safeStarts: ReadonlySet<string>, measureBytes: boolean,
+  processFolds: ReadonlyMap<string, string>, latest: boolean,
 ): number {
   let start = items.length;
   let split = items.length;
   let bytes = 1024;
+  let visibleRows = 0;
+  const foldAt = (index: number) => index >= 0 && index < items.length ? processFolds.get(items[index].key) : undefined;
   for (let index = items.length - 1; index >= 0; index--) {
+    const fold = foldAt(index);
+    const continuesFold = fold !== undefined && fold === foldAt(index + 1);
     if (measureBytes) {
-      bytes += Buffer.byteLength(JSON.stringify(items[index]), 'utf8');
+      bytes += Buffer.byteLength(JSON.stringify(items[index]), 'utf8') + 1;
       if (index < items.length - 1 && bytes > HISTORY_VIEW_PAGE_BYTES) break;
+      if (latest && continuesFold && start < items.length && items.length - index > HISTORY_VIEW_PAGE_ITEMS
+        && bytes > LATEST_PAGE_FOLD_BYTES) break;
     }
-    if (items.length - split < HISTORY_VIEW_PAGE_ITEMS) split = index;
+    if (!continuesFold) visibleRows += 1;
+    if (visibleRows <= HISTORY_VIEW_PAGE_ITEMS) split = index;
     if (!safeStarts.has(firstId(items[index]))) continue;
     start = index;
-    if (items.length - index >= HISTORY_VIEW_PAGE_ITEMS) break;
+    if (visibleRows >= HISTORY_VIEW_PAGE_ITEMS && (fold === undefined || fold !== foldAt(index - 1))) break;
   }
   return start === items.length ? split : start;
 }
@@ -216,6 +226,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let exhausted = false;
       let items: HistoryViewItem<T>[] = [];
       let live: T[] = [];
+      const processFolds = new Map<string, string>();
       const rowBytes: number[] = [];
       let scannedBytes = 0;
       const project = (live: T[], split = false, selfContained = false) => {
@@ -233,10 +244,12 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         }
         const context = beforeAnchor?.role === 'assistant' && completesHistoryTurn(beforeAnchor)
           ? beforeAnchor : undefined;
+        processFolds.clear();
         const projected = projectHistoryView(
           [...rows.slice(boundary), ...(context ? [context] : [])],
           !before && deps.running(sessionId), lazyDetails,
           new Set(rows.filter((_, index) => index >= boundary && calls[index].subagent < boundary).map((row) => row.id)),
+          (keys) => { for (const key of keys) processFolds.set(key, keys[0]); },
         );
         return context ? projected.filter((item) => firstId(item) !== context.id) : projected;
       };
@@ -327,18 +340,36 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       if (cut && items.length === 0) items = project(live, true);
       if (cut && items.length === 0) unavailable();
       const safeStarts = historyPageSafeStarts([...raw, ...live]);
+      let hydratedStart = 0;
       if (outlined) {
-        const candidate = items.slice(historyPageStart(items, safeStarts, false));
-        const ids: string[] = [];
-        mapHistoryViewMessages(candidate, (rows) => {
-          ids.push(...rows.filter((row) => !row.id.startsWith('history-live:')).map((row) => row.id));
-          return rows;
+        hydratedStart = historyPageStart(items, safeStarts, !before, processFolds, !before);
+        const bodiesOf = (item: HistoryViewItem<T>): string[] => {
+          const ids: string[] = [];
+          mapHistoryViewMessages([item], (rows) => {
+            ids.push(...rows.filter((row) => !row.id.startsWith('history-live:')).map((row) => row.id));
+            return rows;
+          });
+          return ids;
+        };
+        const hydrated = new Map<string, T>();
+        await measureTraceOperation('local-db:messages:hydrate', async () => {
+          let hydratedBytes = 0;
+          let reached = items.length;
+          while (reached > hydratedStart && hydratedBytes <= HISTORY_VIEW_PAGE_BYTES) {
+            const batch: string[] = [];
+            while (reached > hydratedStart && batch.length < HYDRATE_BATCH_IDS) batch.unshift(...bodiesOf(items[--reached]));
+            for (const row of await deps.hydrate!(sessionId, [...new Set(batch)])) {
+              hydrated.set(row.id, row);
+              hydratedBytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
+            }
+          }
+          if (reached > hydratedStart) {
+            const safe = items.findIndex((item, index) => index >= reached && safeStarts.has(firstId(item)));
+            hydratedStart = safe >= 0 ? safe : reached;
+          }
         });
-        const bodies = await measureTraceOperation('local-db:messages:hydrate', () =>
-          deps.hydrate!(sessionId, [...new Set(ids)]));
-        const hydrated = new Map(bodies.map((row) => [row.id, row]));
-        items.splice(items.length - candidate.length, candidate.length,
-          ...mapHistoryViewMessages(candidate, (rows) => rows.map((row) => hydrated.get(row.id) ?? row)));
+        items.splice(hydratedStart, items.length - hydratedStart,
+          ...mapHistoryViewMessages(items.slice(hydratedStart), (rows) => rows.map((row) => hydrated.get(row.id) ?? row)));
       }
       if (options.workLines && !before) {
         const rows = [...raw, ...live];
@@ -419,7 +450,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       if (outlined) {
         for (const summary of historyWorkSummaries(items)) summary.revision += `:${outlineRevision}`;
       }
-      const selected = items.slice(historyPageStart(items, safeStarts, true));
+      const selected = items.slice(Math.max(hydratedStart, historyPageStart(items, safeStarts, true, processFolds, !before)));
       const hasMore = !exhausted || selected.length < items.length;
       const anchors = raw.length ? [raw[0].id, raw[raw.length - 1].id] : [];
       if (beforeAnchor) anchors.push(beforeAnchor.id);

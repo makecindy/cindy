@@ -19792,6 +19792,7 @@
       "attachmentMissingNamed": "附件「{{name}}」之卷未見，或已移去，或已刪除。歸於原處，可再試之。",
       "attachmentMissingList": "此諸附件之卷未見：{{names}}。或已移去，或已刪除，歸於原處，可再試之。",
       "attachmentMissingUnnamed": "附件之卷未見，或已移去，或已刪除。歸於原處，可再試之。",
+      "attachmentMissingMayHaveArrived": "彼機或已收此訊，再試必先核之。",
       "invalidInput": "此訊有誤，此機未收。",
       "maintenanceRetry": "Cindy 背景服務將修，稿已留存，請稍後再試。",
       "profileInUseByDesktop": "此資料為獨行之 Cindy 電腦端所用。先退其程，再傳訊。",

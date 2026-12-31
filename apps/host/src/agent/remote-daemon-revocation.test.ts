@@ -478,6 +478,7 @@ async function createAccountSwitchDaemonHarness(
     interactionBroker: { dispose: () => {} },
     pluginGateway: null,
     authRefreshFlight: null,
+    waitAuthRefreshFlightForBoundary: async () => undefined,
     deletionFlight: undefined,
     invalidation: null,
     disposeOwnerRuntime: async () => {
