@@ -1014,6 +1014,26 @@ it.each([true, false])('opens the Android keyboard once when the empty composer 
   expect(bridge.showKeyboard).toHaveBeenCalledExactlyOnceWith(42);
 });
 
+it.each(['ready later', 'never ready', 'blur', 'web-blur', 'background', 'terminated'] as const)(
+  'asks for the keyboard again until the input connection is there (%s)', async outcome => {
+    vi.useFakeTimers();
+    Platform.OS = 'android';
+    const refusals = outcome === 'never ready' ? 31 : outcome === 'ready later' ? 2 : 1;
+    for (let count = 0; count < refusals; count += 1) bridge.showKeyboard.mockResolvedValueOnce(false);
+    const { ref, page, send } = mount();
+    send({ type: 'ready' });
+    act(() => ref.current!.focus({ showKeyboard: true }));
+    send(voiceSelection(page.id));
+    expect(bridge.showKeyboard).toHaveBeenCalledOnce();
+    if (outcome === 'blur') act(() => ref.current!.blur());
+    if (outcome === 'web-blur') send({ type: 'blur' });
+    if (outcome === 'background') appState('background');
+    if (outcome === 'terminated') act(() => bridge.onRenderProcessGone());
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(bridge.showKeyboard).toHaveBeenCalledTimes(outcome === 'ready later' ? 3 : outcome === 'never ready' ? 31 : 1);
+  },
+);
+
 it('opens the collapsed composer instead of focusing it on a short press', () => {
   const composerCollapsedPress = vi.fn();
   const focus = vi.fn();

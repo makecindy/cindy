@@ -133,6 +133,11 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
     } | null>(null);
     const pendingFocusRef = useRef(false);
     const pendingKeyboardRef = useRef<(() => boolean) | undefined>(undefined);
+    const askingKeyboardRef = useRef<(() => boolean) | undefined>(undefined);
+    const dropKeyboardRequest = useCallback(() => {
+      pendingKeyboardRef.current = undefined;
+      askingKeyboardRef.current = undefined;
+    }, []);
     const pendingNodeInsertionsRef = useRef<ComposerNode[]>([]);
     const pendingImagePastesRef = useRef(new Map<string, PendingImagePaste>());
     const pendingImagePasteOrderRef = useRef<string[]>([]);
@@ -199,7 +204,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       rejectSnapshot(pendingSnapshotRef.current?.intent === 'detach'
         ? new Error('COMPOSER_WEBVIEW_REBUILT') : undefined);
       pendingFocusRef.current = false;
-      pendingKeyboardRef.current = undefined;
+      dropKeyboardRequest();
       if (pendingDocumentRef.current) pendingDocumentRef.current.focusAfter = false;
       const failedPastes = [...pendingImagePastesRef.current.values()];
       pendingImagePastesRef.current.clear();
@@ -262,8 +267,8 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       applyDocument(document);
     }, [applyDocument, document]);
     useEffect(() => {
-      if (!editable || hidden) pendingKeyboardRef.current = undefined;
-    }, [editable, hidden]);
+      if (!editable || hidden) dropKeyboardRequest();
+    }, [dropKeyboardRequest, editable, hidden]);
     useEffect(() => {
       inject(`window.cindyComposer.setConfig(${JSON.stringify(runtimeConfig)});`);
     }, [inject, runtimeConfig]);
@@ -375,7 +380,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         },
         blur: () => {
           pendingFocusRef.current = false;
-          pendingKeyboardRef.current = undefined;
+          dropKeyboardRequest();
           if (pendingDocumentRef.current?.focusAfter) {
             pendingDocumentRef.current = {
               ...pendingDocumentRef.current,
@@ -399,7 +404,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         if (typeof forwardedRef === 'function') forwardedRef(null);
         else forwardedRef.current = null;
       };
-    }, [applyDocument, currentGeneration, focusEditor, forwardedRef, inject, rejectSnapshot]);
+    }, [applyDocument, currentGeneration, dropKeyboardRequest, focusEditor, forwardedRef, inject, rejectSnapshot]);
 
     const persistPastedImage = useCallback(async (
       message: Extract<ComposerWebMessage, { type: 'paste-image' }>,
@@ -635,7 +640,9 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           selectionRef.current = { draft: current.draft, start, end,
             atomRange: { start: message.before.atomCount, end: message.through.atomCount } };
           if (showKeyboardIf && runtimeConfig.editable && AppState.currentState === 'active' && showKeyboardIf()) {
-            requestAndroidComposerKeyboard(event);
+            askingKeyboardRef.current = showKeyboardIf;
+            requestAndroidComposerKeyboard(event, () => askingKeyboardRef.current === showKeyboardIf
+              && AppState.currentState === 'active' && showKeyboardIf());
           }
         }
         return;
@@ -649,7 +656,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       if (message.type === 'scroll-edge') return onScrollEdgeChange?.({ atTop: message.atTop, atBottom: message.atBottom });
       if (message.type === 'focus') return onFocus?.();
       if (message.type === 'blur') {
-        pendingKeyboardRef.current = undefined;
+        dropKeyboardRequest();
         return onBlur?.();
       }
       if (message.type === 'hardware-submit') {
@@ -691,7 +698,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
             }
           });
       }
-    }, [applyDocument, commitPlainTextPaste, focusEditor, hardwareSubmitEnabled, hidden, inject, maxHeight, onBlur, onChangeDocument, onFocus, onHardwareSubmit, onHeightChange, onPasteImages, onPasteImagesLoadFailed, onPasteImagesLoading, onScrollEdgeChange, persistPastedImage, runtimeConfig, settlePastedImage, generation, currentGeneration, recovery.onPong, recovery.onReady, rejectSnapshot]);
+    }, [applyDocument, commitPlainTextPaste, dropKeyboardRequest, focusEditor, hardwareSubmitEnabled, hidden, inject, maxHeight, onBlur, onChangeDocument, onFocus, onHardwareSubmit, onHeightChange, onPasteImages, onPasteImagesLoadFailed, onPasteImagesLoading, onScrollEdgeChange, persistPastedImage, runtimeConfig, settlePastedImage, generation, currentGeneration, recovery.onPong, recovery.onReady, rejectSnapshot]);
 
     const heightStyle = useAnimatedStyle(() => ({ height: animatedHeight?.value ?? height }));
     const touchGesture = useMemo(() => Gesture.Native().enabled(Platform.OS === 'android'), []);
@@ -728,10 +735,19 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
   },
 );
 
-function requestAndroidComposerKeyboard({ nativeEvent }: WebViewMessageEvent) {
+const INPUT_CONNECTION_FRAMES = 30;
+
+function requestAndroidComposerKeyboard({ nativeEvent }: WebViewMessageEvent, stillWanted: () => boolean) {
   if (!('target' in nativeEvent) || typeof nativeEvent.target !== 'number' || nativeEvent.target <= 0) return;
+  const { target } = nativeEvent;
   const composer = requireOptionalNativeModule<{ showKeyboard?(tag: number): Promise<boolean> }>('CindyComposer');
-  void composer?.showKeyboard?.(nativeEvent.target).catch(() => undefined);
+  const ask = (framesLeft: number) => {
+    void composer?.showKeyboard?.(target).then((shown) => {
+      if (shown || framesLeft === 0) return;
+      requestAnimationFrame(() => { if (stillWanted()) ask(framesLeft - 1); });
+    }).catch(() => undefined);
+  };
+  ask(INPUT_CONNECTION_FRAMES);
 }
 
 function extensionForMime(mimeType: string): string {
