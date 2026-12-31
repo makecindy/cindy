@@ -670,3 +670,61 @@ test('interrupts directory deletion after the current file on Host shutdown, and
     await restarted.close();
   }
 });
+
+test('refuses to follow symlinks or Windows junctions on remote-agent and remote-agent/guest-homes, then cleans normally once real directories are restored', async t => {
+  const outsideRuns = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-ret-out-runs-')));
+  const outsideGuestHomes = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-ret-out-gh-')));
+  t.after(() => {
+    fs.rmSync(outsideRuns, { recursive: true, force: true });
+    fs.rmSync(outsideGuestHomes, { recursive: true, force: true });
+  });
+
+  const outsideRunsFile = path.join(outsideRuns, 'guest-homes', 'victim-a', 'codex', 'sessions', '2026', '01', 'old.jsonl');
+  const outsideGhFile = path.join(outsideGuestHomes, 'victim-b', 'codex', 'sessions', '2026', '01', 'old.jsonl');
+  await writeAgedFile(outsideRunsFile, 'keep-a', 100);
+  await writeAgedFile(outsideGhFile, 'keep-b', 100);
+
+  const f = setupHostRetentionEnv(t);
+  const runsRoot = path.join(f.profileDir, 'remote-agent');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+  f.writeLimits({
+    perDevice: 16,
+    total: 64,
+    idleMinutes: 30,
+    guestHomeRetentionEnabled: true,
+    guestHomeRetentionDays: 1,
+  });
+
+  const removeDirLink = async (linkPath: string) => {
+    if (process.platform === 'win32') await fsp.rmdir(linkPath);
+    else await fsp.unlink(linkPath);
+  };
+
+  await fsp.symlink(outsideRuns, runsRoot, linkType);
+  const runsLinkResult = await f.handle.trigger();
+  assert.ok(runsLinkResult);
+  assert.equal(runsLinkResult.skipped, true);
+  assert.equal(runsLinkResult.removedGuestDirs, 0);
+  assert.equal(fs.existsSync(outsideRunsFile), true);
+  await removeDirLink(runsRoot);
+
+  await fsp.mkdir(runsRoot, { recursive: true });
+  await fsp.symlink(outsideGuestHomes, f.guestHomesRoot, linkType);
+  const ghLinkResult = await f.handle.trigger();
+  assert.ok(ghLinkResult);
+  assert.equal(ghLinkResult.skipped, true);
+  assert.equal(ghLinkResult.removedGuestDirs, 0);
+  assert.equal(fs.existsSync(outsideGhFile), true);
+  await removeDirLink(f.guestHomesRoot);
+
+  const realExpiredDir = path.join(f.guestHomesRoot, 'guest-real-expired');
+  await writeAgedFile(path.join(realExpiredDir, 'codex', 'sessions', '2026', '01', 'old.jsonl'), 'real-old', 10);
+  const normalResult = await f.handle.trigger();
+  assert.ok(normalResult);
+  assert.equal(normalResult.skipped, false);
+  assert.equal(normalResult.removedGuestDirs, 1);
+  assert.equal(fs.existsSync(realExpiredDir), false);
+  assert.equal(fs.existsSync(outsideRunsFile), true);
+  assert.equal(fs.existsSync(outsideGhFile), true);
+});

@@ -273,4 +273,96 @@ describe('guest-homes time-based retention', () => {
 
     expect(await sweeper.trigger()).toBeNull();
   });
+
+  it('skips and warns when remote-agent itself is a symlink or Windows junction pointing outside', async () => {
+    const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ret-linked-runs-'));
+    const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ret-outside-runs-'));
+    try {
+      const outsideFile = path.join(outsideDir, 'guest-homes', 'project-a', 'codex', 'sessions', '2026', '01', 'old.jsonl');
+      await writeAgedFile(outsideFile, 'keep-outside-runs', 100);
+      const linkedRunsRoot = path.join(profileDir, 'remote-agent');
+      await fs.symlink(outsideDir, linkedRunsRoot, process.platform === 'win32' ? 'junction' : 'dir');
+
+      const log = { info: vi.fn(), warn: vi.fn() };
+      const result = await pruneExpiredGuestHomes({
+        runsRoot: linkedRunsRoot,
+        limits: { guestHomeRetentionEnabled: true, guestHomeRetentionDays: 1 },
+        now: NOW,
+        log,
+      });
+
+      expect(result.skipped).toBe(true);
+      expect(result.removedGuestDirs).toBe(0);
+      expect(result.removedFiles).toBe(0);
+      expect(log.warn).toHaveBeenCalledTimes(1);
+      expect(await exists(outsideFile)).toBe(true);
+    } finally {
+      await fs.rm(profileDir, { recursive: true, force: true });
+      await fs.rm(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips and warns when remote-agent/guest-homes is a symlink or Windows junction pointing outside', async () => {
+    const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ret-outside-gh-'));
+    try {
+      const outsideFile = path.join(outsideDir, 'project-b', 'codex', 'sessions', '2026', '01', 'old.jsonl');
+      await writeAgedFile(outsideFile, 'keep-outside-guest-homes', 100);
+      const linkedGuestHomes = path.join(runsRoot, 'guest-homes');
+      await fs.symlink(outsideDir, linkedGuestHomes, process.platform === 'win32' ? 'junction' : 'dir');
+
+      const log = { info: vi.fn(), warn: vi.fn() };
+      const result = await pruneExpiredGuestHomes({
+        runsRoot,
+        limits: { guestHomeRetentionEnabled: true, guestHomeRetentionDays: 1 },
+        now: NOW,
+        log,
+      });
+
+      expect(result.skipped).toBe(true);
+      expect(result.removedGuestDirs).toBe(0);
+      expect(result.removedFiles).toBe(0);
+      expect(log.warn).toHaveBeenCalledTimes(1);
+      expect(await exists(outsideFile)).toBe(true);
+    } finally {
+      await fs.rm(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('re-checks owned roots before deleting each guest dir so a mid-sweep link swap never deletes outside files', async () => {
+    const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ret-swap-outside-'));
+    const backupDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ret-swap-backup-'));
+    try {
+      const guestHomesRoot = path.join(runsRoot, 'guest-homes');
+      const localFile = path.join(guestHomesRoot, 'guest-swap', 'codex', 'sessions', '2026', '01', 'old.jsonl');
+      const outsideFile = path.join(outsideDir, 'guest-swap', 'codex', 'sessions', '2026', '01', 'old.jsonl');
+      await writeAgedFile(localFile, 'local-old', 100);
+      await writeAgedFile(outsideFile, 'precious-outside', 100);
+
+      const log = { info: vi.fn(), warn: vi.fn() };
+      let swapped = false;
+      const result = await pruneExpiredGuestHomes({
+        runsRoot,
+        limits: { guestHomeRetentionEnabled: true, guestHomeRetentionDays: 1 },
+        now: NOW,
+        log,
+        withGuestHomeLock: async (_name, fn) => {
+          if (!swapped) {
+            swapped = true;
+            await fs.rename(guestHomesRoot, path.join(backupDir, 'orig-guest-homes'));
+            await fs.symlink(outsideDir, guestHomesRoot, process.platform === 'win32' ? 'junction' : 'dir');
+          }
+          return fn();
+        },
+      });
+
+      expect(swapped).toBe(true);
+      expect(result.removedGuestDirs).toBe(0);
+      expect(result.removedFiles).toBe(0);
+      expect(log.warn).toHaveBeenCalled();
+      expect(await exists(outsideFile)).toBe(true);
+    } finally {
+      await fs.rm(outsideDir, { recursive: true, force: true });
+      await fs.rm(backupDir, { recursive: true, force: true });
+    }
+  });
 });

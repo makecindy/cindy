@@ -421,6 +421,38 @@ async function pruneExpiredCodexLogDb(
   }
 }
 
+type OwnedRootStatus = 'ok' | 'missing' | 'unsafe' | 'error';
+
+async function verifyOwnedGuestHomesRoot(
+  runsRoot: string,
+  guestHomesRoot: string,
+  log?: GuestHomeRetentionLog,
+): Promise<OwnedRootStatus> {
+  for (const [segment, target] of [
+    ['remote-agent', runsRoot],
+    ['remote-agent/guest-homes', guestHomesRoot],
+  ] as const) {
+    let stat;
+    try {
+      stat = await fsp.lstat(target);
+    } catch (error) {
+      if (isTransientFsError(error)) return 'missing';
+      log?.warn('Guest-homes retention sweep could not inspect root directory', {
+        segment,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return 'error';
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      log?.warn('Guest-homes retention sweep skipped unsafe root directory', {
+        segment,
+      });
+      return 'unsafe';
+    }
+  }
+  return 'ok';
+}
+
 export async function pruneExpiredGuestHomes(
   input: PruneExpiredGuestHomesInput,
 ): Promise<PruneExpiredGuestHomesResult> {
@@ -446,7 +478,8 @@ export async function pruneExpiredGuestHomes(
   const runWithLock: GuestHomeLockRunner = input.withGuestHomeLock ?? ((_name, fn) => fn());
   const shouldContinue = input.canContinue ?? (() => true);
   const removeFile = input.removeFile ?? (filePath => fsp.unlink(filePath));
-  const guestHomesRoot = path.resolve(input.runsRoot, 'guest-homes');
+  const runsRoot = path.resolve(input.runsRoot);
+  const guestHomesRoot = path.resolve(runsRoot, 'guest-homes');
 
   if (!shouldContinue() || readScopes() === null) {
     return {
@@ -456,6 +489,38 @@ export async function pruneExpiredGuestHomes(
       removedFiles: 0,
       removedBytes: 0,
       errors: 0,
+    };
+  }
+
+  const initialRootStatus = await verifyOwnedGuestHomesRoot(runsRoot, guestHomesRoot, input.log);
+  if (initialRootStatus === 'missing') {
+    return {
+      skipped: false,
+      retentionDays,
+      removedGuestDirs: 0,
+      removedFiles: 0,
+      removedBytes: 0,
+      errors: 0,
+    };
+  }
+  if (initialRootStatus === 'unsafe') {
+    return {
+      skipped: true,
+      retentionDays,
+      removedGuestDirs: 0,
+      removedFiles: 0,
+      removedBytes: 0,
+      errors: 0,
+    };
+  }
+  if (initialRootStatus === 'error') {
+    return {
+      skipped: false,
+      retentionDays,
+      removedGuestDirs: 0,
+      removedFiles: 0,
+      removedBytes: 0,
+      errors: 1,
     };
   }
 
@@ -487,19 +552,29 @@ export async function pruneExpiredGuestHomes(
   }
 
   let removedGuestDirs = 0;
+  let abortedByRootCheck = false;
   const counters = { removedFiles: 0, removedBytes: 0, errors: 0 };
 
+  const ensureRootsSafe = async (): Promise<boolean> => {
+    const status = await verifyOwnedGuestHomesRoot(runsRoot, guestHomesRoot, input.log);
+    if (status === 'ok') return true;
+    if (status === 'error') counters.errors += 1;
+    abortedByRootCheck = true;
+    return false;
+  };
+
   for (const entry of entries) {
-    if (!shouldContinue() || readScopes() === null) break;
+    if (abortedByRootCheck || !shouldContinue() || readScopes() === null) break;
     if (!isSafeChildName(entry.name)) continue;
     if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
     const guestDir = path.resolve(guestHomesRoot, entry.name);
     if (!isInside(guestHomesRoot, guestDir)) continue;
 
     await runWithLock(entry.name, async () => {
-      if (!shouldContinue()) return;
+      if (abortedByRootCheck || !shouldContinue()) return;
       const liveScopes = readScopes();
       if (!liveScopes) return;
+      if (!(await ensureRootsSafe())) return;
       const isActive = liveScopes.guestDirs.has(entry.name);
       if (!isActive) {
         const activity = await inspectGuestTree(guestDir);
@@ -512,6 +587,7 @@ export async function pruneExpiredGuestHomes(
           && activity.latestMtimeMs !== null
           && activity.latestMtimeMs < cutoffMs
         ) {
+          if (!(await ensureRootsSafe())) return;
           try {
             const dirStat = await fsp.lstat(guestDir);
             if (!dirStat.isSymbolicLink() && dirStat.isDirectory()) {
@@ -533,12 +609,14 @@ export async function pruneExpiredGuestHomes(
       }
 
       for (const segments of PRUNABLE_SUBDIRS) {
-        if (!shouldContinue() || readScopes() === null) return;
+        if (abortedByRootCheck || !shouldContinue() || readScopes() === null) return;
+        if (!(await ensureRootsSafe())) return;
         await pruneSubtreeFiles(guestDir, segments, cutoffMs, readScopes, shouldContinue, removeFile, counters);
       }
 
       const logScopes = readScopes();
-      if (shouldContinue() && logScopes !== null && !logScopes.guestDirs.has(entry.name)) {
+      if (!abortedByRootCheck && shouldContinue() && logScopes !== null && !logScopes.guestDirs.has(entry.name)) {
+        if (!(await ensureRootsSafe())) return;
         await pruneExpiredCodexLogDb(guestDir, entry.name, cutoffMs, readScopes, shouldContinue, removeFile, counters);
       }
     });
