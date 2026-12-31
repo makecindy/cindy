@@ -16,6 +16,7 @@ import {
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
   type SubscriptionAccountCommand,
   type SubscriptionPoolView,
+  type SubscriptionProvider,
 } from '../../../shared/subscriptionAccounts';
 
 async function accountPoolCommand(command: SubscriptionAccountCommand, deviceId?: string): Promise<SubscriptionPoolView> {
@@ -26,16 +27,21 @@ async function accountPoolCommand(command: SubscriptionAccountCommand, deviceId?
   return view;
 }
 
-function onAccountPoolEdited(listener: () => void, deviceId?: string): (() => void) | undefined {
-  if (!deviceId) return window.electronAPI.subscriptionAccounts.onChanged((event) => { if (!event.change) listener(); });
+function onAccountPoolEdited(listener: () => void, sources: readonly unknown[], deviceId?: string): (() => void) | undefined {
+  const edited = (event: { providerId?: unknown; change?: unknown } | null) => Boolean(event && sources.includes(event.providerId) && !event.change);
+  if (!deviceId) return window.electronAPI.subscriptionAccounts.onChanged((event) => { if (edited(event)) listener(); });
   return window.electronAPI.deviceLink.onRemotePush?.((push, stamp) => {
     if (push.deviceId !== deviceId || push.channel !== SUBSCRIPTION_ACCOUNTS_CHANGED) return;
-    if ((push.payload as { change?: unknown } | null)?.change || !isDeviceLinkRemotePushCurrent(push, stamp)) return;
+    if (!edited(push.payload as Parameters<typeof edited>[0]) || !isDeviceLinkRemotePushCurrent(push, stamp)) return;
     listener();
   });
 }
 
-export function ShareAccountStrategySection({ providerId, deviceId }: { providerId: string; deviceId?: string }) {
+export function ShareAccountStrategySection({ providerId, poolKind, deviceId }: {
+  providerId: string;
+  poolKind?: SubscriptionProvider;
+  deviceId?: string;
+}) {
   const { t } = useTranslation();
   useOptionalAuthUser();
   const owner = getDataOwnerGeneration();
@@ -55,9 +61,9 @@ export function ShareAccountStrategySection({ providerId, deviceId }: { provider
       setLoaded({ strategy: routeStrategyOf(view.strategy), accounts: view.accounts.length, owner });
     };
     void load();
-    const off = onAccountPoolEdited(() => { void load(); }, deviceId);
+    const off = onAccountPoolEdited(() => { void load(); }, [providerId, poolKind], deviceId);
     return () => { sequence.current += 1; off?.(); };
-  }, [providerId, deviceId, owner]);
+  }, [providerId, poolKind, deviceId, owner]);
 
   const save = async (strategy: RouteStrategy) => {
     sequence.current += 1;

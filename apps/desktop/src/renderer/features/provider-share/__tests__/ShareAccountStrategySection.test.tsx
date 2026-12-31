@@ -84,6 +84,18 @@ describe('ShareAccountStrategySection', () => {
     expect(await screen.findByText('providerShare.accountPick.weightedHint')).toBeTruthy();
   });
 
+  it.each([
+    { providerId: 'openai-second', poolKind: 'openai', own: 'openai', other: 'anthropic' },
+    { providerId: 'acp-plugin:one:agy~aaaaaaaa', poolKind: undefined, own: 'acp-plugin:one:agy~aaaaaaaa', other: 'acp-plugin:one:agy' },
+  ] as const)('rereads $providerId only for its own account edits', async ({ providerId, poolKind, own, other }) => {
+    render(<ShareAccountStrategySection providerId={providerId} poolKind={poolKind} />);
+    await screen.findByRole('combobox', { name: pick });
+    act(() => edited({ providerId: other }));
+    expect(local).toHaveBeenCalledTimes(1);
+    act(() => edited({ providerId: own }));
+    await waitFor(() => expect(local).toHaveBeenCalledTimes(2));
+  });
+
   it.each(['one account', 'unreadable accounts'])('stays out of the page with %s', async (state) => {
     accounts = 1;
     if (state === 'unreadable accounts') local.mockRejectedValue(new Error('offline'));
