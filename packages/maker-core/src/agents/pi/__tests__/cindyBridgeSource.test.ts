@@ -2348,7 +2348,7 @@ describe('cindy-bridge extension source', () => {
     );
     expect(source).toContain('const nextParams = applyCindyBashTimeoutParams(params);');
     expect(source).toContain(
-      'return bashTool.execute(id, nextParams as any, signal, onUpdate as any);',
+      'return localBashTool.execute(id, nextParams as any, signal, onUpdate as any);',
     );
     expect(source).toContain('cindyBashTimeoutDescription()');
     const executeSlice = source.slice(
