@@ -1959,7 +1959,7 @@ import {
 } from '../../shared/modelGroups.js';
 import { registerActiveModelGroupBindingReader } from '../model-groups/startBridge.js';
 import { buildAiModelGroupDiscovery, localPluginModelTargets } from '../model-groups/aiDiscovery.js';
-import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, writeModelGroupSwitchNote, type RunModelGroupBeforeSendPorts } from '../model-groups/applyTurnRouting.js';
+import { describeModelGroupTurnSwitchCause, recoverScheduledGroupBeforeSend, runModelGroupBeforeSend, writeModelGroupSwitchNote, type RunModelGroupBeforeSendPorts, type ScheduledGroupRecovery } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupPreviewOptions, botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
   desktopModelGroupRuntime,
@@ -6976,13 +6976,13 @@ let pendingAgentSwitchApplyHolder:
   ) => Promise<{ release: () => void; selection?: ScheduledModelSelection }>) | null = null;
 let cancelPendingAgentSwitchHolder: ((sessionId: string) => Promise<void>) | null = null;
 let recoverScheduledBoundModelGroupHolder:
-  ((sessionId: string, modelGroupId: string, signal?: AbortSignal) => Promise<boolean>) | null = null;
+  ((sessionId: string, recovery: ScheduledGroupRecovery, signal?: AbortSignal) => Promise<boolean>) | null = null;
 export async function recoverScheduledBoundModelGroup(
   sessionId: string,
-  modelGroupId: string,
+  recovery: ScheduledGroupRecovery,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  return await recoverScheduledBoundModelGroupHolder?.(sessionId, modelGroupId, signal) ?? false;
+  return await recoverScheduledBoundModelGroupHolder?.(sessionId, recovery, signal) ?? false;
 }
 let readSessionPermanentModelGroupSelectionHolder:
   ((sessionId: string, target: {
@@ -7566,8 +7566,9 @@ export async function prepareUnhealthySessionForSend(
   freshInputClientId?: string,
   userInitiatedRecovery = false,
   acpMediaRecovery?: AcpMediaRecovery,
+  codexPlainTextFollowup?: true,
 ): Promise<boolean> {
-  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery, acpMediaRecovery));
+  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery, acpMediaRecovery, codexPlainTextFollowup));
 }
 
 async function prepareSessionAccountsAndHistory(
@@ -7576,6 +7577,7 @@ async function prepareSessionAccountsAndHistory(
   freshInputClientId?: string,
   userInitiatedRecovery = false,
   acpMediaRecovery?: AcpMediaRecovery,
+  codexPlainTextFollowup?: true,
 ): Promise<boolean> {
   const accountRecovery = retry ? {
     ...subscriptionAccountRecoveryDeps,
@@ -7602,7 +7604,8 @@ async function prepareSessionAccountsAndHistory(
   if (switched) return true;
   const managed = hasLocalAgentVisibleRuntime(sessionId);
   return await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, managed ? undefined : freshInputClientId,
-    userInitiatedRecovery || !!freshInputClientId, undefined, managed ? undefined : acpMediaRecovery) ?? false;
+    userInitiatedRecovery || !!freshInputClientId, undefined, managed ? undefined : acpMediaRecovery,
+    !managed && codexPlainTextFollowup ? { codexPlainTextFollowup } : undefined) ?? false;
 }
 
 let runtimePluginBudgetClearer: ((sessionId: string) => void) | undefined;
@@ -8771,6 +8774,9 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
   },
   get isGatewayProxyTokenRecoveryErrorEvent() {
     return isGatewayProxyTokenRecoveryErrorEvent;
+  },
+  get isCodexLocalRequestBodyLimitRecoveryEligible() {
+    return (sessionId: string) => contextOverflowRolloverHolder?.isLocalCodexBodyLimitRecoveryEligible(sessionId) ?? false;
   },
   get overflowSuppressedBroadcasts() {
     return overflowSuppressedBroadcasts;
@@ -22583,6 +22589,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       || hasPendingAgentInteractionForSession(id)
       || hasIdleReleaseQueuedWork(inputCoordinator, id)
       || pendingCredentialSwitchHolder?.has(id) === true,
+    hasPendingInteraction: (id) => getPendingInteractionsForSession(id).length > 0,
     withLock: withSendToSessionLock,
     close: createIdleReleaseRuntimeClose(maker, withRehydrateCloseSuppressed),
     now: Date.now,
@@ -23352,18 +23359,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       options,
     );
 
-  recoverScheduledBoundModelGroupHolder = (sessionId, modelGroupId, signal) =>
-    withSendToSessionLock(sessionId, async () => {
-      signal?.throwIfAborted();
-      const result = await runDesktopModelGroupBeforeSend(sessionId, {
-        scheduled: true,
-        bootstrapAfterSwitch: false,
-        fallbackSelection: { type: 'route', id: modelGroupId },
-        forceCurrentUnavailable: true,
-        signal,
-      });
-      return result.switched;
-    });
+  recoverScheduledBoundModelGroupHolder = (sessionId, recovery, signal) =>
+    recoverScheduledGroupBeforeSend(sessionId, recovery, signal, options => runDesktopModelGroupBeforeSend(sessionId, options));
   readSessionPermanentModelGroupSelectionHolder = async (sessionId, target) =>
     (await activeModelGroupBinding(sessionId, target))?.selection ?? null;
 

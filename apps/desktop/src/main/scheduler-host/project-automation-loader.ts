@@ -393,14 +393,15 @@ export class ProjectAutomationLoader {
   ): Promise<number> {
     return this.serializeProjectMutation(workingDir, async () => {
       cleanup?.assertCurrent();
-      const existing = options?.includeUserSchedules
+      const includeUserSchedules = options?.includeUserSchedules ?? (cleanup !== undefined);
+      const existing = includeUserSchedules
         ? await this.workspaceSchedulesIn(workingDir)
         : await this.projectSchedulesIn(workingDir);
       for (const schedule of existing) {
         cleanup?.assertCurrent();
         await this.deps.scheduler.delete(schedule.id);
       }
-      if (options?.includeUserSchedules) {
+      if (includeUserSchedules) {
         cleanup?.assertCurrent();
         const db = this.deps.getDb();
         if (typeof db?.delete === 'function') {
@@ -409,7 +410,7 @@ export class ProjectAutomationLoader {
       }
       cleanup?.assertCurrent();
       await cleanup?.finish();
-      if (cleanup || options?.includeUserSchedules) this.invalidateCache(workingDir);
+      if (cleanup || includeUserSchedules) this.invalidateCache(workingDir);
       return existing.length;
     });
   }
@@ -923,6 +924,7 @@ async function physicalWorkingDir(workingDir: string, preserveCase = false): Pro
 }
 
 function boundUserSessionId(schedule: Schedule): string | undefined {
+  if (schedule.executionMode === 'script') return undefined;
   return (schedule.source ?? 'user') === 'user' ? schedule.targetSessionId : undefined;
 }
 
@@ -936,7 +938,8 @@ async function symlinkWorkingDir(workingDir: string): Promise<string | null> {
   const resolved = path.resolve(workingDir);
   try {
     const target = await fs.readlink(resolved);
-    return normalizedWorkingDirKey(path.resolve(path.dirname(resolved), target));
+    const parent = await fs.realpath(path.dirname(resolved));
+    return normalizedWorkingDirKey(path.resolve(parent, target));
   } catch {
     return null;
   }

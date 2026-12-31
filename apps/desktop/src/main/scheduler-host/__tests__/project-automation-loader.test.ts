@@ -530,6 +530,30 @@ describe('project automation concurrent mutations', () => {
     });
   });
 
+  it('resolves a workspace link from its physical parent without deleting an unrelated project', async () => {
+    await withConcurrentProject(async ({ dir, loader, stored }) => {
+      const root = await fs.realpath(dir);
+      const owner = path.join(root, 'level', 'owner');
+      const alias = path.join(root, 'alias');
+      const workspace = path.join(alias, 'bot', 'workspace');
+      const actual = path.join(root, 'level', 'external');
+      const unrelated = path.join(root, 'external');
+      await fs.mkdir(path.join(owner, 'bot'), { recursive: true });
+      await fs.mkdir(actual);
+      await fs.mkdir(unrelated);
+      const windows = process.platform === 'win32';
+      await fs.symlink(owner, alias, windows ? 'junction' : 'dir');
+      await fs.symlink(windows ? actual : '../../external', workspace, windows ? 'junction' : 'dir');
+      const schedule = projectSchedule({ desktop: false, feishu: false });
+      stored.set('actual', { ...schedule, id: 'actual', workingDir: actual, source: 'user' });
+      stored.set('unrelated', { ...schedule, id: 'unrelated', workingDir: unrelated, source: 'user' });
+
+      await loader.deleteProjectSchedules(workspace, undefined, { includeUserSchedules: true });
+
+      expect([...stored.keys()]).toEqual(['unrelated']);
+    }, { realFiles: true });
+  });
+
   it('deletes user and project schedules inside a removed workspace while preserving sibling directories and internal bot routines', async () => {
     await withConcurrentProject(async ({ dir, loader, stored }) => {
       const workspace = path.join(dir, 'buddy-workspace');

@@ -287,7 +287,7 @@ test('deletion cancels only the pending workspace move of the committed companio
   assert.equal(fs.existsSync(target), false);
 });
 
-test('an offline delete removes its workspace schedules and finishes the environment inside that project lock', async t => {
+test('an offline delete removes the workspace schedules and finishes the environment inside that project lock', async t => {
   const f = await fixture(t, { scheduler: 'started' });
   f.addSchedules();
   let guarded = 0, waited = false;
@@ -295,7 +295,7 @@ test('an offline delete removes its workspace schedules and finishes the environ
   f.state.finish = async check => {
     check();
     guarded++;
-    assert.deepEqual(f.schedules().map(row => row.id), ['peer'], 'finishes after its workspace schedules are gone');
+    assert.deepEqual(f.schedules().map(row => row.id), ['peer'], 'finishes after the workspace schedules are gone');
     concurrent = f.host.deleteCompanionProjectSchedules(f.workspace).finally(() => { waited = true; });
     for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
     assert.equal(waited, false, 'another change to this project waits for the finish');
@@ -365,7 +365,7 @@ test('a failed environment finish after its schedules are removed is reported as
   const result = await f.run();
   assert.equal(result.status, 'deleted');
   assert.ok(result.warnings?.includes('IMPORTED_ENVIRONMENT_CLEANUP_PENDING'), JSON.stringify(result));
-  assert.deepEqual(f.schedules().map(row => row.id), ['peer']);
+  assert.deepEqual(f.schedules(), [{ id: 'peer', dir: f.other }]);
   assert.deepEqual(f.effects.slice(5), ['tasks-deleted', 'finish-s:deleted', 'retire-bot', 'memory', 'recent', 'wallpaper', 'delete', 'notify-bot']);
 });
 
@@ -469,7 +469,7 @@ test('an active companion whose project cannot carry a personal schedule stays a
   assert.equal((await f.run('pause')).status, 'paused');
 });
 
-test('deleting without keeping after that refusal removes the files as chosen and hides nothing elsewhere', async t => {
+test('deleting without keeping after that refusal removes the workspace files and schedules', async t => {
   const f = await keepingProject(t, [['a-project', 'project'], ['b-personal', 'user', 'plugin-account']]);
   await assert.rejects(f.run('delete', { keepLocalProject: true }), /SCHEDULE_UNSUPPORTED:plugin-account/);
   assert.equal((await f.run()).status, 'deleted');

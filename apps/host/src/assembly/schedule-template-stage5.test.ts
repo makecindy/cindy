@@ -196,11 +196,14 @@ test('offline companion cleanup removes schedules by effective workspace and cle
     bound.run('recovered', dir, 'recovered');
     bound.run('remote', dir, 'remote');
     bound.run('unknown', dir, 'missing');
+    bound.run('script-inside', dir, 'outside');
+    bound.run('script-outside', other, 'inside');
+    f.db.prepare("UPDATE schedules SET execution_mode = 'script' WHERE id IN ('script-inside', 'script-outside')").run();
     const consent = f.db.prepare("INSERT INTO project_automation_consents (working_dir, consented_at, config_hash) VALUES (?, 1, 'hash')");
     consent.run(dir.replaceAll('\\', '/'));
     consent.run(other.replaceAll('\\', '/'));
     const remaining = () => f.db.prepare('SELECT id FROM schedules ORDER BY id').pluck().all();
-    const expected = ['moved-out', 'peer', 'recovered', 'remote', 'unknown'];
+    const expected = ['moved-out', 'peer', 'recovered', 'remote', 'script-outside', 'unknown'];
     const schedules = services.capture()!.companionSchedules();
     let finishes = 0;
     await schedules.remove(dir, {
