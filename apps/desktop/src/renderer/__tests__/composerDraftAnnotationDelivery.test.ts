@@ -400,6 +400,44 @@ describe('delivery of image annotations to another computer', () => {
     expect(localStrokes('a')).toEqual(FIRST);
   });
 
+  it('keeps an annotation cleared after an older dropped reply when a newer upload timed out and lands afterwards', async () => {
+    heldIds.add('a');
+    await save(image('a', FIRST));
+    failAdds = TIMED_OUT;
+    await save(image('a', SECOND));
+    failAdds = OFFLINE;
+    void markRemoteDraftDeviceReconnected(PEER);
+    await reply('a');
+    await annotate('a', undefined);
+    expect(uploads('a').slice(0, 2)).toEqual([FIRST, SECOND]);
+
+    storesAnnotations = true;
+    stored[0]!.annotationStrokes = SECOND;
+    await pushFromPeer();
+    expect(localStrokes('a')).toBeUndefined();
+    failAdds = null;
+    await reconnect();
+    expect(localStrokes('a')).toBeUndefined();
+    expect(storedStrokes('a')).toBeUndefined();
+  });
+
+  it('follows new peer annotations after a later upload was dropped and cleared following an earlier timeout', async () => {
+    await save(image('a'));
+    failAdds = TIMED_OUT;
+    await annotate('a', FIRST);
+    failAdds = null;
+    await annotate('a', THIRD);
+    await annotate('a', undefined);
+    expect(uploads('a')).toEqual([undefined, FIRST, THIRD]);
+
+    storesAnnotations = true;
+    stored[0]!.annotationStrokes = SECOND;
+    await pushFromPeer();
+    await reconnect();
+    expect(localStrokes('a')).toEqual(SECOND);
+    expect(storedStrokes('a')).toEqual(SECOND);
+  });
+
   it('accepts annotations removed on the peer once it has stored the local ones', async () => {
     storesAnnotations = true;
     await save(image('a', FIRST));

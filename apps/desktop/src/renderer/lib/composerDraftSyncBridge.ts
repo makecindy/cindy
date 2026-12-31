@@ -2691,6 +2691,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       ) {
         rememberDirtyAnnotations(key, file.id);
       }
+      const timedOutBeforeAdd = dirtyAnnotationIdsByKey.get(key)?.get(file.id)?.mayStillLand === true;
       const replacedRemoval = pendingRemoteRemovedByKey.get(key)?.ids.get(file.id);
       const replacesPendingRemoval = target.kind === 'remote' && Boolean(replacedRemoval);
       const mayReplaceHostCopy = prevMap.has(file.id) || replacedRemoval?.awaitingLateAdd === false;
@@ -2797,6 +2798,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           ) {
             if (annotationsDropped && peerAtAdd) {
               rememberDirtyAnnotations(key, file.id, {
+                mayStillLand: !timedOutBeforeAdd && dirtyAnnotationIdsByKey.get(key)?.get(file.id)?.mayStillLand,
                 dropped: {
                   annotations: annotationSignaturePart(file),
                   capabilityEpoch: peerAtAdd.capabilityEpoch,
