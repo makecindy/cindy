@@ -17864,7 +17864,7 @@
     },
     "projects": {
       "title": "Verknüpfte Projekte",
-      "description": "Projektmaterialien bei Bedarf lesen. Das Verknüpfen eines Projekts weist dessen Aufgaben nicht zu und startet keine Hintergrundarbeit.",
+      "description": "Projektmaterialien bei Bedarf lesen. Wird ein verknüpftes Projekt als schreibgeschützte Referenz verwendet, blockiert die automatische Prüfung Schreibvorgänge im Projekt auch bei Schreibzugriff auf das übergeordnete Verzeichnis. Das Verknüpfen eines Projekts weist dessen Aufgaben nicht zu und startet keine Hintergrundarbeit.",
       "empty": "Noch keine verknüpften Projekte.",
       "choose": "Projekt auswählen",
       "add": "Hinzufügen",

@@ -18047,7 +18047,7 @@
     },
     "projects": {
       "title": "Projetos vinculados",
-      "description": "Consulte os materiais do projeto quando necessário. Vincular um projeto não atribui suas tarefas nem inicia trabalho em segundo plano.",
+      "description": "Consulte os materiais do projeto quando necessário. Quando um projeto vinculado é usado como referência somente leitura, a revisão automática bloqueia gravações no projeto, mesmo que o diretório pai permita gravação. Vincular um projeto não atribui suas tarefas nem inicia trabalho em segundo plano.",
       "empty": "Nenhum projeto vinculado ainda.",
       "choose": "Escolha um projeto",
       "add": "Adicionar",

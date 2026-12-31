@@ -18047,7 +18047,7 @@
     },
     "projects": {
       "title": "Projets liés",
-      "description": "Consulter les ressources du projet au besoin. Lier un projet n'attribue pas ses tâches et ne lance aucun travail en arrière-plan.",
+      "description": "Consulter les ressources du projet au besoin. Lorsqu’un projet lié sert de référence en lecture seule, la revue automatique bloque les écritures dans ce projet, même si son répertoire parent est accessible en écriture. Lier un projet n'attribue pas ses tâches et ne lance aucun travail en arrière-plan.",
       "empty": "Aucun projet lié.",
       "choose": "Choisir un projet",
       "add": "Ajouter",

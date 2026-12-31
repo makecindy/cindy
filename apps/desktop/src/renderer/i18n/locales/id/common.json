@@ -17808,7 +17808,7 @@
     },
     "projects": {
       "title": "Proyek tertaut",
-      "description": "Membaca materi proyek saat diperlukan. Menautkan proyek tidak mengambil alih tugas di dalamnya dan tidak menjalankan pekerjaan latar belakang.",
+      "description": "Membaca materi proyek saat diperlukan. Saat proyek tertaut digunakan sebagai referensi baca-saja, tinjauan otomatis memblokir penulisan di dalam proyek meskipun direktori induknya dapat ditulisi. Menautkan proyek tidak mengambil alih tugas di dalamnya dan tidak menjalankan pekerjaan latar belakang.",
       "empty": "Belum ada proyek tertaut.",
       "choose": "Pilih proyek",
       "add": "Tambah",
