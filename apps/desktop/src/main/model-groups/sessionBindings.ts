@@ -27,6 +27,7 @@ import { createLogger } from '../logger.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
 import { readInheritedAutoReservePercent } from '../device-link/providerShareReserveRuntime.js';
 import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
+import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
 import { profileHandoverEpoch } from '../profileHandoverEpoch.js';
 import { invalidateSyncBatchKey, readInSyncBatch } from '../readBatchScope.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
@@ -261,11 +262,13 @@ export async function readModelGroupReservePolicyForDispatch(
 ): Promise<{ percent: number; autoSwitch: boolean } | undefined> {
   const routed = await readRoutedReservePolicy(sessionId, providerId, model, agentDeviceId);
   if (routed) return routed.percent > 0 ? routed : undefined;
-  return agentDeviceId ? undefined : readLocalClaudeReservePolicy(providerId);
+  return agentDeviceId ? undefined : readLocalReservePolicy(providerId);
 }
 
-function readLocalClaudeReservePolicy(providerId: string): { percent: number; autoSwitch: boolean } | undefined {
-  if (resolveSubscriptionPoolProvider(providerId)?.kind !== 'anthropic') return undefined;
+function readLocalReservePolicy(providerId: string): { percent: number; autoSwitch: boolean } | undefined {
+  const plugin = parsePluginEngineProviderId(providerId);
+  const subscription = plugin ? null : resolveSubscriptionPoolProvider(providerId);
+  if (plugin ? plugin.hostProviderId : !subscription || subscription.apiKey) return undefined;
   const percent = readInheritedAutoReservePercent(providerId);
   return percent > 0 ? { percent, autoSwitch: true } : undefined;
 }
