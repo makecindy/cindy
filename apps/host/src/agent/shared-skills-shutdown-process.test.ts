@@ -356,9 +356,16 @@ test('with proxy auto-configuration on, the helper starts only after the takeove
 
 test('a Host without a built-in Skill projection shuts down cleanly and its successor is admitted', darwinOnly, async context => {
   const env = await createHostProfile(context, 'none', false);
-  const h1 = await spawnHost(context, env, 'none-h1');
+  const task = '00000000-0000-4000-8000-000000000001';
+  const h1 = await spawnHost(context, env, 'none-h1', { CINDY_HOST_TEST_TASK_LOG: task });
   await waitFor(context, h1, env.profile, 'initial companion setup', () => companionSettled(env.profile));
   const stop1 = await h1.stopClean('none-h1');
+  const logs = path.join(env.profile, 'logs');
+  const written = (dir: string, match: RegExp) => fs.readdirSync(dir).filter(name => match.test(name)).map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('');
+  const taskLog = written(path.join(logs, 'sessions', task), /./);
+  assert.match(taskLog, /"running"/);
+  assert.doesNotMatch(taskLog, /process exited/, 'the task log is final before the closing check');
+  assert.match(written(logs, /^agent-/), /process exited/);
   assert.equal(builtInLinks(env.profile).size, 0);
   const h2 = await spawnHost(context, env, 'none-h2');
   await waitFor(context, h2, env.profile, 'successor companion check', () => companionSettled(env.profile));

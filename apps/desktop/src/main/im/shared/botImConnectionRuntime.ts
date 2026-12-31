@@ -101,6 +101,8 @@ export const {
 } = runtime;
 
 export const broadcastBotImConnectionsChanged = runtime.broadcast;
+export const liveBotImConnection = runtime.live;
+export const listBotImKnownGroups = runtime.listKnownGroups;
 
 const regionalScope = (channel: () => string | null | undefined) => regionalClientGate.enabled() ? channel() ?? null : null;
 export function configureBotImConnectionRuntime({ pluginConnections: plugins, ...next }: BotImConnectionRuntimeDeps): void {

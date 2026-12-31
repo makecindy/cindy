@@ -477,14 +477,29 @@ describe('ImBotSection', () => {
     expect(screen.queryByTestId('official-feishu')).toBeNull();
   });
 
-  it('auto-opens the companion connection dialog in Settings when targeted by imConn, preserving Telegram groups and removal', async () => {
+  it('auto-opens the companion connection dialog in Settings when targeted by imConn, preserving unified chat settings and removal', async () => {
     const remove = vi.fn(async () => ({ connections: [], archivedSessionIds: [] }));
-    const listGroups = vi.fn(async () => ({
-      connectionId: 'tg-1',
-      groups: [{ chatId: '-1001', chatName: 'Release Room', activation: 'mention' }],
+    const imChatSettingsList = vi.fn(async () => ({
+      channel: 'telegram' as const,
+      connected: true,
+      source: 'local' as const,
+      listError: null,
+      chats: [
+        { chatId: '@dm', kind: 'dm' as const, name: null, avatarUrl: null, project: null, route: null, permissionMode: null, members: false, membersPaused: false, memberLimit: 10 },
+        { chatId: '-1001', kind: 'group' as const, name: 'Release Room', avatarUrl: null, project: null, route: null, permissionMode: null, members: false, memberPermission: 'default' as const, groupActivation: 'mention' as const, membersPaused: false, memberLimit: 10 },
+      ],
+      projects: [],
+      channelProject: null,
+      companionDefaults: { botId: 'bot-1', name: 'Mia', route: null, permissionMode: 'auto' as const },
     }));
     Object.assign(window, {
       electronAPI: {
+        maker: {
+          imChatSettingsList,
+          imChatSettingsSet: vi.fn(),
+          imChatSettingsResumeMembers: vi.fn(),
+          imDefaultSettingsGet: vi.fn(async () => null),
+        },
         botImConnection: {
           list: vi.fn(async () => ({
             connections: [
@@ -499,8 +514,6 @@ describe('ImBotSection', () => {
               },
             ],
           })),
-          listGroups,
-          setGroupActivation: vi.fn(async () => ({ connectionId: 'tg-1', groups: [] })),
           remove,
           onChanged: () => () => undefined,
         },
@@ -515,6 +528,7 @@ describe('ImBotSection', () => {
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('@mia_bot');
     expect(await screen.findByText('Release Room')).toBeTruthy();
+    expect(imChatSettingsList).toHaveBeenCalledWith('telegram', { refresh: false, connectionId: 'tg-1' });
     expect(screen.getByRole('button', { name: 'bots.channels.removeAria' })).toBeTruthy();
   });
 });

@@ -2264,4 +2264,63 @@ describe('group attachment confirmation', () => {
       }), expect.any(Function));
     }
   });
+
+  describe.each(['send_group_message', 'reply_group_thread'])('direct attachments %s', tool => {
+    it('requires confirmation with a trusted summary in delegated turns and fails closed on invalid attachments', async () => {
+      const confirm = vi.fn<(sessionId: string, tool: string, args: unknown) => Promise<boolean>>(async () => true);
+      const summarizeDirectGroupAttachments = vi.fn(async (_sessionId: string, thread: boolean, args: Record<string, unknown>) => {
+        if ((args.attachments as string[])[0] === '../secret.txt') {
+          return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'outside workdir' };
+        }
+        return {
+          ok: true as const,
+          summary: {
+            groupName: '产品研发群',
+            isExternal: false,
+            ...(thread ? { threadTitle: String(args.target_message_id ?? '') } : {}),
+            files: [{ name: 'chart.png', size: 512 }],
+            totalBytes: 512,
+          },
+        };
+      });
+      const authorize = createTaskActionAuthorizer({
+        capture: async () => ({ key: 'task', delegated: true, ownerInput: false, assertCurrent: async () => {} }),
+        confirm,
+        summarizeDirectGroupAttachments,
+      });
+      const baseArgs = {
+        group_id: 'group-1',
+        ...(tool === 'reply_group_thread' ? { target_message_id: 'msg-1' } : {}),
+        text: '附上图表',
+      };
+      expect(await authorize({ ...call(tool), args: { ...baseArgs, attachments: ['../secret.txt'] } })).toMatchObject({
+        ok: false,
+        errorCode: 'PERMISSION_DENIED',
+      });
+      expect(confirm).not.toHaveBeenCalled();
+
+      expect(await authorize({ ...call(tool), args: { ...baseArgs, attachments: ['chart.png'] } })).toMatchObject({ ok: true });
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(getConfirmationAttachments(confirm.mock.calls[0]![2])).toMatchObject({
+        groupName: '产品研发群',
+        files: [{ name: 'chart.png', size: 512 }],
+        totalBytes: 512,
+      });
+    });
+
+    it('requires confirmation for scheduled direct attachments even when auto-review allows', async () => {
+      const h = scheduledFixture();
+      h.runtime.reviewHostPermissionAction.mockResolvedValue({ verdict: 'allow' });
+      const request = {
+        ...call(tool),
+        args: {
+          group_id: 'group-1',
+          ...(tool === 'reply_group_thread' ? { target_message_id: 'msg-1' } : {}),
+          attachments: ['chart.png'],
+        },
+      };
+      expect(await withToolCallAuthority(h.authorize, request, async () => 'sent')).toBe('sent');
+      expect(h.confirm).toHaveBeenCalledTimes(1);
+    });
+  });
 });

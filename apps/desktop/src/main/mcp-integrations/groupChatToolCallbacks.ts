@@ -513,6 +513,9 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
 
     sendMessage: ({ callerSessionId, asTeammate, followReplies, ...rest }) =>
       execute(callerSessionId, true, async (service, defaultGroupId, beforeWrite, callerBotId) => {
+        if (rest.attachments && rest.attachmentRefs) {
+          return { ok: false, errorCode: 'INVALID_PARAMS', message: 'attachments 与 attachment_refs 不能同时使用。' };
+        }
         if (rest.attachmentRefs?.length && !asTeammate) {
           return {
             ok: false,
@@ -538,7 +541,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         }
         const sent = await service.sendMessage({
           ...rest,
-          ...(rest.attachmentRefs?.length && callerSessionId ? { callerSessionId } : {}),
+          ...(callerSessionId ? { callerSessionId } : {}),
           ...(rest.pluginId ? { pluginMarket: deps.pluginMarket } : {}),
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
@@ -550,6 +553,9 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
 
     replyThread: ({ callerSessionId, asTeammate, ...rest }) =>
       execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId) => {
+        if (rest.attachments && rest.attachmentRefs) {
+          return Promise.resolve({ ok: false, errorCode: 'INVALID_PARAMS', message: 'attachments 与 attachment_refs 不能同时使用。' });
+        }
         if (rest.attachmentRefs?.length && !asTeammate) {
           return Promise.resolve({
             ok: false,
@@ -573,7 +579,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         }
         return service.replyThread({
           ...rest,
-          ...(rest.attachmentRefs?.length && callerSessionId ? { callerSessionId } : {}),
+          ...(callerSessionId ? { callerSessionId } : {}),
           ...(rest.pluginId ? { pluginMarket: deps.pluginMarket } : {}),
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),

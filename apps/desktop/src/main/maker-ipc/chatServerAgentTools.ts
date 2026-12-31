@@ -5,6 +5,7 @@ import type { GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
 import { botGroupMessageHeadline } from '@cindy/maker-shared/botGroupChat';
 import { botGroupMentionAudience, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import {
+  BOT_GROUP_ATTACHMENTS_MAX,
   botGroupPictureUrl,
   botGroupThreadShareOperationId,
   buildBotGroupQuoteCard,
@@ -16,7 +17,28 @@ import {
   type BotGroupMention,
   type BotGroupQuoteView,
 } from '../../shared/botGroupChat.js';
-import { ChatResponseError, chatGroupFailure, missingGroupCode } from './chatServerErrors.js';
+import { unlinkLocalFileLinks } from '../im/shared/localFileLinks.js';
+import {
+  ChatResponseError,
+  chatGroupFailure,
+  isPermanentAttachmentUploadError,
+  missingGroupCode,
+} from './chatServerErrors.js';
+import {
+  GroupAttachmentError,
+  prepareExplicitGroupAttachments,
+  prepareScheduledGroupReply,
+  type GroupAttachmentResolverDeps,
+  type ScheduledGroupTurnContext,
+} from './chatServerGroupAttachmentsCore.js';
+import type { createChatMediaCore } from './chatServerMediaCore.js';
+import {
+  finalizeInlineAttachmentLinks,
+  stripReplyImageLinks,
+  trimGroupReplyText,
+} from './chatServerReplyAttachments.js';
+import type { prepareChatReplyFiles } from './chatServerReplyFiles.js';
+import type { prepareChatReplyImages } from './chatServerReplyImages.js';
 import {
   bodyText,
   chatAttachmentName,
@@ -137,6 +159,12 @@ export interface ChatServerAgentToolsPorts {
   ensureAssistantSessionsReady(): Promise<void>;
   assistantSessions?(): Record<string, { sessionId: string; previousSessionIds?: string[] }>;
   taskCards?(): Record<string, { roomId: string; taskId: string; deviceId: string | null }>;
+  uploadMedia?: ReturnType<typeof createChatMediaCore>['upload'];
+  attachments?: GroupAttachmentResolverDeps & {
+    prepareReplyFiles?: typeof prepareChatReplyFiles;
+    prepareReplyImages: typeof prepareChatReplyImages;
+    translate?: (key: string) => string;
+  };
 }
 
 export interface GroupPluginMarket {
@@ -188,6 +216,7 @@ export interface GroupChatAgentService {
     botId?: string;
     text: string;
     operationId: string;
+    turn?: ScheduledGroupTurnContext;
     beforeWrite?: () => Promise<void> | void;
     assertWriteCurrent?: () => void;
   }): Promise<{ messageId: string; seq?: string }>;
@@ -252,6 +281,13 @@ function mapToolError(error: unknown): GroupToolOutcome {
       errorCode: error.errorCode,
       message: error.message,
       ...(error.data ? { data: error.data } : {}),
+    };
+  }
+  if (error instanceof GroupAttachmentError) {
+    return {
+      ok: false,
+      errorCode: error.errorCode,
+      message: error.message,
     };
   }
   if (error instanceof ZodError) {
@@ -415,21 +451,25 @@ function attachmentErrorMessage(code: string): string {
   }
 }
 
-function extractUploadedAttachments(body: GroupPostBody): Array<{ media_id: string; name: string }> {
-  const content = Array.isArray(body.content) ? body.content : [];
-  const items: Array<{ media_id: string; name: string }> = [];
-  for (const block of content) {
-    if (!block || typeof block !== 'object') continue;
-    const candidate = block as { type?: unknown; mediaId?: unknown; caption?: unknown };
-    if (candidate.type === 'media' && typeof candidate.mediaId === 'string') {
-      items.push({
-        media_id: candidate.mediaId,
-        name: typeof candidate.caption === 'string' ? candidate.caption : 'attachment.pdf',
-      });
-    }
+function attachmentReceipts(content: unknown): Array<{ media_id: string | null; name: string }> {
+  if (!Array.isArray(content)) return [];
+  const receipts: Array<{ media_id: string | null; name: string }> = [];
+  for (const item of content) {
+    if (!item || typeof item !== 'object') continue;
+    const block = item as { type?: unknown; mediaId?: unknown; caption?: unknown };
+    if (block.type !== 'media') continue;
+    receipts.push({
+      media_id: typeof block.mediaId === 'string' && block.mediaId ? block.mediaId : null,
+      name: typeof block.caption === 'string' && block.caption ? block.caption : 'file',
+    });
   }
-  return items;
+  return receipts;
 }
+
+const explicitAttachmentListParam = z
+  .array(z.string().trim().min(1).max(4096))
+  .min(1)
+  .max(BOT_GROUP_ATTACHMENTS_MAX);
 
 function teammateMentionReceipt(snapshot: Snapshot, mentions: string[]) {
   const targets = new Set(mentions);
@@ -453,32 +493,59 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     }
   };
 
-  async function pluginPost(
-    input: { text: string; pluginId?: string; pluginMarket?: GroupPluginMarket },
-    guard: GroupMessageWriteGuard, key: string | null, signature: string | null,
-    quotedMessageId: string | null, build: (text: string, pluginCard: BotGroupPluginCard) => GroupPostBody,
-  ): Promise<GroupPostBody> {
+  async function resolvePluginCard(
+    input: { pluginId?: string; pluginMarket?: GroupPluginMarket },
+    guard: GroupMessageWriteGuard,
+  ): Promise<{ scope: 'public' | 'organization'; card: BotGroupPluginCard }> {
     const { pluginId, pluginMarket } = input;
-    if (!isValidPluginResourceId(pluginId) || !pluginMarket)
+    if (!isValidPluginResourceId(pluginId) || !pluginMarket) {
       throw new AgentGroupToolError('INVALID_PARAMS', '请使用市场中可分享的插件编号。');
-    const caption = input.text.trim();
+    }
     await guard.prepare?.();
     guard.check?.();
     const plugin = await pluginMarket.lookup(pluginId).catch(() => null);
     const scope = plugin?.scope;
-    if (!plugin || (scope !== 'public' && scope !== 'organization'))
+    if (!plugin || (scope !== 'public' && scope !== 'organization')) {
       throw new AgentGroupToolError('PLUGIN_UNAVAILABLE', '插件不可用或当前账号无权分享。');
+    }
     await guard.prepare?.();
     guard.check?.();
-    const saved = key ? idempotentSendCache.get(key) : undefined;
-    if (saved) {
-      if (saved.signature !== signature || saved.pluginScope !== scope)
-        throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
-      if (saved.body) return saved.body;
+    return { scope, card: buildBotGroupPluginCard(pluginId, scope, plugin.name) };
+  }
+
+  async function uploadExplicitAttachments(
+    roomId: string,
+    operationId: string,
+    authorActorId: string,
+    callerSessionId: string | undefined,
+    rawAttachments: readonly string[] | undefined,
+    guard: GroupMessageWriteGuard,
+  ): Promise<ChatContentBlock[]> {
+    if (!rawAttachments?.length) return [];
+    const parsed = explicitAttachmentListParam.parse(rawAttachments);
+    if (!ports.uploadMedia || !ports.attachments) {
+      throw new AgentGroupToolError('CAPABILITY_NOT_AVAILABLE', '当前群聊服务暂不支持上传附件。');
     }
-    const body = build(caption, buildBotGroupPluginCard(pluginId, scope, plugin.name));
-    if (key && signature) rememberIdempotentSend(key, { signature, quotedMessageId, body, pluginScope: scope });
-    return body;
+    if (!callerSessionId) {
+      throw new AgentGroupToolError('PERMISSION_DENIED', '无法识别调用方任务身份，不能读取附件。');
+    }
+    const assertCurrent = async () => {
+      await guard.prepare?.();
+      guard.check?.();
+    };
+    await assertCurrent();
+    const prepared = await prepareExplicitGroupAttachments(
+      { sessionId: callerSessionId, attachments: parsed, assertCurrent },
+      ports.attachments,
+    );
+    await assertCurrent();
+    return ports.uploadMedia(
+      roomId,
+      `agent-tool:${operationId}`,
+      prepared.attachments,
+      authorActorId,
+      assertCurrent,
+    );
   }
 
   const attachmentLabel = (block: Message['content'][number]) =>
@@ -968,17 +1035,91 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       if (!isGroupRoom(s.room) || s.room.state !== 'joined' || s.room.archived || s.room.dissolved_at) {
         throw new Error('GROUP_UNAVAILABLE');
       }
-      const text = z.string().trim().min(1).parse(input.text).slice(0, 16_000);
+      const rawText = z.string().parse(input.text);
       const threadRootId = input.threadRootId ? chatId.parse(input.threadRootId) : undefined;
-      const humanIds = resolveHumanMentionIdsFromText(s, text, input.actorId);
-      const { recipients, mentionAudience } = resolveHumanWriteMentions(s, humanIds, false);
       const assertCompanion = companionWriteGuard(s, input.botId, input.actorId, reason => new Error(reason));
+      const assertCurrent = () => {
+        input.assertWriteCurrent?.();
+        assertCompanion?.();
+      };
+      const validateUpload = async () => {
+        await input.beforeWrite?.();
+        assertCurrent();
+      };
+      const translateNotice = (key: string, fallback: string) =>
+        ports.attachments?.translate?.(key) ?? fallback;
+
+      let contentText = rawText.trim().slice(0, 16_000);
+      let uploadedMedia: ChatContentBlock[] = [];
+      if (input.turn && ports.uploadMedia && ports.attachments) {
+        await validateUpload();
+        const prepared = await prepareScheduledGroupReply(
+          { text: rawText, turn: input.turn, assertCurrent },
+          ports.attachments,
+        );
+        let omittedDuringUpload = false;
+        const uploadedMediaIds = new Map<string, string>();
+        if (prepared.attachments.length > 0) {
+          try {
+            await validateUpload();
+            uploadedMedia = await ports.uploadMedia(
+              roomId,
+              input.operationId,
+              prepared.attachments,
+              input.actorId,
+              validateUpload,
+              () => { omittedDuringUpload = true; },
+              (attachment, block) => {
+                if (block.type !== 'media' || !block.mediaId || !attachment.inlineRefKeys?.length) return;
+                for (const refKey of attachment.inlineRefKeys) uploadedMediaIds.set(refKey, block.mediaId);
+              },
+            );
+          } catch (error) {
+            if (!isPermanentAttachmentUploadError(error)) throw error;
+            await validateUpload();
+            uploadedMedia = [];
+            omittedDuringUpload = true;
+          }
+        }
+        contentText = uploadedMedia.length > 0
+          ? finalizeInlineAttachmentLinks(prepared.text, uploadedMediaIds)
+          : finalizeInlineAttachmentLinks(
+              stripReplyImageLinks(unlinkLocalFileLinks(prepared.text)),
+              new Map(),
+            );
+        if (prepared.omittedFiles > 0) {
+          const notice = translateNotice(
+            'bots.groupChat.assistant.filesOutsideWorkingDir',
+            '部分工作目录外的文件未随消息发送。',
+          );
+          contentText = contentText.trim() ? `${notice}\n\n${contentText}` : notice;
+        }
+        if (omittedDuringUpload || prepared.unavailableFiles > 0 || prepared.unavailableMedia) {
+          const notice = translateNotice(
+            'bots.groupChat.assistant.filesUnavailable',
+            '部分附件无法上传，已跳过。',
+          );
+          contentText = contentText.trim() ? `${notice}\n\n${contentText}` : notice;
+        }
+        contentText = trimGroupReplyText(contentText.trim(), 16_000);
+      } else {
+        contentText = z.string().trim().min(1).parse(rawText).slice(0, 16_000);
+      }
+      const content: ChatContentBlock[] = [
+        ...(contentText ? [{ type: 'text', text: contentText } as ChatContentBlock] : []),
+        ...uploadedMedia,
+      ];
+      if (content.length === 0) {
+        throw new Error('INVALID_INPUT');
+      }
+      const humanIds = resolveHumanMentionIdsFromText(s, contentText, input.actorId);
+      const { recipients, mentionAudience } = resolveHumanWriteMentions(s, humanIds, false);
       const posted = await ports.postMessage<{ id: string; seq?: string }>(
         roomId,
         {
           operationId: input.operationId,
           ...(threadRootId ? { threadRootId } : {}),
-          content: [{ type: 'text', text }],
+          content,
           mentions: recipients,
           ...(mentionAudience ? { mentionAudience } : {}),
           ...(ports.caps().independentReplies ? { independentReplies: true } : {}),
@@ -987,8 +1128,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         {
           prepare: input.beforeWrite,
           check() {
-            input.assertWriteCurrent?.();
-            assertCompanion?.();
+            assertCurrent();
           },
         },
       );
@@ -1579,10 +1719,13 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           postActorId = bot.actorId;
         }
         const refs = input.attachmentRefs?.length ? input.attachmentRefs : undefined;
+        if (input.attachmentRefs && input.attachments) {
+          throw new AgentGroupToolError('INVALID_PARAMS', 'attachments 与 attachment_refs 不能同时使用。');
+        }
         if (refs && input.pluginId) {
           throw new AgentGroupToolError('INVALID_PARAMS', '请分开发送插件卡片和 PDF 附件。');
         }
-        const text = z.string().trim().min(input.pluginId || refs ? 0 : 1).max(8000).parse(input.text);
+        const text = z.string().trim().min(input.pluginId || refs || input.attachments?.length ? 0 : 1).max(8000).parse(input.text);
         let resolvedFiles: Array<{ name: string; size: number; sha256: string; bytes: Buffer }> | undefined;
         if (refs) {
           if (!input.asBotId || !postActorId || !input.callerSessionId) {
@@ -1615,12 +1758,17 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
               mentionActorIds: input.mentionActorIds ?? [],
               mentionAll: input.mentionAll === true,
               asBotId: input.asBotId ?? null,
-              attachments: resolvedFiles ? resolvedFiles.map(file => ({ name: file.name, size: file.size, sha256: file.sha256 })) : null,
+              attachments: input.attachments ?? [],
+              referencedFiles: resolvedFiles ? resolvedFiles.map(file => ({ name: file.name, size: file.size, sha256: file.sha256 })) : null,
             })
           : null;
         const cached = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
         const guard = interactiveWriteGuard(s, input, postActorId);
         if (cached && cached.signature !== signature) {
+          throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
+        }
+        const resolvedPlugin = input.pluginId ? await resolvePluginCard(input, guard) : null;
+        if (cached && resolvedPlugin && cached.pluginScope !== resolvedPlugin.scope) {
           throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
         }
         if (cached && cached.receipt && !input.pluginId) {
@@ -1639,7 +1787,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         const executeSend = async (): Promise<Record<string, unknown>> => {
           let postBody: GroupPostBody;
           let quotedMessageId: string | null;
-          if (cached && cached.body && cached.signature === signature && !input.pluginId) {
+          if (cached && cached.body && cached.signature === signature) {
             postBody = cached.body;
             quotedMessageId = cached.quotedMessageId;
           } else {
@@ -1664,7 +1812,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
                   quotedMessageId,
                   reused: cached?.uploadedBlocks,
                 })
-              : [];
+              : await uploadExplicitAttachments(roomId, operationId, authorActorId, input.callerSessionId, input.attachments, guard);
             const build = (finalText: string, pluginCard?: BotGroupPluginCard) => ({
               operationId,
               content: [
@@ -1678,7 +1826,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
               ...(mentionPayload.mentionAudience ? { mentionAudience: mentionPayload.mentionAudience } : {}),
               ...(caps.independentReplies ? { independentReplies: true } : {}),
             });
-            postBody = input.pluginId ? await pluginPost(input, guard, cacheKey, signature, quotedMessageId, build) : build(text);
+            postBody = build(text, resolvedPlugin?.card);
           }
           let insertedCacheEntry = false;
           let posted: { id: string; seq?: string };
@@ -1687,9 +1835,10 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
               prepare: guard.prepare,
               check() {
                 guard.check?.();
-                if (!insertedCacheEntry && cacheKey && signature && !input.pluginId) {
+                if (!insertedCacheEntry && cacheKey && signature && !cached?.body) {
                   const current = idempotentSendCache.get(cacheKey);
                   rememberIdempotentSend(cacheKey, {
+                    ...(resolvedPlugin ? { pluginScope: resolvedPlugin.scope } : {}),
                     ...(current ?? { signature, quotedMessageId }),
                     signature,
                     quotedMessageId,
@@ -1713,7 +1862,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             throw error;
           }
           ports.changed(roomId);
-          const uploadedAttachments = extractUploadedAttachments(postBody);
+          const uploadedAttachments = attachmentReceipts(postBody.content);
           const receipt: Record<string, unknown> = {
             group_id: roomId,
             group_name: s.room.name,
@@ -1724,7 +1873,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             ...(uploadedAttachments.length ? { attachments: uploadedAttachments } : {}),
             ...(postActorId && input.mentionActorIds?.length ? teammateMentionReceipt(s, postBody.mentions) : {}),
           };
-          if (cacheKey && signature && !input.pluginId) {
+          if (cacheKey && signature && !input.attachments?.length && !input.pluginId) {
             const current = idempotentSendCache.get(cacheKey);
             rememberIdempotentSend(cacheKey, {
               ...(current ?? { signature, quotedMessageId }),
@@ -1781,6 +1930,9 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           postActorId = bot.actorId;
         }
         const refs = input.attachmentRefs?.length ? input.attachmentRefs : undefined;
+        if (input.attachmentRefs && input.attachments) {
+          throw new AgentGroupToolError('INVALID_PARAMS', 'attachments 与 attachment_refs 不能同时使用。');
+        }
         if (refs && input.pluginId) {
           throw new AgentGroupToolError('INVALID_PARAMS', '请分开发送插件卡片和 PDF 附件。');
         }
@@ -1788,7 +1940,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           throw new AgentGroupToolError('INVALID_PARAMS', '带 PDF 附件的话题回复不支持同步转发到主群（also_share_to_main=true）。');
         }
         const authorActorId = postActorId ?? ports.selfId();
-        const text = z.string().trim().min(input.pluginId || refs ? 0 : 1).max(8000).parse(input.text);
+        const text = z.string().trim().min(input.pluginId || refs || input.attachments?.length ? 0 : 1).max(8000).parse(input.text);
         const targetId = chatId.parse(input.targetMessageId);
         const target = await readSingleMessage(roomId, targetId);
         if (!target || target.deleted || target.origin === 'system') {
@@ -1846,11 +1998,16 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
               mentionActorIds: input.mentionActorIds ?? [],
               alsoShareToMain: input.alsoShareToMain === true,
               asBotId: input.asBotId ?? null,
-              attachments: resolvedFiles ? resolvedFiles.map(file => ({ name: file.name, size: file.size, sha256: file.sha256 })) : null,
+              attachments: input.attachments ?? [],
+              referencedFiles: resolvedFiles ? resolvedFiles.map(file => ({ name: file.name, size: file.size, sha256: file.sha256 })) : null,
             })
           : null;
         const cached = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
         if (cached && cached.signature !== signature) {
+          throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
+        }
+        const resolvedPlugin = input.pluginId ? await resolvePluginCard(input, guard) : null;
+        if (cached && resolvedPlugin && cached.pluginScope !== resolvedPlugin.scope) {
           throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
         }
         if (cached && cached.receipt && !input.pluginId) {
@@ -1868,7 +2025,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         }
         const executeReply = async (): Promise<Record<string, unknown>> => {
           let body: GroupPostBody;
-          if (cached && cached.body && cached.signature === signature && !input.pluginId) {
+          if (cached && cached.body && cached.signature === signature) {
             body = cached.body;
           } else {
             const mediaBlocks = resolvedFiles
@@ -1883,7 +2040,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
                   quotedMessageId: null,
                   reused: cached?.uploadedBlocks,
                 })
-              : [];
+              : await uploadExplicitAttachments(roomId, operationId, authorActorId, input.callerSessionId, input.attachments, guard);
             const build = (finalText: string, pluginCard?: BotGroupPluginCard) => ({
               operationId,
               threadRootId: rootId,
@@ -1895,7 +2052,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
               mentions: recipients,
               ...(caps.independentReplies ? { independentReplies: true } : {}),
             });
-            body = input.pluginId ? await pluginPost(input, guard, cacheKey, signature, null, build) : build(text);
+            body = build(text, resolvedPlugin?.card);
           }
           let insertedCacheEntry = false;
           let posted: { id: string; seq?: string };
@@ -1904,9 +2061,10 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
               prepare: guard.prepare,
               check() {
                 guard.check?.();
-                if (!insertedCacheEntry && cacheKey && signature && !input.pluginId) {
+                if (!insertedCacheEntry && cacheKey && signature && !cached?.body) {
                   const current = idempotentSendCache.get(cacheKey);
                   rememberIdempotentSend(cacheKey, {
+                    ...(resolvedPlugin ? { pluginScope: resolvedPlugin.scope } : {}),
                     ...(current ?? { signature, quotedMessageId: null }),
                     signature,
                     quotedMessageId: null,
@@ -1984,7 +2142,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             }
           }
 
-          const uploadedAttachments = extractUploadedAttachments(body);
+          const uploadedAttachments = attachmentReceipts(body.content);
           const receipt: Record<string, unknown> = {
             group_id: roomId,
             group_name: s.room.name,
@@ -2003,7 +2161,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
                 }
               : {}),
           };
-          if (cacheKey && signature && !input.pluginId && !shareError) {
+          if (cacheKey && signature && !input.attachments?.length && !input.pluginId && !shareError) {
             const current = idempotentSendCache.get(cacheKey);
             rememberIdempotentSend(cacheKey, {
               ...(current ?? { signature, quotedMessageId: null }),

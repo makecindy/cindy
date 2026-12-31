@@ -264,6 +264,15 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     }));
   });
 
+  it('shows the sidebar without sliding only when the topic replaces a list', async () => {
+    const animated: Array<boolean | undefined> = [];
+    const off = onRequestRightSidebarVisibility((_visibility, { animate }) => { animated.push(animate); });
+    await openDmThreadTab({ botId: 'bot-swap', rootSessionId: 'dm-swap', rootClientId: 'first', animate: false });
+    await openDmThreadTab({ botId: 'bot-swap', rootSessionId: 'dm-swap', rootClientId: 'second' });
+    off();
+    expect(animated).toEqual([false, undefined]);
+  });
+
   it('hands a simultaneous detached open to the winning window instead of hosting a second copy', async () => {
     mocks.inSidebarWindow = true;
     mocks.inSidebarTabWindow = true;
