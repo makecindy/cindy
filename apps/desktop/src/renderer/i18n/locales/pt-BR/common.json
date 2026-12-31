@@ -70,7 +70,8 @@
     "SERVICE_CONNECTED": "Conexão estabelecida com o serviço local da Cindy",
     "SERVICE_HISTORY": "O aplicativo e os dispositivos remotos usam as mesmas tarefas. As tarefas em segundo plano continuam ao fechar o aplicativo. O histórico anterior fica separado. Para vê-lo, desative o serviço de inicialização e abra a Cindy novamente.",
     "SERVICE_UPDATE": "O aplicativo e o serviço em segundo plano usam compilações diferentes. Instale a mesma compilação para a mesma região e abra a Cindy novamente.",
-    "WRITER_RESTART_REQUIRED": "A transferência foi registrada. Reinicie o computador uma vez e inicie o serviço em segundo plano do Cindy. Se já reiniciou, envie o código abaixo ao suporte.",
+    "WRITER_RESTART_REQUIRED": "A mudança já começou. Reinicie este computador uma vez e, depois, abra o Cindy antes de alterar arquivos dentro dele. A primeira abertura pode levar um ou dois minutos sem mostrar nenhuma janela. Não abra o Cindy de novo enquanto espera. Se esta mensagem aparecer de novo após reiniciar, reinicie mais uma vez. Se ela continuar aparecendo, envie o código abaixo ao suporte.",
+    "HOST_RESTART_REQUIRED": "O serviço em segundo plano do Cindy não conseguiu iniciar e é preciso reiniciar o computador uma vez. Depois, abra o Cindy novamente. Se já reiniciou, envie o código abaixo ao suporte em vez de reiniciar de novo.",
     "WRITER_UPGRADE_REQUIRED": "Atualize o Cindy e abra-o novamente para usar este perfil.",
     "HOST_PROFILE_ADOPTED": "Este perfil agora usa o serviço em segundo plano do Cindy. Feche o aplicativo anterior e abra o cliente atualizado do Cindy.",
     "WRITER_STILL_RUNNING": "Uma versão antiga ou outra instância do Cindy ainda usa este perfil. Encerre-a por completo, inclusive na bandeja do sistema, e tente novamente.",
@@ -80,6 +81,11 @@
     "KEYCHAIN_UNREADABLE": "O Cindy não conseguiu ler seu login neste Mac e por isso não foi aberto. Seu login e seus dados continuam intactos. Desbloqueie o Mac e abra o Cindy novamente. Se o macOS perguntar se o Cindy pode usar as chaves, escolha Permitir. Se a mensagem voltar a aparecer, envie o código abaixo ao suporte.",
     "HANDOVER_PENDING": "A transferência do perfil está incompleta. Inicie a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não volte à versão anterior nem exclua arquivos manualmente.",
     "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automações, por isso o Cindy não mudou para o serviço em segundo plano. Suas rotinas e seus dados continuam intactos. Abra o Cindy novamente para tentar outra vez. Se a mensagem voltar a aparecer, envie ao suporte os nomes dos Amigos abaixo.",
+    "SWITCH_POSTPONED": "Desta vez não foi possível mudar para o serviço em segundo plano. Você pode continuar usando o Cindy normalmente. Uma nova tentativa será feita na próxima vez que você o abrir.",
+    "ENTRY_REFUSED": "O Cindy não reconhece este arquivo na pasta de dados. Para proteger seus dados, ele não foi aberto desta vez:",
+    "ENTRY_REFUSED_HELP": "Feche os programas que possam estar usando o arquivo, mova-o para outro lugar sem excluí-lo e abra o Cindy novamente. Se ele ainda não abrir, reinicie o computador e tente de novo.",
+    "ENTRY_LINKED": "Este arquivo na pasta de dados do Cindy está vinculado a um arquivo em outro lugar. Para proteger seus dados, ele não foi aberto desta vez:",
+    "ENTRY_LINKED_HELP": "Feche os programas que possam estar usando o arquivo, faça uma cópia dele, substitua o original pela cópia mantendo o mesmo nome e abra o Cindy novamente. Se ele ainda não abrir, reinicie o computador e tente de novo.",
     "WINDOW_DATA_COPY_FAILED": "Não foi possível copiar os dados anteriores da janela (logins do navegador integrado, ajustes da interface, rascunhos e posições de janela). Os arquivos originais continuam intactos. Você pode tentar novamente ou abrir a Cindy sem copiá-los.",
     "WINDOW_DATA_COPY_RETRY": "Tentar novamente",
     "WINDOW_DATA_COPY_SKIP": "Continuar sem copiar",
@@ -3275,6 +3281,7 @@
         "preview": "Testar agora",
         "previewStarting": "Abrindo a tela de privacidade. Quando a tela estiver coberta, pressione qualquer tecla para testar o bloqueio.",
         "previewUnavailable": "Não foi possível ativar a tela de privacidade. A tela do computador ainda pode estar visível.",
+        "lockerUnavailable": "Não foi possível ativar a tela de privacidade porque nenhum bloqueador de tela disponível foi encontrado neste ambiente.",
         "delay": {
           "30": "30 s",
           "60": "1 min",
@@ -5404,6 +5411,7 @@
         "refreshNoNew": "A lista de modelos está atualizada — nenhuma novidade",
         "refreshFailed": "Não foi possível atualizar a lista de modelos — tente novamente mais tarde",
         "refreshReconnect": "Não foi possível atualizar a lista de modelos. Reconecte este provedor e tente novamente.",
+        "vertexCatalogUnavailable": "Não foi possível listar os modelos do Vertex AI com esta chave de API. Verifique a chave e as permissões ou adicione um ID de modelo manualmente.",
         "refreshFetchDisabled": "A busca no catálogo remoto de modelos está desativada — atualização ignorada",
         "withdrawn": {
           "rowStatus": "Ausente na última atualização",
@@ -6104,6 +6112,16 @@
         "disabled": "LSP desativado — terá efeito em novas sessões do Agent",
         "toggleFailed": "Falha ao ativar/desativar LSP"
       }
+    },
+    "hostSwitch": {
+      "title": "Mudar para o serviço em segundo plano do Cindy",
+      "description": "As tarefas são executadas no serviço em segundo plano e continuam depois que você sai do Cindy. A mudança começa na próxima vez que você abrir o Cindy. Depois disso, não é possível voltar a uma versão anterior.",
+      "confirmTitle": "Mudar para o serviço em segundo plano do Cindy?",
+      "confirmDescription": "O Cindy reinicia e começa a mudança. Depois, ele pede que você reinicie o computador uma vez. A partir daí, não é possível voltar a uma versão anterior do Cindy. Todas as contas deste computador mudam juntas.",
+      "confirmAction": "Ativar e reiniciar o Cindy",
+      "notStarted": "Não foi possível iniciar a mudança da última vez, por isso esta opção foi desativada. Você pode continuar usando o Cindy normalmente ou tentar de novo.",
+      "disabled": "Desativado. Este computador não vai mudar",
+      "failed": "Não foi possível salvar esta configuração. Tente novamente"
     },
     "betaChannel": {
       "title": "Canal beta",
@@ -13886,6 +13904,11 @@
         "HOST_START_FAILED": {
           "body": "O serviço em segundo plano da Cindy encontrou um erro ao iniciar.",
           "action": "Reinicie o serviço em segundo plano da Cindy e abra a Cindy novamente. Se acontecer de novo, execute cindy-host status para ver o motivo."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Entre novamente",
+          "body": "Não foi possível ler o login salvo neste computador. Seus dados locais e conversas continuam aqui, e você poderá continuar depois de entrar novamente.",
+          "multipleAccounts": "Outras contas também precisarão entrar novamente uma por uma."
         }
       }
     },
@@ -30800,7 +30823,10 @@
       "refused": "O modelo recusou a solicitação",
       "location": "Esta tarefa não pode usar este local"
     },
+    "cooldownKind": {"connection": "Falha de conexão", "billing": "Falha de cobrança", "model": "Falha do modelo", "device": "Falha do dispositivo"},
+    "cooldownScope": {"device": "Dispositivo", "provider": "Provedor", "account": "Conta", "model": "Modelo"},
     "why": {
+      "cooldownUntil": "Ignorado temporariamente após uma falha recente; o tempo de espera é compartilhado entre tarefas. Na seleção, restavam cerca de {{seconds}} segundos para tentar novamente.",
       "expiringQuota": "Restam {{left}}% da cota, que é redefinida {{reset}}, por isso vai primeiro",
       "expiring": "Primeira pela cota",
       "order": "A primeira fonte disponível",

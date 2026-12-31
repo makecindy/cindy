@@ -597,7 +597,7 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     }
   }
   assert.equal(host.name, 'Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.count }})');
-  assert.equal(host['timeout-minutes'], 20);
+  assert.equal(host['timeout-minutes'], 30);
   assert.equal(host.steps.find(s => s.name === 'Run Host regressions')?.run,
     'pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/${{ matrix.count }}');
   const hostAcceptanceShards = {

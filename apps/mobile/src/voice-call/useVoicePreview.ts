@@ -93,7 +93,12 @@ export function useVoicePreview(deviceId: string | undefined) {
     }
   }, [deviceId, text]);
 
+  const currentDevice = useRef(deviceId);
   useEffect(() => {
+    if (currentDevice.current !== deviceId) {
+      currentDevice.current = deviceId;
+      setState(null);
+    }
     const unsubscribe = subscribeRemoteVoiceCallHostDisconnected((peer) => {
       if (peer === deviceId) stop();
     });

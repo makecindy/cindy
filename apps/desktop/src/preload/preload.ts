@@ -13,7 +13,7 @@ import type {
   OrcaPeerCollabSettingsView,
 } from '@cindy/maker-shared/orca-peer-board-sync';
 import type { BetaRecoveryAction, BetaRecoveryResult } from '../shared/betaRecovery';
-import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT } from '../shared/windowSlashCommands';
+import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, HOST_SWITCH_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT, type HostSwitchState } from '../shared/windowSlashCommands';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag';
 import { readNetworkFileKeyFromArgv } from '../shared/networkPath';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
@@ -48,6 +48,7 @@ import {
   FAVORITE_HOST_REPLY,
   FAVORITE_HOST_CHANGED,
   type HostModelFavoritesApi,
+  type HostNewMakerDefaultsApi,
   type ModelFavoritesHostApi,
 } from '../shared/modelFavoritesSync';
 import { invokeOpenPath } from './openPath';
@@ -1143,6 +1144,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       openAssistant: (): Promise<'opened' | 'unavailable'> => ipcRenderer.invoke('window:open-unattended-assistant'),
     },
   } : {}),
+  ...(process.argv.includes(HOST_SWITCH_ARGUMENT) ? {
+    hostSwitch: {
+      get: (): Promise<HostSwitchState> => ipcRenderer.invoke('update-host-switch-get'),
+      set: (enabled: boolean): Promise<HostSwitchState> => ipcRenderer.invoke('update-host-switch-set', enabled),
+      relaunch: (): Promise<boolean> => ipcRenderer.invoke('update-host-switch-relaunch'),
+    },
+  } : {}),
   mcpAppRetentionV2: process.argv.includes(MCP_APP_RETENTION_V2_ARGUMENT),
   hostConnection: {
     client: 'desktop',
@@ -1242,6 +1250,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
       };
     },
   } satisfies HostModelFavoritesApi,
+  hostNewMakerDefaults: {
+    getSnapshot: () => ipcRenderer.invoke('maker:new-maker-defaults:get-snapshot'),
+    importFromWindow: (snapshot) => ipcRenderer.invoke('maker:new-maker-defaults:import-window', snapshot),
+    onChanged: (listener) => {
+      const receive = (
+        _event: Electron.IpcRendererEvent,
+        defaults: unknown,
+        stamp?: Parameters<typeof listener>[1],
+      ) => listener(defaults, stamp);
+      ipcRenderer.on('maker:new-maker-draft:changed', receive);
+      return () => {
+        ipcRenderer.removeListener('maker:new-maker-draft:changed', receive);
+      };
+    },
+  } satisfies HostNewMakerDefaultsApi,
   setupMigration: {
     sources: () => ipcRenderer.invoke(SETUP_MIGRATION_IPC.SOURCES),
     preview: (deviceId, options) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.PREVIEW, deviceId, options),
@@ -4254,12 +4277,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     sessionId: string,
     intent?: 'explicit' | 'passive',
     expectedCompletionToken?: string,
+    options?: { dismissReadCompletions?: boolean },
   ): Promise<void> =>
     ipcRenderer.invoke(
       'notification:clear-session-attention',
       sessionId,
       intent,
       expectedCompletionToken,
+      ...(options !== undefined ? [options] : []),
     ),
   onSessionAttentionCleared: fanOutSessionAttentionCleared,
   onSessionAttentionMarked: fanOutSessionAttentionMarked,

@@ -1,0 +1,79 @@
+import { join } from 'node:path';
+
+import { atomicWriteFileSync, readAtomicFileSync } from './utils/atomicWriteFile.js';
+
+export type PackagedHandover = 'off' | 'on' | 'stop';
+
+const ARGUMENT = '--handover-to-host';
+
+function readSaved(file: string): { enabled?: boolean; failed: boolean } {
+  try {
+    const text = readAtomicFileSync(file, { repair: false });
+    if (text === null) return { failed: false };
+    const saved = JSON.parse(text);
+    return { enabled: saved?.enabled === true, failed: saved?.failed === true };
+  } catch {
+    return { enabled: false, failed: false };
+  }
+}
+
+function takeArgument(argv: string[]): boolean {
+  let taken = false;
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    if (argv[index] !== ARGUMENT) continue;
+    argv.splice(index, 1);
+    taken = true;
+  }
+  return taken;
+}
+
+export function createHandoverSwitch(input: {
+  packaged: PackagedHandover | null;
+  appData: string;
+  region: string;
+  argv: string[];
+  started: () => boolean;
+}) {
+  const { packaged } = input;
+  const file = join(input.appData, `.cindy-handover-switch-${input.region}.json`);
+  const requested = packaged !== null && takeArgument(input.argv);
+  let withdrawn = false;
+  const save = (state: { enabled: boolean; failed?: true }) => atomicWriteFileSync(file, `${JSON.stringify(state)}\n`);
+  const open = () => packaged !== null && !withdrawn &&
+    (requested || (packaged !== 'stop' && (readSaved(file).enabled ?? packaged === 'on')));
+  return {
+    open,
+    offered: packaged === 'off' || packaged === 'on',
+    withdrawn: () => withdrawn,
+    failed: () => readSaved(file).failed,
+    choose(enabled: boolean) {
+      if (!enabled && input.started()) throw new Error('this computer has already begun switching');
+      save({ enabled });
+      withdrawn = !enabled;
+    },
+    abandon(): 'refused' | 'off' | 'unsaved' {
+      if (packaged === null || input.started()) return 'refused';
+      if (withdrawn) return 'off';
+      withdrawn = true;
+      try {
+        save({ enabled: false, failed: true });
+        return 'off';
+      } catch {
+        return 'unsaved';
+      }
+    },
+  };
+}
+
+export type HandoverSwitch = ReturnType<typeof createHandoverSwitch>;
+
+let launch: HandoverSwitch | undefined;
+
+export function installHandoverSwitch(input: Parameters<typeof createHandoverSwitch>[0]): HandoverSwitch {
+  launch = createHandoverSwitch(input);
+  return launch;
+}
+
+export function installedHandoverSwitch(): HandoverSwitch | undefined {
+  return launch;
+}
