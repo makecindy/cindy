@@ -14393,6 +14393,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       operation,
       owner: getActiveDataOwnerPushStamp,
       leased: id => sessionTurnLeaseTracker.isTurnActive(id),
+      runtimeGeneration: id => getSessionRuntimeControlSnapshot(id).generation,
       busy: id => isAppSessionBoundaryPending() || isSessionInTurn(id) || isSessionTurnPendingCompletion(id)
         || !!maker.getSession(id)?.isTurnRunning() || !!maker.getSession(id)?.listBackgroundTasks().length
         || hasPendingAgentInteractionForSession(id) || inputCoordinator.hasPendingQueuedWork(id)

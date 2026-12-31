@@ -1659,6 +1659,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       const guard = batchPermissionGuard(request.id, request.expected, {
         operation: 'permission',
         owner: getActiveDataOwnerPushStamp,
+        runtimeGeneration: id => getSessionRuntimeControlSnapshot(id).generation,
         busy: id => isAppSessionBoundaryPending() || localBusy(id) || !!pendingSwitches.get(id),
       });
       return commitSessionPermissionMode(request.id, request.mode, false, undefined, guard);
@@ -1697,6 +1698,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           ? batchPermissionGuard(params.sessionId, params.batchExpected, {
               operation: 'model',
               owner: getActiveDataOwnerPushStamp,
+              runtimeGeneration: id => getSessionRuntimeControlSnapshot(id).generation,
               busy: id => isAppSessionBoundaryPending() || deps.inputQueue.isTurnRunning(id)
                 || deps.inputQueue.isTurnSettling(id)
                 || deps.inputQueue.isTurnContinuationPending(id)

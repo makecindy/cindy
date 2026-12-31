@@ -11,6 +11,7 @@ interface BatchPermissionPorts {
   owner: () => DataOwnerPushStamp;
   busy: (id: string) => boolean;
   leased?: (id: string) => Promise<boolean>;
+  runtimeGeneration: (id: string) => number;
   operation: 'model' | 'permission';
 }
 
@@ -22,7 +23,8 @@ function isExpectation(value: unknown): value is BatchPermissionExpectation {
     && (typeof config.providerId === 'string' || config.providerId === null)
     && (typeof config.fastMode === 'boolean' || config.fastMode === 'ultrafast')
     && typeof config.permissionMode === 'string' && isSessionPermissionMode(config.permissionMode)
-    && (config.activeTurnStartedAt === null || Number.isSafeInteger(config.activeTurnStartedAt));
+    && (config.activeTurnStartedAt === null || Number.isSafeInteger(config.activeTurnStartedAt))
+    && Number.isSafeInteger(config.runtimeGeneration);
 }
 
 export function parseBatchPermissionExpectation(value: unknown): BatchPermissionExpectation {
@@ -55,6 +57,9 @@ export function batchPermissionGuard(id: string, expected: BatchPermissionExpect
     const { sql, params } = batchPermissionCheck(id, expected);
     if (!snapshot?.client || !await snapshot.client.queryOne(sql, params)) {
       throwIpcError('PRECONDITION_FAILED', 'Task changed before batch update');
+    }
+    if (ports.runtimeGeneration(id) !== expected.runtimeGeneration) {
+      throwIpcError('PRECONDITION_FAILED', 'Task runtime changed before batch update');
     }
     assertIdle();
     if (ports.operation === 'model' && readModelGroupSessionBinding(id, { repair: false })) {

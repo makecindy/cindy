@@ -15,6 +15,7 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { configureHostOwner } from './claude-auth.mjs';
 import { createHostAgentHandoffPending } from './handoff-pending.ts';
 import { createHostRuntimeSelection } from './runtime-selection.ts';
+import { getSessionRuntimeControlSnapshot, recordUserSessionRuntimeAxisMutation } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 
 async function setup(t: TestContext) {
   const ownerId = 'owner-permission';
@@ -83,7 +84,8 @@ test('a new model group binding blocks Host batch switches but permits permissio
   await database.drizzle.insert(sessions).values({
     id, ...profile, title: 'Bound', permissionMode: 'ask', workingDir: root, createdAt: 1, updatedAt: 1,
   });
-  const expected = { ...getActiveDataOwnerPushStamp(), ...profile, permissionMode: 'ask', activeTurnStartedAt: null } as const;
+  const expected = { ...getActiveDataOwnerPushStamp(), ...profile, permissionMode: 'ask', activeTurnStartedAt: null,
+    runtimeGeneration: getSessionRuntimeControlSnapshot(id).generation } as const;
   const group = { type: 'route', id: 'coding' } as const;
   assert.equal(bindModelGroupSession(id, group, modelGroupCandidateKey(profile)), true);
   await assert.rejects(selection.switchAgent({
@@ -93,6 +95,22 @@ test('a new model group binding blocks Host batch switches but permits permissio
   assert.deepEqual(readModelGroupSessionBinding(id, { repair: false })?.selection, group);
   const row = await database.queryOne('SELECT model, permission_mode, pending_model_choice FROM sessions WHERE id = ?', [id]);
   assert.deepEqual(row, { model: 'demo', permission_mode: 'bypassPermissions', pending_model_choice: null });
+});
+
+test('runtime-only changes invalidate Host batch permission writes', async t => {
+  const { selection, database, root } = await setup(t);
+  const id = 'runtime-bound-task';
+  const profile = { agentKind: 'codex', providerId: 'local', model: 'demo', effort: 'high', fastMode: false } as const;
+  await database.drizzle.insert(sessions).values({
+    id, ...profile, title: 'Runtime changed', permissionMode: 'ask', workingDir: root, createdAt: 1, updatedAt: 1,
+  });
+  const expected = { ...getActiveDataOwnerPushStamp(), ...profile, permissionMode: 'ask', activeTurnStartedAt: null,
+    runtimeGeneration: getSessionRuntimeControlSnapshot(id).generation } as const;
+  recordUserSessionRuntimeAxisMutation(id, { effort: 'xhigh' });
+  await assert.rejects(selection.setPermissionMode(id, { mode: 'bypassPermissions', expected }, () => false),
+    { code: 'PRECONDITION_FAILED', message: /runtime changed/ });
+  const row = await database.queryOne('SELECT model, permission_mode, effort FROM sessions WHERE id = ?', [id]);
+  assert.deepEqual(row, { model: 'demo', permission_mode: 'ask', effort: 'high' });
 });
 
 test('给伙伴换模型时保留当前权限：对话权限真正变化时只通知一次名册刷新', async t => {

@@ -8,4 +8,5 @@ export interface BatchPermissionExpectation extends DataOwnerPushStamp {
   fastMode: boolean | 'ultrafast';
   permissionMode: string;
   activeTurnStartedAt: number | null;
+  runtimeGeneration: number;
 }

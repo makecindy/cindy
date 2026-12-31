@@ -153,6 +153,7 @@ export async function applySettings(
         ...persistedBatchProfile(current),
         permissionMode: current.permissionMode,
         activeTurnStartedAt: current.activeTurnStartedAt ?? null,
+        runtimeGeneration: current.runtimeGeneration ?? 0,
       };
       const result = await maker.switchSessionAgent(id, runtimeAgent(changeModel.agentKind),
         changeModel.model, changeModel.providerId, changeModel.effort, fastMode, { batchExpected });
@@ -178,6 +179,7 @@ export async function applySettings(
           fastMode: persisted.fastMode,
           permissionMode: beforePermission.permissionMode,
           activeTurnStartedAt: beforePermission.activeTurnStartedAt ?? null,
+          runtimeGeneration: beforePermission.runtimeGeneration ?? 0,
         });
       } catch (error) {
         recordPermissionFailure('commit', error);

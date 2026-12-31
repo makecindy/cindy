@@ -16,7 +16,7 @@ import { commitSessionPermissionModeWith } from '../sessionPermissionSettings';
 const binding = { selection: { type: 'route', id: 'coding' }, pickedKey: 'demo', at: 1 } as const;
 const expected = {
   dataOwnerId: 'owner', ownerGeneration: 1, agentKind: 'codex', model: 'demo', providerId: null,
-  permissionMode: 'ask', effort: 'high', fastMode: false, activeTurnStartedAt: 10,
+  permissionMode: 'ask', effort: 'high', fastMode: false, activeTurnStartedAt: 10, runtimeGeneration: 0,
 } as const;
 
 describe('idle-only batch permission commit', () => {
@@ -63,7 +63,7 @@ describe('idle-only batch permission commit', () => {
   function fixture(session?: Session) {
     const busy = vi.fn(() => session?.isTurnRunning() ?? false);
     const leased = vi.fn(async () => false);
-    const guard = batchPermissionGuard('task', expected, { operation: 'permission', owner: () => expected, busy, leased });
+    const guard = batchPermissionGuard('task', expected, { operation: 'permission', owner: () => expected, busy, leased, runtimeGeneration: () => 0 });
     const setPermissionMode = vi.fn(async (_mode: string, check?: () => void) => { check?.(); });
     const live = session ?? { permissionModeState: { mode: 'ask' }, setPermissionMode };
     const patched = vi.fn();
@@ -260,7 +260,7 @@ describe('idle-only batch permission commit', () => {
     expect(writePendingSwitch).not.toHaveBeenCalled();
   });
 
-  it.each(['running', 'changed', 'stale', 'paused', 'bound', 'bound during switch', 'idle'] as const)('guards desktop batch switches through IPC when the task is %s', async state => {
+  it.each(['running', 'changed', 'stale', 'paused', 'bound', 'bound during switch', 'runtime changed', 'idle'] as const)('guards desktop batch switches through IPC when the task is %s', async state => {
     let bound = state === 'bound';
     const readBinding = vi.spyOn(modelGroups, 'readModelGroupSessionBinding').mockImplementation(id => {
       expect(hasSendToSessionLock(id)).toBe(true);
@@ -275,6 +275,7 @@ describe('idle-only batch permission commit', () => {
       withSessionLock: withSendToSessionLock,
       createBatchGuard: (_event, id, snapshot) => batchPermissionGuard(id, snapshot, {
         operation: 'model', owner: () => expected, busy: () => running || !!pendingSwitches.get(id),
+        runtimeGeneration: () => state === 'runtime changed' ? 1 : 0,
       }),
       getSessionRow: async (id: string) => {
         expect(hasSendToSessionLock(id)).toBe(true);

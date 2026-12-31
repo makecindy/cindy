@@ -46,7 +46,7 @@ describe('sidebar session settings', () => {
     expect(await applySettings(plan, idle)).toBe('success');
     expect(api.setPermissionMode).toHaveBeenCalledWith('one', 'auto', {
       dataOwnerId: 'owner', ownerGeneration: 2, agentKind: 'codex', model: 'before', providerId: null,
-      effort: 'high', fastMode: false, permissionMode: 'ask', activeTurnStartedAt: null,
+      effort: 'high', fastMode: false, permissionMode: 'ask', activeTurnStartedAt: null, runtimeGeneration: 0,
     });
     expect(api.switchSessionAgent).not.toHaveBeenCalled();
   });
