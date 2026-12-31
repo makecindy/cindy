@@ -1083,7 +1083,7 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-SECTION 2: npm packages (603 packages)
+SECTION 2: npm packages (602 packages)
 ==============================================================================
 
 - @babel/code-frame@7.29.7 — MIT — https://github.com/babel/babel
@@ -1518,7 +1518,6 @@ SECTION 2: npm packages (603 packages)
 - mime-types@2.1.35 — MIT — https://github.com/jshttp/mime-types
 - mime-types@3.0.2 — MIT — https://github.com/jshttp/mime-types
 - mimic-fn@1.2.0 — MIT — https://github.com/sindresorhus/mimic-fn
-- minimatch@11.0.13 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
 - minimatch@11.0.31 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
 - ms@2.0.0 — MIT — https://github.com/zeit/ms
 - ms@2.1.3 — MIT — https://github.com/vercel/ms
@@ -9674,7 +9673,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[164] Applies to: npm:minimatch@11.0.13, npm:minimatch@11.0.31
+[164] Applies to: npm:minimatch@11.0.31
 ------------------------------------------------------------------------------
 # Blue Oak Model License
 

@@ -6,6 +6,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test, { type TestContext } from 'node:test';
@@ -305,6 +306,53 @@ function companionSettled(profile: string): boolean {
   const bots = path.join(ownerScopedPath(profile, OWNER_ID), 'bots');
   return fs.existsSync(path.join(bots, 'cindy-default', 'project-gitignore.json')) && !fs.existsSync(path.join(bots, '.initial-companion.lock'));
 }
+
+const STAND_IN_HELPER = `
+  const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
+  require('node:fs').writeFileSync(require('node:path').join(process.env.CINDY_PROXY_WORKER_PROFILE, 'Local State'), String(process.pid));
+  require('node:readline').createInterface({ input: process.stdin }).on('close', () => process.exit(0))
+    .on('line', line => { const { id, method } = JSON.parse(line); send({ id, result: method === 'ping' ? 'pong' : 'DIRECT' }); });
+  send({ ready: true, pid: process.pid });
+`;
+
+async function proxyHelper(env: HostProfile): Promise<string> {
+  if (process.env.CINDY_TEST_REAL_PROXY_HELPER) return process.env.CINDY_TEST_REAL_PROXY_HELPER;
+  const binary = path.join(env.root, 'Electron.app', 'Contents', 'MacOS', 'Electron');
+  const script = path.join(env.root, 'proxy-helper-stand-in.cjs');
+  await mkdir(path.dirname(binary), { recursive: true });
+  fs.symlinkSync(process.execPath, binary);
+  await writeFile(script, STAND_IN_HELPER);
+  return JSON.stringify({ binary, script });
+}
+
+test('with proxy auto-configuration on, the helper starts only after the takeover checks and works; quitting while it runs stops it first, so reopening needs no restart', darwinOnly, async context => {
+  const env = await createHostProfile(context, 'proxy-helper', false);
+  const helper = await proxyHelper(env);
+  const pids: number[] = [];
+  const bootedAt = String(fs.lstatSync(env.profile, { bigint: true }).ctimeNs + 1n);
+  for (const start of ['takeover', 'reopen']) {
+    const host = await spawnHost(context, env, `proxy-helper-${start}`, { CINDY_HOST_TEST_PROXY_HELPER: helper, CINDY_HOST_TEST_BOOTED_AT_NS: bootedAt });
+    pids.push(host.pid);
+    let state: unknown;
+    while (state !== 'ready') {
+      const status = await readHostProcessStatus(env.profile);
+      state = 'outboundProxy' in status ? (status.outboundProxy as { helper?: unknown }).helper : undefined;
+      assert.ok(host.child.exitCode === null, host.output());
+      // real-wait: wait for the real helper process of the real Host child to answer.
+      if (state !== 'ready') await delay(50, undefined, { signal: context.signal });
+    }
+    assert.notDeepEqual(fs.readdirSync(path.join(env.profile, 'proxy-helper')), [], start);
+    await waitFor(context, host, env.profile, 'initial companion setup', () => companionSettled(env.profile));
+    await host.stopClean(start);
+    const checks = hostEvents(env, host.pid, 'process_check');
+    assert.ok(checks.length > 0, start);
+    assert.deepEqual(checks.filter(check => check.desktop !== 0), [], `${start}: no check, before the start or while quitting, may find the helper running`);
+    const store = new DatabaseSync(path.join(env.profile, 'handover-reboot.sqlite'), { readOnly: true });
+    try { assert.ok(store.prepare('SELECT revision FROM clean_exit WHERE id=1').get()?.revision, `${start}: the normal exit is on record`); }
+    finally { store.close(); }
+  }
+  assertIsolated(env, pids);
+});
 
 test('a Host without a built-in Skill projection shuts down cleanly and its successor is admitted', darwinOnly, async context => {
   const env = await createHostProfile(context, 'none', false);

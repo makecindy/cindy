@@ -392,9 +392,13 @@ describe('Host main.ts wiring', () => {
 
   it('reads the macOS system proxy settings at startup, with the system scutil', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
-    assert.ok(main.includes("import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';\n"));
+    assert.ok(main.includes("import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings, useHostManualProxySettings } from './outbound-proxy.ts';\n"));
     assert.equal(main.split('startHostSystemProxySettings()').length - 1, 1);
-    assert.ok(main.includes("const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'\n  ? startHostSystemProxySettings().catch("));
+    assert.ok(main.includes("let proxyWarmup = command === 'login' || command === 'pi' ? startProxy() : undefined;\nif (serving) useHostManualProxySettings();\n"));
+    assert.ok(main.includes("\nif (managedPhase === 'preflight') {\n  profileOccupancy.release();\n  serviceLease.release();\n  process.exit(1);\n}\ncutoverSignal = profileOccupancy.signal;\nproxyWarmup = startProxy();\n"));
+    assert.equal(main.split('startProxy()').length - 1, 2);
+    const checks = ['.managedServe(', 'await captureCutoverStartup(', 'await startHostProfileCutover(', '\nproxyWarmup = startProxy();\n'].map(step => main.indexOf(step));
+    assert.deepEqual(checks, checks.filter(at => at > 0).sort((a, b) => a - b));
     assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    if (unattended) await assertUnattendedDesktopIdle(unattended);\n    await runLoginCommand(process.argv.slice(3));"));
     assert.ok(main.includes("} else if (command === 'pi') {\n  try {\n    await proxyWarmup;\n    const dataDir = resolveHostDataDir();"));
     assert.match(main, /startup = \(async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await new Promise<void>\(resolve => setImmediate\(resolve\)\);\n    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);

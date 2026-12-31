@@ -218,7 +218,7 @@ export function createHostPluginWindowApps(ports: HostPluginWindowAppsPorts) {
       case 'asset-read': return host.readWindowAsset(caller, sessionId, text(input.viewId), text(input.path));
       default:
         return handleMcpAppOperation(host, caller, sessionId, input,
-          { resource: (source, openId, deviceId) => resolvePage(caller, sessionId, source, openId, deviceId) }, ports.openSession, parseMcpAppCindyLink, true);
+          { trustedFrameMessages: true, resource: (source, openId, deviceId) => resolvePage(caller, sessionId, source, openId, deviceId) }, ports.openSession, parseMcpAppCindyLink, true);
     }
   }
 

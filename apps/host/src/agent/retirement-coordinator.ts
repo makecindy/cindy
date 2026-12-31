@@ -10,6 +10,7 @@ import { buildRemoteDaemonPaths, isSafeVersionString } from '../../../remote-dae
 import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
 import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK } from '../../../desktop/src/main/host-cutover-launch.js';
 import { rememberRefusedPath } from '../../../desktop/src/main/managedProfileCheckCore.js';
+import { restartStableLocation } from '../../../desktop/src/main/restartStableIdentityCore.js';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from '../runtime-lock.js';
 import { isUserFile } from './userFilesCore.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
@@ -53,7 +54,7 @@ async function directoryIdentity(path: string) {
   const canonical = await realpath(path);
   const stat = await lstat(canonical, { bigint: true });
   if (!stat.isDirectory() || stat.ino === 0n) throw new AdmissionError('HANDOVER_UNVERIFIED');
-  return [canonical, stat.dev.toString(), stat.ino.toString(), stat.birthtimeNs.toString()];
+  return restartStableLocation(canonical, stat);
 }
 
 async function writerStateFingerprint(profile: string) {
@@ -69,7 +70,7 @@ async function writerStateFingerprint(profile: string) {
       const path = join(directory, name);
       const stat = await lstat(path, { bigint: true });
       if (scope === 'root' && /\.db-(?:wal|journal)$/.test(name) && stat.isFile() && stat.size === 0n) continue;
-      hash.update(JSON.stringify([path, ...[stat.dev, stat.ino, stat.mode, stat.size,
+      hash.update(JSON.stringify([path, ...[stat.ino, stat.mode, stat.size,
         stat.mtimeNs, stat.ctimeNs].map(String)]));
       if (childScope) {
         if (!stat.isDirectory()) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -97,7 +98,7 @@ export async function sharedProfileFingerprint(root: string, fencedRegistry?: st
 }
 
 function encodeFields(path: string, stat: BigIntStats) {
-  const fields = [stat.dev, stat.ino, stat.birthtimeNs, stat.mode];
+  const fields = [stat.ino, stat.birthtimeNs, stat.mode];
   if (stat.isFile()) fields.push(stat.size, stat.mtimeNs, stat.ctimeNs);
   return JSON.stringify([path, ...fields.map(String)]);
 }
@@ -243,6 +244,7 @@ export async function scanSharedProfile(root: string, hostOwned = false, fencedR
   const customVersions = join(root, 'cindy-versions');
   const customVersionLaunches = join(customVersions, 'launches');
   const versionPending = join(customVersions, 'pending.json');
+  const proxyHelper = join(root, 'proxy-helper');
   const clients = join(root, CLIENT_REGISTRY_DIRECTORY);
   const clientLocks = ['', '-wal', '-shm', '-journal'].map(suffix => CLIENT_REGISTRY_MIGRATION_LOCK + suffix);
   const managedDaemonDirs = new Set([...MANAGED_REMOTE_DAEMON_DIRS].map(name => join(root, name)));
@@ -337,6 +339,10 @@ export async function scanSharedProfile(root: string, hostOwned = false, fencedR
           /^cindy-.+\.db\.migration-runtime\.json$/.test(name))) continue;
       const stat = lstatSync(path, { bigint: true });
       if (isFinderFile(name, stat)) continue;
+      if (path === proxyHelper) {
+        if (!stat.isDirectory() || await realpath(path) !== path) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        continue;
+      }
       if (directory === clients && await skipClientRegistration(path, name, stat)) continue;
       if (directory === logs && name === 'current.log') {
         if (!stat.isSymbolicLink()) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -373,13 +379,13 @@ export async function scanSharedProfile(root: string, hostOwned = false, fencedR
       if (daemonRuntimeFiles.has(path) || daemonTokens.has(path)) {
         if (!stat.isFile() || stat.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
         if (daemonTokens.has(path)) {
-          hash.update(JSON.stringify([path, 'daemon-token', ...[stat.dev, stat.mode, stat.size].map(String)]));
+          hash.update(JSON.stringify([path, 'daemon-token', ...[stat.mode, stat.size].map(String)]));
         }
         continue;
       }
       if (recoveryFileName !== null && name === recoveryFileName) {
         if (!stat.isFile() || stat.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
-        hash.update(JSON.stringify([path, 'recovery-file', ...[stat.dev, stat.mode, stat.size].map(String)]));
+        hash.update(JSON.stringify([path, 'recovery-file', ...[stat.mode, stat.size].map(String)]));
         continue;
       }
       const managedTarget = path !== logs && stat.isSymbolicLink() ? await managedLinks.verify(path, stat) : null;

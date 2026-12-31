@@ -31,6 +31,10 @@ export function useHostSystemProxySettings(readSettings: ReadSystemProxySettings
   systemProxySession = readSettings ? createMacSystemProxySession(readSettings, chromium) : null;
 }
 
+export function useHostManualProxySettings(platform: NodeJS.Platform = process.platform, readSettings = readScutilProxyOutput): void {
+  if (platform === 'darwin') useHostSystemProxySettings(readSettings);
+}
+
 export function useHostChromiumProxySession(chromium: SystemProxySession | null): void {
   systemProxySession = chromium;
 }

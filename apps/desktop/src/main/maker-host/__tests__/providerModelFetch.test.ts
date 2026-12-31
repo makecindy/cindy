@@ -389,6 +389,33 @@ describe('import discovery limits', () => {
     expect(filtered).toHaveBeenCalledExactlyOnceWith(filteredUrl, expect.anything());
   });
 
+  it.each(['claude-code', 'codex', 'pi'] as const)('keeps ModelScope public discovery separate from %s account inventory', async agent => {
+    const runtime = BUNDLED_CATALOG.presets!.find(preset => preset.id === 'modelscope')!.runtimes[agent]!;
+    const url = 'https://api-inference.modelscope.cn/v1/models';
+    const model = 'Qwen/Qwen3.8-27B';
+    const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+      fakeResponse(200, JSON.stringify({ object: 'list', data: [{ id: model }] })));
+    expect(await fetchProviderModels(spec({ agent, ...runtime }), fetcher)).toMatchObject({
+      ok: true, complete: false, models: [{ id: model }],
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls[0]?.[0]).toBe(url);
+    expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer sk-test');
+  });
+
+  it.each([
+    [200, { object: 'list', data: [] }, true],
+    [200, { object: 'list', data: [], error_code: 9 }, false],
+    [200, { data: [] }, false],
+    [401, { error: 'invalid token' }, false],
+  ])('distinguishes ModelScope empty inventory from errors (%i %j)', async (status, body, ok) => {
+    const fetcher = vi.fn(async () => fakeResponse(status, JSON.stringify(body)));
+    const route = spec({ agent: 'pi', baseUrl: 'https://api-inference.modelscope.cn/v1', wireProtocol: 'openai-chat' });
+    const result = await fetchProviderModels(route, fetcher);
+    expect(result).toMatchObject(ok ? { ok: true, complete: false, models: [] } : { ok: false });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('applies Voight catalog semantics to the requested origin after rejecting a cross-origin override', async () => {
     const official = 'https://gateway.voight.xyz/v1/models';
     const custom = 'https://tenant.gateway.voight.xyz/v1/models';

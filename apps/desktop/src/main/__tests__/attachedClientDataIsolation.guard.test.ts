@@ -35,6 +35,19 @@ describe('attached client data isolation source contracts', () => {
     expect(indexSrc).toContain('forbiddenProfileDir: attachedClientData.profileDir');
   });
 
+  it('renames unattended window data only in the start-up gate, after the verified service lock is held', () => {
+    expect(indexSrc).not.toContain('renameClientDataAfterLock');
+    expect(bootstrapSrc).toContain('const serviceLockScopeDir = authenticatedClientSingleton(realUserDataDirForLock, process.env);\nconst lockScopeDirForLock = serviceLockScopeDir ?? (');
+    expect(bootstrapSrc).toContain([
+      '  restartAfterLock: () => {',
+      '    if (!renameClientDataAfterLock(getActiveAttachedClientData(), serviceLockScopeDir !== undefined)) return false;',
+      '    app.relaunch({ args: buildPreReadyRelaunchArgs(process.argv.slice(1)) });',
+      '    app.exit(0);',
+      '    return true;',
+      '  },',
+    ].join('\n'));
+  });
+
   it('wires scoped single-instance lock, business profile reads, and hostClientMode subagent quit guards', () => {
     expect(bootstrapSrc).toContain('acquireScopedSingleInstanceLock({');
     expect(bootstrapSrc).toContain("resolveBusinessUserDataDir(app.getPath('userData'))");

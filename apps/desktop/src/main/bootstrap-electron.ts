@@ -15,7 +15,9 @@ import { authenticatedHostAttachment } from './host-cutover-launch.js';
 import { authenticatedClientSingleton, retireDesktopTransports } from './host-cutover-launch.js';
 import {
   acquireScopedSingleInstanceLock,
+  buildPreReadyRelaunchArgs,
   getActiveAttachedClientData,
+  renameClientDataAfterLock,
   resolveAttachedServiceProfile,
   resolveBusinessUserDataDir,
 } from './attachedClientDataCore.js';
@@ -588,6 +590,7 @@ import { revealRemoteProgramCopy } from './remoteProgramCopy';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
 import { createDesktopReadyInitializer, showStartupErrorBox } from './desktopStartupLifecycle.js';
 import { isUnattendedCloudGuest } from './unattendedCloudGuest.js';
+import { ensureCloudKeepalive } from './cloudKeepalive.js';
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
@@ -6392,7 +6395,8 @@ const shouldRequestLockForInstance =
     schedulerPassive: process.env.XDT_SCHEDULER_PASSIVE === '1',
   });
 const realUserDataDirForLock = resolveBusinessUserDataDir(app.getPath('userData'));
-const lockScopeDirForLock = authenticatedClientSingleton(realUserDataDirForLock, process.env) ?? (
+const serviceLockScopeDir = authenticatedClientSingleton(realUserDataDirForLock, process.env);
+const lockScopeDirForLock = serviceLockScopeDir ?? (
   getCindyVersionLockScope() === 'profile'
     ? realUserDataDirForLock
     : getCindyVersionLockScope() === 'dev'
@@ -6440,6 +6444,12 @@ const startupGate = runSingleInstanceStartupGate({
     ensureDir: (dir) => fs.mkdirSync(dir, { recursive: true }),
     layout: getActiveAttachedClientData(),
   }),
+  restartAfterLock: () => {
+    if (!renameClientDataAfterLock(getActiveAttachedClientData(), serviceLockScopeDir !== undefined)) return false;
+    app.relaunch({ args: buildPreReadyRelaunchArgs(process.argv.slice(1)) });
+    app.exit(0);
+    return true;
+  },
   onLockRejected: () => {
     if (startupUrlForLock && windowsHandoff) {
       const queued = windowsHandoff.forward(startupUrlForLock, startupRequestForLock);
@@ -11923,6 +11933,21 @@ async function initializeReadyDesktop(): Promise<void> {
   applyDockIcon();
 
   await ensureMainAppPresence('app-ready');
+
+  void ensureCloudKeepalive({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    exePath: app.getPath('exe'),
+    homeDir: app.getPath('home'),
+    uid: process.getuid?.() ?? -1,
+    isUnattended: () => isUnattendedCloudGuest(),
+  }).then((installed) => {
+    if (installed) createLogger('cloud-keepalive').info('keepalive service is in place');
+  }).catch((error: unknown) => {
+    createLogger('cloud-keepalive').warn('keepalive service is not in place', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 
   if (!hostClientMode) {
     void desktopClaudeAuthAdapter.ensureSharedGlobalSkills().catch((error: unknown) => {

@@ -181,7 +181,7 @@ export async function cloneMarketplace(
   executor: GitExecutor = defaultExecutor,
   inspect?: (repoDir: string, phase: 'cloned' | 'checked-out') => Promise<void>,
 ): Promise<string> {
-  const stagingPath = path.join(path.dirname(destPath), `.staging-${crypto.randomBytes(16).toString('base64url')}`);
+  const stagingPath = path.join(path.dirname(destPath), `.staging-${crypto.randomBytes(11).toString('base64url')}`);
   const timeoutMs = GIT_OPERATION_TIMEOUT_MS;
   retainCachePath(stagingPath);
   try {

@@ -6391,7 +6391,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-SECTION 2: npm packages (1495 packages)
+SECTION 2: npm packages (1494 packages)
 ==============================================================================
 
 - @antfu/install-pkg@1.1.0 — MIT — https://github.com/antfu/install-pkg
@@ -7496,7 +7496,6 @@ SECTION 2: npm packages (1495 packages)
 - mimic-fn@3.1.0 — MIT — https://github.com/sindresorhus/mimic-fn
 - mimic-response@3.1.0 — MIT — https://github.com/sindresorhus/mimic-response
 - minimalistic-assert@1.0.1 — ISC — https://github.com/calvinmetcalf/minimalistic-assert
-- minimatch@11.0.13 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
 - minimatch@11.0.31 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
 - minimatch@3.1.5 — ISC — https://github.com/isaacs/minimatch
 - minimatch@5.1.9 — ISC — https://github.com/isaacs/minimatch
@@ -61721,7 +61720,7 @@ OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[601] Applies to: npm:minimatch@11.0.13, npm:minimatch@11.0.31
+[601] Applies to: npm:minimatch@11.0.31
 ------------------------------------------------------------------------------
 # Blue Oak Model License
 
