@@ -53,10 +53,10 @@ function attach(image: string, directory: string) {
   else run('sudo', '-n', 'mount', '-o', 'loop', image, directory);
 }
 
-async function detach(directory: string) {
-  for (let left = 10; ; left--) {
+async function detach(directory: string, discard = false) {
+  for (let left = 40; ; left--) {
     try {
-      if (mac) run('/usr/bin/hdiutil', 'detach', '-quiet', directory);
+      if (mac) run('/usr/bin/hdiutil', 'detach', '-quiet', ...(discard ? ['-force'] : []), directory);
       else run('sudo', '-n', 'umount', directory);
       return;
     } catch (error) {
@@ -71,7 +71,7 @@ function imageDisk(t: TestContext, root: string) {
   assert.ok(disposable || requested === hostname(), 'refusing to mount disk images on a machine that was not named');
   const mounted = new Set<string>();
   t.after(async () => {
-    for (const directory of [...mounted].reverse()) await detach(directory);
+    for (const directory of [...mounted].reverse()) await detach(directory, true);
     rmSync(root, { recursive: true, force: true });
   });
   const mount = (name: string) => {

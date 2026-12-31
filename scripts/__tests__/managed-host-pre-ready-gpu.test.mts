@@ -693,7 +693,7 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
 
 test('真实 Electron：旧窗口还开着时不动窗口资料目录，关掉后改名并重开一次，资料还在', {
   skip: process.platform === 'win32' ? 'Windows 没有无人值守服务'
-    : !electronBinary && !requireRealElectron ? 'Electron binary not installed' : false,
+    : !requireRealElectron ? '只在 CI 上启动真实 Electron' : false,
 }, async (t) => {
   assert.ok(electronBinary, 'Real Electron binary must be installed for the window data check');
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-electron-rename-')));
