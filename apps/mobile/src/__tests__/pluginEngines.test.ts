@@ -1775,6 +1775,36 @@ it('keeps a retained source settled unavailable when a locations read omits it',
   }
 });
 
+it('settles an omitted source unavailable instead of dropping its pending reread', async () => {
+  setMobileAuthOwner('omitted-pending-owner');
+  try {
+    const host = 'omitted-pending-host';
+    const source = 'studio';
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    await loadControlledPluginEngines(host, source, vi.fn(async () => offered) as unknown as RemoteInvoke, { force: true });
+    expect(getCachedControlledPluginEngines(host, source)).toHaveLength(1);
+
+    let rejectRead!: (error: Error) => void;
+    const reread = loadControlledPluginEngines(
+      host,
+      source,
+      vi.fn(() => new Promise<never>((_resolve, reject) => { rejectRead = reject; })) as unknown as RemoteInvoke,
+      { force: true, isActive: () => true },
+    );
+    const locationsInvoke = vi.fn(async () => ({ locations: [{ agentDeviceId: 'other', name: 'Other' }] })) as unknown as RemoteInvoke;
+    await loadControlledPluginEngineLocations(host, locationsInvoke, true);
+
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(true);
+    expect(getCachedControlledPluginEngines(host, source)).toEqual([]);
+
+    rejectRead(Object.assign(new Error('[PRECONDITION_FAILED] source removed'), { code: 'PRECONDITION_FAILED' }));
+    await reread;
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(true);
+  } finally {
+    setMobileAuthOwner(null);
+  }
+});
+
 it('settles a source catalogue only after a successful read', async () => {
   setMobileAuthOwner('settled-owner');
   try {

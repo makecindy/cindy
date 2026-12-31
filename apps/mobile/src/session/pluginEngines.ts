@@ -1658,7 +1658,15 @@ function evictMissingControlledCatalogs(
     if (allowedAgentDeviceIds.has(agentDeviceId)) continue;
     const entry = controlledCache.get(key);
     if (entry && (entry.settledUnavailable === true || (entry.supported === true && entry.engines.length === 0))) continue;
-    controlledCache.delete(key);
+    if (agentDeviceId) {
+      controlledCache.set(key, { engines: EMPTY_ENGINES, supported: false, settledUnavailable: true });
+      controlledSourceLoadedGen.set(
+        key,
+        Math.max(controlledSourceLoadedGen.get(key) ?? 0, controlledReadGen(controlledDeviceId, agentDeviceId)),
+      );
+    } else {
+      controlledCache.delete(key);
+    }
     controlledCatalogFreshUntil.delete(key);
     controlledFailureBackoff.delete(key);
     controlledInFlight.delete(key);
@@ -1667,7 +1675,7 @@ function evictMissingControlledCatalogs(
     if (agentDeviceId && canUseColdStartPluginEngines()) {
       putColdStartValue('controlledPluginEngines', `${controlledDeviceId} ${agentDeviceId}`, null);
     }
-    if (entry && (entry.engines.length > 0 || entry.supported)) evicted = true;
+    if (!entry || entry.engines.length > 0 || entry.supported) evicted = true;
   }
   return evicted;
 }
