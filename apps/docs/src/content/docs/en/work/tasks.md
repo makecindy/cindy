@@ -114,8 +114,12 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/lib/bulkArchiveUndo.ts"
   - "apps/desktop/src/renderer/features/cc-agent/hooks/useBulkSessionArchive.ts"
   - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionGroupArchive.ts"
-verified: 2026-12-27
-verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionShareExportDialog.tsx"
+  - "apps/desktop/src/renderer/lib/sessionMarkdownExport.ts"
+  - "apps/desktop/src/main/sessionMarkdownSave.ts"
+  - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
+verified: 2026-12-31
+verifiedRevision: a808baec05f76c040c0b63b0d3f0dd5bb52ee736
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -392,3 +396,7 @@ Select projects and choose **Review selection**. Check the folder paths and choo
 Open Settings → General → Collaboration → Buddy main chat rotation. Enter a current context token limit and save. Leave it blank to disable this condition. When the underlying session has no current reading, message count, size and age still apply. Rotation preserves the chat, history, schedules and bindings.
 
 Choose Reset chat rotation to restore just these defaults. Checks run every 60 minutes. After 30 idle minutes, the chat qualifies at 800 messages, 8 MiB, or 30 days with at least 40 messages. At 2000 messages or 16 MiB the idle wait is waived.
+
+## Export a session
+
+Open a local session’s menu on desktop and choose **Export session…**. Keep **Session bundle** to save a `.cshare` package for another Cindy desktop, or switch to **Markdown text** to save your messages and AI replies as a `.md` file without tool logs, reasoning, or image files.

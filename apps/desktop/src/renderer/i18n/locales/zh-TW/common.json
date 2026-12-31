@@ -27309,6 +27309,10 @@
     "export": {
       "title": "匯出任務",
       "sensitiveWarning": "匯出包含完整對話和工具輸出，可能有敏感資訊，請確認接收方可信。",
+      "formatLabel": "匯出格式",
+      "formatBundle": "任務包",
+      "formatMarkdown": "Markdown 文字",
+      "markdownHint": "僅包含你與 AI 的文字，不含工具記錄、思考過程與圖片檔案。",
       "encryptLabel": "使用密碼加密匯出檔案",
       "passwordPlaceholder": "密碼（至少 4 位）",
       "passwordConfirmPlaceholder": "再次輸入密碼",
@@ -27324,6 +27328,7 @@
       "doneFull": "已匯出，接收方可完整續聊",
       "donePartial": "已匯出，部分歷史轉錄缺失（仍可續聊）",
       "doneDbOnly": "已匯出，僅包含對話記錄（接收方無法無縫續聊）",
+      "doneMarkdown": "已匯出為 Markdown",
       "failed": "匯出失敗"
     },
     "error": {
