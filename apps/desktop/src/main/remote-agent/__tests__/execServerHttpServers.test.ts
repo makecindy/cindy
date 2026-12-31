@@ -11,7 +11,7 @@ const spawned = vi.hoisted(() => ({
   signals: [] as NodeJS.Signals[],
   uncaught: [] as unknown[],
   configReply: undefined as object | undefined,
-  fail: undefined as 'throw' | 'error' | 'exit' | 'no-pipes' | undefined,
+  fail: undefined as 'throw' | 'error' | 'exit' | 'broken-pipe' | 'no-pipes' | undefined,
 }));
 
 vi.mock('node:child_process', async (importOriginal) => ({
@@ -35,6 +35,7 @@ vi.mock('node:child_process', async (importOriginal) => ({
     }
     if (spawned.fail === 'error') setImmediate(() => child.emit('error', new Error('fixture')));
     if (spawned.fail === 'exit') setImmediate(() => child.emit('close', 1, null));
+    if (spawned.fail === 'broken-pipe') setImmediate(() => child.stdin.destroy(new Error('fixture')));
     child.stdin.on('data', (chunk: Buffer) => {
       for (const line of chunk.toString().split('\n').filter(Boolean)) {
         const { id, method } = JSON.parse(line) as { id?: string; method: string };
@@ -97,6 +98,7 @@ describe('MCP servers available to a task', () => {
     ['a program that cannot start', { fail: 'throw' }, 'start', 'start-failed'],
     ['a program that is missing', { fail: 'error' }, 'start', 'start-failed'],
     ['a program that ends early', { fail: 'exit' }, 'read-config', 'exited'],
+    ['a program that stops listening', { fail: 'broken-pipe' }, 'read-config', 'exited'],
   ])('stay empty after %s', async (_label, state, stage, code) => {
     Object.assign(spawned, state);
     expect(await read()).toEqual([]);
@@ -123,6 +125,20 @@ describe('MCP servers available to a task', () => {
     expect(await servers).toEqual([]);
     expectStopped();
     expect(warn.mock.calls).toEqual([[expect.any(String), { sessionId: `task-${task}`, stage: 'read-config', code: 'timeout' }]]);
+  });
+
+  it('stay empty when replies and errors arrive after the time limit', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const servers = read();
+    await vi.advanceTimersByTimeAsync(5_000);
+    const [child] = spawned.children;
+    child.stdout.write(`${JSON.stringify({ id: 'initialize', result: {} })}\n${JSON.stringify({ id: 'servers', ...config(DOCS) })}\n`);
+    child.emit('error', new Error('fixture'));
+    await new Promise((resolve) => { setImmediate(resolve); });
+    expect(await servers).toEqual([]);
+    expect(await read()).toEqual([]);
+    expectStopped();
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it.each<[string, Partial<StartSessionOptions>]>([
