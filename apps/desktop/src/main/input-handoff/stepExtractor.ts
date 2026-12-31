@@ -57,9 +57,9 @@ const LOGIN_ADDRESS = /(?:^|[./_-])(?:login|log-in|signin|sign-in|sso|auth|oauth
 const OTP_LABEL =
   /(one[- ]?time|\botp\b|verification code|security code|auth(entication)? code|2fa|two[- ]?(factor|step)|\d+[- ]?digit\s+(?:(?:verification|security|login|sign-?in|authentication|auth|confirmation|one-time|access)\s+)*(?:code|pin|otp)|验证码|动态码|校验码|安全码)/i;
 const PRIMARY_LABEL =
-  /^(?:(?:next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|agree|approve|ok|done|verify|send|proceed)\b|下一步|继续|登录|登入|登陆|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)/i;
+  /^(?:(?:next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|approve|ok|done|verify|send|proceed)\b|下一步|继续|登录|登入|登陆|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)/i;
 const ASCII_BOUNDED_LABEL = new RegExp(`${PRIMARY_LABEL.source}\\b`, 'i');
-const ALTERNATE_SIGN_IN_LABEL = /^(?:continue|sign ?in|log ?in|login) with\b/i;
+const ALTERNATE_SIGN_IN_LABEL = /^(?:continue|sign ?in|log ?in|login) with\b(?!.*\b(?:code|otp|pin)\b)/i;
 const INTERMEDIATE_LABEL = /^(?:(?:next|continue|verify|proceed)\b|下一步|继续|验证)/i;
 const BARE_SEND_LABEL = /^(?:send|发送)$/i;
 const SEND_CODE_HELPER_LABEL =
@@ -484,6 +484,10 @@ function isSubmitAction(control: ScreenControl): control is Extract<ScreenContro
     (ASCII_BOUNDED_LABEL.test(control.label) || CJK_SUBMIT_LABEL.test(control.label) || CJK_FINAL_SUBMIT_LABEL.test(control.label));
 }
 
+function isAddedSubmitAction(control: ScreenControl): boolean {
+  return isSubmitAction(control) && !ASCII_BOUNDED_LABEL.test(control.label);
+}
+
 function isExactFormEndAction(control: ScreenControl): boolean {
   return isSubmitAction(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
     !INTERMEDIATE_LABEL.test(control.label);
@@ -577,7 +581,7 @@ function isForeignNestedAddedAction(
   fields: readonly ScreenControl[],
   controlAreas?: ReadonlyMap<string, string>,
 ): boolean {
-  return isSubmitAction(control) && !ASCII_BOUNDED_LABEL.test(control.label) && !!areaOf(control, controlAreas) &&
+  return isAddedSubmitAction(control) && !!areaOf(control, controlAreas) &&
     fields.some((field) => !sameWebArea(field, control, controlAreas));
 }
 
@@ -640,18 +644,14 @@ function primaryActionIndex(
       const submit = find(lastField, (control) => isFormEndAction(control) && canEnd(control));
       if (submit >= 0) return submit;
     }
-    const isCandidate = (control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> =>
-      isSubmitAction(control) && (!hasCodeFor(control) || (!isSendCodeHelper(control) && !isBareSendAction(control)));
-    const fallback = find(lastInput, isCandidate);
-    const fallbackControl = fallback >= 0 ? controls[fallback] : undefined;
-    const skipsAlternate = lastAreaHasCode && fallbackControl?.kind === 'button' &&
-      ALTERNATE_SIGN_IN_LABEL.test(fallbackControl.label);
-    const exactNext = find(lastInput, (control) =>
-      isCandidate(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
-      (/[\u4e00-\u9fff]/.test(control.label) ||
-        (!!fallbackControl && skipsAlternate && sameWebArea(control, fallbackControl, controlAreas))));
-    if (exactNext >= 0) return exactNext;
-    if (fallback >= 0) return fallback;
+    const isCandidate = (control: ScreenControl) =>
+      isSubmitAction(control) && (!hasCodeFor(control) ||
+        (!isSendCodeHelper(control) && !isBareSendAction(control) && !ALTERNATE_SIGN_IN_LABEL.test(control.label)));
+    const submitAction = find(lastInput, (control) =>
+      isCandidate(control) && !(isSendCodeHelper(control) && isAddedSubmitAction(control)));
+    if (submitAction >= 0) return submitAction;
+    const helper = find(lastInput, isCandidate);
+    if (helper >= 0) return helper;
     return find(lastField, (control) =>
       hasCodeFor(control) && isBareSendAction(control) && !isSendCodeHelper(control));
   };
