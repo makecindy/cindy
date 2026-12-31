@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest';
 import { buildUserProvider } from '@cindy/model-providers';
 import { CodexAgent } from '../../../../../../packages/maker-core/src/agents/codex/index.js';
 import type { Logger } from '../../../../../../packages/maker-core/src/interfaces/logger.js';
+import { extractUsageLimitRecoveryHint } from '../../../shared/usageLimitRecovery.js';
 import { resolveSessionUsageReset } from '../../maker-ipc/sessionUsageReset.js';
 import { readTerminalTurnErrorSignals } from '../../maker-ipc/terminalTurnErrorSignals.js';
 import { UsageLimitAutoResume, USAGE_LIMIT_RESUME_BUFFER_MS } from '../../maker-ipc/usageLimitAutoResume.js';
@@ -31,6 +32,10 @@ it.skipIf(!binary).each([
   { routeKind: 'namespaced', truncationOnly: false },
   { routeKind: 'hosted', truncationOnly: false },
   { routeKind: 'namespaced', truncationOnly: true },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'same_minute' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'same_minute_zero' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'same_minute_crossing' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'same_minute_absolute' },
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'message' },
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_in_seconds' },
   { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_in_seconds_zero' },
@@ -47,11 +52,14 @@ it.skipIf(!binary).each([
   const cases = quotaHint ? ['quota-limit'] : failures ? ['server-error', 'retry-success', 'early-close', 'unknown-code'] : truncationOnly ? ['incomplete', 'incomplete-partial', 'incomplete-reasoning'] : routeKind === 'hosted'
     ? ['orphan']
     : ['orphan', 'valid', 'done-only', 'missing-done', 'empty', 'incomplete'];
-  const recoveryNow = Date.now();
-  const resetTime = new Date(recoveryNow + 15 * 60_000);
-  resetTime.setSeconds(0, 0);
+  const sameMinute = quotaHint?.startsWith('same_minute');
+  const absolutePriority = quotaHint === 'resets_at_priority' || quotaHint === 'same_minute_absolute';
+  const recoveryNow = sameMinute ? Math.floor(Date.now() / 60_000) * 60_000 + 4_000 : Date.now();
+  const resetTime = new Date(recoveryNow + (sameMinute ? 15_000 : 15 * 60_000));
+  if (!sameMinute) resetTime.setSeconds(0, 0);
   const resetClock = resetTime.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
   const absoluteResetTime = new Date(resetTime.getTime() + 7 * 60_000);
+  absoluteResetTime.setSeconds(0, 0);
   let testCase = '';
   const requests: string[] = [];
   const server = createServer(async (req, res) => {
@@ -62,16 +70,18 @@ it.skipIf(!binary).each([
     }
     requests.push(testCase);
     if (testCase === 'quota-limit') {
-      const withTextHint = quotaHint === 'message' || quotaHint === 'resets_in_seconds'
+      const withTextHint = sameMinute || quotaHint === 'message' || quotaHint === 'resets_in_seconds'
         || quotaHint === 'resets_in_seconds_zero' || quotaHint === 'resets_at_priority';
-      const resetsInSeconds = quotaHint === 'resets_in_seconds'
+      const resetsInSeconds = quotaHint === 'same_minute_zero' ? 0
+        : quotaHint === 'same_minute_crossing' ? 56
+        : sameMinute || quotaHint === 'resets_in_seconds'
         ? Math.round((resetTime.getTime() - recoveryNow) / 1000)
         : quotaHint === 'resets_in_seconds_zero' ? 0 : undefined;
       res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: {
         type: 'usage_limit_reached',
         message: withTextHint ? `The usage limit has been reached. Try again at ${resetClock}.` : 'The usage limit has been reached.',
         ...(quotaHint === 'resets_at' ? { resets_at: resetTime.getTime() / 1000 } : {}),
-        ...(quotaHint === 'resets_at_priority' ? { resets_at: absoluteResetTime.getTime() / 1000 } : {}),
+        ...(absolutePriority ? { resets_at: absoluteResetTime.getTime() / 1000 } : {}),
         ...(resetsInSeconds !== undefined ? { resets_in_seconds: resetsInSeconds } : {}),
       } }));
       return;
@@ -166,12 +176,14 @@ it.skipIf(!binary).each([
           '-c', `model_providers.${modelProviderId}.request_max_retries=0`,
           '-c', `model_providers.${modelProviderId}.stream_max_retries=1`],
       }),
+      getCodexBudgetResponse: proxy.getCodexBudgetResponse,
       hasCodexUpstreamServerError: proxy.hasCodexUpstreamServerError,
       registerCodexSystemPromptForThread: ({ sessionId, threadId, text, ...options }) => proxy.registerComposed(sessionId, threadId, text, options),
     });
     const handle = await agent.startSession({ sessionId, providerId, model: 'probe-model', workingDir: work,
       makerMemoryEnabled: false, ...(quotaHint ? { effort: 'high' } : {}),
     });
+    const clock = sameMinute ? vi.spyOn(Date, 'now').mockReturnValue(recoveryNow) : undefined;
     try {
       for (testCase of cases) {
         const collect = (async () => {
@@ -207,11 +219,17 @@ it.skipIf(!binary).each([
           });
           try {
             await usage.onTurnError(sessionId, { ...signals, message }, 1);
-            if (quotaHint === 'none') {
+            if (quotaHint === 'none' || quotaHint === 'same_minute_zero' || quotaHint === 'same_minute_crossing') {
+              expect(extractUsageLimitRecoveryHint(terminal?.data, recoveryNow)?.resetAtMs).toBeNull();
               expect(armWait).not.toHaveBeenCalled();
               expect(setTimer).not.toHaveBeenCalled();
             } else {
-              const expectedResetTime = quotaHint === 'resets_at_priority' ? absoluteResetTime : resetTime;
+              const expectedResetTime = absolutePriority ? absoluteResetTime : resetTime;
+              if (quotaHint === 'same_minute') {
+                expect(signals.usageResetAt).toBe(expectedResetTime.getTime());
+                expect(extractUsageLimitRecoveryHint({ message }, recoveryNow)?.resetAtMs).toBe(expectedResetTime.getTime());
+                expect(extractUsageLimitRecoveryHint(terminal?.data, expectedResetTime.getTime())?.resetAtMs).toBeNull();
+              }
               const resumeAt = expectedResetTime.getTime() + USAGE_LIMIT_RESUME_BUFFER_MS;
               expect(armWait, message).toHaveBeenCalledExactlyOnceWith(sessionId, 1, resumeAt);
               expect(setTimer).toHaveBeenCalledExactlyOnceWith(expect.any(Function), resumeAt - recoveryNow);
@@ -258,7 +276,10 @@ it.skipIf(!binary).each([
         if (truncationOnly) await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
       }
       if (!quotaHint) expect(requests).toEqual(failures ? cases.flatMap(name => [name, name]) : cases);
-    } finally { await handle.close(); }
+    } finally {
+      clock?.mockRestore();
+      await handle.close();
+    }
   } finally {
     await agent?.dispose();
     proxy.unregister(sessionId);
