@@ -39,6 +39,7 @@ it.each([
   [`400: ${gatewayBody}`, stay('invalid-request')],
   [`400 ${gatewayBody}`, stay('invalid-request')],
   ['400 {"error":{"type":"invalid_request_error","code":"model_not_found","message":"Unknown model"}}', switchTo('failed')],
+  ['400 {"error":{"type":"invalid_request_error","code":null,"message":"The model deepseek does not exist"}}', switchTo('failed')],
   ['400 {"error":{"type":"invalid_request_error","message":"model_not_found"}}', stay('invalid-request')],
   ['400 {"error":{"type":"invalid_request_error","status":500,"message":"Internal Server Error"}}', switchTo('failed')],
   ['400 {"error":{"type":"invalid_request_error","status":500,"message":"Upstream request failed"}}', switchTo('failed')],

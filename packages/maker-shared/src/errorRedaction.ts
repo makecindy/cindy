@@ -564,11 +564,20 @@ export function matchesProviderCallerPermissionText(text: string): boolean {
   return /\bthe caller does not have permission\b/i.test(text);
 }
 
+export function matchesModelUnavailableText(text: string): boolean {
+  return /model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i.test(text);
+}
+
+export function matchesSubscriptionAccountUnavailableText(text: string): boolean {
+  return /\[(?:SUBSCRIPTION_(?:ACCOUNT_(?:LIMITED|UNAVAILABLE|LOGIN_REQUIRED|SIGNING_IN)|POOL_MODEL_LIMITED|ACCOUNTS_FULL)|CODEX_ACCOUNT_SERVICE_UNREACHABLE)\]|\bno subscription account is available\b/i.test(text);
+}
+
 export function matchesProviderRecoveryText(text: string): boolean {
   return billingCodes.has(text) || matchesBillingDepletionText(text) || matchesProviderAuthenticationText(text)
     || matchesProviderCallerPermissionText(text) || matchesConnectionUnreachableText(text)
     || matchesProviderOverloadText(text) || matchesProviderUsageLimitText(text)
-    || matchesDeterministicUsageExhaustionText(text) || matchesBotCandidateAccountText(text);
+    || matchesDeterministicUsageExhaustionText(text) || matchesBotCandidateAccountText(text)
+    || matchesModelUnavailableText(text) || matchesSubscriptionAccountUnavailableText(text);
 }
 
 export function readProviderBillingCode(status: number | undefined, body: string): ProviderBillingCode | undefined {

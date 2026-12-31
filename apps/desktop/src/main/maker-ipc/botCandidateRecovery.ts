@@ -10,6 +10,7 @@ import {
   matchesBotCandidateAccountText,
   matchesConnectionUnreachableText,
   matchesDeterministicUsageExhaustionText,
+  matchesModelUnavailableText,
   matchesProviderCallerPermissionText,
   parseAgentErrorCode,
   REQUEST_BUDGET_EXCEEDED_REASON,
@@ -143,7 +144,9 @@ const PROVIDER_TURN_FAILURE_REASONS = new Set([
 
 const NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE = /\b(?:acp-image-prompt-too-large|pi-retry-history-frame-too-large|BOT_WORKDIR_UNAVAILABLE)\b/i;
 
-const MODEL_GROUP_UNAVAILABLE_TEXT = /\bmodel_not_found\b|model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i;
+function matchesModelGroupUnavailableText(text: string): boolean {
+  return /\bmodel_not_found\b/i.test(text) || matchesModelUnavailableText(text);
+}
 const PI_BYOM_UNAVAILABLE_TEXT = /pi: BYOM provider '[^']+' cannot serve model '[^']+' \(provider absent, or it no longer offers this model\)/;
 const SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT = /\[(?:SUBSCRIPTION_(?:ACCOUNT_LIMITED|POOL_MODEL_LIMITED|ACCOUNT_UNAVAILABLE|ACCOUNTS_FULL)|CODEX_ACCOUNT_SERVICE_UNREACHABLE)\]|\bno subscription account is available\b/i;
 
@@ -221,7 +224,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
     || isAcpTransientEntityNotFoundError(signals)
     || transientInvalidArgument
     || isAcpTransientExecutorStepError(signals)
-    || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)
+    || matchesModelGroupUnavailableText(message)
     || SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT.test(message)
     || SUBSCRIPTION_LOGIN_TEXT.test(message)
     || matchesBotCandidateAccountText(message);
@@ -351,7 +354,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     Boolean(agentCode && REMOTE_MODEL_UNAVAILABLE_CODES.has(agentCode)) ||
     isMemberBudgetPaused(message) ||
     status === 410 || status === 403 || extractNonSecretErrorSignals(message).errorStatus === 403 ||
-    matchesProviderCallerPermissionText(message) || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)) return 'model';
+    matchesProviderCallerPermissionText(message) || matchesModelGroupUnavailableText(message)) return 'model';
   if (tag === 'permission_error' || /\bpermission denied\b/i.test(message)) return null;
   if (startupFailure && !STARTUP_RETRY_SHORTLY_TEXT.test(message)) return 'model';
   if (reason === 'upstream-overload' || reason === 'acp-overloaded' || signals.codexErrorInfo === 'serverOverloaded'
