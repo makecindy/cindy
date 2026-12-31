@@ -246,7 +246,7 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
   t.after(() => claudeProxy.close());
   await claudeProxy.ready();
   graph = createHostAgentGraph({ userDataDir: profile, harnessRoot, gateway: null, getManagedSkills: () => [], binaryPath: () => claudeBinary, codexBinaryPath: () => codexBinary, piBinaryPath: piBinary,
-    codexRuntime, claudeProxy, mcpRuntime, mcpProviders: [], storage: new OwnerSessionStorage({ db: () => client }), isProfileHeld, providerConfig: config, ...graphPorts } as never);
+    codexRuntime, fastPolicies: codexRuntime.fastPolicies, claudeProxy, mcpRuntime, mcpProviders: [], storage: new OwnerSessionStorage({ db: () => client }), isProfileHeld, providerConfig: config, ...graphPorts } as never);
   t.after(() => graph.maker.shutdown?.());
   t.after(() => graph.piPackages.close());
   t.after(closeCliProxyBridge);

@@ -13,7 +13,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import { requestHostStop } from '../control.mjs';
 import { ownerDatabasePath } from '../profile-path.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
-import { STAND_IN_COMPUTER, STAND_IN_MEMBER, THIS_COMPUTER } from '../test-support/stand-in-computer.js';
+import { STAND_IN_COMPUTER, STAND_IN_MEMBER, standInOffline, THIS_COMPUTER } from '../test-support/stand-in-computer.js';
 import {
   awaitCondition, connectRealHostClient, dedicatedHostProfile, launchUnsupervisedRealHost, LOCAL_OWNER, prepareLocalProfileSession, waitForRuntimeState,
 } from '../test-support/workspace-maintenance-real-host-fixture.js';
@@ -60,6 +60,7 @@ if (args.includes('status')) {
   require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
     const message = JSON.parse(line);
     if (message.type === 'control_request') {
+      if (message.request.subtype === 'apply_flag_settings') record('fast', { allowFast: message.request.settings.fastMode });
       const window = { utilization: readAccount().limited ? 100 : 10, resets_at: new Date(readAccount().resetAt).toISOString() };
       send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: message.request.subtype === 'get_usage'
         ? { subscription_type: 'max', rate_limits: { five_hour: window } }
@@ -90,7 +91,7 @@ if (args.includes('status')) {
 
 const options = { timeout: 300_000, skip: process.platform === 'win32' ? 'the stand-in engine is a POSIX executable script' : false } as const;
 type View = { config: { strategy: string; members: { key: string; limit: number }[] } };
-type Turn = { kind: string; host: number | string; resume?: string | null; sessionId?: string; text?: string };
+type Turn = { kind: string; host: number | string; resume?: string | null; sessionId?: string; text?: string; allowFast?: boolean };
 
 async function openProfile(context: TestContext, account: { mode: 'local' | 'cloud'; owner: string; env?: NodeJS.ProcessEnv }) {
   const t = lifoCleanup(context);
@@ -121,8 +122,11 @@ async function openProfile(context: TestContext, account: { mode: 'local' | 'clo
   const engineLog = path.join(root, 'engine.jsonl'), engine = path.join(root, 'claude');
   fs.writeFileSync(engine, standInClaude(engineLog), { mode: 0o755 });
   fs.writeFileSync(path.join(root, 'rg'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-  const turns = () => (fs.existsSync(engineLog) ? fs.readFileSync(engineLog, 'utf8').trim().split('\n').filter(Boolean) : [])
+  const seen = () => (fs.existsSync(engineLog) ? fs.readFileSync(engineLog, 'utf8').trim().split('\n').filter(Boolean) : [])
     .map(line => JSON.parse(line) as Turn);
+  const turns = () => seen().filter(({ kind }) => kind !== 'fast');
+  const fastTold = (host: number | string) => seen().filter(entry => entry.kind === 'fast' && entry.host === host).map(entry => entry.allowFast);
+  const setOffline = (offline: boolean) => (offline ? fs.writeFileSync(standInOffline(engineLog), '') : fs.rmSync(standInOffline(engineLog)));
 
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const windowSpki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
@@ -191,7 +195,7 @@ async function openProfile(context: TestContext, account: { mode: 'local' | 'clo
       db.close();
     }
   };
-  return { start, startTask, setLimited, turns, userRows };
+  return { start, startTask, setLimited, setOffline, turns, fastTold, userRows };
 }
 
 const save = (members: object[], strategy = 'order') => ({ action: 'save', providerId: GROUP, config: { strategy, autoSwitch: true, members } });
@@ -262,4 +266,29 @@ test('the real Host moves a grouped task to the other computer at the usage limi
   assert.equal(sources[JSON.stringify(['desk', GROUP])]?.allowFast, false);
   await after.stop();
   assert.deepEqual(userRows(task), ['first message', 'second message', { continuedOn: 'Mini', cause: 'usage-limit' }, 'third message']);
+});
+
+test('without Codex the real Host turns Fast off in a running task, and after a restart sends an offline computer the missed change by itself', options, async context => {
+  const { start, startTask, setOffline, turns, fastTold } = await openProfile(context, {
+    mode: 'cloud', owner: 'provider-group-owner', env: { CINDY_TEST_SIGNED_IN_OWNER: 'provider-group-owner', XDT_DEVICE_ID_OVERRIDE: THIS_COMPUTER },
+  });
+  const group = save([LOCAL, STAND_IN_MEMBER]);
+
+  const before = await start();
+  await before.group(save([LOCAL]));
+  await before.group(group);
+  await startTask(before);
+  await before.waitUntil(() => fastTold(STAND_IN_COMPUTER).includes(true));
+  assert.deepEqual(fastTold(before.pid), []);
+  setOffline(true);
+  await before.group({ ...group, config: { ...group.config, allowFast: false } });
+  await before.waitUntil(() => fastTold(before.pid).includes(false));
+  await before.stop();
+  assert.equal(fastTold(STAND_IN_COMPUTER).includes(false), false);
+
+  setOffline(false);
+  const after = await start();
+  await after.waitUntil(() => fastTold(STAND_IN_COMPUTER).includes(false));
+  await after.stop();
+  assert.equal(turns().length, 1);
 });
