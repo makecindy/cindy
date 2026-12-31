@@ -42,7 +42,7 @@ import { MIRROR_ATTACHMENT_MAX_BYTES } from '../companion-cloud/mirror.js';
 import { currentCompanionRequestGuard, withoutCompanionRequestGuard, type CompanionApi } from '../companion-cloud/types.js';
 import { isTransientGetTransportReset, performChatHttpRequest } from './chatServerTransport.js';
 import { ChatOfflineError, isRetryableProbeTransportError } from './chatTransportRecovery.js';
-import { localOnlyGroupSources, migrateLocalGroups, type ChatContentBlock } from './chatServerMigration.js';
+import { migrateLocalGroups, type ChatContentBlock } from './chatServerMigration.js';
 import { CHAT_AUTH_RETRY_MS, CHAT_REFRESHABLE_ERROR_CODES, ChatResponseError, LOCAL_FILE_REFUSALS, chatErrorDiagnostic, chatGroupFailure, chatRequestCaller, chatRetryDeadline, chatRouteNonIds, detailsDiagnostic, isSlowmodeLimitedError, missingGroupCode, rateLimitDeadline, retryableResponse } from './chatServerErrors.js';
 import { chatInviteShareBase, createChatInviteShare, notifyChatInviteRevoked, resolveChatInviteShare } from './chatInviteShares.js';
 import { createChatMedia } from './chatServerMedia.js';
@@ -1402,10 +1402,18 @@ function createChatServer(
         changed(upgradedGroups.get(source) ?? source);
       },
       receipts: chatMigrationReceipts(config.baseUrl, selfId, current),
-      groups: () => localOnlyGroupSources(due, after => {
+      groups: async () => due,
+      readCloudPage: after => {
         if (!current()) throw new Error('OWNER_CHANGED');
         return readChatRooms(mode === 'background' ? backgroundApi : api, after, supportsListRemoval);
-      }),
+      },
+      hasPendingImport: async groupId => {
+        if (upgradedGroups.get(groupId) === groupId) return true;
+        const [message] = await db.select({ id: botGroupMessages.id }).from(botGroupMessages).where(eq(botGroupMessages.groupId, groupId)).limit(1);
+        if (message) return true;
+        const [plan] = await db.select({ id: botGroupPlans.id }).from(botGroupPlans).where(eq(botGroupPlans.groupId, groupId)).limit(1);
+        return Boolean(plan);
+      },
       messages: async (groupId, after) => {
         const rows = await db.select().from(botGroupMessages).where(and(eq(botGroupMessages.groupId, groupId), gt(botGroupMessages.sequence, after)))
           .orderBy(asc(botGroupMessages.sequence)).limit(100);
@@ -1472,7 +1480,12 @@ function createChatServer(
     if (!result.ok) throw new Error('LOCAL_HISTORY_UNAVAILABLE');
     const links = await db.select({ routeKey: botSessionLinks.routeKey }).from(botSessionLinks).where(eq(botSessionLinks.role, 'group'));
     const mirrors = new Set(links.flatMap(link => /^group:([^:]+):access:/.exec(link.routeKey ?? '')?.[1] ?? []));
-    return result.groups.filter(group => !mirrors.has(group.id) && !workspaces().read(group.id, { repair: canWriteRoom(group.id) }));
+    const receipts = chatMigrationReceipts(config.baseUrl, selfId, current);
+    return result.groups.filter(group => {
+      if (!mirrors.has(group.id) && !workspaces().read(group.id, { repair: canWriteRoom(group.id) })) return true;
+      const receipt = receipts.inspect(group.id);
+      return receipt.source === 'primary' && receipt.value.roomId === group.id && receipt.value.version !== 2;
+    });
   }
   const resolvedGroups = new Map<string, string>();
   const resolveGroup = async (groupId: string) => {
