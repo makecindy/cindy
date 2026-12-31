@@ -53,7 +53,8 @@ import { configureWindowsDirectoryPin } from '../../desktop/src/main/utils/pinne
 import { configureWindowsAtomicRename } from '../../desktop/src/main/windowsAtomicRename.js';
 import { isDefinitiveRefreshError } from '../../desktop/src/main/authRefreshError.js';
 import type { HostStartFailureReason } from '../../desktop/src/shared/hostStartFailure.js';
-import { classifyHostStartFailure, HostAccountMismatchError, HostSignInRequiredError } from './start-failure.js';
+import { classifyHostStartFailure, classifyHostStartFailureDetail, HostAccountMismatchError, HostSignInRequiredError } from './start-failure.js';
+import { isUndecryptableCredentialError } from '../../desktop/src/main/authSafeStorageHealth.js';
 import { AuthRefreshBackoff } from '../../desktop/src/main/authRefreshBackoff.js';
 import { AUTH_ACCOUNT_VAULT_LOCK_FILE } from '../../desktop/src/main/authRefreshCommit.js';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.js';
@@ -582,6 +583,7 @@ import {
 import { readModelGroupsConfig } from '../../desktop/src/main/model-groups/store.js';
 import { modelGroupsConfigForRemote } from '../../desktop/src/shared/modelGroups.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
+import { warmHostSystemCaInBackground } from './tls-system-ca.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission, createHostProvisionalSessionCommit } from './agent/provisional-session-commit.js';
@@ -664,6 +666,11 @@ const proxyWarmup = command === undefined || command === 'serve' || command === 
   ? startHostSystemProxySettings().catch((error: unknown) => {
     console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
   }) : undefined;
+if (proxyWarmup) {
+  void warmHostSystemCaInBackground().catch((error: unknown) => {
+    console.warn('[host] system CA warmup failed:', error instanceof Error ? error.name : 'UnknownError');
+  });
+}
 if (command === 'providers') {
   process.exitCode = await runProvidersCommand(resolveHostDataDir(), process.argv.slice(3), {
     stdout: text => console.log(text),
@@ -686,7 +693,9 @@ if (command === 'providers') {
     const login = await readAdoptedSessionState({
       userDataDir: resolveHostDataDir(),
       keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
-    }).catch(() => ({ authenticated: null, realm: null, credentialStoreUnavailable: true }));
+    }).catch((error: unknown) => (isUndecryptableCredentialError(error)
+      ? { authenticated: null, realm: null, signInUnreadable: true }
+      : { authenticated: null, realm: null, credentialStoreUnavailable: true }));
     const processStatus = await readHostProcessStatus(resolveHostDataDir());
     const state = { ...login, ...processStatus,
       skillProjectionBoundary: await readStatusSkillProjectionBoundary(processStatus) };
@@ -711,6 +720,7 @@ if (command === 'providers') {
       if (state.authenticated && (state.skillProjectionBoundary === 'missing-or-invalid' || state.skillProjectionBoundary === 'other-owner')) {
         console.log('Run cindy-host login again to finish setting up this account\'s Skills.');
       }
+      if ('signInUnreadable' in login) console.error('Saved sign-in cannot be read. Your local data is intact; sign in again with Cindy or cindy-host login.');
       if ('credentialStoreUnavailable' in login) console.error('Credential store is unavailable; unlock it to inspect sign-in status.');
     }
   } catch (error) {
@@ -847,7 +857,8 @@ configureWindowsAtomicRename({
 const managedPhase = process.argv.some(arg => arg.startsWith('--managed-handover='))
   ? await (await import('../../desktop/src/main/profileHandoverLauncher.js')).managedServe(hostRuntimeLayout(),
     resolveHostAppDataDir(), resolveHostRegion(), profileDir, (await import('./agent/retirement-coordinator.js')).localWriterBoot,
-    key => adoptDesktopCredentialKey(profileDir, key))
+    key => adoptDesktopCredentialKey(profileDir, key), async (profile, hostOwned) =>
+      (await import('./agent/profileCheckCore.js')).checkSharedProfile(profile, hostOwned))
   : undefined;
 const cutoverStartup = managedPhase && process.platform === 'win32'
   ? await captureCutoverStartup(profileDir, true, { enabled: true })
@@ -904,6 +915,7 @@ interface RuntimeState {
   detail?: string;
   coexistence?: { state: CoexistenceState['state'] | 'waiting-for-turns'; desktops: number[] };
   unavailable?: HostStartFailureReason | null;
+  unavailableMultipleAccounts?: boolean;
 }
 
 const observeSkillProjectionBoundary = createSkillProjectionBoundaryObserver(createLogger('host-skill-projection'));
@@ -917,6 +929,14 @@ const harnessBinaries = createHostHarnessBinaries({
   harnessRoot: () => layout.harnessRoot,
   onUnavailable: (kind, error) => hostLog.warn('harness binary unavailable', { kind, error }),
 });
+
+function tryLaunchHarnessPath(kind: 'claude-code' | 'codex'): string | null {
+  try {
+    return harnessBinaries.launchPath(kind);
+  } catch {
+    return null;
+  }
+}
 
 function warnIfNoAgentBinaries(binaries: Record<string, string | boolean | null>) {
   if (Object.values(binaries).some(Boolean)) return;
@@ -1383,6 +1403,7 @@ function invalidateHostSession(_reason: string): Promise<void> {
     if (errors.length) throw errors[0];
     if (ran && deleted && !shuttingDown) {
       runtime.unavailable = null;
+      runtime.unavailableMultipleAccounts = false;
       server.resumeOwnerRequests();
       eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
     }
@@ -1487,7 +1508,7 @@ const groupI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().
 const hostGroupTools = createHostGroupToolAuthority(groupI18n.t);
 let providerConfig: ReturnType<typeof createHostProviderConfig> | null = null;
 let codexRuntime: ReturnType<typeof createHostCodexRuntime> | null = null;
-let activeCodexBinaryPath: string | null = null;
+let activeCodexAvailable = false;
 let claudeProxy: ReturnType<typeof createHostClaudeProxyRuntime> | null = null;
 let orca: HostOrca | null = null;
 let mcpRuntime: ReturnType<typeof createHostMcpRuntime> | null = null;
@@ -1678,6 +1699,7 @@ async function ensureRuntime(
     const state = await readAdoptedSessionState({
       userDataDir: dataDir,
       keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+      log: (level, message, fields) => hostLog[level](message, fields),
     });
     account = { authenticated: false, realm: state.realm };
     if (!state.authenticated) throw new HostSignInRequiredError();
@@ -1789,17 +1811,17 @@ async function ensureRuntime(
   const credentials = await createCredentialStore({ userDataDir: dataDir,
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined });
   ownerCredentials = credentials;
-  const harnessBinaryPaths = await harnessBinaries.resolve();
-  warnIfNoAgentBinaries(harnessBinaryPaths);
+  const harnessBinaryAvailability = await harnessBinaries.resolve();
+  warnIfNoAgentBinaries(harnessBinaryAvailability);
   providerConfig = createHostProviderConfig({ profileDir: dataDir, ownerId, credentials,
     readByokDisplayProviders: async onUnavailable => { refreshByokOwner(); return byokProjection?.getDisplayProviders(onUnavailable) ?? []; },
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     gatewayConnected: () => Boolean(currentGateway()),
     getRemoteProviderInvocationEnabled: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
-    getCodexBinary: () => harnessBinaryPaths.codex,
-    getClaudeBinary: () => harnessBinaryPaths['claude-code'],
-    getPiBinary: () => harnessBinaryPaths.pi,
+    getCodexBinary: () => tryLaunchHarnessPath('codex'),
+    getClaudeBinary: () => tryLaunchHarnessPath('claude-code'),
+    getPiBinary: () => harnessBinaryAvailability.pi,
     publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
     openExternal: async url => { await openSystemBrowser(url); } });
   await providerConfig.loadCatalog({
@@ -2648,9 +2670,9 @@ async function ensureRuntime(
   hostTools.providers.push(...builtinDocsProvider.providers, ...builtinSshProvider.providers);
   hostTools.services.replace(hostTools.providers);
 
-  const claudeBinary = harnessBinaryPaths['claude-code'];
-  const codexBinary = harnessBinaryPaths.codex;
-  const piBinary = harnessBinaryPaths.pi;
+  const hasClaudeBinary = harnessBinaryAvailability['claude-code'];
+  const hasCodexBinary = harnessBinaryAvailability.codex;
+  const piBinary = harnessBinaryAvailability.pi;
   {
     const gateway = modelAccess!.gateway;
     let memoryReview: ReturnType<ReturnType<typeof createHostAgentGraph>['autoReview']['memoryReview']> | undefined;
@@ -2666,9 +2688,9 @@ async function ensureRuntime(
       readSettings: (sessionId) => readRuntimePluginSettings(sessionId),
       diagnose: (stage, reason) => hostLog.info('model request plugin diagnostic', { stage, reason }),
     });
-    if (codexBinary) {
-      activeCodexBinaryPath = codexBinary;
-      codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: codexBinary,
+    if (hasCodexBinary) {
+      activeCodexAvailable = true;
+      codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: () => harnessBinaries.launchPath('codex'),
       sshCodex: hostSsh.codex,
       config: providerConfig, modelAccess: modelAccess!, groupStorage: { groups: hostProviderGroups, bindings: hostProviderBindings }, mcp: mcpRuntime,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
@@ -2676,7 +2698,7 @@ async function ensureRuntime(
       runtimeModelRequestPolicy: hostModelRequestPolicy,
     });
     }
-    if (claudeBinary || piBinary) {
+    if (hasClaudeBinary || piBinary) {
       claudeProxy = createHostClaudeProxyRuntime({ profileDir: dataDir,
         gateway: () => modelAccess?.gateway ?? null,
         fastRequestPolicy: codexRuntime?.fastRequestPolicy ?? createHostSubscriptionFastPolicies({ groups: hostProviderGroups, bindings: hostProviderBindings }).requestPolicy,
@@ -2784,6 +2806,12 @@ async function ensureRuntime(
         }
         assertHostIpcWritable();
       },
+      onNativeModelsChanged: providerId => {
+        if (isAppSessionBoundaryPending()) return;
+        const stamp = getActiveDataOwnerPushStamp();
+        eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.PROVIDER_CHANGED, payload: { providerId }, ownerStamp: stamp });
+        tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, { providerId }, stamp);
+      },
       onPiPackagesChanged: () => {
         if (isAppSessionBoundaryPending()) return;
         const stamp = getActiveDataOwnerPushStamp();
@@ -2806,8 +2834,8 @@ async function ensureRuntime(
         store: credentials,
         ownerId,
       }),
-      binaryPath: claudeBinary,
-      codexBinaryPath: codexBinary ?? undefined,
+      binaryPath: hasClaudeBinary ? () => harnessBinaries.launchPath('claude-code') : null,
+      codexBinaryPath: hasCodexBinary ? () => harnessBinaries.launchPath('codex') : undefined,
       piBinaryPath: piBinary ?? undefined,
       piKernelOfficialBaseUrl: process.env.XDT_CDN_BASE_URL,
       storage: sessionStorage,
@@ -2838,16 +2866,16 @@ async function ensureRuntime(
       if (event.type === 'session:closed') ownerOrca.team.forgetSessionMemoryState(event.sessionId);
     });
     gitSnapshot = createHostGitSnapshot(agentGraph.maker);
-    agentAuth = createHostAgentAuth({ maker: agentGraph.maker, readApiKey: () => gateway?.credential ?? null,
+    agentAuth = createHostAgentAuth({ maker: agentGraph.maker, nativeModels: providerConfig.nativeModelDiscovery, readApiKey: () => gateway?.credential ?? null,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }) });
     if (makerMemory.isEnabled()) await makerMemory.enable();
     runtime.agents = [...agentGraph.maker.listAvailableAgents()];
     runtime.agentLane = currentGateway() ? 'gateway-key' : 'claude-subscription';
     inputQueue.startIdleRelease();
   }
-  if (claudeBinary) {
+  if (hasClaudeBinary) {
     const ownerSession = activeOwnerScopeKey();
-    const done = readClaudeSubscriptionState({ binary: claudeBinary, env: { PATH: process.env.PATH } })
+    const done = readClaudeSubscriptionState({ binary: () => tryLaunchHarnessPath('claude-code'), env: { PATH: process.env.PATH } })
       .then((state) => { if (activeOwnerScopeKey() === ownerSession) claudeState = state; })
       .catch((error: unknown) => {
         if (activeOwnerScopeKey() === ownerSession) claudeState = { error: error instanceof Error ? error.message : String(error) };
@@ -3047,11 +3075,13 @@ async function ensureRuntime(
   });
   if (!inputQueue.isHeldForDesktop()) await migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
   runtime.state = 'ready';
+  void providerConfig.nativeModelDiscovery.resume();
   hostCompanyTokenReporting.refresh();
   hostLearn.recover();
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
   recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
   runtime.unavailable = null;
+  runtime.unavailableMultipleAccounts = false;
   await telegram?.start();
   if (agentGraph && toolOwnerCurrent()) {
     if (!telegram) flushScheduleNotifications();
@@ -3271,6 +3301,10 @@ eventHub.subscribe((event: { type?: string }) => {
 profileWritableListeners.add(() => {
   hostProviderUse?.resumed(false);
   hostPeerInbox?.noteChanged();
+  void providerConfig?.nativeModelDiscovery.onProfileWritable();
+});
+profileHolds.subscribe(() => {
+  if (inputQueue.isHeldForDesktop()) providerConfig?.nativeModelDiscovery.pauseForHold();
 });
 const taskTags = createTaskTagService({
   captureDataOwnerBroadcastScope,
@@ -4945,7 +4979,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     },
     assertWritable: assertHostIpcWritable,
     getCodexHome: () => path.join(profileDir, 'codex-home'),
-    getCodexBinaryPath: () => activeCodexBinaryPath,
+    getCodexBinaryPath: () => (activeCodexAvailable ? tryLaunchHarnessPath('codex') : null),
     readAgentMemoryStatus: createHostMemoryStatusReader({
       getRuntime: () => runtime.state === 'ready' ? agentGraph ?? null : null,
       hasMemoryManager: () => Boolean(makerMemory),
@@ -5385,7 +5419,10 @@ const serverDeps = {
       }
       finally {
         logoutInFlight = false;
-        if (loggedOut) runtime.unavailable = null;
+        if (loggedOut) {
+          runtime.unavailable = null;
+          runtime.unavailableMultipleAccounts = false;
+        }
         commitVolatileAppSession('signed-out', null, true);
         releaseBoundary();
         eventHub.clear();
@@ -5733,7 +5770,11 @@ function projectAuthState() {
     ...(local ? { mode: 'local' as const } : {}),
     generation: session.generation, deviceId: currentDeviceId,
     accountDeletionRestored: hostAssemblyContext.accountRestoredNotice.readAuthStateProjection(),
-    unavailable: runtime.unavailable ?? null });
+    unavailable: runtime.unavailable
+      ? (runtime.unavailable === 'HOST_SIGN_IN_UNREADABLE' && runtime.unavailableMultipleAccounts
+        ? { reason: runtime.unavailable, hasMultipleAccounts: true }
+        : runtime.unavailable)
+      : null });
 }
 
 let stopIdleImMaintenance: ReturnType<typeof startIdleWorktreeMaintenance> | undefined;
@@ -5897,7 +5938,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     gitSnapshot = null;
     mcpRuntime = null;
     codexRuntime = null;
-    activeCodexBinaryPath = null;
+    activeCodexAvailable = false;
     claudeProxy = null;
     providerConfig = null;
     ownerCredentials = null;
@@ -6136,8 +6177,9 @@ const accountSwitcher = createHostAccountSwitcher({
     runtime.state = 'error';
     runtime.detail = reason;
     runtime.unavailable = reason;
+    runtime.unavailableMultipleAccounts = false;
   },
-  clearUnavailable: () => { runtime.unavailable = null; },
+  clearUnavailable: () => { runtime.unavailable = null; runtime.unavailableMultipleAccounts = false; },
   clearEvents: () => eventHub.clear(),
   publishAuthChanged: () => {
     eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
@@ -6244,6 +6286,7 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
     accountUser = null;
     currentSessionToken = null;
     runtime.unavailable = null;
+    runtime.unavailableMultipleAccounts = false;
     runtime.detail = target.mode === 'signed-out' ? 'no signed-in session' : undefined;
     localRuntimePending = target.mode === 'local' && startupSettled;
     eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
@@ -7557,6 +7600,7 @@ server.listen(PORT, '127.0.0.1', async () => {
       readAdoptedSessionState: () => readAdoptedSessionState({
         userDataDir: dataDir,
         keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+        log: (level, message, fields) => hostLog[level](message, fields),
       }),
       setAccountRealm: (realm) => { account = { authenticated: false, realm }; },
       resolveAccountUser: (expectedOwner) => resolveAccountUser(expectedOwner),
@@ -7596,6 +7640,7 @@ server.listen(PORT, '127.0.0.1', async () => {
     const state = await readAdoptedSessionState({
       userDataDir: dataDir,
       keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+      log: (level, message, fields) => hostLog[level](message, fields),
     });
     account = { authenticated: false, realm: state.realm };
     if (state.authenticated) await refreshAuthSession();
@@ -7606,7 +7651,9 @@ server.listen(PORT, '127.0.0.1', async () => {
     finally { commitVolatileAppSession('signed-out', null, true); }
     runtime.state = blocked ? 'blocked' : 'error';
     runtime.detail = error instanceof Error ? error.message : String(error);
-    runtime.unavailable = classifyHostStartFailure(error);
+    const classified = classifyHostStartFailureDetail(error);
+    runtime.unavailable = classified?.reason ?? null;
+    runtime.unavailableMultipleAccounts = classified?.hasMultipleAccounts === true;
     console.error('cindy-host initialization failed:', runtime.detail);
     if (unattended && !shuttingDown && runtime.unavailable === 'HOST_SIGN_IN_SERVICE_UNREACHABLE') {
       process.exitCode = 1;

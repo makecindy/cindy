@@ -125,11 +125,12 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
       import { captureCutoverStartup as realCapture, openProductionCutover as realOpen, listenForCutoverClient } from ${JSON.stringify(cutoverUrl)};
       import { admitHostProfile } from ${JSON.stringify(new URL('../agent/handover-admission.ts', import.meta.url).href)};
       import { CLIENT_REGISTRY_DIRECTORY } from ${JSON.stringify(new URL('../../../desktop/src/main/host-cutover-launch.ts', import.meta.url).href)};
+      import { bootNamed } from ${JSON.stringify(new URL('./boot-identity.ts', import.meta.url).href)};
       import { join } from 'node:path';
       export async function captureCutoverStartup(profile, requested, windows) {
         const snapshot = await realCapture(profile, requested, windows);
         if (snapshot && !('linux' in snapshot) && !('windows' in snapshot)) {
-          return { ...snapshot, before: new Map(), boot: { ...snapshot.boot, boot: process.env.CINDY_HOST_TEST_BOOT_ID || 'next-boot-for-test' }, quietSinceBoot: true };
+          return { ...snapshot, before: new Map(), boot: { ...snapshot.boot, boot: bootNamed(process.env.CINDY_HOST_TEST_BOOT_ID || 'next-boot-for-test') }, quietSinceBoot: true };
         }
         return snapshot;
       }

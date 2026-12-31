@@ -6,6 +6,12 @@ import { hasSamePoolReplacement } from './sessionAccountReplacement.js';
 import { subscriptionUsageFingerprint } from './usageFingerprint.js';
 import { randomUUID } from 'node:crypto';
 import { clearCodexModelSnapshot, readSavedCodexModelAccount, restoreCodexModelSnapshot, saveCodexModelSnapshot } from './codexModelSnapshot.js';
+import {
+  mergeSubscriptionPoolClaudeModels,
+  mergeSubscriptionPoolCodexModels,
+  type ClaudePoolAccountModelEntry,
+  type CodexPoolAccountModelEntry,
+} from './poolModelsMergeCore.js';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import { isDeepStrictEqual } from 'node:util';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
@@ -2153,8 +2159,7 @@ export function readSubscriptionPoolClaudeModels(
   const state = currentRuntime();
   const historical = options.includeBoundAccounts ? readProviderBoundAccountIds('anthropic', providerId) : new Set<string>();
   const serving = new Set(servingAccounts(found).map(account => account.id));
-  const models = new Map<string, CatalogModel>();
-  let discoveryUnavailable = false;
+  const entries: ClaudePoolAccountModelEntry[] = [];
   if (!found.off || options.includeBoundAccounts) for (const account of found.pool.accounts) {
     if ((!serving.has(account.id) && !historical.has(account.id)) || (account.paused && !historical.has(account.id))
       || disconnectedFor(found.pool, 'anthropic', account.id)) continue;
@@ -2163,15 +2168,15 @@ export function readSubscriptionPoolClaudeModels(
     const auth = subscriptionCatalogSignIn(state.cache.get(keyOf('anthropic', account.id)), options)?.auth;
     const snapshot = state.claudeModels.get(account.id);
     if (!auth?.authenticated) continue;
-    if (!snapshot || !(snapshot.auth === auth || (!!auth.identity && snapshot.auth.identity === auth.identity))
-      || (snapshot.failedAt !== undefined && snapshot.models.length === 0)) {
-      discoveryUnavailable = true;
-      continue;
-    }
-    for (const model of snapshot.models) if (!models.has(model.id)) models.set(model.id, model);
+    entries.push({
+      authenticated: true,
+      snapshotMatchesAuth: Boolean(snapshot && (snapshot.auth === auth || (!!auth.identity && snapshot.auth.identity === auth.identity))),
+      models: snapshot?.models,
+      failed: snapshot?.failedAt !== undefined,
+    });
   }
-  if (models.size === 0 && discoveryUnavailable) return null;
-  const next = [...models.values()];
+  const next = mergeSubscriptionPoolClaudeModels(entries);
+  if (next === null) return null;
   const catalogs = state.claudeCatalogs ??= new Map();
   const cacheKey = `${providerId}:${options.includeBoundAccounts ? 'bound' : options.includeLastConfirmed ? 'display' : 'current'}`;
   const previous = catalogs.get(cacheKey);
@@ -2476,27 +2481,27 @@ export function readSubscriptionPoolCodexModels(
   const found = poolFor(providerId);
   if (!found || found.kind !== 'openai') return null;
   const state = currentRuntime();
-  const models = new Map<string, CatalogModel>();
-  const retainedDisplayModels = new Map<string, CatalogModel>();
   const historical = options.includeBoundAccounts ? readProviderBoundAccountIds('openai', providerId) : new Set<string>();
   const serving = new Set(servingAccounts(found).map(account => account.id));
   const accounts = found.pool.accounts.filter(account => serving.has(account.id) || historical.has(account.id));
+  const entries: CodexPoolAccountModelEntry[] = [];
   if (!found.off || options.includeBoundAccounts) for (const account of accounts) {
     if (disconnectedFor(found.pool, 'openai', account.id)) continue;
     if ((account.paused && !historical.has(account.id)) || readLegacyCodexProviderId(account.id)) continue;
     if ([...state.logins].some(([key, login]) => key.startsWith('openai:') && login.accountId === account.id)) continue;
     const shown = subscriptionCatalogSignIn(state.cache.get(keyOf('openai', account.id)), options);
     const snapshot = state.codexModels.get(account.id);
-    if (!shown?.auth.authenticated || !snapshot || !sameCodexModelAccount(snapshot, shown)) continue;
-    const display = options.includeLastConfirmed && !options.includeBoundAccounts
-      ? snapshot.retainedDisplay : undefined;
-    for (const model of snapshot.models) if (!models.has(model.id)) models.set(model.id, model);
-    for (const model of display?.models ?? []) {
-      if (!retainedDisplayModels.has(model.id)) retainedDisplayModels.set(model.id, model);
-    }
+    if (!shown?.auth.authenticated || !snapshot) continue;
+    entries.push({
+      authenticated: true,
+      snapshotMatchesAuth: sameCodexModelAccount(snapshot, shown),
+      models: snapshot.models,
+      retainedDisplayModels: snapshot.retainedDisplay?.models,
+    });
   }
-  for (const [id, model] of retainedDisplayModels) if (!models.has(id)) models.set(id, model);
-  const next = [...models.values()];
+  const next = mergeSubscriptionPoolCodexModels(entries, {
+    includeRetainedDisplay: options.includeLastConfirmed && !options.includeBoundAccounts,
+  });
   const catalogs = state.codexCatalogs ??= new Map();
   const cacheKey = `${providerId}:${options.includeBoundAccounts ? 'bound' : options.includeLastConfirmed ? 'display' : 'current'}`;
   const previous = catalogs.get(cacheKey);
