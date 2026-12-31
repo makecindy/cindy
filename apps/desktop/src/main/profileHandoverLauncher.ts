@@ -971,7 +971,10 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
       async preflight(_, signal) {
         check();
         while (hostStarting()) await delay(100, undefined, { signal });
-        if (!readManagedReceipt(file, windows).reboot) requireMatch(await processes.preflight(signal) === 75);
+        const existingReboot = readManagedReceipt(file, windows).reboot;
+        if (!existingReboot || (windows && !isWindowsBootIdentityV2(existingReboot.boot))) {
+          requireMatch(await processes.preflight(signal) === 75);
+        }
         check();
         const { transport, reboot } = readManagedReceipt(file, windows);
         requireMatch(reboot && reboot.boot === input.boot);
