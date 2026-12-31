@@ -1582,12 +1582,14 @@ export function createHostServer(input) {
     const graceMs = typeof rawGrace === 'number' && Number.isFinite(rawGrace) && rawGrace >= 0
       ? rawGrace
       : SHUTDOWN_REQUEST_GRACE_MS;
+    const cutAfter = options?.cutRequestsAfterMs;
+    const cut = cutAfter === undefined ? undefined : setTimeout(() => server.closeAllConnections(), cutAfter);
     let drained = false;
     try {
       if (nativeHandoff) await nativeHandoff;
     } finally {
       server.close();
-      [, drained] = await Promise.all([cancelPendingAuth(), waitForRequests(graceMs)]);
+      [, drained] = await Promise.all([cancelPendingAuth(), waitForRequests(graceMs)]).finally(() => clearTimeout(cut));
     }
     return Object.freeze({ drained });
   };
