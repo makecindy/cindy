@@ -693,6 +693,7 @@ export function mergeGeneratedFileStatResults(input: {
 
 const MAX_VISIBLE_FILES = 6;
 const MAX_VISIBLE_BOT_ARTIFACTS = 4;
+const EMPTY_PATH_SET: ReadonlySet<string> = new Set();
 
 function generatedFilesCardPropsEqual(
   prev: {
@@ -751,6 +752,22 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
   const remoteOrigin = isRemoteFileOrigin(fileCtx.origin) ? fileCtx.origin : null;
   const installSessionId =
     fileCtx.localConfirmed && fileCtx.origin.kind === 'local' && writableSession ? fileCtx.sessionId : null;
+  const [prevInstallSessionId, setPrevInstallSessionId] = useState(installSessionId);
+  const [pendingDeliveryPackagePaths, setPendingDeliveryPackagePaths] =
+    useState<ReadonlySet<string>>(EMPTY_PATH_SET);
+  if (prevInstallSessionId !== installSessionId) {
+    setPrevInstallSessionId(installSessionId);
+    if (!prevInstallSessionId && installSessionId && !botArtifacts) {
+      const next = new Set(
+        allFiles
+          .filter((file) => file.delivered && /\.cindy$/i.test(file.name))
+          .map((file) => file.path),
+      );
+      setPendingDeliveryPackagePaths(next.size > 0 ? next : EMPTY_PATH_SET);
+    } else if (!installSessionId && pendingDeliveryPackagePaths.size > 0) {
+      setPendingDeliveryPackagePaths(EMPTY_PATH_SET);
+    }
+  }
   const { deliveries, files } = useMemo(() => {
     const deliveries: GeneratedFileRef[] = [];
     const files: GeneratedFileRef[] = [];
@@ -761,6 +778,15 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
     }
     return { deliveries, files };
   }, [allFiles, installSessionId, botArtifacts]);
+  const displayDeliveries = useMemo(() => {
+    if (pendingDeliveryPackagePaths.size === 0) return deliveries;
+    return allFiles.filter(
+      (file) =>
+        file.delivered &&
+        (!(installSessionId && !botArtifacts && /\.cindy$/i.test(file.name)) ||
+          pendingDeliveryPackagePaths.has(file.path)),
+    );
+  }, [allFiles, deliveries, installSessionId, botArtifacts, pendingDeliveryPackagePaths]);
   const hasDeliveries = deliveries.length > 0;
   const [initialVisible] = useState(() =>
     remoteOrigin
@@ -856,6 +882,9 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
         )
       : plan.toStat;
     if (toStat.length === 0) {
+      setPendingDeliveryPackagePaths((previous) =>
+        previous.size > 0 ? EMPTY_PATH_SET : previous,
+      );
       return () => {
         cancelled = true;
       };
@@ -909,6 +938,9 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
       visibleRef.current = merged;
       onVisibilityChange?.(checkKey, hasDeliveries || merged.length > 0);
       setExisting((prev) => reuseGeneratedFilesIfUnchanged(prev, merged));
+      setPendingDeliveryPackagePaths((previous) =>
+        previous.size > 0 ? EMPTY_PATH_SET : previous,
+      );
       seededRef.current = false;
       setPendingPaths((previous) => {
         if (previous.size === 0) return previous;
@@ -927,6 +959,7 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
     };
   }, [
     checkKey,
+    installSessionId,
     remoteOrigin,
     turnStartMs,
     turnEndMs,
@@ -937,11 +970,11 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
     onVisibilityChange,
   ]);
 
-  const deliveryList = hasDeliveries ? (
-    <DeliveryList files={deliveries} renderFile={file => <GeneratedFileChip file={file} presentation="delivery" />} />
+  const deliveryList = displayDeliveries.length > 0 ? (
+    <DeliveryList files={displayDeliveries} renderFile={file => <GeneratedFileChip file={file} presentation="delivery" />} />
   ) : null;
-  const verified = hasDeliveries && existing?.length
-    ? existing.filter(file => !deliveries.some(item => item.path === file.path))
+  const verified = displayDeliveries.length > 0 && existing?.length
+    ? existing.filter(file => !displayDeliveries.some(item => item.path === file.path))
     : existing;
   if (!deliveryList && !verified?.length) return null;
 

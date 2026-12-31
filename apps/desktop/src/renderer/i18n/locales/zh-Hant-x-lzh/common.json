@@ -6787,6 +6787,54 @@
             "notReady": "Cindy 尚未備妥，請稍後再試。",
             "noModel": "無可用之模型。請察模型設定而後再試。",
             "failed": "理輯未竟，請稍後再試。"
+          },
+          "viewChanges": "察其所易（{{count}} 卷）",
+          "undo": "復舊",
+          "undoing": "復舊中…",
+          "undoneBadge": "已復舊",
+          "loadingChanges": "方載所易之錄…",
+          "changesUnavailable": "無可察之更易錄",
+          "concurrentActivityReason": "理輯之際，此伴另有動作，莫辨誰所更易，不可復舊",
+          "incompleteRecordReason": "所錄未全，此同伴此次之改不可復原",
+          "fileTooLarge": "卷帙過大，未錄其文，不可復舊",
+          "fileUnrecorded": "原容未錄（非純文、隱卷或符號鏈），不可復原",
+          "fileStatus": {
+            "added": "新增",
+            "modified": "更易",
+            "deleted": "刪去"
+          },
+          "undoConfirm": {
+            "title": "復舊此番理輯乎？",
+            "description": "將按同伴整體復原此番所理記憶與技能卷；若其任一卷事後復改，則整跳過該同伴，免移出之文散佚。",
+            "confirm": "復舊此輯",
+            "cancel": "罷"
+          },
+          "undoResult": {
+            "allRestored": "已復 {{restored}} 卷",
+            "partial": "已復 {{restored}} 卷，略過 {{skipped}} 卷",
+            "noneRestored": "未復一卷，略過 {{skipped}} 卷",
+            "alreadyUndone": "此番理輯前已復舊",
+            "botMissing": "伴已刪去，不能復舊",
+            "workspaceMissing": "伴之目錄亡佚或已遷，不能復舊",
+            "tidyRunning": "方在理輯，俟畢再復舊",
+            "undoRunning": "方在復舊他次，稍候",
+            "notUndoable": "此番所易不可復舊",
+            "notFound": "未得此番理輯之更易錄",
+            "failed": "復舊未成"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "理輯後已更易",
+            "missingAfterTidy": "理輯後已刪去",
+            "existsAfterDelete": "既刪而後復建",
+            "symlink": "遇符號連結，已略",
+            "invalidPath": "路徑逾界",
+            "tooLarge": "卷帙過大，未錄",
+            "unrecorded": "原容未錄",
+            "concurrentActivity": "理輯之際此伴另有動作",
+            "botMissing": "伴已刪去",
+            "workspaceMissing": "伴之目錄亡佚或已遷",
+            "writeFailed": "寫回未成",
+            "rollbackPreserved": "回退未竟，已留所復之卷"
           }
         }
       }
@@ -10127,6 +10175,10 @@
         "right-tab-next": {
           "label": "右欄後一分頁",
           "description": "切至右側欄之後一分頁"
+        },
+        "reopen-closed-tab": {
+          "label": "復啟已閉分頁",
+          "description": "復啟右側欄中甫閉之分頁"
         },
         "find-in-page": {
           "label": "頁內尋",
@@ -13660,8 +13712,7 @@
           "action": "如果最近用過較新版本的 Cindy，請先把這台電腦上的 Cindy 更新到最新版本，再重新啟動 Cindy 後臺服務，然後重新開啟 Cindy；否則執行 cindy-host status 查看原因。"
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "Cindy 後臺服務啟動時連不上登入服務。",
-          "action": "請檢查網路，再重新啟動 Cindy 後臺服務，然後重新開啟 Cindy。"
+          "body": "暫時連不上登入服務，請檢查網路。"
         },
         "HOST_START_FAILED": {
           "body": "Cindy 後臺服務啟動時出錯。",
@@ -29131,6 +29182,9 @@
     "playVideo": "播影",
     "openVideoSource": "啟原影",
     "calculationUnavailable": "此項暫不可計。",
+    "viewSource": "覽此段原文",
+    "copySource": "複製原文",
+    "copySourceFailed": "未能複製，請自選原文複製。",
     "incomplete": "部分內容，未能示之。",
     "run": "行之",
     "callDone": "已呈",

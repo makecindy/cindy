@@ -383,7 +383,7 @@ export class RemoteExecutor {
       const properties = Object.fromEntries(Object.entries(tool.inputSchema.properties)
         .map(([key, { description: _help, ...constraints }]) => [key, constraints]));
       const description = tool.name === 'Bash' && this.opts.onBackgroundJobExit !== undefined
-        ? `${ANTIGRAVITY_HELP.Bash} Finite background commands auto-notify on exit.`
+        ? `${ANTIGRAVITY_HELP.Bash} Finite background commands auto-notify once no other background command is running.`
         : tool.name === 'Write' && mediaWrite
           ? ANTIGRAVITY_MEDIA_WRITE_HELP
           : (ANTIGRAVITY_HELP as Record<string, string>)[tool.name] ?? tool.description;
@@ -889,7 +889,7 @@ export function executorCcToolDefinitions(
         'The working directory persists between calls; environment variables do not. Prefer absolute paths.',
         'Default foreground timeout is 120000 ms (max 600000). Finite background work commands default to 60 minutes (pass a higher timeout up to 7200000 ms to extend; long-running services do not time out). Output longer than 30000 characters is shortened in the middle.',
         options.backgroundExitNotification
-          ? 'Set run_in_background to true for long-running commands (such as builds, tests, or dev servers), then read their output with BashOutput and stop them with KillShell. Finite background commands notify you automatically when they finish, so you do not need to poll or set timers.'
+          ? 'Set run_in_background to true for long-running commands (such as builds, tests, or dev servers), then read their output with BashOutput and stop them with KillShell. Finite background commands notify you automatically when they finish, so you do not need to poll or set timers; while any other background command (such as a dev server) is still running, that notification waits, so run a command in the foreground if you need its result.'
           : 'Set run_in_background to true for long-running processes such as dev servers, then read their output with BashOutput and stop them with KillShell.',
         'Use the dedicated Read, Edit and Write tools for file contents instead of cat, sed or echo redirection.',
       ].join(' '),
