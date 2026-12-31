@@ -124,7 +124,12 @@ describe('instructions injection transform', () => {
       ],
     });
     expect(transform({ input: 'hello' }, ctx({ ...headers, 'x-openai-internal-codex-responses-lite': 'false' })))
-      .toEqual({ input: 'hello', instructions: 'PRODUCT_PROMPT' });
+      .toEqual({
+        input: [
+          { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'PRODUCT_PROMPT' }] },
+          { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
+        ],
+      });
   });
 
   it('keeps Lite developer rules on replay and leaves malformed input untouched', () => {
@@ -506,6 +511,58 @@ describe('instructions injection transform', () => {
       previous_response_id: '',
       conversation: '',
       input: [developerMessage('PRODUCT_PROMPT'), ...input],
+    });
+  });
+
+  it('keeps a Lite continuation on the Lite branch instead of appending top-level instructions', () => {
+    const registry = makeRegistry([['thread-lite-link', 'PRODUCT_PROMPT']]);
+    const transform = createInstructionsInjectionTransform({ registry });
+    const body = { previous_response_id: 'resp_prev', instructions: 'BASE', input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] }] };
+
+    const lite = transform(body, ctx({ 'thread-id': 'thread-lite-link', 'x-openai-internal-codex-responses-lite': 'true' }));
+    expect(lite).toEqual({
+      previous_response_id: 'resp_prev',
+      input: [
+        { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'BASE\n\nPRODUCT_PROMPT' }] },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] },
+      ],
+    });
+    expect(lite && 'instructions' in lite).toBe(false);
+
+    const conversation = transform(
+      { ...body, previous_response_id: undefined, conversation: { id: 'conv-1' } },
+      ctx({ 'thread-id': 'thread-lite-link', 'x-openai-internal-codex-responses-lite': 'true' }),
+    );
+    expect(conversation && 'instructions' in conversation).toBe(false);
+  });
+
+  it('appends top-level instructions for a non-Lite continuation and keeps the input untouched', () => {
+    const registry = makeRegistry([['thread-link', 'PRODUCT_PROMPT']]);
+    const logger = makeLogger();
+    const transform = createInstructionsInjectionTransform({ registry, logger });
+    const input = [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] }];
+    const body = { previous_response_id: 'resp_prev', instructions: 'BASE', input };
+
+    expect(transform(body, ctx({ 'thread-id': 'thread-link' }))).toEqual({
+      previous_response_id: 'resp_prev',
+      instructions: 'BASE\n\nPRODUCT_PROMPT',
+      input,
+    });
+    expect(logger.debugEntries.at(-1)).toMatchObject({
+      event: 'codex_proxy_injection',
+      appended: true,
+      linkedContinuation: true,
+    });
+  });
+
+  it('inserts the developer message after leading additional_tools entries on a fresh request', () => {
+    const registry = makeRegistry([['thread-tools', 'PRODUCT_PROMPT']]);
+    const transform = createInstructionsInjectionTransform({ registry });
+    const additionalTools = { type: 'additional_tools', tools: [] };
+    const input = [additionalTools, { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] }];
+
+    expect(transform({ input }, ctx({ 'thread-id': 'thread-tools' }))).toEqual({
+      input: [additionalTools, developerMessage('PRODUCT_PROMPT'), input[1]],
     });
   });
 

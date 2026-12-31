@@ -235,7 +235,7 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       error = { error: { ...CODEX_AUDIO_ERROR.error, message: 'Audio output is not supported for this request.' } };
       expect((await postReplay(AUDIO_HISTORY)).status).toBe(400);
       expect(sent).toHaveLength(2);
-      expect(sent[1]).toMatchObject({ input: AUDIO_HISTORY.input });
+      expect(sent[1]).toMatchObject({ input: withProduct(AUDIO_HISTORY.input) });
       error = rejection;
       status = 500;
       expect((await postReplay(AUDIO_HISTORY)).status).toBe(500);

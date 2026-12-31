@@ -94,7 +94,7 @@ export function inputHasDeveloperInstructions(
   return false;
 }
 
-function mergeDeveloperInstructions(input: unknown[], instructions: string): unknown[] {
+function withLiteInstructions(input: unknown[], instructions: string): unknown[] {
   const items = [...input];
   let index = 0;
   let base = items[index];
@@ -122,6 +122,12 @@ function mergeDeveloperInstructions(input: unknown[], instructions: string): unk
 
 function appendInstructions(before: string, text: string): string {
   return before ? `${before}\n\n${text}` : text;
+}
+
+function prependDeveloperInstructions(input: unknown[], developer: unknown): unknown[] {
+  let index = 0;
+  while (isPlainObject(input[index]) && input[index].type === 'additional_tools') index += 1;
+  return [...input.slice(0, index), developer, ...input.slice(index)];
 }
 
 function instructionsText(body: unknown): string {
@@ -308,7 +314,7 @@ export function createInstructionsInjectionTransform(
         selected, registryHit: true, beforeBytes, afterBytes: 0,
         inputDeveloperCount, appended: !alreadyPresent, alreadyPresent,
       }));
-      const next: Record<string, unknown> = { ...body, input: text ? mergeDeveloperInstructions(input, text) : input };
+      const next: Record<string, unknown> = { ...body, input: text ? withLiteInstructions(input, text) : input };
       delete next.instructions;
       return next;
     }
@@ -326,7 +332,10 @@ export function createInstructionsInjectionTransform(
     const inputItems = typeof body.input === 'string'
       ? [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: body.input }] }]
       : Array.isArray(body.input) ? body.input : [];
-    const nextInput = mergeDeveloperInstructions(inputItems, productInstructions);
+    const nextInput = prependDeveloperInstructions(
+      inputItems,
+      { type: 'message', role: 'developer', content: [{ type: 'input_text', text: productInstructions }] },
+    );
     logInjection(buildInjectionLog({
       selected, registryHit: true, beforeBytes, afterBytes: beforeBytes,
       inputDeveloperCount, appended: true, alreadyPresent: false,
