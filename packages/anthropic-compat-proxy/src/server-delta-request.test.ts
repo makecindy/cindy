@@ -626,8 +626,8 @@ describe('managed delta HTTP forwarding', () => {
       expect(calls.map(call => deltaHeaders(call.headers))).toEqual(
         bodies.map(() => ['x-delta-accept', 'x-delta-session']),
       );
-      expect(calls.map(call => call.wire)).toEqual(bodies.map(request => Buffer.from(request)));
-      expect(executed).toEqual(bodies);
+      expect(calls.map((call, index) => call.wire.equals(Buffer.from(bodies[index]!)))).toEqual(bodies.map(() => true));
+      expect(executed.map((request, index) => request === bodies[index])).toEqual(bodies.map(() => true));
     } finally {
       compare.mockRestore();
       cooldown.mockRestore();
