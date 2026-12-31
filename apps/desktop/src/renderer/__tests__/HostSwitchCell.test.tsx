@@ -25,7 +25,7 @@ const checked = () => control().getAttribute('aria-checked');
 async function open(enabled: boolean, { failed = false, postponed = false, postponedReason }: {
   failed?: boolean;
   postponed?: boolean;
-  postponedReason?: 'check' | 'busy';
+  postponedReason?: 'check' | 'busy' | 'unsent';
 } = {}) {
   hostSwitch.get.mockResolvedValue({ enabled, failed, postponed, ...(postponedReason ? { postponedReason } : {}) });
   render(<I18nextProvider i18n={i18n}><MemoryRouter><ConfirmDialogProvider><HostSwitchCell /></ConfirmDialogProvider></MemoryRouter></I18nextProvider>);
@@ -99,6 +99,15 @@ it('says that the switch waits for the next start, until the user turns it off',
   await act(async () => { fireEvent.click(control()); });
   await screen.findByText(copy.description);
   expect(screen.queryByText(zh.profileHandover.SWITCH_POSTPONED)).toBeNull();
+});
+
+it('says that unsent content postponed the switch, until the user turns it off', async () => {
+  await open(true, { postponed: true, postponedReason: 'unsent' });
+  expect(screen.getByText(zh.profileHandover.SWITCH_POSTPONED_UNSENT)).toBeTruthy();
+  expect(checked()).toBe('true');
+  await act(async () => { fireEvent.click(control()); });
+  await screen.findByText(copy.description);
+  expect(screen.queryByText(zh.profileHandover.SWITCH_POSTPONED_UNSENT)).toBeNull();
 });
 
 it('says that running sessions postponed the switch, until the user turns it off', async () => {

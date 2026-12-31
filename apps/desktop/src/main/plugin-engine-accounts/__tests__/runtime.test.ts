@@ -7,7 +7,7 @@ import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { makerChatStore } from '../../../renderer/lib/makerChatStore.js';
 
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AcpAgent,
   AcpAccountError,
@@ -120,6 +120,8 @@ const {
   readPluginEngineSessionAccount,
   readSessionBoundPluginEngineAccount,
   readBoundPluginEngineBelowReserve,
+  readBoundPluginEngineReserveHold,
+  readPluginEngineAccountReserveHold,
   runPluginEngineAccountCommand,
   resetPluginEngineAccountsRuntimeForTests,
   onPluginEngineAccountsChanged,
@@ -132,7 +134,8 @@ const { decideProviderGroupFailure } = await import('../../provider-group/failur
 const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
 const { withPluginEngineAccounts } = await import('../agent.js');
 const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = await import('../failover.js');
-const { bindModelGroupSession, unbindModelGroupSession } = await import('../../model-groups/sessionBindings.js');
+const modelGroupBindings = await import('../../model-groups/sessionBindings.js');
+const { bindModelGroupSession, unbindModelGroupSession } = modelGroupBindings;
 const { modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
 const { updatePluginEnginePool, readPluginEngineBinding, readPluginEnginePool, writePluginEngineBindings } = await import('../store.js');
 const { getSubscriptionCapacityStore, pluginCapacityAccountKey, observePluginEngineCapacityQuota } = await import('../../usage/subscriptionCapacityQuota.js');
@@ -4871,6 +4874,142 @@ describe('plugin engine account model snapshots', () => {
       h.onUsageRead = undefined;
       h.ownerKey = 'owner-a:1';
     }
+  });
+});
+
+describe('plugin model reserve on this computer', () => {
+  const start = 1_800_000_000_000;
+  let failing: Set<string>;
+  const level = (id: string, remainingPercent: number) => h.usage.set(id, { updatedAt: Date.now(),
+    windows: [{ label: '5h', remainingPercent, windowMinutes: 300, resetsAt: start + 86_400_000 }] });
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    failing = new Set();
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+    const read = pluginHarnesses.readPluginHarnessUsage;
+    vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage').mockImplementation(async (key, dir, options) => {
+      if (!failing.has(dir ? path.basename(dir) : 'default')) return read(key, dir, options);
+      options?.onWorkerFailure?.();
+      return null;
+    });
+    level(A, 60);
+    level(B, 50);
+  });
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it('separates a readable balance, a reached reserve and an unreadable quota', async () => {
+    await expect(readPluginEngineAccountReserveHold(ENGINE, A, 'flash', 10)).resolves.toBeNull();
+    failing.add(A);
+    vi.setSystemTime(start + 5 * 60_000);
+    await expect(readPluginEngineAccountReserveHold(ENGINE, A, 'flash', 10)).resolves.toBeNull();
+    vi.setSystemTime(start + 11 * 60_000);
+    await expect(readPluginEngineAccountReserveHold(ENGINE, A, 'flash', 10)).resolves.toBe('quotaUnreadable');
+    await expect(readPluginEngineAccountReserveHold(ENGINE, A, 'flash', 0)).resolves.toBeNull();
+    level(B, 10);
+    await expect(readPluginEngineAccountReserveHold(ENGINE, B, 'flash', 10)).resolves.toBe('belowReserve');
+    await writePluginEngineBindings(ENGINE, ['task:held'], A, PROVIDER);
+    await expect(readBoundPluginEngineReserveHold(PROVIDER, 'held', 'flash', 10)).resolves.toBe('quotaUnreadable');
+    await expect(readBoundPluginEngineBelowReserve(PROVIDER, 'held', 'flash', 10)).resolves.toBe(true);
+  });
+
+  it('keeps judging by the last quota for ten minutes once a plugin stops returning it', async () => {
+    const hold = (percent: number) => readPluginEngineAccountReserveHold(ENGINE, A, 'flash', percent);
+    await expect(hold(10)).resolves.toBeNull();
+    h.usage.delete(A);
+    vi.setSystemTime(start + 5 * 60_000);
+    await expect(hold(10)).resolves.toBeNull();
+    await expect(hold(60)).resolves.toBe('belowReserve');
+    vi.setSystemTime(start + 11 * 60_000);
+    await expect(hold(10)).resolves.toBe('quotaUnreadable');
+    h.usage.set(A, { updatedAt: Date.now(), balances: [{ currency: 'USD', amount: '3' }] });
+    vi.setSystemTime(start + 13 * 60_000);
+    await expect(hold(10)).resolves.toBeNull();
+  });
+
+  it('starts on an account with a readable balance and explains when none is readable', async () => {
+    for (const id of [A, B]) await readPluginEngineAccountReserveHold(ENGINE, id, 'flash', 10);
+    vi.setSystemTime(start + 11 * 60_000);
+    failing.add(A);
+    const lease = await acquirePluginEngineAccount(PROVIDER, 'flash', [], { reservePercent: 10 });
+    expect(lease?.accountId).toBe(B);
+    lease?.release();
+    failing.add(B);
+    vi.setSystemTime(start + 22 * 60_000);
+    await expect(acquirePluginEngineAccount(PROVIDER, 'flash', [], { reservePercent: 10 }))
+      .rejects.toThrow('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["quotaUnreadable"]}');
+    const unlimited = await acquirePluginEngineAccount(PROVIDER, 'flash', []);
+    expect(unlimited).not.toBeNull();
+    unlimited?.release();
+  });
+
+  it.each(['does not declare quota', 'never returned any quota', 'only reports a balance'] as const)('keeps a plugin usable when it %s', async mode => {
+    if (mode === 'does not declare quota') h.harnesses = [{ ...h.harnesses[0], reportsUsage: undefined }];
+    else if (mode === 'never returned any quota') { h.usage.clear(); failing = new Set([A, B]); }
+    else for (const id of [A, B]) h.usage.set(id, { updatedAt: start, balances: [{ currency: 'USD', amount: '3' }] });
+    await expect(readPluginEngineAccountReserveHold(ENGINE, A, 'flash', 10)).resolves.toBeNull();
+    const lease = await acquirePluginEngineAccount(PROVIDER, 'flash', [], { reservePercent: 10 });
+    expect(lease?.accountId).toBe(A);
+    lease?.release();
+  });
+
+  it.each(['pooled', 'single login'] as const)('checks a directly selected plugin task before every message (%s)', async mode => {
+    const id = mode === 'pooled' ? A : 'default';
+    if (mode === 'pooled') {
+      await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id === A) }));
+    } else {
+      h.harnesses = [{ ...h.harnesses[0], accounts: undefined }];
+      h.files.clear();
+      resetPluginEngineAccountsRuntimeForTests();
+    }
+    level(id, 60);
+    let reserve: number | undefined = 10;
+    vi.spyOn(modelGroupBindings, 'readModelGroupReserveForDispatch').mockImplementation(async () => reserve);
+    const send = vi.fn(async () => {});
+    const compactSession = vi.fn(async () => {});
+    const startSession = vi.fn(async () => ({ id: 'direct', send, compactSession, close: async () => {} }));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession } as unknown as BaseAgent);
+    const options = { sessionId: 'direct-plugin', providerId: PROVIDER, model: 'flash', workingDir: '/w' } as StartSessionOptions;
+    const handle = await agent.startSession(options);
+    await handle.send({ type: 'user', content: 'first' });
+    expect(send).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(start + 2 * 60_000);
+    level(id, 9);
+    await expect(handle.send({ type: 'user', content: 'blocked' })).rejects.toThrow(/belowReserve/);
+    await expect(handle.compactSession!()).rejects.toThrow(/belowReserve/);
+    await expect(agent.startSession({ ...options, sessionId: 'direct-plugin-2' })).rejects.toThrow(/belowReserve/);
+
+    failing.add(id);
+    vi.setSystemTime(start + 13 * 60_000);
+    await expect(handle.send({ type: 'user', content: 'unreadable' })).rejects.toThrow(/quotaUnreadable/);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(compactSession).not.toHaveBeenCalled();
+    expect(startSession).toHaveBeenCalledTimes(1);
+
+    reserve = undefined;
+    await handle.send({ type: 'user', content: 'no reserve' });
+    expect(send).toHaveBeenCalledTimes(2);
+    await handle.close();
+  });
+
+  it.each([
+    ['moves to an account above the reserve', 10, 50, true],
+    ['stays when every other account is also below it', 10, 8, false],
+    ['stays when no reserve is configured', undefined, 50, false],
+  ] as const)('%s before the next message', async (_name, reserve, other, moved) => {
+    vi.spyOn(modelGroupBindings, 'readModelGroupReserveForDispatch').mockImplementation(async () => reserve);
+    level(A, 9);
+    level(B, other);
+    await writePluginEngineBindings(ENGINE, ['task:reserve-move'], A, PROVIDER);
+    const rebuild = vi.fn(async () => {});
+    await expect(preparePluginEngineAccountForSend('reserve-move', {
+      readSession: async () => ({ status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'flash', sdkSessionId: 'native-reserve' }),
+      isRunning: () => false, rebuild,
+    })).resolves.toBe(moved);
+    expect(readPluginEngineBinding(ENGINE, 'task:reserve-move')?.accountId).toBe(moved ? B : A);
+    expect(rebuild).toHaveBeenCalledTimes(moved ? 1 : 0);
   });
 });
 

@@ -5,6 +5,7 @@ import {
   answeredAsyncQuestionRequestId,
   asyncQuestionNeedsSupplement,
   asyncQuestionReplyDisplayText,
+  clarifyAsyncQuestionReplyForModel,
   codexImportUserContentForDisplay,
   formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement,
@@ -258,13 +259,22 @@ describe('interaction shared model', () => {
       .toEqual({ displayText: '> Which layout looks right?', hasAuthoredAnswer: false, isNativeFormat: false });
   });
 
-  it('projects only native reply envelopes in Codex import history and retains authored JSON and attachments', () => {
+  it.each(['original', 'clarified'])('projects %s late replies in Codex import history and retains authored JSON and attachments', (context) => {
     const questions = ['Format?', 'Delimiter?'].map((question, i) => ({
       id: JSON.stringify(['request_user_input_async', 'item', i]), question,
     }));
     const answers = { [questions[0].id]: 'CSV', [questions[1].id]: '[";", ","]' };
-    const wire = formatAsyncQuestionSupplement(questions, answers, { late: true });
-    const imageOnly = { text: formatAsyncQuestionSupplement(questions, {}, { hasAttachments: true }), images: ['image'] };
+    const reply = formatAsyncQuestionSupplement(questions, answers, { late: true });
+    const imageReply = formatAsyncQuestionSupplement(questions, {}, { late: true, hasAttachments: true });
+    const wire = context === 'clarified' ? clarifyAsyncQuestionReplyForModel(reply) : reply;
+    const imageOnly = {
+      text: context === 'clarified' ? clarifyAsyncQuestionReplyForModel(imageReply) : imageReply,
+      images: ['image'],
+    };
+    expect(asyncQuestionReplyDisplayText(wire)).toBe('> Format?\n\nCSV\n\n> Delimiter?\n\n[";", ","]');
+    expect(parseAsyncQuestionReplyWireText(imageOnly.text)).toEqual({
+      displayText: '> Format?\n\n> Delimiter?', hasAuthoredAnswer: false, isNativeFormat: true,
+    });
     for (const id of ['import:imp-codex-session:3', 'codex-import:thread:3']) {
       expect(codexImportUserContentForDisplay(id, wire)).toEqual({ text: '> Format?\n\nCSV\n\n> Delimiter?\n\n[";", ","]' });
       expect(codexImportUserContentForDisplay(id, imageOnly)).toEqual({ text: '> Format?\n\n> Delimiter?', images: imageOnly.images });

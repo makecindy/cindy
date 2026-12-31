@@ -11,25 +11,44 @@ import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import {
   checkManagedRetirement, hasManagedRetirement, postponeManagedSwitch, requestManagedRetirement,
 } from '../profileHandoverLauncher.js';
+import { pluginSignInActive } from '../pluginSignInActivity.js';
 import { evaluateRelaunchBusyActivity, type RelaunchBusyActivitySources } from '../relaunchBusyActivity.js';
+import { readUnsentWork } from '../unsentWorkQuery.js';
 import { localBuddies } from './localBuddies.js';
 import { buddiesWithUnconvertedRoutines, createRoutineHandoverGate } from './v1RoutineHandoverCore.js';
 
 const log = createLogger('maker-ipc:v1-routine-handover');
 const NOTICE_TIMEOUT_MS = 24 * 60 * 60_000;
 
-export function createDesktopRoutineHandover(getMainWindow: () => BrowserWindow | null, activity: () => RelaunchBusyActivitySources) {
+export function createDesktopRoutineHandover(
+  getMainWindow: () => BrowserWindow | null,
+  activity: () => RelaunchBusyActivitySources,
+  inVoiceCall: () => boolean,
+) {
   const withdrawn = () => installedHandoverSwitch()?.withdrawn() === true;
   return createRoutineHandoverGate({
     handingOver: () => (hasManagedRetirement() && !withdrawn()) || (app.isPackaged && process.argv.includes('--handover-to-host')),
     working: async () => (await evaluateRelaunchBusyActivity(activity())).reasons,
+    unsent: async () => {
+      if (!hasManagedRetirement() || withdrawn()) return [];
+      const inWindows = await readUnsentWork();
+      return [
+        ...inWindows,
+        ...(inVoiceCall() ? ['voice-call'] : []),
+        ...(pluginSignInActive() ? ['plugin-sign-in'] : []),
+      ];
+    },
     ownerRoot: () => ownerScopedUserDataPath(),
     waiting: async () => buddiesWithUnconvertedRoutines(ownerScopedUserDataPath(), await localBuddies()),
     check: async () => withdrawn() ? undefined : checkManagedRetirement(),
     postpone: postponeManagedSwitch,
-    hint: reason => withdrawn() || showNoticeInWindow(
+    hint: (reason) => withdrawn() || showNoticeInWindow(
       getMainWindow(),
-      t(reason === 'busy' ? 'profileHandover.SWITCH_POSTPONED_BUSY' : 'profileHandover.SWITCH_POSTPONED'),
+      t(reason === 'busy'
+        ? 'profileHandover.SWITCH_POSTPONED_BUSY'
+        : reason === 'unsent'
+          ? 'profileHandover.SWITCH_POSTPONED_UNSENT'
+          : 'profileHandover.SWITCH_POSTPONED'),
     ),
     retire() {
       if (!withdrawn() && app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && requestManagedRetirement(getActiveAppSession(),

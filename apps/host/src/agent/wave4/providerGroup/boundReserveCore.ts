@@ -60,10 +60,11 @@ export function createHostBoundReserveReader(
           && ports.binding(bindingKey, kind)?.accountId === binding.accountId;
       };
       if (!current()) return undefined;
-      const facts = await reads.facts(kind, binding.accountId, check, { reservePercent });
+      const facts = await reads.facts(kind, binding.accountId, check, { reservePercent }).catch(() => null);
       check();
-      if (!current() || !facts?.authenticated || !facts.usage) return undefined;
-      return poolBoundBelowReserve(kind, facts.usage, model, reservePercent, reads.now?.() ?? Date.now());
+      if (!facts || facts.unavailable) return reservePercent > 0 && current() ? true : undefined;
+      if (!current() || !facts.authenticated) return undefined;
+      return poolBoundBelowReserve(kind, facts.usage ?? {}, model, reservePercent, reads.now?.() ?? Date.now());
     } catch {
       return undefined;
     }

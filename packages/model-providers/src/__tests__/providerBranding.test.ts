@@ -96,6 +96,18 @@ describe('provider branding', () => {
     }
   });
 
+  it('recognizes the QuickSilver Pro mark on exact official connections', () => {
+    expect(resolveProviderLogoKind('quicksilverpro')).toBe('quicksilverpro');
+    expect(resolveProviderLogoKind('renamed', {
+      pi: { upstream: 'https://api.quicksilverpro.io/v1' },
+    })).toBe('quicksilverpro');
+    for (const host of ['api.quicksilverpro.io.example.org', 'tenant.api.quicksilverpro.io']) {
+      expect(resolveProviderLogoKind('custom', {
+        pi: { upstream: `https://${host}/v1` },
+      })).toBeNull();
+    }
+  });
+
   it('only infers TrustedRouter branding from the official API host', () => {
     expect(resolveProviderLogoKind('renamed', {
       pi: { upstream: 'https://api.trustedrouter.com/v1' },

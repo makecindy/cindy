@@ -4,6 +4,7 @@ export const LIGHTBOX_DOUBLE_TAP_SCALE = 2.5;
 export const LIGHTBOX_ZOOM_EPS = 0.01;
 export const LIGHTBOX_DISMISS_DISTANCE = 120;
 export const LIGHTBOX_DISMISS_VELOCITY = 800;
+const LIGHTBOX_DISMISS_OVERTRAVEL = 1.25;
 export const LIGHTBOX_TAP_MAX_DISTANCE = 12;
 export const LIGHTBOX_RUBBER_BAND_COEFFICIENT = 0.55;
 const LIGHTBOX_UNDER_ZOOM_RANGE = LIGHTBOX_MIN_SCALE * 0.5;
@@ -353,6 +354,17 @@ export function shouldDismissLightbox(
   if (isLightboxZoomed(scale)) return false;
   return Math.abs(translationY) > LIGHTBOX_DISMISS_DISTANCE
     || Math.abs(velocityY) > LIGHTBOX_DISMISS_VELOCITY;
+}
+
+export function lightboxDismissTarget(
+  translationY: number,
+  velocityY: number,
+  containerHeight: number,
+  displayedHeight: number,
+): number {
+  'worklet';
+  const direction = Math.abs(velocityY) > LIGHTBOX_DISMISS_VELOCITY ? velocityY : translationY;
+  return Math.sign(direction) * LIGHTBOX_DISMISS_OVERTRAVEL * (containerHeight + displayedHeight) / 2;
 }
 
 export function lightboxBackgroundOpacity(translationY: number, containerHeight: number): number {
