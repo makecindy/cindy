@@ -61,10 +61,14 @@ async function readHttpServers(input: HttpServersInput): Promise<ConfiguredHttpS
   input.onLocalProcess?.(child);
   return new Promise((resolve, reject) => {
     let stage: ReadStage = 'initialize';
+    let finished = false;
     const send = (message: Record<string, unknown>) => child.stdin.write(`${JSON.stringify(message)}\n`);
     const finish = (settle: () => void) => {
+      if (finished) return;
+      finished = true;
       clearTimeout(timer);
-      child.kill();
+      child.stdin?.destroy();
+      child.kill('SIGKILL');
       settle();
     };
     const fail = (code: ReadFailureCode, failedStage = stage) => finish(() => reject(new HttpServersReadError(failedStage, code)));
