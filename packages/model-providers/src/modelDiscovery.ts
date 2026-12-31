@@ -1,4 +1,5 @@
-import { categorize } from './classification.js';
+import { categorize, isChatEligible } from './classification.js';
+import { isGeminiModel } from './modelIdentityRules.js';
 import { parseCopilotAccountUrl } from './copilotAccountUrl.js';
 import { discoveredMagpieSource } from './modelSource.js';
 import { MODEL_ACCESS_EFFORTS, type ModelEffort } from './modelAccessBean.js';
@@ -237,9 +238,17 @@ export function parseModelsListResponse(
   const list = (() => {
     if (Array.isArray(json)) return json;
     if (!json || typeof json !== "object") return null;
-    const o = json as { data?: unknown; models?: unknown };
+    const o = json as { data?: unknown; models?: unknown; publisherModels?: unknown; error?: unknown };
     if (Array.isArray(o.data)) return o.data;
     if (Array.isArray(o.models)) return o.models;
+    if (Array.isArray(o.publisherModels) && o.error == null) {
+      return o.publisherModels.flatMap(model => {
+        if (typeof model?.name !== 'string') return [];
+        const id = /^publishers\/google\/models\/([a-zA-Z0-9._@-]+)$/.exec(model.name)?.[1];
+        if (!id || !isGeminiModel({ id }) || !isChatEligible({ id })) return [];
+        return [{ id, display_name: model.displayName }];
+      });
+    }
     return null;
   })();
   if (!list) return null;
@@ -413,7 +422,11 @@ export function parseModelsListResponse(
     const openRouterSpeech = outputs.includes('speech');
     const openRouterImage = discoverOpenRouterImages && outputs.includes('image');
     const openRouterMode = openRouterSpeech ? 'audio_speech' : openRouterImage ? 'image_generation' : undefined;
-    const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
+    const nativeApi = record.nativeApi !== undefined ? record.nativeApi
+      : record.native_api !== undefined ? record.native_api
+      : copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
+    const inferCopilotChat = copilot && nativeApi === undefined && record.supported_endpoints === undefined
+      && record.vendor === 'Azure OpenAI' && capabilities.type === 'chat';
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const liveRealtime = glmRealtime || googleLive;
     const openCodeGroup = openCode && typeof record.type === 'string'
@@ -439,11 +452,13 @@ export function parseModelsListResponse(
       declaredEfforts = levelEfforts
         ?? (record.supportsReasoningEffort === false
           ? [] : declaredReasoningEfforts(record.reasoningEfforts, "value"));
+      let hasVercelEffortValues = false;
       if (declaredEfforts === undefined && isVercel && Array.isArray(record.reasoning_options)) {
         const effortOption = record.reasoning_options.find((option: unknown) =>
           option && typeof option === 'object' && (option as { type?: unknown }).type === 'effort');
         const values = (effortOption as { values?: unknown } | undefined)?.values;
         if (values !== undefined && values !== null) {
+          hasVercelEffortValues = true;
           declaredEfforts = declaredStringEfforts(values);
         } else if (record.reasoning === false || info.supports_reasoning === false) {
           declaredEfforts = [];
@@ -451,10 +466,19 @@ export function parseModelsListResponse(
       } else if (declaredEfforts === undefined && (record.reasoning === false || info.supports_reasoning === false)) {
         declaredEfforts = [];
       }
+      if (declaredEfforts === undefined && !hasVercelEffortValues &&
+        (goReasoning?.supported !== true || goReasoning.effort === undefined || goReasoning.effort === null) &&
+        (reasoningLevels === undefined || reasoningLevels === null) &&
+        (record.reasoningEfforts === undefined || record.reasoningEfforts === null) &&
+        record.efforts === undefined && record.supportsReasoning !== false) {
+        const fallbackEfforts = declaredStringEfforts(record.reasoning_levels);
+        declaredEfforts = fallbackEfforts?.length === 0 &&
+          Array.isArray(record.reasoning_levels) && record.reasoning_levels.includes("none")
+          ? undefined : fallbackEfforts;
+      }
     }
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
-      nativeApi: record.nativeApi !== undefined ? record.nativeApi
-        : record.native_api !== undefined ? record.native_api : copilotApi,
+      nativeApi: inferCopilotChat ? 'openai-completions' : nativeApi,
       ...([rec?.display_name, rec?.name, google?.displayName].some(
         (value) => typeof value === "string" && value.trim().length > 0,
       )
@@ -503,6 +527,10 @@ export function parseModelsListResponse(
           ? inputModalities.includes("audio")
           : undefined),
     }) };
+    if (discoveredMetadata.contextWindow === undefined) {
+      const maxModelLen = contextTokens(record.max_model_len);
+      if (maxModelLen !== undefined) discoveredMetadata.contextWindow = maxModelLen;
+    }
     if (discoveredMetadata.contextWindowMax !== undefined &&
       discoveredMetadata.contextWindow !== undefined &&
       discoveredMetadata.contextWindowMax < discoveredMetadata.contextWindow) {
@@ -545,6 +573,7 @@ export function parseModelsListResponse(
     const discoveredSource = discoveredMagpieSource(record);
     out.push({
       id,
+      ...(inferCopilotChat ? { nativeApiInferred: true as const } : {}),
       ...(discoverOpenRouterImages && isOpenRouter && !discoveredMetadata.mode && outputs.length === 1 && outputs[0] === 'text'
         ? { openRouterTextOnly: true as const } : {}),
       ...(discoveredSource ? { discoveredSource } : {}),

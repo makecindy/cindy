@@ -626,7 +626,13 @@ test('the attribution shell stays dormant and is the only Host production code t
   const read = (file: string) => fs.readFileSync(path.join(root, file), 'utf8');
   const users = files.filter(file =>
     /['"/](?:provider-share-attribution|providerSharePartyUsageCore|providerSharePartyGrantCore)(?:\.[jt]s)?['"]|\b(?:createHostShareAttribution|createHostPartyUsageGrant|createSharePartyUsage|createSharePartyGrant)\b/.test(read(file)));
-  assert.deepEqual(users.sort(), ['agent/wave4/providerSharePartyGrantCore.ts', 'agent/wave4/providerSharePartyUsageCore.ts', 'assembly/provider-share-attribution.ts'].map(file => path.normalize(file)));
+  assert.deepEqual(users.sort(), ['agent/wave4/providerSharePartyGrantCore.ts', 'agent/wave4/providerSharePartyUsageCore.ts', 'assembly/provider-share-attribution.ts', 'assembly/provider-share-local-ports.ts'].map(file => path.normalize(file)));
+  assert.deepEqual(read(path.join('assembly', 'provider-share-local-ports.ts')).split('\n').map(line => line.trim())
+    .filter(line => /provider-share-attribution|createHostShareAttribution|createHostPartyUsageGrant|providerSharePartyUsageCore|createSharePartyUsage|providerSharePartyGrantCore|createSharePartyGrant/.test(line)), [
+    "import { createHostShareAttribution, type HostShareAttributionDeps, type HostShareAttributionPolicyInputs } from './provider-share-attribution.js';",
+    "let attributed: { policy: NonNullable<ReturnType<typeof createHostShareAttribution>['policy']>; authority: SharePolicyAuthority } | null = null;",
+    'const created = createHostShareAttribution({ ...base, ...input, policy: policyInputs(authority) });',
+  ]);
   const writers = files.filter(file =>
     /createProviderPartyUsageStore|flushProviderPartyUsage|\.replaceReported\(|currentProviderPartyUsageStore\(\)\.(?:record|replaceReported|flush)/.test(read(file)));
   assert.deepEqual(writers.sort(), ['agent/wave4/providerSharePartyUsageCore.ts', 'assembly/provider-share-attribution.ts'].map(file => path.normalize(file)));

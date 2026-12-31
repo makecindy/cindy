@@ -29,7 +29,10 @@ const names = [
   "discarding live socket for reconnect",
   "device-link request timeout",
   "network probe timed out",
+  "foreground activity held",
+  "foreground activity read failed",
 ] as const;
+const foregroundActivityReasons = ["unverified", "request", "invalid", "unsupported"];
 const numericKeys = [
   "generation",
   "connection",
@@ -235,6 +238,15 @@ export function projectDiagnostic(
         const header = typeof record.trace === "string" && /^(?:Authorization:|\[redacted credential header\])/i.test(record.trace);
         fields.trace = header ? "[redacted credential header]\n" + trace : trace;
       }
+    }
+  }
+  if (event === "foreground activity held" || event === "foreground activity read failed") {
+    const data = args[1];
+    if (data && typeof data === "object") {
+      const record = data as Record<string, unknown>;
+      if (typeof record.reason === "string" && foregroundActivityReasons.includes(record.reason))
+        fields.reason = record.reason;
+      if (boundedNumber(record.count)) fields.count = record.count;
     }
   }
   if (event === "device-link online" || event === "network probe timed out") {

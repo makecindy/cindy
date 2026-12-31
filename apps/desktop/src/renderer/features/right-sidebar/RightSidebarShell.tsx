@@ -23,6 +23,7 @@ import { RightSidebarMaximize } from '@/components/layout/RightSidebarMaximize';
 import { RightSidebarToggle } from '@/components/layout/RightSidebarToggle';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
 import { TabBar, TabStrip, TabTitleLabel, type PopoutWindowOption } from './TabBar';
+import { TabGroupHostProvider, useTabGroupHost } from './tabGroupHost';
 import { EmptyState } from './EmptyState';
 import { getTabKind, hydrateTabState, isTabKindDetachable } from './registry';
 import {
@@ -48,6 +49,7 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/pluginViewUsage';
 import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity';
 import { useTabCreationMenu } from './lib/useTabCreationMenu';
+import { supersedeDmThreadOpen } from './lib/dmThreadOpenIntent';
 import { openGroupThreadListTab } from './lib/openTopicTab';
 import { groupIdFromBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
 import { GroupThreadEditProvider } from '@/features/bots/BotGroupMessageEditState';
@@ -556,6 +558,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
 
   const handleActivate = useCallback(
     (tabId: string) => {
+      supersedeDmThreadOpen();
       const selection = tabId === activeTabId ? undefined : tabs.find(tab => tab.id === tabId);
       const kind = selection?.kind === 'plugin-view' ? 'panel'
         : selection?.kind === 'plugin-task' && !deviceLinkDeviceId && !remoteHostId ? 'task-view' : undefined;
@@ -758,8 +761,13 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     ...taskHosts,
   ];
 
-  return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+  const groupHost = useTabGroupHost();
+  const headerHost = useMemo(() => groupHost ?? {
+    sessionId, workdir, remoteHostId, deviceLinkDeviceId, isMac,
+    sidebarCollapsed: false, hasRailChromeActions: false,
+  }, [groupHost, sessionId, workdir, remoteHostId, deviceLinkDeviceId, isMac]);
+  const header = (
+    <TabGroupHostProvider value={headerHost}>
       {unifiedTopbar ? (
         <div
           data-testid="right-sidebar-unified-topbar"
@@ -891,6 +899,12 @@ export const RightSidebarShell = memo(function RightSidebarShell({
           chromeWindowDrag={chromeWindowDrag}
         />
       )}
+    </TabGroupHostProvider>
+  );
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+      {header}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
         {!contentReady || soloMode || !sessionId || !isPrimaryGroup ? null : tabs.length === 0 ? (
           <EmptyState menu={creationMenu} selectionOptions={{

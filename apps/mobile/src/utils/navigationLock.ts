@@ -3,6 +3,7 @@ export const TRANSITION_WINDOW_MS = 650;
 
 export interface NavigationLock {
   shouldAllow(key: string): boolean;
+  held(): boolean;
   reset(): void;
 }
 
@@ -35,6 +36,9 @@ export function createNavigationLock(options: NavigationLockOptions = {}): Navig
       }
       last = { key, at };
       return true;
+    },
+    held(): boolean {
+      return !!last && now() - last.at < transitionWindowMs;
     },
     reset(): void {
       last = null;

@@ -29,6 +29,7 @@ import { clearCachedMessages } from './mirrorCacheClient';
 import { clearStickySessionOrigin, getStickySessionDeviceId } from './stickySessionOrigin';
 import { removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
 import {
+  captureFailedCreationRemoval,
   completePendingRemoteCreation,
   retainFailedRemoteCreation,
 } from '@/lib/desktopRemoteOutbox';
@@ -361,6 +362,8 @@ export interface RemoteDeviceSummary {
 }
 
 let deviceListSnapshot: RemoteDeviceSummary[] = [];
+let nextDeviceConnectionGeneration = 0;
+let deviceConnectionGenerations = new Map<string, number>();
 const EMPTY_DEVICES: RemoteDeviceSummary[] = [];
 let archivedLoadedDeviceIds: ReadonlySet<string> = new Set();
 
@@ -377,6 +380,16 @@ function sameDeviceList(a: RemoteDeviceSummary[], b: RemoteDeviceSummary[]): boo
     }
   }
   return true;
+}
+
+function updateDeviceList(next: RemoteDeviceSummary[]): void {
+  if (sameDeviceList(deviceListSnapshot, next)) return;
+  const previous = new Map(deviceListSnapshot.map(({ deviceId, connected }) => [deviceId, connected]));
+  deviceConnectionGenerations = new Map(next.map(({ deviceId, connected }) => {
+    const generation = previous.get(deviceId) === connected ? deviceConnectionGenerations.get(deviceId) : undefined;
+    return [deviceId, generation ?? ++nextDeviceConnectionGeneration];
+  }));
+  deviceListSnapshot = next;
 }
 
 function recomputeArchivedLoadedDeviceIds(): void {
@@ -641,7 +654,7 @@ function recompute(): void {
     visibleMergedSnapshot = sharedVisible;
   }
   if (shards.size === 0) {
-    if (deviceListSnapshot.length !== 0) deviceListSnapshot = EMPTY_DEVICES;
+    updateDeviceList(EMPTY_DEVICES);
   } else {
     const nextDevices: RemoteDeviceSummary[] = [...shards.values()]
       .map((shard) => ({
@@ -653,7 +666,7 @@ function recompute(): void {
       .sort(
         (a, b) => a.deviceName.localeCompare(b.deviceName) || a.deviceId.localeCompare(b.deviceId),
       );
-    if (!sameDeviceList(deviceListSnapshot, nextDevices)) deviceListSnapshot = nextDevices;
+    updateDeviceList(nextDevices);
   }
   recomputeArchivedLoadedDeviceIds();
   subs.forEach((fn) => fn());
@@ -737,6 +750,26 @@ function patchSession(
   }
   sessionActivityChanges.set(next, changes);
   return next;
+}
+
+function hasMessages(session: Pick<Session, '_count'>): boolean {
+  return (session._count?.messages ?? 0) > 0;
+}
+
+function hasPendingOverlay(sessionId: string): boolean {
+  return pendingTitlePreview.has(sessionId)
+    || pendingFirstSendAt.has(sessionId)
+    || pendingStatuses.has(sessionId)
+    || creationPreviews.has(sessionId);
+}
+
+function leavesVisibleSessionUnchanged(session: Session, patch: Partial<Session>): boolean {
+  if (hasPendingOverlay(session.id)) return false;
+  return (Object.keys(patch) as (keyof Session)[]).every((field) => {
+    if (Object.is(session[field], patch[field])) return true;
+    if (field === '_count') return hasMessages(session) === hasMessages(patch);
+    return JSON.stringify(session[field]) === JSON.stringify(patch[field]);
+  });
 }
 
 function uniqueSessionPosition(deviceId: string, sessionId: string): SessionPosition | undefined {
@@ -913,6 +946,48 @@ function removeDeviceInternal(deviceId: string, markExplicitlyRemoved: boolean):
   ) {
     subs.forEach((fn) => fn());
   }
+}
+
+function standaloneCreation(session: Pick<Session, 'id' | 'deviceLinkDeviceId'>) {
+  const deviceId = session.deviceLinkDeviceId;
+  const preview = creationPreviews.get(session.id);
+  if (!deviceId || preview?.row.deviceLinkDeviceId !== deviceId ||
+    shards.get(deviceId)?.sessions.some(row => row.id === session.id)) return;
+  return preview;
+}
+
+type PreviewDeletion = { kind: 'blocked' } | { kind: 'discard'; discard: () => Promise<boolean> };
+
+export function capturePreviewDeletion(session?: Pick<Session, 'id' | 'deviceLinkDeviceId'>): PreviewDeletion | undefined {
+  if (!session || !creationPreviews.has(session.id)) return;
+  const deviceId = session.deviceLinkDeviceId;
+  if (!deviceId || creationPreviews.get(session.id)?.row.deviceLinkDeviceId !== deviceId) return { kind: 'blocked' };
+  const preview = standaloneCreation(session);
+  if (!preview) return;
+  if (!preview.editAfterFailure || preview.dispatching || preview.handedOff) return { kind: 'blocked' };
+  const { id } = session;
+  const remove = captureFailedCreationRemoval(id, deviceId, preview.message.clientId);
+  const matches = (candidate?: CreationPreview) =>
+    candidate?.row.deviceLinkDeviceId === deviceId && candidate.message.clientId === preview.message.clientId &&
+    candidate.editAfterFailure === preview.editAfterFailure && !candidate.dispatching && !candidate.handedOff;
+  const discard = async () => {
+    if (!remove) return false;
+    const { sessionsStore } = await import('@/lib/sessionsStore');
+    if (!await remove(() => matches(standaloneCreation(session)))) return false;
+    if (!matches(creationPreviews.get(id))) return false;
+    const stillStandalone = !!standaloneCreation(session);
+    creationPreviews.delete(id);
+    const pin = pinnedOrigins.get(id);
+    if (stillStandalone && pin?.kind === 'session' && pin.deviceId === deviceId) {
+      pinnedOrigins.delete(id);
+      clearStickySessionOrigin(id);
+      dropSessionOverlays(id);
+    }
+    recompute();
+    if (stillStandalone && !sessionDeviceIndex.has(id) && !sessionsStore.findById(id)) emitRemoved(id);
+    return stillStandalone;
+  };
+  return { kind: 'discard', discard };
 }
 
 const actions = {
@@ -1324,15 +1399,22 @@ const actions = {
     }
     const shard = shards.get(deviceId);
     if (!shard) return;
-    const position = !changesDetail && uniqueSessionPosition(deviceId, sessionId);
-    if (position && shard.sessions[position.shardIndex]?.id === sessionId) {
-      const i = position.shardIndex;
-      const next = shard.sessions.slice();
-      next[i] = patchSession(shard, next[i], patch as Partial<Session>, false);
-      publishIndexedSessions(shard, next, i, i + 1);
+    const position = uniqueSessionPosition(deviceId, sessionId);
+    const indexed = position !== undefined && shard.sessions[position.shardIndex]?.id === sessionId;
+    const idx = indexed ? position.shardIndex : shard.sessions.findIndex((s) => s.id === sessionId);
+    if (idx !== -1 && leavesVisibleSessionUnchanged(shard.sessions[idx], patch as Partial<Session>)) {
+      shard.sessions = shard.sessions.with(
+        idx,
+        patchSession(shard, shard.sessions[idx], patch as Partial<Session>, changesDetail),
+      );
       return;
     }
-    const idx = shard.sessions.findIndex((s) => s.id === sessionId);
+    if (indexed && !changesDetail) {
+      const next = shard.sessions.slice();
+      next[idx] = patchSession(shard, next[idx], patch as Partial<Session>, false);
+      publishIndexedSessions(shard, next, idx, idx + 1);
+      return;
+    }
     if (idx === -1) {
       if (patch.status === 'active' || patch.sideChatPromoted === true) requestRemoteReseed(deviceId, 'active');
       if (patch.status === 'archived' && shard.loadedStatuses.has('archived')) {
@@ -1855,6 +1937,10 @@ const actions = {
 
   getDeviceList(): RemoteDeviceSummary[] {
     return deviceListSnapshot;
+  },
+
+  getDeviceConnectionGeneration(deviceId: string): number {
+    return deviceConnectionGenerations.get(deviceId) ?? 0;
   },
 
   beginInitialRecentWorkdirsLoad(deviceId: string): () => void {

@@ -18,7 +18,7 @@ function isNodeScriptFixture(file: string): boolean {
 
 vi.mock('node:child_process', async (importOriginal) => {
   const child = await importOriginal<typeof import('node:child_process')>();
-  if (process.platform !== 'win32') return child;
+  if (process.platform !== 'win32' && !/\s/.test(process.execPath)) return child;
   const { promisify } = await import('node:util');
   const launch = (run: (...args: never[]) => unknown) =>
     (file: string, args: readonly string[], ...rest: unknown[]) =>

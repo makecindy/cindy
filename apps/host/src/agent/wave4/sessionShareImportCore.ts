@@ -148,8 +148,10 @@ export function createSessionShareImportService(services: SessionShareImportServ
       async finalized(submission, check) {
         check();
         if (submission.receipt.replacedSessions.length) unavailable();
-        services.eventHub.publish({ type: 'session_changed', action: 'create', sessionId: submission.receipt.sessionId,
-          ownerStamp: { dataOwnerId: owner.ownerId, ownerGeneration: owner.generation } });
+        const created = { sessionId: submission.receipt.sessionId,
+          ownerStamp: { dataOwnerId: owner.ownerId, ownerGeneration: owner.generation } };
+        services.eventHub.publish({ type: 'session_changed', action: 'create', ...created });
+        services.eventHub.publish({ type: 'session_created', ...created });
       },
     });
     active = { owner, drafts: instance, life };

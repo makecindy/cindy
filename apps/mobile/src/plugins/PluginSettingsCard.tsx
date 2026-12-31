@@ -494,6 +494,11 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
     latest.current.onLoading?.(false);
     latest.current.onError?.(new Error("PLUGIN_SETTINGS_UNAVAILABLE"), "load");
   };
+  const releaseRenderer = () => {
+    if (!pageCurrent()) return;
+    documentChannels.current?.dispose();
+    loadFailed();
+  };
   const openLink = (url: string) => {
     const check = () => {
       navigationClient?.assertCurrent();
@@ -621,11 +626,8 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
           pollRef.current?.();
         }}
         onError={() => { if (pageCurrent()) loadFailed(); }}
-        onRenderProcessGone={() => {
-          if (!pageCurrent()) return;
-          documentChannels.current?.dispose();
-          loadFailed();
-        }}
+        onRenderProcessGone={releaseRenderer}
+        onContentProcessDidTerminate={releaseRenderer}
         onMessage={(event) => {
           const client = navigationClient;
           if (

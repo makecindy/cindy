@@ -44,6 +44,7 @@ import { getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/gho
 import { isLegacyAppearanceDeepLink, isLegacyModelSettingsDeepLink, resolveSettingsSearchEntry } from './settingsSearchCatalog';
 import { SettingsCard, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { SettingsSearchNavigationContext } from './SettingsSearchNavigation';
+import { SettingsSearchReplaceContext } from './settingsSearchContext';
 import {
   MEMORY_ENTRIES_PANEL,
   MEMORY_ENTRIES_PARAMS,
@@ -534,6 +535,7 @@ function SettingsViewContent() {
     osRelease: window.electronAPI?.osRelease,
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     hostClientMode: window.electronAPI?.hostClientMode,
+    hostSwitchOffered: !!window.electronAPI?.hostSwitch,
     unattendedService: window.electronAPI?.unattendedService
       ? (window.electronAPI.unattendedService.active ? 'active' : 'available') : undefined,
     linuxTrayCardAvailable: linuxTrayCard.available,
@@ -582,6 +584,7 @@ function SettingsViewContent() {
 
   return (
     <SettingsSubpageBackContext.Provider value={subpageBack}>
+    <SettingsSearchReplaceContext.Provider value={replaceSettingsSearch}>
     <SettingsSearchNavigationContext.Provider value={searchNavigation}>
     <div
       ref={settingsRootRef}
@@ -1037,6 +1040,7 @@ function SettingsViewContent() {
       <HelpAssistantPanel open={helpAssistantOpen} onClose={() => setHelpAssistantOpen(false)} />
     </div>
     </SettingsSearchNavigationContext.Provider>
+    </SettingsSearchReplaceContext.Provider>
     </SettingsSubpageBackContext.Provider>
   );
 }

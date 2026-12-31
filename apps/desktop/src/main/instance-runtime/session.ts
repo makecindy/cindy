@@ -125,6 +125,15 @@ export function isExplicitLoginAccessToken(token: string): boolean {
   }
 }
 
+function isTransientExchangeFailure(error: unknown): boolean {
+  return (
+    error instanceof AuthApiError &&
+    (["NETWORK_ERROR", "REQUEST_TIMEOUT"].includes(error.code) ||
+      [408, 429].includes(error.statusCode) ||
+      error.statusCode >= 500)
+  );
+}
+
 export class InstanceSession {
   private flight: Promise<AuthTokenPair> | null = null;
   private pending: { pair: AuthTokenPair; record: InstanceRecord } | null =
@@ -321,6 +330,7 @@ export class InstanceSession {
         "Instance authorization rejected",
       );
     dependencies.beforeInvalidate?.();
+    const storeWasHealthy = this.storeHealthy;
     this.storeHealthy = false;
     dependencies.store.preflight();
     if (!this.pending) {
@@ -345,6 +355,8 @@ export class InstanceSession {
           [401, 403].includes(error.statusCode)
         )
           this.blocked = true;
+        else if (isTransientExchangeFailure(error))
+          this.storeHealthy = storeWasHealthy;
         throw error;
       }
       let identity: InstanceIdentity;

@@ -634,6 +634,78 @@ it('delivers the final view-state save through device invoke during native close
   expect(operations.indexOf('message')).toBeLessThan(operations.indexOf('teardown'));
 });
 
+it('delivers teardown and view-state reply immediately for file-enabled plugin cards while file-read is pending', async () => {
+  const pollResolvers: Array<(events: unknown[]) => void> = [];
+  let resolveFileRead!: (block: unknown) => void;
+  const close = vi.fn(async () => {});
+  state.prepare.mockResolvedValue({ ...nativeDocument, close });
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open') return { ...doc, files: 1 };
+    if (input.op === 'poll') return new Promise((resolve) => { pollResolvers.push(resolve); });
+    if (input.op === 'file-read') return new Promise((resolve) => { resolveFileRead = resolve; });
+    return {};
+  });
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="Plugin" plugin={{ name: 'Plugin' }} />));
+  const props = state.props;
+  const key = state.prepare.mock.calls[0][1];
+  const extractInjected = () => state.inject.mock.calls.map(([code]) => {
+    const dispatchEvent = vi.fn();
+    new Script(code).runInNewContext({
+      window: { dispatchEvent },
+      MessageEvent: class { data: unknown; constructor(_type: string, init: any) { this.data = init.data; } },
+    });
+    return dispatchEvent.mock.calls[0][0].data;
+  });
+  await act(async () => props.onMessage({ nativeEvent: { data: JSON.stringify({ key,
+    message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready' } }) } }));
+  const token = '00000000-0000-4000-8000-000000000001';
+  const fileUrl = `cindy-mcp-app://${doc.viewId}-view/__cindy/files/${token}`;
+  const fileResource = {
+    type: 'resource_link',
+    uri: 'library:note.txt',
+    name: 'note.txt',
+    _meta: { 'cindy/file': { url: fileUrl, mimeType: 'text/plain', size: 4 } },
+  };
+  pollResolvers.shift()!([{ seq: 1, message: {
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { content: [fileResource] },
+  } }]);
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(state.invoke.mock.calls.some(([, , [, input]]) => input.op === 'file-read' && input.token === token)).toBe(true);
+  state.inject.mockClear();
+
+  await act(async () => render(null));
+  const teardownMessages = extractInjected();
+  expect(teardownMessages).toHaveLength(1);
+  expect(teardownMessages[0].method).toBe('ui/resource-teardown');
+  const teardown = teardownMessages[0];
+
+  const save = { jsonrpc: '2.0', id: 'save-files', method: 'cindy/view-state/set', params: { state: { version: 1, draft: 'flushed' } } };
+  await act(async () => props.onMessage({ nativeEvent: { data: JSON.stringify({ key, message: save }) } }));
+  await act(async () => { await Promise.resolve(); });
+  state.inject.mockClear();
+
+  pollResolvers.shift()!([
+    { seq: 2, message: { jsonrpc: '2.0', id: save.id, result: {} } },
+    { seq: 3, message: { jsonrpc: '2.0', id: 'late-file-resp', result: { content: [fileResource] } } },
+    { seq: 4, message: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { content: [fileResource] } } },
+  ]);
+  await act(async () => { await Promise.resolve(); });
+  expect(extractInjected()).toEqual([{ jsonrpc: '2.0', id: save.id, result: {} }]);
+
+  await act(async () => props.onMessage({ nativeEvent: { data: JSON.stringify({ key,
+    message: { jsonrpc: '2.0', id: teardown.id, result: {} } }) } }));
+  expect(close).toHaveBeenCalledOnce();
+  expect(state.invoke.mock.calls.map(([, , [, input]]) => input).filter((i) => i.op === 'teardown'))
+    .toEqual([expect.objectContaining({ alreadyNotified: true })]);
+
+  state.inject.mockClear();
+  resolveFileRead({ offset: 0, size: 4, mimeType: 'text/plain', data: 'dGVzdA==' });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(state.inject).not.toHaveBeenCalled();
+});
+
 it('disposes at one second even when App teardown and remote teardown never return', async () => {
   const close = vi.fn(async () => {});
   state.prepare.mockResolvedValue({ ...nativeDocument, close });
@@ -1394,6 +1466,24 @@ it('adopts a remembered height that finishes loading after the card opened', asy
     await act(async () => loaded(JSON.stringify([[JSON.stringify(['dev', 'task', 'late']), 380, 500]])));
     expect(frameHeight()).toBe('500');
     expect(state.props.style.height).toBe(500);
+  } finally { read.mockRestore(); }
+});
+
+it('restores an offscreen placeholder before the card scrolls into view when heights load late', async () => {
+  let loaded!: (value: string | null) => void;
+  const read = vi.spyOn(AsyncStorage, 'getItem').mockImplementationOnce(() => new Promise(resolve => { loaded = resolve; }));
+  const card = (active: boolean) => <McpAppCard deviceId="dev" sessionId="task" clientId="offscreen" title="App" active={active} />;
+  const height = () => container.querySelector('[data-height]')?.getAttribute('data-height');
+  try {
+    setMobileAuthOwner('offscreen-height-read');
+    await act(async () => render(card(false)));
+    expect(height()).toBe('80');
+    await act(async () => loaded(JSON.stringify([[JSON.stringify(['dev', 'task', 'offscreen']), 380, 620]])));
+    expect(height()).toBe('620');
+    expect(state.invoke).not.toHaveBeenCalled();
+    await act(async () => render(card(true)));
+    expect(height()).toBe('620');
+    expect(state.invoke.mock.calls.filter(([, , [, input]]) => input.op === 'open')).toHaveLength(1);
   } finally { read.mockRestore(); }
 });
 

@@ -1,0 +1,950 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+
+import { configureHostOwner } from './claude-auth.mjs';
+import { HOST_TEST_SYSTEM_CODEX_AUTH_ENV } from './codex-system-login.ts';
+import { createHostClaudeProxyRuntime } from './claude-proxy-runtime.ts';
+import { createHostCodexRuntime } from './codex-runtime.ts';
+import { createHostMcpRuntime } from './mcp-runtime.ts';
+import { createHostModelAccess } from './model-access.ts';
+import { createHostProviderConfig } from './provider-config.ts';
+import { createHostBuiltinRemoteHosting } from './remote-agent-builtin-hosting.ts';
+import { createHostAgentGraph } from './runtime.ts';
+import { activeHostSubscriptionAccounts } from './subscriptionAccountsCore.ts';
+import { createCredentialStore } from '../credentials/store.mjs';
+import { createHostGroupStorage } from '../assembly/provider-group-storage.ts';
+import { readDefaultSubscriptionPoolView, readHostBoundSubscriptionBelowReserve } from '../device-link-usage-plugins.ts';
+import { hostOutbound } from '../outbound.mjs';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { subscriptionAccountTasks } from '../test-support/subscription-account-tasks.ts';
+import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.ts';
+import { getActiveCatalog, setDiscoveredCodexModels } from '../../../desktop/src/main/maker-host/active-catalog.ts';
+import { closeCliProxyBridge } from '../../../desktop/src/main/maker-host/cli-proxy-bridge.ts';
+import { createCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
+import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
+import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
+import { bindModelGroupSession, readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
+import { createSubscriptionProvider, detachRemovedProviders, placeSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/placement.ts';
+import { apiKeyMemberForConnection, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
+import { accountDirectory, readAccountBinding, readOpenAiLegacyAccountsIfReadable, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { hostedStartOptions } from '../../../desktop/src/main/remote-agent/host/hostedStartOptions.ts';
+import type { HostedStartInput } from '../../../desktop/src/main/remote-agent/host/runHost.ts';
+import { writeStoredAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.ts';
+import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.ts';
+import { SUBSCRIPTION_ACCOUNTS_CHANGED } from '../../../desktop/src/shared/subscriptionAccounts.ts';
+
+const OWNER = 'owner-host-chatgpt-accounts';
+const MODEL = 'gpt-5.4';
+const PREFIX = createHash('sha256').update(OWNER).digest('hex').slice(0, 12);
+const SECOND = `cindy-${PREFIX}-22222222-2222-4222-8222-222222222222`;
+const THIRD = `cindy-${PREFIX}-33333333-3333-4333-8333-333333333333`;
+const MAIN = 'main';
+const unix = { timeout: 120_000, skip: process.platform === 'win32' ? 'Fixture uses a POSIX executable script' : false };
+const encoded = (claims: object) => ['e30', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'synthetic'].join('.');
+
+const fakeCodex = (log: string, quota: string) => `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+const home = process.env.CODEX_HOME ?? '';
+const catalog = ${JSON.stringify({ models: [{ slug: MODEL }] }, null, 2)};
+const record = (kind, extra = {}) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind, home, ...extra }) + '\\n');
+const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
+const args = process.argv.slice(2);
+if (args[0] === 'login') fs.copyFileSync(path.join(process.env.HOME, 'next-login.json'), path.join(home, 'auth.json'));
+if (!args.includes('app-server')) { record('other', { args }); process.exit(0); }
+const ephemeral = args.some(arg => arg.includes('cli_auth_credentials_store="ephemeral"'));
+let token = ephemeral ? null : JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).tokens.access_token;
+const account = () => token ? JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).fake : {};
+const used = () => ({ ...account(), ...(fs.existsSync(${JSON.stringify(quota)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(quota)}, 'utf8'))[account().id] : {}) }).usedPercent;
+let threads = 0;
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined || !method) return;
+  const threadId = params?.threadId ?? '01990000-0000-7000-8000-' + String(process.pid * 100 + (++threads)).padStart(12, '0');
+  if (method === 'account/login/start') token = params.accessToken;
+  if (method === 'thread/start' || method === 'thread/resume') record('launch', { token, method, resumed: params?.threadId ?? null });
+  if (method === 'model/list') record('models', { token });
+  if (method === 'model/list' && account().replaced) fs.copyFileSync(path.join(process.env.HOME, 'next-login.json'), path.join(home, 'auth.json'));
+  if (method === 'turn/start') record('turn', { token });
+  if (method === 'turn/start') {
+    const turn = { id: 'turn-' + process.pid + '-' + id, status: 'inProgress' };
+    send({ id, result: { turn } });
+    send({ method: 'turn/started', params: { threadId, turn } });
+    send({ method: 'item/completed', params: { threadId, turnId: turn.id, item: { id: 'reply', type: 'agentMessage', text: 'ok' } } });
+    send({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'completed' } } });
+    return;
+  }
+  const thread = { thread: { id: threadId }, model: '${MODEL}', modelProvider: 'openai', cwd: process.cwd() };
+  if (method === 'account/rateLimits/read' && used() === 'unreadable') return send({ id, error: { code: -32000, message: 'usage is unavailable' } });
+  const window = usedPercent => ({ usedPercent, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 });
+  send({ id, result: {
+    initialize: { userAgent: 'fixture/0.156.0', codexHome: home, platformOs: process.platform },
+    'account/login/start': { type: 'chatgptAuthTokens' },
+    'config/read': { config: { cli_auth_credentials_store: ephemeral ? 'ephemeral' : 'file', features: { memories: false } } },
+    'account/rateLimits/read': { rateLimits: { limitId: 'codex', limitName: 'codex', primary: window(used() ?? 10), secondary: null, planType: 'plus' } },
+    'model/list': { data: (account().models ?? ['${MODEL}']).map(model => ({ id: model, model, displayName: model, hidden: false, isDefault: true, supportedReasoningEfforts: [] })), nextCursor: null },
+    'mcpServerStatus/list': { data: [], nextCursor: null }, 'skills/list': { data: [] }, 'experimentalFeature/list': { data: [{ name: 'shell_tool', stage: 'stable', enabled: true }], nextCursor: null },
+    'thread/start': thread, 'thread/resume': thread, 'thread/read': thread, 'thread/unsubscribe': { status: 'unsubscribed' },
+  }[method] ?? {} });
+}).on('close', () => process.exit(0));
+`;
+
+const fakeClaude = `#!${process.execPath}
+const args = process.argv.slice(2);
+const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
+if (args.includes('status')) { send({ loggedIn: false }); process.exit(0); }
+if (!args.includes('stream-json')) process.exit(0);
+const model = args.find(arg => arg.startsWith('--model='))?.slice('--model='.length) ?? args[args.indexOf('--model') + 1];
+const sessionId = '11111111-2222-4333-8444-' + String(process.pid).padStart(12, '0');
+const headers = Object.fromEntries((process.env.ANTHROPIC_CUSTOM_HEADERS ?? '').split('\\n').filter(Boolean).map(line => [line.slice(0, line.indexOf(':')).trim(), line.slice(line.indexOf(':') + 1).trim()]));
+require('node:readline').createInterface({ input: process.stdin }).on('line', async line => {
+  const message = JSON.parse(line);
+  if (message.type === 'control_request') {
+    send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id,
+      response: { commands: [], models: [], agents: [], output_style: 'default', available_output_styles: [] } } });
+  } else if (message.type === 'user') {
+    const base = { session_id: sessionId, uuid: '11111111-2222-4333-8444-555555555555' };
+    send({ type: 'system', subtype: 'init', ...base, cwd: process.cwd(), tools: [], mcp_servers: [], model, permissionMode: 'default', slash_commands: [], apiKeySource: 'none', output_style: 'default', skills: [], plugins: [], claude_code_version: '2.0.0' });
+    const reply = await fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01',
+      ...(process.env.ANTHROPIC_AUTH_TOKEN ? { authorization: 'Bearer ' + process.env.ANTHROPIC_AUTH_TOKEN } : {}), ...(process.env.ANTHROPIC_API_KEY ? { 'x-api-key': process.env.ANTHROPIC_API_KEY } : {}), 'x-claude-code-session-id': sessionId, ...headers },
+      body: JSON.stringify({ model, max_tokens: 16, stream: true, messages: [{ role: 'user', content: 'hello' }], metadata: { user_id: JSON.stringify({ session_id: sessionId }) } }) });
+    const text = await reply.text();
+    const failed = !reply.ok;
+    send({ type: 'assistant', ...base, parent_tool_use_id: null, message: { id: 'msg', type: 'message', role: 'assistant', model, content: [{ type: 'text', text: failed ? text : 'ok' }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
+    send({ type: 'result', subtype: 'success', ...base, is_error: failed, duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: failed ? text : 'ok', stop_reason: 'end_turn', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, permission_denials: [] });
+  }
+}).on('close', () => process.exit(0));
+`;
+
+const fakePi = `#!${process.execPath}
+const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
+const args = process.argv.slice(2);
+if (!args.includes('rpc')) process.exit(0);
+const model = args[args.indexOf('--model') + 1];
+const provider = args[args.indexOf('--provider') + 1];
+const providers = JSON.parse(require('node:fs').readFileSync(process.env.PI_CODING_AGENT_DIR + '/models.json', 'utf8')).providers;
+const headers = Object.fromEntries(Object.entries(providers[provider].headers).map(([name, value]) => [name, value.startsWith('$') ? process.env[value.slice(1)] : value]));
+require('node:readline').createInterface({ input: process.stdin }).on('line', async line => {
+  const command = JSON.parse(line);
+  if (command.type === 'extension_ui_response') return;
+  const data = command.type === 'get_state' ? { sessionId: 'pi-session', sessionFile: process.env.HOME + '/pi-session.jsonl', model: { id: model, contextWindow: 200000 }, thinkingLevel: 'low' }
+    : command.type === 'get_commands' ? { commands: [] } : command.type === 'get_available_models' ? { models: [] } : {};
+  send({ type: 'response', id: command.id, command: command.type, success: true, data });
+  if (command.type !== 'prompt') return;
+  send({ type: 'agent_start' });
+  const reply = await fetch(providers[provider].baseUrl + '/codex/responses', { method: 'POST', headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify({ model, stream: true, input: [{ role: 'user', content: 'hello' }] }) });
+  await reply.text();
+  send({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }], usage: { input: 1, output: 1, cost: { total: 0 } }, stopReason: 'stop' } });
+  send({ type: 'agent_end', messages: [] });
+  send({ type: 'agent_settled' });
+}).on('close', () => process.exit(0));
+`;
+
+interface FakeAccount { signedIn?: boolean; expired?: boolean; usedPercent?: number | 'unreadable'; models?: string[]; replaced?: boolean }
+
+async function fixture(context: TestContext, accounts: Record<string, FakeAccount> = {}, pooled = true, graphPorts: object = {}) {
+  const t = lifoCleanup(context) as TestContext;
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-chatgpt-accounts-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const savedEnv = { ...process.env };
+  t.after(() => { for (const key of Object.keys(process.env)) if (!(key in savedEnv)) delete process.env[key]; Object.assign(process.env, savedEnv); });
+  const home = path.join(root, 'home');
+  const profile = path.join(root, 'profile');
+  const project = path.join(root, 'project');
+  for (const dir of [path.join(home, '.codex'), path.join(profile, 'codex-home'), project]) fs.mkdirSync(dir, { recursive: true });
+  process.env.HOME = process.env.USERPROFILE = home;
+  for (const key of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME', 'XDT_CODEX_API_KEY', 'ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR', 'XDT_OFFICIAL_SHARED_PROFILE']) delete process.env[key];
+  process.env[HOST_TEST_SYSTEM_CODEX_AUTH_ENV] = path.join(home, '.codex', 'auth.json');
+  const requests: { url: string; authorization: string | null; account: string | null; body: string }[] = [];
+  const answer = () => new Response([
+    { type: 'response.created', response: { id: 'r', status: 'in_progress', output: [] } },
+    { type: 'response.output_text.delta', item_id: 'm', output_index: 0, content_index: 0, delta: 'ok' },
+    { type: 'response.completed', response: { id: 'r', status: 'completed', output: [], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+  ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+  let respond = (_url: string, _authorization: string | null): Response => answer();
+  t.mock.method(hostOutbound, 'outboundFetch', async (url: unknown, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    const authorization = headers.get('authorization');
+    requests.push({ url: String(url), authorization, account: headers.get('chatgpt-account-id'), body: String(init?.body ?? '') });
+    return respond(String(url), authorization);
+  });
+  configureAppDataDir(root);
+  configureHostOwner({ userDataDir: profile, ownerId: OWNER });
+  t.after(() => configureHostOwner({ userDataDir: profile, ownerId: null }));
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({ userDataDir: profile, ownerId: OWNER, isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
+  setCurrentDbClient(client, OWNER);
+  t.after(async () => { clearCurrentDbClient(client); await client.dispose().catch(() => undefined); });
+  bindNativeProviderAuth('openai', { sharedSystem: true });
+
+  const ids = ['default', SECOND, THIRD];
+  const directoryOf = (id: string) => id === 'default' ? path.join(home, '.codex') : accountDirectory('openai', id);
+  const tokenOf = (id: string, account: FakeAccount = {}, serial = 1) => encoded({ exp: Math.floor(Date.now() / 1000) + (account.expired ? -60 : 86_400), serial, fake: { id, ...account } });
+  const setAccount = (id: string, account: FakeAccount = {}, serial = 1) => {
+    fs.mkdirSync(directoryOf(id), { recursive: true });
+    const accessToken = tokenOf(id, account, serial);
+    const file = path.join(directoryOf(id), 'auth.json');
+    if (account.signedIn === false) fs.rmSync(file, { force: true });
+    else fs.writeFileSync(file, JSON.stringify({ tokens: { access_token: accessToken, refresh_token: `refresh-${id}`, account_id: `workspace-${id}`,
+      id_token: encoded({ email: `${id}@example.com`, sub: id, 'https://api.openai.com/auth': { chatgpt_account_id: `workspace-${id}` } }) } }), { mode: 0o600 });
+    return accessToken;
+  };
+  for (const id of ids) setAccount(id, accounts[id]);
+  if (pooled) await updatePool('openai', pool => ({ ...pool, accounts: ids.map(id => ({ id, paused: false, limit: 4, weight: 1 })) }));
+
+  const log = path.join(root, 'codex-calls.jsonl');
+  const quota = path.join(root, 'codex-quota.json');
+  const codexBinary = path.join(root, 'codex');
+  const claudeBinary = path.join(root, 'claude');
+  fs.writeFileSync(codexBinary, fakeCodex(log, quota), { mode: 0o755 });
+  fs.writeFileSync(claudeBinary, fakeClaude, { mode: 0o755 });
+  const piBinary = path.join(root, 'pi');
+  fs.writeFileSync(piBinary, fakePi, { mode: 0o755 });
+  const credentials = await createCredentialStore({ userDataDir: profile, codec: {
+    encrypt: value => Buffer.from(value).toString('base64'), decrypt: value => Buffer.from(value, 'base64').toString(),
+  } });
+  let held = false;
+  let holds = 0;
+  const published: string[] = [];
+  const remoteOpen = new Set<string>();
+  const isProfileHeld = () => held;
+  const config = createHostProviderConfig({
+    profileDir: profile, ownerId: OWNER, credentials, openExternal: async () => { throw new Error('this fixture never opens a browser'); },
+    isProfileHeld, profileHoldGeneration: () => holds, getClaudeBinary: () => claudeBinary, getCodexBinary: () => codexBinary, publish: channel => { published.push(channel); },
+    getRemoteProviderInvocationEnabled: id => remoteOpen.has(id),
+  });
+  t.after(async () => { await config.close().catch(() => undefined); });
+  const modelAccess = createHostModelAccess({ ownerId: OWNER, region: 'global', readKey: () => null, writeKey: () => false,
+    request: async () => { throw new Error('this fixture has no gateway'); }, onKeyChanged: () => {}, publish: () => {}, isProfileHeld, profileHoldGeneration: () => 0 });
+  t.after(() => modelAccess.close());
+  const harnessRoot = path.join(profile, 'harnesses');
+  const rgDir = path.join(harnessRoot, 'ripgrep-bin', `${process.platform}-${process.arch}`);
+  fs.mkdirSync(rgDir, { recursive: true });
+  fs.writeFileSync(path.join(rgDir, 'rg'), '', { mode: 0o755 });
+  const mcpRuntime = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null });
+  t.after(() => mcpRuntime.close());
+  const codexRuntime = createHostCodexRuntime({ profileDir: profile, binaryPath: () => codexBinary, config, modelAccess, mcp: mcpRuntime,
+    groupStorage: createHostGroupStorage(() => null), publish: () => {}, isProfileHeld });
+  t.after(() => codexRuntime.close());
+  let graph: ReturnType<typeof createHostAgentGraph>;
+  const claudeProxy = createHostClaudeProxyRuntime({ profileDir: profile, gateway: () => modelAccess.gateway, fastRequestPolicy: codexRuntime.fastRequestPolicy,
+    isOpenAiSubscriptionProviderId: (id: string) => config.codexAccounts.isOpenAiSubscriptionProviderId(id), subscriptions: codexRuntime.subscriptions,
+    resolveTaskId: (sdkSessionId: string) => graph.maker.listActiveSessions().find(session => session.requestSessionId === sdkSessionId)?.id ?? null } as never);
+  t.after(() => claudeProxy.close());
+  await claudeProxy.ready();
+  graph = createHostAgentGraph({ userDataDir: profile, harnessRoot, gateway: null, getManagedSkills: () => [], binaryPath: () => claudeBinary, codexBinaryPath: () => codexBinary, piBinaryPath: piBinary,
+    codexRuntime, claudeProxy, mcpRuntime, mcpProviders: [], storage: new OwnerSessionStorage({ db: () => client }), isProfileHeld, providerConfig: config, ...graphPorts } as never);
+  t.after(() => graph.maker.shutdown?.());
+  t.after(() => graph.piPackages.close());
+  t.after(closeCliProxyBridge);
+
+  const calls = (kind: string): { kind: string; home: string; token: string | null; resumed: string | null }[] =>
+    (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : []).filter(call => call.kind === kind);
+  const accountOf = (token: string | null) => {
+    const { id } = token ? JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString()).fake : { id: 'none' };
+    return id === 'default' ? MAIN : id as string;
+  };
+  const tasks = subscriptionAccountTasks({ client, graph, config, project, agentKind: 'codex', model: MODEL, codexHistory: codexRuntime.codexHistory, held: isProfileHeld,
+    started(_id, threadId) {
+      const folder = path.join(calls('launch').at(-1)!.home, 'sessions', '2026', '11', '18');
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, `rollout-2026-11-18T00-00-00-${threadId}.jsonl`),
+        `${JSON.stringify({ type: 'session_meta', timestamp: '2026-11-18T00:00:00Z', payload: { id: threadId, source: 'cli', cwd: project } })}\n`);
+    } });
+  const editStore = (name: string, text: string) => {
+    const file = ownerScopedUserDataPath(name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+    readOpenAiLegacyAccountsIfReadable();
+  };
+  const nextLogin = (account: FakeAccount, serial = 1, id = 'default') => {
+    const file = path.join(directoryOf(id), 'auth.json');
+    const before = fs.existsSync(file) ? fs.readFileSync(file) : null;
+    const token = setAccount(id, account, serial);
+    fs.renameSync(file, path.join(home, 'next-login.json'));
+    if (before) fs.writeFileSync(file, before, { mode: 0o600 });
+    return token;
+  };
+  return { config, graph, project, profile, directoryOf, setAccount, nextLogin, published, remoteOpen, tokenOf, calls, requests, home, editStore, ...tasks,
+    launchedAs: () => calls('launch').map(call => accountOf(call.token)),
+    sentAs: () => requests.filter(request => request.url.includes('/codex/')).map(request => accountOf(request.authorization?.replace(/^Bearer /, '') ?? null)),
+    answer,
+    renewals: () => requests.filter(request => request.url.includes('/oauth/token')).map(request => new URLSearchParams(request.body).get('refresh_token')),
+    setUsed: (id: string, usedPercent: FakeAccount['usedPercent']) => fs.writeFileSync(quota, JSON.stringify({ [id]: { usedPercent } })),
+    respondWith: (next: typeof respond) => { respond = next; }, hold: (value: boolean) => { held = value; if (value) holds++; } };
+}
+
+test('a task on a separately added ChatGPT account starts Codex in that account\'s folder and stays bound to it', unix, async t => {
+  const f = await fixture(t);
+  const providerId = await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa');
+
+  await f.runTask('new-task', providerId);
+
+  assert.deepEqual(f.launchedAs(), [SECOND]);
+  assert.equal(f.calls('launch')[0]!.home, f.directoryOf(SECOND));
+  assert.equal(readAccountBinding('task:new-task', 'openai')?.accountId, SECOND);
+  const views = await f.config.publicViews();
+  assert.equal(views.find((view: { id: string }) => view.id === providerId)?.connected, true);
+});
+
+test('a companion task on a separately added ChatGPT account waits for the service PATH and its own environment before Codex starts', unix, async t => {
+  const waiting = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const resolved: string[] = [];
+  const f = await fixture(t, {}, true, {
+    servicePath: { then: (...args: Parameters<Promise<void>['then']>) => { waiting.resolve(); return ready.promise.then(...args); } },
+    resolveSessionEnvironment: async (sessionId: string) => { resolved.push(sessionId); return { identity: 'companion-chatgpt-env', assertCurrent: () => {} }; },
+  });
+  await writeAccountBindings(['task:companion-chatgpt'], 'openai', SECOND);
+
+  const running = f.runTask('companion-chatgpt', 'openai', { botRuntimeProfile: {
+    botId: 'imported-bot', profileVersion: 1, skillPolicy: { mode: 'inherit', configured: [], catalog: [] },
+    mcpPolicy: { mode: 'inherit', configured: [], catalog: [] }, toolsetPolicy: { mode: 'inherit', configured: [], catalog: [] },
+  } });
+  await waiting.promise;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual([f.launchedAs(), resolved], [[], []]);
+  ready.resolve();
+  await running;
+
+  assert.deepEqual([f.launchedAs(), resolved], [[SECOND], ['companion-chatgpt']]);
+});
+
+test('an old task keeps its own ChatGPT account while the main account is signed in and first in line', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:old-task'], 'openai', SECOND);
+
+  await f.runTask('old-task', 'openai');
+  await f.runTask('main-task', 'openai');
+
+  assert.deepEqual(f.launchedAs(), [SECOND, MAIN]);
+  assert.deepEqual(f.calls('launch').map(call => call.home), [f.directoryOf(SECOND), path.join(f.profile, 'codex-home')]);
+  assert.equal(readAccountBinding('task:old-task', 'openai')?.accountId, SECOND);
+  assert.equal(readAccountBinding('task:main-task', 'openai')?.accountId, 'default');
+});
+
+test('the ChatGPT account a smart route picked is the account Codex starts with', unix, async t => {
+  const f = await fixture(t);
+  const pickedKey = modelGroupCandidateKey({ providerId: 'openai', model: MODEL, agentKind: 'codex', accountId: THIRD });
+  assert.equal(bindModelGroupSession('routed-task', { type: 'route', id: 'smart' }, pickedKey), true);
+
+  await f.runTask('routed-task', 'openai');
+
+  assert.deepEqual(f.launchedAs(), [THIRD]);
+  assert.equal(readAccountBinding('task:routed-task', 'openai')?.accountId, THIRD);
+});
+
+for (const [name, agentKind, model] of [['Claude Code', 'claude-code', `chatgpt/${MODEL}`], ['Pi', 'pi', MODEL]] as const) {
+  for (const separate of [false, true]) {
+    test(`${name} on ${separate ? 'a separately added ChatGPT account' : 'the ChatGPT subscription'} sends the task's own account to OpenAI`, unix, async t => {
+      const f = await fixture(t);
+      const providerId = separate ? await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa') : 'openai';
+      if (!separate) await writeAccountBindings(['task:task'], 'openai', SECOND);
+
+      await f.runTask('task', providerId, { agentKind, model });
+
+      assert.deepEqual(f.sentAs(), [SECOND]);
+      assert.equal(f.requests[0]!.account, `workspace-${SECOND}`);
+      assert.equal(readAccountBinding('task:task', 'openai')?.accountId, SECOND);
+    });
+  }
+}
+
+test('an expired token is renewed from the task account\'s own login and saved there', unix, async t => {
+  const f = await fixture(t, { [SECOND]: { expired: true } });
+  await writeAccountBindings(['task:task'], 'openai', SECOND);
+  const renewed = f.tokenOf(SECOND, {}, 2);
+  const mainLogin = fs.readFileSync(path.join(f.directoryOf('default'), 'auth.json'), 'utf8');
+  f.respondWith(url => url.includes('/oauth/token') ? Response.json({ access_token: renewed, refresh_token: 'refresh-next' }) : f.answer());
+
+  await f.runTask('task', 'openai', { agentKind: 'pi' });
+
+  assert.deepEqual(f.renewals(), [`refresh-${SECOND}`]);
+  assert.deepEqual(f.requests.filter(request => request.url.includes('/codex/')).map(request => request.authorization), [`Bearer ${renewed}`]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.directoryOf(SECOND), 'auth.json'), 'utf8')).tokens.refresh_token, 'refresh-next');
+  assert.equal(fs.readFileSync(path.join(f.directoryOf('default'), 'auth.json'), 'utf8'), mainLogin);
+});
+
+for (const released of [false, true]) {
+  test(`a renewal answered ${released ? 'once the desktop app has closed again' : 'while the desktop app is open'} is saved, but the task that asked for it cannot use it`, unix, async t => {
+    const f = await fixture(t);
+    await writeAccountBindings(['task:task'], 'openai', SECOND);
+    const lease = (await f.config.subscriptionAccounts.acquire('openai', MODEL, ['task:task']))!;
+    t.after(() => lease.release());
+    assert.equal(lease.accountId, SECOND);
+    f.respondWith(() => {
+      f.hold(true);
+      if (released) f.hold(false);
+      return Response.json({ access_token: f.tokenOf(SECOND, {}, 2), refresh_token: 'refresh-next' });
+    });
+
+    await assert.rejects(lease.account!.readCodexTokens!(true), /Subscription account owner changed/);
+
+    assert.deepEqual(f.renewals(), [`refresh-${SECOND}`]);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.directoryOf(SECOND), 'auth.json'), 'utf8')).tokens.refresh_token, 'refresh-next');
+  });
+}
+
+test('a login that can no longer be renewed never falls back to another account', unix, async t => {
+  const f = await fixture(t, { [SECOND]: { expired: true } });
+  await writeAccountBindings(['task:task'], 'openai', SECOND);
+  f.respondWith(url => url.includes('/oauth/token') ? new Response('{"error":"invalid_grant"}', { status: 400 }) : new Response('{}', { status: 401 }));
+
+  await f.runTask('task', 'openai', { agentKind: 'pi' }).catch(() => undefined);
+
+  assert.ok(f.renewals().every(token => token === `refresh-${SECOND}`));
+  assert.ok(f.sentAs().every(account => account === SECOND), JSON.stringify(f.sentAs()));
+});
+
+test('a task whose ChatGPT account is signed out is refused and no other account is started', unix, async t => {
+  const f = await fixture(t, { [SECOND]: { signedIn: false } });
+  await writeAccountBindings(['task:task'], 'openai', SECOND);
+
+  await assert.rejects(f.runTask('task', 'openai'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+
+  assert.deepEqual(f.launchedAs(), []);
+  assert.equal(readAccountBinding('task:task', 'openai')?.accountId, SECOND);
+});
+
+test('a task whose ChatGPT account is out of quota stays on it, leaving extra credits to OpenAI', unix, async t => {
+  const f = await fixture(t, { [SECOND]: { usedPercent: 100 } });
+  await writeAccountBindings(['task:task'], 'openai', SECOND);
+
+  await f.runTask('task', 'openai');
+
+  assert.deepEqual(f.launchedAs(), [SECOND]);
+});
+
+test('a task whose ChatGPT account was removed is refused and no other account is started', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:task'], 'openai', SECOND);
+  await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id !== SECOND) }));
+
+  await assert.rejects(f.runTask('task', 'openai'));
+
+  assert.deepEqual(f.launchedAs(), []);
+});
+
+test('a ChatGPT task on a separate connection that no longer exists is refused, not moved to the main account', unix, async t => {
+  const f = await fixture(t);
+
+  for (const extra of [{}, { agentKind: 'claude-code', model: `chatgpt/${MODEL}` }, { agentKind: 'pi' }])
+    await assert.rejects(f.runTask('task', 'openai-sub-aaaaaaaa', extra));
+
+  assert.deepEqual([f.launchedAs(), f.sentAs()], [[], []]);
+});
+
+test('an old task that names no provider still runs on its own ChatGPT account', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:old-task'], 'openai', SECOND);
+
+  await f.runTask('old-task', null);
+
+  assert.deepEqual(f.launchedAs(), [SECOND]);
+  assert.equal(readAccountBinding('task:old-task', 'openai')?.accountId, SECOND);
+});
+
+for (const [name, accounts, reason] of [
+  ['its account is signed out', { [SECOND]: { signedIn: false } }, /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/],
+  ['the main account is signed out', { default: { signedIn: false } }, /codex not authenticated/],
+] as const) {
+  test(`an old task that names no provider never starts on the main ChatGPT account when ${name}`, unix, async t => {
+    const f = await fixture(t, accounts);
+    await writeAccountBindings(['task:old-task'], 'openai', SECOND);
+
+    await assert.rejects(f.runTask('old-task', null), reason);
+
+    assert.deepEqual(f.launchedAs(), []);
+    assert.equal(readAccountBinding('task:old-task', 'openai')?.accountId, SECOND);
+  });
+}
+
+test('nothing starts on a ChatGPT account while the desktop app holds the profile', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:task'], 'openai', SECOND);
+  f.hold(true);
+
+  await assert.rejects(f.runTask('task', 'openai'));
+
+  assert.deepEqual(f.launchedAs(), []);
+});
+
+for (const [change, providerId, account] of [
+  ['moved to another account', 'openai', THIRD], ['given another smart-route pick', 'openai', THIRD], ['put on a new connection', 'openai-sub-aaaaaaaa', SECOND],
+] as const) {
+  test(`a task ${change} in the desktop app uses that account once the desktop app hands the profile back`, unix, async t => {
+    const f = await fixture(t);
+    const picked = (accountId: string) => modelGroupCandidateKey({ providerId: 'openai', model: MODEL, agentKind: 'codex', accountId });
+    const chooseInDesktop = (name: string, edit: (file: any) => object) => {
+      const file = ownerScopedUserDataPath(name);
+      fs.writeFileSync(file, JSON.stringify(edit(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {})));
+    };
+    if (change === 'moved to another account') await writeAccountBindings(['task:task'], 'openai', SECOND);
+    assert.equal(bindModelGroupSession(change === 'given another smart-route pick' ? 'task' : 'other', { type: 'route', id: 'smart' }, picked(SECOND)), true);
+    await readModelGroupRoutedAccount('task', 'openai');
+    f.hold(true);
+    await f.config.publicViews();
+    if (change === 'moved to another account') chooseInDesktop('subscription-accounts.json', file => ({ ...file,
+      bindings: { 'openai:task:task': { providerId: 'openai', accountId: THIRD } } }));
+    else if (change === 'given another smart-route pick') chooseInDesktop('model-group-session-bindings.json', file => ({
+      bindings: { task: { ...file.bindings.task, pickedKey: picked(THIRD) } } }));
+    else chooseInDesktop('subscription-account-placement.json', file => ({ ...file, accounts: { [`openai:${SECOND}`]: providerId },
+      providers: { [providerId]: { kind: 'openai', name: 'Work', account: SECOND } } }));
+    f.hold(false);
+
+    await f.runTask('task', providerId);
+
+    assert.deepEqual(f.launchedAs(), [account]);
+    assert.equal(readAccountBinding('task:task', 'openai')?.accountId, account);
+  });
+}
+
+for (const next of ['message', 'task'] as const) {
+  test(`an account linked to another Codex login keeps history in Cindy's folder and stops before the next ${next} once that login changes`, unix, async t => {
+    const f = await fixture(t);
+    const linked = path.join(f.home, 'other-codex');
+    fs.cpSync(f.directoryOf(SECOND), linked, { recursive: true });
+    const identity = `${SECOND}@example.com`;
+    await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(account => account.id !== SECOND ? account
+      : { ...account, linkedLogin: { directory: linked, identity, accountKey: codexAccountDisplayKey(identity, `workspace-${SECOND}`)! } }) }));
+    await writeAccountBindings(['task:first', 'task:second'], 'openai', SECOND);
+
+    const running = await f.runTask('first', 'openai');
+    fs.cpSync(path.join(f.directoryOf(THIRD), 'auth.json'), path.join(linked, 'auth.json'));
+
+    if (next === 'message') await assert.rejects(running.send('next'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+    else await assert.rejects(f.runTask('second', 'openai'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+
+    assert.deepEqual(f.launchedAs(), [SECOND]);
+    assert.ok(f.calls('launch')[0]!.home.startsWith(`${f.profile}${path.sep}`), f.calls('launch')[0]!.home);
+  });
+}
+
+test('a running ChatGPT task cannot change to a model its account does not offer', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:task'], 'openai', SECOND);
+  const session = await f.runTask('task', 'openai');
+
+  await assert.rejects(session.setModel('gpt-5.4-mini'), /does not offer this model/);
+
+  assert.deepEqual(f.launchedAs(), [SECOND]);
+});
+
+test('signing in to the main ChatGPT account again counts at once, without the previous login\'s quota', unix, async t => {
+  const f = await fixture(t, { default: { signedIn: false }, [SECOND]: { signedIn: false }, [THIRD]: { signedIn: false } });
+  bindNativeProviderAuth('openai', { instanceIsolated: true });
+  await updatePool('openai', pool => ({ ...pool, legacyCodexDefault: true }));
+  await assert.rejects(f.runTask('before', 'openai'));
+  for (const [serial, usedPercent, status] of [[1, 100, 'limited'], [2, 5, 'ready']] as const) {
+    f.nextLogin({ usedPercent }, serial);
+    assert.equal((await f.graph.maker.triggerAgentLogin('codex')).authenticated, true);
+    assert.equal((await readDefaultSubscriptionPoolView('openai')).accounts[0]?.status, status);
+    assert.ok(f.published.splice(0).includes(SUBSCRIPTION_ACCOUNTS_CHANGED), 'open windows are told');
+  }
+
+  await f.runTask('after', 'openai');
+  assert.deepEqual(f.launchedAs(), [MAIN]);
+});
+
+test('signing in to an older separate ChatGPT connection counts at once', unix, async t => {
+  const f = await fixture(t);
+  const id = 'openai-12345678';
+  await createCustomProvider({ id, name: 'Older', auth: { method: 'oauth', native: 'codex' },
+    runtimes: { codex: { baseUrl: 'https://fixture.invalid', models: [{ id: MODEL, name: MODEL }] } } } as never);
+  await f.config.list();
+  await updatePool('openai', pool => ({ ...pool, legacyCodexAccounts: { [id]: SECOND } }));
+  const status = async () => (await readDefaultSubscriptionPoolView('openai')).accounts.find(account => account.id === SECOND)?.status;
+  assert.equal(await status(), 'signed-out');
+  f.nextLogin({});
+  f.published.length = 0;
+
+  assert.equal((await f.config.codexAccounts.loginCodexAccount(id, () => true)).ok, true);
+
+  assert.equal(await status(), 'ready');
+  assert.ok(f.published.includes(SUBSCRIPTION_ACCOUNTS_CHANGED), 'open windows are told');
+});
+
+test('a new task skips paused, signed-out and exhausted ChatGPT accounts', unix, async t => {
+  const f = await fixture(t, { default: { usedPercent: 100 } });
+  await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, paused: account.id === SECOND })) }));
+
+  await f.runTask('task', 'openai');
+
+  assert.deepEqual(f.launchedAs(), [THIRD]);
+});
+
+test('a new task goes to an account that offers its model', unix, async t => {
+  const f = await fixture(t, { default: { models: ['gpt-5.4-mini'] } });
+
+  await f.runTask('task', 'openai');
+
+  assert.deepEqual(f.launchedAs(), [SECOND]);
+});
+
+test('refreshing ChatGPT models lists what every account offers, and an account that cannot answer keeps its last models', unix, async t => {
+  const f = await fixture(t, { default: { models: ['gpt-main', 'gpt-both'] }, [SECOND]: { models: ['gpt-both', 'gpt-second'] }, [THIRD]: { models: ['gpt-apart'] } });
+  t.after(() => setDiscoveredCodexModels([]));
+  await createSubscriptionProvider('openai', THIRD, 'Work', () => 'aaaaaaaa');
+  const refresh = () => f.graph.maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer' });
+  const listed = () => getActiveCatalog().providers.find(provider => provider.id === 'openai')!.models.codex!.map(model => model.id);
+
+  assert.equal(await refresh(), true);
+  assert.deepEqual(listed(), ['gpt-main', 'gpt-both', 'gpt-second']);
+
+  f.setAccount('default', { models: ['gpt-newer'] }, 2);
+  f.setAccount(SECOND, { models: [] }, 2);
+  await refresh();
+  assert.deepEqual(listed(), ['gpt-newer', 'gpt-both', 'gpt-second']);
+});
+
+test('an account someone else signs in to while its models are being read no longer lists the earlier login\'s models', unix, async t => {
+  const f = await fixture(t, { default: { models: ['gpt-main'] }, [SECOND]: { models: ['gpt-second'] } });
+  t.after(() => setDiscoveredCodexModels([]));
+  const refresh = () => f.graph.maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer' });
+  const listed = () => getActiveCatalog().providers.find(provider => provider.id === 'openai')!.models.codex!.map(model => model.id);
+  await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id !== THIRD) }));
+  assert.equal(await refresh(), true);
+  assert.deepEqual(listed(), ['gpt-main', 'gpt-second']);
+
+  f.setAccount(SECOND, { models: ['gpt-second'], replaced: true }, 2);
+  f.nextLogin({}, 1, THIRD);
+  assert.equal(await refresh(), false);
+  assert.deepEqual(listed(), ['gpt-main']);
+});
+
+test('a ChatGPT pool with an API key member is refused by name instead of quietly using a subscription account', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:old-task'], 'openai', SECOND);
+  await saveApiKeyPoolMembers('openai', [{ connectionId: 'work-key' }], () => {});
+
+  await assert.rejects(f.runTask('new-task', 'openai'), /API key members/);
+  await assert.rejects(f.runTask('old-task', 'openai'), /API key members/);
+
+  assert.deepEqual(f.launchedAs(), []);
+});
+
+test('with the record of separate ChatGPT accounts unreadable, new tasks are refused and old ones keep their account', unix, async t => {
+  const f = await fixture(t);
+  await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa');
+  await writeAccountBindings(['task:old-task'], 'openai', THIRD);
+  f.editStore('subscription-account-placement.json', '{"providers":');
+
+  await assert.rejects(f.runTask('new-task', 'openai'), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+  await f.runTask('old-task', 'openai');
+
+  assert.deepEqual(f.launchedAs(), [THIRD]);
+});
+
+test('a ChatGPT task is refused when the account file cannot be read', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:task'], 'openai', SECOND);
+  f.editStore('subscription-accounts.json', '{"pools":');
+
+  await assert.rejects(f.runTask('task', 'openai'), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+
+  assert.deepEqual(f.launchedAs(), []);
+});
+
+test('reopening a Codex task resumes it on the account it ran on, even with another account first in line', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:task'], 'openai', SECOND);
+  const sdkSessionId = await f.startedTask('task', 'openai');
+
+  await f.sendNext('task');
+
+  assert.deepEqual(f.launchedAs(), [SECOND, SECOND]);
+  assert.deepEqual(f.calls('launch').map(call => call.resumed), [null, sdkSessionId]);
+});
+
+test('an extra ChatGPT account works, and shows as connected, while the main account is signed out', unix, async t => {
+  const f = await fixture(t, { default: { signedIn: false } });
+  await writeAccountBindings(['task:task'], 'openai', SECOND);
+
+  await f.runTask('task', 'openai');
+
+  assert.deepEqual(f.launchedAs(), [SECOND]);
+  const views = await f.config.publicViews();
+  assert.equal(views.find((view: { id: string }) => view.id === 'openai')?.connected, true);
+});
+
+test('once the desktop app signs Cindy out of the main ChatGPT account, nothing runs or moves there and the extra account keeps working', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:main-task'], 'openai', 'default');
+  await writeAccountBindings(['task:task'], 'openai', SECOND);
+  const thread = await f.startedTask('task', 'openai');
+  f.hold(true);
+  unbindNativeProviderAuth('openai');
+  f.hold(false);
+
+  await f.routeTo('task', { providerId: 'openai', accountId: 'default' }, true);
+  assert.equal((await f.taskRow('task')).sdkSessionId, thread);
+  assert.equal(readAccountBinding('task:task', 'openai')?.accountId, SECOND);
+  await assert.rejects(f.runTask('main-task', 'openai'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+  await f.runTask('new-task', 'openai');
+  await f.sendNext('task');
+
+  assert.deepEqual(f.launchedAs(), [SECOND, SECOND, SECOND]);
+});
+
+for (const [name, id, onItsKey] of [
+  ['an account', 'account-task', false], ['an API key', 'key-task', true], ['an API key recorded by an older version', 'legacy-task', true],
+] as const) {
+  test(`deleting a connection that ${name} was merged into never moves the old task to the main account, but it can be given another one`, unix, async t => {
+    const f = await fixture(t);
+    const work = await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa');
+    await placeSubscriptionAccount('openai', SECOND, 'merged');
+    await saveApiKeyPoolMembers('merged', [{ connectionId: 'merged' }, { connectionId: 'other-key' }], () => {}, undefined,
+      { 'legacy-task': { source: 'openai', connectionId: 'merged' } });
+    await writeAccountBindings(['task:account-task'], 'openai', SECOND, 'merged');
+    await writeAccountBindings(['task:key-task'], 'openai', apiKeyMemberForConnection('merged')!.id, 'merged');
+
+    await detachRemovedProviders(providerId => providerId === 'merged', () => {});
+
+    if (onItsKey) {
+      for (const extra of [{}, { resumeSessionId: '01990000-0000-7000-8000-000000000001' }])
+        await assert.rejects(f.runTask(id, 'openai', extra), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+      await writeAccountBindings([`task:${id}`], 'openai', THIRD);
+      await f.runTask(id, 'openai');
+    } else await f.runTask(id, work);
+    assert.deepEqual([f.launchedAs(), f.sentAs()], [[onItsKey ? THIRD : SECOND], []]);
+  });
+}
+
+for (const [name, from, to] of [['to a separately added ChatGPT account', MAIN, SECOND], ['back to the main ChatGPT account', SECOND, MAIN]] as const) {
+  test(`switching a Codex task in progress ${name} starts a new thread on the chosen account`, unix, async t => {
+    const f = await fixture(t);
+    const work = await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa');
+    const connection = (account: string) => account === MAIN ? 'openai' : work;
+    await f.startedTask('task', connection(from));
+
+    await f.chooseConnection('task', connection(to));
+    await f.sendNext('task');
+
+    assert.deepEqual(f.launchedAs(), [from, to]);
+    assert.deepEqual(f.calls('launch').map(call => call.resumed), [null, null]);
+    assert.equal(readAccountBinding('task:task', 'openai')?.accountId, to === MAIN ? 'default' : to);
+  });
+}
+
+for (const separate of [false, true]) {
+  test(`a smart route that moves a Codex task to ${separate ? 'another connection' : 'another account'} mid-task starts the next turn there`, unix, async t => {
+    const f = await fixture(t);
+    const providerId = separate ? await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa') : 'openai';
+    await f.startedTask('task', 'openai');
+
+    await f.routeTo('task', { providerId, accountId: SECOND }, !separate);
+    await f.sendNext('task');
+
+    assert.deepEqual(f.launchedAs(), [MAIN, SECOND]);
+    assert.equal(readAccountBinding('task:task', 'openai')?.accountId, SECOND);
+  });
+}
+
+test('the account list shows each ChatGPT account\'s real sign-in and quota', unix, async t => {
+  const f = await fixture(t, { [SECOND]: { signedIn: false }, [THIRD]: { usedPercent: 100 } });
+
+  const view = await readDefaultSubscriptionPoolView('openai');
+
+  assert.deepEqual(view.accounts.map(account => [account.id, account.status]),
+    [['default', 'ready'], [SECOND, 'signed-out'], [THIRD, 'limited']]);
+  assert.equal(f.calls('launch').length, 0);
+});
+
+const BELOW_RESERVE = /MODEL_SELECTION_UNAVAILABLE.*belowReserve/;
+const QUOTA_UNREADABLE = /MODEL_SELECTION_UNAVAILABLE.*quotaUnreadable/;
+const RESERVE = 10;
+const visitors = ['another computer of yours', 'a share guest'] as const;
+const accountsInUse = [
+  ['the only ChatGPT login', 'default', false, false],
+  ['the main ChatGPT account', 'default', true, false],
+  ['an extra ChatGPT account', SECOND, true, false],
+  ['a separately added ChatGPT account', SECOND, true, true],
+] as const;
+
+async function hostedFixture(t: TestContext, visitor: typeof visitors[number], [, account, pooled, separate]: typeof accountsInUse[number], usedPercent: FakeAccount['usedPercent']) {
+  const f = await fixture(t, { [account]: { usedPercent } }, pooled);
+  const providerId = separate ? await createSubscriptionProvider('openai', account, 'Work', () => 'aaaaaaaa') : 'openai';
+  if (pooled && !separate) await writeAccountBindings(['task:hosted'], 'openai', account);
+  const guest = visitor === 'a share guest';
+  if (guest) f.editStore('remote-model-access.json', JSON.stringify({ providers: { [providerId]: { members: {}, shareReservePercent: RESERVE } } }));
+  const hosting = createHostBuiltinRemoteHosting({
+    getMaker: () => f.graph.maker, readProviders: async () => [], isRemoteProviderInvocationAllowed: () => true, piAgentHome: () => f.home,
+    modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null, memberBudget: null, ...(guest ? { shareReservePercent: RESERVE } : {}) }) }),
+    readInheritedReserve: () => 0, readBoundSubscriptionBelowReserve: readHostBoundSubscriptionBelowReserve, readBoundPluginEngineBelowReserve: async () => undefined,
+  });
+  const input = {
+    kind: 'codex', hostSessionId: 'hosted', shadowDir: f.project, mirrorRoot: f.project, mcpServers: [],
+    ...(guest ? { guest, guestHome: path.join(f.project, 'guest-home'), guestProvider: { providerId, modelIds: [MODEL] } } : {}),
+    options: { model: MODEL, providerId, ...(guest ? {} : { subscriptionReservePercent: RESERVE }) },
+    workspace: { workingDir: '/elsewhere/project', platform: 'darwin', extraDirs: [], writableDirs: [] },
+    tunnel: { url: 'http://127.0.0.1:9/tunnel', token: 'tunnel-token' },
+  } as unknown as HostedStartInput;
+  const start = () => guest ? f.graph.maker.startHostedAgentSession('codex', hostedStartOptions(input)) : hosting.startHosted(input);
+  const beforeSend = () => hosting.checkHostedReserve!({ controller: 'other', trust: guest ? 'guest' : 'owner', kind: 'codex', providerId, hostSessionId: 'hosted', model: MODEL,
+    ...(guest ? {} : { controllerReservePercent: RESERVE }) });
+  const finishTurn = async (session: Awaited<ReturnType<typeof start>>) => {
+    const finished = (async () => { for await (const event of session.events()) if (event.type === 'done') return; })();
+    await session.send({ type: 'user', content: 'hello' });
+    await finished;
+  };
+  const passTime = (ms: number) => { const now = Date.now; t.mock.method(Date, 'now', () => now() + ms); };
+  return { ...f, providerId, start, beforeSend, finishTurn, passTime };
+}
+
+for (const visitor of visitors) {
+  for (const used of accountsInUse) {
+    const [name, account, pooled] = used;
+    const label = account === 'default' ? MAIN : account;
+    test(`${visitor} cannot start on ${name} below the reserve, and no other account is used instead`, unix, async t => {
+      const f = await hostedFixture(t, visitor, used, 50);
+      await activeHostSubscriptionAccounts()!.read('openai', account);
+      f.setUsed(account, 95);
+      f.passTime(60_000);
+
+      await assert.rejects(f.start(), BELOW_RESERVE);
+
+      assert.deepEqual(f.launchedAs(), []);
+    });
+
+    test(`${visitor} is stopped on ${name} once a running task takes it below the reserve`, unix, async t => {
+      const f = await hostedFixture(t, visitor, used, 50);
+      const session = await f.start();
+      t.after(() => session.close());
+      assert.equal(await f.beforeSend(), 'ok');
+      await f.finishTurn(session);
+      f.setUsed(account, 95);
+      f.passTime(60_000);
+
+      assert.equal(await f.beforeSend(), 'below-reserve');
+      if (!pooled) await assert.rejects(session.send({ type: 'user', content: 'hello' }), BELOW_RESERVE);
+
+      assert.deepEqual(f.launchedAs(), [label]);
+      assert.equal(f.calls('turn').length, 1);
+      if (pooled) assert.equal(readAccountBinding('task:hosted', 'openai')?.accountId, account);
+    });
+  }
+}
+
+for (const used of accountsInUse) {
+  const [name, account, pooled, separate] = used;
+  const label = account === 'default' ? MAIN : account;
+  test(`your own tasks on this computer keep using ${name} below the reserve kept from others`, unix, async t => {
+    const f = await fixture(t, { [account]: { usedPercent: 95 } }, pooled);
+    const providerId = separate ? await createSubscriptionProvider('openai', account, 'Work', () => 'aaaaaaaa') : 'openai';
+    if (pooled && !separate) await writeAccountBindings(['task:task'], 'openai', account);
+    f.editStore('remote-model-access.json', JSON.stringify({ providers: { [providerId]: { members: {}, shareReservePercent: RESERVE } } }));
+
+    await f.runTask('task', providerId);
+
+    assert.deepEqual(f.launchedAs(), [label]);
+  });
+
+  test(`another computer cannot use ${name} while its quota cannot be read, until a saved reading shows it above the reserve`, unix, async t => {
+    const f = await hostedFixture(t, 'another computer of yours', used, 'unreadable');
+    const save = (usedPercent: number) => writeStoredAccountUsage('openai', account, {
+      primary: { usedPercent, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, secondary: null,
+      accountFingerprint: codexAccountDisplayKey(`${account}@example.com`, `workspace-${account}`), updatedAt: Date.now() } as never);
+
+    await assert.rejects(f.start(), QUOTA_UNREADABLE);
+    if (!separate) assert.equal(await f.beforeSend(), 'below-reserve');
+    assert.deepEqual(f.launchedAs(), []);
+
+    await save(50);
+    const session = await f.start();
+    t.after(() => session.close());
+    assert.equal(await f.beforeSend(), 'ok');
+    assert.deepEqual(f.launchedAs(), [label]);
+    await save(95);
+    assert.equal(await f.beforeSend(), 'below-reserve');
+  });
+}
+
+const OLDER = 'openai-12345678';
+const OTHER_MODEL = 'gpt-5.4-mini';
+const allowOnly = (model: string) => JSON.stringify({ providers: { [OLDER]: { members: {}, models: [model] } } });
+
+async function olderConnection(t: TestContext, usedPercent = 0) {
+  const f = await fixture(t);
+  await createCustomProvider({ id: OLDER, name: 'Older', auth: { method: 'oauth', native: 'codex' },
+    runtimes: { codex: { baseUrl: 'https://fixture.invalid', models: [{ id: MODEL, name: MODEL }] } } } as never);
+  await f.config.list();
+  await updatePool('openai', pool => ({ ...pool, legacyCodexAccounts: { [OLDER]: SECOND } }));
+  f.nextLogin({ usedPercent });
+  assert.equal((await f.config.codexAccounts.loginCodexAccount(OLDER, () => true)).ok, true);
+  const input = {
+    kind: 'codex', hostSessionId: 'hosted', shadowDir: f.project, mirrorRoot: f.project, mcpServers: [],
+    options: { model: MODEL, providerId: OLDER, subscriptionReservePercent: RESERVE },
+    workspace: { workingDir: '/elsewhere/project', platform: 'darwin', extraDirs: [], writableDirs: [] },
+    tunnel: { url: 'http://127.0.0.1:9/tunnel', token: 'tunnel-token' },
+  } as unknown as HostedStartInput;
+  const start = () => f.graph.maker.startHostedAgentSession('codex', hostedStartOptions(input));
+  const belowReserve = () => readHostBoundSubscriptionBelowReserve(OLDER, 'hosted', MODEL, RESERVE);
+  return { ...f, start, belowReserve };
+}
+
+test('another computer can use an older separate ChatGPT connection that is open to it', unix, async t => {
+  const f = await olderConnection(t);
+  f.remoteOpen.add(OLDER);
+  f.editStore('remote-model-access.json', allowOnly(MODEL));
+
+  const session = await f.start();
+  t.after(() => session.close());
+
+  assert.equal(f.launchedAs().length, 1);
+  assert.equal(readAccountBinding('task:hosted', 'openai')?.accountId, SECOND);
+  assert.equal(await f.belowReserve(), false);
+});
+
+test('another computer cannot start on an older separate ChatGPT connection below the reserve, and no other account is used instead', unix, async t => {
+  const f = await olderConnection(t, 95);
+  f.remoteOpen.add(OLDER);
+  f.editStore('remote-model-access.json', allowOnly(MODEL));
+
+  await assert.rejects(f.start(), BELOW_RESERVE);
+
+  assert.equal(await f.belowReserve(), true);
+  assert.deepEqual(f.launchedAs(), []);
+});
+
+for (const [name, open, model] of [['is not open to it', false, MODEL], ['does not offer it the model', true, OTHER_MODEL]] as const) {
+  test(`another computer cannot use an older separate ChatGPT connection that ${name}, and no other account is used instead`, unix, async t => {
+    const f = await olderConnection(t);
+    if (open) f.remoteOpen.add(OLDER);
+    f.editStore('remote-model-access.json', allowOnly(model));
+
+    await assert.rejects(f.start());
+
+    assert.deepEqual(f.launchedAs(), []);
+  });
+}
+
+for (const [name, close] of [
+  ['the connection is closed to it', (f: Awaited<ReturnType<typeof olderConnection>>) => { f.remoteOpen.delete(OLDER); }],
+  ['the model is taken away', (f: Awaited<ReturnType<typeof olderConnection>>) => { f.editStore('remote-model-access.json', allowOnly(OTHER_MODEL)); }],
+] as const) {
+  test(`another computer's running task on an older separate ChatGPT connection stops before the next message once ${name}`, unix, async t => {
+    const f = await olderConnection(t);
+    f.remoteOpen.add(OLDER);
+    f.editStore('remote-model-access.json', allowOnly(MODEL));
+    const session = await f.start();
+    t.after(() => session.close());
+
+    close(f);
+
+    await assert.rejects(session.send({ type: 'user', content: 'hello' }), /remote access was revoked/);
+    assert.equal(f.calls('turn').length, 0);
+  });
+}

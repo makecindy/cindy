@@ -34,6 +34,7 @@ export const readAgentSwitchSessionRow: SwitchDeps['getSessionRow'] = async (ses
         source: sessions.source,
         agentDeviceId: sessions.agentDeviceId,
         permissionMode: sessions.permissionMode,
+        fastMode: sessions.fastMode,
         scheduledModelBaseline: sessions.scheduledModelBaseline,
       })
       .from(sessions)

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -103,6 +104,13 @@ it('discloses the recorded error and keeps it out of dismissal preferences', asy
   expect(onDiagnose).toHaveBeenCalledWith(expect.objectContaining({ details: expect.stringContaining(`runId: ${run.runId}\nfiredAt: ${new Date(run.firedAt).toISOString()}\nprovider mismatch`) }));
   await act(async () => host.querySelector('button')!.click());
   expect(storage.get('scheduleFailureDismissal:owner/device/task')).toBe(JSON.stringify(run));
+});
+
+it('shows Codex model access denial in the failed schedule notice', async () => {
+  await act(async () => root.render(<FailedScheduleNotice source="owner/device/task"
+    run={{ ...run, failureKind: 'execution', errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)' }} />));
+  expect(host.textContent).toContain('session.tail.modelAccessDenied');
+  expect(host.textContent).not.toContain('MODEL_SELECTION_UNAVAILABLE');
 });
 
 it('surfaces localized subscription quota guidance instead of generic failed text', async () => {

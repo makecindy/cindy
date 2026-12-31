@@ -317,7 +317,7 @@ describe('Goal dormant session restore', () => {
     const deps = baseDeps({
       maker: {
         getSession: vi.fn(),
-        getSessionMeta: vi.fn().mockResolvedValue({ ...META, agentKind: 'acp', agentDeviceId: 'studio' }),
+        getSessionMeta: vi.fn().mockResolvedValue({ ...META, agentKind: 'acp', agentDeviceId: 'studio', fastMode: true }),
         createSession: vi.fn().mockResolvedValue(fakeSession()),
       },
       getSessionRow: vi.fn().mockResolvedValue({ providerId: 'acp-plugin:agy:agy' }),
@@ -327,7 +327,7 @@ describe('Goal dormant session restore', () => {
 
     expect(deps.maker.createSession).toHaveBeenCalledWith(expect.objectContaining({
       id: 'session-1', agentKind: 'acp', providerId: 'acp-plugin:agy:agy', agentDeviceId: 'studio',
-      resumeSessionId: 'thread-1', fastMode: false,
+      resumeSessionId: 'thread-1', fastMode: true,
     }));
     expect(deps.hydrateProvider).toHaveBeenCalledWith('session-1', 'acp-plugin:agy:agy');
     expect(deps.warn).not.toHaveBeenCalled();

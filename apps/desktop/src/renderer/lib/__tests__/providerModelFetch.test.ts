@@ -532,6 +532,11 @@ describe('connectionTestCanUseSaved', () => {
     expect(connectionTestCanUseSaved(connForm, headerAuthBaseline, 'apiKey')).toBe(false);
   });
 
+  it('does not use saved headers after only the models URL changes', () => {
+    const baseline = { ...headerAuthBaseline, authMode: 'apiKey' as const };
+    expect(connectionTestCanUseSaved({ ...connForm, modelsUrl: 'https://other.example/models' }, baseline, 'apiKey')).toBe(false);
+  });
+
   it('falls back to adhoc when the user changed the api key so the new key is what gets tested', () => {
     const apiKeyBaseline: SavedProviderProbeBaseline = {
       ...headerAuthBaseline,

@@ -201,7 +201,7 @@ describe('background output route recovery', () => {
     mocks.replyInput.mockResolvedValue(input);
     mocks.resolveReplyInput.mockResolvedValue({ userId: 'ou_owner', scopeKey: input.feishuReply.scopeKey });
     await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request);
-    expect(mocks.replyInput).toHaveBeenCalledWith(session.id, 'accepted-A');
+    expect(mocks.replyInput).toHaveBeenCalledWith(session.id, 'accepted-A', { legacyVoiceProvenance: true });
     expect(mocks.note.mock.calls.length).toBeGreaterThan(1);
     expect(mocks.note.mock.calls.every(call => call[1] === 'local-only')).toBe(true);
     expect(Math.max(...mocks.note.mock.invocationCallOrder)).toBeLessThan(mocks.attach.mock.invocationCallOrder[0]!);
@@ -213,6 +213,24 @@ describe('background output route recovery', () => {
       .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
     expect(mocks.attach).not.toHaveBeenCalled();
     expect(mocks.note.mock.calls.every(call => call[1] === 'local-only')).toBe(true);
+  });
+  it.each(['other-task', 'scheduled-followup'] as const)('routes a taken-over desktop direct-root %s reply by validated reply input without bypassing binding checks', async (source) => {
+    mocks.limit.mockResolvedValue([{ source: 'desktop', status: 'active' }]);
+    mocks.binding.mockReturnValue({ channel: 'feishu', botContextId: 'bot', userId: 'ou_owner' });
+    const request = { sessionId: session.id, clientId: 'direct-root-A' };
+    const input = { im: 'feishu', feishuReply: { botContextId: 'bot', ownerId: 'ou_owner',
+      scopeKey: 'feishu-root:om_top:oc_private' } };
+    mocks.replyInput.mockResolvedValue(input);
+    mocks.resolveReplyInput.mockResolvedValue({ userId: 'ou_owner', scopeKey: input.feishuReply.scopeKey });
+    await withChannelTurnSource(session.id, source, () => publishChannelTurn(session, 'starting'), request);
+    expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session, 'ou_owner', {
+      attached: false, scopeKey: input.feishuReply.scopeKey, replyInputBound: true, replyRequest: request,
+    }, source);
+    mocks.attach.mockClear();
+    mocks.resolveReplyInput.mockResolvedValue(null);
+    await expect(withChannelTurnSource(session.id, source, () => publishChannelTurn(session, 'starting'), request))
+      .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    expect(mocks.attach).not.toHaveBeenCalled();
   });
   it('reauthorizes pending attachments against the active original lane and source root', async () => {
     let authorize!: Parameters<NonNullable<ImChannelAdapter['startFileRecovery']>>[0];
@@ -269,7 +287,7 @@ describe('background output route recovery', () => {
             mocks.limit.mockResolvedValueOnce([{ status: 'active' }]);
             mocks.replyInput.mockResolvedValueOnce(null);
             expect(await finalRouteCurrent()).toBe(false);
-            expect(mocks.replyInput).toHaveBeenLastCalledWith(session.id, request.clientId);
+            expect(mocks.replyInput).toHaveBeenLastCalledWith(session.id, request.clientId, { legacyVoiceProvenance: true });
           }
         }
       }

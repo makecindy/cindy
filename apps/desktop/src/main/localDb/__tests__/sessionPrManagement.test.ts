@@ -11,6 +11,7 @@ import { navigateAndRehydrateSessionTree, assertSessionTreeOwner } from '../../m
 import { createWireNoteMemory } from '../../maker-ipc/wireNoteMemory';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn';
 import { manageSessionPrs } from '../../git-context/manageSessionPrs';
+import { readShownCardClientIds } from '../../git-context/shownCards';
 import { callGithubHelper, handleGithubReadInvoke } from '../../git-context/githubToolRouting';
 import { setGithubReadRuntime } from '../../git-context/githubReadRuntime';
 import { botProfiles, botSessionLinks, ghostCards, messages, migrationMeta, sessionPrRefs, sessions } from '../schema';
@@ -789,6 +790,21 @@ describe('native tree navigation PR projection', () => {
     expect((await listPrRefs('s')).map(ref => ref.prNumber)).toEqual([333, 111]);
     await navigate({ ...a, messages: [] });
     expect((await listPrRefs('s')).map(ref => ref.prNumber)).toEqual([333]);
+  });
+
+  it('looks for shown cards again when a branch was saved but its reply was lost', async () => {
+    const owner = h.owner!;
+    const shown = () => readShownCardClientIds(owner.client, 's', null, () => true);
+    expect(await shown()).toEqual(new Map());
+    const send = owner.client.tx.bind(owner.client) as (...args: unknown[]) => Promise<unknown>;
+    owner.client.tx = (async (...args: unknown[]) => {
+      await send(...args);
+      throw new Error('reply lost');
+    }) as DbClient['tx'];
+    const b = branch('b', 222);
+    b.messages.push({ clientId: 'tool', role: 'tool_result', createdAt: 224, content: { ok: true, xdt_card_id: 'card-branch' } });
+    await expect(navigate(b)).rejects.toThrow('reply lost');
+    expect(await shown()).toEqual(new Map([['card-branch', new Set(['tool'])]]));
   });
 
   it.each(['native failure', 'transaction failure', 'cancelled'] as const)(

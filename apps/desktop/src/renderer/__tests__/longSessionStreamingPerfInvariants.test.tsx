@@ -53,6 +53,7 @@ vi.mock('@/lib/makerTransport', () => ({
   aroundMessagesByClientIdFor: vi.fn(async () => []),
   dismissErrorMessageFor: vi.fn(async () => undefined),
   isRemoteSession: vi.fn(() => false),
+  isRemoteSessionSticky: vi.fn(() => false),
   estimatedSessionValueFor: vi.fn(async () => ({ totalValueUsd: 0, entries: [] })),
 }));
 vi.mock('@/lib/messageService', () => ({
@@ -100,7 +101,11 @@ vi.mock('@/lib/composerDraftStore', () => ({
 
 import { attachBotStartedTasks } from '@/components/chat/BotStartedTasks';
 import { selectVisibleMessages } from '@/components/chat/MessageStream';
-import { NAV_RAIL_EXCERPT_MAX_CHARS, normalizeExcerpt } from '@/components/chat/messageNavRailModel';
+import {
+  clipPreviewText,
+  NAV_RAIL_EXCERPT_MAX_CHARS,
+  normalizeExcerpt,
+} from '@/components/chat/messageNavRailModel';
 import type { RenderItem } from '@/components/chat/messageWorkGroups';
 import { appendPendingQueueItems } from '@/components/chat/pendingQueueItems';
 import {
@@ -399,15 +404,17 @@ describe('long-session streaming performance invariants', () => {
         if (next === stripped) break;
         stripped = next;
       }
-      return stripped
-        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-        .replace(/^#{1,6}\s+/gm, '')
-        .replace(/^>\s?/gm, '')
-        .replace(/^[-+]\s+/gm, '')
-        .replace(/[*`]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
+      return clipPreviewText(
+        stripped
+          .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+          .replace(/^#{1,6}\s+/gm, '')
+          .replace(/^>\s?/gm, '')
+          .replace(/^[-+]\s+/gm, '')
+          .replace(/[*`]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim(),
+        NAV_RAIL_EXCERPT_MAX_CHARS,
+      );
     };
 
     const samples = [
@@ -431,6 +438,9 @@ describe('long-session streaming performance invariants', () => {
       'a'.repeat(NAV_RAIL_EXCERPT_MAX_CHARS - 2) + '\n#\n' + 'b'.repeat(900),
       'a'.repeat(NAV_RAIL_EXCERPT_MAX_CHARS - 2) + '\n-\n' + 'b'.repeat(900),
       '   \n'.repeat(400) + 'Actual content after blank lines',
+      ' '.repeat(824) + '字'.repeat(NAV_RAIL_EXCERPT_MAX_CHARS - 1) + '😀' + 'x'.repeat(50),
+      'a'.repeat(NAV_RAIL_EXCERPT_MAX_CHARS - 2) + ' '.repeat(825) + '😀' + 'x'.repeat(50),
+      '*'.repeat(824) + '字'.repeat(NAV_RAIL_EXCERPT_MAX_CHARS - 1) + '😀' + 'x'.repeat(50),
     ];
     for (const sample of samples) {
       expect(normalizeExcerpt(sample)).toBe(reference(sample));

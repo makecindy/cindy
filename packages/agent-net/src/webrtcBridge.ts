@@ -1,6 +1,8 @@
 import {
+  AGENT_NET_RTC_CAPACITY_ERROR,
   AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES,
   AGENT_NET_WEBRTC_MAX_SDP_BYTES,
+  isAgentNetRtcCapacityError,
   validateAgentNetIceServers,
   type AgentNetIceServer,
   type AgentNetRtcIceTransportPolicy,
@@ -19,9 +21,9 @@ export type AgentNetRtcBridgeCommand = { id: string; connection: string } & (
 );
 
 export type AgentNetRtcBridgeEvent =
-  | { type: 'reply'; id: string; ok: boolean; value?: string }
-  | { type: 'open'; connection: string; route?: AgentNetRtcRoute }
-  | { type: 'route'; connection: string; route: AgentNetRtcRoute }
+  | { type: 'reply'; id: string; ok: boolean; value?: string; reason?: 'capacity' }
+  | { type: 'open'; connection: string; route?: AgentNetRtcRoute; pairType?: string; pairGeneration?: number }
+  | { type: 'route'; connection: string; route: AgentNetRtcRoute; pairType?: string; pairGeneration?: number }
   | { type: 'datagram'; connection: string; frame: Uint8Array }
   | { type: 'writable'; connection: string; ok: boolean }
   | { type: 'ack'; connection: string; bytes: number }
@@ -65,7 +67,7 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
       if (item.connection === connection) {
         pending.delete(id);
         clearTimeout(item.timer);
-        item.reject(new Error('RTC_CHANNEL_CLOSED'));
+        item.reject(new Error(reason === 'runtime-capacity' ? AGENT_NET_RTC_CAPACITY_ERROR : 'RTC_CHANNEL_CLOSED'));
       }
     }
     if (notify) {
@@ -104,9 +106,10 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
   const runtime: AgentNetRtcRuntime = {
     supportsIceTransportPolicy: true,
     create(connection, events): AgentNetRtcSession {
-      if (!transport || sessions.has(connection) || sessions.size >= maxPeers) {
+      if (!transport || sessions.has(connection)) {
         throw new Error('RTC_RUNTIME_UNAVAILABLE');
       }
+      if (sessions.size >= maxPeers) throw new Error(AGENT_NET_RTC_CAPACITY_ERROR);
       const entry: {
         events: AgentNetRtcSessionEvents;
         open: boolean;
@@ -173,8 +176,9 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
         ) {
           item.resolve((e.value as string) ?? '');
         } else {
-          item.reject(new Error('RTC_RUNTIME_FAILED'));
-          close(item.connection, true, 'runtime-failed');
+          const capacity = e.reason === 'capacity';
+          item.reject(new Error(capacity ? AGENT_NET_RTC_CAPACITY_ERROR : 'RTC_RUNTIME_FAILED'));
+          close(item.connection, true, capacity ? 'runtime-capacity' : 'runtime-failed');
         }
         return;
       }
@@ -187,7 +191,9 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
           entry.writable = true;
           entry.inflightBytes = 0;
           const route: AgentNetRtcRoute = e.route === 'turn' ? 'turn' : 'direct';
-          entry.events.open({ route });
+          const pairType = typeof e.pairType === 'string' ? e.pairType : undefined;
+          const pairGeneration = typeof e.pairGeneration === 'number' && Number.isSafeInteger(e.pairGeneration) ? e.pairGeneration : undefined;
+          entry.events.open({ route, ...(pairType ? { pairType } : {}), ...(pairGeneration !== undefined ? { pairGeneration } : {}) });
           if (entry.earlyDatagrams.length > 0 && sessions.get(e.connection) === entry) {
             const buffered = entry.earlyDatagrams.splice(0);
             for (const frame of buffered) {
@@ -199,7 +205,9 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
       } else if (e.type === 'route') {
         if (entry.open) {
           const route: AgentNetRtcRoute = e.route === 'turn' ? 'turn' : 'direct';
-          entry.events.routeChanged?.(route);
+          const pairType = typeof e.pairType === 'string' ? e.pairType : undefined;
+          const pairGeneration = typeof e.pairGeneration === 'number' && Number.isSafeInteger(e.pairGeneration) ? e.pairGeneration : undefined;
+          entry.events.routeChanged?.(route, { ...(pairType ? { pairType } : {}), ...(pairGeneration !== undefined ? { pairGeneration } : {}) });
         }
       } else if (e.type === 'ack' && typeof e.bytes === 'number' && Number.isFinite(e.bytes) && e.bytes > 0) {
         entry.inflightBytes = Math.max(0, entry.inflightBytes - e.bytes);
@@ -257,10 +265,23 @@ export function createAgentNetRtcHost(
       try {
         let session = sessions.get(c.connection);
         if (c.action === 'offer' || c.action === 'accept') {
-          if (session || sessions.size >= maxPeers) throw new Error('RTC_SESSION_LIMIT');
+          if (session) throw new Error('RTC_SESSION_LIMIT');
+          if (sessions.size >= maxPeers) throw new Error(AGENT_NET_RTC_CAPACITY_ERROR);
           session = runtime.create(c.connection, {
-            open: (info) => emit({ type: 'open', connection: c.connection, ...(info?.route ? { route: info.route } : {}) }),
-            routeChanged: (route) => emit({ type: 'route', connection: c.connection, route }),
+            open: (info) => emit({
+              type: 'open',
+              connection: c.connection,
+              ...(info?.route ? { route: info.route } : {}),
+              ...(info?.pairType ? { pairType: info.pairType } : {}),
+              ...(info?.pairGeneration !== undefined ? { pairGeneration: info.pairGeneration } : {}),
+            }),
+            routeChanged: (route, info) => emit({
+              type: 'route',
+              connection: c.connection,
+              route,
+              ...(info?.pairType ? { pairType: info.pairType } : {}),
+              ...(info?.pairGeneration !== undefined ? { pairGeneration: info.pairGeneration } : {}),
+            }),
             datagram: (frame) => emit({ type: 'datagram', connection: c.connection, frame }),
             writable: (ok) => {
               if (ok) {
@@ -326,10 +347,11 @@ export function createAgentNetRtcHost(
           throw new Error('RTC_UNKNOWN_ACTION');
         }
         emit({ type: 'reply', id: c.id, ok: true, ...(value ? { value } : {}) });
-      } catch {
-        emit({ type: 'reply', id: c.id, ok: false });
+      } catch (error) {
+        const capacity = isAgentNetRtcCapacityError(error);
+        emit({ type: 'reply', id: c.id, ok: false, ...(capacity ? { reason: 'capacity' } : {}) });
         close(c.connection);
-        emit({ type: 'closed', connection: c.connection, reason: 'runtime-failed' });
+        emit({ type: 'closed', connection: c.connection, reason: capacity ? 'runtime-capacity' : 'runtime-failed' });
       }
     },
     dispose() {

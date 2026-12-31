@@ -1,4 +1,5 @@
 import type { PermissionSource } from './pluginTaskPermissionCore.js';
+import type { HostPluginTaskTeamPorts } from './pluginTaskTeamCore.js';
 import type { PluginTaskQueue } from '../agent/pluginTaskQueueCore.js';
 import type { HostPluginTaskLifecycleHooks } from '../agent/coordinator-deps.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -17,6 +18,10 @@ import { createPluginTaskStore, insertPluginTaskAndSession } from '../../../desk
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { PluginTaskRequest, PluginTaskRoute, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
+import { withWorktreeResourceLock } from '../../../desktop/src/main/worktree/resourceLock.js';
+import type { HostPluginImProjects } from './pluginImProjectsCore.js';
+import { isLocalTaskRoute } from './pluginTaskControlsCore.js';
+import type { HostPluginWorktreePorts } from './pluginTargetWorktreeCore.js';
 import {
   pluginTaskDefaultsOf, resolveHostPluginTaskDefaultRoute, type HostPluginTaskDefaultRoutePorts,
 } from './pluginTaskDefaultRouteCore.js';
@@ -26,11 +31,14 @@ export type TaskCreation = Extract<PluginTaskRequest, { kind: 'create' }>;
 export interface PluginTaskProjectTarget {
   taskId: string;
   workingDir: string;
+  projectDir?: string;
+  worktreePath?: string;
 }
 
 export interface HostPluginTaskExecutionPorts {
   capture(): (newSessionId?: string) => void;
   taskPermissions?: PermissionSource;
+  team?: HostPluginTaskTeamPorts & { available?(): boolean };
   tasks?: {
     idle(id: string): boolean;
     drain(id: string): Promise<void>;
@@ -38,9 +46,10 @@ export interface HostPluginTaskExecutionPorts {
     bind(hooks: HostPluginTaskLifecycleHooks): () => void;
     onSilentStopSettled?(id: string, settled: (sessionId: string, reason: string) => void): () => void;
   };
-  sessionCreated(id: string): void;
+  sessionCreated(id: string, hidden?: boolean): void;
   sessionPatched?(id: string, patch: Record<string, unknown>): void;
   defaultRoute?: HostPluginTaskDefaultRoutePorts;
+  worktrees?: HostPluginWorktreePorts;
   scheduleAutoTitle?(taskId: string, text: string, assertCurrent: () => void): void;
 }
 
@@ -61,13 +70,14 @@ export function preparePluginTaskCreation(input: {
   readSession(id: string): Promise<PluginTaskView | null>;
   getGhost(id: string): InstalledGhost | null;
   target?: PluginTaskProjectTarget;
+  imProjects?: HostPluginImProjects;
 }) {
-  const { pluginId, request, client, execution, target } = input;
-  const requested = request.route;
+  const { pluginId, request, client, execution, target, imProjects } = input;
+  const shared = request.imProject !== undefined;
+  const requested = shared ? request.imOverride?.route : request.route;
   const defaultRoute = execution.defaultRoute;
-  if ((requested ? !requested.providerId || requested.modelGroup || requested.agentDeviceId || requested.agentKind === 'acp'
-    : !defaultRoute || request.callId) || (request.autoTitle && !execution.scheduleAutoTitle)
-    || (request.callId && !input.opened) || request.imProject !== undefined || request.imOverride !== undefined
+  if ((requested ? !isLocalTaskRoute(requested) : !shared && (!defaultRoute || request.callId)) || (request.autoTitle && !execution.scheduleAutoTitle)
+    || (request.callId && !input.opened) || (shared && (!imProjects || target)) || (!shared && request.imOverride !== undefined)
     || (target && (request.callId || request.hidden || request.isolatedWorkspace))) unsupported();
 
   const checkExecution = execution.capture();
@@ -76,7 +86,8 @@ export function preparePluginTaskCreation(input: {
   checkExecution();
   const config = read();
   const defaults = pluginTaskDefaultsOf(input.getGhost(pluginId), config);
-  const configuredPermission = () => clampPluginTaskPermissionMode(pluginTaskDefaultsOf(input.getGhost(pluginId), read())?.permissionMode);
+  const policy = () => pluginTaskDefaultsOf(input.getGhost(pluginId), read());
+  const configuredPermission = () => clampPluginTaskPermissionMode(policy()?.permissionMode);
   const check = (newId?: string) => {
     input.check();
     checkExecution(newId);
@@ -123,9 +134,10 @@ export function preparePluginTaskCreation(input: {
         if (id !== pluginId) throw new PluginTaskError('PERMISSION_DENIED', 'Plugin changed');
       },
       assertHiddenTasksAllowed: () => check(),
-      readPermissionMode: () => configuredPermission(),
+      readPermissionMode: () => (policy() ? configuredPermission() : undefined),
       readModelPreference: () => defaults ?? {},
       resolveRoute: (_id, route) => resolveRoute(route),
+      ...(shared ? imProjects!.serviceDeps(() => check()) : {}),
       readSession: input.readSession,
       readLiveSession: unsupported,
       dispatch: unsupported,
@@ -134,7 +146,9 @@ export function preparePluginTaskCreation(input: {
       async createSession(id, taskId, title, selection, isolated, requestedRoute, started, _callId, _hidden, context, requestedPermission) {
         const receipt = staged;
         if (!receipt || id !== pluginId || receipt.id !== taskId
-          || (target ? context?.taskId !== target.taskId || context.workingDir !== target.workingDir : context)) unsupported();
+          || (shared ? context?.taskId !== taskId || context.projectDir || context.worktreePath
+            : target ? context?.taskId !== target.taskId || context.workingDir !== target.workingDir
+              || context.projectDir !== target.projectDir || context.worktreePath !== target.worktreePath : context)) unsupported();
         const assertCurrent = () => {
           check(taskId);
           context?.assertCurrent();
@@ -147,18 +161,19 @@ export function preparePluginTaskCreation(input: {
         const permissionMode = requestedPermission ?? configuredPermission();
         const assertPermission = () => {
           assertCurrent();
-          if (!isPluginTaskPermissionAllowed(permissionMode, configuredPermission())) {
+          if (policy() && !isPluginTaskPermissionAllowed(permissionMode, configuredPermission())) {
             throw new PluginTaskError('PERMISSION_DENIED', 'Requested permission exceeds plugin dispatch policy');
           }
         };
         assertPermission();
-        const directory = target ? target.workingDir : !isolated ? defaults?.workingDir : undefined;
+        const directory = shared ? context?.workingDir : target ? target.workingDir : !isolated ? defaults?.workingDir : undefined;
         const workingDir = directory ? await resolvePluginWorkerDirectory({
           requested: directory, configuredDirectory: directory,
           isPickedDirectory: () => false, assertCurrent,
         }) : undefined;
-        const projectDir = normalizeWorkingDirForStorage(workingDir) ?? (target ? unsupported() : undefined);
-        const membership = await projectForNewTask(projectDir);
+        const projectDir = normalizeWorkingDirForStorage(workingDir) ?? (directory ? unsupported() : undefined);
+        const membership = await projectForNewTask(projectDir, target?.projectDir);
+        const worktreePath = target?.worktreePath ? projectDir : undefined;
         const { row: opened } = await openSession({
           id: taskId,
           source: 'plugin',
@@ -179,14 +194,15 @@ export function preparePluginTaskCreation(input: {
             || row.workspaceKind !== membership.workspaceKind) {
             throw new PluginTaskError('ROUTE_UNAVAILABLE', 'Session admission changed the requested route');
           }
-          await insertPluginTaskAndSession(client, receipt, row, assertOwner);
+          const insert = () => insertPluginTaskAndSession(client, receipt, worktreePath ? { ...row, worktreePath } : row, assertOwner);
+          await (worktreePath ? withWorktreeResourceLock(worktreePath, insert, undefined, assertOwner) : insert());
           input.opened?.(receipt, row.createdAt);
         });
         check();
-        if (target && opened.projectDir) {
+        if ((target || shared) && opened.projectDir) {
           void touchRecentWorkdir(opened.projectDir, opened.createdAt, process.platform, client, assertCurrent).catch(() => false);
         }
-        if (!request.hidden) execution.sessionCreated(taskId);
+        execution.sessionCreated(taskId, request.hidden);
       },
     });
     const result = await service.create(pluginId, request, target && { ...target, assertCurrent: () => check(target.taskId) });

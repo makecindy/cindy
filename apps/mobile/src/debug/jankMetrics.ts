@@ -118,7 +118,7 @@ export function recordPushHandled(channel: string, durationMs: number): void {
 }
 
 export function timedHomeBuild<A, T>(build: (options: A) => T): (options: A) => T {
-  return timedStallWork('homeBuildMs', (options: A) => {
+  return timedStallWork('home_build', (options: A) => {
     if (!enabled) return build(options);
     const started = performance.now();
     try {

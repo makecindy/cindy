@@ -218,6 +218,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   private var negotiatedCodec: CindyWatchAudioCodec = .imaAdpcm
   private var inputGeneration: UInt32 = 0
   private var watchStartRequestId: String?
+  private var pendingPhoneCallControls = CindyWatchPendingPhoneCallControls()
   private var phoneReconnectTimer: Timer?
   private var wristMutedTimer: Timer?
   private var standalonePingTimer: Timer?
@@ -351,6 +352,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     voiceSettings = nil
     showCallScreen = false
     watchStartRequestId = nil
+    pendingPhoneCallControls.reset()
     WatchResultReader.shared.stop()
     syncState(core.applyPhoneCallState(
       callId: nil, phase: .idle, muted: false, playbackGeneration: core.state.playbackGeneration &+ 1
@@ -744,6 +746,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     syncState(actions)
     if next == .nearbyReachable {
       offlineCounts = nil
+      flushPendingPhoneCallControls()
       sendHello()
       checkDispatch()
       if let focus = focusedSession {
@@ -975,6 +978,8 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       Task { await self.startStandaloneCall() }
       return
     }
+    flushPendingPhoneEnd()
+    pendingPhoneCallControls.clearPendingMute()
     let startRequestId = UUID().uuidString
     watchStartRequestId = startRequestId
     var payload: [String: Any] = [
@@ -1000,6 +1005,8 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       Task { await self.startStandaloneCall() }
       return
     }
+    flushPendingPhoneEnd()
+    pendingPhoneCallControls.clearPendingMute()
     let startRequestId = UUID().uuidString
     watchStartRequestId = startRequestId
     var payload: [String: Any] = [
@@ -1018,9 +1025,10 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   func toggleMute() {
     guard let callId = core.state.callId, core.state.phase.isLive else { return }
     let nextMuted = !core.state.muted
-    guard core.state.transportMode == .standaloneDirect, let deviceId = standaloneActiveDeviceId else {
+    guard core.state.transportMode == .standaloneDirect, standaloneCallId == callId, let deviceId = standaloneActiveDeviceId else {
       applyMuted(nextMuted, callId: callId)
-      sendCommand(["type": "set_muted", "callId": callId, "muted": nextMuted])
+      let mute = pendingPhoneCallControls.recordMute(callId: callId, muted: nextMuted)
+      sendPendingMute(mute)
       return
     }
     if nextMuted { applyMuted(true, callId: callId) }
@@ -1064,10 +1072,14 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   func endCall() {
-    if let callId = core.state.callId ?? standaloneCallId {
+    let activeStandaloneCallId = standaloneCallId
+    if let activeStandaloneCallId {
+      dispatchEndCall(callId: activeStandaloneCallId, reason: "user")
+    }
+    if let callId = core.state.callId, callId != activeStandaloneCallId {
       dispatchEndCall(callId: callId, reason: "user")
-    } else if let startRequestId = watchStartRequestId {
-      sendCommand(["type": "cancel_start", "startRequestId": startRequestId])
+    } else if core.state.callId == nil, activeStandaloneCallId == nil, let startRequestId = watchStartRequestId {
+      dispatchCancelStart(startRequestId: startRequestId)
     }
     watchStartRequestId = nil
     let actions = core.applyPhoneCallState(
@@ -1080,22 +1092,61 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     WKInterfaceDevice.current().play(.stop)
   }
 
+  private func dispatchCancelStart(startRequestId: String) {
+    let command = pendingPhoneCallControls.recordEnd(.cancelStart(startRequestId: startRequestId))
+    sendPendingEnd(command)
+  }
+
   private func dispatchEndCall(callId: String, reason: String) {
     standalonePingTimer?.invalidate()
     standalonePingTimer = nil
-    if core.state.transportMode == .standaloneDirect, let deviceId = standaloneActiveDeviceId {
+    if standaloneCallId == callId {
       standaloneCallId = nil
-      Task {
-        _ = await standaloneRelay.invoke(
-          deviceId: deviceId,
-          channel: "device-link:voice:call",
-          args: [["op": "end", "callId": callId]]
-        )
-        if !self.foregroundTasksAllowed && self.standaloneCallId == nil { self.stopStandalone() }
+      if core.state.transportMode == .standaloneDirect, let deviceId = standaloneActiveDeviceId {
+        Task {
+          _ = await standaloneRelay.invoke(
+            deviceId: deviceId,
+            channel: "device-link:voice:call",
+            args: [["op": "end", "callId": callId]]
+          )
+          if !self.foregroundTasksAllowed && self.standaloneCallId == nil { self.stopStandalone() }
+        }
       }
       return
     }
-    sendCommand(["type": "end_call", "callId": callId, "reason": reason])
+    let command = pendingPhoneCallControls.recordEnd(.endCall(callId: callId, reason: reason))
+    sendPendingEnd(command)
+  }
+
+  private func sendPendingEnd(_ command: CindyWatchPendingEndCommand) {
+    if sendCommand(command.payload, onError: { [weak self] in
+      self?.pendingPhoneCallControls.requeueFailedEnd(command)
+    }) {
+      pendingPhoneCallControls.markEndSent(command)
+    }
+  }
+
+  private func sendPendingMute(_ mute: CindyWatchPendingMuteCommand) {
+    if sendCommand(mute.payload, onError: { [weak self] in
+      self?.pendingPhoneCallControls.markMuteSendFailed(mute)
+    }) {
+      pendingPhoneCallControls.markMuteSent(mute)
+    } else {
+      pendingPhoneCallControls.markMuteNeedsSend(mute)
+    }
+  }
+
+  private func flushPendingPhoneEnd() {
+    if let end = pendingPhoneCallControls.pendingEnd {
+      sendPendingEnd(end)
+    }
+  }
+
+  private func flushPendingPhoneCallControls() {
+    flushPendingPhoneEnd()
+    if let mute = pendingPhoneCallControls.pendingMute {
+      sendPendingMute(mute)
+    }
   }
 
   func selectCompanion(_ id: String) {
@@ -1886,7 +1937,10 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   @discardableResult
-  private func sendCommand(_ payload: [String: Any]) -> Bool {
+  private func sendCommand(
+    _ payload: [String: Any],
+    onError: (@MainActor @Sendable () -> Void)? = nil
+  ) -> Bool {
     #if DEBUG && targetEnvironment(simulator)
     if Self.previewScenario == "recover-dispatch" {
       if payload["type"] as? String == "check_dispatch", let id = payload["clientRequestId"] as? String {
@@ -1899,7 +1953,14 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     }
     #endif
     guard WCSession.isSupported(), WCSession.default.isReachable else { return false }
-    WCSession.default.sendMessage(payload, replyHandler: nil, errorHandler: nil)
+    let errorHandler: ((Error) -> Void)? = onError.map { handler in
+      { _ in
+        Task { @MainActor in
+          handler()
+        }
+      }
+    }
+    WCSession.default.sendMessage(payload, replyHandler: nil, errorHandler: errorHandler)
     return true
   }
 
@@ -2020,6 +2081,9 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       if let call = payload["call"] as? [String: Any] {
         applyPhoneCallDictionary(call)
       } else {
+        if !fromContext {
+          pendingPhoneCallControls.handleEmptyLiveSnapshot()
+        }
         let actions = core.applyEmptyPhoneSnapshot()
         if !actions.isEmpty {
           watchStartRequestId = nil
@@ -2353,13 +2417,35 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
 
   private func applyPhoneCallDictionary(_ call: [String: Any]) {
     let callId = call["callId"] as? String
+    let startRequestId = call["startRequestId"] as? String
     let rawPhase = (call["phase"] as? String) ?? "idle"
     let phase = CindyWatchVoicePhase(rawValue: rawPhase) ?? .idle
-    if let startRequestId = call["startRequestId"] as? String,
+    switch pendingPhoneCallControls.reconcilePhoneCall(
+      callId: callId,
+      startRequestId: startRequestId,
+      phase: phase
+    ) {
+    case .ignoreEndedCall(let retryEnd):
+      if let retryEnd { sendPendingEnd(retryEnd) }
+      return
+    case .accept:
+      break
+    }
+    if let startRequestId,
        startRequestId != watchStartRequestId { return }
+    pendingPhoneCallControls.noteAcceptedPhoneCall(callId: callId, startRequestId: startRequestId)
     if phase == .error { watchStartRequestId = nil }
     let audioMode = (call["audioMode"] as? String).flatMap(CindyWatchAudioMode.init(rawValue:)) ?? .phoneAudio
-    let muted = (call["muted"] as? Bool) ?? false
+    let reportedMuted = (call["muted"] as? Bool) ?? false
+    let mutedResolution = pendingPhoneCallControls.reconcileMuted(
+      callId: callId,
+      phase: phase,
+      reportedMuted: reportedMuted
+    )
+    if let retryMute = mutedResolution.retryMute {
+      sendPendingMute(retryMute)
+    }
+    let muted = mutedResolution.muted
     let playbackGen = UInt32(exactly: (call["playbackGeneration"] as? Int) ?? 0) ?? 0
     let inputGen = UInt32(exactly: (call["inputGeneration"] as? Int) ?? 0) ?? 0
     inputGeneration = inputGen

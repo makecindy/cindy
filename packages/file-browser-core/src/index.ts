@@ -6,6 +6,7 @@ export {
 } from './logging.js';
 
 export {
+  assertInsideWorkdir,
   listDir,
   listRoot,
   readFile,
@@ -45,6 +46,7 @@ export {
 
 export {
   RipgrepSearcher,
+  readLfLines,
   type RipgrepSearcherOptions,
   type SearcherLogger,
 } from './search/RipgrepSearcher.js';

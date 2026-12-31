@@ -113,6 +113,19 @@ it('bounds missing job registration failures, retries after cooldown and permits
   ]);
 });
 
+it('stops retrying a failed job migration when standby is disabled during launchd teardown', async () => {
+  let authorized = true;
+  options.macStandby!.authorized = () => authorized;
+  runCommand.mockResolvedValueOnce(failed(1)).mockResolvedValueOnce(failed(2))
+    .mockResolvedValueOnce(failed(2)).mockResolvedValueOnce(ok).mockImplementationOnce(async () => {
+      authorized = false;
+      throw Object.assign(new Error('busy'), { code: 5 });
+    });
+  await installPlatformService(options);
+  expect(await installPlatformService(options)).toMatchObject({ registered: false, deferred: true });
+  expect(runCommand.mock.calls.map(([, args]) => args[0])).toEqual(['print', 'print', 'print', 'bootout', 'bootstrap']);
+});
+
 it('does not mistake unavailable launchctl state for a missing job', async () => {
   runCommand.mockRejectedValueOnce(new Error('timeout'));
   await expect(installPlatformService(options)).rejects.toThrow('REMOTE_DAEMON_JOB_QUERY_FAILED');
@@ -148,6 +161,41 @@ it.runIf(process.platform === 'darwin')('repairs only missing or non-executable 
   await expect(fs.access(store.paths.supervisorFile)).rejects.toMatchObject({ code: 'ENOENT' });
   await expect(fs.access(node)).rejects.toMatchObject({ code: 'ENOENT' });
   expect(runCommand.mock.calls).toEqual(Array(5).fill(['launchctl', ['print', target]]));
+});
+
+it.runIf(process.platform === 'darwin')('repairs missing startup files and reloads a job stuck after launchd reports EX_CONFIG', async () => {
+  const store = new VersionedDaemonStore(options.daemonRoot);
+  const node = path.join(store.paths.stateDir, 'node');
+  delete options.nodeExecutable;
+  await fs.unlink(store.paths.supervisorFile);
+  runCommand.mockImplementation(async (_file, args) => args[0] === 'print'
+    ? failed(2, 60, 'last exit code = 78: EX_CONFIG')
+    : ok);
+  const result = await installPlatformService(options);
+  expect(await fs.readFile(store.paths.supervisorFile, 'utf8')).toBe('export {};');
+  expect(await fs.readFile(node, 'utf8')).toBe('runtime');
+  expect(runCommand.mock.calls).toEqual([
+    ['launchctl', ['print', target]],
+    ['launchctl', ['print', target]],
+    ['launchctl', ['bootout', target]],
+    ['launchctl', ['bootstrap', 'gui/501', unitPath]],
+  ]);
+  expect(result).toMatchObject({ registered: true });
+  expect(result.deferred).not.toBe(true);
+});
+
+it('migrates a failed legacy job when launchd appends a symbolic name to the exit code', async () => {
+  runCommand.mockResolvedValueOnce(failed(1, 2, 'last exit code = 78: EX_CONFIG'))
+    .mockResolvedValueOnce(failed(1, 2, 'last exit code = 78: EX_CONFIG'));
+  const result = await installPlatformService(options);
+  expect(result).toMatchObject({ registered: true });
+  expect(result.deferred).not.toBe(true);
+  expect(runCommand.mock.calls).toEqual([
+    ['launchctl', ['print', target]],
+    ['launchctl', ['print', target]],
+    ['launchctl', ['bootout', target]],
+    ['launchctl', ['bootstrap', 'gui/501', unitPath]],
+  ]);
 });
 
 const bundleEntry = 'CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon';

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { buildMemoryScopeKey, memoryScopeDirName, resolveMemoryScopeKey, SUBSCOPE_MERGE_RECEIPT } from '@cindy/maker-core';
+import { buildMemoryScopeKey, memoryScopeDirName, resolveMemoryScopeKey, sanitizeWorkdir, SUBSCOPE_MERGE_RECEIPT } from '@cindy/maker-core';
 
 vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => 'test-owner',
@@ -41,8 +41,8 @@ afterEach(async () => {
   await fs.rm(fixture, { recursive: true, force: true });
 });
 
-async function writeProject(scope: string, body: string, account = owner): Promise<string> {
-  const dir = path.join(account, 'maker-memory', memoryScopeDirName(scope));
+async function writeProject(scope: string, body: string, account = owner, name = memoryScopeDirName(scope)): Promise<string> {
+  const dir = path.join(account, 'maker-memory', name);
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(path.join(dir, 'meta.json'), JSON.stringify({ absPath: scope }));
   await fs.writeFile(path.join(dir, 'project_rule.md'), body);
@@ -50,7 +50,7 @@ async function writeProject(scope: string, body: string, account = owner): Promi
 }
 
 it('reads the originating legacy sub-scope before any memory manager migration without changing files', async () => {
-  const legacy = await writeProject(sub, 'legacy source convention');
+  const legacy = await writeProject(sub, 'legacy source convention', owner, sanitizeWorkdir(sub));
   expect(await resolveMemoryScopeKey(sub)).toBe(await resolveMemoryScopeKey(repo));
 
   const profile = await collectLearnProfile(sub, () => owner);
@@ -58,7 +58,7 @@ it('reads the originating legacy sub-scope before any memory manager migration w
   expect(profile.used).toBe(true);
   expect(profile.block).toContain('legacy source convention');
   expect(await fs.readdir(legacy)).toEqual(['meta.json', 'project_rule.md']);
-  expect(await fs.readdir(path.join(owner, 'maker-memory'))).toEqual([memoryScopeDirName(sub)]);
+  expect(await fs.readdir(path.join(owner, 'maker-memory'))).toEqual([sanitizeWorkdir(sub)]);
 });
 
 it.skipIf(process.platform !== 'win32')(
@@ -86,7 +86,7 @@ it.skipIf(process.platform !== 'win32')(
 );
 
 it.skipIf(process.platform === 'win32')('reads project memories for a filesystem-root scope', async () => {
-  await writeProject('/', 'filesystem root convention');
+  await writeProject('/', 'filesystem root convention', owner, sanitizeWorkdir('/'));
 
   const profile = await collectLearnProfile('/', () => owner);
 
@@ -96,13 +96,34 @@ it.skipIf(process.platform === 'win32')('reads project memories for a filesystem
 
 it('does not read a colliding legacy scope that belongs to a different project path', async () => {
   const unrelated = path.join(fixture, 'repo-sub');
-  expect(memoryScopeDirName(unrelated)).toBe(memoryScopeDirName(sub));
-  await writeProject(unrelated, 'foreign colliding convention');
+  expect(sanitizeWorkdir(unrelated)).toBe(sanitizeWorkdir(sub));
+  await writeProject(unrelated, 'foreign colliding convention', owner, sanitizeWorkdir(unrelated));
 
   const profile = await collectLearnProfile(sub, () => owner);
 
   expect(profile.used).toBe(false);
   expect(profile.block).not.toContain('foreign colliding convention');
+});
+
+it('checks ownership even for the canonical project and prefers the new directory after a collision', async () => {
+  const other = path.join(fixture, 'repo-sub');
+  await writeProject(sub, 'unrelated project', owner, sanitizeWorkdir(sub));
+  expect((await collectLearnProfile(other, () => owner)).used).toBe(false);
+  const current = await writeProject(other, 'current project');
+  const profile = await collectLearnProfile(other, () => owner);
+  expect(profile.block).toContain('current project');
+  expect(profile.block).not.toContain('unrelated project');
+  await fs.unlink(path.join(current, 'meta.json'));
+  expect((await collectLearnProfile(other, () => owner)).used).toBe(false);
+});
+
+it('reads only the active project after a previous store was merged', async () => {
+  const retired = await writeProject(repo, 'retired convention');
+  await fs.writeFile(path.join(retired, SUBSCOPE_MERGE_RECEIPT), '{}');
+  await writeProject(repo, 'active convention', owner, `${memoryScopeDirName(repo)}~1`);
+  const profile = await collectLearnProfile(repo, () => owner);
+  expect(profile.block).toContain('active convention');
+  expect(profile.block).not.toContain('retired convention');
 });
 
 it('does not read another project through a linked canonical scope directory', async () => {
@@ -153,7 +174,7 @@ it('does not read project memories when the memory root becomes a link after lst
 
 it('keeps root and account memories while excluding merged, neighboring, other-account and local SSH sources', async () => {
   await writeProject(repo, 'canonical root convention');
-  const legacy = await writeProject(sub, 'legacy source convention');
+  const legacy = await writeProject(sub, 'legacy source convention', owner, sanitizeWorkdir(sub));
   await writeProject(path.join(repo, 'sibling'), 'neighbor convention');
   await writeProject(sub, 'other account convention', path.join(fixture, 'other-owner'));
   const userDir = path.join(owner, 'user-memory');

@@ -18,7 +18,9 @@ import {
   type DataOwnerBroadcastScope,
 } from './device-link/broadcast-tap.js';
 import { sessionListPreviewPatch } from './sessionTaskSummary.logic.js';
-import { createSessionTaskSummaryCore, type TaskSummaryScope } from './sessionTaskSummaryCore.js';
+import { createSessionRecapCore } from './sessionRecapCore.js';
+import { createSessionTaskSummaryCore, type SessionTaskSummaryPorts, type TaskSummaryScope } from './sessionTaskSummaryCore.js';
+import type { SessionRecapRequest, SessionRecapResult } from '../shared/sessionRecap.js';
 
 const log = createLogger('sessionTaskSummary');
 
@@ -102,17 +104,30 @@ function captureSummaryScope(): TaskSummaryScope | null {
   };
 }
 
-const summaries = createSessionTaskSummaryCore({
+const auxiliaryPorts: Pick<SessionTaskSummaryPorts, 'captureScope' | 'readAuxiliaryChain' | 'requestUtilityText'> = {
   captureScope: captureSummaryScope,
   readAuxiliaryChain: () => ({
     source: getEffectiveAuxiliaryModelChain().source,
     snapshot: getEffectiveAuxiliaryModelChainSnapshot(),
   }),
   requestUtilityText: (prompt, request) => requestUtilityText(getMaker(), prompt, request),
+};
+
+const summaries = createSessionTaskSummaryCore({
+  ...auxiliaryPorts,
   agentSupportsOneShot: (agentKind) => agentSupportsOneShot(agentKind),
   isAgentOneShotRouteDisabled: (agentKind, model) => isAgentOneShotRouteDisabled(agentKind, model),
   oneShot: (agentKind, prompt, request) => getMaker().oneShot(agentKind, prompt, request),
 });
+
+const recaps = createSessionRecapCore({
+  ...auxiliaryPorts,
+  isSessionBusy: (sessionId) => getMaker().getSession(sessionId)?.isTurnRunning() === true,
+});
+
+export function requestSessionRecap(request: SessionRecapRequest): Promise<SessionRecapResult> {
+  return recaps.request(request);
+}
 
 export function setPinnedSectionCardMode(enabled: boolean): void {
   summaries.setPinnedSectionCardMode(enabled);

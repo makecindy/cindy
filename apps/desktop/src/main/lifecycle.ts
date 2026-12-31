@@ -11,6 +11,7 @@ import {
   disableDevTerminalMirror,
   flushMainLogSync,
   isBrokenStdioError,
+  isMacConnectAddressUnavailable,
   isTransientNetworkError,
 } from './logger';
 import {
@@ -30,7 +31,7 @@ import { isRsbWindowWebContentsId } from './right-sidebar-window/registry.js';
 import { isReviewArtifactConfirmWebContentsId } from './reviewer/reviewArtifactConfirmWindowRegistry.js';
 import { isCaptureWindowWebContents } from './remote-desktop/captureWindowRegistry.js';
 import { findLiveSecondaryWindowByContents } from './secondaryWindowRegistry.js';
-import { createGpuCrashTracker, recordGpuCrashLoopFallback } from './gpuRenderingPolicy.js';
+import { createGpuCrashTracker, GPU_CRASH_LOOP_WINDOW_MS, recordGpuCrashLoopFallback } from './gpuRenderingPolicy.js';
 import {
   flushAttachedClientStorageSafely,
   getActiveAttachedClientData,
@@ -47,9 +48,9 @@ export interface TransientNetworkErrorTipPayload {
   port?: number;
 }
 
-function broadcastTransientNetworkErrorTip(err: NodeJS.ErrnoException): void {
+function broadcastTransientNetworkErrorTip(err: NodeJS.ErrnoException | TransientNetworkErrorTipPayload): void {
   try {
-    const e = err as unknown as Record<string, unknown>;
+    const e: Partial<TransientNetworkErrorTipPayload> = err;
     const payload: TransientNetworkErrorTipPayload = {
       code: err.code ?? 'UNKNOWN',
     };
@@ -461,6 +462,7 @@ const MAIN_RENDERER_CRASH_WINDOW_MS = 10 * 60 * 1000;
 const MAIN_RENDERER_CRASH_RELOAD_LIMIT = 2;
 const MAIN_RENDERER_OOM_WINDOW_MS = 10 * 60 * 1000;
 const MAIN_RENDERER_OOM_RECOVERY_LIMIT = 2;
+const MAIN_RENDERER_OOM_SAFE_HASH = '#/cc-agent/new';
 let currentMainRenderer: WeakRef<Electron.WebContents> | undefined;
 let currentMainRendererIsQuitting: (() => boolean) | undefined;
 
@@ -570,9 +572,13 @@ function shutDownAfterMainRendererOomRecoveryFailure(): void {
   });
 }
 
-function safeMainRendererRoute(contents: Electron.WebContents): string | undefined {
+function safeMainRendererRoute(contents: Electron.WebContents, previousRoute?: string): string | undefined {
   try {
     const url = new URL(contents.getURL());
+    if (
+      previousRoute && url.hash === MAIN_RENDERER_OOM_SAFE_HASH &&
+      url.searchParams.get('oomRecovery') === '1' && url.searchParams.get('oomRoute') === previousRoute
+    ) return previousRoute;
     return url.hash.length > 1 ? url.hash.slice(1).slice(0, 2048) : undefined;
   } catch {
     return undefined;
@@ -601,7 +607,7 @@ function recoverMainRendererAfterOom(
     mainRendererOomRecoveryStates.delete(contents);
     return false;
   }
-  const route = safeMainRendererRoute(contents);
+  const route = safeMainRendererRoute(contents, previous?.route);
   const state: MainRendererOomRecoveryState = {
     attempt: ++nextMainRendererOomRecoveryAttempt,
     timestamps: [...timestamps, now],
@@ -613,7 +619,7 @@ function recoverMainRendererAfterOom(
     const currentUrl = new URL(contents.getURL());
     currentUrl.searchParams.set('oomRecovery', '1');
     if (route) currentUrl.searchParams.set('oomRoute', route);
-    currentUrl.hash = '#/cc-agent/new';
+    currentUrl.hash = MAIN_RENDERER_OOM_SAFE_HASH;
     void Promise.resolve(contents.loadURL(currentUrl.toString())).catch((err: unknown) => {
       const current = mainRendererOomRecoveryStates.get(contents);
       const errorCode =
@@ -1034,6 +1040,10 @@ export function installQuitHandler(timeoutMs = 2000): void {
       }
       return;
     }
+    if (isMacConnectAddressUnavailable(err)) {
+      broadcastTransientNetworkErrorTip({ code: 'EADDRNOTAVAIL' });
+      return;
+    }
     if (isTransientNetworkError(err)) {
       log.error('ignored transient network error (no shutdown)', err);
       broadcastTransientNetworkErrorTip(err);
@@ -1102,7 +1112,11 @@ export function installQuitHandler(timeoutMs = 2000): void {
       `exitCode=${details.exitCode ?? '?'}` +
       (details.name ? ` name=${details.name}` : '') +
       (details.serviceName ? ` serviceName=${details.serviceName}` : '');
-    if (details.reason === 'clean-exit' || details.reason === 'killed') {
+    const startupGpuKill = process.platform === 'win32' && details.type === 'GPU'
+      && details.reason === 'killed' && details.exitCode === 1
+      && !_isDisposing && !currentMainRendererIsQuitting?.()
+      && process.uptime() * 1000 <= GPU_CRASH_LOOP_WINDOW_MS;
+    if (details.reason === 'clean-exit' || (details.reason === 'killed' && !startupGpuKill)) {
       log.info(desc);
       return;
     }

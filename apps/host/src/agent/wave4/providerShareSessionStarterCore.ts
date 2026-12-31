@@ -65,6 +65,7 @@ export interface ShareSessionDiagnostic {
 }
 
 export interface ShareSessionRemoteStartInput {
+  readonly shareId: string;
   readonly agentKind: Exclude<EngineKind, 'acp'>;
   readonly options: StartSessionOptions;
   readonly transport: ShareSessionTransport;
@@ -405,6 +406,7 @@ export function createProviderShareSessionStarterCore(deps: ProviderShareSession
       }
       assertScopeCurrent();
       handle = await deps.startRemoteSession({
+        shareId,
         agentKind: input.agentKind,
         options: input.options,
         transport,
@@ -414,7 +416,8 @@ export function createProviderShareSessionStarterCore(deps: ProviderShareSession
             transport.release('closed');
           }
         }),
-        startupSignal: startupController.signal,
+        startupSignal: input.options.startupSignal
+          ? AbortSignal.any([startupController.signal, input.options.startupSignal]) : startupController.signal,
         assertStartupCurrent: assertScopeCurrent,
         reconnectAuthorization: async (isCurrent) => {
           if (!isCurrent()) {

@@ -51,6 +51,20 @@ describe('a mode picks the first source of a new task and is settled when its fi
     expect(resolveForStart).toHaveBeenCalledOnce();
   });
 
+  it('uses the start resolver with the retry limits when picking the next source', async () => {
+    const { value, calls } = ports(routed('desk-1'));
+    const resolveForStart = vi.fn()
+      .mockResolvedValueOnce(routed('desk-1'))
+      .mockResolvedValueOnce({ ...routed('desk-2'), decisionId: 'd2' });
+    const start = createModelGroupSessionStart({ ...value, resolveForStart });
+    const prepared = await start.prepare('daily', { keptModelName: 'gpt-saved' });
+    const retried = await start.retryNext(prepared!.token, new Set());
+    expect(retried?.route.agentDeviceId).toBe('desk-2');
+    expect(resolveForStart).toHaveBeenCalledTimes(2);
+    expect(resolveForStart.mock.calls[1]?.[1]).toEqual({ autoSwitchCandidate: expect.any(Function) });
+    expect(calls.resolve).toEqual([]);
+  });
+
   it('gives the entry the picked source and settles only at dispatch, under that message, once', async () => {
     const { value, calls } = ports(routed('desk-2'));
     const start = createModelGroupSessionStart(value);

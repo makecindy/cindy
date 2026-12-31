@@ -29,7 +29,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({
-    t: (key: string, options?: { count: number }) => options ? `${key}:${options.count}` : key,
+    t: (key: string, options?: { count?: number; name?: string }) =>
+      options?.count !== undefined ? `${key}:${options.count}`
+        : options?.name !== undefined ? `${key}:${options.name}`
+          : key,
   }),
 }));
 vi.mock('../CreateWorkerPopover', () => ({
@@ -349,6 +352,41 @@ describe('Orca Lead composer team entry', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(submit([], { members: [], pinnedDevices: [], customRoles: [] }, { lead: { name: 'Lead' }, devices: [], members: {} })).toBe(false);
     expect(mocks.start).not.toHaveBeenCalled();
+  });
+
+  it('uses the latest roster when a deferred archive runs after saving member edits', async () => {
+    const other = { ...existing, workerId: 'other', sessionId: 'other-session', role: 'developer', label: 'developer' };
+    const renamed = { ...existing, role: 'developer', label: 'dev-renamed' };
+    const updateWorker = vi.fn().mockResolvedValue({ ok: true, workerId: 'worker', role: 'developer', label: 'dev-renamed' });
+    mocks.refresh
+      .mockResolvedValueOnce({ status: 'applied', workers: [existing, other], hardLimit: 3 })
+      .mockResolvedValueOnce({ status: 'applied', workers: [renamed, other], hardLimit: 3 })
+      .mockResolvedValueOnce({ status: 'applied', workers: [renamed], hardLimit: 3 });
+    mocks.archive.mockResolvedValue(undefined);
+    vi.stubGlobal('electronAPI', { localDb: { orcaWorkflows: { archiveWorker: mocks.archive, updateWorker } } });
+    render(team());
+    fireEvent.click(screen.getByRole('button'));
+    await screen.findByRole('dialog');
+
+    const staleArchive = mocks.dialog!.appendMemberArchive!.request;
+    await act(async () => {
+      expect(await mocks.dialog!.appendMemberEdit!('worker', { role: 'developer', label: 'dev-renamed' })).toBe(true);
+    });
+    const confirmRenamed = vi.fn().mockResolvedValue(false);
+    await act(async () => { await staleArchive('worker', confirmRenamed); });
+    expect(confirmRenamed).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'newChat.collaboration.archiveWorkerConfirmTitleName:orca.createWorker.templates.developer.name #dev-renamed',
+    }));
+
+    const staleArchiveRemoved = mocks.dialog!.appendMemberArchive!.request;
+    updateWorker.mockResolvedValueOnce({ ok: true, workerId: 'worker', role: 'developer', label: 'dev-renamed' });
+    await act(async () => {
+      expect(await mocks.dialog!.appendMemberEdit!('worker', { label: 'dev-renamed' })).toBe(true);
+    });
+    const confirmRemoved = vi.fn().mockResolvedValue(true);
+    await act(async () => { await staleArchiveRemoved('other', confirmRemoved); });
+    expect(confirmRemoved).not.toHaveBeenCalled();
+    expect(mocks.archive).not.toHaveBeenCalled();
   });
 
   it('binds every submit to the team opened by the composer', async () => {

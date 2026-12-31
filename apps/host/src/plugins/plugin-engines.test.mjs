@@ -486,6 +486,7 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
     availabilityPolicy,
     disableShareAvailability: async () => {},
     remoteAgentPluginEngines: {
+      checkHostedReserve: async () => 'ok',
       getMaker: () => ({
         startHostedAgentSession: async (kind, opts) => {
           hostedStarts.push({ kind, opts });
