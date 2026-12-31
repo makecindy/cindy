@@ -582,6 +582,7 @@ import {
 import { readModelGroupsConfig } from '../../desktop/src/main/model-groups/store.js';
 import { modelGroupsConfigForRemote } from '../../desktop/src/shared/modelGroups.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
+import { warmHostSystemCaInBackground } from './tls-system-ca.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission, createHostProvisionalSessionCommit } from './agent/provisional-session-commit.js';
@@ -664,6 +665,11 @@ const proxyWarmup = command === undefined || command === 'serve' || command === 
   ? startHostSystemProxySettings().catch((error: unknown) => {
     console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
   }) : undefined;
+if (proxyWarmup) {
+  void warmHostSystemCaInBackground().catch((error: unknown) => {
+    console.warn('[host] system CA warmup failed:', error instanceof Error ? error.name : 'UnknownError');
+  });
+}
 if (command === 'providers') {
   process.exitCode = await runProvidersCommand(resolveHostDataDir(), process.argv.slice(3), {
     stdout: text => console.log(text),
@@ -918,6 +924,14 @@ const harnessBinaries = createHostHarnessBinaries({
   harnessRoot: () => layout.harnessRoot,
   onUnavailable: (kind, error) => hostLog.warn('harness binary unavailable', { kind, error }),
 });
+
+function tryLaunchHarnessPath(kind: 'claude-code' | 'codex'): string | null {
+  try {
+    return harnessBinaries.launchPath(kind);
+  } catch {
+    return null;
+  }
+}
 
 function warnIfNoAgentBinaries(binaries: Record<string, string | boolean | null>) {
   if (Object.values(binaries).some(Boolean)) return;
@@ -1488,7 +1502,7 @@ const groupI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().
 const hostGroupTools = createHostGroupToolAuthority(groupI18n.t);
 let providerConfig: ReturnType<typeof createHostProviderConfig> | null = null;
 let codexRuntime: ReturnType<typeof createHostCodexRuntime> | null = null;
-let activeCodexBinaryPath: string | null = null;
+let activeCodexAvailable = false;
 let claudeProxy: ReturnType<typeof createHostClaudeProxyRuntime> | null = null;
 let orca: HostOrca | null = null;
 let mcpRuntime: ReturnType<typeof createHostMcpRuntime> | null = null;
@@ -1790,17 +1804,17 @@ async function ensureRuntime(
   const credentials = await createCredentialStore({ userDataDir: dataDir,
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined });
   ownerCredentials = credentials;
-  const harnessBinaryPaths = await harnessBinaries.resolve();
-  warnIfNoAgentBinaries(harnessBinaryPaths);
+  const harnessBinaryAvailability = await harnessBinaries.resolve();
+  warnIfNoAgentBinaries(harnessBinaryAvailability);
   providerConfig = createHostProviderConfig({ profileDir: dataDir, ownerId, credentials,
     readByokDisplayProviders: async onUnavailable => { refreshByokOwner(); return byokProjection?.getDisplayProviders(onUnavailable) ?? []; },
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     gatewayConnected: () => Boolean(currentGateway()),
     getRemoteProviderInvocationEnabled: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
-    getCodexBinary: () => harnessBinaryPaths.codex,
-    getClaudeBinary: () => harnessBinaryPaths['claude-code'],
-    getPiBinary: () => harnessBinaryPaths.pi,
+    getCodexBinary: () => tryLaunchHarnessPath('codex'),
+    getClaudeBinary: () => tryLaunchHarnessPath('claude-code'),
+    getPiBinary: () => harnessBinaryAvailability.pi,
     publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
     openExternal: async url => { await openSystemBrowser(url); } });
   await providerConfig.loadCatalog({
@@ -2649,9 +2663,9 @@ async function ensureRuntime(
   hostTools.providers.push(...builtinDocsProvider.providers, ...builtinSshProvider.providers);
   hostTools.services.replace(hostTools.providers);
 
-  const claudeBinary = harnessBinaryPaths['claude-code'];
-  const codexBinary = harnessBinaryPaths.codex;
-  const piBinary = harnessBinaryPaths.pi;
+  const hasClaudeBinary = harnessBinaryAvailability['claude-code'];
+  const hasCodexBinary = harnessBinaryAvailability.codex;
+  const piBinary = harnessBinaryAvailability.pi;
   {
     const gateway = modelAccess!.gateway;
     let memoryReview: ReturnType<ReturnType<typeof createHostAgentGraph>['autoReview']['memoryReview']> | undefined;
@@ -2667,9 +2681,9 @@ async function ensureRuntime(
       readSettings: (sessionId) => readRuntimePluginSettings(sessionId),
       diagnose: (stage, reason) => hostLog.info('model request plugin diagnostic', { stage, reason }),
     });
-    if (codexBinary) {
-      activeCodexBinaryPath = codexBinary;
-      codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: codexBinary,
+    if (hasCodexBinary) {
+      activeCodexAvailable = true;
+      codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: () => harnessBinaries.launchPath('codex'),
       sshCodex: hostSsh.codex,
       config: providerConfig, modelAccess: modelAccess!, groupStorage: { groups: hostProviderGroups, bindings: hostProviderBindings }, mcp: mcpRuntime,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
@@ -2677,7 +2691,7 @@ async function ensureRuntime(
       runtimeModelRequestPolicy: hostModelRequestPolicy,
     });
     }
-    if (claudeBinary || piBinary) {
+    if (hasClaudeBinary || piBinary) {
       claudeProxy = createHostClaudeProxyRuntime({ profileDir: dataDir,
         gateway: () => modelAccess?.gateway ?? null,
         fastRequestPolicy: codexRuntime?.fastRequestPolicy ?? createHostSubscriptionFastPolicies({ groups: hostProviderGroups, bindings: hostProviderBindings }).requestPolicy,
@@ -2785,6 +2799,12 @@ async function ensureRuntime(
         }
         assertHostIpcWritable();
       },
+      onNativeModelsChanged: providerId => {
+        if (isAppSessionBoundaryPending()) return;
+        const stamp = getActiveDataOwnerPushStamp();
+        eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.PROVIDER_CHANGED, payload: { providerId }, ownerStamp: stamp });
+        tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, { providerId }, stamp);
+      },
       onPiPackagesChanged: () => {
         if (isAppSessionBoundaryPending()) return;
         const stamp = getActiveDataOwnerPushStamp();
@@ -2807,8 +2827,8 @@ async function ensureRuntime(
         store: credentials,
         ownerId,
       }),
-      binaryPath: claudeBinary,
-      codexBinaryPath: codexBinary ?? undefined,
+      binaryPath: hasClaudeBinary ? () => harnessBinaries.launchPath('claude-code') : null,
+      codexBinaryPath: hasCodexBinary ? () => harnessBinaries.launchPath('codex') : undefined,
       piBinaryPath: piBinary ?? undefined,
       piKernelOfficialBaseUrl: process.env.XDT_CDN_BASE_URL,
       storage: sessionStorage,
@@ -2839,16 +2859,16 @@ async function ensureRuntime(
       if (event.type === 'session:closed') ownerOrca.team.forgetSessionMemoryState(event.sessionId);
     });
     gitSnapshot = createHostGitSnapshot(agentGraph.maker);
-    agentAuth = createHostAgentAuth({ maker: agentGraph.maker, readApiKey: () => gateway?.credential ?? null,
+    agentAuth = createHostAgentAuth({ maker: agentGraph.maker, nativeModels: providerConfig.nativeModelDiscovery, readApiKey: () => gateway?.credential ?? null,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }) });
     if (makerMemory.isEnabled()) await makerMemory.enable();
     runtime.agents = [...agentGraph.maker.listAvailableAgents()];
     runtime.agentLane = currentGateway() ? 'gateway-key' : 'claude-subscription';
     inputQueue.startIdleRelease();
   }
-  if (claudeBinary) {
+  if (hasClaudeBinary) {
     const ownerSession = activeOwnerScopeKey();
-    const done = readClaudeSubscriptionState({ binary: claudeBinary, env: { PATH: process.env.PATH } })
+    const done = readClaudeSubscriptionState({ binary: () => tryLaunchHarnessPath('claude-code'), env: { PATH: process.env.PATH } })
       .then((state) => { if (activeOwnerScopeKey() === ownerSession) claudeState = state; })
       .catch((error: unknown) => {
         if (activeOwnerScopeKey() === ownerSession) claudeState = { error: error instanceof Error ? error.message : String(error) };
@@ -3048,6 +3068,7 @@ async function ensureRuntime(
   });
   if (!inputQueue.isHeldForDesktop()) await migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
   runtime.state = 'ready';
+  void providerConfig.nativeModelDiscovery.resume();
   hostCompanyTokenReporting.refresh();
   hostLearn.recover();
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
@@ -3272,6 +3293,10 @@ eventHub.subscribe((event: { type?: string }) => {
 profileWritableListeners.add(() => {
   hostProviderUse?.resumed(false);
   hostPeerInbox?.noteChanged();
+  void providerConfig?.nativeModelDiscovery.onProfileWritable();
+});
+profileHolds.subscribe(() => {
+  if (inputQueue.isHeldForDesktop()) providerConfig?.nativeModelDiscovery.pauseForHold();
 });
 const taskTags = createTaskTagService({
   captureDataOwnerBroadcastScope,
@@ -4946,7 +4971,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     },
     assertWritable: assertHostIpcWritable,
     getCodexHome: () => path.join(profileDir, 'codex-home'),
-    getCodexBinaryPath: () => activeCodexBinaryPath,
+    getCodexBinaryPath: () => (activeCodexAvailable ? tryLaunchHarnessPath('codex') : null),
     readAgentMemoryStatus: createHostMemoryStatusReader({
       getRuntime: () => runtime.state === 'ready' ? agentGraph ?? null : null,
       hasMemoryManager: () => Boolean(makerMemory),
@@ -5898,7 +5923,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     gitSnapshot = null;
     mcpRuntime = null;
     codexRuntime = null;
-    activeCodexBinaryPath = null;
+    activeCodexAvailable = false;
     claudeProxy = null;
     providerConfig = null;
     ownerCredentials = null;

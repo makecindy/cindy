@@ -30211,7 +30211,10 @@
       "refused": "模型拒絕了請求",
       "location": "目前的任務無法使用此位置"
     },
+    "cooldownKind": {"connection": "連線失敗", "billing": "計費失敗", "model": "模型失敗", "device": "裝置失敗"},
+    "cooldownScope": {"device": "裝置範圍", "provider": "供應商範圍", "account": "帳號範圍", "model": "模型範圍"},
     "why": {
+      "cooldownUntil": "近期失敗後暫時略過，冷卻在任務間共用；選擇時距可重試約 {{seconds}} 秒。",
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",
       "expiring": "按配額排在最前",
       "order": "排在最前面的可用來源",

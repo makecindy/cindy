@@ -55,6 +55,7 @@ export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexP
   const retire = setActiveHostSubscriptionAccounts(accounts);
   return {
     ...accounts,
+    discoverCodexAccount: chatgpt.discoverModels,
     attachCodex(engine: CodexEngine | null): void { codex = engine; },
     async close(): Promise<void> {
       retire();

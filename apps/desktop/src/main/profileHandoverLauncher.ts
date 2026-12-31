@@ -645,9 +645,12 @@ function hostChild(input: Installation, resources: string, phase: Phase, binding
   requireMatch(binding === phaseBinding(input, phase));
   const mac = input.platform === 'darwin';
   const checking = phase === 'check';
-  const env = { ...managedHostEnvironment(input.platform), CINDY_HOST_REGION: input.region, CINDY_HOST_APP_DATA_DIR: input.appData,
+  const useSystemCa = process.env.NODE_USE_SYSTEM_CA !== '0';
+  const env = { ...managedHostEnvironment(input.platform), ...(useSystemCa ? {} : { NODE_USE_SYSTEM_CA: '0' }),
+    CINDY_HOST_REGION: input.region, CINDY_HOST_APP_DATA_DIR: input.appData,
     CINDY_HOST_DATA_DIR: locations(input).target, CINDY_HOST_PORT: '0', CINDY_MANAGED_HANDOVER: '1' };
-  const args = [...(mac ? ['--disable-sigusr1'] : []), main, 'serve', '--handover-to-host', '--managed-handover=' + phase, '--profile-binding=' + binding];
+  const args = [...(useSystemCa ? ['--use-system-ca'] : []), ...(mac ? ['--disable-sigusr1'] : []),
+    main, 'serve', '--handover-to-host', '--managed-handover=' + phase, '--profile-binding=' + binding];
   if (phase === 'coordinate') args.push('--retiring-pid=' + process.pid);
   return spawn(node, args, { detached: !checking, windowsHide: true, env,
     stdio: checking ? ['ignore', 'pipe', 'ignore']
@@ -1123,7 +1126,10 @@ export async function managedServe(layout: { packaged: boolean; version: string;
       });
     if (result) {
       const next = spawn(install.desktop, ['--profile-handover-result=' + result], {
-        detached: true, stdio: 'ignore', env: managedHostEnvironment(process.platform),
+        detached: true, stdio: 'ignore', env: {
+          ...managedHostEnvironment(process.platform),
+          ...(process.env.NODE_USE_SYSTEM_CA === '0' ? { NODE_USE_SYSTEM_CA: '0' } : {}),
+        },
       });
       await once(next, 'spawn');
       next.unref();

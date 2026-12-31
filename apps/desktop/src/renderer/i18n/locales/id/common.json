@@ -30334,7 +30334,10 @@
       "refused": "Model menolak permintaan",
       "location": "Lokasi ini tidak tersedia untuk tugas ini"
     },
+    "cooldownKind": {"connection": "Kegagalan koneksi", "billing": "Kegagalan penagihan", "model": "Kegagalan model", "device": "Kegagalan perangkat"},
+    "cooldownScope": {"device": "Perangkat", "provider": "Penyedia", "account": "Akun", "model": "Model"},
     "why": {
+      "cooldownUntil": "Dilewati sementara setelah kegagalan baru-baru ini; waktu tunggu dibagikan antar tugas. Saat pemilihan, tersisa sekitar {{seconds}} detik sebelum dapat dicoba lagi.",
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",
       "expiring": "Teratas menurut kuota",
       "order": "Sumber pertama yang tersedia",

@@ -1,5 +1,5 @@
-import type { SlackHookView } from '../../shared/hookControlIpc.js';
-import type { HookPrefsChannel } from './workspacePrefsStore.js';
+import type { HookWorkspacePrefs, SlackHookView } from '../../shared/hookControlIpc.js';
+import { applyIncomingServerWorkspacePrefs, listWorkspacePrefs, type HookPrefsChannel } from './workspacePrefsStore.js';
 
 type PrefsBindings = Pick<SlackHookView, 'serverMultiTeam' | 'bindings' | 'binding' | 'telegram' | 'x' | 'feishu'>;
 
@@ -36,4 +36,24 @@ export function prefsProjectionTeams(view: PrefsBindings, channel: HookPrefsChan
 export function prefsTeamIsCurrent(view: PrefsBindings, channel: HookPrefsChannel, teamId: string | null): boolean {
   if (channel !== 'slack' || teamId === null || !view.serverMultiTeam) return true;
   return activeSlackTeams(view).includes(teamId);
+}
+
+export function rowsForCurrentTeams(
+  isCurrent: (teamId: string | null) => boolean,
+  server: readonly HookWorkspacePrefs[],
+  local: readonly HookWorkspacePrefs[],
+): HookWorkspacePrefs[] {
+  const here = (row: HookWorkspacePrefs) => isCurrent(row.teamId ?? null);
+  return [...server.filter(here), ...local.filter((row) => !here(row))];
+}
+
+export function applyPushedWorkspacePrefs(
+  view: PrefsBindings,
+  channel: HookPrefsChannel,
+  pushed: readonly HookWorkspacePrefs[],
+): { before: HookWorkspacePrefs[]; server: HookWorkspacePrefs[] } {
+  const before = listWorkspacePrefs(channel);
+  const server = rowsForCurrentTeams((teamId) => prefsTeamIsCurrent(view, channel, teamId), pushed, before);
+  applyIncomingServerWorkspacePrefs(channel, server);
+  return { before, server };
 }

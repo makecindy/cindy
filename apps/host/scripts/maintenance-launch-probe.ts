@@ -4,9 +4,11 @@ import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readDesktopProcessIdentity } from '../../desktop/src/main/desktopProcessIdentity.js';
 import { ensureBackgroundHost } from '../src/background.mjs';
 import { createMaintenanceEvidenceStore } from '../src/maintenance-exit-proof.ts';
 import { createMaintenanceSpawn } from '../src/maintenance-launch.ts';
+import { hasLaunchClaimExited } from '../src/maintenance-launch-claim.ts';
 import { waitForMaintenanceRelease } from '../src/maintenance-release.ts';
 
 const [mode, profile, port, id] = process.argv.slice(2) as [string, string, string, string];
@@ -25,17 +27,15 @@ if (mode === 'child') {
   const maintenanceSpawn = createMaintenanceSpawn({
     machine: { machineId: 'probe', bootId: 'probe-boot' }, prior: [], ownerRoot: profile,
     store: createMaintenanceEvidenceStore(profile, async () => {}, async () => {}),
-    hasExited: async host => {
-      try { process.kill(host.pid, 0); return false; }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true; throw error; }
-    },
+    hasExited: host => hasLaunchClaimExited(host),
     async armAtCreatorGate(_command, _args, _options, obs) {
       const child = fork(fileURLToPath(import.meta.url), ['child', profile, port, obs.observerId], {
         stdio: ['ignore', 'ignore', 'inherit', 'ipc'], detached: true,
       });
       count('arm');
+      const processIdentity = child.pid ? await readDesktopProcessIdentity(child.pid) : null;
       return { child, tree: { observerId: obs.observerId, rootMember: 0,
-        host: { pid: child.pid!, instanceId: obs.observerId, startedAtMs: Date.now(), executablePath: process.execPath } } };
+        host: { pid: child.pid!, instanceId: obs.observerId, startedAtMs: processIdentity?.startedAtMs ?? Date.now(), executablePath: process.execPath } } };
     },
     onObservedHost(host) {
       if (mode === 'crash') {

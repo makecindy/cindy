@@ -30816,7 +30816,10 @@
       "refused": "El modelo rechazó la solicitud",
       "location": "Esta tarea no puede usar esta ubicación"
     },
+    "cooldownKind": {"connection": "Error de conexión", "billing": "Error de facturación", "model": "Error del modelo", "device": "Error del dispositivo"},
+    "cooldownScope": {"device": "Dispositivo", "provider": "Proveedor", "account": "Cuenta", "model": "Modelo"},
     "why": {
+      "cooldownUntil": "Omitido temporalmente tras un fallo reciente; la espera se comparte entre tareas. Al seleccionar, faltaban unos {{seconds}} segundos para reintentar.",
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",
       "expiring": "Primera por cuota",
       "order": "La primera fuente disponible",

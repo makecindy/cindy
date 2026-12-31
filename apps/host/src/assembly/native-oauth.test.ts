@@ -48,6 +48,7 @@ async function fixture(t: TestContext) {
   process.env.CINDY_HOST_APP_DATA_DIR = root;
   const state = {
     held: false, generation: 0, stream: '', loseStart: false,
+    admissionOverride: undefined as typeof lease | undefined,
     intercept: undefined as ((command: Record<string, unknown>) => void) | undefined,
     login: undefined as NativeOAuthPorts['login'] | undefined,
     afterRoute: undefined as ((channel: string, result: unknown) => ((status: number, code: string) => void) | undefined) | undefined,
@@ -113,7 +114,8 @@ async function fixture(t: TestContext) {
   });
   const families = HOST_FAMILY_ASSEMBLY.filter(f => f.family === 'native-oauth');
   const ctx = createHostAssemblyContext({
-    admission: lease, profileDir: profile, assertWritable: lease.assertCurrent,
+    get admission() { return state.admissionOverride ?? lease; },
+    profileDir: profile, assertWritable: lease.assertCurrent,
     localDbAdmission: taskWriteAdmission, profileHoldGeneration: holdGeneration, runtime: { owner: 'owner' }, eventHub: events,
     claudeOAuth: { isProfileHeld: () => state.held, refresh: async () => {}, isBound: () => false, cachedLoggedIn: () => false },
   } as unknown as Parameters<typeof createHostAssemblyContext>[0], families);
@@ -271,7 +273,7 @@ async function fixture(t: TestContext) {
     return openWindow;
   }
   const openWindow = await connect();
-  return { state, streams, openWindow, changeHold, effects, calls, bound };
+  return { state, streams, openWindow, changeHold, effects, calls, bound, lease };
 }
 
 test('signed native OAuth actions run the original effects for both providers on main and secondary', async t => {
@@ -507,4 +509,41 @@ test('missing signed start reply cannot run a local writer or block the next win
   assert.deepEqual(await b.send(claude + 'login'), { ok: true, authorized: true });
   assert.deepEqual(f.calls, ['claude']);
   assert.deepEqual(steps, ['start', 'release', 'start', 'commit']);
+});
+
+test('nativeOAuthFamily binds without admission at assembly time and reads updated admission dynamically', async t => {
+  const root = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'native-oauth-lazy-admission-')));
+  const profile = path.join(root, 'profile');
+  await fs.mkdir(profile, { recursive: true });
+  t.after(async () => { await fs.rm(root, { recursive: true, force: true }); });
+  let currentLease: { profile: string; assertCurrent(): void } | null = null;
+  const families = HOST_FAMILY_ASSEMBLY.filter(f => f.family === 'native-oauth');
+  const ctx = createHostAssemblyContext({
+    get admission() { return currentLease; },
+    profileDir: profile,
+    assertWritable: () => {},
+    localDbAdmission: {
+      readOwnerStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+      isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => 0,
+      assertWritable: () => {},
+    },
+    profileHoldGeneration: () => 0,
+    runtime: { owner: 'owner' },
+    eventHub: createEventHub(),
+  } as unknown as Parameters<typeof createHostAssemblyContext>[0], families);
+
+  const bindings = assembleHostFamilies(families, ctx)['native-oauth'];
+  assert.equal(typeof bindings['maker:claude-oauth:login'], 'function');
+
+  const f = await fixture(t);
+  const a = f.openWindow('main');
+  f.state.login = async () => {
+    f.state.admissionOverride = { ...f.lease };
+    return { ok: true };
+  };
+  await assert.rejects(a.send(claude + 'login'), { code: 'PERMISSION_DENIED' });
+  assert.deepEqual(f.effects, []);
+  f.state.login = undefined;
+  assert.deepEqual(await a.send(claude + 'login'), { ok: true, authorized: true });
 });
