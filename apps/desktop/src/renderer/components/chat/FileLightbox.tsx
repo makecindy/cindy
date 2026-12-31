@@ -213,7 +213,7 @@ export function FileLightbox({
   useEffect(() => {
     if (refreshToken === 0 || remote) return;
     pendingRefresh.current = contentRef.current;
-    refresh();
+    refresh({ preserveEditor: true });
   }, [refreshToken, refresh, remote]);
   useEffect(() => {
     const before = pendingRefresh.current;

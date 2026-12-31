@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
 import { FileLightbox } from '@/components/chat/FileLightbox';
+import { FileChangedBadge } from '@/components/chat/FilePreviewLightboxHost';
 import { Tooltip } from '@/components/ui/tooltip';
+import {
+  __testing as dataOwnerGenerationTesting,
+  setDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { _resetStore, getBucket } from '@/features/right-sidebar/store';
 import { i18n } from '@/i18n';
 import {
@@ -18,13 +24,85 @@ vi.mock('@/lib/logger', () => ({
 
 const readDocxPreview = vi.fn();
 const readFile = vi.fn();
+const stat = vi.fn();
+const fileEventListeners = new Set<
+  (event: { workdir: string; relPath: string; type?: string }) => void
+>();
+
+function emitFileChange(relPath: string) {
+  for (const listener of [...fileEventListeners]) {
+    listener({ workdir: '/work/docs', relPath, type: 'change' });
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function LocalDocxLightbox({ filePath, onClose = vi.fn() }: { filePath: string; onClose?: () => void }) {
+  const [refreshToken, setRefreshToken] = useState(0);
+  return (
+    <ChatSessionFileProvider
+      value={{ sessionId: 's', workingDir: '/work/docs', origin: { kind: 'local' } }}
+    >
+      <FileLightbox
+        filePath={filePath}
+        onClose={onClose}
+        refreshToken={refreshToken}
+        changedBadge={
+          <FileChangedBadge onClick={() => setRefreshToken((token) => token + 1)} />
+        }
+      />
+    </ChatSessionFileProvider>
+  );
+}
+
+function localDocxTree(filePath = '/work/docs/brief.docx') {
+  return (
+    <Tooltip.Provider>
+      <LocalDocxLightbox filePath={filePath} />
+    </Tooltip.Provider>
+  );
+}
+
+function renderLocalDocx(filePath = '/work/docs/brief.docx') {
+  return render(localDocxTree(filePath));
+}
+
+function refreshBadge() {
+  return screen.getByRole('button', { name: i18n.t('chat.filePreview.changed') });
+}
+
+function headingData(text: string, paragraph = '正文') {
+  return {
+    blocks: [
+      { kind: 'heading' as const, level: 1, text },
+      { kind: 'paragraph' as const, text: paragraph },
+    ],
+    truncated: false,
+  };
+}
 
 beforeEach(() => {
   localStorage.clear();
   _resetMediaPreviewOpenPreferenceForTests();
+  fileEventListeners.clear();
   readDocxPreview.mockReset();
   readFile.mockReset();
+  stat.mockReset();
   readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+  stat.mockImplementation(async ({ relPath }: { relPath: string }) => ({
+    relPath,
+    type: 'file',
+    size: 1234,
+    mtimeMs: 1000,
+  }));
   readDocxPreview.mockResolvedValue({
     blocks: [
       { kind: 'heading', level: 1, text: '季度总结' },
@@ -46,13 +124,13 @@ beforeEach(() => {
       },
       fileBrowser: {
         readFile,
-        stat: vi.fn(async ({ relPath }: { relPath: string }) => ({
-          relPath,
-          type: 'file',
-          size: 1234,
-          mtimeMs: 1000,
-        })),
-        onEvent: () => () => undefined,
+        stat,
+        onEvent: (
+          listener: (event: { workdir: string; relPath: string; type?: string }) => void,
+        ) => {
+          fileEventListeners.add(listener);
+          return () => fileEventListeners.delete(listener);
+        },
       },
     },
   });
@@ -63,6 +141,7 @@ afterEach(() => {
   localStorage.clear();
   _resetStore();
   _resetMediaPreviewOpenPreferenceForTests();
+  dataOwnerGenerationTesting.reset();
 });
 
 it('keeps the modal preview for a local docx by default and renders its body', async () => {
@@ -102,4 +181,263 @@ it('opens a renderable docx in the sidebar file browser when preference is sideb
   ]);
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(readDocxPreview).not.toHaveBeenCalled();
+});
+
+it('keeps loaded local DOCX nodes and scroll through changed-badge refresh delays', async () => {
+  const initial = headingData('旧版标题', '旧版正文');
+  const updated = headingData('新版标题', '新版正文');
+  const refreshRead = deferred<{ ok: false; code: 'BINARY_FILE' }>();
+  const refreshParse = deferred<ReturnType<typeof headingData>>();
+  let meta = { size: 1234, mtimeMs: 1000 };
+  stat.mockImplementation(async ({ relPath }: { relPath: string }) => ({
+    relPath,
+    type: 'file',
+    ...meta,
+  }));
+  readFile
+    .mockReset()
+    .mockResolvedValueOnce({ ok: false, code: 'BINARY_FILE' })
+    .mockReturnValueOnce(refreshRead.promise);
+  readDocxPreview
+    .mockReset()
+    .mockResolvedValueOnce(initial)
+    .mockImplementationOnce(() => refreshParse.promise);
+
+  renderLocalDocx();
+  const oldHeading = await screen.findByRole('heading', { name: '旧版标题' });
+  const oldParagraph = screen.getByText('旧版正文');
+  const scroller = oldHeading.closest('.overflow-auto') as HTMLElement;
+  expect(scroller).toBeTruthy();
+  scroller.scrollTop = 180;
+
+  meta = { size: 2345, mtimeMs: 2000 };
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole('heading', { name: '旧版标题' })).toBe(oldHeading);
+  expect(oldHeading.isConnected).toBe(true);
+  expect(screen.getByText('旧版正文')).toBe(oldParagraph);
+  expect(oldHeading.closest('.overflow-auto')).toBe(scroller);
+  expect(scroller.scrollTop).toBe(180);
+
+  await act(async () => {
+    refreshRead.resolve({ ok: false, code: 'BINARY_FILE' });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(2));
+  expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: '/work/docs/brief.docx' });
+  expect(screen.getByRole('heading', { name: '旧版标题' })).toBe(oldHeading);
+  expect(oldHeading.closest('.overflow-auto')).toBe(scroller);
+  expect(scroller.scrollTop).toBe(180);
+
+  await act(async () => {
+    refreshParse.resolve(updated);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  const newHeading = await screen.findByRole('heading', { name: '新版标题' });
+  expect(newHeading.closest('.overflow-auto')).toBe(scroller);
+  expect(screen.getByText('新版正文')).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: '旧版标题' })).toBeNull();
+  expect(scroller.scrollTop).toBe(180);
+});
+
+it('clears on file switch and ignores a late previous-file parse reply', async () => {
+  const lateA = deferred<ReturnType<typeof headingData>>();
+  const parseB = deferred<ReturnType<typeof headingData>>();
+  let briefMeta = { size: 1000, mtimeMs: 1000 };
+  stat.mockImplementation(async ({ relPath }: { relPath: string }) => ({
+    relPath,
+    type: 'file',
+    ...(relPath === 'brief.docx' ? briefMeta : { size: 3000, mtimeMs: 3000 }),
+  }));
+  readDocxPreview
+    .mockReset()
+    .mockResolvedValueOnce(headingData('甲文档'))
+    .mockImplementationOnce(() => lateA.promise)
+    .mockImplementationOnce(() => parseB.promise);
+
+  const view = renderLocalDocx();
+  expect(await screen.findByRole('heading', { name: '甲文档' })).toBeTruthy();
+  briefMeta = { size: 2000, mtimeMs: 2000 };
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(2));
+
+  view.rerender(localDocxTree('/work/docs/other.docx'));
+  expect(screen.queryByRole('heading', { name: '甲文档' })).toBeNull();
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(3));
+  expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: '/work/docs/other.docx' });
+
+  await act(async () => {
+    lateA.resolve(headingData('甲迟到版'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(screen.queryByRole('heading', { name: '甲迟到版' })).toBeNull();
+  expect(screen.queryByRole('heading', { name: '甲文档' })).toBeNull();
+
+  await act(async () => {
+    parseB.resolve(headingData('乙新版'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(await screen.findByRole('heading', { name: '乙新版' })).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: '甲迟到版' })).toBeNull();
+  expect(readDocxPreview.mock.calls.map(([args]) => args)).toEqual([
+    { filePath: '/work/docs/brief.docx' },
+    { filePath: '/work/docs/brief.docx' },
+    { filePath: '/work/docs/other.docx' },
+  ]);
+});
+
+it('clears on permission and validation failures and retries fresh content', async () => {
+  const initial = headingData('旧版');
+  const updated = headingData('重试新版');
+  let meta = { size: 1000, mtimeMs: 1000 };
+  stat.mockImplementation(async ({ relPath }: { relPath: string }) => ({
+    relPath,
+    type: 'file',
+    ...meta,
+  }));
+  readFile
+    .mockReset()
+    .mockResolvedValueOnce({ ok: false, code: 'BINARY_FILE' })
+    .mockResolvedValueOnce({ ok: false, code: 'READ_FAILED', message: 'permission denied' })
+    .mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+  readDocxPreview
+    .mockReset()
+    .mockResolvedValueOnce(initial)
+    .mockRejectedValueOnce(new Error('[INVALID_PARAMS] invalid archive'))
+    .mockResolvedValueOnce(updated);
+
+  renderLocalDocx();
+  expect(await screen.findByRole('heading', { name: '旧版' })).toBeTruthy();
+  meta = { size: 2000, mtimeMs: 2000 };
+  fireEvent.click(refreshBadge());
+  expect(await screen.findByTitle('permission denied')).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: '旧版' })).toBeNull();
+
+  meta = { size: 3000, mtimeMs: 3000 };
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(2));
+  expect(
+    await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported')),
+  ).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: '旧版' })).toBeNull();
+
+  meta = { size: 4000, mtimeMs: 4000 };
+  fireEvent.click(refreshBadge());
+  expect(await screen.findByRole('heading', { name: '重试新版' })).toBeTruthy();
+  expect(
+    screen.queryByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported')),
+  ).toBeNull();
+  expect(readDocxPreview).toHaveBeenCalledTimes(3);
+});
+
+it('clears loaded local DOCX when a file change notification becomes unreadable and recovers', async () => {
+  let meta = { size: 1000, mtimeMs: 1000 };
+  stat.mockImplementation(async ({ relPath }: { relPath: string }) => ({
+    relPath,
+    type: 'file',
+    ...meta,
+  }));
+  readFile
+    .mockReset()
+    .mockResolvedValueOnce({ ok: false, code: 'BINARY_FILE' })
+    .mockRejectedValueOnce(new Error('permission lost'))
+    .mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+  readDocxPreview
+    .mockReset()
+    .mockResolvedValueOnce(headingData('已加载'))
+    .mockResolvedValueOnce(headingData('权限恢复版本'));
+
+  renderLocalDocx();
+  expect(await screen.findByRole('heading', { name: '已加载' })).toBeTruthy();
+  meta = { size: 2000, mtimeMs: 2000 };
+  await act(async () => {
+    emitFileChange('brief.docx');
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(await screen.findByTitle('Error: permission lost')).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: '已加载' })).toBeNull();
+
+  meta = { size: 3000, mtimeMs: 3000 };
+  await act(async () => {
+    emitFileChange('brief.docx');
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(await screen.findByRole('heading', { name: '权限恢复版本' })).toBeTruthy();
+  expect(screen.queryByTitle('Error: permission lost')).toBeNull();
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+});
+
+it('clears on data-owner change and unmount before late replies', async () => {
+  const lateOld = deferred<ReturnType<typeof headingData>>();
+  const ownerParse = deferred<ReturnType<typeof headingData>>();
+  const closedParse = deferred<ReturnType<typeof headingData>>();
+  const reopenedParse = deferred<ReturnType<typeof headingData>>();
+  let meta = { size: 1000, mtimeMs: 1000 };
+  stat.mockImplementation(async ({ relPath }: { relPath: string }) => ({
+    relPath,
+    type: 'file',
+    ...meta,
+  }));
+  readDocxPreview
+    .mockReset()
+    .mockResolvedValueOnce(headingData('旧所有者初版'))
+    .mockImplementationOnce(() => lateOld.promise)
+    .mockImplementationOnce(() => ownerParse.promise)
+    .mockImplementationOnce(() => closedParse.promise)
+    .mockImplementationOnce(() => reopenedParse.promise);
+
+  const view = renderLocalDocx();
+  expect(await screen.findByRole('heading', { name: '旧所有者初版' })).toBeTruthy();
+  meta = { size: 2000, mtimeMs: 2000 };
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(2));
+
+  await act(async () => {
+    dataOwnerGenerationTesting.reset();
+    setDataOwnerGeneration('owner-b', 2);
+  });
+  expect(screen.queryByRole('heading', { name: '旧所有者初版' })).toBeNull();
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(3));
+  expect(screen.queryByRole('heading', { name: '旧所有者初版' })).toBeNull();
+
+  await act(async () => {
+    lateOld.resolve(headingData('旧所有者迟到版'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(screen.queryByRole('heading', { name: '旧所有者迟到版' })).toBeNull();
+  await act(async () => {
+    ownerParse.resolve(headingData('新所有者新版'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(await screen.findByRole('heading', { name: '新所有者新版' })).toBeTruthy();
+
+  meta = { size: 3000, mtimeMs: 3000 };
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(4));
+  view.unmount();
+  await act(async () => {
+    closedParse.resolve(headingData('关闭前解析'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  renderLocalDocx();
+  expect(screen.queryByRole('heading', { name: '新所有者新版' })).toBeNull();
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(5));
+  expect(screen.queryByRole('heading', { name: '关闭前解析' })).toBeNull();
+  await act(async () => {
+    reopenedParse.resolve(headingData('重开新版'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(await screen.findByRole('heading', { name: '重开新版' })).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: '关闭前解析' })).toBeNull();
 });

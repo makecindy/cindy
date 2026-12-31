@@ -575,6 +575,25 @@ export function useFileContent(
               continue;
             }
 
+            if (
+              !result.ok &&
+              !remote &&
+              (displayed.kind === 'binary' ||
+                displayed.kind === 'cached' ||
+                displayed.kind === 'oversize')
+            ) {
+              setState({
+                workdir,
+                relPath: targetRelPath,
+                sourceKey,
+                content: {
+                  kind: 'error',
+                  message: ('message' in result ? result.message : undefined) ?? 'read failed',
+                },
+              });
+              continue;
+            }
+
             if (displayed.kind === 'loading' || (displayed.kind !== 'text' && result.ok && result.data.truncated)) {
               setRefreshTick(t => t + 1);
             } else if (unreadable && displayed.kind === 'text') {
@@ -587,6 +606,17 @@ export function useFileContent(
                 setRefreshTick(t => t + 1);
               } else if (stateRef.current.content.kind === 'text') {
                 retryLater(queue);
+              } else if (
+                !(remoteHostId || deviceId) &&
+                (stateRef.current.content.kind === 'binary' ||
+                  stateRef.current.content.kind === 'oversize')
+              ) {
+                setState({
+                  workdir,
+                  relPath: targetRelPath,
+                  sourceKey,
+                  content: { kind: 'error', message: String(err) },
+                });
               }
             }
           }

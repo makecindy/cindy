@@ -93,6 +93,19 @@ let queuedTasks = 0;
 let workerQueue: Promise<unknown> = Promise.resolve();
 const activeChildren = new Set<DocxPreviewProcessChildLike>();
 
+function acquireDocxPreviewSlot(): () => void {
+  if (queuedTasks >= MAX_QUEUED_TASKS) {
+    throwIpcError('PRECONDITION_FAILED', 'too many concurrent document previews');
+  }
+  queuedTasks += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    queuedTasks = Math.max(0, queuedTasks - 1);
+  };
+}
+
 function killChild(child: DocxPreviewProcessChildLike): void {
   try {
     child.kill();
@@ -113,12 +126,10 @@ export async function parseDocxBufferInWorker(
   options: {
     timeoutMs?: number;
     fork?: () => DocxPreviewProcessChildLike;
+    reserved?: boolean;
   } = {},
 ): Promise<DocxPreviewData> {
-  if (queuedTasks >= MAX_QUEUED_TASKS) {
-    throwIpcError('PRECONDITION_FAILED', 'too many concurrent document previews');
-  }
-  queuedTasks += 1;
+  const releaseCapacity = options.reserved === true ? null : acquireDocxPreviewSlot();
   const run = async (): Promise<DocxPreviewData> => {
     const taskId = ++nextTaskId;
     const timeoutMs = options.timeoutMs ?? DOCX_READ_TIMEOUT_MS;
@@ -222,7 +233,7 @@ export async function parseDocxBufferInWorker(
   try {
     return await chained;
   } finally {
-    queuedTasks = Math.max(0, queuedTasks - 1);
+    releaseCapacity?.();
   }
 }
 
@@ -240,15 +251,24 @@ export async function readDocxPreview(
     throwIpcError('INVALID_PARAMS', 'params must be an object');
   }
   const { filePath } = params as { filePath?: unknown };
-  const { bytes } = await readFileBytesForPreview(
-    { filePath, maxSize: READ_FILE_BYTES_CAP },
-    deps,
-  );
-  const parser = deps.parseDocx ?? parseDocxBufferInWorker;
-  return parser(bytes, {
-    ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
-    ...(deps.fork ? { fork: deps.fork } : {}),
-  });
+  if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) {
+    throwIpcError('INVALID_PARAMS', 'filePath must be an absolute path');
+  }
+  const releaseCapacity = acquireDocxPreviewSlot();
+  try {
+    const { bytes } = await readFileBytesForPreview(
+      { filePath, maxSize: READ_FILE_BYTES_CAP },
+      deps,
+    );
+    const parser = deps.parseDocx ?? parseDocxBufferInWorker;
+    return await parser(bytes, {
+      ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
+      ...(deps.fork ? { fork: deps.fork } : {}),
+      reserved: true,
+    });
+  } finally {
+    releaseCapacity();
+  }
 }
 
 export const _testHooks = {

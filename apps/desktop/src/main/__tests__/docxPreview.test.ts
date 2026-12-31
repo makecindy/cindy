@@ -232,6 +232,19 @@ function fakeStat(size: number, isFile = true): FileIdentityStat {
   };
 }
 
+function readableHandle(bytes: Buffer): FileHandleLike {
+  const st = fakeStat(bytes.byteLength);
+  return {
+    stat: async () => st,
+    read: async (buf, offset, length, position) => {
+      const slice = bytes.subarray(position, position + length);
+      slice.copy(buf, offset);
+      return { bytesRead: slice.length };
+    },
+    close: async () => undefined,
+  };
+}
+
 function makeDeps(
   bytes: Buffer,
   overrides: Partial<ReadDocxPreviewDeps> = {},
@@ -2734,6 +2747,166 @@ describe('readDocxPreview', () => {
     ]);
     const next = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
     expect(next.blocks[0]).toEqual({ kind: 'heading', level: 1, text: 'Project Report' });
+  });
+
+  it('reserves preview capacity before reading and rejects busy retries without file I/O', async () => {
+    const buffer = await buildSampleDocx();
+    const pendingOpens = Array.from({ length: 5 }, () =>
+      Promise.withResolvers<FileHandleLike>(),
+    );
+    let openCalls = 0;
+    const deps = makeDeps(buffer, {
+      fork: inProcessFork,
+      open: () => {
+        const index = openCalls;
+        openCalls += 1;
+        return index < pendingOpens.length
+          ? pendingOpens[index].promise
+          : Promise.resolve(readableHandle(buffer));
+      },
+    });
+    const active = pendingOpens.slice(0, 4).map(() => readDocxPreview({ filePath: ABS }, deps));
+    await vi.waitFor(() => expect(openCalls).toBe(4));
+    for (let i = 0; i < 8; i += 1) {
+      expect(await codeOf(readDocxPreview({ filePath: ABS }, deps))).toBe('PRECONDITION_FAILED');
+    }
+    expect(openCalls).toBe(4);
+
+    pendingOpens[0].resolve(readableHandle(buffer));
+    const firstData = await active[0];
+    expect(firstData.blocks[0]).toEqual({
+      kind: 'heading',
+      level: 1,
+      text: 'Project Report',
+    });
+    expect(openCalls).toBe(4);
+
+    const next = readDocxPreview({ filePath: ABS }, deps);
+    await vi.waitFor(() => expect(openCalls).toBe(5));
+    expect(await codeOf(readDocxPreview({ filePath: ABS }, deps))).toBe('PRECONDITION_FAILED');
+    expect(openCalls).toBe(5);
+    for (let i = 1; i < pendingOpens.length; i += 1) {
+      pendingOpens[i].resolve(readableHandle(buffer));
+    }
+    await expect(Promise.all([...active.slice(1), next])).resolves.toHaveLength(4);
+    expect(openCalls).toBe(5);
+  });
+
+  it('releases reserved preview capacity after read, parse, timeout, fork, and child failures', async () => {
+    const buffer = await buildSampleDocx();
+    const readFailure = makeDeps(buffer, {
+      fork: inProcessFork,
+      open: async () => ({
+        stat: async () => fakeStat(buffer.byteLength),
+        read: async () => {
+          throw new Error('read failed');
+        },
+        close: async () => undefined,
+      }),
+    });
+    expect(await codeOf(readDocxPreview({ filePath: ABS }, readFailure))).toBe('INTERNAL');
+    expect(
+      await codeOf(
+        readDocxPreview(
+          { filePath: ABS },
+          makeDeps(buffer, { fork: inProcessFork, isPathAllowed: () => false }),
+        ),
+      ),
+    ).toBe('PERMISSION_DENIED');
+    expect(
+      await codeOf(
+        readDocxPreview(
+          { filePath: ABS },
+          makeDeps(buffer, {
+            fork: inProcessFork,
+            realpath: async () => {
+              throw new Error('missing');
+            },
+          }),
+        ),
+      ),
+    ).toBe('NOT_FOUND');
+    await expect(
+      readDocxPreview(
+        { filePath: ABS },
+        makeDeps(buffer, {
+          parseDocx: async () => {
+            throw new Error('parse failed');
+          },
+        }),
+      ),
+    ).rejects.toThrow('parse failed');
+
+    vi.useFakeTimers();
+    try {
+      const child = new FakeChild(false);
+      const pending = readDocxPreview(
+        { filePath: ABS },
+        makeDeps(buffer, { fork: () => asChild(child), timeoutMs: 500 }),
+      );
+      const outcome = codeOf(pending);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(child.posted).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await outcome).toBe('PRECONDITION_FAILED');
+      expect(child.killCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(
+      await codeOf(
+        readDocxPreview(
+          { filePath: ABS },
+          makeDeps(buffer, {
+            fork: () => {
+              throw Object.assign(new Error('fork failed'), { code: 'EACCES' });
+            },
+          }),
+        ),
+      ),
+    ).toBe('INTERNAL');
+    for (const kind of ['error', 'exit'] as const) {
+      const child = new FakeChild(false);
+      const pending = readDocxPreview(
+        { filePath: ABS },
+        makeDeps(buffer, { fork: () => asChild(child) }),
+      );
+      const outcome = codeOf(pending);
+      await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+      if (kind === 'error') child.emit('error', 'FatalError', '', '');
+      else child.emit('exit', 134);
+      expect(await outcome).toBe('INTERNAL');
+    }
+    const sendChild = new FakeChild(false);
+    sendChild.postMessage = () => {
+      throw Object.assign(new Error('send failed'), { code: 'EPIPE' });
+    };
+    expect(
+      await codeOf(
+        readDocxPreview(
+          { filePath: ABS },
+          makeDeps(buffer, { fork: () => asChild(sendChild) }),
+        ),
+      ),
+    ).toBe('INTERNAL');
+
+    const pendingOpens = Array.from({ length: 4 }, () =>
+      Promise.withResolvers<FileHandleLike>(),
+    );
+    let openCalls = 0;
+    const fullDeps = makeDeps(buffer, {
+      fork: inProcessFork,
+      open: () => {
+        const index = openCalls;
+        openCalls += 1;
+        return pendingOpens[index].promise;
+      },
+    });
+    const active = pendingOpens.map(() => readDocxPreview({ filePath: ABS }, fullDeps));
+    await vi.waitFor(() => expect(openCalls).toBe(4));
+    for (const pending of pendingOpens) pending.resolve(readableHandle(buffer));
+    await expect(Promise.all(active)).resolves.toHaveLength(4);
   });
 
   it('fails the current preview on timeout, kills the child, and serves the next document', async () => {
