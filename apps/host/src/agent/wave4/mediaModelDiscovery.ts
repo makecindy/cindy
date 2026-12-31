@@ -105,7 +105,9 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
     xaiAccountChanged(options: { clear: boolean }) {
       if (closed || !xaiStarted) return;
       if (options.clear) applyMedia('xai', null);
-      void scoped('xai', unscopedOperation(), () => xai.refresh()).catch(() => undefined);
+      queueMicrotask(() => {
+        if (!closed) void scoped('xai', unscopedOperation(), () => xai.refresh()).catch(() => undefined);
+      });
     },
     close() {
       if (closed) return;

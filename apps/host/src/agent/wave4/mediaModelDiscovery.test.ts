@@ -14,6 +14,7 @@ let ownerSeq = 0;
 
 function fixture(options: { imagesKey?: string | null; signedIn?: boolean; status?: number; holdXai?: Promise<void>; holdOpenAi?: Promise<void> } = {}) {
   const key = { value: options.imagesKey === undefined ? 'sk-images' : options.imagesKey };
+  const credentialGeneration = { value: 1 };
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'media-discovery-')));
   configureUserDataDir(dir);
   configureHostOwner({ userDataDir: dir, ownerId: `owner-media-${process.pid}-${++ownerSeq}` });
@@ -34,7 +35,7 @@ function fixture(options: { imagesKey?: string | null; signedIn?: boolean; statu
     grok: {
       hasGrokOAuthLogin: () => options.signedIn !== false,
       getGrokAccessToken: async () => 'token-xai',
-      getGrokOAuthCredentialGeneration: () => 1,
+      getGrokOAuthCredentialGeneration: () => credentialGeneration.value,
       peekGrokAccessToken: () => 'token-xai',
       recoverGrokAuthAfterRejection: async () => 'failed',
       setGrokAuthInvalidatedHandler: () => {},
@@ -45,7 +46,7 @@ function fixture(options: { imagesKey?: string | null; signedIn?: boolean; statu
     applyMedia: (providerId, snapshot) => { applied.push({ providerId, snapshot }); },
     setImagesKeyConfigured: configured => { keyFlags.push(configured); },
   });
-  return { discovery, urls, applied, keyFlags, key };
+  return { discovery, urls, applied, keyFlags, key, credentialGeneration };
 }
 
 const scope = (ended = () => false) => ({ signal: new AbortController().signal, assertBeforeCommit() { if (ended()) throw new Error('ended'); } });
@@ -194,5 +195,15 @@ test('an account change without a certain new identity refreshes the Grok media 
   f.discovery.xaiAccountChanged({ clear: false });
   for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null); turn += 1) await new Promise(resolve => setImmediate(resolve));
   assert.ok(!f.applied.some(entry => entry.snapshot === null));
+  assert.ok(f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
+});
+
+test('the Grok media refresh after an account change waits for the sign-in to finish advancing its credential generation', async () => {
+  const f = fixture();
+  await f.discovery.discoverXaiMediaScoped(scope());
+  f.applied.length = 0;
+  f.discovery.xaiAccountChanged({ clear: true });
+  f.credentialGeneration.value += 1;
+  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null); turn += 1) await new Promise(resolve => setImmediate(resolve));
   assert.ok(f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
 });
