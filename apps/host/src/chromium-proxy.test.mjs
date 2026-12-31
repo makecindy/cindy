@@ -356,7 +356,7 @@ function launchServe(t, {
     warnIfNoAgentBinaries() {}, harnessBinaries: { status: () => ({}) },
     startHostSystemProxySettings, useHostManualProxySettings, resolveAccountUser,
     warmHostSystemCaInBackground,
-    unattended: undefined, stop() {},
+    unattended: undefined, hostRemoteDesktop: undefined, stop() {},
     disposeOwnerRuntime() {}, commitVolatileAppSession() {}, classifyHostStartFailure() {},
   };
   const body = ts.transpileModule(`return async () => {
