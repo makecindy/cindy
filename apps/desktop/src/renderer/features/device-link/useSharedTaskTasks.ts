@@ -65,6 +65,7 @@ export function useSharedTaskTasks(): void {
     vaultRetryRef.current = vaultRetry;
     const linked = new Map<string, string>();
     const lostHostSessions = new Map<string, { offlineBackoff: boolean }>();
+    const recoveredDuringRead = new Set<string>();
     let bypassNextPoll = false;
     const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
       if (!currentOwner()) return null;
@@ -84,6 +85,7 @@ export function useSharedTaskTasks(): void {
           if (!parseSharedTaskPeer(id) || current.has(id)) continue;
           linked.delete(id);
           lostHostSessions.delete(id);
+          recoveredDuringRead.delete(id);
           resetRemoteDataOwnerPushFence(id);
           remoteProjectsStore.removeDevice(id);
           void window.electronAPI.deviceLink.closeLink(id);
@@ -102,6 +104,7 @@ export function useSharedTaskTasks(): void {
               remoteProjectsStore.markDeviceDisconnected(peer);
               continue;
             }
+            recoveredDuringRead.delete(peer);
             bindSharedTaskPushOwner(peer, sharedTask.ownerAccountId);
             if (!linked.has(peer)) {
               await window.electronAPI.deviceLink.openLink(peer);
@@ -129,7 +132,7 @@ export function useSharedTaskTasks(): void {
             if (isDeterministicRemoteRefusalError(error)) {
               linked.delete(peer);
               recordSharedTaskPeerRemoteDisabled(peer);
-            } else if (offlineBackoff || isTransientPeerUnreachableError(error)) {
+            } else if (!recoveredDuringRead.has(peer) && (offlineBackoff || isTransientPeerUnreachableError(error))) {
               recordSharedTaskPeerUnreachable(peer);
             }
             remoteProjectsStore.markDeviceDisconnected(peer);
@@ -174,15 +177,18 @@ export function useSharedTaskTasks(): void {
       if (!currentOwner()) return;
       forgetLegacySharedTaskCompletions(deviceId);
       lostHostSessions.delete(deviceId);
+      recoveredDuringRead.add(deviceId);
       clearSharedTaskHostRemoteDisabled(deviceId);
     };
     const offHostSession = window.electronAPI.deviceLink.onSharedTaskHostSession?.(({ deviceId, connected }) => {
       if (!currentOwner()) return;
       if (!connected) {
+        recoveredDuringRead.delete(deviceId);
         if (!lostHostSessions.has(deviceId)) lostHostSessions.set(deviceId, { offlineBackoff: false });
         return;
       }
       lostHostSessions.delete(deviceId);
+      recoveredDuringRead.add(deviceId);
       clearSharedTaskHostRemoteDisabled(deviceId);
     });
     const offPeerReset = window.electronAPI.deviceLink.onPeerLinkReset?.(forgetReadCompletion);
@@ -201,9 +207,12 @@ export function useSharedTaskTasks(): void {
       offPeerReset?.();
       offPeerReopened?.();
       offHostSession?.();
+      for (const [peer, { offlineBackoff }] of lostHostSessions) {
+        if (!isDataOwnerGenerationCurrent(owner)) break;
+        if (offlineBackoff) clearSharedTaskPeerRemoteDisabled(peer);
+      }
       for (const [peer, sessionId] of linked) {
         if (!isDataOwnerGenerationCurrent(owner)) break;
-        if (lostHostSessions.get(peer)?.offlineBackoff) clearSharedTaskPeerRemoteDisabled(peer);
         void window.electronAPI.deviceLink.unsubscribe(peer, ['session:' + sessionId]).catch(() => undefined);
         remoteProjectsStore.removeDevice(peer);
         resetRemoteDataOwnerPushFence(peer);

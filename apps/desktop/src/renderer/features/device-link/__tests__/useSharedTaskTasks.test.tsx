@@ -502,6 +502,53 @@ it.each(['DEVICE_LINK_NOT_CONNECTED', 'DEVICE_LINK_LINK_NOT_OPEN'])('keeps an ex
   expect(state.openLink).not.toHaveBeenCalled();
 });
 
+it('does not carry an offline backoff into a remounted task list for a host that never linked', async () => {
+  state.openLink.mockRejectedValue(new Error(hostOffline));
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  await render();
+  await act(async () => { state.hostSession?.({ deviceId: peer, connected: false }); });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.openLink).toHaveBeenCalledTimes(2);
+  await act(async () => root.unmount());
+  state.openLink.mockReset().mockResolvedValue(undefined);
+  root = createRoot(document.createElement('div'));
+  await render();
+  expect(state.openLink).toHaveBeenCalledExactlyOnceWith(peer);
+  expect(state.setSessions).toHaveBeenCalledExactlyOnceWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+});
+
+it.each([
+  ['DEVICE_LINK_NOT_CONNECTED', 'session'], ['DEVICE_LINK_LINK_NOT_OPEN', 'session'],
+  ['DEVICE_LINK_NOT_CONNECTED', 'link'], ['DEVICE_LINK_LINK_NOT_OPEN', 'link'],
+])('does not back off on a %s failure that settles after the host %s came back', async (code, signal) => {
+  let failPending!: (error: Error) => void;
+  state.openLink.mockImplementationOnce(() => new Promise((_resolve, reject) => { failPending = reject; }));
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  await render();
+  await act(async () => {
+    if (signal === 'session') state.hostSession?.({ deviceId: peer, connected: true });
+    else state.peerReopened?.({ deviceId: peer });
+  });
+  await act(async () => { failPending(new Error(`[${code}] peer unreachable`)); });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.openLink).toHaveBeenCalledTimes(2);
+  expect(state.setSessions).toHaveBeenCalledExactlyOnceWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+});
+
+it('backs off when the host is lost again before the failed read settles', async () => {
+  let failPending!: (error: Error) => void;
+  state.openLink.mockImplementationOnce(() => new Promise((_resolve, reject) => { failPending = reject; }));
+  await render();
+  await act(async () => {
+    state.hostSession?.({ deviceId: peer, connected: true });
+    state.hostSession?.({ deviceId: peer, connected: false });
+  });
+  await act(async () => { failPending(new Error(hostOffline)); });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.openLink).toHaveBeenCalledTimes(1);
+});
+
 it('reads an offline host at once on an explicit membership change', async () => {
   let offline = false;
   state.invoke.mockImplementation(async (_target: string, _channel: string, [sessionId]: [string]) => {
