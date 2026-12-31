@@ -1796,6 +1796,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       allowDuringIme: nextLocal.allowDuringIme,
       minUpdatedAt: nextLocal.updatedAt,
       localBaseRevision: nextLocal.baseRevision,
+      baseRevision: 0,
       gestureAt: nextLocal.gestureAt ?? nextLocal.updatedAt,
     });
   }

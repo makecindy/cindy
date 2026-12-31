@@ -16175,6 +16175,7 @@ describe('composerDraftSyncBridge', () => {
 
   it.each([
     'locally-queued-edit',
+    'locally-queued-after-clear',
     'marked-replay-applied',
     'marked-replay-rejected-draft',
     'marked-replay-cleared',
@@ -16270,6 +16271,9 @@ describe('composerDraftSyncBridge', () => {
         if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
           const mutation = args[0] as ComposerDraftMutation;
           if (mutation.op === 'setText' && mutation.sessionKey === sessionKey) {
+            if (mutation.baseRevision !== undefined && mutation.baseRevision < remoteHostState.revision) {
+              return { applied: false, revision: remoteHostState.revision, draft: remoteHostState.draft };
+            }
             remoteHostState.revision += 1;
             remoteHostState.draft = {
               sessionKey,
@@ -16296,7 +16300,10 @@ describe('composerDraftSyncBridge', () => {
 
       const hydrating = bridge.hydrateOwner(ownerId, ownerPrefix);
       await setTextStarted.promise;
-      if (mode === 'locally-queued-edit') {
+      if (mode === 'locally-queued-edit' || mode === 'locally-queued-after-clear') {
+        const afterClear = mode === 'locally-queued-after-clear';
+        if (afterClear) activeText.set(sessionKey, null);
+        const clearing = afterClear ? bridge.pushClear(sessionKey, 'manual') : undefined;
         const editAt = now + 300;
         const clock = vi.spyOn(Date, 'now').mockReturnValue(editAt);
         try {
@@ -16304,10 +16311,21 @@ describe('composerDraftSyncBridge', () => {
           activeText.set(sessionKey, edited);
           await bridge.pushText(sessionKey, edited);
           resolvedRemoteDevice = 'mac-mini';
+          if (afterClear) {
+            remoteHostState.revision = 1;
+            remoteHostState.draft = {
+              sessionKey, text: 'peer edit', attachments: [], revision: 1, updatedAt: now + 400,
+            };
+          }
           clock.mockReturnValue(now + 500);
           releaseSetText.resolve();
-          await hydrating;
-          expect(remoteHostState.draft).toMatchObject({ text: 'queued edit', updatedAt: editAt });
+          await Promise.all([hydrating, clearing]);
+          expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+            expect.objectContaining({ op: 'setText', text: 'queued edit', baseRevision: 0, updatedAt: editAt }),
+          ]);
+          expect(remoteHostState.draft).toMatchObject(afterClear
+            ? { text: 'peer edit', revision: 1 }
+            : { text: 'queued edit', updatedAt: editAt });
         } finally {
           clock.mockRestore();
         }
