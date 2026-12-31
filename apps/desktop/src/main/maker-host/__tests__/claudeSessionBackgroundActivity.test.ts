@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Session, type AgentSessionHandle } from '@cindy/maker-core';
 import type { AgentEvent } from '@cindy/maker-core/events';
 import {
   bindCodexSubagentActivity,
@@ -606,6 +607,9 @@ describe('claude-session-background-activity', () => {
           listener = fn;
           return unsubscribe;
         },
+        onStatusChange() {
+          return vi.fn();
+        },
       };
       const dispose = bindCodexSubagentActivity(session);
       return {
@@ -698,6 +702,50 @@ describe('claude-session-background-activity', () => {
       current.emit(true, task('late', 'running'));
       expect(listSessionBackgroundDisplayActivity()).toEqual([]);
       expect(broadcasts.map(b => b.active)).toEqual([true, false, true, false]);
+    });
+
+    it('关闭失败进入错误状态时清除子代理展示标记', async () => {
+      const sid = 'codex-close-error';
+      const logger = {
+        trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {},
+        child() { return this; },
+      };
+      const handle = {
+        id: 'thread',
+        agentKind: 'codex' as const,
+        model: 'gpt-test',
+        send: vi.fn(async () => {}),
+        setInteractionResolver: vi.fn(),
+        hasRunningSubagents: vi.fn(() => true),
+        close: vi.fn(async () => {
+          throw new Error('ThreadUnsubscribe rejected');
+        }),
+        async *events() {},
+      } as unknown as AgentSessionHandle;
+      const session = new Session({
+        id: sid,
+        agentKind: 'codex',
+        workDir: '/unused',
+        handle,
+        capabilities: {} as never,
+        logger,
+        turnStallMs: 0,
+      });
+      const dispose = bindCodexSubagentActivity(session);
+      try {
+        expect(listSessionBackgroundDisplayActivity()).toEqual([sid]);
+        await expect(session.close()).rejects.toThrow('ThreadUnsubscribe rejected');
+        expect(session.getStatus()).toBe('error');
+        expect(session.hasRunningSubagents()).toBe(false);
+        expect(getSessionBackgroundDisplayActivity(sid)).toBe(false);
+        expect(listSessionBackgroundDisplayActivity()).toEqual([]);
+        expect(broadcasts).toEqual([
+          { sessionId: sid, active: true },
+          { sessionId: sid, active: false },
+        ]);
+      } finally {
+        dispose();
+      }
     });
 
     it('与 Claude 后台活动合并展示，任一方仍在就不熄灭', () => {

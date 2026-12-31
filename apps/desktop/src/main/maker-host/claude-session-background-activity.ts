@@ -199,7 +199,10 @@ function syncDisplayActive(sessionId: string, st: SessionActivityState): void {
 }
 
 export function bindCodexSubagentActivity(
-  session: Pick<Session, 'id' | 'agentKind' | 'remoteHostId' | 'agentDeviceId' | 'hasRunningSubagents' | 'onEvent'>,
+  session: Pick<
+    Session,
+    'id' | 'agentKind' | 'remoteHostId' | 'agentDeviceId' | 'hasRunningSubagents' | 'onEvent' | 'onStatusChange'
+  >,
 ): () => void {
   if (session.agentKind !== 'codex' || session.remoteHostId || session.agentDeviceId) return () => {};
   const update = (active: boolean): void => {
@@ -214,10 +217,15 @@ export function bindCodexSubagentActivity(
     if (disposed || event.type !== 'agent_task_update' || event.source !== 'codex') return;
     update(session.hasRunningSubagents());
   });
+  const unsubscribeStatus = session.onStatusChange((status) => {
+    if (disposed || status !== 'error') return;
+    update(false);
+  });
   return () => {
     if (disposed) return;
     disposed = true;
     unsubscribe();
+    unsubscribeStatus();
     update(false);
   };
 }
