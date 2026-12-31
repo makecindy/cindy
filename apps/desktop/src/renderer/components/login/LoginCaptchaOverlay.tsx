@@ -115,7 +115,9 @@ export function LoginCaptchaOverlay({
     );
     let disposed = false;
     const timeoutTimer = setTimeout(() => {
-      if (!disposed) setFailed(true);
+      if (disposed) return;
+      log.warn('captcha challenge failed', { reason: 'timeout' });
+      setFailed(true);
     }, CHALLENGE_TIMEOUT_MS);
     const onDomReady = () => {
       if (disposed) return;
@@ -143,6 +145,7 @@ export function LoginCaptchaOverlay({
     };
     const onFailLoad = (event: Electron.DidFailLoadEvent) => {
       if (disposed || event.errorCode === -3 || !event.isMainFrame) return;
+      log.warn('captcha challenge failed', { reason: 'load-failed' });
       setFailed(true);
     };
     webview.addEventListener('dom-ready', onDomReady);
