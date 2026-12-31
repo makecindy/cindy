@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   setAskUserDraft: vi.fn(),
   navigate: vi.fn(),
   sessionDevice: undefined as string | undefined,
+  devices: [] as { deviceId: string; connected: boolean }[],
+  pendingPermission: null as PendingPermission | null,
   draft: undefined as Record<string, unknown> | undefined,
 }));
 
@@ -24,7 +26,7 @@ vi.mock('@/lib/makerChatStore', () => ({
     answerUserQuestion: mocks.answerUserQuestion,
     respondToPermission: mocks.respondToPermission,
     setAskUserDraft: mocks.setAskUserDraft,
-    peekPendingInteractions: () => ({ pendingAskUser: { requestId: 'one' } }),
+    peekPendingInteractions: () => ({ pendingAskUser: { requestId: 'one' }, pendingPermission: mocks.pendingPermission }),
     peekQuestionDraft: () => mocks.draft,
     refreshPendingInteractions: async () => true,
   },
@@ -36,24 +38,28 @@ vi.mock('@/lib/orcaSessionIdentity', async (importOriginal) => ({
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => null }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
-  useRemoteDevices: () => [],
-  remoteProjectsStore: { getDeviceList: () => [], getSessionDeviceId: () => mocks.sessionDevice, pinSessionOrigin: vi.fn() },
+  useRemoteDevices: () => mocks.devices,
+  remoteProjectsStore: {
+    getDeviceList: () => mocks.devices, getSessionDeviceId: () => mocks.sessionDevice, pinSessionOrigin: vi.fn(),
+    getDeviceConnectionGeneration: () => 0,
+  },
 }));
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
 
 import { CompanionDecisionReminder } from '../CompanionDecisionPanel';
-import { finishDecisionSubmission, resetCompanionDecisionStoreForTests } from '../companionDecisionStore';
+import { answerDecisionPermission, answerDecisionQuestion } from '../companionDecisionActions';
+import { finishDecisionSubmission, resetCompanionDecisionStoreForTests, syncDecisionChecks } from '../companionDecisionStore';
 import type { CompanionDecision, CompanionProblem } from '../companionDecisions';
 
 const base = (id: string, sessionId = 'task') => ({
   key: `:${sessionId}:${id}`, sessionId, contentSessionId: sessionId, deviceId: null, deviceName: null,
   title: `Topic ${id}`, requestId: id,
 });
-const question = (id: string, sessionId?: string): CompanionDecision => {
+const question = (id: string, sessionId?: string): Extract<CompanionDecision, { kind: 'question' }> => {
   const item = { question: `Question ${id}?`, options: [{ label: 'Yes' }, { label: 'No' }] };
   return { ...base(id, sessionId), kind: 'question', question: item, ask: { requestId: id, questions: [item] } as unknown as PendingAskUser };
 };
-const permission = (id: string): CompanionDecision => ({
+const permission = (id: string): Extract<CompanionDecision, { kind: 'permission' }> => ({
   ...base(id), kind: 'permission', preview: 'git push origin main',
   permission: { requestId: id, toolName: 'Bash', input: { command: 'git push origin main' } } as PendingPermission,
 });
@@ -66,11 +72,17 @@ const openPanel = () => {
   act(() => { vi.advanceTimersByTime(500); });
 };
 const settle = (id: string, outcome: InteractionOutcome) => act(() => finishDecisionSubmission(`:task:${id}`, outcome));
+const remote = <T extends CompanionDecision,>(decision: T): T => ({
+  ...decision, key: `pc:${decision.contentSessionId}:${decision.requestId}`, deviceId: 'pc', deviceName: 'PC',
+});
+const setConnected = (connected: boolean) => { mocks.devices = [{ deviceId: 'pc', connected }]; };
 
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   mocks.sessionDevice = undefined;
+  mocks.devices = [];
+  mocks.pendingPermission = null;
   mocks.draft = undefined;
   resetCompanionDecisionStoreForTests();
 });
@@ -235,12 +247,155 @@ describe('companion decision panel', () => {
     expect(mocks.answerUserQuestion).not.toHaveBeenCalled();
   });
 
+  it('keeps the original topic and unconfirmed status while the source disappears offline', async () => {
+    mocks.sessionDevice = 'pc';
+    setConnected(true);
+    const item = remote(permission('one'));
+    const view = render(strip([item]));
+    openPanel();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.allowOnce' }));
+    act(() => finishDecisionSubmission(item.key, 'unconfirmed'));
+
+    setConnected(false);
+    view.rerender(strip([item]));
+    expect(screen.getByRole('status').textContent).toBe('bots.decisions.offlineUnconfirmed');
+    view.rerender(strip([]));
+    expect(screen.getByRole('status').textContent).toBe('bots.decisions.offlineUnconfirmed');
+    expect(screen.queryAllByText('bots.decisions.allDone')).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: 'bots.decisions.allowOnce' })).toBeNull();
+    expect(mocks.respondToPermission).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.openTopic' })); });
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/task?device=pc');
+  });
+
+  it.each(['ended', 'accepted'] as const)('waits past reconnect for an authoritative %s outcome', (outcome) => {
+    mocks.sessionDevice = 'pc';
+    setConnected(true);
+    const item = remote(permission('one'));
+    const view = render(strip([item]));
+    openPanel();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.allowOnce' }));
+    act(() => finishDecisionSubmission(item.key, 'unconfirmed'));
+
+    setConnected(false);
+    view.rerender(strip([]));
+    setConnected(true);
+    view.rerender(strip([]));
+    expect(screen.getByRole('status').textContent).toBe('bots.decisions.unconfirmed');
+    expect(screen.queryByRole('button', { name: 'bots.decisions.allowOnce' })).toBeNull();
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(mocks.respondToPermission).toHaveBeenCalledTimes(1);
+
+    act(() => finishDecisionSubmission(item.key, outcome));
+    expect(screen.getByRole('status').textContent).toBe(outcome === 'accepted' ? 'bots.decisions.allowed' : 'bots.decisions.ended');
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each([true, false])('updates a vanished permission only after a snapshot returns (pending=%s)', async (pending) => {
+    mocks.sessionDevice = 'pc';
+    setConnected(true);
+    const item = remote(permission('one'));
+    const view = render(strip([item]));
+    openPanel();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.allowOnce' }));
+    act(() => finishDecisionSubmission(item.key, 'unconfirmed'));
+    view.rerender(strip([]));
+    mocks.pendingPermission = pending ? item.permission : null;
+
+    await act(async () => {
+      syncDecisionChecks(Symbol('main-chat'), [{
+        key: 'pc:task', sessionId: 'task', waiting: false, hasContent: false, deviceId: 'pc', reachable: true, generation: 'back',
+      }]);
+    });
+    expect(mocks.respondToPermission).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'bots.decisions.allowOnce' })).toBeNull();
+    if (pending) {
+      expect(screen.getByRole('status').textContent).toBe('bots.decisions.open.complex');
+      act(() => { vi.advanceTimersByTime(1_000); });
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      view.rerender(strip([item]));
+      fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.allowOnce' }));
+      expect(mocks.respondToPermission).toHaveBeenCalledTimes(2);
+    } else {
+      expect(screen.getByRole('status').textContent).toBe('bots.decisions.noLongerPending');
+      act(() => { vi.advanceTimersByTime(1_000); });
+      expect(screen.queryByRole('dialog')).toBeNull();
+    }
+  });
+
+  it('blocks both decisions at the card and the submission entry points while the device is known offline', () => {
+    mocks.sessionDevice = 'pc';
+    setConnected(false);
+    const approval = remote(permission('one'));
+    const ask = remote(question('two'));
+    const view = render(strip([approval, ask]));
+    openPanel();
+    expect(screen.getAllByRole('status').map((status) => status.textContent)).toEqual([
+      'bots.decisions.offline', 'bots.decisions.offline',
+    ]);
+    expect(screen.queryByRole('button', { name: 'bots.decisions.allowOnce' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'bots.decisions.deny' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Yes' })).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'bots.decisions.openTopic' })).toHaveLength(2);
+    expect(answerDecisionPermission(approval, true)).toBe(false);
+    expect(answerDecisionQuestion(ask, 'Yes', '')).toBe(false);
+    expect(mocks.respondToPermission).not.toHaveBeenCalled();
+    expect(mocks.answerUserQuestion).not.toHaveBeenCalled();
+
+    mocks.devices = [];
+    view.rerender(strip([approval, ask]));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.decisions.allowOnce' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
+    expect(mocks.respondToPermission).toHaveBeenCalledTimes(1);
+    expect(mocks.answerUserQuestion).toHaveBeenCalledTimes(1);
+  });
+
   it('adds a condition without dropping the rest of the draft', () => {
     mocks.draft = { requestId: 'one', attachments: ['kept'], customInput: 'old' };
     render(strip([question('one')]));
     openPanel();
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'new' } });
     expect(mocks.setAskUserDraft).toHaveBeenCalledWith('task', expect.objectContaining({ attachments: ['kept'], customInput: 'new' }));
+  });
+
+  it('never displays an unadopted answer as answered or flashes an unavailable placeholder during a concurrent submit race', () => {
+    const view = render(strip([question('one')]));
+    openPanel();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'alpha' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
+
+    const unavailablePlaceholder: CompanionDecision = {
+      key: ':task:',
+      sessionId: 'task',
+      contentSessionId: 'task',
+      deviceId: null,
+      deviceName: null,
+      title: 'Topic one',
+      kind: 'open',
+      requestId: null,
+      reason: 'unavailable',
+      text: null,
+    };
+    view.rerender(strip([unavailablePlaceholder]));
+    expect(screen.queryByText(/bots\.decisions\.answered/)).toBeNull();
+    expect(screen.queryByText('bots.decisions.open.unavailable')).toBeNull();
+    expect(screen.queryByText('bots.decisions.elsewhere')).toBeNull();
+
+    view.rerender(strip([]));
+    expect(screen.queryByText(/bots\.decisions\.answered/)).toBeNull();
+    expect(screen.queryByText('bots.decisions.elsewhere')).toBeNull();
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    settle('one', 'ended');
+    expect(screen.getByText('bots.decisions.ended')).toBeTruthy();
+    expect(screen.queryByText(/bots\.decisions\.answered/)).toBeNull();
+    expect(screen.queryByText('bots.decisions.open.unavailable')).toBeNull();
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
 

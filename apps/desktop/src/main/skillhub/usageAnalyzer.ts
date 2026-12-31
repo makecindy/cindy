@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
 import {
   codexToolOutputText,
@@ -313,7 +314,7 @@ function handleClaudeRecord(
     const pendingSkillRead = state.pendingSkillReads.get(result.toolUseId);
     if (!pendingSkillRead) continue;
     state.pendingSkillReads.delete(result.toolUseId);
-    const output = stripLineNumbers(commandStdout(result.text));
+    const output = stripLineNumbers(commandStdout(result.text)).trim();
     addDocumentExposures(skillDocumentsFromToolOutput(output, pendingSkillRead.skillPaths), state.addExposure, {
       lineNo, seenAt, source: 'claude_skill_file_read', toolUseId: result.toolUseId, documentIncomplete: false,
     });
@@ -402,7 +403,7 @@ function handleCodexRecord(
       return;
     }
     state.pendingSkillReads.delete(callId);
-    const documents = skillDocumentsFromToolOutput(commandStdout(output.text), pendingSkillRead.skillPaths);
+    const documents = skillDocumentsFromToolOutput(commandStdout(output.text).trim(), pendingSkillRead.skillPaths);
     const runningCellId = runningScriptCellId(output.text);
     if (documents.length === 0 && runningCellId) {
       state.runningSkillReads.set(runningCellId, pendingSkillRead);
@@ -753,7 +754,7 @@ function parseSkillTagPath(text: string): string | null {
 }
 
 export function parseFrontmatterName(text: string): string | null {
-  const match = /^---\s*\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  const match = /^---\s*\r?\n([\s\S]*?)\r?\n---/.exec(text.replace(/^\uFEFF/, ''));
   if (!match) return null;
   for (const line of match[1].split(/\r?\n/)) {
     const nameMatch = /^name:\s*(.+)$/.exec(line);
@@ -766,8 +767,36 @@ function stripSkillArguments(text: string): string {
   return text.replace(/\r?\nARGUMENTS:[\s\S]*$/i, '');
 }
 
+function stripSkillFrontmatter(text: string): string {
+  if (!/^---[ \t]*\n/.test(text)) return text;
+  try {
+    const parsed = parseFrontmatterDocument(text, {});
+    if (!isRecord(parsed.data)) return text;
+    if (!('name' in parsed.data) && !('description' in parsed.data)) return text;
+    const body = parsed.content.trim();
+    return body || text;
+  } catch {
+    return stripLooseSkillFrontmatter(text);
+  }
+}
+
+function stripLooseSkillFrontmatter(text: string): string {
+  const match = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(text);
+  if (!match) return text;
+  let hasSkillField = false;
+  for (const line of match[1].split('\n')) {
+    if (!line.trim() || /^[ \t]/.test(line) || /^#/.test(line) || /^-[ \t]/.test(line)) continue;
+    const keyMatch = /^([A-Za-z0-9_-]+)[ \t]*:/.exec(line);
+    if (!keyMatch) return text;
+    if (keyMatch[1] === 'name' || keyMatch[1] === 'description') hasSkillField = true;
+  }
+  if (!hasSkillField) return text;
+  const body = text.slice(match[0].length).trim();
+  return body || text;
+}
+
 function normalizeSkillContent(text: string): string {
-  return text.replace(/\r\n/g, '\n').trim();
+  return stripSkillFrontmatter(text.replace(/\r\n/g, '\n').replace(/^\uFEFF/, '').trim());
 }
 
 function resolveDocumentHash(
@@ -801,14 +830,65 @@ function looksLikeSkillContent(text: string): boolean {
   return /Base directory for this skill:/i.test(text) || /<skill(?:\s+name="[^"]+")?>/i.test(text);
 }
 
+function skillPathSegments(skillPath: string | null): string[] {
+  if (!skillPath) return [];
+  return skillPath.split(/[\\/]+/).filter(Boolean);
+}
+
+function pluginNamespaceFromSkillPath(skillPath: string | null): string | null {
+  const segments = skillPathSegments(skillPath);
+  if (segments.length === 0) return null;
+  if (segments.some((segment) => segment.toLowerCase() === 'shared-system-skills')) {
+    return 'cindy';
+  }
+  if (segments.at(-2)?.toLowerCase() !== 'skills') return null;
+  const parent = segments.at(-3);
+  const grandParent = segments.at(-4)?.toLowerCase();
+  if (!parent) return null;
+  if (
+    grandParent === 'managed-agent-skills'
+    || (grandParent === 'plugins' && parent.toLowerCase() !== 'cache')
+    || /^cindy-claude-skills-/i.test(grandParent ?? '')
+  ) {
+    return parent;
+  }
+  if (
+    segments.at(-7)?.toLowerCase() === 'plugins'
+    && segments.at(-6)?.toLowerCase() === 'cache'
+    && segments.at(-4)
+  ) {
+    return segments.at(-4) ?? null;
+  }
+  return null;
+}
+
+function isUnscopedSkillPath(skillPath: string | null): boolean {
+  const segments = skillPathSegments(skillPath);
+  if (segments.at(-2)?.toLowerCase() !== 'skills') return false;
+  const parent = segments.at(-3)?.toLowerCase();
+  if (parent === '.claude' || parent === '.agents' || parent === '.codex' || parent === '.pi') {
+    return true;
+  }
+  return parent === 'agent' && segments.at(-4)?.toLowerCase() === '.pi';
+}
+
+function pendingSkillCandidateName(parts: SkillContentParts): string | null {
+  const baseName = parts.skillName ?? basenameWithoutTrailingSlash(parts.skillPath);
+  if (!baseName) return null;
+  const pluginNamespace = pluginNamespaceFromSkillPath(parts.skillPath);
+  if (pluginNamespace) return `${pluginNamespace}:${baseName}`;
+  if (isUnscopedSkillPath(parts.skillPath) || parts.skillName) return baseName;
+  return null;
+}
+
 function pendingSkillForContent(
   text: string,
   pendingSkillTools: Map<string, PendingSkillTool>,
 ): PendingSkillTool | null {
-  const skillName = parseSkillContent(text).skillName;
-  if (skillName) {
+  const candidate = pendingSkillCandidateName(parseSkillContent(text));
+  if (candidate) {
     for (const pending of pendingSkillTools.values()) {
-      if (pending.skillName === skillName) return pending;
+      if (pending.skillName === candidate) return pending;
     }
   }
   const firstPending = pendingSkillTools.values().next().value;
@@ -865,7 +945,7 @@ function commandStdout(output: string): string {
   const normalized = output.replace(/\r\n/g, '\n');
   const marker = '\nOutput:\n';
   const index = normalized.indexOf(marker);
-  return (index >= 0 ? normalized.slice(index + marker.length) : normalized).trim();
+  return index >= 0 ? normalized.slice(index + marker.length) : normalized;
 }
 
 function splitSkillDocuments(text: string): string[] {
