@@ -475,6 +475,49 @@ describe('remote /clear retry timeout', () => {
     expect(toastWarning).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a delayed pre-clear user echo before its restored reply', async () => {
+    const onInputCreated = vi.fn<(clientId: string) => void>();
+    await makerChatStore.sendMessage(
+      sessionId,
+      'question before clear',
+      'claude-sonnet-4-6',
+      'medium',
+      'default',
+      process.cwd(),
+      undefined,
+      undefined,
+      { onInputCreated },
+    );
+    expect(onInputCreated).toHaveBeenCalledOnce();
+    const [clientId] = onInputCreated.mock.calls[0];
+    const question = makeMessage(clientId, 'user', 'question before clear', 10_000);
+    const reply = makeMessage('reply-before-clear', 'assistant', 'reply before clear', 11_000);
+    const pushMessage = (message: Message) => {
+      for (const listener of remotePushListeners) {
+        listener({
+          deviceId: DEVICE_ID,
+          channel: 'local-db:messages:created',
+          payload: { sessionId, message },
+        }, OWNER);
+      }
+    };
+    pushMessage(question);
+    pushMessage(reply);
+    expect(makerChatStore.getSnapshot(sessionId).messages.slice(-2).map((row) => row.clientId))
+      .toEqual([clientId, reply.clientId]);
+
+    setOnline(false);
+    await makerChatStore.clearSession(sessionId);
+    pushMessage(question);
+    expect(makerChatStore.getSnapshot(sessionId).messages.map((row) => row.clientId)).toEqual([clientId]);
+
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    const displayed = projectRemoteUsers(makerChatStore.getSnapshot(sessionId).messages);
+    expect(displayed.map((row) => row.clientId)).toEqual(['m-1', 'm-2', clientId, reply.clientId]);
+    expect(toastWarning).toHaveBeenCalledTimes(1);
+  });
+
   it('does not dispatch a late clear if a delivery-uncertain probe returns not-applied after the 30s deadline', async () => {
     failNextClearWithGenericError = true;
     await makerChatStore.clearSession(sessionId);

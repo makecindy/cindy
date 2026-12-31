@@ -1313,14 +1313,18 @@ function abandonExpiredRemoteClearFence(
     setState(sessionId, (s) => {
       let messages = s.messages;
       if (snapshot.messages.length > 0) {
-        const currentIds = new Set(messages.map((message) => message.clientId));
-        const restoredIds = snapshot.messages.map((message) => message.clientId)
-          .filter((id) => !currentIds.has(id));
-        if (restoredIds.length > 0) {
-          messages = messages.map((message) => message.localSendPrecedingClientIds
-            ? { ...message, localSendPrecedingClientIds: [...restoredIds, ...message.localSendPrecedingClientIds] }
-            : message);
-        }
+        const beforeClear = new Map(snapshot.messages.map((message) => [message.clientId, message]));
+        messages = messages.map((message) => {
+          const preceding = message.localSendPrecedingClientIds;
+          if (!preceding) return message;
+          const previous = beforeClear.get(message.clientId);
+          const restoredPreceding = previous
+            ? previous.localSendPrecedingClientIds
+            : [...new Set([...beforeClear.keys(), ...preceding])];
+          return restoredPreceding === preceding
+            ? message
+            : { ...message, localSendPrecedingClientIds: restoredPreceding };
+        });
         messages = mergeMessages(snapshot.messages, messages, { addOnly: true });
       }
       const existingQueueIds = new Set(s.pendingQueue.map((item) => item.clientId));
