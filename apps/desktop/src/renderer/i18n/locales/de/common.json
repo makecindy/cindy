@@ -700,6 +700,12 @@
       "progressUnavailable": "Limit {{limit}} · Nutzungsdaten nicht verfügbar",
       "paused": "Dieser geteilte Anbieter hat das von der teilenden Person festgelegte 30-Tage-Nutzungslimit erreicht. Wechsle zu einem anderen Anbieter oder bitte um Anpassung des Limits."
     },
+    "accountPick": {
+      "title": "Kontoauswahl für Remote & Teilen",
+      "description": "Neue Aufgaben über Freigaben oder von deinen anderen Computern wählen das Konto auf diese Weise. Das gilt auch für Aufgaben auf dem Computer des Anbieters, die kein smartes Routing verwenden.",
+      "saveFailed": "Die Auswahl konnte nicht gespeichert werden. Versuche es erneut.",
+      "unsupported": "Auf dem Computer des Anbieters lässt sich das hier noch nicht ändern."
+    },
     "modelAccess": {
       "title": "Für Remote-Nutzung zugelassene Modelle",
       "description": "Schränkt nur die Remote-Nutzung ein. Die lokale Nutzung bleibt unverändert. Gespeicherte Änderungen gelten beim Erstellen einer Aufgabe, beim Wechseln von Modellen oder beim Senden der nächsten Nachricht.",
@@ -6849,6 +6855,54 @@
             "notReady": "Cindy war noch nicht bereit. Versuche es gleich noch einmal.",
             "noModel": "Kein Modell verfügbar. Prüfe die Modelleinstellungen und versuche es erneut.",
             "failed": "Die Bereinigung wurde nicht abgeschlossen. Versuche es später erneut."
+          },
+          "viewChanges": "Änderungen anzeigen ({{count}})",
+          "undo": "Rückgängig",
+          "undoing": "Wird rückgängig gemacht…",
+          "undoneBadge": "Rückgängig gemacht",
+          "loadingChanges": "Änderungsprotokoll wird geladen…",
+          "changesUnavailable": "Kein Änderungsprotokoll verfügbar",
+          "concurrentActivityReason": "Dieser Freund war während der Bereinigung aktiv; Änderungen lassen sich nicht trennen und nicht rückgängig machen",
+          "incompleteRecordReason": "Einige Änderungen wurden nicht vollständig aufgezeichnet, daher kann dieser Freund nicht rückgängig gemacht werden",
+          "fileTooLarge": "Zu groß zum Aufzeichnen; Rückgängigmachen nicht verfügbar",
+          "fileUnrecorded": "Inhalt wurde nicht aufgezeichnet (Binärdatei, kein UTF-8, versteckte Datei oder symbolischer Link); Rückgängigmachen nicht verfügbar",
+          "fileStatus": {
+            "added": "Hinzugefügt",
+            "modified": "Geändert",
+            "deleted": "Gelöscht"
+          },
+          "undoConfirm": {
+            "title": "Diese Bereinigung rückgängig machen?",
+            "description": "Die Erinnerungs- und Skill-Dateien jedes Freunds werden nur gemeinsam wiederhergestellt, wenn sich danach keine davon geändert hat; andernfalls wird dieser Freund übersprungen, damit verschobene Inhalte nicht verloren gehen.",
+            "confirm": "Bereinigung rückgängig machen",
+            "cancel": "Abbrechen"
+          },
+          "undoResult": {
+            "allRestored": "{{restored}} Datei(en) wiederhergestellt",
+            "partial": "{{restored}} Datei(en) wiederhergestellt, {{skipped}} übersprungen",
+            "noneRestored": "Keine Dateien wiederhergestellt, {{skipped}} übersprungen",
+            "alreadyUndone": "Dieser Lauf wurde bereits rückgängig gemacht",
+            "botMissing": "Freund wurde gelöscht; Rückgängigmachen gestoppt",
+            "workspaceMissing": "Projektordner des Freundes fehlt oder wurde verschoben; Rückgängigmachen gestoppt",
+            "tidyRunning": "Bereinigung läuft; warte bis zum Abschluss",
+            "undoRunning": "Ein anderes Rückgängigmachen läuft bereits",
+            "notUndoable": "Änderungen dieses Laufs können nicht rückgängig gemacht werden",
+            "notFound": "Änderungsprotokoll für diesen Lauf nicht gefunden",
+            "failed": "Rückgängigmachen fehlgeschlagen"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Nach der Bereinigung bearbeitet",
+            "missingAfterTidy": "Nach der Bereinigung entfernt",
+            "existsAfterDelete": "Nach dem Löschen neu erstellt",
+            "symlink": "Symbolischen Link übersprungen",
+            "invalidPath": "Pfad außerhalb der erlaubten Ordner",
+            "tooLarge": "Zu groß zum Aufzeichnen",
+            "unrecorded": "Ursprünglicher Inhalt wurde nicht aufgezeichnet",
+            "concurrentActivity": "Freund war während der Bereinigung aktiv",
+            "botMissing": "Freund wurde gelöscht",
+            "workspaceMissing": "Projektordner fehlt oder wurde verschoben",
+            "writeFailed": "Wiederherstellung fehlgeschlagen",
+            "rollbackPreserved": "Wiederhergestellte Datei nach fehlgeschlagenem Rollback behalten"
           }
         }
       }
@@ -6973,7 +7027,7 @@
         "quota": "Prüfen Sie Guthaben und Kontingent beim Anbieter."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },
@@ -9608,7 +9662,8 @@
           "hintProjectUnavailable": "Das Modell, das für „{{project}}“ unter Projekte und Modelle eingestellt ist, ist gerade nicht verfügbar. Wähle dort ein anderes oder hier eines für diese Gruppe.",
           "hintFixed": "Diese Gruppe hat ein eigenes Modell. Aufgaben in dieser Gruppe, deren Modell nicht geändert wurde, wechseln bei der nächsten Nachricht; neue Aufgaben nutzen dieses Modell.",
           "followDefault": "Einstellungen für neue Unterhaltungen folgen",
-          "followProject": "Projekt „{{project}}“ folgen"
+          "followProject": "Projekt „{{project}}“ folgen",
+          "followCompanion": "Dem Freund folgen"
         },
         "permission": {
           "label": "Berechtigungen",
@@ -9668,14 +9723,44 @@
           "resume": "Fortsetzen",
           "chip": "Mitglieder dürfen fragen",
           "pausedChip": "Mitglieder pausiert",
-          "resumeFailed": "Fortsetzen fehlgeschlagen. Versuch es später erneut."
+          "resumeFailed": "Fortsetzen fehlgeschlagen. Versuch es später erneut.",
+          "enabledHint": "Wenn aktiviert, erhalten auch andere Mitglieder bei einer @-Erwähnung Antworten mit Projekt und Modell dieser Gruppe.",
+          "allChip": "Mitglieder nutzen Gruppenrechte",
+          "permission": {
+            "label": "Mitgliederberechtigungen",
+            "default": {
+              "title": "Höchstens Automatische Prüfung",
+              "hint": "Ihre Anfragen gelten nicht als deine Freigabe; externe oder sensible Änderungen fragen dich zuerst. Deine eigenen Fragen nutzen weiter die Gruppenberechtigungen."
+            },
+            "all": {
+              "title": "Gleiche Berechtigungen wie diese Gruppe (wie ich)",
+              "hint": "Mitglieder nutzen direkt die Berechtigungen dieser Gruppe. Änderungen am persönlichen Speicher und aufgabenübergreifende Steuerung bleiben geschützt."
+            },
+            "allConfirm": {
+              "title": "Allen Mitgliedern in {{name}} die Gruppenberechtigungen geben?",
+              "description": "Mitglieder sind nicht mehr auf Automatische Prüfung begrenzt und nutzen die aktuelle Berechtigung dieser Gruppe ({{mode}}). Wenn du diese Gruppe später auf Vollzugriff umstellst, erhalten auch Mitglieder Vollzugriff. Persönlicher Speicher und aufgabenübergreifende Steuerung bleiben geschützt.",
+              "bypassTitle": "Allen Mitgliedern in {{name}} Vollzugriff erlauben?",
+              "bypassDescription": "Diese Gruppe nutzt derzeit Vollzugriff. Jede Person in der Gruppe kann den Bot mit @-Erwähnung ohne Bestätigung Dateien lesen/schreiben und Befehle auf diesem Computer ausführen lassen, und Gruppennachrichten können sein Verhalten beeinflussen. Persönlicher Speicher und aufgabenübergreifende Steuerung bleiben geschützt. Nur in vollständig vertrauenswürdigen Gruppen aktivieren.",
+              "confirm": "Erlauben",
+              "cancel": "Abbrechen"
+            },
+            "allBypassWarning": "Vollzugriff ist aktiv: Jede Person in der Gruppe kann per @-Erwähnung ohne Bestätigung Dateien lesen/schreiben und Befehle ausführen."
+          }
         },
         "statusCustom": "Eigene Einstellungen",
         "shownHint": "{{shown}} von {{total}} angezeigt. Gib einen Namen ein, um zu filtern.",
-        "fieldsNote": "Änderungen an Projekt, Modell und Berechtigungen gelten ab der nächsten neuen Aufgabe in dieser Gruppe; laufende Aufgaben werden nicht verschoben.",
+        "fieldsNote": "Änderungen an Modell und Berechtigungen gelten ab der nächsten Nachricht. Projektänderungen gelten ab der nächsten neuen Aufgabe; laufende Aufgaben werden nicht verschoben.",
         "dm": {
           "name": "Direktnachrichten",
           "kind": "Alle DMs"
+        },
+        "dmNote": "Änderungen an Modell und Berechtigungen gelten ab der nächsten Nachricht.",
+        "groupActivation": {
+          "label": "Wann antworten",
+          "hint": "„Alle Nachrichten“ liest jede Nachricht in der Gruppe und verbraucht mehr Modellaufrufe.",
+          "mention": "Nur bei @-Erwähnung",
+          "always": "Alle Nachrichten",
+          "alwaysChip": "Alle Nachrichten"
         }
       },
       "companionBots": {
@@ -9689,7 +9774,8 @@
         "chats": "Gruppen und DMs",
         "chatsHint": "Öffne eine Zeile, um Projekt, Modell und Berechtigungen eigens festzulegen. Alles andere folgt den Standards oben.",
         "more": "Weitere Einstellungen",
-        "connection": "Verbindung"
+        "connection": "Verbindung",
+        "chatsHintCompanion": "Öffne eine Zeile, um Projekt, Modell und Berechtigungen einzeln festzulegen. Nicht gesetzte Werte folgen den Standards des Freundes."
       },
       "bots": {
         "title": "Bots",
@@ -13760,8 +13846,7 @@
           "action": "Falls du zuletzt eine neuere Cindy-Version genutzt hast, aktualisiere Cindy auf diesem Computer, starte den Cindy-Hintergrunddienst neu und öffne Cindy erneut. Sonst zeigt cindy-host status den Grund."
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "Der Cindy-Hintergrunddienst konnte beim Start den Anmeldedienst nicht erreichen.",
-          "action": "Prüfe deine Netzwerkverbindung, starte dann den Cindy-Hintergrunddienst neu und öffne Cindy erneut."
+          "body": "Der Anmeldedienst ist nicht erreichbar. Prüfe deine Netzwerkverbindung."
         },
         "HOST_START_FAILED": {
           "body": "Beim Start des Cindy-Hintergrunddienstes ist ein Fehler aufgetreten.",
@@ -30450,8 +30535,18 @@
       "refused": "Das Modell hat die Anfrage abgelehnt",
       "location": "Dieser Speicherort ist für diese Aufgabe nicht verfügbar"
     },
-    "cooldownKind": {"connection": "Verbindungsfehler", "billing": "Abrechnungsfehler", "model": "Modellfehler", "device": "Gerätefehler"},
-    "cooldownScope": {"device": "Gerät", "provider": "Anbieter", "account": "Konto", "model": "Modell"},
+    "cooldownKind": {
+      "connection": "Verbindungsfehler",
+      "billing": "Abrechnungsfehler",
+      "model": "Modellfehler",
+      "device": "Gerätefehler"
+    },
+    "cooldownScope": {
+      "device": "Gerät",
+      "provider": "Anbieter",
+      "account": "Konto",
+      "model": "Modell"
+    },
     "why": {
       "cooldownUntil": "Nach einem kürzlichen Fehler vorübergehend übersprungen; die Wartezeit gilt für alle Aufgaben. Bei der Auswahl verblieben etwa {{seconds}} Sekunden bis zum erneuten Versuch.",
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",

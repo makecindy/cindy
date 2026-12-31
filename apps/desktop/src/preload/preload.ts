@@ -5340,7 +5340,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     join: invitation => ipcRenderer.invoke('device-share:manage', { op: 'join', invitation }),
     update: (shareId, policy) => ipcRenderer.invoke(deviceShareManagementChannel, { op: 'update', shareId, policy }),
     revoke: shareId => ipcRenderer.invoke(deviceShareManagementChannel, { op: 'revoke', shareId }),
-    prepare: input => ipcRenderer.invoke(deviceShareManagementChannel, { ...input, op: 'prepare' }),
+    prepare: input => input.projectRoot !== undefined
+      ? ipcRenderer.invoke('device-share:prepare-project', { ...input, op: 'prepare' })
+      : ipcRenderer.invoke(deviceShareManagementChannel, { ...input, op: 'prepare' }),
   } satisfies import('../shared/deviceShare').DeviceShareApi,
   providerShare: {
     readReceivedNotes: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<Record<string, string>> =>
@@ -8356,17 +8358,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
       cadence: 'weekly' | 'biweekly' | 'monthly' | 'off';
       isCustomCadence: boolean;
       running: boolean;
+      undoing?: boolean;
       lastRunAt: number | null;
       lastOutcome: 'idle' | 'updated' | 'skipped' | 'error' | null;
       lastSummary: string;
       lastTouchedBots: string[];
       nextEligibleAt: number | null;
       recentRuns?: Array<{
+        id?: string;
         trigger: 'manual' | 'scheduled';
         startedAt: number;
         finishedAt: number;
         outcome: 'idle' | 'updated' | 'error';
         reason?: 'usage-limited' | 'timeout' | 'not-ready' | 'no-model' | 'failed';
+        changeStatus?: 'recorded' | 'unavailable';
+        changedFileCount?: number;
+        undoableFileCount?: number;
+        undoneAt?: number;
       }>;
     }> => ipcRenderer.invoke('maker:memory:tidy-status'),
     memoryTidySetCadence: (
@@ -8375,17 +8383,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
       cadence: 'weekly' | 'biweekly' | 'monthly' | 'off';
       isCustomCadence: boolean;
       running: boolean;
+      undoing?: boolean;
       lastRunAt: number | null;
       lastOutcome: 'idle' | 'updated' | 'skipped' | 'error' | null;
       lastSummary: string;
       lastTouchedBots: string[];
       nextEligibleAt: number | null;
       recentRuns?: Array<{
+        id?: string;
         trigger: 'manual' | 'scheduled';
         startedAt: number;
         finishedAt: number;
         outcome: 'idle' | 'updated' | 'error';
         reason?: 'usage-limited' | 'timeout' | 'not-ready' | 'no-model' | 'failed';
+        changeStatus?: 'recorded' | 'unavailable';
+        changedFileCount?: number;
+        undoableFileCount?: number;
+        undoneAt?: number;
       }>;
     }> => ipcRenderer.invoke('maker:memory:tidy-set-cadence', cadence),
     memoryTidyRun: (): Promise<{
@@ -8393,6 +8407,79 @@ contextBridge.exposeInMainWorld('electronAPI', {
       summary: string;
       touchedBots: string[];
     }> => ipcRenderer.invoke('maker:memory:tidy-run'),
+    memoryTidyRunDetail: (runId: string): Promise<{
+      runId: string;
+      startedAt: number;
+      finishedAt: number;
+      bots: Array<{
+        botId: string;
+        displayName: string;
+        concurrentActivity: boolean;
+        files: Array<{
+          relativePath: string;
+          status: 'added' | 'modified' | 'deleted';
+          beforeContent?: string;
+          afterContent?: string;
+          tooLarge?: boolean;
+          unrecorded?: boolean;
+          undoable: boolean;
+        }>;
+      }>;
+      undo?: {
+        undoneAt: number;
+        restoredCount: number;
+        skippedCount: number;
+        skippedFiles: Array<{
+          botId: string;
+          displayName: string;
+          relativePath: string;
+          reason:
+            | 'modified-after-tidy'
+            | 'missing-after-tidy'
+            | 'exists-after-delete'
+            | 'symlink'
+            | 'invalid-path'
+            | 'too-large'
+            | 'unrecorded'
+            | 'concurrent-activity'
+            | 'bot-missing'
+            | 'workspace-missing'
+            | 'write-failed';
+        }>;
+      };
+    } | null> => ipcRenderer.invoke('maker:memory:tidy-run-detail', runId),
+    memoryTidyRunUndo: (runId: string): Promise<{
+      runId: string;
+      status: 'undone' | 'already-undone' | 'none-restored' | 'not-found' | 'not-undoable' | 'busy';
+      undoneAt: number | null;
+      restoredCount: number;
+      skippedCount: number;
+      skippedFiles: Array<{
+        botId: string;
+        displayName: string;
+        relativePath: string;
+        reason:
+          | 'modified-after-tidy'
+          | 'missing-after-tidy'
+          | 'exists-after-delete'
+          | 'symlink'
+          | 'invalid-path'
+          | 'too-large'
+          | 'unrecorded'
+          | 'concurrent-activity'
+          | 'bot-missing'
+          | 'workspace-missing'
+          | 'write-failed';
+      }>;
+      blockedReason?:
+        | 'bot-missing'
+        | 'workspace-missing'
+        | 'concurrent-activity'
+        | 'too-large'
+        | 'unrecorded'
+        | 'tidy-running'
+        | 'undo-running';
+    }> => ipcRenderer.invoke('maker:memory:tidy-run-undo', runId),
 
     imDefaultSettingsGet: (channel?: ImDefaultSettingsChannel): Promise<ImDefaultSettingsState> =>
       ipcRenderer.invoke('maker:im-default-settings:get', channel),
@@ -8405,25 +8492,32 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:im-default-settings:reset', channel),
     imChatSettingsList: (
       channel: ImChatSettingsChannel,
-      options?: { refresh?: boolean; summary?: boolean },
+      options?: { refresh?: boolean; summary?: boolean; connectionId?: string | null },
     ): Promise<ImChatSettingsList> =>
       ipcRenderer.invoke('maker:im-chat-settings:list', channel, {
         refresh: options?.refresh === true,
         summary: options?.summary === true,
+        ...(options?.connectionId ? { connectionId: options.connectionId } : {}),
       }),
     imChatSettingsSet: (
       channel: ImChatSettingsChannel,
       chatId: string,
       patch: ImChatSettingsPatch,
       name: string | null,
+      connectionId?: string | null,
     ): Promise<ImChatSettingsView> =>
-      ipcRenderer.invoke('maker:im-chat-settings:set', channel, chatId, patch, name),
+      connectionId
+        ? ipcRenderer.invoke('maker:im-chat-settings:set', channel, chatId, patch, name, connectionId)
+        : ipcRenderer.invoke('maker:im-chat-settings:set', channel, chatId, patch, name),
     imChatSettingsResumeMembers: (
       channel: ImChatSettingsChannel,
       chatId: string,
       name: string | null,
+      connectionId?: string | null,
     ): Promise<ImChatSettingsView> =>
-      ipcRenderer.invoke('maker:im-chat-settings:resume-members', channel, chatId, name),
+      connectionId
+        ? ipcRenderer.invoke('maker:im-chat-settings:resume-members', channel, chatId, name, connectionId)
+        : ipcRenderer.invoke('maker:im-chat-settings:resume-members', channel, chatId, name),
     imExistingTasksList: (): Promise<ImExistingTasksView> =>
       ipcRenderer.invoke('maker:im-existing-tasks:list'),
     imExistingTasksFollowDefault: (sessionIds: string[]): Promise<ImExistingTasksFollowResult> =>

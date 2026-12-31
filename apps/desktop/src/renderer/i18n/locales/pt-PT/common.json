@@ -706,6 +706,12 @@
       "progressUnavailable": "Limite {{limit}} · dados indisponíveis",
       "paused": "Este fornecedor partilhado atingiu o limite de utilização de 30 dias definido por quem partilhou. Mude para outro fornecedor ou peça para ajustar o limite."
     },
+    "accountPick": {
+      "title": "Conta para uso remoto e partilhado",
+      "description": "As novas tarefas vindas de partilhas ou dos seus outros computadores escolhem a conta desta forma. As tarefas no computador do fornecedor que não usam roteamento inteligente também.",
+      "saveFailed": "Não foi possível guardar esta opção. Tente novamente.",
+      "unsupported": "O computador do fornecedor ainda não permite alterar isto aqui."
+    },
     "modelAccess": {
       "title": "Modelos permitidos para utilização remota",
       "description": "Limita apenas a utilização remota. A utilização local mantém-se inalterada. As alterações guardadas aplicam-se ao criar uma tarefa, mudar de modelo ou enviar a mensagem seguinte.",
@@ -6928,6 +6934,54 @@
             "notReady": "A Cindy ainda não estava pronta. Tente novamente dentro de momentos.",
             "noModel": "Não havia nenhum modelo disponível. Verifique as definições dos modelos e tente novamente.",
             "failed": "A organização não foi concluída. Tente mais tarde."
+          },
+          "viewChanges": "Ver alterações ({{count}})",
+          "undo": "Anular",
+          "undoing": "A anular…",
+          "undoneBadge": "Anulado",
+          "loadingChanges": "A carregar registo de alterações…",
+          "changesUnavailable": "Sem registo de alterações disponível",
+          "concurrentActivityReason": "Este amigo esteve ativo durante a organização; não é possível separar as alterações nem anular",
+          "incompleteRecordReason": "Algumas alterações não foram registadas por completo, pelo que este Amigo não pode ser anulado",
+          "fileTooLarge": "Demasiado grande para registar; não é possível anular",
+          "fileUnrecorded": "Conteúdo não registado (binário, não UTF-8, ficheiro oculto ou ligação simbólica); não é possível anular",
+          "fileStatus": {
+            "added": "Adicionado",
+            "modified": "Modificado",
+            "deleted": "Eliminado"
+          },
+          "undoConfirm": {
+            "title": "Anular esta organização?",
+            "description": "Os ficheiros de memória e Skill de cada Amigo são restaurados em conjunto apenas se nenhum tiver mudado depois; caso contrário, esse Amigo é ignorado para não perder conteúdo movido.",
+            "confirm": "Anular organização",
+            "cancel": "Cancelar"
+          },
+          "undoResult": {
+            "allRestored": "{{restored}} ficheiro(s) restaurado(s)",
+            "partial": "{{restored}} ficheiro(s) restaurado(s), {{skipped}} ignorado(s)",
+            "noneRestored": "Nenhum ficheiro restaurado; {{skipped}} ignorado(s)",
+            "alreadyUndone": "Esta execução já foi anulada",
+            "botMissing": "O amigo foi eliminado; operação interrompida",
+            "workspaceMissing": "A pasta do projeto do amigo falta ou foi movida; operação interrompida",
+            "tidyRunning": "A organização está a decorrer; aguarde que termine antes de anular",
+            "undoRunning": "Já está outra anulação em curso",
+            "notUndoable": "As alterações desta execução não podem ser anuladas",
+            "notFound": "Registo de alterações não encontrado para esta execução",
+            "failed": "Falha ao anular a organização"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Editado após a organização",
+            "missingAfterTidy": "Removido após a organização",
+            "existsAfterDelete": "Recriado após eliminação",
+            "symlink": "Ligação simbólica ignorada",
+            "invalidPath": "Caminho fora das pastas permitidas",
+            "tooLarge": "Demasiado grande para registar",
+            "unrecorded": "Conteúdo original não registado",
+            "concurrentActivity": "Amigo ativo durante a organização",
+            "botMissing": "Amigo eliminado",
+            "workspaceMissing": "Pasta do projeto em falta ou movida",
+            "writeFailed": "Falha ao restaurar o ficheiro",
+            "rollbackPreserved": "Ficheiro restaurado mantido após falha na reversão"
           }
         }
       }
@@ -7052,7 +7106,7 @@
         "quota": "Verifique o saldo e a quota junto do fornecedor."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },
@@ -9703,7 +9757,8 @@
           "hintProjectUnavailable": "O modelo definido para «{{project}}» em Projetos e modelos não está disponível de momento. Escolha outro lá ou um para este grupo aqui.",
           "hintFixed": "Este grupo tem um modelo próprio. As tarefas deste grupo cujo modelo não foi alterado mudam na mensagem seguinte; as novas tarefas utilizam este modelo.",
           "followDefault": "Seguir a configuração de novas conversas",
-          "followProject": "Seguir o projeto “{{project}}”"
+          "followProject": "Seguir o projeto “{{project}}”",
+          "followCompanion": "Seguir o amigo"
         },
         "permission": {
           "label": "Permissões",
@@ -9763,16 +9818,46 @@
           "resume": "Retomar",
           "chip": "Membros podem perguntar",
           "pausedChip": "Membros em pausa",
-          "resumeFailed": "Não foi possível retomar. Tente mais tarde."
+          "resumeFailed": "Não foi possível retomar. Tente mais tarde.",
+          "enabledHint": "Quando ativo, outros membros que mencionem o bot com @ também recebem respostas com o projeto e o modelo deste grupo.",
+          "allChip": "Membros com permissões do grupo",
+          "permission": {
+            "label": "Permissões dos membros",
+            "default": {
+              "title": "Revisão automática no máximo",
+              "hint": "Os pedidos deles não contam como sua aprovação, pelo que alterações externas ou sensíveis pedem confirmação primeiro. As suas perguntas continuam a usar as permissões deste grupo."
+            },
+            "all": {
+              "title": "Mesmas permissões deste grupo (como eu)",
+              "hint": "Os membros executam diretamente com as permissões deste grupo. A edição da memória pessoal e o controlo entre tarefas continuam protegidos."
+            },
+            "allConfirm": {
+              "title": "Permitir que todos os membros de {{name}} usem as permissões do grupo?",
+              "description": "Os membros deixam de estar limitados à Revisão automática e usam a permissão atual deste grupo ({{mode}}). Se mais tarde mudar este grupo para Acesso total, também passam a ter Acesso total. A memória pessoal e o controlo entre tarefas continuam protegidos.",
+              "bypassTitle": "Permitir que todos os membros de {{name}} usem Acesso total?",
+              "bypassDescription": "Este grupo usa atualmente Acesso total. Qualquer pessoa no grupo que mencione o bot com @ poderá ler ou escrever ficheiros e executar comandos neste computador sem confirmação, e as mensagens do grupo podem influenciar as ações. A memória pessoal e o controlo entre tarefas continuam protegidos. Ative apenas em grupos em que confia totalmente.",
+              "confirm": "Permitir",
+              "cancel": "Cancelar"
+            },
+            "allBypassWarning": "Acesso total ativo: qualquer pessoa no grupo que mencione o bot com @ pode ler ou escrever ficheiros e executar comandos sem confirmação."
+          }
         },
         "statusCustom": "Definições próprias",
         "shownHint": "A mostrar {{shown}} de {{total}}. Escreva um nome para filtrar.",
-        "fieldsNote": "As alterações de projeto, modelo e permissões aplicam-se à próxima tarefa criada neste grupo; as tarefas em curso não são movidas.",
+        "fieldsNote": "As alterações de modelo e permissões aplicam-se a partir da mensagem seguinte. As alterações de projeto aplicam-se quando começar a tarefa seguinte; as tarefas em curso não são movidas.",
         "channelCount_many": "{{count}} canais",
         "membersCount_many": "{{count}} abertos a membros",
         "dm": {
           "name": "Mensagens diretas",
           "kind": "Todas as mensagens diretas"
+        },
+        "dmNote": "As alterações de modelo e permissões aplicam-se a partir da mensagem seguinte.",
+        "groupActivation": {
+          "label": "Quando responder",
+          "hint": "“Todas as mensagens” lê todas as mensagens do grupo e consome mais chamadas ao modelo.",
+          "mention": "Apenas com @menção",
+          "always": "Todas as mensagens",
+          "alwaysChip": "Todas as mensagens"
         }
       },
       "companionBots": {
@@ -9786,7 +9871,8 @@
         "chats": "Grupos e mensagens diretas",
         "chatsHint": "Abra uma linha para dar a ela projeto, modelo e permissões próprios. O resto segue os padrões acima.",
         "more": "Mais configurações",
-        "connection": "Ligação"
+        "connection": "Ligação",
+        "chatsHintCompanion": "Abra uma linha para definir projeto, modelo e permissões próprios. O que não for definido segue a predefinição do amigo."
       },
       "bots": {
         "title": "Bots",
@@ -13901,8 +13987,7 @@
           "action": "Se usou recentemente uma versão mais recente da Cindy, atualize primeiro a Cindy neste computador para a versão mais recente, reinicie o serviço em segundo plano da Cindy e volte a abrir a Cindy. Caso contrário, execute cindy-host status para ver o motivo."
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "O serviço em segundo plano da Cindy não conseguiu aceder ao serviço de início de sessão ao arrancar.",
-          "action": "Verifique a sua rede, reinicie o serviço em segundo plano da Cindy e volte a abrir a Cindy."
+          "body": "Não foi possível aceder ao serviço de início de sessão. Verifique a sua rede."
         },
         "HOST_START_FAILED": {
           "body": "O serviço em segundo plano da Cindy encontrou um erro ao arrancar.",
@@ -30841,8 +30926,18 @@
       "refused": "O modelo recusou o pedido",
       "location": "Esta tarefa não pode utilizar esta localização"
     },
-    "cooldownKind": {"connection": "Falha de ligação", "billing": "Falha de faturação", "model": "Falha do modelo", "device": "Falha do dispositivo"},
-    "cooldownScope": {"device": "Dispositivo", "provider": "Fornecedor", "account": "Conta", "model": "Modelo"},
+    "cooldownKind": {
+      "connection": "Falha de ligação",
+      "billing": "Falha de faturação",
+      "model": "Falha do modelo",
+      "device": "Falha do dispositivo"
+    },
+    "cooldownScope": {
+      "device": "Dispositivo",
+      "provider": "Fornecedor",
+      "account": "Conta",
+      "model": "Modelo"
+    },
     "why": {
       "cooldownUntil": "Ignorado temporariamente após uma falha recente; o tempo de espera é partilhado entre tarefas. Na seleção, faltavam cerca de {{seconds}} segundos para tentar novamente.",
       "expiringQuota": "Restam {{left}}% da quota, que é reposta {{reset}}, por isso vai primeiro",

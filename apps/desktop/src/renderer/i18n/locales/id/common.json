@@ -700,6 +700,12 @@
       "progressUnavailable": "Batas {{limit}} · data tidak tersedia",
       "paused": "Penyedia bersama ini telah mencapai batas penggunaan 30 hari yang ditetapkan pembagi. Beralih ke penyedia lain atau minta pembagi menyesuaikan batas."
     },
+    "accountPick": {
+      "title": "Pilihan akun untuk jarak jauh & berbagi",
+      "description": "Tugas baru dari berbagi atau dari komputer Anda yang lain memilih akun dengan cara ini. Tugas di komputer penyedia yang tidak memakai perutean pintar juga begitu.",
+      "saveFailed": "Pilihan ini tidak bisa disimpan. Coba lagi.",
+      "unsupported": "Komputer penyedia belum mendukung perubahan ini dari sini."
+    },
     "modelAccess": {
       "title": "Model yang diizinkan untuk pemakaian jarak jauh",
       "description": "Hanya membatasi pemakaian jarak jauh; pemakaian lokal tidak terpengaruh. Setelah disimpan, berlaku saat membuat tugas, mengganti model, dan mengirim pesan berikutnya.",
@@ -6834,6 +6840,54 @@
             "notReady": "Cindy belum siap. Coba lagi sebentar lagi.",
             "noModel": "Tidak ada model yang tersedia. Periksa pengaturan model, lalu coba lagi.",
             "failed": "Perapian tidak selesai. Coba lagi nanti."
+          },
+          "viewChanges": "Lihat perubahan ({{count}})",
+          "undo": "Urungkan",
+          "undoing": "Mengurungkan…",
+          "undoneBadge": "Diurungkan",
+          "loadingChanges": "Memuat catatan perubahan…",
+          "changesUnavailable": "Tidak ada catatan perubahan yang tersedia",
+          "concurrentActivityReason": "Rekan ini aktif saat perapian berlangsung sehingga perubahan tidak dapat dipisahkan dan tidak dapat diurungkan",
+          "incompleteRecordReason": "Sebagian perubahan tidak tercatat sepenuhnya sehingga Rekan ini tidak dapat dibatalkan",
+          "fileTooLarge": "Terlalu besar untuk dicatat; tidak dapat diurungkan",
+          "fileUnrecorded": "Konten tidak dicatat (biner, non-UTF-8, berkas tersembunyi, atau tautan simbolik); pembatalan tidak tersedia",
+          "fileStatus": {
+            "added": "Ditambahkan",
+            "modified": "Diubah",
+            "deleted": "Dihapus"
+          },
+          "undoConfirm": {
+            "title": "Urungkan perapian ini?",
+            "description": "Berkas memori dan Skill setiap Rekan hanya dipulihkan bersama jika tidak ada yang berubah setelahnya; jika ada, Rekan tersebut dilewati agar konten yang dipindahkan tidak hilang.",
+            "confirm": "Urungkan perapian",
+            "cancel": "Batal"
+          },
+          "undoResult": {
+            "allRestored": "{{restored}} file dipulihkan",
+            "partial": "{{restored}} file dipulihkan, {{skipped}} dilewati",
+            "noneRestored": "Tidak ada file yang dipulihkan; {{skipped}} dilewati",
+            "alreadyUndone": "Perapian ini sudah diurungkan",
+            "botMissing": "Rekan telah dihapus; pengurungan dihentikan",
+            "workspaceMissing": "Folder proyek rekan hilang atau dipindahkan; pengurungan dihentikan",
+            "tidyRunning": "Perapian sedang berjalan; tunggu sampai selesai sebelum mengurungkan",
+            "undoRunning": "Pengurungan lain sedang berlangsung",
+            "notUndoable": "Perubahan pada perapian ini tidak dapat diurungkan",
+            "notFound": "Catatan perubahan untuk perapian ini tidak ditemukan",
+            "failed": "Gagal mengurungkan perapian"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Diubah setelah perapian",
+            "missingAfterTidy": "Dihapus setelah perapian",
+            "existsAfterDelete": "Dibuat ulang setelah dihapus",
+            "symlink": "Tautan simbolik dilewati",
+            "invalidPath": "Jalur di luar folder yang diizinkan",
+            "tooLarge": "Terlalu besar untuk dicatat",
+            "unrecorded": "Konten asli tidak dicatat",
+            "concurrentActivity": "Rekan aktif selama perapian",
+            "botMissing": "Rekan telah dihapus",
+            "workspaceMissing": "Folder proyek hilang atau dipindahkan",
+            "writeFailed": "Gagal menulis ulang file",
+            "rollbackPreserved": "File yang dipulihkan tetap disimpan setelah rollback gagal"
           }
         }
       }
@@ -6958,7 +7012,7 @@
         "quota": "Periksa saldo atau kuotamu di penyedia."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 Flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },
@@ -9592,7 +9646,8 @@
           "hintProjectUnavailable": "Model yang diatur untuk “{{project}}” tidak tersedia saat ini. Pilih model lain di sana, atau pilih satu untuk grup ini di sini.",
           "hintFixed": "Grup ini punya model sendiri. Tugas di grup ini yang modelnya belum diubah berganti pada pesan berikutnya; tugas baru memakai model ini.",
           "followDefault": "Ikuti pengaturan “Percakapan baru”",
-          "followProject": "Ikuti proyek “{{project}}”"
+          "followProject": "Ikuti proyek “{{project}}”",
+          "followCompanion": "Ikuti rekan"
         },
         "permission": {
           "label": "Izin",
@@ -9652,14 +9707,44 @@
           "resume": "Lanjutkan",
           "chip": "Anggota boleh bertanya",
           "pausedChip": "Anggota dijeda",
-          "resumeFailed": "Tidak dapat melanjutkan. Coba lagi nanti."
+          "resumeFailed": "Tidak dapat melanjutkan. Coba lagi nanti.",
+          "enabledHint": "Saat aktif, anggota lain yang menyebut bot dengan @ juga mendapat jawaban menggunakan proyek dan model grup ini.",
+          "allChip": "Anggota memakai izin grup",
+          "permission": {
+            "label": "Izin anggota",
+            "default": {
+              "title": "Maksimal Peninjauan otomatis",
+              "hint": "Permintaan mereka tidak dianggap sebagai persetujuan Anda, sehingga perubahan eksternal atau sensitif akan meminta konfirmasi Anda terlebih dahulu. Pertanyaan Anda tetap memakai izin grup ini."
+            },
+            "all": {
+              "title": "Sama dengan izin grup ini (sama seperti saya)",
+              "hint": "Anggota langsung berjalan dengan izin grup ini. Perubahan memori pribadi dan kontrol lintas tugas tetap dilindungi."
+            },
+            "allConfirm": {
+              "title": "Izinkan semua anggota di {{name}} memakai izin grup ini?",
+              "description": "Anggota tidak lagi dibatasi pada Peninjauan otomatis dan akan memakai izin grup saat ini ({{mode}}). Jika nanti Anda mengubah grup ini ke Akses penuh, anggota juga mendapat Akses penuh. Memori pribadi dan kontrol lintas tugas tetap dilindungi.",
+              "bypassTitle": "Izinkan semua anggota di {{name}} memakai Akses penuh?",
+              "bypassDescription": "Grup ini sedang menggunakan Akses penuh. Siapa pun di grup yang menyebut bot dengan @ dapat membaca atau menulis file serta menjalankan perintah di komputer ini tanpa konfirmasi, dan pesan grup dapat memengaruhi tindakannya. Memori pribadi dan kontrol lintas tugas tetap dilindungi. Aktifkan hanya di grup yang benar-benar Anda percaya.",
+              "confirm": "Izinkan",
+              "cancel": "Batal"
+            },
+            "allBypassWarning": "Akses penuh sedang aktif: siapa pun di grup yang menyebut bot dengan @ dapat membaca atau menulis file serta menjalankan perintah tanpa konfirmasi."
+          }
         },
         "statusCustom": "Pengaturan sendiri",
         "shownHint": "Menampilkan {{shown}} dari {{total}}. Ketik nama untuk memfilter.",
-        "fieldsNote": "Perubahan proyek, model, dan izin berlaku saat tugas berikutnya dimulai di grup ini; tugas yang berjalan tidak dipindahkan.",
+        "fieldsNote": "Perubahan model dan izin berlaku mulai pesan berikutnya. Perubahan proyek berlaku saat tugas berikutnya dimulai; tugas yang sedang berjalan tidak dipindahkan.",
         "dm": {
           "name": "Pesan langsung",
           "kind": "Semua pesan langsung"
+        },
+        "dmNote": "Perubahan model dan izin berlaku mulai pesan berikutnya.",
+        "groupActivation": {
+          "label": "Kapan membalas",
+          "hint": "“Semua pesan” membaca setiap pesan di grup dan menggunakan lebih banyak panggilan model.",
+          "mention": "Hanya saat @disebut",
+          "always": "Semua pesan",
+          "alwaysChip": "Semua pesan"
         }
       },
       "companionBots": {
@@ -9673,7 +9758,8 @@
         "chats": "Grup dan pesan langsung",
         "chatsHint": "Buka baris untuk menetapkan proyek, model, dan izinnya sendiri. Pengaturan yang belum ditetapkan akan menggunakan pengaturan default di atas.",
         "more": "Pengaturan lainnya",
-        "connection": "Koneksi"
+        "connection": "Koneksi",
+        "chatsHintCompanion": "Buka baris untuk mengatur proyek, model, dan izinnya sendiri. Yang tidak diatur mengikuti bawaan rekan."
       },
       "bots": {
         "title": "Bot",
@@ -13711,8 +13797,7 @@
           "action": "Jika kamu baru saja memakai versi Cindy yang lebih baru, perbarui Cindy di komputer ini ke versi terbaru, lalu mulai ulang layanan latar Cindy dan buka lagi Cindy. Jika tidak, jalankan cindy-host status untuk melihat penyebabnya."
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "Layanan latar Cindy tidak dapat menjangkau layanan masuk saat mulai.",
-          "action": "Periksa jaringan kamu, lalu mulai ulang layanan latar Cindy dan buka lagi Cindy."
+          "body": "Layanan masuk tidak dapat dijangkau. Periksa jaringan kamu."
         },
         "HOST_START_FAILED": {
           "body": "Layanan latar Cindy mengalami error saat mulai.",
@@ -30359,8 +30444,18 @@
       "refused": "Model menolak permintaan",
       "location": "Lokasi ini tidak tersedia untuk tugas ini"
     },
-    "cooldownKind": {"connection": "Kegagalan koneksi", "billing": "Kegagalan penagihan", "model": "Kegagalan model", "device": "Kegagalan perangkat"},
-    "cooldownScope": {"device": "Perangkat", "provider": "Penyedia", "account": "Akun", "model": "Model"},
+    "cooldownKind": {
+      "connection": "Kegagalan koneksi",
+      "billing": "Kegagalan penagihan",
+      "model": "Kegagalan model",
+      "device": "Kegagalan perangkat"
+    },
+    "cooldownScope": {
+      "device": "Perangkat",
+      "provider": "Penyedia",
+      "account": "Akun",
+      "model": "Model"
+    },
     "why": {
       "cooldownUntil": "Dilewati sementara setelah kegagalan baru-baru ini; waktu tunggu dibagikan antar tugas. Saat pemilihan, tersisa sekitar {{seconds}} detik sebelum dapat dicoba lagi.",
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",

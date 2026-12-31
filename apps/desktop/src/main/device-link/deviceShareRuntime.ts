@@ -1,7 +1,8 @@
 import path from 'node:path';
+import { executionCapabilities } from '@cindy/maker-shared/execution-target';
 import { z } from 'zod';
 import { DEVICE_SHARE_CHANNEL, deviceShareHostPeer } from '@cindy/device-link';
-import { ownerScopedUserDataPath, activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { ownerScopedUserDataPath, activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { getDeviceId, getActiveAuthRealm } from '../authManager.js';
 import { userDataPath } from '../userDataPath.js';
 import { deviceName } from './deviceName.js';
@@ -32,6 +33,7 @@ type RemoteInvoke = typeof import('./index.js').remoteInvoke;
 
 class DeviceShareRuntime {
   readonly host: DeviceShareHost;
+  private closed = false;
   private readonly key = providerKey();
   private readonly owner = activeOwnerScopeKey();
   constructor() {
@@ -40,9 +42,10 @@ class DeviceShareRuntime {
     this.host = new DeviceShareHost(path.join(userDataPath('device-shares'), this.key ?? 'offline', 'host'),
       deviceShareWorkspace, () => !!this.key && this.valid());
   }
-  valid() { return this.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending() && this.key === providerKey(); }
+  valid() { return !this.closed && this.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending() && this.key === providerKey(); }
   private assert() { if (!this.valid()) unavailable(); }
   close() {
+    this.closed = true;
     this.host.close();
   }
   async invoke(shareId: string, request: unknown, remoteInvoke: RemoteInvoke) {
@@ -74,8 +77,8 @@ class DeviceShareRuntime {
         const row = received[index];
         const peerId = deviceShareHostPeer(row.shareId, row.hostDeviceId);
         try {
-          const { policy, platform } = z.object({ policy: deviceSharePolicySchema, platform: z.enum(['win32', 'linux', 'darwin']) }).parse(await this.invoke(row.shareId, { op: 'describe' }, remoteInvoke));
-          views[index] = { ...row, policy, platform, peerId, online: true };
+          const { policy, platform, projectContext } = z.object({ policy: deviceSharePolicySchema, projectContext: z.boolean().optional(), platform: z.enum(['win32', 'linux', 'darwin']) }).parse(await this.invoke(row.shareId, { op: 'describe' }, remoteInvoke));
+          views[index] = { ...row, ...executionCapabilities({ projectContext }), policy, platform, peerId, online: true };
         } catch { views[index] = { ...row, peerId, online: false }; }
       }
     }));
@@ -115,6 +118,7 @@ class DeviceShareRuntime {
       if (cmd.op === 'revoke') {
         this.host.update(cmd.shareId, null);
         await revokeAgentNetDeviceShare(cmd.shareId);
+        void this.host.cleanupRevoked(cmd.shareId).catch(() => undefined);
       } else {
         const policy = await normalizeDeviceSharePolicy(cmd.policy);
         assertEnabled();
@@ -129,6 +133,10 @@ class DeviceShareRuntime {
   }
 }
 let runtime: DeviceShareRuntime | undefined;
+onAppSessionInvalidated(() => {
+  runtime?.close();
+  runtime = undefined;
+});
 function activeRuntime() {
   if (!runtime?.valid()) {
     runtime?.close();

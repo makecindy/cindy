@@ -20137,7 +20137,7 @@ describe('composerDraftSyncBridge', () => {
         mediaUrl: remoteBlob,
         ...(attInput.annotationStrokes ? { annotationStrokes: attInput.annotationStrokes as ComposerDraftAttachment['annotationStrokes'] } : {}),
         ...(attInput.annotationImageSize ? { annotationImageSize: attInput.annotationImageSize as ComposerDraftAttachment['annotationImageSize'] } : {}),
-        addedAt: 1000 + rev,
+        addedAt: mutation.updatedAt as number,
       };
       const draft: ComposerDraftRecord = {
         sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
@@ -20204,7 +20204,7 @@ describe('composerDraftSyncBridge', () => {
               mediaUrl: remoteBlob,
               annotationStrokes: cropStrokes,
               annotationImageSize: { width: 800, height: 600 },
-              addedAt: 2000,
+              addedAt: mutateCalls[1]!.updatedAt as number,
             },
           ],
           revision: 2,

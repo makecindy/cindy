@@ -905,9 +905,9 @@ const coverageHint = (error) => (/信号/.test(error)
   ? `${error}。本 PR 没改覆盖清单脚本时先重跑一次；仍然失败请找 Host 迁移负责人处理，线上急修可按急修放行合入`
   : `${error}，先修 pnpm check:host-channels 报出的问题`);
 
-function runCoverage(repo, coveragePath) {
+function runCoverage(repo, coveragePath, base) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ['--max-old-space-size=8192', path.join(repo, 'scripts/host-channel-coverage.mjs'), '--stdout', '--json', coveragePath], { cwd: repo, stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
+    const child = spawn(process.execPath, ['--max-old-space-size=8192', path.join(repo, 'scripts/host-channel-coverage.mjs'), '--stdout', '--base', base, '--json', coveragePath], { cwd: repo, stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
     child.on('error', (error) => resolve(`覆盖清单脚本没能启动（${error.message}）`));
     child.on('exit', (code, signal) => resolve(signal ? `覆盖清单脚本被信号 ${signal} 终止${signal === 'SIGABRT' ? '（多半是内存不够）' : ''}` : code === 0 ? undefined : `覆盖清单脚本退出码 ${code}`));
   });
@@ -939,7 +939,7 @@ if (isMain) {
         if (!coveragePath) {
           tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-migration-direction-'));
           coveragePath = path.join(tempDir, 'coverage.json');
-          pending = runCoverage(repo, coveragePath);
+          pending = runCoverage(repo, coveragePath, base);
         }
         const prepared = prepare({ repo, base, head, root });
         const coverageError = await pending;
