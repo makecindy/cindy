@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { inspect } from 'node:util';
 import { AdmissionError, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
 import { prepareAttachedClientDataDir } from '../../../desktop/src/main/attachedClientDataCore.js';
 import {
@@ -247,13 +248,15 @@ async function fixture(t: TestContext) {
   }
 
   let running: Awaited<ReturnType<typeof serve>> | undefined;
+  let refusal: unknown;
   const coordinate = (binding: string) => runManagedCoordinator(context(), exited.pid!, binding, {
     async preflight() {
       try { await launchHost(); return 1; }
       catch (error) { return error instanceof AdmissionError && error.code === 'WRITER_RESTART_REQUIRED' ? 75 : 1; }
     },
     async start() {
-      running = await serve(await launchHost());
+      try { running = await serve(await launchHost()); }
+      catch (error) { refusal = error; throw error; }
       return { pid: running.pid, exitCode: null, signalCode: null };
     },
   });
@@ -262,6 +265,7 @@ async function fixture(t: TestContext) {
   return {
     appData, paths, target, receipt, binding, context, coordinate, open, drizzle,
     running: () => running,
+    refusal: () => inspect(refusal),
     async stop() { await running!.stop(); running = undefined; },
     async restart() {
       state.boot = process.platform + ':' + randomUUID();
@@ -281,7 +285,8 @@ test('a restart that gives the disk another number neither blocks the switch nor
     await f.restart();
     assert.equal(await managedRoute(f.context()), 'coordinate', round);
     assert.equal(managedBinding(f.context()), f.binding, round);
-    assert.equal(await f.coordinate(f.binding), 'CLIENT', round);
+    const outcome = await f.coordinate(f.binding);
+    assert.equal(outcome, 'CLIENT', round + ': ' + f.refusal());
     assert.equal(await managedRoute(f.context()), 'attach', round);
     assert.equal(isHostProfileAdopted(f.target), true);
     if (preferences) {
@@ -323,6 +328,7 @@ test('an import cut short before the restart resumes after the disk gets another
   } finally { await first.release(); }
   const imported = lstatSync(join(f.target, 'settings.json'), { bigint: true }).ino;
   await f.restart();
-  assert.equal(await f.coordinate(f.binding), 'CLIENT');
+  const outcome = await f.coordinate(f.binding);
+  assert.equal(outcome, 'CLIENT', f.refusal());
   assert.equal(lstatSync(join(f.target, 'settings.json'), { bigint: true }).ino, imported);
 });
