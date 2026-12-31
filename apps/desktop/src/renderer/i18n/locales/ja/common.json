@@ -91,7 +91,8 @@
     "WINDOW_DATA_COPY_FAILED": "元のウィンドウデータ（内蔵ブラウザのログイン、画面設定、下書き、ウィンドウ位置など）をコピーできませんでした。元のフォルダのデータはそのまま残っています。再試行するか、コピーせずに Cindy を開くことができます。",
     "WINDOW_DATA_COPY_RETRY": "再試行",
     "WINDOW_DATA_COPY_SKIP": "コピーせずに続行",
-    "WINDOW_DATA_COPY_CANCEL": "終了"
+    "WINDOW_DATA_COPY_CANCEL": "終了",
+    "STARTING": "Cindy を起動しています…"
   },
   "antigravityVerification": {
     "title": "Google アカウントの確認",

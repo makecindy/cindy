@@ -45,7 +45,8 @@ import { promptAttachedWindowDataCopyFailure } from './attachedWindowDataCopyPro
 import { isUnattendedCloudGuest } from './unattendedCloudGuest.js';
 import { readPackagedDesktopExpectedRelease, type CutoverReleaseIdentity } from './hostAttachConsistencyCore.js';
 import originalFs from 'original-fs';
-import { coldStartVerifier } from './releaseHandoverCore.js';
+import { coldStartVerifier, type StartupVerifyReport } from './releaseHandoverCore.js';
+import { detachStartupNoticeChain, markStartupNoticeStart, startupNoticeDone } from './startupNoticeChain.js';
 import { enterManagedDesktop, managedHandoverStarted, switchedByPackagedHost } from './profileHandoverLauncher.js';
 import { installHandoverSwitch } from './hostHandoverSwitchCore.js';
 import { createProfileStartupDiagnostics, type StartupDiagnostic } from './profileStartupDiagnostics.js';
@@ -94,6 +95,7 @@ if (isPackagedNativeAbiSmoke()) {
 } else {
   void launchDesktop(protocol, startDesktop).catch((err) => {
     if (isStartupAborted(err)) return;
+    startupNoticeDone();
     stderr.write(`[cindy] fatal: ${(err as Error).stack ?? err}\n`);
     app.exit(1);
   });
@@ -296,6 +298,7 @@ async function startDesktop(): Promise<void> {
       source, appData: app.getPath('appData'), region, version: app.getVersion(), platform: process.platform,
     }));
   };
+  const verifyReports: StartupVerifyReport[] = [];
   try {
     const resetId = process.argv.find(value => value.startsWith('--reset-host-handover='))?.slice('--reset-host-handover='.length);
     let managedAttach = false;
@@ -317,6 +320,7 @@ async function startDesktop(): Promise<void> {
       resources: process.resourcesPath, executable: process.execPath, packaged: app.isPackaged, custom: !!instanceConfig,
       reset: resetId !== undefined, api: !!process.env.CINDY_HOST_API, unused: !!unusedProfileDirAtLaunch, result,
       verifyWorker: path.join(__dirname, 'releaseVerifyWorker.js'),
+      report: value => { verifyReports.push(value); },
     }, handover.record);
     handover.checking('service-registration-stat');
     service = findService(handover.record);
@@ -353,6 +357,14 @@ async function startDesktop(): Promise<void> {
         }
         handover.select('managed');
         handover.checking('managed-route');
+        markStartupNoticeStart({
+          region: CURRENT_CINDY_REGION, platform: process.platform,
+          text: () => createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]).t('profileHandover.STARTING'),
+          update: { source, appData, region: CURRENT_CINDY_REGION },
+          startedAt: Date.now() - process.uptime() * 1000,
+        });
+        process.once('exit', startupNoticeDone);
+        if (typeof app.once === 'function') app.once('will-quit', startupNoticeDone);
         const route = await enterManagedDesktop({ source, region: CURRENT_CINDY_REGION, version: app.getVersion(),
           appData, platform: process.platform }, process.resourcesPath, async () => {
           const check = await verify();
@@ -366,7 +378,7 @@ async function startDesktop(): Promise<void> {
           handover.reject(error);
           return 'legacy' as const;
         });
-        if (route === 'coordinate') abort(0);
+        if (route === 'coordinate') { detachStartupNoticeChain(); abort(0); }
         managedAttach = route === 'attach';
       }
     }
@@ -462,6 +474,7 @@ async function startDesktop(): Promise<void> {
                   return () => originalFs.rmSync(promptDir, { recursive: true, force: true });
                 },
                 promptChoice: async () => {
+                  startupNoticeDone();
                   const { t } = startupI18n();
                   return promptAttachedWindowDataCopyFailure(dialog, t);
                 },
@@ -477,6 +490,7 @@ async function startDesktop(): Promise<void> {
             abort(1);
           }
           if (copyOutcome === 'relaunch') {
+            detachStartupNoticeChain();
             app.relaunch({ args: stripHandoverResultArg(process.argv.slice(1)) });
             abort(0);
           }
@@ -521,6 +535,7 @@ async function startDesktop(): Promise<void> {
           if (preReadyRelaunch.relaunched) {
             throw recoveryFailure('VERIFY');
           }
+          detachStartupNoticeChain();
           app.relaunch({
             args: buildPreReadyRelaunchArgs(process.argv.slice(1), {
               firstServiceConnection: Boolean(attachedClientData?.firstServiceConnection),
@@ -563,6 +578,7 @@ async function startDesktop(): Promise<void> {
     } catch (error) {
       if (!(error instanceof AdmissionError)) throw error;
       admission.reject(error);
+      startupNoticeDone();
       const { t } = startupI18n(directory);
       const message = recoveryMessage(error, t);
       stderr.write(`[cindy] ${message}\n`);
@@ -639,6 +655,11 @@ async function startDesktop(): Promise<void> {
     logDir: desktopRuntimeKind(process.env) === 'client' ? path.join(profileDir, 'logs') : undefined,
     version: app.getVersion(),
   });
+  for (const report of verifyReports) {
+    createLogger('startup').info(
+      `release verification ${report.passed ? 'passed' : 'failed'} mode=${report.mode} workers=${report.workers} ${report.durationMs}ms`,
+    );
+  }
   if (windowsTempStartup) {
     const tempLog = createLogger('windows-temp-startup');
     const { reason } = windowsTempStartup;

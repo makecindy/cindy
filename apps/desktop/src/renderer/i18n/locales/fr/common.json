@@ -91,7 +91,8 @@
     "WINDOW_DATA_COPY_FAILED": "Impossible de copier les anciennes données de fenêtre (connexions du navigateur intégré, réglages d’interface, brouillons et positions de fenêtre). Les fichiers d’origine restent intacts. Vous pouvez réessayer ou ouvrir Cindy sans les copier.",
     "WINDOW_DATA_COPY_RETRY": "Réessayer",
     "WINDOW_DATA_COPY_SKIP": "Continuer sans copier",
-    "WINDOW_DATA_COPY_CANCEL": "Quitter"
+    "WINDOW_DATA_COPY_CANCEL": "Quitter",
+    "STARTING": "Démarrage de Cindy…"
   },
   "antigravityVerification": {
     "title": "Validez votre compte Google",

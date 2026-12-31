@@ -91,7 +91,8 @@
     "WINDOW_DATA_COPY_FAILED": "Tidak dapat menyalin data jendela sebelumnya (login peramban bawaan, pengaturan tampilan, draf, dan posisi jendela). Berkas asli tetap utuh. Anda dapat mencoba lagi atau membuka Cindy tanpa menyalinnya.",
     "WINDOW_DATA_COPY_RETRY": "Coba lagi",
     "WINDOW_DATA_COPY_SKIP": "Lanjut tanpa menyalin",
-    "WINDOW_DATA_COPY_CANCEL": "Keluar"
+    "WINDOW_DATA_COPY_CANCEL": "Keluar",
+    "STARTING": "Memulai Cindy…"
   },
   "antigravityVerification": {
     "title": "Verifikasi akun Google-mu",

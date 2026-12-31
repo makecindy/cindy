@@ -511,7 +511,15 @@ async function verifyHostReleaseOnce(io: Files, root: string, target: ReleaseTar
 type Launch = ReleaseTarget & {
   resources: string; executable: string; packaged: boolean; custom: boolean;
   reset: boolean; api: boolean; unused: boolean; result?: string; verifyWorker?: string;
+  report?: (report: StartupVerifyReport) => void;
 };
+
+export interface StartupVerifyReport {
+  mode: 'threaded' | 'single' | 'fallback';
+  workers: number;
+  durationMs: number;
+  passed: boolean;
+}
 
 export function coldStartVerifier(io: Files, pin: ReleasePin | null, launch: Launch, diagnostic?: StartupDiagnostic) {
   if (!pin || !launch.packaged || launch.custom || launch.reset || launch.api ||
@@ -548,9 +556,19 @@ export function coldStartVerifier(io: Files, pin: ReleasePin | null, launch: Lau
       const source = readReleaseFile(io, pathApi.join(canonicalResources, 'cindy-source.json'));
       requireRelease(JSON.parse(source.toString('utf8')).sourceCommit === pin.commit);
       check = 'managed-host-package';
-      const checkHost = await verifyHostRelease(io, pathApi.join(canonicalResources, 'cindy-host'), { ...launch, embedded: true }, pin,
-        current => { check = current; }, diagnostic,
-        defaultVerifyThreads(launch.platform, launch.verifyWorker));
+      const threads = defaultVerifyThreads(launch.platform, launch.verifyWorker);
+      let mode: StartupVerifyReport['mode'] = 'single';
+      const startedAt = performance.now();
+      let passed = false;
+      let checkHost: () => void;
+      try {
+        checkHost = await verifyHostRelease(io, pathApi.join(canonicalResources, 'cindy-host'), { ...launch, embedded: true }, pin,
+          current => { check = current; }, diagnostic,
+          threads && { ...threads, onMode: reported => { mode = reported; threads.onMode?.(reported); } });
+        passed = true;
+      } finally {
+        launch.report?.({ mode, workers: threads?.workers ?? 0, durationMs: Math.round(performance.now() - startedAt), passed });
+      }
       const release = Object.freeze({
         version: launch.version,
         commit: pin.commit,

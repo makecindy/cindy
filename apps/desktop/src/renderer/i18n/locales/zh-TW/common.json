@@ -91,7 +91,8 @@
     "WINDOW_DATA_COPY_FAILED": "未能帶入原來的視窗資料（內嵌瀏覽器登入、介面設定、草稿與視窗位置等）。原目錄裡的資料完好無損。可以重試，或先不帶過去直接開啟 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重試",
     "WINDOW_DATA_COPY_SKIP": "先不帶過去",
-    "WINDOW_DATA_COPY_CANCEL": "結束"
+    "WINDOW_DATA_COPY_CANCEL": "結束",
+    "STARTING": "正在啟動 Cindy…"
   },
   "antigravityVerification": {
     "title": "驗證 Google 帳戶",

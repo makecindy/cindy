@@ -11,7 +11,7 @@ import {
   sameVerifiedWindowsPhysicalPath,
   type WindowsPhysicalPathIo,
 } from '../windowsPhysicalPathCore.js';
-import { coldStartVerifier, verifyHostRelease } from '../releaseHandoverCore.js';
+import { coldStartVerifier, verifyHostRelease, type StartupVerifyReport } from '../releaseHandoverCore.js';
 
 interface SimEntry {
   kind: 'dir' | 'file' | 'symlink';
@@ -234,6 +234,24 @@ function createSimulatedWindowsInstall(options: {
 }
 
 describe('G5 Windows physical path verification core and releaseHandoverCore', () => {
+  it('reports the verification mode, thread count and duration without paths, for both passing and failing releases', async () => {
+    const sim = createSimulatedWindowsInstall();
+    const launch = {
+      ...sim.target, resources: sim.canonResources, executable: sim.canonExe,
+      packaged: true, custom: false, reset: false, api: false, unused: false,
+    };
+    const reports: StartupVerifyReport[] = [];
+    const postCheck = await coldStartVerifier(sim.io as unknown as typeof fs, sim.pin, { ...launch, report: value => reports.push(value) })!();
+    expect(() => postCheck()).not.toThrow();
+    expect(reports).toEqual([{ mode: 'single', workers: 0, durationMs: expect.any(Number), passed: true }]);
+    expect(JSON.stringify(reports)).not.toMatch(/Program Files|Cindy\.exe/);
+
+    const rejected: StartupVerifyReport[] = [];
+    await expect(coldStartVerifier(sim.io as unknown as typeof fs, { ...sim.pin, sha256: 'b'.repeat(64) },
+      { ...launch, report: value => rejected.push(value) })!()).rejects.toThrow(/Invalid managed Host release/);
+    expect(rejected).toEqual([{ mode: 'single', workers: 0, durationMs: expect.any(Number), passed: false }]);
+  });
+
   it('accepts verified same-physical-path Windows aliases (drive case, dir/exe case, 8.3 short name, shortcut target)', async () => {
     const sim = createSimulatedWindowsInstall();
     const cases: Array<[string, string, string]> = [

@@ -91,7 +91,8 @@
     "WINDOW_DATA_COPY_FAILED": "未能攜入舊窗資料（內嵌瀏覽器登入、介面設定、草稿與窗位等）。原處資料無損。可重試，或暫不攜入而徑啟 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重試",
     "WINDOW_DATA_COPY_SKIP": "暫不攜入",
-    "WINDOW_DATA_COPY_CANCEL": "退"
+    "WINDOW_DATA_COPY_CANCEL": "退",
+    "STARTING": "方啟 Cindy…"
   },
   "antigravityVerification": {
     "title": "驗 Google 帳戶",

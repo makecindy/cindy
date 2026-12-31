@@ -211,7 +211,7 @@ const boundaries = {
     stripHandoverResultArg: argv => argv,
   },
 };
-const real = new Set(['./hostHandoverSwitchCore.js', './desktopCredentialKey.js', './profileStartupDiagnostics.js', './desktopStartupLifecycle.js', './startupAbort.js', './devCliFlags.js', './devKeychainName.js',
+const real = new Set(['./hostHandoverSwitchCore.js', './desktopCredentialKey.js', './startupNoticeChain.js', './profileStartupDiagnostics.js', './desktopStartupLifecycle.js', './startupAbort.js', './devCliFlags.js', './devKeychainName.js',
   './devKeychainMarkerIo.js', './logger.js', './hostDelegationEnv.js', '@cindy/maker-shared/brand-identity']);
 if (scenario) {
   const gate = require('@cindy/maker-core/handover-gate');
