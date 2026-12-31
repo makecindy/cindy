@@ -327,7 +327,6 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
   root.mc = 'mc';
   const scopes = [root];
   const alternatives: { depth: number; selected: boolean }[] = [];
-  let inBody = false;
   let skipDepth = 0;
   const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<(\/?)([^\s/<>!?]+)((?:[^<>"']|"[^"]*"|'[^']*')*)>/y;
   const attribute = /\s([^\s=]+)\s*=\s*("[^"]*"|'[^']*')/g;
@@ -384,7 +383,6 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
         if (scopes.length === 1) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
         scopes.pop();
         normalized = '</' + tag + '>';
-        if (tag === 'w:body') inBody = false;
         if (alternate && scopes.length <= alternate.depth) {
           if (scopes.length < alternate.depth) alternatives.pop();
           normalized = '';
@@ -411,13 +409,12 @@ function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
           if (!alternate.selected && (supportedChoice || tag === 'mc:Fallback')) alternate.selected = true;
           else if (!empty) skipDepth = 1;
           normalized = '';
-        } else if (inBody && tag === 'mc:AlternateContent') {
+        } else if (tag === 'mc:AlternateContent') {
           if (!empty) alternatives.push({ depth: scopes.length + 1, selected: false });
           normalized = '';
         }
         if (!empty && !skipDepth) {
           scopes.push(scope);
-          if (tag === 'w:body') inBody = true;
         }
       }
     }

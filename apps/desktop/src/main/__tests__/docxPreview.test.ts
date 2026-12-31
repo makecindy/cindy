@@ -358,6 +358,130 @@ describe('readDocxPreview', () => {
     expect(data.truncated).toBe(false);
   });
 
+  it('resolves alternate content in numbering metadata before building definitions', async () => {
+    const numberingXml = `<w:numbering xmlns:w="${wordNamespace}" xmlns:ext="urn:unsupported"
+      xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+      <w:abstractNum w:abstractNumId="0">
+        <w:lvl w:ilvl="0">
+          <mc:AlternateContent>
+            <mc:Choice Requires="ext"><w:start w:val="7"/></mc:Choice>
+            <mc:Fallback><w:start w:val="1"/></mc:Fallback>
+          </mc:AlternateContent>
+          <w:lvlText w:val="%1."/>
+        </w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0">
+          <mc:AlternateContent>
+            <mc:Choice Requires="w"><w:start w:val="3"/></mc:Choice>
+            <mc:Fallback><w:start w:val="9"/></mc:Fallback>
+          </mc:AlternateContent>
+          <w:lvlText w:val="%1."/>
+        </w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="2">
+        <w:lvl w:ilvl="0">
+          <mc:AlternateContent>
+            <mc:Choice Requires="ext"><w:start w:val="7"/></mc:Choice>
+            <mc:Fallback>
+              <mc:AlternateContent>
+                <mc:Choice Requires="w"><w:start w:val="4"/></mc:Choice>
+                <mc:Fallback><w:start w:val="9"/></mc:Fallback>
+              </mc:AlternateContent>
+            </mc:Fallback>
+          </mc:AlternateContent>
+          <w:lvlText w:val="%1."/>
+        </w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="3">
+        <mc:AlternateContent>
+          <mc:Choice Requires="ext">
+            <w:lvl w:ilvl="0"><w:start w:val="7"/><w:lvlText w:val="%1."/></w:lvl>
+          </mc:Choice>
+        </mc:AlternateContent>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+      <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+      <w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>
+      <w:num w:numId="4"><w:abstractNumId w:val="3"/></w:num>
+    </w:numbering>`;
+    const item = (numId: string, text: string) =>
+      `<w:p><w:pPr><w:numPr><w:numId w:val="${numId}"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/numbering.xml': numberingXml,
+      'word/document.xml': `<w:document><w:body>
+        ${item('1', 'One')}${item('1', 'Two')}${item('2', 'Three')}${item('3', 'Four')}${item('4', 'No branch')}
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBuffer(buffer);
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'One', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Two', marker: '2.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Three', marker: '3.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Four', marker: '4.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'No branch' },
+    ]);
+    expect(data.numberingIncomplete).toBe(true);
+  });
+
+  it('resolves alternate content in style and default style metadata', async () => {
+    const numberingXml = `<w:numbering xmlns:w="${wordNamespace}">
+      <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+      <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="7"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+      <w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:start w:val="3"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+      <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+      <w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>
+    </w:numbering>`;
+    const stylesXml = `<w:styles xmlns:w="${wordNamespace}" xmlns:ext="urn:unsupported"
+      xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+      <w:style w:type="paragraph" w:styleId="ExplicitFallback"><w:pPr><mc:AlternateContent>
+        <mc:Choice Requires="ext"><w:numPr><w:numId w:val="2"/></w:numPr></mc:Choice>
+        <mc:Fallback><w:numPr><w:numId w:val="1"/></w:numPr></mc:Fallback>
+      </mc:AlternateContent></w:pPr></w:style>
+      <w:style w:type="paragraph" w:styleId="ExplicitSupported"><w:pPr><mc:AlternateContent>
+        <mc:Choice Requires="w"><w:numPr><w:numId w:val="2"/></w:numPr></mc:Choice>
+        <mc:Fallback><w:numPr><w:numId w:val="1"/></w:numPr></mc:Fallback>
+      </mc:AlternateContent></w:pPr></w:style>
+      <w:style w:type="paragraph" w:default="1" w:styleId="DefaultFallback"><w:pPr><mc:AlternateContent>
+        <mc:Choice Requires="ext"><w:numPr><w:numId w:val="1"/></w:numPr></mc:Choice>
+        <mc:Fallback><w:numPr><w:numId w:val="3"/></w:numPr></mc:Fallback>
+      </mc:AlternateContent></w:pPr></w:style>
+      <w:style w:type="paragraph" w:styleId="ExplicitNested"><w:pPr><mc:AlternateContent>
+        <mc:Choice Requires="ext"><w:numPr><w:numId w:val="2"/></w:numPr></mc:Choice>
+        <mc:Fallback><mc:AlternateContent>
+          <mc:Choice Requires="w"><w:numPr><w:numId w:val="1"/></w:numPr></mc:Choice>
+          <mc:Fallback><w:numPr><w:numId w:val="3"/></w:numPr></mc:Fallback>
+        </mc:AlternateContent></mc:Fallback>
+      </mc:AlternateContent></w:pPr></w:style>
+      <w:style w:type="paragraph" w:styleId="ExplicitNoBranch"><w:pPr><mc:AlternateContent>
+        <mc:Choice Requires="ext"><w:numPr><w:numId w:val="2"/></w:numPr></mc:Choice>
+      </mc:AlternateContent></w:pPr></w:style>
+    </w:styles>`;
+    const paragraph = (text: string, styleId?: string) =>
+      `<w:p>${styleId ? `<w:pPr><w:pStyle w:val="${styleId}"/></w:pPr>` : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/numbering.xml': numberingXml,
+      'word/styles.xml': stylesXml,
+      'word/document.xml': `<w:document><w:body>
+        ${paragraph('Explicit fallback', 'ExplicitFallback')}
+        ${paragraph('Explicit supported', 'ExplicitSupported')}
+        ${paragraph('Default fallback')}
+        ${paragraph('Explicit nested', 'ExplicitNested')}
+        ${paragraph('No branch', 'ExplicitNoBranch')}
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBuffer(buffer);
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'Explicit fallback', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Explicit supported', marker: '7.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Default fallback', marker: '3.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Explicit nested', marker: '2.' },
+      { kind: 'paragraph', text: 'No branch' },
+    ]);
+    expect(data.numberingIncomplete).toBeFalsy();
+  });
+
   it('ignores commented paragraphs and runs before counting and extracting text', async () => {
     const props = '<w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>';
     const buffer = await buildZip({
