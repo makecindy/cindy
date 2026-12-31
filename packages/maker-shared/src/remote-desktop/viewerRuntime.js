@@ -363,7 +363,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     wheelGrip = find("mouse-wheel-grip");
   let nativeMouseControls = false;
   let nativeTouchpadEnabled = false;
-  const heldTouchpadButtons = new Set();
+  const heldTouchpadButtons = new Map();
   const mouseControlHandlers = new Map();
   function listenMouse(el, type, handler) {
     listen(el, type, handler);
@@ -1543,6 +1543,28 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         String(heldMouse.has(button)),
       );
   }
+  function pressControlButton(button) {
+    clearTimeout(hold);
+    if (start) start.usedMouseButton = true;
+    if (nativeTouchpad?.down) nativeTouchpad.usedMouseButton = true;
+    const pressPoint = { x: cx, y: cy };
+    queue({ kind: "button", button, down: true, x: cx, y: cy });
+    flush();
+    return pressPoint;
+  }
+  function releaseControlButton(button, pressPoint, isTapRelease) {
+    const up = { kind: "button", button, down: false, x: cx, y: cy };
+    if (
+      !config.desktop &&
+      button === 0 &&
+      isTapRelease &&
+      pressPoint?.x === cx &&
+      pressPoint?.y === cy
+    )
+      rememberTap(up);
+    queue(up);
+    flush();
+  }
   for (const [name, button] of [
     ["left", 0],
     ["right", 2],
@@ -1552,26 +1574,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     listenMouse(el, "pointerdown", (e) => {
       e.preventDefault();
       if (!control || !showMouseButtons || heldMouse.has(button) || heldTouchpadButtons.has(button)) return;
-      clearTimeout(hold);
-      if (start) start.usedMouseButton = true;
-      if (nativeTouchpad?.down) nativeTouchpad.usedMouseButton = true;
       if (!e.nativeInput) el.setPointerCapture(e.pointerId);
       heldMouse.set(button, e.pointerId);
-      pressPoint = { x: cx, y: cy };
-      queue({ kind: "button", button, down: true, x: cx, y: cy });
-      flush();
+      pressPoint = pressControlButton(button);
       updateMouseButtons();
     });
     const up = (e) => {
       e.preventDefault();
       if (heldMouse.get(button) !== e.pointerId) return;
       heldMouse.delete(button);
-      const up = { kind: "button", button, down: false, x: cx, y: cy };
-      if (!config.desktop && button === 0 && e.type === "pointerup" &&
-          pressPoint?.x === cx && pressPoint?.y === cy) rememberTap(up);
+      releaseControlButton(button, pressPoint, e.type === "pointerup");
       pressPoint = null;
-      queue(up);
-      flush();
       updateMouseButtons();
     };
     listenMouse(el, "pointerup", up);
@@ -3693,26 +3706,19 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               (message.button === 0 && drag)
             )
               break;
-            if (nativeTouchpad?.down) nativeTouchpad.usedMouseButton = true;
-            heldTouchpadButtons.add(message.button);
-            queue({
-              kind: "button",
-              button: message.button,
-              down: true,
-              x: cx,
-              y: cy,
-            });
-            flush();
+            heldTouchpadButtons.set(
+              message.button,
+              pressControlButton(message.button),
+            );
           } else {
-            if (!heldTouchpadButtons.delete(message.button)) break;
-            queue({
-              kind: "button",
-              button: message.button,
-              down: false,
-              x: cx,
-              y: cy,
-            });
-            flush();
+            if (!heldTouchpadButtons.has(message.button)) break;
+            const pressPoint = heldTouchpadButtons.get(message.button);
+            heldTouchpadButtons.delete(message.button);
+            releaseControlButton(
+              message.button,
+              pressPoint,
+              message.cancel !== true,
+            );
           }
           break;
         }
@@ -3864,7 +3870,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           flush();
         }
         if (!nativeMouseControls && !nativeTouchpadEnabled && heldTouchpadButtons.size) {
-          for (const button of heldTouchpadButtons)
+          for (const button of heldTouchpadButtons.keys())
             queue({ kind: "button", button, down: false, x: cx, y: cy });
           heldTouchpadButtons.clear();
           flush();

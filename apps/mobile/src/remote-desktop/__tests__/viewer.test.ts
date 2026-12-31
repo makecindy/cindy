@@ -3359,6 +3359,89 @@ describe("remote desktop three-segment backdrop", () => {
     ]);
   });
 
+  it.each([0, 2] as const)(
+    "consumes an active screen touch when pressing and releasing touchpad button %i so lifting the screen finger adds no extra click",
+    (button) => {
+      const v = viewer();
+      v.elements.stage.clientWidth = 390;
+      v.elements.stage.clientHeight = 844;
+      v.send({ type: "init", epoch: "consume", width: 1600, height: 900 });
+      v.send({ type: "mode", mode: "touch" });
+      v.send({ type: "control", enabled: true });
+      v.send({
+        type: "mouseButtons",
+        native: false,
+        touchpad: true,
+        enabled: false,
+        fitToInsets: true,
+        topInset: 119,
+        bottomInset: 366,
+      });
+
+      const before = v.messages.flatMap((m) => m.events ?? []).length;
+      v.pointer("pointerdown", 1, 195, 250);
+      v.send({ type: "nativeTouchpad", button, down: true });
+      v.ack();
+      v.send({ type: "nativeTouchpad", button, down: false });
+      v.ack();
+      v.pointer("pointerup", 1, 195, 250);
+      v.flush();
+
+      expect(
+        v.messages.flatMap((m) => m.events ?? []).slice(before),
+      ).toEqual([
+        { kind: "button", button, down: true, x: 0.5, y: 0.5 },
+        { kind: "button", button, down: false, x: 0.5, y: 0.5 },
+      ]);
+    },
+  );
+
+  it("marks fieldTap only for stationary left touchpad button clicks and omits it for drags, cancellations, and right clicks", () => {
+    const v = viewer();
+    v.elements.stage.clientWidth = 390;
+    v.elements.stage.clientHeight = 844;
+    v.send({ type: "init", epoch: "field", width: 1600, height: 900 });
+    v.send({ type: "control", enabled: true });
+    v.send({
+      type: "mouseButtons",
+      native: false,
+      touchpad: true,
+      enabled: false,
+      fitToInsets: true,
+      topInset: 119,
+      bottomInset: 366,
+    });
+
+    const inputMessages = () => v.messages.filter((m) => m.type === "input");
+
+    v.send({ type: "nativeTouchpad", button: 0, down: true });
+    v.ack();
+    v.send({ type: "nativeTouchpad", button: 0, down: false });
+    v.ack();
+    expect(inputMessages().at(-1)?.fieldTap).toBe(true);
+
+    v.send({ type: "nativeTouchpad", button: 0, down: true });
+    v.ack();
+    v.send({ type: "nativeTouchpad", dx: 39, dy: 0 });
+    v.flush();
+    v.ack();
+    v.send({ type: "nativeTouchpad", button: 0, down: false });
+    v.ack();
+    expect(inputMessages().at(-1)?.fieldTap).toBeUndefined();
+
+    v.send({ type: "nativeTouchpad", button: 0, down: true });
+    v.ack();
+    v.send({ type: "nativeTouchpad", button: 0, down: false, cancel: true });
+    v.ack();
+    expect(inputMessages().at(-1)?.fieldTap).toBeUndefined();
+
+    v.send({ type: "nativeTouchpad", button: 2, down: true });
+    v.ack();
+    v.send({ type: "nativeTouchpad", button: 2, down: false });
+    v.ack();
+    expect(inputMessages().at(-1)?.fieldTap).toBeUndefined();
+  });
+
   it("keeps the desktop view stable when opening and closing the portrait keyboard from standalone touchpad layout", () => {
     const v = viewer();
     v.elements.stage.clientWidth = 390;

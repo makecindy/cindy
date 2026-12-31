@@ -124,7 +124,7 @@ function TouchpadButton({
     pressedRef.current = false;
     touchIdRef.current = null;
     setPressed(false);
-    send({ type: "nativeTouchpad", button, down: false });
+    send({ type: "nativeTouchpad", button, down: false, cancel: true });
   };
 
   return (
