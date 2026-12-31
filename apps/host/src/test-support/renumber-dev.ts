@@ -97,6 +97,11 @@ export async function installDevRenumbering(t: TestContext, root: string) {
   });
 
   return {
+    nativePath(file: string): string {
+      const translated = translatePath(file);
+      assert.ok(typeof translated === 'string');
+      return translated;
+    },
     bump(files: readonly string[] = []) {
       const before = files.map(file => fs.lstatSync(file, { bigint: true }));
       shift += 3n;

@@ -38,6 +38,7 @@ async function fixture(t: TestContext) {
   const boundary = createOwnerBoundaryStop({ beginStop: noop });
   let fault = '';
   let drain = async () => {};
+  let devices: Awaited<ReturnType<typeof installDevRenumbering>> | undefined;
   const prepared: string[] = [];
   const retired: string[] = [];
   const make = () => createHostLocalMode({
@@ -55,7 +56,11 @@ async function fixture(t: TestContext) {
     async prepare(target, physical, check) {
       check();
       assert.equal(connection, null);
-      if (target.owner) connection = new DatabaseSync(ownerDatabasePath(physical, target.owner), { readOnly: false });
+      if (target.owner) {
+        // On macOS the reboot mock translates the simulated /.vol device in fs, but native SQLite bypasses fs.
+        const directory = devices?.nativePath(physical) ?? physical;
+        connection = new DatabaseSync(ownerDatabasePath(directory, target.owner), { readOnly: false });
+      }
       prepared.push(target.mode);
     },
     verifyCloudOwner(owner) { assert.ok(['A', 'B'].includes(owner)); },
@@ -89,6 +94,10 @@ async function fixture(t: TestContext) {
     setDrain: (next: typeof drain) => { drain = next; }, revoke: () => { authorized = false; },
     setFault: (next: string) => { fault = next; }, frozen: () => frozen,
     closeDatabase() { connection?.close(); connection = null; },
+    async simulateRebootDevices() {
+      devices = await installDevRenumbering(t, profile);
+      return devices;
+    },
     async readmitAfterReboot() {
       occupancy.release();
       occupancy = await acquireHostAdmission(profile, { verifyRetirement: async () => {}, fenceDatabases: async () => {},
@@ -451,7 +460,7 @@ test('supports local-mode profile operations under a startup-approved linked or 
 test('recovers a pending local-mode transition after a reboot changes st_dev while still rejecting a replaced database or same-run dev drift',
   { skip: process.platform === 'win32' }, async t => {
     const f = await fixture(t);
-    const dev = await installDevRenumbering(t, f.profile);
+    const dev = await f.simulateRebootDevices();
     f.setFault('pending');
     await assert.rejects(f.core.exitLocal(noop), /crash/);
     assert.equal(fs.existsSync(f.intent), true);
