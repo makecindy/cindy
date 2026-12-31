@@ -1829,6 +1829,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     const preparedNames: string[] = [];
     const uploadedNames: string[] = [];
     let failSecondOnce = true;
+    const rejectUpload = vi.fn(() => { throw new ChatResponseError('ROLE_REQUIRED', 403); });
 
     const mediaCore = createChatMediaCore(
       {
@@ -1852,6 +1853,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       async (route, _method, body) => {
         if (route.endsWith('/media')) {
           const data = body as { name: string; operationId: string };
+          if (data.name === 'alt.pdf') return rejectUpload();
           const id = `media-${++mediaCounter}`;
           preparedMeta.set(id, { name: data.name, operationId: data.operationId });
           preparedNames.push(data.name);
@@ -2095,6 +2097,21 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         idempotency_key: 'idem-thread-pdf-001',
       });
       expect(threadChangedAttachment).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+      expect(postedPayloads).toHaveLength(2);
+
+      const deniedUpload = await call('send_group_message', {
+        group_id: ROOM_ALPHA,
+        attachment_refs: [refAlt.attachment_ref],
+        as_teammate: true,
+        idempotency_key: 'denied-upload-001',
+      });
+      expect(rejectUpload).toHaveBeenCalledOnce();
+      expect(deniedUpload).toMatchObject({
+        ok: false,
+        errorCode: 'PERMISSION_DENIED',
+        data: { hint: expect.stringContaining('ROLE_REQUIRED') },
+      });
+      expect(uploadedNames).not.toContain('alt.pdf');
       expect(postedPayloads).toHaveLength(2);
 
       const requestPrivate = () => call('prepare_group_attachment', {
