@@ -83,12 +83,23 @@ export function writeCustomMcpToken(
     return null;
   }
   if (!snapshot.restorable) return null;
+  let writeAttempted = false;
   try {
     deps.assertCurrent();
     deps.assertWritable?.();
+    writeAttempted = true;
     deps.credentials.write(key, token.trim(), () => deps.assertCurrent());
   } catch {
     deps.onFailure('write', 'store', 'write_failed');
+    if (!writeAttempted) return null;
+    try {
+      deps.assertCurrent();
+      deps.assertWritable?.();
+      restoreSnapshot(deps, key, snapshot);
+    } catch {
+      deps.onFailure('write', 'rollback', 'rollback_failed');
+      throw new Error('MCP_TOKEN_RESTORE_FAILED');
+    }
     return null;
   }
   return () => {

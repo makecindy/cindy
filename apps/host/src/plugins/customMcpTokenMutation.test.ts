@@ -111,3 +111,38 @@ test('does not remove a token when its raw snapshot cannot be read', () => {
   assert.equal(removed, false);
   assert.deepEqual(failures, ['remove:snapshot:read_failed']);
 });
+test('restores the snapshot when a partial write throws and reports unrestored failure', () => {
+  const files = new Map<string, string>([['key', 'old-cipher']]);
+  let failRestore = false;
+  const failures: string[] = [];
+  const credentials = {
+    read() { throw new Error('decrypt failed'); },
+    readCiphertext: (key: string) => files.get(key) ?? null,
+    writeCiphertext: (key: string, ciphertext: string, assertCommit?: () => void) => {
+      assertCommit?.();
+      if (failRestore) throw new Error('restore failed');
+      files.set(key, ciphertext);
+    },
+    write: (key: string) => {
+      files.set(key, 'new-partial-cipher');
+      throw new Error('post-rename failure');
+    },
+  };
+  const deps = {
+    credentials,
+    assertCurrent() {},
+    assertWritable() {},
+    onFailure: (operation: 'write' | 'remove', stage: string, reason: string) => {
+      failures.push(`${operation}:${stage}:${reason}`);
+    },
+  };
+  assert.equal(writeCustomMcpToken(deps, 'key', 'new'), null);
+  assert.equal(files.get('key'), 'old-cipher');
+  assert.deepEqual(failures, ['write:store:write_failed']);
+
+  failRestore = true;
+  assert.throws(() => writeCustomMcpToken(deps, 'key', 'new'), /MCP_TOKEN_RESTORE_FAILED/);
+  assert.equal(files.get('key'), 'new-partial-cipher');
+  assert.deepEqual(failures, ['write:store:write_failed', 'write:store:write_failed', 'write:rollback:rollback_failed']);
+});
+

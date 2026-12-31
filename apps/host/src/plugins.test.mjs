@@ -476,12 +476,18 @@ test('Host gateway token overrides keep retry baselines and release committed re
   const files = new Map();
   const keys = [];
   let failRestore = false;
+  let failCredentialWrite = false;
   let registryOptions;
   const credentials = {
     encrypt: value => value,
     decrypt: value => value,
     read: key => files.get(key) ?? null,
-    write: (key, value, assertCommit) => { keys.push(key); assertCommit?.(); files.set(key, value); },
+    write: (key, value, assertCommit) => {
+      keys.push(key);
+      assertCommit?.();
+      files.set(key, value);
+      if (failCredentialWrite) throw new Error('write failed');
+    },
     remove: (key, assertCommit) => { keys.push(key); assertCommit?.(); files.delete(key); },
     readCiphertext: key => files.get(key) ?? null,
     writeCiphertext: (key, ciphertext, assertCommit) => {
@@ -587,6 +593,14 @@ test('Host gateway token overrides keep retry baselines and release committed re
   failRestore = false;
   assert.equal(readToken('restore'), 'old-token');
   assert.equal(files.get(keys.at(-1)), 'tok3');
+
+  await seed('partial', 'old-token');
+  failCredentialWrite = true;
+  failRestore = true;
+  assert.throws(() => writeToken('partial', 'new-token'), /MCP_TOKEN_RESTORE_FAILED/);
+  assert.equal(readToken('partial'), 'old-token');
+  failCredentialWrite = false;
+  failRestore = false;
 });
 
 test('maintenance rejects plugin workers and direct plugin child processes while draining', async t => {
