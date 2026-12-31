@@ -786,4 +786,68 @@ describe('995 hidden file tab external-change save', () => {
     expect(await readDisk('notes.txt')).toBe('original my edit');
     expect(tabStillOpen(tab.id)).toBe(false);
   });
+
+  it('prompts once and writes nothing for two concurrent hidden saves after an external change', async () => {
+    const { tab } = await openDraft('notes.txt');
+    await hideTab();
+    await writeDisk('notes.txt', 'changed externally');
+    const gate = deferNextRead();
+    const readsBefore = readCount();
+    let closing1!: Promise<void>;
+    let closing2!: Promise<void>;
+    await act(async () => {
+      closing1 = closeTab(sessionId, tab.id);
+      closing2 = closeTab(sessionId, tab.id);
+    });
+    await chooseOpenDialog('save');
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(readFile).toHaveBeenCalledTimes(readsBefore + 1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    await chooseOpenDialog('save');
+    expect(readFile).toHaveBeenCalledTimes(readsBefore + 1);
+
+    await act(async () => {
+      gate.release(okText('notes.txt', 'changed externally'));
+      await Promise.all([closing1, closing2]);
+    });
+    expect(readFile).toHaveBeenCalledTimes(readsBefore + 1);
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(await readDisk('notes.txt')).toBe('changed externally');
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining(manualBlocked()));
+    expect(bodyText()).toContain(manualBlocked());
+    expect(tabStillOpen(tab.id)).toBe(true);
+
+    await closeAndChoose(tab.id, 'save');
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+    expect(await readDisk('notes.txt')).toBe('original my edit');
+    expect(tabStillOpen(tab.id)).toBe(false);
+  });
+
+  it('blocks a queued hidden save when the disk changes externally while an earlier write fails', async () => {
+    const { tab } = await openDraft('notes.txt');
+    await hideTab();
+    const failedWrite = deferNextWrite('disk full');
+    const { closing: firstClose } = await startCloseSave(tab.id);
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+
+    const { closing: secondClose } = await startCloseSave(tab.id);
+    await writeDisk('notes.txt', 'changed while writing');
+    await act(async () => {
+      failedWrite.release();
+      await Promise.all([firstClose, secondClose]);
+    });
+    expect(await readDisk('notes.txt')).toBe('changed while writing');
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining('disk full'));
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining(manualBlocked()));
+    expect(bodyText()).toContain(manualBlocked());
+    expect(tabStillOpen(tab.id)).toBe(true);
+
+    await closeAndChoose(tab.id, 'save');
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(2));
+    expect(await readDisk('notes.txt')).toBe('original my edit');
+    expect(tabStillOpen(tab.id)).toBe(false);
+  });
 });
