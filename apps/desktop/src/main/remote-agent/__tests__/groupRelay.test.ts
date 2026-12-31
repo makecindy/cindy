@@ -40,6 +40,7 @@ import {
   type HostedStartInput,
   type RemoteAgentGroupRelayDeps,
 } from '../host/runHost';
+import { classifySteerFailure } from '../../maker-ipc/steerDeliveryCore';
 import { managedSkillDigest } from '../managedSkillDigest';
 
 const GUEST_A = 'share-guest-a';
@@ -73,6 +74,8 @@ function fakeAgentHost(name: string, started: Started[], options: {
   isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'];
   prepareImageEvent?: Parameters<typeof createRemoteAgentHost>[0]['prepareImageEvent'];
   imageArtifacts?: Parameters<typeof createRemoteAgentHost>[0]['imageArtifacts'];
+  checkHostedReserve?: Parameters<typeof createRemoteAgentHost>[0]['checkHostedReserve'];
+  onSteer?: () => void;
   failStart?: boolean;
   beforeStart?: (input: HostedStartInput) => Promise<void>;
   canSwitchLocalAccount?: (input: { providerId: string; hostSessionId: string; model: string }) => Promise<boolean>;
@@ -87,7 +90,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
   relaySwitchLog?: Parameters<typeof createRemoteAgentHost>[0]['relaySwitchLog'];
   log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
 }) {
-  return createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
+  return createRemoteAgentHost({ checkHostedReserve: options.checkHostedReserve ?? (async () => 'ok' as const),
     relaySwitchLog: options.relaySwitchLog,
     settleContextWindowBudget: options.settleContextWindowBudget,
     ...(options.managedSkills ? { managedSkills: options.managedSkills } : {}),
@@ -132,7 +135,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
             record.sends.push(message);
             await options.onSend?.(record);
           },
-          async steer() {},
+          async steer() { options.onSteer?.(); },
           async setModel(...args: unknown[]) { record.modelChanges.push(args); },
           requiresModelSwitchRebuild(...args: unknown[]) { record.modelProbes.push(args); return false; },
           async abort() {},
@@ -273,14 +276,14 @@ function setup(options: {
   miniCapable?: boolean;
   isMemberAllowed?: (providerId: string, memberKey: string) => boolean;
   switchWorthy?: (failure: RelayRunFailure) => boolean;
-  mini?: { settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
+  mini?: { checkHostedReserve?: Parameters<typeof createRemoteAgentHost>[0]['checkHostedReserve']; onSteer?: () => void; settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
     beforeStart?: (input: HostedStartInput) => Promise<void>; failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
     validateSendOptions?: AgentSessionHandle['validateSendOptions'];
     modelAccess?: Partial<NonNullable<Parameters<typeof createRemoteAgentHost>[0]['providerAccess']>>;
     isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'] };
   log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
   memberBinder?: Parameters<typeof createRemoteAgentHost>[0]['bindGuestProviderRoute'];
-  owner?: { settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
+  owner?: { checkHostedReserve?: Parameters<typeof createRemoteAgentHost>[0]['checkHostedReserve']; onSteer?: () => void; settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
     isOwnerCurrent?: (owner: unknown) => boolean; failStart?: boolean; onSend?: (record: Started) => void | Promise<void>;
     beforeStart?: (input: HostedStartInput) => Promise<void>;
     canSwitchLocalAccount?: (input: { providerId: string; hostSessionId: string; model: string }) => Promise<boolean>;
@@ -3054,6 +3057,32 @@ describe('provider group "switch to another computer" for shared users', () => {
       }
     }
   });
+
+  it.each((['local', 'member'] as const).flatMap(placement =>
+    (['below-reserve', 'quota-unreadable'] as const).map(status => ({ placement, status }))))(
+    'tells a guest a message added to a running turn was not sent when the $placement computer reports $status', async ({ placement, status }) => {
+      const onSteer = vi.fn();
+      const checkHostedReserve = vi.fn(async (): Promise<'ok' | typeof status> => 'ok');
+      const env = setup({ plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI }],
+        [placement === 'local' ? 'owner' : 'mini']: { checkHostedReserve, onSteer } });
+      const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION));
+      try {
+        const steer = () => guest.client.call('steer', [{ content: 'one more thing', attachments: [] }, {}]);
+        await steer();
+        expect(onSteer).toHaveBeenCalledTimes(1);
+
+        checkHostedReserve.mockResolvedValue(status);
+        const failure = await steer().catch((error: unknown) => error);
+
+        expect(onSteer).toHaveBeenCalledTimes(1);
+        expect(classifySteerFailure(failure)).toBe('not-inserted-queue-allowed');
+        if (placement === 'local') expect(String(failure)).toContain('owner quota reserve');
+        expect(JSON.stringify((failure as { info?: unknown }).info)).not.toContain('MODEL_SELECTION_UNAVAILABLE');
+      } finally {
+        await guest.client.close('close', 'navigation');
+        for (const host of [env.owner, ...Object.values(env.members)]) await host.dispose();
+      }
+    });
 
   it.each((['local', 'member'] as const).flatMap(placement =>
     (['permission-policy', 'plain-preflight'] as const).flatMap(mode =>

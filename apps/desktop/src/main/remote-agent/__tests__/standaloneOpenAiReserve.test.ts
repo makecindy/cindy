@@ -56,6 +56,7 @@ vi.mock('../../cindy-evaluate/remoteDecisionHost.js', () => ({}));
 vi.mock('../../device-link/providerShareUsageStore.js', () => ({ installProviderShareUsageStore: () => ({}) }));
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestExplicitUtilityText: vi.fn(), requestUtilityText: vi.fn() }));
 
+import { classifySteerFailure } from '../../maker-ipc/steerDeliveryCore.js';
 import { legacyCodexAccountHome } from '../../maker-host/codex-account-path.js';
 import { parseCodexAccountIdentity } from '../../maker-host/codex-auth-identity.js';
 import { readModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../../model-groups/store.js';
@@ -119,8 +120,8 @@ function desktopReserveCheck() {
   } finally { capture.mockRestore(); }
 }
 
-async function chat({ kind = 'codex', guest = true, reserve = RESERVE, providerId = EXTRA }: {
-  kind?: 'codex' | 'claude-code' | 'pi'; guest?: boolean; reserve?: number; providerId?: string;
+async function chat({ kind = 'codex', guest = true, reserve = RESERVE, providerId = EXTRA, steer }: {
+  kind?: 'codex' | 'claude-code' | 'pi'; guest?: boolean; reserve?: number; providerId?: string; steer?: () => Promise<void>;
 } = {}) {
   const reached: string[] = [];
   let finish!: () => void;
@@ -128,7 +129,7 @@ async function chat({ kind = 'codex', guest = true, reserve = RESERVE, providerI
   const handle = {
     id: 'native', agentKind: kind, model: MODEL, setInteractionResolver() {},
     send: async () => { reached.push('send'); },
-    steer: async () => { reached.push('steer'); },
+    steer: async () => { reached.push('steer'); await steer?.(); },
     compactSession: async () => { reached.push('compactSession'); },
     abort: async () => {}, close: async () => finish(),
     events: () => ({ async *[Symbol.asyncIterator](): AsyncIterator<AgentEvent> { await closed; } }),
@@ -210,6 +211,37 @@ describe('remote chats on an OpenAI connection outside the account pool', () => 
     await expect(task.call('send')).rejects.toThrow(/belowReserve/);
 
     expect(task.reached).toEqual([]);
+  });
+
+  describe('what the sender learns about a message added to a running turn', () => {
+    const failureOf = (sending: Promise<unknown>) => sending.then(() => { throw new Error('was sent'); }, (error: unknown) => error);
+
+    it.each([
+      ['a guest', 'has reached the reserve', true, async () => quota(85), RESERVED],
+      ['a guest', 'cannot be read', true, unreadable, RESERVED],
+      ['the owner', 'has reached the reserve', false, async () => quota(85), 'belowReserve'],
+      ['the owner', 'cannot be read', false, unreadable, 'quotaUnreadable'],
+    ] as const)('tells %s it was not sent when the quota %s', async (_who, _state, guest, usage, reason) => {
+      env.readUsage.mockImplementation(usage);
+      const task = await chat({ guest });
+
+      const failure = await failureOf(task.call('steer'));
+
+      expect(task.reached).toEqual([]);
+      expect(classifySteerFailure(failure)).toBe('not-inserted-queue-allowed');
+      expect(String(failure)).toContain(reason);
+      if (guest) expect(JSON.stringify((failure as { info?: unknown }).info)).not.toContain('MODEL_SELECTION_UNAVAILABLE');
+    });
+
+    it('stays uncertain once the engine has been given the message', async () => {
+      env.readUsage.mockImplementation(async () => quota(50));
+      const task = await chat({ guest: false, steer: async () => { throw new Error('connection to the engine was lost'); } });
+
+      const failure = await failureOf(task.call('steer'));
+
+      expect(task.reached).toEqual(['steer']);
+      expect(classifySteerFailure(failure)).toBe('uncertain');
+    });
   });
 
   it('keeps sending above the reserve and notices when the balance drops to it', async () => {
