@@ -1922,7 +1922,9 @@ describe('received-share model catalog freshness', () => {
       await r.pollFor(60);
       const locked = r.routed.length - lockedFrom;
       expect(visible).toBe(240);
+      expect(locked).toBeGreaterThan(0);
       expect(locked).toBeLessThanOrEqual(8);
+      expect(r.hook.result.current.providers[0]?.id).toBe('shared-model-provider');
     });
 
     it('still applies a pause immediately and does not reread it on unlock', async () => {
