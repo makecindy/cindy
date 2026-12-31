@@ -143,7 +143,7 @@ function fixture({ idleSignal = true } = {}) {
 type Fixture = ReturnType<typeof fixture>;
 type Step = (f: Fixture) => unknown;
 const frame = (...items: unknown[]): Step => (f) => items.forEach((item) => f.deliver(item));
-const wait = (ms: number): Step => () => vi.advanceTimersByTimeAsync(ms);
+const advance = (ms: number): Step => () => vi.advanceTimersByTimeAsync(ms);
 const command: Step = (f) => f.finishCommand();
 const message: Step = (f) => f.sendMessage();
 const takeOver: Step = (f) => f.reconnect({ turnRunning: true });
@@ -174,25 +174,25 @@ describe('extra idle signal for held background wakes', () => {
     { name: 'its background task on a new run', busy: { turnRunning: false, backgroundTasks: [{ taskId: 't' }] },
       clear: ((f) => f.reconnect({ turnRunning: false, backgroundTasks: [] })) as Step },
   ])('delivers a wake once when the other computer clears $name through state alone after a finished turn', async ({ busy, clear }) => {
-    const steps = [message, frame(running, output, done, state(busy)), wait(500), command, clear, wait(5_000)];
+    const steps = [message, frame(running, output, done, state(busy)), advance(500), command, clear, advance(5_000)];
     expect(await sendsAfterEachStep(steps, false)).toEqual([0, 0, 0, 0, 0, 0]);
     expect(await sendsAfterEachStep(steps, true)).toEqual([0, 0, 0, 0, 1, 1]);
   });
 
   it.each<{ name: string; steps: Step[] }>([
-    { name: 'a sent turn that reports idle before it ends', steps: [message, frame(running, output), command, frame(idle), wait(500), frame(done)] },
-    { name: 'a taken-over turn that reports idle before it ends', steps: [takeOver, frame(output), command, frame(idle), wait(500), frame(done)] },
-    { name: 'a taken-over turn without output', steps: [takeOver, command, frame(idle), wait(500), frame(done)] },
-    { name: 'a taken-over turn after an earlier one ended', steps: [message, frame(running, done, idle), takeOver, command, frame(idle), wait(500), frame(done)] },
-    { name: 'a following turn without output', steps: [message, frame(running, done, idle), frame(running), command, frame(idle), wait(500), frame(done)] },
-    { name: 'a following turn that never reported idle in between', steps: [message, frame(running, output), command, frame(done, output), wait(500), frame(idle), wait(500), frame(done)] },
+    { name: 'a sent turn that reports idle before it ends', steps: [message, frame(running, output), command, frame(idle), advance(500), frame(done)] },
+    { name: 'a taken-over turn that reports idle before it ends', steps: [takeOver, frame(output), command, frame(idle), advance(500), frame(done)] },
+    { name: 'a taken-over turn without output', steps: [takeOver, command, frame(idle), advance(500), frame(done)] },
+    { name: 'a taken-over turn after an earlier one ended', steps: [message, frame(running, done, idle), takeOver, command, frame(idle), advance(500), frame(done)] },
+    { name: 'a following turn without output', steps: [message, frame(running, done, idle), frame(running), command, frame(idle), advance(500), frame(done)] },
+    { name: 'a following turn that never reported idle in between', steps: [message, frame(running, output), command, frame(done, output), advance(500), frame(idle), advance(500), frame(done)] },
     { name: 'a following turn still being prepared', steps: [message, frame(running, done, idle), frame(state({ preparing: true })), command,
-      frame(state({ preparing: false })), wait(500), frame(running, output), frame(done, idle)] },
+      frame(state({ preparing: false })), advance(500), frame(running, output), frame(done, idle)] },
     { name: 'a pending wake cleared while a turn is open', steps: [message, frame(running, output, state({ pendingWake: 1 })), command,
-      frame(idle), frame(state({ pendingWake: 0 })), wait(500), frame(done)] },
-    { name: 'another command finishing before the end', steps: [takeOver, frame(output), command, frame(idle), update, wait(500), frame(done)] },
-    { name: 'a question answered before the end', steps: [takeOver, frame(output), command, frame(idle), question, wait(500), frame(done)] },
-    { name: 'a turn that starts and reports idle right after the extra signal', steps: [message, frame(running, output), command, frame(done), wait(500),
+      frame(idle), frame(state({ pendingWake: 0 })), advance(500), frame(done)] },
+    { name: 'another command finishing before the end', steps: [takeOver, frame(output), command, frame(idle), update, advance(500), frame(done)] },
+    { name: 'a question answered before the end', steps: [takeOver, frame(output), command, frame(idle), question, advance(500), frame(done)] },
+    { name: 'a turn that starts and reports idle right after the extra signal', steps: [message, frame(running, output), command, frame(done), advance(500),
       async (f) => {
         f.deliver(idle);
         await f.drain();
@@ -200,8 +200,8 @@ describe('extra idle signal for held background wakes', () => {
         f.deliver(running);
         f.deliver(output);
         f.deliver(idle);
-      }, wait(500), frame(done)] },
-    { name: 'an end that never arrives', steps: [takeOver, frame(output), command, frame(idle), update, wait(3_600_000)] },
+      }, advance(500), frame(done)] },
+    { name: 'an end that never arrives', steps: [takeOver, frame(output), command, frame(idle), update, advance(3_600_000)] },
   ])('sends at exactly the same step as without the extra signal: $name', async ({ steps }) => {
     const baseline = await sendsAfterEachStep(steps, false);
     expect(baseline.at(-1)).toBe(1);
