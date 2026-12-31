@@ -177,7 +177,7 @@ function readCodexLocalRequestBodyFailure(
   const failedInputIndex = preceding.findLastIndex(message =>
     message.role === 'user' && !message.historyOnly && !isSyntheticUser(message));
   if (failedInputIndex < 0 || data.codexBodyLimitInputClientId !== preceding[failedInputIndex].clientId
-    || preceding.slice(failedInputIndex + 1).some(message => message.role !== 'error')) return;
+    || preceding.slice(failedInputIndex + 1).some(message => message.role !== 'error' && !isEmptyModelChangeMarker(message))) return;
   return failure;
 }
 

@@ -3619,6 +3619,23 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
 
+  it.each(['persisted', 'pending'] as const)('recovers a short Codex follow-up after an empty model-change marker with %s input', async form => {
+    const marker = msg('assistant', '', 'model-change:u1', 2);
+    marker.agentMeta = { modelChange: { fromModel: 'gpt-6-sol', toModel: 'gpt-6-astra', modelOnly: true } };
+    const deps = makeDeps([
+      msg('user', { text: 'Review the recordings', files: [{ name: 'fixture.mp3' }] }, 'u1', 1),
+      marker,
+      msg('error', localBodyFailure, 'e1', 3),
+      ...(form === 'persisted' ? [msg('user', 'Continue with the text summary', 'u2', 4)] : []),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined, { codexPlainTextFollowup: true })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Review the recordings'),
+      expect.objectContaining({ sourceUserClientId: 'u2' }), expect.any(AbortSignal));
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.not.stringContaining('Continue with the text summary'), 3);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
   it.each(['SSH', 'remote executor', 'external owner', 'side effects', 'unknown 413', 'different input', 'missing input proof', 'attachment', 'long text'])(
     'leaves local Codex body-limit recovery unchanged for %s', async (boundary) => {
       const progress = boundary === 'side effects' ? [msg('tool_result', 'Saved the file', 't1')] : [];
