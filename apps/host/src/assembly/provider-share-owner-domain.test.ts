@@ -524,7 +524,7 @@ async function createRealOwnerDomainHarness(
   };
 }
 
-test('owner domain assembly stays dormant with zero production importers and caches per-active sources once', async context => {
+test('owner domain assembly is loaded only by the owner activation and caches per-active sources once', async context => {
   const t = lifoCleanup(context);
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
@@ -533,7 +533,8 @@ test('owner domain assembly stays dormant with zero production importers and cac
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(
     readers.sort(),
-    ['agent/wave4/providerShareOwnerDomainCore.ts', 'assembly/provider-share-owner-domain.ts'].map(f => path.normalize(f)),
+    ['agent/wave4/providerShareOwnerActivationCore.ts', 'agent/wave4/providerShareOwnerDomainCore.ts',
+      'assembly/provider-share-owner-activation.ts', 'assembly/provider-share-owner-domain.ts'].map(f => path.normalize(f)),
   );
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
   for (const key of Object.keys(HOST_SHARE_DELEGATION_PORT_CLASSES) as Array<keyof typeof HOST_SHARE_DELEGATION_PORT_CLASSES>) {
