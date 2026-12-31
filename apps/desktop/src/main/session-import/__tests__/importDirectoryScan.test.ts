@@ -544,19 +544,24 @@ it('leaves a folder unconfirmed when its task turns from a dialogue into a proje
   expect((await scanImportSources()).candidates).toMatchObject([{ dialogue: false, missingDir: null }]);
 });
 
-it('keeps a repository group when listing the sources again gets only a partial answer', async () => {
+it.each([
+  ['a partial answer', { partial: { exists: true, worktreeRoot: null } }, 'root'],
+  ['no answer', null, 'root'],
+  ['a complete answer', { exists: true, worktreeRoot: null }, 'folder-0'],
+])('groups old and new tasks of one folder together when listing the sources again gets %s', async (_label, answer, groupName) => {
   vi.useFakeTimers();
   folders(1);
-  let partial = false;
+  let reply: object | null = { exists: true, worktreeRoot: 'root' };
   mockHelpers(child => {
     child.emit('message', { started: true });
-    child.emit('message', partial ? { partial: { exists: true, worktreeRoot: null } } : { exists: true, worktreeRoot: 'root' });
+    if (reply) child.emit('message', reply);
   });
   await elapsed(() => scanImportSources());
-  partial = true;
+  reply = answer;
   await vi.advanceTimersByTimeAsync(1000);
-  await elapsed(() => resolveSourceSessions(['codex:gone']));
-  expect((await scanImportSources()).candidates).toMatchObject([{ missingDir: false, groupName: 'root' }]);
+  fixtures.sessions.push({ ...fixtures.sessions[0]!, sourceSessionId: 'added' });
+  await elapsed(() => resolveSourceSessions(['codex:added']));
+  expect((await scanImportSources()).candidates).toMatchObject(Array(2).fill({ missingDir: false, groupName }));
 });
 
 it('does not list sources again once a joined recheck has used up the request', async () => {

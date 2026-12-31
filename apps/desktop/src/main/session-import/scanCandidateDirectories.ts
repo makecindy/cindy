@@ -3,6 +3,10 @@ import { groupFor, type ClassifyEnv } from './classify.js';
 import { withDirectoryProbe } from './directoryProbe.js';
 import type { ImportCandidate } from './types.js';
 
+export function directoryKey(cwd: string, env: ClassifyEnv): string {
+  return workingDirComparisonKey(cwd, { windows: env.platform === 'win32' }) ?? cwd;
+}
+
 export async function scanCandidateDirectories(
   candidates: ImportCandidate[],
   env: ClassifyEnv,
@@ -13,7 +17,7 @@ export async function scanCandidateDirectories(
   const unconfirmedFirst = [...candidates].sort((a, b) => Number(a.missingDir !== null) - Number(b.missingDir !== null));
   for (const candidate of unconfirmedFirst) {
     if (!candidate.cwd || candidate.dialogue) continue;
-    const key = workingDirComparisonKey(candidate.cwd, { windows: env.platform === 'win32' }) ?? candidate.cwd;
+    const key = directoryKey(candidate.cwd, env);
     const entry = directories.get(key);
     if (entry) entry.candidates.push(candidate);
     else directories.set(key, { cwd: candidate.cwd, candidates: [candidate] });

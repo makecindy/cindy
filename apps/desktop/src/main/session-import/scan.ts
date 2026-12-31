@@ -11,7 +11,7 @@ import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { defaultClassifyEnv, groupFor, hiddenCategoryFor, isManagedDialogueRootPath, isOwnEditionDialoguePath, isPeerEditionDialoguePath, type ClassifyEnv } from './classify.js';
 import { scanDeadline, waitUntil } from './directoryProbe.js';
 import { peerEditionUserDataDirs } from './peerEditions.js';
-import { scanCandidateDirectories } from './scanCandidateDirectories.js';
+import { directoryKey, scanCandidateDirectories } from './scanCandidateDirectories.js';
 import { SOURCE_ADAPTERS } from './sources/index.js';
 import { isTimestampTitle } from './sources/common.js';
 import type { ImportCandidate, ImportScanResult, ImportSourceId, SourceSession } from './types.js';
@@ -347,10 +347,13 @@ async function runScan(scopeKey: string, force: boolean, deadline: number, previ
     readExistingKeys(scopeKey),
   ]);
   const { result, sessions, imported } = mergeScannedSessions({ settled, existing, env });
-  const checked = new Map(previous?.result.candidates.map(candidate => [candidate.key, candidate]));
+  const checked = new Map<string, ImportCandidate>();
+  for (const candidate of previous?.result.candidates ?? []) {
+    if (candidate.cwd && !candidate.dialogue) checked.set(directoryKey(candidate.cwd, env), candidate);
+  }
   for (const candidate of result.candidates) {
-    const before = checked.get(candidate.key);
-    if (candidate.missingDir !== null || !before || before.dialogue || before.cwd !== candidate.cwd) continue;
+    const before = candidate.cwd && !candidate.dialogue ? checked.get(directoryKey(candidate.cwd, env)) : undefined;
+    if (!before) continue;
     const { missingDir, groupKey, groupName, groupPath } = before;
     Object.assign(candidate, { missingDir, groupKey, groupName, groupPath });
   }
