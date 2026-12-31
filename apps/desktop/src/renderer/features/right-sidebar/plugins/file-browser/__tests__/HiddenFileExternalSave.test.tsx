@@ -406,6 +406,48 @@ describe('995 hidden file tab external-change save', () => {
     expect(tabStillOpen(tab.id)).toBe(false);
   });
 
+  it.each([
+    { disk: 'first external change', canRead: true, canSave: true },
+    { disk: 'second external change', canRead: true, canSave: false },
+    { disk: 'second external change', canRead: false, canSave: false },
+  ])('verifies a pending resume before shortcut save ($disk, readable: $canRead)', async ({
+    disk,
+    canRead,
+    canSave,
+  }) => {
+    const { tab, editor } = await openDraft('notes.txt');
+    await hideTab();
+    await writeDisk('notes.txt', 'first external change');
+    await closeAndChoose(tab.id);
+    expect(writeFile).not.toHaveBeenCalled();
+
+    await writeDisk('notes.txt', disk);
+    const resumeRead = deferNextRead();
+    const readsBeforeActivation = readCallsFor('notes.txt');
+    await act(async () => { await setActiveTab(sessionId, tab.id); });
+    await waitFor(() => expect(readCallsFor('notes.txt')).toBe(readsBeforeActivation + 1));
+    if (!canRead) {
+      readFile.mockResolvedValueOnce({ ok: false, code: 'READ_FAILED' });
+    }
+
+    const mac = getAppShortcutPlatform() === 'darwin';
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 's', code: 'KeyS', ctrlKey: !mac, metaKey: mac });
+    });
+    expect(readCallsFor('notes.txt')).toBe(readsBeforeActivation + 2);
+    expect(editor.state.doc.toString()).toBe('original my edit');
+    if (canSave) {
+      expect(writeFile).toHaveBeenCalledTimes(1);
+      expect(await readDisk('notes.txt')).toBe('original my edit');
+    } else {
+      expect(writeFile).not.toHaveBeenCalled();
+      expect(await readDisk('notes.txt')).toBe(disk);
+      expect(screen.getByRole('alert').textContent).toContain(manualBlocked());
+    }
+
+    await act(async () => { resumeRead.release(okText('notes.txt', disk)); });
+  });
+
   it('clicks the real background tab close button without activating it before the dialog', async () => {
     const { tab } = await openDraft('notes.txt');
     const other = await hideTab();
