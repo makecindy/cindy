@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Spinner } from '@/components/ui/spinner';
@@ -292,20 +292,28 @@ export function DocxPreview({
       : null;
   const showInitialSpinner = useDelayedFlag(!readyState && !errorState);
 
+  useLayoutEffect(
+    () => () => {
+      requestIdRef.current += 1;
+    },
+    [absPath, fileKey, relPath, sourceKey, visible],
+  );
+
   useEffect(() => {
+    const notifyRenderState = onRenderStateChangeRef.current;
     if (!visible) return;
     if (
       loadedRef.current?.sourceKey === sourceKey &&
       loadedRef.current.fileKey === fileKey
     ) {
       setState({ kind: 'ready', sourceKey, fileKey, data: loadedRef.current.data });
-      onRenderStateChangeRef.current?.('rendered');
+      notifyRenderState?.('rendered');
       return;
     }
     const api = window.electronAPI?.readDocxPreview;
     if (typeof api !== 'function') {
       setState({ kind: 'error', sourceKey, fileKey });
-      onRenderStateChangeRef.current?.('error');
+      notifyRenderState?.('error');
       return;
     }
     const requestId = ++requestIdRef.current;
@@ -326,7 +334,7 @@ export function DocxPreview({
           }
           loadedRef.current = { sourceKey, fileKey, data };
           setState({ kind: 'ready', sourceKey, fileKey, data });
-          onRenderStateChangeRef.current?.('rendered');
+          notifyRenderState?.('rendered');
         })
         .catch((error: unknown) => {
           if (cancelled || requestIdRef.current !== requestId) {
@@ -365,7 +373,7 @@ export function DocxPreview({
           const invalidDocument = message.includes('[INVALID_PARAMS]');
           log.warn('readDocxPreview failed', { invalidDocument });
           setState({ kind: 'error', sourceKey, fileKey, invalidDocument });
-          onRenderStateChangeRef.current?.('error');
+          notifyRenderState?.('error');
         });
     };
     setState((current) => {

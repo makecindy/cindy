@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
-import type { ComponentProps } from 'react';
+import { useLayoutEffect, type ComponentProps, type ReactElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { __testing as dataOwnerGenerationTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -896,6 +897,26 @@ describe('DocxPreview', () => {
     />
   );
 
+  async function mountControlled(element: ReactElement) {
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(element);
+    });
+    let unmounted = false;
+    return {
+      root,
+      async unmount() {
+        if (unmounted) return;
+        unmounted = true;
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+      },
+    };
+  }
+
   it('keeps a remote cached preview across versioned cache paths and download progress transitions', async () => {
     const oldCache = '/cache/source-a-v2-11111111111111111111-report.docx';
     const newCache = '/cache/source-a-v2-22222222222222222222-report.docx';
@@ -1309,5 +1330,218 @@ describe('DocxPreview', () => {
       await Promise.resolve();
     });
     expect(screen.getByRole('heading', { name: '缺文档身份新版' })).toBeTruthy();
+  });
+
+  it.each(['resolve', 'reject'] as const)(
+    'ignores a late old %s notification after switching before passive cleanup',
+    async (outcome) => {
+      const oldParse = deferred<DocxPreviewData>();
+      const newParse = deferred<DocxPreviewData>();
+      const newParseStarted = deferred<void>();
+      const lateOldSettled = deferred<void>();
+      const notifications: string[] = [];
+      let fakeNow = 0;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+      readDocxPreview
+        .mockImplementationOnce(() => oldParse.promise)
+        .mockImplementationOnce(() => {
+          newParseStarted.resolve();
+          return newParse.promise;
+        });
+      function ControlledPreview({ version, label }: { version: number; label: string }) {
+        useLayoutEffect(() => {
+          if (version !== 2) return;
+          fakeNow += 10;
+          queueMicrotask(() => {
+            if (outcome === 'resolve') oldParse.resolve(headingData('旧版'));
+            else oldParse.reject(new Error('[INTERNAL] worker exited'));
+            lateOldSettled.resolve();
+          });
+        }, [version]);
+        return (
+          <DocxPreview
+            workdir="/workspace"
+            relPath="report.docx"
+            size={version}
+            mtimeMs={version}
+            onRenderStateChange={(state) => notifications.push(`${label}:${state}`)}
+          />
+        );
+      }
+      const mounted = await mountControlled(<ControlledPreview version={1} label="old" />);
+      const prevActEnvironment = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+      try {
+        expect(readDocxPreview).toHaveBeenCalledTimes(1);
+        mounted.root.render(<ControlledPreview version={2} label="new" />);
+        await lateOldSettled.promise;
+        await newParseStarted.promise;
+        expect(notifications).toEqual([]);
+        expect(screen.queryByRole('heading', { name: '旧版' })).toBeNull();
+        expect(readDocxPreview).toHaveBeenCalledTimes(2);
+        (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnvironment;
+        await act(async () => {
+          newParse.resolve(headingData('新版'));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(notifications).toEqual(['new:rendered']);
+        expect(screen.getByRole('heading', { name: '新版' })).toBeTruthy();
+      } finally {
+        (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnvironment;
+        clock.mockRestore();
+        await mounted.unmount();
+      }
+    },
+  );
+
+  it.each(['resolve', 'reject'] as const)(
+    'ignores a late old %s notification after unmount before passive cleanup',
+    async (outcome) => {
+      const oldParse = deferred<DocxPreviewData>();
+      const lateOldSettled = deferred<void>();
+      const notifications: string[] = [];
+      let fakeNow = 0;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+      readDocxPreview.mockImplementationOnce(() => oldParse.promise);
+      function UnmountTimedPreview() {
+        useLayoutEffect(
+          () => () => {
+            fakeNow += 10;
+            queueMicrotask(() => {
+              if (outcome === 'resolve') oldParse.resolve(headingData('旧版'));
+              else oldParse.reject(new Error('[INTERNAL] worker exited'));
+              lateOldSettled.resolve();
+            });
+          },
+          [],
+        );
+        return (
+          <DocxPreview
+            workdir="/workspace"
+            relPath="report.docx"
+            size={1}
+            mtimeMs={1}
+            onRenderStateChange={(state) => notifications.push(`old:${state}`)}
+          />
+        );
+      }
+      const container = document.body.appendChild(document.createElement('div'));
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(<UnmountTimedPreview />);
+      });
+      const prevActEnvironment = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+      try {
+        expect(readDocxPreview).toHaveBeenCalledTimes(1);
+        root.render(null);
+        await lateOldSettled.promise;
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(notifications).toEqual([]);
+      } finally {
+        (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnvironment;
+        clock.mockRestore();
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+      }
+    },
+  );
+
+  it('keeps different remote sources sharing a cache path isolated from late old notifications', async () => {
+    const oldParse = deferred<DocxPreviewData>();
+    const newParse = deferred<DocxPreviewData>();
+    const newParseStarted = deferred<void>();
+    const lateOldSettled = deferred<void>();
+    const notifications: string[] = [];
+    let fakeNow = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+    readDocxPreview
+      .mockImplementationOnce(() => oldParse.promise)
+      .mockImplementationOnce(() => {
+        newParseStarted.resolve();
+        return newParse.promise;
+      });
+    function ControlledSource({ source, label, switched }: { source: string; label: string; switched: boolean }) {
+      useLayoutEffect(() => {
+        if (!switched) return;
+        fakeNow += 10;
+        queueMicrotask(() => {
+          oldParse.reject(new Error('[INTERNAL] source-a exited'));
+          lateOldSettled.resolve();
+        });
+      }, [switched]);
+      return (
+        <DocxPreview
+          workdir="/cache"
+          relPath="report.docx"
+          size={100}
+          mtimeMs={1000}
+          remote
+          remoteSourceId={source}
+          remoteDocumentId='["/remote/work","docs/report.docx"]'
+          localCopyPath="/cache/report.docx"
+          onRenderStateChange={(state) => notifications.push(`${label}:${state}`)}
+        />
+      );
+    }
+    const mounted = await mountControlled(
+      <ControlledSource source="source-a" label="old" switched={false} />,
+    );
+    const prevActEnvironment = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      expect(readDocxPreview).toHaveBeenCalledTimes(1);
+      mounted.root.render(<ControlledSource source="source-b" label="new" switched />);
+      await lateOldSettled.promise;
+      await newParseStarted.promise;
+      expect(notifications).toEqual([]);
+      expect(readDocxPreview).toHaveBeenCalledTimes(2);
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnvironment;
+      await act(async () => {
+        newParse.resolve(headingData('来源乙新版'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(notifications).toEqual(['new:rendered']);
+      expect(screen.getByRole('heading', { name: '来源乙新版' })).toBeTruthy();
+    } finally {
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnvironment;
+      clock.mockRestore();
+      await mounted.unmount();
+    }
+  });
+
+  it('does not reparse an in-flight or ready preview when the callback identity changes', async () => {
+    const parse = deferred<DocxPreviewData>();
+    readDocxPreview.mockImplementationOnce(() => parse.promise);
+    const notifications: string[] = [];
+    const preview = (label: string) => (
+      <DocxPreview
+        workdir="/workspace"
+        relPath="same.docx"
+        size={1}
+        mtimeMs={1}
+        onRenderStateChange={(state) => notifications.push(`${label}:${state}`)}
+      />
+    );
+    const view = render(preview('first'));
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    view.rerender(preview('second'));
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      parse.resolve(headingData('同版正文'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    expect(notifications).toEqual(['first:rendered']);
+    view.rerender(preview('third'));
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('heading', { name: '同版正文' })).toBeTruthy();
   });
 });
