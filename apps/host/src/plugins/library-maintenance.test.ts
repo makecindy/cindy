@@ -2276,6 +2276,26 @@ test('A9 library recovery survives reboot st_dev drift, second crash mid-staging
   }
 
   {
+    // 升级前已登记的「只有绑定、没有重附日志」的恢复行，指纹是旧版的 [undefined, pending]，升级后必须仍能续跑。
+    const { deps, target } = await recoveryFixture(t);
+    fs.unlinkSync(deps.reattachFile);
+    const view = await discoverLibraryRecovery(deps);
+    assert.equal(view.reattachStamp, undefined);
+    assert.ok(view.data.pendingRelocation);
+    const pending = view.data.pendingRelocation;
+    const legacyReq = {
+      action: 'reattach-legacy' as const,
+      scope: JSON.stringify([pending.fromGhostId, pending.toGhostId]),
+      target: pending.toGhostId,
+      fingerprint: createHash('sha256').update(JSON.stringify([undefined, pending])).digest('hex'),
+    };
+    const anchor = createHash('sha256').update(JSON.stringify(pending)).digest('hex');
+    const op = deps.operations.acceptRecovery(anchor, legacyReq, 'local:owner', JSON.stringify(pending));
+    assert.equal(await beginLibraryRecovery(deps, view)!.finish(), op.id);
+    assert.deepEqual(fs.readFileSync(path.join(target, 'art.bin')), content);
+  }
+
+  {
     const { deps } = await recoveryFixture(t);
     const raw = JSON.parse(fs.readFileSync(deps.bindingFile, 'utf8'));
     delete raw.pendingRelocation.rootIdentity.birthtimeNs;

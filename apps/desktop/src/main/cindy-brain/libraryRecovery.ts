@@ -385,7 +385,7 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
   const from = j?.fromId ?? p!.fromGhostId;
   const to = j?.toId ?? p!.toGhostId;
   const request: LibraryOperationRequest = j && pair?.source ? libraryReattachRequest(j,pair.source) : { action: 'reattach-legacy', scope: JSON.stringify([from,to]),
-    target: to, fingerprint: hash(JSON.stringify([anchor,p])) };
+    target: to, fingerprint: hash(JSON.stringify([previousLegacy ? view.reattachStamp : view.reattachAnchor,p])) };
   const clearReattach = async () => {
     const file = await jsonSnapshot(deps.reattachFile);
     requireEvidence(file && file.stamp === view.reattachStamp);
