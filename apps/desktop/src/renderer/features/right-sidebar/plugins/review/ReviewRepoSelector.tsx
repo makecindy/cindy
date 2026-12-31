@@ -89,7 +89,10 @@ export function resolveEffectiveReviewRepoPath(
   reposResult: ReviewReposResult | null,
   rememberedRepoPath: string | null,
 ): string | null {
-  if (!reposResult?.eligible) return null;
+  if (reposResult === null) {
+    return rememberedRepoPath ?? null;
+  }
+  if (!reposResult.eligible) return null;
   if (rememberedRepoPath) {
     if (reposResult.repos.some((repo) => repo.relativePath === rememberedRepoPath)) {
       return rememberedRepoPath;
@@ -133,6 +136,7 @@ export interface ReviewRepoSelectorProps {
   activeAutoRepo?: ReviewActiveAutoRepo | null;
   selectedRepoPath: string | null;
   truncated?: boolean;
+  compact?: boolean;
   disabled?: boolean;
   disabledReason?: string;
   onSelectRepo: (repoPath: string | null) => void;
@@ -143,6 +147,7 @@ export function ReviewRepoSelector({
   activeAutoRepo = null,
   selectedRepoPath,
   truncated = false,
+  compact = false,
   disabled = false,
   disabledReason,
   onSelectRepo,
@@ -191,18 +196,6 @@ export function ReviewRepoSelector({
     },
   });
 
-  useEffect(() => {
-    if (disabled && open) setOpen(false);
-  }, [disabled, open]);
-
-  if (allOptions.length === 0) return null;
-  if (allOptions.length < 2 && !(truncated && selectedRepoPath !== null)) return null;
-
-  const selected =
-    selectedRepoPath === null
-      ? (allOptions.find((option) => option.kind === 'auto') ?? allOptions[0])
-      : (allOptions.find((option) => option.value === selectedRepoPath) ?? allOptions[0]);
-
   const currentTaskRepoLabel = t('rightSidebar.review.repoSelector.currentTaskRepo');
   const normalizedQuery = query.trim().toLowerCase();
   const visibleOptions = normalizedQuery
@@ -215,6 +208,24 @@ export function ReviewRepoSelector({
     : allOptions;
   const currentIndex =
     visibleOptions.length > 0 ? Math.max(0, Math.min(activeIndex, visibleOptions.length - 1)) : -1;
+
+  useEffect(() => {
+    if (disabled && open) setOpen(false);
+  }, [disabled, open]);
+
+  useEffect(() => {
+    if (open && currentIndex >= 0) {
+      optionRefs.current[currentIndex]?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [open, currentIndex, query]);
+
+  if (allOptions.length === 0) return null;
+  if (allOptions.length < 2 && !(truncated && selectedRepoPath !== null)) return null;
+
+  const selected =
+    selectedRepoPath === null
+      ? (allOptions.find((option) => option.kind === 'auto') ?? allOptions[0])
+      : (allOptions.find((option) => option.value === selectedRepoPath) ?? allOptions[0]);
 
   const branchDisplay = (option: SelectorOption) =>
     option.branch ?? (option.isDetached ? t('rightSidebar.review.repoSelector.detached') : null);
@@ -312,8 +323,8 @@ export function ReviewRepoSelector({
               <span className="min-w-0 flex-1 truncate font-mono text-12">
                 {selected.displayName}
               </span>
-              {selectedBranch && (
-                <span className="hidden max-w-[38%] shrink-0 items-center gap-1 text-11 text-[var(--text-secondary)] @[260px]:inline-flex sm:inline-flex">
+              {!compact && selectedBranch && (
+                <span className="inline-flex max-w-[38%] shrink-0 items-center gap-1 text-11 text-[var(--text-secondary)]">
                   <GitBranch size={11} className="shrink-0 text-[var(--text-tertiary)]" />
                   <span className="truncate font-mono">{selectedBranch}</span>
                 </span>

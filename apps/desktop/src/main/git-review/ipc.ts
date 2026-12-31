@@ -2,6 +2,7 @@ import { createReviewWriteCommands, parseCommitPayload, parsePushPayload, parseT
 import { ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { localMerge } from './localMerge.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { readDiffs } from './diffReader.js';
@@ -230,15 +231,19 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
     ...defaultGitReviewDeps,
     isSessionRunning: options.isSessionRunning,
   };
+  const multiRepoDeps = () => ({
+    ...defaultScopeResolverDeps(),
+    isDeviceLink: isDeviceLinkInvoke,
+  });
   const runForRepo = <T>(sessionId: string, repoPath: string | undefined, task: () => Promise<T>) =>
-    withValidatedReviewRepo(sessionId, repoPath, defaultScopeResolverDeps(), () =>
+    withValidatedReviewRepo(sessionId, repoPath, multiRepoDeps(), () =>
       withSessionReviewExecution(sessionId, task),
     );
 
   ipcMain.handle(GIT_REVIEW_INVOKE.REPOS, async (_event, payload: unknown) => {
     try {
       const sessionId = parseSessionId(payload);
-      return await listReviewRepos(sessionId, defaultScopeResolverDeps());
+      return await listReviewRepos(sessionId, multiRepoDeps());
     } catch (err) {
       rethrowReviewIpcError(err);
     }

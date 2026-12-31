@@ -8,6 +8,8 @@ import type {
   FileDiff,
   ReviewCommitListData,
   ReviewData,
+  ReviewImagePreviewData,
+  ReviewMarkdownPreviewData,
   ReviewReposResult,
   ReviewScope,
   ReviewStageOperationResult,
@@ -15,9 +17,12 @@ import type {
 import { parseGitDiffs } from '../../../../../../main/git-review/diffParser';
 import type { TabKindHostContext } from '../../../types';
 import type { ReviewState } from '..';
+import { ImageDiffPreview } from '../DiffViewer/ImageDiffPreview';
+import { MarkdownDiffPreview } from '../DiffViewer/MarkdownDiffPreview';
 import {
   resetSelectedReviewReposForTests,
   ReviewRepoSelector,
+  setSelectedReviewRepo,
 } from '../ReviewRepoSelector';
 import { ReviewTabBody } from '../ReviewTabBody';
 
@@ -416,21 +421,58 @@ describe('ReviewTabBody multi-repository selection', () => {
     const get = vi.fn(async () => makeReviewData('s-unsup', 'a', 'main', 'a.ts'));
     const commits = vi.fn(async () => makeCommitsData('s-unsup', '/workspace/a', 'main'));
 
+    const oldHostRepos = vi.fn(async (): Promise<ReviewReposResult> => ({
+      eligible: false,
+      repos: [],
+      defaultRepoPath: null,
+      activeAutoRepo: null,
+      truncated: false,
+      truncatedReason: null,
+    }));
     vi.stubGlobal('electronAPI', {
       hostClientMode: true,
       maker: makeMakerStub(),
-      gitReview: { repos, get, commits },
+      gitReview: { repos: oldHostRepos, get, commits },
     });
     render(
       <ConfirmDialogProvider>
-        <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId: 's-host' })} />
+        <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId: 's-host-old' })} />
       </ConfirmDialogProvider>,
     );
+    await waitFor(() => expect(oldHostRepos).toHaveBeenCalledWith({ sessionId: 's-host-old' }));
     await waitFor(() => expect(get).toHaveBeenCalled());
-    expect(repos).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: /repoSelector\.ariaLabel/ })).toBeNull();
     cleanup();
 
+    const hostMultiRepos = vi.fn(async (): Promise<ReviewReposResult> => ({
+      eligible: true,
+      truncated: false,
+      truncatedReason: null,
+      defaultRepoPath: 'beta',
+      activeAutoRepo: null,
+      repos: [
+        { relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 0 },
+        { relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 2 },
+      ],
+    }));
+    vi.stubGlobal('electronAPI', {
+      hostClientMode: true,
+      maker: makeMakerStub(),
+      gitReview: { repos: hostMultiRepos, get, commits },
+    });
+    render(
+      <ConfirmDialogProvider>
+        <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId: 's-host-new' })} />
+      </ConfirmDialogProvider>,
+    );
+    await waitFor(() => expect(hostMultiRepos).toHaveBeenCalledWith({ sessionId: 's-host-new' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"beta"}' })).toBeTruthy(),
+    );
+    cleanup();
+
+    repos.mockClear();
+    get.mockClear();
     vi.stubGlobal('electronAPI', {
       hostClientMode: false,
       maker: makeMakerStub(),
@@ -444,7 +486,7 @@ describe('ReviewTabBody multi-repository selection', () => {
         />
       </ConfirmDialogProvider>,
     );
-    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
     expect(repos).not.toHaveBeenCalled();
     cleanup();
 
@@ -625,7 +667,7 @@ describe('ReviewTabBody multi-repository selection', () => {
     const commits = vi.fn(async () =>
       makeCommitsData('s-auto-discard', currentAutoData.scope.repoRoot ?? '/workspace/wt-1', 'wt-1'),
     );
-    const discardAll = vi.fn(async () => ({
+    const discardAll = vi.fn(async (_payload: Record<string, unknown>) => ({
       data: currentAutoData,
       operation: { action: 'discard' as const, succeeded: ['a.ts'], failed: [], partial: false },
     }));
@@ -764,5 +806,246 @@ describe('ReviewTabBody multi-repository selection', () => {
       ignoreWhitespace: false,
       repoPath: 'alpha',
     });
+  });
+
+  it('keeps selected alpha across eligibility timeout when auto-resolved repo is beta, and keeps reading and writing alpha after recovery', async () => {
+    const alphaData = makeReviewData('s-timeout-keep', '/workspace/alpha', 'main', 'alpha.ts');
+    const betaData = makeReviewData('s-timeout-keep', '/workspace/beta', 'dev', 'beta.ts');
+    let phase: 'timeout' | 'ok' = 'timeout';
+
+    setSelectedReviewRepo('s-timeout-keep', '/workspace', 'alpha');
+    const repos = vi.fn(async (): Promise<ReviewReposResult> => {
+      if (phase === 'timeout') {
+        throw new Error('[INTERNAL] Timed out while inspecting working directory');
+      }
+      return {
+        eligible: true,
+        repos: [
+          { relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 1 },
+          { relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 1 },
+        ],
+        defaultRepoPath: 'beta',
+        activeAutoRepo: { name: 'beta', branch: 'dev', isDetached: false, changedFiles: 1 },
+        truncated: false,
+        truncatedReason: null,
+      };
+    });
+    const get = vi.fn(async (params: { sessionId: string; repoPath?: string | null }) =>
+      params.repoPath === 'alpha' ? alphaData : betaData,
+    );
+    const commits = vi.fn(async (params: { sessionId: string; repoPath?: string | null }) =>
+      makeCommitsData(params.sessionId, `/workspace/${params.repoPath ?? 'beta'}`, 'main'),
+    );
+    const stageFile = vi.fn(
+      async (_payload: Record<string, unknown>): Promise<ReviewStageOperationResult> => ({
+        data: alphaData,
+        operation: { action: 'stage', succeeded: ['alpha.ts'], failed: [], partial: false },
+      }),
+    );
+
+    vi.stubGlobal('electronAPI', {
+      maker: makeMakerStub(),
+      gitReview: { repos, get, commits, stageFile },
+    });
+
+    render(
+      <ConfirmDialogProvider>
+        <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId: 's-timeout-keep' })} />
+      </ConfirmDialogProvider>,
+    );
+
+    await waitFor(() => expect(repos).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(get).toHaveBeenCalled());
+    expect(get).toHaveBeenLastCalledWith({
+      sessionId: 's-timeout-keep',
+      ignoreWhitespace: false,
+      repoPath: 'alpha',
+    });
+    expect(screen.queryByText('beta.ts')).toBeNull();
+
+    phase = 'ok';
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(repos).toHaveBeenCalledTimes(2));
+    expect(
+      await screen.findByRole('button', {
+        name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"alpha"}',
+      }),
+    ).toBeTruthy();
+    expect(get).toHaveBeenLastCalledWith({
+      sessionId: 's-timeout-keep',
+      ignoreWhitespace: false,
+      repoPath: 'alpha',
+    });
+
+    phase = 'timeout';
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(repos).toHaveBeenCalledTimes(3));
+    expect(
+      screen.getByRole('button', {
+        name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"alpha"}',
+      }),
+    ).toBeTruthy();
+
+    phase = 'ok';
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(repos).toHaveBeenCalledTimes(4));
+    expect(get).toHaveBeenLastCalledWith({
+      sessionId: 's-timeout-keep',
+      ignoreWhitespace: false,
+      repoPath: 'alpha',
+    });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'rightSidebar.review.actions.stageAll' }),
+    );
+    await waitFor(() => expect(stageFile).toHaveBeenCalledTimes(1));
+    expect(stageFile.mock.calls[0]?.[0]).toMatchObject({
+      sessionId: 's-timeout-keep',
+      repoPath: 'alpha',
+    });
+  });
+
+  it('clears stale MarkdownDiffPreview and ImageDiffPreview when switching repos with the same filename', async () => {
+    const [mdDiff] = parseGitDiffs(
+      'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n',
+      'unstaged',
+    );
+    const betaMdDeferred = Promise.withResolvers<ReviewMarkdownPreviewData>();
+    const loadMarkdown = vi.fn(async (): Promise<ReviewMarkdownPreviewData> => ({
+      diffId: mdDiff.id,
+      content: 'Alpha repo readme body',
+      size: 22,
+      baseDir: '/workspace/alpha',
+      maxBytes: 1024,
+      reason: null,
+      error: null,
+    }));
+
+    const mdView = render(
+      <MarkdownDiffPreview
+        diff={mdDiff}
+        scopeKey="s1:alpha"
+        loadMarkdownPreview={loadMarkdown}
+        fallback={<div>fallback</div>}
+      />,
+    );
+    expect(await screen.findByText('Alpha repo readme body')).toBeTruthy();
+
+    const loadBetaMarkdown = vi.fn(() => betaMdDeferred.promise);
+    mdView.rerender(
+      <MarkdownDiffPreview
+        diff={mdDiff}
+        scopeKey="s1:beta"
+        loadMarkdownPreview={loadBetaMarkdown}
+        fallback={<div>fallback</div>}
+      />,
+    );
+    expect(screen.queryByText('Alpha repo readme body')).toBeNull();
+    expect(screen.getByText('rightSidebar.review.richPreview.loading')).toBeTruthy();
+
+    betaMdDeferred.resolve({
+      diffId: mdDiff.id,
+      content: 'Beta repo readme body',
+      size: 21,
+      baseDir: '/workspace/beta',
+      maxBytes: 1024,
+      reason: null,
+      error: null,
+    });
+    expect(await screen.findByText('Beta repo readme body')).toBeTruthy();
+    mdView.unmount();
+
+    const imgDiff: FileDiff = {
+      ...mdDiff,
+      id: 'unstaged:logo.png',
+      path: 'logo.png',
+      kind: 'binary',
+      isBinary: true,
+      hunks: [],
+    };
+    const betaImgDeferred = Promise.withResolvers<ReviewImagePreviewData>();
+    const loadAlphaImg = vi.fn(async (): Promise<ReviewImagePreviewData> => ({
+      diffId: imgDiff.id,
+      old: null,
+      new: {
+        present: true,
+        oid: 'a1',
+        mime: 'image/png',
+        size: 10,
+        dataUrl: 'data:image/png;base64,ALPHA',
+      },
+      maxBytes: 1024,
+    }));
+
+    const imgView = render(
+      <ImageDiffPreview diff={imgDiff} scopeKey="s1:alpha" loadImagePreview={loadAlphaImg} />,
+    );
+    await waitFor(() => {
+      const img = screen.getByRole('img');
+      expect(img.getAttribute('src')).toBe('data:image/png;base64,ALPHA');
+    });
+
+    const loadBetaImg = vi.fn(() => betaImgDeferred.promise);
+    imgView.rerender(
+      <ImageDiffPreview diff={imgDiff} scopeKey="s1:beta" loadImagePreview={loadBetaImg} />,
+    );
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(screen.getByText('rightSidebar.review.imagePreview.loading')).toBeTruthy();
+
+    betaImgDeferred.resolve({
+      diffId: imgDiff.id,
+      old: null,
+      new: {
+        present: true,
+        oid: 'b1',
+        mime: 'image/png',
+        size: 10,
+        dataUrl: 'data:image/png;base64,BETA',
+      },
+      maxBytes: 1024,
+    });
+    await waitFor(() => {
+      const img = screen.getByRole('img');
+      expect(img.getAttribute('src')).toBe('data:image/png;base64,BETA');
+    });
+  });
+
+  it('scrolls the active option into view during keyboard navigation in ReviewRepoSelector', async () => {
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const repos = Array.from({ length: 8 }, (_, index) => ({
+        relativePath: `repo-${index}`,
+        branch: 'main',
+        isDetached: false,
+        changedFiles: index,
+      }));
+      render(
+        <ReviewRepoSelector
+          repos={repos}
+          selectedRepoPath="repo-0"
+          onSelectRepo={vi.fn()}
+        />,
+      );
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"repo-0"}',
+        }),
+      );
+      const search = await screen.findByRole('combobox');
+      scrollIntoView.mockClear();
+      fireEvent.keyDown(search, { key: 'End' });
+      await waitFor(() =>
+        expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' }),
+      );
+      scrollIntoView.mockClear();
+      fireEvent.keyDown(search, { key: 'ArrowUp' });
+      await waitFor(() =>
+        expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' }),
+      );
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
   });
 });

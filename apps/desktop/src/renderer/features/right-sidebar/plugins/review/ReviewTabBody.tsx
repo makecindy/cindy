@@ -131,6 +131,7 @@ import type { ReviewState } from './index';
 import { getReviewDiffsExpanded, setReviewDiffsExpanded } from './diffExpansionPreference';
 import { PlainUnifiedDiff, type DiffViewMode } from './DiffViewer/PlainUnifiedDiff';
 import { MarkdownDiffPreview } from './DiffViewer/MarkdownDiffPreview';
+import { ReviewPreviewScopeContext } from './DiffViewer/previewScopeContext';
 import {
   countDiffRows,
   DIFF_ROW_VIRTUAL_THRESHOLD,
@@ -534,7 +535,6 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     sessionId &&
     !deviceLinkDeviceId &&
     !ctx.remoteHostId &&
-    !window.electronAPI?.hostClientMode &&
     typeof window.electronAPI?.gitReview?.repos === 'function',
   );
   const reposState = useReviewRepos(
@@ -1422,7 +1422,6 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     const askAgentToResolve = (
       needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
     ) => {
-      if (!isCurrent()) return;
       const draftKey = composerDraftKeyForRightSidebarSession(sessionId);
       const branchName =
         needsForce.branch ??
@@ -1486,10 +1485,10 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         maxWidth: 440,
         autoFocusConfirm: true,
       });
-      if (!isCurrent()) return;
       if (choice === 'confirm') {
         askAgentToResolve(needsForce);
       } else if (choice === 'tertiary') {
+        if (!isCurrent()) return;
         await runForcePush(needsForce);
       }
     };
@@ -1781,6 +1780,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         activeAutoRepo={activeAutoRepo}
         selectedRepoPath={effectiveRepoPath}
         truncated={reposState.data.truncated}
+        compact={headerWidth > 0 && headerWidth < 310}
         disabled={Boolean(pendingKey)}
         disabledReason={
           pendingKey ? t('rightSidebar.review.repoSelector.disabledWhileWriting') : undefined
@@ -1904,8 +1904,11 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       ? getTurnReviewPartialNotice(source, sourceState.partialReasons)
       : null;
 
+  const previewScopeKey = `${sessionId ?? ''}\0${effectiveRepoPath ?? ''}\0${data?.scope.repoRoot ?? ''}`;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
+      <ReviewPreviewScopeContext.Provider value={previewScopeKey}>
       <ReviewComments
         sessionId={crossSession ? '' : sessionId}
         deviceId={deviceLinkDeviceId}
@@ -2387,6 +2390,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         />
       )}
       </ReviewComments>
+      </ReviewPreviewScopeContext.Provider>
     </div>
   );
 }

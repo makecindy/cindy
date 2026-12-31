@@ -2,8 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { runGit } from '../../../desktop/src/main/git-review/gitRunner.js';
-import { assertNoSelectedRepoPath } from '../../../desktop/src/main/git-review/multiRepoCore.js';
+import {
+  assertNoSelectedRepoPath,
+  parseOptionalRepoPath,
+  resolveValidatedReviewRepoRoot,
+} from '../../../desktop/src/main/git-review/multiRepoCore.js';
 import { parseSessionId } from '../../../desktop/src/main/git-review/readCore.js';
 import type { ReviewScope } from '../../../desktop/src/main/git-review/types.js';
 import {
@@ -43,6 +48,10 @@ const GIT_WRITES = [
   'git-review:commit', 'git-review:stage-all', 'git-review:stage-file', 'git-review:stage-hunk',
   'git-review:unstage-all', 'git-review:unstage-file', 'git-review:unstage-hunk',
 ] as const;
+const GIT_WRITES_V2 = [
+  'git-review:commit:v2', 'git-review:stage-all:v2', 'git-review:stage-file:v2', 'git-review:stage-hunk:v2',
+  'git-review:unstage-all:v2', 'git-review:unstage-file:v2', 'git-review:unstage-hunk:v2',
+] as const;
 
 interface SessionBinding {
   readonly workingDir: string | null;
@@ -57,6 +66,7 @@ interface PreparedWrite {
   readonly db: CurrentDbClientSnapshot;
   readonly binding: SessionBinding;
   readonly managedWorktreePath: string | null;
+  readonly repoPath: string | null;
   readonly scope: ReviewScope;
   readonly gitDir: string;
   readonly commonDir: string;
@@ -147,6 +157,18 @@ export function bindWorktreeAutomationMount(sources: () => WorktreeAutomationMou
     if (!live || live.remoteHostId !== null || !isDeepStrictEqual(live, entry.binding)) writerChanged();
     const managed = (await sources().getWorktree().getForSession(sessionId, entry.ownerStamp, entry.db))?.path ?? null;
     if (managed !== entry.managedWorktreePath) writerChanged();
+    if (entry.repoPath) {
+      const revalidated = await resolveValidatedReviewRepoRoot(sessionId, entry.repoPath, {
+        getSessionRow: async () => ({ id: sessionId, ...live }),
+        getManagedWorktreePath: () => managed,
+        resolveSessionDir: () => throwIpcError('INTERNAL', 'Unexpected session dir lookup'),
+        git: runGit,
+        isDeviceLink: () => Boolean(getDeviceLinkInvokeContext()),
+      });
+      if (!entry.scope.repoRoot || fs.realpathSync.native(revalidated) !== fs.realpathSync.native(entry.scope.repoRoot)) {
+        writerChanged();
+      }
+    }
   });
   const review = createGitReviewReadOperation({ getWorktree: () => sources().getWorktree() }, 'local-only');
 
@@ -188,14 +210,14 @@ export function bindWorktreeAutomationMount(sources: () => WorktreeAutomationMou
     return { owner, lease, assertHold, assertOwnerAndCaller, assertRecipient };
   }
 
-  async function resolve(sessionId: string, ctx: HostBindingContext) {
+  async function resolve(sessionId: string, repoPath: string | null, ctx: HostBindingContext) {
     const db = getCurrentDbClientSnapshot();
     const bindingBefore = readSessionBinding(db, sessionId);
     if (!db || !bindingBefore || bindingBefore.remoteHostId !== null) {
       if (bindingBefore?.remoteHostId) throwIpcError('PRECONDITION_FAILED', 'SSH workspace review is view-only');
       writerChanged();
     }
-    const target = await review(ctx, 'git', () => ({ sessionId }), async (input, deps) => {
+    const target = await review(ctx, 'git', () => ({ sessionId, ...(repoPath ? { repoPath } : {}) }), async (input, deps) => {
       const scope = await deps.resolveScope(input.sessionId);
       if (scope.disabledReason || !scope.repoRoot) {
         throwIpcError('PRECONDITION_FAILED', scope.disabledMessage ?? 'git review is unavailable');
@@ -225,13 +247,14 @@ export function bindWorktreeAutomationMount(sources: () => WorktreeAutomationMou
   async function run(
     channel: string,
     sessionId: string,
+    repoPath: string | null,
     payload: unknown,
     ctx: HostBindingContext,
     writeAdmission: ReturnType<typeof admit>,
   ) {
     writeAdmission.assertRecipient();
     writeAdmission.assertHold();
-    const target = await resolve(sessionId, ctx);
+    const target = await resolve(sessionId, repoPath, ctx);
     writeAdmission.assertRecipient();
     writeAdmission.assertHold();
     if (prepared.has(sessionId)) writerChanged();
@@ -253,6 +276,7 @@ export function bindWorktreeAutomationMount(sources: () => WorktreeAutomationMou
       db: target.db,
       binding: target.binding,
       managedWorktreePath: target.managedWorktreePath,
+      repoPath,
       scope: target.scope,
       gitDir: target.gitDir,
       commonDir: target.commonDir,
@@ -267,15 +291,21 @@ export function bindWorktreeAutomationMount(sources: () => WorktreeAutomationMou
     }
   }
 
-  async function write(channel: string, payload: unknown, ctx: HostBindingContext) {
-    assertNoSelectedRepoPath(payload, 'UNSUPPORTED_CAPABILITY', 'Repository selection is not supported in Host mode');
+  async function write(channel: string, allowRepoPath: boolean, payload: unknown, ctx: HostBindingContext) {
+    if (!allowRepoPath) {
+      assertNoSelectedRepoPath(payload, 'INVALID_PARAMS', 'repoPath requires v2 channel');
+    }
+    const repoPath =
+      allowRepoPath && payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? parseOptionalRepoPath(payload as Record<string, unknown>)
+        : null;
     const sessionId = parseSessionId(payload);
     const writeAdmission = admit(ctx);
     ctx.registerReplyCheck?.(() => {
       try { writeAdmission.assertOwnerAndCaller(); return true; } catch { return false; }
     });
     const operation = (tails.get(sessionId) ?? Promise.resolve()).catch(() => undefined)
-      .then(() => run(channel, sessionId, payload, ctx, writeAdmission));
+      .then(() => run(channel, sessionId, repoPath, payload, ctx, writeAdmission));
     const tail = operation.catch(() => undefined);
     tails.set(sessionId, tail);
     void tail.then(() => { if (tails.get(sessionId) === tail) tails.delete(sessionId); });
@@ -283,7 +313,9 @@ export function bindWorktreeAutomationMount(sources: () => WorktreeAutomationMou
   }
   return {
     ...Object.fromEntries(GIT_WRITES.map(channel =>
-      [channel, (args: readonly unknown[], ctx: HostBindingContext) => write(channel, args[0], ctx)])),
+      [channel, (args: readonly unknown[], ctx: HostBindingContext) => write(channel, false, args[0], ctx)])),
+    ...Object.fromEntries(GIT_WRITES_V2.map(channel =>
+      [channel, (args: readonly unknown[], ctx: HostBindingContext) => write(channel.slice(0, -3), true, args[0], ctx)])),
     ...Object.fromEntries(Object.entries(precreatedLedger(sources, admission)).map(([channel, operation]) =>
       [channel, (args: readonly unknown[]) => operation(args[0])])),
   };
@@ -305,15 +337,19 @@ const LEDGER_RECORD = {
   path: 'optional', recoveryKey: 'optional',
 } as const;
 
+const commitResult = {
+  result: { data: 'required', commitOid: 'required', stdout: 'required', stderr: 'required' },
+  ...at('result.data', reviewData),
+} as const;
+
 export const worktreeAutomationMountFamily = {
   ports: { worktreeAutomationMount: 'lazy' },
   family: 'worktree-automation-mount',
   resultFields: {
-    'git-review:commit': {
-      result: { data: 'required', commitOid: 'required', stdout: 'required', stderr: 'required' },
-      ...at('result.data', reviewData),
-    },
+    'git-review:commit': commitResult,
+    'git-review:commit:v2': commitResult,
     ...Object.fromEntries(GIT_WRITES.filter(channel => channel !== 'git-review:commit').map(channel => [channel, stageResult])),
+    ...Object.fromEntries(GIT_WRITES_V2.filter(channel => channel !== 'git-review:commit:v2').map(channel => [channel, stageResult])),
     'remote-precreated-worktree-ledger:forget': persisted,
     'remote-precreated-worktree-ledger:list': {
       result: { records: 'required', storageReadable: 'required' },

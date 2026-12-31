@@ -623,3 +623,11 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 - 仅当提供方能确认生图请求没有发出时才带 `notSent: true`，使用方据此显示明确失败。缺少该字段时一律按结果未知处理，不自动重试。组内转发沿用执行电脑给出的结论，不自行补上。
 - `sharedImageFailure.ts` 的 `REFUSED_BEFORE_DISPATCH` 只能列出仅在发请求之前出现的原因。以后若在请求发出之后再做授权或额度检查，必须改为明确记录请求是否已发出，不能继续按原因推断。
 - 旧提供方只返回 `state`，新使用方保持“未能确认结果”；旧使用方忽略新字段，行为不变。
+
+## 审查面板多仓库选择（`git-review:repos` 与 `:v2` / `:v3` 通道）
+
+- 本机 Host 保持全部既有 `git-review:*` 通道（含 `git-review:discard-all:v2`、`git-review:discard-file:v2`）的请求结构与合同指纹不变，旧通道遇到 `repoPath` 时显式拒绝，不会悄悄忽略并落回默认仓库。
+- 发现候选仓库走 `git-review:repos`；携带可选 `repoPath` 的读取与写入分别走对应的 `:v2`（9 个读取/打开目标通道、7 个暂存/取消暂存/提交通道、`discard-hunk:v2`、`push:v2`）与 `:v3`（`discard-all:v3`、`discard-file:v3`）通道。
+- Desktop 代理仅在用户实际选中具体仓库（`repoPath` 非空）时切换到对应 `:v2` / `:v3` 通道；未选仓库或沿用自动解析仓库时照旧走既有通道。
+- Desktop 仅在连接的 Host 同时声明指纹一致的 `git-review:repos` 与全部 20 个多仓库 `:v2` / `:v3` 通道时才透传 `git-review:repos` 并显示仓库选择框；旧 Host 缺少任一匹配指纹时直接返回 `eligible: false` 隐藏选择框，且若收到带 `repoPath` 的调用则以 `UNSUPPORTED_CAPABILITY` 拒绝，绝不丢弃 `repoPath`。
+- SSH 远程任务、设备互联与共享任务一律拒绝 `repoPath`。

@@ -337,7 +337,6 @@ export function assembleGitReviewWrites(
     capture,
   );
   async function write(channel: string, payload: unknown) {
-    assertNoSelectedRepoPath(payload, 'UNSUPPORTED_CAPABILITY', 'Repository selection is not supported in Host mode');
     if (channel === 'git-review:push') {
       const { sessionId, confirmForce, syncBeforePush } = parsePushPayload(payload);
       return commands.runReviewPush(sessionId, confirmForce, undefined, { syncBeforePush });

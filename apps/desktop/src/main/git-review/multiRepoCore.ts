@@ -6,7 +6,6 @@ import {
   isReviewSensitiveCredentialPathWithinRoot,
 } from '@cindy/maker-core';
 
-import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isPathInside } from './fsPathGuard.js';
 import { GitRunError, type runGit } from './gitRunner.js';
@@ -279,16 +278,22 @@ async function mapWithLimit<T, R>(
   return results;
 }
 
+export interface MultiRepoDeps extends ScopeResolverDeps {
+  isDeviceLink?: () => boolean;
+  authorizeDir?: (dir: string) => Promise<boolean>;
+}
+
 type EligibilityResult =
   | { eligible: true; workingDirReal: string; row: SessionReviewRow }
-  | { eligible: false; reason: string };
+  | { eligible: false; reason: string }
+  | { eligible: 'timed-out'; reason: string };
 
 async function checkMultiRepoEligibility(
   sessionId: string,
-  deps: ScopeResolverDeps,
+  deps: MultiRepoDeps,
   gitTimeoutMs = VALIDATE_GIT_TIMEOUT_MS,
 ): Promise<EligibilityResult> {
-  if (isDeviceLinkInvoke()) {
+  if (deps.isDeviceLink?.()) {
     return { eligible: false, reason: 'Repository selection is unavailable for remote or shared task review' };
   }
   const row = await deps.getSessionRow(sessionId);
@@ -312,6 +317,9 @@ async function checkMultiRepoEligibility(
   if (!dirStat?.isDirectory()) {
     return { eligible: false, reason: 'Session working directory is not a directory' };
   }
+  if (deps.authorizeDir && !(await deps.authorizeDir(workingDirReal))) {
+    return { eligible: false, reason: 'Session working directory is outside authorized projects' };
+  }
   if (await probeSvnWorkingCopy(workingDirReal).catch(() => null)) {
     return { eligible: false, reason: 'Repository selection is unavailable for SVN working copies' };
   }
@@ -320,7 +328,7 @@ async function checkMultiRepoEligibility(
     return { eligible: false, reason: 'Git is not available on this computer' };
   }
   if (rootProbe.timedOut) {
-    return { eligible: false, reason: 'Timed out while inspecting working directory' };
+    return { eligible: 'timed-out', reason: 'Timed out while inspecting working directory' };
   }
   if (rootProbe.repoRoot) {
     return { eligible: false, reason: 'Repository selection is unavailable when working directory is a repository' };
@@ -330,6 +338,7 @@ async function checkMultiRepoEligibility(
 
 export interface DiscoverReviewReposOptions {
   git: typeof runGit;
+  authorizeDir?: (dir: string) => Promise<boolean>;
   maxDepth?: number;
   maxRepos?: number;
   maxVisitedDirs?: number;
@@ -417,6 +426,9 @@ export async function discoverReviewReposInDir(
         if (!childReal || childReal === workingDirReal || !isPathInside(workingDirReal, childReal)) {
           continue;
         }
+        if (options.authorizeDir && !(await options.authorizeDir(childReal))) {
+          continue;
+        }
         candidates.push({ realPath: childReal, relativePath: childRelative });
         if (candidates.length > maxRepos) {
           truncated = true;
@@ -491,16 +503,20 @@ export async function discoverReviewReposInDir(
 
 export async function listReviewRepos(
   sessionId: string,
-  deps: ScopeResolverDeps,
-  options: Omit<DiscoverReviewReposOptions, 'git'> = {},
+  deps: MultiRepoDeps,
+  options: Omit<DiscoverReviewReposOptions, 'git' | 'authorizeDir'> = {},
 ): Promise<ReviewReposResult> {
   const eligibility = await checkMultiRepoEligibility(sessionId, deps);
+  if (eligibility.eligible === 'timed-out') {
+    throwIpcError('INTERNAL', eligibility.reason);
+  }
   if (!eligibility.eligible) {
     return { ...INELIGIBLE_REVIEW_REPOS_RESULT };
   }
   const discovered = await discoverReviewReposInDir(eligibility.workingDirReal, {
     ...options,
     git: deps.git,
+    authorizeDir: deps.authorizeDir,
   });
 
   let matchedAutoRelativePath: string | null = null;
@@ -565,12 +581,15 @@ export async function listReviewRepos(
 export async function resolveValidatedReviewRepoRoot(
   sessionId: string,
   repoPath: string,
-  deps: ScopeResolverDeps,
+  deps: MultiRepoDeps,
 ): Promise<string> {
   if (!isSafeReviewRepoPath(repoPath)) {
     throwIpcError('INVALID_PARAMS', 'repoPath is invalid');
   }
   const eligibility = await checkMultiRepoEligibility(sessionId, deps);
+  if (eligibility.eligible === 'timed-out') {
+    throwIpcError('INTERNAL', eligibility.reason);
+  }
   if (!eligibility.eligible) {
     throwIpcError('PRECONDITION_FAILED', eligibility.reason);
   }
@@ -606,9 +625,12 @@ export async function resolveValidatedReviewRepoRoot(
   ) {
     throwIpcError('PRECONDITION_FAILED', 'Selected repository path is not allowed');
   }
+  if (deps.authorizeDir && !(await deps.authorizeDir(candidateReal))) {
+    throwIpcError('PERMISSION_DENIED', 'Repository is outside this account projects');
+  }
   const verified = await verifyGitRepoRoot(candidateReal, deps.git, VALIDATE_GIT_TIMEOUT_MS);
   if (verified === 'timed-out') {
-    throwIpcError('INTERNAL_ERROR', 'Timed out while verifying selected git repository');
+    throwIpcError('INTERNAL', 'Timed out while verifying selected git repository');
   }
   if (verified !== 'verified') {
     throwIpcError('PRECONDITION_FAILED', 'Selected path is not a git repository root');
@@ -619,7 +641,7 @@ export async function resolveValidatedReviewRepoRoot(
 export async function withValidatedReviewRepo<T>(
   sessionId: string,
   repoPath: string | null | undefined,
-  deps: ScopeResolverDeps,
+  deps: MultiRepoDeps,
   task: () => Promise<T>,
 ): Promise<T> {
   if (repoPath === undefined || repoPath === null) {
