@@ -269,6 +269,8 @@ let deviceSessionListMembershipEpochFloor = 0;
 let nextDeviceSessionListMembershipEpoch = 0;
 let sideChatCountOrderFloor = 0;
 let nextSideChatCountOrder = 0;
+const pendingSideChatCounts = new Map<string, { deviceId: string; parentId: string; count: number; order: number }>();
+const MAX_PENDING_SIDE_CHAT_COUNTS = 64;
 
 const SESSION_LIST_MEMBERSHIP_PATCH_KEYS: ReadonlySet<string> = new Set([
   'status',
@@ -2734,6 +2736,27 @@ function mergeSessionSource(
   return { merged, same };
 }
 
+function applyPendingSideChatCounts(byId: Map<string, DuplicateSessionCandidate>): void {
+  if (!pendingSideChatCounts.size) return;
+  const updated = new Map<DeviceShard, Map<string, RemoteSession>>();
+  for (const [key, pending] of pendingSideChatCounts) {
+    const parent = byId.get(pending.parentId);
+    if (!parent || (parent.physicalDeviceId !== pending.deviceId && parent.canonicalDeviceId !== pending.deviceId)) continue;
+    pendingSideChatCounts.delete(key);
+    const shard = shards.get(parent.physicalDeviceId);
+    if (!shard || pending.order <= appliedSideChatCountOrder(shard.deviceId, pending.parentId)) continue;
+    advanceSideChatCountOrder(shard, pending.parentId, pending.order);
+    if (parent.session.sideChatCount === pending.count) continue;
+    parent.session = { ...parent.session, sideChatCount: pending.count };
+    const rows = updated.get(shard) ?? new Map<string, RemoteSession>();
+    rows.set(pending.parentId, parent.session);
+    updated.set(shard, rows);
+  }
+  for (const [shard, rows] of updated) {
+    shard.sessions = shard.sessions.map(row => rows.get(row.id) ?? row);
+  }
+}
+
 function recomputeSessions(): void {
   const previousRetention = new Map(
     mergedSessions.map((session) => [session.id, retentionForSession(session.id)] as const),
@@ -2775,6 +2798,7 @@ function recomputeSessions(): void {
       byId.set(session.id, candidate);
     }
   }
+  applyPendingSideChatCounts(byId);
   const next: RemoteSession[] = [];
   for (const { session: source, physicalDeviceId, canonicalDeviceId } of byId.values()) {
     const prev = mergedSessionById.get(source.id);
@@ -7603,6 +7627,7 @@ export const remoteSessionStore = {
     clearRemoteHistoryViews(deviceId);
     bumpDeviceSessionListMutationEpoch(deviceId);
     bumpDeviceSessionListMembershipEpoch(deviceId);
+    this.clearPendingSideChatCounts(id => id === deviceId);
     const hadShard = shards.delete(deviceId);
     const hadWorktreePreference = newMakerWorktreePreferences.delete(deviceId);
     const hadWorktreeBranchPreferences = newMakerWorktreeBranchPreferences.delete(deviceId);
@@ -7687,6 +7712,7 @@ export const remoteSessionStore = {
     deviceSessionListMembershipEpochFloor = ++nextDeviceSessionListMembershipEpoch;
     deviceSessionListMembershipEpochs.clear();
     sideChatCountOrderFloor = ++nextSideChatCountOrder;
+    pendingSideChatCounts.clear();
     shards.clear();
     newMakerWorktreePreferences.clear();
     orcaWorkerActivityHosts.clear();
@@ -7840,15 +7866,30 @@ export const remoteSessionStore = {
     return guard;
   },
 
-  setSideChatCount(deviceId: string, parentId: string, count: number, order?: number): void {
+  clearPendingSideChatCounts(matches?: (deviceId: string) => boolean): void {
+    for (const [key, pending] of pendingSideChatCounts) {
+      if (!matches || matches(pending.deviceId)) pendingSideChatCounts.delete(key);
+    }
+  },
+
+  setSideChatCount(deviceId: string, parentId: string, count: number, order = ++nextSideChatCountOrder): void {
     const parent = sessionById(parentId);
-    if (!parent?.deviceLinkDeviceId
+    if (!parent) {
+      const key = JSON.stringify([deviceId, parentId]);
+      if (order <= (pendingSideChatCounts.get(key)?.order ?? sideChatCountOrderFloor)) return;
+      pendingSideChatCounts.delete(key);
+      pendingSideChatCounts.set(key, { deviceId, parentId, count, order });
+      if (pendingSideChatCounts.size > MAX_PENDING_SIDE_CHAT_COUNTS) {
+        const oldest = pendingSideChatCounts.keys().next().value;
+        if (oldest !== undefined) pendingSideChatCounts.delete(oldest);
+      }
+      return;
+    }
+    if (!parent.deviceLinkDeviceId
       || (parent.deviceLinkDeviceId !== deviceId && parent.canonicalDeviceId !== deviceId)) return;
     const shard = shards.get(parent.deviceLinkDeviceId);
-    if (shard) {
-      if (order !== undefined && order <= appliedSideChatCountOrder(parent.deviceLinkDeviceId, parentId)) return;
-      advanceSideChatCountOrder(shard, parentId, order ?? ++nextSideChatCountOrder);
-    }
+    if (!shard || order <= appliedSideChatCountOrder(shard.deviceId, parentId)) return;
+    advanceSideChatCountOrder(shard, parentId, order);
     if (parent.sideChatCount === count) return;
     bumpDeviceSessionListMutationEpoch(parent.deviceLinkDeviceId);
     if (deviceId !== parent.deviceLinkDeviceId) bumpDeviceSessionListMutationEpoch(deviceId);

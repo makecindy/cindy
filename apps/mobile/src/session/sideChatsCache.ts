@@ -55,7 +55,7 @@ function syncScope(): void {
     || relayKey !== lastRelayKey
     || relayGen !== lastRelayGen
   ) {
-    cache.clear();
+    clearSideChatsCache();
     lastOwnerKey = owner.accountKey;
     lastOwnerGen = owner.generation;
     lastRelayKey = relayKey;
@@ -65,6 +65,7 @@ function syncScope(): void {
 
 export function clearSideChatsCache(): void {
   cache.clear();
+  remoteSessionStore.clearPendingSideChatCounts?.();
 }
 
 export function captureSideChatsCacheScope(deviceId = '', parentId?: string | null): SideChatsCacheScope | null {
@@ -322,6 +323,7 @@ export const sideChatsCache = {
 };
 
 revokedDevicesStore.subscribe(() => {
+  remoteSessionStore.clearPendingSideChatCounts?.(id => revokedDevicesStore.has(id));
   for (const [key, entry] of cache) {
     if (revokedDevicesStore.has(entry.deviceId)) cache.delete(key);
   }

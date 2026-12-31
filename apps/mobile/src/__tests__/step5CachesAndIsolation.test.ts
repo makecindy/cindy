@@ -767,6 +767,52 @@ describe('Step 5 caches and account/relay isolation', () => {
       expect(remoteSessionStore.getHomeSessions().find(row => row.id === parent.id)?.sideChatCount).toBe(1);
     });
 
+    it.each(['append', 'refresh', 'legacy'] as const)('keeps a newer ID confirmation before parent arrival via %s', (mode) => {
+      const parent = makeSession({ id: 'late', deviceLinkDeviceId: 'dev-1' });
+      const child = makeSession({ id: 'a', source: 'side-chat', parentSessionId: parent.id, deviceLinkDeviceId: 'dev-1' });
+      const pages = { filter: 'all' as const, cursors: [], legacy: false };
+      remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [child], undefined, pages);
+      const sideChatCountOrder = remoteSessionStore.captureSideChatCountOrder();
+      const older = captureSideChatsCacheScope('dev-1', parent.id);
+      const newer = captureSideChatsCacheScope('dev-1', parent.id);
+      putCachedSideChats(newer, 'dev-1', parent.id, { confirmedHostIds: ['a'] });
+      putCachedSideChats(older, 'dev-1', parent.id, { confirmedHostIds: ['a', 'b'] });
+      const stale = { ...parent, sideChatCount: 2 };
+      if (mode === 'append') {
+        expect(remoteSessionStore.appendDeviceTaskPage('dev-1', pages, { ...pages }, [stale], sideChatCountOrder)).toBe(true);
+      } else {
+        remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [mode === 'legacy' ? parent : stale], {
+          status: 'active', subscription: 1, sideChatCountOrder,
+        });
+      }
+      const total = () => remoteSessionStore.getHomeSessions().find(row => row.id === parent.id)?.sideChatCount;
+      expect(total()).toBe(1);
+      putCachedSideChats(older, 'dev-1', parent.id, { confirmedHostIds: [] });
+      expect(total()).toBe(1);
+      remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [{ ...parent, sideChatCount: 3 }]);
+      expect(total()).toBe(3);
+    });
+
+    it('bounds pending side chat confirmations to their device, cache scope and request order', () => {
+      const parent = makeSession({ id: 'late', deviceLinkDeviceId: 'dev-1', sideChatCount: 2 });
+      const confirm = (device: string) => putCachedSideChats(captureSideChatsCacheScope(device, parent.id), device, parent.id, {
+        confirmedHostIds: [],
+      });
+      const install = (sideChatCountOrder: number) => {
+        remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [parent], { status: 'active', subscription: 1, sideChatCountOrder });
+        expect(remoteSessionStore.getHomeSessions().find(row => row.id === parent.id)?.sideChatCount).toBe(2);
+        remoteSessionStore.setDeviceSessions('dev-1', 'Computer', []);
+      };
+      const oldPage = remoteSessionStore.captureSideChatCountOrder();
+      confirm('dev-2');
+      install(oldPage);
+      confirm('dev-1');
+      clearSideChatsCache();
+      install(oldPage);
+      confirm('dev-1');
+      install(remoteSessionStore.captureSideChatCountOrder());
+    });
+
     it('keeps a newer unchanged count when a delayed task page updates other fields', () => {
       const parent = makeSession({ id: 'main', deviceLinkDeviceId: 'dev-1', sideChatCount: 1 });
       remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [parent]);
