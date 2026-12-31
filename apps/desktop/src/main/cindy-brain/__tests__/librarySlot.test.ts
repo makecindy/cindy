@@ -3031,8 +3031,7 @@ describe('GhostLibrarySlot', () => {
     }
   });
 
-  it('tolerates reboot st_dev drift in confirmLiveCustomRoot while rejecting same-run drift on an active session', async () => {
-    if (process.platform === 'win32') return;
+  it.skipIf(process.platform === 'win32')('tolerates reboot st_dev drift in confirmLiveCustomRoot while rejecting same-run drift on an active session', async () => {
     const bound = await bindingStore.setBinding(GHOST_ID, candidate);
     expect(bound.ok).toBe(true);
     if (!bound.ok) throw new Error('expected binding');

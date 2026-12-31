@@ -142,15 +142,6 @@ function exact(value: Pending['libraryIdentity'] | Exact | { dev: number; ino: n
   if (value === null) return null;
   if (typeof value.dev === 'number') {
     const legacy = value as NonNullable<Pending['libraryIdentity']>;
-    if (legacy.exact) {
-      requireEvidence(Array.isArray(legacy.exact) && legacy.exact.length === 2 &&
-        /^-?\d+$/.test(legacy.exact[0]) && /^-?[1-9]\d*$/.test(legacy.exact[1]));
-      return {
-        dev: legacy.exact[0],
-        ino: legacy.exact[1],
-        ...(legacy.birthtimeNs !== undefined ? { birthtimeNs: legacy.birthtimeNs } : {}),
-      };
-    }
     requireEvidence(Number.isSafeInteger(legacy.dev) && Number.isSafeInteger(legacy.ino) &&
       typeof legacy.ino === 'number' &&
       legacy.dev >= 0 && legacy.ino > 0);
