@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
+import { commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/migrationRuntime.js';
@@ -26,7 +26,8 @@ import {
 import { createHostProviderGroupContinuityHoldHooks } from './provider-group-continuity-ports.ts';
 import { createHostProviderGroupSessionSwitch } from './provider-group-session-switch.ts';
 import { closeHostOwners, retireHostOwners } from './provider-group/owner-lifecycle.ts';
-import { registerHostProviderGroupOwner, wireProviderGroupFamily } from './provider-group/provider-group.ts';
+import { registerHostProviderGroupOwner } from './provider-group/provider-group.ts';
+import { wireProviderGroup } from './wiring/provider-group.ts';
 import { OPEN_EXECUTION_GATE } from '../test-support/providerGroupExecutionGate.js';
 import { createHostProviderGroupHost, hostProviderGroupOwnerSources, type HostProviderGroupHostServices } from './provider-group/provider-group-host.ts';
 
@@ -58,7 +59,7 @@ test('the owner is retired and closed through the wiring lifecycle hook exactly 
 test('the provider group family reads the registered owner and forgets it once unregistered', async () => {
   const host = {};
   const calls: string[] = [];
-  const family = wireProviderGroupFamily(host);
+  const family = wireProviderGroup(host);
   assert.equal(family.providerGroupCommand(), null);
   const registered = owner(calls);
   const off = registerHostProviderGroupOwner(host, registered.owner);
@@ -657,7 +658,7 @@ test('the provider group host wires the owner once, and the generic Host close t
     withAvailabilityPolicyMutation: async <T>(_providerId: string | undefined, work: () => Promise<T>) => await work(),
     createAccountPorts: (given: HostProviderGroupHostServices) => {
       handed.push(given);
-      return createHostProviderGroupAccountPorts({ services: given, providerConfig: () => given.providerConfig, maker: () => given.agentGraph?.maker,
+      return createHostProviderGroupAccountPorts({ services: given,
         remoteProviderAccess: () => null, remoteModelAccess: () => null });
     },
   };
@@ -680,6 +681,109 @@ test('the provider group host wires the owner once, and the generic Host close t
   assert.equal(errors.length, 0);
   await closeHostOwners(services, error => errors.push(error));
   assert.deepEqual(order, ['owner closes after the switch'], 'nothing closes twice');
+});
+
+test('the provider group host admission reads production storage and clears bindings only while the wired owner holds active write authority', async t => {
+  const profileDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'provider-group-host-live-'));
+  configureAppDataDir(profileDir);
+  configureUserDataDir(profileDir);
+  commitVolatileAppSession('cloud', 'owner-host-live');
+  const drizzleDir = path.resolve(import.meta.dirname, '../../../desktop/drizzle');
+  const ext = process.platform === 'darwin' ? 'dylib' : process.platform === 'win32' ? 'dll' : 'so';
+  configureSqliteVecExtPath(path.resolve(drizzleDir, `../native/sqlite-vec/${process.platform}-${process.arch}/vec0.${ext}`));
+  configureMigrationRuntime({ drizzleDir, isPackaged: false });
+  const dbPath = path.join(profileDir, 'host-live.sqlite');
+  const handle = new Database(dbPath);
+  loadSqliteVec(handle);
+  await runMigrations(handle, dbPath);
+  const db = drizzle(handle, { schema });
+  const client = createDbClientForHandle({ db: handle, drizzle: db });
+  setCurrentDbClient(client, 'owner-host-live');
+
+  let held = false;
+  let holds = 0;
+  const lease = {
+    profile: fs.realpathSync.native(profileDir),
+    assertCurrent() {
+      if (held) throw new Error('[PRECONDITION_FAILED] held');
+    },
+  };
+  const stamp = getActiveDataOwnerPushStamp();
+  const profileHolds = createProfileHoldNotifier();
+  const services = Object.assign(ownerServices(profileDir), {
+    agentGraph: { maker: { getSession: () => null } } as never,
+    account: { authenticated: true, realm: 'cloud' },
+    runtime: { owner: 'owner-host-live' } as never,
+    profileHolds,
+    inputQueue: { isHeldForDesktop: () => held, isTurnRunning: () => false, isTurnRecovering: () => false, orcaCoordinator: () => null },
+    sessionControlAdmission: { current: () => lease, issue: () => lease, assertCurrent() { lease.assertCurrent(); } } as never,
+    taskWriteAdmission: {
+      readOwnerStamp: () => ({ dataOwnerId: 'owner-host-live', ownerGeneration: stamp.ownerGeneration }),
+      isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => holds,
+      assertWritable() {
+        if (held) throw new Error('[PRECONDITION_FAILED] held');
+      },
+    },
+  }) as unknown as HostProviderGroupHostServices;
+
+  t.after(async () => {
+    try { await closeHostOwners(services); }
+    finally {
+      clearCurrentDbClient(client);
+      handle.close();
+      fs.rmSync(profileDir, { recursive: true, force: true });
+    }
+  });
+
+  const host = createHostProviderGroupHost();
+  const built = host.wire(services, {
+    deviceLink: () => null,
+    codexRuntime: () => null,
+    remoteProviderAccess: () => null,
+    remoteModelAccess: () => null,
+    hostUsageService: () => null,
+    runtimeSelection: () => ({ providerGroupSessionSwitch: async () => assert.fail('nothing moves') }),
+    withAvailabilityPolicyMutation: async (_providerId, work) => await work(),
+  });
+  assert.ok(built.owner.providerGroup(), 'wired host with live owner context must open provider group owner');
+
+  await host.storage.groups.writeProviderGroup('anthropic', {
+    strategy: 'order',
+    autoSwitch: false,
+    members: [{ key: 'local', kind: 'local', providerId: 'anthropic', agentDeviceId: null, limit: 4, weight: 1, paused: false }],
+  });
+  assert.equal(host.isProviderGroupTask('s-host-check', 'anthropic', null), true, 'host admission reads production store.storage');
+  assert.throws(() => host.assertProviderExecutionSupported('s-host-check', 'anthropic', null), /UNSUPPORTED_CAPABILITY/, 'dormant gate still refuses group execution');
+
+  await host.storage.bindings.writeProviderGroupBinding('s-host-clear', { providerId: 'anthropic', memberKey: 'local' });
+  await host.storage.bindings.writeProviderGroupBinding('s-host-held', { providerId: 'anthropic', memberKey: 'local' });
+  await host.storage.bindings.writeProviderGroupBinding('s-host-closed', { providerId: 'anthropic', memberKey: 'local' });
+
+  await host.runtimeSelectionPorts.clearProviderGroupBinding('s-host-clear');
+  assert.equal(host.runtimeSelectionPorts.readProviderGroupBinding('s-host-clear'), null, 'wired host clears binding while authority is active');
+
+  const bindingsPath = ownerScopedUserDataPath('provider-group-bindings.json');
+  const beforeHold = fs.readFileSync(bindingsPath, 'utf8');
+  held = true;
+  holds += 1;
+  profileHolds.notify();
+  await assert.rejects(host.runtimeSelectionPorts.clearProviderGroupBinding('s-host-held'), /PRECONDITION_FAILED/, 'held host refuses binding clears');
+  assert.equal(fs.readFileSync(bindingsPath, 'utf8'), beforeHold, 'held host leaves binding file unchanged on disk');
+  assert.equal(await profileHolds.mayRelease(), true, 'hold release gate drains cleanly');
+
+  held = false;
+  profileHolds.notify();
+  assert.ok(built.owner.providerGroup(), 'released host re-opens live provider group bundle');
+  await host.runtimeSelectionPorts.clearProviderGroupBinding('s-host-held');
+  assert.equal(host.runtimeSelectionPorts.readProviderGroupBinding('s-host-held'), null, 'released host clears binding again');
+
+  const beforeClose = fs.readFileSync(bindingsPath, 'utf8');
+  await closeHostOwners(services);
+  assert.equal(built.owner.providerGroup(), null, 'closed host clears live provider group bundle');
+  await assert.rejects(host.runtimeSelectionPorts.clearProviderGroupBinding('s-host-closed'), /PRECONDITION_FAILED/, 'closed host refuses binding clears');
+  assert.equal(fs.readFileSync(bindingsPath, 'utf8'), beforeClose, 'closed host leaves binding file unchanged on disk');
+  assert.equal(host.runtimeSelectionPorts.readProviderGroupBinding('s-host-closed')?.providerId, 'anthropic', 'closed host preserves binding');
 });
 
 test('owner.close drains in-flight execution concurrently with wired.close instead of deadlocking, and closes pool and accounts only after drain settles', async t => {

@@ -216,10 +216,11 @@ test('the market commands read an admitted profile without ledger recovery or in
   const { localIcons, ...market } = commands;
   assert.equal(typeof localIcons, 'function');
   const ipcKeys = Object.keys(market).filter(key => key.startsWith('plugin-market:'));
-  assert.equal(ipcKeys.length, 17);
+  assert.equal(ipcKeys.length, 18);
   assert.ok(ipcKeys.includes('plugin-market:reviews:v4'));
   assert.ok(ipcKeys.includes('plugin-market:feedback'));
   assert.ok(ipcKeys.includes('plugin-market:feedback-write'));
+  assert.ok(ipcKeys.includes('plugin-market:public-previews'));
   assert.ok(ipcKeys.includes('plugin-market:organization-previews'));
   assert.ok(ipcKeys.includes('plugin-market:consume-removal-notice'));
   const inventory = async () => {
@@ -240,6 +241,7 @@ test('the market commands read an admitted profile without ledger recovery or in
   assert.equal((await commands['plugin-market:recommendations'](open().request))[0]?.pluginId, id);
   assert.equal((await commands['plugin-market:lookup'](open().request, [ghostId])).items[0]?.pluginId, id);
   assert.deepEqual(await commands['plugin-market:organization-previews'](open().request, [id]), []);
+  assert.equal((await commands['plugin-market:public-previews'](open().request, [id]))[0]?.pluginId, id);
   const detail = await commands['plugin-market:detail'](open().request, id);
   assert.equal(detail.pluginId, id);
   assert.equal(detail.readme, null);

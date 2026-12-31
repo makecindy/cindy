@@ -1,3 +1,4 @@
+import { groupPluginCaption } from '@cindy/maker-shared/botGroupChat';
 import { useCallback, useSyncExternalStore } from 'react';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -1030,7 +1031,8 @@ export function projectBotGroupOutbox(
         message.isSelf !== false &&
         message.sequence > baseline &&
         !claimedIds.has(message.id) &&
-        message.content.trim() === entry.input.text &&
+        message.pluginCard?.data.pluginId === entry.input.pluginCard?.data.pluginId &&
+        groupPluginCaption(message.content, message.pluginCard).trim() === entry.input.text &&
         message.attachments.length === entry.files.length,
     );
     if (copy) replaced(copy.id, entry);

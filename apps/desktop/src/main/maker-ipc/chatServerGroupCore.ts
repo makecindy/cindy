@@ -9,7 +9,7 @@ import {
   groupAssistantNoticeCode, groupAssistantNoticeReason, isBotGroupAssistantNoticeHidden,
   normalizeBotGroupJoinNote, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle,
   readBotGroupAssistantNotice, readBotGroupCapabilityNotice, readBotGroupChatModeChangeEvent,
-  readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupProcessCard, readBotGroupQuote, readBotGroupQuoteCard,
+  readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupProcessCard, readBotGroupQuote, readBotGroupPluginCard, readBotGroupQuoteCard,
   readBotGroupTaskCard, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
   resolveBotGroupBotInvitePermission, resolveBotGroupMemberInvitePermission, stripBotGroupAttachmentLinks,
   type BotGroupAttachment, type BotGroupChatMode, type BotGroupInvitePermission, type BotGroupJoinScope,
@@ -418,7 +418,7 @@ export function createChatGroupProjection(ports: {
       isSelf: m.authorId === selfId, threadRootId: m.threadRootId, ...(topicTitle ? { title: topicTitle } : {}), replyCount: m.replyCount ?? 0, reactions: m.reactions ?? [], ...(quote ? { quote } : {}), ...(task ? { task } : {}), ...(process ? { process } : {}),
       ...(liveTasks.length ? { liveTask: liveTasks[0], liveTasks } : {}),
       authorBotId: ports.botId(m.authorId) ?? m.authorId, authorName: legacy?.authorKind === 'system' && typeof legacy.authorName === 'string' ? legacy.authorName
-        : member ? memberName(member, ownerMembers) : m.author.name, content: displayText(m),
+        : member ? memberName(member, ownerMembers) : m.author.name, content: displayText(m), pluginCard: readBotGroupPluginCard(m),
       mentions: { all: m.mentionAudience === 'humans' || m.mentionAudience === 'everyone', ...(m.mentionAudience === 'bots' || m.mentionAudience === 'everyone' ? { allBots: true } : {}), botIds: (m.mentions ?? []).map(actorId => ports.botId(actorId) ?? actorId) }, noticeCode: null, planId: typeof planCard?.data?.planId === 'string' ? planCard.data.planId : null, files: [], attachments: [], createdAt: Date.parse(m.createdAt) };
   }
   function incomingMessageTimes(messages: Message[], members: Member[]): string[] {
@@ -603,7 +603,7 @@ export function projectThreadShare(card: { messageId: string; threadRootId: stri
   const resolved = source && source.threadRootId === card.threadRootId ? views.get(source.id) : undefined;
   return source && resolved ? {
     ...card, status: 'available', authorKind: resolved.authorKind, authorBotId: resolved.authorBotId, authorName: resolved.authorName,
-    sharedByAuthor: source.authorId === sharerId, content: resolved.content, attachments: resolved.attachments,
+    sharedByAuthor: source.authorId === sharerId, content: resolved.content, pluginCard: resolved.pluginCard, attachments: resolved.attachments,
     createdAt: resolved.createdAt, edited: (source.revision ?? 1) > 1, version,
   } : { ...card, status: sources.has(card.messageId) ? 'unavailable' : 'loading', authorKind: 'user', authorBotId: null, authorName: '', sharedByAuthor: false,
     content: '', attachments: [], createdAt: null, edited: false, version };

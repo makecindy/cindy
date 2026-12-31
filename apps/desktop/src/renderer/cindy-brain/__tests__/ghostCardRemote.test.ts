@@ -18,6 +18,9 @@ import { getToastSnapshot, toast } from '@/lib/toast';
 import { __resetGhostCardStoreForTest, ensureRemoteCard, getGhostCardEntry, ensureSessionCards, retainRemoteCardSession } from '../ghostCardStore';
 import { __resetGhostCardActionsForTest, answerRemoteCardConfirm, dispatchGhostCardAction, getRemoteCardPrompt } from '../ghostCardActions';
 import { readRemoteCardIdentity } from '../useRemoteCardIdentity';
+import { parseRemoteMediaUrl, rewriteToRemoteMedia, toRemoteMediaPreviewUrl } from '../../../shared/remoteMediaUrl';
+import { renderMailCard } from '../../../main/cindy-brain/mailCards';
+import { readMailCard, type MailCardData } from '@cindy/maker-shared/ghost-card-form';
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const route = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'm', effort: 'low', fastMode: false };
@@ -103,6 +106,60 @@ describe('remote plugin cards', () => {
     expect(api.ghosts.getRemoteCard).toHaveBeenCalledTimes(5);
     expect(getGhostCardEntry('a')).toEqual({ status: 'missing' });
     expect(getGhostCardEntry('b')).toEqual({ status: 'missing' });
+  });
+
+  it('loads pictures and sound of a remote card from the task computer', async () => {
+    const { api } = stubApi();
+    const image = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const audio = `cindy-media://blobs/${'b'.repeat(64)}.mp3`;
+    api.ghosts.getRemoteCard.mockResolvedValue({ card: { ghostId: 'xd-mivo', height: 120, revision: 'rev', externalLinks: false,
+      html: `<div style="background:url(&quot;${image}&quot;)"><img src="${image}" alt=""/><div data-ghost-audio="${audio}"></div><p>${image}</p></div>` } });
+    retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'call');
+    await flush();
+    const entry = getGhostCardEntry('call');
+    const html = entry?.status === 'ready' ? entry.html : '';
+    const remoteImage = toRemoteMediaPreviewUrl(rewriteToRemoteMedia(image, 'host'));
+    expect(html).toBe(`<div style="background:url(&quot;${remoteImage}&quot;)"><img src="${remoteImage}" alt=""/>`
+      + `<div data-ghost-audio="${rewriteToRemoteMedia(audio, 'host')}"></div><p>${image}</p></div>`);
+    expect(parseRemoteMediaUrl(remoteImage)).toEqual({ origin: { kind: 'device', deviceId: 'host' }, origUrl: image });
+  });
+
+  it('leaves text, form values and style-looking text of a remote card alone', async () => {
+    const { api } = stubApi();
+    const image = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const form = `{&quot;note&quot;:&quot;background: url(${image})&quot;,&quot;src&quot;:&quot; src=\\&quot;${image}\\&quot;&quot;}`;
+    const untouched = `<div data-ghost-form="${form}" title="url(${image})"></div><p>background: url(${image})</p><code>src="${image}"</code>`;
+    api.ghosts.getRemoteCard.mockResolvedValue({ card: { ghostId: 'xd-mivo', height: 120, revision: 'rev', externalLinks: false,
+      html: `<style>.a{background:url('${image}')}</style><img src="${image}" alt=""/>${untouched}` } });
+    retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'text');
+    await flush();
+    const entry = getGhostCardEntry('text');
+    const html = entry?.status === 'ready' ? entry.html : '';
+    const remoteImage = toRemoteMediaPreviewUrl(rewriteToRemoteMedia(image, 'host'));
+    expect(html).toBe(`<style>.a{background:url('${remoteImage}')}</style><img src="${remoteImage}" alt=""/>${untouched}`);
+  });
+
+  it.each(['draft', 'sent'] as const)('keeps the pictures, attachments and text of a remote %s mail unchanged', async (state) => {
+    const { api } = stubApi();
+    const url = (digit: string) => `cindy-media://blobs/${digit.repeat(64)}.png`;
+    const mail: MailCardData = { accountId: 'account', draftId: 'draft', key: '12345678-1234-1234-1234-123456789abc', from: 'sender',
+      state, status: 'Ready', sendLabel: 'Send', fromLabel: 'From', attachments: [], images: [{ cid: 'inline', url: url('a') }],
+      fields: [...['to', 'cc', 'bcc', 'subject'].map(name => ({ name, label: name, value: '' })),
+        { name: 'body', label: 'body', value: `background: url(${url('c')})`, multiline: true },
+        { name: 'attachmentItems', label: 'attachments', kind: 'mail-attachments' as const,
+          value: JSON.stringify([{ key: 'file', filename: 'a.png', previewUrl: url('b') }]) }] };
+    const html = renderMailCard(mail);
+    const sent = readMailCard(html);
+    expect(sent?.images).toEqual(mail.images);
+    api.ghosts.getRemoteCard.mockResolvedValue({ card: { ghostId: 'google-gmail', html, height: 100, revision: 'rev', externalLinks: false } });
+    retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'mail');
+    await flush();
+    const entry = getGhostCardEntry('mail');
+    expect(entry?.status === 'ready' ? readMailCard(entry.html) : null).toEqual(sent);
+    expect(entry?.status === 'ready' ? entry.html : '').toBe(html);
   });
 
   it('preserves an offline remote card and its action owner under cache pressure', async () => {

@@ -4,9 +4,15 @@ import type { AddressInfo } from 'node:net';
 import test, { type TestContext } from 'node:test';
 import { HostStopDrainError, remoteEdgeHandoffAllowed, type HostStopOwner } from '../agent/hostStopCore.ts';
 import { createOwnerBoundaryStop } from '../agent/owner-boundary.ts';
-import { finishHostShutdown } from '../finish-host-shutdown.ts';
+import { finishHostShutdown, MAC_SHUTDOWN_CUT_REQUESTS_MS } from '../finish-host-shutdown.ts';
 import { createHostServer } from '../server.mjs';
 import { assembleHostStop, finishHostStop } from './host-stop.ts';
+import {
+  WINDOWS_SHUTDOWN_NATIVE_WATCHER_ENV,
+  WINDOWS_SHUTDOWN_REQUEST_GRACE_MS,
+  wireHostWindowsShutdown,
+  type WindowsShutdownEventSource,
+} from './windows-shutdown.ts';
 
 const token = 'synthetic-stop-token';
 const instanceId = 'synthetic-stop-instance';
@@ -171,13 +177,13 @@ test('an idle SIGTERM keeps its own handoff eligibility while SIGINT, ownership 
 });
 
 function terminalPorts(t: TestContext, server: Parameters<typeof finishHostShutdown>[1], overrides: Partial<{
-  finishClean(): Promise<void>; closeAfter(): Promise<void>; ownershipLost(): boolean;
+  finishClean(): Promise<void>; closeAfter(): Promise<void>; ownershipLost(): boolean; cutRequestsAfterMs: number;
 }> = {}) {
   const calls = { clean: 0, closed: 0, errors: [] as string[], failed: 0, released: 0 };
   const ports = {
     shutdown: () => finishHostShutdown(createOwnerBoundaryStop({ beginStop() {} }), server, {
       async handoff() {}, async prepare() {}, async dispose() {}, async stopProxy() {}, closeResources() {},
-      releaseService() { calls.released++; },
+      releaseService() { calls.released++; }, cutRequestsAfterMs: overrides.cutRequestsAfterMs,
     }),
     finishClean: overrides.finishClean ?? (async () => { calls.clean++; }),
     closeAfter: overrides.closeAfter ?? (async () => { calls.closed++; }),
@@ -241,6 +247,24 @@ test('a request that finishes one tick before the drain deadline completes the s
   assert.deepEqual({ clean: calls.clean, closed: calls.closed, failed: calls.failed }, { clean: 1, closed: 1, failed: 0 });
   assert.deepEqual(calls.errors, []);
 });
+
+for (const ends of [true, false]) {
+  test(`a Mac shutdown disconnects an unfinished request after half a second and ${ends ? 'records the clean exit once it has ended' : 'still leaves no record when it never ends'}`, { timeout: 5000 }, async t => {
+    const host = await businessInFlight(t);
+    const { calls, ports, report } = terminalPorts(t, host.server, { cutRequestsAfterMs: MAC_SHUTDOWN_CUT_REQUESTS_MS });
+    const cut = Promise.withResolvers<void>();
+    host.business.catch(() => { if (ends) host.release(); cut.resolve(); });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const settled = finishHostStop({ source: 'sigterm', intent: null, handoff: true }, ports, report);
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(MAC_SHUTDOWN_CUT_REQUESTS_MS);
+    await cut.promise;
+    if (!ends) t.mock.timers.tick(5_000 - MAC_SHUTDOWN_CUT_REQUESTS_MS);
+    assert.equal((await settled).status, ends ? 'completed' : 'failed');
+    t.mock.timers.reset();
+    assert.deepEqual({ clean: calls.clean, closed: calls.closed }, { clean: ends ? 1 : 0, closed: 1 });
+  });
+}
 
 test('clean-record and release failures fail the stop with the first error kept and no unhandled rejection', async t => {
   const host = await receiver(t);
@@ -322,4 +346,221 @@ test('a stop that must not interrupt tasks is refused while one runs or cannot b
 
   const signedOut = await receiver(t, { isCleanlySignedOutIdle: () => true });
   assert.equal((await signedOut.stop(request)).status, 202);
+});
+
+test('windows-shutdown uses tightened requestGraceMs (1500ms) while ordinary stops keep the default 5000ms grace', { timeout: 5000 }, async t => {
+  const host = await businessInFlight(t);
+  const calls = { clean: 0, closed: 0, errors: [] as string[], failed: 0 };
+  const ports = {
+    shutdown: () => finishHostShutdown(createOwnerBoundaryStop({ beginStop() {} }), host.server, {
+      requestGraceMs: WINDOWS_SHUTDOWN_REQUEST_GRACE_MS,
+      async handoff() {}, async prepare() {}, async dispose() {}, async stopProxy() {}, closeResources() {},
+      releaseService() {},
+    }),
+    finishClean: async () => { calls.clean++; },
+    closeAfter: async () => { calls.closed++; },
+    ownershipLost: () => false,
+  };
+  const report = { error(message: string) { calls.errors.push(message); }, fail() { calls.failed++; } };
+  t.after(() => host.server.closeAllConnections());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settled = finishHostStop({ source: 'windows-shutdown', intent: null, handoff: false }, ports, report);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(WINDOWS_SHUTDOWN_REQUEST_GRACE_MS - 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.closed, 0);
+  t.mock.timers.tick(1);
+  const outcome = await settled;
+  t.mock.timers.reset();
+  assert.equal(outcome.status, 'failed');
+  assert.equal(calls.clean, 0);
+  assert.equal(calls.closed, 1);
+  assert.equal(calls.failed, 1);
+  host.release();
+  await Promise.allSettled([host.business]);
+});
+
+test('wireHostWindowsShutdown coordinates single-flight ownership, pending query clean-exit revocation, preemption, and default-off native watcher env gate', async t => {
+  let listener: ((raw: unknown) => Promise<unknown>) | undefined;
+  const source: WindowsShutdownEventSource = {
+    subscribe(onEvent) {
+      listener = onEvent as (raw: unknown) => Promise<unknown>;
+      return () => { listener = undefined; };
+    },
+  };
+  const ownership = new AbortController();
+  const target = signals();
+  const drainedOwners: HostStopOwner[] = [];
+  const counts = { clean: 0, close: 0, afterClose: 0, errors: [] as string[], failed: 0 };
+  const releaseDrain = Promise.withResolvers<void>();
+  const drainEntered = Promise.withResolvers<void>();
+  const wired = wireHostWindowsShutdown({
+    target,
+    ownership: ownership.signal,
+    source,
+    profileOccupancy: {
+      signal: ownership.signal,
+      async finishCleanShutdown(_remove, assertCanPublish, onIntentionalBarrierRelease) {
+        assertCanPublish?.();
+        onIntentionalBarrierRelease?.();
+        counts.clean++;
+      },
+      async closeAfterShutdown() { counts.close++; },
+    },
+    removeEndpoint() {},
+    releaseService() {},
+    async runDrain(owner) {
+      drainedOwners.push(owner);
+      drainEntered.resolve();
+      await releaseDrain.promise;
+    },
+    onAfterClose() { counts.afterClose++; },
+    report: { error(m) { counts.errors.push(m); }, fail() { counts.failed++; } },
+  });
+
+  await listener!({ type: 'query', queryId: 'w-q1', endsSession: false });
+  const confirmPromise = listener!({ type: 'confirm', queryId: 'w-q1' });
+  await drainEntered.promise;
+  assert.equal(wired.claimStop('upgrade').status, 'stopping');
+  target.emit('SIGTERM');
+  wired.stop();
+  releaseDrain.resolve();
+  const confirmRes = await confirmPromise as { cleanExitRecorded: boolean; phase: string };
+  assert.equal(confirmRes.phase, 'drained');
+  assert.equal(confirmRes.cleanExitRecorded, true);
+  assert.deepEqual(drainedOwners, [{ source: 'windows-shutdown', intent: null, handoff: false }]);
+  assert.deepEqual([counts.clean, counts.close, counts.afterClose, counts.failed], [1, 1, 1, 0]);
+
+  let pendingListener: ((raw: unknown) => Promise<unknown>) | undefined;
+  const pendingCounts = { clean: 0, close: 0, failed: 0, drained: 0 };
+  const pendingWired = wireHostWindowsShutdown({
+    target: signals(),
+    source: {
+      subscribe(onEvent) {
+        pendingListener = onEvent as (raw: unknown) => Promise<unknown>;
+        return () => { pendingListener = undefined; };
+      },
+    },
+    profileOccupancy: {
+      async finishCleanShutdown() { pendingCounts.clean++; },
+      async closeAfterShutdown() { pendingCounts.close++; },
+    },
+    removeEndpoint() {},
+    releaseService() {},
+    async runDrain() { pendingCounts.drained++; },
+    report: { error() {}, fail() { pendingCounts.failed++; } },
+  });
+  await pendingListener!({ type: 'query', queryId: 'w-q2', endsSession: false });
+  pendingWired.stop();
+  await pendingWired.ordinaryStopSettled();
+  assert.deepEqual(pendingCounts, { clean: 0, close: 1, failed: 1, drained: 1 });
+
+  let watcherStarted = 0;
+  const defaultOff = wireHostWindowsShutdown({
+    target: signals(),
+    platform: 'win32',
+    directoryPinBinary: 'C:\\Cindy\\directory_pin.node',
+    env: {},
+    loadAddon: () => ({ createShutdownWatcher() { watcherStarted++; return { close() {} }; } }),
+    profileOccupancy: {
+      async finishCleanShutdown() {},
+      async closeAfterShutdown() {},
+    },
+    removeEndpoint() {},
+    releaseService() {},
+    async runDrain() {},
+    report: { error() {}, fail() {} },
+  });
+  assert.equal(defaultOff.attachment.mode, 'disabled');
+  assert.equal(watcherStarted, 0);
+
+  const optedIn = wireHostWindowsShutdown({
+    target: signals(),
+    platform: 'win32',
+    directoryPinBinary: 'C:\\Cindy\\directory_pin.node',
+    env: { [WINDOWS_SHUTDOWN_NATIVE_WATCHER_ENV]: '1' },
+    loadAddon: () => ({ createShutdownWatcher() { watcherStarted++; return { close() {} }; } }),
+    profileOccupancy: {
+      async finishCleanShutdown() {},
+      async closeAfterShutdown() {},
+    },
+    removeEndpoint() {},
+    releaseService() {},
+    async runDrain() {},
+    report: { error() {}, fail() {} },
+  });
+  t.after(() => optedIn.attachment.dispose());
+  assert.equal(optedIn.attachment.mode, 'native-addon');
+  assert.equal(watcherStarted, 1);
+});
+
+test('a control stop accepted but not yet started does not make a Windows shutdown confirm fail', async t => {
+  let listener: ((raw: unknown) => Promise<unknown>) | undefined;
+  const drainedOwners: HostStopOwner[] = [];
+  const counts = { clean: 0, close: 0, failed: 0, errors: 0 };
+  const wired = wireHostWindowsShutdown({
+    target: signals(),
+    source: {
+      subscribe(onEvent) {
+        listener = onEvent as (raw: unknown) => Promise<unknown>;
+        return () => { listener = undefined; };
+      },
+    },
+    profileOccupancy: {
+      async finishCleanShutdown() { counts.clean++; },
+      async closeAfterShutdown() { counts.close++; },
+    },
+    removeEndpoint() {},
+    releaseService() {},
+    async runDrain(owner) { drainedOwners.push(owner); },
+    report: { error() { counts.errors++; }, fail() { counts.failed++; } },
+  });
+  const claim = wired.claimStop('user');
+  assert.equal(claim.status, 'accepted');
+  await listener!({ type: 'query', queryId: 'w-held', endsSession: false });
+  const confirm = await listener!({ type: 'confirm', queryId: 'w-held' }) as { phase: string; cleanExitRecorded: boolean };
+  assert.equal(confirm.phase, 'drained');
+  assert.equal(confirm.cleanExitRecorded, true);
+  assert.deepEqual(drainedOwners, [{ source: 'windows-shutdown', intent: null, handoff: false }]);
+  if (claim.status === 'accepted') { claim.start(); claim.withdraw(); }
+  assert.deepEqual(drainedOwners.length, 1);
+  assert.deepEqual(counts, { clean: 1, close: 1, failed: 0, errors: 0 });
+  assert.equal(wired.claimStop('user').status, 'stopping');
+});
+
+test('withdrawing an accepted control stop claim leaves later ordinary stops able to record clean exit', async () => {
+  let listener: ((raw: unknown) => Promise<unknown>) | undefined;
+  const drainedOwners: HostStopOwner[] = [];
+  const counts = { clean: 0, close: 0, afterClose: 0, failed: 0 };
+  const wired = wireHostWindowsShutdown({
+    target: signals(),
+    source: {
+      subscribe(onEvent) {
+        listener = onEvent as (raw: unknown) => Promise<unknown>;
+        return () => { listener = undefined; };
+      },
+    },
+    profileOccupancy: {
+      async finishCleanShutdown() { counts.clean++; },
+      async closeAfterShutdown() { counts.close++; },
+    },
+    removeEndpoint() {},
+    releaseService() {},
+    async runDrain(owner) { drainedOwners.push(owner); },
+    onAfterClose() { counts.afterClose++; },
+    report: { error() {}, fail() { counts.failed++; } },
+  });
+
+  const claim = wired.claimStop('user');
+  assert.equal(claim.status, 'accepted');
+  await listener!({ type: 'query', queryId: 'w-withdraw', endsSession: false });
+  claim.withdraw();
+  await listener!({ type: 'cancel', queryId: 'w-withdraw' });
+
+  const nextClaim = wired.claimStop('upgrade');
+  assert.equal(nextClaim.status, 'accepted');
+  nextClaim.start();
+  await wired.ordinaryStopSettled();
+  assert.deepEqual(drainedOwners, [{ source: 'control', intent: 'upgrade', handoff: false }]);
+  assert.deepEqual(counts, { clean: 1, close: 1, afterClose: 1, failed: 0 });
 });
