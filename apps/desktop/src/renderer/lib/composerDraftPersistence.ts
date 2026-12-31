@@ -29,6 +29,7 @@ export interface PersistedSupersededRemoteSnapshot {
 
 interface StoredComposerDraft {
   missingHostHandler?: boolean;
+  localClearBaseline?: { revision: number; clearedAt: number };
   pendingClear?: PersistedLocalComposerDraftPendingClear;
   supersededSnapshot?: PersistedSupersededRemoteSnapshot;
   v: 1;
@@ -42,6 +43,7 @@ export interface PersistedComposerDraft {
   text: JSONContent;
   updatedAt: number;
   gestureAt?: number;
+  localClearBaseline?: { revision: number; clearedAt: number };
   pendingClear?: PersistedLocalComposerDraftPendingClear;
   supersededSnapshot?: PersistedSupersededRemoteSnapshot;
 }
@@ -123,6 +125,7 @@ function parseStored(raw: string): StoredComposerDraft | null {
     ) {
       return null;
     }
+    const baseline = parsed.localClearBaseline;
     const pendingClear = parseStoredPendingClear(parsed.pendingClear);
     const supersededSnapshot = parseStoredSupersededSnapshot(parsed.supersededSnapshot);
     return {
@@ -131,6 +134,10 @@ function parseStored(raw: string): StoredComposerDraft | null {
       updatedAt: parsed.updatedAt,
       ...(typeof parsed.gestureAt === 'number' && Number.isFinite(parsed.gestureAt)
         ? { gestureAt: parsed.gestureAt }
+        : {}),
+      ...(baseline && Number.isSafeInteger(baseline.revision) && baseline.revision > 0 &&
+        Number.isSafeInteger(baseline.clearedAt) && baseline.clearedAt >= 0
+        ? { localClearBaseline: { revision: baseline.revision, clearedAt: baseline.clearedAt } }
         : {}),
       ...(parsed.missingHostHandler === true ? { missingHostHandler: true } : {}),
       ...(pendingClear ? { pendingClear } : {}),
@@ -300,6 +307,7 @@ function readStoredDrafts(ownerPrefix: string, storagePrefix: string, now: numbe
     text: draft.text,
     updatedAt: draft.updatedAt,
     ...(draft.gestureAt !== undefined ? { gestureAt: draft.gestureAt } : {}),
+    ...(draft.localClearBaseline ? { localClearBaseline: draft.localClearBaseline } : {}),
     ...(draft.pendingClear ? { pendingClear: draft.pendingClear } : {}),
     ...(draft.supersededSnapshot ? { supersededSnapshot: draft.supersededSnapshot } : {}),
   }));
