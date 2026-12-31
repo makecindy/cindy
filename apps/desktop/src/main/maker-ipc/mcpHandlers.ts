@@ -38,7 +38,13 @@ export interface McpHandlerDeps {
   invalidateCodex?(): Promise<void>;
   getReservedMcpIds?(): string[];
   storeMcpToken?(mcpId: string, token: string): boolean;
+  captureMcpTokenMutation?(mcpId: string): { write(token: string): boolean; remove(): boolean } | null;
 }
+
+const tokenUpdateSchema = z.object({
+  token: z.string().max(8192).optional(),
+  clearToken: z.boolean().optional(),
+}).strict();
 
 const listContextSchema = z.object({
   agentKind: z.enum(ALL_MAKER_ENGINE_KINDS),
@@ -206,14 +212,32 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     return true;
   });
 
-  registry.handle(MAKER_INVOKE.MCP_CUSTOM_UPDATE, async (event, input: unknown) => {
+  registry.handle(MAKER_INVOKE.MCP_CUSTOM_UPDATE, async (event, input: unknown, rawTokenUpdate?: unknown) => {
     if ((input as Partial<CustomMcpConfig> | null)?.transport === 'stdio') {
       assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
     }
     const v = validateCustomMcpConfig(input, deps.getReservedMcpIds?.() ?? []);
     if (!v.ok) throwIpcError(v.code, v.message);
     const config = input as CustomMcpConfig;
-    const updated = await updateCustomMcpServer(config.id, config);
+    const parsedTokenUpdate = rawTokenUpdate === undefined ? undefined : tokenUpdateSchema.safeParse(rawTokenUpdate);
+    if (parsedTokenUpdate && !parsedTokenUpdate.success) {
+      throwIpcError('INVALID_PARAMS', 'Invalid MCP token update');
+    }
+    const tokenUpdate = parsedTokenUpdate?.data;
+    const changesToken = Boolean(tokenUpdate?.token?.trim() || tokenUpdate?.clearToken);
+    const tokenMutation = changesToken ? deps.captureMcpTokenMutation?.(config.id) ?? null : null;
+    if (changesToken && !tokenMutation) {
+      throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
+    }
+    const updated = await updateCustomMcpServer(config.id, config, undefined, () => {
+      if (!tokenMutation) return;
+      const token = tokenUpdate?.token?.trim();
+      if (token) {
+        if (!tokenMutation.write(token)) throwIpcError('PRECONDITION_FAILED', 'MCP credential write failed');
+      } else if (tokenUpdate?.clearToken) {
+        if (!tokenMutation.remove()) throwIpcError('PRECONDITION_FAILED', 'MCP credential remove failed');
+      }
+    });
     if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
     deps.forgetMcpOAuth?.(config.id, updated);
     await afterChange();

@@ -627,6 +627,43 @@ export function storeCustomMcpToken(mcpId: string, value: string): boolean {
   }
 }
 
+export interface CustomMcpTokenMutation {
+  write(token: string): boolean;
+  remove(): boolean;
+}
+
+export function captureCustomMcpTokenMutation(mcpId: string): CustomMcpTokenMutation | null {
+  const logicalKey = customMcpSecretStorageKey(mcpId);
+  const ownerId = getActiveAppSession().dataOwnerId;
+  const scopedKey = resolveOwnerScopedSecretStorageKey(logicalKey);
+  if (!ownerId || !scopedKey) return null;
+  const current = () =>
+    !isAppSessionBoundaryPending()
+    && getActiveAppSession().dataOwnerId === ownerId
+    && resolveOwnerScopedSecretStorageKey(logicalKey) === scopedKey;
+  return {
+    write(token: string): boolean {
+      if (!current()) return false;
+      try {
+        return writePhysical(scopedKey, token.trim());
+      } catch {
+        return false;
+      }
+    },
+    remove(): boolean {
+      if (!current()) return false;
+      const filepath = path.join(secretDir(), `${scopedKey}.enc`);
+      oauthAccountsManifestCache.delete(filepath);
+      try {
+        fs.unlinkSync(filepath);
+        return true;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ENOENT';
+      }
+    },
+  };
+}
+
 const ghostSecretStore = createGhostSecretStore({
   ...electronSecretIo,
   readStrict(key) {

@@ -44,6 +44,15 @@ const CUSTOM_MCP_CONFIG_WITH_STDIO: HostIpcSchema = {
   properties: { ...CUSTOM_MCP_CONFIG_INPUT.properties, stdio: CUSTOM_MCP_STDIO },
 };
 
+const CUSTOM_MCP_TOKEN_UPDATE: HostIpcSchema = {
+  type: 'object',
+  optional: true,
+  properties: {
+    token: { type: 'string', optional: true, maxLength: 8192 },
+    clearToken: { type: 'boolean', optional: true },
+  },
+};
+
 const CUSTOM_MCP_INITIALIZE_ISSUE: HostIpcSchema = {
   type: 'object',
   properties: {
@@ -279,7 +288,7 @@ export const MAKER_MCP_IPC: readonly HostIpcEntry[] = [
     audience: ['local'],
     access: 'write',
     sender: 'trusted-app-renderer',
-    params: [CUSTOM_MCP_CONFIG_WITH_STDIO],
+    params: [CUSTOM_MCP_CONFIG_WITH_STDIO, CUSTOM_MCP_TOKEN_UPDATE],
     result: OK_TRUE_RESULT,
   },
   {

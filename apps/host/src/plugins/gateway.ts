@@ -218,9 +218,11 @@ export function createHostPluginGateway(options: GatewayOptions) {
     canUpgradeLegacyHeaders: () => options.isProfileHeld?.() !== true,
     assertWritable: options.assertWritable,
   });
+  const customMcpTokenKey = (id: string) =>
+    `owner_${dataOwnerStorageKey(options.ownerId)}_${customMcpSecretStorageKey(id)}`;
   const readCustomMcpToken = (id: string) => {
     runtime.assertCurrent();
-    return options.credentials.read(`owner_${dataOwnerStorageKey(options.ownerId)}_${customMcpSecretStorageKey(id)}`);
+    return options.credentials.read(customMcpTokenKey(id));
   };
   const assertWritable = () => {
     runtime.assertCurrent();
@@ -502,9 +504,13 @@ export function createHostPluginGateway(options: GatewayOptions) {
         options.maintenance?.assertAccepting();
         return trackGatewayOp(() => customStore.createCustomMcpServer(config, undefined, admit));
       },
-      updateCustomMcpServer: (id: string, config: Parameters<typeof customStore.updateCustomMcpServer>[1]) => {
+      updateCustomMcpServer: (
+        id: string,
+        config: Parameters<typeof customStore.updateCustomMcpServer>[1],
+        beforeCommit?: () => void | Promise<void>,
+      ) => {
         options.maintenance?.assertAccepting();
-        return trackGatewayOp(() => customStore.updateCustomMcpServer(id, config));
+        return trackGatewayOp(() => customStore.updateCustomMcpServer(id, config, undefined, beforeCommit));
       },
       deleteCustomMcpServer: (id: string) => {
         options.maintenance?.assertAccepting();
@@ -512,6 +518,28 @@ export function createHostPluginGateway(options: GatewayOptions) {
       },
       refreshCustomMcpProviders: () => trackGatewayOp(() => custom.refreshCustomMcpProviders()),
       readCustomMcpToken,
+      writeCustomMcpToken: (id: string, token: string) => {
+        runtime.assertCurrent();
+        options.assertWritable?.();
+        if (!options.credentials.write) return false;
+        try {
+          options.credentials.write(customMcpTokenKey(id), token.trim(), () => runtime.assertCurrent());
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      removeCustomMcpToken: (id: string) => {
+        runtime.assertCurrent();
+        options.assertWritable?.();
+        if (!options.credentials.remove) return false;
+        try {
+          options.credentials.remove(customMcpTokenKey(id), () => runtime.assertCurrent());
+          return true;
+        } catch {
+          return false;
+        }
+      },
       oauthState: (config: CustomMcpConfig) => customOAuth.oauthState(config),
       readInitializeIssue,
       authorizeMcp: (request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal) => {

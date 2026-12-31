@@ -464,6 +464,7 @@ async function updateCustomMcpServer(
   id: string,
   config: CustomMcpConfig,
   now: number = Date.now(),
+  beforeCommit?: () => void | Promise<void>,
 ): Promise<CustomMcpConfig | null> {
   assertWritable?.();
   const c = normalizeConfig({ ...config, id });
@@ -481,6 +482,8 @@ async function updateCustomMcpServer(
     (config.headersUnreadable === true ||
       (config.headersUnreadable === undefined && isStoredHeadersUnreadable(existing.headers)));
   const nextHeadersRaw = preserveUnreadable ? existing.headers : encodeHeaders(c.headers);
+  const nextStdio = encodeStdio(c, 'update');
+  await beforeCommit?.();
   assertWritable?.();
   await db
     .update(customMcpServers)
@@ -489,7 +492,7 @@ async function updateCustomMcpServer(
       transport: c.transport,
       url: c.url,
       headers: nextHeadersRaw,
-      stdio: encodeStdio(c, 'update'),
+      stdio: nextStdio,
       updatedAt: now,
     })
     .where(eq(customMcpServers.id, id));

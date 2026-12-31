@@ -48,9 +48,15 @@ export interface HostCustomMcpIpcPort {
   listCustomMcpServers(): Promise<CustomMcpConfig[]>;
   customMcpServerExists(id: string): Promise<boolean>;
   createCustomMcpServer(config: CustomMcpConfig): Promise<CustomMcpConfig>;
-  updateCustomMcpServer(id: string, config: CustomMcpConfig): Promise<CustomMcpConfig | null>;
+  updateCustomMcpServer(
+    id: string,
+    config: CustomMcpConfig,
+    beforeCommit?: () => void | Promise<void>,
+  ): Promise<CustomMcpConfig | null>;
   deleteCustomMcpServer(id: string): Promise<void>;
   refreshCustomMcpProviders(): Promise<void>;
+  writeCustomMcpToken?(id: string, token: string): boolean;
+  removeCustomMcpToken?(id: string): boolean;
   authorizeMcp?(request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal): Promise<void>;
   forgetMcpOAuth?(id: string, next?: CustomMcpConfig): void;
   oauthState?(config: CustomMcpConfig): CustomMcpOAuthState | undefined;
@@ -475,6 +481,27 @@ export function makerMcpIpcBindings(
     }
   };
 
+  const parseTokenUpdate = (raw: unknown): { token?: string; clearToken?: boolean } | undefined => {
+    if (raw === undefined) return undefined;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid MCP token update');
+    }
+    const record = raw as Record<string, unknown>;
+    if (Object.keys(record).some(key => key !== 'token' && key !== 'clearToken')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid MCP token update');
+    }
+    if (record.token !== undefined && (typeof record.token !== 'string' || record.token.length > 8192)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid MCP token update');
+    }
+    if (record.clearToken !== undefined && typeof record.clearToken !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'Invalid MCP token update');
+    }
+    return {
+      ...(typeof record.token === 'string' ? { token: record.token } : {}),
+      ...(typeof record.clearToken === 'boolean' ? { clearToken: record.clearToken } : {}),
+    };
+  };
+
   const listServers = async (rawContext: unknown, includeOAuthState: boolean): Promise<CustomMcpListResultV3> => {
     const customMcp = requireCustomMcp();
     const context = parseListContext(rawContext);
@@ -641,9 +668,41 @@ export function makerMcpIpcBindings(
       return duplicates ? duplicates.listMcpDuplicates() : { connections: [], complete: false };
     },
   };
+  bindings['maker:mcp:custom:update:v2'] = async ([input, rawTokenUpdate], ctx) => {
+    deps.assertWritable();
+    const customMcp = requireCustomMcp();
+    const validation = validateCustomMcpConfig(input, customMcp.getBuiltinMcpServerNames());
+    if (!validation.ok) throwIpcError(validation.code, validation.message);
+    const tokenUpdate = parseTokenUpdate(rawTokenUpdate);
+    const changesToken = Boolean(tokenUpdate?.token?.trim() || tokenUpdate?.clearToken);
+    const config = input as CustomMcpConfig;
+    const updated = await customMcp.updateCustomMcpServer(config.id, config, () => {
+      if (!changesToken) return;
+      if (!deps.isOwnerCurrent(ctx.owner)) throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
+      const token = tokenUpdate?.token?.trim();
+      if (token) {
+        if (!customMcp.writeCustomMcpToken?.(config.id, token)) {
+          throwIpcError('PRECONDITION_FAILED', 'MCP credential write failed');
+        }
+      } else if (tokenUpdate?.clearToken) {
+        if (!customMcp.removeCustomMcpToken?.(config.id)) {
+          throwIpcError('PRECONDITION_FAILED', 'MCP credential remove failed');
+        }
+      }
+    });
+    if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
+    let forgetError: unknown;
+    try {
+      forgetOAuth(customMcp, config.id, updated);
+    } catch (error) {
+      forgetError = error;
+    }
+    await afterChange(ctx.owner);
+    if (forgetError) throw forgetError;
+    return { ok: true as const };
+  };
   return {
     ...bindings,
     'maker:mcp:custom:create:v2': bindings['maker:mcp:custom:create'],
-    'maker:mcp:custom:update:v2': bindings['maker:mcp:custom:update'],
   };
 }

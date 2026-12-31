@@ -611,6 +611,63 @@ describe('mcp:custom OAuth disconnect and state', () => {
   });
 });
 
+describe('MCP token update ownership', () => {
+  it('applies token mutations inside the update before refresh and after validation', async () => {
+    mountDb();
+    const order: string[] = [];
+    const mutation = {
+      write: vi.fn((token: string) => { order.push(`write:${token}`); return true; }),
+      remove: vi.fn(() => { order.push('remove'); return true; }),
+    };
+    const deps = makeDeps({
+      captureMcpTokenMutation: vi.fn(() => mutation),
+      refreshProviders: vi.fn(async () => { order.push('refresh'); }),
+    });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig);
+    order.length = 0;
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, { ...validConfig, name: 'Renamed' }, { clearToken: true });
+    expect(deps.captureMcpTokenMutation).toHaveBeenCalledWith(validConfig.id);
+    expect(order).toEqual(['remove', 'refresh']);
+    order.length = 0;
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, { ...validConfig, name: 'Again' }, { token: ' new-token ' });
+    expect(mutation.write).toHaveBeenCalledWith('new-token');
+    expect(order).toEqual(['write:new-token', 'refresh']);
+  });
+
+  it('rejects invalid or unauthorized token updates before writing the configuration', async () => {
+    mountDb();
+    const deps = makeDeps({ captureMcpTokenMutation: vi.fn(() => null) });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig);
+    vi.mocked(deps.refreshProviders).mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE,
+      { ...validConfig, name: 'Changed' }, { clearToken: true })).rejects.toThrow(/PRECONDITION_FAILED/);
+    expect(deps.refreshProviders).not.toHaveBeenCalled();
+    expect((await listCustomMcpServers())[0]?.name).toBe('My Tools');
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE,
+      { ...validConfig, name: 'Changed' }, { token: 42 })).rejects.toThrow(/INVALID_PARAMS/);
+  });
+
+  it('aborts the configuration update when the token mutation fails', async () => {
+    mountDb();
+    const deps = makeDeps({
+      captureMcpTokenMutation: vi.fn(() => ({ write: () => false, remove: () => false })),
+      refreshProviders: vi.fn(async () => {}),
+    });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig);
+    vi.mocked(deps.refreshProviders).mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE,
+      { ...validConfig, name: 'Changed' }, { clearToken: true })).rejects.toThrow(/PRECONDITION_FAILED/);
+    expect(deps.refreshProviders).not.toHaveBeenCalled();
+    expect((await listCustomMcpServers())[0]?.name).toBe('My Tools');
+  });
+});
+
 describe('MCP setup creation receipt', () => {
   it.each([
     ['false', 'ok', 'failed', null],

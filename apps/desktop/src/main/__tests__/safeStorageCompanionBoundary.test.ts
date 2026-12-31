@@ -209,7 +209,7 @@ describe('ordinary Renderer credential flows through the real safeStorage handle
     expect(await readCustomProviderKey('fixture-provider', 'claude-code')).toBeNull();
   });
 
-  it('adds, edits, reads back, clears and deletes a custom MCP token', async () => {
+  it('adds, reads back, hands updates to main, and deletes a custom MCP token', async () => {
     wireRenderer();
     const config = { id: 'fixture-mcp' } as Parameters<typeof mcp.createCustomMcpServer>[0];
     const key = customMcpSecretStorageKey('fixture-mcp');
@@ -219,13 +219,13 @@ describe('ordinary Renderer credential flows through the real safeStorage handle
     expect(await mcp.readCustomMcpToken('fixture-mcp')).toBe('fixture-token-1');
 
     await mcp.updateCustomMcpServer(config, 'fixture-token-2', false);
-    expect(stored(key)).toBe('fixture-token-2');
+    expect(window.electronAPI.maker.updateCustomMcpServer).toHaveBeenCalledExactlyOnceWith(config, { token: 'fixture-token-2' });
+    expect(stored(key)).toBe('fixture-token-1');
     await mcp.updateCustomMcpServer(config, '', false);
-    expect(stored(key)).toBe('fixture-token-2');
+    expect(window.electronAPI.maker.updateCustomMcpServer).toHaveBeenLastCalledWith(config);
     await mcp.updateCustomMcpServer(config, '', true);
-    expect(stored(key)).toBeNull();
+    expect(window.electronAPI.maker.updateCustomMcpServer).toHaveBeenLastCalledWith(config, { clearToken: true });
 
-    await mcp.updateCustomMcpServer(config, 'fixture-token-3', false);
     await mcp.deleteCustomMcpServer('fixture-mcp');
     expect(stored(key)).toBeNull();
     expect(await mcp.readCustomMcpToken('fixture-mcp')).toBeNull();
