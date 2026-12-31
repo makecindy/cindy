@@ -13,7 +13,7 @@ import {
   withVersionStore,
   type VersionProfile,
 } from './versionStore.js';
-import { defaultPtySpawn, type PtySpawnFn } from '../terminal/ptyFactory.js';
+import { spawnCommandPty, type CommandPtySpawn } from '../terminal/ptyFactory.js';
 import {
   snapshotContent,
   contentRef,
@@ -93,7 +93,7 @@ export function runPersonalPackageCommand(
   cwd: string,
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
-  spawn: PtySpawnFn = defaultPtySpawn,
+  spawn: CommandPtySpawn = spawnCommandPty,
   onOutput?: (line: string) => void,
 ): Promise<void> {
   signal.throwIfAborted();
@@ -109,7 +109,7 @@ export function runPersonalPackageCommand(
           }
         : undefined,
     );
-    let child: ReturnType<PtySpawnFn>;
+    let child: ReturnType<CommandPtySpawn>;
     try {
       child = spawn(node, args, {
         cwd,

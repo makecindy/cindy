@@ -779,4 +779,41 @@ describe('foreground reads without a network transition', () => {
     expect(list).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('gates subscription-accounts read, agent:status, list-plugin-engines and model-catalog reads while leaving mutations ungated', () => {
+    expect(isLowPriorityRead('maker:subscription-accounts', [{ action: 'read', providerId: 'openai' }])).toBe(true);
+    expect(isLowPriorityRead('maker:subscription-accounts', [{ action: 'switch', providerId: 'openai' }])).toBe(false);
+    expect(isLowPriorityRead('maker:subscription-accounts', [{ action: 'discover-logins', providerId: 'openai' }])).toBe(false);
+    expect(isLowPriorityRead('maker:subscription-accounts', [])).toBe(false);
+    expect(isLowPriorityRead('maker:agent:status', [])).toBe(true);
+    expect(isLowPriorityRead('maker:list-plugin-engines', [])).toBe(true);
+    expect(isLowPriorityRead('maker:model-catalog:read', [{ op: 'locations' }])).toBe(true);
+    expect(isLowPriorityRead('maker:model-catalog:read', [{ op: 'read', agentDeviceId: 'host', channel: 'maker:list-plugin-engines', args: [] }])).toBe(true);
+    expect(isLowPriorityRead('maker:model-catalog:read', [{ op: 'retry-share-directory', agentDeviceId: 'share:a' }])).toBe(false);
+    expect(isLowPriorityRead('maker:model-catalog:read', [{ op: 'read', agentDeviceId: 'host', channel: 'maker:provider:list', args: [{ liveShareCatalog: true }] }])).toBe(false);
+  });
+
+  it('strictly holds all four slow metadata reads behind same-device task first paint during recovery and opening', async () => {
+    const gate = createLowPriorityReadGate();
+    const sync = gate.beginTaskSync('mac-host', yes)!;
+    const started: string[] = [];
+    const slowReads = [
+      gate.run('sub', async () => { started.push('subscription-accounts'); return 1; }, { deviceId: 'mac-host', channel: 'maker:subscription-accounts' }),
+      gate.run('status', async () => { started.push('agent:status'); return 2; }, { deviceId: 'mac-host', channel: 'maker:agent:status' }),
+      gate.run('engines', async () => { started.push('list-plugin-engines'); return 3; }, { deviceId: 'mac-host', channel: 'maker:list-plugin-engines' }),
+      gate.run('catalog', async () => { started.push('model-catalog:read'); return 4; }, { deviceId: 'mac-host', channel: 'maker:model-catalog:read' }),
+    ];
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(started).toEqual([]);
+
+    sync();
+    await vi.advanceTimersByTimeAsync(249);
+    expect(started).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(Promise.all(slowReads)).resolves.toEqual([1, 2, 3, 4]);
+    expect(started).toHaveLength(4);
+    gate.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

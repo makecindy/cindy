@@ -14,8 +14,11 @@ import {
   mobilePluginSetupActions,
   type MobilePluginSetupAction,
 } from "./pluginSetupActions";
+const UNFINISHED_PHASES = ["pending", "failed", "action_running", "waiting_external", "verifying"];
 type FormProps = {
   initialAction: MobilePluginSetupAction;
+  retryAction?: MobilePluginSetupAction;
+  stepUnfinished: boolean;
   requestRevision: unknown;
   requestIdentity: string;
   deviceId: string;
@@ -51,6 +54,10 @@ export function PluginSetupNativeActions({
     if (pending && pending.identity !== requestIdentity) setPending(undefined);
   }, [requestIdentity, pending]);
   const actions = mobilePluginSetupActions(request);
+  const samePendingStep = (action: MobilePluginSetupAction) =>
+    action.kind === "oauth" &&
+    action.stepId === pending?.action.stepId &&
+    action.action.actionId === pending.action.action.actionId;
   return (
     <View>
       {actions.map((action) => (
@@ -75,6 +82,8 @@ export function PluginSetupNativeActions({
       {pending && pending.identity === requestIdentity && Form ? (
         <Form
           initialAction={pending.action}
+          retryAction={actions.find(samePendingStep)}
+          stepUnfinished={mobilePluginSetupActions(request, UNFINISHED_PHASES).some(samePendingStep)}
           requestRevision={raw.revision}
           requestIdentity={requestIdentity}
           deviceId={deviceId}

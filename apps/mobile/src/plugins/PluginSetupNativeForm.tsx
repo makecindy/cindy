@@ -4,6 +4,7 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -20,6 +21,11 @@ import {
   isMobileAuthOwnerCurrent,
 } from "@/auth/authOwnerGeneration";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { beginBackgroundWork } from "@/notifications/backgroundWork";
+import {
+  beginBoundedConnectionWork,
+  OUTBOX_BACKGROUND_SEND_BUDGET_MS,
+} from "@/session/outboxBackgroundSend";
 import { SheetModal } from "@/session/SheetModal";
 import {
   fontWeight,
@@ -40,6 +46,8 @@ import { runMobilePluginAuthorization } from "./pluginAuthorizationController";
 
 export default function PluginSetupNativeForm({
   initialAction,
+  retryAction,
+  stepUnfinished,
   requestRevision,
   requestIdentity,
   deviceId,
@@ -47,6 +55,8 @@ export default function PluginSetupNativeForm({
   onClosed,
 }: {
   initialAction: MobilePluginSetupAction;
+  retryAction?: MobilePluginSetupAction;
+  stepUnfinished: boolean;
   requestRevision: unknown;
   requestIdentity: string;
   deviceId: string;
@@ -57,16 +67,18 @@ export default function PluginSetupNativeForm({
     { colors } = useTheme(),
     styles = useThemedStyles(makeStyles);
   const auth = useAuth(),
-    link = useDeviceLink(),
+    link = useDeviceLink(deviceId),
     focused = useIsFocused();
   const initialIdentity = useRef(requestIdentity).current;
   const owner = useRef(getMobileAuthOwner()).current,
     alive = useRef(true),
     lock = useRef(false),
     operation = useRef(0);
+  const release = useRef<(() => void) | undefined>(undefined);
+  const [disconnected, setDisconnected] = useState(false);
   const [codeClipboard] = useState(createCopiedCodeClipboard);
-  const live = useRef({ focused, epoch: link.connectionEpoch });
-  live.current = { focused, epoch: link.connectionEpoch };
+  const live = useRef({ focused, epoch: link.connectionEpoch, status: link.status });
+  live.current = { focused, epoch: link.connectionEpoch, status: link.status };
   const [selected, setSelected] = useState<MobilePluginSetupAction | undefined>(
       initialAction,
     ),
@@ -77,6 +89,7 @@ export default function PluginSetupNativeForm({
   useEffect(
     () => () => {
       alive.current = false;
+      release.current?.();
       operation.current++;
       void codeClipboard.clear();
     },
@@ -87,6 +100,7 @@ export default function PluginSetupNativeForm({
     setHost("");
   };
   const close = () => {
+    release.current?.();
     operation.current++;
     clear();
     setSelected(undefined);
@@ -98,15 +112,18 @@ export default function PluginSetupNativeForm({
     if (
       requestIdentity !== initialIdentity ||
       (!lock.current &&
+        !(disconnected && stepUnfinished && isMobileAuthOwnerCurrent(owner)) &&
         requestRevision !== initialAction.action.expectedRevision)
     )
       close();
-  }, [requestIdentity, requestRevision]);
+  }, [requestIdentity, requestRevision, disconnected && !busy, stepUnfinished]);
   const submit = async (action: MobilePluginSetupAction) => {
     if (
       lock.current ||
       disabled ||
       !auth.deviceId ||
+      !isMobileAuthOwnerCurrent(owner) ||
+      requestRevision !== action.action.expectedRevision ||
       !live.current.focused ||
       AppState.currentState !== "active"
     )
@@ -115,15 +132,36 @@ export default function PluginSetupNativeForm({
     setBusy(true);
     const generation = ++operation.current,
       epoch = link.connectionEpoch;
+    const connectionChanged = () => (link.getConnectionEpoch?.(deviceId) ?? live.current.epoch) !== epoch;
     const assertCurrent = () => {
       if (
         !alive.current ||
         generation !== operation.current ||
         !isMobileAuthOwnerCurrent(owner) ||
         !live.current.focused ||
-        live.current.epoch !== epoch
+        connectionChanged()
       )
         throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
+    };
+    const hold = (expiresAt: number) => {
+      if (!link.holdBackgroundConnection) return;
+      const previous = release.current;
+      const end = beginBoundedConnectionWork(link.holdBackgroundConnection, beginBackgroundWork, Math.max(0, expiresAt - Date.now()));
+      if (Platform.OS !== "ios") release.current = end;
+      else {
+        let limit: ReturnType<typeof setTimeout> | undefined;
+        const subscription = AppState.addEventListener("change", (state) => {
+          if (state !== "active" && state !== "background") return;
+          clearTimeout(limit);
+          if (state === "background") limit = setTimeout(end, OUTBOX_BACKGROUND_SEND_BUDGET_MS);
+        });
+        release.current = () => {
+          clearTimeout(limit);
+          subscription.remove();
+          end();
+        };
+      }
+      previous?.();
     };
     const invoke = (raw: unknown, cleanup = false) =>
       link.invoke(deviceId, PLUGIN_OAUTH_CHANNEL, [raw], {
@@ -131,7 +169,7 @@ export default function PluginSetupNativeForm({
           if (cleanup) {
             if (
               !isMobileAuthOwnerCurrent(owner) ||
-              live.current.epoch !== epoch
+              connectionChanged()
             )
               throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
           } else assertCurrent();
@@ -173,6 +211,7 @@ export default function PluginSetupNativeForm({
           ));
           assertCurrent();
           if (!accepted || Date.now() >= expiresAt) throw new Error("PLUGIN_OAUTH_CLOSED");
+          hold(expiresAt);
           return receiveMobilePluginOauthLoopback(request, expiresAt, assertCurrent, signal);
         },
         isForeground: () => AppState.currentState === "active",
@@ -205,6 +244,7 @@ export default function PluginSetupNativeForm({
           );
           assertCurrent();
           if (!accepted) throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
+          hold(expiresAt);
           await WebBrowser.openBrowserAsync(url, { showTitle: true });
           assertCurrent();
         },
@@ -220,6 +260,8 @@ export default function PluginSetupNativeForm({
         isMobileAuthOwnerCurrent(owner) &&
         generation === operation.current
       ) {
+        if (action.kind === "oauth" && (connectionChanged() || live.current.status !== "online"))
+          return setDisconnected(true);
         const identityChanged =
           e instanceof Error &&
           e.message === "PLUGIN_AUTHORIZATION_IDENTITY_CHANGED";
@@ -241,6 +283,7 @@ export default function PluginSetupNativeForm({
         );
       }
     } finally {
+      release.current?.();
       client?.dispose();
       void codeClipboard.clear();
       lock.current = false;
@@ -253,6 +296,7 @@ export default function PluginSetupNativeForm({
   useEffect(() => {
     if (initialAction.kind === "oauth") void submit(initialAction);
   }, []);
+  const submission = selected?.kind === "oauth" ? retryAction : selected;
   return (
     <View>
       <SheetModal
@@ -271,7 +315,7 @@ export default function PluginSetupNativeForm({
                 selected?.connection?.ghostName ??
                 t("plugins.connectAccount")}
             </Text>
-            <Text style={styles.body}>{selected?.title}</Text>
+            <Text style={styles.body}>{submission?.title ?? selected?.title}</Text>
             {selected?.secret?.intro || selected?.connection?.intro ? (
               <Text style={styles.hint}>
                 {selected.secret?.intro ?? selected.connection?.intro}
@@ -351,6 +395,7 @@ export default function PluginSetupNativeForm({
                 ) : null}
               </>
             ) : null}
+            {disconnected && !busy ? <Text style={styles.hint}>{t("plugins.authorizationDisconnected")}</Text> : null}
             {busy ? (
               <View style={styles.row}>
                 <ActivityIndicator color={colors.textSecondary} />
@@ -367,21 +412,23 @@ export default function PluginSetupNativeForm({
               >
                 <Text style={styles.body}>{t("plugins.cancel")}</Text>
               </Pressable>
-              {selected?.kind !== "oauth" ? (
+              {selected?.kind !== "oauth" || (disconnected && !busy) ? (
                 <Pressable
                   accessibilityRole="button"
                   disabled={
                     busy ||
-                    !secret.trim() ||
+                    (selected?.kind === "oauth"
+                      ? disabled || link.status !== "online" || !retryAction
+                      : !secret.trim()) ||
                     (selected?.kind === "connection" && !host.trim())
                   }
                   style={[styles.button, styles.primary]}
                   onPress={() => {
-                    if (selected) void submit(selected);
+                    if (submission) void submit(submission);
                   }}
                 >
                   <Text style={styles.ctaText}>
-                    {t("plugins.saveConfiguration")}
+                    {selected?.kind === "oauth" ? t("plugins.retry") : t("plugins.saveConfiguration")}
                   </Text>
                 </Pressable>
               ) : null}

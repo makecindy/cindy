@@ -7,6 +7,7 @@ import {
   HOOK_WORKSPACE_ALIAS_RE,
   type HookPrefsPatch,
   type HookWorkspacePrefs,
+  type HookWorkspaceWorktreeMode,
 } from '../../shared/hookControlIpc.js';
 import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
@@ -29,6 +30,7 @@ export interface WorkspacePrefsEntry {
   effort: string | null;
   agentKind: string | null;
   permissionMode: string | null;
+  worktreeMode?: HookWorkspaceWorktreeMode | null;
   rev?: number;
   dirty?: boolean;
   dirtyPatch?: HookPrefsPatch;
@@ -89,15 +91,21 @@ function isNullablePrefField(value: unknown): value is string | null {
   );
 }
 
+function isNullableWorktreeMode(value: unknown): value is HookWorkspaceWorktreeMode | null {
+  return value === null || value === 'on-demand' || value === 'direct';
+}
+
 const PREF_FIELDS = ['model', 'effort', 'agentKind', 'permissionMode'] as const;
-type PrefField = (typeof PREF_FIELDS)[number];
+const PATCH_FIELDS = [...PREF_FIELDS, 'worktreeMode'] as const;
+type PatchField = (typeof PATCH_FIELDS)[number];
 
 function isDirtyPatch(value: unknown): value is HookPrefsPatch {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const patch = value as Record<string, unknown>;
-  if (Object.keys(patch).some((key) => !PREF_FIELDS.includes(key as PrefField))) return false;
-  return PREF_FIELDS.every(
-    (field) => patch[field] === undefined || isNullablePrefField(patch[field]),
+  if (Object.keys(patch).some((key) => !PATCH_FIELDS.includes(key as PatchField))) return false;
+  return (
+    PREF_FIELDS.every((field) => patch[field] === undefined || isNullablePrefField(patch[field])) &&
+    (patch.worktreeMode === undefined || isNullableWorktreeMode(patch.worktreeMode))
   );
 }
 
@@ -114,6 +122,7 @@ function isEntry(raw: unknown): raw is WorkspacePrefsEntry {
     isNullablePrefField(r.effort) &&
     isNullablePrefField(r.agentKind) &&
     isNullablePrefField(r.permissionMode) &&
+    (r.worktreeMode === undefined || isNullableWorktreeMode(r.worktreeMode)) &&
     (r.rev === undefined ||
       (typeof r.rev === 'number' && Number.isInteger(r.rev) && r.rev >= 0 && r.rev <= 1_000_000_000)) &&
     (r.dirty === undefined || typeof r.dirty === 'boolean') &&
@@ -216,12 +225,21 @@ function toHookPrefs(e: WorkspacePrefsEntry): HookWorkspacePrefs {
     effort: e.effort,
     agentKind: e.agentKind,
     permissionMode: e.permissionMode,
+    ...(e.worktreeMode === 'on-demand' || e.worktreeMode === 'direct' ? { worktreeMode: e.worktreeMode } : {}),
     teamId: e.teamId,
   };
 }
 
-function isBlankRow(row: Pick<WorkspacePrefsEntry, 'model' | 'effort' | 'agentKind' | 'permissionMode'>): boolean {
-  return row.model === null && row.effort === null && row.agentKind === null && row.permissionMode === null;
+function isBlankRow(
+  row: Pick<WorkspacePrefsEntry, 'model' | 'effort' | 'agentKind' | 'permissionMode' | 'worktreeMode'>,
+): boolean {
+  return (
+    row.model === null &&
+    row.effort === null &&
+    row.agentKind === null &&
+    row.permissionMode === null &&
+    (row.worktreeMode ?? null) === null
+  );
 }
 
 function rowRev(row: WorkspacePrefsEntry): number {
@@ -240,6 +258,7 @@ function mergePatch(base: HookPrefsPatch | undefined, patch: HookPrefsPatch): Ho
   for (const field of PREF_FIELDS) {
     if (patch[field] !== undefined) merged[field] = patch[field];
   }
+  if (patch.worktreeMode !== undefined) merged.worktreeMode = patch.worktreeMode;
   return merged;
 }
 
@@ -256,6 +275,7 @@ function mergeDirtyRowWithServer(
     effort: serverRow?.effort ?? null,
     agentKind: serverRow?.agentKind ?? null,
     permissionMode: serverRow?.permissionMode ?? null,
+    ...(localRow.worktreeMode != null ? { worktreeMode: localRow.worktreeMode } : {}),
     rev: rowRev(localRow),
     dirty: true,
     dirtyPatch: localRow.dirtyPatch,
@@ -263,6 +283,10 @@ function mergeDirtyRowWithServer(
   for (const field of PREF_FIELDS) {
     const value = localRow.dirtyPatch[field];
     if (value !== undefined) merged[field] = value;
+  }
+  if (localRow.dirtyPatch.worktreeMode !== undefined) {
+    if (localRow.dirtyPatch.worktreeMode === null) delete merged.worktreeMode;
+    else merged.worktreeMode = localRow.dirtyPatch.worktreeMode;
   }
   return merged;
 }
@@ -438,10 +462,12 @@ function applyWorkspacePrefPatch(store: StoreFile, channel: HookPrefsStoreChanne
     ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
     ...(patch.agentKind !== undefined ? { agentKind: patch.agentKind } : {}),
     ...(patch.permissionMode !== undefined ? { permissionMode: patch.permissionMode } : {}),
+    ...(patch.worktreeMode !== undefined ? { worktreeMode: patch.worktreeMode } : {}),
     rev,
     dirty: true,
     dirtyPatch,
   };
+  if (nextRow.worktreeMode === null) delete nextRow.worktreeMode;
   delete nextRow.renameTombstone;
   const rest = store.entries.filter((e) => !sameKey(e, channel, teamId, workspace));
   const entries =
@@ -538,7 +564,8 @@ function samePrefs(row: WorkspacePrefsEntry, prefs: HookWorkspacePrefs): boolean
     row.model === prefs.model &&
     row.effort === prefs.effort &&
     row.agentKind === prefs.agentKind &&
-    row.permissionMode === prefs.permissionMode
+    row.permissionMode === prefs.permissionMode &&
+    (row.worktreeMode ?? null) === (prefs.worktreeMode ?? null)
   );
 }
 
@@ -864,6 +891,7 @@ export function moveWorkspacePrefsToRenamed(
         effort: row.effort,
         agentKind: row.agentKind,
         permissionMode: row.permissionMode,
+        ...(row.worktreeMode != null ? { worktreeMode: row.worktreeMode } : {}),
         rev: (target ? rowRev(target) : 0) + 1,
         dirty: true,
       };

@@ -167,6 +167,7 @@ describe('peerAppUpdateStore', () => {
     };
     expect(canProbeMobilePeerUpdate(base, true)).toBe(true);
     expect(canProbeMobilePeerUpdate({ ...base, platform: 'ios' }, true)).toBe(false);
+    expect(canProbeMobilePeerUpdate({ ...base, platform: 'harmonyos' }, true)).toBe(false);
     expect(canProbeMobilePeerUpdate({ ...base, appVersion: '0.0.0-dev' }, true)).toBe(false);
     expect(canProbeMobilePeerUpdate(base, false)).toBe(false);
   });

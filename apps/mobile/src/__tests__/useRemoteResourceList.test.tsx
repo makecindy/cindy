@@ -394,6 +394,58 @@ it('cancels foreground retries and late replies in the background and resumes on
   expect(result.items.map(row => row.item.ref.id)).toEqual(['foreground-fresh', 'foreground-fresh']);
 });
 
+it('resumes list reads when effective foreground recovers while raw AppState stays background', async () => {
+  vi.useFakeTimers();
+  const { getEffectiveAppState, noteUserForegroundInteraction, resetAppForegroundStateForTests } = await import('@/platform/appForegroundState');
+  try {
+    h.list.mockResolvedValue({ items: [item('before')] });
+    await render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.items.map(row => row.item.ref.id)).toEqual(['before', 'before']);
+    const readsBefore = h.list.mock.calls.length;
+    h.list.mockResolvedValue({ items: [item('after')] });
+    await act(async () => {
+      h.app.currentState = 'background';
+      for (const listener of [...h.app.listeners]) listener('background');
+      expect(getEffectiveAppState()).toBe('background');
+      vi.advanceTimersByTime(600);
+      expect(noteUserForegroundInteraction('touch')).toBe(true);
+    });
+    expect(h.app.currentState).toBe('background');
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(h.list.mock.calls.length).toBeGreaterThan(readsBefore);
+    expect(result.items.map(row => row.item.ref.id)).toEqual(['after', 'after']);
+  } finally {
+    h.app.currentState = 'active';
+    h.app.listeners.clear();
+    resetAppForegroundStateForTests();
+  }
+});
+
+it('resubscribes group topics when effective foreground recovers while raw AppState stays background', async () => {
+  vi.useFakeTimers();
+  const { getEffectiveAppState, noteUserForegroundInteraction, resetAppForegroundStateForTests } = await import('@/platform/appForegroundState');
+  const topic = botGroupViewTopic();
+  const groupSubscriptions = () => h.link.subscribe.mock.calls.filter(call => (call[2] as string[]).includes(topic));
+  try {
+    await render(true, 'bot-groups');
+    expect(groupSubscriptions()).toHaveLength(2);
+    await act(async () => {
+      h.app.currentState = 'background';
+      for (const listener of [...h.app.listeners]) listener('background');
+      expect(getEffectiveAppState()).toBe('background');
+      vi.advanceTimersByTime(600);
+      expect(noteUserForegroundInteraction('touch')).toBe(true);
+    });
+    expect(h.app.currentState).toBe('background');
+    expect(groupSubscriptions()).toHaveLength(4);
+  } finally {
+    h.app.currentState = 'active';
+    h.app.listeners.clear();
+    resetAppForegroundStateForTests();
+  }
+});
+
 it('does no roster RPC for 20 quick returns, but refreshes an expired hidden subscription gap', async () => {
   vi.useFakeTimers(); await render();
   for (let n = 0; n < 20; n++) { await render(false); await render(true); }

@@ -166,12 +166,12 @@ function Fixture() {
             switchError: '[DEVICE_LINK_TIMEOUT] Target preparation timed out' }} />}
         {ctx.data.headerStack && <div data-header-goal><GoalIndicator sessionId="fixture-companion" /></div>}
         <ChatInput
-          sessionId={ctx.data.headerNewTask ? undefined : 'fixture-companion'}
+          sessionId={ctx.data.headerNewTask || ctx.data.remoteModelsBusy ? undefined : 'fixture-companion'}
           composerHeaderTarget={ctx.data.headerRuntime ? headerTarget : undefined}
           initialWorkingDir="/fixture"
           runtimeAgentKind={ctx.data.switchPreparation ? 'pi' : 'codex'}
           vendorKey={ctx.data.switchPreparation ? 'pi' : 'codex'}
-          deviceLinkDeviceId={null}
+          deviceLinkDeviceId={ctx.data.remoteModelsBusy ? 'fixture-host' : null}
           collaboration={draftControl ? {
             ...draftControl,
             disabledReason: draftControl.disabledReason ? t(draftControl.disabledReason) : undefined,
@@ -285,7 +285,12 @@ void mountPage({
       getMicrophonePermissionCached: () => ({ ok: true, status: 'granted' }),
       onGlobalShortcutTrigger: subscription('voice-shortcut'),
     },
-    deviceLink: { onRemotePush: subscription('remote-push') },
+    deviceLink: {
+      onRemotePush: subscription('remote-push'),
+      ...(ctx.data.remoteModelsBusy ? {
+        invoke: async () => ({ success: true, items: [], skills: [], truncated: false }),
+      } : {}),
+    },
     ghosts: { listSync: () => ({ ghosts: ctx.data.pluginToolbar || ctx.data.pluginHeader ? [plugin] : [] }), onChanged: subscription('ghosts') },
   },
   render: () => {
@@ -299,6 +304,6 @@ void mountPage({
     else localStorage.removeItem('chat.sendShortcutPreference');
     (window as unknown as { __pluginActions: string[] }).__pluginActions = pluginActions;
     (window as unknown as { __pluginItemValues: string[] }).__pluginItemValues = pluginItemValues;
-    return <PluginUiProvider>{ctx.case === 'late-attachment' ? <CacheScenario /> : <Fixture />}</PluginUiProvider>;
+    return <PluginUiProvider>{ctx.case === 'late-attachment' || ctx.case === 'pending-image' ? <CacheScenario /> : <Fixture />}</PluginUiProvider>;
   },
 });

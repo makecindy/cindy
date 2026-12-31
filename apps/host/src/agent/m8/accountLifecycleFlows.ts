@@ -19,6 +19,7 @@ import {
 import { parseDesktopQrHandoffId } from '../../../../desktop/src/shared/authIpc.js';
 import { bindAccountLifecycleDocument } from '../../assembly/account-lifecycle-stage5.js';
 import { captureDomainAdmission, type DomainAdmissionLease } from '../../assembly/domain-admission.js';
+import { clearUnreadableLoginBackups, type RecoverableAuthStore } from '../../auth/unreadable-login-recovery.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 
 type Owner = { id: string | null; epoch: number; realm: AuthRegion; passportId: string | null };
@@ -47,7 +48,7 @@ export interface LifecycleFlowPorts {
   deviceName(): string;
   accessToken(account: Account): string;
   reloadProfile(account: Account, check: Check): Promise<void>;
-  store: AuthVaultStore;
+  store: AuthVaultStore & Partial<Pick<RecoverableAuthStore, 'pruneRawBackups'>>;
   withVaultLock<T>(operation: () => Promise<T>): Promise<T>;
   commitSignOut(account: Account, clearCredentials: Check): void;
   consumeRestoredNotice(): boolean;
@@ -141,6 +142,21 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
     });
   }
 
+  function rotationClient() {
+    const options = ports.clientOptions(realm);
+    if (options.region !== realm) reject();
+    return new CindyAuthClient({
+      ...options,
+      fetch(url, init) {
+        assertLifecycleWriteCurrent();
+        operation().signal.throwIfAborted();
+        doc.signal.throwIfAborted();
+        const timeout = AbortSignal.timeout(20_000);
+        return options.fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
+      },
+    });
+  }
+
   function token() {
     assertLifecycleWriteCurrent();
     return ports.accessToken(account) || reject('UNAUTHENTICATED');
@@ -163,13 +179,14 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
         const passport = activeVault(store, account).passports[key];
         if (!passport || passport.realm !== realm || passport.passportId !== passportId) reject('ACCOUNT_REAUTH_REQUIRED');
         const previous = passport.accountRefreshToken;
-        const pair = await client().refreshAccount(previous);
-        assertLifecycleWriteCurrent();
-        const vault = activeVault(store, account);
+        const pair = await rotationClient().refreshAccount(previous);
+        const vault = readAuthAccountVaultFromStore(ports.store);
         if (replacePassportSessionInVault(vault, {
           realm, passportId, expectedAccountRefreshToken: previous, accountRefreshToken: pair.accountRefreshToken,
         }) !== 'stored') reject();
-        writeAuthAccountVaultToStore(store, vault);
+        writeAuthAccountVaultToStore(ports.store, vault);
+        assertLifecycleWriteCurrent();
+        activeVault(store, account);
         checkContact();
         return pair.accountToken;
       });
@@ -292,6 +309,7 @@ function createDocumentFlows(ports: LifecycleFlowPorts, doc: Document, account: 
         if (!cleared || !current(() => operation().deliver(true))) throw error;
       }
       if (!cleared) return false;
+      clearUnreadableLoginBackups(ports.store);
       operation().deliver(true);
       return true;
     });

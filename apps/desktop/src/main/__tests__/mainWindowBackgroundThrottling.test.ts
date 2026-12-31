@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { stripTypeScriptTypes } from 'node:module';
 import {
   broadcastWindowHiddenState,
   installWindowHiddenBroadcast,
@@ -62,11 +63,14 @@ describe('主 BrowserWindow 后台节流', () => {
       hostClientMode: false,
       persistedTheme: undefined,
       serviceSetupAvailable: false,
+      hostSwitchOffered: false,
       mcpAppRetentionV2Enabled,
       MCP_APP_RETENTION_V2_ARGUMENT,
+      networkFileKeyArguments: () => ['--network-key'],
       LOCKED_SECURE_WEB_PREFERENCES: {},
     }) as { preload: string; additionalArguments: string[] };
     expect(preferences.preload).toBe(join(__dirname, 'preload.js'));
+    expect(preferences.additionalArguments).toContain('--network-key');
     expect(preferences.additionalArguments.filter(arg => arg === MCP_APP_RETENTION_V2_ARGUMENT))
       .toEqual(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []);
   });
@@ -80,6 +84,43 @@ describe('主 BrowserWindow 后台节流', () => {
     expect(source).toContain('onAnySessionTurnKeepaliveChange: (isRunning) => {');
     expect(source).toContain('setMainWindowBackgroundThrottlingForActiveTurn(isRunning);');
     expect(source).toContain('notifyUpdateAutoRelaunchBusyStateChanged();');
+  });
+
+  it.each(['turn', 'voice'] as const)('restores a hidden main window after the last %s keepalive', (last) => {
+    let allowed = true;
+    const setBackgroundThrottling = vi.fn((value: boolean) => { allowed = value; });
+    const mainWindowRef = {
+      isDestroyed: () => false,
+      webContents: { isDestroyed: () => false, getBackgroundThrottling: () => allowed, setBackgroundThrottling },
+    };
+    const restoreHiddenWindowVisibility = vi.fn(() => { expect(allowed).toBe(true); });
+    const start = source.indexOf('function applyMainWindowBackgroundThrottling');
+    const end = source.indexOf('function focusMainWindow', start);
+    const policy = runInNewContext(stripTypeScriptTypes(source.slice(start, end)) + `
+      ({ apply: applyMainWindowBackgroundThrottling,
+         turn: setMainWindowBackgroundThrottlingForActiveTurn,
+         voice: setMainWindowBackgroundThrottlingForVoiceCall })
+    `, {
+      mainWindowRef,
+      mainWindowBackgroundThrottlingAllowed: true,
+      mainWindowHasRunningTurn: false,
+      mainWindowHasVoiceCall: false,
+      mainWindowHasLiveProjection: false,
+      restoreHiddenWindowVisibility,
+    }) as { apply(): void; turn(active: boolean): void; voice(active: boolean): void };
+
+    policy.apply();
+    policy.turn(true);
+    policy.voice(true);
+    policy[last === 'turn' ? 'voice' : 'turn'](false);
+    expect(allowed).toBe(false);
+    expect(restoreHiddenWindowVisibility).not.toHaveBeenCalled();
+
+    policy[last](false);
+    policy[last](false);
+    policy.apply();
+    expect(setBackgroundThrottling.mock.calls).toEqual([[true], [false], [true], [true]]);
+    expect(restoreHiddenWindowVisibility).toHaveBeenCalledExactlyOnceWith(mainWindowRef);
   });
 
   it('逻辑 turn 在 terminal broadcast 后立即 idle，但后台节流 keepalive 保留 grace', () => {

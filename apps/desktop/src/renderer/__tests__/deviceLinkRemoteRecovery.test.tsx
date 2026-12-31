@@ -43,7 +43,7 @@ import { remoteProjectsStore, useRemoteRunningScheduleRows } from '@/features/de
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { prefetchDeviceProviders, evictDeviceProviders } from '@/hooks/useDeviceProviders';
 import { prefetchDeviceCapabilities, evictDeviceCapabilities } from '@/hooks/useAgentCapabilities';
-import { MODEL_CATALOG_TARGET_ACCESS_REVOKED } from '@/lib/invokeModelCatalog';
+import { MODEL_CATALOG_TARGET_ACCESS_REVOKED, probeModelCatalogTransportReady } from '@/lib/invokeModelCatalog';
 import { prefetchDeviceGitSafetySettings } from '@/hooks/useGitSafetySettings';
 import { clearCachedDevice, readCachedSessionList } from '@/features/device-link/mirrorCacheClient';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -2311,5 +2311,86 @@ describe('revoked peer verification', () => {
     await tick(330_000);
     expect(calls()).toBe(3);
     expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+  });
+
+  it('invalidates a stale in-flight transport probe on direct data-path recovery and relay online transition', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    onTestFinished(() => {
+      vi.mocked(prefetchDeviceProviders).mockReset();
+    });
+
+    const probeResults: Array<{ peer: string; status: string }> = [];
+    vi.mocked(prefetchDeviceProviders).mockImplementation(async (peer) => {
+      const status = await probeModelCatalogTransportReady(window.electronAPI.deviceLink, peer);
+      probeResults.push({ peer, status });
+      return null;
+    });
+
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(remoteProjectsStore.getDeviceIds()).toEqual(expect.arrayContaining(['slow', 'healthy']));
+
+    act(() => listeners.onStatusChanged({ status: 'connecting', directDataDeviceIds: [] }));
+    await settle();
+    expect(remoteProjectsStore.getDeviceIds()).toEqual([]);
+    probeResults.length = 0;
+
+    const staleDirectProbe = deferred<{
+      linkStatus: 'connecting';
+      directDataDeviceIds: string[];
+      disabledControlDeviceIds: string[];
+    }>();
+    getState.mockReturnValueOnce(staleDirectProbe.promise);
+    const externalDirectRead = probeModelCatalogTransportReady(window.electronAPI.deviceLink, 'slow');
+
+    getState.mockResolvedValueOnce({
+      linkStatus: 'connecting',
+      directDataDeviceIds: ['slow'],
+      disabledControlDeviceIds: [],
+    });
+    act(() => listeners.onStatusChanged({
+      status: 'connecting',
+      directDataDeviceIds: ['slow'],
+      dataPathChangedDeviceId: 'slow',
+    }));
+    await settle();
+    staleDirectProbe.resolve({
+      linkStatus: 'connecting',
+      directDataDeviceIds: [],
+      disabledControlDeviceIds: [],
+    });
+    expect(await externalDirectRead).toBe('not-connected');
+    expect(probeResults).toEqual([{ peer: 'slow', status: 'ready' }]);
+
+    probeResults.length = 0;
+    const staleOnlineProbe = deferred<{
+      linkStatus: 'connecting';
+      directDataDeviceIds: string[];
+      disabledControlDeviceIds: string[];
+    }>();
+    getState.mockReturnValueOnce(staleOnlineProbe.promise);
+    const externalOnlineRead = probeModelCatalogTransportReady(window.electronAPI.deviceLink, 'healthy');
+
+    getState.mockResolvedValueOnce({
+      linkStatus: 'online',
+      directDataDeviceIds: ['slow'],
+      disabledControlDeviceIds: [],
+    });
+    act(() => listeners.onStatusChanged({
+      status: 'online',
+      directDataDeviceIds: ['slow'],
+    }));
+    await settle();
+    staleOnlineProbe.resolve({
+      linkStatus: 'connecting',
+      directDataDeviceIds: [],
+      disabledControlDeviceIds: [],
+    });
+    expect(await externalOnlineRead).toBe('not-connected');
+    expect(probeResults).toEqual([
+      { peer: 'slow', status: 'ready' },
+      { peer: 'healthy', status: 'ready' },
+    ]);
   });
 });

@@ -32,6 +32,8 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...actual, spawn: vi.fn() };
 });
 
+const realSetTimeout = globalThis.setTimeout;
+
 const text = (result: { content: Array<{ type: string; text?: string }> }) =>
   result.content.map((item) => item.text ?? '').join('\n');
 
@@ -592,6 +594,22 @@ describe('RemoteExecutor background exit notifications', () => {
     await fsp.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }).catch(() => undefined);
   });
 
+  async function closeExecutor(executor: RemoteExecutor): Promise<void> {
+    if (!vi.isFakeTimers() || process.platform !== 'win32') {
+      await executor.close();
+      return;
+    }
+    let done = false;
+    const closing = executor.close().finally(() => {
+      done = true;
+    });
+    while (!done) {
+      await new Promise<void>((resolve) => realSetTimeout(resolve, 0));
+      if (!done) await vi.advanceTimersByTimeAsync(30);
+    }
+    await closing;
+  }
+
   function makeExecutor(hooks: {
     epoch?: () => number;
     onExit?: (event: BackgroundJobExitEvent, startedEpoch: number) => void;
@@ -694,12 +712,12 @@ describe('RemoteExecutor background exit notifications', () => {
       }));
       const closedId = /ID: (bash_[0-9a-f]+)/.exec(closedStarted)?.[1];
       expect(closedId).toBeTruthy();
-      await executor.close();
+      await closeExecutor(executor);
       expect(children).toHaveLength(4);
       children[3]!.emit('exit', 1, null);
       expect(exits.some((item) => item.event.id === closedId)).toBe(false);
     } finally {
-      await executor.close();
+      await closeExecutor(executor);
     }
   });
 
@@ -893,7 +911,7 @@ describe('RemoteExecutor background exit notifications', () => {
       const processKillSpy = process.platform !== 'win32'
         ? vi.spyOn(process, 'kill').mockImplementation(() => true)
         : undefined;
-      await executor.close();
+      await closeExecutor(executor);
       if (process.platform === 'win32') {
         const killsAfterClose = spawnMock.mock.calls.filter(([cmd]) => cmd === 'taskkill').length;
         expect(killsAfterClose).toBeGreaterThan(killsBeforeClose);
@@ -901,7 +919,7 @@ describe('RemoteExecutor background exit notifications', () => {
         expect(processKillSpy).toHaveBeenCalledWith(-999_999, 'SIGTERM');
       }
     } finally {
-      await executor.close();
+      await closeExecutor(executor);
     }
   });
 

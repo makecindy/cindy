@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ProviderShareReceived } from '@cindy/device-link';
-import type { HostShareDirectory } from '../../provider-share-directory.js';
+import type { HostShareDirectory, ShareGuestAccess } from '../../provider-share-directory.js';
 import { createGroupShareRead, type GroupShareReadGuest } from './groupShareReadCore.js';
 import { isRemoteShareLinkCreate, refuseApprovalWatch, refuseUntilShareCutover } from './groupCutoverGuardCore.js';
 
@@ -143,4 +143,158 @@ test('creating a share link on another computer is refused before any request le
     { action: 'save', providerId: 'anthropic' }, null, 'create-link',
   ]) assert.doesNotThrow(() => refuseUntilShareCutover(allowed));
   assert.throws(() => refuseApprovalWatch(), /UNSUPPORTED_CAPABILITY/);
+});
+
+test('borrowed mode never calls open, start or stop, cleans up only its own listeners, and fails closed on retired handles including in-flight catalog reads', async () => {
+  const guestListeners = new Set<(changed: boolean) => void>();
+  const runtimeListeners = new Set<() => void>();
+  const state = {
+    key: 'scope-1' as string | null,
+    current: true,
+    opens: 0,
+    starts: 0,
+    stops: 0,
+    refreshes: [] as string[],
+    rows: [row('s1')],
+    releaseCatalog: null as null | (() => void),
+  };
+  const guest: GroupShareReadGuest = {
+    start() { state.starts++; },
+    stop() { state.stops++; },
+    list: () => state.rows,
+    accessEpoch: () => 7,
+    state: () => 'confirmed',
+    removed: () => false,
+    confirmedIds: () => new Set(state.rows.map(item => item.shareId)),
+    onChanged(listener) {
+      guestListeners.add(listener);
+      return () => { guestListeners.delete(listener); };
+    },
+    requests: {
+      refresh: async reason => { state.refreshes.push(reason); },
+    },
+  };
+  const directory: Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'> = {
+    captureShareGuestAccess(shareId: string): ShareGuestAccess {
+      return {
+        shareId,
+        memberId: 'me',
+        hostDeviceId: 'owner-mac',
+        accessEpoch: 7,
+        refusal: 0,
+        revocation: { state: 'current', target: 'share:' + shareId, epoch: 1 } as unknown as ShareGuestAccess['revocation'],
+        assertCurrent() {},
+      };
+    },
+    async readCatalog(shareId, _args, guard) {
+      guard.assertCurrent();
+      guard.captured?.(directory.captureShareGuestAccess(shareId));
+      await new Promise<void>(resolve => { state.releaseCatalog = resolve; });
+      return { ok: true, result: { providers: [] } };
+    },
+  };
+  const openView = () => createGroupShareRead({
+    scopeKey: () => state.key,
+    open() {
+      state.opens++;
+      throw new Error('borrowed mode must never fall back to open()');
+    },
+    borrowed: {
+      read: () => (state.current ? { guest, directory, current: () => state.current } : null),
+      onChanged(listener) {
+        runtimeListeners.add(listener);
+        return () => { runtimeListeners.delete(listener); };
+      },
+    },
+    warn: () => {},
+  });
+
+  const view1 = openView();
+  const view2 = openView();
+  let view1Events = 0;
+  let view2Events = 0;
+  view1.ports.onReceivedChanged(() => { view1Events++; });
+  view2.ports.onReceivedChanged(() => { view2Events++; });
+  assert.equal(guestListeners.size, 2, 'one guest listener per active borrowed view');
+  assert.equal(runtimeListeners.size, 2, 'one lifecycle listener per active borrowed view');
+  assert.deepEqual([state.opens, state.starts, state.stops], [0, 0, 0]);
+
+  const shares1 = view1.ports.receivedShares()!;
+  const dir1 = view1.ports.shareDirectory()!;
+  assert.equal(view1.directory(), dir1);
+  let capturedFromCatalog: ShareGuestAccess | null = null;
+  const inFlight = dir1.readCatalog('s1', [{ capabilities: ['provider-group'] }], {
+    signal: new AbortController().signal,
+    assertCurrent: () => {},
+    captured(access) { capturedFromCatalog = access; },
+  });
+  await settle();
+  assert.ok(capturedFromCatalog);
+  view1Events = 0;
+  view2Events = 0;
+
+  view1.close();
+  assert.equal(state.stops, 0, 'closing view1 never stops the borrowed guest');
+  assert.equal(guestListeners.size, 1, 'closing view1 removes only its own guest listener');
+  assert.equal(runtimeListeners.size, 1, 'closing view1 removes only its own lifecycle listener');
+  assert.throws(() => capturedFromCatalog!.assertCurrent(), /PRECONDITION_FAILED/);
+  state.releaseCatalog?.();
+  await assert.rejects(() => inFlight, /PRECONDITION_FAILED/, 'in-flight catalog read settling after close fails closed');
+
+  assert.deepEqual(shares1.list(), []);
+  assert.equal(Number.isNaN(shares1.accessEpoch('s1')), true);
+  await shares1.requests().refresh('stale');
+  assert.deepEqual(state.refreshes, []);
+
+  for (const listener of [...guestListeners]) listener(true);
+  assert.equal(view1Events, 0);
+  assert.equal(view2Events, 1);
+  assert.deepEqual(view2.ports.receivedShares()!.list().map(item => item.shareId), ['s1']);
+
+  state.current = false;
+  assert.equal(view2.ports.receivedShares(), null, 'borrowed current()=false fails closed without fallback to open()');
+  assert.equal(state.opens, 0);
+  for (const listener of [...runtimeListeners]) listener();
+  assert.equal(guestListeners.size, 0, 'retired borrowed view unsubscribes from the old guest');
+  view2.close();
+  assert.equal(runtimeListeners.size, 0);
+  assert.deepEqual([state.opens, state.starts, state.stops], [0, 0, 0]);
+});
+
+test('synchronous onChanged during registration does not hit TDZ or leak listeners, and post-close subscribe stays silent', async () => {
+  const guestListeners = new Set<(changed: boolean) => void>();
+  let warnings = 0;
+  const syncGuest: GroupShareReadGuest = {
+    start() {},
+    stop() {},
+    list: () => [row('sync-1')],
+    accessEpoch: () => 1,
+    state: () => 'confirmed',
+    removed: () => false,
+    confirmedIds: () => new Set(['sync-1']),
+    onChanged(listener) {
+      guestListeners.add(listener);
+      listener(true);
+      return () => { guestListeners.delete(listener); };
+    },
+    requests: { refresh: async () => {} },
+  };
+  const read = createGroupShareRead({
+    scopeKey: () => 'scope-sync',
+    borrowed: { read: () => ({ guest: syncGuest, directory: null, current: () => true }) },
+    warn: () => { warnings++; },
+  });
+  const shares = read.ports.receivedShares();
+  assert.ok(shares);
+  assert.deepEqual(shares.list().map(item => item.shareId), ['sync-1']);
+  assert.equal(warnings, 0);
+  assert.equal(guestListeners.size, 1);
+
+  read.close();
+  let lateCalls = 0;
+  const offLate = read.ports.onReceivedChanged(() => { lateCalls++; });
+  await settle();
+  offLate();
+  assert.equal(lateCalls, 0);
+  assert.equal(guestListeners.size, 0);
 });

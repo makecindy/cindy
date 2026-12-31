@@ -9,12 +9,13 @@ import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { isSettingsRecord } from '../../../desktop/src/main/maker-host/inspect-settings-json.js';
 import { isAbsoluteDirectorySetting, isOwnerDirectoryPath, locateDirectory, matchesPhysicalDirectory } from '../../../desktop/src/main/ownerDirectoryReadCore.js';
 import {
-  ANDROID_DEFAULTS, MAX_MEMBER_NOTES_BYTES, normalizeAndroidSettings, normalizeMemberNotes, normalizeWechatSettings,
+  ANDROID_DEFAULTS, MAX_MEMBER_NOTES_BYTES, legacyWechatChannelSettings, normalizeAndroidSettings, normalizeMemberNotes,
+  normalizeWechatSettings,
 } from '../../../desktop/src/main/savedSettingsProjections.js';
 import { readBoundedFileNoFollow } from '../../../desktop/src/main/utils/readBoundedFile.js';
 import { directoryIdentity, workspaceEntryIdentity } from '../../../desktop/src/main/workspace-migration/tree.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import type { HostFamilyAssembly } from './context.js';
+import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 import type { HostIpcBinding, ResultFields } from '../ipc-bindings/index.js';
 
 function captureProfileRoot(configured: string) {
@@ -113,45 +114,20 @@ export const savedSettingsFamily = {
     'wechatBot:get-channel-settings': {
       result: { version: 'required', workingDir: 'required', companionBotId: 'optional', workingDirAvailable: 'required' },
     },
+    'wechatBot:get-channel-settings:v2': {
+      result: {
+        version: 'required', workingDir: 'required', companionBotId: 'optional',
+        syncDesktopReplies: 'optional', workingDirAvailable: 'required',
+      },
+    },
   },
-  replyChannels: ['companion-wallpapers:get', 'maker:android:get-config', 'maker:lsp-mode:get', 'provider-share:read-received-notes', 'wechatBot:get-channel-settings'],
+  replyChannels: ['companion-wallpapers:get', 'maker:android:get-config', 'maker:lsp-mode:get', 'provider-share:read-received-notes', 'wechatBot:get-channel-settings', 'wechatBot:get-channel-settings:v2'],
   replyScope: ctx => {
     const owner = ctx.localDbAdmission.readOwnerStamp();
     return () => !ctx.localDbAdmission.isOwnerBoundaryPending() && matchesHostIpcOwnerStamp(owner, ctx.localDbAdmission.readOwnerStamp());
   },
   bind(ctx) {
-    const profile = captureProfileRoot(ctx.profileDir);
-    function read(scope: 'profile' | 'owner', project: (directory: string, args: readonly unknown[], owner: HostIpcOwnerStamp, check: () => void) => Promise<unknown>): HostIpcBinding {
-      return async (args, request) => {
-        const { owner, signal } = request;
-        const holdGeneration = ctx.localDbAdmission.profileHoldGeneration();
-        const current = () => !ctx.localDbAdmission.isOwnerBoundaryPending() && matchesHostIpcOwnerStamp(owner, ctx.localDbAdmission.readOwnerStamp());
-        const check = () => {
-          signal.throwIfAborted();
-          if (!current()) throwIpcError('OWNER_CHANGED', 'The active account changed');
-          if (ctx.localDbAdmission.profileHoldGeneration() !== holdGeneration) {
-            throwIpcError('PRECONDITION_FAILED', 'The profile hold changed during the settings read');
-          }
-        };
-        check();
-        if (!owner.dataOwnerId) throwIpcError('PRECONDITION_FAILED', 'Account is unavailable');
-        if (!profile?.isCurrent()) throwIpcError('PERMISSION_DENIED', 'Profile directory changed');
-        request.registerReplyCheck?.(() => current() && profile.isCurrent());
-        const profileRoot = profile.physical;
-        const root = scope === 'owner' ? ownerScopedPath(profileRoot, owner.dataOwnerId) : profileRoot;
-        if (scope === 'owner') {
-          const directory = await locateDirectory(root);
-          check();
-          const matches = await matchesPhysicalDirectory(directory.physical, root);
-          check();
-          if (!matches) throwIpcError('PERMISSION_DENIED', 'Account directory is unavailable');
-        }
-        const result = await project(root, args, owner, check);
-        check();
-        if (!profile.isCurrent()) throwIpcError('PERMISSION_DENIED', 'Profile directory changed');
-        return result;
-      };
-    }
+    const { profile, read, readWechatSettings } = createSavedSettingsReaders(ctx);
     return {
       'companion-wallpapers:get': read('profile', async root =>
         normalizeCompanionWallpapers((await readSettings(profile, root, 'companion-wallpapers.json', 128 * 1024)).entries)),
@@ -168,12 +144,54 @@ export const savedSettingsFamily = {
         if (!matchesHostIpcOwnerStamp(owner, stamp)) throwIpcError('PRECONDITION_FAILED', 'The account changed');
         return normalizeMemberNotes(await readSettings(profile, root, 'provider-share-received-notes.json', MAX_MEMBER_NOTES_BYTES, true)).notes;
       }),
-      'wechatBot:get-channel-settings': read('owner', async (root, _args, _owner, check) => {
-        const settings = normalizeWechatSettings(await readSettings(profile, root, 'wechat-channel.json', 1024 * 1024));
-        check();
-        const workingDirAvailable = await workingDirectoryAvailable(settings.workingDir, root);
-        return { ...settings, workingDirAvailable };
+      'wechatBot:get-channel-settings': read('owner', async (root, _args, _owner, check) =>
+        legacyWechatChannelSettings(await readWechatSettings(root, check))),
+      'wechatBot:get-channel-settings:v2': read('owner', async (root, _args, _owner, check) => {
+        const { longTaskProcessingNotice: _notice, ...settings } = await readWechatSettings(root, check);
+        return settings;
       }),
     };
   },
 } satisfies HostFamilyAssembly;
+
+export function createSavedSettingsReaders(ctx: HostAssemblyContext) {
+  const profile = captureProfileRoot(ctx.profileDir);
+  function read(scope: 'profile' | 'owner', project: (directory: string, args: readonly unknown[], owner: HostIpcOwnerStamp, check: () => void) => Promise<unknown>): HostIpcBinding {
+    return async (args, request) => {
+      const { owner, signal } = request;
+      const holdGeneration = ctx.localDbAdmission.profileHoldGeneration();
+      const current = () => !ctx.localDbAdmission.isOwnerBoundaryPending() && matchesHostIpcOwnerStamp(owner, ctx.localDbAdmission.readOwnerStamp());
+      const check = () => {
+        signal.throwIfAborted();
+        if (!current()) throwIpcError('OWNER_CHANGED', 'The active account changed');
+        if (ctx.localDbAdmission.profileHoldGeneration() !== holdGeneration) {
+          throwIpcError('PRECONDITION_FAILED', 'The profile hold changed during the settings read');
+        }
+      };
+      check();
+      if (!owner.dataOwnerId) throwIpcError('PRECONDITION_FAILED', 'Account is unavailable');
+      if (!profile?.isCurrent()) throwIpcError('PERMISSION_DENIED', 'Profile directory changed');
+      request.registerReplyCheck?.(() => current() && profile.isCurrent());
+      const profileRoot = profile.physical;
+      const root = scope === 'owner' ? ownerScopedPath(profileRoot, owner.dataOwnerId) : profileRoot;
+      if (scope === 'owner') {
+        const directory = await locateDirectory(root);
+        check();
+        const matches = await matchesPhysicalDirectory(directory.physical, root);
+        check();
+        if (!matches) throwIpcError('PERMISSION_DENIED', 'Account directory is unavailable');
+      }
+      const result = await project(root, args, owner, check);
+      check();
+      if (!profile.isCurrent()) throwIpcError('PERMISSION_DENIED', 'Profile directory changed');
+      return result;
+    };
+  }
+  async function readWechatSettings(root: string, check: () => void) {
+    const settings = normalizeWechatSettings(await readSettings(profile, root, 'wechat-channel.json', 1024 * 1024));
+    check();
+    const workingDirAvailable = await workingDirectoryAvailable(settings.workingDir, root);
+    return { ...settings, workingDirAvailable };
+  }
+  return { profile, read, readWechatSettings };
+}

@@ -589,6 +589,85 @@ describe('useMobileModelQuotas, useBalancePools & useMixedBalanceSnapshot SWR', 
     expect(frames.every((uids) => uids.length === 0)).toBe(true);
   });
 
+  function SessionPools({ visible = true, onIdentity }: { visible?: boolean; onIdentity?(value: string | null): void }) {
+    const { pools } = useBalancePools('host-1', [{ deviceId: null, providerId: 'openai' }], visible);
+    onIdentity?.(pools.get('\u0000openai')?.accounts[0]?.identity ?? null);
+    return null;
+  }
+
+  function changeAppState(state: string) {
+    h.appState = state;
+    for (const listener of h.appListeners) listener(state);
+  }
+
+  it('resumes an initial session pool read once without polling on every foreground transition', async () => {
+    setMobileAuthOwner('acct-pool', 'global');
+    h.appState = 'background';
+    h.invoke.mockResolvedValue(makePoolReply('current', 25));
+    await act(async () => root.render(createElement(SessionPools)));
+    expect(h.invoke).not.toHaveBeenCalled();
+    await act(async () => changeAppState('active'));
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    expect(getCachedSubscriptionPool('host-1', 'openai')?.pool.accounts[0]?.identity).toBe('current');
+    await act(async () => changeAppState('inactive'));
+    await act(async () => changeAppState('active'));
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces background account changes and never caches the superseded session pool reply', async () => {
+    setMobileAuthOwner('acct-pool', 'global');
+    const onIdentity = vi.fn();
+    const first = Promise.withResolvers<ReturnType<typeof makePoolReply>>();
+    h.invoke.mockReturnValueOnce(first.promise).mockResolvedValueOnce(makePoolReply('new', 50));
+    await act(async () => root.render(createElement(SessionPools, { onIdentity })));
+    await act(async () => {
+      changeAppState('background');
+      for (const listener of h.changed) {
+        listener('host-1');
+        listener('host-1');
+      }
+      first.resolve(makePoolReply('old', 10));
+    });
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    expect(getCachedSubscriptionPool('host-1', 'openai')).toBeNull();
+    await act(async () => changeAppState('active'));
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    expect(getCachedSubscriptionPool('host-1', 'openai')?.pool.accounts[0]?.identity).toBe('new');
+    expect(onIdentity).not.toHaveBeenCalledWith('old');
+    expect(onIdentity).toHaveBeenLastCalledWith('new');
+  });
+
+  it('keeps a forced session pool read across a background reconnect even with a fresh cache', async () => {
+    setMobileAuthOwner('acct-pool', 'global');
+    const onIdentity = vi.fn();
+    h.invoke.mockResolvedValueOnce(makePoolReply('first', 25)).mockResolvedValueOnce(makePoolReply('next', 30));
+    await act(async () => root.render(createElement(SessionPools, { onIdentity })));
+    expect(onIdentity).toHaveBeenLastCalledWith('first');
+    await act(async () => {
+      changeAppState('background');
+      h.connectionEpoch++;
+      root.render(createElement(SessionPools, { onIdentity }));
+    });
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    await act(async () => changeAppState('active'));
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    expect(onIdentity).toHaveBeenLastCalledWith('next');
+  });
+
+  it('does not resume a deferred session pool refresh after closing the menu', async () => {
+    setMobileAuthOwner('acct-pool', 'global');
+    h.invoke.mockResolvedValue(makePoolReply('current', 25));
+    await act(async () => root.render(createElement(SessionPools)));
+    await act(async () => {
+      changeAppState('background');
+      for (const listener of h.changed) listener('host-1');
+    });
+    await act(async () => root.render(createElement(SessionPools, { visible: false })));
+    await act(async () => changeAppState('active'));
+    expect(h.appListeners.size).toBe(0);
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps cached pools when the background refresh fails', async () => {
     setMobileAuthOwner('acct-pool-fail', 'global');
     h.invoke.mockResolvedValueOnce(makePoolReply('alice@example.test', 20));

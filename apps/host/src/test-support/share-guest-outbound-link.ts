@@ -19,6 +19,8 @@ import { lifoCleanup } from './cleanup.mjs';
 export const SHARE_ID = 'share-1';
 export const OWNER_DEVICE = 'owner-pc';
 export const OWNER_PEER = providerShareHostPeer(SHARE_ID, OWNER_DEVICE);
+export const EXECUTOR_DEVICE = 'exec-pc';
+export const EXECUTOR_PEER = providerShareHostPeer(SHARE_ID, EXECUTOR_DEVICE);
 export const GUEST_OWNER = 'share-outbound-link-owner';
 
 export type OwnerRequest = { op?: string; runId?: string; callId?: string; method?: string };
@@ -49,7 +51,68 @@ function scopedToGuest(src: string, frame: Envelope): Envelope {
   } as Envelope;
 }
 
-export async function shareOutboundLinkHarness(input: TestContext, handle: OwnerHandler) {
+type SharePeerState = {
+  linkOpens: LinkOpenPayload[];
+  invokes: Array<{ id: string; channel: string; request: OwnerRequest }>;
+  held: Array<{ id: string; request: OwnerRequest; release(): Promise<void> }>;
+  holdNext: number;
+  acceptLinks: boolean;
+};
+
+async function startSharePeer(t: ReturnType<typeof lifoCleanup>, url: string, token: string, name: string, handle: OwnerHandler) {
+  const state: SharePeerState = { linkOpens: [], invokes: [], held: [], holdNext: 0, acceptLinks: true };
+  const client = new DeviceLinkClient({
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-' + token,
+    getHello: () => ({ deviceName: name, platform: 'darwin', appVersion: 'fixture', remoteControlEnabled: true, busy: false }),
+    createWebSocket: (target, headers) => new WebSocket(target, { headers }) as never,
+  });
+  const reply = async (id: string, request: OwnerRequest, src: string) => {
+    let result: InvokeResultPayload;
+    try {
+      result = { ok: true, result: await handle(src, request) };
+    } catch (error) {
+      const message = (error as Error).message;
+      result = { ok: false, error: { code: 'IPC_ERROR', message } };
+    }
+    try { client.sendInvokeResult(src, id, result); } catch { }
+  };
+  client.onFrame(frame => {
+    if (frame.kind === 'link-open') {
+      const open = frame.payload as LinkOpenPayload;
+      state.linkOpens.push(open);
+      if (!state.acceptLinks || !open.capabilities?.includes(PROVIDER_SHARE_RELAY_CAPABILITY)) {
+        client.closeLink(frame.src!, 'revoked', 'inbound');
+        return;
+      }
+      client.sendLinkAccept(frame.src!, frame.id!, {
+        appVersion: 'fixture', allowlistHash: 'fixture',
+        capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, PROVIDER_SHARE_RELAY_CAPABILITY],
+      });
+    }
+    if (frame.kind === 'invoke') {
+      const payload = frame.payload as InvokePayload;
+      const request = (payload.args?.[0] ?? {}) as OwnerRequest;
+      state.invokes.push({ id: frame.id!, channel: payload.channel, request });
+      if (payload.channel !== REMOTE_AGENT_CHANNEL) {
+        client.sendInvokeResult(frame.src!, frame.id!, { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: payload.channel } });
+        return;
+      }
+      if (state.holdNext > 0) {
+        state.holdNext--;
+        state.held.push({ id: frame.id!, request, release: () => reply(frame.id!, request, frame.src!) });
+        return;
+      }
+      void reply(frame.id!, request, frame.src!);
+    }
+  });
+  t.after(() => client.stop());
+  client.start();
+  await client.waitUntilOnline(5_000);
+  return { state, client, remoteAgentInvokes: () => state.invokes.filter(row => row.channel === REMOTE_AGENT_CHANNEL) };
+}
+
+export async function shareOutboundLinkHarness(input: TestContext, handle: OwnerHandler, options: { executor?: OwnerHandler } = {}) {
   const t = lifoCleanup(input);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-share-outbound-link-'));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
@@ -58,7 +121,7 @@ export async function shareOutboundLinkHarness(input: TestContext, handle: Owner
   t.after(() => configureHostOwner({ userDataDir: profile, ownerId: null }));
   commitVolatileAppSession('cloud', GUEST_OWNER, true);
 
-  const identities: Record<string, string> = { guest: 'host', owner: OWNER_PEER };
+  const identities: Record<string, string> = { guest: 'host', owner: OWNER_PEER, executor: EXECUTOR_PEER };
   const sockets = new Map<string, WebSocket>();
   const wire = { sent: [] as Envelope[], swallow: new Set<string>() };
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
@@ -80,7 +143,12 @@ export async function shareOutboundLinkHarness(input: TestContext, handle: Owner
         if (id === 'host') wire.sent.push(frame);
         const callId = frame.kind === 'invoke' ? wireRequest(frame)?.callId : undefined;
         if (id === 'host' && callId && wire.swallow.delete(callId)) return;
-        if (scope) sockets.get(providerShareHostPeer(scope.shareId, frame.dst))?.send(JSON.stringify({ ...frame, providerShare: undefined, src: id }));
+        if (scope) {
+          const target = sockets.get(providerShareHostPeer(scope.shareId, frame.dst));
+          if (target) target.send(JSON.stringify({ ...frame, providerShare: undefined, src: id }));
+          else socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'relay-error', ...(frame.id ? { id: frame.id } : {}),
+            payload: { code: 'DEVICE_OFFLINE', message: 'target device is offline', dst: frame.dst }, providerShare: scope }));
+        }
         else if (parseProviderSharePeer(id)) sockets.get(frame.dst)?.send(JSON.stringify(scopedToGuest(id, frame)));
       }
     });
@@ -88,67 +156,23 @@ export async function shareOutboundLinkHarness(input: TestContext, handle: Owner
   await once(wss, 'listening');
   const url = `ws://127.0.0.1:${(wss.address() as { port: number }).port}`;
 
-  const owner = {
-    linkOpens: [] as LinkOpenPayload[],
-    invokes: [] as Array<{ id: string; channel: string; request: OwnerRequest }>,
-    held: [] as Array<{ id: string; request: OwnerRequest; release(): Promise<void> }>,
-    holdNext: 0,
-    acceptLinks: true,
-  };
-  const ownerClient = new DeviceLinkClient({
-    getWsUrl: () => url,
-    getToken: async () => 'synthetic-owner',
-    getHello: () => ({ deviceName: 'owner', platform: 'darwin', appVersion: 'fixture', remoteControlEnabled: true, busy: false }),
-    createWebSocket: (target, headers) => new WebSocket(target, { headers }) as never,
-  });
-  const reply = async (id: string, request: OwnerRequest, src: string) => {
-    let result: InvokeResultPayload;
-    try {
-      result = { ok: true, result: await handle(src, request) };
-    } catch (error) {
-      const message = (error as Error).message;
-      result = { ok: false, error: { code: 'IPC_ERROR', message } };
-    }
-    try { ownerClient.sendInvokeResult(src, id, result); } catch { }
-  };
-  ownerClient.onFrame(frame => {
-    if (frame.kind === 'link-open') {
-      const open = frame.payload as LinkOpenPayload;
-      owner.linkOpens.push(open);
-      if (!owner.acceptLinks || !open.capabilities?.includes(PROVIDER_SHARE_RELAY_CAPABILITY)) {
-        ownerClient.closeLink(frame.src!, 'revoked', 'inbound');
-        return;
-      }
-      ownerClient.sendLinkAccept(frame.src!, frame.id!, {
-        appVersion: 'fixture', allowlistHash: 'fixture',
-        capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, PROVIDER_SHARE_RELAY_CAPABILITY],
-      });
-    }
-    if (frame.kind === 'invoke') {
-      const payload = frame.payload as InvokePayload;
-      const request = (payload.args?.[0] ?? {}) as OwnerRequest;
-      owner.invokes.push({ id: frame.id!, channel: payload.channel, request });
-      if (payload.channel !== REMOTE_AGENT_CHANNEL) {
-        ownerClient.sendInvokeResult(frame.src!, frame.id!, { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: payload.channel } });
-        return;
-      }
-      if (owner.holdNext > 0) {
-        owner.holdNext--;
-        owner.held.push({ id: frame.id!, request, release: () => reply(frame.id!, request, frame.src!) });
-        return;
-      }
-      void reply(frame.id!, request, frame.src!);
-    }
-  });
-  t.after(() => ownerClient.stop());
-  ownerClient.start();
-  await ownerClient.waitUntilOnline(5_000);
+  const ownerPeer = await startSharePeer(t, url, 'owner', 'owner', handle);
+  const executorPeer = options.executor ? await startSharePeer(t, url, 'executor', 'executor', options.executor) : null;
+  const owner = ownerPeer.state;
+  const ownerClient = ownerPeer.client;
 
-  const guest = { host: OWNER_DEVICE as string | null, holdGeneration: 0, held: false };
+  const guest = {
+    host: OWNER_DEVICE as string | null,
+    holdGeneration: 0,
+    held: false,
+    authRealm: 'global' as 'cn' | 'global',
+    shareRegion: 'global' as 'cn' | 'global',
+  };
   const host = createHostDeviceLink({
     profileHoldGeneration: () => guest.holdGeneration,
     businessWriteHold: () => (guest.held ? 'Synthetic profile hold' : null),
-    receivedShareHost: (shareId: string) => (shareId === SHARE_ID ? guest.host : null),
+    authRealm: () => guest.authRealm,
+    receivedShareHost: (shareId: string) => (shareId === SHARE_ID && guest.shareRegion === guest.authRealm ? guest.host : null),
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
     getWsUrl: () => url, getToken: async () => 'synthetic-guest', canRegister: () => true,
     invoke: async (route: string) => ({ status: 404, body: { message: `unexpected ${route}` } }),
@@ -164,10 +188,15 @@ export async function shareOutboundLinkHarness(input: TestContext, handle: Owner
 
   return {
     host, owner, ownerClient, guest, sockets, wire,
+    executor: executorPeer?.state ?? null,
+    executorClient: executorPeer?.client ?? null,
     stopHost: async () => { stopped = true; await host.stop(); },
     dropGuestSocket: () => { sockets.get('host')?.terminate(); },
+    dropExecutorSocket: () => { sockets.get(EXECUTOR_PEER)?.terminate(); },
     ownerCloseLink: (reason: 'user' | 'revoked' = 'user') => ownerClient.closeLink('host', reason, 'inbound'),
+    executorCloseLink: (reason: 'user' | 'revoked' = 'user') => executorPeer!.client.closeLink('host', reason, 'inbound'),
     switchAccount: () => commitVolatileAppSession('cloud', 'another-account', true),
-    remoteAgentInvokes: () => owner.invokes.filter(row => row.channel === REMOTE_AGENT_CHANNEL),
+    remoteAgentInvokes: ownerPeer.remoteAgentInvokes,
+    executorInvokes: () => executorPeer?.remoteAgentInvokes() ?? [],
   };
 }

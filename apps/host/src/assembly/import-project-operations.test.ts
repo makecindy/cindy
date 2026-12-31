@@ -257,6 +257,7 @@ for (const mode of ['retire', 'complete', 'resume', 'cancel-before-abort', 'canc
   const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   const imports = ops.sessionImport({
     scanPaths: () => ({ userData: root, appData: root, dialogues: [], homeDir: root }),
+    allocateDialogueWorkspace: async (sessionId) => path.join(root, 'dialogues', sessionId),
     async resolveRoute() {
       const i = count++;
       if (count === 2) started.resolve();
@@ -891,3 +892,101 @@ test('checkout and branch sync succeed on a repository with a populated submodul
   assert.equal(synced.updated, 1);
   assert.equal(synced.status.blocked, undefined);
 });
+
+for (const operation of ['checkout', 'sync'] as const) {
+  test(operation + ' reads committed status across hold on a partial clone repository according to Git capability', { timeout: 30_000 }, async t => {
+    const { execFileSync } = await import('node:child_process');
+    const { randomUUID } = await import('node:crypto');
+    const { captureProjectRoot } = await import('@cindy/maker-core/at-resources');
+    const { pinImportProjectDirectory } = await import('../agent/import-project-sources.ts');
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'project-partial-git-result-')));
+    const repo = path.join(root, 'project');
+    const origin = path.join(root, 'origin');
+    const extraBin = path.join(root, 'extra-bin');
+    fs.mkdirSync(extraBin);
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${originalPath ?? ''}${path.delimiter}${extraBin}`;
+    const db = new Database(path.join(root, 'owner.db'));
+    let ops: ReturnType<typeof createImportProjectOperations> | undefined;
+    t.after(async () => {
+      process.env.PATH = originalPath;
+      await ops?.drain();
+      db.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+    const version = /(\d+)\.(\d+)/.exec(git(root, '--version'));
+    assert.ok(version);
+    const [, major, minor] = version.map(Number);
+    const supportsNoLazyFetch = major > 2 || (major === 2 && minor >= 45);
+    const commit = (cwd: string) => git(cwd, '-c', 'user.name=test', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture');
+    fs.mkdirSync(repo);
+    git(repo, 'init', '-q', '-b', 'main');
+    commit(repo);
+    git(repo, 'branch', 'feature');
+    git(root, 'clone', '--quiet', '--local', repo, origin);
+    commit(origin);
+    const next = git(origin, 'rev-parse', 'HEAD');
+    git(repo, 'remote', 'add', 'origin', origin);
+    git(repo, 'update-ref', 'refs/remotes/origin/main', git(repo, 'rev-parse', 'HEAD'));
+    git(repo, 'config', 'extensions.partialClone', 'origin');
+    const committed = operation === 'checkout'
+      ? () => fs.readFileSync(path.join(repo, '.git/HEAD'), 'utf8').trim() === 'ref: refs/heads/feature'
+      : () => fs.readFileSync(path.join(repo, '.git/refs/heads/main'), 'utf8').trim() === next;
+    const grant = await captureProjectRoot(repo);
+    const pin = (dir: string) => {
+      assert.equal(dir, grant.path);
+      return pinImportProjectDirectory(grant, () => assert.equal(db.open, true));
+    };
+    const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+    ops = createImportProjectOperations({
+      profileDir: root,
+      lockRoot: root,
+      pin,
+      pinGit: pin,
+      capture: () => ({
+        client,
+        lease: {
+          profile: root,
+          assertCurrent() { if (committed()) throw Error('profile held'); },
+          assertReply() {},
+        },
+      }),
+    });
+    const { checkout, sync } = ops.worktree({
+      getCallerScope: () => 'owner',
+      listActivity: async () => [],
+      isDeviceLinkInvoke: () => false,
+      assertTrustedAppRendererEvent() {},
+    });
+    if (operation === 'checkout') {
+      const before = await checkout({}, { baseRepo: repo, branch: 'feature', action: 'status' });
+      assert.ok('status' in before);
+      const req = {
+        baseRepo: repo, branch: 'feature', action: 'switch', operationId: randomUUID(),
+        strategy: 'carry', expected: before.status.current, fingerprint: before.status.fingerprint,
+      };
+      const switchBranch = async () => {
+        let reply = await checkout({}, req);
+        const lookup = { ...req, action: 'result' };
+        while ('pending' in reply) reply = await checkout({}, lookup);
+        return reply;
+      };
+      if (supportsNoLazyFetch) {
+        const reply = await switchBranch();
+        assert.equal(reply.receipt?.to, 'feature');
+        assert.equal(reply.status.current, 'feature');
+      } else {
+        await assert.rejects(switchBranch(), /checkout:git/);
+      }
+    } else {
+      const req = { baseRepo: repo, branch: 'main', waitForResult: true };
+      let reply = await sync({}, req);
+      while ('pending' in reply) reply = await sync({}, { ...req, operationId: reply.operationId });
+      assert.equal(reply.updated, 1);
+      assert.equal(reply.status.blocked, supportsNoLazyFetch ? undefined : 'diverged');
+      if (!supportsNoLazyFetch) assert.equal(reply.status.divergedConflict, true);
+    }
+    assert.ok(committed());
+  });
+}

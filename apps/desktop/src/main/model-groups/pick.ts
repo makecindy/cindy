@@ -71,6 +71,8 @@ export interface ModelGroupCandidateFacts {
   soleSubscriptionAccount?: true;
   excludeLimitedFallback?: true;
   coolingUntilMs?: number | null;
+  cooldownKind?: ModelGroupTraceEntry['cooldownKind'];
+  cooldownScope?: ModelGroupTraceEntry['cooldownScope'];
   sameAccountFailoverFor?: readonly string[];
   running?: number;
   qualityPenalty?: number;
@@ -117,11 +119,18 @@ export function modelGroupHeadroom(
   now: number,
 ): { left: number; window: ModelGroupTraceQuota } | null {
   const live = (windows ?? []).filter((window) => window.resetAtMs === null || window.resetAtMs > now);
-  const long = live.filter((window) => window.windowMs > FIVE_HOURS_MS);
+  const long = live.filter((window) => !(window.windowMs > 0 && window.windowMs <= FIVE_HOURS_MS));
   let tightest: { left: number; window: ModelGroupTraceQuota } | null = null;
   for (const window of long.length > 0 ? long : live) {
     const left = Math.max(0, 100 - window.usedPercent);
-    if (!tightest || left < tightest.left) tightest = { left, window };
+    if (
+      !tightest
+      || left < tightest.left
+      || (left === tightest.left && left <= 0
+        && (window.resetAtMs ?? Number.POSITIVE_INFINITY) > (tightest.window.resetAtMs ?? Number.POSITIVE_INFINITY))
+    ) {
+      tightest = { left, window };
+    }
   }
   return tightest;
 }
@@ -164,6 +173,19 @@ export function quotaBelowReserve(
     }
   }
   return { hit: false, quota: null };
+}
+
+export function isLimitedInTrace(
+  traceEntry: { state: string; why: string; limitedUntilMs?: number | null } | undefined,
+): boolean {
+  if (!traceEntry) return false;
+  return traceEntry.why === 'limited' || ('limitedUntilMs' in traceEntry && traceEntry.limitedUntilMs !== undefined);
+}
+
+export function isBelowReserveInTrace(
+  traceEntry: { state: string; why: string } | undefined,
+): boolean {
+  return traceEntry?.state === 'skipped' && traceEntry.why === 'belowReserve';
 }
 
 function keepsCurrent(
@@ -364,9 +386,11 @@ export function pickModelGroupCandidate(
     const outerUsesHeadroom = route.strategy === 'headroom';
     const innerUsesHeadroom = candidate.via?.strategy === 'headroom';
     const usesHeadroom = outerUsesHeadroom || innerUsesHeadroom;
-    const headroom = usesHeadroom || !state?.quota ? modelGroupHeadroom(fact?.windows ?? null, now) : null;
+    const tightestLong = modelGroupHeadroom(fact?.windows ?? null, now);
+    const headroom = usesHeadroom || !state?.quota ? tightestLong : null;
     const remaining = fact?.inner ? fact.inner.headroom : headroom?.left ?? null;
     const quota = headroom?.window ?? state?.quota ?? null;
+    const displayQuota = tightestLong?.window ?? quota;
     const running = typeof fact?.running === 'number' && Number.isFinite(fact.running) && fact.running > 0
       ? Math.floor(fact.running)
       : 0;
@@ -397,6 +421,7 @@ export function pickModelGroupCandidate(
       }),
       urgency: fact?.inner ? fact.inner.urgency : state?.urgency ?? null,
       quota,
+      displayQuota,
       headroom: outerUsesHeadroom ? remaining : null,
       weight: modelGroupWeight(candidate.via ? candidate.via.weight : candidate.weight),
       group: candidate.via?.key ?? null,
@@ -585,7 +610,7 @@ export function pickModelGroupCandidate(
       ...(row.candidate.agentDeviceId ? { agentDeviceId: row.candidate.agentDeviceId } : {}),
       ...(row.candidate.accountId ? { accountId: row.candidate.accountId } : {}),
       modelName: fact?.modelName || row.candidate.model, sourceName: fact?.sourceName || row.candidate.providerId,
-      quota: row.belowReserve ? (row.reserveQuota ?? row.quota) : row.quota,
+      quota: row.belowReserve ? (row.reserveQuota ?? row.displayQuota) : row.displayQuota,
     };
     if (row === picked) return { ...base, state: 'picked', why, ...(row.limited ? { limitedUntilMs: row.limitedUntilMs } : {}) };
     if (row.candidate.off) return { ...base, state: 'skipped', why: 'off' };
@@ -596,6 +621,7 @@ export function pickModelGroupCandidate(
         : { ...base, state: 'skipped', why: 'unavailable' };
     }
     if (row.noVision) return { ...base, state: 'skipped', why: 'noVision' };
+    if (row.cooling && !row.limited && !row.belowReserve) return { ...base, state: 'skipped', why: 'cooldown', coolingUntilMs: row.coolingUntilMs!, cooldownRemainingSeconds: Math.ceil((row.coolingUntilMs! - now) / 1000), ...(fact?.cooldownKind ? { cooldownKind: fact.cooldownKind } : {}), ...(fact?.cooldownScope ? { cooldownScope: fact.cooldownScope } : {}) };
     if (row.limited) {
       return {
         ...base,

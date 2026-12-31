@@ -29,6 +29,9 @@ import {
 } from '../agent/wave4/providerGroup/executionCore.js';
 import { PROVIDER_GROUP_DEVICE_DISPATCH_NOTES } from '../agent/wave4/providerGroup/deviceDispatchCore.js';
 import type { ProviderGroupRebalancePlan } from '../agent/wave4/providerGroup/rebalanceCore.js';
+import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { writeModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
+import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { LOCAL, MINI, MINI_KEY, claude, claudeUsage, minicomputer } from '../test-support/provider-group-fixture.js';
 import { createHostProviderGroupDeviceDispatch } from './provider-group-device-dispatch.js';
@@ -130,7 +133,7 @@ async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof 
   const state = { held: false, generation: 0, authorized: true, epoch: 0, linkReplaced: false,
     duringStart: (() => {}) as () => void | Promise<void>, onCapture: (_peer: string) => {},
     localUsage: claudeUsage(10, 15) as object, miniUsage: null as object | null, plan: null as ProviderGroupRebalancePlan | null,
-    relocations: [] as string[], relocateFails: false,
+    relocations: [] as string[], relocateFails: false, relocateLate: false, land: () => {}, deskUsage: null as object | null,
     onWorker: (_peer: string, _name: string): void | Promise<void> => {} };
   host.watch(() => state.held);
   const workDir = path.join(host.dir, id);
@@ -149,7 +152,7 @@ async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof 
   await storage.groups.writeProviderGroup('anthropic', { members: [...members], autoSwitch: true });
 
   const hosted = { sends: [] as string[], closed: [] as string[], starts: [] as string[] };
-  const remote = createRemoteAgentHost({
+  const remote = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     isAgentAvailable: () => true,
     async startHosted(input) {
       hosted.starts.push(input.hostSessionId);
@@ -194,7 +197,7 @@ async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof 
         return { ok: true as const, result: { providers: [{ ...claude(DESK.providerId), auth: { method: 'oauth', native: 'claude' }, remoteInvocationEnabled: true }] } };
       }
       if (name === 'maker:usage:claude-subscription' && args[0] === DESK.providerId) {
-        return { ok: true as const, result: { providerId: DESK.providerId, ...claudeUsage(60, 50) } };
+        return { ok: true as const, result: { providerId: DESK.providerId, ...(state.deskUsage ?? claudeUsage(60, 50)) } };
       }
       return minicomputer('maker:unknown') as InvokeResultPayload;
     },
@@ -233,7 +236,7 @@ async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof 
     profileDir: host.profile, admission: () => host.lease, held: () => state.held,
     holdGeneration: () => state.generation, assertExclusiveWriter() {}, live: () => true,
     assertDeviceAuthorized() { assert.fail('local task has no controller'); },
-    isMakerTurnRunning: () => false, storage, scheduling,
+    isMakerTurnRunning: () => false, isEligible: async () => true, storage, scheduling,
     locator: { resolveImplicitProvider: async () => null },
     rebalance: { plan: async () => state.plan, failed() {} },
     ...(options.moves ? {
@@ -241,6 +244,10 @@ async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof 
         check();
         state.relocations.push(`${route.providerId} ${route.agentDeviceId}`);
         if (state.relocateFails) throw new Error('relocation failed');
+        if (state.relocateLate) {
+          state.land = () => db.update(sessions).set({ providerId: route.providerId, agentDeviceId: route.agentDeviceId }).where(eq(sessions.id, sessionId)).run();
+          throw new Error('relocation timed out');
+        }
         db.update(sessions).set({ providerId: route.providerId, agentDeviceId: route.agentDeviceId }).where(eq(sessions.id, sessionId)).run();
         check();
       },
@@ -290,6 +297,7 @@ async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof 
 
 
 const MINI_ROUTE = { providerId: MINI.providerId, agentDeviceId: 'mini', memberKey: MINI_KEY };
+const DESK_ROUTE = { providerId: DESK.providerId, agentDeviceId: 'desk' };
 const noop = () => {};
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 const at = (f: Fixture) => ({ providerId: f.turn.row.providerId, agentDeviceId: f.turn.row.agentDeviceId });
@@ -306,8 +314,11 @@ test('dispatch assembly stays dormant: no production importer, channel or main w
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')
     && /provider-group-device-dispatch|createProviderGroupDeviceDispatch|createHostProviderGroupDeviceDispatch/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(readers.sort(), ['agent/wave4/providerGroup/deviceDispatchCore.ts', 'assembly/provider-group-device-dispatch.ts']
-    .map(file => path.normalize(file)));
+  assert.deepEqual(readers.sort(), [
+    'agent/wave4/providerGroup/deviceDispatchCore.ts',
+    'assembly/provider-group-device-dispatch.ts',
+    'assembly/provider-group-execution.ts',
+  ].map(file => path.normalize(file)));
   assert.equal(HOST_IPC_ENTRIES.some(entry => /device-dispatch/.test(entry.channel)), false);
   assert.match(PROVIDER_GROUP_DEVICE_DISPATCH_NOTES.dormant, /休眠/);
 });
@@ -402,6 +413,21 @@ test('outside the reserving turn nobody is admitted and the single start cannot 
   assert.deepEqual(await f.run(MINI_ROUTE, noop), ['ran:hello']);
   assert.deepEqual(f.hosted.sends, ['hello']);
   target.release();
+});
+
+test('a task that left its group starts on the computer its user picked, while one still in the group stays fenced', async t => {
+  const f = await fixture(t);
+  await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: MINI_KEY }, Date.now(), host.lease.assertCurrent);
+  const target = await reserved(f);
+  assert.deepEqual(await f.run(MINI_ROUTE, noop), ['ran:hello']);
+  await f.storage.bindings.writeProviderGroupBinding(f.id, null, Date.now(), host.lease.assertCurrent);
+  await assert.rejects(f.start(DESK_ROUTE, noop), /different computer/, 'the turn still holds its reservation');
+  target.release();
+  await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: MINI_KEY }, Date.now(), host.lease.assertCurrent);
+  await assert.rejects(f.start(DESK_ROUTE, noop), /different computer/, 'the task is still in its group');
+  await f.storage.bindings.writeProviderGroupBinding(f.id, null, Date.now(), host.lease.assertCurrent);
+  assert.deepEqual(await f.start(DESK_ROUTE, noop, 'picked'), ['ran:picked']);
+  assert.deepEqual(f.starterCalls, ['mini', 'desk']);
 });
 
 test('one live reservation per task; duplicate reserve, second start and late start are refused', async t => {
@@ -726,4 +752,99 @@ test('a rebalance whose relocation fails puts the binding back on the original m
   assert.deepEqual([f.state.relocations, f.changes, f.starterCalls, f.hosted.starts], [[`${MINI.providerId} mini`], [], [], []]);
   const stored = await f.row();
   assert.deepEqual([stored.providerId, stored.agentDeviceId, f.storage.bindings.readProviderGroupBinding(f.id)?.memberKey], ['anthropic', null, 'local']);
+});
+
+async function switching(t: TestContext, members: readonly (typeof LOCAL | typeof MINI)[], on: typeof LOCAL | typeof MINI = LOCAL) {
+  const f = await fixture(t, members, { moves: true });
+  await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: on.key }, Date.now() - 60_000, host.lease.assertCurrent);
+  if (on.agentDeviceId) f.db.update(sessions).set({ providerId: on.providerId, agentDeviceId: on.agentDeviceId }).where(eq(sessions.id, f.id)).run();
+  const where = async () => {
+    const stored = await f.row();
+    return [f.storage.bindings.readProviderGroupBinding(f.id)?.memberKey, stored.providerId, stored.agentDeviceId];
+  };
+  const onMini = async (route: { memberKey?: string; agentDeviceId: string | null; providerId: string }, send: () => void) => {
+    assert.equal(route.memberKey, MINI_KEY);
+    return { kind: 'completed' as const, result: await f.run(route, send) };
+  };
+  return { ...f, where, onMini, turnFor: async (extra: Partial<ExecutionTurn> = {}) => ({ ...f.turn, row: await f.row(), ...extra }) };
+}
+
+function reserve(id: string, reservePercent: number) {
+  const candidate = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-fable-5-2' };
+  writeModelGroupsConfig({ routes: [{ id: 'reserve', name: 'Reserve', strategy: 'order', reservePercent, candidates: [candidate] }] });
+  assert.equal(bindModelGroupSession(id, { type: 'route', id: 'reserve' }, modelGroupCandidateKey(candidate)), true);
+}
+
+const ON_MINI_COMPUTER = [MINI_KEY, MINI.providerId, 'mini'];
+const RAN_ON_MINI = [[`${MINI.providerId} mini`], [], ['mini'], ['hello']];
+
+test('a task below its reserve that switches member before sending runs on the new computer, because the settled move is the confirmed route', async t => {
+  const f = await switching(t, [LOCAL, MINI]);
+  reserve(f.id, 30);
+  f.state.localUsage = week(80);
+  f.state.miniUsage = week(10);
+  assert.deepEqual(await f.core.execute(await f.turnFor(), f.onMini), ['ran:hello']);
+  assert.deepEqual([f.state.relocations, f.changes, f.starterCalls, f.hosted.sends], RAN_ON_MINI);
+  assert.deepEqual(await f.where(), ON_MINI_COMPUTER);
+});
+
+test('a task whose computer was removed from the group switches to a remaining member computer and runs there', async t => {
+  const f = await switching(t, [MINI], DESK);
+  assert.deepEqual(await f.core.execute(await f.turnFor(), f.onMini), ['ran:hello']);
+  assert.deepEqual([f.state.relocations, f.changes, f.starterCalls, f.hosted.sends], RAN_ON_MINI);
+  assert.deepEqual(await f.where(), ON_MINI_COMPUTER);
+});
+
+test('a continuation whose computer fails before starting moves to another member computer and runs there after its route was already written once', async t => {
+  const f = await switching(t, [LOCAL, MINI]);
+  const attempts: string[] = [];
+  assert.deepEqual(await f.core.execute(await f.turnFor({ phase: 'continue' }), async (route, send) => {
+    attempts.push(route.memberKey!);
+    return attempts.length === 1 ? limited : f.onMini(route, send);
+  }), ['ran:hello']);
+  assert.deepEqual([attempts, f.state.relocations, f.changes, f.starterCalls, f.hosted.sends], [['local', MINI_KEY], ...RAN_ON_MINI]);
+  assert.deepEqual(await f.where(), ON_MINI_COMPUTER);
+});
+
+async function failingSwitch(t: TestContext, mode: 'relocateFails' | 'relocateLate', after: (f: Awaited<ReturnType<typeof switching>>) => void) {
+  const f = await switching(t, [LOCAL, MINI, DESK]);
+  f.state.localUsage = week(100);
+  f.state.deskUsage = week(100);
+  f.state[mode] = true;
+  f.state.onWorker = (peer, name) => {
+    if (peer !== 'desk' || name !== 'maker:usage:claude-subscription' || f.state.relocations.length !== 1) return;
+    f.state.onWorker = () => {};
+    f.state.localUsage = claudeUsage(10, 15);
+    after(f);
+  };
+  let sends = 0;
+  const outcome = f.core.execute(await f.turnFor(), async (route, send) => {
+    sends++;
+    return stayed(route, send);
+  });
+  return { ...f, outcome, sends: () => sends };
+}
+
+test('a switch that fails and that nobody touched keeps the confirmed route and the task still sends on its member', async t => {
+  const f = await failingSwitch(t, 'relocateFails', () => {});
+  assert.equal(await f.outcome, 'local');
+  assert.deepEqual([f.sends(), f.state.relocations, f.changes, f.starterCalls], [1, [`${MINI.providerId} mini`], [], []]);
+  assert.deepEqual(await f.where(), ['local', 'anthropic', null]);
+});
+
+test('a switch that fails while someone else changes the task row is refused before any target is reserved, and nothing is sent', async t => {
+  const f = await failingSwitch(t, 'relocateFails', g => {
+    g.db.update(sessions).set({ providerId: DESK.providerId, agentDeviceId: 'desk', updatedAt: 9 }).where(eq(sessions.id, g.id)).run();
+  });
+  await assert.rejects(f.outcome, /UNSUPPORTED_CAPABILITY/);
+  assert.deepEqual([f.sends(), f.state.relocations, f.changes, f.starterCalls], [0, [`${MINI.providerId} mini`], [], []]);
+  assert.deepEqual([f.rawRow().providerId, f.rawRow().agentDeviceId, f.rawRow().updatedAt, f.storage.bindings.readProviderGroupBinding(f.id)?.memberKey],
+    [DESK.providerId, 'desk', 9, 'local']);
+});
+
+test('a switch that times out reports not moved, and when the late relocation still lands the task is refused and nothing is sent', async t => {
+  const f = await failingSwitch(t, 'relocateLate', g => g.state.land());
+  await assert.rejects(f.outcome, /UNSUPPORTED_CAPABILITY/);
+  assert.deepEqual([f.sends(), f.state.relocations, f.changes, f.starterCalls, f.hosted.starts], [0, [`${MINI.providerId} mini`], [], [], []]);
+  assert.deepEqual([f.rawRow().providerId, f.rawRow().agentDeviceId, f.storage.bindings.readProviderGroupBinding(f.id)?.memberKey], [MINI.providerId, 'mini', 'local']);
 });

@@ -353,6 +353,26 @@ test('enforces target and op allowlist, only open establishes link, and bypasses
   assert.equal(h.client().openCalls, 1);
   assert.equal(h.client().invokeCalls.length, 1);
   assert.equal(h.client().invokeCalls[0]!.channel, REMOTE_AGENT_CHANNEL);
+
+  const uploadReply = await h.link.send(HOST_PEER, [{
+    op: 'upload',
+    uploadId: 'u-1',
+    index: 0,
+    data: Buffer.from('hello-chunk').toString('base64'),
+  }], sendOptions().options);
+  assert.equal(uploadReply.ok, true);
+  await assert.rejects(
+    h.link.send(HOST_PEER, [{ op: 'upload', uploadId: 'u-1', index: -1, data: 'AA==' }], sendOptions().options),
+    { code: 'PERMISSION_DENIED' },
+  );
+  await assert.rejects(
+    h.link.send(HOST_PEER, [{ op: 'upload', uploadId: 'u-1', index: 0, data: 'not-base64!!!' }], sendOptions().options),
+    { code: 'PERMISSION_DENIED' },
+  );
+  await assert.rejects(
+    h.link.send(HOST_PEER, [{ op: 'upload', uploadId: 'u-1', index: 0, data: Buffer.alloc(512 * 1024 + 1).toString('base64') }], sendOptions().options),
+    { code: 'PERMISSION_DENIED' },
+  );
   assert.deepEqual(continuityCalls, []);
   h.stop();
 });

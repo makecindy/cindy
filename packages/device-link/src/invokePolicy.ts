@@ -1,4 +1,5 @@
 import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, DL_HISTORY_QUERY_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
+import { COMPOSER_DRAFT_GET_CHANNEL } from './composerDraft.js';
 import { REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
 import { REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS } from './remoteDesktopIce.js';
 import {
@@ -15,10 +16,12 @@ import { PROVIDER_SHARE_GROUP_STATUS_REQUEST } from './providerShareCatalog.js';
 import { REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL } from './remoteResources.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { isSshTunnelCloseInvoke, isSshTunnelReadInvoke, isSshTunnelUnscheduledInvoke, sshTunnelInvokeHoldMs } from './sshTunnel.js';
+import { isWebTunnelReadInvoke, isWebTunnelTeardownInvoke, webTunnelInvokeHoldMs } from './webTunnel.js';
 import {
   DL_VOICE_CALL_CHANNEL,
   REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
   REMOTE_REPLY_SEGMENT_TIMEOUT_MS,
+  REMOTE_VOICE_PREVIEW_TIMEOUT_MS,
   REMOTE_VOICE_CALL_START_TIMEOUT_MS,
 } from './voiceCall.js';
 import {
@@ -71,8 +74,16 @@ export function isViewPackageBlockRequest(channel: string | undefined, args?: re
     'op' in operation && operation.op === 'package-read';
 }
 
+export function isSubscriptionAccountsRead(args?: readonly unknown[]): boolean {
+  if (!args || args.length !== 1) return false;
+  const request = args[0];
+  if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+  return (request as { action?: unknown }).action === 'read';
+}
+
 export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): boolean {
   if (BACKGROUND_INVOKE_CHANNELS.has(channel) || isViewPackageBlockRequest(channel, args)) return true;
+  if (channel === 'maker:subscription-accounts') return isSubscriptionAccountsRead(args);
   if (channel === REMOTE_DESKTOP_CHANNEL) {
     const request = args?.[0];
     if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
@@ -164,8 +175,14 @@ export function resolveInvokePriority(channel: string, backgroundHint?: boolean,
   return (backgroundHint ?? isBackgroundInvoke(channel, args)) ? 'background' : 'foreground';
 }
 
+function isRemoteTextRelease(channel: string, request: unknown): boolean {
+  return channel === REMOTE_AGENT_CHANNEL && !!request && typeof request === 'object' && !Array.isArray(request)
+    && 'op' in request && request.op === 'text' && 'action' in request && request.action === 'release';
+}
+
 export function isBestEffortTeardownInvoke(channel: string, args?: readonly unknown[]): boolean {
-  if (isSshTunnelCloseInvoke(channel, args)) return true;
+  if (isRemoteTextRelease(channel, args?.[0])) return true;
+  if (isSshTunnelCloseInvoke(channel, args) || isWebTunnelTeardownInvoke(channel, args)) return true;
   const request = args?.[0];
   if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
   if (channel === FILE_PEER_CHANNEL) return (request as { action?: unknown }).action === 'close';
@@ -177,7 +194,9 @@ export function isBestEffortTeardownInvoke(channel: string, args?: readonly unkn
 export function bypassInvokeScheduling(payload: InvokePayload): boolean {
   if (payload.channel === 'device-link:subscribe' || payload.channel === 'device-link:unsubscribe') return true;
   if (isSshTunnelUnscheduledInvoke(payload.channel, payload.args)) return true;
+  if (isWebTunnelReadInvoke(payload.channel, payload.args) || isWebTunnelTeardownInvoke(payload.channel, payload.args)) return true;
   const request = payload.args?.[0];
+  if (isRemoteTextRelease(payload.channel, request)) return true;
   if (payload.channel === DL_VOICE_CALL_CHANNEL && !!request &&
     typeof request === 'object' && 'op' in request && (request.op === 'ping' || request.op === 'interrupt' || request.op === 'end')) {
     return true;
@@ -300,6 +319,7 @@ export function resolveRemoteInvokeTimeoutMs(
   if (channel === DL_VOICE_CALL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
     const op = (request as { op?: unknown }).op;
     if (op === 'read-segment') return REMOTE_REPLY_SEGMENT_TIMEOUT_MS;
+    if (op === 'preview-voice') return REMOTE_VOICE_PREVIEW_TIMEOUT_MS;
     if (op === 'start') return REMOTE_VOICE_CALL_START_TIMEOUT_MS;
     if (op === 'audio' || op === 'ping') return REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS;
     return undefined;
@@ -380,11 +400,12 @@ export function isPeerResetRetryableInvoke(channel: string, args?: unknown[]): b
   if (channel === DL_HISTORY_QUERY_CHANNEL) return true;
   if (channel === 'maker:provider:list' || channel === 'maker:list-plugin-engines') return !args?.length;
   return (channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL && isOrcaRemoteWorkerWorktreeStatus(args?.[0]))
-    || isPeerResetRetryableReadChannel(channel) || isRemoteAgentReadInvoke(channel, args) || isSshTunnelReadInvoke(channel, args);
+    || isPeerResetRetryableReadChannel(channel) || isRemoteAgentReadInvoke(channel, args)
+    || isSshTunnelReadInvoke(channel, args) || isWebTunnelReadInvoke(channel, args);
 }
 
 export function invokeIntendedHoldMs(channel: string, args?: unknown[]): number {
-  return remoteAgentInvokeHoldMs(channel, args) || sshTunnelInvokeHoldMs(channel, args);
+  return remoteAgentInvokeHoldMs(channel, args) || sshTunnelInvokeHoldMs(channel, args) || webTunnelInvokeHoldMs(channel, args);
 }
 
 export function isPeerResetRetryableReadChannel(channel: string): boolean {
@@ -437,6 +458,9 @@ export const CONTROLLER_COALESCIBLE_LISTING_CHANNELS: ReadonlySet<string> = new 
   'maker:list-agent-skills',
   'maker:list-available-agents',
   'maker:list-plugin-engines',
+  'maker:subscription-accounts',
+  COMPOSER_DRAFT_GET_CHANNEL,
+  'maker:get-pending-interactions',
   'maker:remote-resources:manifest',
   REMOTE_RESOURCE_LIST_CHANNEL,
 ]);
@@ -488,6 +512,20 @@ export function normalizeRemoteListingArgsKey(
     if (isLiveProviderShareProbe(rawArgs[0])) return null;
     return serializeListingKey(channel, rawArgs);
   }
+  if (channel === 'maker:subscription-accounts') {
+    if (rawArgs.length !== 1 || !isPlainRecord(rawArgs[0]) || rawArgs[0].action !== 'read') return null;
+    const entries: Array<[string, unknown]> = [];
+    for (const key of Object.keys(rawArgs[0]).sort()) {
+      const value = rawArgs[0][key];
+      if (value === undefined) continue;
+      entries.push([key, value]);
+    }
+    return serializeListingKey(channel, [Object.fromEntries(entries)]);
+  }
+  if (channel === COMPOSER_DRAFT_GET_CHANNEL || channel === 'maker:get-pending-interactions') {
+    if (rawArgs.length !== 1 || typeof rawArgs[0] !== 'string' || rawArgs[0].length === 0) return null;
+    return serializeListingKey(channel, [rawArgs[0]]);
+  }
   if (channel === 'maker:model-catalog:read') {
     if (rawArgs.length !== 1 || !isPlainRecord(rawArgs[0])) return null;
     const request = rawArgs[0];
@@ -523,6 +561,7 @@ export function normalizeRemoteListingArgsKey(
         const value = rawOptions[key];
         if (value === undefined) continue;
         if (key === 'forceReload' && typeof value === 'boolean') continue;
+        if (key === 'paletteRefreshId' && typeof value === 'string') continue;
         entries.push([key, value]);
       }
     }
@@ -543,6 +582,7 @@ export function normalizeRemoteListingArgsKey(
         const value = rawOptions[key];
         if (value === undefined) continue;
         if (key === 'forceReload' && typeof value === 'boolean') continue;
+        if (key === 'paletteRefreshId' && typeof value === 'string') continue;
         entries.push([key, value]);
       }
     }

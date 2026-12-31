@@ -9,6 +9,7 @@ export const HOST_PROVIDER_SHARE_TASK_EXECUTOR_NOTES = {
   authorization: '另提供只读的 authorization(sessionId, memberKey)，返回带 assertCurrent 的执行电脑凭据；出站据此连接执行电脑。',
   links: '建链、连接戳、申请、撤回、能力查询与断链通知均按分享所在区选择同一套 HostShareExecutorLink；跨区端口缺失时拒绝，不回退同区。',
   renewal: '到 renewAt 带原执行电脑续租；失败在到期前退避重试，到期按 expired 结束。停止、撤权、换号、hold、dispose 时取消计时器。',
+  history: '交接时会话已有原生会话 id、又没有能沿用的租约，就先向属主发 direct-locate，再指定查到的那台申请；属主没有记录、版本太旧或给了别的电脑都拒绝。凭据上的 historyChecked 表示交接时核实过历史：当时没有历史，或属主查到的就是这台；之后在这份授权下出现的原生会话 id 都在这台电脑上，所以清空、恢复失败后重开都不用重新申请。调用方没有声明 nativeSessionId 时没有这个标记。沿用租约重新申请时，写出前会话变了就不写，原租约留给调用方撤回。',
   release: '撤回名额时重新取当前授权；分享已不在、换号、切区或 hold 时不写出，靠属主租约到期收回。撤回有超时。',
 } as const;
 
@@ -99,7 +100,7 @@ export function createHostShareTaskExecutor(deps: HostShareTaskExecutorDeps) {
     const link = linkForRegion(same) ?? unavailable();
     return { same, link };
   };
-  const invoke = async (target: ShareLinkTarget, args: unknown[], signal: AbortSignal): Promise<unknown> => {
+  const invoke = async (target: ShareLinkTarget, args: unknown[], signal: AbortSignal, beforeWrite?: () => void): Promise<unknown> => {
     const { same, link } = selectLink(target.shareId);
     const assert = () => {
       if (!deps.writable() || deps.sameRegion(target.shareId) !== same || linkForRegion(same) !== link) unavailable();
@@ -111,6 +112,7 @@ export function createHostShareTaskExecutor(deps: HostShareTaskExecutorDeps) {
       preSend() {
         signal.throwIfAborted();
         assert();
+        beforeWrite?.();
       },
       cancelBeforeWrite: signal,
       onRequestWritten() {},
@@ -141,7 +143,8 @@ export function createHostShareTaskExecutor(deps: HostShareTaskExecutorDeps) {
       assertTarget(target);
       return link.connect(target, signal);
     },
-    allocate: (target, request, signal) => invoke(target, [request], signal),
+    locate: (target, request, signal, beforeWrite) => invoke(target, [request], signal, beforeWrite),
+    allocate: (target, request, signal, beforeWrite) => invoke(target, [request], signal, beforeWrite),
     release: async (target, request, signal) => { await invoke(target, [request], signal); },
     caps: (target, signal) => invoke(target, [{ op: 'caps' }], signal),
     crossRegion() {

@@ -2,9 +2,12 @@ import {
   createHostMemorySampler,
   evaluateMemoryPressure,
   evaluateV8HeapPressure,
+  pressureLogFields,
   readProcessV8HeapSnapshot,
+  readValidProcessV8Pressure,
   resolveIdleResidentReclaimPolicy,
   type HostMemoryReader,
+  type V8PressureSnapshot,
 } from '../remote-agent/host/idleReclaimPolicy.js';
 import type { Maker, Session } from '@cindy/maker-core';
 import type { DbClient } from '../localDb/client/DbClient.js';
@@ -21,12 +24,14 @@ export function resolveAsyncQuestionIdleReleaseMinutes(baseMinutes: number): num
   return Math.max(baseMinutes * 4, ASYNC_QUESTION_IDLE_RELEASE_MIN_MINUTES);
 }
 export type IdleReleaseAgentKind = 'claude-code' | 'codex' | 'acp';
+type ReportPressure = (sample: V8PressureSnapshot, systemSources?: readonly string[]) => void;
+type PressureDetails = ReturnType<typeof pressureLogFields> & { trigger: 'memory-pressure' };
 export interface ClaudeIdleReleaseDeps {
   agentKind?: IdleReleaseAgentKind;
   listSessions(): IdleClaudeSession[];
   getSession(id: string): IdleClaudeSession | undefined;
   readMinutes(): number;
-  memoryPressure?(): boolean | Promise<() => boolean>;
+  memoryPressure?(report?: ReportPressure): boolean | Promise<() => boolean>;
   isOrdinaryTask(id: string, sdkSessionId: string): Promise<boolean>;
   isBotBound?(id: string, sdkSessionId: string): Promise<boolean>;
   hasPendingInput(id: string): Promise<boolean>;
@@ -35,7 +40,7 @@ export interface ClaudeIdleReleaseDeps {
   withLock<T>(id: string, fn: () => Promise<T>): Promise<T>;
   close(session: IdleClaudeSession, retryFailedClose: boolean): Promise<boolean>;
   now(): number;
-  released(sessionId: string, idleMs: number): void;
+  released(sessionId: string, idleMs: number, pressure?: PressureDetails): void;
   warn(message: string): void;
 }
 
@@ -62,15 +67,6 @@ AND (s.source IN ('bot', 'scheduler') OR EXISTS (SELECT 1 FROM bot_session_links
 const policy = resolveIdleResidentReclaimPolicy();
 const MEMORY_READ_TIMEOUT_MS = 2_000;
 
-function readValidProcessV8Pressure() {
-  try {
-    const sample = readProcessV8HeapSnapshot();
-    return sample && Object.values(sample).every(value => Number.isFinite(value) && value >= 0) ? sample : null;
-  } catch {
-    return null;
-  }
-}
-
 export function createIdleReleaseMemoryPressure(
   reader?: HostMemoryReader,
   now = () => Date.now(),
@@ -79,9 +75,10 @@ export function createIdleReleaseMemoryPressure(
   const v8HeapOnly = options?.v8HeapOnly === true;
   if (v8HeapOnly && !reader) {
     let pressured = false;
-    return () => {
+    return (report?: ReportPressure) => {
       const sample = readProcessV8HeapSnapshot();
       pressured = sample ? evaluateV8HeapPressure(sample, pressured, policy) : false;
+      if (pressured && sample) report?.(sample);
       return pressured;
     };
   }
@@ -91,18 +88,19 @@ export function createIdleReleaseMemoryPressure(
   let pressured = false;
   let processPressured = false;
   const usesProcessFallback = () => !reader && !v8HeapOnly && process.platform === 'darwin';
-  const processPressureActive = () => {
+  const processPressureActive = (report?: ReportPressure) => {
     const sample = readValidProcessV8Pressure();
     processPressured = sample ? evaluateV8HeapPressure(sample, processPressured, policy) : false;
+    if (processPressured && sample) report?.(sample);
     return processPressured;
   };
-  return async () => {
+  return async (report?: ReportPressure) => {
     const sample = await memory.sampleFresh(now(), MEMORY_READ_TIMEOUT_MS);
-    if (!sample) return usesProcessFallback() ? processPressureActive : () => false;
+    if (!sample) return usesProcessFallback() ? () => processPressureActive(report) : () => false;
     const observedAt = now();
-    pressured = v8HeapOnly
-      ? evaluateV8HeapPressure(sample, pressured, policy)
-      : evaluateMemoryPressure(sample, pressured, policy).active;
+    const evaluation = v8HeapOnly ? undefined : evaluateMemoryPressure(sample, pressured, policy);
+    pressured = evaluation?.active ?? evaluateV8HeapPressure(sample, pressured, policy);
+    if (pressured) report?.(sample, evaluation?.systemSources);
     if (usesProcessFallback()) {
       processPressured = pressured && evaluateV8HeapPressure(sample, processPressured, policy);
     }
@@ -198,7 +196,10 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
       }
       const automatic = agentKind !== 'claude-code';
       const defaultPressure = automatic ? underMemoryPressure : underV8HeapPressure;
-      const signal = sessions.length > 0 && (deps.memoryPressure ?? defaultPressure)();
+      let pressureDetails: PressureDetails | undefined;
+      const signal = sessions.length > 0 && (deps.memoryPressure ?? defaultPressure)((sample, sources) => {
+        pressureDetails = { trigger: 'memory-pressure', ...pressureLogFields(sample, policy, sources) };
+      });
       const pressureActive = typeof signal === 'boolean' ? () => signal : await signal;
       if (scanEpoch !== epoch) return;
       const pressure = pressureActive();
@@ -263,7 +264,9 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
                 if (reason === 'early') budget--;
                 idle.delete(session);
                 forget(session);
-                deps.released(session.id, Math.max(0, deps.now() - state.since));
+                const idleMs = Math.max(0, deps.now() - state.since);
+                if (reason === 'early' && pressure && pressureDetails) deps.released(session.id, idleMs, pressureDetails);
+                else deps.released(session.id, idleMs);
               }
             } catch (error) {
               state.closeFailed = true;

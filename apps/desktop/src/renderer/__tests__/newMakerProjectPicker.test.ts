@@ -14,6 +14,7 @@ const worktreeChipsSource = readSource('components', 'new-chat', 'WorktreeChipsR
 
 const folderPickerPopoverSource = readSource('components', 'new-chat', 'FolderPickerPopover.tsx');
 const mainLayoutSource = readSource('components', 'layout', 'MainLayout.tsx');
+const sidebarShellSource = readSource('components', 'sidebar', 'Sidebar.tsx');
 
 const addRemoteProjectDialogSource = readSource(
   'components',
@@ -178,10 +179,12 @@ describe('Shared create project picker', () => {
     );
   });
 
-  it('keeps the sidebar restore owner mounted on the new-task route', () => {
-    expect(mainLayoutSource).toContain(
+  it('mounts the sidebar restore owner on demand instead of keeping collapsed new-task content mounted', () => {
+    expect(mainLayoutSource).not.toContain(
       "forceMountFeatureContent={location.pathname === '/cc-agent/new'}",
     );
+    expect(sidebarShellSource).toContain('usePendingSidebarProjectRestore()');
+    expect(sidebarShellSource).toContain('settleUnfulfilledSidebarProjectRestoreRequests()');
   });
 
   it('invalidates an in-flight folder restore before applying a same-route dialogue target', () => {
@@ -486,12 +489,12 @@ describe('Shared create project picker', () => {
     expect(newMakerDraftRouteSource).not.toContain("t('ccAgent.draft.piRemoteUnsupported')");
   });
 
-  it('wires the device switcher pill and keeps it invisible without paired devices', () => {
+  it('wires the device switcher pill and hides it when no paired or shared device is available', () => {
     expect(newMakerDraftRouteSource).toContain(
       'const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();',
     );
     expect(newMakerDraftRouteSource).toContain('<DeviceSwitcherPill');
-    expect(deviceSwitcherPillSource).toContain('if (devices.length === 0) return null');
+    expect(deviceSwitcherPillSource).toContain('if (devices.length === 0 && !shared.length && !selectedShare) return null');
     expect(deviceSwitcherPillSource).toContain('disabled={!device.online}');
     expect(newMakerDraftRouteSource).toContain('const handleDeviceChange = useCallback(');
     expect(newMakerDraftRouteSource).toContain('resolveDeviceSwitchWorkspace(');
@@ -738,9 +741,7 @@ describe('Shared create project picker', () => {
   });
 
   it('blocks send and goal creation until remote models/defaults are ready, including terminal errors', () => {
-    expect(newMakerDraftRouteSource).toContain(
-      'capabilitiesError || (deviceProvidersError && !deviceProvidersUnsupported)',
-    );
+    expect(newMakerDraftRouteSource).toContain('resolveRemoteModelListStatus({');
     expect(newMakerDraftRouteSource.match(/remoteModelListStatus !== 'ready'/g)).toHaveLength(3);
     expect(newMakerDraftRouteSource).toContain(
       "toast.error(t('newChat.modelSelector.remoteLoadFailed'))",
@@ -972,7 +973,7 @@ describe('Shared create project picker', () => {
 
   it('routes every draft-target transition through the single action', () => {
     const calls = newMakerDraftRouteSource.match(/applyDraftTarget\(\{/g) ?? [];
-    expect(calls.length).toBe(11);
+    expect(calls.length).toBe(12);
     expect(newMakerDraftRouteSource).not.toContain('deviceLinkDeviceId: deviceId,');
     expect(newMakerDraftRouteSource).not.toContain('deviceLinkDeviceId: target.deviceId,');
     expect(newMakerDraftRouteSource).not.toContain('deviceLinkDeviceId: null,');
@@ -1102,7 +1103,7 @@ describe('Shared create project picker', () => {
 
   it('hides the reference-directory picker on remote drafts', () => {
     expect(newMakerDraftRouteSource).toContain(
-      'onExtraDirsChange={isDeviceLinkDraft ? undefined : handleExtraDirsChange}',
+      'onExtraDirsChange={sharedDraft || isDeviceLinkDraft ? undefined : handleExtraDirsChange}',
     );
     expect(chatInputSource).toMatch(
       /onWritableDirsChange\s*&&\s*writableGrantScope\s*&&\s*!remoteHostId\s*&&\s*deviceLinkDeviceId === null/,
@@ -1129,7 +1130,7 @@ describe('Shared create project picker', () => {
 
   it('hides remote add while preserving capability-gated writable grant revocation', () => {
     expect(newMakerDraftRouteSource).toContain(
-      'isDeviceLinkDraft || isRemoteProjectDraft\n                        ? undefined\n                        : handleWritableDirsChange',
+      'sharedDraft || isDeviceLinkDraft || isRemoteProjectDraft\n                        ? undefined\n                        : handleWritableDirsChange',
     );
     expect(agentCapabilitiesHookSource).toContain('writableDirs?: CapabilityStatus;');
     expect(ccAgentSessionViewSource).toContain(

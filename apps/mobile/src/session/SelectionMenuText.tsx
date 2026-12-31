@@ -1,5 +1,5 @@
 import type { TextInstance } from 'react-native';
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { findNodeHandle, Platform, type LayoutChangeEvent, type TextProps } from 'react-native';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 
@@ -58,9 +58,22 @@ interface AttachedSelectionMenu {
   sideChatLabel: string;
 }
 
-export function SelectionMenuText({ onLayout, ...props }: TextProps) {
-  const ctx = useContext(SelectionQuoteContext);
+export function SelectionMenuText(props: TextProps) {
   const historyActive = useMessageHistoryActive();
+  const selectable = Platform.OS === 'android' && !historyActive ? false : props.selectable;
+  const [view, setView] = useState({ key: 0, hadFocus: false });
+  if (!selectable && view.hadFocus) {
+    setView({ key: view.key + 1, hadFocus: false });
+  }
+  const rememberFocus = useCallback(() => {
+    setView(current => current.hadFocus ? current : { ...current, hadFocus: true });
+  }, []);
+  const focusProps = Platform.OS === 'android' && selectable ? { onFocusCapture: rememberFocus } : undefined;
+  return <SelectionMenuView key={view.key} {...props} {...focusProps} selectable={selectable} />;
+}
+
+function SelectionMenuView({ onLayout, ...props }: TextProps) {
+  const ctx = useContext(SelectionQuoteContext);
   const itemViewable = useContext(MessageListItemViewableContext);
   const latestContext = useRef(ctx);
   useLayoutEffect(() => { latestContext.current = ctx; }, [ctx]);
@@ -70,7 +83,7 @@ export function SelectionMenuText({ onLayout, ...props }: TextProps) {
   const attachedRef = useRef<AttachedSelectionMenu | null>(null);
   const quoteLabel = selectionQuoteMenuLabel();
   const sideChatLabel = ctx?.askInSideChat ? i18n.t('session.sideChat.title') : '';
-  const eligible = Boolean(native && props.selectable && quoteCallback && historyActive);
+  const eligible = Boolean(native && props.selectable && quoteCallback);
   const { visible, onLayout: measureText } = useMarkdownBlockViewport(itemViewable !== false, eligible, textRef);
   const shouldAttach = eligible && (itemViewable !== false || visible);
   const desiredRef = useRef({ shouldAttach, quoteCallback, quoteLabel, sideChatLabel });

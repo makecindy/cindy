@@ -315,6 +315,44 @@ export type OrcaWorkerCreationResult =
 
 const routeEffortLog = createLogger('orca-worker-route-effort');
 
+type WorkerRouteResolutionReason =
+  | 'route-missing-fallback'
+  | 'route-missing-failed'
+  | 'route-resolve-failed-fallback'
+  | 'route-resolve-failed-failed'
+  | 'route-unavailable-fallback'
+  | 'route-unavailable-failed'
+  | 'route-routed-explicit-effort'
+  | 'route-routed-without-effort'
+  | 'route-routed-effort-low'
+  | 'route-routed-effort-medium'
+  | 'route-routed-effort-high'
+  | 'route-routed-effort-other';
+
+function workerRouteResolutionReason(params: {
+  modelGroup: Awaited<ReturnType<ModelGroupSessionStart['prepare']>>;
+  resolveFailed: boolean;
+  effort: string | undefined;
+  hasExplicitFallbackAgent: boolean;
+  explicitTaskEffort: boolean;
+}): WorkerRouteResolutionReason {
+  if (params.modelGroup?.route) {
+    if (params.explicitTaskEffort) return 'route-routed-explicit-effort';
+    if (!params.effort) return 'route-routed-without-effort';
+    if (params.effort === 'low') return 'route-routed-effort-low';
+    if (params.effort === 'medium') return 'route-routed-effort-medium';
+    if (params.effort === 'high') return 'route-routed-effort-high';
+    return 'route-routed-effort-other';
+  }
+  if (params.resolveFailed) {
+    return params.hasExplicitFallbackAgent ? 'route-resolve-failed-fallback' : 'route-resolve-failed-failed';
+  }
+  if (params.modelGroup === null) {
+    return params.hasExplicitFallbackAgent ? 'route-missing-fallback' : 'route-missing-failed';
+  }
+  return params.hasExplicitFallbackAgent ? 'route-unavailable-fallback' : 'route-unavailable-failed';
+}
+
 export interface OrcaWorkerCreateParams {
   leadSessionId: string;
   role: string;
@@ -323,6 +361,7 @@ export interface OrcaWorkerCreateParams {
   model?: string;
   effort?: OrcaWorkerEffort;
   fast?: boolean | 'ultrafast';
+  carriedFast?: boolean | 'ultrafast';
   providerId?: string | null;
   initialTask?: string;
   modelGroup?: string;
@@ -424,11 +463,13 @@ export interface OrcaWorkerCreationDeps {
     providerId: string | null;
     model: string;
     effort?: unknown;
+    fastMode?: boolean | 'ultrafast';
+    carriedFastMode?: boolean | 'ultrafast';
     permissionMode?: string | null;
     agentDeviceId?: string | null;
   }):
-    | { model: string; effort: string; permissionMode: string }
-    | Promise<{ model: string; effort: string; permissionMode: string }>;
+    | { model: string; effort: string; fastMode: boolean | 'ultrafast'; permissionMode: string }
+    | Promise<{ model: string; effort: string; fastMode: boolean | 'ultrafast'; permissionMode: string }>;
   addOrUpdateWorker(worker: OrcaWorkerRecordInput, assertLease?: () => void): Promise<void>;
   markOrcaRoleIfNeeded(sessionId: string, role: 'worker', assertLease?: () => void): Promise<void>;
   resolveBotWorkerSpec?(botId: string): Promise<
@@ -482,6 +523,7 @@ export interface OrcaWorkerCreationDeps {
     agentDeviceId?: string | null;
     effort?: string;
     fast?: boolean | 'ultrafast';
+    carriedFast?: boolean | 'ultrafast';
     permissionMode: OrcaWorkerPermissionMode;
     workingDir?: string;
     worktree?: Partial<WorkerWorktreeRequest>;
@@ -1021,6 +1063,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           ...(params.agentDeviceId !== undefined ? { agentDeviceId: params.agentDeviceId } : {}),
           ...(params.effort !== undefined ? { effort: params.effort } : {}),
           ...(params.fast !== undefined ? { fast: params.fast } : {}),
+          ...(params.carriedFast ? { carriedFast: params.carriedFast } : {}),
           permissionMode,
           ...(requestedDir ? { workingDir: requestedDir } : {}),
           ...(params.worktree ? { worktree: params.worktree, assertLease: () => {
@@ -1175,7 +1218,8 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
                 ...(!request.model?.trim() && botSpec.model ? { model: botSpec.model } : {}),
                 ...(request.providerId === undefined && botSpec.providerId !== undefined ? { providerId: botSpec.providerId } : {}),
                 ...(request.effort === undefined && botSpec.effort ? { effort: botSpec.effort } : {}),
-                ...(request.fast === undefined && botSpec.fast !== undefined ? { fast: botSpec.fast } : {}),
+                ...(request.fast === undefined && botSpec.fast !== undefined
+                  ? (botSpec.agent === 'acp' ? { carriedFast: botSpec.fast } : { fast: botSpec.fast }) : {}),
                 ...(request.agentDeviceId === undefined && botSpec.agentDeviceId !== undefined ? { agentDeviceId: botSpec.agentDeviceId } : {}),
                 ...(!request.model && !request.providerId && botSpec.modelGroup ? { modelGroup: botSpec.modelGroup } : {}),
               }
@@ -1299,12 +1343,30 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       && workingParams.effort !== undefined && (!hasExplicitFallbackAgent || (!workingParams.model && !workingParams.providerId))
       ? workingParams.effort : undefined;
     const callerExplicitModelGroupEffort = routeTaskEffort === null ? undefined : routeTaskEffort ?? legacyModelGroupEffort;
+    const routeFast = (workingParams.agent === 'acp' && (workingParams.fast ?? workingParams.carriedFast)) || undefined;
+    let routeResolveFailed = false;
     const modelGroup = workingParams.modelGroup && workingParams.executionDeviceId === undefined ? await deps.modelGroupStart!.prepare(workingParams.modelGroup, {
       keptModelName: workingParams.model || (lead.agentKind === 'acp' ? '' : lead.model),
-      ...(callerExplicitModelGroupEffort ? { context: { effort: callerExplicitModelGroupEffort, taskEffort: true } } : {}),
+      ...(callerExplicitModelGroupEffort || routeFast ? { context: {
+        ...(callerExplicitModelGroupEffort ? { effort: callerExplicitModelGroupEffort, taskEffort: true as const } : {}),
+        ...(routeFast ? { fastMode: routeFast } : {}),
+      } } : {}),
       ...(lead.remoteHostId ? { sshHostId: lead.remoteHostId } : {}),
+      onResolveError: () => { routeResolveFailed = true; },
     }) : null;
     const groupRoute = modelGroup?.route;
+    if (workingParams.modelGroup && workingParams.executionDeviceId === undefined) {
+      routeEffortLog.info('Worker route resolution', {
+        stage: 'worker-create-route',
+        reason: workerRouteResolutionReason({
+          modelGroup,
+          resolveFailed: routeResolveFailed,
+          effort: groupRoute?.effort,
+          hasExplicitFallbackAgent,
+          explicitTaskEffort: callerExplicitModelGroupEffort !== undefined,
+        }),
+      });
+    }
     if (workingParams.modelGroup && workingParams.executionDeviceId === undefined && !groupRoute && !hasExplicitFallbackAgent) {
       return {
         ok: false,
@@ -1319,9 +1381,11 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         providerId: groupRoute.providerId,
         model: groupRoute.model,
         effort: groupRoute.effort as OrcaWorkerEffort | undefined,
-        fast: !hasExplicitFallbackAgent && workingParams.fast !== undefined
-          ? workingParams.fast
-          : (groupRoute.fastMode ?? false),
+        ...(groupRoute.agentKind === 'acp'
+          ? { fast: undefined, carriedFast: workingParams.fast ?? workingParams.carriedFast ?? groupRoute.fastMode }
+          : { fast: !hasExplicitFallbackAgent && workingParams.fast !== undefined
+              ? workingParams.fast
+              : (groupRoute.fastMode ?? false) }),
         agentDeviceId: groupRoute.agentDeviceId,
       };
       rememberedRouting = undefined;
@@ -1390,6 +1454,8 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           providerId: pluginProviderId,
           model: pluginModel,
           effort: params.effort,
+          fastMode: params.fast ?? undefined,
+          ...(params.carriedFast ? { carriedFastMode: params.carriedFast } : {}),
           permissionMode: resolveOrcaWorkerPermissionMode(params.workerPermissionMode),
           ...(workerLocation.agentDeviceId ? { agentDeviceId: workerLocation.agentDeviceId } : {}),
         });
@@ -1430,7 +1496,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           model: admitted.model,
           providerId: pluginProviderId,
           effort: admitted.effort || null,
-          fastMode: false,
+          fastMode: admitted.fastMode,
         },
         permissionMode: admitted.permissionMode as OrcaWorkerPermissionMode,
       });

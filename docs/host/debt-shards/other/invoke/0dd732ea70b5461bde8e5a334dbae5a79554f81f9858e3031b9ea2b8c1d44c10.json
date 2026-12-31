@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "wechatBot:set-sync-desktop-replies",
+  "row": "| `wechatBot:set-sync-desktop-replies` | invoke | contract | — | 0 | `im/index.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}
