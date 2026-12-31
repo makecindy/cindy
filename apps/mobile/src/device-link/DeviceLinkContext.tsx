@@ -1317,8 +1317,16 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const releaseGeneration = backgroundReleaseGenerationRef.current;
     topics = sharedTaskTopics(deviceId, topics);
     const record = recoveryDiagnostics.get(client)?.capture(deviceId, connectionEpochFor(deviceId));
+    const revocation = revokedDevicesStore.getRevocationToken(deviceId);
+    const userCloseEpoch = userCloseEpochsRef.current.get(deviceId) ?? 0;
+    const accessEnded = () => (
+      revokedDevicesStore.has(deviceId) && revokedDevicesStore.getRevocationToken(deviceId) !== revocation
+    ) || (
+      client.isOutboundExplicitlyClosed(deviceId) && (userCloseEpochsRef.current.get(deviceId) ?? 0) !== userCloseEpoch
+    );
     const isCurrent = () => clientRef.current === client
       && recovery?.isCurrent() !== false
+      && !accessEnded()
       && backgroundReleaseGenerationRef.current === releaseGeneration
       && presenceAvailableByDeviceRef.current.get(deviceId) !== false
       && (!backgroundReleaseInFlightRef.current || (
@@ -1378,6 +1386,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         }
       },
     });
+    if (!recovery && accessEnded()) throw new DeviceLinkError('LINK_NOT_OPEN', 'link access ended before the subscription was confirmed');
   }, [connectionEpochFor, refreshProjectAliasesForClient, recoverLinkBeforeSend, subscriptionWaits]);
 
   const probeUnresponsiveDevice = useCallback(

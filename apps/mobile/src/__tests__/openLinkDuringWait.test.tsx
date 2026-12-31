@@ -670,12 +670,15 @@ describe('retrying a request that was refused on the phone', () => {
 });
 
 describe('recovering while the reads of an earlier round are still unanswered', () => {
-  const channelOf = (env: Envelope) => (env.payload as { channel?: string }).channel;
+  const channelOf = (env: Envelope) => (env.payload as { channel?: string } | undefined)?.channel;
   const sent = (channel: string) => wire.sent.filter(env => env.kind === 'invoke' && channelOf(env) === channel).length;
   const contentChannels = ['local-db:messages:list', 'maker:get-pending-interactions', 'maker:input:get-projection'];
   const contentReads = () => contentChannels.map(sent);
   const sessionSubscribes = () => net.session?.request.mock.calls
     .filter(call => JSON.stringify(call).includes('device-link:subscribe')).length ?? 0;
+  let staleRead: Envelope;
+  const refuseStaleRead = () => relay().push({ v: 1, kind: 'invoke-result', id: staleRead.id, src: 'host', dst: 'mobile',
+    payload: { ok: false, error: { code: 'ACCESS_REVOKED', message: 'ACCESS_REVOKED' } } });
   const answerDials = async () => { for (let turn = 0; turn < 10 && net.dials.length > 0; turn += 1) await finishDial('relay'); };
   const timeoutClose = () => relay().push({ v: 1, kind: 'link-close', src: 'host', dst: 'mobile', payload: { reason: 'transport-timeout' } });
   const returnToApp = {
@@ -697,6 +700,7 @@ describe('recovering while the reads of an earlier round are still unanswered', 
     await answerDials();
     expect(contentReads()).toEqual([1, 1, 1]);
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    staleRead = wire.sent.find(env => channelOf(env) === 'maker:input:get-projection')!;
     wire.sent.length = 0;
   });
 
@@ -739,6 +743,40 @@ describe('recovering while the reads of an earlier round are still unanswered', 
       }
       expect([opens(), sent('device-link:subscribe')]).toEqual([0, 0]);
       expect([sessionOpens(), sessionSubscribes()]).toEqual([0, 0]);
+    });
+  });
+
+  describe.each([['the same topics', ['session:task', 'session:other']], ['one of its topics', ['session:task']]] as const)('while a page waits on the same subscription for %s', (_topics, topics) => {
+    const join = async () => {
+      await start(() => context.subscribe('other', 'host', ['session:other']));
+      await answerDials();
+      wire.sent.length = 0;
+      await act(async () => { await returnToApp.subscription(); await vi.advanceTimersByTimeAsync(0); });
+      const page = await start(() => context.subscribe('page', 'host', [...topics]));
+      expect([page.result(), sent('device-link:subscribe')]).toEqual([undefined, 0]);
+      return page;
+    };
+
+    it.each([
+      ['the user closes the link', () => { context.closeLink('host'); }, false],
+      ['the computer revokes access', revoke, true],
+      ['an earlier read is refused', refuseStaleRead, true],
+    ] as const)('writes nothing and fails the page after %s', async (_name, change, revoked) => {
+      const page = await join();
+      await act(async () => { change(); await vi.advanceTimersByTimeAsync(0); });
+      await answerDials();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      await answerDials();
+      expect([opens(), sent('device-link:subscribe')]).toEqual([0, 0]);
+      expect(revokedDevicesStore.has('host')).toBe(revoked);
+      expect(page.result()?.error).toBeDefined();
+    });
+
+    it('confirms the page once when nothing changed', async () => {
+      const page = await join();
+      await answerDials();
+      expect(page.result()).toEqual({ value: undefined });
+      expect(sent('device-link:subscribe')).toBe(1);
     });
   });
 });
