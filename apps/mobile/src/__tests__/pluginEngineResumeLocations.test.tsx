@@ -5,6 +5,7 @@ import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
   CONTROLLED_CATALOG_FAILURE_BACKOFF_MS,
+  hasSettledControlledPluginEngineCatalogue,
   invalidateControlledPluginEnginesCache,
   loadControlledPluginEngineLocations,
   loadControlledPluginEngines,
@@ -13,6 +14,7 @@ import {
   MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
   setMobileAppForegroundForPluginEngines,
   useControlledRemotePluginEngines,
+  usePluginEngineFor,
 } from '@/session/pluginEngines';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -379,6 +381,33 @@ describe('relay reconnect while a backoff retry is pending', () => {
     expect(locationReads).toBe(3);
     expect(version.result.current).toBeGreaterThan(before);
     version.unmount();
+  });
+
+  it('notifies keep-only readers when an omitted failed catalogue becomes unavailable', async () => {
+    const host = 'failed-empty-omit-host';
+    const source = 'studio';
+    const failing = vi.fn(async () => {
+      throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+    }) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines(host, source, failing, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(false);
+
+    let renders = 0;
+    const view = renderHook(() => {
+      renders += 1;
+      return usePluginEngineFor(host, 'acp-plugin:example:cli', source);
+    });
+    const before = renders;
+    await act(async () => {
+      await loadControlledPluginEngineLocations(
+        host,
+        vi.fn(async () => ({ locations: [{ agentDeviceId: 'other', name: 'Other' }] })) as unknown as RemoteInvoke,
+        true,
+      );
+    });
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(true);
+    expect(renders).toBeGreaterThan(before);
+    view.unmount();
   });
 
   it('wakes the affected readers when a reconnect reset clears their retry', async () => {

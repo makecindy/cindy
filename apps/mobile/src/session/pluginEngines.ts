@@ -1696,7 +1696,7 @@ function evictMissingControlledCatalogs(
     if (agentDeviceId && canUseColdStartPluginEngines()) {
       putColdStartValue('controlledPluginEngines', `${controlledDeviceId} ${agentDeviceId}`, null);
     }
-    if (!entry || entry.engines.length > 0 || entry.supported) evicted = true;
+    evicted = true;
   }
   return evicted;
 }
