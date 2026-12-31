@@ -110,6 +110,7 @@ export function buildProviderUseView(ports: ProviderUseViewPorts): ProviderUseVi
 export async function setProviderUseCell(
   ports: ProviderUseViewPorts,
   input: ProviderUseSetCellInput,
+  assertCurrent?: () => void,
 ): Promise<ProviderUseSetCellResult> {
   if (!ports.use.running()) return { status: 'refused', reason: 'unavailable' };
   const snapshot = ports.sync.snapshot();
@@ -143,6 +144,7 @@ export async function setProviderUseCell(
     { deviceId: input.deviceId, choice },
   ];
   for (const write of writes) {
+    assertCurrent?.();
     const result = await ports.sync.submit({ type: 'cell.set', entryKey: input.entryKey, deviceId: write.deviceId, choice: write.choice });
     if (result.status === 'rejected') return { status: 'refused', reason: 'rejected' };
   }

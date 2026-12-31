@@ -36,6 +36,7 @@ export interface ProfileModelsServices extends Pick<SharedWiringServices,
   readonly ownerLocations: Omit<ReturnType<NonNullable<HostAssemblySources['ownerLocationResets']>>, keyof HostAssemblySources['localDbAdmission']>;
   readonly profileWritableListeners: Set<() => void>;
   readonly providerConfig: ReturnType<typeof createHostProviderConfig> | null;
+  readonly providerUse: HostAssemblySources['providerUse'];
   readonly refreshByokOwner: () => void;
 }
 
@@ -111,6 +112,7 @@ export function wireProfileModels(ports: ProfileModelsServices) {
     ownerLocationResets: () => ({ ...ports.ownerLocations, ...ports.taskWriteAdmission }),
     profile: ports.hostProfile,
     providerCustom: providerWriters(ports),
+    providerUse: ports.providerUse,
     auxiliaryModels: ports.hostAuxiliaryModels.ipc,
     chatEmbedding: {
       userDataDir: getUserDataDir,

@@ -17,6 +17,7 @@ import type { ProviderDefinitionWrite, ProviderSync } from './providerSyncCore.j
 
 export const PROVIDER_USE_RECORD_DELAY_MS = 2_000;
 export const PROVIDER_USE_RECORD_MAX_DELAY_MS = 10 * 60_000;
+export const PROVIDER_USE_CLOSE_RETRY_MS = 60_000;
 export const PROVIDER_USE_RECORD_PROMPT_RUNS = 6;
 const MAX_VIA_DEVICES = 16;
 const ENTRY_KINDS: ReadonlySet<string> = new Set<ProviderEntryKind>(['builtin', 'api', 'subscription', 'local-model', 'plugin-engine']);
@@ -38,6 +39,7 @@ export interface ProviderUseRecorderPorts {
     allowed(fact: LocalProviderFact): boolean;
     set(fact: LocalProviderFact, enabled: boolean): Promise<void>;
     depended?(fact: LocalProviderFact): boolean;
+    inUse?(fact: LocalProviderFact): boolean;
   };
   log: {
     info(message: string, meta?: Record<string, unknown>): void;
@@ -193,6 +195,7 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
   let again: 'prompt' | 'slow' | null = null;
   let streak = 0;
   let unready = 0;
+  let closing = false;
   let lastFailure: string | null = null;
   const noted = new Set<string>();
   const parked = new Set<string>();
@@ -514,7 +517,9 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
         try {
           if (demand.deviceIds.length === 0) {
             if (auto?.opened && allowed) {
-              if (!access.depended?.(fact)) {
+              if (access.inUse?.(fact)) {
+                closing = true;
+              } else if (!access.depended?.(fact)) {
                 await access.set(fact, false);
                 delete recorded.auto;
               }
@@ -566,7 +571,7 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
     return Math.min(PROVIDER_USE_RECORD_MAX_DELAY_MS, PROVIDER_USE_RECORD_DELAY_MS * 2 ** Math.min(steps, 16));
   }
 
-  function arm(prompt: boolean): void {
+  function arm(prompt: boolean, wait = delay(prompt)): void {
     if (!started) return;
     if (running) {
       if (prompt || again === null) again = prompt ? 'prompt' : 'slow';
@@ -580,12 +585,13 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
     timer = setTimeout(() => {
       timer = null;
       void run();
-    }, delay(prompt));
+    }, wait);
   }
 
   async function run(): Promise<void> {
     running = true;
     again = null;
+    closing = false;
     let outcome: Outcome;
     try {
       outcome = await runOnce();
@@ -605,6 +611,7 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
     }
     const next = takeAgain() ?? (outcome === 'failed' || outcome === 'unready' ? 'slow' : null);
     if (next) arm(next === 'prompt');
+    else if (closing) arm(false, PROVIDER_USE_CLOSE_RETRY_MS);
   }
 
   function takeAgain(): 'prompt' | 'slow' | null {

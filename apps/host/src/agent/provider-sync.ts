@@ -21,10 +21,13 @@ import {
 } from '../../../desktop/src/main/provider-sync/providerSyncStorage.js';
 import { createProviderSyncSwitch, providerSyncForcedByEnv } from '../../../desktop/src/main/provider-sync/providerSyncSwitchCore.js';
 import { createProviderUse } from '../../../desktop/src/main/provider-sync/providerUseCore.js';
+import { createProviderUseViewChanges, type ProviderUseService } from '../../../desktop/src/main/provider-sync/providerUseIpcCore.js';
 import { createProviderUseRecorder } from '../../../desktop/src/main/provider-sync/providerUseRecorderCore.js';
 import {
+  buildProviderUseView,
   providerListingAllowed,
   providerUseDecisionFor,
+  setProviderUseCell,
   type ProviderUseRoutingDecision,
 } from '../../../desktop/src/main/provider-sync/providerUseViewCore.js';
 import type { ProviderUseChoice } from '@cindy/model-providers/provider-use';
@@ -105,7 +108,7 @@ export function createHostProviderSync(ports: {
   });
 }
 
-export interface HostProviderUse {
+export interface HostProviderUse extends ProviderUseService {
   start(): void;
   stop(): void;
   resumed(missed: boolean): void;
@@ -119,6 +122,7 @@ export interface HostProviderUseLocal {
   apply(fact: LocalProviderFact, choice: ProviderUseChoice): Promise<void>;
   remoteAllowed(fact: LocalProviderFact): boolean;
   remoteDepended?(fact: LocalProviderFact): boolean;
+  remoteInUse?(fact: LocalProviderFact): boolean;
   setRemoteAllowed(fact: LocalProviderFact, enabled: boolean): Promise<void>;
 }
 
@@ -131,6 +135,7 @@ export function createHostProviderUse(ports: {
   localProviders: LocalProviderSources;
   local?: HostProviderUseLocal;
   onLocalChange(listener: () => void): () => void;
+  onViewChanged?(): void;
   log: Log;
 }): HostProviderUse {
   const account = () => hostAccount(ports.facts());
@@ -157,6 +162,9 @@ export function createHostProviderUse(ports: {
     log: ports.log,
   });
   const local = ports.local;
+  const view = createProviderUseViewChanges(() => {
+    try { ports.onViewChanged?.(); } catch { ports.log.warn('provider use view listener failed'); }
+  });
   const recorder = createProviderUseRecorder({
     sync: ports.sync,
     storage: createProviderUseRecordFileStorage({
@@ -170,11 +178,18 @@ export function createHostProviderUse(ports: {
     device: () => ({ name: ports.deviceName(), platform: process.platform }),
     readLocalProviders: createLocalProviderReader(ports.localProviders, ports.log),
     ...(local ? {
-      applyLocal: (fact: LocalProviderFact, choice: ProviderUseChoice) => local.apply(fact, choice),
+      applyLocal: async (fact: LocalProviderFact, choice: ProviderUseChoice) => {
+        await local.apply(fact, choice);
+        view.changed();
+      },
       remoteAccess: {
         allowed: (fact: LocalProviderFact) => local.remoteAllowed(fact),
+        ...(local.remoteInUse ? { inUse: (fact: LocalProviderFact) => local.remoteInUse!(fact) } : {}),
         ...(local.remoteDepended ? { depended: (fact: LocalProviderFact) => local.remoteDepended!(fact) } : {}),
-        set: (fact: LocalProviderFact, enabled: boolean) => local.setRemoteAllowed(fact, enabled),
+        set: async (fact: LocalProviderFact, enabled: boolean) => {
+          await local.setRemoteAllowed(fact, enabled);
+          view.changed();
+        },
       },
     } : {}),
     log: ports.log,
@@ -186,17 +201,40 @@ export function createHostProviderUse(ports: {
     switch: switchControl,
     onLocalChange: listener => ports.onLocalChange(listener),
   });
+  const viewPorts = { sync: ports.sync, recorder, switch: switchControl, use, deviceId };
+  let offView: Array<() => void> = [];
+  const stop = () => {
+    for (const off of offView) off();
+    offView = [];
+    use.stop();
+    view.stop();
+  };
   return {
-    start: () => use.start(),
-    stop: () => use.stop(),
+    start() {
+      if (offView.length > 0) return;
+      offView = [
+        switchControl.subscribe(view.changed),
+        ports.sync.subscribe(view.changed),
+        use.onRunningChange(view.changed),
+      ];
+      use.start();
+      view.changed();
+    },
+    stop,
+    view: () => buildProviderUseView(viewPorts),
+    setCell: (input, assertCurrent) => setProviderUseCell(viewPorts, input, assertCurrent),
+    async setEnabled(enabled, assertCurrent) {
+      await switchControl.set(enabled, assertCurrent);
+      return buildProviderUseView(viewPorts);
+    },
     notifyPreferenceChanged: key => switchControl.notifyPreferenceChanged(key),
     listingAllowed: (requesterDeviceId, providerId) => providerListingAllowed(
-      { sync: ports.sync, recorder, use, deviceId },
+      viewPorts,
       requesterDeviceId,
       providerId,
     ),
     decisionFor: (providerId, agentDeviceId) => providerUseDecisionFor(
-      { sync: ports.sync, recorder, use, deviceId },
+      viewPorts,
       providerId,
       agentDeviceId,
     ),

@@ -5,6 +5,7 @@ import { providerIdDigest, type LocalProviderFact } from '../localProviderFacts.
 import { createProviderSync } from '../providerSyncCore.js';
 import { createProviderUseRecorder } from '../providerUseRecorderCore.js';
 import { buildProviderUseView, providerListingAllowed, providerUseDecisionFor, setProviderUseCell } from '../providerUseViewCore.js';
+import { placeModelGroupRoute } from '../../model-groups/providerUseRoute.js';
 import { createModelGroupResolver } from '../../model-groups/resolver.js';
 import { recordRouteSourceFailure, resetRouteSourceCooldownsForTests } from '../../model-groups/sourceCooldown.js';
 import { augmentRouteWithSameAccountRemoteFailovers } from '../../model-groups/sourceRoutes.js';
@@ -42,6 +43,7 @@ function computer(server: Server, id: string) {
     busy: false,
     access: new Map<string, boolean>(),
     depended: new Set<string>(),
+    inUse: new Set<string>(),
     accessSets: [] as Array<{ localId: string; enabled: boolean }>,
   };
   const recorder = createProviderUseRecorder({
@@ -59,6 +61,7 @@ function computer(server: Server, id: string) {
     remoteAccess: {
       allowed: (fact) => local.access.get(fact.localId) === true,
       depended: (fact) => local.depended.has(fact.localId),
+      inUse: (fact) => local.inUse.has(fact.localId),
       async set(fact, enabled) {
         local.accessSets.push({ localId: fact.localId, enabled });
         local.access.set(fact.localId, enabled);
@@ -243,6 +246,21 @@ describe('opening this computer to the ones that use a provider through it', () 
       { localId: 'anthropic', enabled: true },
       { localId: 'anthropic', enabled: false },
     ]);
+  });
+
+  it('waits for a reply another computer is still running here before closing what it opened', async () => {
+    const { studio, laptop } = await pair();
+    await laptop.set({ deviceId: LAPTOP, choice: { mode: 'via', via: STUDIO } });
+    await studio.told(providerUseColumnKey(LAPTOP));
+    studio.local.inUse.add('anthropic');
+    await laptop.set({ deviceId: LAPTOP, choice: { mode: 'direct' } });
+    await studio.told(providerUseColumnKey(LAPTOP));
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(studio.local.access.get('anthropic')).toBe(true);
+
+    studio.local.inUse.delete('anthropic');
+    await vi.advanceTimersByTimeAsync(2 * MINUTE);
+    expect(studio.local.access.get('anthropic')).toBe(false);
   });
 });
 
@@ -439,12 +457,12 @@ describe('smart routing follows the provider use table', () => {
     const backup = await resolver.resolve({ selection: { type: 'route', id: 'route-1' }, dryRun: true });
     expect(backup).toMatchObject({ outcome: 'routed', route: { providerId: 'openai', agentDeviceId: STUDIO } });
 
-    const augmented = augmentRouteWithSameAccountRemoteFailovers(route, catalog);
-    const direct = await resolver.candidateFacts(augmented.route, undefined, { failoverCovers: augmented.failoverCovers });
+    const placed = placeModelGroupRoute({
+      providerUseFor: () => decision,
+      augmentFailoverRoute: (target, config) => augmentRouteWithSameAccountRemoteFailovers(target, catalog, config),
+    }, route, { routes: [route] }, { table: true, backups: true });
+    const direct = await resolver.candidateFacts(placed.route, undefined, { failoverCovers: placed.failoverCovers });
     expect(direct).toMatchObject([{ available: true }, { available: true, sameAccountFailoverFor: [localKey] }]);
-    decision = { mode: 'via', via: STUDIO };
-    const via = await resolver.candidateFacts(augmented.route, undefined, { failoverCovers: augmented.failoverCovers });
-    expect(via).toMatchObject([{ available: true }, { sameAccountFailoverFor: [localKey] }]);
 
     decision = { mode: 'off' };
     remoteViews.mockClear();

@@ -18,6 +18,7 @@ import {
   type BoundScheduleModelGroupResolution,
 } from './boundScheduleRouting.js';
 import type { ModelGroupInnerQuota } from './pick.js';
+import type { ModelGroupPlacementDeps } from './providerUseRoute.js';
 import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, type ModelGroupResolveLimits, type ModelGroupResolverDeps } from './resolver.js';
 import { resolveModelGroupWithRemoteRecheck } from './remoteRecheckCore.js';
 import { clearModelGroupAlignments, readModelGroupBindingForDispatch, readModelGroupSessionBinding } from './sessionBindings.js';
@@ -100,7 +101,7 @@ export interface ModelGroupRuntimePorts {
     captureSourceStatus?: (views: readonly ModelGroupPluginSourceView[]) => void,
     options?: { background?: boolean },
   ): Promise<readonly PluginEngineView[]>;
-  providerUseFor?: ModelGroupResolverDeps['providerUseFor'];
+  providerUseFor?: ModelGroupPlacementDeps['providerUseFor'];
   pricing?(): Promise<{ gateway: ModelPricingCatalog | null; reference: ModelPricingCatalog | null }>;
   listSshCodexProviders?(hostId: string): Promise<ProviderView[]>;
   readSession(sessionId: string): Promise<ModelGroupSwitchOfferSessionRow | null>;
@@ -169,6 +170,10 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     publishedCatalog = { scope, catalog };
     setModelGroupSourceCatalog(catalog, retryOnDisplay);
   }
+
+  const providerUseFor: ModelGroupPlacementDeps['providerUseFor'] = ports.providerUseFor
+    ? (providerId, agentDeviceId) => ports.providerUseFor!(providerId, agentDeviceId)
+    : undefined;
 
   function augmentFailoverRoute(
     route: Parameters<typeof augmentRouteWithSameAccountRemoteFailovers>[0],
@@ -495,7 +500,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     locations: ports.locations ? () => ports.locations!() : undefined,
     remoteViews: ports.remoteViews ? (agentDeviceId) => ports.remoteViews!(agentDeviceId) : undefined,
     remotePluginEngines: ports.remotePluginEngines ? (agentDeviceId) => ports.remotePluginEngines!(agentDeviceId) : undefined,
-    providerUseFor: ports.providerUseFor ? (providerId, agentDeviceId) => ports.providerUseFor!(providerId, agentDeviceId) : undefined,
+    providerUseFor,
     scope: () => ports.scope(),
     now,
     pricing: ports.pricing ? () => ports.pricing!() : undefined,
@@ -511,6 +516,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     hasGoal: (sessionId: string) => ports.hasGoal(sessionId),
     config: readModelGroupsConfigForSelected,
     augmentFailoverRoute,
+    providerUseFor,
     candidateFacts: (
       route: Parameters<typeof resolver.candidateFacts>[0],
       context?: ModelGroupResolveRequest['context'],
@@ -538,6 +544,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       now,
       refresh: () => refreshAutoModelGroupRoutes({ requireLocalCatalog: true }),
       candidateFacts: (route, options) => resolver.candidateFacts(route, undefined, options),
+      providerUseFor,
       running: () => new Set(ports.runningSessions().map(session => session.id)),
       taskAccount: (sessionId, providerId) => ports.taskAccount?.(sessionId, providerId),
       pendingTarget,
@@ -569,6 +576,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
         },
         sourceStatus: source => sourceStatus?.(source) ?? { kind: 'unknown' },
         augmentFailoverRoute,
+        providerUseFor,
         candidateFacts: (route, context, options) => resolver.candidateFacts(route, context, options),
         pickWithRouteState: (input) => resolver.pickWithRouteState(input),
         now,
@@ -617,6 +625,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
         },
         sourceStatus: source => sourceStatus?.(source) ?? { kind: 'unknown' },
         augmentFailoverRoute,
+        providerUseFor,
         candidateFacts: (route, context, options) => resolver.candidateFacts(route, context, options),
         resolve: (resolveRequest, limits) => resolver.resolve(resolveRequest, limits),
         now,

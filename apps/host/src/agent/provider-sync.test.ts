@@ -100,6 +100,7 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingRuns = false) 
     },
   };
   const warnings: string[] = [];
+  const viewed = { changes: 0 };
   const recording = (sync = host()) => {
     const use = createHostProviderUse({
       sync,
@@ -125,6 +126,10 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingRuns = false) 
       onLocalChange(listener) {
         local.listeners.add(listener);
         return () => { local.listeners.delete(listener); };
+      },
+      onViewChanged() {
+        viewed.changes += 1;
+        local.changed();
       },
       log: { info() {}, warn(message) { warnings.push(message); } },
     });
@@ -160,7 +165,7 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingRuns = false) 
       return fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => name.endsWith('.json')) : [];
     });
   };
-  return { root, rows, calls, asked, state, host, files, local, recording, warnings, listed, pass, until };
+  return { root, rows, calls, asked, state, host, files, local, recording, warnings, viewed, listed, pass, until };
 }
 
 const addApi = { type: 'entry.add', entryKey: 'api', entry: { kind: 'api', name: 'API' } } as const;
@@ -328,6 +333,43 @@ test('follows the account switch: turned on elsewhere it starts, turned off it s
   await p.pass(10 * MINUTE);
   assert.deepEqual(p.listed(), ['relay']);
   assert.deepEqual([...new Set(p.asked.slice(before))], []);
+});
+
+test('shows the table, changes it and flips the switch from this Host, saying so once each time', async t => {
+  const p = profile(t, false, true);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { use } = p.recording();
+  const off = use.view();
+  assert.deepEqual([off.enabled, off.ready, off.entries.length], [false, false, 0]);
+  use.start();
+  await p.pass(MINUTE);
+  assert.equal((await use.setEnabled(true)).enabled, true);
+  await p.until(() => use.view().entries.length === 1 && use.view().devices.length === 1);
+  const [entry] = use.view().entries;
+  assert.equal(entry!.localProviderId, 'relay');
+  assert.equal(entry!.cells[HOST]?.mode, 'direct');
+
+  await p.pass(2 * MINUTE);
+  const settled = p.viewed.changes;
+  await p.pass(10 * MINUTE);
+  assert.equal(p.viewed.changes, settled);
+
+  const refused = () => { throw new Error('owner changed'); };
+  await assert.rejects(use.setCell({ entryKey: entry!.key, deviceId: HOST, choice: { mode: 'off' } }, refused), /owner changed/);
+  assert.equal(use.view().entries[0]!.cells[HOST]?.mode, 'direct');
+  assert.deepEqual(await use.setCell({ entryKey: entry!.key, deviceId: HOST, choice: { mode: 'off' } }), { status: 'saved' });
+  assert.equal(use.view().entries[0]!.cells[HOST]?.mode, 'off');
+  await p.pass(MINUTE);
+  assert.ok(p.viewed.changes > settled);
+
+  await assert.rejects(use.setEnabled(false, refused));
+  assert.equal(use.view().enabled, true);
+  assert.equal((await use.setEnabled(false)).enabled, false);
+  assert.deepEqual([use.view().ready, use.view().entries.length], [false, 0]);
+  use.stop();
+  const stopped = p.viewed.changes;
+  await p.pass(2 * MINUTE);
+  assert.equal(p.viewed.changes, stopped);
 });
 
 test('sends nothing that says where an API provider connects, what it offers or what it goes by on this Host', async t => {

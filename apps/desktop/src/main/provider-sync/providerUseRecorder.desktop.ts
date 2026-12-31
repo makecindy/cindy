@@ -19,6 +19,7 @@ import {
 import { listPluginEngineViews, onPluginEnginesChanged } from '../maker-ipc/pluginEnginesIpc.js';
 import { ownerScopedPath } from '../ownerContext.js';
 import { listProviderGroups, onProviderGroupChanged, readProviderGroup } from '../provider-group/store.js';
+import { remoteAgentHostRunningProviders } from '../remote-agent/host/service.js';
 import type {
   ProviderUseSetCellInput,
   ProviderUseSetCellResult,
@@ -42,6 +43,7 @@ import {
 } from './providerSyncStorage.js';
 import { createProviderSyncSwitch, providerSyncForcedByEnv } from './providerSyncSwitchCore.js';
 import { createProviderUse } from './providerUseCore.js';
+import { createProviderUseViewChanges } from './providerUseIpcCore.js';
 import { createProviderUseRecorder } from './providerUseRecorderCore.js';
 import {
   buildProviderUseView,
@@ -52,20 +54,13 @@ import {
 } from './providerUseViewCore.js';
 
 const log = desktopMakerLogger.child('provider-use');
-const VIEW_CHANGE_DELAY_MS = 150;
 
 const viewListeners = new Set<() => void>();
-let viewTimer: ReturnType<typeof setTimeout> | null = null;
-
-function viewChanged(): void {
-  if (viewTimer) return;
-  viewTimer = setTimeout(() => {
-    viewTimer = null;
-    for (const listener of [...viewListeners]) {
-      try { listener(); } catch { log.warn('provider use view listener failed'); }
-    }
-  }, VIEW_CHANGE_DELAY_MS);
-}
+const viewChanged = createProviderUseViewChanges(() => {
+  for (const listener of [...viewListeners]) {
+    try { listener(); } catch { log.warn('provider use view listener failed'); }
+  }
+}).changed;
 
 export const desktopProviderSyncSwitch = createProviderSyncSwitch({
   preferences: createDesktopAccountPreferences('providers'),
@@ -115,6 +110,7 @@ const desktopProviderUseRecorder = createProviderUseRecorder({
   },
   remoteAccess: {
     allowed: (fact) => isRemoteProviderInvocationAllowed(fact.localId),
+    inUse: (fact) => remoteAgentHostRunningProviders().includes(fact.localId),
     depended(fact) {
       if (readProviderGroup(fact.localId) !== null) return true;
       for (const group of Object.values(listProviderGroups())) {

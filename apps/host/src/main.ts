@@ -112,6 +112,7 @@ import { createHostPeerInbox, hostPeerInboxRoute, type HostPeerInbox } from './a
 import { PEER_INBOX_LOCAL_STATE_FILE } from '../../desktop/src/main/peer-inbox/peerInboxLocalStateCore.js';
 import { bindPeerInboxTurnOutcome } from '../../desktop/src/main/peer-inbox/peerInboxTurn.js';
 import { PEER_INBOX_CHANGED_CHANNEL } from '../../desktop/src/shared/peerInbox.js';
+import { PROVIDER_USE_CHANGED_CHANNEL } from '../../desktop/src/shared/providerUseView.js';
 import { createBusinessSessionId } from '../../desktop/src/main/sessionIds.js';
 import { applyProviderUseLocally } from '../../desktop/src/main/provider-sync/localProviderUseApply.js';
 import { createAccountPreferenceChanges } from '../../desktop/src/main/account-preferences/accountPreferencesCore.js';
@@ -4969,7 +4970,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   currentGateway, eventHub, generatedImages, ghostsIpcService, hostAutoTitle, hostAuxiliaryModels,
   hostGoal, hostLog, hostModelGroups, hostProfile, hostProviderBindings, hostProviderGroups,
   hostProviderSettings, hostSessionStop, hostTaskSummary, hostWriteRefusal, inputQueue,
-  peerInbox: () => hostPeerInbox?.inbox() ?? null,
+  peerInbox: () => hostPeerInbox?.inbox() ?? null, providerUse: () => hostProviderUse,
   insertSessionMessage, interactionBroker, isHostCompanionModelVisible, layout, listProviders,
   maintenanceBridge: maintenanceSupervision.bridge, databaseMaintenanceSupervision: maintenanceSupervision.databaseMaintenance,
   memberCatalogAccess: () => deviceLink?.captureOrcaCatalogAuthority(),
@@ -7299,6 +7300,7 @@ function startDeviceLink(): void {
         hostProviderSettings.broadcastProviderChanged();
       },
       remoteAllowed: fact => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(fact.localId) === true,
+      remoteInUse: fact => deviceLink?.remoteAgentTurnRunningProviders().includes(fact.localId) === true,
       remoteDepended: fact => {
         if (hostProviderGroups.readProviderGroup(fact.localId) !== null) return true;
         for (const group of Object.values(hostProviderGroups.listProviderGroups())) {
@@ -7324,6 +7326,12 @@ function startDeviceLink(): void {
         remoteProviderAccessStore?.onRemoteProviderAccessChanged(() => listener()),
       ];
       return () => { for (const off of offs) off?.(); };
+    },
+    onViewChanged() {
+      eventHub.publish({
+        type: 'plugin_push', channel: PROVIDER_USE_CHANGED_CHANNEL, payload: {}, ownerStamp: getActiveDataOwnerPushStamp(),
+      });
+      hostProviderSettings.broadcastProviderChanged();
     },
     log: providerSyncLog,
   });

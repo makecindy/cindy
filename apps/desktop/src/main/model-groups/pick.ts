@@ -40,6 +40,7 @@ export interface ModelGroupCandidateFactsOptions {
   continuingSourceKey?: string;
   boundQuotaSource?: { key: string; accountId: string };
   failoverCovers?: ReadonlyMap<string, readonly string[]>;
+  notUsedHere?: ReadonlySet<number>;
 }
 
 export interface ModelGroupQuotaLimit {

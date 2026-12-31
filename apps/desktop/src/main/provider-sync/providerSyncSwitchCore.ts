@@ -49,7 +49,7 @@ export interface ProviderSyncSwitch {
   subscribe(listener: () => void): () => void;
   notifyPreferenceChanged(key: string): void;
   check(): void;
-  set(on: boolean): Promise<ProviderSyncSwitchState>;
+  set(on: boolean, assertAllowed?: () => void): Promise<ProviderSyncSwitchState>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -224,12 +224,13 @@ export function createProviderSyncSwitch(ports: ProviderSyncSwitchPorts): Provid
       }
       void read(epoch);
     },
-    async set(value) {
+    async set(value, assertAllowed) {
       if (!adopt()) throw new AccountPreferenceError('AUTH_REQUIRED');
       const at = epoch;
       const by = ports.deviceId();
       const assertCurrent = () => {
         if (!current(at)) throw new AccountPreferenceError('ACCOUNT_CHANGED');
+        assertAllowed?.();
       };
       await ports.preferences.update(PROVIDER_SYNC_SWITCH_KEY, (raw) => {
         const existing = parseProviderSyncSwitch(raw);

@@ -9,6 +9,7 @@ import { HOOK_CONTROL_EVENT } from '../shared/hookControlIpc.js';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../shared/modelAccess.js';
 import { PLUGIN_ENGINES_PUSH } from '../shared/pluginEngines.js';
 import { PEER_INBOX_CHANGED_CHANNEL } from '../shared/peerInbox.js';
+import { PROVIDER_USE_CHANGED_CHANNEL } from '../shared/providerUseView.js';
 import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../shared/sessionImport.js';
 import { TASK_ARCHIVE_NOTICE, TASK_MANAGEMENT_CHANGED } from '../shared/taskManagement.js';
 import {
@@ -45,6 +46,7 @@ export function isHostActiveOwnerPush(channel: string): boolean {
     || channel === MAKER_PUSH.BOT_LIFECYCLE_CHANGED
     || channel === MAKER_PUSH.BOT_WORKBENCH_CHANGED
     || channel === PEER_INBOX_CHANGED_CHANNEL
+    || channel === PROVIDER_USE_CHANGED_CHANNEL
     || channel === PROJECT_IMPORTS_CHANGED_CHANNEL
     || channel === ORCA_PEER_BOARD_CHANGED
     || channel === ORCA_SAVED_TEAMS_CHANGED

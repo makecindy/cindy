@@ -470,6 +470,7 @@ test('the Host fences workbench, inbox, project import, and saved team pushes to
   const privateEvents = [
     { type: 'plugin_push', channel: 'maker:bot-workbench:changed', payload: { botId: 'bot-fixture' } },
     { type: 'plugin_push', channel: 'maker:peer-inbox:changed', payload: null },
+    { type: 'plugin_push', channel: 'maker:provider-use:changed', payload: {} },
     { type: 'plugin_push', channel: 'sidebar-settings:project-imports-changed', payload: { jobs: [] } },
     { type: 'plugin_push', channel: 'maker:orca-saved-teams:changed', payload: 2 },
   ];

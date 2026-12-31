@@ -24,11 +24,10 @@ import type { DeploymentDetectionResult } from '../../shared/providerDetection.j
 import { pruneProviderGroupBindings } from '../provider-group/bindings.desktop.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import {
-  isProviderUseSetCellInput,
-  type ProviderUseSetCellInput,
-  type ProviderUseSetCellResult,
-  type ProviderUseView,
-} from '../../shared/providerUseView.js';
+  serveProviderUseSetCell,
+  serveProviderUseSetEnabled,
+  type ProviderUseService,
+} from '../provider-sync/providerUseIpcCore.js';
 import { writeProviderGroup } from '../provider-group/store.js';
 import { detachRemovedProviders } from '../subscription-accounts/placement.js';
 
@@ -262,11 +261,7 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   setRemoteProviderInvocationEnabled?(providerId: string, enabled: boolean): void | Promise<void>;
   getProviderRunLocation?(providerId: string): string | undefined;
   setProviderRunLocation?(providerId: string, location: string | null): void;
-  providerUse?: {
-    view(): ProviderUseView;
-    setCell(input: ProviderUseSetCellInput): Promise<ProviderUseSetCellResult>;
-    setEnabled(enabled: boolean): Promise<ProviderUseView>;
-  };
+  providerUse?: ProviderUseService;
   clearProviderDisableOverrides?(providerId: string): void;
   getLedgerCurrency(): MoneyCurrency;
   readModelPriceOverride(target: ModelPriceOverrideTarget): ModelPriceOverrideView;
@@ -1263,20 +1258,13 @@ export function registerProviderHandlers(
   registry.handle(MAKER_INVOKE.PROVIDER_USE_SET_CELL, async (event, input: unknown) => {
     assertTrustedProviderMutationSender(event);
     if (!deps.providerUse) throwIpcError('INTERNAL', 'provider use is not wired');
-    if (!isProviderUseSetCellInput(input)) throwIpcError('INVALID_PARAMS', 'invalid provider use change');
-    return deps.providerUse.setCell(input);
+    return serveProviderUseSetCell(deps.providerUse, input);
   });
 
   registry.handle(MAKER_INVOKE.PROVIDER_USE_SET_ENABLED, async (event, input: unknown) => {
     assertTrustedProviderMutationSender(event);
     if (!deps.providerUse) throwIpcError('INTERNAL', 'provider use is not wired');
-    const enabled = (input as { enabled?: unknown } | null)?.enabled;
-    if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled required');
-    try {
-      return await deps.providerUse.setEnabled(enabled);
-    } catch {
-      throwIpcError('INTERNAL', 'provider sync switch could not be saved');
-    }
+    return serveProviderUseSetEnabled(deps.providerUse, input);
   });
 
   const parsePriceTarget = (value: unknown): ModelPriceOverrideTarget => {

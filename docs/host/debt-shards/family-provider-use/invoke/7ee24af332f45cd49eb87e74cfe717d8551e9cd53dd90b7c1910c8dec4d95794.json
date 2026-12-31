@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:provider-use:set-enabled",
+  "row": "| `maker:provider-use:set-enabled` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}
