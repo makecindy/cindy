@@ -951,9 +951,14 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         await exec();
         return isTargetCurrent();
       } catch (err) {
-        if (!isTargetCurrent()) return false;
+        if (!isDataOwnerGenerationCurrent(startedOwner)) return false;
         const message = messageFromOperationError(err);
-        setOperationError(decorateError ? decorateError(message, err) : message);
+        const decorated = decorateError ? decorateError(message, err) : message;
+        if (!isTargetCurrent()) {
+          toast.error(decorated);
+          return false;
+        }
+        setOperationError(decorated);
         refresh();
         return false;
       } finally {

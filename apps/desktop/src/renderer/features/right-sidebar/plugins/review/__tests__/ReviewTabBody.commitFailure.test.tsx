@@ -251,9 +251,9 @@ describe('ReviewTabBody commit failure handoff isolation', () => {
 
   it('drops an in-flight commit failure when switching to another session before it rejects', async () => {
     let rejectCommit!: (err: Error) => void;
-    const commit = vi.fn(
+    const commit = vi.fn<() => Promise<ReviewCommitResult>>(
       () =>
-        new Promise((_resolve, reject) => {
+        new Promise<ReviewCommitResult>((_resolve, reject) => {
           rejectCommit = reject;
         }),
     );
@@ -355,9 +355,9 @@ describe('ReviewTabBody commit failure handoff isolation', () => {
 
   it('drops an in-flight commit failure when switching accounts before it rejects', async () => {
     let rejectCommit!: (err: Error) => void;
-    const commit = vi.fn(
+    const commit = vi.fn<() => Promise<ReviewCommitResult>>(
       () =>
-        new Promise((_resolve, reject) => {
+        new Promise<ReviewCommitResult>((_resolve, reject) => {
           rejectCommit = reject;
         }),
     );
@@ -384,14 +384,15 @@ describe('ReviewTabBody commit failure handoff isolation', () => {
   it('continues pushing the original session when switching sessions during commit-and-push without overwriting the new session view', async () => {
     const toastSuccess = vi.spyOn(toast, 'success').mockImplementation(() => '');
     let resolveCommit!: (result: ReviewCommitResult) => void;
-    const commit = vi.fn(
+    const commit = vi.fn<() => Promise<ReviewCommitResult>>(
       () =>
         new Promise<ReviewCommitResult>((resolve) => {
           resolveCommit = resolve;
         }),
     );
-    const push = vi.fn(async ({ sessionId }: { sessionId: string }) =>
-      buildPushedResult(sessionId, 'feat/session-a-pushed', 'src/session-a-pushed.ts'),
+    const push = vi.fn<(req: { sessionId: string }) => Promise<ReviewPushResult>>(
+      async ({ sessionId }) =>
+        buildPushedResult(sessionId, 'feat/session-a-pushed', 'src/session-a-pushed.ts'),
     );
     stubElectronApi(commit, {
       push,
@@ -447,14 +448,15 @@ describe('ReviewTabBody commit failure handoff isolation', () => {
   it('continues pushing the original session when unmounting the review panel during commit-and-push', async () => {
     const toastSuccess = vi.spyOn(toast, 'success').mockImplementation(() => '');
     let resolveCommit!: (result: ReviewCommitResult) => void;
-    const commit = vi.fn(
+    const commit = vi.fn<() => Promise<ReviewCommitResult>>(
       () =>
         new Promise<ReviewCommitResult>((resolve) => {
           resolveCommit = resolve;
         }),
     );
-    const push = vi.fn(async ({ sessionId }: { sessionId: string }) =>
-      buildPushedResult(sessionId, 'feat/session-a-pushed', 'src/session-a-pushed.ts'),
+    const push = vi.fn<(req: { sessionId: string }) => Promise<ReviewPushResult>>(
+      async ({ sessionId }) =>
+        buildPushedResult(sessionId, 'feat/session-a-pushed', 'src/session-a-pushed.ts'),
     );
     stubElectronApi(commit, { push });
 
@@ -482,14 +484,15 @@ describe('ReviewTabBody commit failure handoff isolation', () => {
 
   it('stops pushing after commit when switching accounts during commit-and-push', async () => {
     let resolveCommit!: (result: ReviewCommitResult) => void;
-    const commit = vi.fn(
+    const commit = vi.fn<() => Promise<ReviewCommitResult>>(
       () =>
         new Promise<ReviewCommitResult>((resolve) => {
           resolveCommit = resolve;
         }),
     );
-    const push = vi.fn(async ({ sessionId }: { sessionId: string }) =>
-      buildPushedResult(sessionId, 'feat/session-a-pushed', 'src/session-a-pushed.ts'),
+    const push = vi.fn<(req: { sessionId: string }) => Promise<ReviewPushResult>>(
+      async ({ sessionId }) =>
+        buildPushedResult(sessionId, 'feat/session-a-pushed', 'src/session-a-pushed.ts'),
     );
     stubElectronApi(commit, { push });
 
@@ -517,7 +520,7 @@ describe('ReviewTabBody commit failure handoff isolation', () => {
   it('keeps the new session view intact when a standalone push finishes after switching sessions', async () => {
     const toastSuccess = vi.spyOn(toast, 'success').mockImplementation(() => '');
     let resolvePush!: (result: ReviewPushResult) => void;
-    const push = vi.fn(
+    const push = vi.fn<(req: { sessionId: string }) => Promise<ReviewPushResult>>(
       () =>
         new Promise<ReviewPushResult>((resolve) => {
           resolvePush = resolve;
@@ -572,5 +575,188 @@ describe('ReviewTabBody commit failure handoff isolation', () => {
     expect(screen.getByText('feat/session-b')).toBeTruthy();
     expect(screen.queryByText('feat/session-a-pushed')).toBeNull();
     toastSuccess.mockRestore();
+  });
+
+  it('shows a toast error without touching or refreshing the new session when push fails after switching sessions', async () => {
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    let rejectPush!: (err: Error) => void;
+    const push = vi.fn<(req: { sessionId: string }) => Promise<ReviewPushResult>>(
+      () =>
+        new Promise<ReviewPushResult>((_resolve, reject) => {
+          rejectPush = reject;
+        }),
+    );
+    const get = vi.fn<(req: { sessionId: string }) => Promise<ReviewData>>(
+      async ({ sessionId }) =>
+        sessionId === 'session-a'
+          ? buildReviewData('session-a', { branch: 'feat/session-a', filePath: 'src/session-a.ts', ahead: 1 })
+          : buildReviewData('session-b', { branch: 'feat/session-b', filePath: 'src/session-b.ts', ahead: 0 }),
+    );
+    stubElectronApi(
+      async () => ({
+        data: buildReviewData('session-a'),
+        commitOid: '2222222222222222222222222222222222222222',
+        stdout: '',
+        stderr: '',
+      }),
+      { push, get },
+    );
+
+    const view = renderReview('session-a');
+    await screen.findByText('feat/session-a');
+    await triggerPushOnly();
+    await waitFor(() => expect(push).toHaveBeenCalledOnce());
+
+    view.rerender(
+      <ConfirmDialogProvider>
+        <ReviewTabBody
+          state={REVIEW_STATE}
+          ctx={{
+            tabId: 'review',
+            sessionId: 'session-b',
+            workdir: '/fixture',
+            remoteHostId: null,
+            deviceLinkDeviceId: null,
+            patchState: vi.fn(),
+            onVisibilityChange: vi.fn(),
+            setCloseInterceptor: () => vi.fn(),
+          }}
+        />
+      </ConfirmDialogProvider>,
+    );
+    await screen.findByText('feat/session-b');
+    const getCallsBeforeFailure = get.mock.calls.filter(([req]) => req.sessionId === 'session-b').length;
+
+    await act(async () => {
+      rejectPush(new Error('remote rejected'));
+      await Promise.resolve();
+    });
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith('rightSidebar.review.push.failedTitle\nremote rejected'),
+    );
+    expect(toastError).toHaveBeenCalledOnce();
+    expect(screen.queryByText('rightSidebar.review.push.failedTitle')).toBeNull();
+    expect(screen.queryByText(/remote rejected/)).toBeNull();
+    expect(get.mock.calls.filter(([req]) => req.sessionId === 'session-b').length).toBe(
+      getCallsBeforeFailure,
+    );
+    toastError.mockRestore();
+  });
+
+  it('shows a toast error when push fails after unmounting the review panel', async () => {
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    let rejectPush!: (err: Error) => void;
+    const push = vi.fn<(req: { sessionId: string }) => Promise<ReviewPushResult>>(
+      () =>
+        new Promise<ReviewPushResult>((_resolve, reject) => {
+          rejectPush = reject;
+        }),
+    );
+    stubElectronApi(
+      async () => ({
+        data: buildReviewData('session-a'),
+        commitOid: '2222222222222222222222222222222222222222',
+        stdout: '',
+        stderr: '',
+      }),
+      {
+        push,
+        get: async ({ sessionId }) => buildReviewData(sessionId, { ahead: 1 }),
+      },
+    );
+
+    const view = renderReview('session-a');
+    await triggerPushOnly();
+    await waitFor(() => expect(push).toHaveBeenCalledOnce());
+
+    view.unmount();
+
+    await act(async () => {
+      rejectPush(new Error('remote rejected'));
+      await Promise.resolve();
+    });
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith('rightSidebar.review.push.failedTitle\nremote rejected'),
+    );
+    expect(toastError).toHaveBeenCalledOnce();
+    toastError.mockRestore();
+  });
+
+  it('suppresses push failure notices and toasts when switching accounts during push', async () => {
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    let rejectPush!: (err: Error) => void;
+    const push = vi.fn<(req: { sessionId: string }) => Promise<ReviewPushResult>>(
+      () =>
+        new Promise<ReviewPushResult>((_resolve, reject) => {
+          rejectPush = reject;
+        }),
+    );
+    stubElectronApi(
+      async () => ({
+        data: buildReviewData('session-a'),
+        commitOid: '2222222222222222222222222222222222222222',
+        stdout: '',
+        stderr: '',
+      }),
+      {
+        push,
+        get: async ({ sessionId }) => buildReviewData(sessionId, { ahead: 1 }),
+      },
+    );
+
+    renderReview('session-a');
+    await triggerPushOnly();
+    await waitFor(() => expect(push).toHaveBeenCalledOnce());
+
+    act(() => {
+      setDataOwnerGeneration('owner-b', 2);
+    });
+
+    await act(async () => {
+      rejectPush(new Error('remote rejected'));
+      await Promise.resolve();
+    });
+
+    expect(toastError).not.toHaveBeenCalled();
+    expect(screen.queryByText('rightSidebar.review.push.failedTitle')).toBeNull();
+    toastError.mockRestore();
+  });
+
+  it('shows push failure inline without duplicating a toast when staying on the same session', async () => {
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    let rejectPush!: (err: Error) => void;
+    const push = vi.fn<(req: { sessionId: string }) => Promise<ReviewPushResult>>(
+      () =>
+        new Promise<ReviewPushResult>((_resolve, reject) => {
+          rejectPush = reject;
+        }),
+    );
+    stubElectronApi(
+      async () => ({
+        data: buildReviewData('session-a'),
+        commitOid: '2222222222222222222222222222222222222222',
+        stdout: '',
+        stderr: '',
+      }),
+      {
+        push,
+        get: async ({ sessionId }) => buildReviewData(sessionId, { ahead: 1 }),
+      },
+    );
+
+    renderReview('session-a');
+    await triggerPushOnly();
+    await waitFor(() => expect(push).toHaveBeenCalledOnce());
+
+    await act(async () => {
+      rejectPush(new Error('remote rejected'));
+      await Promise.resolve();
+    });
+
+    await screen.findByText('rightSidebar.review.push.failedTitle');
+    expect(toastError).not.toHaveBeenCalled();
+    toastError.mockRestore();
   });
 });
