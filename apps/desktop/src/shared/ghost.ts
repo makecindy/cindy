@@ -7051,6 +7051,7 @@ export type GhostPipeCindyRequest =
       prompt: string;
       expectJson?: boolean;
       maxTokens?: number;
+      useSessionModel?: boolean;
       callId?: string;
     }
   | {
@@ -7143,6 +7144,7 @@ export type GhostPipeModelResult =
       ok: true;
       text: string;
       model?: string;
+      usedSessionModel?: boolean;
     }
   | ({
       ok: true;

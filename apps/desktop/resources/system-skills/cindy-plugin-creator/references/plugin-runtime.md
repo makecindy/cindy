@@ -262,8 +262,7 @@ await cindy.send({ type: 'cindy-request', kind: 'release_media', hash: r.hash })
 
 ### 4.0.2 快问快答:向 Cindy 的快速通道要一段文字(oneshot_text)
 
-需要"问一句、拿一段文字答案"(总结、分类、改写、抽取)而不需要 Agent 动用
-任何工具时,不要发起 Agent 回合——用快问快答,几秒到几十秒出结果,便宜得多:
+总结、分类、改写、抽取等无需 Agent/工具的一次性文本请求用快问快答:
 
 ```js
 // 需声明:"cindy": { "text": ["oneshot"] }
@@ -272,39 +271,20 @@ const r = await cindy.send({
   type: 'cindy-request',
   kind: 'oneshot_text',
   prompt: '把下面的反馈按情绪分成 正面/负面/中性,只回类别词:\n' + feedback,
-  // expectJson: true,     // 可选:要求只输出 JSON,主机校验可解析
-  // maxTokens: 256,       // 可选正整数;缺省按模型自然输出,60s 超时兜底
-  callId: msg.callId,      // tool-call 触发时务必带上(归因)
+  // expectJson: true,      // 可选:要求只输出 JSON,主机校验可解析
+  // maxTokens: 256,        // 可选正整数;缺省按模型自然输出,60s 超时兜底
+  // useSessionModel: true, // 可选:静默跟随当前任务可执行模型(不写主对话、不读聊天记录)
+  callId: msg.callId,       // tool-call 触发时带上(归因与会话绑定)
 });
-// 成功:{ ok:true, text:'…', model:'…' }(model = 实际应答的通道/型号,仅诊断)
-// 失败:{ ok:false, message, errorCode }
+// 成功:{ ok:true, text:'…', model:'…', usedSessionModel? };失败:{ ok:false, message, errorCode }
 ```
 
 规矩与边界:
 
-- 它走主机的**轻量任务模型链**(用户在设置里配置的快速通道,与会话自动起
-  标题同一条),不拉起 Agent、没有工具、碰不到用户文件、不进任何会话——
-  要"干活"(读文件、查资料、多步操作)请用派活(§4.11.1);
-- 选型仍不在你手里(没有 tier/model 参数),但有两级偏好:**用户可在插件
-  详情页「模型与任务」里给这个插件选一个模型**(插件只有这一个模型字段,快问
-  快答与你新建的任务共用;选了就钉死,失败不回落);你也可以在身份卡
-  `cindy` 里声明 `"oneshotModel": "<目录模型 id>"` 表达偏好——主机目录解析
-  得到(且用户没停用)就用它,解析不到按未声明处理。优先级:用户选的模型 >
-  你的声明 > 系统辅助模型链。出图/视频/向量没有逐插件选模,按 tier 与系统默认走。
-  声明只表达意图,别拿它当可用性保证;**更老的宿主会整份拒装含此字段的身份卡**
-  (cindy 详单未知类目硬拒),
-  声明前确认目标用户群的主机版本;
-- `errorCode:'NO_CANDIDATE'` = 用户当前没有可用的快速通道(未配置或凭证
-  不可用)。**这是正常失败面**:如实提示用户,不要重试轰炸。账号切换、刚登录
-  凭证还在下发或同步暂时失败时主机回 `'INTERNAL'` 而不是它,稍后可以再试。
-  例外:用户在详情页把这个插件钉在非 Cindy 的供应商上时,Cindy 凭证下发救不回
-  那条路由,这段窗口里无候选照样回 `'NO_CANDIDATE'`(账号切换期间仍回 `'INTERNAL'`);
-- `expectJson: true` 时主机会剥掉代码围栏并校验 JSON.parse,解析失败返回
-  `errorCode:'BAD_MODEL_OUTPUT'`(message 带原始输出开头供排查)。字段结构
-  在 prompt 里自己描述,主机不做逐字段 schema 校验;
-- prompt ≤32768 字符;同步返回,没有异步单;每插件在途上限与媒体代办共用
-  (用户可配);详情页会单列一行「可向 Cindy 的快速通道提问」。
-- 工具透传在途 `callId` 以联动取消（`CANCELLED`）；自主请求可省略，详见[取消](plugin-host-ui.md#动作调度与取消)。
+- 走主机轻量任务模型链,不拉起 Agent、无工具、不进会话;多步任务用派活(§4.11.1);
+- 选型优先级:用户详情页选的模型(钉死不回落) > 当前任务可执行模型(传 `useSessionModel: true` 且通过校验时) > 身份卡 `oneshotModel` 声明 > 系统辅助模型链。传 `useSessionModel: true` 时优先按 `callId` 核实本机会话,主对话空闲时由 `taskView` / `panel` / 已批准 MCP App UI 未传 `callId` 发起则自动绑定当前聚焦本机任务,不隐式读聊天记录(需要上下文自行用 `history` 读取);当前任务模型不可路由(如内置 Claude 订阅 CLI、ACP 或远端会话)时自动回落并返回 `usedSessionModel: false`。`oneshotModel` 仅表达偏好,老宿主会拒装含此字段的身份卡;出图/视频/向量无逐插件选模;
+- `errorCode:'NO_CANDIDATE'` 表示无可用快速通道(正常失败面,如实提示勿重试);账号切换或凭证同步期间回 `'INTERNAL'`(钉在非 Cindy 供应商上时凭证下发窗口仍回 `'NO_CANDIDATE'`);
+- `expectJson: true` 会剥围栏并校验 `JSON.parse`,失败回 `BAD_MODEL_OUTPUT`;prompt ≤32768 字符,同步返回,与媒体代办共用在途上限;透传 `callId` 联动取消(`CANCELLED`),详见[取消](plugin-host-ui.md#动作调度与取消)。
 
 ### 4.0.3 文本转向量:把文字算成向量做语义检索(embed_text)
 
