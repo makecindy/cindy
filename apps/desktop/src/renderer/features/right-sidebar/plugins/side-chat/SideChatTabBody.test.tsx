@@ -3,13 +3,13 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TabKindHostContext } from '../../types';
 
-const mocks = vi.hoisted(() => ({ navigate: vi.fn(), invoke: vi.fn(), subscribe: vi.fn(), pin: vi.fn(), confirm: vi.fn(), archive: vi.fn(), status: vi.fn(), merge: vi.fn(), cache: vi.fn(), closeTab: vi.fn(), clearDraft: vi.fn(), discardDraft: vi.fn(), detached: false, t: (key: string) => key }));
+const mocks = vi.hoisted(() => ({ navigate: vi.fn(), invoke: vi.fn(), subscribe: vi.fn(), pin: vi.fn(), confirm: vi.fn(), archive: vi.fn(), status: vi.fn(), merge: vi.fn(), cache: vi.fn(), closeTab: vi.fn(), clearDraft: vi.fn(), discardDraft: vi.fn(), detached: false, windowFocused: true, t: (key: string) => key }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({ CCAgentSessionView: (props: { sessionIdProp: string; sessionSnapshotProp: unknown; draftKeyProp?: string; awaitingSessionCreation?: boolean; creationFailed?: boolean }) => <div data-testid="editor">{JSON.stringify(props)}</div> }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ getSessionDeviceId: () => undefined, remoteProjectsStore: { pinSessionOrigin: mocks.pin, mergeDeviceSessions: mocks.cache, getDeviceName: () => 'Host' } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: mocks.confirm }) }));
-vi.mock('@/hooks/useWindowVisible', () => ({ useWindowVisible: () => true, useDocumentVisible: () => true }));
+vi.mock('@/hooks/useWindowVisible', () => ({ useWindowVisible: () => mocks.windowFocused, useDocumentVisible: () => true }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { closeSessionQuery: vi.fn(), purgeSession: vi.fn() } }));
 vi.mock('@/lib/composerDraftStore', () => ({ clearDraft: mocks.clearDraft, discardDraft: mocks.discardDraft }));
 vi.mock('@/lib/sessionService', () => ({ setStatus: mocks.status }));
@@ -41,7 +41,7 @@ describe('side chat panel lifecycle', () => {
   let close: (() => Promise<boolean>) | null;
   const ctx = { sessionId: 'parent', tabId: 'tab', setCloseInterceptor: (fn: () => Promise<boolean>) => { close = fn; return () => { close = null; }; } } as unknown as TabKindHostContext;
   beforeEach(() => {
-    vi.clearAllMocks(); close = null; mocks.detached = false;
+    vi.clearAllMocks(); close = null; mocks.detached = false; mocks.windowFocused = true;
     __resetPendingSideChatsForTest();
     mocks.confirm.mockResolvedValue(false); mocks.status.mockResolvedValue(undefined);
     mocks.subscribe.mockReturnValue(() => {});
@@ -354,5 +354,51 @@ describe('side chat panel lifecycle', () => {
     view.rerender(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active />);
     expect(getSessionAttentionKind('child')).toBeUndefined();
     clearSessionAttention('child', { intent: 'explicit' });
+  });
+
+  it('retries a lost foreground dismissal after the attention is cleared and the view refocuses', () => {
+    let mainFocused = false;
+    const notifications = new Set(['child', 'other']);
+    const clearIpc = vi.fn(async (id: string) => { if (mainFocused) notifications.delete(id); });
+    Object.assign(window.electronAPI, { platform: 'win32', notificationClearSessionAttention: clearIpc });
+    addSessionAttention('child', 'done');
+    const view = render(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active />);
+    expect(getSessionAttentionKind('child')).toBeUndefined();
+    expect(clearIpc).toHaveBeenCalledTimes(1);
+    expect(notifications.has('child')).toBe(true);
+    mocks.windowFocused = false;
+    act(() => { window.dispatchEvent(new Event('blur')); });
+    view.rerender(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active />);
+    mainFocused = true;
+    mocks.windowFocused = true;
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    view.rerender(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active />);
+    expect(clearIpc).toHaveBeenCalledTimes(2);
+    expect([...notifications]).toEqual(['other']);
+    expect(clearIpc).toHaveBeenLastCalledWith('child', 'passive', undefined, { dismissReadCompletions: true });
+    view.rerender(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active />);
+    expect(clearIpc).toHaveBeenCalledTimes(2);
+  });
+
+  it('requests completion dismissal only for the viewed local side-chat when unheld', () => {
+    const clearIpc = vi.fn().mockResolvedValue(undefined);
+    Object.assign(window.electronAPI, { notificationClearSessionAttention: clearIpc });
+    addSessionAttention('child', 'done');
+    addSessionAttention('other', 'done');
+    clearIpc.mockClear();
+
+    render(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active />);
+    expect(clearIpc).toHaveBeenCalledExactlyOnceWith('child', 'passive', undefined, {
+      dismissReadCompletions: true,
+    });
+    expect(getSessionAttentionKind('other')).toBe('done');
+
+    clearIpc.mockClear();
+    act(() => {
+      markSessionUnread('child');
+    });
+    expect(clearIpc).not.toHaveBeenCalled();
+    clearSessionAttention('child', { intent: 'explicit' });
+    clearSessionAttention('other', { intent: 'explicit' });
   });
 });

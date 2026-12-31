@@ -140,7 +140,7 @@ import {
   createHostProfileCoexistenceMonitor, createHostProfileHoldInput, createDesktopScanner, HOST_PROFILE_IN_USE_BY_DESKTOP, HostProfileInUseError,
   type CoexistenceMonitor, type CoexistenceState,
 } from './agent/profile-coexistence.js';
-import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck, createProviderGroupTaskCheck } from './agent/send-preflight.js';
+import { assertHostTaskExecutionSupported } from './agent/send-preflight.js';
 import { assertCreateRemoteTargetSupported } from './agent/remoteTargetCore.js';
 import { createHostTaskCreate } from './agent/taskCreateCore.js';
 import { createDedicatedScheduleSessionProvisioner } from '../../desktop/src/main/maker-ipc/dedicatedScheduleSession.js';
@@ -298,7 +298,8 @@ import { imRegionalProductionFor } from './assembly/im-regional-production.js';
 import { createWave4Wiring } from './assembly/wave4-wiring.js';
 import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
-import { createHostGroupStorage } from './assembly/provider-group-storage.js';
+import { createHostProviderGroupCutover } from './assembly/provider-group/provider-group-cutover.js';
+import type { HostProviderGroupRecoveryQueue } from './assembly/provider-group/provider-group-recovery.js';
 import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, resolveHarnessBinaryPath } from './agent/harness-binary.js';
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
 import { assembleMakerBinaryVersion } from './assembly/maker-binary-version.js';
@@ -502,7 +503,7 @@ import { createHostScheduleAgentLocation } from './agent/scheduler-agent-locatio
 import { createHostTaskAgentLocation } from './agent/agent-location.js';
 import { sessionLeavingShare, type ShareTaskRoute, type ShareTaskSessionChange, type ShareTaskTurnScope } from './agent/shareTaskLeaseCore.js';
 import { createHostSharedModelSource } from './assembly/shared-model-source.js';
-import { withPlacesReturned } from './assembly/shared-model-tasks.js';
+import { createHostSharedModelGroupPort, withPlacesReturned } from './assembly/shared-model-tasks.js';
 import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
 import { readClaudeIdleMinutesFrom } from '../../desktop/src/main/maker-host/claudeIdleReleaseSettingsCore.js';
@@ -582,7 +583,7 @@ import {
 } from '../../desktop/src/shared/groupBotSettings.js';
 import { readModelGroupsConfig } from '../../desktop/src/main/model-groups/store.js';
 import { modelGroupsConfigForRemote } from '../../desktop/src/shared/modelGroups.js';
-import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
+import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings, useHostManualProxySettings } from './outbound-proxy.ts';
 import { warmHostSystemCaInBackground } from './tls-system-ca.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
@@ -662,11 +663,13 @@ async function readStatusSkillProjectionBoundary(processStatus: { running: boole
   return readSkillProjectionBoundaryStatus(owner);
 }
 
-const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'
-  ? startHostSystemProxySettings().catch((error: unknown) => {
-    console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
-  }) : undefined;
-if (proxyWarmup) {
+const serving = command === undefined || command === 'serve';
+const startProxy = () => startHostSystemProxySettings().catch((error: unknown) => {
+  console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
+});
+let proxyWarmup = command === 'login' || command === 'pi' ? startProxy() : undefined;
+if (serving) useHostManualProxySettings();
+if (serving || proxyWarmup) {
   void warmHostSystemCaInBackground().catch((error: unknown) => {
     console.warn('[host] system CA warmup failed:', error instanceof Error ? error.name : 'UnknownError');
   });
@@ -885,6 +888,7 @@ if (managedPhase === 'preflight') {
   process.exit(1);
 }
 cutoverSignal = profileOccupancy.signal;
+proxyWarmup = startProxy();
 const hostDeviceIdentity = createHostAdoptedDeviceIdentity({
   admission: profileOccupancy.admission,
   cutoverSignal,
@@ -2759,6 +2763,7 @@ async function ensureRuntime(
       },
       readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),
       isProviderGroupTask,
+      ...providerGroupCutover.graphPorts,
       appVersion: layout.version,
       onSessionClose: (id, close) => {
         if (!close.transient && (close.reason === 'requested' || close.reason === 'unexpected'))
@@ -2927,6 +2932,7 @@ async function ensureRuntime(
         }));
       }
     };
+    await providerGroupCutover.ownerReady();
     await startScheduler();
     if (getCurrentDbClientSnapshot()?.client === schedulerOwner && agentGraph) {
       startupQueuedResumeRunner?.cancel();
@@ -3353,9 +3359,19 @@ setSessionOpeningModelAdmission(async body => {
   return { ...body, ...execution, effort: execution.effort ?? '',
     agentKind: execution.agentKind === 'claude-code' ? 'cc' : execution.agentKind };
 });
-const { groups: hostProviderGroups, bindings: hostProviderBindings } = createHostGroupStorage(() => null);
-const assertProviderExecutionSupported = createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups });
-const isProviderGroupTask = createProviderGroupTaskCheck({ hostProviderBindings, hostProviderGroups });
+const providerGroupCutover = createHostProviderGroupCutover({
+  queue: () => inputQueue as unknown as HostProviderGroupRecoveryQueue,
+  getSession: id => agentGraph?.maker.getSession(id),
+  usageWaits: () => startupUsageLimitWaits,
+  usage: () => hostUsageService,
+  deviceLink: () => deviceLink,
+  goal: () => hostGoal,
+  companionShadow: () => hostCompanionShadow(),
+  surfaced: (sessionId, detail) => { eventHub.publish({ type: 'auto_resume_error_surfaced', sessionId, detail }); },
+  log: hostLog,
+});
+const { groups: hostProviderGroups, bindings: hostProviderBindings } = providerGroupCutover.storage;
+const { assertProviderExecutionSupported, isProviderGroupTask } = providerGroupCutover;
 const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true,
   id => !!inputQueue.groupLaneAdmission(id));
 const interactionBroker = createInteractionBroker({
@@ -3538,6 +3554,7 @@ const ensureHostAttachedWorktreeReady = (sessionId: string, workingDir: string) 
 const sessionControlAdmission = createSessionControlAdmission(runtimeAdmission,
   () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(), onAppSessionInvalidated);
 const inputQueue = createInputQueue({
+  ...providerGroupCutover.queuePorts,
   getLocalDeviceId: () => currentDeviceId,
   sessionControlAdmission,
   restoreManagedWorktree: ensureHostManagedWorktreeReady,
@@ -3749,6 +3766,7 @@ const sharedModelSource = createHostSharedModelSource({
   onProfileHold: profileHolds.subscribe,
   warn: code => hostLog.warn('shared model source degraded', { code }),
 });
+const sharedModelGroupPort = createHostSharedModelGroupPort(() => agentGraph?.sharedModelTasks);
 const taskAgentLocation = createHostTaskAgentLocation(scheduleAgentLocation, sharedModelSource.location);
 eventHub.subscribe((event: ShareTaskSessionChange) => {
   const sessionId = sessionLeavingShare(event);
@@ -4112,6 +4130,7 @@ const enqueueUserInput = createUserInputEnqueue({
 });
 
 const runtimeSelection = createHostRuntimeSelection({
+  ...providerGroupCutover.selectionPorts,
   llamaCppPreflight: localModels.preflight,
   agentLocation: taskAgentLocation,
   describeAgentDevice: agentDeviceId => agentDeviceId === null ? readHostDeviceName() : deviceLink?.getKnownDeviceName(agentDeviceId) ?? null,
@@ -4566,7 +4585,7 @@ const hostBotGroupOutbox = createHostBotGroupOutboxRuntime({
 const hostProviderSettings = {
   providerSettingsQueues: createProviderSettingsQueues(),
   listProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
-  withAvailabilityPolicyMutation: <T>(providerId: string, run: () => Promise<T>): Promise<T> => {
+  withAvailabilityPolicyMutation: <T>(providerId: string | undefined, run: () => Promise<T>): Promise<T> => {
     if (!availabilityPolicy) {
       throwIpcError('PRECONDITION_FAILED', 'Host runtime is not ready');
     }
@@ -4844,6 +4863,18 @@ const hostSettingsObservation = settingsObservationRuntimeFor(hostWiringServices
 const hostRegionalIm = imRegionalProductionFor(hostAssemblyContext);
 const resumeCompanionInvitations = createHostCompanionRecovery({ profileDir, profile: () => hostAssemblyContext.companionProfile, servicePath,
   im: hostRegionalIm, isReady: () => runtime.state === 'ready' && account.authenticated && !authClosed && !hostWriteRefusal() });
+providerGroupCutover.start(hostWiringServices, {
+  deviceLink: () => deviceLink,
+  codexRuntime: () => codexRuntime,
+  remoteProviderAccess: () => remoteProviderAccessStore,
+  remoteModelAccess: () => pluginEngines?.remoteModelAccess,
+  hostUsageService: () => hostUsageService,
+  goal: () => hostGoal,
+  companionShadow: hostCompanionShadow,
+  runtimeSelection: () => runtimeSelection,
+  withAvailabilityPolicyMutation: hostProviderSettings.withAvailabilityPolicyMutation,
+  shareExecution: () => sharedModelGroupPort,
+});
 const ipcRoute = createSkillhubHostIpcRoute({
   deletionReplies: true,
   instanceId,
@@ -5893,6 +5924,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     hostSsh = null;
     await attempt(() => drainingOrca);
     await attempt(() => closingConnections);
+    await attempt(() => providerGroupCutover.beforeOwnerChange());
     await attempt(() => inputQueue.dispose());
     await attempt(() => (agentGraph?.maker as { shutdown?: () => Promise<void> } | undefined)?.shutdown?.());
     await attempt(() => inputQueue.drainHistories());
@@ -5912,6 +5944,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => botDirectory.drain());
     await attempt(() => sharedGlobalSkills.drain());
     await attempt(disposeBotSkillRuntimeCache);
+    await attempt(() => providerGroupCutover.retire());
     await attempt(() => closeStorage?.());
   } finally {
     platformTools = null;
@@ -7298,6 +7331,7 @@ function startDeviceLink(): void {
     remotePluginCalls: () => pluginGateway,
     deviceShare: { services: hostWiringServices, endpointDir: layout.configDir },
     providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm, shareSession: () => sharedModelSource.directorySession },
+    ...providerGroupCutover.linkPorts,
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>
       invokeHostLearnFromDevice(ipcRoute, instanceId, getActiveDataOwnerPushStamp(), channel, args, assertAuthorized),
@@ -7715,7 +7749,11 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
     dispose: async () => {
       try { reapCodexToolTreesSync(); }
       catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }
-      await disposeOwnerRuntime();
+      const errors: unknown[] = [];
+      for (const close of [disposeOwnerRuntime, providerGroupCutover.close]) {
+        try { await close(); } catch (error) { errors.push(error); }
+      }
+      if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'Host runtime cleanup failed');
     },
     stopProxy: () => profileOccupancy.drainClients(stopHostSystemProxySettings),
     closeResources() {

@@ -454,12 +454,13 @@ for (const [name, kind, model] of kinds) {
   });
 }
 
-test('other parts of Host can read the same account facts but cannot invalidate a login or reject its credentials', async t => {
+test('other parts of Host can read the same account facts and report rejected credentials, but cannot invalidate a login', async t => {
   const f = await limitedFixture(t, 'anthropic', MODEL, { pooled: true });
   f.signIn('owner@example.invalid', { main: 50 });
   const shared = activeHostSubscriptionAccounts()!.facts;
   const [{ id }] = readPool('anthropic')!.accounts as [SubscriptionAccountConfig];
-  assert.deepEqual(Object.keys(shared).sort(), ['facts', 'known', 'onAccountChange']);
+  assert.deepEqual(Object.keys(shared).sort(), ['credentialOf', 'facts', 'known', 'onAccountChange', 'rejectCredential']);
+  assert.equal('invalidate' in shared, false);
 
   assert.equal(await f.beforeSend(), false);
   assert.equal(shared.known('anthropic', id)?.identity, 'owner@example.invalid');

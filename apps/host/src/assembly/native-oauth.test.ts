@@ -33,6 +33,7 @@ import {
   bindNativeProviderAuth, isNativeProviderAuthBound, unbindNativeProviderAuth,
 } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { createNativeOAuthCommands, type NativeOAuthPorts } from '../../../desktop/src/main/stage5CredentialsCore.js';
+import { CROSS_PROCESS_CLOCK_SKEW_MS } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { createNativeOAuthWindow } from '../../../desktop/src/main/host-window-adapters/nativeOAuthWindowCore.js';
 
 const claude = 'maker:claude-oauth:';
@@ -546,4 +547,60 @@ test('nativeOAuthFamily binds without admission at assembly time and reads updat
   assert.deepEqual(f.effects, []);
   f.state.login = undefined;
   assert.deepEqual(await a.send(claude + 'login'), { ok: true, authorized: true });
+});
+
+test('native OAuth grant tolerates 15ms forward clock skew without extending expiry, rejects >2s skew, and blocks replay across the skewed window', async t => {
+  let clock = Date.now();
+  t.mock.method(Date, 'now', () => clock);
+  const f = await fixture(t);
+  const a = f.openWindow('main');
+
+  f.state.intercept = command => {
+    if (command.step === 'start') clock -= 15;
+  };
+  assert.deepEqual(await a.send(claude + 'login'), { ok: true, authorized: true });
+
+  const replyOutcomes: Array<{ status: number; code: string }> = [];
+  let activeStep: unknown;
+  f.state.intercept = command => {
+    activeStep = command.step;
+    if (command.step === 'start') clock -= 15;
+  };
+  f.state.afterRoute = (channel, result) => {
+    if (channel !== claude + 'login' || activeStep !== 'start' || !result) return undefined;
+    clock += 30_000;
+    return (status, code) => { replyOutcomes.push({ status, code }); };
+  };
+  const callsBeforeClamped = f.calls.length;
+  await assert.rejects(a.send(claude + 'login'));
+  assert.equal(replyOutcomes.length, 1);
+  assert.notEqual(replyOutcomes[0]!.status, 200);
+  assert.equal(f.calls.length, callsBeforeClamped);
+  f.state.afterRoute = undefined;
+
+  f.state.intercept = command => {
+    if (command.step === 'start') clock -= CROSS_PROCESS_CLOCK_SKEW_MS + 1;
+  };
+  await assert.rejects(a.send(claude + 'login'), { code: 'PERMISSION_DENIED' });
+
+  f.state.intercept = command => {
+    if (command.step === 'start') clock += 30_000;
+  };
+  await assert.rejects(a.send(claude + 'login'), { code: 'PERMISSION_DENIED' });
+
+  let capturedStart: Record<string, unknown> | undefined;
+  f.state.intercept = command => {
+    if (command.step === 'start') {
+      clock -= 1_500;
+      capturedStart = { ...command };
+    }
+  };
+  assert.deepEqual(await a.send(claude + 'login'), { ok: true, authorized: true });
+  assert.ok(capturedStart);
+
+  clock += 30_000 + 500;
+  f.state.intercept = command => {
+    if (command.step === 'start') Object.assign(command, capturedStart);
+  };
+  await assert.rejects(a.send(claude + 'login'), { code: 'PERMISSION_DENIED' });
 });
