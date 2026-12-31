@@ -29,6 +29,7 @@ vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => false, isSecondar
 
 import { stopBackgroundTask } from '@/lib/backgroundTaskStop';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { listMessagesFor } from '@/lib/makerTransport';
 import { BackgroundTasksBody } from '../BackgroundTasksBody';
 
 h.text = (key, options) => {
@@ -65,9 +66,9 @@ const emit = async (id: string, status: string, extra: Record<string, unknown> =
   });
   await flush();
 };
-const mount = async () => {
+const mount = async (state: { focusTaskId?: string | null } = {}) => {
   const ctx = { sessionId: sid, patchState: vi.fn() } as never;
-  const view = render(<BackgroundTasksBody state={{}} ctx={ctx} active shellVisible />);
+  const view = render(<BackgroundTasksBody state={state} ctx={ctx} active shellVisible />);
   await flush();
   return view;
 };
@@ -369,5 +370,82 @@ describe('BackgroundTasksBody 只带任务 ID 的更新', () => {
     expect(openedTask()).toBe('tu-a');
     expect(text()).toContain(UNCONFIRMED);
     expect(screen.queryByRole('button', { name: '停止' })).toBeNull();
+  });
+});
+
+describe('BackgroundTasksBody 通过 focusTaskId 定位后台命令', () => {
+  const openedTask = () =>
+    document.querySelector('[data-bash-command-detail]')?.getAttribute('data-bash-command-detail');
+
+  it.each([
+    ['running', '运行中'],
+    ['completed', '已完成'],
+    ['failed', '失败'],
+    ['stopped', '已停止'],
+  ] as const)('定位到 %s 状态的后台命令而不跳到其他命令', async (status, label) => {
+    h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
+    await emit('b', 'completed');
+    await emit('a', status);
+    await mount({ focusTaskId: 'job-a' });
+    expect(openedTask()).toBe('job-a');
+    expect(text()).toContain('构建');
+    expect(text()).toContain(label);
+    expect(text()).not.toContain('run-b');
+  });
+
+  it('历史回放带持久化 backgroundBashResult 时定位到命令详情', async () => {
+    h.rows = [
+      {
+        ...launch('a', '构建', 0),
+        agentMeta: {
+          agentTaskStatus: 'failed',
+          backgroundBashResult: { taskId: 'job-a', summary: 'exit code 2' },
+        },
+      },
+      result('a', 1),
+    ];
+    await mount({ focusTaskId: 'job-a' });
+    expect(openedTask()).toBe('job-a');
+    expect(text()).toContain('构建');
+    expect(text()).toContain('失败');
+    expect(text()).toContain('2');
+  });
+
+  it('只剩聊天启动回执时也能定位到命令详情且不显示空白工作流', async () => {
+    h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
+    await mount({ focusTaskId: 'job-a' });
+    expect(openedTask()).toBe('tu-a');
+    expect(text()).toContain('构建');
+    expect(text()).toContain('run-a');
+    expect(text()).not.toContain('暂无进度');
+    expect(text()).not.toContain('run-b');
+  });
+
+  it('独立窗口消息晚于 focusTaskId 到达时仍会升级为命令详情', async () => {
+    h.rows = [launch('a', '构建', 0), result('a', 1)];
+    type MessagesResult = Awaited<ReturnType<typeof listMessagesFor>>;
+    let releaseMessages: (rows: MessagesResult) => void = () => {};
+    vi.mocked(listMessagesFor).mockImplementationOnce(
+      () => new Promise<MessagesResult>((resolve) => { releaseMessages = resolve; }),
+    );
+    await mount({ focusTaskId: 'job-a' });
+    await act(async () => {
+      releaseMessages(structuredClone(h.rows) as MessagesResult);
+    });
+    await flush();
+    expect(openedTask()).toBe('tu-a');
+    expect(text()).toContain('构建');
+    expect(text()).toContain('run-a');
+  });
+
+  it('两条启动共用回执编号时不跳到任何一条命令', async () => {
+    h.rows = [
+      launch('a', '构建', 0),
+      result('a', 1, 'Command running in background with ID: job-dup. Output is being written to: /tmp/job-dup.output'),
+      launch('b', '测试', 2),
+      result('b', 3, 'Command running in background with ID: job-dup. Output is being written to: /tmp/job-dup.output'),
+    ];
+    await mount({ focusTaskId: 'job-dup' });
+    expect(openedTask()).toBeUndefined();
   });
 });

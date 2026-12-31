@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type MouseEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -71,7 +72,11 @@ import {
 import { WorkflowProgressTree } from './WorkflowProgressTree';
 import { requestChatTaskFocus } from './chatTaskFocusIntent';
 import { BashCommandDetail } from './BashCommandDetail';
-import { resolveSelectedTaskItem } from './selectedTask';
+import {
+  findUniqueReceiptBashItem,
+  hasBashReceiptInMessages,
+  resolveSelectedTaskItem,
+} from './selectedTask';
 import { findUnconfirmedCommands } from './unconfirmedCommands';
 
 const LIST_OUTPUT_POLL_LOCAL_MS = 3_000;
@@ -543,6 +548,19 @@ export function BackgroundTasksBody({
   const visible = (active ?? true) && (shellVisible ?? true);
 
   const inputs = useSessionTaskInputs(sessionId, !visible);
+  const subscribeHistoryLoading = useCallback(
+    (cb: () => void) => (sessionId && visible ? makerChatStore.subscribe(sessionId, cb) : () => {}),
+    [sessionId, visible],
+  );
+  const getInitialHistoryLoading = useCallback(() => {
+    if (!sessionId) return false;
+    return !makerChatStore.getSnapshot(sessionId).historyLoaded && makerChatStore.isInitialHistoryLoading(sessionId);
+  }, [sessionId]);
+  const initialHistoryLoading = useSyncExternalStore(
+    subscribeHistoryLoading,
+    getInitialHistoryLoading,
+    () => false,
+  );
 
   useEffect(() => {
     if (!sessionId || !visible) return;
@@ -710,8 +728,9 @@ export function BackgroundTasksBody({
         completed: completedResolved,
         synthetic: syntheticFocusItem,
         taskUpdates: inputs.taskUpdates,
+        messages: inputs.messages,
       }),
-    [selectedKey, runningResolved, completedResolved, syntheticFocusItem, inputs.taskUpdates],
+    [selectedKey, runningResolved, completedResolved, syntheticFocusItem, inputs.taskUpdates, inputs.messages],
   );
 
   const focusTaskId = state.focusTaskId ?? null;
@@ -721,10 +740,32 @@ export function BackgroundTasksBody({
       (it.kind === 'workflow' || it.kind === 'bash') && it.taskId === focusTaskId;
     const target = runningResolved.find(focusable) ?? completedResolved.find(focusable);
     const focusUpdate = inputs.taskUpdates.get(focusTaskId);
+    const receiptTarget =
+      !target && focusUpdate?.taskType !== 'local_bash'
+        ? findUniqueReceiptBashItem(focusTaskId, inputs.messages, [
+            ...runningResolved,
+            ...completedResolved,
+          ])
+        : null;
     if (target) {
+      setSyntheticFocusItem(null);
       setSelectedKey(target.key);
     } else if (focusUpdate?.taskType === 'local_bash') {
+      setSyntheticFocusItem(null);
       setSelectedKey(focusTaskId);
+    } else if (receiptTarget) {
+      setSyntheticFocusItem(null);
+      setSelectedKey(receiptTarget.key);
+    } else if (
+      initialHistoryLoading ||
+      (sessionId !== null &&
+        !makerChatStore.getSnapshot(sessionId).historyLoaded &&
+        makerChatStore.isInitialHistoryLoading(sessionId))
+    ) {
+      return;
+    } else if (hasBashReceiptInMessages(focusTaskId, inputs.messages)) {
+      ctx.patchState({ focusTaskId: null });
+      return;
     } else {
       setSyntheticFocusItem({
         key: focusTaskId,
@@ -738,7 +779,16 @@ export function BackgroundTasksBody({
       setSelectedKey(focusTaskId);
     }
     ctx.patchState({ focusTaskId: null });
-  }, [focusTaskId, runningResolved, completedResolved, inputs.taskUpdates, ctx]);
+  }, [
+    focusTaskId,
+    runningResolved,
+    completedResolved,
+    inputs.taskUpdates,
+    inputs.messages,
+    initialHistoryLoading,
+    sessionId,
+    ctx,
+  ]);
 
   const handleOpenWorkflow = useCallback((key: string) => {
     setSelectedKey(key);

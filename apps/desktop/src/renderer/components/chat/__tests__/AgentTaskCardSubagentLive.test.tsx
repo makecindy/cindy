@@ -10,6 +10,13 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    getSnapshot: () => ({ messages: [], taskUpdates: new Map(), isStreaming: false }),
+    subscribe: () => () => {},
+  },
+}));
+
 vi.mock('@/lib/makerTransport', () => ({
   getWorkflowProgressFor: vi.fn(async () => null),
   isRemoteSessionSticky: () => false,
