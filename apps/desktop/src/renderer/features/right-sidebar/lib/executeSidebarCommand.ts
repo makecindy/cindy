@@ -4,6 +4,7 @@ import { openMailPreview, openMailCard } from './mailPreview';
 import { openMediaPreview } from './openMediaPreview';
 
 import type { RsbWindowCommand, RsbWindowContext } from '../../../../shared/rightSidebarWindow';
+import { requestRevealSessionTab } from '../globalTabs';
 import { addOrFocusSingletonTab, closeTab, ensureHydrated, getBucket } from '../store';
 import {
   closeOrcaWorkersTabAfterTeamEnd,
@@ -126,5 +127,8 @@ export async function executeSidebarCommand(
     return;
   }
   await ensureHydrated(command.sessionId);
-  await addOrFocusSingletonTab(command.sessionId, 'terminal');
+  if (isTargetCurrent && !isTargetCurrent(command.sessionId)) return;
+  const tab = await addOrFocusSingletonTab(command.sessionId, 'terminal');
+  if (isTargetCurrent && !isTargetCurrent(command.sessionId)) return;
+  requestRevealSessionTab(command.sessionId, tab.id);
 }

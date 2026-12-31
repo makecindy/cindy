@@ -32,3 +32,33 @@ it('registers standalone history navigation and clears it when route ownership c
   view.unmount();
   expect(setSessionId).toHaveBeenLastCalledWith(null);
 });
+
+it('keeps the active session registered when subagentsAvailable changes on the same session', () => {
+  const setSessionId = vi.fn();
+  const props = {
+    ownsRoute: true, readOnly: false, sessionId: 'session-1', workdir: '/repo',
+    remoteHostId: null, subagentsAvailable: undefined as boolean | undefined, setSessionId,
+  };
+  const view = render(<SessionRightSidebarRegistration {...props} />);
+  setSessionId.mockClear();
+  view.rerender(<SessionRightSidebarRegistration {...props} subagentsAvailable />);
+  expect(setSessionId).toHaveBeenCalledExactlyOnceWith('session-1', {
+    initialCollapsed: undefined,
+    writeInitialCollapsedRecord: false,
+    subagentsAvailable: true,
+    partnerScope: undefined,
+  });
+  setSessionId.mockClear();
+  view.rerender(<SessionRightSidebarRegistration {...props} sessionId="session-2" subagentsAvailable />);
+  expect(setSessionId.mock.calls).toEqual([
+    [null],
+    ['session-2', {
+      initialCollapsed: undefined,
+      writeInitialCollapsedRecord: false,
+      subagentsAvailable: true,
+      partnerScope: undefined,
+    }],
+  ]);
+  view.unmount();
+  expect(setSessionId).toHaveBeenLastCalledWith(null);
+});

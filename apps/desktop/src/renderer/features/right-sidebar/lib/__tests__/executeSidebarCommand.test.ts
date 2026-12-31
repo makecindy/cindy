@@ -2,9 +2,16 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../../globalTabs', () => ({
+  requestRevealSessionTab: vi.fn(),
+}));
 vi.mock('../../store', () => ({
   ensureHydrated: vi.fn(async () => undefined),
-  addOrFocusSingletonTab: vi.fn(async () => undefined),
+  addOrFocusSingletonTab: vi.fn(async (_sessionId: string, kind: string) => ({
+    id: `${kind}-1`,
+    kind,
+    state: null,
+  })),
   closeTab: vi.fn(async () => undefined),
   getBucket: vi.fn(() => ({
     tabs: [{ id: 'review-1', kind: 'review' }],
@@ -33,6 +40,7 @@ vi.mock('../../plugins/orca-workers/actions', () => ({
   closeOrcaWorkersTabAfterTeamEnd: vi.fn(async () => undefined),
 }));
 
+import { requestRevealSessionTab } from '../../globalTabs';
 import { addOrFocusSingletonTab, closeTab, ensureHydrated, getBucket } from '../../store';
 import {
   closeOrcaWorkersTabAfterTeamEnd,
@@ -151,6 +159,7 @@ describe('executeSidebarCommand', () => {
 
     expect(ensureHydrated).toHaveBeenCalledWith('s1');
     expect(addOrFocusSingletonTab).toHaveBeenCalledWith('s1', 'terminal');
+    expect(requestRevealSessionTab).toHaveBeenCalledWith('s1', 'terminal-1');
     expect(openUrlInSidebarBrowser).toHaveBeenCalledWith('s1', 'https://example.com/');
     expect(openDirInSidebarFileBrowser).toHaveBeenCalledWith('s1', 'src');
     expect(openFileInSidebarFileBrowser).toHaveBeenCalledWith('s1', 'src/App.tsx');
@@ -192,5 +201,15 @@ describe('executeSidebarCommand', () => {
     await executeSidebarCommand({ type: 'toggle-review-tab', sessionId: 's1' });
     expect(closeTab).toHaveBeenCalledWith('s1', 'review-1');
     expect(addOrFocusSingletonTab).not.toHaveBeenCalled();
+  });
+
+  it('skips revealing a terminal after the detached receiver switches away', async () => {
+    let current = true;
+    vi.mocked(addOrFocusSingletonTab).mockImplementationOnce(async () => {
+      current = false;
+      return { id: 'terminal-1', kind: 'terminal', state: null };
+    });
+    await executeSidebarCommand({ type: 'open-terminal', sessionId: 's1' }, undefined, () => current);
+    expect(requestRevealSessionTab).not.toHaveBeenCalled();
   });
 });
