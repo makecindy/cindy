@@ -129,7 +129,7 @@ sources:
   - "apps/desktop/src/main/sessionMarkdownSave.ts"
   - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
 verified: 2026-12-31
-verifiedRevision: 9e6837184f9adb9178e7de4954c5388864c5eb06
+verifiedRevision: 4acf32e5f9750689fed18e92709bca818eecd5b6
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
