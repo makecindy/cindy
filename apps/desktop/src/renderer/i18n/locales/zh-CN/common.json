@@ -13664,8 +13664,7 @@
           "action": "如果最近用过更新版本的 Cindy，请先把这台电脑上的 Cindy 更新到最新版本，再重新启动 Cindy 后台服务，然后重新打开 Cindy；否则运行 cindy-host status 查看原因。"
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "Cindy 后台服务启动时连不上登录服务。",
-          "action": "请检查网络，再重新启动 Cindy 后台服务，然后重新打开 Cindy。"
+          "body": "暂时连不上登录服务，请检查网络。"
         },
         "HOST_START_FAILED": {
           "body": "Cindy 后台服务启动时出错。",
