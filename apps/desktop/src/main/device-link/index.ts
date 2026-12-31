@@ -3931,13 +3931,14 @@ async function remoteInvokeLive(
     assertLinkNotClosedSinceStart();
     options?.preSend?.();
   };
+  const timeoutMs = options?.requestTimeoutMs ?? resolveRemoteInvokeTimeoutMs(channel, args, 'desktop');
   if (options?.cancelBeforeWrite) {
     options.cancelBeforeWrite.throwIfAborted();
     const readyClient = client;
     if (isDelegatedToLiveDaemon() || !readyClient?.isLinkReady(deviceId) || readyClient.needsLinkRecovery(deviceId)) {
       throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready link');
     }
-    return readyClient.invoke(deviceId, { channel, args }, options.requestTimeoutMs ?? resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+    return readyClient.invoke(deviceId, { channel, args }, timeoutMs,
       { ...options, diagnosticSource: options.diagnosticSource ?? 'main', preSend });
   }
   const daemonOptions = (check = preSend) => ({
@@ -3953,13 +3954,13 @@ async function remoteInvokeLive(
       return invokeOutboundViaRemoteDaemon(
         deviceId,
         { channel, args },
-        resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+        timeoutMs,
         daemonOptions(),
       );
     }
     if (!client?.isLinkReady(deviceId) || client.needsLinkRecovery(deviceId))
       throw new DeviceLinkError('LINK_NOT_OPEN', 'cleanup requires an existing link');
-    return client.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
+    return client.invoke(deviceId, { channel, args }, timeoutMs, { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
   }
   const invoke = async (preSend: () => void): Promise<InvokeResultPayload> => {
     await ensureOnlineForRequest(deviceId);
@@ -3975,7 +3976,7 @@ async function remoteInvokeLive(
         return await invokeOutboundViaRemoteDaemon(
           deviceId,
           { channel, args },
-          resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+          timeoutMs,
           daemonOptions(preSend),
         );
       } catch (err) {
@@ -4013,7 +4014,7 @@ async function remoteInvokeLive(
       () => openRemoteLink(deviceId, { observed: false, preSend }),
       preSend,
     );
-    return invokeClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
+    return invokeClient.invoke(deviceId, { channel, args }, timeoutMs, { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
   };
   const invokeWithRecovery = (): Promise<InvokeResultPayload> =>
     invokeWithClosedLinkRecovery(

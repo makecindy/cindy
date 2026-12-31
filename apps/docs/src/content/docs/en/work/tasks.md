@@ -21,6 +21,10 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/renderer/features/right-sidebar/RightSidebarShell.tsx"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/closedTabs.ts"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/reopenClosedSidebarTab.ts"
+  - "apps/desktop/src/shared/appShortcuts.ts"
   - "apps/desktop/src/main/git-review/commitOpsCore.ts"
   - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
@@ -207,6 +211,10 @@ In a writable desktop task, open **Review** in the right sidebar and expand a fi
 
 Add comments across files and edit or remove them below the diff. **Send comments** sends one message to the current task and leaves your chat draft intact. Uncheck **Clear after sending** to keep the comments. If sending fails, check the task and retry. Comments stay in this window until cleared or the window reloads.
 
+## Reopen a closed right sidebar tab
+
+On desktop, press **Cmd+Shift+T** on macOS or **Ctrl+Shift+T** on Windows and Linux to reopen the most recently closed browser, file, media preview, or review tab in the current task. Press it repeatedly to restore up to 10 recently closed tabs in reverse order. If the right sidebar is collapsed and a closed tab is available, Cindy expands the sidebar and restores it. In group chats, this shortcut still toggles the topic list. You can change the shortcut in **Settings > Keyboard Shortcuts**.
+
 ## Continue a project task from chat
 
 Select **Done** in the inbox to move a task linked to a chat to **Processed**. Ask a follow-up in the same conversation to continue with the same task and workspace. You can also select **Restore session** in **Processed**. To end the conversation, choose **Archive**. Your next message will start a new task.
@@ -354,6 +362,8 @@ On desktop, you can choose a different shortcut in **Settings > Voice Input**. O
 ## What if a group message stays gray?
 
 If a gray message in a desktop group chat says delivery hasn’t been confirmed yet, keep the message and avoid resending it. You can check the same group or topic on your phone to see whether the message has appeared. Its absence alone doesn’t mean delivery failed. If the message says an earlier message couldn’t be sent, check the earlier message for details.
+
+If the earlier message says “Not sent,” select **Retry**, or select **Delete** if you no longer want to send it. If Cindy couldn’t save the message locally before sending it, Cindy automatically resumes sending in order once it can write to local storage again.
 
 ## Start a thread from a message
 

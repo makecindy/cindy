@@ -10128,6 +10128,10 @@
           "label": "다음 오른쪽 사이드바 탭",
           "description": "오른쪽 사이드바의 다음 탭으로 전환합니다"
         },
+        "reopen-closed-tab": {
+          "label": "닫은 탭 다시 열기",
+          "description": "오른쪽 사이드바에서 마지막으로 닫은 탭을 다시 엽니다"
+        },
         "find-in-page": {
           "label": "페이지 내 찾기",
           "description": "현재 페이지나 열려 있는 문서에서 텍스트를 검색합니다"
@@ -29131,6 +29135,9 @@
     "playVideo": "동영상 재생",
     "openVideoSource": "원본 동영상 열기",
     "calculationUnavailable": "이 값을 계산할 수 없습니다.",
+    "viewSource": "이 블록의 원문 보기",
+    "copySource": "원문 복사",
+    "copySourceFailed": "복사하지 못했습니다. 텍스트를 선택해 직접 복사하세요.",
     "incomplete": "일부 내용을 표시하지 못했습니다.",
     "run": "실행",
     "callDone": "제출됨",

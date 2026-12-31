@@ -1714,6 +1714,24 @@ describe('mobile same-account media transport', () => {
   const version = 'a'.repeat(64);
   const url = 'xdt-image://local/a.png';
 
+  it('starts a mutable image inline only on a confirmed cache miss, never during a validation or refresh', async () => {
+    const uninstall = installPeerStreamTransport(() => true);
+    const file = 'xdt-file://open?path=%2Fproject%2Fsmall.png';
+    const size = 100_000;
+    const invoke = vi.fn(async (_device, _channel, [_request]) => ({
+      size, version, ossKey: '', mimeType: 'image/png', inlineBase64: Buffer.alloc(size, 17).toString('base64'),
+    }));
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+      const options = { stream: false, originalImage: true, revalidate: true };
+      await maker.fetchRemoteMedia(file, { ...options, originalCacheMiss: true });
+      await maker.fetchRemoteMedia(file, options);
+      await maker.fetchRemoteMedia(file, { ...options, originalCacheMiss: true, skipCache: true });
+      await maker.fetchRemoteMedia(file, { ...options, originalCacheMiss: true, metadataOnly: true });
+      expect(invoke.mock.calls.map(call => call[2][0].mediaStart)).toEqual(['image', undefined, undefined, undefined]);
+    } finally { uninstall(); }
+  });
+
   it('uses one response for an original photo at the supported relay limit', async () => {
     const uninstall = installPeerStreamTransport(() => true, () => 'relay');
     const size = 768 * 1024;

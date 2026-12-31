@@ -1515,4 +1515,14 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(getBotGroup).not.toHaveBeenCalled();
     clearBotGroupDetails();
   });
+
+  it('derives topic keys from bot-group sessionId when tab state omits groupId', () => {
+    const sid = botGroupSidebarSessionId('g-fallback');
+    expect(topicKeyForTab({ kind: 'group-thread', state: { rootId: 'root-1' } }, sid)).toBe(
+      'group-thread:g-fallback:root-1',
+    );
+    expect(topicKeyForTab({ kind: 'group-thread-list', state: {} }, sid)).toBe(
+      'group-thread-list:g-fallback',
+    );
+  });
 });

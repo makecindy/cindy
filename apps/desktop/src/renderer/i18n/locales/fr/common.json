@@ -10293,6 +10293,10 @@
           "label": "Onglet suivant de la barre latérale droite",
           "description": "Passer à l'onglet suivant de la barre latérale droite"
         },
+        "reopen-closed-tab": {
+          "label": "Rouvrir l’onglet fermé",
+          "description": "Rouvrir le dernier onglet fermé de la barre latérale droite"
+        },
         "find-in-page": {
           "label": "Rechercher dans la page",
           "description": "Rechercher du texte dans la page actuelle ou dans le document ouvert"
@@ -29682,6 +29686,9 @@
     "playVideo": "Lire la vidéo",
     "openVideoSource": "Ouvrir la vidéo d'origine",
     "calculationUnavailable": "Impossible de calculer cette valeur.",
+    "viewSource": "Afficher la source de ce bloc",
+    "copySource": "Copier la source",
+    "copySourceFailed": "Échec de la copie. Sélectionnez le texte et copiez-le manuellement.",
     "incomplete": "Une partie du contenu n'a pas pu être affichée.",
     "run": "Exécuter",
     "callDone": "Envoyé",

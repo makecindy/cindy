@@ -10128,6 +10128,10 @@
           "label": "右栏后一分页",
           "description": "切至右侧栏之后一分页"
         },
+        "reopen-closed-tab": {
+          "label": "复启已闭分页",
+          "description": "复启右侧栏中甫闭之分页"
+        },
         "find-in-page": {
           "label": "页内寻",
           "description": "于当前页面或所启文档中寻字"
@@ -29131,6 +29135,9 @@
     "playVideo": "播影",
     "openVideoSource": "启原影",
     "calculationUnavailable": "此项暂不可计。",
+    "viewSource": "览此段原文",
+    "copySource": "复制原文",
+    "copySourceFailed": "未能复制，请自选原文复制。",
     "incomplete": "部分内容，未能示之。",
     "run": "行之",
     "callDone": "已呈",

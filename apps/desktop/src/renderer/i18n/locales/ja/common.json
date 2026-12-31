@@ -10128,6 +10128,10 @@
           "label": "右サイドバーの次のタブ",
           "description": "右サイドバーの次のタブに切り替えます"
         },
+        "reopen-closed-tab": {
+          "label": "閉じたタブを再度開く",
+          "description": "右サイドバーで最後に閉じたタブを再度開きます"
+        },
         "find-in-page": {
           "label": "ページ内検索",
           "description": "現在のページや開いているドキュメント内のテキストを検索します"
@@ -29131,6 +29135,9 @@
     "playVideo": "動画を再生",
     "openVideoSource": "元の動画を開く",
     "calculationUnavailable": "この値を計算できません。",
+    "viewSource": "このブロックの原文を表示",
+    "copySource": "原文をコピー",
+    "copySourceFailed": "コピーできませんでした。テキストを選択して手動でコピーしてください。",
     "incomplete": "一部の内容を表示できませんでした。",
     "run": "実行",
     "callDone": "送信済み",
