@@ -106,7 +106,10 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     }
   }, [tabId, patchState]);
 
-  useLayoutEffect(() => onXtermExit(tabId, setRuntimeExit), [tabId]);
+  useLayoutEffect(() => onXtermExit(tabId, (exit) => {
+    if (exit) slotRef.current?.removeAttribute('data-terminal-shortcut');
+    setRuntimeExit(exit);
+  }), [tabId]);
 
   useLayoutEffect(() => {
     aliveRef.current = true;
@@ -265,6 +268,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     if (!entry) return;
     const frame = requestAnimationFrame(() => {
       const slot = slotRef.current;
+      if (slot?.dataset.terminalShortcut !== tabId || getXtermExit(tabId)) return;
       if (!aliveRef.current || entryRef.current !== entry || !shellVisibleRef.current || activeRef.current === false || !slot || !hasSize(slot)) return;
       if (!fontControllerRef.current?.flush()) fitAndPushSize(entry, tabId, slot);
       entry.terminal.focus();
@@ -319,7 +323,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
 
   return (
     <div className="relative h-full w-full" style={{ backgroundColor: TERMINAL_CANVAS.background }}>
-      <div ref={slotRef} className="absolute top-2 bottom-0 left-2 right-2" />
+      <div ref={slotRef} data-terminal-shortcut={visible && exited === null ? tabId : undefined} className="absolute top-2 bottom-0 left-2 right-2" />
       {exited != null && !runtimeError && !awaitingExitConfirmation && (
         <ExitedOverlay
           exit={exited}
@@ -348,27 +352,28 @@ function hasSize(slot: HTMLElement): boolean {
   return slot.clientWidth > 0 && slot.clientHeight > 0;
 }
 
-function fitVisibleTerminal(entry: XtermEntry): void {
-  const { _core } = entry.terminal as typeof entry.terminal & {
+function fitAndSyncViewport(entry: XtermEntry): void {
+  const { terminal, fitAddon } = entry;
+  const { _core } = terminal as typeof terminal & {
     _core?: {
       viewport?: {
         _lastRecordedViewportHeight: number;
         _ignoreNextScrollEvent: boolean;
-        syncScrollArea(immediate: boolean): void;
+        syncScrollArea?(immediate: boolean): void;
       };
     };
   };
   const viewport = _core?.viewport;
-  const measuredWhileHidden = viewport?._lastRecordedViewportHeight === 0;
-  if (measuredWhileHidden) viewport._ignoreNextScrollEvent = false;
-  entry.fitAddon.fit();
-  if (measuredWhileHidden) viewport.syncScrollArea(true);
+  if (viewport?._lastRecordedViewportHeight === 0) viewport._ignoreNextScrollEvent = false;
+  const { cols, rows } = terminal;
+  fitAddon.fit();
+  if (terminal.cols === cols && terminal.rows === rows) viewport?.syncScrollArea?.(true);
 }
 
 function fitNow(entry: XtermEntry, slot: HTMLElement): void {
   if (entry.restored || !hasSize(slot)) return;
   try {
-    fitVisibleTerminal(entry);
+    fitAndSyncViewport(entry);
     entry.lastSize = { cols: entry.terminal.cols, rows: entry.terminal.rows };
   } catch {
   }
@@ -390,7 +395,7 @@ function reconcilePtySize(
 function fitAndPushSize(entry: XtermEntry, tabId: string, slot: HTMLElement): void {
   if (entry.restored || !hasSize(slot)) return;
   try {
-    fitVisibleTerminal(entry);
+    fitAndSyncViewport(entry);
   } catch {
     return;
   }

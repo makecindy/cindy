@@ -830,7 +830,7 @@ import {
   clearLinuxAttentionFlash,
   refreshWindowsAppBadge,
 } from './appBadgeService';
-import { initNotificationService, showDeviceSessionDesktopEvent, showPrivacyScreenNotification, showSettingsNotification } from './notificationService';
+import { dismissReadCompletions, initNotificationService, showDeviceSessionDesktopEvent, showPrivacyScreenNotification, showSettingsNotification } from './notificationService';
 import {
   configureSessionNotificationPreviewHostReader,
   type HostNotificationBotSnapshot,
@@ -7214,6 +7214,7 @@ const registerIpcHandlers = () => {
   });
 
   initAppBadgeService({
+    dismissReadCompletions,
     getWindow: () => getWindow() ?? null,
     onSessionAttentionMarked: (sessionId) => {
       getAgentIslandService()?.handleSessionAttentionMarked(sessionId);

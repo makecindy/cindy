@@ -109,7 +109,7 @@ test('the fast policy ports become the pick binder unless one is given directly'
   assert.deepEqual(log, ['receive', 'notify', 'direct']);
 });
 
-test('only the dormant remote assembly loads it, no handler registration here, nativeOnly untouched', () => {
+test('only the remote assembly loads it, no handler registration here, and the local command stays native only', () => {
   const sources: string[] = [];
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -127,6 +127,6 @@ test('only the dormant remote assembly loads it, no handler registration here, n
     assert.doesNotMatch(text, /setProviderGroupRemoteHandler\(|HOST_IPC_ENTRIES|nativeOnly\s*:\s*(true|false)/, file);
   }
   assert.deepEqual(PROVIDER_GROUP_COMMAND_IPC.audience, ['local']);
-  assert.equal((PROVIDER_GROUP_COMMAND_IPC as { nativeOnly?: boolean }).nativeOnly, undefined);
+  assert.equal(PROVIDER_GROUP_COMMAND_IPC.nativeOnly, true);
   assert.ok(HOST_PROVIDER_GROUP_INBOUND_NOTES.nativeOnly.includes('nativeOnly'));
 });
