@@ -696,21 +696,20 @@ function personalDeps(
         return sentId;
       }
       if (messageId !== null) {
-        if (check) await check();
-        try {
-          await patchCardRaw(messageId, card);
-          return messageId;
-        } catch (err) {
-          if (!isCurrent()) throw err;
-          const failure = patchFailure(err);
-          if (!roundPin && failure === 'unknown') {
-            if (check) await check();
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (check) await check();
+          try {
             await patchCardRaw(messageId, card);
             return messageId;
-          }
-          if (failure !== 'removed') {
+          } catch (err) {
+            if (!isCurrent()) throw err;
+            const failure = patchFailure(err);
+            if (failure === 'removed') break;
+            if (attempt > 0) throw err;
+            if (!roundPin && failure === 'unknown') continue;
             if (displayed === 'unknown') throw err;
             if (displayed === 'confirmed') return messageId;
+            break;
           }
         }
       }

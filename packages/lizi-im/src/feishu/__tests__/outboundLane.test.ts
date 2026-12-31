@@ -249,26 +249,42 @@ describe('feishu outbound lane routing', () => {
   });
 
   it.each([
-    { code: 230011, intermediate: false, thrown: false },
-    { code: 230110, intermediate: false, thrown: true },
-    { code: 230011, intermediate: true, thrown: true },
-    { code: 230110, intermediate: true, thrown: false },
-  ])('rebuilds a removed stream card before confirming the same answer: %j', async ({ code, intermediate, thrown }) => {
+    { code: 230011, stage: 'final', thrown: false },
+    { code: 230110, stage: 'final', thrown: true },
+    { code: 230011, stage: 'intermediate', thrown: true },
+    { code: 230110, stage: 'intermediate', thrown: false },
+    { code: 230011, stage: 'retry', thrown: true },
+    { code: 230110, stage: 'retry', thrown: false },
+  ])('rebuilds a removed stream card before confirming the same answer: %j', async ({ code, stage, thrown }) => {
     vi.useFakeTimers();
     const handle = await start('ou_owner');
     handle.replace('answer');
     await vi.advanceTimersByTimeAsync(1500);
     expect(larkMocks.patch).toHaveBeenCalledOnce();
+    if (stage === 'retry') larkMocks.patch.mockRejectedValueOnce(new Error('response lost'));
     if (thrown) larkMocks.patch.mockRejectedValueOnce({ response: { status: 400, data: { code } } });
     else larkMocks.patch.mockResolvedValueOnce({ code });
-    if (intermediate) {
+    if (stage === 'intermediate') {
       handle.replace('other draft');
       await vi.advanceTimersByTimeAsync(1500);
       larkMocks.patch.mockResolvedValueOnce({ code: 230002 });
     }
     expect(await handle.finalizeDelivered!('answer')).toBe(true);
     expect(larkMocks.create).toHaveBeenCalledTimes(2);
+    expect(larkMocks.patch).toHaveBeenCalledTimes(stage === 'final' ? 2 : 3);
     expect(larkMocks.create.mock.calls[1][0].data.content).toContain('answer');
+  });
+
+  it('does not replace a card after removal on retry if the direct reply was revoked', async () => {
+    let active = true;
+    const handle = await start('ou_owner', 'waiting', { verifyDirectReply: async () => active });
+    larkMocks.patch.mockRejectedValueOnce(new Error('response lost')).mockImplementationOnce(async () => {
+      active = false;
+      return { code: 230011 };
+    });
+    expect(await handle.finalizeDelivered!('answer')).toBe(false);
+    expect(larkMocks.patch).toHaveBeenCalledTimes(2);
+    expect(larkMocks.create).toHaveBeenCalledOnce();
   });
 
   it('replaces a removed stream card in the original topic without consuming the next turn', async () => {
