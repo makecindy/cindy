@@ -59,8 +59,10 @@ const OTP_LABEL =
 const PRIMARY_LABEL =
   /^(?:(?:next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|approve|ok|done|verify|send|proceed)\b|下一步|继续|登录|登入|登陆|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)/i;
 const ASCII_BOUNDED_LABEL = new RegExp(`${PRIMARY_LABEL.source}\\b`, 'i');
-const ALTERNATE_SIGN_IN_LABEL = /^(?:continue|sign ?in|log ?in|login) with\b(?!.*\b(?:code|otp|pin)\b)/i;
+const ALTERNATE_SIGN_IN_LABEL =
+  /^(?:continue|sign ?in|log ?in|login) (?:with|using|via|without|as(?: a)? guest|(?:in )?another way)\b(?!.*\b(?:code|otp|pin)\b)/i;
 const INTERMEDIATE_LABEL = /^(?:(?:next|continue|verify|proceed)\b|下一步|继续|验证)/i;
+const PASSWORD_LABEL = /\bpassword\b|密码/i;
 const BARE_SEND_LABEL = /^(?:send|发送)$/i;
 const SEND_CODE_HELPER_LABEL =
   /^(?:send\s+(?:(?:a|new|the|me)\s+)*(?:(?:verification|security|confirmation|auth(?:entication)?|login|sign-?in|one[- ]time|sms|text|email|\d+[- ]?digit)\s+)*(?:code|otp|pin)\b|发送.*(?:验证码|校验码|动态码|安全码|确认码|(?<![A-Za-z0-9_])otp\b))/i;
@@ -503,6 +505,10 @@ function isContactField(control: ScreenControl): boolean {
     (control.contentType === 'tel' || control.contentType === 'email' || control.contentType === 'username');
 }
 
+function isPasswordField(control: Extract<InputHandoffControl, { kind: 'text' }>): boolean {
+  return control.contentType === 'password' || PASSWORD_LABEL.test(control.label);
+}
+
 function isOtpCodeField(
   control: ScreenControl,
   hasContact: boolean,
@@ -562,15 +568,18 @@ function isInlineOtpSend(
     const previous = runInArea[runInArea.length - 1];
     if (!isContactField(previous) && previous.contentType !== 'password') return false;
   }
+  let sawField = false;
   for (let i = index + 1; i < controls.length; i++) {
     const candidate = controls[i];
     if (!sameWebArea(candidate, button, controlAreas)) continue;
     if (isOwnerField(candidate)) {
-      if (hasOtp) return candidate.contentType === 'password' && !isOtpCodeField(candidate, hasContact, otpFieldIds);
-      if (isOtpCodeField(candidate, true, otpFieldIds)) return true;
-      if (candidate.contentType === 'password') continue;
-      return false;
+      if (isOtpCodeField(candidate, true, otpFieldIds)) return !hasOtp;
+      if ((isContactField(candidate) && candidate.contentType !== 'username') || candidate.multiline) return false;
+      if (hasOtp && isPasswordField(candidate)) return true;
+      sawField = true;
+      continue;
     }
+    if (hasOtp && sawField && isSubmitAction(candidate) && !isSendCodeHelper(candidate) && !isBareSendAction(candidate)) return true;
     if (isFormEndAction(candidate)) return false;
   }
   return false;
@@ -644,16 +653,20 @@ function primaryActionIndex(
       const submit = find(lastField, (control) => isFormEndAction(control) && canEnd(control));
       if (submit >= 0) return submit;
     }
-    const isCandidate = (control: ScreenControl) =>
+    const isCandidate = (control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> =>
       isSubmitAction(control) && (!hasCodeFor(control) ||
         (!isSendCodeHelper(control) && !isBareSendAction(control) && !ALTERNATE_SIGN_IN_LABEL.test(control.label)));
+    const bareSend = find(lastField, (control) =>
+      hasCodeFor(control) && isBareSendAction(control) && !isSendCodeHelper(control));
+    if (bareSend >= 0) {
+      const exact = find(lastInput, (control) =>
+        isCandidate(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label);
+      return exact >= 0 ? exact : bareSend;
+    }
     const submitAction = find(lastInput, (control) =>
       isCandidate(control) && !(isSendCodeHelper(control) && isAddedSubmitAction(control)));
     if (submitAction >= 0) return submitAction;
-    const helper = find(lastInput, isCandidate);
-    if (helper >= 0) return helper;
-    return find(lastField, (control) =>
-      hasCodeFor(control) && isBareSendAction(control) && !isSendCodeHelper(control));
+    return find(lastInput, isCandidate);
   };
   const attached = choose((control) => !isForeignNestedAddedAction(control, activeFields, controlAreas));
   return attached >= 0 ? attached : choose(() => true);
