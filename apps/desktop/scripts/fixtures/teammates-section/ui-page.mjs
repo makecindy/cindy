@@ -28,6 +28,13 @@ export default {
     'src/renderer/features/bots/BotDeleteDialog': 'export const BotDeleteDialog=()=>null;',
   },
   cases: {
+    'rail-keyboard-pin': {
+      about: 'Keyboard pinning keeps focus in the visible teammate rail',
+      data: { rail: true, profiles: [], remoteBots: [], route: '/bots', groups: [{
+        id: 'review', name: '设计评审', replyMode: 'all', speakingMode: 'auto', members: [],
+        speakingBotIds: [], planningBotId: null, openPlan: null, createdAt: 1, updatedAt: 1,
+      }] },
+    },
     ...Object.fromEntries(['pin', 'unpin'].map(action => [`group-keyboard-${action}`, {
       about: 'A keyboard pin action restores focus to the group row after moving it',
       storage: action === 'unpin' ? { 'sidebar.pinnedBotGroups.v1.owner.ui-fixture': JSON.stringify({ review: 100 }) } : {},
@@ -477,6 +484,17 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'rail-keyboard-pin') {
+      await page.getByRole('button', { name: 'Open teammate rail' }).press('ArrowRight');
+      const row = page.locator('[data-rail-panel]').getByRole('button', { name: '设计评审', exact: true });
+      await row.press('Shift+F10');
+      await page.getByRole('menuitem', { name: await ui.t('bots.list.pin'), exact: true }).press('Enter');
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '设计评审'
+        && !!document.activeElement.closest('[data-rail-panel]'));
+      assert.ok(await row.evaluate(button => button.matches(':focus-visible')));
+      await ui.capture('rail-focus-restored');
+      return;
+    }
     if (ui.case === 'group-keyboard-pin' || ui.case === 'group-keyboard-unpin') {
       const pin = ui.case === 'group-keyboard-pin';
       const roster = page.locator('[data-sidebar-section=teammates]');

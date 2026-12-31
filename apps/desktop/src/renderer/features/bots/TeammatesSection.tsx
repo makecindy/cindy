@@ -141,6 +141,7 @@ import {
 } from './botRosterDisplay';
 import { botOpenRoute } from './botNavigation';
 import {
+  isCollapsedTeammateAvatarsStorageEvent,
   isPinnedBotGroupsStorageEvent,
   readCollapsedTeammateAvatars,
   readLocallyHiddenBotGroupIds,
@@ -423,6 +424,9 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
   useEffect(() => {
     if (!dataOwnerId || typeof window === 'undefined') return undefined;
     const onStorage = (event: StorageEvent) => {
+      if (isCollapsedTeammateAvatarsStorageEvent(event, dataOwnerId)) {
+        setShowCollapsedAvatars(readCollapsedTeammateAvatars(dataOwnerId));
+      }
       if (isPinnedBotGroupsStorageEvent(event, dataOwnerId)) {
         setPinnedGroupsState({ ownerId: dataOwnerId, map: readPinnedBotGroups(dataOwnerId) });
       }
@@ -540,6 +544,10 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     const origin = menuOriginRef.current;
     let focusArchived = !!group.archived;
     const actionKey = 'bots.groupChat.server.settings.' + (group.archived ? 'unarchive' : 'archive');
+    const reportError = (message: string) => {
+      if (railCollapsed) toast.error(message);
+      else setArchiveError(message);
+    };
     try {
       const accepted = await confirm({ title: t(actionKey),
         description: t(actionKey + 'Hint'), confirmText: t(actionKey),
@@ -548,14 +556,14 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       const result = await window.electronAPI.maker.chatServer.manage({ groupId: group.id,
         action: { type: 'archive', archived: !group.archived, expectedRevision: group.revision! } });
       if (!isDataOwnerGenerationCurrent(owner)) return;
-      if (!result.ok) setArchiveError(t(chatErrorKey(result.errorCode)));
+      if (!result.ok) reportError(t(chatErrorKey(result.errorCode)));
       else {
         focusArchived = !group.archived;
         if (!group.archived) setGroupPinned(group.id, false);
         refreshBotGroups();
       }
     } catch {
-      if (isDataOwnerGenerationCurrent(owner)) setArchiveError(t(chatErrorKey('REQUEST_FAILED')));
+      if (isDataOwnerGenerationCurrent(owner)) reportError(t(chatErrorKey('REQUEST_FAILED')));
     } finally {
       if (isDataOwnerGenerationCurrent(owner)) {
         pendingArchiveFocusRef.current = { groupId: group.id, archived: focusArchived, origin };
@@ -1183,9 +1191,16 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
   };
   const restoreOrganizationMenuFocus = (key?: string, folderId?: string) => {
     const owner = menuOwnerRef.current;
+    const origin = menuOriginRef.current;
+    const railPanel = origin?.closest<HTMLElement>('[data-rail-panel]');
     menuRestoreFocusRef.current = false;
     requestAnimationFrame(() => {
-      if (owner && isDataOwnerGenerationCurrent(owner)) focusOrganization(key, folderId);
+      if (!owner || !isDataOwnerGenerationCurrent(owner)) return;
+      if (railPanel) {
+        if (railPanel.isConnected && origin?.isConnected && !origin.closest(HIDDEN_ORGANIZATION_TARGET)) {
+          origin.focus({ preventScroll: true });
+        }
+      } else focusOrganization(key, folderId);
     });
   };
   const applyOrganization = (action: TeammateOrganizationAction, key?: string, folderId?: string) => {

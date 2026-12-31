@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { toast } from '@/lib/toast';
+import { railPanelStore } from '@/features/cc-agent/sidebar/railPanelStore';
 import { addSessionAttention, clearSessionAttention } from '@/lib/sessionAttentionStore';
 import type { BotGroupOpenPlanSummary, BotGroupSummary } from '../../../../shared/botGroupChat';
 import { botGroupReadKey, markBotRead, resetBotReadStateForTests } from '../botReadState';
@@ -213,6 +214,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  railPanelStore.closeAll();
   clearBotGroupDetails();
   vi.restoreAllMocks();
 });
@@ -413,6 +415,37 @@ describe('TeammatesSection group chats', () => {
     } finally {
       writeTeammatesViewMode('owner', 'list');
     }
+  });
+
+  async function openGroupInRail() {
+    mocks.groups = [managedGroup()];
+    const view = render(<TeammatesSection railCollapsed />);
+    const trigger = view.container.querySelector('button')!;
+    act(() => railPanelStore.openSection('teammates', { right: 50, top: 20 }, trigger, true));
+    const rail = document.querySelector('[data-rail-panel]')!;
+    const row = rail.querySelector<HTMLButtonElement>('[data-bot-group-id] button')!;
+    expect(row).toBeTruthy();
+    row.focus();
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
+    return row;
+  }
+
+  it.each(['conflict', 'rejected'])('reports a rail archive failure (%s) visibly', async failure => {
+    const error = vi.spyOn(toast, 'error').mockReturnValue('toast');
+    if (failure === 'conflict') mocks.manage.mockResolvedValueOnce({ ok: false, errorCode: 'REVISION_CONFLICT' });
+    else mocks.manage.mockRejectedValueOnce(new Error('offline'));
+    await openGroupInRail();
+    fireEvent.click(await screen.findByRole('menuitem', { name: archiveKey }));
+    await waitFor(() => expect(error).toHaveBeenCalledOnce());
+  });
+
+  it.each([false, true])('restores rail keyboard focus after toggling a group pin (initially pinned: %s)', async pinned => {
+    if (pinned) writePinnedBotGroups('owner', { [managedGroup().id]: 100 });
+    const row = await openGroupInRail();
+    const item = await screen.findByRole('menuitem', { name: pinned ? 'bots.list.unpin' : 'bots.list.pin' });
+    fireEvent.keyDown(item, { key: 'Enter' });
+    await waitFor(() => expect(document.activeElement).toBe(row));
+    expect(Boolean(readPinnedBotGroups('owner')[managedGroup().id])).toBe(!pinned);
   });
 
   it('keeps cancelled archives untouched and blocks old-account confirmations and responses', async () => {

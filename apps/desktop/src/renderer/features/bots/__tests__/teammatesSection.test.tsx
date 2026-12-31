@@ -1760,6 +1760,27 @@ describe('TeammatesSection header', () => {
     expect(row().querySelector('.w-11')).toBeTruthy();
   });
 
+  it('refreshes collapsed avatars for its account when another window changes the preference', async () => {
+    mocks.profiles = [bot({ id: 'idle', name: 'Idle' })];
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeTeammatesSectionCollapsed('fixture-owner', true);
+    await renderSidebar();
+    const changeInOtherWindow = (owner: string, enabled: boolean) => {
+      const key = 'sidebar.teammatesCollapsedAvatars.v1.owner.' + owner;
+      const newValue = String(enabled);
+      act(() => {
+        localStorage.setItem(key, newValue);
+        window.dispatchEvent(new StorageEvent('storage', { key, newValue, storageArea: localStorage }));
+      });
+    };
+    changeInOtherWindow('another-owner', true);
+    expect(screen.queryByRole('button', { name: 'Idle' })).toBeNull();
+    changeInOtherWindow('fixture-owner', true);
+    expect(screen.getByRole('button', { name: 'Idle' })).toBeTruthy();
+    changeInOtherWindow('fixture-owner', false);
+    expect(screen.queryByRole('button', { name: 'Idle' })).toBeNull();
+  });
+
   it('toggles collapsed avatars in list mode, remembers the choice, and hides/ignores it in icons mode', async () => {
     mocks.profiles = [bot({ id: 'idle', name: 'Idle' }), bot({ id: 'unread', name: 'Unread' })];
     mocks.unread = { unread: 1 };
