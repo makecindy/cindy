@@ -178,13 +178,14 @@ interface RemoteDraftPeerState {
   appVersion?: string;
   epoch: number;
   capabilityEpoch: number;
-  conclusion?: { epoch: number; outcome: 'accepted' | 'unsupported' | 'link-refused' };
-  accepted?: { epoch: number; at: number };
+  acceptedCalls: number;
+  refusedEpoch?: number;
+  linkScopedRefusal?: boolean;
   refreshOwed?: boolean;
   routineRetryAt?: number;
 }
 
-type RemoteDraftPeerMark = Pick<RemoteDraftPeerState, 'epoch' | 'capabilityEpoch'> & { startedAt: number };
+type RemoteDraftPeerMark = Pick<RemoteDraftPeerState, 'epoch' | 'capabilityEpoch' | 'acceptedCalls'>;
 
 const REMOTE_DRAFT_ROUTINE_RETRY_MS = 30_000;
 const REMOTE_DRAFT_MAX_TRACKED_PEERS = 256;
@@ -759,22 +760,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   }
 
   function markRemotePeerRequest(deviceId: string): RemoteDraftPeerMark {
-    const peer = remotePeers.get(deviceId) ?? {
-      epoch: ++nextRemotePeerEpoch,
-      capabilityEpoch: ++nextRemotePeerEpoch,
-    };
+    const peer = remotePeers.get(deviceId) ??
+      { epoch: ++nextRemotePeerEpoch, capabilityEpoch: ++nextRemotePeerEpoch, acceptedCalls: 0 };
     rememberRemotePeer(deviceId, peer);
-    return { epoch: peer.epoch, capabilityEpoch: peer.capabilityEpoch, startedAt: ++nextRemotePeerEpoch };
+    return { epoch: peer.epoch, capabilityEpoch: peer.capabilityEpoch, acceptedCalls: peer.acceptedCalls };
   }
 
-  function getRemotePeerCapability(deviceId: string, mark: RemoteDraftPeerMark): RemoteDraftPeerState | undefined {
+  function getRemotePeerSince(deviceId: string, mark: RemoteDraftPeerMark): RemoteDraftPeerState | undefined {
     const peer = remotePeers.get(deviceId);
-    return peer?.capabilityEpoch === mark.capabilityEpoch ? peer : undefined;
-  }
-
-  function getRemotePeerToConclude(deviceId: string, mark: RemoteDraftPeerMark): RemoteDraftPeerState | undefined {
-    const peer = getRemotePeerCapability(deviceId, mark);
-    return peer?.conclusion && peer.conclusion.epoch > mark.epoch ? undefined : peer;
+    return peer?.epoch === mark.epoch && peer.capabilityEpoch === mark.capabilityEpoch ? peer : undefined;
   }
 
   function isRemoteDeviceUnsupported(deviceId: string): boolean {
@@ -784,11 +778,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function isRemoteDeviceRefusedOnCurrentLink(deviceId: string): boolean {
     const peer = remotePeers.get(deviceId);
-    return isRemoteDeviceUnsupported(deviceId) && peer?.conclusion?.epoch === peer?.epoch;
+    return isRemoteDeviceUnsupported(deviceId) && peer?.refusedEpoch === peer?.epoch;
   }
 
   function capabilityEpochAfterRelink(peer: RemoteDraftPeerState | undefined): number {
-    return peer?.appVersion && peer.conclusion?.outcome !== 'link-refused' ? peer.capabilityEpoch : ++nextRemotePeerEpoch;
+    return peer?.appVersion && !peer.linkScopedRefusal ? peer.capabilityEpoch : ++nextRemotePeerEpoch;
   }
 
   function recordRemoteDeviceUnsupported(
@@ -797,19 +791,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     channel: string,
     refusal: unknown,
   ): void {
-    const peer = getRemotePeerToConclude(deviceId, mark);
-    if (!peer) return;
-    if (peer.accepted?.epoch === mark.epoch && peer.accepted.at > mark.startedAt) return;
-    const linkScopedRefusal = !extractRemoteOptionalReadMiss(refusal, channel, { allowMissingHandler: false });
-    const sameLink = peer.epoch === mark.epoch;
-    if (linkScopedRefusal) {
-      const alreadyUnsupported = peer.conclusion?.epoch === mark.epoch
-        && peer.conclusion.outcome === 'unsupported' && isRemoteDeviceUnsupported(deviceId);
-      if (!sameLink || alreadyUnsupported) return;
-    }
-    peer.conclusion = { epoch: mark.epoch, outcome: linkScopedRefusal ? 'link-refused' : 'unsupported' };
+    const peer = getRemotePeerSince(deviceId, mark);
+    if (!peer || peer.acceptedCalls !== mark.acceptedCalls) return;
+    peer.linkScopedRefusal = !extractRemoteOptionalReadMiss(refusal, channel, { allowMissingHandler: false });
+    peer.refusedEpoch = peer.epoch;
     unsupportedRemoteDevices.add(deviceId, peer.capabilityEpoch);
-    if (linkScopedRefusal || !sameLink) return;
+    if (peer.linkScopedRefusal) return;
     for (const [key, clear] of pendingRemoteClearsByKey) {
       if (clear.deviceId !== deviceId || clear.request) continue;
       pendingRemoteClearsByKey.delete(key);
@@ -818,10 +805,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   }
 
   function recordRemoteDraftCallAccepted(deviceId: string, mark: RemoteDraftPeerMark): void {
-    const peer = getRemotePeerToConclude(deviceId, mark);
+    const peer = getRemotePeerSince(deviceId, mark);
     if (!peer) return;
-    peer.accepted = { epoch: mark.epoch, at: ++nextRemotePeerEpoch };
-    peer.conclusion = { epoch: mark.epoch, outcome: 'accepted' };
+    peer.acceptedCalls += 1;
+    peer.linkScopedRefusal = false;
     unsupportedRemoteDevices.delete(deviceId);
   }
 
@@ -831,7 +818,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   }
 
   function recordRemoteAnnotationUnsupported(deviceId: string, mark: RemoteDraftPeerMark): void {
-    if (!getRemotePeerCapability(deviceId, mark)) return;
+    if (!getRemotePeerSince(deviceId, mark)) return;
     annotationUnsupportedRemoteDevices.add(deviceId, mark.capabilityEpoch);
   }
 
@@ -3453,16 +3440,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const verdictReleased = versionLearned && isRemoteDeviceUnsupported(deviceId);
     const wentOffline = !presence.online && previous?.online === true;
     const cameOnline = presence.online && previous?.online !== true;
-    const epoch = !previous || versionChanged || wentOffline ? ++nextRemotePeerEpoch : previous.epoch;
-    const capabilityEpoch = !previous || versionChanged || versionLearned ? ++nextRemotePeerEpoch
-      : wentOffline ? capabilityEpochAfterRelink(previous) : previous.capabilityEpoch;
     const peer: RemoteDraftPeerState = {
       ...previous,
       online: presence.online,
       appVersion: observedVersion ?? previous?.appVersion,
-      epoch,
-      capabilityEpoch,
-      conclusion: capabilityEpoch === previous?.capabilityEpoch ? previous.conclusion : undefined,
+      epoch: !previous || versionChanged || wentOffline ? ++nextRemotePeerEpoch : previous.epoch,
+      capabilityEpoch: !previous || versionChanged || versionLearned ? ++nextRemotePeerEpoch
+        : wentOffline ? capabilityEpochAfterRelink(previous) : previous.capabilityEpoch,
+      acceptedCalls: previous?.acceptedCalls ?? 0,
     };
     rememberRemotePeer(deviceId, peer);
     if (!presence.online) return;
@@ -3483,12 +3468,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   function markRemoteDeviceReconnected(deviceId: string): Promise<void> {
     if (!deviceId || !adapter.getActiveOwnerId()) return Promise.resolve();
     const previous = remotePeers.get(deviceId);
-    const capabilityEpoch = capabilityEpochAfterRelink(previous);
     rememberRemotePeer(deviceId, {
       ...previous,
       epoch: ++nextRemotePeerEpoch,
-      capabilityEpoch,
-      conclusion: capabilityEpoch === previous?.capabilityEpoch ? previous.conclusion : undefined,
+      capabilityEpoch: capabilityEpochAfterRelink(previous),
+      acceptedCalls: previous?.acceptedCalls ?? 0,
     });
     return flushRemoteDevicePending(deviceId, 'refresh');
   }
