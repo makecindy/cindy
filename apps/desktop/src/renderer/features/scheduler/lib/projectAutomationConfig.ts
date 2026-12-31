@@ -258,7 +258,7 @@ export async function copyProjectScheduleToUser(
   try {
     const updated = await deps.updateSchedule(created.id, patch);
     const hookOk = !deferredPreRunHook || (
-      updated?.preRunHook?.command === deferredPreRunHook.command &&
+      Boolean(updated?.preRunHook?.command?.trim()) &&
       updated?.preRunHook?.timeoutMs === deferredPreRunHook.timeoutMs
     );
     const timingOk = !restoreTimed || (

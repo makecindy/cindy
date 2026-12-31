@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -17,6 +17,7 @@ import {
 import {
   Scheduler,
   type Clock,
+  type CreateScheduleInput,
   type FireContext,
   type FireResult,
   type ListFilter,
@@ -27,6 +28,10 @@ import {
   type TransientPrecheckOutageState,
   type UpdateScheduleInput,
 } from '@cindy/maker-scheduler';
+import { MAKER_INVOKE } from '../../../../../main/maker-ipc/channels';
+import { createScheduleOperations } from '../../../../../main/maker-ipc/scheduleOperationsCore';
+import { stabilizeHookCommand } from '../../../../../main/scheduler-host/hookCommandCore';
+import type { DrizzleScheduleStorage } from '../../../../../main/scheduler-host/storage';
 import type { ScheduleFormState } from '../scheduleFormLogic';
 import { makeFormFromSchedule } from '../../hooks/useScheduleForm';
 
@@ -595,6 +600,9 @@ class IsolatedTempScheduleStorage implements ScheduleStorage {
   }
   async markRunningAsInterrupted(): Promise<string[]> {
     return [];
+  }
+  async markAllRunsRead(): Promise<number> {
+    return 0;
   }
   async touchRunHeartbeats(): Promise<void> {}
   async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
@@ -1237,4 +1245,238 @@ describe('demoteProjectScheduleToUser with real Scheduler', () => {
     expect(pauseActiveSpy).not.toHaveBeenCalled();
     expect(updateActiveSpy).not.toHaveBeenCalled();
   });
+});
+
+function createHookWorkspaceFixture(tempDirs: string[]): string {
+  const workDir = mkdtempSync(path.join(os.tmpdir(), 'project-hook-workspace-'));
+  tempDirs.push(workDir);
+  mkdirSync(path.join(workDir, 'scripts'), { recursive: true });
+  writeFileSync(path.join(workDir, 'check.mjs'), 'process.exit(0);\n');
+  writeFileSync(path.join(workDir, 'scripts', 'check.mjs'), 'process.exit(0);\n');
+  return workDir;
+}
+
+function createRealSaveOperationDeps(h: ReturnType<typeof createRealSchedulerHarness>) {
+  const ops = createScheduleOperations({
+    withScheduler: (fn) => fn({
+      scheduler: h.scheduler,
+      storage: h.storage as unknown as DrizzleScheduleStorage,
+    }),
+    isRemoteInvoke: () => false,
+    hookPathDeps: {
+      resolveSessionWorkDir: async () => undefined,
+      stabilizeCommand: async ({ command, workingDir }) => stabilizeHookCommand(command, workingDir),
+    },
+    broadcast: () => {},
+    warn: () => {},
+  });
+  return {
+    createSchedule: (input: CreateScheduleInput) => ops[MAKER_INVOKE.SCHEDULE_CREATE](input) as Promise<Schedule>,
+    pauseSchedule: (id: string) => ops[MAKER_INVOKE.SCHEDULE_PAUSE](id),
+    updateSchedule: (id: string, patch: UpdateScheduleInput) => ops[MAKER_INVOKE.SCHEDULE_UPDATE](id, patch) as Promise<Schedule>,
+    deleteSchedule: (id: string) => ops[MAKER_INVOKE.SCHEDULE_DELETE](id),
+  };
+}
+
+function extractSavedHookScriptPath(command: string, expectNodePrefix: boolean): string {
+  const trimmed = command.trim();
+  let rawPath = trimmed;
+  if (expectNodePrefix) {
+    const match = /^node\s+(.+)$/i.exec(trimmed);
+    expect(match).not.toBeNull();
+    rawPath = match![1].trim();
+  }
+  if (rawPath.startsWith('"') && rawPath.endsWith('"') && rawPath.length >= 2) {
+    rawPath = rawPath.slice(1, -1);
+  } else if (rawPath.startsWith("'") && rawPath.endsWith("'") && rawPath.length >= 2) {
+    rawPath = rawPath.slice(1, -1).replace(/'\\''/g, "'");
+  }
+  return rawPath;
+}
+
+describe('copy and demote through real createScheduleOperations and stabilizeHookCommand', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  const matrix = [
+    { command: 'node scripts/check.mjs', relScript: path.join('scripts', 'check.mjs'), expectNodePrefix: true, action: 'copy', state: 'paused' },
+    { command: 'node scripts/check.mjs', relScript: path.join('scripts', 'check.mjs'), expectNodePrefix: true, action: 'copy', state: 'expired' },
+    { command: 'node scripts/check.mjs', relScript: path.join('scripts', 'check.mjs'), expectNodePrefix: true, action: 'demote', state: 'paused' },
+    { command: 'node scripts/check.mjs', relScript: path.join('scripts', 'check.mjs'), expectNodePrefix: true, action: 'demote', state: 'expired' },
+    { command: './check.mjs', relScript: 'check.mjs', expectNodePrefix: false, action: 'copy', state: 'paused' },
+    { command: './check.mjs', relScript: 'check.mjs', expectNodePrefix: false, action: 'copy', state: 'expired' },
+    { command: './check.mjs', relScript: 'check.mjs', expectNodePrefix: false, action: 'demote', state: 'paused' },
+    { command: './check.mjs', relScript: 'check.mjs', expectNodePrefix: false, action: 'demote', state: 'expired' },
+  ] as const;
+
+  it.each(matrix)(
+    'preserves stabilized hook command, status, timeout, and timing for $action of $state schedule with "$command"',
+    async ({ command, relScript, expectNodePrefix, action, state }) => {
+      const t0 = Date.parse('2026-12-31T02:00:00.000Z');
+      const workDir = createHookWorkspaceFixture(tempDirs);
+      const h = createRealSchedulerHarness(t0, tempDirs);
+      const ops = createRealSaveOperationDeps(h);
+      const source = makeForeignProjectSchedule(t0, {
+        workingDir: workDir,
+        status: state,
+        expireAt: state === 'expired' ? t0 - 1_000 : undefined,
+        intervalMs: 60_000,
+        cronExpr: '*/5 * * * *',
+        timezone: 'UTC',
+        recurring: true,
+        manual: false,
+        preRunHook: { command, timeoutMs: 12_000 },
+      });
+
+      const events: string[] = [];
+      let createdId = '';
+      const trackedDeps = {
+        createSchedule: async (input: CreateScheduleInput) => {
+          const created = await ops.createSchedule(input);
+          createdId = created.id;
+          events.push('create:done');
+          return created;
+        },
+        pauseSchedule: async (id: string) => {
+          const paused = await ops.pauseSchedule(id);
+          events.push('pause:done');
+          return paused;
+        },
+        updateSchedule: async (id: string, patch: UpdateScheduleInput) => {
+          const updated = await ops.updateSchedule(id, patch);
+          events.push('update:done');
+          return updated;
+        },
+        deleteSchedule: (id: string) => ops.deleteSchedule(id),
+      };
+
+      const removeProjectAutomation = vi.fn(async () => {
+        const persistedBeforeRemove = await h.storage.get(createdId);
+        expect(persistedBeforeRemove?.status).toBe(state);
+        expect(persistedBeforeRemove?.preRunHook?.command?.trim()).toBeTruthy();
+        events.push('remove:done');
+      });
+
+      const saved = action === 'copy'
+        ? await copyProjectScheduleToUser(source, trackedDeps)
+        : await demoteProjectScheduleToUser(source, { ...trackedDeps, removeProjectAutomation });
+
+      expect(saved.status).toBe(state);
+      expect(saved.status).not.toBe('active');
+      expect(saved.preRunHook?.command).toBeTruthy();
+      const savedScriptPath = extractSavedHookScriptPath(saved.preRunHook!.command, expectNodePrefix);
+      if (expectNodePrefix || process.platform !== 'win32') {
+        expect(path.isAbsolute(savedScriptPath)).toBe(true);
+      }
+      expect(path.resolve(workDir, savedScriptPath)).toBe(path.resolve(workDir, relScript));
+      expect(saved.preRunHook?.timeoutMs).toBe(12_000);
+      expect(saved.manual).toBe(false);
+      expect(saved.intervalMs).toBe(60_000);
+      expect(saved.cronExpr).toBe('*/5 * * * *');
+      expect(saved.timezone).toBe('UTC');
+      expect(saved.recurring).toBe(true);
+
+      const stored = await h.storage.get(saved.id);
+      expect(stored?.status).toBe(state);
+      expect(stored?.preRunHook).toEqual(saved.preRunHook);
+
+      if (action === 'demote') {
+        expect(removeProjectAutomation).toHaveBeenCalledTimes(1);
+        expect(removeProjectAutomation).toHaveBeenCalledWith({ workingDir: workDir, id: source.projectConfigId });
+        expect(events.indexOf('update:done')).toBeGreaterThan(-1);
+        expect(events.indexOf('remove:done')).toBeGreaterThan(events.indexOf('update:done'));
+      }
+      expect(h.hookCalls).toHaveLength(0);
+      expect(h.bodyCalls).toHaveLength(0);
+    },
+  );
+
+  it('preserves stabilized relative hook command when timeoutMs is omitted', async () => {
+    const t0 = Date.parse('2026-12-31T02:00:00.000Z');
+    const workDir = createHookWorkspaceFixture(tempDirs);
+    const h = createRealSchedulerHarness(t0, tempDirs);
+    const ops = createRealSaveOperationDeps(h);
+    const source = makeForeignProjectSchedule(t0, {
+      workingDir: workDir,
+      status: 'paused',
+      intervalMs: 60_000,
+      cronExpr: '*/10 * * * *',
+      timezone: 'UTC',
+      recurring: true,
+      manual: false,
+      preRunHook: { command: 'node scripts/check.mjs' },
+    });
+
+    const saved = await copyProjectScheduleToUser(source, ops);
+    expect(saved.status).toBe('paused');
+    expect(saved.preRunHook?.command).toBeTruthy();
+    const savedScriptPath = extractSavedHookScriptPath(saved.preRunHook!.command, true);
+    expect(path.isAbsolute(savedScriptPath)).toBe(true);
+    expect(path.resolve(workDir, savedScriptPath)).toBe(path.resolve(workDir, 'scripts', 'check.mjs'));
+    expect(saved.preRunHook?.timeoutMs).toBeUndefined();
+    expect(saved.manual).toBe(false);
+    expect(saved.intervalMs).toBe(60_000);
+    expect(saved.cronExpr).toBe('*/10 * * * *');
+    expect(saved.recurring).toBe(true);
+    expect(h.hookCalls).toHaveLength(0);
+    expect(h.bodyCalls).toHaveLength(0);
+  });
+
+  it.each([
+    { action: 'copy', label: 'empty', returnedCommand: '' },
+    { action: 'copy', label: 'whitespace', returnedCommand: '   \t\n  ' },
+    { action: 'demote', label: 'empty', returnedCommand: '' },
+    { action: 'demote', label: 'whitespace', returnedCommand: '   \t\n  ' },
+  ] as const)(
+    'rolls back the copy and keeps the original when $action save returns $label hook command',
+    async ({ action, returnedCommand }) => {
+      const t0 = Date.parse('2026-12-31T02:00:00.000Z');
+      const workDir = createHookWorkspaceFixture(tempDirs);
+      const h = createRealSchedulerHarness(t0, tempDirs);
+      const ops = createRealSaveOperationDeps(h);
+      const source = makeForeignProjectSchedule(t0, {
+        workingDir: workDir,
+        status: 'paused',
+        intervalMs: 60_000,
+        preRunHook: { command: 'node scripts/check.mjs', timeoutMs: 12_000 },
+      });
+
+      let createdId = '';
+      const removeProjectAutomation = vi.fn(async () => undefined);
+      const deps = {
+        createSchedule: async (input: CreateScheduleInput) => {
+          const created = await ops.createSchedule(input);
+          createdId = created.id;
+          return created;
+        },
+        pauseSchedule: (id: string) => ops.pauseSchedule(id),
+        updateSchedule: async (id: string, patch: UpdateScheduleInput) => {
+          const saved = await ops.updateSchedule(id, patch);
+          return {
+            ...saved,
+            preRunHook: { command: returnedCommand, timeoutMs: saved.preRunHook?.timeoutMs },
+          };
+        },
+        deleteSchedule: (id: string) => ops.deleteSchedule(id),
+      };
+
+      const call = action === 'copy'
+        ? copyProjectScheduleToUser(source, deps)
+        : demoteProjectScheduleToUser(source, { ...deps, removeProjectAutomation });
+
+      await expect(call).rejects.toThrow();
+      expect(createdId).not.toBe('');
+      expect(await h.storage.get(createdId)).toBeNull();
+      if (action === 'demote') {
+        expect(removeProjectAutomation).not.toHaveBeenCalled();
+      }
+      expect(h.hookCalls).toHaveLength(0);
+      expect(h.bodyCalls).toHaveLength(0);
+    },
+  );
 });
