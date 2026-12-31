@@ -610,6 +610,7 @@ test('companion-entry lists from the last roster while one refresh runs, and wai
     profileHoldGeneration: () => 0,
     profileHeld: () => false,
     now: () => clock,
+    async updateProfile() { assert.fail('listing profiles must not write'); },
     request(route) {
       routes.push(route);
       return route === '/me' ? me()
@@ -744,6 +745,16 @@ async function companionProfileFixture(t, ports) {
 
   return { entry, sqlite, context, client, ref };
 }
+
+test('a Host without the profile writer keeps the actor name for both list and detail', async t => {
+  const { entry, context, client, ref, sqlite } = await companionProfileFixture(t, {});
+  sqlite.prepare('UPDATE bot_profiles SET display_name = ?').run('Local label');
+  const list = await entry.list(context, { collectionId: ref.collectionId, client });
+  assert.equal(list.items[0].display.title, 'Sora');
+  const detail = await entry.get(context, { ref, client: { ...client, primitives: ['form'] } });
+  assert.equal(detail.display.title, 'Sora');
+  assert.equal(detail.blocks?.some(block => block.id === 'profile') ?? false, false);
+});
 
 test('companion-entry binds profile edits to a single device, version and active home', async t => {
   const writes = [];

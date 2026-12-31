@@ -274,7 +274,8 @@ export function createHostCompanionEntry(ports: {
       const actor = ownActors.get(profile.id);
       if (!actor || !canonical.has(profile.id) || profile.status === 'archived' || profile.status === 'deleting') return [];
       return [{
-        id: profile.id, actorId: actor.id, name: profile.displayName, description: profile.description,
+        id: profile.id, actorId: actor.id, description: profile.description,
+        name: ports.updateProfile && profile.status === 'active' ? profile.displayName : actor.name,
         avatar: actor.avatar ?? profile.avatar, avatarColor: profile.avatarColor,
         status: profile.status, canonicalSessionId: canonical.get(profile.id),
         lastMessagePreview: null, lastMessageAt: null, lastMessageRole: null,
