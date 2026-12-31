@@ -3639,6 +3639,33 @@ describe('createContextOverflowRollover', () => {
     },
   );
 
+  it('prepares a local Codex companion conversation after a verified local request body rejection', async () => {
+    const deps = makeDeps([
+      msg('user', 'Review the recordings', 'u1', 1),
+      msg('error', localBodyFailure, 'e1', 2),
+    ], 'codex');
+    deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), source: 'bot', botRole: 'canonical' });
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined,
+      { codexPlainTextFollowup: true })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.any(String),
+      expect.objectContaining({ sourceUserClientId: 'u2' }), expect.any(AbortSignal));
+  });
+
+  it('accepts plain JSON follow-up text inside the persisted renderer envelope', async () => {
+    const deps = makeDeps([
+      msg('user', { text: 'Review the recordings', files: [{ name: 'fixture.mp3' }] }, 'u1', 1),
+      msg('error', localBodyFailure, 'e1', 2),
+      msg('user', {
+        text: '{"answer":"continue"}', images: [], files: [], slashCommandRanges: [],
+      }, 'u2', 3),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined,
+      { codexPlainTextFollowup: true })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+  });
+
   it('independent review does not rebuild when the rejected Codex turn showed assistant output', async () => {
     const deps = makeDeps([
       msg('user', 'First input', 'u1'),

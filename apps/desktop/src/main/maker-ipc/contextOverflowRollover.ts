@@ -124,20 +124,29 @@ export function isOversizedHistoryErrorData(data: unknown): boolean {
     || isCodexCompactProxyRejection(data);
 }
 
-export function isShortTextFollowup(content: unknown): boolean {
-  if (typeof content === 'string') {
-    const text = content.trim();
-    if (!text || Buffer.byteLength(content, 'utf8') > 4096) return false;
-    if (text.startsWith('{') || text.startsWith('[')) {
-      try { return isShortTextFollowup(JSON.parse(text)); } catch { return true; }
-    }
-    return true;
+function decodePersistedTextEnvelope(content: string): unknown {
+  if (!content.trimStart().startsWith('{')) return content;
+  try {
+    const parsed: unknown = JSON.parse(content);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      && typeof (parsed as { text?: unknown }).text === 'string' ? parsed : content;
+  } catch {
+    return content;
   }
+}
+
+function isPlainShortText(text: string): boolean {
+  return text.trim().length > 0 && Buffer.byteLength(text, 'utf8') <= 4096;
+}
+
+export function isShortTextFollowup(content: unknown): boolean {
+  if (typeof content === 'string') content = decodePersistedTextEnvelope(content);
+  if (typeof content === 'string') return isPlainShortText(content);
   if (!content || typeof content !== 'object' || Array.isArray(content)) return false;
   const { text, images, files, slashCommandRanges, ...rest } = content as Record<string, unknown>;
   return typeof text === 'string' && !Object.keys(rest).length
     && [images, files, slashCommandRanges].every(value => value === undefined || (Array.isArray(value) && value.length === 0))
-    && isShortTextFollowup(text);
+    && isPlainShortText(text);
 }
 
 function readCodexLocalRequestBodyFailure(
@@ -1360,7 +1369,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     let compactProxyRejected = sessionRow.agentKind === 'codex' && !sessionRow.agentDeviceId
       && canContinueContextRecovery(sessionRow) && isCodexCompactProxyRejection(lastError)
       && !deps.hasExternalRecoveryOwner?.(sessionId);
-    let localBodyFailure = sessionRow.agentKind === 'codex' && sessionRow.source === 'desktop' && !sessionRow.agentDeviceId
+    let localBodyFailure = sessionRow.agentKind === 'codex' && canContinueContextRecovery(sessionRow) && !sessionRow.agentDeviceId
       && freshInputClientId && guard?.codexPlainTextFollowup && !deps.hasExternalRecoveryOwner?.(sessionId)
       ? readCodexLocalRequestBodyFailure(source, freshInputClientId, guard?.codexPlainTextFollowup) : undefined;
     if (claudeInvalidImage || mediaFailureId || compactProxyRejected || localBodyFailure) {

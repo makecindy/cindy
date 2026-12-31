@@ -4062,6 +4062,22 @@ describe('maker SEND transaction', () => {
     expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'remote', false);
   });
 
+  it.each(['{"answer":"continue"}', '[1,2,3]'])('treats JSON-looking local text %s as a short Codex follow-up', async content => {
+    const { deps } = createDeps();
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+        persistUserMessage: {
+          clientId: 'json-text',
+          content: JSON.stringify({ text: content, images: [], files: [], slashCommandRanges: [] }),
+        },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'json-text', false, 'follow-up', true);
+  });
+
   it('links both attachment and text inputs to accepted Pi entries for exact retries', async () => {
     const { deps, session } = createDeps();
     session.agentKind = 'pi';
