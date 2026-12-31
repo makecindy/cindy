@@ -8789,6 +8789,45 @@
             "copied": "Código de associação copiado",
             "hint": "Envie este código ao bot {{appName}} da sua organização por mensagem direta no DingTalk ou envie /bind seguido do código."
           }
+        },
+        "taptap": {
+          "description": "Associe a sua conta TapTap e mencione @Cindy na comunidade TapTap para executar tarefas no seu computador.",
+          "disabledHint": "Ative o interruptor e escolha «Associar TapTap»: publique o código de associação mencionando @Cindy com a sua conta TapTap e volte aqui para confirmar a conta.",
+          "toggleAria": "Alternar ligação ao TapTap",
+          "connect": "Associar TapTap",
+          "cancel": "Cancelar associação",
+          "retry": "Tentar associar novamente",
+          "unlink": "Desassociar TapTap",
+          "unlinkConfirmTitle": "Desassociar TapTap?",
+          "unlinkConfirmDescription": "O TapTap deixará de encaminhar tarefas para este dispositivo. Os seus projetos locais e os outros canais não são afetados.",
+          "linkedHint": "Mencione @Cindy na comunidade e indique o que precisa: a tarefa é executada neste computador. A comunidade recebe apenas um aviso breve; os resultados e as perguntas para si ficam no Cindy.",
+          "status": {
+            "checking": "A verificar o suporte do servidor…",
+            "unavailable": "Não disponível neste servidor",
+            "disabled": "Desativado",
+            "none": "Não associado",
+            "pending": "Mencione @Cindy na comunidade TapTap com o código",
+            "awaiting_confirmation": "Código recebido. Verifique se a conta é sua.",
+            "confirmed": "Associado como {{user}}",
+            "denied": "A associação foi recusada",
+            "expired": "Código de associação expirado",
+            "failed": "Falha na associação",
+            "revoked": "Associação removida",
+            "superseded": "Associado a outro dispositivo",
+            "codeContested": "Mais do que uma conta TapTap publicou este código, pelo que deixou de ser válido. Associe a conta novamente."
+          },
+          "bindCode": {
+            "label": "Código de associação",
+            "copy": "Copiar código",
+            "copied": "Código de associação copiado",
+            "hint": "Mencione @Cindy numa publicação ou num comentário do TapTap, inclua este código e volte aqui para confirmar a conta. O código é público, mas só tem efeito depois de o confirmar neste computador. Não publique um código que outra pessoa lhe deu."
+          },
+          "account": {
+            "label": "Conta TapTap que publicou o código",
+            "id": "ID TapTap",
+            "hint": "Depois de associada, as menções a @Cindy desta conta são executadas neste computador, e o computador associado anteriormente perde a ligação. Não é a sua conta? Escolha «Cancelar associação».",
+            "confirm": "Associar esta conta"
+          }
         }
       },
       "summary": {
@@ -9293,6 +9332,7 @@
         "providerDiscord": "Discord",
         "providerWecom": "WeCom (organização)",
         "providerDingtalk": "DingTalk (organização)",
+        "providerTaptap": "TapTap",
         "requireConnected": "Editável assim que {{provider}} estiver ligado (ative o respetivo interruptor acima e aguarde a ligação).",
         "offlineLocal": "{{provider}} está offline. As alterações são guardadas neste computador e sincronizadas com o cartão de modelo da conversa quando voltar a ligar-se.",
         "requireBinding": "Conclua primeiro a associação da conta {{provider}}.",
@@ -9646,6 +9686,7 @@
           "both": "Bot oficial ou um bot criado por si",
           "slack": "Use o bot oficial da Cindy. Basta iniciar sessão no Slack",
           "x": "Use a conta oficial da Cindy. Autorize-a para lhe responder no X",
+          "taptap": "Use o bot oficial da Cindy. Mencione @Cindy na comunidade TapTap para enviar tarefas",
           "wechat": "Ligue o seu WeChat pessoal com um código QR",
           "personal": "Use um bot criado por si"
         },
@@ -9660,7 +9701,8 @@
         "wechat": "WeChat",
         "feishu": "Feishu / Lark",
         "wecom": "WeCom",
-        "dingtalk": "DingTalk"
+        "dingtalk": "DingTalk",
+        "taptap": "TapTap"
       },
       "ways": {
         "official": "Bot oficial da Cindy",
