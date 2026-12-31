@@ -26,6 +26,9 @@ edit('apps/host/src/main.ts',[
 ("  const attempt = async (operation: () => unknown) => {\n    try { await operation(); } catch (error) { errors.push(error); }\n  };\n  try {\n    startupQueuedResumeRunner?.cancel();",
  "  const attempt = async (operation: () => unknown) => {\n    const from = performance.now();\n    try { await operation(); } catch (error) { errors.push(error); }\n    const ms = Math.round(performance.now() - from);\n    if (ms >= 3) "+M+"('step', { step: String(operation).replace(/\\s+/g, ' ').slice(0, 90), ms });\n  };\n  "+M+"('attempts-start');\n  try {\n    startupQueuedResumeRunner?.cancel();"),
 ])
+p=root+'/apps/host/src/agent/retirement-coordinator.ts'; s=open(p).read()
+if 'openProfileScanPool' in s:
+    s=s.replace("  try { return await scan(undefined, SINGLE_THREAD_ENTRIES); }","  if (process.env.SCAN_SINGLE === '1') return scan();\n  try { return await scan(undefined, SINGLE_THREAD_ENTRIES); }"); open(p,'w').write(s)
 # case
 src=open(root+'/apps/host/src/agent/shared-skills-shutdown-process.test.ts').read()
 head=src[:src.index("test('with proxy auto-configuration on")]
@@ -45,14 +48,15 @@ async function fillProfile(profile: string) {
   assert.deepEqual(await once(made, 'exit'), [0, null]);
 }
 
-test('how long the Host needs between SIGTERM and the record', { timeout: 1_500_000 }, async context => {
+test('how long the Host needs between SIGTERM and the record', { timeout: 1_500_000, skip: !!process.env.EXIT_TASK }, async context => {
   const env = await createHostProfile(context, 'exit-time', false);
   const marks = path.join(env.root, 'marks.jsonl');
   const helper = await proxyHelper(env);
   for (let round = 0; round < Number(process.env.EXIT_ROUNDS ?? 6); round++) {
-    const cold = round % 2 === 1 && process.env.EXIT_PURGE === '1';
+    const cold = round % 4 > 1 && process.env.EXIT_PURGE === '1';
+    const single = round % 2 === 0;
     await rm(marks, { force: true });
-    const host = await spawnHost(context, env, 'exit-time', { CINDY_EXIT_MARKS: marks, CINDY_HOST_TEST_PROXY_HELPER: helper });
+    const host = await spawnHost(context, env, 'exit-time', { SCAN_SINGLE: single ? '1' : '0', CINDY_EXIT_MARKS: marks, CINDY_HOST_TEST_PROXY_HELPER: helper });
     await waitFor(context, host, env.profile, 'initial companion setup', () => companionSettled(env.profile));
     // real-wait: let the started Host settle before it is stopped
     await delay(3_000);
@@ -62,9 +66,78 @@ test('how long the Host needs between SIGTERM and the record', { timeout: 1_500_
     const [code] = await exited;
     const rows = fs.readFileSync(marks, 'utf8').trim().split('\\n').map(line => JSON.parse(line));
     const start = rows.find(row => row.name === 'sigterm').at;
-    console.log('EXIT', process.env.EXIT_LAYOUT, cold ? 'cold' : 'warm', 'code=' + code,
+    console.log('EXIT', process.env.EXIT_LAYOUT, cold ? 'cold' : 'warm', single ? 'single' : 'threads', 'code=' + code,
       rows.filter(row => row.name !== 'sigterm').map(row => row.name + '=' + Math.round(row.at - start) + (row.errors?.length ? JSON.stringify(row.errors) : '')).join(' '));
     if (code !== 0) console.log(host.output());
+  }
+});
+
+test('how long the Host needs while a task runs', { timeout: 300_000, skip: !process.env.EXIT_TASK }, async context => {
+  const { createServer } = await import('node:http');
+  const { openHostIpcSession } = await import('../host-ipc-client.js');
+  const asked: string[] = [];
+  const upstream = createServer((request, response) => {
+    request.resume();
+    asked.push(request.url ?? '');
+    if (request.url?.includes('count_tokens')) { response.end('{"input_tokens":1}'); return; }
+    if (!request.url?.includes('/v1/messages')) { response.writeHead(404).end('{}'); return; }
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    const send = (event: string, data: object) => response.write('event: ' + event + '\\ndata: ' + JSON.stringify({ type: event, ...data }) + '\\n\\n');
+    send('message_start', { message: { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
+    if (process.env.EXIT_TASK_TOOL === '1' && asked.filter(url => url.includes('/v1/messages')).length < 40) {
+      send('content_block_start', { index: 0, content_block: { type: 'tool_use', id: 'tool_1', name: 'Bash', input: {} } });
+      send('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ command: 'trap "" TERM; sleep 120', timeout: 200000 }) } });
+      send('content_block_stop', { index: 0 });
+      send('message_delta', { delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 2 } });
+      send('message_stop', {}); response.end(); return;
+    }
+    send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+    const timer = setInterval(() => send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'still working ' } }), 200);
+    response.on('close', () => clearInterval(timer));
+  });
+  upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
+  const env = await createHostProfile(context, 'exit-task', false);
+  env.t.after(async () => { upstream.closeAllConnections(); upstream.close(); });
+  const marks = path.join(env.root, 'marks.jsonl');
+  const work = path.join(env.root, 'work'); await mkdir(work);
+  const helper = await proxyHelper(env);
+  const kind = process.env.EXIT_TASK!;
+  for (let round = 0; round < Number(process.env.EXIT_ROUNDS ?? 3); round++) {
+    await rm(marks, { force: true });
+    const host = await spawnHost(context, env, 'exit-task', { CINDY_EXIT_MARKS: marks, CINDY_HOST_TEST_PROXY_HELPER: helper,
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1' });
+    await waitFor(context, host, env.profile, 'initial companion setup', () => companionSettled(env.profile));
+    const client = await openHostIpcSession(env.profile);
+    const ipc = async (channel: string, ...args: unknown[]) => {
+      const reply = await client.invoke(channel, args, 60_000) as any;
+      if (process.env.EXIT_DEBUG) console.log(channel, JSON.stringify(reply)?.slice(0, 400));
+      return reply;
+    };
+    if (round === 0) await ipc('maker:provider:custom:create', { id: 'fixture', name: 'Fixture', auth: { method: 'apiKey' },
+      runtimes: { [kind]: { baseUrl: 'http://127.0.0.1:' + (upstream.address() as { port: number }).port, wireProtocol: 'anthropic-messages', models: [{ id: 'claude-sonnet-4-5', name: 'fixture' }] } } }, { [kind]: 'not-a-credential' });
+    const post = async (pathname: string, body: unknown) => {
+      const reply = await client.request(pathname, body, 60_000) as any;
+      if (process.env.EXIT_DEBUG) console.log(pathname, JSON.stringify(reply)?.slice(0, 300));
+      return reply;
+    };
+    const session = await post('/api/sessions/create', { title: 'Exit check', workingDir: work, workspaceKind: 'project', agentKind: kind, model: 'claude-sonnet-4-5', providerId: 'fixture', permissionMode: 'bypassPermissions' });
+    const before = asked.length;
+    const sending = post('/api/input/enqueue', { sessionId: session.id ?? session.session?.id, item: { clientId: 'exit-' + round, text: 'go' } }).then(value => 'answered ' + JSON.stringify(value).slice(0, 80), error => 'failed ' + error.message);
+    await waitFor(context, host, env.profile, 'model request', () => asked.slice(before).some(url => /messages(?!\\/count)/.test(url)));
+    // real-wait: let the running task produce output before the stop
+    await delay(3_000);
+    const from = performance.now(); let answered = '';
+    void sending.then(value => { answered = value + ' at ' + Math.round(performance.now() - from); });
+    await delay(1);
+    const pids = spawn('pgrep', ['-P', String(host.pid)], { stdio: ['ignore', 'pipe', 'inherit'] }); let children = ''; pids.stdout.on('data', chunk => { children += chunk; }); await once(pids, 'exit');
+    const exited = once(host.child, 'exit');
+    host.child.kill('SIGTERM');
+    const [code] = await exited;
+    const rows = fs.readFileSync(marks, 'utf8').trim().split('\\n').map(line => JSON.parse(line));
+    const start = rows.find(row => row.name === 'sigterm').at;
+    console.log('EXIT task', kind, 'tool=' + (process.env.EXIT_TASK_TOOL ?? 0), 'code=' + code, 'children=' + children.trim().split('\\n').length, 'send: ' + answered,
+      rows.filter(row => row.name !== 'sigterm').map(row => row.name + '=' + Math.round(row.at - start) + (row.ms ? '(' + row.ms + 'ms ' + row.step.slice(0, 60) + ')' : '') + (row.errors?.length ? JSON.stringify(row.errors) : '')).join(' '));
+    if (code !== 0) console.log(host.output().slice(-1500));
   }
 });
 '''

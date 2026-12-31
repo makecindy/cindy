@@ -33,7 +33,7 @@ export function openProfileScanPool(root: string, hostOwned: boolean, file: stri
     return job.parts;
   };
   try {
-    for (let n = Math.min(MAX_THREADS, Number(process.env.SCAN_THREADS) || availableParallelism()); n > 0; n--) {
+    for (let n = Math.min(MAX_THREADS, Number(process.env.SCAN_THREADS) || availableParallelism() + 1); n > 0; n--) {
       const worker = new Worker(file, { workerData: { profileScanRoot: root, hostOwned }, execArgv: [] });
       workers.push(worker);
       idle.push(worker);

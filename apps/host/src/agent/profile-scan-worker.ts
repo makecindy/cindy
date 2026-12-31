@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, realpathSync, type BigIntStats } from 'node:fs';
 import { join } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
-import { isUserFile } from './userFilesCore.ts';
+import { isUserFile, mayHoldUserFiles } from './userFilesCore.ts';
 
 export type ScanPart = Uint8Array | { folder: string } | { directory: string; name: string };
 const ENTRIES_PER_JOB = 1_000;
@@ -24,9 +24,10 @@ function scanFolder(root: string, hostOwned: boolean, folder: string): ScanPart[
     if (part) parts.push(part);
   };
   const visit = (directory: string) => {
+    const userFiles = hostOwned && mayHoldUserFiles(root, directory);
     for (const name of readdirSync(directory).sort()) {
       const path = join(directory, name);
-      if (hostOwned && isUserFile(root, path)) continue;
+      if (userFiles && isUserFile(root, path)) continue;
       const stat = lstatSync(path, { bigint: true });
       left--;
       if (hostOwned && isFinderFile(name, stat)) continue;

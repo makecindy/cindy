@@ -9,8 +9,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        layout: [chats, even, strict]
+        layout: [even, strict]
         what: [scan, exit]
+        machine: [1, 2]
     runs-on: macos-15
     timeout-minutes: 30
     env:
@@ -26,21 +27,22 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: sudo mdutil -a -i off || true
       - run: sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize kern.maxvnodes
       - if: matrix.what == 'scan'
         working-directory: apps/host
         run: |
           mkdir "$RUNNER_TEMP/p" && node ../../exit-timing/make.mjs "$RUNNER_TEMP/p" "$EXIT_LAYOUT"
           run() { node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs ../../exit-timing/bench-scan.mts "$RUNNER_TEMP/p" "$1" "$2"; }
-          echo WARM; run 2,3,4,6,8 4
-          echo COLD; PURGE=1 run 3,4,6,8 3
+          echo WARM; run 3,4,6,8 3
+          echo COLD; PURGE=1 run 3,4,6,8 2
       - if: matrix.what == 'exit'
         working-directory: apps/host
         run: |
           python3 ../../exit-timing/apply.py "$GITHUB_WORKSPACE"
           node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test src/agent/exit-timing.test.ts
         env:
-          EXIT_ROUNDS: '8'
+          EXIT_ROUNDS: '12'
           EXIT_PURGE: '1'
           EXIT_MARK_MODULE: ${{ github.workspace }}/exit-timing/mark.mjs
           EXIT_MAKE: ${{ github.workspace }}/exit-timing/make.mjs
