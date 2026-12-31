@@ -7,7 +7,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
-import { sessions, botSessionLinks, botProfiles, projectAliases, recentWorkdirs, orcaWorkers, orcaTeams, botDelegations, messages } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots } from '../../desktop/src/main/localDb/schema.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { getActiveDataOwnerPushStamp, commitVolatileAppSession, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
 import { writeProjectsRootDirectory } from '../../desktop/src/main/projects-root-settings.ts';
@@ -871,6 +871,185 @@ test('host tool service enforces send_to_session create circuit breaker for conc
   const unlimitedDepth = body(await helperDeep.call('send_to_session', { message: 'create without depth limit' }));
   assert.equal(unlimitedDepth.ok, true);
   assert.equal(calls, 4);
+});
+
+test('Node Host task history discovery distinguishes read-only history from task dispatch and queue control', async t => {
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = createHostToolService({
+    profileDir: '/fixture', ownerId: 'owner', current: () => true,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+    getGhost: () => null, getSession: () => undefined, confirmations, t: key => key,
+    historyDeviceLink: () => null, groupTasks: () => assert.fail('unexpected dispatch'),
+  });
+  const helper = service.providers.find(p => p.name === 'cindy_helper');
+  const server = helper.toClaudeSdkConfig({ agentKind: 'claude-code', workingDir: '' }).instance;
+  const client = new Client({ name: 'host-tools-test', version: '0.0.0' });
+  const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+  t.after(async () => {
+    await Promise.all([client.close(), server.close()]);
+    service.close();
+    confirmations.close();
+  });
+  await Promise.all([client.connect(clientTx), server.connect(serverTx)]);
+  const list = async args => JSON.parse((await client.callTool({ name: 'list_tools', arguments: args })).content[0].text);
+  const { categories } = await list({});
+  const history = categories.find(c => c.name === 'history').description;
+  assert.match(history, /device=all/);
+  for (const expected of ['teammate_id', '最近活动时间', '不要默认限制当前工作目录或创建日期',
+    'list_tasks 查看收件箱待处理 / 进行中 / 需关注 / 稍后处理视图及实时状态', 'hiddenAt', 'sessionUrl',
+    'get_shared_task_progress', 'read_session_attachment', 'deviceId::sessionId', '输入队列仅支持本机']) {
+    assert.match(history, new RegExp(expected), expected);
+  }
+  assert.doesNotMatch(history, /输入队列（list_session_queue）可跨电脑/);
+  assert.doesNotMatch(history, /任务摘要（get_task_digest）与输入队列/);
+  assert.match((await list({ name: 'list_sessions' })).tool.description, /list_history_devices/);
+  assert.match((await list({ name: 'send_to_session' })).tool.description, /当前宿主尚不支持作为发起端/);
+});
+
+test('Node Host remote history reports stopped Device Link and profile holds without uncaught errors', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-history-guards-'));
+  configureHostOwner({ userDataDir: profile, ownerId: 'history-guards-owner' });
+  const sqlite = new Database(':memory:');
+  for (const table of [sessions, messages, botSessionLinks, botProfiles, orcaWorkers, orcaTeams, botDelegations,
+    taskTags, sessionTaskTags, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots]) {
+    const columns = Object.values(getTableColumns(table)).map(col => `"${col.name}" ${col.getSQLType()}`);
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${columns.join(',')})`);
+  }
+  sqlite.exec(`CREATE INDEX idx_messages_rewind_at ON messages(rewind_at);
+    CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, session_id UNINDEXED, role UNINDEXED, content);
+    CREATE VIEW messages_fts_rows AS SELECT rowid AS fts_rowid, message_id FROM messages_fts;
+    CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id,client_id);
+    INSERT INTO messages_fts VALUES ('m1','task','user','hello');
+    INSERT INTO sessions(id,title,source,status,agent_kind,model,working_dir,workspace_kind,created_at,updated_at)
+    VALUES ('task','Local task','desktop','active','codex','fixture','/project','project',1,1);
+    INSERT INTO messages(id,session_id,role,content,created_at) VALUES ('m1','task','user','hello',2)`);
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, 'history-guards-owner');
+  let link = null;
+  let held = null;
+  let blockedCaller;
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = bindHostProfileServices({ profileHoldReason: () => held, profileHoldGeneration: () => 0 }).tools({
+    profileDir: profile, ownerId: 'history-guards-owner', owner: getActiveDataOwnerPushStamp, current: () => true,
+    deviceId: () => 'host', historyDeviceLink: () => link, isSessionCallerBlocked: id => id === blockedCaller,
+    getGhost: () => null, getSession: () => undefined, confirmations, t: key => key,
+    taskActions: { input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }) },
+    groupTasks: createHostGroupTaskTool({ deviceId: () => 'host', activeInput: () => assert.fail('unexpected local send') }),
+  });
+  const helper = service.providers.find(p => p.name === 'cindy_helper');
+  const agent = helper.toHostTools({ agentKind: 'codex', workingDir: profile, sessionId: 'task' });
+  const call = async (tool, args) => JSON.parse((await agent.call(tool, args)).content[0].text);
+  t.after(async () => {
+    await agent.close();
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(db);
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+
+  for (const [tool, args, pattern] of [
+    ['list_history_devices', {}, /跨设备发现历史设备/],
+    ['list_sessions', { device: 'peer' }, /跨设备查询历史/],
+    ['list_sessions', { device: 'all' }, /跨设备查询历史/],
+    ['get_chat_history', { session_ids: ['peer::task'] }, /跨设备读取聊天记录/],
+  ]) {
+    const result = await call(tool, args);
+    assert.equal(result.ok, false, tool);
+    assert.equal(result.errorCode, 'REMOTE_UNSUPPORTED', tool);
+    assert.match(result.data.hint, /当前宿主尚不支持作为发起端/, tool);
+    assert.match(result.data.hint, /重连.*无效/, tool);
+    assert.match(result.data.hint, pattern, tool);
+  }
+  const local = await call('list_sessions', {});
+  assert.deepEqual(local.sessions?.map(row => row.id), ['task'], JSON.stringify(local));
+  const localChat = await call('get_chat_history', { session_ids: ['task'] });
+  assert.equal(localChat.ok, true, JSON.stringify(localChat));
+  assert.equal(localChat.messages?.[0]?.id, 'm1');
+
+  let stopped = false;
+  link = { listAccountDevices: async () => ({ devices: [] }),
+    invokeHistoryRead: async () => assert.fail('unexpected remote read'),
+    isStopped: () => stopped };
+  const devices = await call('list_history_devices', {});
+  assert.equal(devices.ok, true, JSON.stringify(devices));
+
+  for (const [value, hint] of [
+    ['desktop-active', /desktop-active/],
+    [{ code: 'PRECONDITION_FAILED', reason: 'HOST_OWNER_WRITE_DRAINING', message: 'The active account is changing' }, /The active account is changing/],
+  ]) {
+    held = value;
+    for (const [tool, args] of [
+      ['list_history_devices', {}],
+      ['list_sessions', { device: 'peer' }],
+      ['list_sessions', { device: 'all' }],
+      ['get_chat_history', { session_ids: ['peer::task'] }],
+      ['get_chat_history', { session_ids: 'peer::task' }],
+      ['get_chat_history', { session_ids: { item: 'peer::task' } }],
+      ['get_chat_history', { session_ids: [['peer::task']] }],
+      ['get_chat_history', { session_ids: { item: ['peer::task'] } }],
+    ]) {
+      const result = await call(tool, args);
+      assert.equal(result.ok, false, JSON.stringify({ value, tool, args, result }));
+      assert.equal(result.errorCode, 'PRECONDITION_FAILED', JSON.stringify({ value, tool, args, result }));
+      assert.match(result.data.hint, hint, JSON.stringify({ value, tool, args, result }));
+    }
+    assert.deepEqual((await call('list_sessions', {})).sessions?.map(row => row.id), ['task']);
+    assert.equal((await call('get_chat_history', { session_ids: ['task'] })).ok, true);
+  }
+
+  held = null;
+  stopped = true;
+  for (const [tool, args, pattern] of [
+    ['list_history_devices', {}, /跨设备发现历史设备/],
+    ['list_sessions', { device: 'peer' }, /跨设备查询历史/],
+    ['list_sessions', { device: 'all' }, /跨设备查询历史/],
+    ['get_chat_history', { session_ids: ['peer::task'] }, /跨设备读取聊天记录/],
+    ['get_chat_history', { session_ids: 'peer::task' }, /跨设备读取聊天记录/],
+    ['get_chat_history', { session_ids: { item: 'peer::task' } }, /跨设备读取聊天记录/],
+    ['get_chat_history', { session_ids: [['peer::task']] }, /跨设备读取聊天记录/],
+  ]) {
+    const result = await call(tool, args);
+    assert.equal(result.ok, false, JSON.stringify({ tool, args, result }));
+    assert.equal(result.errorCode, 'REMOTE_UNSUPPORTED', JSON.stringify({ tool, args, result }));
+    assert.match(result.data.hint, /当前宿主尚不支持作为发起端/, JSON.stringify({ tool, args, result }));
+    assert.match(result.data.hint, /重连.*无效/, JSON.stringify({ tool, args, result }));
+    assert.match(result.data.hint, pattern, JSON.stringify({ tool, args, result }));
+  }
+  assert.deepEqual((await call('list_sessions', {})).sessions?.map(row => row.id), ['task']);
+  assert.equal((await call('get_chat_history', { session_ids: ['task'] })).ok, true);
+  stopped = false;
+  assert.equal((await call('list_history_devices', {})).ok, true);
+
+  await t.test('all-device history discards completed groups if the caller loses access', async () => {
+    const fastReplyDelivered = Promise.withResolvers();
+    const slowReadStarted = Promise.withResolvers();
+    const releaseSlowRead = Promise.withResolvers();
+    link = {
+      isStopped: () => false,
+      listAccountDevices: async () => ({ devices: ['fast', 'slow'].map(deviceId => ({
+        deviceId, name: deviceId, platform: 'linux', online: true, controlEnabled: true, remoteControlEnabled: true,
+      })) }),
+      async invokeHistoryRead(device, _channel, _args, guard) {
+        guard.assertCurrent();
+        if (device === 'slow') {
+          slowReadStarted.resolve();
+          await releaseSlowRead.promise;
+          guard.assertCurrent();
+        } else {
+          setImmediate(fastReplyDelivered.resolve);
+        }
+        return { ok: true, result: { ok: true, sessions: [{ id: 'remote-task' }] } };
+      },
+    };
+    const pending = call('list_sessions', { device: 'all' });
+    const rejected = assert.rejects(pending, { code: 'ACCESS_REVOKED' });
+    await Promise.all([fastReplyDelivered.promise, slowReadStarted.promise]);
+    blockedCaller = 'task';
+    releaseSlowRead.resolve();
+    await rejected;
+  });
 });
 
 test('Node Host missing cross-device dependencies return initiator diagnostics, not peer upgrade guidance', async t => {

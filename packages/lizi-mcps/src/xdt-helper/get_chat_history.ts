@@ -193,6 +193,17 @@ export function registerGetChatHistoryTool(
         ? Date.now() - DEFAULT_WORKDIR_WINDOW_MS
         : fromMs;
 
+      const remoteHistory = deps.history.remote;
+      const remoteSessionId = session_ids?.length === 1 ? session_ids[0] : undefined;
+      const separator = remoteSessionId?.indexOf('::') ?? -1;
+      if (remoteHistory && remoteHistory.available?.() === false &&
+          separator > 0 && separator < (remoteSessionId?.length ?? 0) - 2) {
+        return errorPayload(
+          'REMOTE_UNSUPPORTED',
+          '当前宿主尚不支持作为发起端跨设备读取聊天记录（目标电脑在线也一样）；重连或升级目标电脑均无效。',
+        );
+      }
+
       const sessionContext = deps.getSessionContext?.();
       const result = await deps.history.getMessages({
         sessionIds: scope.sessionIds,

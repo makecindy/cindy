@@ -165,6 +165,7 @@ export {
   type ListAvailableModelsDeps,
   type ModelDescriptor,
 } from './list_available_models.js';
+export { coerceStringArrayParam } from './_array-param.js';
 export { registerHistoryDevicesTool, historyPayload } from './_history_devices.js';
 export type { HistoryRemoteDeps, HistoryDevice, HistoryQueryTool } from './_history_devices.js';
 export {

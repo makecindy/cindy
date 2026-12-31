@@ -113,6 +113,9 @@ import { createRemoteControlAccess } from '../../desktop/src/main/device-link/re
 import * as botBoundary from '../../desktop/src/main/device-link/remoteBotSessionBoundary.ts';
 import * as sharedTaskDispatch from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { registerSessionHandoffHandlers } from '../../desktop/src/main/maker-ipc/sessionHandoffCore.ts';
+import { bindHostProfileServices } from './agent/profile-services.ts';
+import { createHostConfirmations } from './host-confirmations.ts';
+import { createHostGroupTaskTool } from './agent/group-task-tool.ts';
 import { startClassicDeviceLinkRelay } from './test-support/classic-device-link-relay.mjs';
 
 const waitFor = async condition => {
@@ -458,6 +461,281 @@ test('a Host draft edit reaches every desktop window and linked controller only 
   assert.equal(remote.at(-1).draft, null);
   assert.equal(JSON.stringify(remote.at(-1)).includes('browserComments'), false);
   assert.deepEqual(windows[0].sent.at(-1)[1].draft?.browserComments, [comment]);
+});
+
+test('Node Host task history discovers and queries an authorized online computer', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-history-'));
+  const ownerId = 'history-owner';
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId });
+  const sqlite = new Database(':memory:');
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  for (const table of [sessions, messages, botSessionLinks, botProfiles, orcaWorkers, orcaTeams, botDelegations,
+    taskTags, sessionTaskTags, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots]) {
+    const columns = Object.values(getTableColumns(table)).map(col => `"${col.name}" ${col.getSQLType()}`);
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${columns.join(',')})`);
+  }
+  sqlite.exec(`CREATE INDEX idx_messages_rewind_at ON messages(rewind_at);
+    CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, session_id UNINDEXED, role UNINDEXED, content);
+    CREATE VIEW messages_fts_rows AS SELECT rowid AS fts_rowid, message_id FROM messages_fts;
+    CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id,client_id);
+    INSERT INTO messages_fts VALUES ('m','task','user','hello');
+    INSERT INTO sessions(id,title,source,status,agent_kind,model,working_dir,workspace_kind,created_at,updated_at)
+    VALUES ('task','History task','desktop','active','codex','fixture','/project','project',1,1);
+    INSERT INTO messages(id,session_id,role,content,created_at) VALUES ('m','task','user','hello',2)`);
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, ownerId);
+  const calls = [];
+  const relay = await startClassicDeviceLinkRelay({
+    devices: ['host', 'peer'],
+    dropFrame(id, frame) {
+      if (id === 'host' && frame.kind === 'invoke' && frame.dst === 'peer') {
+        const wrapped = parseTransportPayload(frame.payload);
+        calls.push((wrapped ? JSON.parse(wrapped.data) : frame.payload).channel);
+      }
+      return false;
+    },
+  });
+  let enabled = true;
+  let blocked = false;
+  let afterDirectory = () => {};
+  let held = null;
+  let holdGen = 0;
+  const connect = id => {
+    const profileDir = path.join(profile, id);
+    fs.mkdirSync(profileDir);
+    return createHostDeviceLink({
+      profileDir, worktree: createHostWorktreeLifecycle(profileDir), version: 'test',
+      getWsUrl: () => relay.url, getToken: async () => 'synthetic-' + id, canRegister: () => true,
+      invoke: async () => ({ status: 200, body: {} }), subscribe: createEventHub().subscribe,
+      createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+      readMachineStatus: () => assert.fail('History should not read machine status'),
+      profileHold: () => held, businessWriteHold: () => held, profileHoldGeneration: () => holdGen,
+      listAccountDeviceViews: async () => {
+        afterDirectory();
+        return { devices: [
+          { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+          { deviceId: 'peer', name: 'Peer', platform: 'linux', online: true, remoteControlEnabled: enabled },
+        ] };
+      },
+    });
+  };
+  const host = connect('host');
+  const peer = connect('peer');
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = bindHostProfileServices({ profileHoldReason: () => held, profileHoldGeneration: () => holdGen }).tools({
+    profileDir: profile, ownerId, owner: getActiveDataOwnerPushStamp, current: () => true,
+    isSessionCallerBlocked: () => blocked,
+    deviceId: () => 'host', historyDeviceLink: () => host, getGhost: () => null, getSession: () => undefined,
+    taskActions: { input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }) },
+    groupTasks: createHostGroupTaskTool({ deviceId: () => 'host', activeInput: () => assert.fail('unexpected local send') }),
+    confirmations, t: key => key,
+  });
+  const helper = service.providers.find(p => p.name === 'cindy_helper');
+  const agent = helper.toHostTools({ agentKind: 'codex', workingDir: profile, sessionId: 'task' });
+  const call = async (tool, args) => JSON.parse((await agent.call(tool, args)).content[0].text);
+  t.after(async () => {
+    await agent.close();
+    service.close();
+    confirmations.close();
+    await host.stop();
+    await peer.stop();
+    await relay.close();
+    clearCurrentDbClient(db);
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  await t.test('delegation before the first hello lists and queries this Host only locally', async () => {
+    const targets = [];
+    host.setDaemonEdgeStatus({ connected: true, issue: null });
+    host.setDelegatedToDaemon(true, null, {
+      isOnline: () => true,
+      getConnectionEpoch: () => 1,
+      getPeerLinkGeneration: () => 1,
+      sendPush() {},
+      async openOutboundLink(target) {
+        targets.push(target);
+        return { deviceName: target, platform: 'linux', appVersion: 'test', capabilities: ['background-link-v1'] };
+      },
+      async invokeOutbound() {
+        return { ok: true, result: { ok: true, sessions: [], hasMore: false } };
+      },
+    });
+    try {
+      await host.setEnabled(true);
+      assert.equal(host.getSelfDeviceId(), null);
+      const directory = await call('list_history_devices', {});
+      const all = await call('list_sessions', { device: 'all' });
+      assert.deepEqual(targets, ['peer']);
+      assert.deepEqual(directory.devices.map(d => [d.deviceId, d.deviceName]), [['local', 'Host'], ['peer', 'Peer']]);
+      assert.deepEqual(all.groups.map(g => g.deviceId), ['local', 'peer']);
+      assert.equal(all.groups[0].sessions[0].id, 'task');
+    } finally {
+      host.setDelegatedToDaemon(false);
+    }
+  });
+  await host.setEnabled(true);
+  await peer.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && peer.state().status === 'online');
+  const local = await call('list_sessions', {});
+  assert.deepEqual(local.sessions?.map(row => row.id), ['task'], JSON.stringify(local));
+  const devices = await call('list_history_devices', {});
+  const sessionsResult = await call('list_sessions', { device: 'peer' });
+  const chat = await call('get_chat_history', { session_ids: ['peer::task'] });
+  for (const args of [{ target_session_id: 'peer::task' }, { device: 'peer' }]) {
+    const send = await call('send_to_session', { ...args, message: 'hello' });
+    assert.equal(send.errorCode, 'REMOTE_UNSUPPORTED');
+    assert.match(send.data.hint, /当前宿主尚不支持作为发起端.*重连.*无效/);
+  }
+  assert.equal(devices.ok, true, JSON.stringify({ devices, sessionsResult, chat }));
+  assert.equal(devices.devices.find(d => d.deviceId === 'peer').available, true);
+  assert.deepEqual(sessionsResult.groups?.[0].sessions?.map(row => row.id), ['peer::task'], JSON.stringify(sessionsResult));
+  assert.equal(chat.messages?.[0].sessionId, 'peer::task', JSON.stringify(chat));
+  assert.deepEqual(calls.filter(c => [DL_HISTORY_QUERY_CHANNEL, DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL].includes(c)),
+    [DL_HISTORY_QUERY_CHANNEL, DL_HISTORY_MESSAGES_CHANNEL]);
+  const all = await call('list_sessions', { device: 'all' });
+  assert.deepEqual(all.groups.map(group => group.sessions[0].id), ['task', 'peer::task']);
+  const search = await call('search_chat_history', { device: 'peer', query: 'hello' });
+  const inbox = await call('list_tasks', { device: 'peer', scope: 'all' });
+  assert.equal(search.groups[0].hits?.[0]?.sessionId, 'peer::task', JSON.stringify(search));
+  assert.equal(inbox.groups[0].tasks?.[0]?.id, 'peer::task', JSON.stringify(inbox));
+  enabled = false;
+  const denied = await call('list_sessions', { device: 'peer' });
+  assert.equal(denied.groups[0].errorCode, 'REMOTE_DISABLED');
+  assert.equal(calls.filter(c => c === DL_HISTORY_QUERY_CHANNEL).length, 4);
+  enabled = true;
+  blocked = true;
+  assert.equal((await call('list_history_devices', {})).errorCode, 'PERMISSION_DENIED');
+  assert.equal((await call('list_sessions', { device: 'peer' })).errorCode, 'PERMISSION_DENIED');
+  assert.equal((await call('get_chat_history', { session_ids: ['peer::task'] })).errorCode, 'REMOTE_ACCESS_REVOKED');
+  assert.equal(calls.filter(c => c === DL_HISTORY_MESSAGES_CHANNEL).length, 1);
+  blocked = false;
+  afterDirectory = () => { blocked = true; };
+  assert.equal((await call('list_sessions', { device: 'peer' })).ok, false);
+  assert.equal(calls.filter(c => c === DL_HISTORY_QUERY_CHANNEL).length, 4);
+  afterDirectory = () => {};
+  blocked = false;
+
+  for (const sessionIds of ['peer::task', { item: 'peer::task' }, [['peer::task']], { item: ['peer::task'] }]) {
+    const messagesBefore = calls.filter(channel => channel === DL_HISTORY_MESSAGES_CHANNEL).length;
+    held = 'desktop-active'; holdGen += 1;
+    const heldResult = await call('get_chat_history', { session_ids: sessionIds });
+    assert.equal(heldResult.ok, false, JSON.stringify({ sessionIds, heldResult }));
+    assert.equal(heldResult.errorCode, 'PRECONDITION_FAILED', JSON.stringify({ sessionIds, heldResult }));
+    assert.match(heldResult.data.hint, /desktop-active/, JSON.stringify({ sessionIds, heldResult }));
+    assert.equal(calls.filter(channel => channel === DL_HISTORY_MESSAGES_CHANNEL).length, messagesBefore,
+      JSON.stringify({ sessionIds }));
+    held = null; holdGen += 1;
+    const recovered = await call('get_chat_history', { session_ids: sessionIds });
+    assert.equal(recovered.ok, true, JSON.stringify({ sessionIds, recovered }));
+    assert.equal(recovered.messages?.[0]?.sessionId, 'peer::task', JSON.stringify({ sessionIds, recovered }));
+  }
+
+  await host.setEnabled(false);
+  const disabledDevices = await call('list_history_devices', {});
+  assert.equal(disabledDevices.ok, true, JSON.stringify(disabledDevices));
+  const disabledQuery = await call('list_sessions', { device: 'peer' });
+  assert.equal(disabledQuery.ok, true, JSON.stringify(disabledQuery));
+  assert.equal(disabledQuery.groups[0].ok, false, JSON.stringify(disabledQuery));
+  assert.equal(disabledQuery.groups[0].errorCode, 'DEVICE_LINK_NOT_READY', JSON.stringify(disabledQuery));
+  const disabledChat = await call('get_chat_history', { session_ids: ['peer::task'] });
+  assert.equal(disabledChat.ok, false, JSON.stringify(disabledChat));
+  assert.equal(disabledChat.errorCode, 'DEVICE_LINK_NOT_READY', JSON.stringify(disabledChat));
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && peer.state().status === 'online');
+  const reenabled = await call('list_sessions', { device: 'peer' });
+  assert.equal(reenabled.groups[0].ok, true, JSON.stringify(reenabled));
+  assert.deepEqual(reenabled.groups[0].sessions?.map(row => row.id), ['peer::task'], JSON.stringify(reenabled));
+
+  await t.test('delegated Host reads history through the daemon and rejects stale reads', async () => {
+    const sent = [];
+    let epoch = 1;
+    let beforeSend = () => {};
+    let beforeReply = () => {};
+    host.setDaemonEdgeStatus({ connected: true, issue: null });
+    host.setDelegatedToDaemon(true, null, {
+      isOnline: () => true,
+      getConnectionEpoch: () => epoch,
+      getPeerLinkGeneration: () => 1,
+      sendPush() {},
+      async openOutboundLink(target, _payload, _timeout, options) {
+        options.preSend();
+        assert.equal(target, 'peer');
+        return { deviceName: 'Peer', platform: 'linux', appVersion: 'test', capabilities: ['background-link-v1'] };
+      },
+      async invokeOutbound(target, payload, _timeout, options) {
+        await beforeSend();
+        options.preSend();
+        sent.push([target, payload.channel]);
+        const result = payload.channel === DL_HISTORY_QUERY_CHANNEL
+          ? { ok: true, sessions: [{ id: 'remote-task' }], hasMore: false }
+          : { items: [{
+            id: 'm', sessionId: payload.args[0].sessionId, sessionWorkingDir: null, sessionAgentKind: 'codex',
+            sessionTitle: 'Remote', role: 'user', content: 'remote', createdAt: 2, rewindAt: null, toolUseId: null,
+          }], nextCursor: null, hasMore: false };
+        await beforeReply();
+        return { ok: true, result };
+      },
+    });
+    const query = () => call('list_sessions', { device: 'peer' });
+    const delegated = await query();
+    assert.deepEqual(delegated.groups[0].sessions?.map(row => row.id), ['peer::remote-task'], JSON.stringify(delegated));
+    const history = await call('get_chat_history', { session_ids: ['peer::remote-task'] });
+    assert.equal(history.messages?.[0].sessionId, 'peer::remote-task', JSON.stringify(history));
+    beforeSend = () => { blocked = true; };
+    await assert.rejects(query(), { code: 'ACCESS_REVOKED' });
+    assert.deepEqual(sent, [['peer', DL_HISTORY_QUERY_CHANNEL], ['peer', DL_HISTORY_MESSAGES_CHANNEL]]);
+    blocked = false;
+    beforeSend = () => {};
+    beforeReply = () => { epoch += 1; };
+    const stale = await query();
+    assert.equal(stale.groups[0].errorCode, 'DEVICE_LINK_NOT_READY', JSON.stringify(stale));
+    assert.equal(stale.groups[0].sessions, undefined);
+    const toggleControl = async () => {
+      await host.setEnabled(false);
+      await host.setEnabled(true);
+    };
+    beforeReply = toggleControl;
+    const revoked = await query();
+    assert.equal(revoked.groups[0].errorCode, 'DEVICE_LINK_NOT_READY', JSON.stringify(revoked));
+    assert.equal(revoked.groups[0].sessions, undefined);
+    beforeReply = () => {};
+    beforeSend = toggleControl;
+    assert.equal((await query()).groups[0].errorCode, 'DEVICE_LINK_NOT_READY');
+    assert.equal(sent.length, 4);
+    beforeSend = () => {};
+    assert.equal((await query()).groups[0].sessions[0].id, 'peer::remote-task');
+    await host.setEnabled(false);
+    assert.equal((await query()).groups[0].errorCode, 'DEVICE_LINK_NOT_READY');
+    assert.equal(sent.length, 5);
+  });
+  host.setDelegatedToDaemon(false);
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+
+  await peer.revoke('host');
+  const revoked = await call('list_sessions', { device: 'peer' });
+  assert.equal(revoked.groups[0].ok, false);
+  assert.equal(revoked.groups[0].errorCode, 'REMOTE_ACCESS_REVOKED');
+  assert.equal(revoked.groups[0].sessions, undefined);
+
+  await host.stop();
+  for (const [tool, args, pattern] of [
+    ['list_history_devices', {}, /跨设备发现历史设备/],
+    ['list_sessions', { device: 'peer' }, /跨设备查询历史/],
+    ['get_chat_history', { session_ids: ['peer::task'] }, /跨设备读取聊天记录/],
+    ['get_chat_history', { session_ids: 'peer::task' }, /跨设备读取聊天记录/],
+  ]) {
+    const stoppedResult = await call(tool, args);
+    assert.equal(stoppedResult.ok, false, JSON.stringify({ tool, args, stoppedResult }));
+    assert.equal(stoppedResult.errorCode, 'REMOTE_UNSUPPORTED', JSON.stringify({ tool, args, stoppedResult }));
+    assert.match(stoppedResult.data.hint, /当前宿主尚不支持作为发起端/, JSON.stringify({ tool, args, stoppedResult }));
+    assert.match(stoppedResult.data.hint, /重连.*无效/, JSON.stringify({ tool, args, stoppedResult }));
+    assert.match(stoppedResult.data.hint, pattern, JSON.stringify({ tool, args, stoppedResult }));
+  }
+  assert.deepEqual((await call('list_sessions', {})).sessions?.map(row => row.id), ['task']);
+  assert.equal((await call('get_chat_history', { session_ids: ['task'] })).ok, true);
 });
 
 test('headless dispatcher serves multiple clients and enforces owner and per-device revocation', async t => {
