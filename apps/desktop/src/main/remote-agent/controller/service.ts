@@ -991,6 +991,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
               },
               cancelQueued: (sid, cid) => deps.backgroundContinuation?.()?.cancelQueued?.(sid, cid) ?? false,
               isDelivering: (sid, cid) => deps.backgroundContinuation?.()?.isDelivering?.(sid, cid) ?? false,
+              onSessionMaybeIdle: (sid) => deps.backgroundContinuation?.()?.onSessionMaybeIdle?.(sid),
             },
             ...(deps.backgroundCommandWork
               ? {

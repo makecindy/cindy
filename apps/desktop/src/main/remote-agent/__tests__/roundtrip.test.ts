@@ -5959,6 +5959,7 @@ describe('shared startup lease budget', () => {
       }
       return { ok: true, result: {} };
     });
+    const maybeIdle = vi.fn();
     const start = createDeviceAgentStarter({
       remoteInvoke, renewSharedProviderLink: peer => historyOpenLink(peer),
       rgPath: () => RG, codexPath: () => 'fixture-never-spawned', mcpProviders: () => [],
@@ -5979,13 +5980,14 @@ describe('shared startup lease budget', () => {
       makerMemory: () => undefined, captureKnownFileBefore: async () => undefined, noteOpaqueTurnChange() {},
       groupSwitch: guestSwitch,
       onRemoteRunEnded,
+      backgroundContinuation: () => ({ dispatch: async () => ({ ok: true }), onSessionMaybeIdle: maybeIdle }),
       logger: historyLogger,
     });
     historyInvoke.mockImplementation(remoteInvoke);
     historyOpenLink.mockResolvedValue(undefined);
     historyCloseEpoch.mockReturnValue(0);
     historyCrossRegion.mockReturnValue(false);
-    return { remoteInvoke, owner, target, generation, state, calls, wireCalls, openOptions, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
+    return { remoteInvoke, maybeIdle, owner, target, generation, state, calls, wireCalls, openOptions, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
       pendingClose, prepare, allocation, capsReply, emit, started, guestSwitch, renewals, start,
       open: (sessionId = 'pending', deviceId = owner, model = 'm', resumeSessionId?: string, remainingMs?: number) => {
         const options = { sessionId, workingDir: project, model, ...(resumeSessionId ? { resumeSessionId } : {}) };
@@ -7359,6 +7361,18 @@ describe('shared startup lease budget', () => {
       guestPermission.epoch = epoch;
       await handle.close();
     }
+  });
+
+  it('tells the waiting background wakes when the other computer turns idle through state alone', async () => {
+    const f = fixture(); f.state.ready = true;
+    const handle = await f.open('historical');
+    try {
+      const run = [...f.runs.values()].at(-1)!;
+      f.emit(run, { t: 'state', state: { turnRunning: true } });
+      expect(f.maybeIdle).not.toHaveBeenCalled();
+      f.emit(run, { t: 'state', state: { turnRunning: false } });
+      expect(f.maybeIdle).toHaveBeenCalledExactlyOnceWith('historical');
+    } finally { await handle.close(); }
   });
 
   it.each([false, true])('reconnects after idle reclaim with a stale busy snapshot (done drained=%s)', async drained => {

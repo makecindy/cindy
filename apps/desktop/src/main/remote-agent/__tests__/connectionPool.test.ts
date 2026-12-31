@@ -12,6 +12,7 @@ import {
   RemoteConnectionPool,
   type PooledRemoteConnection,
 } from '../controller/connectionPool';
+import { BackgroundWakeDeferral, canStartBackgroundWake } from '../controller/backgroundJobWakeup';
 import { hostRewritesResumeId, startRemoteAgentSession, type StartRemoteAgentDeps } from '../controller/startRemote';
 import { ExecServerRelay } from '../controller/execServerRelay';
 import { RemoteAgentRunClient } from '../controller/runClient';
@@ -2471,6 +2472,113 @@ describe('remote connection pool with a real host', () => {
     expect(reported()).toEqual([true, false, true, false]);
     expect(new Set(work.map((item) => item.reporterId)).size).toBe(1);
   });
+
+  async function startWithWakes(pendingInteraction: () => boolean = () => false) {
+    const sessionId = randomUUID();
+    const woken: string[] = [];
+    let session: Session | undefined;
+    const wakes = new BackgroundWakeDeferral({
+      port: {
+        canStartNow: (id) => canStartBackgroundWake(id, {
+          canDispatchImmediately: () => true,
+          isIdleForRouteApply: () => !!session && !session.isTurnRunning()
+            && session.listBackgroundTasks().length === 0 && !pendingInteraction(),
+          pendingNativeWakes: () => session?.countPendingWakeContinuations() ?? 0,
+        }),
+        send: async (input) => {
+          input.assertDispatchCurrent?.();
+          woken.push(input.message);
+          return { ok: true, queuedMessageId: input.clientId };
+        },
+      },
+    });
+    const handle = await startRemoteAgentSession('claude-code', {
+      sessionId, workingDir: project, model: 'm1',
+    } as StartSessionOptions, { ...deps(undefined), backgroundContinuation: wakes });
+    opened.push(handle);
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    session = new Session({ id: sessionId, agentKind: 'claude-code', workDir: project,
+      handle, capabilities: {} as never, logger, turnStallMs: 0 });
+    session.onEvent((event) => {
+      if (event.type === 'agent_task_update' || event.type === 'done') wakes.onSessionMaybeIdle(sessionId);
+    });
+    const finishCommandWhileBusy = async () => {
+      const goFile = path.join(project, 'bg.go');
+      fs.rmSync(goFile, { force: true });
+      const done = new Promise<void>((resolve) => {
+        const off = session!.onEvent((event) => {
+          if (event.type !== 'done') return;
+          off();
+          resolve();
+        });
+      });
+      await session!.send({ type: 'user', content: 'bg' });
+      await done;
+      await vi.waitFor(() => expect(session!.countPendingWakeContinuations()
+        + session!.listBackgroundTasks().filter((task) => task.taskId === 'agent-task').length).toBeGreaterThan(0), { timeout: 3_000 });
+      fs.writeFileSync(goFile, '');
+      await vi.waitFor(() => expect(session!.listBackgroundTasks().some((task) => task.taskId.startsWith('bash_'))).toBe(false), { timeout: 5_000 });
+      // real-wait: outlast the wake debounce of a real child process exit
+      await sleep(1_300);
+      expect(woken).toEqual([]);
+    };
+    return { session, woken, finishCommandWhileBusy };
+  }
+
+  const agentTask = { taskId: 'agent-task', taskType: 'local_agent' } as BackgroundTaskSnapshot;
+
+  it.each([
+    { name: 'its own pending wake', busy: () => { scenario.pendingWake = 1; } },
+    { name: 'its own background task', busy: () => { scenario.backgroundTasks = [agentTask]; } },
+  ])('delivers a held wake once when the other computer clears $name without sending an event', async ({ busy }) => {
+    const { woken, finishCommandWhileBusy } = await startWithWakes();
+    busy();
+    await finishCommandWhileBusy();
+
+    scenario.pendingWake = 0;
+    scenario.backgroundTasks = [];
+    await vi.waitFor(() => expect(woken).toHaveLength(1), { timeout: 5_000 });
+    // real-wait: prove no second wake follows from the real host
+    await sleep(300);
+    expect(woken).toHaveLength(1);
+  }, 15_000);
+
+  it('delivers a held wake when the remote run that owned the background task is lost', async () => {
+    let loseRun = false;
+    intercept = (request) => request.op !== 'poll'
+      ? undefined
+      : host.handle(CONTROLLER, request).then((result) => loseRun
+        ? { runs: (request.runs as Array<{ runId: string; cursor: number }>).map((run) => ({ ...run, missing: true })) }
+        : result);
+    try {
+      const { session, woken, finishCommandWhileBusy } = await startWithWakes();
+      scenario.backgroundTasks = [agentTask];
+      await finishCommandWhileBusy();
+      loseRun = true;
+      await host.abortAll();
+      await vi.waitFor(() => expect(woken).toHaveLength(1), { timeout: 5_000 });
+      expect(session.listBackgroundTasks()).toEqual([]);
+      expect(session.getStatus()).not.toBe('closed');
+    } finally {
+      intercept = null;
+    }
+  }, 15_000);
+
+  it.each(['stopped', 'closed', 'waiting for an answer'] as const)('does not wake a task that is %s when the other computer turns idle', async (state) => {
+    let pendingAnswer = false;
+    const { session, woken, finishCommandWhileBusy } = await startWithWakes(() => pendingAnswer);
+    scenario.pendingWake = 1;
+    await finishCommandWhileBusy();
+    if (state === 'stopped') await session.abort();
+    else if (state === 'closed') await session.close();
+    else pendingAnswer = true;
+
+    scenario.pendingWake = 0;
+    if (state !== 'closed') await vi.waitFor(() => expect(session.countPendingWakeContinuations()).toBe(0), { timeout: 3_000 });
+    // real-wait: outlast the settle delay after the real host reports idle
+    await sleep(400);
+    expect(woken).toEqual([]);
+  }, 15_000);
 
   it('resets plugin-engine background state when an idle remote ACP run restarts without clearing local executor work', async () => {
     await host.dispose();

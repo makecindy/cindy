@@ -292,6 +292,7 @@ export interface RemoteHandleDeps {
   dispose(): Promise<void>;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
   takeGroupNewRound?(): boolean;
+  onAgentSettled?(): void;
   listLocalBackgroundTasks?(): BackgroundTaskSnapshot[];
   stopLocalBackgroundTask?(taskId: string): boolean;
   findLocalBackgroundTaskOutputFile?(taskId: string): string | undefined;
@@ -321,6 +322,8 @@ export interface RemoteAgentHandleController {
   onReconnected(started: RemoteStartedInfo, runId?: string): void;
   notifyResumeLost(): void;
 }
+
+const idleAgentActivity = () => ({ turnRunning: false, preparing: false, backgroundTasks: [], pendingWake: 0 });
 
 function normalizeRunScope(value?: string): string | undefined {
   const trimmed = value?.trim();
@@ -431,11 +434,27 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let liveQuotaProgress: { callId: string; observed: boolean; cancelled?: true; deferredAccountError?: AgentEvent } | undefined;
   let abortRequested = false;
   let activeTurn = state.turnRunning === true;
+  let turnKnownFromStateOnly = activeTurn;
   let interruption = 0;
   let lastCloseDiagnostic: { reason: string; runId?: string; recoveryReason?: string } | null = null;
 
   const hasActiveProductTurn = () => !abortRequested
     && (readSessionSendTerminalStatus(sendOwnerOptions) === 'unsettled' || activeTurn);
+
+  const reportsAgentActivity = () => state.turnRunning === true
+    || state.preparing === true
+    || (Array.isArray(state.backgroundTasks) && state.backgroundTasks.length > 0)
+    || (typeof state.pendingWake === 'number' && state.pendingWake > 0);
+
+  const syncTurnFromState = (turnRunning: unknown) => {
+    if (turnRunning === true && !activeTurn && !terminalEventDelivered && !abortRequested) {
+      activeTurn = true;
+      turnKnownFromStateOnly = true;
+    } else if (turnRunning === false && turnKnownFromStateOnly) {
+      activeTurn = false;
+      turnKnownFromStateOnly = false;
+    }
+  };
 
   const claude = started.agentKind === 'claude-code';
   const accountErrorMessage = (event?: AgentEvent): string | undefined => {
@@ -462,6 +481,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     const currentTerminal = terminalOwnership.observe(typed);
     const productProgress = startsRemoteProductTurn(typed);
     if (productProgress && liveQuotaProgress) liveQuotaProgress.observed = true;
+    if (productProgress) turnKnownFromStateOnly = false;
     if (terminalEventDelivered && productProgress) {
       abortRequested = false;
       terminalEventDelivered = false;
@@ -638,8 +658,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     if (encoded.wire.cindy?.autoReviewSourceContent) projectMessage(encoded.wire.cindy.autoReviewSourceContent);
     const beforeInterruption = interruption;
     const previousOwnerOptions = sendOwnerOptions;
+    const previousTurnKnownFromStateOnly = turnKnownFromStateOnly;
     if (method === 'send') {
       const previousActive = hasActiveProductTurn();
+      turnKnownFromStateOnly = false;
       terminalOwnership.beginSend(previousActive || abortRequested, callId, previousActive, abortRequested);
       sendOwnerOptions = opts;
       abortRequested = false;
@@ -691,6 +713,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
             const previous = rejected ? terminalOwnership.rejectSend(callId) : undefined;
             abortRequested = abortRequested || previous?.aborted === true;
             activeTurn = !abortRequested && previous?.active === true;
+            turnKnownFromStateOnly = activeTurn && previousTurnKnownFromStateOnly;
             terminalEventDelivered = previous?.terminal === true;
             sendOwnerOptions = previousOwnerOptions;
           }
@@ -1132,23 +1155,23 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     },
     onState(next) {
       if (disposed) return;
+      const wasBusy = reportsAgentActivity();
       const previousCapabilities = state.negotiatedCapabilities;
       state = { ...state, ...next };
-      if (next.turnRunning === true && !terminalEventDelivered && !abortRequested) activeTurn = true;
+      syncTurnFromState(next.turnRunning);
       if (carriedUsage !== undefined) {
         if (state.turnRunning === true || !isEmptyUsage(state.usage)) carriedUsage = undefined;
         else state = { ...state, usage: carriedUsage };
       }
       notifyExecutionPlanMode();
       notifyCapabilitiesIfChanged(previousCapabilities, state.negotiatedCapabilities);
+      if (wasBusy && !reportsAgentActivity()) deps.onAgentSettled?.();
     },
     readState: () => state,
     isQuiet: () => !hasActiveProductTurn() && !rewindPending
-      && state.turnRunning !== true
-      && state.preparing !== true
-      && !(Array.isArray(state.backgroundTasks) && state.backgroundTasks.length > 0)
-      && !(typeof state.pendingWake === 'number' && state.pendingWake > 0),
+      && !reportsAgentActivity(),
     onReconnected(next, runId) {
+      const wasBusy = reportsAgentActivity();
       runEpoch += 1;
       activeRunScope = normalizeRunScope(runId) ?? `epoch-${runEpoch}`;
       terminalOwnership = new RemoteTurnTerminalOwnership();
@@ -1157,17 +1180,19 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       const methodsChanged = syncOptionalMethods(next.methods);
       const previousUsage = state.usage;
       const previousCapabilities = state.negotiatedCapabilities;
-      const nextState: Record<string, unknown> = { ...state, ...next.state };
+      const nextState: Record<string, unknown> = { ...state, ...idleAgentActivity(), ...next.state };
       if (!('requiresRuntimeRecycleForExtraDirs' in next.state)) {
         delete nextState.requiresRuntimeRecycleForExtraDirs;
       }
       state = nextState;
+      if (state.turnRunning !== true) syncTurnFromState(false);
       if (!isEmptyUsage(previousUsage) && isEmptyUsage(state.usage) && state.turnRunning !== true) {
         carriedUsage = previousUsage;
         state = { ...state, usage: previousUsage };
       }
       notifyExecutionPlanMode();
       notifyCapabilitiesIfChanged(previousCapabilities, state.negotiatedCapabilities, methodsChanged);
+      if (wasBusy && !reportsAgentActivity()) deps.onAgentSettled?.();
     },
     notifyResumeLost() {
       if (disposed) return;
@@ -1256,9 +1281,19 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       const wasTerminal = terminalEventDelivered;
       const wasAborted = abortRequested;
       const running = hasActiveProductTurn();
+      const wasBusy = reportsAgentActivity();
       activeTurn = false;
-      state = { ...state, turnRunning: false, preparing: false };
-      if (!running) return;
+      state = { ...state, ...idleAgentActivity() };
+      const reportSettled = () => {
+        if (wasBusy) queue.push(() => {
+          if (!disposed && !reportsAgentActivity()) deps.onAgentSettled?.();
+          return [];
+        });
+      };
+      if (!running) {
+        reportSettled();
+        return;
+      }
       const interruptionReason = endedRun === 'native' ? REMOTE_RUN_ENDED_REASON
         : endedRun === 'manual' ? REMOTE_RUN_MANUAL_RECOVERY_REASON : 'remote_agent_restarted';
       if (endedRun) lastCloseDiagnostic = { reason, runId, recoveryReason: interruptionReason };
@@ -1280,6 +1315,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
           sdkError: `Remote agent stream closed (${reason}); runId: ${runId}`,
         } }), { type: 'done', source: eventSource, data: { reason: interruptionReason } }];
       });
+      reportSettled();
     },
     onClosed(reason, message, runId = deps.client?.runId, errorCode) {
       if (disposed) return;

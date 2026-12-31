@@ -15,6 +15,7 @@ import { noteRemoteSendFailure, remoteSendDiagnosticScope, type RemoteSendFailur
 
 function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Error,
   sharedReconnectSendEvidence?: () => SharedReconnectSendEvidence, isOrcaWorker?: () => boolean) {
+  const settled = vi.fn();
   const restartRecovery = vi.fn();
   const deliver = (item: unknown) => client.onData(Buffer.from(JSON.stringify(item) + '\n'), false);
   const invoke = vi.fn(async (args: unknown[], options?: { beforeDispatch?: () => void }) => {
@@ -43,6 +44,7 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Er
     started: { id: 'sdk-fixture', agentKind, model: 'fixture', shadowDir: '', methods: ['setExtraDirs'], state: {} },
     workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
     recordApproval() {}, newId: randomUUID, dispose, isOrcaWorker, sharedReconnectSendEvidence, sendDiagnosticHop: 'local-to-host',
+    onAgentSettled: settled,
   });
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const session = new Session({ id: randomUUID(), agentKind, workDir: os.tmpdir(),
@@ -53,8 +55,102 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Er
     await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
     await session.close();
   };
-  return { controller, client, session, seen, deliver, finish, dispose, invoke, restartRecovery };
+  return { controller, client, session, seen, deliver, finish, dispose, invoke, restartRecovery, settled };
 }
+
+describe('remote agent settled signal', () => {
+  const reconnect = (f: ReturnType<typeof fixture>, state: Record<string, unknown>) => f.controller.onReconnected(
+    { id: 'sdk-fixture', agentKind: 'codex', model: 'fixture', shadowDir: '', methods: [], state }, randomUUID());
+
+  it('reports each busy-to-idle change of a state-only turn once and leaves the task quiet', async () => {
+    const f = fixture();
+    f.deliver({ t: 'state', state: { turnRunning: true } });
+    expect(f.controller.isQuiet()).toBe(false);
+    f.deliver({ t: 'state', state: { turnRunning: false } });
+    expect(f.controller.isQuiet()).toBe(true);
+    expect(f.controller.hasActiveTurn()).toBe(false);
+    expect(f.settled).toHaveBeenCalledOnce();
+
+    f.deliver({ t: 'state', state: { turnRunning: false, pendingWake: 0, backgroundTasks: [] } });
+    f.deliver({ t: 'state', state: { model: 'other' } });
+    expect(f.settled).toHaveBeenCalledOnce();
+    await f.session.close();
+  });
+
+  it('waits until every busy field is clear and keeps fields a partial update leaves out', async () => {
+    const f = fixture();
+    f.deliver({ t: 'state', state: { turnRunning: true, pendingWake: 1, backgroundTasks: [{ taskId: 't' }] } });
+    f.deliver({ t: 'state', state: { turnRunning: false } });
+    f.deliver({ t: 'state', state: { pendingWake: 0 } });
+    expect(f.settled).not.toHaveBeenCalled();
+    expect(f.session.listBackgroundTasks()).toHaveLength(1);
+    f.deliver({ t: 'state', state: { backgroundTasks: [] } });
+    expect(f.settled).toHaveBeenCalledOnce();
+    await f.session.close();
+  });
+
+  it.each(['a sent message', 'agent output'] as const)('keeps a turn with %s active until it really ends', async (source) => {
+    const f = fixture();
+    if (source === 'a sent message') await f.session.send({ type: 'user', content: 'work' });
+    f.deliver({ t: 'state', state: { turnRunning: true } });
+    if (source === 'agent output') f.deliver({ t: 'event', event: { type: 'text', source: 'codex', data: { text: 'hi' } } });
+    f.deliver({ t: 'state', state: { turnRunning: false } });
+    expect(f.controller.hasActiveTurn()).toBe(true);
+    f.deliver({ t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+    await vi.waitFor(() => expect(f.controller.hasActiveTurn()).toBe(false));
+    await f.session.close();
+  });
+
+  it('still follows a state-only turn after the other computer rejects a message', async () => {
+    const f = fixture();
+    f.deliver({ t: 'state', state: { turnRunning: true } });
+    f.invoke.mockImplementationOnce(async (args: unknown[], options?: { beforeDispatch?: () => void }) => {
+      options?.beforeDispatch?.();
+      f.deliver({ t: 'result', callId: (args[0] as { callId: string }).callId, ok: false,
+        error: { code: 'TURN_DISPATCH_REJECTED', message: 'busy' } });
+      return {};
+    });
+    await expect(f.controller.handle.send({ type: 'user', content: 'work' })).rejects.toThrow('busy');
+    expect(f.controller.hasActiveTurn()).toBe(true);
+    f.deliver({ t: 'state', state: { turnRunning: false } });
+    expect(f.controller.hasActiveTurn()).toBe(false);
+    await f.session.close();
+  });
+
+  it('drops activity of the previous run when the new run does not report it', async () => {
+    const f = fixture();
+    f.deliver({ t: 'state', state: { turnRunning: true, pendingWake: 1, backgroundTasks: [{ taskId: 'old' }], effort: 'high' } });
+    reconnect(f, {});
+    expect(f.settled).toHaveBeenCalledOnce();
+    expect(f.controller.isQuiet()).toBe(true);
+    expect(f.session.listBackgroundTasks()).toEqual([]);
+    expect(f.controller.handle.getEffort?.()).toBe('high');
+    await f.session.close();
+  });
+
+  it('stays busy when the new run reports its own background task', async () => {
+    const f = fixture();
+    f.deliver({ t: 'state', state: { backgroundTasks: [{ taskId: 'old' }] } });
+    reconnect(f, { turnRunning: false, backgroundTasks: [{ taskId: 'new' }] });
+    expect(f.settled).not.toHaveBeenCalled();
+    expect(f.session.listBackgroundTasks().map((task) => task.taskId)).toEqual(['new']);
+    await f.session.close();
+  });
+
+  it('reports an interrupted turn as settled only after its end has been delivered', async () => {
+    const f = fixture();
+    await f.session.send({ type: 'user', content: 'work' });
+    f.deliver({ t: 'state', state: { turnRunning: true, backgroundTasks: [{ taskId: 'old' }] } });
+    const seenWhenSettled: string[][] = [];
+    f.settled.mockImplementation(() => seenWhenSettled.push(f.seen.map((event) => event.type)));
+    f.controller.onInterrupted({ reason: 'provider-restarting', runId: f.client.runId }, f.restartRecovery);
+    expect(f.settled).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(f.settled).toHaveBeenCalledOnce());
+    expect(seenWhenSettled).toEqual([['error', 'done']]);
+    expect(f.session.listBackgroundTasks()).toEqual([]);
+    await f.session.close();
+  });
+});
 
 it('rejects a third device Worker question as a reverse-request error and allows it after release', async () => {
   let worker = true;

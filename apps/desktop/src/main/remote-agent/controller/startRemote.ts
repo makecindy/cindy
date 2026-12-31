@@ -1938,6 +1938,7 @@ async function prepareAndStartRemoteAgentSession(
           backgroundNotifier?.onAbort();
           executor.syncBackgroundWork();
         },
+        onAgentSettled: () => deps.backgroundContinuation?.onSessionMaybeIdle?.(opts.sessionId!),
         listLocalBackgroundTasks: () => {
           const tasks = executor.listActiveBackgroundTasks();
           const closing = closingCommandHandoff(opts.sessionId!);

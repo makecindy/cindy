@@ -19,6 +19,7 @@ export interface RemoteExecBackgroundContinuation {
   dispatch(input: RemoteExecBackgroundDispatchInput): Promise<{ ok: boolean; queuedMessageId?: string }>;
   cancelQueued?(sessionId: string, clientId: string): boolean;
   isDelivering?(sessionId: string, clientId: string): boolean;
+  onSessionMaybeIdle?(sessionId: string): void;
 }
 
 export interface RemoteExecBackgroundNotifierOptions {
