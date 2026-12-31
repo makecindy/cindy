@@ -87,7 +87,7 @@ async function fixture(test: TestContext, { pool = true } = {}) {
   fs.mkdirSync(ripgrep, { recursive: true });
   fs.writeFileSync(path.join(ripgrep, process.platform === 'win32' ? 'rg.exe' : 'rg'), '');
   const graph = createHostAgentGraph({
-    userDataDir: profile, harnessRoot, gateway: null, codexBinaryPath: path.join(root, 'no-codex-binary'),
+    userDataDir: profile, harnessRoot, gateway: null, codexBinaryPath: () => path.join(root, 'no-codex-binary'),
     mcpRuntime: mcp, mcpProviders: [], storage: {} as never, providerConfig, isProfileHeld,
   } as Parameters<typeof createHostAgentGraph>[0]);
   const scope = activeOwnerScopeKey();
@@ -109,7 +109,7 @@ async function fixture(test: TestContext, { pool = true } = {}) {
   const signIn = (login: Login) => { fs.writeFileSync(path.join(home, 'auth.json'), authFile(login), { mode: 0o600 }); };
   signIn(FIRST);
   bindNativeProviderAuth('openai', { instanceIsolated: true });
-  if (pool) await updatePool('openai', () => defaultPool());
+  if (pool) await updatePool('openai', () => ({ ...defaultPool(), legacyCodexDefault: true }));
   const view = { id: 'openai', name: 'OpenAI', source: 'builtin', auth: { method: 'oauth', native: 'codex' }, agents: ['codex'], connected: true,
     models: { codex: [{ id: 'gpt-test', name: 'Test' }] } } as unknown as Parameters<typeof readLocalSubscriptionQuota>[0];
   const row = (from = db) => {

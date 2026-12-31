@@ -178,7 +178,7 @@ vi.mock("../rpc-client.js", () => ({
 
 import { buildPiSettingsJsonContent, PiAgent } from "../index.js";
 import type { AgentDeps, AgentSessionHandle } from "../../base-agent.js";
-import { AgentStartupStoppedError, MODEL_REQUEST_CONTROL } from "../../base-agent.js";
+import { AgentStartupStoppedError, MODEL_REQUEST_CONTROL, TurnDispatchRejectedError } from "../../base-agent.js";
 import type { Logger } from "../../../interfaces/logger.js";
 
 const noopLogger: Logger = {
@@ -219,6 +219,9 @@ describe("Pi native settings", () => {
       compaction: { reserveTokens: 25_000 },
     });
     expect(JSON.parse(buildPiSettingsJsonContent(128_000))).toEqual({ transport: "sse", retry });
+    expect(JSON.parse(buildPiSettingsJsonContent(200_000))).toEqual({ transport: "sse", retry });
+    expect(JSON.parse(buildPiSettingsJsonContent(65_536)).compaction).toEqual({ reserveTokens: 6_554 });
+    expect(JSON.parse(buildPiSettingsJsonContent(32_768, 75)).compaction).toEqual({ reserveTokens: 8_192 });
     expect(JSON.parse(buildPiSettingsJsonContent(8_192))).toEqual({
       transport: "sse",
       retry,
@@ -533,6 +536,43 @@ describe("PiAgent native auto-compaction ownership", () => {
     } finally { await handle.close(); }
   });
 
+  it.each([16_384, 29_490, 29_491])('checks the default 32K output-limit retry threshold at %i tokens', async tokens => {
+    const deps = buildDeps();
+    deps.runtimeConfig = { ...deps.runtimeConfig, piAutoCompactThresholdPct: undefined };
+    deps.resolveModelContextLimit = () => 32_768;
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{
+        id: 'pi-local', sourceProviderId: 'local', name: 'Local', baseUrl: 'http://127.0.0.1:9',
+        api: 'openai-completions', models: [{ id: 'small', contextWindow: 16_384 }],
+      }],
+      env: {},
+    });
+    knobs.runtimeContextWindow = 32_768;
+    knobs.outputLimited = true;
+    knobs.contextTokens = tokens;
+    knobs.compactResult = { success: false, error: 'Nothing to compact' };
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'retry-32k', workingDir: cwd, model: 'small', providerId: 'local',
+    });
+    try {
+      settleWithUsage(tokens - 8, 'length');
+      const retry = handle.send({ type: 'user', content: 'Continue' });
+      const saturated = tokens === 29_491;
+      if (saturated) {
+        await expect(retry).rejects.toBeInstanceOf(TurnDispatchRejectedError);
+      } else {
+        await retry;
+      }
+      expect(knobs.compactCalls).toHaveLength(saturated ? 1 : 0);
+      expect(knobs.rpcCalls.filter(call => call.type === 'prompt' && call.message === 'Continue')).toHaveLength(saturated ? 0 : 1);
+      const compaction = readLatestPiSettings().compaction;
+      const expected = { reserveTokens: 3_277, keepRecentTokens: 14_745 };
+      expect(compaction?.reserveTokens).toBe(3_277);
+      expect(compaction?.modelOverrides?.['pi-local/small']).toEqual(expected);
+      expect(compaction?.modelOverrides?.['cindy-runtime-router/selected-task']).toEqual(expected);
+    } finally { await handle.close(); }
+  });
+
   it.each([false, true])('compacts a saturated output-limit continuation before dispatch (restored=%s)', async (restored) => {
     knobs.outputLimited = true;
     knobs.contextTokens = 199_000;
@@ -600,7 +640,7 @@ describe("PiAgent native auto-compaction ownership", () => {
         for (let attempt = 0; attempt < 2; attempt++) {
           const error = await handle.send({ type: 'user', content: 'Retry' }).then(() => null, cause => cause);
           expect(error).toMatchObject({
-            diagnostic: 'pi-retry-context-unavailable',
+            diagnostic: mode === 'noop' ? 'pi-retry-context-compaction-noop' : 'pi-retry-context-unavailable',
           });
           expect(error).not.toHaveProperty('cause');
           expect(String(error)).not.toContain('compaction provider unavailable');
@@ -902,6 +942,103 @@ describe("PiAgent native auto-compaction ownership", () => {
     }
   });
 
+  it("reports a route listener failure without exposing messages or skipping later listeners", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      const warn = vi.spyOn(noopLogger, "warn");
+      const next = vi.fn();
+      handle.onModelRouteReconciled!(() => {
+        const cause = Object.assign(new Error("private cause"), { code: "EIO", errno: -5 });
+        const branch = Object.assign(new Error("private branch"), { code: "invalid code" });
+        throw new AggregateError([branch], "private message", { cause });
+      });
+      handle.onModelRouteReconciled!(next);
+      knobs.onEvent?.({ type: "message_start", message: { role: "assistant", provider: "cindy", model: "m" } });
+
+      expect(next).toHaveBeenCalledWith(expect.objectContaining({ model: "m" }));
+      expect(warn.mock.calls.filter(([message]) => message === "pi: model route reconciliation listener failed"))
+        .toEqual([["pi: model route reconciliation listener failed", {
+          errorName: "AggregateError",
+          causeChain: [{ name: "Error", code: "EIO", errno: -5 }],
+          aggregateErrors: [{ name: "Error", code: "UNKNOWN" }],
+        }]]);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("atomically reconciles model and providerId across providers without leaking stale BYOM providerId", async () => {
+    const deps = buildDeps();
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [
+        {
+          id: "pi-native-a",
+          sourceProviderId: "account-a",
+          name: "Native A",
+          baseUrl: "http://a.test",
+          api: "openai-responses",
+          models: [{ id: "model-a", wireId: "wire-a", contextWindow: 200_000, api: "openai-responses" }],
+        },
+        {
+          id: "pi-native-b",
+          sourceProviderId: "account-b",
+          name: "Native B",
+          baseUrl: "http://b.test",
+          api: "openai-responses",
+          models: [{ id: "model-b", wireId: "wire-b", contextWindow: 200_000, api: "openai-responses" }],
+        },
+      ],
+      env: {},
+    });
+    knobs.runtimeProvider = "pi-native-b";
+    knobs.runtimeModel = "wire-b";
+    knobs.runtimeContextWindow = 200_000;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "cross-provider-reconcile",
+      workingDir: cwd,
+      model: "model-b",
+      providerId: "account-b",
+    });
+    try {
+      const updates: Array<{ model: string; providerId: string | null }> = [];
+      const dispose = handle.onModelRouteReconciled?.((route) => {
+        updates.push(route);
+      });
+      expect(dispose).toBeTypeOf("function");
+      expect(handle.getProviderId?.()).toBe("account-b");
+
+      knobs.onEvent?.({
+        type: "message_start",
+        message: { role: "assistant", provider: "pi-native-a", model: "wire-a" },
+      });
+      expect(handle.model).toBe("model-a");
+      expect(handle.getProviderId?.()).toBe("account-a");
+      expect(updates).toEqual([{ model: "model-a", providerId: "account-a" }]);
+
+      knobs.onEvent?.({
+        type: "message_start",
+        message: { role: "assistant", provider: "cindy", model: "m" },
+      });
+      expect(handle.model).toBe("m");
+      expect(handle.getProviderId?.()).toBeNull();
+      expect(updates.at(-1)).toEqual({ model: "m", providerId: null });
+
+      knobs.runtimeProvider = "pi-native-b";
+      knobs.runtimeModel = "wire-b";
+      await handle.setModel!("model-b", { providerId: "account-b" });
+      knobs.runtimeProvider = "pi-native-a";
+      knobs.runtimeModel = "wire-a";
+      await handle.setModel!("model-b", { providerId: "account-b" });
+      expect(handle.model).toBe("model-b");
+      expect(handle.getProviderId?.()).toBe("account-b");
+      expect(updates.at(-1)).toEqual({ model: "model-b", providerId: "account-b" });
+      dispose?.();
+    } finally {
+      await handle.close();
+    }
+  });
+
   it("refreshes model limits on message-only reconciliation instead of reusing the prior 32k context window", async () => {
     const collectTurnError = async (
       handle: AgentSessionHandle,
@@ -1186,6 +1323,44 @@ describe("PiAgent native auto-compaction ownership", () => {
     expect(knobs.rpcCalls.some((call) => call.type === "set_compaction_reserve_tokens")).toBe(false);
     expect(knobs.rpcCalls.some((call) => call.type === "refresh_models")).toBe(false);
     await handle.close();
+  });
+
+  it("treats null and xd gateway provider aliases as the same verified route in previewModelSwitch", async () => {
+    const defaultGateway = await new PiAgent(buildDeps()).startSession({
+      sessionId: "gw-null",
+      workingDir: cwd,
+      model: "m",
+    });
+    try {
+      expect(await defaultGateway.previewModelSwitch!("m", { providerId: "xd" })).toMatchObject({
+        action: "hot",
+        targetContextWindow: 200_000,
+        windowVerified: true,
+      });
+      expect(await defaultGateway.previewModelSwitch!("n", { providerId: "xd" })).toMatchObject({
+        action: "hot",
+        targetContextWindow: 100_000,
+        windowVerified: false,
+      });
+    } finally {
+      await defaultGateway.close();
+    }
+
+    const explicitGateway = await new PiAgent(buildDeps()).startSession({
+      sessionId: "gw-xd",
+      workingDir: cwd,
+      model: "m",
+      providerId: "xd",
+    });
+    try {
+      expect(await explicitGateway.previewModelSwitch!("m", { providerId: null })).toMatchObject({
+        action: "hot",
+        targetContextWindow: 200_000,
+        windowVerified: true,
+      });
+    } finally {
+      await explicitGateway.close();
+    }
   });
 
   const budgetReserve = (window: number, budget: number): number =>

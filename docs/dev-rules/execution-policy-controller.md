@@ -24,13 +24,16 @@ Cindy 的一切执行权限裁决统一收口到 [`packages/maker-shared/src/exe
 本控制器通过只读适配器接管所有既有外部入口配置，**不修改 SQLite schema、`bot_session_links.route_key` 格式、既有 JSON 配置文件或跨端 wire 协议**：
 
 - **自建 IM Bot（7 平台）**：`adaptImBotToExecutionSubject` 读取 `imChatSettings` 与 `speaker.isOwner`。渠道适配器只上报事实（`isCompanionBot`），权限上限（`permissionModeCap`）与「完全访问」能否免确认（`attachTurnPolicy`）由 `turnRunner.ts` 经 `evaluateImBotTurn` 读取，渠道不得自行判断。已挂确认策略但没有上限的轮次，在「完全访问」下按 `ATTACHED_TURN_POLICY_MODE_CAP` 临时降档。
-- **个人飞书机器人群成员**：只有可信的账号设置可以对指定群显式启用成员跟随完全访问。宿主在入站时捕获账号、个人应用、绑定代次、群、消息、话题和成员身份，并在派发、重试和追问时复验。仅当群授权有效且任务本身为完全访问，控制器才取消额外访客降档和逐次确认。主体仍是外部访客，不能据此获得管理、跨会话或独立账号授权。降低群权限或关闭提问清除授权，撤销通知在途轮次中止。连续提问上限只控制新请求准入。
+- **个人飞书机器人群成员**：沿用「群成员权限」中的「所有群成员都按本群权限执行（和我一样）」，由宿主将本群授权与当前绑定关联。宿主在入站时捕获账号、个人应用、绑定代次、群、消息、话题和成员身份，并在派发、重试和追问时复验。仅当群授权有效且任务本身为完全访问，控制器才取消额外访客降档和逐次确认。主体仍是外部访客，不能据此获得管理、跨会话或独立账号授权。降低群权限或关闭提问清除授权，撤销通知在途轮次中止。连续提问上限只控制新请求准入。
 - **官方 IM Hook**：`adaptImHookToExecutionSubject` 读取已认证用户状态。
 - **云群聊**：`adaptCloudGroupToExecutionSubject` 只读解析 `group:<id>:access:(owner|chat|tools):<rev>[:policy:(ro|auto|full)]` 及 `GroupToolAuthority.mode`；`effectiveBotLanePermissionMode` 委托至 `effectiveBotLanePermissionModeFromPolicy`。
 - **Msg / Peer Inbox**：`adaptPeerInboxToExecutionSubject` 读取 `PeerInboxSettings.arrival` 并固定归类为 `peer-inbox` 外部主体。
 - **插件 IM**：`adaptPluginImToExecutionSubject` 只读解析 `im:plugin:<id>:(guest|owner):<hash>[:mode]` 与 `ownerPaired` / `allowGroupPluginTools`。
 - **共享任务**：`adaptSharedTaskToExecutionSubject` 区分宿主本人轮次与共享访客轮次（`guest-memory-only`）。房主开启「允许访客委派工作到其他任务」后，当前访客轮次仅可通过 `cindy_helper.send_to_session` 使用 `crossSession` 权限，仍需通过任务权限和派发检查。`taskActions` 保持拒绝。派发前复核轮次与开关，已排队的消息投递前复核开关，不复用房主的持久化授权。
 - **自动审核**：发起人是否属于外部由 `isExternalAutoReviewRequester` 统一判断，引擎与审核器经 `adaptAutoReviewToExecutionSubject` + `evaluateAutoReviewPolicy` 读取结论。访客的文字照常交给审核模型，但标为 `userIntentAuthority: 'guest'`，不构成本人授权；访客读写记忆由 `confirmMemoryAccess` 要求确认。审核提示词里的身份规则取自 `AUTO_REVIEW_REQUESTER_RULES`。
+  - **何时打扰本人**：审核模型要求确认、但风险为低或中的操作直接放行；高风险操作先带理由退回智能体换做法，连续第 3 次（或同一轮累计退回 10 次后）才弹窗；次数只在用户发来新消息时清零，答复澄清问题、批准计划等中途更新不清零。只有 `allowFastApprove` 为真才适用低中风险放行，退回只适用于本人发起的操作。访客、委派任务、授权异常或已撤销的 Lead、逐次确认的工具（请求带 `confirmEachCall`）、密钥与 `prompt-each-time` 操作不适用这两条。Antigravity（ACP）的拒绝带不回理由，因此仍直接弹窗。
+  - **Codex 官方审查**：ChatGPT 订阅与 Cindy AI（`xd`）的本机任务在自动模式下由 Codex 官方审查决定；Cindy AI 的审查请求经本机代理改用任务的主模型，计入该连接的用量。远程任务和其他网关仍由 Cindy 审核。官方审查超时或失败后，该任务改回 Cindy 审核。带 `turnPermissionPolicy` 的轮次（IM、访客等）始终由 Cindy 审核。
+  - **审核不可用**：专用候选无响应 6 秒即换下一个（没有下一个时等满 12 秒），ChatGPT 候选使用实际已连接的订阅账号。全部失败时只放行本人的本地只读操作，联网和 GitHub 查询以及其余操作交给本人确认：用户用自然语言写的限制只有审核模型能读懂，宿主不用关键词判断。
 - **远程供应商分享**：`adaptProviderShareToExecutionSubject` 区分同账号远程控制（`self`）与跨账号供应商分享访客（`provider-share-guest`）；使用第三方分享供应商的本机凭证提示由 `evaluateCredentialBoundary` 统一判定。
 
 ## 四、CI 机械门禁

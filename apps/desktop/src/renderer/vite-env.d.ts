@@ -1329,12 +1329,46 @@ interface ElectronAPI {
       Promise<import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsApplyResult>;
     onChanged: (listener: () => void) => () => void;
   };
+  orcaPeerCollab: {
+    getSettings: () => Promise<import('@cindy/maker-shared/orca-peer-board-sync').OrcaPeerCollabSettingsView>;
+    setSettings: (params: { enabled: boolean }) => Promise<import('@cindy/maker-shared/orca-peer-board-sync').OrcaPeerCollabSettingsView>;
+    getBoardSnapshot: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardSnapshotResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    syncBoardDelta: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardDeltaResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    getBoardLiveQueue: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardLiveQueueResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    getMessageDetail: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardMessageDetailResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    listPendingReviews: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardPendingReviewsResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    setTeamLinks: (params: Record<string, unknown>) => Promise<
+      import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardSetTeamLinksResponse
+      | import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardErrorResponse
+    >;
+    onBoardChanged: (listener: (event: import('@cindy/maker-shared/orca-peer-board-sync').OrcaBoardChangeEvent, ownerStamp?: unknown) => void) => () => void;
+  };
 
   hostClientMode?: boolean;
   firstServiceConnection?: boolean;
   unattendedService?: {
     readonly active: boolean;
     openAssistant(): Promise<'opened' | 'unavailable'>;
+  };
+  hostSwitch?: {
+    get(): Promise<import('../shared/windowSlashCommands').HostSwitchState>;
+    set(enabled: boolean): Promise<import('../shared/windowSlashCommands').HostSwitchState>;
+    relaunch(): Promise<boolean>;
   };
   readonly mcpAppRetentionV2?: boolean;
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
@@ -1344,6 +1378,8 @@ interface ElectronAPI {
   botMarket: import('../shared/botMarket').BotMarketApi;
   companionImport: import('@cindy/maker-shared/companion-import').CompanionImportApi;
   modelFavoritesHost: import('../shared/modelFavoritesSync').ModelFavoritesHostApi;
+  hostModelFavorites?: import('../shared/modelFavoritesSync').HostModelFavoritesApi;
+  hostNewMakerDefaults?: import('../shared/modelFavoritesSync').HostNewMakerDefaultsApi;
   setupMigration: import('../shared/setupMigration').SetupMigrationApi;
   platform: string;
   /** 当前 Desktop 构建是否具备 Beta 更新渠道。 */
@@ -1355,13 +1391,14 @@ interface ElectronAPI {
     cb: (material: import('../shared/windowBackdrop').WindowsBackdropMaterial) => void,
   ) => () => void;
   osRelease: string;
+  networkFileKey?: string;
   /** Running application bundle name as it appears in a macOS file picker. */
   macPermissionAppName?: string;
   appVersion: string;
   /** 当前进程是否经 ARM64 转译运行(Apple 芯片上的 Intel 包)。 */
   getArm64Translation?: () => Promise<boolean>;
   /** 运行期端点清单(main 启动时远程 → 缓存 → 烘焙解析;重启生效)。 */
-  clientEndpoints: { websiteUrl: string };
+  clientEndpoints: { websiteUrl: string; shareBaseUrl: string };
   appDisplayVersion: string;
   appDisplayVersionDetail: string;
   preferredSystemLocale: ApplicationMenuLocale;
@@ -1797,6 +1834,7 @@ interface ElectronAPI {
         /** 意识声明的后台活动状态(card-action 干活):'working' 过程态 /
          *  'done' 终版 / null 未声明。不落库,历史回放恒无。 */
         state?: 'working' | 'done' | null;
+        updatedAt?: number;
       }) => void,
     ) => () => void;
     /** The host's record of a click on a card changed; pending null = nothing in flight. */
@@ -1813,7 +1851,7 @@ interface ElectronAPI {
     /** 意识聊天卡片取件(历史回放):无卡返回 { card: null },renderer 降级
      *  为通用媒体渲染(远程会话 / 被 GC 的历史卡都走这条)。 */
     getCard: (callId: string) => Promise<{
-      card: { callId: string; ghostId: string; html: string; height: number; v: number } | null;
+      card: { callId: string; ghostId: string; html: string; height: number; v: number; updatedAt?: number } | null;
     }>;
     /** A card of a task on another computer, sanitized again on this one (mail cards are rebuilt
      *  here from their data). Null: no card, an older host or a legacy mail card; failed: the read
@@ -1880,9 +1918,15 @@ interface ElectronAPI {
     ) => () => void;
     /** 会话批量取卡(历史回放):一次查出本会话全部卡片(含 turn 级自绘卡)。 */
     taskArchiveStatus: (id: string) => Promise<import('@cindy/maker-shared/ghost-card-task-archive').TaskArchiveSnapshot>;
-    listCardsBySession: (sessionId: string) => Promise<{
-      cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number }>;
-    }>;
+    listCardsBySession: {
+      (sessionId: string): Promise<{
+        cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number; updatedAt?: number }>;
+      }>;
+      (query: import('../shared/ghostCardTaskPr').TaskPrQuery): Promise<{
+        taskPrs: import('../shared/ghostCardTaskPr').PluginTaskPr[];
+        taskPrPlugins?: [string, string][];
+      }>;
+    };
     /** 会话切换上报(did-session-switched 数据源;单向 send,main 去重+资格门)。 */
     noteSessionFocused: (sessionId: string | null) => void;
     /** 订阅槽①:意识钩子熔断(连续失败降级只旁听,renderer 弹提示)。 */
@@ -1978,6 +2022,7 @@ interface ElectronAPI {
         reuseExisting?: true;
         slot?: string;
         reload?: true;
+        pauseWhenHidden?: true;
       }) => void,
     ) => () => void;
     /**
@@ -2044,7 +2089,14 @@ interface ElectronAPI {
   pluginMarket: {
     authorUsage: (pluginId: string) => Promise<import('@cindy/plugin-protocol').PluginAuthorUsage | null>;
     reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest) => Promise<import('../shared/pluginMarket').PluginReviewTarget>;
-    reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor?: string | null, textOnly?: boolean) => Promise<import('@cindy/plugin-protocol').PluginReviewsPage>;
+    reviews: (
+      target: import('../shared/pluginMarket').PluginReviewTarget,
+      cursor?: string | null,
+      textOnly?: boolean,
+      options?: { unreplied?: boolean; sort?: 'latest' | 'activity' },
+    ) => Promise<import('@cindy/plugin-protocol').PluginReviewsPage>;
+    feedback: (target: import('../shared/pluginMarket').PluginReviewTarget | null, ids: string[], page?: import('@cindy/plugin-protocol').FeedbackOptions) => Promise<import('@cindy/plugin-protocol').ReviewFeedback[] | null>;
+    writeFeedback: (target: import('../shared/pluginMarket').PluginReviewTarget | null, input: import('@cindy/plugin-protocol').FeedbackWrite) => Promise<boolean>;
     myReview: (target: import('../shared/pluginMarket').PluginReviewTarget) => Promise<import('@cindy/plugin-protocol').MyPluginReviewResponse>;
     putMyReview: (target: import('../shared/pluginMarket').PluginReviewTarget, input: Pick<import('@cindy/plugin-protocol').PutMyPluginReview, 'anonymous' | 'stars' | 'text'>) => Promise<import('@cindy/plugin-protocol').PutMyPluginReviewResponse>;
     deleteMyReview: (target: import('../shared/pluginMarket').PluginReviewTarget) => Promise<void>;
@@ -2055,7 +2107,7 @@ interface ElectronAPI {
     recommendations: (pluginIds?: string[]) => Promise<import('../shared/pluginMarket').PluginMarketItem[]>;
     snapshot: () => Promise<import('../shared/pluginMarket').PluginMarketSnapshot>;
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }) => Promise<import('../shared/pluginMarket').PluginMarketDetail>;
-    organizationPreviews: (ids: string[]) => Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview[]>;
+    groupPreviews: (ids: string[], scope?: 'public' | 'organization') => Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview[]>;
     publicSharePreview: (url: string) => Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview | null>;
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions) => Promise<import('../shared/share').ShareContent>;
     prepareLocalShare: (instanceId: string, operationId: string, options: import('../shared/share').ShareOptions, expected: import('../shared/share').LocalPluginShareBinding, uploadConfirmed: boolean) => Promise<import('../shared/share').SharePreparation>;
@@ -2264,6 +2316,7 @@ interface ElectronAPI {
     updateHistoryEntry: (id: string, text: string, rawText?: string) => void;
     deleteHistoryEntry: (id: string) => void;
     onDataChanged: (callback: (payload: VoiceInputDataSnapshot) => void) => () => void;
+    onFlushPendingSettings?: (callback: () => Promise<unknown> | void) => () => void;
     /** 「识别我的声音」:模型与声纹都留在本机,Renderer 只拿到状态。 */
     speakerFilter: {
       getStatus: () => Promise<VoiceSpeakerFilterStatusData>;
@@ -2528,7 +2581,7 @@ interface ElectronAPI {
    * 弹出窗口自身(sidebarWindowPreload)另有 getAssignment / 握手 / mergeBack 等。
    */
   sidebarTabWindow: {
-    groupPluginShare?: Pick<ElectronAPI['pluginMarket'], 'query' | 'organizationPreviews' | 'publicSharePreview' | 'prepareShare'>;
+    groupPluginShare?: Pick<ElectronAPI['pluginMarket'], 'query' | 'groupPreviews' | 'publicSharePreview'>;
     navigateGroupTopic?: (
       tabId: string,
       target: import('../shared/sidebarTabWindow').SidebarGroupTopicNavigation,
@@ -2672,7 +2725,7 @@ interface ElectronAPI {
     recoveringSession?: boolean;
     localSessionBlock?: 'other-instance' | 'unavailable';
     /** Client mode only: why the Host serving this window did not start (shared/hostStartFailure.ts). */
-    hostUnavailable?: { reason: string } | null;
+    hostUnavailable?: { reason: string; hasMultipleAccounts?: boolean } | null;
   }>;
   authGetLoginState: () => Promise<DesktopLoginActionResult>;
   authDispatchLoginAction: (action: DesktopLoginAction) => Promise<DesktopLoginActionResult>;
@@ -3669,6 +3722,7 @@ interface ElectronAPI {
     sessionId: string,
     intent?: 'explicit' | 'passive',
     expectedCompletionToken?: string,
+    options?: { dismissReadCompletions?: boolean },
   ) => Promise<void>;
   /**
    * main → renderer 的会话已读广播(payload:{ sessionId, intent })。清除来源可能是
@@ -3741,6 +3795,7 @@ interface ElectronAPI {
         | 'close-tab'
         | 'right-tab-prev'
         | 'right-tab-next'
+        | 'reopen-closed-tab'
         | 'app-shortcut';
       shortcutId?: import('../shared/appShortcuts').AppShortcutId;
     }) => void,
@@ -3766,6 +3821,7 @@ interface ElectronAPI {
         | { type: 'chat-invite-malformed' }
         | { type: 'public-group'; address: string }
         | { type: 'provider-share-join'; link: string }
+        | { type: 'device-share-join'; link: string }
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
         | { type: 'installed-plugin'; ghostId?: string }
@@ -3796,6 +3852,7 @@ interface ElectronAPI {
     | { type: 'chat-invite-malformed' }
     | { type: 'public-group'; address: string }
     | { type: 'provider-share-join'; link: string }
+    | { type: 'device-share-join'; link: string }
     | { type: 'plugin'; pluginId: string }
     | { type: 'local-plugin-share'; snapshotId: string }
     | { type: 'installed-plugin'; ghostId?: string }
@@ -4025,7 +4082,7 @@ interface ElectronAPI {
    * 图片 lightbox:另存为。本地源直接复制,http(s)/data: 先取字节;用户取消
    * 保存对话框返回 `{ canceled: true }`,不算错误。
    */
-  saveMediaAs: (params: { url: string }) => Promise<{ canceled: boolean; savedPath?: string }>;
+  saveMediaAs: (params: { url: string; exactPath?: boolean }) => Promise<{ canceled: boolean; savedPath?: string }>;
 
   /**
    * 图片 lightbox "发送到对话":把图片复制成目标会话的一份新 `xdt-image://`
@@ -4628,6 +4685,7 @@ interface ElectronAPI {
     mimeType: string;
     suggestedName?: string;
   }) => Promise<{ url: string; filename: string }>;
+  readImagePreviewSize: (params: { url: string }) => Promise<{ width: number; height: number }>;
   /** Read a cached image as base64 (renderer-side fallback path). */
   readCachedImageAsBase64: (params: {
     url: string;
@@ -4984,8 +5042,9 @@ interface ElectronAPI {
     ): Promise<import('../shared/providerGroup').ProviderGroupCommandResult<C>>;
     onChanged(cb: (event: { providerId: string }) => void): () => void;
   };
+  deviceShare: import('../shared/deviceShare').DeviceShareApi;
   deviceLink: {
-    openWebPage(target: import('../shared/remoteWebPage').RemoteWebPageTarget): Promise<{ url: string }>;
+    openWebPage(target: import('../shared/remoteWebPage').RemoteWebPageTarget): Promise<import('../shared/remoteWebPage').RemoteWebPage>;
     cloudComputerEntry(): Promise<unknown>;
     cloudComputerList(): Promise<import('../shared/cloudComputer').CloudComputerListResult>;
     cloudComputerRestoredModel?(previous: string): Promise<{ deviceId: string | null }>;
@@ -5155,6 +5214,9 @@ interface ElectronAPI {
     /** Main 本地投影:单个 peer 的恢复作废旧内容就绪证据，不代表 relay 离线。 */
     onPeerLinkReopened?: (cb: (payload: { deviceId: string }) => void) => () => void;
     onPeerLinkReset?: (cb: (payload: { deviceId: string; offline?: boolean }) => void) => () => void;
+    onSharedTaskHostSession?: (
+      cb: (payload: import('../shared/deviceLinkIpc').SharedTaskHostSessionState) => void,
+    ) => () => void;
     /** 控制端:目标设备「无响应」熔断状态翻转(弱网 / 对端卡死;presence 可能仍在线) */
     onResponsivenessChanged: (
       cb: (payload: { deviceId: string; unresponsive: boolean; recovered?: boolean }) => void,
@@ -5398,6 +5460,7 @@ interface ElectronAPI {
   worktreeDetectCwd: (req: {
     cwd: string;
   }) => Promise<import('@/lib/worktree.types').DetectCwdResp>;
+  worktreeRepositoryTrust?: (req: import('../shared/repositoryTrust').RepositoryTrustRequest) => Promise<import('../shared/repositoryTrust').RepositoryTrustReply>;
   worktreeGetForSession: (
     sessionId: string,
   ) => Promise<import('@/lib/worktree.types').WorktreeMeta | null>;
@@ -5428,6 +5491,8 @@ interface ElectronAPI {
   worktreeStorageOverview?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
   worktreeStorageOverviewV2?: (refreshSizes: boolean, cacheOnly?: boolean) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
   worktreeStorageOverviewV3?: (refreshSizes: boolean, cacheOnly?: boolean, viewId?: string, baseRepo?: string, page?: import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
+  worktreeDependencyStatus: (sessionId: string) => Promise<import('../shared/worktreeDependencies').WorktreeDependencyStatus>;
+  worktreeDependencyControl: (req: import('../shared/worktreeDependencies').WorktreeDependencyControl) => Promise<import('../shared/worktreeDependencies').WorktreeDependencyStatus>;
   worktreeListBranches: (req: {
     baseRepo: string;
   }) => Promise<import('@/lib/worktree.types').ListBranchesResp>;
@@ -5669,7 +5734,7 @@ interface ElectronAPI {
     onChanged: (
       cb: (data: import('@/lib/gitContext.types').GitContextSnapshot) => void,
     ) => () => void;
-    onPrRefsChanged: (cb: (data: { sessionId: string }) => void) => () => void;
+    onPrRefsChanged: (cb: (data: { sessionId: string; pluginTaskPrOnly?: true }) => void) => () => void;
     onPrStatusChanged: (
       cb: (
         data: import('@/lib/gitContext.types').PrStatusResult,
@@ -6709,6 +6774,13 @@ interface ElectronAPI {
       success: true;
       path: string | null;
       kind: 'file' | 'directory' | null;
+    }>;
+    saveMarkdownFile: (params: {
+      sessionId: string;
+      defaultFileName?: string;
+      content: string;
+    }) => Promise<{
+      status: 'ok' | 'canceled' | 'aborted';
     }>;
   };
 
@@ -8028,17 +8100,23 @@ interface ElectronAPI {
       cadence: 'weekly' | 'biweekly' | 'monthly' | 'off';
       isCustomCadence: boolean;
       running: boolean;
+      undoing?: boolean;
       lastRunAt: number | null;
       lastOutcome: 'idle' | 'updated' | 'skipped' | 'error' | null;
       lastSummary: string;
       lastTouchedBots: string[];
       nextEligibleAt: number | null;
       recentRuns?: Array<{
+        id?: string;
         trigger: 'manual' | 'scheduled';
         startedAt: number;
         finishedAt: number;
         outcome: 'idle' | 'updated' | 'error';
         reason?: 'usage-limited' | 'timeout' | 'not-ready' | 'no-model' | 'failed';
+        changeStatus?: 'recorded' | 'unavailable';
+        changedFileCount?: number;
+        undoableFileCount?: number;
+        undoneAt?: number;
       }>;
     }>;
     memoryTidySetCadence: (
@@ -8047,23 +8125,104 @@ interface ElectronAPI {
       cadence: 'weekly' | 'biweekly' | 'monthly' | 'off';
       isCustomCadence: boolean;
       running: boolean;
+      undoing?: boolean;
       lastRunAt: number | null;
       lastOutcome: 'idle' | 'updated' | 'skipped' | 'error' | null;
       lastSummary: string;
       lastTouchedBots: string[];
       nextEligibleAt: number | null;
       recentRuns?: Array<{
+        id?: string;
         trigger: 'manual' | 'scheduled';
         startedAt: number;
         finishedAt: number;
         outcome: 'idle' | 'updated' | 'error';
         reason?: 'usage-limited' | 'timeout' | 'not-ready' | 'no-model' | 'failed';
+        changeStatus?: 'recorded' | 'unavailable';
+        changedFileCount?: number;
+        undoableFileCount?: number;
+        undoneAt?: number;
       }>;
     }>;
     memoryTidyRun: () => Promise<{
       outcome: 'idle' | 'updated' | 'skipped' | 'error';
       summary: string;
       touchedBots: string[];
+    }>;
+    memoryTidyRunDetail?: (runId: string) => Promise<{
+      runId: string;
+      startedAt: number;
+      finishedAt: number;
+      bots: Array<{
+        botId: string;
+        displayName: string;
+        concurrentActivity: boolean;
+        files: Array<{
+          relativePath: string;
+          status: 'added' | 'modified' | 'deleted';
+          beforeContent?: string;
+          afterContent?: string;
+          tooLarge?: boolean;
+          unrecorded?: boolean;
+          undoable: boolean;
+        }>;
+      }>;
+      undo?: {
+        undoneAt: number;
+        restoredCount: number;
+        skippedCount: number;
+        skippedFiles: Array<{
+          botId: string;
+          displayName: string;
+          relativePath: string;
+          reason:
+            | 'modified-after-tidy'
+            | 'missing-after-tidy'
+            | 'exists-after-delete'
+            | 'symlink'
+            | 'invalid-path'
+            | 'too-large'
+            | 'unrecorded'
+            | 'concurrent-activity'
+            | 'bot-missing'
+            | 'workspace-missing'
+            | 'write-failed'
+            | 'rollback-preserved';
+        }>;
+      };
+    } | null>;
+    memoryTidyRunUndo?: (runId: string) => Promise<{
+      runId: string;
+      status: 'undone' | 'already-undone' | 'none-restored' | 'not-found' | 'not-undoable' | 'busy';
+      undoneAt: number | null;
+      restoredCount: number;
+      skippedCount: number;
+      skippedFiles: Array<{
+        botId: string;
+        displayName: string;
+        relativePath: string;
+        reason:
+          | 'modified-after-tidy'
+          | 'missing-after-tidy'
+          | 'exists-after-delete'
+          | 'symlink'
+          | 'invalid-path'
+          | 'too-large'
+          | 'unrecorded'
+          | 'concurrent-activity'
+          | 'bot-missing'
+          | 'workspace-missing'
+          | 'write-failed'
+          | 'rollback-preserved';
+      }>;
+      blockedReason?:
+        | 'bot-missing'
+        | 'workspace-missing'
+        | 'concurrent-activity'
+        | 'too-large'
+        | 'unrecorded'
+        | 'tidy-running'
+        | 'undo-running';
     }>;
 
     /** IM 新会话默认 agent/model/effort/provider。传 channel 时按渠道独立读写。 */
@@ -8077,10 +8236,9 @@ interface ElectronAPI {
     imChatSettingsList: (
       channel: import('../shared/imChatSettings').ImChatSettingsChannel,
       options?: {
-        /** 用户点了「刷新」：不复用 30 秒内的群名单。 */
         refresh?: boolean;
-        /** 只给收起时的群数与头像用：不解析项目模型（`project.config` 都是 null）。 */
         summary?: boolean;
+        connectionId?: string | null;
       },
     ) => Promise<import('../shared/imChatSettings').ImChatSettingsList>;
     imChatSettingsSet: (
@@ -8088,11 +8246,13 @@ interface ElectronAPI {
       chatId: string,
       patch: import('../shared/imChatSettings').ImChatSettingsPatch,
       name: string | null,
+      connectionId?: string | null,
     ) => Promise<import('../shared/imChatSettings').ImChatSettingsView>;
     imChatSettingsResumeMembers: (
       channel: import('../shared/imChatSettings').ImChatSettingsChannel,
       chatId: string,
       name: string | null,
+      connectionId?: string | null,
     ) => Promise<import('../shared/imChatSettings').ImChatSettingsView>;
     imExistingTasksList: () => Promise<import('../shared/imExistingTasks').ImExistingTasksView>;
     imExistingTasksFollowDefault: (

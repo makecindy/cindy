@@ -13,6 +13,8 @@ import { createAttachmentPreservationReceiver } from '../attachmentPreservation.
 import type { PreserveAttachmentBatch } from '../../maker-host/attachmentPreservation.js';
 import { currentSessionCreationSignal } from '../../localDb/sessionRuntimeCleanup.js';
 import { readRemoteProviderGroupUsageLimit, REMOTE_AGENT_CLOSED_REASON } from '../../provider-group/failurePolicy.js';
+import { trackTaskExecutionProcess } from '../../process-monitor/codex-process-registry.js';
+import type { ChildProcess } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -51,13 +53,14 @@ import {
   type SharedProviderCredentialTrustInfo,
 } from '../../../shared/providerShareCredentialConsent';
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
+import { applyPersonalFileCache } from '../personalFileCache';
 import { RemoteExecutor, type ExecutorCaptureHooks, type ExecutorTaskMedia } from '../executor/executor';
 import type { PdfTextExtractor } from '../executor/files';
 import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../executor/gate';
 import { GitCredentialHistory } from '../executor/gitCredentials';
 import { resolveExecutorShell, type LocalBackgroundJobReconnectSummary } from '../executor/shell';
 import type { GuardedFetch } from '../executor/webFetch';
-import { ExecutorWorkspace, projectPathText, type ExecutorPathAlias } from '../executor/workspace';
+import { ExecutorWorkspace, projectPathText, realPathOrAncestor, type ExecutorPathAlias } from '../executor/workspace';
 import {
   createMcpHandshakeTracker,
   mcpHandshakeOutcome,
@@ -101,6 +104,7 @@ import type { ConfiguredHttpServer } from './execServerDiscovery';
 import { httpServersForTask } from './execServerHttpServers';
 import { ExecServerRelay } from './execServerRelay';
 import type { ManagedSkillOverlay } from './managedSkillOverlay';
+import { sharedModelRouter } from '../host/deviceShareTunnelCore.js';
 import { createReverseHttpRouter, type LocalMcpTarget } from './router';
 import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
 import type { RemoteSendHop } from '../sendDiagnostics';
@@ -248,6 +252,13 @@ export interface StartRemoteAgentDeps {
   };
 }
 
+function isRemoteCacheMissError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'REMOTE_AGENT_CACHE_MISS') return true;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return message.includes('[REMOTE_AGENT_CACHE_MISS]');
+}
+
 function parentOf(value: string): string | null {
   const normalized = value.replace(/\\/g, '/').replace(/\/+$/, '');
   const index = normalized.lastIndexOf('/');
@@ -274,6 +285,21 @@ export function managedAliasSources(
   return new Set(personalRoots.filter((root) => root.managed).map((root) => `${shadow}/${root.relative}`));
 }
 
+function normalizedAliasKey(target: string, realPath: typeof path.posix | typeof path.win32): string {
+  const resolved = realPath.resolve(target);
+  const trimmed = resolved.replace(/[\\/]+$/, '');
+  const normalized = trimmed || resolved;
+  return realPath === path.win32 ? normalized.toLowerCase() : normalized;
+}
+
+function localAliasKeys(target: string, realPath: typeof path.posix | typeof path.win32): Set<string> {
+  const keys = new Set<string>([normalizedAliasKey(target, realPath)]);
+  if ((realPath === path.win32) === (process.platform === 'win32')) {
+    keys.add(normalizedAliasKey(realPathOrAncestor(target), realPath));
+  }
+  return keys;
+}
+
 export function shadowAliases(
   started: { shadowDir: string; mirrorRoot?: string; previousMirrorRoots?: string[]; extraDirs?: string[]; writableDirs?: string[]; virtualWorkspace?: boolean },
   workingDir: string,
@@ -296,19 +322,64 @@ export function shadowAliases(
       }
     }
   }
+  const realPath = /^[A-Za-z]:|^\\\\/.test(workingDir) ? path.win32 : path.posix;
+  const sameLocalPlatform = (realPath === path.win32) === (process.platform === 'win32');
+  const dedicatedAncestorKeys = new Set<string>();
+  let dedicatedRootIsWorkspaceRoot = false;
   if (started.virtualWorkspace && started.mirrorRoot) {
     const native = /^[A-Za-z]:|^\\\\/.test(started.mirrorRoot) ? path.win32 : path.posix;
-    aliases.push({ from: native.join(started.mirrorRoot, 'home'), to: os.homedir() });
-    aliases.push({ from: native.join(started.mirrorRoot, 'tmp'), to: os.tmpdir() });
+    for (const [name, target] of [['home', os.homedir()], ['tmp', os.tmpdir()]] as const) {
+      const shortRoot = native.join(started.mirrorRoot, name);
+      const targetKeys = sameLocalPlatform ? localAliasKeys(target, realPath) : new Set<string>();
+      let workspaceAncestor: string | undefined;
+      if (targetKeys.size > 0) {
+        for (let ancestor = realPath.resolve(workingDir); ; ancestor = realPath.dirname(ancestor)) {
+          if ([...localAliasKeys(ancestor, realPath)].some((key) => targetKeys.has(key))) {
+            workspaceAncestor = ancestor;
+            break;
+          }
+          const parent = realPath.dirname(ancestor);
+          if (parent === ancestor) break;
+        }
+      }
+      const isWorkspaceRoot = workspaceAncestor !== undefined && realPath.resolve(workspaceAncestor) === realPath.resolve(workingDir);
+      if (isWorkspaceRoot) dedicatedRootIsWorkspaceRoot = true;
+      const canonicalTarget = realPathOrAncestor(target);
+      const canonicalKey = normalizedAliasKey(canonicalTarget, realPath);
+      const targetKey = normalizedAliasKey(target, realPath);
+      const workspaceAncestorKey = workspaceAncestor ? normalizedAliasKey(workspaceAncestor, realPath) : undefined;
+      const linkedTarget = targetKey !== canonicalKey;
+      const linkedAncestor = workspaceAncestorKey !== undefined && workspaceAncestorKey !== canonicalKey;
+      const additional = native.join(started.mirrorRoot, 'additional');
+      const addDirectoryEntry = (suffix: string, to: string) => {
+        aliases.push({ from: native.join(additional, `${name}-${suffix}`), to, exact: true, inboundPrefix: true });
+      };
+      if (linkedTarget || linkedAncestor) aliases.push({ from: shortRoot, to: target, exact: true, inbound: true });
+      if (workspaceAncestor && linkedAncestor) aliases.push({ from: shortRoot, to: workspaceAncestor });
+      aliases.push({ from: shortRoot, to: canonicalTarget });
+      if (linkedTarget) {
+        if (targetKey !== workspaceAncestorKey) aliases.push({ from: shortRoot, to: target });
+        addDirectoryEntry('real', canonicalTarget);
+        addDirectoryEntry('entry', target);
+      }
+      if (workspaceAncestor && linkedAncestor && workspaceAncestorKey !== targetKey) {
+        addDirectoryEntry(linkedTarget ? 'workspace-entry' : 'entry', workspaceAncestor);
+      }
+      for (const key of targetKeys) dedicatedAncestorKeys.add(key);
+    }
   }
   const mirrorRoot = started.mirrorRoot?.replace(/\\/g, '/').replace(/\/+$/, '');
-  const realPath = /^[A-Za-z]:|^\\\\/.test(workingDir) ? path.win32 : path.posix;
   if (!mirrorRoot) return [...aliases, { from: started.shadowDir, to: workingDir }];
   const workspaceContainer = started.virtualWorkspace ? `${mirrorRoot}/workspace` : null;
   for (const { dir, ...direction } of workspaces) {
     let shadow = dir;
     let real = workingDir;
-    aliases.push({ from: shadow, to: real, ...direction });
+    aliases.push({
+      from: shadow,
+      to: real,
+      ...direction,
+      ...(dedicatedRootIsWorkspaceRoot && realPath.resolve(real) === realPath.resolve(workingDir) ? { inbound: true as const } : {}),
+    });
     for (;;) {
       const nextShadow = parentOf(shadow);
       const nextReal = realPath.dirname(real);
@@ -316,7 +387,9 @@ export function shadowAliases(
         || !nextShadow.startsWith(`${mirrorRoot}/`) || nextShadow === workspaceContainer) break;
       shadow = nextShadow;
       real = nextReal;
-      aliases.push({ from: shadow, to: real, ...direction });
+      const shadowedByDedicatedRoot = dedicatedAncestorKeys.size > 0
+        && [...localAliasKeys(real, realPath)].some((key) => dedicatedAncestorKeys.has(key));
+      aliases.push({ from: shadow, to: real, ...direction, ...(shadowedByDedicatedRoot ? { inbound: true as const } : {}) });
     }
   }
   if (started.virtualWorkspace && Array.isArray(started.previousMirrorRoots)) {
@@ -327,7 +400,7 @@ export function shadowAliases(
       if (!root || root === mirrorRoot) continue;
       for (const alias of current) {
         const from = alias.from.replace(/\\/g, '/');
-        if (from.startsWith(`${mirrorRoot}/`)) aliases.push({ ...alias, from: root + from.slice(mirrorRoot.length) });
+        if (from.startsWith(`${mirrorRoot}/`)) aliases.push({ ...alias, from: root + from.slice(mirrorRoot.length), inbound: true });
       }
     }
   }
@@ -551,7 +624,12 @@ async function prepareAndStartRemoteAgentSession(
   const applicationClient = opts[LOCAL_AGENT_CLIENT];
   const startupHandoff = reconnectHandoff.getStore();
   const assertQuotaReopenOffer = startupHandoff?.sessionId === opts.sessionId ? startupHandoff?.assertQuotaReopenOffer : undefined;
-  const hostToolsOnly = applicationClient?.hostToolsOnly === true;
+  const shared = opts.deviceHosted;
+  if (shared && (applicationClient || deps.groupAssigned || deps.commandShareId || kind !== 'pi' && kind !== 'claude-code')) {
+    throw Error('DEVICE_SHARE_CONFLICTING_EXECUTOR');
+  }
+  const forward = shared ? sharedModelRouter(shared, deps.runtimeSelectionDeviceId) : undefined;
+  const hostToolsOnly = !!shared || applicationClient?.hostToolsOnly === true;
   const pluginEngine = kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
   const builtinKind: RemoteAgentKind = pluginEngine ? 'pi' : kind;
   if (pluginEngine && applicationClient && (!hostToolsOnly || applicationClient.groupAssigned || deps.groupAssigned)) {
@@ -564,14 +642,15 @@ async function prepareAndStartRemoteAgentSession(
   const applyDirs = () => workspace.setExtraDirs([...new Set([...extraDirs, ...writableDirs])]);
   let permissionMode = opts.permissionMode;
   let planMode = opts.planMode === true;
+  let executionPlanMode = planMode;
   const readOnlyQuery = opts.readOnlyTools === true && !!opts.imProjectQuery
     && !opts.imProjectQuery.snapshot && !pluginEngine;
   const credentialConsent = deps.credentialConsent;
-  const gate = new ExecutorGate(workspace, readOnlyQuery ? 'readonly' : executorGateModeFor(permissionMode, planMode), Date.now, {
+  const gate = new ExecutorGate(workspace, readOnlyQuery ? 'readonly' : executorGateModeFor(permissionMode, executionPlanMode), Date.now, {
     confirmCredentials: credentialConsent ? () => credentialConsent.skip?.() !== true : false,
   });
   const grant = credentialConsent?.grant;
-  const grantPermission = () => credentialGrantPermission(permissionMode, planMode);
+  const grantPermission = () => credentialGrantPermission(permissionMode, executionPlanMode);
   if (grant?.restore(grantPermission())) gate.restoreCredentialsForSession();
   let controller: RemoteAgentHandleController | null = null;
   let providerId = opts.providerId;
@@ -588,7 +667,10 @@ async function prepareAndStartRemoteAgentSession(
     ? (workingCount: number) =>
         deps.backgroundCommandWork?.(opts.sessionId!, backgroundWorkReporterId, workingCount > 0)
     : undefined;
+  const onLocalProcess = (child: ChildProcess) =>
+    trackTaskExecutionProcess(child, kind === 'claude-code' ? 'claude' : kind, opts.sessionId!);
   const executor = new RemoteExecutor({
+    onLocalProcess,
     get compactToolCatalog() { return pluginEngine && isAntigravityProviderId(providerId); },
     get allowVideoRead() { return pluginEngine && isAntigravityProviderId(providerId); },
     workspace,
@@ -709,16 +791,22 @@ async function prepareAndStartRemoteAgentSession(
     const probe = sharedReconnectQuotaProbe.getStore();
     if (probe && probe.sessionId === opts.sessionId) probe.assertCurrent?.();
   };
-  const codexPath = kind === 'codex' && !hostToolsOnly ? deps.codexPath?.() : undefined;
-  const readingHttpServers = codexPath
-    ? httpServersForTask(opts, { codexPath, cwd: workspace.workingDir, log: deps.log }) : undefined;
+  const resolveCodexPath = kind === 'codex' && !hostToolsOnly && deps.codexPath
+    ? () => {
+        try { return deps.codexPath?.(); }
+        catch { return undefined; }
+      }
+    : undefined;
+  const initialCodexPath = resolveCodexPath?.();
+  const readingHttpServers = resolveCodexPath && initialCodexPath
+    ? httpServersForTask(opts, { codexPath: resolveCodexPath, cwd: workspace.workingDir, onLocalProcess, log: deps.log }) : undefined;
   let mcp: PreparedRemoteMcp;
   let httpServers: ConfiguredHttpServer[] | undefined;
   try {
     assertQuotaProbeCurrent();
     if (signal.aborted) throw signal.reason;
     deps.assertStartupCurrent?.();
-    mcp = await startupTiming.measure('mcp-prepare', () => deps.prepareMcp({ kind: builtinKind, opts, vendorOptions }));
+    mcp = shared ? { servers: new Map(), dispose() {} } : await startupTiming.measure('mcp-prepare', () => deps.prepareMcp({ kind: builtinKind, opts, vendorOptions }));
     preparedMcp = mcp;
     httpServers = await readingHttpServers;
     assertQuotaProbeCurrent();
@@ -731,7 +819,11 @@ async function prepareAndStartRemoteAgentSession(
   } finally {
     signal.removeEventListener('abort', cancelPreparation);
   }
-  const router = createReverseHttpRouter({
+  const router: ReturnType<typeof createReverseHttpRouter> = forward ? async (request, stop) => {
+    const response = await forward.route({ ...request, body: request.body ? Buffer.from(request.body, 'base64') : undefined },
+      stop ?? signal);
+    return { type: 'http', status: response.status, headers: response.headers, body: response.body?.toString('base64') };
+  } : createReverseHttpRouter({
     executor,
     mcpTarget: (name) => mcp.servers.get(name),
     ...(mcp.customMcpServerNames ? { customMcpServerNames: mcp.customMcpServerNames } : {}),
@@ -786,9 +878,10 @@ async function prepareAndStartRemoteAgentSession(
     if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
   };
   const activeNow = (): RemoteAgentRunClient | null => active;
-  const relay = codexPath
+  const relay = resolveCodexPath && initialCodexPath
     ? new ExecServerRelay({
-        codexPath,
+        codexPath: resolveCodexPath,
+        onLocalProcess,
         cwd: workspace.workingDir,
         workspace,
         httpServers,
@@ -1021,6 +1114,7 @@ async function prepareAndStartRemoteAgentSession(
     const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
       const aliases = shadowAliases(projection, workspace.workingDir, personalRoots, openedDirs);
       const twin = projection.mirrorRoot ? twinWorkspaceDir(projection.shadowDir, projection.mirrorRoot) : null;
+      forward?.setShadow(projection.shadowDir, twin, virtualRoot ? virtualRoot + '/workspace' : projection.mirrorRoot);
       const managed = new Set([projection.shadowDir, ...(twin ? [twin] : [])]
         .flatMap((workspace) => [...managedAliasSources(workspace, personalRoots)]));
       if (reconnect) {
@@ -1446,6 +1540,7 @@ async function prepareAndStartRemoteAgentSession(
     reconnect: boolean,
     timing: ReturnType<typeof remoteAgentStartupTiming>,
     caps: RemoteAgentCaps,
+    skipSkillCache = false,
   ): Promise<RemoteAgentOpenPayload> {
     const imageDeliveryEpoch = await timing.measure('image-epoch', async () =>
       deps.readImageDeliveryEpoch?.(opts.sessionId!),
@@ -1480,11 +1575,14 @@ async function prepareAndStartRemoteAgentSession(
       )
       .catch(() => undefined);
     requireOpen();
+    const managedSkillDigests = caps.managedSkills
+      ? caps.managedSkills.digests
+      : undefined;
     const collectedPersonal = await timing
       .measure(
         'personal-config',
-        () => (!hostToolsOnly && deps.collectPersonal?.(builtinKind, projectFiles, caps.managedSkills
-          ? { managedSkillDigests: caps.managedSkills.digests } : undefined) || Promise.resolve(null)),
+        () => (!hostToolsOnly && deps.collectPersonal?.(builtinKind, projectFiles, managedSkillDigests
+          ? { managedSkillDigests } : undefined) || Promise.resolve(null)),
       )
       .catch(() => null);
     requireOpen();
@@ -1499,8 +1597,16 @@ async function prepareAndStartRemoteAgentSession(
             .catch(() => [])
         : [];
     requireOpen();
-    const gitRepo = await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
+    const cachedPersonal = !skipSkillCache && caps.personalFileCache
+      ? applyPersonalFileCache(personal, caps.personalFileCache.digests, caps.personalFileCache.managedDigests)
+      : { personal, hitCount: 0 };
+    const finalPersonal = cachedPersonal.personal;
+    const acceptsCacheMiss = cachedPersonal.hitCount > 0;
+    const gitRepo = shared?.isGitRepo ?? await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
     requireOpen();
+    const homeDir = os.homedir();
+    const homePath = process.platform === 'win32' ? path.win32 : path.posix;
+    const homeDirRealPath = realPathOrAncestor(homeDir);
     return {
       sessionId: opts.sessionId!,
       acceptsImageDeliveryReceipts: true,
@@ -1510,22 +1616,32 @@ async function prepareAndStartRemoteAgentSession(
       ...(imageDeliveryEpoch !== undefined ? { imageDeliveryEpoch } : {}),
       virtualWorkspace: true,
       acceptsWorkspaceNames: true,
+      ...(acceptsCacheMiss ? { acceptsCacheMiss: true as const } : {}),
       ...(!reconnect && opts.requireRemoteRuntimeSelection ? { requireRuntimeSelection: true } : {}),
       options: encodeStartOptions(startOptions, kind),
-      workspace: {
+      workspace: shared ? {
+        workingDir: shared.workingDir, extraDirs: [], writableDirs: [], platform: shared.platform,
+        shell: shared.shell, isGitRepo: shared.isGitRepo,
+        ...(caps.deviceShareWorkspace === true ? {
+          ...(shared.projectContext ? { projectContext: shared.projectContext } : {}),
+          ...(kind === 'pi' && shared.piReadRanges ? { piReadRanges: true as const } : {}),
+        } : {}),
+      } : {
         workingDir: opts.workingDir,
         ...openedDirs,
         platform: process.platform,
         shell: shellName(),
         osVersion: `${os.type()} ${os.release()}`,
-        homeDir: os.homedir(),
+        homeDir,
+        ...(normalizedAliasKey(homeDir, homePath) !== normalizedAliasKey(homeDirRealPath, homePath)
+          ? { homeDirRealPath } : {}),
         isGitRepo: gitRepo,
       },
       projectFiles,
       ancestorFiles,
       ...(ancestorMarkers ? { ancestorMarkers } : {}),
       ...(importFiles.length ? { importFiles } : {}),
-      personal,
+      personal: finalPersonal,
       mcpServers: [...new Set([
         ...mcp.servers.keys(),
         ...(readOnlyQuery && kind !== 'claude-code' && !hostToolsOnly ? [CINDY_EXEC_MCP_SERVER] : []),
@@ -1605,10 +1721,11 @@ async function prepareAndStartRemoteAgentSession(
         return id;
       };
       const firstRun = reserveRun();
-      const payload = await buildPayload(reconnect, timing, caps);
+      let payload = await buildPayload(reconnect, timing, caps);
       requireOpen();
       let retriedRunLimit = false;
       let retriedMcpUnready = false;
+      let retriedCacheMiss = false;
       let runId = firstRun;
       for (;;) {
         try {
@@ -1619,6 +1736,18 @@ async function prepareAndStartRemoteAgentSession(
           status = 'ok';
           return client;
         } catch (error) {
+          if (payload.acceptsCacheMiss && !retriedCacheMiss && linkState !== 'closed' && isRemoteCacheMissError(error)) {
+            retriedCacheMiss = true;
+            requireOpen();
+            deps.log?.warn('remote agent: retrying open with full personal and managed skills after cache miss', {
+              kind,
+              reconnect,
+            });
+            payload = await buildPayload(reconnect, timing, caps, true);
+            requireOpen();
+            runId = reserveRun();
+            continue;
+          }
           if (pluginEngine && !retriedMcpUnready && linkState !== 'closed' && isRemoteExecMcpUnreadyError(error)) {
             retriedMcpUnready = true;
             requireOpen();
@@ -1881,12 +2010,16 @@ async function prepareAndStartRemoteAgentSession(
         onPermissionMode: (mode) => {
           if (permissionMode === mode) return;
           permissionMode = mode as typeof permissionMode;
-          executor.setGateMode(executorGateModeFor(permissionMode, planMode));
+          if (!readOnlyQuery) executor.setGateMode(executorGateModeFor(permissionMode, executionPlanMode));
         },
         onPlanMode: (enabled) => {
-          if (planMode === enabled) return;
           planMode = enabled;
-          executor.setGateMode(executorGateModeFor(permissionMode, planMode));
+        },
+        onExecutionPlanMode: (enabled) => {
+          const next = enabled !== false;
+          if (executionPlanMode === next) return;
+          executionPlanMode = next;
+          if (!readOnlyQuery) executor.setGateMode(executorGateModeFor(permissionMode, executionPlanMode));
         },
         onExtraDirs: (dirs, root) => {
           extraDirs = [...new Set(dirs)];

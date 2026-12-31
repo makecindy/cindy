@@ -16,13 +16,16 @@ import type {
 import type { InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import type { GhostManager } from '../cindy-brain/GhostManager.js';
+import { createLogger } from '../logger.js';
 import type { createPutLocalFile } from '../plugin-publisher/putObjectCore.js';
 import { PluginMarketLedger } from '../plugin-market/ledger.js';
 import { isIpcError, isIpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import type { ContributionApiCore } from './apiCore.js';
+import type { AuthorReply, AuthorReplyApproval, ContributionApiCore, ReviewMarkReadInput, ReviewReadQuery } from './apiCore.js';
 import type { PreparedContributionStore, PreparedEntry } from './preparedCore.js';
 import type { ContributionWriterGate } from './contributionWriterHandoffCore.js';
+
+const uploadLog = createLogger('plugin-contributions:upload');
 
 export interface ContributionRuntimeScope extends ContributionRequestScope {
   assertDeliveryCurrent?(): void;
@@ -176,7 +179,17 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
           }
           return released;
         },
-        safeCode, track: trackSubmissions,
+        safeCode,
+        reportUploadFailure(error, operationId) {
+          const diagnostic = {
+            operationHash: operationId ? crypto.createHash('sha256').update(operationId).digest('hex').slice(0, 12) : undefined,
+            disposition: error.disposition,
+            status: error.status,
+            reason: error.diagnosticCode,
+          };
+          uploadLog.warn(`Plugin contribution upload did not complete ${JSON.stringify(diagnostic)}`);
+        },
+        track: trackSubmissions,
         execute(value) {
           background = true;
           return submit(value, assertCaller, scope);
@@ -363,6 +376,27 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
     return queries(scope, assertCaller).cancelPluginReview(pluginId, release);
   }
 
+  async function readReviews(query: ReviewReadQuery, assertCaller?: () => Promise<void>, scope?: ContributionRequestScope) {
+    const api = ports.api(assertCaller, scope);
+    return api.readReviews(query);
+  }
+
+  async function markReviewRead(input: ReviewMarkReadInput, assertCaller: () => Promise<void>, scope?: ContributionRequestScope) {
+    const api = ports.api(assertCaller, {
+      ...scope,
+      assertCurrent() { scope?.assertCurrent(); assertWritableInstance(); },
+    });
+    return api.markReviewRead(input);
+  }
+
+  async function replyToReview(input: AuthorReply, approve: AuthorReplyApproval, assertCaller: () => Promise<void>, scope?: ContributionRequestScope) {
+    const api = ports.api(assertCaller, {
+      ...scope,
+      assertCurrent() { scope?.assertCurrent(); assertWritableInstance(); },
+    });
+    return api.replyToReview(input, approve);
+  }
+
   async function myPluginReviewTarget(pluginId: string, releaseId: string, scope?: ContributionRequestScope) {
     const api = ports.api(undefined, scope);
     const detail = await api.detail(pluginId);
@@ -391,6 +425,9 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
     setPluginAnonymity,
     myPluginSubmission,
     myPluginReleases,
+    readReviews,
+    markReviewRead,
+    replyToReview,
     delistPlugin(input: wire.DelistRequest, assertCaller?: () => Promise<void>, scope?: ContributionRequestScope) {
       return queries(scope, assertCaller).delistPlugin(input);
     },

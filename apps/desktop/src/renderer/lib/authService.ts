@@ -1,6 +1,6 @@
 import type { AuthFlowState } from '@cindy/auth-client';
 import {
-  readHostUnavailableReason,
+  readHostUnavailable,
   type HostUnavailable,
 } from '../../shared/hostStartFailure';
 import type {
@@ -85,6 +85,12 @@ export interface AuthService extends AuthStateObserver {
 const log = createLogger('auth-service');
 let rendererService: AuthService | null = null;
 
+export function getDataOwnerAuthMode(owner: { dataOwnerId: string | null; generation: number }) {
+  const state = rendererService?.getSnapshot();
+  if (!state || state.ownerBoundaryPending || state.dataOwnerId !== owner.dataOwnerId || state.ownerGeneration !== owner.generation) return;
+  return state.mode;
+}
+
 function normalizeAuthState(raw: Awaited<ReturnType<typeof window.electronAPI.authInitialize>>): AuthState {
   return {
     user: raw.user as User | null,
@@ -107,8 +113,8 @@ function normalizeAuthState(raw: Awaited<ReturnType<typeof window.electronAPI.au
 }
 
 function hostUnavailableField(raw: { hostUnavailable?: unknown }): { hostUnavailable?: HostUnavailable } {
-  const reason = readHostUnavailableReason(raw);
-  return reason ? { hostUnavailable: { reason } } : {};
+  const unavailable = readHostUnavailable(raw);
+  return unavailable ? { hostUnavailable: unavailable } : {};
 }
 
 export function createAuthService(): AuthService {

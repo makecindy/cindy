@@ -13,7 +13,7 @@ import {
   sameVerifiedWindowsPhysicalPath,
 } from '../../../desktop/src/main/windowsPhysicalPathCore.js';
 import { coldStartVerifier } from '../../../desktop/src/main/releaseHandoverCore.js';
-import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import { cutoverScope, recordedCutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import {
   enterManagedDesktop,
@@ -226,7 +226,8 @@ test('G5 multi-process headless real path replacement, symlink, hardlink and man
   const beforeExec = process.execPath;
   try {
     process.execPath = desktopExe;
-    assert.equal(await enterManagedDesktop(input, resources, verify), 'retire');
+    assert.equal(await enterManagedDesktop(input, resources, verify, undefined, undefined,
+      { read: () => Buffer.alloc(16, 1), readOrCreate: async () => Buffer.alloc(16, 1) }), 'retire');
   } finally {
     process.execPath = beforeExec;
   }
@@ -284,8 +285,8 @@ test('G5 multi-process headless real path replacement, symlink, hardlink and man
   receiptDb.prepare('INSERT INTO transport_close VALUES (?,?,?,?,?,?)').run(
     randomBytes(24).toString('hex'),
     boot,
-    cutoverScope(profileDir),
-    [receiptStat.dev, receiptStat.ino, receiptStat.birthtimeNs].join('/'),
+    recordedCutoverScope(profileDir),
+    [receiptStat.ino, receiptStat.birthtimeNs].join('/'),
     'owner-g5',
     1,
   );
@@ -380,8 +381,8 @@ test('G5 multi-process headless real path replacement, symlink, hardlink and man
     db.prepare('INSERT INTO transport_close VALUES (?,?,?,?,?,?)').run(
       randomBytes(24).toString('hex'),
       (process.platform === 'win32' ? 'win32:' : 'darwin:') + randomUUID(),
-      cutoverScope(paths.source),
-      [st.dev, st.ino, st.birthtimeNs].join('/'),
+      recordedCutoverScope(paths.source),
+      [st.ino, st.birthtimeNs].join('/'),
       'owner-g5',
       1,
     );

@@ -1,9 +1,14 @@
-import { and, eq, like, sql } from 'drizzle-orm';
+import { and, eq, isNull, like, sql } from 'drizzle-orm';
 
-import type { ImChatSettingsChannel } from '../../../shared/imChatSettings.js';
+import {
+  isImChatId,
+  type ImChatGroupActivation,
+  type ImChatSettingsChannel,
+} from '../../../shared/imChatSettings.js';
 import { getDbClient } from '../../localDb/client/current.js';
-import { sessions } from '../../localDb/schema.js';
+import { botSessionLinks, sessions } from '../../localDb/schema.js';
 import { imChatIdOfLane } from './chatLanes.js';
+import { companionConnectionRouteKeyPrefix, parseLaneRouteKey } from './imBotBindingRoute.js';
 
 export interface ImChatEntry {
   chatId: string;
@@ -15,17 +20,30 @@ export interface ImChatEntry {
 export interface ImChatSource {
   botId(): string | null;
   connected(): boolean;
-  memberAccessBinding?(create?: boolean): string | null;
+  memberAccessBinding?(create?: boolean): string | null | undefined;
+  companionBotId?(): string | null;
+  companionBotIdForChat?(chatId: string): string | null;
   remote?(refresh: boolean): Promise<ImChatEntry[]>;
   known?(botId: string): Promise<ImChatEntry[]>;
   cachedAvatar?(botId: string, chatId: string): string | null;
   members?: {
     get(chatId: string): boolean;
     set(chatId: string, on: boolean, name: string | null): boolean;
+    seedDefault?: boolean;
+  };
+  groupActivation?: {
+    get(chatId: string): ImChatGroupActivation;
+    set(chatId: string, mode: ImChatGroupActivation): Promise<void> | void;
   };
 }
 
+export type BotImChatSourceResolver = (
+  channel: ImChatSettingsChannel,
+  connectionId: string,
+) => ImChatSource | null;
+
 const sources = new Map<ImChatSettingsChannel, ImChatSource>();
+let botConnectionSourceResolver: BotImChatSourceResolver | null = null;
 
 export function registerImChatSource(channel: ImChatSettingsChannel, source: ImChatSource): void {
   sources.set(channel, source);
@@ -35,7 +53,22 @@ export function unregisterImChatSource(channel: ImChatSettingsChannel, source: I
   if (sources.get(channel) === source) sources.delete(channel);
 }
 
+export function registerBotImChatSourceResolver(resolver: BotImChatSourceResolver): () => void {
+  botConnectionSourceResolver = resolver;
+  return () => {
+    if (botConnectionSourceResolver === resolver) botConnectionSourceResolver = null;
+  };
+}
+
 export function imChatSource(channel: ImChatSettingsChannel): ImChatSource | null {
+  return sources.get(channel) ?? null;
+}
+
+export function resolveImChatSource(
+  channel: ImChatSettingsChannel,
+  connectionId?: string | null,
+): ImChatSource | null {
+  if (connectionId) return botConnectionSourceResolver?.(channel, connectionId) ?? null;
   return sources.get(channel) ?? null;
 }
 
@@ -49,6 +82,7 @@ function nameFromTitle(title: string | null): string | null {
 }
 
 export async function locallyUsedImChats(channel: ImChatSettingsChannel, botId: string): Promise<ImChatEntry[]> {
+  if (channel === 'imessage') return [];
   const db = getDbClient().drizzle;
   const rows = channel === 'feishu'
     ? await db.select({ lane: sessions.feishuOpenId, title: sessions.title }).from(sessions)
@@ -70,4 +104,48 @@ export async function locallyUsedImChats(channel: ImChatSettingsChannel, botId: 
     avatarUrl: null,
     kind: channel === 'discord' ? 'channel' as const : 'group' as const,
   }));
+}
+
+export async function locallyUsedCompanionImChats(
+  channel: ImChatSettingsChannel,
+  botId: string,
+  companionBotId: string,
+): Promise<ImChatEntry[]> {
+  try {
+    const db = getDbClient().drizzle;
+    const prefix = companionConnectionRouteKeyPrefix(channel, botId);
+    const rows = await db
+      .select({
+        routeKey: botSessionLinks.routeKey,
+        title: channel === 'wecom' ? sql<null>`null` : sessions.title,
+      })
+      .from(botSessionLinks)
+      .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+      .where(and(
+        eq(botSessionLinks.botId, companionBotId),
+        eq(botSessionLinks.role, 'channel'),
+        isNull(botSessionLinks.archivedAt),
+        like(botSessionLinks.routeKey, `${prefix}g:%`),
+        eq(sessions.source, 'bot'),
+        eq(sessions.status, 'active'),
+      ));
+    const byChat = new Map<string, string | null>();
+    for (const row of rows) {
+      const parsed = parseLaneRouteKey(prefix, row.routeKey);
+      if (!parsed || (parsed.kind !== 'group' && parsed.kind !== 'topic')) continue;
+      if (!isImChatId(channel, parsed.chatId)) continue;
+      const isMain = parsed.kind === 'group';
+      if (!byChat.has(parsed.chatId) || (isMain && row.title)) {
+        byChat.set(parsed.chatId, isMain ? nameFromTitle(row.title) : byChat.get(parsed.chatId) ?? null);
+      }
+    }
+    return [...byChat].map(([chatId, name]) => ({
+      chatId,
+      name,
+      avatarUrl: null,
+      kind: channel === 'discord' ? 'channel' as const : 'group' as const,
+    }));
+  } catch {
+    return [];
+  }
 }

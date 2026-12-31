@@ -954,8 +954,6 @@ async function ownerFixture(t: TestContext, setup: { pool?: boolean } = {}) {
       },
       eventHub: hub as unknown as HostProviderGroupAccountPortsDeps['services']['eventHub'],
     },
-    providerConfig: () => null,
-    maker: () => null,
     remoteProviderAccess: () => (state.invocation === null ? null : {
       isRemoteProviderInvocationAllowed() {
         if (state.invocation === 'throws') throw new Error('remote access unreadable');

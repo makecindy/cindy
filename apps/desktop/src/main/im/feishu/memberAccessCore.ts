@@ -4,7 +4,8 @@ import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../
 import { personalFeishuCardGeneration, readPersonalChannelChoice } from '../shared/personalChannelStore.js';
 import { readImChatSettings, watchMemberFullAccess } from '../shared/chatSettingsStore.js';
 
-export function feishuMemberBinding(im: FeishuIM, create = false): string | null {
+export function feishuMemberBinding(im: FeishuIM, create = false): string | null | undefined {
+  if (im.getService() === 'lark') return undefined;
   const status = im.getStatus();
   const app = im.getBotAppId();
   const owner = im.getOwnerOpenId();
@@ -31,9 +32,12 @@ export function captureFeishuMemberAccess(im: FeishuIM, event: IMMessageEvent, l
       !member || !/^ou_[\w-]+$/.test(member) || !/^om_[\w-]+$/.test(messageId) ||
       !contextId || event.chatId !== chatId || senderId !== encodeFeishuLaneUserId(chatId, threadId) ||
       (threadId && !/^omt_[\w-]+$/.test(threadId)) || event.ambient || event.delivery?.isCancelled?.()) return;
-  const readGrant = (admitted: boolean) => {
-    const settings = readImChatSettings('feishu', contextId, chatId);
-    if (!settings?.memberFullAccessGrant || !settings.members || (!admitted && settings.membersPaused) ||
+  const readSettings = () => readImChatSettings('feishu', contextId, chatId);
+  const initial = readSettings();
+  if (!initial?.permissionMode) return;
+  const readGrant = (settings: ReturnType<typeof readSettings>, admitted: boolean) => {
+    if (settings?.memberPermission !== 'all' || settings.permissionMode !== initial.permissionMode ||
+        !settings.memberFullAccessGrant || !settings.members || (!admitted && settings.membersPaused) ||
         im.getBotAppId() !== contextId ||
         im.getOwnerOpenId() === member || !im.cardBindingGeneration()) return;
     const binding = feishuMemberBinding(im);
@@ -41,7 +45,7 @@ export function captureFeishuMemberAccess(im: FeishuIM, event: IMMessageEvent, l
       return settings.memberFullAccessGrant;
     }
   };
-  const grant = readGrant(false);
+  const grant = readGrant(initial, false);
   if (!grant) return;
   const generation = getActiveDataOwnerPushStamp().ownerGeneration;
   return {
@@ -58,7 +62,7 @@ export function captureFeishuMemberAccess(im: FeishuIM, event: IMMessageEvent, l
         return event.speaker?.id === member && event.speaker.isOwner === false && event.messageId === messageId &&
           event.senderId === senderId && event.contextId === contextId && event.chatId === chatId &&
           !event.delivery?.isCancelled?.() && generation === getActiveDataOwnerPushStamp().ownerGeneration &&
-          readGrant(true) === grant;
+          readGrant(readSettings(), true) === grant;
       } catch {
         return false;
       }

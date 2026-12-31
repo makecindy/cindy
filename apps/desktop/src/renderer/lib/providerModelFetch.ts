@@ -8,6 +8,7 @@ import {
   isLoopbackProviderUrl,
   resolvePiModelRoute,
   providerWireProtocolForApi,
+  vertexPublisherModelsUrl,
   type AgentKind,
   type CatalogModel,
   type PiModelApi,
@@ -16,6 +17,18 @@ import {
 } from '@cindy/model-providers';
 
 export type CustomProviderAuthMode = 'apiKey' | 'oauth' | 'none';
+
+export function vertexCatalogUnavailable(
+  route: { baseUrl: string; modelsUrl?: string | null; wireProtocol?: ProviderWireProtocol },
+  authMode: CustomProviderAuthMode,
+  code?: string,
+): boolean {
+  if (authMode !== 'apiKey' || route.wireProtocol !== 'google-generative-ai' ||
+      (code !== 'AUTH_INVALID' && code !== 'AUTH_FORBIDDEN' && code !== 'ENDPOINT_NOT_FOUND')) return false;
+  const catalog = vertexPublisherModelsUrl(route.baseUrl);
+  const explicit = route.modelsUrl?.trim();
+  return !!catalog && (!explicit || explicit.split(/[?#]/)[0].replace(/\/$/, '') === catalog);
+}
 
 export interface ProviderModelFetchSignatureFields {
   wireProtocol?: ProviderWireProtocol;

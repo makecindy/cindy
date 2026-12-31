@@ -28,6 +28,7 @@ import {
   extractAutoReviewUserIntent,
   appendAutoReviewUserIntent,
   normalizeAutoReviewUserIntent,
+  AUTO_REVIEW_RETURN_GUIDANCE,
   createAutoReviewActionContext,
   createAutoReviewAgentTextTracker,
   isAutoReviewNewUserInput,
@@ -105,7 +106,7 @@ describe('queued Worker input during Auto review', () => {
       return { verdict: 'allow' };
     }, finalize);
     expect(decision.verdict).toBe('ask');
-    expect(finalize).toHaveBeenCalledWith({ verdict: 'ask' });
+    expect(finalize).toHaveBeenCalledWith({ verdict: 'ask' }, write);
   });
 
   it('checks local write approvals without affecting other sessions, reads or session state', async () => {
@@ -1142,6 +1143,99 @@ describe('Host-stamped references the current message points at', () => {
     const formatted = formatPermissionDenial('system', 'unattended_permission_blocked');
     expect(formatted).toContain(PERMISSION_UNATTENDED_BLOCKED_GUIDANCE);
     expect(formatted).not.toContain(PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE);
+  });
+});
+
+describe('high-risk actions return to the agent before the user is asked', () => {
+  const review = (command: string, overrides: Partial<AutoReviewRequest> = {}): AutoReviewRequest => ({
+    sessionId: 's', agentKind: 'codex', model: 'm', userIntent: 'Fix the bug.', workspaceRoots: ['/repo'], platform: 'darwin',
+    action: { kind: 'exec', command, cwd: '/repo' }, ...overrides,
+  });
+  const ask: AutoReviewDecision = { verdict: 'ask', reason: 'Deploys to production.' };
+
+  it('returns two in a row with the reason, then asks the user', () => {
+    const context = createAutoReviewActionContext();
+    for (const command of ['deploy a', 'deploy b']) {
+      expect(context.settle(review(command), ask)).toEqual({
+        verdict: 'block', returned: true, reason: `Deploys to production. ${AUTO_REVIEW_RETURN_GUIDANCE}`,
+      });
+    }
+    expect(context.settle(review('deploy c'), ask)).toEqual(ask);
+    context.advance(true);
+    expect(context.precedingBlockedActions).toEqual([review('deploy a').action, review('deploy b').action]);
+    expect(context.settle(review('deploy d'), ask)).toMatchObject({ verdict: 'block', returned: true });
+  });
+
+  it('counts a repeated identical action towards the limit', () => {
+    const context = createAutoReviewActionContext();
+    const verdicts = Array.from({ length: 3 }, () => context.settle(review('deploy a'), ask).verdict);
+    expect(verdicts).toEqual(['block', 'block', 'ask']);
+  });
+
+  it.each<[string, Partial<AutoReviewRequest>]>([
+    ['a delegated plugin task', { delegatedTask: { source: 'approved-plugin', pluginId: 'p', role: 'worker', task: 't', workingDir: '/repo', authorizationRevision: 'r' } }],
+    ['a revoked Lead', { orcaLeadAuthorization: { revision: 'r', revoked: true } }],
+    ['an authorization error', { authorizationError: 'The authorization changed.' }],
+  ])('never returns an ask to the agent for %s', (_label, overrides) => {
+    const context = createAutoReviewActionContext();
+    const request = review('deploy a', overrides);
+    for (let index = 0; index < 3; index += 1) expect(context.settle(request, ask)).toEqual(ask);
+  });
+
+  it('counts returns across mid-turn intent updates and starts over on a new user message', () => {
+    const context = createAutoReviewActionContext();
+    expect(context.settle(review('deploy a'), ask)).toMatchObject({ returned: true });
+    expect(context.settle(review('deploy b'), ask)).toMatchObject({ returned: true });
+    context.advance(true, false);
+    expect(context.settle(review('deploy c'), ask)).toEqual(ask);
+    context.advance(true);
+    expect(context.settle(review('deploy d'), ask)).toMatchObject({ returned: true });
+  });
+
+  it('starts over after a reviewed action is allowed, but not after a local read or a host shortcut', () => {
+    const context = createAutoReviewActionContext();
+    const returnTwice = () => { context.settle(review('deploy a'), ask); context.settle(review('deploy b'), ask); };
+    returnTwice();
+    context.settle(review('ls -la'), { verdict: 'allow' });
+    context.settle(review('deploy status'), { verdict: 'allow' }, true);
+    expect(context.settle(review('deploy c'), ask).verdict).toBe('ask');
+    context.settle(review('npm publish --dry-run'), { verdict: 'allow' });
+    expect(context.settle(review('deploy c'), ask).verdict).toBe('block');
+  });
+
+  it('stops returning after ten in one user turn even when other actions are allowed in between', () => {
+    const context = createAutoReviewActionContext();
+    const verdicts = Array.from({ length: 11 }, (_, index) => {
+      const { verdict } = context.settle(review(`deploy ${index}`), ask);
+      context.settle(review('npm publish --dry-run'), { verdict: 'allow' });
+      return verdict;
+    });
+    expect(verdicts).toEqual([...Array.from({ length: 10 }, () => 'block'), 'ask']);
+  });
+
+  it.each<[string, AutoReviewRequest, AutoReviewDecision]>([
+    ['a guest request', review('deploy a', { authorizationContext: { requesterAuthority: 'guest', source: 'group' } }), ask],
+    ['a tool that needs confirmation on each call', review('deploy a', { confirmEachCall: true }), ask],
+    ['reading a secret', review('cat ~/.ssh/id_rsa'), ask],
+    ['credential evidence', review('', { action: { kind: 'other', description: '{}', requireConsent: true } }), ask],
+    ['a host-written reason', review('deploy a'), { ...ask, policyReason: true }],
+    ['an unavailable review', review('deploy a'), { ...ask, unavailable: true }],
+    ['a pending user message', review('deploy a'), { verdict: 'ask' }],
+  ])('still asks the user directly for %s', (_label, request, decision) => {
+    expect(createAutoReviewActionContext().settle(request, decision)).toEqual(decision);
+  });
+
+  it('leaves a real block unchanged and out of the count', () => {
+    const context = createAutoReviewActionContext();
+    const block: AutoReviewDecision = { verdict: 'block', reason: 'Breaks an explicit limit.' };
+    for (let index = 0; index < 3; index += 1) expect(context.settle(review('deploy a'), block)).toEqual(block);
+    expect(context.settle(review('deploy a'), ask)).toMatchObject({ returned: true });
+  });
+
+  it('keeps the guidance when the reason is long', () => {
+    const settled = createAutoReviewActionContext().settle(review('deploy a'), { verdict: 'ask', reason: '长'.repeat(240) });
+    expect(settled.reason).toHaveLength(240);
+    expect(formatPermissionDenial('auto', settled.reason)).toContain(AUTO_REVIEW_RETURN_GUIDANCE);
   });
 });
 

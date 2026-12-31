@@ -8,6 +8,7 @@ import {
   useReportWorktreeLiveness,
   useWorktreeForSession,
 } from '@/contexts/WorktreeContext';
+import { onRepositoryTrusted } from '@/lib/repositoryTrust';
 import type { Session } from '@/lib/ccAgent.types';
 import type { GitContextDirSource } from '@/lib/gitContext.types';
 import type { DetectCwdResp, WorktreeMeta } from '@/lib/worktree.types';
@@ -166,9 +167,11 @@ export function useTaskInfoWorktree(
       void refresh();
     };
     window.addEventListener('focus', onFocus);
+    const unsubscribeTrust = onRepositoryTrusted(onFocus);
     return () => {
       cancelled = true;
       unsubscribe?.();
+      unsubscribeTrust();
       window.removeEventListener('focus', onFocus);
     };
   }, [

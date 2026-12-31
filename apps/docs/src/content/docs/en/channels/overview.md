@@ -45,13 +45,13 @@ Open **Manage permissions** and expand the **Permission setup guide** on the con
 
 ## How can members of one Feishu group use full access without repeated approvals?
 
-As the account owner, connect a personal Feishu bot and open the group in desktop settings. Allow members to ask questions, explicitly set the group to full access, then select **Extend full access to group members**. Check the group name and confirm the risk. Existing groups default to off. If the option is missing, check that the bot is connected, is not assigned to a companion, and that both Desktop and Host support the setting.
+Connect your personal Feishu bot and expand the group under **Settings → IM bots → Feishu / Lark → Your own bot**. Allow members to ask questions and set the group to **Full access**. Under **Member permissions**, select **Same as this group’s permissions (same as me)**. Check the group name and the risks, then choose **Allow**. This also covers all topics in the group.
 
 **Only enable this in a group you fully trust.** In full-access sessions in this group and its topics, all current and future members who can ask questions can run local commands, read, change or delete files, use authorized plugins and send data. Commands can use the host process's OS permissions. The working directory provides no sandbox. Owner-only management commands and independent permissions for other devices, accounts and services still apply. The Feishu file tool still limits members to files inside the current working directory.
 
-- The setting persists across sessions and restarts. Existing sessions keep any lower permissions. The consecutive question limit still applies. Choosing unlimited allows unattended use and consumes your model quota.
+- The setting persists across sessions and restarts. Existing sessions keep any lower permissions. Plan mode still requires review. The consecutive question limit still applies. Choosing unlimited allows unattended use and consumes your model quota.
 - You can be offline. The host running Cindy, the bot, the model and any tools in use must remain available.
-- Clear the checkbox to revoke access. Disabling member questions or lowering group permissions also clears it. Cindy attempts to stop active turns but cannot undo sent data, completed commands or independent processes.
+- Switch back to **Auto-review at most** to revoke access. Disabling member questions or lowering the group from Full access also clears the grant. If Cindy cannot verify a previous grant after an upgrade or a change of binding, select the option again. Cindy tries to stop active operations but cannot undo sent data, completed commands or independent processes.
 
 ## How do I include a quoted video in a Feishu group thread?
 
