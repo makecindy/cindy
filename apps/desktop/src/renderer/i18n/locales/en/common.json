@@ -10190,6 +10190,10 @@
           "label": "Next right sidebar tab",
           "description": "Switch to the next tab in the right sidebar"
         },
+        "reopen-closed-tab": {
+          "label": "Reopen closed tab",
+          "description": "Reopen the last closed tab in the right sidebar"
+        },
         "find-in-page": {
           "label": "Find in page",
           "description": "Search text on the current page or in the open document"

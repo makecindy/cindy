@@ -10122,6 +10122,10 @@
           "label": "下一个右侧栏标签页",
           "description": "切换到右侧栏中的下一个标签页"
         },
+        "reopen-closed-tab": {
+          "label": "恢复关闭的标签页",
+          "description": "恢复右侧栏中刚关闭的标签页"
+        },
         "find-in-page": {
           "label": "页面内查找",
           "description": "在当前页面或打开的文档中查找文本"

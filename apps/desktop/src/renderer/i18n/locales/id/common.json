@@ -10175,6 +10175,10 @@
           "label": "Tab sidebar kanan berikutnya",
           "description": "Berpindah ke tab berikutnya di sidebar kanan"
         },
+        "reopen-closed-tab": {
+          "label": "Buka kembali tab yang ditutup",
+          "description": "Membuka kembali tab terakhir yang ditutup di sidebar kanan"
+        },
         "find-in-page": {
           "label": "Cari di halaman",
           "description": "Cari teks di halaman saat ini atau di dokumen yang terbuka"
