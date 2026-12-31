@@ -16,7 +16,7 @@ import { useResidentHomeListContextBridge, useSessionPaneLayout } from './Reside
 import {
   HistoryPaneProvider, PaneHistoryClip, PaneHistoryContent, SettledPaneEdgeProvider, useSessionPaneMotion, useSettledPaneWidth,
 } from './sessionPaneMotion';
-import { KeyboardClip, type KeyboardHeight } from './chatKeyboardFollow';
+import { ChatKeyboardList, KeyboardClip, type KeyboardHeight, type ScreenKeyboard } from './chatKeyboardFollow';
 import { SidebarToggleEcho, SidebarToggleTouches } from './SidebarToggleEcho';
 import { isPaneDetailRoute } from './taskListNavigationPolicy';
 import { createHistoryPressureMonitor } from './historyMemoryPressure';
@@ -295,9 +295,10 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   </Context.Provider>;
 }
 
-export function RecentMessageHistories({ activeKey, children, topInset = 0, bottomInset = 0, interactive = true, ready = true, syncPaneWidth = false, keyboardHeight }: {
+export function RecentMessageHistories({ activeKey, children, topInset = 0, bottomInset = 0, interactive = true, ready = true, syncPaneWidth = false, keyboard = null, keyboardHeight }: {
   activeKey: string; children: ReactNode; topInset?: number; bottomInset?: number; interactive?: boolean; ready?: boolean;
   syncPaneWidth?: boolean;
+  keyboard?: ScreenKeyboard | null;
   keyboardHeight?: KeyboardHeight;
 }) {
   const context = useContext(Context);
@@ -349,10 +350,10 @@ export function RecentMessageHistories({ activeKey, children, topInset = 0, bott
     () => ({ width: viewport.width, height: viewport.height }),
     [viewport.width, viewport.height],
   );
-  const wrappedChildren = useMemo(
-    () => paneRight === undefined ? <PaneViewportProvider value={viewportValue}>{children}</PaneViewportProvider> : children,
-    [viewportValue, paneRight, children],
-  );
+  const wrappedChildren = useMemo(() => {
+    const list = keyboard ? <ChatKeyboardList keyboard={keyboard}>{children}</ChatKeyboardList> : children;
+    return paneRight === undefined ? <PaneViewportProvider value={viewportValue}>{list}</PaneViewportProvider> : list;
+  }, [viewportValue, paneRight, keyboard, children]);
   useLayoutEffect(() => {
     if (!frame || needsResidentHistoryUpgrade || (paneRight !== undefined && !paneFrame)) return;
     if (paneRight === undefined && Platform.OS === 'android' && syncPaneWidth && focused && ready && interactive && frame.paneWidth !== viewport.width) return;

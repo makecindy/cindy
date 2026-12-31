@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
-import { act, useImperativeHandle, type ReactNode, type Ref } from 'react';
+import { act, useContext, useImperativeHandle, type ReactNode, type Ref } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { ScrollViewInstance, ScrollViewProps } from 'react-native';
 import * as ts from 'typescript';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ChatKeyboardFollow } from '@/session/chatKeyboardFollow';
+import { ChatContentTop, ChatKeyboardContext, ChatKeyboardList, type ChatKeyboardFollow } from '@/session/chatKeyboardFollow';
 import { KeyboardFollowScrollView } from '@/session/KeyboardFollowScrollView';
 import { spacing } from '@/theme/tokens';
 
@@ -17,6 +17,7 @@ const native = vi.hoisted(() => ({
   margin: 0,
   lift: 0,
   measured: true,
+  screen: '',
   reactions: [] as Array<{ now: () => unknown; run: () => void }>,
   styles: [] as Array<() => { transform?: Array<{ translateY: number }>; marginBottom?: number }>,
   props: null as ScrollViewProps | null,
@@ -34,13 +35,17 @@ vi.mock('react-native', () => ({
     native.appState = run;
     return { remove: () => { native.appState = null; } };
   } },
+  Platform: { OS: 'android' },
   StyleSheet: { create: <T,>(value: T) => value, flatten: (value: unknown) => Object.assign({}, ...[value].flat(3)) },
 }));
 vi.mock('react-native-reanimated', async () => {
-  const { useRef } = await import('react');
+  const { useImperativeHandle, useRef } = await import('react');
   type Mock = ((node: unknown) => void) & { current: unknown; observe: (run: (tag: number) => () => void) => () => void };
   return {
-    default: { View: ({ children }: { children: ReactNode }) => children },
+    default: { View: ({ children, ref }: { children: ReactNode; ref?: Ref<unknown> }) => {
+      useImperativeHandle(ref, () => ({ kind: 'marker', screen: native.screen }), []);
+      return children;
+    } },
     runOnJS: <T extends unknown[]>(run: (...args: T) => void) => (...args: T) => run(...args),
     useSharedValue: <T,>(value: T) => useRef({ value }).current,
     useAnimatedRef: () => {
@@ -65,11 +70,12 @@ vi.mock('react-native-reanimated', async () => {
       native.reactions[slot.current] = { now: read,
         run: () => { const now = read(); const previous = before.current; before.current = now; react(now, previous); } };
     },
-    measure: (ref: { current: { kind?: string } | null }) => {
+    measure: (ref: { current: { kind?: string; screen?: string } | null }) => {
       if (!native.measured) return null;
       const at = (offset: number, height = 0) => ({ x: 0, y: 0, width: native.width, height, pageX: 0, pageY: offset - native.lift });
       const kind = ref.current?.kind;
       if (kind === 'content') return at(-native.offset, content());
+      if (ref.current?.screen === 'other') return at(5000);
       if (kind === 'marker') return at(-native.offset + 60 + content() - native.rows);
       return at(0, viewport());
     },
@@ -182,8 +188,9 @@ beforeEach(() => {
     coveredHeight: { current: 0 } };
   layouts.mockReset();
   root = createRoot(document.createElement('div'));
-  act(() => root.render(<KeyboardFollowScrollView keyboard={keyboard} bridge={{} as never}
-    ref={node => { list = node; }} contentContainerStyle={{ paddingTop: 60 }} onLayout={layouts} onScroll={layouts} />));
+  act(() => root.render(<ChatKeyboardContext.Provider value={keyboard}><KeyboardFollowScrollView bridge={{} as never}
+    ref={node => { list = node; }} contentContainerStyle={{ paddingTop: 60 }} onLayout={layouts} onScroll={layouts} />
+  </ChatKeyboardContext.Provider>));
   native.reactions[0]!.run();
   native.reactions[2]!.run();
   draw();
@@ -285,6 +292,46 @@ it.each([['all', 900, [510, 650, 800]], ['part', 600, [510, 600, 600]]])(
     }
     expect(positions).toEqual(seen);
   });
+
+it('raises a short conversation by its own rows while another conversation stays behind it', () => {
+  act(() => root.unmount());
+  Object.assign(native, { rows: 400, reactions: [], styles: [] });
+  const follows: Record<string, ChatKeyboardFollow> = {};
+  const Conversation = ({ id }: { id: string }) => {
+    native.screen = id;
+    follows[id] = useContext(ChatKeyboardContext)!;
+    return <><KeyboardFollowScrollView bridge={{} as never} contentContainerStyle={{ paddingTop: 60 }} /><ChatContentTop /></>;
+  };
+  const show = (...ids: string[]) => {
+    for (const id of ids) {
+      const shown = ids.slice(0, ids.indexOf(id) + 1);
+      act(() => root.render(shown.map(each => <ChatKeyboardList key={each} keyboard={{ height, settled } as never}><Conversation id={each} /></ChatKeyboardList>)));
+    }
+  };
+  root = createRoot(document.createElement('div'));
+  show('shown', 'other');
+  native.reactions.forEach(reaction => reaction.run());
+  draw();
+  const rest = lastRow();
+  const other = follows.other!;
+  setKeyboard(200);
+  other.followsLatest.value = false;
+  other.bottomAligned.value = false;
+  other.emptyBelow.value = 900;
+  other.questionStopTime.value += 1;
+  native.reactions[2]!.run();
+  setKeyboard(250);
+  expect(lastRow()).toBe(rest - 250);
+  setKeyboard(300, true);
+  takeOver();
+  expect([native.margin, lastRow()]).toEqual([300, rest - 300]);
+  show('shown');
+  expect(follows.shown!.coveredHeight.current).toBe(300);
+  for (const value of [250, 100, 0]) {
+    setKeyboard(value);
+    expect(lastRow()).toBe(rest - value);
+  }
+});
 
 it('uses the real size after the window changes behind an open keyboard', () => {
   native.offset = 1200;

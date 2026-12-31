@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, type Ref } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, type Ref } from 'react';
 import { AppState, StyleSheet, type ScrollViewInstance, type ScrollViewProps, type ViewInstance } from 'react-native';
 import Reanimated, {
   measure, runOnJS, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useEvent, useScrollOffset,
   useSharedValue,
 } from 'react-native-reanimated';
-import type { ChatKeyboardFollow } from '@/session/chatKeyboardFollow';
+import { ChatKeyboardContext } from '@/session/chatKeyboardFollow';
 import { ComposerPullThroughScrollView, type ComposerPullThroughBridge } from '@/session/composerPullThrough';
 import { keyboardListLift, liftAfterKeyboardLeaves } from '@/session/keyboardListPosition';
 
@@ -17,11 +17,12 @@ interface ScrollEventRegistration {
   workletEventHandler: { registerForEvents(tag: number): void; unregisterFromEvents(tag: number): void };
 }
 
-export function KeyboardFollowScrollView({ keyboard, bridge, ref, style, ...props }: ScrollViewProps & {
-  keyboard: ChatKeyboardFollow;
+export function KeyboardFollowScrollView({ bridge, ref, style, ...props }: ScrollViewProps & {
   bridge: ComposerPullThroughBridge;
   ref?: Ref<ScrollViewInstance>;
 }) {
+  const keyboard = useContext(ChatKeyboardContext);
+  if (!keyboard) throw new Error('ChatKeyboardList is missing');
   const {
     height, settled, followsLatest, questionStopTime, bottomAligned, emptyBelow, contentTop, coveredHeight,
   } = keyboard;

@@ -829,7 +829,7 @@ import { useHandheldSessionControls, useHandheldVoiceKey } from '@/handheld/hand
 import { useComposerCardTransition } from '@/session/useComposerCardTransition';
 import { ComposerKeyboardAvoidingView } from '@/session/ComposerKeyboardAvoidingView';
 import { useComposerResize } from '@/session/useComposerResize';
-import { ChatKeyboardContext, useChatKeyboardFollow } from '@/session/chatKeyboardFollow';
+import { useScreenKeyboard } from '@/session/chatKeyboardFollow';
 import { KeyboardFollowScrollView } from '@/session/KeyboardFollowScrollView';
 import { ComposerPullThroughScrollView, useComposerPullThroughBridge, type ComposerPullThroughBridge } from '@/session/composerPullThrough';
 import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
@@ -14528,10 +14528,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && adaptiveWindow.regions.length === 0
     && (sessionOperationLayout.composerSlot === 'editable' || pendingInteractionDock)
     && !shareSelectionActive && !isSharedTaskAccessRevoked;
-  const chatKeyboard = useChatKeyboardFollow(androidKeyboardFollow, insets.bottom);
+  const chatKeyboard = useScreenKeyboard(androidKeyboardFollow, insets.bottom);
   const renderMessageScroll = useCallback(
     (props: ScrollViewProps) => chatKeyboard
-      ? <KeyboardFollowScrollView {...props} bridge={composerPullThrough} keyboard={chatKeyboard} />
+      ? <KeyboardFollowScrollView {...props} bridge={composerPullThrough} />
       : <ComposerPullThroughScrollView {...props} bridge={composerPullThrough} />,
     [chatKeyboard, composerPullThrough],
   );
@@ -15560,6 +15560,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   ready={topOverlayHeight > 0 && (historyView.snapshot.ready || (!historyView.cacheRestoring && (messageListItems.length > 0 || (!loading && !syncingWhileEmpty))))}
                   topInset={Platform.OS === 'android' ? 0 : messageListTopOverlayHeight}
                   bottomInset={androidFrostedComposer ? 0 : bottomOverlayHeight}
+                  keyboard={chatKeyboard}
                   keyboardHeight={androidFrostedComposer ? undefined : chatKeyboard?.height}
                   interactive={!sessionListDrawerOverlayMounted}>
 
@@ -15569,7 +15570,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 <SessionQuickSendProvider value={canUseComposer ? quickSendText : null}>
                 <ReplyReadAloudContext.Provider value={replyReadAloud}>
                 <ChatFilePathContext.Provider value={chatFilePathContextValue}>
-                <ChatKeyboardContext.Provider value={chatKeyboard}>
                   <SessionMessageHistory boundByokLoginEngine={currentPluginEngine} sessionId={sessionId} modelProviders={currentAgentCatalog.providers}
                     modelCatalogDeviceId={currentAgentDeviceId ?? deviceId} parentIsPi={currentSession?.agentKind === 'pi'}
                     sessionAgentKind={currentSession?.agentKind}
@@ -15791,7 +15791,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     syncingWhileEmpty={syncingWhileEmpty || chasingHiddenHistory}
                     testID="session.messageList"
                   />
-                </ChatKeyboardContext.Provider>
                 </ChatFilePathContext.Provider>
                 </ReplyReadAloudContext.Provider>
                 </SessionQuickSendProvider>

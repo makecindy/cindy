@@ -372,7 +372,7 @@ import {
   classifyChatPathLinkTarget,
   classifyInlineCodePathCandidate,
 } from '@/session/chatPathCandidate';
-import { ChatContentTop, ChatKeyboardContext, ChatKeyboardRise } from '@/session/chatKeyboardFollow';
+import { ChatContentTop, ChatKeyboardContext, ChatKeyboardRise, useInlineEditingReport } from '@/session/chatKeyboardFollow';
 import { ChatFilePathContext, MarkdownLinkActivationContext, useMarkdownLinkActivation } from '@/session/chatFilePathContext';
 import { messageSenderDisplay } from '@cindy/maker-shared/message-sender';
 import { AgentMessageView } from '@/session/AgentMessageView';
@@ -2958,7 +2958,7 @@ export function MessageRenderer(incomingProps: {
     };
   }, [setIsAwayFromBottom]);
   const inlineEditing = inlineEditorCount > 0;
-  useLayoutEffect(() => { onInlineEditingChange?.(inlineEditing); }, [inlineEditing, onInlineEditingChange]);
+  useInlineEditingReport(inlineEditing, onInlineEditingChange);
   const chatKeyboard = useContext(ChatKeyboardContext);
   const keyboardCoverRef = useRef(0);
   const bottomAligned = !conversationHeader && processLeadingSpace === null;

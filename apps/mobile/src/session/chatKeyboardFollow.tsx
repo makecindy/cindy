@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, type ComponentProps, type ReactNode, type RefObject } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import { Keyboard, Platform, StyleSheet, type KeyboardMetrics, type ViewInstance } from 'react-native';
 import Reanimated, {
   KeyboardState,
@@ -11,6 +11,7 @@ import Reanimated, {
   type AnimatedRef,
   type SharedValue,
 } from 'react-native-reanimated';
+import { useMessageHistoryActive } from '@/session/messageHistoryActivity';
 
 const KEYBOARD_ANIMATION_GRACE_MS = 100;
 const KEYBOARD_ROUNDING = 2;
@@ -19,9 +20,12 @@ const NO_HEIGHT = { height: 0 };
 
 export type KeyboardHeight = Readonly<Pick<SharedValue<number>, 'value'>>;
 
-export interface ChatKeyboardFollow {
+export interface ScreenKeyboard {
   height: KeyboardHeight;
   settled: Readonly<Pick<SharedValue<boolean>, 'value'>>;
+}
+
+export interface ChatKeyboardFollow extends ScreenKeyboard {
   followsLatest: SharedValue<boolean>;
   questionStopTime: SharedValue<number>;
   bottomAligned: SharedValue<boolean>;
@@ -37,7 +41,7 @@ export function resolveKeyboardHeight(live: number, reported: number, moving: bo
   return !moving && reported >= 0 && Math.abs(reported - live) > KEYBOARD_ROUNDING ? reported : live;
 }
 
-export function useAndroidKeyboard(enabled: boolean, bottomInset: number) {
+export function useAndroidKeyboard(enabled: boolean, bottomInset: number): ScreenKeyboard {
   const keyboard = useAnimatedKeyboard();
   const reported = useSharedValue(NOT_REPORTED);
   useEffect(() => {
@@ -74,21 +78,30 @@ export function useAndroidKeyboard(enabled: boolean, bottomInset: number) {
   return useMemo(() => ({ height, settled }), [height, settled]);
 }
 
-function useAndroidChatKeyboardFollow(enabled: boolean, bottomInset: number): ChatKeyboardFollow {
-  const { height, settled } = useAndroidKeyboard(enabled, bottomInset);
+export const useScreenKeyboard: (enabled: boolean, bottomInset: number) => ScreenKeyboard | null =
+  Platform.OS === 'android' ? useAndroidKeyboard : () => null;
+
+export function ChatKeyboardList({ keyboard: { height, settled }, children }: { keyboard: ScreenKeyboard; children: ReactNode }) {
   const followsLatest = useSharedValue(true);
   const questionStopTime = useSharedValue(0);
   const bottomAligned = useSharedValue(true);
   const emptyBelow = useSharedValue(0);
   const contentTop = useAnimatedRef<ViewInstance>();
   const coveredHeight = useRef(0);
-  return useMemo(() => ({
+  const follow = useMemo(() => ({
     height, settled, followsLatest, questionStopTime, bottomAligned, emptyBelow, contentTop, coveredHeight,
   }), [height, settled, followsLatest, questionStopTime, bottomAligned, emptyBelow, contentTop]);
+  return <ChatKeyboardContext.Provider value={follow}>{children}</ChatKeyboardContext.Provider>;
 }
 
-export const useChatKeyboardFollow: (enabled: boolean, bottomInset: number) => ChatKeyboardFollow | null =
-  Platform.OS === 'android' ? useAndroidChatKeyboardFollow : () => null;
+export function useInlineEditingReport(editing: boolean, report: ((editing: boolean) => void) | undefined) {
+  const active = useMessageHistoryActive();
+  useLayoutEffect(() => {
+    if (!active || !editing) return;
+    report?.(true);
+    return () => report?.(false);
+  }, [active, editing, report]);
+}
 
 type ViewProps = ComponentProps<typeof Reanimated.View>;
 

@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { useChatKeyboardFollow, type ChatKeyboardFollow } from '@/session/chatKeyboardFollow';
+import { useScreenKeyboard, type ScreenKeyboard } from '@/session/chatKeyboardFollow';
 
 const native = vi.hoisted(() => ({
   height: { value: 0 },
@@ -50,11 +50,11 @@ vi.mock('react-native-reanimated', async () => {
   };
 });
 
-let follow: ChatKeyboardFollow | null;
+let follow: ScreenKeyboard | null;
 let root: Root;
 let container: HTMLDivElement;
 function Harness({ enabled = true }: { enabled?: boolean }) {
-  follow = useChatKeyboardFollow(enabled, 24);
+  follow = useScreenKeyboard(enabled, 24);
   return null;
 }
 function move(state: number, height: number) {
