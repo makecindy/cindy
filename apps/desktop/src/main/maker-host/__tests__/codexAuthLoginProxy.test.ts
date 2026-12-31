@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   spawn: vi.fn(),
   bridge: vi.fn<() => Promise<string>>(),
   resolveProxy: vi.fn<(url: string) => Promise<string>>(),
+  warn: vi.fn(),
 }));
 
 vi.mock('node:child_process', async importOriginal => ({
@@ -31,6 +32,10 @@ vi.mock('../../agent-binaries/index.js', () => ({
 vi.mock('../managed-skills.js', () => ({
   listCindyManagedSkills: async () => [], cindyManagedSkillRoots: async () => [],
 }));
+vi.mock('../logger-adapter.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../logger-adapter.js')>();
+  return { ...actual, createMakerLogger: (scope?: string) => ({ ...actual.createMakerLogger(scope), warn: h.warn }) };
+});
 vi.mock('../cli-proxy-bridge.js', () => ({ ensureCliProxyBridge: h.bridge }));
 vi.mock('@cindy/maker-core', () => ({}));
 configureOwnerContext({
@@ -61,6 +66,7 @@ beforeEach(() => {
   resetOutboundProxyResolverStateForTest();
   h.resolveProxy.mockReset().mockResolvedValue('PROXY system-proxy.test:8080');
   h.bridge.mockReset().mockResolvedValue(bridgeUrl);
+  h.warn.mockReset();
   h.spawn.mockReset().mockImplementation(() => {
     const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
     queueMicrotask(() => child.emit('exit', 1));
@@ -114,6 +120,30 @@ it.each([
   await login;
   expect(h.spawn.mock.calls[0][2].env).toEqual({ ...process.env, CODEX_HOME: path.join(h.userDataDir, 'codex-home') });
   expect(h.bridge).not.toHaveBeenCalled();
+});
+
+it.each([
+  { failure: 'resolver', reason: undefined },
+  { failure: 'bridge', reason: 'proxy_prepare_failed' },
+  { failure: 'timeout', reason: 'proxy_prepare_timeout' },
+])('logs only a fixed code when the login proxy fails: $failure', async ({ failure, reason }) => {
+  const error = new Error('connect failed http://fixture-user:fixture-pass@proxy.test:8080/path');
+  if (failure === 'resolver') h.resolveProxy.mockRejectedValue(error);
+  else if (failure === 'bridge') h.bridge.mockRejectedValue(error);
+  else {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    h.bridge.mockReturnValue(new Promise(() => {}));
+  }
+  const login = createAdapter().triggerLogin({ mode: 'browser' });
+  if (failure === 'timeout') {
+    await vi.waitUntil(() => h.bridge.mock.calls.length === 1);
+    await vi.advanceTimersByTimeAsync(3_000);
+  }
+  await login;
+  expect(h.warn.mock.calls.filter(([message]) => message === 'Codex login continues without the proxy bridge').map(([, meta]) => meta))
+    .toEqual(reason ? [{ reason }] : []);
+  expect(h.warn).toHaveBeenCalled();
+  expect(JSON.stringify(h.warn.mock.calls)).not.toMatch(/fixture-user|fixture-pass|proxy\.test/);
 });
 
 it.each([

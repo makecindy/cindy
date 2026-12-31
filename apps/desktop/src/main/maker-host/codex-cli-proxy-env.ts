@@ -44,15 +44,19 @@ async function resolveLoginProxyEnv(directory: string): Promise<Record<string, s
 
 export async function codexLoginProxyEnv(directory: string): Promise<Record<string, string>> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   try {
     return await Promise.race([
       resolveLoginProxyEnv(directory),
       new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('proxy preparation timed out')), LOGIN_PROXY_WAIT_MS);
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error('proxy preparation timed out'));
+        }, LOGIN_PROXY_WAIT_MS);
       }),
     ]);
-  } catch (error) {
-    log.warn('Codex login continues without the proxy bridge', { reason: error instanceof Error ? error.message : String(error) });
+  } catch {
+    log.warn('Codex login continues without the proxy bridge', { reason: timedOut ? 'proxy_prepare_timeout' : 'proxy_prepare_failed' });
     return {};
   } finally {
     clearTimeout(timer);
