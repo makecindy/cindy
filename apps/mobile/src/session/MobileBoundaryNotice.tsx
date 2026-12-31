@@ -20,13 +20,16 @@ export function MobileBoundaryNotice({ type, data }: {
   const card = formatMobileSystemCard(type, data);
   const hasDetail = !!card.body?.trim();
   const Icon = type === 'compact' ? Layers : type === 'context-rebuild' ? RefreshCw : type === 'task-move' ? MonitorUp : type === 'runtime-notice' ? Info : Target;
+  const multiline = type === 'runtime-notice';
   const label = type === 'compact'
     ? `${t('message.systemCard.compact.aria')} · ${card.title}`
     : card.title;
   const content = (
     <>
-      <Icon color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-      <Text style={styles.label} numberOfLines={type === 'runtime-notice' ? undefined : 1}>{card.title}</Text>
+      <View style={multiline ? styles.firstLineIcon : undefined}>
+        <Icon color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+      </View>
+      <Text style={styles.label} numberOfLines={multiline ? undefined : 1}>{card.title}</Text>
       {hasDetail && (expanded
         ? <ChevronDown color={colors.textTertiary} size={iconSize.xs} />
         : <ChevronRight color={colors.textTertiary} size={iconSize.xs} />)}
@@ -36,7 +39,7 @@ export function MobileBoundaryNotice({ type, data }: {
   return (
     <View style={styles.container} testID={`message.systemCard.${type}`}>
       <View style={[styles.row, hasDetail && styles.interactiveRow]}>
-        <View style={styles.divider} />
+        <View style={[styles.divider, multiline && styles.multilineDivider]} />
         {hasDetail ? (
           <Pressable
             accessibilityRole="button"
@@ -47,9 +50,9 @@ export function MobileBoundaryNotice({ type, data }: {
             style={styles.pill}
           >{content}</Pressable>
         ) : (
-          <View accessible accessibilityLabel={label} style={styles.pill}>{content}</View>
+          <View accessible accessibilityLabel={label} style={[styles.pill, multiline && styles.multilineCard]}>{content}</View>
         )}
-        <View style={styles.divider} />
+        <View style={[styles.divider, multiline && styles.multilineDivider]} />
       </View>
       {card.handoffNotice ? <Text style={styles.handoffNotice}>{card.handoffNotice}</Text> : null}
       {expanded && hasDetail ? (
@@ -79,6 +82,14 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.xs,
   },
+  multilineDivider: { minWidth: spacing.lg },
+  multilineCard: {
+    alignItems: 'flex-start',
+    borderRadius: radius.control,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  firstLineIcon: { height: lineHeight.caption, justifyContent: 'center' },
   label: {
     color: colors.textTertiary,
     flexShrink: 1,

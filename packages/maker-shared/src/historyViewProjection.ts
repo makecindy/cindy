@@ -1,4 +1,4 @@
-import { isRuntimeNoticeMeta } from './runtimeNotice';
+import { isRuntimeNoticeMeta } from './runtimeNotice.js';
 import { groupWorkRuns } from './workRunGrouping.js';
 import { isContinuationMessage } from './syntheticTrigger.js';
 import { describeToolUse, parseToolName } from './toolUseDescriptor.js';
