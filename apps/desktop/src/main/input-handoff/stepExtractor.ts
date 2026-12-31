@@ -710,9 +710,8 @@ function capControls(
         : control.kind === 'choice' ? 1
         : control.kind === 'note' && control.tone !== 'info' ? 1
           : control.kind === 'toggle' ? 1
-            : isSubmitAction(control) ? 1.5
-              : control.kind === 'button' && !control.link ? 2
-                : 3;
+            : control.kind === 'button' && !control.link ? (isSubmitAction(control) ? 1.5 : 2)
+              : 3;
   const keep = new Set(
     controls
       .map((control, index) => ({ control, index }))
