@@ -1,10 +1,19 @@
 import { usePreviewFocusReturn } from './PreviewChrome';
 import { ActivePreviewCollection } from './AttachmentCollectionContext';
-import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { FocusScope } from '@radix-ui/react-focus-scope';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { attachmentPreviewKind, hasVideoCover } from '@cindy/maker-shared/attachment-preview';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { FileTypeTile } from '@/components/ui/file-type-tile';
@@ -89,8 +98,36 @@ export function FileLightbox({
   const restorePreviewFocus = usePreviewFocusReturn();
   const collection = useContext(ActivePreviewCollection);
   const ctx = useChatSessionFile();
+  const dataOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const remote = isRemoteFileOrigin(ctx.origin) ? ctx.origin : null;
-  const [local, setLocal] = useState<string | null>(remote ? null : filePath);
+  const remoteKey = remote
+    ? JSON.stringify([
+        remote.kind === 'device'
+          ? ['device', remote.deviceId, remote.ssh?.sessionId ?? null, remote.ssh?.remoteHostId ?? null]
+          : ['ssh', remote.remoteHostId],
+        ctx.workingDir,
+        filePath,
+        ctx.sessionId ?? null,
+        dataOwner.dataOwnerId,
+        dataOwner.generation,
+      ])
+    : null;
+  const remoteKeyRef = useRef<string | null>(null);
+  const [localCopy, setLocal] = useState<string | null>(remote ? null : filePath);
+  const local = remote && remoteKeyRef.current !== remoteKey ? null : localCopy;
+  const remoteCopyIdentity = remote
+    ? {
+        sourceId: JSON.stringify([
+          remote.kind === 'device'
+            ? ['device', remote.deviceId, remote.ssh?.sessionId ?? null, remote.ssh?.remoteHostId ?? null]
+            : ['ssh', remote.remoteHostId],
+          ctx.sessionId ?? null,
+          dataOwner.dataOwnerId,
+          dataOwner.generation,
+        ]),
+        documentId: JSON.stringify([ctx.workingDir, filePath]),
+      }
+    : null;
   const [failed, setFailed] = useState(false);
   const [copyStale, setCopyStale] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -125,25 +162,37 @@ export function FileLightbox({
   const canOpen = !downloadOnly && !(remote && [filePath, local ?? ''].some(isRemoteFileOpenBlocked));
   const revealPath = local === filePath && isChatFileRevealCandidate(ctx.origin, { name, path: filePath })
     ? filePath : null;
-  const rereadLocal = useRef<(() => void) | null>(null);
+  const rereadLocal = useRef<((options?: { preserveEditor?: boolean }) => void) | null>(null);
   const onRefreshedRef = useRef(onRefreshed);
   onRefreshedRef.current = onRefreshed;
   const pendingRefresh = useRef<FileContent | null>(null);
   const contentRef = useRef<FileContent | null>(null);
+  const displayedDocxRef = useRef<{
+    content: FileContent;
+    workdir: string;
+    relPath: string;
+  } | null>(null);
   const reportRefresh = useCallback((fresh: boolean) => {
     if (refreshToken > 0) onRefreshedRef.current?.(fresh);
   }, [refreshToken]);
   useEffect(() => {
     if (!remote) {
+      remoteKeyRef.current = null;
       setLocal(filePath);
       return;
     }
     if (playUrl) return;
+    const targetChanged = remoteKeyRef.current !== remoteKey;
+    remoteKeyRef.current = remoteKey;
     let cancelled = false;
     let settled = false;
     setFailed(false);
     setProgress(initialDownloadProgress());
-    if (refreshToken === 0) setLocal(null);
+    if (refreshToken === 0 || targetChanged) {
+      setLocal(null);
+      pendingRefresh.current = null;
+      displayedDocxRef.current = null;
+    }
     const track = createDownloadProgressTracker();
     const transfer = observeFileTransferProgress((event) => setProgress(track(event)));
     void fetchChatFileToCache(remote, ctx.workingDir, filePath, transfer.requestId)
@@ -162,8 +211,18 @@ export function FileLightbox({
         setCopyStale(result.stale);
         setLocal(result.cachePath);
         if (refreshToken > 0) {
-          pendingRefresh.current = contentRef.current;
-          rereadLocal.current?.();
+          const previous = contentRef.current;
+          const previousDocx = previous?.kind === 'loading'
+            ? displayedDocxRef.current?.content
+            : previous;
+          const previousIsDocx = previousDocx?.kind === 'binary'
+            && isDocxPath(previousDocx.stat.relPath);
+          pendingRefresh.current = previousIsDocx ? previousDocx : previous;
+          if (previousIsDocx) {
+            rereadLocal.current?.({ preserveEditor: true });
+          } else {
+            rereadLocal.current?.();
+          }
         }
       })
       .catch(() => {
@@ -177,7 +236,7 @@ export function FileLightbox({
       transfer.dispose();
       if (!settled) void window.electronAPI.fileBrowser.chatCancel(transfer.requestId).catch(() => {});
     };
-  }, [remote, ctx.workingDir, filePath, playUrl, retry, refreshToken, reportRefresh]);
+  }, [remote, remoteKey, ctx.workingDir, filePath, playUrl, retry, refreshToken, reportRefresh]);
   const close = useCallback(() => {
     onClose();
     triggerRef?.current?.focus({ preventScroll: true });
@@ -207,6 +266,27 @@ export function FileLightbox({
     local && !['image', 'video', 'audio', 'model'].includes(kind) ? splitLocalPath(local) : null;
   const { content, refresh } = useFileContent(fileLocation?.workdir ?? '', fileLocation?.relPath ?? '');
   contentRef.current = content;
+  const displayedDocxLocation =
+    remote && content.kind === 'binary' && isDocxPath(content.stat.relPath) ? fileLocation : null;
+  if (displayedDocxLocation) {
+    displayedDocxRef.current = {
+      content,
+      workdir: displayedDocxLocation.workdir,
+      relPath: displayedDocxLocation.relPath,
+    };
+  }
+  const retainedRemoteDocx =
+    remote &&
+    content.kind === 'loading' &&
+    pendingRefresh.current?.kind === 'binary' &&
+    isDocxPath(pendingRefresh.current.stat.relPath) &&
+    displayedDocxRef.current?.content === pendingRefresh.current
+      ? displayedDocxRef.current
+      : null;
+  const bodyContent = retainedRemoteDocx?.content ?? content;
+  const bodyLocation = retainedRemoteDocx
+    ? { workdir: retainedRemoteDocx.workdir, relPath: retainedRemoteDocx.relPath }
+    : fileLocation;
   useEffect(() => {
     rereadLocal.current = refresh;
   }, [refresh]);
@@ -333,14 +413,15 @@ export function FileLightbox({
                 <OpenInSystemActions key={filePath} absPath={local} fileName={filePath} primaryOnly onOpened={close} />
               )}
             </div>
-          ) : fileLocation ? (
+          ) : bodyLocation ? (
             <DisableAutoSidebarPreviewProvider>
               <FileBodyView
-                workdir={fileLocation.workdir}
-                relPath={fileLocation.relPath}
-                content={content}
+                workdir={bodyLocation.workdir}
+                relPath={bodyLocation.relPath}
+                content={bodyContent}
                 sessionId={ctx.sessionId}
                 allowEdit={false}
+                remoteCopyIdentity={remoteCopyIdentity}
               />
             </DisableAutoSidebarPreviewProvider>
           ) : failed ? (

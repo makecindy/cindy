@@ -166,6 +166,7 @@ export interface FileBodyViewProps {
     resolvedPath?: string;
   }) => void;
   onPdfRenderStateChange?: (failed: boolean, target: { relPath: string; cachePath?: string }) => void;
+  remoteCopyIdentity?: { sourceId: string; documentId: string } | null;
   jumpQuery?: string | null;
   jumpLine?: number | null;
   onSearchJumpConsumed?: () => void;
@@ -186,6 +187,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     content,
     onSaved,
     onPdfRenderStateChange,
+    remoteCopyIdentity = null,
     allowEdit = true,
     visible = true,
     autosaveReady = true,
@@ -1013,6 +1015,9 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           size={content.stat.size}
           mtimeMs={content.stat.mtimeMs}
           visible={visible}
+          remote={Boolean(remoteCopyIdentity?.sourceId && remoteCopyIdentity.documentId)}
+          remoteSourceId={remoteCopyIdentity?.sourceId ?? null}
+          remoteDocumentId={remoteCopyIdentity?.documentId ?? null}
           onRenderStateChange={
             onPdfRenderStateChange
               ? (renderState) =>
