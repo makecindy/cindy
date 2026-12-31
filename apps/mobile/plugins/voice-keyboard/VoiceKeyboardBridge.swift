@@ -9,6 +9,7 @@ final class VoiceKeyboardBridge: ObservableObject {
   @Published private(set) var targetLanguage: VoiceKeyboardTargetLanguage
   @Published private(set) var isRecording = false
   @Published private(set) var isProcessing = false
+  @Published private(set) var pendingDeliveryMode: VoiceKeyboardDeliveryMode = .refine
   @Published private(set) var tapMode = false
   @Published private(set) var activeZone: VoiceKeyboardZone = .primary
   @Published private(set) var elapsedSeconds: TimeInterval = 0
@@ -196,6 +197,7 @@ final class VoiceKeyboardBridge: ObservableObject {
     let deliveryMode: VoiceKeyboardDeliveryMode = resolvedZone == .secondary
       ? secondaryDeliveryMode
       : primaryDeliveryMode
+    pendingDeliveryMode = deliveryMode
     isRecording = false
     isProcessing = true
     tapMode = false
@@ -250,6 +252,7 @@ final class VoiceKeyboardBridge: ObservableObject {
     let commandId = UUID().uuidString
     activeCommandId = commandId
     pendingTranslationCharCount = rawContext.count
+    pendingDeliveryMode = .translate
     isRecording = false
     isProcessing = true
     tapMode = false

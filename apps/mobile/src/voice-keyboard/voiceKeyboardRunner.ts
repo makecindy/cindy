@@ -200,6 +200,7 @@ export class VoiceKeyboardRunner {
     const session = createSession({
       credential,
       refiner,
+      pauseRefinementEnabled: false,
       onDeviceAsr: null,
       requestedAt: this.now(),
       connectionProvider: (providerId, signal) => voiceContext.createAsrConnection(providerId, signal),

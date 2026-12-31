@@ -204,6 +204,7 @@ describe('VoiceKeyboardRunner', () => {
       sentAtMs: 1_002_000,
     });
 
+    expect(capturedOptions?.pauseRefinementEnabled).toBe(false);
     expect(captureEvents).toEqual([true, false]);
     expect(states.some((s) => s.phase === 'listening' && s.settled === '今天把翻译输入法')).toBe(true);
     expect(states.some((s) => s.phase === 'translating')).toBe(true);

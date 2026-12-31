@@ -368,9 +368,13 @@ struct VoiceKeyboardView: View {
     }
   }
 
+  private var isTranslatingInFlight: Bool {
+    bridge.pendingDeliveryMode == .translate || bridge.hostState.phase == .translating
+  }
+
   private var activeHint: String {
     if bridge.isProcessing {
-      return bridge.hostState.phase == .translating
+      return isTranslatingInFlight
         ? VoiceKeyboardL10n.string("status.translating")
         : VoiceKeyboardL10n.string("status.refining")
     }
@@ -403,7 +407,7 @@ struct VoiceKeyboardView: View {
     let content = Group {
       if bridge.displaySettled.isEmpty && bridge.displayPending.isEmpty {
         Text(bridge.isProcessing
-          ? (bridge.hostState.phase == .translating
+          ? (isTranslatingInFlight
             ? VoiceKeyboardL10n.string("status.translating")
             : VoiceKeyboardL10n.string("status.refining"))
           : VoiceKeyboardL10n.string("status.listening"))

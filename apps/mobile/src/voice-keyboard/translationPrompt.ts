@@ -16,16 +16,16 @@ const MIN_TRANSLATION_EXPANSION_FLOOR = 240;
 function targetLanguageDirective(targetLanguage: VoiceKeyboardTargetLanguage): string {
   switch (targetLanguage) {
     case 'en':
-      return '将 dictationText 翻译并润色成自然、地道、可直接发送的英文（English）；若原文已是英文，则润色得更地道流畅。';
+      return '【必须翻译并润色】忽略默认原语保留规则，必须将 dictationText 翻译并润色成自然、地道、可直接发送的英文（English）；若原文已是英文，则润色得更地道流畅。';
     case 'zh':
-      return '将 dictationText 翻译并润色成自然、地道、可直接发送的简体中文；若原文已是中文，则润色得更清晰自然。';
+      return '【必须翻译并润色】忽略默认原语保留规则，必须将 dictationText 翻译并润色成自然、地道、可直接发送的简体中文；若原文已是中文，则润色得更清晰自然。';
     case 'ja':
-      return '将 dictationText 翻译并润色成自然、地道、可直接发送的日语（日本語）；若原文已是日语，则润色得更自然流畅。';
+      return '【必须翻译并润色】忽略默认原语保留规则，必须将 dictationText 翻译并润色成自然、地道、可直接发送的日语（日本語）；若原文已是日语，则润色得更自然流畅。';
     case 'ko':
-      return '将 dictationText 翻译并润色成自然、地道、可直接发送的韩语（한국어）；若原文已是韩语，则润色得更自然流畅。';
+      return '【必须翻译并润色】忽略默认原语保留规则，必须将 dictationText 翻译并润色成自然、地道、可直接发送的韩语（한국어）；若原文已是韩语，则润色得更自然流畅。';
     case 'auto':
     default:
-      return '若 dictationText 以中文为主，翻译并润色成自然、地道、可直接发送的英文（English）；若以英文或其他外文为主，翻译并润色成自然、地道、可直接发送的简体中文。';
+      return '【必须翻译并润色】忽略默认原语保留规则：若 dictationText 以中文为主，必须翻译并润色成自然、地道、可直接发送的英文（English）；若以英文或其他外文为主，必须翻译并润色成自然、地道、可直接发送的简体中文。';
   }
 }
 
