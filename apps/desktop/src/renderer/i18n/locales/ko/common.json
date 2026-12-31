@@ -700,6 +700,12 @@
       "progressUnavailable": "한도 {{limit}} · 사용량 데이터 없음",
       "paused": "이 공유 제공자는 공유자가 설정한 최근 30일 사용량 한도에 도달했습니다. 다른 제공자로 전환하거나 공유자에게 한도 조정을 요청하세요."
     },
+    "accountPick": {
+      "title": "원격 및 공유에 쓸 계정",
+      "description": "공유나 다른 컴퓨터에서 온 새 작업은 이 방식으로 계정을 선택합니다. 제공자의 컴퓨터에서 스마트 라우팅을 쓰지 않는 작업도 마찬가지입니다.",
+      "saveFailed": "선택 방식을 저장하지 못했습니다. 다시 시도해 주세요.",
+      "unsupported": "제공자의 컴퓨터에서는 아직 여기서 변경하는 기능을 지원하지 않습니다."
+    },
     "modelAccess": {
       "title": "원격 호출을 허용할 모델",
       "description": "원격 사용만 제한하며 로컬 사용에는 영향이 없습니다. 저장 후 작업 생성, 모델 변경, 다음 메시지 전송 시 적용됩니다.",
@@ -6787,6 +6793,54 @@
             "notReady": "Cindy가 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요.",
             "noModel": "사용할 수 있는 모델이 없습니다. 모델 설정을 확인한 후 다시 시도하세요.",
             "failed": "정리를 완료하지 못했습니다. 나중에 다시 시도하세요."
+          },
+          "viewChanges": "변경 내용 보기({{count}}개)",
+          "undo": "되돌리기",
+          "undoing": "되돌리는 중…",
+          "undoneBadge": "되돌림",
+          "loadingChanges": "변경 기록 불러오는 중…",
+          "changesUnavailable": "볼 수 있는 변경 기록이 없습니다",
+          "concurrentActivityReason": "정리 중 이 동반자에 다른 활동이 있어 변경 출처를 구분할 수 없으므로 되돌릴 수 없습니다",
+          "incompleteRecordReason": "일부 변경 내용이 완전히 기록되지 않아 이 동반자의 변경은 실행 취소할 수 없습니다",
+          "fileTooLarge": "파일이 너무 커서 기록되지 않았으며 되돌릴 수 없습니다",
+          "fileUnrecorded": "내용이 기록되지 않아(바이너리, 비 UTF-8, 숨김 파일 또는 심볼릭 링크) 실행 취소할 수 없습니다",
+          "fileStatus": {
+            "added": "추가",
+            "modified": "수정",
+            "deleted": "삭제"
+          },
+          "undoConfirm": {
+            "title": "이 정리를 되돌릴까요?",
+            "description": "각 동반자의 기억과 스킬 파일은 정리 이후 변경된 파일이 없을 때만 함께 복원됩니다. 하나라도 변경된 동반자는 이동된 내용이 손실되지 않도록 전체를 건너뜁니다.",
+            "confirm": "정리 되돌리기",
+            "cancel": "취소"
+          },
+          "undoResult": {
+            "allRestored": "파일 {{restored}}개를 되돌렸습니다",
+            "partial": "파일 {{restored}}개를 되돌리고 {{skipped}}개를 건너뛰었습니다",
+            "noneRestored": "되돌린 파일이 없습니다({{skipped}}개 건너뜀)",
+            "alreadyUndone": "이미 되돌린 정리입니다",
+            "botMissing": "동반자가 삭제되어 되돌릴 수 없습니다",
+            "workspaceMissing": "동반자 프로젝트 폴더가 없거나 이동되어 되돌릴 수 없습니다",
+            "tidyRunning": "정리가 진행 중입니다. 끝난 뒤 다시 시도하세요",
+            "undoRunning": "다른 되돌리기가 진행 중입니다",
+            "notUndoable": "이 정리의 변경 내용은 되돌릴 수 없습니다",
+            "notFound": "이 실행의 변경 기록을 찾을 수 없습니다",
+            "failed": "정리 되돌리기에 실패했습니다"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "정리 이후 수정됨",
+            "missingAfterTidy": "정리 이후 삭제됨",
+            "existsAfterDelete": "삭제 후 다시 생성됨",
+            "symlink": "심볼릭 링크로 건너뜀",
+            "invalidPath": "허용된 폴더 밖의 경로",
+            "tooLarge": "파일이 너무 커서 기록되지 않음",
+            "unrecorded": "원본 내용이 기록되지 않음",
+            "concurrentActivity": "정리 중 동반자 활동이 있었음",
+            "botMissing": "동반자가 삭제됨",
+            "workspaceMissing": "프로젝트 폴더가 없거나 이동됨",
+            "writeFailed": "파일 복원 실패",
+            "rollbackPreserved": "롤백에 실패하여 복원된 파일을 유지했습니다"
           }
         }
       }
@@ -6911,7 +6965,7 @@
         "quota": "제공자에서 잔액과 남은 할당량을 확인하세요."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },

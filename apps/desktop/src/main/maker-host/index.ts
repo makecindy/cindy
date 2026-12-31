@@ -4,6 +4,7 @@ import { applyProjectDirectoriesForTurn, prepareClaudeWorkerProjectDirectories }
 import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
 import { attachmentPreservation, attachmentStorageRoots } from './oversized-attachment-recovery.js';
 import { createCodexLocalModelSink } from './codexLocalModelSink.js';
+import { createSelectableModelsBroadcast } from './selectableModelsBroadcastCore.js';
 import { createCodexSpawnConfig, createCodexRoutingSignature } from './codexSpawnConfigCore.js';
 import { refreshCodexGatewayRuntime } from './codexGatewayRefresh.js';
 import { isReplacedCindyGatewayKey } from '../model-access/gatewayKeyRejection.js';
@@ -592,37 +593,26 @@ reviewAutoPermissionAction.prepareRequest = async request => {
 let _codexModelBackfill: CodexModelBackfillCoordinator | null = null;
 let _codexApiModelBackfill: CodexModelBackfillCoordinator | null = null;
 
-export function refreshSelectableModelsAndBroadcast(payload: Record<string, unknown>): void {
-  if (_maker) refreshCatalogDerivedModels(_maker, getDesktopSelectableCatalog());
-  try {
-    modelGroupRuntimeRefreshListener?.();
-  } catch (error) {
-    desktopMakerLogger.warn('model group runtime refresh listener failed', {
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-  try {
-    providerAccessRuntimeRefreshListener?.();
-  } catch (error) {
-    desktopMakerLogger.warn('provider access runtime refresh listener failed', {
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
-    try {
-      win.webContents.send(MAKER_PUSH.PROVIDER_CHANGED, payload);
-    } catch {
-    }
-  }
-  tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, payload);
-  notifyLocalProvidersChanged();
-  followReferenceModelPricingAfterProviderChange();
+const broadcastSelectableModels = createSelectableModelsBroadcast({
+  refreshCapabilities: () => {
+    if (_maker) refreshCatalogDerivedModels(_maker, getDesktopSelectableCatalog());
+  },
+  refreshModelGroups: () => { modelGroupRuntimeRefreshListener?.(); },
+  refreshProviderAccess: () => { providerAccessRuntimeRefreshListener?.(); },
+  windows: () => BrowserWindow.getAllWindows(),
+  notifyRemote: (channel, payload) => { tapWindowBroadcast(channel, payload); },
+  notifyLocalProviders: () => notifyLocalProvidersChanged(),
+  refreshReferencePricing: () => followReferenceModelPricingAfterProviderChange(),
+  warn: (message, details) => desktopMakerLogger.warn(message, details),
+});
+
+export function refreshSelectableModelsAndBroadcast(payload: Record<string, unknown>, remoteVisible = true): void {
+  broadcastSelectableModels(payload, remoteVisible);
 }
 
-setActiveCatalogChangedListener((revision) => {
+setActiveCatalogChangedListener((revision, remoteVisible) => {
   try {
-    refreshSelectableModelsAndBroadcast({ revision });
+    refreshSelectableModelsAndBroadcast({ revision }, remoteVisible);
     modelContextRuntimeRefreshListener?.();
   } catch (error) {
     desktopMakerLogger.warn('active catalog capabilities refresh failed', {

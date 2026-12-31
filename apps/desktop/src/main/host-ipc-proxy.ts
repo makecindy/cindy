@@ -908,8 +908,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       entry = findHostIpcEntry('local-agent:confirmation:answer')!;
     }
     if (entry.channel === 'maker:memory:tidy-status') {
-      const extended = findHostIpcEntry('maker:memory:tidy-status:v2')!;
-      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
+      const v3 = findHostIpcEntry('maker:memory:tidy-status:v3')!;
+      const v2 = findHostIpcEntry('maker:memory:tidy-status:v2')!;
+      if (offered.get(v3.channel) === hostIpcFingerprint(v3) && !mismatched.has(v3.channel)) entry = v3;
+      else if (offered.get(v2.channel) === hostIpcFingerprint(v2) && !mismatched.has(v2.channel)) entry = v2;
     }
     if (entry.channel === 'maker:mcp:custom:list') {
       const extended = findHostIpcEntry('maker:mcp:custom:list:v2')!;

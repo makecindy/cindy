@@ -814,7 +814,7 @@ it.each([
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const snapshotStart = source.indexOf('const initialNativeSettings =');
   const snapshotEnd = source.indexOf("pi.registerCommand('cindy-native-provider-refresh'", snapshotStart);
-  const bashStart = source.indexOf('const bashTool = createBashTool(process.cwd(), {');
+  const bashStart = source.indexOf('async function findBashInUnicodeGitInstall()');
   const bashEnd = source.indexOf('var bashParameters = bashTool.parameters;', bashStart);
   const factory = vi.fn(() => ({}));
   const getSettings = vi.fn(() => { throw new Error('Action methods cannot be called during extension loading'); });
@@ -829,6 +829,44 @@ it.each([
   const options = (factory.mock.calls as unknown as Array<[string, Record<string, unknown>]>)[0][1];
   expect(options.shellPath).toBe(shellPath);
   expect(options.commandPrefix).toBe(commandPrefix);
+});
+
+it.each([
+  { platform: 'win32', existing: [], expected: 'D:\\开发 工具\\Git\\bin\\bash.exe' },
+  { platform: 'win32', existing: ['C:\\Program Files\\Git\\bin\\bash.exe'], expected: undefined },
+  { platform: 'win32', existing: ['C:\\Tools\\Git\\cmd\\git.exe'], expected: undefined },
+  { platform: 'win32', existing: [], explicit: 'C:\\Custom\\bash.exe', expected: 'C:\\Custom\\bash.exe' },
+  { platform: 'linux', existing: [], expected: undefined },
+])('resolves Unicode Git Bash only behind explicit and standard Windows shells: %j', async ({
+  platform, existing, explicit, expected,
+}) => {
+  const start = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('async function findBashInUnicodeGitInstall()');
+  const end = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('var bashParameters = bashTool.parameters;', start);
+  const files = new Set([
+    'D:\\开发 工具\\Git\\cmd\\git.exe',
+    'D:\\开发 工具\\Git\\bin\\bash.exe',
+    'D:\\开发 工具\\Git\\usr\\bin\\sh.exe',
+    ...existing,
+  ]);
+  const stat = vi.fn(async (file: string) => ({ isFile: () => files.has(file) }));
+  const factory = vi.fn((_cwd: string, options: { shellPath?: string }) => options);
+  const resolveLocalBash = runInNewContext(
+    CINDY_BRIDGE_EXTENSION_SOURCE.slice(start, end) + '\nresolveLocalBashTool;',
+    {
+      path, stat, createBashTool: factory, initialNativeSettings: { shellPath: explicit },
+      process: { platform, cwd: () => '/work', env: {
+        PATH: 'C:\\Tools\\Git\\cmd;"D:\\开发 工具\\Git\\cmd"',
+        ProgramFiles: 'C:\\Program Files',
+      } },
+    },
+  );
+  expect(stat).not.toHaveBeenCalled();
+  const bash = await resolveLocalBash();
+  expect(bash.shellPath).toBe(expected);
+  const probeCount = stat.mock.calls.length;
+  expect(await resolveLocalBash()).toBe(bash);
+  expect(stat).toHaveBeenCalledTimes(probeCount);
+  if (explicit || platform !== 'win32') expect(stat).not.toHaveBeenCalled();
 });
 
 function loadBashTimeoutHelpers(): {
@@ -2310,7 +2348,7 @@ describe('cindy-bridge extension source', () => {
     );
     expect(source).toContain('const nextParams = applyCindyBashTimeoutParams(params);');
     expect(source).toContain(
-      'return bashTool.execute(id, nextParams as any, signal, onUpdate as any);',
+      'return localBashTool.execute(id, nextParams as any, signal, onUpdate as any);',
     );
     expect(source).toContain('cindyBashTimeoutDescription()');
     const executeSlice = source.slice(
@@ -5300,4 +5338,59 @@ it('persists direct ghost-call disablement when mcp-sync omits the flag', async 
   registered.length = 0;
   mcpGateway.register(pi, { directGhostCall: JSON.parse(env.CINDY_PI_MCP_BRIDGE).directGhostCall });
   expect(registered).not.toContain('mcp__cindy__ghost_call');
+});
+
+it('restores the active model and thinking level when cindy-branch-switch navigates to an earlier branch', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf("pi.registerCommand('cindy-branch-switch'");
+  const end = source.indexOf('registerCindyHostedTools(', start);
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  const compiled = ts.transpileModule(source.slice(start, end), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  let handler: ((args: string, ctx: any) => Promise<void>) | undefined;
+  const setModel = vi.fn(async (model: any) => {
+    ctx.model = model;
+    return true;
+  });
+  const setThinkingLevel = vi.fn((level: string) => {
+    ctx.thinkingLevel = level;
+  });
+  const pi = {
+    registerCommand: (name: string, def: { handler: (args: string, ctx: any) => Promise<void> }) => {
+      if (name === 'cindy-branch-switch') handler = def.handler;
+    },
+    setModel,
+    setThinkingLevel,
+  };
+  runInNewContext(compiled, { pi });
+  expect(handler).toBeTypeOf('function');
+
+  const modelA = { provider: 'byom-a', id: 'model-a' };
+  const modelB = { provider: 'byom-b', id: 'model-b' };
+  const ctx: any = {
+    model: modelB,
+    thinkingLevel: 'high',
+    waitForIdle: vi.fn(async () => undefined),
+    navigateTree: vi.fn(async () => {
+      ctx.model = modelA;
+      ctx.thinkingLevel = 'low';
+      return { cancelled: false };
+    }),
+  };
+  await handler!(encodeURIComponent(JSON.stringify({ entryId: 'entry-1' })), ctx);
+  expect(setModel).toHaveBeenCalledTimes(1);
+  expect(setModel).toHaveBeenCalledWith(modelB);
+  expect(setThinkingLevel).toHaveBeenCalledTimes(1);
+  expect(setThinkingLevel).toHaveBeenCalledWith('high');
+  expect(ctx.model).toEqual(modelB);
+  expect(ctx.thinkingLevel).toBe('high');
+
+  setModel.mockClear();
+  setThinkingLevel.mockClear();
+  ctx.navigateTree = vi.fn(async () => ({ cancelled: false }));
+  await handler!(encodeURIComponent(JSON.stringify({ entryId: 'entry-2' })), ctx);
+  expect(setModel).not.toHaveBeenCalled();
+  expect(setThinkingLevel).not.toHaveBeenCalled();
 });

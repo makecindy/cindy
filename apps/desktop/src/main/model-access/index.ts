@@ -10,6 +10,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { getPluginMarketService } from '../plugin-market/service.js';
 import { createByokRuntime } from './byokRuntime.js';
 import { broadcastReferenceModelPricing } from '../usage/referenceModelPricing.js';
+import { isDeepStrictEqual } from 'node:util';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { isProviderDisabled } from '@cindy/model-providers';
 
@@ -78,7 +79,10 @@ import { getGhostSetupChangeBus } from '../cindy-brain/ghostSetupChangeBus.js';
 import { hasAuthSessionIdentityChanged } from './authSessionIdentity.js';
 import { desktopAnthropicImageCodec } from '../maker-host/anthropic-image-codec.js';
 import {
+  executableMediaRefreshFailures,
+  isExecutableMediaAnnouncementPending,
   listExecutableMediaModels,
+  noteExecutableMediaAnnounced,
   resetExecutableMediaModelCache,
 } from './mediaModels.js';
 import { noteModelAccessSyncState } from './readiness.js';
@@ -159,6 +163,7 @@ export const XD_MODELS_FOREGROUND_REFRESH_INTERVAL_MS = 5 * 60_000;
 let modelsSyncGen = -1;
 let modelsSyncSilentSwitch = false;
 let modelsSyncRerunQueued = false;
+let settledGatewayCredentialPresent: boolean | null = null;
 let onXdCindyAutoModelsChanged: (() => void) | null = null;
 let authGeneration = 0;
 let lastAuthUserId: string | null = null;
@@ -198,6 +203,23 @@ function realtimeGatewaySnapshotSignature(
   return JSON.stringify([ids, defaults?.standard ?? '', defaults?.pro ?? '']);
 }
 
+function isGatewayMediaModel(model: { mode?: string }): boolean {
+  return model.mode === 'image_generation' || model.mode === 'video_generation';
+}
+
+function settleGatewayModels(
+  models: Parameters<typeof setXdGatewayModels>[0],
+  options: NonNullable<Parameters<typeof setXdGatewayModels>[1]>,
+): boolean {
+  const credentialPresent = getProviderSecretStore().get('xd') !== null;
+  const credentialChanged = credentialPresent !== settledGatewayCredentialPresent;
+  settledGatewayCredentialPresent = credentialPresent;
+  return setXdGatewayModels(models, {
+    ...options,
+    remoteContentChanged: options.remoteContentChanged === true || credentialChanged,
+  });
+}
+
 function applyGatewayModels(
   models: ModelAccessGatewayModel[],
   options: {
@@ -207,7 +229,7 @@ function applyGatewayModels(
     suppressEmbeddingFallback?: boolean;
     realtimeVoiceDefaults?: RealtimeVoiceDefaults | null;
   } = {},
-): void {
+): boolean {
   const prevRealtimeSig = realtimeGatewaySnapshotSignature(
     getXdGatewayModels(),
     getXdRealtimeVoiceDefaults(),
@@ -222,22 +244,22 @@ function applyGatewayModels(
       `xd gateway pricing quotes cover ${quoteCount}/${pricedCount} priced models (${models.length} total)`,
     );
   }
+  const mediaModels = models.filter(isGatewayMediaModel);
+  let modelAccessMigrated = false;
   try {
-    migrateLegacyNamespacedModelDisableOverrides(
+    modelAccessMigrated = migrateLegacyNamespacedModelDisableOverrides(
       'xd',
-      models
-        .filter(
-          (model) =>
-            model.mode === 'image_generation' || model.mode === 'video_generation',
-        )
-        .map((model) => model.id),
+      mediaModels.map((model) => model.id),
     );
   } catch (error) {
     log.warn('legacy media model disable override migration failed', {
       error: error instanceof Error ? error.message : String(error),
     });
   }
-  resetExecutableMediaModelCache();
+  if (models.length === 0 || !isDeepStrictEqual(getXdGatewayModels().filter(isGatewayMediaModel), mediaModels)) {
+    resetExecutableMediaModelCache();
+    noteExecutableMediaAnnounced();
+  }
   if (prevRealtimeSig !== nextRealtimeSig) {
     const hasRealtimeModels = models.some(
       (model) => model.mode === 'realtime' && model.availability === 'available',
@@ -248,11 +270,12 @@ function applyGatewayModels(
       clearOpeningGreetingAudioCache({ includeDisk: false });
     }
   }
-  setXdGatewayModels(models, {
+  return settleGatewayModels(models, {
     authoritative: options.authoritative ?? false,
     preservePaymentRequiredRoutes: options.preservePaymentRequiredRoutes,
     suppressEmbeddingFallback: options.suppressEmbeddingFallback,
     realtimeVoiceDefaults: nextRealtimeDefaults,
+    remoteContentChanged: modelAccessMigrated,
   });
 }
 
@@ -288,7 +311,7 @@ async function runModelsSync(
         ) {
           clearOpeningGreetingAudioCache({ includeDisk: false });
         }
-        setXdGatewayModels(filtered, {
+        settleGatewayModels(filtered, {
           authoritative: false,
           preservePaymentRequiredRoutes: true,
           realtimeVoiceDefaults: null,
@@ -313,7 +336,7 @@ async function runModelsSync(
       ) {
         clearOpeningGreetingAudioCache({ includeDisk: false });
       }
-      setXdGatewayModels(filtered, {
+      settleGatewayModels(filtered, {
         authoritative: false,
         preservePaymentRequiredRoutes: true,
         realtimeVoiceDefaults: null,
@@ -335,8 +358,8 @@ async function runModelsSync(
     refreshPoolIfCindyAutoMoved();
     return;
   }
-  log.info(`xd gateway models synced: ${models.length}`);
-  applyGatewayModels(models, { authenticatedUserId, authoritative: true, realtimeVoiceDefaults });
+  const remoteNotified = applyGatewayModels(models, { authenticatedUserId, authoritative: true, realtimeVoiceDefaults });
+  log.info(`xd gateway models synced: ${models.length} remoteNotified=${remoteNotified}`);
   refreshPoolIfCindyAutoMoved();
   try {
     const availability = await listExecutableMediaModels([], {
@@ -346,7 +369,11 @@ async function runModelsSync(
       gatewayModels: models,
     });
     if (myGen !== authGeneration) return;
-    setXdGatewayModels(models);
+    settleGatewayModels(models, { remoteContentChanged: isExecutableMediaAnnouncementPending() });
+    noteExecutableMediaAnnounced();
+    if (executableMediaRefreshFailures() === 1) {
+      log.warn('xd media Guide refresh failed; keeping last verified Guides');
+    }
     if (availability.unavailable.length > 0) {
       log.warn('xd media Guide preflight isolated unavailable models', {
         unavailableModelCount: availability.unavailable.length,
@@ -356,6 +383,12 @@ async function runModelsSync(
     log.warn('xd media Guide preflight failed; keeping media execution disabled', {
       error: error instanceof Error ? error.message : String(error),
     });
+    if (myGen !== authGeneration) return;
+    settleGatewayModels([...getXdGatewayModels()], {
+      preservePaymentRequiredRoutes: true,
+      remoteContentChanged: isExecutableMediaAnnouncementPending(),
+    });
+    noteExecutableMediaAnnounced();
   }
   lastModelsSyncSucceededAttempt = myAttempt;
 }
