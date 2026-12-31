@@ -34,7 +34,7 @@ import {
 
 const readableKey = { read: () => Buffer.alloc(16, 7), readOrCreate: async () => Buffer.alloc(16, 7) };
 const tempDirs: string[] = [];
-const bootId = (platform: NodeJS.Platform) => `${platform}:${randomUUID()}`;
+const bootId = (platform: NodeJS.Platform) => `${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`;
 
 function createTempDir(prefix: string) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));

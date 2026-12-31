@@ -1162,14 +1162,14 @@ slowly('a record rewritten after the restart never lets the Host start without a
     rewrite(boot);
     expect((await f.open(unexpectedStart).catch(() => ({ result: 'VERIFY' }))).result).toBe('VERIFY');
   }
-  rewrite(`${platform}:${randomUUID()}`);
+  rewrite(`${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`);
   for (const _ of [1, 2]) expect((await f.open(unexpectedStart)).result).toBe('REBOOT');
   expect(f.starts()).toBe(0);
   f.restart();
   let release!: () => void;
   expect((await f.open(() => { release = holdService(f.target); return running(f.endpoint.pid); })).result).toBe('BUSY');
   f.after(20, () => {
-    rewrite(`${platform}:${randomUUID()}`);
+    rewrite(`${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`);
     release();
   });
   expect(await f.open(unexpectedStart)).toEqual({ result: 'REBOOT', seconds: 20 });
