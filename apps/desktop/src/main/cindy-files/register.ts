@@ -15,6 +15,7 @@ import { openCindyFile, type CindyFileOpenPorts } from './cindyFilesCore';
 const log = createLogger('cindy-files');
 
 const ports: CindyFileOpenPorts = {
+  includePluginSelection: true,
   claimPendingInstall: (senderId, id) => claimSelection(senderId, id),
   readOwnerScope: () => isAppSessionBoundaryPending() ? null : activeOwnerScopeKey(),
   installTheme: (inspected, assertCurrent) => installThemePackage(inspected, getLocalThemesDir(), assertCurrent),

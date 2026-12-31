@@ -3,6 +3,7 @@ import { assertMemberFence, memberWriter } from '../../device-link/memberWriteFe
 import { tx as executeTransaction } from '../worker/opHandlers/tx.js';
 import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
+import { legacyTitleRepeatsInput, type RemoteTitle } from '../remoteTitleCore.js';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import type { DbClient } from '../client/DbClient.js';
 import type { SessionsSetTerminalStatusArgs, SessionsSetTerminalStatusResult } from '../client/tx/types.js';
@@ -57,7 +58,7 @@ export interface SessionPatchEffects<Owner> {
     finalize(db: DbClient, prep: SharedTaskClosurePreparation | null): Promise<void>;
   };
   terminalEffects(row: Updated, status: Status, owner: Owner, db: DbClient, preserveFiles: boolean, check?: Check): void;
-  publish(id: string, patch: Record<string, unknown>, owner: Owner): void;
+  publish(id: string, patch: Record<string, unknown>, owner: Owner, titleRepeatsInput?: boolean): void;
   finish(id: string, status: Status, owner: Owner, db: DbClient, parent: boolean, summarize: boolean, children: Children | undefined, check?: Check): Promise<void>;
 }
 
@@ -427,6 +428,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
     },
     options: {
       delivery?: Check;
+      remoteTitle?: RemoteTitle;
       routeLockHeld?: boolean;
       signal?: AbortSignal;
       beforeWrite?: Check;
@@ -529,6 +531,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       if (options.delivery && !pinOnly && patch.pinnedAt !== undefined && setObj.pinnedAt == null)
         Object.assign(setObj, { summary: null });
       let pinChanged = false;
+      let suppressPluginTitle = options.remoteTitle?.repeatsInput === true;
       const assertPatchCurrent = () => {
         if (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
         beforeWrite();
@@ -536,12 +539,16 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       const updated = await withStatusWriteLock(db, sessionId, patch.status, async () => {
         if (patch.status !== undefined) await assertGenericSessionLifecycleAllowed(db, sessionId);
         beforeWrite();
+        if (patch.title !== undefined && options.remoteTitle && options.remoteTitle.repeatsInput === undefined) {
+          suppressPluginTitle = await legacyTitleRepeatsInput(dbClient, sessionId, patch.title);
+          assertPatchCurrent();
+        }
         const terminal = patch.status === 'archived' || patch.status === 'deleted';
         if (terminal) {
           if (typeof dbClient.tx === 'function') {
-            const { status: _status, archivedAt: _archivedAt, ...nonTerminalPatch } = setObj;
+            const { status: _status, archivedAt: _archivedAt, snoozedAt: _snoozedAt, snoozedUntil: _snoozedUntil, ...nonTerminalPatch } = setObj;
             if (!guardedTerminal) await writeSessionPatch(db, sessionId, nonTerminalPatch, undefined);
-            const { snoozedAt: _snoozedAt, snoozedUntil: _snoozedUntil, ...metadata } = nonTerminalPatch;
+            const metadata = nonTerminalPatch;
             beforeWrite();
             deletedSideChats = await setTerminalSessionStatus(dbClient, sessionId, patch.status as 'archived' | 'deleted', {
               idleArchiveCutoff: options.idleArchiveCutoff,
@@ -642,7 +649,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
           ...fieldPatch, pinnedAt: updated.pinnedAt, ...(updated.pinnedAt == null && { summary: null }),
         };
       if (isOwnerScopeCurrent(ownerScope)) {
-        effects.publish(sessionId, { ...broadcastPatch, ...snoozePatch, ...archivePatch, ...handledPatch, ...(linkedClosed && { orcaRole: null }) }, ownerScope);
+        effects.publish(sessionId, { ...broadcastPatch, ...snoozePatch, ...archivePatch, ...handledPatch, ...(linkedClosed && { orcaRole: null }) }, ownerScope, suppressPluginTitle || undefined);
       }
       await effects.finish(sessionId, patch.status, ownerScope, dbClient, updated.source !== 'side-chat', patch.pinnedAt !== undefined && updated.pinnedAt != null,
         deletedSideChats, options.beforeWrite);

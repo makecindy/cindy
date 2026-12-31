@@ -2,7 +2,7 @@ import type { beginBackgroundWork } from '@/notifications/backgroundWork';
 import type { DurableOutboxRecord } from './durableOutbox';
 
 export const OUTBOX_BACKGROUND_SEND_BUDGET_MS = 25_000;
-const pending = new Map<string, { until: number; end(): void }>();
+const pending = new Map<string | symbol, { until: number; end(): void }>();
 type OutboxSendIdentity = Pick<DurableOutboxRecord, 'accountId' | 'deviceId'> & {
   item: Pick<DurableOutboxRecord['item'], 'sessionId' | 'clientId'>;
 };
@@ -24,13 +24,17 @@ export const isPendingPlainText = isPendingBackgroundSend;
 
 export function beginOutboxBackgroundSend(record: OutboxSendIdentity, hold: () => () => void,
   requestWork: typeof beginBackgroundWork) {
-  const key = keyFor(record);
+  return beginBoundedConnectionWork(hold, requestWork, OUTBOX_BACKGROUND_SEND_BUDGET_MS, keyFor(record));
+}
+
+export function beginBoundedConnectionWork(hold: () => () => void, requestWork: typeof beginBackgroundWork,
+  maxMs: number, key: string | symbol = Symbol()) {
   pending.get(key)?.end();
   const release = hold();
-  const until = Date.now() + OUTBOX_BACKGROUND_SEND_BUDGET_MS;
+  const until = Date.now() + maxMs;
   let grant: Awaited<ReturnType<typeof beginBackgroundWork>> | undefined;
   const entry = { until, end };
-  let timer = setTimeout(end, OUTBOX_BACKGROUND_SEND_BUDGET_MS);
+  let timer = setTimeout(end, maxMs);
   function end() {
     if (pending.get(key) !== entry) return;
     pending.delete(key);
@@ -39,7 +43,7 @@ export function beginOutboxBackgroundSend(record: OutboxSendIdentity, hold: () =
     grant?.end();
   }
   pending.set(key, entry);
-  void requestWork(OUTBOX_BACKGROUND_SEND_BUDGET_MS).then(work => {
+  void requestWork(maxMs).then(work => {
     if (pending.get(key) !== entry) return work.end();
     grant = work;
     entry.until = Math.min(until, Date.now() + Math.max(0, work.budgetMs));

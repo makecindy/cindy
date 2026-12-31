@@ -39,6 +39,7 @@ export interface ToolResultDiagnostics {
   failedStep?: number;
   completed?: number;
   total?: number;
+  reservedMediaUrls?: string[];
 }
 
 export const COMPUTER_TOOL_ERROR_CODES = [
@@ -50,7 +51,7 @@ export const COMPUTER_TOOL_ERROR_CODES = [
   'SECURE_FIELD_CHECK_UNAVAILABLE', 'COMPUTER_DRIVER_UPDATING', 'DRIVER_OUTPUT_SCHEMA_MISMATCH',
   'RECOVERY_FAILED', 'RECOVERY_TIMEOUT', 'REPLAY_BUDGET_EXCEEDED', 'TRAJECTORY_VALIDATION_FAILED',
   'SCREEN_SHARING_REQUIRES_FOREGROUND_HID', 'SYSTEM_DIALOG_REQUIRES_PERSON',
-  'window_id_not_found', 'window_not_found', 'stale_element_token',
+  'window_id_not_found', 'window_not_found', 'ELEMENT_NOT_FOUND', 'stale_element_token',
   'screenshot_context_missing', 'zoom_context_missing', 'capture_expired', 'typed_output_mismatch',
   'ambiguous_window_target', 'bring_to_front_exact_window_unverified', 'window_owner_pid_mismatch',
   'invalid_arguments', 'element_bounds_unavailable', 'element_not_visible', 'px_capture_unavailable', 'ax_app_launching', 'user_busy',
@@ -94,7 +95,7 @@ export function sanitizeToolResultDiagnostics(value: unknown): ToolResultDiagnos
       'SECURE_FIELD_CHECK_UNAVAILABLE', 'COMPUTER_DRIVER_UPDATING', 'DRIVER_OUTPUT_SCHEMA_MISMATCH',
       'RECOVERY_FAILED', 'RECOVERY_TIMEOUT', 'REPLAY_BUDGET_EXCEEDED', 'TRAJECTORY_VALIDATION_FAILED',
       'SCREEN_SHARING_REQUIRES_FOREGROUND_HID', 'SYSTEM_DIALOG_REQUIRES_PERSON',
-      'window_id_not_found', 'window_not_found', 'stale_element_token',
+      'window_id_not_found', 'window_not_found', 'ELEMENT_NOT_FOUND', 'stale_element_token',
       'screenshot_context_missing', 'zoom_context_missing', 'capture_expired', 'typed_output_mismatch',
       'ambiguous_window_target', 'bring_to_front_exact_window_unverified', 'window_owner_pid_mismatch',
       'invalid_arguments', 'element_bounds_unavailable', 'element_not_visible', 'px_capture_unavailable', 'ax_app_launching', 'user_busy',
@@ -119,11 +120,52 @@ export function sanitizeToolResultDiagnostics(value: unknown): ToolResultDiagnos
   for (const [key, allowed] of Object.entries(enums)) {
     if (typeof source[key] === 'string' && allowed.includes(source[key])) result[key] = source[key];
   }
+  if (result.isError !== true && result.ok !== false && Array.isArray(source.reservedMediaUrls)) {
+    const reservedUrlRe = /^(?:xdt-image:\/\/(?:feishu-media-images|feishu-media-files|lizi-art-media-images|lizi-confluence-attachments|lizi-jira-attachments)|xdt-video:\/\/lizi-art-media-videos)\/[A-Za-z0-9._%+-]+$/;
+    const urls: string[] = [];
+    const seen = new Set<string>();
+    let totalChars = 0;
+    for (const entry of source.reservedMediaUrls) {
+      if (typeof entry !== 'string' || entry.length > 160 || entry.includes('..') || entry.endsWith('.xdt-meta.json')) continue;
+      if (!reservedUrlRe.test(entry) || seen.has(entry)) continue;
+      if (urls.length >= 8 || totalChars + entry.length + 3 > 600) break;
+      seen.add(entry);
+      urls.push(entry);
+      totalChars += entry.length + 3;
+    }
+    if (urls.length > 0) result.reservedMediaUrls = urls;
+  }
   return Object.keys(result).length ? result as ToolResultDiagnostics : undefined;
 }
 
 export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true): ToolResultDiagnostics | undefined {
   const maxDiagnosticTextLength = 1024 * 1024;
+  const collectReservedMediaUrls = (source: unknown): string[] | undefined => {
+    let raw = '';
+    if (typeof source === 'string') {
+      raw = source;
+    } else if (source && typeof source === 'object') {
+      try { raw = JSON.stringify(source); } catch { return undefined; }
+    }
+    if (!raw || raw.length > maxDiagnosticTextLength || (!raw.includes('xdt-image://') && !raw.includes('xdt-video://'))) {
+      return undefined;
+    }
+    const tokenRe = /xdt-(?:image|video):\/\/[^\s"'<>\x60\\)\]}]+/g;
+    const validRe = /^(?:xdt-image:\/\/(?:feishu-media-images|feishu-media-files|lizi-art-media-images|lizi-confluence-attachments|lizi-jira-attachments)|xdt-video:\/\/lizi-art-media-videos)\/[A-Za-z0-9._%+-]+$/;
+    const urls: string[] = [];
+    const seen = new Set<string>();
+    let totalChars = 0;
+    for (const match of raw.matchAll(tokenRe)) {
+      const candidate = match[0];
+      if (!candidate || candidate.length > 160 || candidate.includes('..') || candidate.endsWith('.xdt-meta.json')) continue;
+      if (!validRe.test(candidate) || seen.has(candidate)) continue;
+      if (urls.length >= 8 || totalChars + candidate.length + 3 > 600) break;
+      seen.add(candidate);
+      urls.push(candidate);
+      totalChars += candidate.length + 3;
+    }
+    return urls.length > 0 ? urls : undefined;
+  };
   let value = content;
   let isError = false;
   for (let layer = 0; layer < 2 && typeof value === 'string'; layer += 1) {
@@ -142,7 +184,11 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
       isError = true;
     }
     if (text.length > maxDiagnosticTextLength) return isError ? { isError: true } : undefined;
-    if (!text.startsWith('{') && !text.startsWith('"')) return isError ? { isError: true } : undefined;
+    if (!text.startsWith('{') && !text.startsWith('"')) {
+      if (isError) return { isError: true };
+      const reservedMediaUrls = collectReservedMediaUrls(text);
+      return reservedMediaUrls ? sanitizeToolResultDiagnostics({ reservedMediaUrls }) : undefined;
+    }
     if (isError && text.startsWith('{')) {
       const marker = "\n\nThis tool's input schema was not in your prompt when you called it. The input schema is: ";
       const at = text.indexOf(marker);
@@ -161,12 +207,26 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
         return { isError: true };
       }
     }
-    try { value = JSON.parse(text); } catch { return isError ? { isError: true } : undefined; }
+    try { value = JSON.parse(text); } catch {
+      if (isError) return { isError: true };
+      const reservedMediaUrls = collectReservedMediaUrls(text);
+      return reservedMediaUrls ? sanitizeToolResultDiagnostics({ reservedMediaUrls }) : undefined;
+    }
   }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return isError ? { isError: true } : undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    if (isError) return { isError: true };
+    const reservedMediaUrls = collectReservedMediaUrls(value);
+    return reservedMediaUrls ? sanitizeToolResultDiagnostics({ reservedMediaUrls }) : undefined;
+  }
   const root = value as Record<string, unknown>;
   const object = (v: unknown): Record<string, unknown> =>
     v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
+  const isFailureObject = (obj: Record<string, unknown>): boolean =>
+    isError
+    || obj.isError === true
+    || obj.ok === false
+    || obj.success === false
+    || (typeof obj.status === 'string' && ['error', 'failed', 'failure'].includes(obj.status.toLowerCase()));
   if (unwrapMcp && Array.isArray(root.content)) {
     const [first, ...rest] = root.content;
     const block = object(first);
@@ -206,7 +266,11 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
       Array.isArray(root._xdt_model_files) ||
       Array.isArray(object(root._xdt_actions).buttons))
   ) {
-    return sanitizeToolResultDiagnostics(root.diagnostics) ?? sanitizeToolResultDiagnostics({ ok: root.ok });
+    const base = sanitizeToolResultDiagnostics(root.diagnostics) ?? sanitizeToolResultDiagnostics({ ok: root.ok });
+    const reservedMediaUrls = !isFailureObject(root) ? collectReservedMediaUrls(root) : undefined;
+    return reservedMediaUrls
+      ? sanitizeToolResultDiagnostics({ ...(base ?? {}), reservedMediaUrls: [...(base?.reservedMediaUrls ?? []), ...reservedMediaUrls] })
+      : base;
   }
   const data = root.tool !== undefined || root.errorCode !== undefined ? object(root.data) : root;
   const steps = Array.isArray(root.steps) ? root.steps : [];
@@ -216,6 +280,7 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
   const failure = failedStep ?? (root.ok === false && (root.action === 'act' || root.action === 'read') ? root : {});
   const failedPage = failure.action === 'read' && Array.isArray(failure.pages)
     ? object(failure.pages.find(page => object(page).ok === false)) : {};
+  const reservedMediaUrls = !isFailureObject(root) ? collectReservedMediaUrls(root) : undefined;
   return sanitizeToolResultDiagnostics({
     ok: root.ok,
     previousFailure: root.ok === true && typeof object(root.data).deleted === 'string'
@@ -233,6 +298,7 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
     observationErrorCode: object(root.observation).errorCode,
     afterSnapshotOk: object(root.afterSnapshot).ok,
     afterSnapshotErrorCode: object(root.afterSnapshot).errorCode,
+    ...(reservedMediaUrls ? { reservedMediaUrls } : {}),
   });
 }
 

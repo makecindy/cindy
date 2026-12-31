@@ -278,6 +278,18 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
 const list = (f: Awaited<ReturnType<typeof fixture>>) =>
   f.invoke<{ ready: boolean; runs: LearnRunPublic[] }>('list-runs');
 
+test('Learn history keeps the original tool loop wire shape for enriched runs', async t => {
+  const f = await fixture(t);
+  f.seed({
+    ...seedRun('failed-loop', 'failed'),
+    toolLoop: {
+      kind: 'consecutive', count: 4,
+      invalidArgs: { toolName: 'call_tool', errorCode: 'INVALID_ARGS', missing: ['args'] },
+    },
+  });
+  assert.deepEqual((await list(f)).runs[0]?.toolLoop, { kind: 'consecutive', count: 4 });
+});
+
 test('Learn backfill preserves the custom provider persisted by Maker', async t => {
   const provider = buildUserProvider({ id: 'learn-fixture', name: 'Learn fixture', runtimes: {
     'claude-code': { baseUrl: 'http://127.0.0.1:1', wireProtocol: 'anthropic-messages',

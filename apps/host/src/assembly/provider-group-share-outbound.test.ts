@@ -158,7 +158,7 @@ async function setupCombo(
     };
     hostedRuns.set(deviceId, stats);
     void machine.host.dispose();
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       async startHosted(input: HostedStartInput) {
         const resumeId = input.options.resumeSessionId;
@@ -338,6 +338,7 @@ test('group share outbound composition stays dormant with zero production import
   assert.deepEqual(files.sort(), [
     'agent/wave4/providerGroup/shareOutboundCore.ts',
     'assembly/provider-group-share-outbound.ts',
+    'assembly/provider-share-guest-execution.ts',
   ].map(file => path.normalize(file)));
   for (const file of files) {
     assert.doesNotMatch(

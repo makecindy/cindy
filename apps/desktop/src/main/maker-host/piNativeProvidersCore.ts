@@ -1152,6 +1152,7 @@ async function resolvePiNativeProviders(ctx: {
     bundledModels ?? undefined,
     pinnedCatalog,
     !isRemote && compatProxyReady ? getClaudeEndpoint() : undefined,
+    getLocalCatalogOverridesSnapshot().patches,
   );
   let custom = buildCustom();
   const hasSelectedNativeProvider = (providers: PiNativeProviderSpec[]) => providers.some(provider => {

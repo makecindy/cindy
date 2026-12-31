@@ -488,7 +488,7 @@ test('dormancy source contract: cross-region live module has zero production imp
           || rel === 'apps/host/src/agent/wave4/providerShareCrossRegionExecutorLinkCore.ts'
           || rel === 'apps/host/src/agent/wave4/providerShareCrossRegionInsightsCore.ts') continue;
         let text = fs.readFileSync(full, 'utf8');
-        if (rel === 'apps/host/src/assembly/provider-share-session-hooks.ts') {
+        if (/^apps\/host\/src\/assembly\/provider-share-(?:session-hooks|local-domain)\.ts$/.test(rel)) {
           text = text.replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';", '');
         }
         if (pattern.test(text)) offenders.push(rel);

@@ -2,8 +2,9 @@ import type { GroupHistorySearchLane } from '../im/shared/groupHistorySearch';
 
 type Reader = (lane: GroupHistorySearchLane, token: string) => Promise<Buffer | null>;
 let reader: Reader | null = null;
-export function registerGroupImageReader(value: Reader | null): void {
+export function registerGroupImageReader(value: Reader | null): () => void {
   reader = value;
+  return () => { if (reader === value) reader = null; };
 }
 export function readOfficialGroupImage(
   lane: GroupHistorySearchLane,

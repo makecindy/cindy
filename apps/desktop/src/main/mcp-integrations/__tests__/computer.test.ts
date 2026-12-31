@@ -2114,7 +2114,7 @@ describe('computer mcp integration', () => {
       }), {
         assertCurrent() {},
         async execute(operation) {
-          const { name, args } = operation as { name: 'drag' | 'click' | 'get_window_state' | 'list_windows'; args: Record<string, unknown> };
+          const { name, args } = operation as { name: 'drag' | 'click' | 'hotkey' | 'get_window_state' | 'list_windows'; args: Record<string, unknown> };
           if (name === 'get_window_state') {
             encodeComputerRpcError(Object.assign(new Error('private window detail'), { code: 'window_id_not_found' }));
           }
@@ -2173,6 +2173,21 @@ describe('computer mcp integration', () => {
         });
         expect(replies.join('')).not.toMatch(/private detail|private window detail|SIGUSR1/);
         expect(mcpCallToolMock).not.toHaveBeenCalled();
+        mcpCallToolMock.mockResolvedValue({
+          isError: true,
+          content: [{ type: 'text', text: 'private shortcut detail' }],
+          structuredContent: { code: 'window_not_key', effect: 'refused' },
+        });
+        const shortcut = await server.hostTools.call('hotkey', { pid: 7, window_id: 1, keys: ['cmd', 's'] });
+        const [refusal] = shortcut.content;
+        if (refusal.type !== 'text') throw new Error('Expected shortcut refusal');
+        expect(JSON.parse(refusal.text)).toMatchObject({
+          ok: false,
+          errorCode: 'window_not_key',
+          data: { hint: expect.stringContaining('invoke_menu') },
+        });
+        expect(replies.join('')).not.toContain('private shortcut detail');
+        expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'hotkey')).toHaveLength(1);
       } finally {
         caller.close();
         executor.close();
@@ -3393,6 +3408,62 @@ describe('computer mcp integration', () => {
       expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
       expect(mcpCallToolMock).not.toHaveBeenCalled();
       expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([args, args]);
+    });
+  });
+
+  describe('Linux packed MCP probe fallback', () => {
+    const context = { sessionId: 'linux-packed-probe' };
+    const packedTools = ['apps', 'computer'].map((name) => ({
+      name, inputSchema: { type: 'object', additionalProperties: true },
+    }));
+
+    function respondToHelpProbe(error: Error | null, help = '') {
+      vi.mocked(execFile).mockImplementationOnce(((_file: unknown, args: unknown, _options: unknown,
+        callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+        expect(args).toEqual(['mcp', '--help']);
+        queueMicrotask(() => callback(error, help, ''));
+        return { kill: vi.fn() };
+      }) as unknown as typeof execFile);
+    }
+
+    beforeEach(async () => {
+      setPlatform('linux');
+      spawnMock.mockImplementation(() => { throw new Error('Unexpected process spawn'); });
+      const actual = await vi.importActual<typeof import('../computer-mcp-args.js')>('../computer-mcp-args.js');
+      resolveCuaMcpArgsMock.mockReset().mockImplementation(actual.resolveCuaMcpArgs);
+      vi.mocked(execFile).mockReset().mockImplementation(() => { throw new Error('Unexpected help probe'); });
+      mcpCallToolMock.mockResolvedValue({ structuredContent: { width: 1920, height: 1080 } });
+    });
+
+    afterEach(async () => {
+      try {
+        await cleanupComputerDriverSession(context.sessionId);
+      } finally {
+        resolveCuaMcpArgsMock.mockReset();
+        vi.mocked(execFile).mockReset();
+        setPlatform(originalPlatform);
+      }
+    });
+
+    it('closes the cached connection and reprobes on the next call after help probing fails and a packed-only catalog', async () => {
+      respondToHelpProbe(new Error('timed out'));
+      respondToHelpProbe(null, 'Options:\n  --legacy-mcp    Serve individual tools\n');
+      mcpListToolsMock.mockResolvedValueOnce({ tools: packedTools });
+
+      await expect(callComputerDriverTool('get_screen_size', {}, context))
+        .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      expect(mcpCallToolMock).not.toHaveBeenCalled();
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([['mcp']]);
+      expect(execFile).toHaveBeenCalledTimes(1);
+
+      await expect(callComputerDriverTool('get_screen_size', {}, context))
+        .resolves.toEqual({ width: 1920, height: 1080 });
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([
+        ['mcp'], ['mcp', '--legacy-mcp'],
+      ]);
     });
   });
 
@@ -6279,6 +6350,33 @@ describe('foreground input while the person is using this computer', () => {
     mcpCallToolMock.mockReset().mockResolvedValue({ structuredContent: { ok: true, effect: 'confirmed' } });
     powerMonitorState.idleSeconds = 3600;
     powerMonitorState.idleState = 'active';
+  });
+
+  it.each(['session', 'all'])('cancels a foreground click when cleanup (%s) runs during the initial idle probe', async (scope) => {
+    const probe = createDeferred<void>();
+    const runtime = createComputerRuntime({
+      downloadEdition: 'dev',
+      getPath: () => os.tmpdir(),
+      powerMonitor: { on: vi.fn(), getSystemIdleTime: () => 3600, getSystemIdleState: () => 'active' },
+      prepareIdleSample: () => probe.promise,
+      outboundFetch: vi.fn(),
+      resolveOutboundProxy: vi.fn(),
+      isSecureTarget: vi.fn(),
+    });
+    try {
+      await runtime.callComputerDriverTool('get_window_state', target, context);
+      const click = runtime.callComputerDriverTool('click', {
+        ...target, x: 10, y: 10, delivery_mode: 'foreground',
+      }, context);
+      if (scope === 'session') await runtime.cleanupComputerDriverSession(context.sessionId);
+      else await runtime.cleanupAllComputerDriverSessions();
+      probe.resolve();
+      await expect(click).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+      expect(mcpConnectMock).toHaveBeenCalledTimes(1);
+      expect(mcpCallToolMock.mock.calls.some(([call]) => call.name === 'click')).toBe(false);
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it.skipIf(originalPlatform === 'win32')('uses compositor idle and revokes foreground input on resume, lock or loss', async () => {

@@ -322,6 +322,16 @@ it("lets the whole preview menu circle open the menu, not just the ellipsis", ()
   ]);
 });
 
+it("lets the whole home display circle open the menu, not just the icon", () => {
+  const host = mount(<HomeDisplayMenu actions={[]} onAction={vi.fn()} accessibilityLabel="Display">
+    <span data-testid="home.displayIcon" />
+  </HomeDisplayMenu>);
+  const label = host.querySelector('[data-testid="home.displaySettingsButton"] [data-testid="home.displayIcon"]')!.parentElement!;
+  expect(JSON.parse(label.getAttribute("data-rn-style")!)).toEqual({
+    width: 44, height: 44, alignItems: "center", justifyContent: "center",
+  });
+});
+
 it("reports a touch on the preview menu but not on the other header controls", () => {
   const onMenuTouch = vi.fn();
   const host = mount(<NativePreviewHeader

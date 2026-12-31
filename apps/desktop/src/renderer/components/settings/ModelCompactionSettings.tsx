@@ -38,10 +38,12 @@ export function ModelCompactionSettings({
   const [draft, setDraft] = useState<number | null>(null);
   const pending = useRef<{
     pct: number;
-    owner: ReturnType<typeof getDataOwnerGeneration>;
+    save: () => void;
     timer: ReturnType<typeof setTimeout>;
   } | null>(null);
   const writing = useRef<{ seq: number; pct: number } | null>(null);
+  const savedPct = useRef<number | null>(null);
+  const [settledSeq, setSettledSeq] = useState(0);
   const writeSeq = useRef(0);
   const lastWriteAt = useRef(0);
   const cancelling = useRef(false);
@@ -59,9 +61,21 @@ export function ModelCompactionSettings({
     );
   }, [policy.pct, policy.isCustomized]);
 
+  useEffect(() => {
+    savedPct.current = policy.isCustomized ? policy.pct : null;
+  }, [policy.pct, policy.isCustomized]);
+
+  useEffect(() => {
+    if (writing.current?.seq === settledSeq) writing.current = null;
+  }, [settledSeq]);
+
   useEffect(
     () => () => {
-      if (pending.current) clearTimeout(pending.current.timer);
+      const queued = pending.current;
+      if (queued) {
+        clearTimeout(queued.timer);
+        if (queued.pct !== (writing.current?.pct ?? savedPct.current)) queued.save();
+      }
       pending.current = null;
       setDraft(null);
     },
@@ -74,7 +88,7 @@ export function ModelCompactionSettings({
     lastWriteAt.current = Date.now();
     await onChange(pct);
     if (writing.current?.seq === seq) {
-      writing.current = null;
+      setSettledSeq(seq);
       setDraft((current) => (current === pct ? null : current));
     }
   };
@@ -87,19 +101,18 @@ export function ModelCompactionSettings({
       return;
     }
     const owner = getDataOwnerGeneration();
-    pending.current = {
-      pct,
-      owner,
-      timer: setTimeout(() => {
-        pending.current = null;
-        if (!isDataOwnerGenerationCurrent(owner)) return;
-        void write(pct);
-      }, COMMIT_DEBOUNCE_MS - since),
+    const save = () => {
+      pending.current = null;
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      void write(pct);
     };
+    pending.current = { pct, save, timer: setTimeout(save, COMMIT_DEBOUNCE_MS - since) };
   };
   const restoreDefault = () => {
     if (pending.current) clearTimeout(pending.current.timer);
     pending.current = null;
+    writing.current = null;
+    savedPct.current = null;
     setDraft(null);
     void onChange(null);
   };
@@ -144,6 +157,7 @@ export function ModelCompactionSettings({
             max={MAX_MODEL_COMPACTION_PCT}
             step={1}
             disabled={disabled}
+            commitOnReturnToStart={!customized}
             onValueCancel={() => {
               cancelling.current = true;
               setDraft(null);

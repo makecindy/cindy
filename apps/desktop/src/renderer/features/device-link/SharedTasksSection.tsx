@@ -1,10 +1,7 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight, Crown, FileText, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import {
-  isSharedTaskPeer,
-  type SharedTaskOwnedItem,
-} from '@cindy/device-link';
+import type { SharedTaskOwnedItem } from '@cindy/device-link';
 import { SessionCard } from '@/features/cc-agent/sidebar/SessionCard';
 import { SessionItem, type SessionClickHandler } from '@/features/cc-agent/sidebar/SessionItem';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
@@ -13,7 +10,8 @@ import {
   openTargetInNewWindow,
   preventMiddleClickAutoscroll,
 } from '@/lib/sidebarNewWindowActivation';
-import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
+import { RailPanelBody, RailPanelHead, RailPanelShell } from '@/features/cc-agent/sidebar/RailPanelShell';
+import { railPanelStore } from '@/features/cc-agent/sidebar/railPanelStore';
 import type { SessionMoveTarget } from '@/features/cc-agent/sidebar/sessionMoveTarget';
 import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '@/features/cc-agent/sidebar/SidebarScrollAnchor';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
@@ -24,26 +22,17 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { useRemoteProjectSessions, remoteProjectsStore } from './remoteProjectsStore';
-import { OwnedSharedTasksContext } from './ownedSharedTasks';
 import { JoinSharedTaskDialog } from './JoinSharedTaskDialog';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
+import { useSharedTaskRows, type SharedTaskRow } from './useSharedTaskRows';
 
 const EMPTY_IDS: ReadonlySet<string> = new Set();
 const ignoreTaskAction = () => {};
 type SharedTaskSessionAction = 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive';
-type SharedTaskRow = {
-  key: string;
-  role: 'owned' | 'joined';
-  session?: Session;
-  owned?: SharedTaskOwnedItem;
-  order: number;
+const readSharedTasksRailAnchor = () => {
+  const { openSection, anchor } = railPanelStore.getSnapshot();
+  return openSection === 'sharedTasks' ? anchor : null;
 };
-
-function sharedTaskActivity(session?: Session): number | null {
-  if (!session) return null;
-  const activity = sessionActivityMs(session);
-  return activity > 0 ? activity : null;
-}
 
 interface SharedTasksSectionProps {
   scrollAnchor?: SidebarScrollAnchorTracker;
@@ -66,11 +55,10 @@ export function SharedTasksSection({ scrollAnchor, activeSessionId, localSession
   const { isAuthenticated, dataOwnerId } = useAuth();
   const generation = getDataOwnerGeneration().generation;
   const sessions = useRemoteProjectSessions();
-  const joined = useMemo(() => sessions.filter(session =>
-    !!session.deviceLinkDeviceId && isSharedTaskPeer(session.deviceLinkDeviceId)), [sessions]);
+  const rows = useSharedTaskRows(localSessions);
+  const railAnchor = useSyncExternalStore(railPanelStore.subscribe, readSharedTasksRailAnchor);
   const [collapsed, setCollapsed] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
-  const owned = useContext(OwnedSharedTasksContext);
   const [opening, setOpening] = useState<string | null>(null);
   const pending = useRef(false);
   const epoch = useRef(0);
@@ -78,25 +66,10 @@ export function SharedTasksSection({ scrollAnchor, activeSessionId, localSession
     setOpening(null); setJoinOpen(false); pending.current = false;
     return () => { epoch.current++; };
   }, [isAuthenticated, dataOwnerId, generation]);
-  const rows = useMemo(() => {
-    const result: SharedTaskRow[] = [];
-    for (const item of owned) {
-      const session = item.local
-        ? localSessions.find(candidate => candidate.id === item.sessionId && !candidate.deviceLinkDeviceId)
-        : sessions.find(candidate => candidate.id === item.sessionId && candidate.deviceLinkDeviceId === item.hostDeviceId);
-      result.push({ key: item.sharedTaskId, role: 'owned', session, owned: item, order: result.length });
-    }
-    for (const session of joined) {
-      result.push({ key: session.id, role: 'joined', session, order: result.length });
-    }
-    return result.sort((left, right) => {
-      const leftActivity = sharedTaskActivity(left.session);
-      const rightActivity = sharedTaskActivity(right.session);
-      if (leftActivity === null) return rightActivity === null ? left.order - right.order : 1;
-      if (rightActivity === null) return -1;
-      return rightActivity - leftActivity || left.order - right.order;
-    });
-  }, [joined, localSessions, owned, sessions]);
+  const select = (id: string) => {
+    railPanelStore.closeAll();
+    onSelect(id);
+  };
   const openOwned = async (item: SharedTaskOwnedItem, separate = false) => {
     if ((!separate && item.sessionId === activeSessionId) || pending.current) return;
     const owner = getDataOwnerGeneration();
@@ -113,13 +86,13 @@ export function SharedTasksSection({ scrollAnchor, activeSessionId, localSession
         if (separate) {
           void openTargetInNewWindow(item.sessionId, item.local ? undefined : item.hostDeviceId);
         } else {
-          onSelect(item.sessionId);
+          select(item.sessionId);
         }
       }
     } catch (error) { if (current()) toast.error(t(sharedTaskErrorKey(error))); }
     finally { if (current()) { pending.current = false; setOpening(null); } }
   };
-  const renderTask = (session: Session, onClick: SessionClickHandler, key: string, navigationOnly: boolean, role: 'owned' | 'joined', sharedTaskId?: string) => {
+  const renderTask = (session: Session, onClick: SessionClickHandler, key: string, navigationOnly: boolean, role: 'owned' | 'joined', inRail: boolean, sharedTaskId?: string) => {
     const props = {
       session,
       navigationOnly,
@@ -136,14 +109,72 @@ export function SharedTasksSection({ scrollAnchor, activeSessionId, localSession
       onMoveSession: navigationOnly ? undefined : onMoveSession,
       projectOptions: navigationOnly ? [] : projectOptions,
       sharedTaskRole: role,
-      scrollAnchorKey: `shared:${role}:${key}`,
+      scrollAnchorKey: inRail ? undefined : `shared:${role}:${key}`,
     };
-    return mode === 'list'
+    return mode === 'list' && !inRail
       ? <SessionCard key={key} {...props} variant="list" />
       : <SessionItem key={key} {...props} />;
   };
+  const renderRow = (row: SharedTaskRow, inRail: boolean) => {
+    if (row.role === 'joined') {
+      const session = row.session;
+      if (!session) return null;
+      return renderTask(session,
+        (_id, modifiers) => {
+          if (modifiers && isSidebarNewWindowActivation(modifiers)) {
+            if (isRemoteSessionWriteBlocked(session)) {
+              toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+              return;
+            }
+            void openTargetInNewWindow(session.id, session.deviceLinkDeviceId);
+            return;
+          }
+          if (session.id !== activeSessionId) select(session.id);
+        }, row.key, true, 'joined', inRail);
+    }
+    const item = row.owned;
+    if (!item) return null;
+    if (row.session) {
+      const mirroredSession = row.session;
+      return <div key={row.key} aria-busy={opening === item.sharedTaskId || undefined}>
+        {renderTask(mirroredSession, (_id, modifiers) => {
+          if (modifiers && isSidebarNewWindowActivation(modifiers)) {
+            if (isRemoteSessionWriteBlocked(mirroredSession)) {
+              toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+              return;
+            }
+            void openOwned(item, true);
+            return;
+          }
+          void openOwned(item);
+        }, row.key, false, 'owned', inRail, item.sharedTaskId)}
+      </div>;
+    }
+    return <button key={row.key} type="button" data-scroll-key={inRail ? undefined : `shared:owned:${row.key}`}
+      aria-current={item.sessionId === activeSessionId ? 'page' : undefined} disabled={!!opening} aria-busy={opening === item.sharedTaskId || undefined}
+      onMouseDown={preventMiddleClickAutoscroll}
+      onClick={(event) => void openOwned(item, isSidebarNewWindowActivation(event))}
+      onAuxClick={(event) => {
+        if (event.button !== 1) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void openOwned(item, true);
+      }}
+      aria-label={item.title + ', ' + t('sharedTask.roleHost')} title={item.title}
+      className={cn('flex w-full items-center gap-2.5 text-left text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
+        mode === 'list' && !inRail ? 'min-h-14 rounded-lg px-2.5 py-2' : 'h-8 rounded-full pl-3 pr-2',
+        item.sessionId === activeSessionId ? 'bg-sidebar-item-active text-sidebar-item-active-foreground' : 'text-foreground hover:bg-sidebar-item-hover')}>
+      <span className="flex w-[15px] shrink-0 items-center justify-center">
+        <FileText size={12} aria-hidden />
+      </span>
+      <span className="flex w-3 shrink-0 items-center justify-center" data-testid={`shared-task-role-slot-owned-${item.sessionId}`}>
+        <Crown size={12} strokeWidth={1.8} className="text-[var(--warning-fg)]" aria-label={t('sharedTask.roleHost')} />
+      </span>
+      <span className="truncate">{item.title}</span>
+    </button>;
+  };
   if (!isAuthenticated) return null;
-  return <><SidebarScrollAnchorProbe tracker={scrollAnchor} />{(owned.length > 0 || joined.length > 0) && <section className="ml-3 mr-0 mb-2 border-b border-[var(--border-default)] pb-3" aria-label={t('sharedTask.title')}
+  return <><SidebarScrollAnchorProbe tracker={scrollAnchor} />{rows.length > 0 && <section className="ml-3 mr-0 mb-2 border-b border-[var(--border-default)] pb-3" aria-label={t('sharedTask.title')}
     onContextMenu={event => {
       event.preventDefault();
       event.stopPropagation();
@@ -156,64 +187,36 @@ export function SharedTasksSection({ scrollAnchor, activeSessionId, localSession
       </button>
       <button type="button" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--sidebar-list-muted)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]" aria-label={t('sharedTask.join')} title={t('sharedTask.join')} onClick={() => setJoinOpen(true)}><Plus size={15} aria-hidden /></button>
     </div>
-    {!collapsed && rows.map(row => {
-      if (row.role === 'joined') {
-        const session = row.session;
-        if (!session) return null;
-        return renderTask(session,
-          (_id, modifiers) => {
-            if (modifiers && isSidebarNewWindowActivation(modifiers)) {
-              if (isRemoteSessionWriteBlocked(session)) {
-                toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
-                return;
-              }
-              void openTargetInNewWindow(session.id, session.deviceLinkDeviceId);
-              return;
-            }
-            if (session.id !== activeSessionId) onSelect(session.id);
-          }, row.key, true, 'joined');
-      }
-      const item = row.owned;
-      if (!item) return null;
-      if (row.session) {
-        const mirroredSession = row.session;
-        return <div key={row.key} aria-busy={opening === item.sharedTaskId || undefined}>
-          {renderTask(mirroredSession, (_id, modifiers) => {
-            if (modifiers && isSidebarNewWindowActivation(modifiers)) {
-              if (isRemoteSessionWriteBlocked(mirroredSession)) {
-                toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
-                return;
-              }
-              void openOwned(item, true);
-              return;
-            }
-            void openOwned(item);
-          }, row.key, false, 'owned', item.sharedTaskId)}
-        </div>;
-      }
-      return <button key={row.key} type="button" data-scroll-key={`shared:owned:${row.key}`}
-        aria-current={item.sessionId === activeSessionId ? 'page' : undefined} disabled={!!opening} aria-busy={opening === item.sharedTaskId || undefined}
-        onMouseDown={preventMiddleClickAutoscroll}
-        onClick={(event) => void openOwned(item, isSidebarNewWindowActivation(event))}
-        onAuxClick={(event) => {
-          if (event.button !== 1) return;
-          event.preventDefault();
-          event.stopPropagation();
-          void openOwned(item, true);
-        }}
-        aria-label={item.title + ', ' + t('sharedTask.roleHost')} title={item.title}
-        className={cn('flex w-full items-center gap-2.5 text-left text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
-          mode === 'list' ? 'min-h-14 rounded-lg px-2.5 py-2' : 'h-8 rounded-full pl-3 pr-2',
-          item.sessionId === activeSessionId ? 'bg-sidebar-item-active text-sidebar-item-active-foreground' : 'text-foreground hover:bg-sidebar-item-hover')}>
-        <span className="flex w-[15px] shrink-0 items-center justify-center">
-          <FileText size={12} aria-hidden />
-        </span>
-        <span className="flex w-3 shrink-0 items-center justify-center" data-testid={`shared-task-role-slot-owned-${item.sessionId}`}>
-          <Crown size={12} strokeWidth={1.8} className="text-[var(--warning-fg)]" aria-label={t('sharedTask.roleHost')} />
-        </span>
-        <span className="truncate">{item.title}</span>
-      </button>;
-    })}
+    {!collapsed && rows.map(row => renderRow(row, false))}
+    {railAnchor ? (
+      <RailPanelShell
+        anchorRight={railAnchor.right}
+        anchorTop={railAnchor.top}
+        level={1}
+        onEnter={() => railPanelStore.cancelClose()}
+        onLeave={() => railPanelStore.scheduleClose()}
+      >
+        <RailPanelHead
+          title={t('sharedTask.title')}
+          count={t('ccAgent.sidebar.railNavCount', { count: rows.length })}
+          action={
+            <button
+              type="button"
+              aria-label={t('sharedTask.join')}
+              title={t('sharedTask.join')}
+              onClick={() => {
+                railPanelStore.closeAll();
+                setJoinOpen(true);
+              }}
+              className="-my-1 flex h-6 w-6 shrink-0 items-center justify-center self-center rounded-lg text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            >
+              <Plus size={14} strokeWidth={2} aria-hidden />
+            </button>
+          }
+        />
+        <RailPanelBody>{rows.map(row => renderRow(row, true))}</RailPanelBody>
+      </RailPanelShell>
+    ) : null}
   </section>}
     <JoinSharedTaskDialog open={joinOpen} onOpenChange={setJoinOpen} />
   </>;

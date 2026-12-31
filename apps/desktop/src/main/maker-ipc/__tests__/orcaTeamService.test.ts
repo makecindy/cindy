@@ -2965,7 +2965,10 @@ describe('OrcaTeamService', () => {
     ]);
   });
 
-  it('settles worker status to error when the captured runtime closes without replacement', async () => {
+  it.each([
+    'Session event loop stopped unexpectedly without a terminal event',
+    'Individual quota reached.',
+  ])('notifies the Lead without Worker text after %s', async diagnostic => {
     const leadMessages: string[] = [];
     let live: { isTurnRunning(): boolean; getTurnGeneration(): number } | null = {
       isTurnRunning: () => true,
@@ -2989,12 +2992,18 @@ describe('OrcaTeamService', () => {
       sessionId: 'worker-session-1',
       status: 'error',
       finalText: '',
-      diagnostic: 'Session event loop stopped unexpectedly without a terminal event',
+      diagnostic,
       capture,
     });
     expect(getWorker().status).toBe('error');
     expect(leadMessages).toHaveLength(1);
     expect(leadMessages[0]).toContain('异常终止');
+    expect(leadMessages[0]).toContain(diagnostic);
+    expect(leadMessages[0]).toContain('session_id: worker-session-1');
+    expect(leadMessages[0]).toContain('set_worker_runtime');
+    expect(leadMessages[0]).toContain('the user authorizes it');
+    expect(leadMessages[0]).toContain('local built-in agent and model');
+    expect(leadMessages[0]).toContain('send_to_worker');
   });
 
   it.each(['done', 'error'] as const)(

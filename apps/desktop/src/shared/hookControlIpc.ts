@@ -7,6 +7,7 @@ export const HOOK_CONTROL_INVOKE = {
   SET_ENABLED: 'maker:hook-control:set-enabled',
   SET_LIFECYCLE_ANNOUNCEMENT: 'maker:hook-control:set-lifecycle-announcement',
   ADD_PROJECT: 'maker:hook-control:add-project',
+  REMOVE_PROJECT: 'maker:hook-control:remove-project',
   SET_PROVIDER_DEFAULT_WORKSPACE: 'maker:hook-control:set-provider-default-workspace',
   SET_X_COMPANION: 'maker:hook-control:set-x-companion',
   SET_PROVIDER_COMPANION: 'maker:hook-control:set-provider-companion',
@@ -40,6 +41,15 @@ export const HOOK_CONTROL_EVENT = {
   TELEGRAM_BEHAVIOR_CHANGED: 'maker:hook-control:telegram-behavior-changed',
   WORKSPACE_PROVIDER_SOURCE_CHANGED: 'maker:hook-control:workspace-provider-source-changed',
 } as const;
+
+export const HOOK_AUTHORIZATION_OPEN_CHANNEL = 'maker:hook-control:open-authorization';
+export const HOOK_AUTHORIZATION_OPEN_MAX_AGE_MS = 60_000;
+
+export interface HookAuthorizationOpenRequest {
+  provider: 'slack' | 'x';
+  url: string;
+  issuedAt: number;
+}
 
 export const HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES = 256;
 
@@ -172,6 +182,7 @@ export interface SlackHookView {
   lifecycleAnnouncement: boolean;
   url: string;
   workspaces: Record<string, string>;
+  removedProjects?: Record<string, string>;
   status: HookConnectionStatus;
   lastError: string | null;
   binding: HookBindingView | null;

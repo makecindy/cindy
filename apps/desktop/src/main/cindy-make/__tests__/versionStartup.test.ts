@@ -58,7 +58,7 @@ vi.mock('node:child_process', async (load) => ({
   ...(await load<typeof import('node:child_process')>()),
   spawn: h.spawn,
 }));
-vi.mock('../../terminal/ptyFactory.js', () => ({ defaultPtySpawn: h.pty }));
+vi.mock('../../terminal/ptyFactory.js', () => ({ spawnCommandPty: h.pty }));
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
@@ -656,5 +656,23 @@ describe('startup dispatch stays ahead of Electron ready', () => {
     expect(await startup.dispatchCindyVersionStartup()).toBe(false);
     expect(ready).not.toHaveBeenCalled();
     expect(h.spawn).not.toHaveBeenCalled();
+  });
+  it('blocks custom version launch and profile mutations in Host client mode', async () => {
+    saveOriginal();
+    const personal = await savePersonalVersion();
+    await store.selectVersion(h.profile, personal.id);
+    vi.stubEnv('CINDY_HOST_API', 'http://127.0.0.1:43210');
+
+    expect(await startup.dispatchCindyVersionStartup()).toBe(false);
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(h.exit).not.toHaveBeenCalled();
+
+    const activePath = path.join(store.versionsRoot(h.profile), 'active.json');
+    startup.recordCindyVersionActive();
+    startup.finishCindyVersionStartup();
+    expect(fs.existsSync(activePath)).toBe(false);
+    await expect(startup.startVersionHandoff(personal.id)).rejects.toMatchObject({
+      code: 'incompatible',
+    });
   });
 });

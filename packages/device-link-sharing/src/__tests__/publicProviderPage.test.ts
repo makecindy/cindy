@@ -31,6 +31,26 @@ function openPage(href: string, browser: typeof mac, blockLaunch = false, script
   return { elements, launch, copy, timers };
 }
 
+describe('public device share invitation', () => {
+  const path = '/api/agent-net/device-share/join';
+  const script = String(agentNetInvitationAsset('device-share', 'join.js')?.body);
+  it('preserves relay prefixes and offers a copy fallback when launch is blocked', async () => {
+    const href = origin + '/prefix' + path + '#' + relayToken;
+    const { elements, launch, copy } = openPage(href, mac, true, script);
+    const link = new URL(elements.open.href);
+    expect(link.hostname + link.pathname).toBe('device-share/join');
+    expect(link.searchParams.get('server')).toBe(origin + '/prefix');
+    expect(link.searchParams.get('invitation')).toBe(relayToken);
+    expect(launch).toHaveBeenCalledWith(link.href);
+    await elements.copy.click!();
+    expect(copy).toHaveBeenCalledWith(href);
+  });
+  it.each([origin + publicPath + '#' + relayToken, origin + path + '#' + relayToken + '?app=other',
+    'http://bad.example' + path + '#' + relayToken])('rejects invalid device invitations', href => {
+    expect(openPage(href, mac, false, script).launch).not.toHaveBeenCalled();
+  });
+});
+
 describe('public provider share invitation', () => {
   it.each([
     [android, '?app=cindycn', 'cindycn', 'https://cindy.com.cn'],
