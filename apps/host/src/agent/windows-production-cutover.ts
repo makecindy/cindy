@@ -34,13 +34,20 @@ interface Sample {
   singleton: string;
   writers: number[];
   onlyProxyHelper?: boolean;
+  onlyExitingNotice?: boolean;
+  onlyProxyOrExitingNotice?: boolean;
   notice?: string | null;
+}
+
+export interface LastNoticeHint {
+  readonly pid: number;
+  readonly minCreatedTicks: string;
 }
 
 export interface WindowsCutoverPorts {
   boot: typeof localWriterBoot;
   acquire(profile: string): Promise<StartupBarrier>;
-  inspect(profile: string, singleton: number, exclusive: boolean, notice?: number): Promise<Sample>;
+  inspect(profile: string, singleton: number, exclusive: boolean, notice?: number, lastNotice?: LastNoticeHint): Promise<Sample>;
 }
 
 export function verifyWindowsProfileName(profile: string, physical: string) {
@@ -75,14 +82,24 @@ if ($env:CINDY_CUTOVER_NOTICE -match '^[1-9]\d*$') {
     $notice = $candidate
   }
 }
+$lastNoticeId = 0
+$lastNoticeMinTicks = [int64]0
+if ($env:CINDY_CUTOVER_LAST_NOTICE -match '^[1-9]\d*$' -and $env:CINDY_CUTOVER_LAST_NOTICE_TICKS -match '^[1-9]\d*$') {
+  $lastNoticeId = [int]$env:CINDY_CUTOVER_LAST_NOTICE
+  $lastNoticeMinTicks = [int64]$env:CINDY_CUTOVER_LAST_NOTICE_TICKS
+}
 $writers = @($rows | Where-Object {
   $_.Name -match '^(Cindy|CindyDev|Electron)\.exe$' -and $_.ProcessId -notin @($helper,$hostId) -and
   !($_.ParentProcessId -eq $helper -and $_.SessionId -eq $child.SessionId -and $_.CreationDate -ge $child.CreationDate -and $_.CommandLine -match ' --type=') -and
   !($null -ne $notice -and ($_.ProcessId -eq $notice.ProcessId -or ($_.ParentProcessId -eq $notice.ProcessId -and $_.SessionId -eq $notice.SessionId -and $_.CreationDate -ge $notice.CreationDate -and $_.CommandLine -match ' --type=')))
 } | ForEach-Object { $_.ProcessId })
 $proxyHelper = [regex]::Escape([IO.Path]::Combine($root,'proxy-helper'))
-$other = @($rows | Where-Object { $_.ProcessId -in $writers -and
+$nonProxy = @($rows | Where-Object { $_.ProcessId -in $writers -and
   $_.CommandLine -notmatch '[\\/]chromium-proxy-worker\.cjs"?\s*$' -and $_.CommandLine -notmatch (' --type=.* --user-data-dir="?' + $proxyHelper + '"?( |$)') })
+$exitingNoticeOther = @($rows | Where-Object { $_.ProcessId -in $writers -and
+  !($null -eq $notice -and $lastNoticeId -gt 0 -and $_.ParentProcessId -eq $lastNoticeId -and $_.SessionId -eq $child.SessionId -and $null -ne $_.CreationDate -and $_.CreationDate.ToUniversalTime().Ticks -ge $lastNoticeMinTicks -and $_.CommandLine -match ' --type=') })
+$other = @($nonProxy | Where-Object {
+  !($null -eq $notice -and $lastNoticeId -gt 0 -and $_.ParentProcessId -eq $lastNoticeId -and $_.SessionId -eq $child.SessionId -and $null -ne $_.CreationDate -and $_.CreationDate.ToUniversalTime().Ticks -ge $lastNoticeMinTicks -and $_.CommandLine -match ' --type=') })
 $handles = @()
 try {
   foreach ($file in [IO.Directory]::GetFiles($root)) {
@@ -94,20 +111,24 @@ try {
     }
   }
   [pscustomobject]@{bootType=[int]$kind.InnerText; started=([DateTimeOffset]$start).ToUnixTimeMilliseconds()
-    singleton=$child.CreationDate.ToUniversalTime().Ticks.ToString(); writers=$writers; onlyProxyHelper=($other.Count -eq 0)
+    singleton=$child.CreationDate.ToUniversalTime().Ticks.ToString(); writers=$writers; onlyProxyHelper=($nonProxy.Count -eq 0)
+    onlyExitingNotice=($writers.Count -gt 0 -and $exitingNoticeOther.Count -eq 0)
+    onlyProxyOrExitingNotice=($writers.Count -gt 0 -and $other.Count -eq 0)
     notice=$(if ($null -ne $notice) { $notice.CreationDate.ToUniversalTime().Ticks.ToString() } else { $null })} | ConvertTo-Json -Compress
 } finally { foreach ($handle in $handles) { $handle.Dispose() } }
 `;
 
 const native: WindowsCutoverPorts = {
   boot: localWriterBoot, acquire: acquireDesktopStartupBarrier,
-  async inspect(profile, singleton, exclusive, notice) {
+  async inspect(profile, singleton, exclusive, notice, lastNotice) {
     const shell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
     const { stdout } = await promisify(execFile)(shell, ['-NoProfile', '-NonInteractive', '-Command', inspectWindows], {
       windowsHide: true, timeout: 15_000, maxBuffer: 65536,
       env: { ...process.env, CINDY_CUTOVER_ROOT: profile, CINDY_CUTOVER_SINGLETON: String(singleton),
         CINDY_CUTOVER_HOST: String(process.pid), CINDY_CUTOVER_EXCLUSIVE: exclusive ? '1' : '0',
-        CINDY_CUTOVER_NOTICE: notice ? String(notice) : '' },
+        CINDY_CUTOVER_NOTICE: notice ? String(notice) : '',
+        CINDY_CUTOVER_LAST_NOTICE: lastNotice ? String(lastNotice.pid) : '',
+        CINDY_CUTOVER_LAST_NOTICE_TICKS: lastNotice ? lastNotice.minCreatedTicks : '' },
     });
     return JSON.parse(stdout);
   },
@@ -232,12 +253,26 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
     };
     let first: Sample | undefined;
     let seenNotice: { pid: number; created: string } | undefined;
-    async function inspect(exclusive: boolean, quitBy = 0): Promise<Sample> {
+    const noticeMinTicks = (spawned: { pid: number; spawnedAt: number }): LastNoticeHint => ({
+      pid: spawned.pid,
+      minCreatedTicks: seenNotice?.pid === spawned.pid
+        ? seenNotice.created
+        : String(BigInt(Math.max(0, Math.floor(spawned.spawnedAt) - 2000)) * 10000n + 621355968000000000n),
+    });
+    async function inspect(exclusive: boolean, quitBy = 0, noticeQuitBy?: number): Promise<Sample> {
+      let spawnedThisRound: { pid: number; spawnedAt: number } | undefined;
       const probe = async () => {
         assertCurrent();
         if (!Number.isSafeInteger(lock.singletonPid) || !lock.singletonPid || lock.singletonPid < 1 || files(canonical) !== accounts) return refuse();
         const noticePid = notice?.pid();
-        const result = await ports.inspect(canonical, lock.singletonPid, exclusive, noticePid);
+        spawnedThisRound = notice?.lastSpawned?.();
+        const result = await ports.inspect(
+          canonical,
+          lock.singletonPid,
+          exclusive,
+          noticePid,
+          spawnedThisRound ? noticeMinTicks(spawnedThisRound) : undefined,
+        );
         assertCurrent();
         if (files(canonical) !== accounts || !Number.isSafeInteger(result.started) ||
             result.started <= 0 || result.started > Date.now() ||
@@ -253,9 +288,15 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
       };
       const sample = await (notice ? notice.withInspectHold(probe) : probe());
       if (sample.writers.length) {
-        if (sample.onlyProxyHelper !== true || performance.now() >= quitBy) busy();
+        const now = performance.now();
+        const allowProxy = sample.onlyProxyHelper === true && now < quitBy;
+        const allowNotice = spawnedThisRound !== undefined && sample.onlyExitingNotice === true
+          && now < (noticeQuitBy ?? (noticeQuitBy = now + 5000));
+        const allowMixed = spawnedThisRound !== undefined && sample.onlyProxyOrExitingNotice === true
+          && now < quitBy && now < (noticeQuitBy ?? (noticeQuitBy = now + 5000));
+        if (!allowProxy && !allowNotice && !allowMixed) busy();
         await delay(100, undefined, { signal });
-        return inspect(exclusive, quitBy);
+        return inspect(exclusive, quitBy, noticeQuitBy);
       }
       first ??= sample;
       if (first.singleton !== sample.singleton || first.started !== sample.started || first.bootType !== sample.bootType) refuse();

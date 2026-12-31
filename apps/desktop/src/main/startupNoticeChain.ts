@@ -51,9 +51,22 @@ export function readUpdateProbe(directory: string): UpdateProbe | undefined {
   } catch { return undefined; }
 }
 
+function writeDoneMarker(directory: string, uid: number | undefined): void {
+  try {
+    if (!isTrustedChainDirectory(directory, uid)) return;
+    writeFileSync(join(directory, 'done'), '');
+    if (!hasChainMarker(directory, 'spawned')) rmSync(directory, { recursive: true, force: true });
+  } catch { ignoreFailure(); }
+}
+
 const NOOP: JoinedChain = { done: ignoreFailure };
 let current: JoinedChain = NOOP;
 export function startupNoticeDone(): void { const chain = current; current = NOOP; chain.done(); }
+export function detachStartupNoticeChain(): void { current = NOOP; }
+export function markStartupNoticeDone(region: string, platform: NodeJS.Platform, env = defaultChainEnvironment()): void {
+  if (platform !== 'darwin' && platform !== 'win32') return;
+  try { writeDoneMarker(chainDirectory(env.root, region, env.uid), env.uid); } catch { ignoreFailure(); }
+}
 
 function chainIsLive(directory: string, env: ChainEnvironment): boolean {
   if (hasChainMarker(directory, 'done')) return false;
@@ -81,15 +94,7 @@ export function markStartupNoticeStart(options: {
     const label = (typeof options.text === 'function' ? options.text() : options.text).trim().slice(0, 256);
     if (label) writeFileSync(join(directory, 'text'), label);
     if (options.platform === 'win32' && options.update) writeFileSync(join(directory, 'update.json'), JSON.stringify(options.update));
-    const chain: JoinedChain = {
-      done() {
-        try {
-          if (!isTrustedChainDirectory(directory, env.uid)) return;
-          writeFileSync(join(directory, 'done'), '');
-          if (!hasChainMarker(directory, 'spawned')) rmSync(directory, { recursive: true, force: true });
-        } catch { ignoreFailure(); }
-      },
-    };
+    const chain: JoinedChain = { done() { writeDoneMarker(directory, env.uid); } };
     current = chain;
     return chain;
   } catch { return NOOP; }

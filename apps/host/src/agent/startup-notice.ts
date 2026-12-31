@@ -8,8 +8,14 @@ import {
 } from '../../../desktop/src/main/startupNoticeChain.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 
+export interface SpawnedNoticeIdentity {
+  readonly pid: number;
+  readonly spawnedAt: number;
+}
+
 export interface HostStartupNoticeHandle {
   pid(): number | undefined;
+  lastSpawned?(): SpawnedNoticeIdentity | undefined;
   withInspectHold<T>(action: () => Promise<T>): Promise<T>;
   close(): Promise<void>;
   killSync(): void;
@@ -23,10 +29,11 @@ export interface StartHostStartupNoticeOptions {
   environment?: ChainEnvironment;
   spawnChild?: (binary: string, args: string[]) => ChildProcess;
   closeTimeoutMs?: number;
+  killTimeoutMs?: number;
 }
 
 const NOOP: HostStartupNoticeHandle = {
-  pid: () => undefined, withInspectHold: action => action(), close: async () => undefined, killSync: ignoreFailure,
+  pid: () => undefined, lastSpawned: () => undefined, withInspectHold: action => action(), close: async () => undefined, killSync: ignoreFailure,
 };
 
 const defaultSpawn = (binary: string, args: string[]) => spawn(binary, args, {
@@ -47,8 +54,10 @@ export function startHostStartupNotice(options: StartHostStartupNoticeOptions): 
 
   const spawnChild = options.spawnChild ?? defaultSpawn;
   const closeTimeoutMs = options.closeTimeoutMs ?? 2000;
+  const killTimeoutMs = options.killTimeoutMs ?? 3000;
   let closed = false, inspectDepth = 0, pendingSpawn = false;
   let child: ChildProcess | undefined, exited: Promise<void> | undefined, closing: Promise<void> | undefined;
+  let lastSpawned: SpawnedNoticeIdentity | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const alive = (target: ChildProcess | undefined) => !!target && target.exitCode === null && target.signalCode === null;
   const stopTimer = () => { if (timer) { clearTimeout(timer); timer = undefined; } };
@@ -59,6 +68,7 @@ export function startHostStartupNotice(options: StartHostStartupNoticeOptions): 
     if (isStartupNoticeEnded(chain.directory, env, chain.startedAt, chain.update)) { closed = true; return; }
     const profileDir = join(chain.directory, `p-${process.pid}-${randomBytes(4).toString('hex')}`);
     try { writeFileSync(join(chain.directory, 'spawned'), ''); } catch { ignoreFailure(); }
+    const spawnedAt = Date.now();
     let spawned: ChildProcess;
     try {
       spawned = spawnChild(binary, [
@@ -67,7 +77,10 @@ export function startHostStartupNotice(options: StartHostStartupNoticeOptions): 
         `--cindy-notice-host=${process.pid}`, `--cindy-notice-started=${chain.startedAt}`,
       ]);
     } catch { return; }
-    if (spawned.pid) try { writeFileSync(join(chain.directory, 'notice'), String(spawned.pid)); } catch { ignoreFailure(); }
+    if (spawned.pid) {
+      lastSpawned = { pid: spawned.pid, spawnedAt };
+      try { writeFileSync(join(chain.directory, 'notice'), String(spawned.pid)); } catch { ignoreFailure(); }
+    }
     child = spawned;
     let settled = false;
     exited = new Promise<void>(resolve => {
@@ -93,6 +106,7 @@ export function startHostStartupNotice(options: StartHostStartupNoticeOptions): 
 
   return {
     pid: () => (alive(child) && child!.pid ? child!.pid : undefined),
+    lastSpawned: () => lastSpawned,
     async withInspectHold<T>(action: () => Promise<T>): Promise<T> {
       inspectDepth += 1;
       try { return await action(); }
@@ -107,9 +121,27 @@ export function startHostStartupNotice(options: StartHostStartupNoticeOptions): 
       if (!active || !wait) return closing = Promise.resolve();
       return closing = (async () => {
         if (!alive(active)) { await wait; return; }
-        try { if (active.connected) active.disconnect(); else active.kill('SIGKILL'); } catch { ignoreFailure(); }
-        const killTimer = setTimeout(() => { if (alive(active)) try { active.kill('SIGKILL'); } catch { ignoreFailure(); } }, closeTimeoutMs);
-        try { await wait; } finally { clearTimeout(killTimer); }
+        let giveUp: ReturnType<typeof setTimeout> | undefined;
+        let killTimer: ReturnType<typeof setTimeout> | undefined;
+        const bounded = new Promise<void>(resolve => {
+          const scheduleGiveUp = () => { giveUp ??= setTimeout(resolve, killTimeoutMs); };
+          let forced = false;
+          try {
+            if (active.connected) active.disconnect();
+            else { active.kill('SIGKILL'); forced = true; }
+          } catch { forced = true; }
+          if (forced) scheduleGiveUp();
+          else killTimer = setTimeout(() => {
+            if (alive(active)) try { active.kill('SIGKILL'); } catch { ignoreFailure(); }
+            scheduleGiveUp();
+          }, closeTimeoutMs);
+          void wait.then(resolve);
+        });
+        try { await bounded; }
+        finally {
+          if (killTimer) clearTimeout(killTimer);
+          if (giveUp) clearTimeout(giveUp);
+        }
       })();
     },
     killSync() {

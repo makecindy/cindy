@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   NOTICE_MAX_MS,
   chainDirectory,
+  detachStartupNoticeChain,
   isStartupNoticeEnded,
+  markStartupNoticeDone,
   markStartupNoticeStart,
   readStartupNoticeChain,
   startupNoticeDone,
@@ -131,5 +133,18 @@ describe('startup notice chain', () => {
       region: 'global', platform: 'darwin', text: 'x',
       environment: { ...environment(), root: join(root, 'missing', 'deeper') },
     }).done()).not.toThrow();
+  });
+
+  it('detaches handoff/relaunch exits without closing the chain and lets another process mark done', () => {
+    mark({ platform: 'darwin' });
+    writeFileSync(join(directory(), 'spawned'), '');
+    detachStartupNoticeChain();
+    startupNoticeDone();
+    expect(existsSync(join(directory(), 'done'))).toBe(false);
+    expect(readStartupNoticeChain('global', environment())).toBeDefined();
+
+    markStartupNoticeDone('global', 'darwin', environment());
+    expect(existsSync(join(directory(), 'done'))).toBe(true);
+    expect(readStartupNoticeChain('global', environment())).toBeUndefined();
   });
 });

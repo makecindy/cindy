@@ -126,6 +126,15 @@ test('macOS real Electron startup notice passes cutover with real /bin/ps, has n
       await allowed.release();
     }
 
+    noticeChild.send('close');
+    const afterMidClose = (await openProductionCutover(profile, secondBoot, barrier, undefined, notice))!;
+    try {
+      const occupancy = await admitHostProfile(profile, drizzle, afterMidClose.cutover);
+      occupancy.release();
+    } finally {
+      await afterMidClose.release();
+    }
+
     await notice.close();
     assert.equal(notice.pid(), undefined);
     assert.equal(processAlive(noticePid), false);
@@ -201,6 +210,24 @@ test('Windows real Electron startup notice is exempted by real PowerShell inspec
 
     const unownedSample = await windowsCutoverNativePorts.inspect(profile, singleton.pid, false, undefined);
     assert.ok(unownedSample.writers.includes(noticePid));
+
+    const lastSpawned = notice.lastSpawned?.();
+    assert.equal(lastSpawned?.pid, noticePid);
+    const lastNotice = { pid: noticePid, minCreatedTicks: String(ownedSample.notice) };
+
+    noticeChild.send('close');
+    const deadline = performance.now() + 5000;
+    let settled = false;
+    while (performance.now() < deadline) {
+      const livePid = notice.pid();
+      const sample = await windowsCutoverNativePorts.inspect(profile, singleton.pid, false, livePid, lastNotice);
+      if (sample.writers.length === 0) {
+        if (!livePid && !processAlive(noticePid)) { settled = true; break; }
+      } else {
+        assert.equal(sample.onlyExitingNotice, true, describeWriters(sample.writers));
+      }
+    }
+    assert.equal(settled, true, 'mid-flight closed notice must settle to zero writers within 5s');
 
     await notice.close();
     assert.equal(notice.pid(), undefined);

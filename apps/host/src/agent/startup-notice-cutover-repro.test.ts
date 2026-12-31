@@ -16,9 +16,13 @@ import { captureCutoverStartup, openProductionCutover, startHostProfileCutover }
 import { startHostStartupNotice, type HostStartupNoticeHandle } from './startup-notice.js';
 import type { WindowsCutoverPorts } from './windows-production-cutover.js';
 
-function fakeNoticeHandle(getPid: () => number | undefined): HostStartupNoticeHandle {
+function fakeNoticeHandle(
+  getPid: () => number | undefined,
+  lastSpawned?: () => { pid: number; spawnedAt: number } | undefined,
+): HostStartupNoticeHandle {
   return {
     pid: getPid,
+    ...(lastSpawned ? { lastSpawned } : {}),
     withInspectHold: action => action(),
     close: async () => undefined,
     killSync: () => undefined,
@@ -147,16 +151,22 @@ interface Win32ProcessRow {
   ProcessId: number;
   ParentProcessId: number;
   SessionId: number;
-  CreationDate: number;
+  CreationDate: bigint;
   Name: string;
   CommandLine: string;
 }
 
-function windowsInspectByRule(rows: readonly Win32ProcessRow[], helperPid: number, hostPid: number, noticePid?: number) {
+function windowsInspectByRule(
+  rows: readonly Win32ProcessRow[],
+  helperPid: number,
+  hostPid: number,
+  noticePid?: number,
+  lastNotice?: { pid: number; minCreatedTicks: string },
+) {
   const child = rows.find(row => row.ProcessId === helperPid);
   assert.ok(child);
   const candidate = noticePid !== undefined ? rows.find(row => row.ProcessId === noticePid) : undefined;
-  const notice = candidate && candidate.ParentProcessId === hostPid && candidate.SessionId === child.SessionId && candidate.CreationDate > 0
+  const notice = candidate && candidate.ParentProcessId === hostPid && candidate.SessionId === child.SessionId && candidate.CreationDate > 0n
     ? candidate : undefined;
   const writers = rows
     .filter(row =>
@@ -167,7 +177,13 @@ function windowsInspectByRule(rows: readonly Win32ProcessRow[], helperPid: numbe
       && !(notice && (row.ProcessId === notice.ProcessId || (row.ParentProcessId === notice.ProcessId && row.SessionId === notice.SessionId && row.CreationDate >= notice.CreationDate && / --type=/.test(row.CommandLine)))),
     )
     .map(row => row.ProcessId);
-  return { writers, notice: notice ? String(notice.CreationDate) : null };
+  const minTicks = lastNotice ? BigInt(lastNotice.minCreatedTicks) : 0n;
+  const isExitingNoticeChild = (row: Win32ProcessRow) =>
+    !notice && !!lastNotice && row.ParentProcessId === lastNotice.pid && row.SessionId === child.SessionId
+    && row.CreationDate >= minTicks && / --type=/.test(row.CommandLine);
+  const writerRows = rows.filter(row => writers.includes(row.ProcessId));
+  const onlyExitingNotice = writerRows.length > 0 && writerRows.every(isExitingNoticeChild);
+  return { writers, notice: notice ? String(notice.CreationDate) : null, onlyProxyHelper: writers.length === 0, onlyExitingNotice };
 }
 
 function setupWindowsCutover(t: TestContext) {
@@ -204,7 +220,7 @@ test('Windows cutover allows Host-owned notice and helpers, blocks unowned Cindy
   const noticePid = 5001;
   let started = Date.now() - 60_000;
   let extraRows: Win32ProcessRow[] = [];
-  let noticeCreated = 1200;
+  let noticeCreated = 1200n;
   let mutateCreatedAfterRound1 = false;
   let inspectCalls = 0;
 
@@ -222,11 +238,11 @@ test('Windows cutover allows Host-owned notice and helpers, blocks unowned Cindy
     },
     async inspect(_directory, helper, _exclusive, passedNoticePid) {
       inspectCalls += 1;
-      const created = mutateCreatedAfterRound1 && inspectCalls >= 2 ? noticeCreated + 500 : noticeCreated;
+      const created = mutateCreatedAfterRound1 && inspectCalls >= 2 ? noticeCreated + 500n : noticeCreated;
       const rows: Win32ProcessRow[] = [
-        { ProcessId: hostPid, ParentProcessId: 100, SessionId: 1, CreationDate: 1000, Name: 'node.exe', CommandLine: 'node.exe host.mjs' },
-        { ProcessId: helper, ParentProcessId: hostPid, SessionId: 1, CreationDate: 1100, Name: 'Cindy.exe', CommandLine: 'Cindy.exe profile-singleton.cjs' },
-        { ProcessId: 4002, ParentProcessId: helper, SessionId: 1, CreationDate: 1105, Name: 'Cindy.exe', CommandLine: 'Cindy.exe --type=gpu-process' },
+        { ProcessId: hostPid, ParentProcessId: 100, SessionId: 1, CreationDate: 1000n, Name: 'node.exe', CommandLine: 'node.exe host.mjs' },
+        { ProcessId: helper, ParentProcessId: hostPid, SessionId: 1, CreationDate: 1100n, Name: 'Cindy.exe', CommandLine: 'Cindy.exe profile-singleton.cjs' },
+        { ProcessId: 4002, ParentProcessId: helper, SessionId: 1, CreationDate: 1105n, Name: 'Cindy.exe', CommandLine: 'Cindy.exe --type=gpu-process' },
         ...extraRows.map(row => row.ProcessId === noticePid ? { ...row, CreationDate: created } : row),
       ];
       const evaluated = windowsInspectByRule(rows, helper, hostPid, passedNoticePid);
@@ -251,17 +267,17 @@ test('Windows cutover allows Host-owned notice and helpers, blocks unowned Cindy
   started = Date.now() - 1000;
 
   extraRows = [
-    { ProcessId: noticePid, ParentProcessId: 3999, SessionId: 1, CreationDate: 1200, Name: 'Cindy.exe', CommandLine: 'Cindy.exe startup-notice.cjs --cindy-notice-dir=C:\\Temp' },
-    { ProcessId: 5002, ParentProcessId: noticePid, SessionId: 1, CreationDate: 1205, Name: 'Cindy.exe', CommandLine: 'Cindy.exe --type=gpu-process' },
+    { ProcessId: noticePid, ParentProcessId: 3999, SessionId: 1, CreationDate: 1200n, Name: 'Cindy.exe', CommandLine: 'Cindy.exe startup-notice.cjs --cindy-notice-dir=C:\\Temp' },
+    { ProcessId: 5002, ParentProcessId: noticePid, SessionId: 1, CreationDate: 1205n, Name: 'Cindy.exe', CommandLine: 'Cindy.exe --type=gpu-process' },
   ];
   await assert.rejects(launch(fakeNoticeHandle(() => undefined)), { code: 'WRITER_STILL_RUNNING' });
 
   await assert.rejects(launch(fakeNoticeHandle(() => noticePid)), { code: 'WRITER_STILL_RUNNING' });
 
   extraRows = [
-    { ProcessId: noticePid, ParentProcessId: hostPid, SessionId: 1, CreationDate: 1200, Name: 'Cindy.exe', CommandLine: 'Cindy.exe startup-notice.cjs --cindy-notice-dir=C:\\Temp' },
-    { ProcessId: 5002, ParentProcessId: noticePid, SessionId: 1, CreationDate: 1205, Name: 'Cindy.exe', CommandLine: 'Cindy.exe --type=gpu-process' },
-    { ProcessId: 5003, ParentProcessId: noticePid, SessionId: 1, CreationDate: 1206, Name: 'Cindy.exe', CommandLine: 'Cindy.exe --type=renderer' },
+    { ProcessId: noticePid, ParentProcessId: hostPid, SessionId: 1, CreationDate: 1200n, Name: 'Cindy.exe', CommandLine: 'Cindy.exe startup-notice.cjs --cindy-notice-dir=C:\\Temp' },
+    { ProcessId: 5002, ParentProcessId: noticePid, SessionId: 1, CreationDate: 1205n, Name: 'Cindy.exe', CommandLine: 'Cindy.exe --type=gpu-process' },
+    { ProcessId: 5003, ParentProcessId: noticePid, SessionId: 1, CreationDate: 1206n, Name: 'Cindy.exe', CommandLine: 'Cindy.exe --type=renderer' },
   ];
   inspectCalls = 0;
   mutateCreatedAfterRound1 = true;
@@ -290,4 +306,129 @@ test('Windows cutover allows Host-owned notice and helpers, blocks unowned Cindy
   } finally {
     await host.closeAfterShutdown(host.release);
   }
+});
+
+test('Windows cutover waits up to 5s across all 3 inspect rounds for this Host notice helpers to finish exiting, while still blocking unrelated Cindy', {
+  skip: process.platform === 'linux' && 'Linux admission permits dedicated imports only',
+  timeout: 30_000,
+}, async t => {
+  const hostPid = 4100;
+  const singletonPid = 4101;
+  const noticePid = 5101;
+  const unixTicks = (ms: number) => BigInt(ms) * 10000n + 621355968000000000n;
+  const spawnedAt = Date.now() + 60_000;
+  const noticeTicks = unixTicks(spawnedAt);
+  let clockOffset = 0;
+
+  async function makeRebootedLauncher(
+    rowsForCall: (call: number, helper: number) => Win32ProcessRow[],
+  ) {
+    const { profile, drizzle, boot } = setupWindowsCutover(t);
+    let started = Date.now() - 60_000;
+    let inspectCalls = 0;
+    let armed = false;
+    const ports: WindowsCutoverPorts = {
+      async boot() { return { ...boot }; },
+      async acquire(directory) {
+        assert.equal(directory, profile);
+        const lock = new AbortController();
+        return {
+          singletonPid,
+          signal: lock.signal,
+          assertCurrent() { if (lock.signal.aborted) throw new AdmissionError('HANDOVER_UNVERIFIED'); },
+          async release() { lock.abort(); },
+        };
+      },
+      async inspect(_directory, helper, _exclusive, passedNoticePid, passedLastNotice) {
+        inspectCalls += 1;
+        const base: Win32ProcessRow[] = [
+          { ProcessId: hostPid, ParentProcessId: 100, SessionId: 1, CreationDate: unixTicks(started - 10_000), Name: 'node.exe', CommandLine: 'node.exe host.mjs' },
+          { ProcessId: helper, ParentProcessId: hostPid, SessionId: 1, CreationDate: unixTicks(started - 5_000), Name: 'Cindy.exe', CommandLine: 'Cindy.exe profile-singleton.cjs' },
+        ];
+        const extras = armed ? rowsForCall(inspectCalls, helper) : [];
+        const evaluated = windowsInspectByRule([...base, ...extras], helper, hostPid, passedNoticePid, passedLastNotice);
+        return {
+          bootType: 0,
+          started,
+          singleton: '123456',
+          writers: evaluated.writers,
+          notice: evaluated.notice,
+          onlyProxyHelper: evaluated.onlyProxyHelper,
+          onlyExitingNotice: evaluated.onlyExitingNotice,
+        };
+      },
+    };
+    const launch = async (notice?: HostStartupNoticeHandle) => startHostProfileCutover(
+      profile,
+      await captureCutoverStartup(profile, true, { enabled: true, ports }),
+      drizzle,
+      () => false,
+      () => {},
+      undefined,
+      notice,
+    );
+    await assert.rejects(launch(), { code: 'WRITER_RESTART_REQUIRED' });
+    boot.boot = 'win32:' + randomUUID();
+    clockOffset += 1000;
+    started = spawnedAt - 1000;
+    inspectCalls = 0;
+    armed = true;
+    return { launch, calls: () => inspectCalls };
+  }
+
+  t.mock.timers.enable({ apis: ['Date'], now: spawnedAt });
+
+  let liveNotice: number | undefined;
+  const spawnedHandle = fakeNoticeHandle(() => liveNotice, () => ({ pid: noticePid, spawnedAt }));
+
+  liveNotice = undefined;
+  const round1 = await makeRebootedLauncher(call => call === 1 ? [
+    { ProcessId: 5102, ParentProcessId: noticePid, SessionId: 1, CreationDate: noticeTicks + 10n, Name: 'Electron.exe', CommandLine: 'Electron.exe --type=renderer' },
+    { ProcessId: 5103, ParentProcessId: noticePid, SessionId: 1, CreationDate: noticeTicks + 20n, Name: 'Electron.exe', CommandLine: 'Electron.exe --type=gpu-process' },
+  ] : []);
+  const round1Host = await round1.launch(spawnedHandle);
+  assert.equal(round1.calls(), 4);
+  await round1Host.closeAfterShutdown(round1Host.release);
+
+  liveNotice = noticePid;
+  const verifyRounds = await makeRebootedLauncher(call => {
+    if (call === 1) {
+      liveNotice = undefined;
+      return [
+        { ProcessId: noticePid, ParentProcessId: hostPid, SessionId: 1, CreationDate: noticeTicks, Name: 'Electron.exe', CommandLine: 'Electron.exe startup-notice.cjs' },
+        { ProcessId: 5102, ParentProcessId: noticePid, SessionId: 1, CreationDate: noticeTicks + 10n, Name: 'Electron.exe', CommandLine: 'Electron.exe --type=renderer' },
+      ];
+    }
+    if (call === 2 || call === 4) {
+      return [
+        { ProcessId: 5102, ParentProcessId: noticePid, SessionId: 1, CreationDate: noticeTicks + 10n, Name: 'Electron.exe', CommandLine: 'Electron.exe --type=renderer' },
+      ];
+    }
+    return [];
+  });
+  const verifyRoundsHost = await verifyRounds.launch(spawnedHandle);
+  assert.equal(verifyRounds.calls(), 5);
+  await verifyRoundsHost.closeAfterShutdown(verifyRoundsHost.release);
+
+  liveNotice = undefined;
+  const unrelated = await makeRebootedLauncher(() => [
+    { ProcessId: 9102, ParentProcessId: 9101, SessionId: 1, CreationDate: noticeTicks + 10n, Name: 'Cindy.exe', CommandLine: 'Cindy.exe --type=renderer' },
+  ]);
+  await assert.rejects(unrelated.launch(spawnedHandle), { code: 'WRITER_STILL_RUNNING' });
+  assert.equal(unrelated.calls(), 1);
+
+  const neverSpawned = await makeRebootedLauncher(() => [
+    { ProcessId: 5102, ParentProcessId: noticePid, SessionId: 1, CreationDate: noticeTicks + 10n, Name: 'Electron.exe', CommandLine: 'Electron.exe --type=renderer' },
+  ]);
+  await assert.rejects(neverSpawned.launch(fakeNoticeHandle(() => undefined)), { code: 'WRITER_STILL_RUNNING' });
+  assert.equal(neverSpawned.calls(), 1);
+
+  const stuck = await makeRebootedLauncher(() => [
+    { ProcessId: 5102, ParentProcessId: noticePid, SessionId: 1, CreationDate: noticeTicks + 10n, Name: 'Electron.exe', CommandLine: 'Electron.exe --type=renderer' },
+  ]);
+  const startedWait = performance.now();
+  await assert.rejects(stuck.launch(spawnedHandle), { code: 'WRITER_STILL_RUNNING' });
+  assert.ok(performance.now() - startedWait >= 4500, 'exiting notice retry must time out after ~5s');
+  assert.ok(stuck.calls() > 1);
+  assert.ok(clockOffset > 0);
 });

@@ -21,10 +21,12 @@ class FakeChild extends EventEmitter {
   disconnected = 0;
   kills: Array<NodeJS.Signals | undefined> = [];
   autoExitOnDisconnect: boolean;
-  constructor(pid: number, autoExitOnDisconnect = true) {
+  autoExitOnKill: boolean;
+  constructor(pid: number, autoExitOnDisconnect = true, autoExitOnKill = true) {
     super();
     this.pid = pid;
     this.autoExitOnDisconnect = autoExitOnDisconnect;
+    this.autoExitOnKill = autoExitOnKill;
   }
   disconnect() {
     this.disconnected += 1;
@@ -35,7 +37,7 @@ class FakeChild extends EventEmitter {
   }
   kill(signal?: NodeJS.Signals) {
     this.kills.push(signal);
-    queueMicrotask(() => this.finish(null, signal ?? 'SIGTERM'));
+    if (this.autoExitOnKill) queueMicrotask(() => this.finish(null, signal ?? 'SIGTERM'));
     return true;
   }
   finish(code: number | null, signal: NodeJS.Signals | null) {
@@ -152,4 +154,38 @@ test('startHostStartupNotice falls back to SIGKILL when child ignores disconnect
   await closing;
   assert.deepEqual(children[0].kills, ['SIGKILL']);
   assert.equal(existsSync(chainDir), false);
+});
+
+test('startHostStartupNotice bounds close wait after SIGKILL and retains lastSpawned after child exit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const env = makeChain(t);
+  markStartupNoticeStart({ region: 'global', platform: 'win32', text: 'Starting…', startedAt: env.getClock() - 5000, environment: env.environment });
+  const children: FakeChild[] = [];
+  const notice = startHostStartupNotice({
+    region: 'global', platform: 'win32', electronBinary: 'C:\\electron.exe', scriptPath: 'C:\\notice.cjs',
+    environment: env.environment,
+    spawnChild: () => {
+      const child = new FakeChild(7101, false, false);
+      children.push(child);
+      return child as unknown as ChildProcess;
+    },
+    closeTimeoutMs: 30,
+    killTimeoutMs: 50,
+  });
+  assert.equal(notice.pid(), 7101);
+  assert.equal(notice.lastSpawned?.()?.pid, 7101);
+
+  let settled = false;
+  const closing = notice.close().then(() => { settled = true; });
+  t.mock.timers.tick(30);
+  await Promise.resolve();
+  assert.deepEqual(children[0].kills, ['SIGKILL']);
+  assert.equal(settled, false);
+
+  t.mock.timers.tick(50);
+  await closing;
+  assert.equal(settled, true);
+  children[0].finish(null, 'SIGKILL');
+  assert.equal(notice.pid(), undefined);
+  assert.equal(notice.lastSpawned?.()?.pid, 7101);
 });

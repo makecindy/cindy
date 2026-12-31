@@ -46,7 +46,7 @@ import { isUnattendedCloudGuest } from './unattendedCloudGuest.js';
 import { readPackagedDesktopExpectedRelease, type CutoverReleaseIdentity } from './hostAttachConsistencyCore.js';
 import originalFs from 'original-fs';
 import { coldStartVerifier, type StartupVerifyReport } from './releaseHandoverCore.js';
-import { markStartupNoticeStart, startupNoticeDone } from './startupNoticeChain.js';
+import { detachStartupNoticeChain, markStartupNoticeStart, startupNoticeDone } from './startupNoticeChain.js';
 import { enterManagedDesktop, managedHandoverStarted } from './profileHandoverLauncher.js';
 import { installHandoverSwitch } from './hostHandoverSwitchCore.js';
 import { createProfileStartupDiagnostics, type StartupDiagnostic } from './profileStartupDiagnostics.js';
@@ -351,6 +351,8 @@ async function startDesktop(): Promise<void> {
           update: { source, appData, region: CURRENT_CINDY_REGION },
           startedAt: Date.now() - process.uptime() * 1000,
         });
+        process.once('exit', startupNoticeDone);
+        if (typeof app.once === 'function') app.once('will-quit', startupNoticeDone);
         const route = await enterManagedDesktop({ source, region: CURRENT_CINDY_REGION, version: app.getVersion(),
           appData, platform: process.platform }, process.resourcesPath, async () => {
           const check = await verify();
@@ -364,7 +366,7 @@ async function startDesktop(): Promise<void> {
           handover.reject(error);
           return 'legacy' as const;
         });
-        if (route === 'coordinate') abort(0);
+        if (route === 'coordinate') { detachStartupNoticeChain(); abort(0); }
         managedAttach = route === 'attach';
       }
     }
@@ -476,6 +478,7 @@ async function startDesktop(): Promise<void> {
             abort(1);
           }
           if (copyOutcome === 'relaunch') {
+            detachStartupNoticeChain();
             app.relaunch({ args: stripHandoverResultArg(process.argv.slice(1)) });
             abort(0);
           }
@@ -520,6 +523,7 @@ async function startDesktop(): Promise<void> {
           if (preReadyRelaunch.relaunched) {
             throw recoveryFailure('VERIFY');
           }
+          detachStartupNoticeChain();
           app.relaunch({
             args: buildPreReadyRelaunchArgs(process.argv.slice(1), {
               firstServiceConnection: Boolean(attachedClientData?.firstServiceConnection),
