@@ -13,6 +13,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { PROVIDER_GROUP_REMOTE_CHANNEL, providerShareGuestPeer, type RemoteAgentFastPolicy } from '@cindy/device-link';
 import { createGroupFastPolicyStore, groupFastPolicyStore } from '../../../desktop/src/main/provider-group/fastPolicyStore.js';
+import { __testing as fileLocks } from '../../../desktop/src/main/device-link/crossProcessLock.js';
 import { createGroupFastPolicySync } from '../../../desktop/src/main/provider-group/fastPolicySyncCore.js';
 import { createRemoteAgentHost } from '../../../desktop/src/main/remote-agent/host/runHost.js';
 import { relayKeyFor, relaySessionIdFor } from '../../../desktop/src/main/remote-agent/host/groupRelay.js';
@@ -952,6 +953,8 @@ test("a running task's Fast setting still holds after half an hour because the o
   const task = await mini.run('sender', 's1');
   assert.equal(task.fastModePolicy.isAllowed(), true);
 
+  fileLocks.setProcessIdentityProbeOverride(async () => ({ status: 'unavailable' }));
+  f.after(() => fileLocks.setProcessIdentityProbeOverride(null));
   let later = 0;
   const wall = Date.now.bind(Date), mono = performance.now.bind(performance);
   t.mock.method(Date, 'now', () => wall() + later);
@@ -964,11 +967,12 @@ test("a running task's Fast setting still holds after half an hour because the o
     writing++;
     try { return await withWriter(task); } finally { writing--; }
   });
+  const notices = () => f.state.effects.filter(effect => effect === 'fast policy').length;
   for (const minutes of [0, 16, 32, 48]) {
-    const before = sent;
-    const giveUp = mono() + slowFsScaledTimeout(10_000, 'the policy going out again and its writes ending');
+    const before = sent, syncEnded = notices() + 2;
+    const giveUp = mono() + slowFsScaledTimeout(10_000, 'the policy going out again and that sync ending');
     later = minutes * 60_000;
-    while (sent === before || writing) {
+    while (sent === before || writing || notices() < syncEnded) {
       assert.ok(mono() < giveUp, `no confirmation after ${minutes} minutes`);
       if (sent === before) t.mock.timers.tick(5_000);
       // real-wait: 等真实文件写入和锁释放，之后才能把时钟往后拨。
