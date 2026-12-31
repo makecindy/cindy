@@ -11,6 +11,7 @@ import {
   COMPOSER_DRAFT_MAX_BROWSER_COMMENTS_BYTES,
   COMPOSER_DRAFT_MUTATE_CHANNEL,
   COMPOSER_DRAFT_NEW_SESSION_KEY,
+  COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS,
   createComposerDraftUnsupportedPeers,
   isScopedPeer,
   isValidComposerDraftBlobUrl,
@@ -233,6 +234,17 @@ interface PendingRemoteRemoval {
   addedBack?: 'shown' | 'hidden';
 }
 
+interface DroppedAnnotations {
+  annotations: string;
+  capabilityEpoch: number;
+  recordedAt: number;
+}
+
+interface DirtyAnnotations {
+  dropped?: DroppedAnnotations;
+  lastTimeout?: number;
+}
+
 interface UncertainRemoteAdd {
   lateAdds: number;
   hostHasCopy: boolean;
@@ -405,15 +417,14 @@ function toHostAttachmentInput(
   file: AttachedFile,
   target: DraftSyncTarget,
   prevSignature?: string,
-  ignoreAnnotations = false,
 ): OutboundDraftAttachmentInput | null {
   const category = toDraftAttachmentCategory(file.category);
-  const annotations = ignoreAnnotations ? {} : normalizedDraftAttachmentAnnotations(file);
+  const annotations = normalizedDraftAttachmentAnnotations(file);
   if (target.kind === 'remote') {
     if (!shouldPreuploadComposerDraftAttachment(category, file.size)) return null;
     if (isRemoteDraftBaseImageMaterialized(file, target.deviceId)) {
       const hasAnnotations = Boolean(annotations.annotationStrokes?.length);
-      const prevHadAnnotations = !ignoreAnnotations && signatureHasAnnotations(prevSignature);
+      const prevHadAnnotations = signatureHasAnnotations(prevSignature);
       if (!hasAnnotations && !prevHadAnnotations) return null;
       return {
         id: file.id,
@@ -775,14 +786,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const consumedHostClearByRevKey = new Map<string, { revision: number; clearedAt: number }>();
   const liveHostDraftFloorByRevKey = new Map<string, number>();
   const inFlightAddIdsByKey = new Map<string, Set<string>>();
-  const dirtyAnnotationIdsByKey = new Map<string, Set<string>>();
+  const dirtyAnnotationIdsByKey = new Map<string, Map<string, DirtyAnnotations>>();
   const cancelledAddIdsByKey = new Map<string, Set<string>>();
   const inFlightAttachmentAdds = new Map<string, Promise<void> | null>();
   const removedAttachmentAdds = new Set<string>();
   const settlingAttachmentRemovals = new Set<string>();
   const legacyImageMigrations = new Map<string, Map<string, { url: string; clearEpoch: number; status: 'pending' | 'failed'; cancelled?: boolean }>>();
   const unsupportedRemoteDevices = createComposerDraftUnsupportedPeers();
-  const annotationUnsupportedRemoteDevices = createComposerDraftUnsupportedPeers();
   const remotePeers = new Map<string, RemoteDraftPeerState>();
   const remoteDeviceFlushes = new Map<string, RemoteDraftDeviceFlush>();
   const localEdits = new Map<string, number>();
@@ -846,6 +856,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   let ownerGeneration = 0;
   let nextRemotePeerEpoch = 0;
   let nextRemoteDraftTextVersion = 0;
+  let nextAnnotationTimeout = 0;
   let localPushUnsub: (() => void) | null = null;
   let remotePushUnsub: (() => void) | null = null;
   const defaultImeToken = {};
@@ -884,10 +895,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       annotationImageSize?: unknown;
     },
     targetKind: DraftSyncTarget['kind'],
-    ignoreAnnotations = false,
   ): string {
     const { mediaUrl, stagedPath } = resolveHostAttachmentSource(file, targetKind);
-    const annotations = ignoreAnnotations ? '' : annotationSignaturePart(file);
+    const annotations = annotationSignaturePart(file);
     return `${mediaUrl ?? ''}\u0000${stagedPath ?? ''}\u0000${file.url ?? ''}\u0000${annotations}`;
   }
 
@@ -898,7 +908,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (oldest !== undefined) {
         remotePeers.delete(oldest);
         unsupportedRemoteDevices.delete(oldest);
-        annotationUnsupportedRemoteDevices.delete(oldest);
       }
     }
     remotePeers.set(deviceId, peer);
@@ -957,14 +966,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     unsupportedRemoteDevices.delete(deviceId);
   }
 
-  function isRemoteAnnotationUnsupported(deviceId: string): boolean {
-    const peer = remotePeers.get(deviceId);
-    return peer !== undefined && annotationUnsupportedRemoteDevices.has(deviceId, peer.capabilityEpoch);
+  function rememberDirtyAnnotations(key: string, attachmentId: string, state?: DirtyAnnotations): void {
+    const dirtyIds = dirtyAnnotationIdsByKey.get(key) ?? new Map<string, DirtyAnnotations>();
+    dirtyIds.set(attachmentId, state ?? dirtyIds.get(attachmentId) ?? {});
+    dirtyAnnotationIdsByKey.set(key, dirtyIds);
   }
 
-  function recordRemoteAnnotationUnsupported(deviceId: string, mark: RemoteDraftPeerMark): void {
-    if (!getRemotePeerSince(deviceId, mark)) return;
-    annotationUnsupportedRemoteDevices.add(deviceId, mark.capabilityEpoch);
+  function wereAnnotationsDropped(key: string, file: AttachedFile, deviceId: string): boolean {
+    const dropped = dirtyAnnotationIdsByKey.get(key)?.get(file.id)?.dropped;
+    if (!dropped || dropped.capabilityEpoch !== remotePeers.get(deviceId)?.capabilityEpoch) return false;
+    const age = Date.now() - dropped.recordedAt;
+    return age >= 0 && age < COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS && dropped.annotations === annotationSignaturePart(file);
   }
 
   function scopedKey(localKey: string): string {
@@ -2046,7 +2058,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       else observedLocalSpills.delete(key);
     }
     const targetKind: DraftSyncTarget['kind'] = remoteDeviceId ? 'remote' : 'local';
-    const ignoreAnnotations = Boolean(remoteDeviceId && isRemoteAnnotationUnsupported(remoteDeviceId));
     const currentSnapshotAttachments = adapter.getDraftSnapshot(localKey).attachments;
     const currentById = new Map(currentSnapshotAttachments.map((att) => [att.id, att]));
     const inFlightForKey = inFlightAddIdsByKey.get(key);
@@ -2056,13 +2067,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const localPrev = currentById.get(att.id);
       if (!localPrev || localPrev.category !== 'image' || localPrev.annotated) continue;
       const hasLocalStrokes = (localPrev.annotationStrokes?.length ?? 0) > 0;
-      const localSig = attachmentSignature(localPrev, targetKind, false);
+      const localSig = attachmentSignature(localPrev, targetKind);
       const hasUnsyncableLocalStrokes = hasLocalStrokes && !signatureHasAnnotations(localSig);
       const dirtySet = dirtyAnnotationIdsByKey.get(key);
+      const dirty = dirtySet?.get(att.id);
+      const localAnnotations = annotationSignaturePart(localPrev);
+      const revertedToSynced = Boolean(remoteDeviceId) && dirty?.lastTimeout === undefined &&
+        previouslySynced?.get(att.id)?.split('\u0000')[3] === localAnnotations;
       if (
-        dirtySet?.has(att.id) &&
+        dirtySet && dirty &&
         !inFlightForKey?.has(att.id) &&
-        annotationSignaturePart(att) === annotationSignaturePart(localPrev)
+        (revertedToSynced || annotationSignaturePart(att) === localAnnotations)
       ) {
         dirtySet.delete(att.id);
         if (dirtySet.size === 0) dirtyAnnotationIdsByKey.delete(key);
@@ -2070,7 +2085,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (
         inFlightForKey?.has(att.id) ||
         Boolean(dirtyAnnotationIdsByKey.get(key)?.has(att.id)) ||
-        (ignoreAnnotations && hasLocalStrokes) ||
         hasUnsyncableLocalStrokes
       ) {
         preserveLocalAnnotationIds.add(att.id);
@@ -2084,7 +2098,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
     syncedAttachmentIdsByKey.set(
       key,
-      new Map(hostAttachments.map((att) => [att.id, attachmentSignature(att, targetKind, ignoreAnnotations)])),
+      new Map(hostAttachments.map((att) => [att.id, attachmentSignature(att, targetKind)])),
     );
 
     let nextBrowserComments: BrowserCommentDraftItem[] | undefined;
@@ -5270,33 +5284,40 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   }
 
   function getPendingAttachmentUpload(
+    key: string,
     file: AttachedFile,
     target: DraftSyncTarget,
     synced: ReadonlyMap<string, string> | undefined,
   ) {
-    const ignoreAnnotations = target.kind === 'remote' && isRemoteAnnotationUnsupported(target.deviceId);
-    const signature = attachmentSignature(file, target.kind, ignoreAnnotations);
+    const signature = attachmentSignature(file, target.kind);
     const prevSignature = synced?.get(file.id);
     if (prevSignature === signature) return null;
+    const sameBase = prevSignature !== undefined && signatureBasePart(prevSignature) === signatureBasePart(signature);
     if (
-      !ignoreAnnotations &&
       file.category === 'image' &&
       file.annotated !== true &&
       (file.annotationStrokes?.length ?? 0) > 0 &&
       !signatureHasAnnotations(signature) &&
-      prevSignature !== undefined &&
-      signatureBasePart(prevSignature) === signatureBasePart(signature)
+      sameBase
     ) {
       return null;
     }
-    const input = toHostAttachmentInput(file, target, prevSignature, ignoreAnnotations);
+    if (
+      target.kind === 'remote' &&
+      (sameBase || isRemoteDraftBaseImageMaterialized(file, target.deviceId)) &&
+      wereAnnotationsDropped(key, file, target.deviceId)
+    ) {
+      return null;
+    }
+    const input = toHostAttachmentInput(file, target, prevSignature);
     return input ? { input, signature } : null;
   }
 
   function hasPendingRemoteAttachments(localKey: string, target: DraftSyncTarget): boolean {
-    const synced = syncedAttachmentIdsByKey.get(scopedKey(localKey));
+    const key = scopedKey(localKey);
+    const synced = syncedAttachmentIdsByKey.get(key);
     return adapter.getDraftSnapshot(localKey).attachments.some((file) =>
-      getPendingAttachmentUpload(file, target, synced) !== null,
+      getPendingAttachmentUpload(key, file, target, synced) !== null,
     );
   }
 
@@ -6079,7 +6100,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
     const dirtyAnnotations = dirtyAnnotationIdsByKey.get(key);
     if (dirtyAnnotations) {
-      for (const dirtyId of [...dirtyAnnotations]) {
+      for (const dirtyId of [...dirtyAnnotations.keys()]) {
         if (!currentIds.has(dirtyId)) dirtyAnnotations.delete(dirtyId);
       }
       if (dirtyAnnotations.size === 0) dirtyAnnotationIdsByKey.delete(key);
@@ -6201,7 +6222,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         continue;
       }
       if (target.kind === 'local' && hasPendingLegacy) continue;
-      const upload = getPendingAttachmentUpload(file, target, prevMap);
+      const upload = getPendingAttachmentUpload(key, file, target, prevMap);
       if (!upload) {
         if (target.kind === 'remote' && isRemoteMaterializationValid(file, target.deviceId)) forgetRemoval(file.id);
         continue;
@@ -6225,13 +6246,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         !file.annotated &&
         annotationSignaturePart(file) !== prevSyncedAnnotation
       ) {
-        let dirtyIds = dirtyAnnotationIdsByKey.get(key);
-        if (!dirtyIds) {
-          dirtyIds = new Set();
-          dirtyAnnotationIdsByKey.set(key, dirtyIds);
-        }
-        dirtyIds.add(file.id);
+        rememberDirtyAnnotations(key, file.id);
       }
+      const timeoutAtAdd = dirtyAnnotationIdsByKey.get(key)?.get(file.id)?.lastTimeout;
       const replacedRemoval = pendingRemoteRemovedByKey.get(key)?.ids.get(file.id);
       const replacesPendingRemoval = target.kind === 'remote' && Boolean(replacedRemoval);
       const mayReplaceHostCopy = prevMap.has(file.id) || replacedRemoval?.awaitingLateAdd === false;
@@ -6296,19 +6313,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             target.kind === 'remote'
               ? (res.attachment ?? res.draft?.attachments.find((item) => item.id === file.id))
               : undefined;
-          if (
-            target.kind === 'remote' &&
-            peerAtAdd &&
-            upload.input.annotationStrokes?.length &&
-            confirmedRemote &&
-            !confirmedRemote.annotationStrokes?.length
-          ) {
-            recordRemoteAnnotationUnsupported(target.deviceId, peerAtAdd);
-          }
+          const annotationsDropped = Boolean(
+            upload.input.annotationStrokes?.length && confirmedRemote && !confirmedRemote.annotationStrokes?.length,
+          );
           const latestAttachments = adapter.getDraftSnapshot(localKey).attachments;
           const latestFile = latestAttachments.find((item) => item.id === file.id);
-          const ignoreLatestAnnotations =
-            target.kind === 'remote' && isRemoteAnnotationUnsupported(target.deviceId);
           const hostProjected =
             target.kind === 'remote' &&
             Boolean(latestFile && confirmedRemote) &&
@@ -6317,12 +6326,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           let confirmedSignature: string;
           if (hostProjected && latestFile) {
             const projectedSource = resolveHostAttachmentSource(latestFile, 'remote');
-            const confirmedAnnotations = ignoreLatestAnnotations ? '' : annotationSignaturePart(file);
+            const confirmedAnnotations = annotationsDropped ? '' : annotationSignaturePart(file);
             confirmedSignature = `${projectedSource.mediaUrl ?? ''}\u0000${projectedSource.stagedPath ?? ''}\u0000${latestFile.url ?? ''}\u0000${confirmedAnnotations}`;
           } else {
-            confirmedSignature = ignoreLatestAnnotations
-              ? attachmentSignature(file, 'remote', true)
-              : upload.signature;
+            confirmedSignature = annotationsDropped ? `${signatureBasePart(upload.signature)}\u0000` : upload.signature;
           }
           const map = syncedAttachmentIdsByKey.get(key) ?? new Map<string, string>();
           map.set(file.id, confirmedSignature);
@@ -6344,8 +6351,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           }
           if (
             latestFile &&
-            attachmentSignature(latestFile, target.kind, ignoreLatestAnnotations) !== confirmedSignature
+            attachmentSignature(latestFile, target.kind) !== confirmedSignature
           ) {
+            if (annotationsDropped && peerAtAdd) {
+              const lastTimeout = dirtyAnnotationIdsByKey.get(key)?.get(file.id)?.lastTimeout;
+              rememberDirtyAnnotations(key, file.id, {
+                lastTimeout: lastTimeout === timeoutAtAdd ? undefined : lastTimeout,
+                dropped: {
+                  annotations: annotationSignaturePart(file),
+                  capabilityEpoch: peerAtAdd.capabilityEpoch,
+                  recordedAt: Date.now(),
+                },
+              });
+            }
             resyncAfterSettle = true;
           } else {
             const dirtyIds = dirtyAnnotationIdsByKey.get(key);
@@ -6358,7 +6376,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         .catch((err) => {
           if (isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target) && isClearEpochCurrent(key, clearEpochAtStart)) {
             if (target.kind === 'remote') {
-              if (mayStillLandOnHost(err)) recordUncertainRemoteAdd(key, file.id, mayReplaceHostCopy);
+              if (mayStillLandOnHost(err)) {
+                recordUncertainRemoteAdd(key, file.id, mayReplaceHostCopy);
+                const dirty = dirtyAnnotationIdsByKey.get(key)?.get(file.id);
+                if (dirty) dirty.lastTimeout = ++nextAnnotationTimeout;
+              }
               keepStaleHostCopyRemovable();
             } else if (cancelledAddIdsByKey.get(key)?.has(file.id)) clearCancelledAndPendingRemoval(file.id);
           }
@@ -7304,7 +7326,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     for (const migrations of legacyImageMigrations.values()) for (const entry of migrations.values()) entry.cancelled = true;
     legacyImageMigrations.clear();
     unsupportedRemoteDevices.clear();
-    annotationUnsupportedRemoteDevices.clear();
     remotePeers.clear();
     remoteDeviceFlushes.clear();
     restoredHostFallbacks.clear();
