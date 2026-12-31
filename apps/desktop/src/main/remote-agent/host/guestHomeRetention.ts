@@ -38,6 +38,7 @@ export interface PruneExpiredGuestHomesInput {
   activeNativeIds?: ReadonlySet<string>;
   readActiveGuestScopes?: () => ActiveGuestScopesSnapshot;
   withGuestHomeLock?: GuestHomeLockRunner;
+  canContinue?: () => boolean;
   now?: number;
   log?: GuestHomeRetentionLog;
 }
@@ -187,8 +188,10 @@ async function pruneSubtreeFiles(
   segments: readonly string[],
   cutoffMs: number,
   readActiveNativeIds: () => ReadonlySet<string>,
+  shouldContinue: () => boolean,
   counters: { removedFiles: number; removedBytes: number; errors: number },
 ): Promise<void> {
+  if (!shouldContinue()) return;
   const resolved = await resolveSafeSubdir(guestDir, segments);
   if (resolved.hadError) {
     counters.errors += 1;
@@ -198,6 +201,7 @@ async function pruneSubtreeFiles(
   const subtreeRoot = resolved.dir;
 
   const visit = async (dir: string, isRoot: boolean): Promise<void> => {
+    if (!shouldContinue()) return;
     let entries;
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
@@ -207,6 +211,7 @@ async function pruneSubtreeFiles(
     }
 
     for (const entry of entries) {
+      if (!shouldContinue()) return;
       if (!isSafeChildName(entry.name)) continue;
       const target = path.resolve(dir, entry.name);
       if (!isInside(subtreeRoot, target)) continue;
@@ -225,6 +230,7 @@ async function pruneSubtreeFiles(
       if (!stat.isFile()) continue;
       if (stat.mtimeMs >= cutoffMs) continue;
       if (matchesActiveNativeId(target, entry.name, readActiveNativeIds())) continue;
+      if (!shouldContinue()) return;
       try {
         await fsp.unlink(target);
         counters.removedFiles += 1;
@@ -234,7 +240,7 @@ async function pruneSubtreeFiles(
       }
     }
 
-    if (!isRoot) {
+    if (!isRoot && shouldContinue()) {
       try {
         const remaining = await fsp.readdir(dir);
         if (remaining.length === 0) await fsp.rmdir(dir);
@@ -249,8 +255,10 @@ async function pruneSubtreeFiles(
 async function pruneExpiredCodexLogDb(
   guestDir: string,
   cutoffMs: number,
+  shouldContinue: () => boolean,
   counters: { removedFiles: number; removedBytes: number; errors: number },
 ): Promise<void> {
+  if (!shouldContinue()) return;
   const resolvedCodex = await resolveSafeSubdir(guestDir, ['codex']);
   if (resolvedCodex.hadError) {
     counters.errors += 1;
@@ -287,6 +295,7 @@ async function pruneExpiredCodexLogDb(
   if (latestMtimeMs >= cutoffMs) return;
 
   for (const target of targets) {
+    if (!shouldContinue()) return;
     try {
       await fsp.unlink(target.filePath);
       counters.removedFiles += 1;
@@ -320,7 +329,19 @@ export async function pruneExpiredGuestHomes(
   };
   const readScopes = input.readActiveGuestScopes ?? (() => fallbackScopes);
   const runWithLock: GuestHomeLockRunner = input.withGuestHomeLock ?? ((_name, fn) => fn());
+  const shouldContinue = input.canContinue ?? (() => true);
   const guestHomesRoot = path.resolve(input.runsRoot, 'guest-homes');
+
+  if (!shouldContinue()) {
+    return {
+      skipped: true,
+      retentionDays,
+      removedGuestDirs: 0,
+      removedFiles: 0,
+      removedBytes: 0,
+      errors: 0,
+    };
+  }
 
   let entries;
   try {
@@ -353,20 +374,22 @@ export async function pruneExpiredGuestHomes(
   const counters = { removedFiles: 0, removedBytes: 0, errors: 0 };
 
   for (const entry of entries) {
+    if (!shouldContinue()) break;
     if (!isSafeChildName(entry.name)) continue;
     if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
     const guestDir = path.resolve(guestHomesRoot, entry.name);
     if (!isInside(guestHomesRoot, guestDir)) continue;
 
     await runWithLock(entry.name, async () => {
+      if (!shouldContinue()) return;
       const liveScopes = readScopes();
       const isActive = liveScopes.guestDirs.has(entry.name);
       if (!isActive) {
         const activity = await inspectGuestTree(guestDir);
-        if (!readScopes().guestDirs.has(entry.name) && !activity.hasError && activity.latestMtimeMs !== null && activity.latestMtimeMs < cutoffMs) {
+        if (shouldContinue() && !readScopes().guestDirs.has(entry.name) && !activity.hasError && activity.latestMtimeMs !== null && activity.latestMtimeMs < cutoffMs) {
           try {
             const dirStat = await fsp.lstat(guestDir);
-            if (!dirStat.isSymbolicLink() && dirStat.isDirectory()) {
+            if (!dirStat.isSymbolicLink() && dirStat.isDirectory() && shouldContinue()) {
               await fsp.rm(guestDir, { recursive: true, force: true });
               removedGuestDirs += 1;
               counters.removedBytes += activity.totalBytes;
@@ -379,11 +402,12 @@ export async function pruneExpiredGuestHomes(
       }
 
       for (const segments of PRUNABLE_SUBDIRS) {
-        await pruneSubtreeFiles(guestDir, segments, cutoffMs, () => readScopes().nativeIds, counters);
+        if (!shouldContinue()) return;
+        await pruneSubtreeFiles(guestDir, segments, cutoffMs, () => readScopes().nativeIds, shouldContinue, counters);
       }
 
-      if (!readScopes().guestDirs.has(entry.name)) {
-        await pruneExpiredCodexLogDb(guestDir, cutoffMs, counters);
+      if (shouldContinue() && !readScopes().guestDirs.has(entry.name)) {
+        await pruneExpiredCodexLogDb(guestDir, cutoffMs, shouldContinue, counters);
       }
     });
   }
@@ -415,6 +439,7 @@ export interface GuestHomeRetentionSweeperDeps {
   readLimits(): RemoteAgentLimits;
   activeGuestScopes(): ActiveGuestScopesSnapshot;
   withGuestHomeLock?: GuestHomeLockRunner;
+  canContinue?: () => boolean;
   now?: () => number;
   initialDelayMs?: number;
   intervalMs?: number;
@@ -424,6 +449,7 @@ export interface GuestHomeRetentionSweeperDeps {
 export interface GuestHomeRetentionSweeper {
   trigger(): Promise<PruneExpiredGuestHomesResult | null>;
   dispose(): void;
+  whenIdle(): Promise<void>;
 }
 
 export function createGuestHomeRetentionSweeper(
@@ -436,7 +462,8 @@ export function createGuestHomeRetentionSweeper(
   let rerunRequested = false;
 
   const runOnce = async (): Promise<PruneExpiredGuestHomesResult | null> => {
-    if (disposed) return null;
+    const shouldContinue = () => !disposed && (deps.canContinue?.() ?? true);
+    if (!shouldContinue()) return null;
     let limits: RemoteAgentLimits;
     try {
       limits = deps.readLimits();
@@ -454,6 +481,7 @@ export function createGuestHomeRetentionSweeper(
         limits,
         readActiveGuestScopes: () => deps.activeGuestScopes(),
         withGuestHomeLock: deps.withGuestHomeLock,
+        canContinue: shouldContinue,
         now: deps.now?.(),
         log: deps.log,
       });
@@ -515,6 +543,11 @@ export function createGuestHomeRetentionSweeper(
       rerunRequested = false;
       clearTimeout(initialTimer);
       clearInterval(periodicTimer);
+    },
+    async whenIdle(): Promise<void> {
+      while (inFlight) {
+        await inFlight.catch(() => undefined);
+      }
     },
   };
 }

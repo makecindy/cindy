@@ -4506,6 +4506,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         if (host && current()) await host.revalidateModelAccess();
       },
     },
+    remoteAgentGuestHomes: {
+      activeGuestScopes: () => {
+        const host = remoteAgentHost;
+        return host && current()
+          ? host.activeGuestScopes()
+          : { guestDirs: new Set<string>(), nativeIds: new Set<string>() };
+      },
+      withGuestHomeLock: <T>(guestDirName: string, fn: () => Promise<T>): Promise<T> => {
+        const host = remoteAgentHost;
+        return host && current() ? host.withGuestHomeLock(guestDirName, fn) : fn();
+      },
+    },
     async abortProviderShareReshare(match: (controller: string) => boolean, reshareKey: string): Promise<void> {
       assertCurrent();
       const host = remoteAgentHost;

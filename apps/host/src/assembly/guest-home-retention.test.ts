@@ -1,0 +1,413 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+
+import {
+  beginAppSessionBoundary,
+  commitVolatileAppSession,
+  ownerScopedUserDataPath,
+} from '../../../desktop/src/main/appSessionState.js';
+import type { ActiveGuestScopesSnapshot, GuestHomeLockRunner } from '../../../desktop/src/main/remote-agent/host/guestHomeRetention.js';
+import { saveRemoteAgentLimits } from '../../../desktop/src/main/remote-agent/host/limitsStore.js';
+import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createProfileHoldNotifier } from '../agent/profile-hold.js';
+import { createEventHub } from '../events.mjs';
+import {
+  createHostGuestHomeRetention,
+  wireHostGuestHomeRetention,
+  type HostGuestHomeRetentionHandle,
+} from './guest-home-retention.js';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const FIXED_NOW = Date.UTC(2027, 0, 1, 12, 0, 0);
+
+async function writeAgedFile(filePath: string, content: string, ageDays: number, now = FIXED_NOW): Promise<void> {
+  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  await fsp.writeFile(filePath, content, 'utf8');
+  const mtime = new Date(now - ageDays * DAY_MS);
+  await fsp.utimes(filePath, mtime, mtime);
+}
+
+async function waitFor(check: () => boolean, label: string, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    // real-wait: poll filesystem watcher and async retention sweep completion
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+function setupHostRetentionEnv(
+  t: TestContext,
+  options: {
+    ownerId?: string;
+    activeScopes?: () => ActiveGuestScopesSnapshot;
+    withGuestHomeLock?: GuestHomeLockRunner;
+    initialDelayMs?: number;
+    intervalMs?: number;
+    now?: () => number;
+  } = {},
+) {
+  const profileDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-guest-ret-')));
+  const ownerId = options.ownerId ?? `owner-ret-${randomUUID().slice(0, 8)}`;
+  configureAppDataDir(profileDir);
+  configureHostOwner({ userDataDir: profileDir, ownerId });
+  const ownerDir = ownerScopedUserDataPath();
+  fs.mkdirSync(ownerDir, { recursive: true, mode: 0o700 });
+  const limitsFile = path.join(ownerDir, 'remote-agent-limits.json');
+  const guestHomesRoot = path.join(profileDir, 'remote-agent', 'guest-homes');
+
+  let held = false;
+  const profileHolds = createProfileHoldNotifier();
+  const writableListeners = new Set<() => void>();
+  const hub = createEventHub();
+
+  const handle: HostGuestHomeRetentionHandle = createHostGuestHomeRetention({
+    profileDir,
+    isHeld: () => held,
+    onProfileHold: listener => profileHolds.subscribe(listener),
+    addHoldReleaseGate: gate => profileHolds.addReleaseGate(gate),
+    onProfileWritable: listener => {
+      writableListeners.add(listener);
+      return () => { writableListeners.delete(listener); };
+    },
+    onAuthChanged: listener => hub.subscribe((event: { type?: string }) => {
+      if (event.type === 'auth_changed') listener();
+    }),
+    activeGuestScopes: options.activeScopes ?? (() => ({ guestDirs: new Set<string>(), nativeIds: new Set<string>() })),
+    withGuestHomeLock: options.withGuestHomeLock ?? ((_name, fn) => fn()),
+    now: options.now ?? (() => FIXED_NOW),
+    initialDelayMs: options.initialDelayMs ?? 60 * 60 * 1000,
+    intervalMs: options.intervalMs ?? 6 * 60 * 60 * 1000,
+  });
+
+  t.after(async () => {
+    await handle.close();
+    try { fs.chmodSync(limitsFile, 0o600); } catch { }
+    commitVolatileAppSession('signed-out', null, true);
+    configureHostOwner({ userDataDir: profileDir, ownerId: null });
+    fs.rmSync(profileDir, { recursive: true, force: true });
+  });
+
+  return {
+    profileDir,
+    ownerId,
+    ownerDir,
+    limitsFile,
+    guestHomesRoot,
+    profileHolds,
+    writableListeners,
+    hub,
+    handle,
+    setHeld(next: boolean) {
+      held = next;
+      if (next) {
+        profileHolds.notify();
+      } else {
+        for (const listener of [...writableListeners]) listener();
+      }
+    },
+    writeLimits(value: Record<string, unknown>) {
+      fs.writeFileSync(limitsFile, JSON.stringify(value), { mode: 0o600 });
+    },
+  };
+}
+
+test('cleans expired directories in the shared remote-agent/guest-homes root while preserving active and unexpired ones', async t => {
+  const activeGuestDirs = new Set<string>(['guest-active']);
+  const activeNativeIds = new Set<string>(['keep-native-1234']);
+  const f = setupHostRetentionEnv(t, {
+    activeScopes: () => ({ guestDirs: activeGuestDirs, nativeIds: activeNativeIds }),
+  });
+
+  const expiredDir = path.join(f.guestHomesRoot, 'guest-expired');
+  const freshDir = path.join(f.guestHomesRoot, 'guest-fresh');
+  const activeDir = path.join(f.guestHomesRoot, 'guest-active');
+  const activeNativeFile = path.join(activeDir, 'codex', 'sessions', '2026', '10', 'rollout-keep-native-1234.jsonl');
+
+  await writeAgedFile(path.join(expiredDir, 'codex', 'sessions', '2026', '10', 'rollout-old.jsonl'), 'old', 10);
+  await writeAgedFile(path.join(freshDir, 'codex', 'sessions', '2027', '01', 'rollout-fresh.jsonl'), 'fresh', 1);
+  await writeAgedFile(activeNativeFile, 'active-turn', 10);
+  await writeAgedFile(path.join(activeDir, 'codex', 'state_5.sqlite'), 'state', 10);
+
+  f.writeLimits({
+    perDevice: 16,
+    total: 64,
+    idleMinutes: 30,
+    guestHomeRetentionEnabled: true,
+    guestHomeRetentionDays: 3,
+  });
+
+  const result = await f.handle.trigger();
+  assert.ok(result);
+  assert.equal(result.removedGuestDirs, 1);
+  assert.equal(fs.existsSync(expiredDir), false);
+  assert.equal(fs.existsSync(freshDir), true);
+  assert.equal(fs.existsSync(activeDir), true);
+  assert.equal(fs.existsSync(activeNativeFile), true);
+});
+
+test('never deletes expired guest homes when retention is disabled in settings', async t => {
+  const f = setupHostRetentionEnv(t);
+  const expiredDir = path.join(f.guestHomesRoot, 'guest-expired-disabled');
+  await writeAgedFile(path.join(expiredDir, 'codex', 'sessions', '2026', '10', 'rollout-old.jsonl'), 'old', 30);
+
+  f.writeLimits({
+    perDevice: 16,
+    total: 64,
+    idleMinutes: 30,
+    guestHomeRetentionEnabled: false,
+    guestHomeRetentionDays: 1,
+  });
+
+  assert.equal(await f.handle.trigger(), null);
+  assert.equal(fs.existsSync(expiredDir), true);
+});
+
+test('never deletes expired guest homes when remote-agent-limits.json is malformed or unreadable', async t => {
+  const f = setupHostRetentionEnv(t);
+  const expiredDir = path.join(f.guestHomesRoot, 'guest-expired-unreadable');
+  await writeAgedFile(path.join(expiredDir, 'codex', 'sessions', '2026', '10', 'rollout-old.jsonl'), 'old', 30);
+
+  fs.writeFileSync(f.limitsFile, '{broken-json', { mode: 0o600 });
+  assert.equal(await f.handle.trigger(), null);
+  assert.equal(fs.existsSync(expiredDir), true);
+
+  f.writeLimits({
+    perDevice: 16,
+    total: 64,
+    idleMinutes: 30,
+    guestHomeRetentionEnabled: true,
+    guestHomeRetentionDays: 1,
+  });
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    fs.chmodSync(f.limitsFile, 0o000);
+    try {
+      assert.equal(await f.handle.trigger(), null);
+      assert.equal(fs.existsSync(expiredDir), true);
+    } finally {
+      fs.chmodSync(f.limitsFile, 0o600);
+    }
+  }
+});
+
+test('takes effect without restart on both cross-process disk updates and in-process saveRemoteAgentLimits', async t => {
+  const f = setupHostRetentionEnv(t);
+  const expiredByFileWatch = path.join(f.guestHomesRoot, 'guest-expired-watch');
+  const expiredBySave = path.join(f.guestHomesRoot, 'guest-expired-save');
+  await writeAgedFile(path.join(expiredByFileWatch, 'codex', 'sessions', '2026', '10', 'rollout-1.jsonl'), 'old1', 10);
+
+  f.writeLimits({
+    perDevice: 16,
+    total: 64,
+    idleMinutes: 30,
+    guestHomeRetentionEnabled: false,
+    guestHomeRetentionDays: -1,
+  });
+  assert.equal(fs.existsSync(expiredByFileWatch), true);
+
+  f.writeLimits({
+    perDevice: 16,
+    total: 64,
+    idleMinutes: 30,
+    guestHomeRetentionEnabled: true,
+    guestHomeRetentionDays: 1,
+  });
+  await waitFor(() => !fs.existsSync(expiredByFileWatch), 'cross-process file write triggers cleanup without restart');
+
+  await saveRemoteAgentLimits({ guestHomeRetentionEnabled: false, guestHomeRetentionDays: -1 });
+  await writeAgedFile(path.join(expiredBySave, 'codex', 'sessions', '2026', '10', 'rollout-2.jsonl'), 'old2', 10);
+  assert.equal(await f.handle.trigger(), null);
+  assert.equal(fs.existsSync(expiredBySave), true);
+
+  await saveRemoteAgentLimits({ guestHomeRetentionEnabled: true, guestHomeRetentionDays: 2 });
+  await waitFor(() => !fs.existsSync(expiredBySave), 'saveRemoteAgentLimits triggers cleanup without restart');
+});
+
+test('stops and waits for in-flight deletion on profile hold, and resumes when Desktop releases the profile', async t => {
+  const firstEntered = Promise.withResolvers<void>();
+  const allowFirstFinish = Promise.withResolvers<void>();
+  const lockedNames: string[] = [];
+
+  const f = setupHostRetentionEnv(t, {
+    withGuestHomeLock: async (name, fn) => {
+      lockedNames.push(name);
+      if (lockedNames.length === 1) {
+        firstEntered.resolve();
+        await allowFirstFinish.promise;
+      }
+      return fn();
+    },
+  });
+
+  const dirA = path.join(f.guestHomesRoot, 'guest-hold-a');
+  const dirB = path.join(f.guestHomesRoot, 'guest-hold-b');
+  await writeAgedFile(path.join(dirA, 'codex', 'sessions', '2026', '10', 'rollout-a.jsonl'), 'a', 15);
+  await writeAgedFile(path.join(dirB, 'codex', 'sessions', '2026', '10', 'rollout-b.jsonl'), 'b', 15);
+  f.writeLimits({
+    perDevice: 16,
+    total: 64,
+    idleMinutes: 30,
+    guestHomeRetentionEnabled: true,
+    guestHomeRetentionDays: 1,
+  });
+
+  const sweepPromise = f.handle.trigger();
+  await firstEntered.promise;
+
+  f.setHeld(true);
+  let releaseGateResolved = false;
+  const releaseGate = f.profileHolds.mayRelease().then(ok => {
+    releaseGateResolved = true;
+    return ok;
+  });
+  let idleResolved = false;
+  const idleWait = f.handle.whenIdle().then(() => { idleResolved = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(releaseGateResolved, false);
+  assert.equal(idleResolved, false);
+
+  allowFirstFinish.resolve();
+  assert.equal(await releaseGate, true);
+  await idleWait;
+  await sweepPromise;
+
+  assert.equal(lockedNames.length, 1);
+  assert.equal(fs.existsSync(dirA), true);
+  assert.equal(fs.existsSync(dirB), true);
+
+  f.setHeld(false);
+  await f.handle.trigger();
+  assert.equal(fs.existsSync(dirA), false);
+  assert.equal(fs.existsSync(dirB), false);
+});
+
+test('stops and waits for in-flight deletion on account switch and Host shutdown', async t => {
+  const entered = Promise.withResolvers<void>();
+  const releaseLock = Promise.withResolvers<void>();
+  let holdLock = true;
+  const lockedNames: string[] = [];
+
+  const profileDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-ret-life-')));
+  const ownerA = `owner-a-${randomUUID().slice(0, 8)}`;
+  const ownerB = `owner-b-${randomUUID().slice(0, 8)}`;
+  configureAppDataDir(profileDir);
+  configureHostOwner({ userDataDir: profileDir, ownerId: ownerA });
+  const ownerADir = ownerScopedUserDataPath();
+  fs.mkdirSync(ownerADir, { recursive: true, mode: 0o700 });
+  const guestHomesRoot = path.join(profileDir, 'remote-agent', 'guest-homes');
+
+  const profileHolds = createProfileHoldNotifier();
+  const profileWritableListeners = new Set<() => void>();
+  const eventHub = createEventHub();
+  const services = {
+    profileDir,
+    hostWriteRefusal: () => null,
+    profileHolds,
+    profileWritableListeners,
+    eventHub,
+    deviceLink: () => ({
+      remoteAgentGuestHomes: {
+        activeGuestScopes: () => ({ guestDirs: new Set<string>(), nativeIds: new Set<string>() }),
+        withGuestHomeLock: async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
+          lockedNames.push(name);
+          if (holdLock) {
+            holdLock = false;
+            entered.resolve();
+            await releaseLock.promise;
+          }
+          return fn();
+        },
+      },
+    }),
+    hostLog: { info() {}, warn() {} },
+  };
+  const handle = wireHostGuestHomeRetention(services, { isHeldForDesktop: () => false });
+
+  t.after(async () => {
+    await handle.close();
+    commitVolatileAppSession('signed-out', null, true);
+    configureHostOwner({ userDataDir: profileDir, ownerId: null });
+    fs.rmSync(profileDir, { recursive: true, force: true });
+  });
+
+  const dir1 = path.join(guestHomesRoot, 'guest-owner-1');
+  const dir2 = path.join(guestHomesRoot, 'guest-owner-2');
+  await writeAgedFile(path.join(dir1, 'codex', 'sessions', '2026', '10', 'rollout-1.jsonl'), '1', 20, Date.now());
+  await writeAgedFile(path.join(dir2, 'codex', 'sessions', '2026', '10', 'rollout-2.jsonl'), '2', 20, Date.now());
+  fs.writeFileSync(path.join(ownerADir, 'remote-agent-limits.json'), JSON.stringify({
+    perDevice: 16,
+    total: 64,
+    idleMinutes: 30,
+    guestHomeRetentionEnabled: true,
+    guestHomeRetentionDays: 1,
+  }), { mode: 0o600 });
+
+  const sweep = handle.trigger();
+  await entered.promise;
+
+  const endBoundary = beginAppSessionBoundary();
+  let retired = false;
+  const retiring = handle.retire().then(() => { retired = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(retired, false);
+
+  releaseLock.resolve();
+  await retiring;
+  await sweep;
+  assert.equal(lockedNames.length, 1);
+  assert.equal(fs.existsSync(dir1), true);
+  assert.equal(fs.existsSync(dir2), true);
+
+  configureHostOwner({ userDataDir: profileDir, ownerId: ownerB });
+  endBoundary();
+  eventHub.publish({ type: 'auth_changed' });
+
+  assert.equal(await handle.trigger(), null);
+  assert.equal(fs.existsSync(dir1), true);
+
+  const ownerBDir = ownerScopedUserDataPath();
+  fs.mkdirSync(ownerBDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(ownerBDir, 'remote-agent-limits.json'), JSON.stringify({
+    perDevice: 16,
+    total: 64,
+    idleMinutes: 30,
+    guestHomeRetentionEnabled: true,
+    guestHomeRetentionDays: 1,
+  }), { mode: 0o600 });
+  const closeEntered = Promise.withResolvers<void>();
+  const allowCloseFinish = Promise.withResolvers<void>();
+  holdLock = true;
+  const prevLock = services.deviceLink;
+  services.deviceLink = () => ({
+    remoteAgentGuestHomes: {
+      activeGuestScopes: () => ({ guestDirs: new Set<string>(), nativeIds: new Set<string>() }),
+      withGuestHomeLock: async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
+        lockedNames.push(`close:${name}`);
+        if (holdLock) {
+          holdLock = false;
+          closeEntered.resolve();
+          await allowCloseFinish.promise;
+        }
+        return fn();
+      },
+    },
+  });
+  const closeSweep = handle.trigger();
+  await closeEntered.promise;
+  let closed = false;
+  const closing = handle.close().then(() => { closed = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(closed, false);
+  allowCloseFinish.resolve();
+  await closing;
+  await closeSweep;
+  services.deviceLink = prevLock;
+  assert.equal(await handle.trigger(), null);
+});
