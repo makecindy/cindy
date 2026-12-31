@@ -41,6 +41,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
     const hydrateMobileVoiceInteractionSounds = vi.fn(() => interactionSoundsReady);
     const startupSeq = { current: 0 };
     const setVoiceError = vi.fn();
+    const cancelComposerKeyboardRequest = vi.fn();
     const bindings: Record<string, unknown> = {
       voiceState: 'idle', voiceIsProcessing: false,
       mobileVoiceCallStore: {
@@ -48,6 +49,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
         isActiveOrVisible: (state: { callActive: boolean }) => state.callActive,
       },
       stopReplyForRecording: { current: null },
+      cancelComposerKeyboardRequest,
       voicePermissionRequestInFlightRef: { current: false },
       voicePermissionRequestSeqRef: { current: 0 }, voicePermissionRequestAbortRef: { current: null },
       voiceStartupInFlightRef: { current: false }, voiceStartupSeqRef: startupSeq,
@@ -90,7 +92,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
     };
     return {
       run: start(bindings), createGate, createController, controller, startupSeq, finishGate, pendingGate,
-      finishStart, prewarmed, setVoiceError, takePrewarmedMobileVoiceAsr, hydrateMobileVoiceInteractionSounds,
+      finishStart, prewarmed, setVoiceError, cancelComposerKeyboardRequest, takePrewarmedMobileVoiceAsr, hydrateMobileVoiceInteractionSounds,
     };
   }
 
@@ -120,6 +122,13 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
   });
 
   if (page === '[sessionId].tsx') {
+    it('forgets a waiting composer tap once recording takes over', async () => {
+      const test = setup();
+      test.finishGate(undefined);
+      await test.run();
+      expect(test.cancelComposerKeyboardRequest).toHaveBeenCalledOnce();
+    });
+
     it('leaves microphone capture with the active voice call', async () => {
       const test = setup(false, true);
       await test.run();

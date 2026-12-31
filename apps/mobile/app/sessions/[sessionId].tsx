@@ -4025,10 +4025,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setComposerDraft(next);
     prewarmAgentOnTyping();
   }, [prewarmAgentOnTyping, setComposerDraft]);
+  const cancelComposerKeyboardRequest = useCallback(() => composerInputRef.current?.cancelKeyboardRequest?.(), []);
+  useFocusEffect(useCallback(() => cancelComposerKeyboardRequest, [cancelComposerKeyboardRequest]));
   const handleHoldToTalkActiveChange = useCallback((active: boolean) => {
+    if (active) cancelComposerKeyboardRequest();
     holdToTalkActiveRef.current = active;
     if (!active) resumeHomeMoveIfIdle();
-  }, [resumeHomeMoveIfIdle]);
+  }, [cancelComposerKeyboardRequest, resumeHomeMoveIfIdle]);
   const openVoiceOverlayRef = useRef<((options?: OpenTapOverlayOptions) => boolean) | null>(null);
   const voiceOverlayAvailableRef = useRef(false);
   const holdToTalkDraftSnapshotRef = useRef<{
@@ -6846,6 +6849,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || voiceIsProcessing
       || mobileVoiceCallStore.isActiveOrVisible(mobileVoiceCallStore.getState())
     ) return;
+    cancelComposerKeyboardRequest();
     prewarmAgentOnTyping();
     const retryRunSeq = ++voiceRetryRunSeqRef.current;
     failedVoiceRetry.clear();
