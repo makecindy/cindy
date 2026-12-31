@@ -88,13 +88,13 @@ function fixture(...rows: Row[]) {
   return { port, relay: port.groupRelay, ports, router, externalLoad, state };
 }
 
-test('group relay stays dormant without production imports or registration', () => {
+test('group relay is loaded only by the cutover execution, without a registration of its own', () => {
   const root = path.join(import.meta.dirname, '..');
   const files = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-group-relay|providerShareGroupRelayCore|createProviderShareGroupRelayCore|createHostShareGroupRelay/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(files.sort(), ['agent/wave4/providerShareGroupRelayCore.ts', 'assembly/provider-share-group-relay.ts']
+  assert.deepEqual(files.sort(), ['agent/wave4/providerShareGroupRelayCore.ts', 'assembly/provider-share-cutover-execution.ts', 'assembly/provider-share-group-relay.ts']
     .map(file => path.normalize(file)));
   for (const file of files) assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'),
     /setInterval|registerHost|hostIpcEntries|hostIpcDomains/);

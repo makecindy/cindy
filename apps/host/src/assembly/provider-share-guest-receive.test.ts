@@ -211,7 +211,7 @@ function clock(t: TestContext) {
   };
 }
 
-test('the receive port is assembled with the share command only; no production module or channel loads it', () => {
+test('the receive port is assembled with the share command only', () => {
   const importers = new Map<string, string[]>([['provider-share-guest-receive', []], ['providerShareGuestReceiveCore', []]]);
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -229,7 +229,7 @@ test('the receive port is assembled with the share command only; no production m
   assert.deepEqual(importers.get('provider-share-guest-receive'), [path.join('assembly', 'provider-share-command.ts')]);
   assert.deepEqual(importers.get('providerShareGuestReceiveCore'), [path.join('assembly', 'provider-share-guest-receive.ts')]);
   assert.equal(fs.readFileSync(path.join(src, 'main.ts'), 'utf8').includes('guestReceive'), false);
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
   assert.equal(bindHostShareGuestReceive(undefined), null);
 });
 

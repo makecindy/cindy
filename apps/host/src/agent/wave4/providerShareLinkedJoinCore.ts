@@ -8,7 +8,6 @@ import {
 import { PROVIDER_SHARE_AGENT_NET_LINK_CHANNEL } from '../../../../desktop/src/shared/providerShareAgentNetLink.js';
 
 export const PROVIDER_SHARE_LINKED_JOIN_NOTES = {
-  dormant: '加入方建链（§17 L2）：挑候选、向属主登记、冷却与退避、过期清理、同一种子重新登记、执行者记账。休眠，不起定时器：每次调用返回下一次可推进的时间，由调用方再调。',
   live: '套接字的安装、停止与唤醒属于 L3，以 live 端口注入；没有端口时只记账、不连接。每轮已收列表都会对全部已加入链接调 install，端口须把已在跑的同一链接当作无事发生。',
   eligible: 'eligible() 对应桌面 guestEligible（Agent-Net 开启且在线、不是自建中继、有官方服务、不要求加密专用、安全存储可用）；缺省视为不满足，什么都不做。',
   authority: '登记前捕获统一写权并核对，属主答复后写入前再核对；拿不到写权就不发登记，按暂时失败退避。退出加入在拿不到写权或落盘失败时只改内存并记墓碑，重开存储后仍保持退出。',

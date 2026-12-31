@@ -7,6 +7,7 @@ import {
 import { PROVIDER_SHARE_ACTIONABLE_CODES } from '../../../../desktop/src/main/device-link/providerShareListAuthority.js';
 import type { createGroupFastPolicyStore } from '../../../../desktop/src/main/provider-group/fastPolicyStore.js';
 import type { ProviderShareUsageStore } from '../../../../desktop/src/main/device-link/providerShareUsageStore.js';
+import { sharedTaskRecoveryError } from '../../../../desktop/src/shared/sharedTaskRecovery.js';
 import { hostSessionIdFor } from '../../../../desktop/src/main/remote-agent/host/sessionIdentity.js';
 import type { DelegationScope } from './providerShareDelegationCore.js';
 import type { DirectJournal } from './providerShareDirectJournalCore.js';
@@ -17,8 +18,7 @@ import type { StandbyGuestsScope } from './providerShareStandbyGuestsCore.js';
 import type { StandbyUsageScope } from './providerShareStandbyUsageCore.js';
 
 export const PROVIDER_SHARE_EXECUTOR_SOURCES_NOTES = {
-  dormant: '本机替属主的另一台电脑执行分享任务时要的真实来源，以及执行者核对的四份清单。休眠，不注册通道、不进 main.ts。',
-  encrypted: '走加密连接的分享由 encrypted 端口授权和核对。端口没接时，加密分享的授权直接拒绝，不改走普通授权；备用直连要加密证明，同样不可用。',
+  encrypted: '走加密连接的分享由 encrypted 端口授权和核对。端口没接时，加密分享的授权按“不支持”直接拒绝，不改走普通授权，用户点名换到别的电脑时看到的就是这个原因；备用直连要加密证明，同样不可用。',
   route: '备用准备只认属主名单里由另一台电脑分享的那一行。名单读不到按不可用报错，不当成“没有这个分享”。',
   proof: '四份清单取自同一次读取：直接执行日志里的授权、路由表和关联表。任何一处读不到就整份不可用。内容变化、撤销来宾或策略变化都换新的一代，被撤的只影响当时那一代，同一分享的其他来宾重新核对后照常可用。',
   usage: '备用电脑上报的用量按分享逐页导入属主账本，同一笔累计只记一次；分享走加密连接时不导入。',
@@ -35,7 +35,8 @@ type Send = { beforeSend(): void; signal: AbortSignal; expectedErrors?: readonly
 type Total = Parameters<ProviderShareUsageStore['importStandbyTotal']>[1];
 type Held = { stamp: string; epoch: ExecutorEpoch; delegations: DelegatedExecutor[]; transitions: ExecutorTransition[] };
 
-export interface ShareExecutorSourcePorts extends Pick<ShareDirectSourcePorts, 'device' | 'policyRevision' | 'settings' | 'providerAllowed'> {
+export interface ShareExecutorSourcePorts extends Pick<ShareDirectSourcePorts, 'device' | 'policyRevision' | 'settings'> {
+  providerAllowed(providerId: string): boolean;
   serverApi<T>(path: string, init: ApiFetchOptions): Promise<T>;
   endpoint(): string;
   ownerScope(): string;
@@ -94,7 +95,10 @@ export function createShareExecutorSources(ports: ShareExecutorSourcePorts) {
     origin: () => null,
     writer: () => ({
       private: {
-        async grant(input) { requireLegacy(input.shareId); return null; },
+        async grant(input) {
+          if (!usesLegacy(input.shareId)) throw sharedTaskRecoveryError('capability', 'unsupported');
+          return null;
+        },
         revoke: async () => false,
       },
       linked: { grant: async () => null, revoke: async () => false },

@@ -334,8 +334,8 @@ describe('Host main.ts wiring', () => {
     assert.ok(stopBoundary.includes('handoff:()=>beginHostOwnerHandoff()'));
     const dispose = call(stopBoundary, 'dispose:async()=>{');
     const reap = dispose.indexOf('reapCodexToolTreesSync();');
-    const closing = dispose.indexOf('for(constcloseof[disposeOwnerRuntime,providerGroupCutover.close]){try{awaitclose();}');
-    assert.ok(reap > 0 && closing > reap, 'the account runtime stops first, then the process-wide owners, all before the sign-out is committed');
+    const closing = dispose.indexOf('for(constcloseof[disposeOwnerRuntime,providerShareCutover.close,providerGroupCutover.close]){try{awaitclose();}');
+    assert.ok(reap > 0 && closing > reap, 'the account runtime stops first, then sharing, then the group it runs on, all before the sign-out is committed');
     assert.equal(stopBoundary.split('disposeOwnerRuntime').length - 1, 1);
     const shutdownBoundary = call(shutdown, 'runOwnerBoundary(');
     assert.ok(shutdownBoundary.startsWith('runOwnerBoundary(boundary,{beforeDispose:async()=>{'));
@@ -361,7 +361,9 @@ describe('Host main.ts wiring', () => {
     assert.equal(handoff.split('beginAppSessionBoundary(').length - 1, 1);
     const teardown = main.slice(main.indexOf('async function disposeOwnerRuntimeWithMaintenance('));
     const linkAfterReturn = call(teardown, 'withPlacesReturned(');
-    assert.ok(linkAfterReturn.startsWith("withPlacesReturned(agentGraph?.sharedModelTasks,'close',()=>{"));
+    assert.ok(linkAfterReturn.startsWith("withPlacesReturned(agentGraph?.sharedModelTasks,'close',async()=>{"));
+    assert.ok(linkAfterReturn.includes('providerShareCutover.retire()'));
+    assert.ok(linkAfterReturn.indexOf('providerShareCutover.retire()') < linkAfterReturn.indexOf('deviceLink=null;'));
     assert.ok(linkAfterReturn.includes('deviceLink=null;'));
     assert.ok(teardown.indexOf('withPlacesReturned(') < teardown.indexOf('deviceLink = null;'));
   });
@@ -1956,26 +1958,35 @@ describe('Desktop provider writers', () => {
   }
 
   const HOST_SHARE_BOUNDARY_USERS: Record<string, readonly string[]> = {
-    'provider-share-boundary': [],
-    createHostProviderShareBoundary: ['assembly/provider-share-boundary.ts'],
+    'provider-share-boundary': ['assembly/provider-share-cutover-execution.ts', 'assembly/provider-share-cutover.ts'],
+    createHostProviderShareBoundary: ['assembly/provider-share-boundary.ts', 'assembly/provider-share-cutover.ts'],
     providerShareBoundaryCore: ['assembly/provider-share-boundary.ts'],
     onDesktopSettingsCommitted: [
       'assembly/device-link-settings-observation-runtime.ts', 'assembly/provider-share-boundary.ts',
-      'assembly/settings-observation-links.ts', 'device-link/settingsObservationLinksCore.ts',
+      'assembly/provider-share-cutover-production.ts', 'assembly/provider-share-cutover.ts',
+      'assembly/settings-observation-links.ts', 'device-link/settingsObservationLinksCore.ts', 'main.ts',
     ],
     onHostMainWindowConnected: ['assembly/settings-observation-links.ts', 'ipc/document-lifetime.ts'],
+    createHostProviderShareCutover: ['assembly/provider-share-cutover-production.ts', 'assembly/provider-share-cutover.ts'],
+    wireHostProviderShareCutover: ['assembly/provider-share-cutover-production.ts', 'main.ts'],
+    createHostShareGuestExecution: ['assembly/provider-share-guest-execution.ts', 'assembly/shared-model-tasks.ts'],
   };
 
   function hostShareBoundaryProblem(rawFiles: ReadonlyMap<string, string>): string | null {
     const files = normalizeHostFiles(rawFiles);
     for (const [name, allowed] of Object.entries(HOST_SHARE_BOUNDARY_USERS)) {
       const users = [...files.entries()].filter(([, text]) => new RegExp(`(?<![\\w-])${name}(?![\\w-])`).test(text)).map(([file]) => file).sort();
-      if (JSON.stringify(users) !== JSON.stringify(allowed)) return `${name} must stay within the dormant share boundary, got ${JSON.stringify(users)}`;
+      if (JSON.stringify(users) !== JSON.stringify(allowed)) return `${name} must be reached only through the sharing cutover, got ${JSON.stringify(users)}`;
     }
+    const main = files.get('main.ts') ?? '';
+    const passed = 'onDesktopSettingsCommitted: listener => hostSettingsObservation.onDesktopSettingsCommitted(listener),';
+    if (main.split('onDesktopSettingsCommitted').length !== 3 || !main.includes(passed)) return 'main.ts only hands the settings commits to the sharing cutover';
+    if (main.split('wireHostProviderShareCutover(').length !== 2) return 'main.ts builds the sharing cutover once';
+    if (/\bevidence\b/.test(files.get('assembly/provider-share-cutover-production.ts') ?? '')) return 'production sharing takes its evidence from the contract and the release alone';
     return null;
   }
 
-  it('keep the Host share boundary supply and its two sources dormant until the sharing cutover', () => {
+  it('keep the Host share boundary supply, its two sources and the one share execution behind the sharing cutover', () => {
     const files = readHostProductionFiles();
     assert.equal(hostShareBoundaryProblem(files), null);
     const windowsPaths = new Map([...files.entries()].map(([file, text]) => [file.replaceAll('/', '\\'), text]));
@@ -1985,6 +1996,9 @@ describe('Desktop provider writers', () => {
       'main loads the supply without naming it': ['main.ts', "import * as supply from './assembly/provider-share-boundary.js';"],
       'main subscribes to desktop settings commits': ['main.ts', 'hostSettingsObservation.onDesktopSettingsCommitted(() => {});'],
       'another module listens for the main window': ['assembly/wiring/index.ts', "import { onHostMainWindowConnected } from '../../ipc/document-lifetime.js';"],
+      'main opens sharing with evidence of its own': ['assembly/provider-share-cutover-production.ts', 'const evidence = { entries: [], release: () => null };'],
+      'main builds a second sharing cutover': ['main.ts', 'void wireHostProviderShareCutover(hostWiringServices, null as never);'],
+      'the sharing cutover keeps a share execution of its own': ['assembly/provider-share-cutover.ts', "import { createHostShareGuestExecution } from './provider-share-guest-execution.js';"],
       'another module builds the core': ['assembly/provider-group-wiring.ts', "import { createShareBoundary } from '../agent/wave4/providerShareBoundaryCore.js';"],
     };
     for (const [name, [file, added]] of Object.entries(mutations)) {

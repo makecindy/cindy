@@ -11,7 +11,6 @@ import type {
 } from '../agent/wave4/providerShareOwnerInboundJointCore.js';
 
 export const HOST_SHARE_OWNER_DOMAIN_NOTES = {
-  dormant: 'B14b 属主接收合装的独立休眠域装配：仅导出工厂，不注册生产 IPC 通道、不改 main.ts 与生产 device-link.ts、不修改 D5 跨区执行链与 D8 建链核心。',
   composition: '在同一作用域内把 inputs.guests、按 active 会话缓存的 access/execution/journal、按 active 生命周期中止清理的 delegation/lease、单一 usage 写者与入站准入装在一起，切换单注入具体工厂即可直连。',
 } as const;
 

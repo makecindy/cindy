@@ -10,7 +10,7 @@ import { controlRequest, requestHostStop } from '../control.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { awaitCondition, dedicatedHostProfile, launchUnsupervisedRealHost, prepareLocalProfileSession, waitForRuntimeState } from '../test-support/workspace-maintenance-real-host-fixture.js';
 
-const observed = [fileURLToPath(new URL('../test-support/provider-group-real-host-loader.ts', import.meta.url))];
+const observed = ['provider-group-real-host', 'provider-share-switched-on'].map(name => fileURLToPath(new URL(`../test-support/${name}-loader.ts`, import.meta.url)));
 
 test('the real Host closes the provider group while the account is still signed in, then exits cleanly', { timeout: 240_000 }, async context => {
   const t = lifoCleanup(context);

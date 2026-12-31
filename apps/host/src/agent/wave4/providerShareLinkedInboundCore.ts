@@ -4,7 +4,6 @@ import type { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { providerShareGuestPeer } from '@cindy/device-link';
 
 export const PROVIDER_SHARE_LINKED_INBOUND_NOTES = {
-  dormant: '关联分享入站（§17 L4）：委托准入组合与执行委托作用域。休眠，不注册通道、不进 IPC 入口表和 main.ts，不起定时器或轮询；第 7 单把 authorize 交给节点的 authorizeDelegation，把 live 交给 6c-3。',
   scope: '作用域按属主作用域键加登录代次与本机设备建立，任一变化即换新作用域对象，旧作用域的读取一律返回空，写入与证明拒绝。',
   admission: '委托准入：L1 关联准入明确拒绝即拒绝。provider-share 请求须先有路由（L1 认定关联，或 L1 未知时 sharingRoute 确认是 Agent-Net 分享路由），再通过属主已有来宾访问；其他种类只在 L1 未知时交给 otherDelegation。端口缺省一律拒绝；每次等待之后复核作用域、策略修订与 L1 裁决，任一变化即拒绝。',
   capture: '捕获绑定成员证书与设备密钥、策略修订、关联来源（grant 含来宾双钥，revoke 只看路由）或执行者属主；grant/revoke 另捕获统一写权，current 与 admit 前都复核。',
@@ -83,7 +82,7 @@ export function createProviderShareLinkedInbound(sources: LinkedInboundSources) 
 
   async function authorize(request: DelegationRequest): Promise<boolean> {
     const key = sources.scope();
-    if (!key) return false;
+    if (!key || (request.kind === 'provider-share' && request.resourceId.startsWith('pool-'))) return false;
     try {
       const verdict = () => sources.linked()?.admission(request) ?? null;
       const linked = verdict(), revision = sources.policyRevision();

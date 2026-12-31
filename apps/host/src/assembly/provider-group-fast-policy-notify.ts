@@ -9,7 +9,6 @@ import {
 } from '../agent/wave4/providerGroup/fastPolicyNotifyCore.js';
 
 export const HOST_PROVIDER_GROUP_FAST_POLICY_NOTIFY_NOTES = {
-  dormant: 'M4 Fast 策略变更通知的独立休眠装配：只导出工厂，不被生产模块加载、不改 main.ts、不改 #24998 与 7a 生产接线、不开 H3/G1。',
   singleStore: '默认直接复用全局唯一的 providerFastPolicy（provider-fast-policy.json），与分享 set-fast-policy、分组订阅策略读取共用同一份存储。',
   wiring: '切换单接线时把 groupOwner 指向当前分组属主当期稳定的属主对象引用（含 hostInputsCore 的 command.notifyFastPolicyChanged，不要在 getter 内每次新建包装对象，否则 Object.is 轮换校验会按旧属主拦截），即可在分享写入成功提交实际变化后精确刷新一次分组 Fast 策略视图；通知失败只上报不重放写入。',
 } as const;

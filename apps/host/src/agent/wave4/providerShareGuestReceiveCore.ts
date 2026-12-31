@@ -5,7 +5,7 @@ import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js
 import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
 
 export const PROVIDER_SHARE_GUEST_RECEIVE_NOTES = {
-  scope: '7b 休眠前置：同账号另一台设备经分组远控通道发来的 receive-share（preview、accept、status）在 Host 上的来宾端口。分流器识别出 receive-share 后调用 receive(controller, raw, assertCurrent, assertDelivery)，raw 是完整原始请求；本端口不注册通道、不起计时器、不新增写者。',
+  scope: '同账号另一台设备经分组远控通道发来的 receive-share（preview、accept、status）在 Host 上的来宾端口。分流器识别出 receive-share 后调用 receive(controller, raw, assertCurrent, assertDelivery)，raw 是完整原始请求；本端口不注册通道、不起计时器、不新增写者。',
   chain: '每次调用经来宾本地工厂的 receive(controller) 取端口，再按次钉住一份授权（与本机来宾命令同一条 pinShareLocal、同一份统一写权）；accept 和会写保险库的 preview 走一次性 commit，经既有保险库写者和 hold 代次核对落盘，不另开写口。',
   perCall: '每次调用一份独立的合成请求文档（receive:序号，记下调用开始时的属主），调用结束即中止；本次的检查依次是调用方检查（分流器传入的 assertCurrent）、属主未换、文档未结束、本次钉住的授权，准备、提交和回包前都核。上一条调用的文档、授权和检查不会留给下一条。',
   peer: '控制端必须是非空、非受限对端（分享或共享任务的对端拒绝）；远控开启、控制端未撤销和链路代次由分流器的 assertCurrent 负责，本端口不放宽。',

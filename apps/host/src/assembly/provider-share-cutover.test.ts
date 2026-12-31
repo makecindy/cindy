@@ -18,7 +18,8 @@ import { createShareConfirmations, serveShareEntry } from '../test-support/provi
 import { createHostNativeOwnerEvents, HOST_FAMILY_ASSEMBLY } from './manifest.ts';
 import { createProviderShareFamily } from './provider-share.ts';
 
-const DECLARED = [...HOST_IPC_ENTRIES, ...PROVIDER_SHARE_IPC];
+const DECLARED = HOST_IPC_ENTRIES;
+const BEFORE_SWITCH = HOST_IPC_ENTRIES.filter(entry => !PROVIDER_SHARE_IPC.some(share => share.channel === entry.channel));
 const run = (desktop: ShareDesktop, win: ShareDesktopWindow, action: string, args = SAMPLE[action]) => desktop.invoke(win, COMMAND, { action, ...args });
 const visibilityFile = (f: ShareEntryFixture) => Object.entries(f.files()).find(([file]) => file.endsWith('provider-share-visibility.json'))?.[1];
 
@@ -87,9 +88,9 @@ test('the roster export of a window is saved from the Host roster', async t => {
   assert.equal(fs.existsSync(target), false);
 });
 
-test('with the contract that ships today, the legacy runtime keeps both channels and Host share events are not taken over', async t => {
+test('with a Host from before the switch, the legacy runtime keeps both channels and Host share events are not taken over', async t => {
   const f = await shareEntryFixture(t);
-  const desktop = await openShareDesktop(t, f.openWindow, { entries: HOST_IPC_ENTRIES });
+  const desktop = await openShareDesktop(t, f.openWindow, { entries: BEFORE_SWITCH });
   assert.deepEqual([desktop.cutover.legacyRetired, desktop.legacy.isActive()], [false, true]);
   assert.deepEqual([COMMAND, ROSTER].filter(channel => desktop.routed.includes(channel)), []);
   const before = f.files();
@@ -222,14 +223,14 @@ test('share events with guest details are hidden from web subscribers and from w
   for (const channel of PROVIDER_SHARE_HOST_PUSH_CHANNELS) assert.ok(own.includes(channel), channel);
 });
 
-test('the prepared Host family matches the contract, keeps every share push private and reports not ready before the entry exists', async () => {
+test('the Host share family matches the contract, keeps every share push private and reports not ready before the entry exists', async () => {
   const family = createProviderShareFamily(() => null);
   assert.deepEqual(Object.keys(family.bind()).sort(), PROVIDER_SHARE_IPC.map(entry => entry.channel).sort());
   const { properties } = PROVIDER_SHARE_IPC[1].result;
   const required = (value: object) => Object.fromEntries(Object.keys(value).map(key => [key, 'required']));
   assert.deepEqual(family.resultFields, { [ROSTER]: { result: required(properties), 'result.rows[]': required(properties.rows.items.properties) } });
   assert.deepEqual([...family.nativeOwnerPushChannels].sort(), [...PROVIDER_SHARE_HOST_PUSH_CHANNELS].sort());
-  const together = createHostNativeOwnerEvents([...HOST_FAMILY_ASSEMBLY, family]);
+  const together = createHostNativeOwnerEvents(HOST_FAMILY_ASSEMBLY);
   for (const channel of [...PROVIDER_SHARE_HOST_PUSH_CHANNELS, PUSH.NOTES_CHANGED]) assert.equal(together({ type: 'plugin_push', channel }), true, channel);
   for (const [channel, args] of [[COMMAND, [{ action: 'owned' }]], [ROSTER, [PROVIDER, getActiveDataOwnerPushStamp()]]] as const) {
     await assert.rejects(family.bind()[channel]([...args], {} as never), { code: 'PRECONDITION_FAILED', message: /not ready/ });

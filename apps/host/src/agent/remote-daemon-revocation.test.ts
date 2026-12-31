@@ -523,6 +523,7 @@ const __origEnsure = ensureRuntime;
 ensureRuntime = async (ownerId) => { await __origEnsure(ownerId); activeOwner = __state.getActiveOwner(); };
 const __origStartDeviceLink = startDeviceLink;
 startDeviceLink = () => { __state.setActiveOwner(activeOwner); __origStartDeviceLink(); deviceLink = __state.getDeviceLink(); };
+const providerShareCutover = { async begin() { startDeviceLink(); } };
 const __origDispose = disposeOwnerRuntime;
 disposeOwnerRuntime = async () => { await __origDispose(); deviceLink = __state.getDeviceLink(); activeOwner = __state.getActiveOwner(); };
 const __origAdopt = adoptAuthenticatedAccount;

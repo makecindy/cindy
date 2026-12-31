@@ -606,7 +606,7 @@ test('joint assembly preserves 4819269ed09 full read-modify-write marker transac
   assert.deepEqual(ops.slice(0, 8), ['read', 'write', 'rename', 'remove', 'read', 'write', 'rename', 'remove']);
 });
 
-test('dormancy source contract: share guest joint module has zero production importers, no channel registration, and no timers', () => {
+test('share guest joint module still has no production importer and no timers', () => {
   const repoRoot = path.resolve(import.meta.dirname, '../../../..');
   const scanRoots = [
     path.join(repoRoot, 'apps/host/src'),
@@ -637,7 +637,7 @@ test('dormancy source contract: share guest joint module has zero production imp
     const text = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
     assert.equal(/\b(?:setInterval|setTimeout)\s*\(/.test(text), false, rel);
   }
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
 });
 
 test('H2 device-link router on the real joint: one raw frame id delivers once across direct and daemon, stays per source, and fails closed on role, permission, revoke and owner change', async t => {

@@ -18,7 +18,6 @@ const MAX_FORGOTTEN_REQUESTS = 512;
 const MAX_CANCELLED_ENTRIES = 512;
 
 export const PROVIDER_SHARE_WATCH_NOTES = {
-  dormant: 'B14b M3 休眠核心：不自建定时器、不写磁盘、不注册 Host 通道，仅在既有属主刷新生命周期驱动下把远端管理关注读结果送入同一份 ShareEvents 实例。',
   binding: '每次远端读取前同时钉住属主戳、运行时代次、hold 代次、设备关注版本、ShareEvents 的 watchedObserver 与对端授权；读取返回后全部复核通过才交付，任意一项变化或失权即丢弃迟到结果，绝不把旧结果推给新账号或跨设备借用快照。',
   coalescing: '同一 hostDeviceId 下多个 providerId / linkId 合并为单次远端读取，在途读取复用同一 promise，避免重复轮询；不同设备互不阻塞、失败互不影响。',
   lifecycle: '注册关注与存在待消退关注请求时通过 markActive 复用既有刷新周期；过期且无待消退请求、或显式取消关注后立即停止读取该设备，已有待消退请求在远端快照消失或 forget 后清空。',

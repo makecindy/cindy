@@ -129,7 +129,7 @@ async function commit(prepared: Awaited<ReturnType<ReturnType<typeof fixture>['p
   return prepared.commit(check);
 }
 
-test('the guest request actions are assembled but no production module loads them yet', () => {
+test('the guest request actions are loaded only through the share command', () => {
   const importers: string[] = [];
   const externalDormantImporters: string[] = [];
   const liveAssembly = path.join('assembly', 'provider-share-guest-cross-region-live.ts');
@@ -151,7 +151,7 @@ test('the guest request actions are assembled but no production module loads the
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(file);
-      else if (/\.(ts|mts|mjs)$/.test(entry.name) && !/\.test\.|\.fixture\./.test(entry.name)) {
+      else if (/\.(ts|mts|mjs)$/.test(entry.name) && !/\.test\.|\.fixture\./.test(entry.name) && entry.name !== 'desktop-module-setters.ts') {
         const rel = path.relative(src, file);
         let text = fs.readFileSync(file, 'utf8');
         for (const line of typeOnly[rel] ?? []) text = text.replace(line, '');
@@ -168,12 +168,14 @@ test('the guest request actions are assembled but no production module loads the
   };
   walk(src);
   assert.deepEqual(importers.sort(), [commandAssembly, liveAssembly, crossRegionAssembly]);
-  assert.deepEqual(externalDormantImporters, [path.join('test-support', 'provider-share-entry-fixture.ts')]);
+  assert.deepEqual(externalDormantImporters.sort(), [
+    ...['provider-share-activation.ts', 'provider-share-host-sources.ts'].map(file => path.join('assembly', file)),
+    ...['provider-share-entry-fixture.ts', 'provider-share-world.ts'].map(file => path.join('test-support', file))]);
   const liveSource = fs.readFileSync(path.join(src, liveAssembly), 'utf8');
   assert.equal(liveSource.includes('provider-share-guest-local'), false);
   assert.equal(liveSource.includes('createProviderShareGuestLocal'), false);
   assert.match(liveSource, /import\s+type\s+\{\s*ProviderShareGuestLocalCrossRegion\s*\}\s+from\s+'\.\.\/agent\/wave4\/providerShareGuestLocalCore\.js'/);
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
 });
 
 test('only guest request actions are claimed and a mismatched payload is refused', async () => {

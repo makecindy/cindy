@@ -35,6 +35,7 @@ export interface HostProviderGroupHostDeps {
   hostUsageService: OwnerSources['hostUsageService'];
   partyUsage?: OwnerSources['partyUsage'];
   readonly companionShadow?: OwnerSources['companionShadow'];
+  readonly shareApprovals?: OwnerSources['shareApprovals'];
   shareExecution?: OwnerSources['shareExecution'];
   readonly executionGate?: OwnerSources['executionGate'];
   readonly recoveryLease?: OwnerSources['recoveryLease'];
@@ -116,6 +117,7 @@ export function hostProviderGroupOwnerSources(services: HostProviderGroupHostSer
     hostUsageService: () => deps.hostUsageService(),
     ...(deps.partyUsage ? { partyUsage: deps.partyUsage } : {}),
     ...(deps.companionShadow ? { companionShadow: deps.companionShadow } : {}),
+    ...(deps.shareApprovals ? { shareApprovals: deps.shareApprovals } : {}),
     ...(deps.shareExecution ? { shareExecution: deps.shareExecution } : {}),
     ...(deps.executionGate ? { executionGate: deps.executionGate } : {}),
     ...(deps.recoveryLease ? { recoveryLease: deps.recoveryLease } : {}),

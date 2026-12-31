@@ -32,7 +32,6 @@ import {
 } from './provider-share-guest-cross-region.js';
 
 export const HOST_CROSS_REGION_GUEST_LIVE_ASSEMBLY_NOTES = {
-  dormant: '休眠装配壳：不进 hostIpcEntries、不被生产模块导入、不注册通道、不改 main.ts / device-link.ts / 桌面。',
   wrapB8: '通过装配层包装 B8 createHostProviderShareGuestCrossRegion：复用 B8 的链接解析与申请/查询/撤回，长连、定时刷新、退避、目录推送、实时在线态、对端重启和退出清连统一由 live 核心管理。',
   markerQueue: 'B8 与 live 对同一标记路径共享完整读改写串行边界（读取、合并、临时文件写入、重命名与清理全程串行），各自保留独立的 scope/hold/失权复核与失败后可续。',
 } as const;

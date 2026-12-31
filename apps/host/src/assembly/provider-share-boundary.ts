@@ -13,7 +13,6 @@ import { readAuthEndpoints } from '../auth/endpoints.mjs';
 const log = createLogger('provider-share:boundary');
 
 export const HOST_PROVIDER_SHARE_BOUNDARY_NOTES = {
-  dormant: '休眠供给：把 Host 现有的变化通知汇成分享域要的 onBoundary。只导出工厂，不被生产模块加载、不起计时器、不轮询。',
   use: '和设备链路的持有者建在一起，进程里建一份、各属主共用，进程关闭时在分享启动入口关完之后调 close()。lifecycle 展开进启动入口的 owner.domain.lifecycle，lists 补 serverApi，owned 补 remoteControlEnabled 与 providerRemote，其余 effects、directory、userDataDir、onMembershipChange 照旧由属主提供；relay 直接填 owner.domain.relay。',
   signals: '断开和恢复都通知：设备链路上线状态、换号和退出登录的三个会话事件、进入 hold 的 profileHolds、解除 hold 的 profileWritableListeners、两项加密设置。auth_changed 每次刷新登录都会发，所以只在登录、大区、端点、设备号或账号作用域真的变了时才算一次变化，否则在用的分享会被无故打断。',
   ports: '三个出口里有两个 Host 已经提供。链路上的 settings：createHostDeviceLink 的返回值自带，就是它自己那份设置库，把链路直接交给 deviceLink 即可，Host 自己写设置时靠它。onDesktopSettingsCommitted：填 settingsObservationRuntimeFor(...).onDesktopSettingsCommitted，附着的桌面自己写设置文件时 Host 的设置库收不到通知，靠它转发：每次确认的提交带文件版本；桌面主窗口连上（不论有没有打开观察）、确认交接、观察中断或收回时发 undefined，表示中间可能漏过；订阅晚于主窗口时立刻补发一次。onDeviceLinkReplaced 仍要接线方在 main 里补：给 deviceLink 赋值和清空之后各发一次，漏接时没跟上的链路一律按离线处理。',

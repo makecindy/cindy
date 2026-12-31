@@ -6,7 +6,7 @@ import { findHostIpcEntry, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, hostIpcFingerpri
 import {
   isProviderShareHostCommandAction, PROVIDER_SHARE_HOST_COMMAND, PROVIDER_SHARE_HOST_COMMAND_ACTIONS,
   PROVIDER_SHARE_HOST_EXPORT_ROSTER, PROVIDER_SHARE_HOST_READ_ACTIONS, PROVIDER_SHARE_IPC,
-} from '../providerShareHostContract';
+} from '../hostIpcEntries/providerShare';
 
 describe('provider share Host contract', () => {
   it('keeps both channel signatures (change the channel name to change a signature)', () => {
@@ -34,13 +34,13 @@ describe('provider share Host contract', () => {
     for (const action of ['export-everything', '', null, undefined, 1]) expect(isProviderShareHostCommandAction(action)).toBe(false);
   });
 
-  it('stays out of the registry and of the directory that counts as declared until the switch', () => {
+  it('is registered in the registry and in the directory that counts as declared', () => {
     const registered = PROVIDER_SHARE_IPC.map(entry => findHostIpcEntry(entry.channel));
-    expect(registered).toEqual([undefined, undefined]);
-    expect(Object.keys(HOST_IPC_FAMILIES)).not.toContain('provider-share');
-    expect(new Set([...HOST_IPC_ENTRIES, ...PROVIDER_SHARE_IPC].map(entry => entry.channel)).size).toBe(HOST_IPC_ENTRIES.length + 2);
+    expect(registered).toEqual(PROVIDER_SHARE_IPC);
+    expect(Object.keys(HOST_IPC_FAMILIES)).toContain('provider-share');
+    expect(HOST_IPC_ENTRIES.filter(entry => entry.channel === PROVIDER_SHARE_HOST_COMMAND || entry.channel === PROVIDER_SHARE_HOST_EXPORT_ROSTER)).toHaveLength(2);
     const declared = new URL('../hostIpcEntries/', import.meta.url);
     const holders = fs.readdirSync(declared).filter(name => fs.readFileSync(new URL(name, declared), 'utf8').includes(PROVIDER_SHARE_HOST_COMMAND));
-    expect(holders).toEqual([]);
+    expect(holders).toEqual(['providerShare.ts']);
   });
 });

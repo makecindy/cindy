@@ -5,7 +5,6 @@ import { createHostProviderShareLocalPorts, type HostShareLocalPortsSources } fr
 import { createHostProviderShareSessionHooks, type HostProviderShareSessionHooksSources } from './provider-share-session-hooks.js';
 
 export const HOST_PROVIDER_SHARE_LOCAL_DOMAIN_NOTES = {
-  dormant: 'B14b 本机分享域的休眠装配：把本机端口和分享会话附属端口合成一份，直接交给 wireHostShares。只导出工厂，不被生产模块加载、不注册通道、不起计时器。',
   use: '切换单调用 wireHostShares({ lifecycle, relay, ...domain.share, ... }, { ...domain.inputs, attribution: domain.attribution(...), ... })。lifecycle 与 relay 必须就是传给本工厂的那一份，hold、代次、账号作用域和上线状态因此只有一个来源。remoteManage 交给分组远程管理，session 供提供电脑查询，crossRegion 供分组与执行读取当前会话的跨区实例。',
   crossRegion: '跨区实例由调用方用公共工厂创建，每个分享会话一个；不传就只有同区读取，跨区分享一律拒绝。',
   closing: '停止顺序：先摘通道，再等 wireHostShares 返回的服务 close()，最后 domain.close()。',

@@ -144,7 +144,7 @@ async function commit(local: ReturnType<typeof harness>['local'], raw: Record<st
   return prepared.commit(check);
 }
 
-test('only the dormant Host assembly loads the owner write port and it stays out of the Host registry', () => {
+test('only the Host assembly loads the owner write port, behind the registered share command', () => {
   const importers: string[] = [];
   const localPorts = path.join('assembly', 'provider-share-local-ports.ts');
   const localPortsImport = "import { createProviderShareOwnerWriteLocal } from '../agent/wave4/providerShareOwnerWriteLocalCore.js';";
@@ -158,7 +158,7 @@ test('only the dormant Host assembly loads the owner write port and it stays out
   };
   walk(src);
   assert.deepEqual(importers.sort(), [path.join('agent', 'wave4', 'providerShareOwnerWriteHostCore.ts'), path.join('assembly', 'provider-share-owner-write.ts')]);
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
 });
 
 test('refuses share link creation for local-only Google AI Ultra even when remoteInvocationAllowed is stubbed true', async () => {

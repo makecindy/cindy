@@ -63,7 +63,7 @@ class StubClient implements HostCrossRegionLinkClient {
   async invoke(): Promise<{ ok: true; result: unknown }> { return { ok: true, result: {} }; }
 }
 
-test('cross-region executor link stays dormant with zero production importers and no IPC registration', async () => {
+test('cross-region executor link is loaded only by guest execution', async () => {
   const repoRoot = path.resolve(import.meta.dirname, '../../../..');
   const scanRoots = [
     path.join(repoRoot, 'apps/host/src'),
@@ -88,7 +88,7 @@ test('cross-region executor link stays dormant with zero production importers an
   };
   for (const root of scanRoots) walk(root);
   assert.deepEqual(offenders, []);
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
 
   let writable = true;
   let current = true;

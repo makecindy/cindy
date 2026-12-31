@@ -10,6 +10,7 @@ import { parseProviderShareAgentNetLinkRequest, type ProviderShareAgentNetLinkRe
 import {
   guardedVaultCodec, vaultUnavailable, type ShareVaultSession, type VaultCheck, type VaultTransaction, type ShareWriteView,
 } from './providerShareVaultCore.js';
+import { admittedLinkedGuest } from './providerShareLinkedHostCore.js';
 
 type Owned = ReadonlyMap<string, ReadonlySet<string>>;
 type Match = (controller: string) => boolean;
@@ -429,8 +430,30 @@ export function createVaultLinked(session: ShareVaultSession, store: VaultFile, 
     } finally { refreshing = false; }
   }
 
+  let viewed: { readonly cipher: string | null; readonly vault: LinkedSharesVault | null } | null = null;
+
+  function hosted(shareId: string) {
+    session.current();
+    const disk = store.read();
+    if (viewed?.cipher !== disk) viewed = { cipher: disk, vault: disk === null ? null : decode(disk) };
+    return viewed?.vault?.hosted.find(row => row.shareId === shareId) ?? null;
+  }
+
+  const linkedView = Object.freeze({
+    hosts: (shareId: string) => hosted(shareId) !== null,
+    admission(request: DelegationRequest): boolean | null {
+      const row = request.kind === 'provider-share' ? hosted(request.resourceId) : null;
+      if (!row) return null;
+      const member = sources.member();
+      return !awaitingRoster && !!member && !member.delegation && member.base === sources.official()
+        && member.certificate.deviceId === session.device && request.hostDeviceId === session.device
+        && admittedLinkedGuest(row, member, request) !== null;
+    },
+  });
+
   return {
     awaitingRoster: () => awaitingRoster,
+    linkedView,
     refreshAfterHandover,
     link,
     admission,

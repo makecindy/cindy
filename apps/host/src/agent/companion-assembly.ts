@@ -78,13 +78,14 @@ export function createHostCompanionAssembly(ports: {
   accountChangesResumed: RuntimePorts['accountChangesResumed'];
   log: CompanionLog;
   media?: RuntimePorts['media'];
+  attachments?: ReturnType<typeof createCompanionAttachmentStage>;
 }) {
   let bound: { scope: Scope; runtime: ReturnType<typeof startHostCompanionRuntime>; local: ReturnType<typeof createHostCompanionLocal> } | null = null;
   type SyncWrite = NonNullable<ReturnType<typeof createHostCompanionLocal>['host']['writeCloudSync']>;
   const observeSync = new AsyncLocalStorage<(write: SyncWrite) => SyncWrite>();
   let binding = Symbol();
   let heldReads: HostCompanionReadSource | null = null;
-  let attachmentStage = createCompanionAttachmentStage();
+  const attachmentStage = ports.attachments ?? createCompanionAttachmentStage();
   let readAuthority = createHostCompanionAuthority();
   let knownSnapshot: CurrentDbClientSnapshot | null = null;
   const knownSessions = new Map<string, string>();
@@ -107,15 +108,16 @@ export function createHostCompanionAssembly(ports: {
     bound = null;
     previous?.runtime.dispose(true);
   };
+  const handOff = () => {
+    stop();
+    readAuthority = createHostCompanionAuthority();
+    return attachmentStage;
+  };
 
   const busy = (id: string) => ports.input.isTurnRunning(id) || ports.input.isTurnRecovering(id) || ports.input.hasPendingQueuedWork(id);
   return {
-    stop() {
-      stop();
-      attachmentStage.dispose();
-      attachmentStage = createCompanionAttachmentStage();
-      readAuthority = createHostCompanionAuthority();
-    },
+    handOff,
+    stop() { void handOff().dispose(); },
     runtime: () => bound?.runtime ?? null,
     cloudReads: () => bound?.runtime ?? heldReads,
     readAuthority: () => readAuthority,
@@ -184,7 +186,8 @@ export function createHostCompanionAssembly(ports: {
         knownSnapshot = scope.snapshot;
       }
       stop();
-      const current = () => isCurrent(scope);
+      const generation = binding;
+      const current = () => generation === binding && isCurrent(scope);
       const assertCurrent = () => { if (!current()) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed'); };
       const listeners = new Set<(botId: string) => void>();
       const local = createHostCompanionLocal({

@@ -12,7 +12,6 @@ import {
 import { requireHostWindowBinding } from '../ipc/document-lifetime.js';
 
 export const HOST_PROVIDER_SHARE_ENTRY_NOTES = {
-  dormant: 'H3 分享入口的休眠装配：只导出工厂，不被生产模块加载、不注册通道、不起计时器。返回的 entries 与 bindings 由切换单登记，登记前只有夹具把它们交给通道分发。',
   sources: 'lifecycle、events 必须就是交给本机分享域和分享服务的那一份，reads 是本机分享域给出的独立读取来源，service 是分享服务本身；账号、hold 与会话因此只有一个来源。sessionControl 是通用写入准入的租约，captureDocument 是窗口确认的那一份。',
   hold: 'hold 只让会话暂时不能写，不换会话：入口实例保留，期间的写由写入准入和代次拒绝，解除后同一窗口直接恢复。hold 前已落盘的可见性写照常送达回执；其余写按本机端口的统一写权，hold 一开始回执就作废，窗口要重读才知道已存下。',
   waiting: '来宾目录把一个实例里的命令排成一条队。已收分享的额度与用量要等对方电脑，额度查询要等供应商，两者只读，各用一个独立实例排队，对方不回应时不会堵住其他窗口的命令；同一种读取之间仍按先后。实例都在会话首次使用时一起建，因为新建会让正在保存的来宾偏好作废。',

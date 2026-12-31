@@ -7,7 +7,6 @@ import { createShareEvents, type ShareEventsSources } from '../agent/wave4/provi
 import { createShareRoster, type ShareRosterOwner } from '../agent/wave4/providerShareRosterCore.js';
 
 export const HOST_PROVIDER_SHARE_EVENTS_NOTES = {
-  dormant: '7b B5 休眠前置：不被生产模块加载、不进 Host 通道登记、不起定时器；第 7 单在分享合装建好后 attach，并在 openSnapshot 里用该代次的 lifecycle.current 调 guestEventsFor，交给本代来宾运行时。',
   generation: '事件只在同一属主戳、同一分享运行时代次（lifecycle.runtimeKey）内算差分，发出前再核两者；同一账号退代（断线、hold）时补发 OWNED_CHANGED 与 RECEIVED_CHANGED []，与桌面 stop 一致；新代次再各补发一次，已见过的请求不再提醒；换号时旧账号不再发任何事件。',
   firstSeen: '请求首见按属主戳记账（换号清空，重连和 hold 不清），与桌面 knownRequests 一致；免打扰读同一份 provider-share-approval-windows.json，读不到当作不免打扰，静默请求仍发 REQUESTED（quiet: true）但不带提醒。某条发布失败时不记为见过、继续发本轮其余请求和 OWNED_CHANGED，失败的那条在下次 owned 变化或远端读取时重发，不另起定时器。',
   received: '已收列表与待启用邀请只在本代次至少完成一次刷新后发；未确认且可见列表与邀请均为空时不发（未知不当空），同一代次、同一列表、邀请集合与确认状态只发一次；首见邀请附带单条或聚合提醒。',

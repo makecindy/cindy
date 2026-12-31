@@ -9,7 +9,6 @@ import { createHostCrossRegionInvokePorts } from '../agent/wave4/providerShareCr
 import type { HostCrossRegionLiveCore } from '../agent/wave4/providerShareCrossRegionLiveCore.js';
 
 export const HOST_CROSS_REGION_SHARE_INSIGHTS_NOTES = {
-  dormant: '跨区分享额度与用量出站休眠装配：不进 hostIpcEntries、不被生产模块加载、不改 main.ts / device-link.ts / 桌面；切换单注入到 guestRead.invokeShare。',
   noContinuity: '内部独立构造无 wrapContinuity 的 createHostCrossRegionInvokePorts(live)，复用已有跨区长连接与凭据/撤权复核，不另建链路、不缓存或重放额度请求。',
   routing: '按桌面 index.ts:4115 口径在调用开始时一次性按归属分流：跨区分享走跨区长连接且失败不回落同区，同区分享走同区受控读取口。',
 } as const;

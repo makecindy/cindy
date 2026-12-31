@@ -10,6 +10,7 @@ import type {
 } from '../../../../desktop/src/main/remote-agent/host/runHost.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostBuiltinRemoteHosting } from '../remote-agent-builtin-hosting.js';
+import { gateShareDirectExecution, type ShareDirectGuestExecution } from './providerShareDirectInboundGateCore.js';
 import type { ShareMemberEffects } from './providerShareMembershipCore.js';
 
 type Check = () => void;
@@ -134,6 +135,7 @@ export interface OwnerInboundNormalPorts {
   groupRelay?: RemoteAgentHostDeps['groupRelay'];
   sharedGroupStatus?: RemoteAgentHandler['sharedGroupStatus'];
   canSwitchLocalAccount?: RemoteAgentHostDeps['canSwitchLocalAccount'];
+  directGuestExecution?: ShareDirectGuestExecution;
   managedSkills?: RemoteAgentHostDeps['managedSkills'];
   now?: () => number;
 }
@@ -826,7 +828,7 @@ export function createProviderShareOwnerInboundCore(
       noteStartFailure: (providerId, member, error, model) => active() && base.noteStartFailure(providerId, member, error, model),
       noteRunFailure: (providerId, member, error, model) => active() && base.noteRunFailure(providerId, member, error, model),
       trackRun: (providerId, memberKey) => { requireActive(); return base.trackRun(providerId, memberKey); },
-      forget: async (device, key) => { if (active()) await base.forget(device, key); },
+      forget: async (device, key) => { requireActive(); await base.forget(device, key); },
     };
   })() : undefined;
 
@@ -839,6 +841,12 @@ export function createProviderShareOwnerInboundCore(
       return ok === true && !isHeld() && normal.current() && isPinnedCurrent(pinned);
     }
     : undefined;
+
+  const sharing = () => !isHeld() && normal.current() && resolveActiveSession() !== null;
+  const directGuestExecution = normal.directGuestExecution && gateShareDirectExecution(normal.directGuestExecution, {
+    active: sharing,
+    assertActive() { if (!sharing()) unavailable('Shared execution is unavailable'); },
+  });
 
   const remoteAgentHostDeps = {
     ...(normal.builtin ? {
@@ -866,6 +874,7 @@ export function createProviderShareOwnerInboundCore(
     reshare,
     ...(groupRelay ? { groupRelay } : {}),
     ...(canSwitchLocalAccount ? { canSwitchLocalAccount } : {}),
+    ...(directGuestExecution ? { directGuestExecution } : {}),
   } satisfies Pick<
     RemoteAgentHostDeps,
     | 'isAgentAvailable'
@@ -882,6 +891,7 @@ export function createProviderShareOwnerInboundCore(
     | 'reshare'
     | 'groupRelay'
     | 'canSwitchLocalAccount'
+    | 'directGuestExecution'
     | 'bindOwnerProviderRoute'
     | 'ownerModelAllowed'
     | 'readHostedSessionProvider'
@@ -893,8 +903,10 @@ export function createProviderShareOwnerInboundCore(
     return {
       handle: async (controller, raw) => {
         normal.assertCurrent();
-        const op = raw && typeof raw === 'object' ? (raw as { op?: unknown }).op : undefined;
-        if (op !== 'close' && op !== 'reply') normal.assertAccepting?.();
+        const request = raw && typeof raw === 'object' ? raw as { op?: unknown; action?: unknown } : undefined;
+        const op = request?.op;
+        const textDelivery = op === 'text' && (request?.action === 'read' || request?.action === 'release');
+        if (op !== 'close' && op !== 'reply' && !textDelivery) normal.assertAccepting?.();
         if (op !== 'caps' && op !== 'poll' && op !== 'close' && op !== 'reply') normal.refuseWhileHeld();
         return host.handle(controller, raw);
       },

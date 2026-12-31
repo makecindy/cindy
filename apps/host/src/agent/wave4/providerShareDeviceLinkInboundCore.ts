@@ -10,6 +10,7 @@ import type {
 } from '../../../../desktop/src/main/remote-agent/host/runHost.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostBuiltinRemoteHosting } from '../remote-agent-builtin-hosting.js';
+import { gateShareDirectExecution, type ShareDirectGuestExecution } from './providerShareDirectInboundGateCore.js';
 
 export const PROVIDER_SHARE_DEVICE_LINK_INBOUND_CORE_NOTES = {
   role: '把 createHostDeviceLink 内部生命周期端口（current/assertCurrent/refuseWhileHeld/businessWriteHold/isNormalControllerAuthorized/pluginEngines/builtin）与属主激活侧（owner.compose/deviceLink/attachRunHost）桥接起来，使设备链路只建一份唯一 RemoteAgentHost。',
@@ -44,6 +45,7 @@ export type DeviceLinkShareRemoteAgentHostDeps = Pick<
   | 'reshare'
   | 'groupRelay'
   | 'canSwitchLocalAccount'
+  | 'directGuestExecution'
   | 'bindOwnerProviderRoute'
   | 'ownerModelAllowed'
   | 'readHostedSessionProvider'
@@ -118,6 +120,7 @@ export interface ProviderShareDeviceLinkInboundBridgeOptions {
   readonly groupRelay?: RemoteAgentHostDeps['groupRelay'];
   readonly sharedGroupStatus?: RemoteAgentHandler['sharedGroupStatus'];
   readonly canSwitchLocalAccount?: RemoteAgentHostDeps['canSwitchLocalAccount'];
+  readonly directGuestExecution?: ShareDirectGuestExecution;
   remoteModels?(providerId: string): string[] | null;
   now?: () => number;
 }
@@ -333,6 +336,7 @@ export function createProviderShareDeviceLinkInboundCore(
     ...(options.groupRelay ? { groupRelay: options.groupRelay } : {}),
     ...(options.sharedGroupStatus ? { sharedGroupStatus: options.sharedGroupStatus } : {}),
     ...(options.canSwitchLocalAccount ? { canSwitchLocalAccount: options.canSwitchLocalAccount } : {}),
+    ...(options.directGuestExecution ? { directGuestExecution: options.directGuestExecution } : {}),
     ...(options.now ? { now: options.now } : {}),
   };
 
@@ -640,12 +644,18 @@ export function createProviderShareDeviceLinkInboundCore(
             noteStartFailure: (...args) => isTokenActive() && baseHostDeps.groupRelay!.noteStartFailure(...args),
             noteRunFailure: (...args) => isTokenActive() && baseHostDeps.groupRelay!.noteRunFailure(...args),
             trackRun: (...args) => { if (!isTokenActive()) notBound(); return baseHostDeps.groupRelay!.trackRun(...args); },
-            forget: async (device, key) => { if (isTokenActive()) await baseHostDeps.groupRelay!.forget(device, key); },
+            forget: async (device, key) => { if (!isTokenActive()) notBound(); await baseHostDeps.groupRelay!.forget(device, key); },
           },
         } : {}),
         ...(baseHostDeps.canSwitchLocalAccount ? {
           canSwitchLocalAccount: async input =>
             isTokenActive() && await baseHostDeps.canSwitchLocalAccount!(input) === true && isTokenActive(),
+        } : {}),
+        ...(baseHostDeps.directGuestExecution ? {
+          directGuestExecution: gateShareDirectExecution(baseHostDeps.directGuestExecution as ShareDirectGuestExecution, {
+            active: isTokenActive,
+            assertActive() { if (!isTokenActive()) notBound(); },
+          }),
         } : {}),
       };
 

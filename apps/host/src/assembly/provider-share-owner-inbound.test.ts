@@ -906,7 +906,7 @@ async function createOwnerHarness(context: TestContext) {
   };
 }
 
-test('owner inbound assembly stays dormant with zero production importers and leaves production device-link rejection intact', () => {
+test('owner inbound assembly is loaded only by the owner activation and leaves the device-link rejection intact', () => {
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')
@@ -918,6 +918,7 @@ test('owner inbound assembly stays dormant with zero production importers and le
       'agent/wave4/providerShareExecutorGuestCore.ts',
       'agent/wave4/providerShareOwnerInboundCore.ts',
       'agent/wave4/providerShareOwnerInboundJointCore.ts',
+      'assembly/provider-share-owner-activation.ts',
       'assembly/provider-share-owner-inbound.ts',
     ].map(f => path.normalize(f)),
   );
@@ -927,7 +928,7 @@ test('owner inbound assembly stays dormant with zero production importers and le
       /setInterval|registerHost|hostIpcEntries|hostIpcDomains|setProviderShareAccess|installProviderShareUsageStore|setProviderShareReshareEvents/,
     );
   }
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
   for (const key of Object.keys(HOST_SHARE_DELEGATION_PORT_CLASSES) as Array<keyof typeof HOST_SHARE_DELEGATION_PORT_CLASSES>) {
     assert.equal(HOST_DISPATCH_PORTS_WHILE_HELD[key], 'unbound');
     assert.equal(HOST_SHARE_DELEGATION_PORT_CLASSES[key], 'read');

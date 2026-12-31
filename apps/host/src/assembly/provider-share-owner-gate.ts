@@ -11,7 +11,6 @@ import {
 } from '../agent/wave4/providerShareOwnerGateCore.js';
 
 export const HOST_PROVIDER_SHARE_OWNER_GATE_NOTES = {
-  dormant: '7b B10 休眠工厂：不进 hostIpcEntries、不注册通道、不被生产模块加载，不起计时器，也不新增常驻写者；写闸由调用方传入（7b 合装的那一份）。',
   files: '免打扰窗口、成员备注、转分享记录都是属主作用域下与桌面同名的文件（provider-share-approval-windows.json、provider-share-member-notes.json、provider-share-reshare.json），读写复用桌面 store，格式不变；后两个桌面 store 的路径写死在属主作用域下，所以写闸事务的文件也固定取 ownerScopedUserDataPath，不另开路径参数，事务锁的文件与 store 实际落盘的文件始终是同一个。',
   wiring: '合装时用 gate.local 先包属主写端口和转分享端口，再交给按路由合并和按操作钉住授权的那两层（本闸必须在最内层，提交后的放宽才不会被外层的 hold 核对挡掉）；属主写的生命周期改传 gate.lifecycle(生命周期)，免打扰窗口、成员备注传 gate.approvalWindows、gate.memberNotes；转分享的存储和中止传 gate.reshares、gate.abortRuns。这些都要改现有合装文件，归第 7 单。',
   configurer: '本工厂构造即配置桌面免打扰窗口单例；远端管理出站在构造时也会配置它，合装须让出站改用 windows.watch 并不再配置，过渡期两边都必须指向同一个属主作用域文件。整个进程只构造一次本工厂。',

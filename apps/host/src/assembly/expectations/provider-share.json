@@ -1,0 +1,9 @@
+{
+  "nativeOwnerPush": [
+    "provider-share:owned-changed",
+    "provider-share:received-changed",
+    "provider-share:requested",
+    "provider-share:settled",
+    "provider-share:reshare-requested"
+  ]
+}

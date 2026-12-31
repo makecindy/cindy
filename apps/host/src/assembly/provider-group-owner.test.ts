@@ -158,6 +158,15 @@ test('a device link keeps one remote port, so managing another computer works, a
   assert.deepEqual([sent, checked], [[[{ action: 'view' }]], 1]);
 });
 
+test('a request that stops being allowed while the link reopens is refused right before it is sent', async () => {
+  const sent: unknown[] = [];
+  let allowed = true;
+  const links = createHostProviderGroupRemoteLinks(() => { if (!allowed) throw new Error('sharing stopped'); });
+  const port = links(remoteDevice((args, check) => { allowed = false; check(); sent.push(args); }));
+  await assert.rejects(port.invokeRemote('desk', REMOTE, SHARE_LINK), /sharing stopped/);
+  assert.deepEqual(sent, []);
+});
+
 function accountAllocation(calls: string[]) {
   const acquire = (async () => null) as never;
   const allocator = { readSubscriptionPoolScheduling: async () => null };

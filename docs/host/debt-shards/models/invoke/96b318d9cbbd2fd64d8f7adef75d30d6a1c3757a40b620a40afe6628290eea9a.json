@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "provider-share:command",
+  "row": "| `provider-share:command` | invoke | contract | — | 4 | `device-link/providerShareRuntime.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

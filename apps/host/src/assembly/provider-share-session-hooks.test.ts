@@ -128,7 +128,7 @@ async function fixture(context: TestContext, crossRegion = false) {
     connected: true, online: true, held: false, hold: 0, policy: 0, leaseLost: false, relayBroken: false,
     closeEpoch: 0, reachable: true, shares: { [DESK]: [], [OTHER_DESK]: [] } as Record<string, ProviderShareOwned[]>,
     async beforeSend() {}, async beforeReply() {}, async afterWrite() {}, async inGroup() {},
-    group: {} as object | null, pushFails: false, here: [HERE] as ProviderShareReceived[], there: [THERE] as ProviderShareReceived[], async beforeInsights() {},
+    group: {} as object | null, pushFails: false, onCatalogPush() {}, here: [HERE] as ProviderShareReceived[], there: [THERE] as ProviderShareReceived[], async beforeInsights() {},
   };
   const seen = { here: 0, there: 0, requested: [] as Array<{ hostDeviceId: string; request: { requestId: string } }>, owned: 0, reads: [] as string[], pushes: [] as string[], groups: [] as object[], writes: 0, group: [] as boolean[] };
   const boundaries = new Set<() => void>();
@@ -211,7 +211,7 @@ async function fixture(context: TestContext, crossRegion = false) {
     },
     pushes: {
       providerChanged() { if (state.pushFails) throw new Error('window is gone'); seen.pushes.push('provider'); },
-      catalogChanged(id) { seen.pushes.push('catalog:' + id); },
+      catalogChanged(id) { seen.pushes.push('catalog:' + id); state.onCatalogPush(); },
     },
     fastPolicyStore: {
       allows: id => providerFastPolicy.allows(id),
@@ -504,6 +504,19 @@ test('a group owner replaced while the Fast policy is saved is not told, and nei
   assert.equal(f.seen.groups.length, 2);
 });
 
+test('a group owner gone after the Fast policy is stored but before it is told is reported, and saving again under its successor succeeds', async t => {
+  const f = await fixture(t);
+  const successor = {};
+  f.state.onCatalogPush = () => { f.state.group = null; };
+  assert.equal(await f.refused(false), 'PRECONDITION_FAILED');
+  assert.deepEqual([f.seen.group, f.seen.groups.length, f.policyFile()], [[], 0, { providers: { [OPENAI]: false } }]);
+  f.state.onCatalogPush = () => {};
+  f.state.group = successor;
+  assert.deepEqual(await f.save(false), { supported: true, allowFast: false });
+  await f.save(true);
+  assert.deepEqual([f.seen.groups.length, f.seen.groups[0] === successor], [1, true]);
+});
+
 test('quota and usage of a received share are read only over the connection of the region it lives in', async t => {
   const f = await fixture(t, true);
   assert.equal(f.hooks.crossRegion(), f.main.cross);
@@ -629,7 +642,7 @@ test('a Fast policy saved just before the account switches is announced to neith
   assert.deepEqual([f.seen.pushes, f.seen.groups], [[], []]);
 });
 
-test('the session hooks stay dormant: only the local domain loads them and no channel is registered', () => {
+test('only the local domain and guest execution load the session hooks', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.')
     && /provider-share-session-hooks|createHostProviderShareSessionHooks|providerShareSessionHooksCore/.test(fs.readFileSync(path.join(root, file), 'utf8')));
@@ -638,5 +651,5 @@ test('the session hooks stay dormant: only the local domain loads them and no ch
     path.join('assembly', 'provider-share-local-domain.ts'),
     path.join('assembly', 'provider-share-session-hooks.ts'),
   ].sort());
-  assert.equal(findHostIpcEntry('provider-share:command'), undefined);
+  assert.ok(findHostIpcEntry('provider-share:command'));
 });

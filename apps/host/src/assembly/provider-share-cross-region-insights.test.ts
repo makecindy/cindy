@@ -45,7 +45,6 @@ import type { HostReceivedShareAccess } from '../agent/wave4/providerShareAccess
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import {
   createHostCrossRegionShareInsightsInvoke,
-  HOST_CROSS_REGION_SHARE_INSIGHTS_NOTES,
 } from './provider-share-cross-region-insights.js';
 
 const CROSS_SHARE_ID = 'share-cn-insights-1';
@@ -805,8 +804,7 @@ test('synchronous preWait failure aborts opening cleanly without unhandledReject
   assert.equal(unhandled.length, 0);
 });
 
-test('assembly notes stay dormant and consecutive insights reads are never cached or replayed', { timeout: 30_000 }, async t => {
-  assert.ok(HOST_CROSS_REGION_SHARE_INSIGHTS_NOTES.dormant.length > 0);
+test('consecutive insights reads are never cached or replayed', { timeout: 30_000 }, async t => {
   const h = await setupCrossHarness(t);
   h.ownerA.setRemainingPercent(91);
   const first = await h.insightsAssembly.invoke(

@@ -46,7 +46,7 @@ async function run(local: ReturnType<typeof harness>['local'], raw: Record<strin
   return prepared.commit(check);
 }
 
-test('the reshare port is built but no production module loads it yet', () => {
+test('the reshare port is loaded only through the share command', () => {
   const importers: string[] = [];
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -58,7 +58,7 @@ test('the reshare port is built but no production module loads it yet', () => {
   };
   walk(src);
   assert.deepEqual(importers, [path.join('assembly', 'provider-share-command.ts')]);
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
 });
 
 test('only reshare-decide is claimed and bad input is refused before any write', async () => {

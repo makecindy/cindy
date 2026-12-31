@@ -13,7 +13,7 @@ import { createHostShareRevocation } from '../device-link/hostShareRevocationCor
 import { hostOutbound } from '../outbound.mjs';
 import { createHostServerApi } from '../server-api.ts';
 import { parseTypedError } from '../typed-error.mjs';
-import { createHostSharedModelSource, type SharedModelLink } from './shared-model-source.ts';
+import { createHostSharedModelSource, type SharedModelLink, type SharedModelSharing } from './shared-model-source.ts';
 
 const MODEL = 'claude-opus';
 const PROVIDER = {
@@ -35,6 +35,7 @@ function setup(t: TestContext) {
     rows: [parityRow('a')] as Array<Record<string, unknown>>, offline: false, reads: 0, listed: 0,
     peerRegion: null as boolean | null, disabled: [] as string[], generation: 1, held: false, hold: 0, connected: true,
     reply: { ok: true, result: { providers: [PROVIDER] } } as InvokeResultPayload,
+    sharing: null as SharedModelSharing | null,
   };
   t.mock.method(hostOutbound, 'outboundFetch', async (_url: string, _request: RequestInit, beforeDispatch?: () => void) => {
     beforeDispatch?.();
@@ -66,6 +67,7 @@ function setup(t: TestContext) {
     holdGeneration: () => state.hold,
     isProfileHeld: () => state.held,
     onProfileHold(listener) { holds.add(listener); return () => { holds.delete(listener); }; },
+    sharing: () => state.sharing,
     warn() {},
   });
   t.after(() => {
@@ -133,6 +135,53 @@ test('access already granted ends when the share is turned off, the profile is h
     change(f.state);
     assert.throws(assertAccess, name);
   }
+});
+
+test('while sharing runs on this Host its session is the only reader, and this source reads again once it stops', async t => {
+  const f = setup(t);
+  const ownAccess = await f.source.location.prepareAccess('share:a');
+  const ownSession = f.source.session;
+  assert.equal(f.state.listed, 1);
+  const shared = { listed: 0, live: true, rows: [{ ...parityRow('b'), status: 'active' }] as Array<Record<string, unknown>> };
+  const session = {
+    access: {
+      shareDirectory: () => ({
+        captureShareGuestAccess: () => ({ assertCurrent() { assert.ok(shared.live, 'sharing stopped'); } }),
+        readCatalog: async () => f.state.reply,
+      }),
+      receivedShares: () => ({
+        list: () => shared.rows, removed: (id: string) => id === 'gone', requests: () => ({ refresh: async () => { shared.listed++; } }),
+      }),
+      onReceivedChanged: () => () => {},
+    },
+    lifecycle: { runtimeKey: () => 'sharing', onRuntimeChanged: () => () => {} },
+  } as unknown as NonNullable<SharedModelSharing['session']>;
+  let changed = 0;
+  f.source.onChanged(() => { changed++; });
+  f.state.sharing = { session, crossRegion: null };
+  f.source.sharingChanged();
+  assert.equal(changed, 1);
+  assert.throws(ownAccess);
+  assert.equal(f.source.session, session);
+  f.state.peerRegion = true;
+  const sharedAccess = await f.source.location.prepareAccess('share:b');
+  await assert.rejects(f.source.location.prepareAccess('share:gone'), code('REMOTE_AGENT_SHARE_REMOVED'));
+  await assert.rejects(f.source.location.prepareAccess('share:a'), code('REMOTE_AGENT_SHARE_UNAVAILABLE'));
+  assert.equal(shared.listed, 2);
+  f.state.sharing = { session: null, crossRegion: null };
+  await assert.rejects(f.source.location.prepareAccess('share:a'), code('REMOTE_AGENT_SHARE_UNAVAILABLE'));
+  assert.equal(f.source.session, null);
+  for (const listener of [...f.relay]) listener();
+  assert.equal(f.state.listed, 1, 'nothing is read here while sharing runs');
+
+  shared.live = false;
+  f.state.sharing = null;
+  f.state.peerRegion = null;
+  f.source.sharingChanged();
+  assert.throws(sharedAccess);
+  assert.equal(f.source.session, ownSession);
+  await assert.doesNotReject(f.source.location.prepareAccess('share:a'));
+  assert.equal(f.state.listed, 2);
 });
 
 test('closing the source detaches every listener and stops offering shares', async t => {

@@ -5,7 +5,7 @@ import test from 'node:test';
 import { HOST_IPC_ENTRIES } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostCrossRegionShareGuestOutboundLink } from './provider-share-cross-region-outbound-link.ts';
 
-test('cross-region guest outbound link stays dormant with zero production importers and no IPC registration', () => {
+test('cross-region guest outbound link still has no production importer', () => {
   const repoRoot = path.resolve(import.meta.dirname, '../../../..');
   const scanRoots = [
     path.join(repoRoot, 'apps/host/src'),
@@ -29,6 +29,6 @@ test('cross-region guest outbound link stays dormant with zero production import
   };
   for (const root of scanRoots) walk(root);
   assert.deepEqual(offenders, []);
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
   assert.equal(typeof createHostCrossRegionShareGuestOutboundLink, 'function');
 });

@@ -3,7 +3,6 @@ import type { HostShareAccess } from '../agent/wave4/providerShareAccessCore.js'
 import { createShareOwnerCatalogPush } from '../agent/wave4/providerShareCatalogPushCore.js';
 
 export const HOST_PROVIDER_SHARE_CATALOG_PUSH_NOTES = {
-  dormant: '7b B14a 休眠前置：不被生产模块加载、不进 Host 通道登记、不起定时器；B14b 切换时随分享合装 attach，接 device-link 同区 scoped host push 与 provider-share-received 跨区 catalogChanged。',
   delivery: '只在同一属主戳、同一分享运行时代次且存在匹配活跃已收分享时发布，先清本机已收目录缓存并通知 Host 远端推送监听，再按既有设备域 REMOTE_PUSH 载荷发布 maker:provider:changed 与受控目录变更。',
 } as const;
 

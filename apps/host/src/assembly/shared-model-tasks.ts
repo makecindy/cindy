@@ -3,11 +3,14 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
 import { createShareTaskLease, type ShareTaskRoute, type ShareTaskTurnScope } from '../agent/shareTaskLeaseCore.js';
-import { createHostShareGuestExecution, type HostShareGuestExecution, type HostShareGuestExecutionDeps } from './provider-share-guest-execution.js';
+import {
+  createHostShareGuestExecution, type GuestExecutionSession, type HostShareGuestExecution, type HostShareGuestExecutionDeps,
+} from './provider-share-guest-execution.js';
 import type { HostSharedModelSource } from './shared-model-source.js';
 
 export interface HostSharedModelScope {
-  readonly source: Pick<HostSharedModelSource, 'session' | 'deviceLink' | 'location' | 'recheckAccess' | 'onChanged'>;
+  readonly source: { readonly session: GuestExecutionSession | null }
+    & Pick<HostSharedModelSource, 'deviceLink' | 'location' | 'recheckAccess' | 'onChanged'> & Partial<Pick<HostSharedModelSource, 'crossRegion'>>;
   realm(): 'cn' | 'global' | null;
   writable(): boolean;
   held(): boolean;
@@ -51,6 +54,7 @@ export function createHostSharedModelTasks(scope: HostSharedModelScope, deps: Ho
       ...(canInheritProjectMemory ? { canInheritProjectMemory } : {}),
       writable: scope.writable, held: scope.held, holdGeneration: scope.holdGeneration, realm: scope.realm,
       session: () => source.session,
+      ...(source.crossRegion ? { crossRegion: source.crossRegion } : {}),
       deviceLink: source.deviceLink,
       changes: [source.onChanged],
     });

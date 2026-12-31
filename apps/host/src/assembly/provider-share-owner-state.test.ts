@@ -170,7 +170,7 @@ function setup(t: TestContext) {
   };
 }
 
-test('owner-state assembly is dormant: no production importer and no channel', () => {
+test('owner-state assembly is loaded only by the local ports', () => {
   const src = path.join(import.meta.dirname, '..');
   const localPorts = path.join('assembly', 'provider-share-local-ports.ts');
   const localPortsUse = [
@@ -182,7 +182,7 @@ test('owner-state assembly is dormant: no production importer and no channel', (
     /provider-share-owner-state|providerShareOwnerStateLocalCore/.test(
       (file === localPorts ? localPortsUse : []).reduce((text, use) => text.replace(use, ''), fs.readFileSync(path.join(src, file), 'utf8'))));
   assert.deepEqual(importers.sort(), [path.join('assembly', 'provider-share-owner-state.ts')]);
-  assert.equal(findHostIpcEntry('provider-share:command'), undefined);
+  assert.ok(findHostIpcEntry('provider-share:command'));
 });
 
 test('owner-state matches the desktop owner views once the owner generation is complete and settled', async t => {
