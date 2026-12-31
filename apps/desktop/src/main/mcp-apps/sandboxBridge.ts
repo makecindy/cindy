@@ -26,8 +26,16 @@ const localNotice=method=>window.parent.postMessage({jsonrpc:'2.0',method},'*');
 let initialToolId,firstToolStartUntil,initialToolActive=false;
 let windowPaused=false,hiddenActivityReported=false,hiddenContextDelivered=false,resumePolling,pollBackoff,resumeVersion=0;
 let pendingVisibleContext,pendingTeardown;
-let closingRetained=false,teardownId,finalSaveId;
+let closingRetained=false,teardownId,finalSaveId,pausedSave,inFlightSaveId;
+let teardownReply,pausedSaveTimer;
 let messageGrantUntil=-1;
+const viewStateSave=message=>['cindy/view-state/set','ui/set-view-state'].includes(message?.method)&&'id' in message;
+const rejectUnavailable=id=>frame.contentWindow.postMessage({jsonrpc:'2.0',id,error:{code:-32000,message:'MCP_APP_VIEW_UNAVAILABLE'}},resourceOrigin);
+const forwardMessage=message=>{
+ if(!closingRetained&&viewStateSave(message)&&(Number.isSafeInteger(message.id)||typeof message.id==='string'))
+  inFlightSaveId=message.id;
+ return invoke({op:'message',message});
+};
 const toolActivity=active=>{
  if(initialToolActive===active)return;
  initialToolActive=active;
@@ -47,13 +55,47 @@ const wakePolling=()=>{
 };
 const stop=()=>{
  stopped=true;
- pendingVisibleContext=pendingTeardown=undefined;
+ pendingVisibleContext=pendingTeardown=pausedSave=inFlightSaveId=teardownReply=undefined;
+ clearTimeout(pausedSaveTimer);
  clearTimeout(initializationTimer);
  wakePolling();
 };
 const relay=reply=>{
+ if(inFlightSaveId!==undefined&&reply.method===undefined&&reply.id===inFlightSaveId&&('result' in reply||'error' in reply))
+  inFlightSaveId=undefined;
  state(reply,true);
  frame.contentWindow.postMessage(reply,resourceOrigin);
+};
+const finishTeardown=reply=>{
+ stop();
+ void forwardMessage(reply).catch(fail);
+};
+const finalSaveReply=reply=>{
+ if(stopped||finalSaveId===undefined||reply?.method!==undefined||reply?.id!==finalSaveId||!('result' in reply||'error' in reply))return;
+ if(!pausedSave)return relay(reply);
+ pausedSave=undefined;
+ if(teardownReply)finishTeardown(teardownReply);
+};
+const sendFinalSave=message=>{
+ clearTimeout(pausedSaveTimer);
+ finalSaveId=message.id;
+ void forwardMessage(message).then(receipt=>finalSaveReply(receipt?.reply),fail);
+};
+const releaseSaves=()=>{
+ if(stopped||windowPaused&&(!closingRetained||teardownId===undefined))return;
+ if(pausedSave&&pausedSave.generation!==generation)pausedSave=undefined;
+ const save=pausedSave;
+ if(closingRetained){
+  if(save){
+   rejectUnavailable(save.message.id);
+   pausedSaveTimer=setTimeout(()=>sendFinalSave(save.message),900);
+  }else if(inFlightSaveId!==undefined)rejectUnavailable(inFlightSaveId);
+  inFlightSaveId=undefined;
+  return;
+ }
+ if(!save)return;
+ pausedSave=undefined;
+ sendAfterHandshake(save.message);
 };
 const deliverPendingTeardown=()=>{
  const reply=pendingTeardown;
@@ -61,6 +103,7 @@ const deliverPendingTeardown=()=>{
  if(!reply)return;
  if(closingRetained)teardownId=reply.id;
  relay(reply);
+ releaseSaves();
 };
 const fail=error=>{
  if(stopped)return;
@@ -97,6 +140,7 @@ window.addEventListener('message',event=>{
    if(!windowPaused){
     hiddenContextDelivered=false;
     resumeVersion++;
+    releaseSaves();
     const context=pendingVisibleContext;
     pendingVisibleContext=undefined;
     if(context)relay(context);
@@ -134,21 +178,31 @@ window.addEventListener('message',event=>{
  }
  if(!message||message.jsonrpc!=='2.0'||typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
  if(closingRetained){
-  if(teardownId===undefined||!('id' in message))return;
+  if(teardownId===undefined){
+   if(!pausedSave&&viewStateSave(message))pausedSave={message,generation};
+   return;
+  }
+  if(teardownReply||!('id' in message))return;
   if(typeof message.method==='string'){
-   if(finalSaveId!==undefined||!['cindy/view-state/set','ui/set-view-state'].includes(message.method))return;
-   finalSaveId=message.id;
+   if(finalSaveId!==undefined||!viewStateSave(message))return;
+   pausedSave=undefined;
+   sendFinalSave(message);
   }else{
    if(message.id!==teardownId||!('result' in message||'error' in message))return;
-   stop();
+   if(!pausedSave)return finishTeardown(message);
+   teardownReply=message;
+   if(finalSaveId===undefined)sendFinalSave(pausedSave.message);
   }
-  void invoke({op:'message',message}).catch(fail);
   return;
  }
  if(windowPaused){
+  if(!pausedSave&&viewStateSave(message)){
+   pausedSave={message,generation};
+   return;
+  }
   if(typeof message.method==='string'&&'id' in message){
    if(!hiddenActivityReported){hiddenActivityReported=true;localNotice('${mcpAppSandboxNotice.hiddenActivity}');}
-   frame.contentWindow.postMessage({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:'MCP_APP_VIEW_UNAVAILABLE'}},resourceOrigin);
+   rejectUnavailable(message.id);
   }
   return;
  }
@@ -158,7 +212,7 @@ window.addEventListener('message',event=>{
   messageGrantUntil=-1;
  }
  if(message.method==='ui/initialize'&&initialized){
-  generation++;pendingVisibleContext=pendingTeardown=undefined;initialized=false;initialToolId=undefined;firstToolStartUntil=undefined;toolActivity(false);
+  generation++;pendingVisibleContext=pendingTeardown=inFlightSaveId=undefined;initialized=false;initialToolId=undefined;firstToolStartUntil=undefined;toolActivity(false);
   const current=generation;
   clearTimeout(initializationTimer);
   initializationTimer=setTimeout(()=>{if(generation===current&&!initialized)fail();},45000);
@@ -175,17 +229,28 @@ window.addEventListener('message',event=>{
  if(message.method==='ui/initialize')localNotice('${mcpAppSandboxNotice.handshakeStarted}');
  if(message.method==='${mcpAppSandboxNotice.initialized}'){initialized=true;clearTimeout(initializationTimer);}
  state(message);
+ sendAfterHandshake(message);
+});
+const sendAfterHandshake=message=>{
  const current=generation;
  const handshake=message.method==='ui/initialize'||message.method==='${mcpAppSandboxNotice.initialized}';
  const send=async()=>{
-  if(stopped||windowPaused||!handshake&&generation!==current)return;
+  if(stopped||!handshake&&generation!==current)return;
+  if(windowPaused){
+   if(viewStateSave(message)){
+    if(pausedSave||finalSaveId!==undefined)return rejectUnavailable(message.id);
+    pausedSave={message,generation};
+    releaseSaves();
+   }
+   return;
+  }
   if(initialized&&message.method==='tools/call'&&initialToolId===undefined&&
      (Number.isSafeInteger(message.id)||typeof message.id==='string'&&message.id.length<=128)&&
      (firstToolStartUntil===undefined||performance.now()<firstToolStartUntil)){
    initialToolId=message.id;
    if(firstToolStartUntil!==undefined)toolActivity(true);
   }
-  const receipt=await invoke({op:'message',message});
+  const receipt=await forwardMessage(message);
   if(receipt?.reply&&!stopped&&generation===current)relay(receipt.reply);
  };
  // Await handshake receipts, not long-running tool calls, before the next document.
@@ -195,7 +260,7 @@ window.addEventListener('message',event=>{
   void delivery.then(()=>{if(handshakeDelivery===delivery)handshakeDelivery=undefined;},()=>{});
  }
  void delivery.catch(fail);
-});
+};
 window.addEventListener('keydown',event=>{
  if(event.key==='Escape'&&!event.isComposing&&!event.repeat&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&!event.shiftKey)
   state({jsonrpc:'2.0',method:'${mcpAppSandboxNotice.escape}',params:{}});
@@ -211,9 +276,10 @@ async function poll(){
    if(event.generation!==undefined&&event.generation!==generation)continue;
    if(closingRetained){
     const reply=event.message;
-    if(reply?.method==='ui/resource-teardown'&&'id' in reply&&teardownId===undefined)teardownId=reply.id;
-    else if(finalSaveId===undefined||reply?.method!==undefined||reply?.id!==finalSaveId)continue;
-    frame.contentWindow.postMessage(reply,resourceOrigin);
+    if(reply?.method==='ui/resource-teardown'&&'id' in reply&&teardownId===undefined){
+     pendingTeardown=reply;
+     deliverPendingTeardown();
+    }else finalSaveReply(reply);
     continue;
    }
    if(event.openLink){
