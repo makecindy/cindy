@@ -1869,20 +1869,62 @@ describe('composerDraftSyncBridge', () => {
     else expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
   });
 
+  function hostBrowserComment(now: number) {
+    return {
+      id: 'bc-hydrate-1',
+      markerNumber: 1,
+      pageUrl: 'https://example.com/page',
+      target: {
+        kind: 'element' as const,
+        point: { x: 10, y: 20 },
+        viewport: { width: 1280, height: 720 },
+        region: null,
+        selectedText: null,
+        immediate: false,
+        targetTag: 'button',
+        targetLabel: 'Save',
+        targetRole: 'button',
+        targetSelector: '#save',
+        targetPath: 'html > body > button',
+        nearbyText: null,
+        themeVariant: 'light' as const,
+        designBaseline: null,
+        markerNumber: 1,
+      },
+      comment: 'fix spacing',
+      screenshot: {
+        id: 'shot-bc-1',
+        name: 'comment-1.png',
+        mimeType: 'image/png',
+        size: 512,
+        ext: '.png',
+        category: 'image' as const,
+        mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`,
+        addedAt: now,
+      },
+    };
+  }
+
   it.each([
-    { gestureAt: 3001, firstRejected: true, text: 'next', writes: 2 },
-    { gestureAt: 3001, firstRejected: true, text: 'first', writes: 2 },
-    { gestureAt: 3001, firstRejected: false, text: 'next', writes: 3 },
-    { gestureAt: 3000, firstRejected: false, text: 'next', writes: 2 },
-    { gestureAt: 2999, firstRejected: true, text: 'next', writes: 2 },
-  ])('rebases queued local text $text at $gestureAt only after a missed clear (first rejected: $firstRejected)',
-    async ({ gestureAt, firstRejected, text, writes }) => {
+    { gestureAt: 3001, firstRejected: true, text: 'next', writes: 2, comment: true },
+    { gestureAt: 3001, firstRejected: false, text: 'next', writes: 3, comment: true },
+    { gestureAt: 3000, firstRejected: true, text: 'next', writes: 2, comment: true },
+    { gestureAt: 3001, firstRejected: true, text: 'next', writes: 2, comment: false },
+    { gestureAt: 3001, firstRejected: true, text: 'first', writes: 2, comment: false },
+    { gestureAt: 3001, firstRejected: false, text: 'next', writes: 3, comment: false },
+    { gestureAt: 3000, firstRejected: false, text: 'next', writes: 2, comment: false },
+    { gestureAt: 2999, firstRejected: true, text: 'next', writes: 2, comment: false },
+  ])('rebases queued local text $text at $gestureAt only after a missed clear (first rejected: $firstRejected, comment: $comment)',
+    async ({ gestureAt, firstRejected, text, writes, comment }) => {
       setDataOwnerGeneration(ownerId, 1);
       Object.assign(window.electronAPI!, { hostClientMode: true });
       const bridge = createBridge();
       await bridge.hydrateOwner(ownerId, ownerPrefix);
       const first = Promise.withResolvers<unknown>();
-      const tombstone = { applied: false, draft: null, revision: 7, clearedAt: 3000 };
+      const draft = comment
+        ? { sessionKey: 'kept', text: '', attachments: [], browserComments: [hostBrowserComment(3000)], revision: 7, updatedAt: 3000 }
+        : null;
+      const tombstone = { applied: false, draft, revision: 7, clearedAt: 3000 };
       localMutate.mockReturnValueOnce(first.promise).mockImplementation(async mutation =>
         mutation.baseRevision === 7
           ? { applied: true, revision: 8, draft: { sessionKey: 'kept', text, revision: 8, updatedAt: gestureAt, attachments: [] } }
@@ -17480,39 +17522,7 @@ describe('composerDraftSyncBridge', () => {
         })).toBe(true);
       }
 
-      const browserComment = {
-        id: 'bc-hydrate-1',
-        markerNumber: 1,
-        pageUrl: 'https://example.com/page',
-        target: {
-          kind: 'element' as const,
-          point: { x: 10, y: 20 },
-          viewport: { width: 1280, height: 720 },
-          region: null,
-          selectedText: null,
-          immediate: false,
-          targetTag: 'button',
-          targetLabel: 'Save',
-          targetRole: 'button',
-          targetSelector: '#save',
-          targetPath: 'html > body > button',
-          nearbyText: null,
-          themeVariant: 'light' as const,
-          designBaseline: null,
-          markerNumber: 1,
-        },
-        comment: 'fix spacing',
-        screenshot: {
-          id: 'shot-bc-1',
-          name: 'comment-1.png',
-          mimeType: 'image/png',
-          size: 512,
-          ext: '.png',
-          category: 'image' as const,
-          mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`,
-          addedAt: now,
-        },
-      };
+      const browserComment = hostBrowserComment(now);
 
       let hostDraft: ComposerDraftRecord = {
         sessionKey,

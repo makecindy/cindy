@@ -1939,7 +1939,7 @@ describe('composerDraftsCore', () => {
     expect(listed.localClearRequestedAtBySessionKey?.[sessionKey]).toBe(caller === 'local' ? 2000 : undefined);
   });
 
-  it('keeps local clear attribution across attachment additions until text changes', async () => {
+  it.each([0, 1, 2])('keeps local clear attribution after adding two attachments and removing %i', async removed => {
     const sessionKey = 'sent';
     const local = { caller: 'local' } as const;
     clock = 4000;
@@ -1949,6 +1949,10 @@ describe('composerDraftsCore', () => {
       const attachment = { id, name: 'a.png', mimeType: 'image/png', size: 128, ext: '.png', category: 'image', mediaUrl: BLOB_A } as const;
       expect((await makeStore().mutate({ op: 'addAttachment', sessionKey, attachment, updatedAt: clock }, local)).applied).toBe(true);
     }
+    for (const attachmentId of ['first', 'second'].slice(0, removed)) {
+      clock += 100;
+      expect((await makeStore().mutate({ op: 'removeAttachment', sessionKey, attachmentId, updatedAt: clock }, local)).applied).toBe(true);
+    }
     const listed = await makeStore().listSnapshot();
     expect(listed.localClearRequestedAtBySessionKey?.sent).toBe(2000);
     expect(listed.clearedBySessionKey?.sent).toBe(cleared.clearedAt);
@@ -1956,7 +1960,7 @@ describe('composerDraftsCore', () => {
       op: 'setText', sessionKey, text: 'successor', baseRevision: cleared.revision, updatedAt: 3000,
     }, local);
     expect(replay.draft?.text).toBe('successor');
-    expect(replay.draft?.attachments).toHaveLength(2);
+    expect(replay.draft?.attachments).toHaveLength(2 - removed);
     expect((await makeStore().listSnapshot()).localClearRequestedAtBySessionKey?.sent).toBeUndefined();
   });
 

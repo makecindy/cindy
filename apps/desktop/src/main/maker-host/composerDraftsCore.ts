@@ -1535,7 +1535,6 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           delete state.drafts[sessionKey];
           state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
           delete state.clearedRevision[sessionKey];
-          delete state.localClearRequestedAt[sessionKey];
           recordWriteCursor(
             lastAnyWriteByScopeSession,
             scopeSessionKey,

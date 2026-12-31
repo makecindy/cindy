@@ -1879,8 +1879,22 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (queued) queued.baseRevision = Math.max(queued.baseRevision, revision);
   }
 
+  function isRejectedTextClear(
+    res: ComposerDraftMutateResult,
+    localKey?: string,
+  ): res is ComposerDraftMutateResult & { clearedAt: number } {
+    if (res.applied || res.clearedAt === undefined) return false;
+    const draft = res.draft;
+    return !draft || (
+      localKey !== undefined &&
+      fromHostDraftSessionKey(draft.sessionKey) === localKey &&
+      draft.revision === res.revision &&
+      isNonTextOnlyHostDraft(draft)
+    );
+  }
+
   function retireQueuedTextCoveredByRejection(localKey: string, key: string, res: ComposerDraftMutateResult): void {
-    if (res.applied || res.draft || res.clearedAt === undefined) return;
+    if (!isRejectedTextClear(res, localKey)) return;
     const queued = queuedLocalTextByKey.get(key);
     if (!queued || effectiveDraftTime(queued) > res.clearedAt || queued.baseRevision >= res.revision) return;
     queuedLocalTextByKey.delete(key);
@@ -6278,9 +6292,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         edit.baseRevision !== undefined &&
         baseRevision !== undefined &&
         res &&
-        !res.applied &&
-        !res.draft &&
-        res.clearedAt !== undefined &&
+        isRejectedTextClear(res, target.kind === 'local' ? localKey : undefined) &&
         hostUpdatedAt > res.clearedAt &&
         res.revision > baseRevision &&
         plain.trim().length > 0 &&
@@ -6376,7 +6388,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
       if (res.applied || isExactSetTextNoOpConfirmation(res, target.sessionKey, edit, baseRevision)) {
         advanceQueuedLocalBaseline(key, res.revision);
-      } else if (!res.draft && res.clearedAt !== undefined && isDraftSnapshotCurrent(revKey, res.revision)) {
+      } else if (isRejectedTextClear(res, localKey) && isDraftSnapshotCurrent(revKey, res.revision)) {
         const queued = queuedLocalTextByKey.get(key);
         if (queued && effectiveDraftTime(queued) > res.clearedAt) {
           advanceQueuedLocalBaseline(key, res.revision);
