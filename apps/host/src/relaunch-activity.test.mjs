@@ -496,12 +496,14 @@ test('in-flight login startupRetry blocks unlessBusy stop while waiting between 
     resolveSources: () => makeSources({
       anyBackgroundBashRunning: () => !isSettledWithoutAgentGraph({
         startupSettled: true,
+        shuttingDown: false,
         hasAgentGraph: false,
         ensureRuntimeInFlight: false,
         guestAdoptionBusy: false,
-        shuttingDown: false,
-        loginInFlight: false,
-        accountSwitching: false,
+        localRuntimePending: false,
+        boundaryPending: false,
+        accountSwitchBusy: false,
+        loginCommitSealed: false,
         invalidating: false,
         logoutInFlight: false,
         authRefreshInFlight: false,
