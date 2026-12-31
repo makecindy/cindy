@@ -453,7 +453,7 @@ export async function discoverReviewReposInDir(
       }
     }
 
-    if (truncated) break;
+    if (truncatedReason !== null) break;
   }
 
   const verifiedResults = await mapWithLimit(candidates, maxConcurrency, async (candidate) => {

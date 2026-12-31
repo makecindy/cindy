@@ -1084,4 +1084,169 @@ describe('multi-repo IPC read and write isolation', () => {
       enoentSpy.mockRestore();
     }
   });
+
+  it('continues scanning nested grouping directories when a root sibling lstat .git fails with EACCES', async () => {
+    const root = await makeTempDir('cindy-mr-root-eacces-');
+    const lockedDir = path.join(root, 'a-locked');
+    await fs.mkdir(lockedDir, { recursive: true });
+    await initTempRepo(path.join(root, 'group', 'alpha'), { branch: 'main' });
+    const lockedDotGit = path.join(lockedDir, '.git');
+    const gitWithEnv = (args: readonly string[], opts?: Parameters<typeof runGit>[1]) =>
+      runGit(args, { ...opts, extraEnv: { ...ISOLATED_GIT_ENV, ...opts?.extraEnv } });
+
+    const originalLstat = fs.lstat.bind(fs);
+    const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation(((
+      target: Parameters<typeof fs.lstat>[0],
+      opts?: Parameters<typeof fs.lstat>[1],
+    ) => {
+      if (path.resolve(String(target)) === lockedDotGit) {
+        const err = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+        return Promise.reject(err);
+      }
+      return originalLstat(target, opts);
+    }) as typeof fs.lstat);
+    try {
+      const res = await discoverReviewReposInDir(root, { git: gitWithEnv });
+      expect(res.repos.map((r) => r.relativePath)).toEqual(['group/alpha']);
+      expect(res.truncated).toBe(true);
+      expect(res.truncatedReason).toBeNull();
+    } finally {
+      lstatSpy.mockRestore();
+    }
+  });
+
+  it('continues scanning subsequent grouping directories when a depth-2 child or grouping directory fails to read', async () => {
+    const root = await makeTempDir('cindy-mr-depth2-err-');
+    const groupA = path.join(root, 'group-a');
+    const lockedChild = path.join(groupA, 'a-locked');
+    await fs.mkdir(lockedChild, { recursive: true });
+    await initTempRepo(path.join(groupA, 'good'), { branch: 'main' });
+    await initTempRepo(path.join(root, 'group-b', 'beta'), { branch: 'main' });
+    await initTempRepo(path.join(root, 'group-c', 'gamma'), { branch: 'main' });
+    const lockedChildDotGit = path.join(lockedChild, '.git');
+    const gitWithEnv = (args: readonly string[], opts?: Parameters<typeof runGit>[1]) =>
+      runGit(args, { ...opts, extraEnv: { ...ISOLATED_GIT_ENV, ...opts?.extraEnv } });
+
+    const originalLstat = fs.lstat.bind(fs);
+    const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation(((
+      target: Parameters<typeof fs.lstat>[0],
+      opts?: Parameters<typeof fs.lstat>[1],
+    ) => {
+      if (path.resolve(String(target)) === lockedChildDotGit) {
+        const err = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+        return Promise.reject(err);
+      }
+      return originalLstat(target, opts);
+    }) as typeof fs.lstat);
+    try {
+      const lstatRes = await discoverReviewReposInDir(root, { git: gitWithEnv });
+      expect(lstatRes.repos.map((r) => r.relativePath)).toEqual([
+        'group-a/good',
+        'group-b/beta',
+        'group-c/gamma',
+      ]);
+      expect(lstatRes.truncated).toBe(true);
+      expect(lstatRes.truncatedReason).toBeNull();
+    } finally {
+      lstatSpy.mockRestore();
+    }
+
+    const originalReaddir = fs.readdir.bind(fs);
+    const readdirSpy = vi.spyOn(fs, 'readdir').mockImplementation(((
+      dir: Parameters<typeof fs.readdir>[0],
+      opts?: unknown,
+    ) => {
+      if (path.resolve(String(dir)) === groupA) {
+        const err = Object.assign(new Error('transient I/O error'), { code: 'EIO' });
+        return Promise.reject(err);
+      }
+      return originalReaddir(dir, opts as Parameters<typeof fs.readdir>[1]);
+    }) as typeof fs.readdir);
+    try {
+      const readdirRes = await discoverReviewReposInDir(root, { git: gitWithEnv });
+      expect(readdirRes.repos.map((r) => r.relativePath)).toEqual(['group-b/beta', 'group-c/gamma']);
+      expect(readdirRes.truncated).toBe(true);
+      expect(readdirRes.truncatedReason).toBeNull();
+    } finally {
+      readdirSpy.mockRestore();
+    }
+  });
+
+  it('still reports dir-limit, repo-limit, and timeout reasons after a read error without losing verified repos', async () => {
+    const root = await makeTempDir('cindy-mr-err-and-cap-');
+    const lockedDir = path.join(root, 'a-locked');
+    await fs.mkdir(lockedDir, { recursive: true });
+    await initTempRepo(path.join(root, 'group-a', 'alpha'), { branch: 'main' });
+    const betaDir = await initTempRepo(path.join(root, 'group-b', 'beta'), { branch: 'main' });
+    await initTempRepo(path.join(root, 'group-c', 'gamma'), { branch: 'main' });
+    const lockedDotGit = path.join(lockedDir, '.git');
+    const gitWithEnv = (args: readonly string[], opts?: Parameters<typeof runGit>[1]) =>
+      runGit(args, { ...opts, extraEnv: { ...ISOLATED_GIT_ENV, ...opts?.extraEnv } });
+
+    const originalLstat = fs.lstat.bind(fs);
+    const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation(((
+      target: Parameters<typeof fs.lstat>[0],
+      opts?: Parameters<typeof fs.lstat>[1],
+    ) => {
+      if (path.resolve(String(target)) === lockedDotGit) {
+        const err = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+        return Promise.reject(err);
+      }
+      return originalLstat(target, opts);
+    }) as typeof fs.lstat);
+    try {
+      const dirCap = await discoverReviewReposInDir(root, {
+        git: gitWithEnv,
+        maxVisitedDirs: 2,
+      });
+      expect(dirCap.repos.map((r) => r.relativePath)).toEqual(['group-a/alpha']);
+      expect(dirCap.truncated).toBe(true);
+      expect(dirCap.truncatedReason).toBe('dir-limit');
+
+      const repoCap = await discoverReviewReposInDir(root, {
+        git: gitWithEnv,
+        maxRepos: 2,
+      });
+      expect(repoCap.repos.map((r) => r.relativePath)).toEqual(['group-a/alpha', 'group-b/beta']);
+      expect(repoCap.truncated).toBe(true);
+      expect(repoCap.truncatedReason).toBe('repo-limit');
+
+      let ticks = 0;
+      const bfsTimeout = await discoverReviewReposInDir(root, {
+        git: gitWithEnv,
+        maxDurationMs: 100,
+        now: () => {
+          ticks += 1;
+          return ticks <= 4 ? 0 : 500;
+        },
+      });
+      expect(bfsTimeout.truncated).toBe(true);
+      expect(bfsTimeout.truncatedReason).toBe('timeout');
+
+      const verifyTimeout = await discoverReviewReposInDir(root, {
+        git: async (args, opts) => {
+          if (opts?.cwd && path.resolve(opts.cwd) === betaDir && args[0] === 'rev-parse') {
+            throw new GitRunError({
+              args,
+              cwd: opts.cwd,
+              exitCode: null,
+              stdout: '',
+              stderr: '',
+              timeoutMs: 500,
+              message: 'git rev-parse timed out after 500ms',
+            });
+          }
+          return gitWithEnv(args, opts);
+        },
+      });
+      expect(verifyTimeout.repos.map((r) => r.relativePath)).toEqual([
+        'group-a/alpha',
+        'group-c/gamma',
+      ]);
+      expect(verifyTimeout.truncated).toBe(true);
+      expect(verifyTimeout.truncatedReason).toBe('timeout');
+    } finally {
+      lstatSpy.mockRestore();
+    }
+  });
 });
