@@ -2302,6 +2302,25 @@ describe('purgeController under a share write guard', () => {
     }
   });
 
+  it('refuses a hosted send with its own reason while the Claude quota is unreadable', async () => {
+    const started: Started[] = [];
+    const host = makeHost(started, { checkHostedReserve: async () => 'quota-unreadable' });
+    try {
+      await host.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('unreadable') } });
+      await waitForStarted(host, OWNER, RUN_1);
+      await host.handle(OWNER, { op: 'call', runId: RUN_1, callId: CALL_1, method: 'send', payload: { json: [{ content: 'hi', attachments: [] }] } });
+      await vi.waitFor(async () => {
+        const poll = await host.handle(OWNER, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
+        const stream = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+        expect(stream).toContain('"code":"MODEL_SELECTION_UNAVAILABLE"');
+        expect(stream).toContain('quotaUnreadable');
+      });
+      expect(started[0].sends).toHaveLength(0);
+    } finally {
+      await host.dispose();
+    }
+  });
+
   it('offers a healthy local replacement account when a live hosted send hits reserve', async () => {
     const started: Started[] = [];
     const canSwitchLocalAccount = vi.fn(async () => true);
