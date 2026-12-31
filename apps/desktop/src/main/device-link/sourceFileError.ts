@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors';
 
 export function createSourceFileAccessError() {
@@ -12,6 +13,15 @@ export function isSourceFileAccessError(error: unknown, source: string | Buffer)
   return (code === 'EPERM' || code === 'EACCES')
     && path === source
     && (syscall === 'open' || syscall === 'stat' || syscall === 'fstat' || syscall === 'read');
+}
+
+export function isFileNotFoundError(error: unknown): error is NodeJS.ErrnoException {
+  return !!error && typeof error === 'object' && (error as NodeJS.ErrnoException).code === 'ENOENT';
+}
+
+export function isMissingSourceFileError(error: unknown, source: string): boolean {
+  return isFileNotFoundError(error) && typeof error.path === 'string'
+    && path.resolve(error.path) === path.resolve(source);
 }
 
 export function sourceFileReadError(error: Error, source: string | Buffer): Error {
