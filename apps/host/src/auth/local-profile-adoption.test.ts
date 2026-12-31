@@ -224,6 +224,78 @@ for (const kind of ['copied', 'excluded', 'partners omitted', 'target collision'
   });
 }
 
+for (const scope of ['guest-private', 'shared', 'shared-missing'] as const) {
+  test(`guest adoption checks the effective path of a relative pre-run script in ${scope}`, async (t) => {
+    const profileDir = makeTempDir(t, 'cindy-host-adoption-relative-hook-');
+    const { localDbPath } = seedLocalProfileData(profileDir);
+    const ownerId = 'cloud-owner-relative-hook';
+    const parts = ['bots', 'bot-local-1', 'workspace'];
+    const workspace = ownerScopedPath(profileDir, LOCAL_PROFILE_DATA_OWNER_ID, ...parts);
+    const copied = ownerScopedPath(profileDir, ownerId, ...parts);
+    const relative = scope === 'guest-private' ? '../../../hooks/check.sh' : '../../../../shared-hooks/check.sh';
+    const script = path.resolve(workspace, relative);
+    const otherScript = path.resolve(copied, relative);
+    fs.mkdirSync(workspace, { recursive: true });
+    if (scope !== 'shared-missing') {
+      fs.mkdirSync(path.dirname(script), { recursive: true });
+      fs.writeFileSync(script, '# source fixture');
+    }
+    if (scope === 'guest-private') {
+      fs.mkdirSync(path.dirname(otherScript), { recursive: true });
+      fs.writeFileSync(otherScript, '# unrelated account fixture');
+    }
+    const raw = `bash ${relative} arg`;
+    const command = stabilizeHookCommand(raw, workspace);
+    assert.equal(command, raw);
+    const guest = createBetterSqliteDatabase(localDbPath);
+    guest.exec(`
+      CREATE TABLE bot_profiles (id TEXT PRIMARY KEY);
+      INSERT INTO bot_profiles VALUES ('bot-local-1');
+      CREATE TABLE schedules (id TEXT PRIMARY KEY, source TEXT, working_dir TEXT, pre_run_hook_command TEXT);
+    `);
+    guest.prepare("INSERT INTO schedules VALUES ('relative-hook', 'user', ?, ?)").run(workspace, command);
+    guest.close();
+    const sourceBytes = fs.readFileSync(localDbPath);
+    const targetDb = localProfileDatabasePath({ userDataDir: profileDir, dbFilePrefix: 'cindy' }, ownerId);
+    const empty = createBetterSqliteDatabase(targetDb);
+    empty.exec("CREATE TABLE fixture_only (marker TEXT); INSERT INTO fixture_only VALUES ('empty target')");
+    empty.close();
+    const targetBytes = fs.readFileSync(targetDb);
+    const { coordinator, setState } = makeCoordinator(profileDir, ownerId);
+    setState('awaiting');
+    const result = await coordinator.ensureReadyForClient(ownerId, { accept: true, selection: ALL_TRUE_SELECTION });
+    if (result.ready) {
+      const adopted = createBetterSqliteDatabase(targetDb, { readonly: true });
+      const row = adopted.prepare('SELECT working_dir, pre_run_hook_command FROM schedules').get() as {
+        working_dir: string; pre_run_hook_command: string;
+      };
+      adopted.close();
+      assert.deepEqual(row, { working_dir: copied, pre_run_hook_command: raw });
+      assert.equal(fs.readFileSync(path.resolve(row.working_dir, relative), 'utf8'), '# source fixture');
+    }
+    if (scope !== 'shared') {
+      assert.ok(!result.ready && 'guestAdoption' in result);
+      assert.ok(result.guestAdoption.reselection);
+      assert.deepEqual(fs.readFileSync(targetDb), targetBytes);
+      assert.equal(fs.existsSync(localMarkerPath(profileDir)), false);
+      const retry = await coordinator.ensureReadyForClient(ownerId, {
+        accept: true, selection: { ...ALL_TRUE_SELECTION, schedules: false },
+      });
+      assert.equal(retry.ready, true);
+      const adopted = createBetterSqliteDatabase(targetDb, { readonly: true });
+      assert.deepEqual(adopted.prepare('SELECT id FROM schedules').all(), []);
+      adopted.close();
+      if (scope === 'guest-private') assert.equal(fs.readFileSync(otherScript, 'utf8'), '# unrelated account fixture');
+      else assert.equal(fs.existsSync(otherScript), false);
+    } else {
+      assert.equal(result.ready, true);
+    }
+    if (scope === 'shared-missing') assert.equal(fs.existsSync(script), false);
+    else assert.equal(fs.readFileSync(script, 'utf8'), '# source fixture');
+    assert.deepEqual(fs.readFileSync(localDbPath), sourceBytes);
+  });
+}
+
 for (const binding of ['session', 'directory Git config', 'schedule alias', 'deleted without reference', 'deleted schedule target', 'pruned schedule target']) {
   test(`guest adoption checkout publication: ${binding}`, async (t) => {
     const profileDir = makeTempDir(t, 'cindy-host-adoption-worktree-');

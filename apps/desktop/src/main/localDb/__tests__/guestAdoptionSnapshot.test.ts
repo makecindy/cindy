@@ -228,7 +228,7 @@ describe('guest adoption snapshot', () => {
     const script = path.join(guest, relative);
     mkdirSync(path.dirname(script), { recursive: true });
     writeFileSync(script, 'fixture');
-    const outside = ownerScopedPath(userData, 'local-v1', 'bots-outside', 'bot-1', 'workspace', relative);
+    const outside = path.join(ownerScopedPath(userData, 'local-v1') + '-outside', 'bots', relative);
     const suffix = `  --literal ${shellQuotePath(script)}  "two words"`;
     const absoluteCommand = `node ${shellQuotePath(script)}${suffix}`;
     const relativeCommand = `node ${shellQuotePath(relative)}${suffix}`;
@@ -266,7 +266,8 @@ describe('guest adoption snapshot', () => {
         db.close();
       }
     };
-    await pruneGuestAdoptionSnapshot(target, ALL, undefined, workspaces);
+    const guestPartnerRoot = ownerScopedPath(userData, 'local-v1', 'bots');
+    await pruneGuestAdoptionSnapshot(target, ALL, undefined, workspaces, guestPartnerRoot);
     expect(commands(target)).toEqual([
       { id: 'absolute', command: `node ${shellQuotePath(path.join(owner, relative))}${suffix}` },
       { id: 'managed', command: `cindy-node-script "${path.join(owner, relative)}"` },
@@ -274,7 +275,7 @@ describe('guest adoption snapshot', () => {
       { id: 'project', command: absoluteCommand },
       { id: 'relative', command: relativeCommand },
     ]);
-    await pruneGuestAdoptionSnapshot(prunedTarget, { ...ALL, schedules: false }, undefined, workspaces);
+    await pruneGuestAdoptionSnapshot(prunedTarget, { ...ALL, schedules: false }, undefined, workspaces, guestPartnerRoot);
     expect(commands(prunedTarget)).toEqual([]);
     expect(commands(source)).toEqual([...fixtures].sort(([a], [b]) => a.localeCompare(b))
       .map(([id, , command]) => ({ id, command })));

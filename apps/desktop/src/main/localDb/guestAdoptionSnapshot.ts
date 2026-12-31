@@ -586,6 +586,8 @@ function rewriteWorkspaceScheduleHooks(
     }
   };
   const inPhysicalGuestWorkspace = guestAdoptionPathMatcher(guestRoots.map((root) => realLocalPath(root) ?? root));
+  const guestProfile = guestPartnerRoot ? path.dirname(guestPartnerRoot) : undefined;
+  const inGuestProfile = guestAdoptionPathMatcher(guestProfile ? [guestProfile, realLocalPath(guestProfile) ?? guestProfile] : []);
   const leftInPlace = guestAdoptionPathMatcher(workspaces.flatMap(({ uncopiedFiles }) => uncopiedFiles ?? []));
   const scheduleDir = hasColumn(db, 'schedules', 'working_dir') ? 'schedules.working_dir' : 'NULL';
   const sessionDir = hasColumn(db, 'schedules', 'target_session_id') && hasTable(db, 'sessions') &&
@@ -608,7 +610,13 @@ function rewriteWorkspaceScheduleHooks(
         const source = absolute ? script : cwd! + path.sep + script;
         const physicalSource = realLocalPath(source);
         if (!inGuestWorkspace(source)) {
-          if (physicalSource && inPhysicalGuestWorkspace(physicalSource)) throw unavailable();
+          if (inGuestProfile(source) ||
+              (physicalSource && (inGuestProfile(physicalSource) || inPhysicalGuestWorkspace(physicalSource)))) throw unavailable();
+          if (!absolute && cwd) {
+            const adoptedCwd = map(cwd);
+            if (adoptedCwd !== cwd &&
+                (!physicalSource || realLocalPath(adoptedCwd + path.sep + script) !== physicalSource)) throw unavailable();
+          }
           return script;
         }
         const target = map(source);
