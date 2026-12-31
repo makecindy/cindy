@@ -6,8 +6,10 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
   pruneHostPackagedRuntime,
+  pruneNodeModulesRuntimeJunk,
   shouldSkipHostRuntimeDependency,
 } from '../scripts/host-package-prune.ts';
+import { writeChecksums } from '../scripts/host-package-release.ts';
 
 function writeFixtureFiles(root: string, entries: readonly (readonly string[])[]): void {
   for (const parts of entries) {
@@ -254,4 +256,181 @@ test('pruneHostPackagedRuntime throws when required node-pty binaries are missin
     /node-pty prebuild for darwin-arm64 is incomplete.*spawn-helper/,
   );
 
+});
+
+test('pruneNodeModulesRuntimeJunk removes maps, declarations, tests, and docs while keeping licenses and runtime assets', async t => {
+  const staging = await createStagingFixture(t);
+  writeFixtureFiles(staging, [
+    ['node_modules', 'sample-pkg', 'package.json'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.js'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.js.map'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.mjs'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.mjs.map'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.cjs'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.cjs.map'],
+    ['node_modules', 'sample-pkg', 'dist', 'styles.css.map'],
+    ['node_modules', 'sample-pkg', 'dist', 'bundle.min.map'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.d.ts'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.d.ts.map'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.d.mts'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.d.cts'],
+    ['node_modules', 'sample-pkg', 'dist', 'tsconfig.tsbuildinfo'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.spec.js'],
+    ['node_modules', 'sample-pkg', 'dist', 'helper.test.mjs'],
+    ['node_modules', 'sample-pkg', 'types', 'only-types.d.ts'],
+    ['node_modules', 'sample-pkg', 'test', 'unit.js'],
+    ['node_modules', 'sample-pkg', 'tests', 'integration.js'],
+    ['node_modules', 'sample-pkg', '__tests__', 'snap.js'],
+    ['node_modules', 'sample-pkg', 'examples', 'demo.js'],
+    ['node_modules', 'sample-pkg', 'docs', 'guide.md'],
+    ['node_modules', 'sample-pkg', 'docs', 'LICENSE.md'],
+    ['node_modules', 'sample-pkg', '.github', 'workflows', 'ci.yml'],
+    ['node_modules', 'sample-pkg', 'README.md'],
+    ['node_modules', 'sample-pkg', 'README_zh.md'],
+    ['node_modules', 'sample-pkg', 'CHANGELOG.md'],
+    ['node_modules', 'sample-pkg', 'HISTORY.md'],
+    ['node_modules', 'sample-pkg', 'CONTRIBUTING.md'],
+    ['node_modules', 'sample-pkg', 'SECURITY.md'],
+    ['node_modules', 'sample-pkg', 'LICENSE'],
+    ['node_modules', 'sample-pkg', 'LICENCE.txt'],
+    ['node_modules', 'sample-pkg', 'NOTICE'],
+    ['node_modules', 'sample-pkg', 'COPYING'],
+    ['node_modules', 'sample-pkg', 'PATENTS'],
+    ['node_modules', 'sample-pkg', 'AUTHORS.md'],
+    ['node_modules', 'sample-pkg', 'THIRD_PARTY_LICENSE.md'],
+    ['node_modules', 'sample-pkg', 'LICENSE_PDFJS_OPENJPEG'],
+    ['node_modules', 'sample-pkg', 'dist', 'utilsBundle.js.LICENSE'],
+    ['node_modules', 'sample-pkg', 'lib', 'history.js'],
+    ['node_modules', 'sample-pkg', 'assets', 'lookup.map'],
+    ['node_modules', 'sample-pkg', 'assets', 'core.wasm'],
+    ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'package.json'],
+    ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'index.js'],
+    ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'index.js.map'],
+    ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'index.d.ts'],
+    ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'test', 'nested.js'],
+    ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'README.md'],
+    ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'LICENSE.md'],
+    ['node_modules', 'exceljs', 'package.json'],
+    ['node_modules', 'exceljs', 'lib', 'doc', 'workbook.js'],
+    ['node_modules', 'exceljs', 'README_zh.md'],
+    ['node_modules', '@standard-schema', 'spec', 'package.json'],
+    ['node_modules', '@standard-schema', 'spec', 'dist', 'index.js'],
+    ['node_modules', '@standard-schema', 'spec', 'dist', 'index.d.ts'],
+    ['node_modules', '@standard-schema', 'spec', 'README.md'],
+    ['node_modules', 'playwright-core', 'package.json'],
+    ['node_modules', 'playwright-core', 'lib', 'tools', 'skills', 'playwright-cli', 'SKILL.md'],
+    ['node_modules', '@modelcontextprotocol', 'sdk', 'package.json'],
+    ['node_modules', '@modelcontextprotocol', 'sdk', 'dist', 'esm', 'examples', 'server.js'],
+    ['node_modules', '@modelcontextprotocol', 'sdk', 'dist', 'esm', 'index.js'],
+  ]);
+  const originallyEmpty = path.join(staging, 'node_modules', 'sample-pkg', 'keep-empty');
+  fs.mkdirSync(originallyEmpty, { recursive: true });
+
+  pruneHostPackagedRuntime(staging, { platform: 'darwin', arch: 'arm64' });
+
+  for (const kept of [
+    ['node_modules', 'sample-pkg', 'package.json'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.js'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.mjs'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.cjs'],
+    ['node_modules', 'sample-pkg', 'LICENSE'],
+    ['node_modules', 'sample-pkg', 'LICENCE.txt'],
+    ['node_modules', 'sample-pkg', 'NOTICE'],
+    ['node_modules', 'sample-pkg', 'COPYING'],
+    ['node_modules', 'sample-pkg', 'PATENTS'],
+    ['node_modules', 'sample-pkg', 'AUTHORS.md'],
+    ['node_modules', 'sample-pkg', 'THIRD_PARTY_LICENSE.md'],
+    ['node_modules', 'sample-pkg', 'LICENSE_PDFJS_OPENJPEG'],
+    ['node_modules', 'sample-pkg', 'dist', 'utilsBundle.js.LICENSE'],
+    ['node_modules', 'sample-pkg', 'docs', 'LICENSE.md'],
+    ['node_modules', 'sample-pkg', 'lib', 'history.js'],
+    ['node_modules', 'sample-pkg', 'assets', 'lookup.map'],
+    ['node_modules', 'sample-pkg', 'assets', 'core.wasm'],
+    ['node_modules', 'sample-pkg', 'keep-empty'],
+    ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'package.json'],
+    ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'index.js'],
+    ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'LICENSE.md'],
+    ['node_modules', 'exceljs', 'lib', 'doc', 'workbook.js'],
+    ['node_modules', '@standard-schema', 'spec', 'package.json'],
+    ['node_modules', '@standard-schema', 'spec', 'dist', 'index.js'],
+    ['node_modules', 'playwright-core', 'lib', 'tools', 'skills', 'playwright-cli', 'SKILL.md'],
+    ['node_modules', '@modelcontextprotocol', 'sdk', 'dist', 'esm', 'index.js'],
+  ]) {
+    assert.equal(fs.existsSync(path.join(staging, ...kept)), true, `kept: ${kept.join('/')}`);
+  }
+
+  for (const removed of [
+    ['node_modules', 'sample-pkg', 'dist', 'index.js.map'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.mjs.map'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.cjs.map'],
+    ['node_modules', 'sample-pkg', 'dist', 'styles.css.map'],
+    ['node_modules', 'sample-pkg', 'dist', 'bundle.min.map'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.d.ts'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.d.ts.map'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.d.mts'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.d.cts'],
+    ['node_modules', 'sample-pkg', 'dist', 'tsconfig.tsbuildinfo'],
+    ['node_modules', 'sample-pkg', 'dist', 'index.spec.js'],
+    ['node_modules', 'sample-pkg', 'dist', 'helper.test.mjs'],
+    ['node_modules', 'sample-pkg', 'types'],
+    ['node_modules', 'sample-pkg', 'test'],
+    ['node_modules', 'sample-pkg', 'tests'],
+    ['node_modules', 'sample-pkg', '__tests__'],
+    ['node_modules', 'sample-pkg', 'examples'],
+    ['node_modules', 'sample-pkg', 'docs', 'guide.md'],
+    ['node_modules', 'sample-pkg', '.github'],
+    ['node_modules', 'sample-pkg', 'README.md'],
+    ['node_modules', 'sample-pkg', 'README_zh.md'],
+    ['node_modules', 'sample-pkg', 'CHANGELOG.md'],
+    ['node_modules', 'sample-pkg', 'HISTORY.md'],
+    ['node_modules', 'sample-pkg', 'CONTRIBUTING.md'],
+    ['node_modules', 'sample-pkg', 'SECURITY.md'],
+    ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'index.js.map'],
+    ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'index.d.ts'],
+    ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'test'],
+    ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'README.md'],
+    ['node_modules', 'exceljs', 'README_zh.md'],
+    ['node_modules', '@standard-schema', 'spec', 'dist', 'index.d.ts'],
+    ['node_modules', '@standard-schema', 'spec', 'README.md'],
+    ['node_modules', '@modelcontextprotocol', 'sdk', 'dist', 'esm', 'examples'],
+  ]) {
+    assert.equal(fs.existsSync(path.join(staging, ...removed)), false, `removed: ${removed.join('/')}`);
+  }
+});
+
+test('pruneNodeModulesRuntimeJunk ignores missing node_modules directory and does not follow symlinks', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'host-package-prune-links-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  pruneNodeModulesRuntimeJunk(path.join(root, 'missing'));
+  const external = path.join(root, 'external-docs');
+  writeFixtureFiles(external, [['README.md'], ['index.d.ts']]);
+  const pkg = path.join(root, 'node_modules', 'linked-pkg');
+  writeFixtureFiles(pkg, [['package.json'], ['index.js']]);
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(external, path.join(pkg, 'docs'));
+    pruneNodeModulesRuntimeJunk(path.join(root, 'node_modules'));
+    assert.equal(fs.existsSync(path.join(external, 'README.md')), true);
+    assert.equal(fs.existsSync(path.join(external, 'index.d.ts')), true);
+  }
+});
+
+test('writeChecksums after pruneHostPackagedRuntime records only kept runtime and license files', async t => {
+  const staging = await createStagingFixture(t);
+  writeFixtureFiles(staging, [
+    ['node_modules', 'demo', 'package.json'],
+    ['node_modules', 'demo', 'index.js'],
+    ['node_modules', 'demo', 'index.js.map'],
+    ['node_modules', 'demo', 'index.d.ts'],
+    ['node_modules', 'demo', 'README.md'],
+    ['node_modules', 'demo', 'LICENSE'],
+    ['node_modules', 'demo', 'test', 'unit.js'],
+  ]);
+  pruneHostPackagedRuntime(staging, { platform: 'darwin', arch: 'arm64' });
+  const hashes = await writeChecksums(staging, false);
+  assert.equal('node_modules/demo/index.js' in hashes, true);
+  assert.equal('node_modules/demo/LICENSE' in hashes, true);
+  assert.equal('node_modules/demo/index.js.map' in hashes, false);
+  assert.equal('node_modules/demo/index.d.ts' in hashes, false);
+  assert.equal('node_modules/demo/README.md' in hashes, false);
+  assert.equal('node_modules/demo/test/unit.js' in hashes, false);
 });
