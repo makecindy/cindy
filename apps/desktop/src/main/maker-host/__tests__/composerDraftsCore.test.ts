@@ -1939,6 +1939,27 @@ describe('composerDraftsCore', () => {
     expect(listed.localClearRequestedAtBySessionKey?.[sessionKey]).toBe(caller === 'local' ? 2000 : undefined);
   });
 
+  it('keeps local clear attribution across attachment additions until text changes', async () => {
+    const sessionKey = 'sent';
+    const local = { caller: 'local' } as const;
+    clock = 4000;
+    const cleared = await makeStore().mutate({ op: 'clear', sessionKey, reason: 'sent', updatedAt: 2000 }, local);
+    for (const id of ['first', 'second']) {
+      clock += 100;
+      const attachment = { id, name: 'a.png', mimeType: 'image/png', size: 128, ext: '.png', category: 'image', mediaUrl: BLOB_A } as const;
+      expect((await makeStore().mutate({ op: 'addAttachment', sessionKey, attachment, updatedAt: clock }, local)).applied).toBe(true);
+    }
+    const listed = await makeStore().listSnapshot();
+    expect(listed.localClearRequestedAtBySessionKey?.sent).toBe(2000);
+    expect(listed.clearedBySessionKey?.sent).toBe(cleared.clearedAt);
+    const replay = await makeStore().mutate({
+      op: 'setText', sessionKey, text: 'successor', baseRevision: cleared.revision, updatedAt: 3000,
+    }, local);
+    expect(replay.draft?.text).toBe('successor');
+    expect(replay.draft?.attachments).toHaveLength(2);
+    expect((await makeStore().listSnapshot()).localClearRequestedAtBySessionKey?.sent).toBeUndefined();
+  });
+
   it('only identifies the current local clear across Host restart', async () => {
     clock = 4000;
     const clear = { op: 'clear', sessionKey: 'sent', updatedAt: 2000 } as const;

@@ -5233,6 +5233,23 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         }
       }
       if (remainingReconciliations.size > 0) {
+        const verifiedClearRevision = (
+          entry: PendingImportReconciliation,
+          draft: ComposerDraftRecord,
+        ): number | undefined => {
+          const baseline = entry.localClearBaseline;
+          if (!baseline?.revision || baseline.revision >= draft.revision || !isNonTextOnlyHostDraft(draft)) {
+            return undefined;
+          }
+          const clearedAt = reconciledClearedBySessionKey?.[entry.sessionKey];
+          if (clearedAt !== undefined && clearedAt !== baseline.clearedAt) return undefined;
+          if (baseline.requestedAt !== undefined && (
+            clearedAt === undefined ||
+            clearedAt !== listed.clearedBySessionKey?.[entry.sessionKey] ||
+            listed.localClearRequestedAtBySessionKey?.[entry.sessionKey] !== baseline.requestedAt
+          )) return undefined;
+          return baseline.revision;
+        };
         const evaluateReconciliation = (
           entry: PendingImportReconciliation,
           listedDraft: ComposerDraftRecord,
@@ -5250,7 +5267,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           if (
             entry.inFlightImport?.retired ||
             isRecoveryCleared(key, entryTime, entry.importEpoch) ||
-            (listedClear !== undefined && listedClear >= entryTime)
+            (listedClear !== undefined && listedClear >= entryTime && verifiedClearRevision(entry, listedDraft) === undefined)
           ) {
             return 'retire';
           }
@@ -5439,21 +5456,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           }
           const key = prefix + entry.sessionId;
           const revKey = hostRevisionKey(key);
-          const clearBaseline = entry.localClearBaseline;
-          const clearBaselineVerified = Boolean(
-            clearBaseline?.revision !== undefined &&
-            (
-              clearBaseline.requestedAt === undefined ||
-              (
-                listed.localClearRequestedAtBySessionKey?.[entry.sessionKey] === clearBaseline.requestedAt &&
-                (clearBaseline.clearedAt === undefined ||
-                  listed.clearedBySessionKey?.[entry.sessionKey] === clearBaseline.clearedAt)
-              )
-            ),
-          );
-          const clearRevision = clearBaselineVerified ? clearBaseline?.revision : undefined;
-          const baseRevision = clearRevision !== undefined && clearRevision < listedDraft.revision &&
-            isNonTextOnlyHostDraft(listedDraft) ? clearRevision : 0;
+          const baseRevision = verifiedClearRevision(entry, listedDraft) ?? 0;
           const reconciliationWrite: DraftTextWrite = {
             textDoc: entry.text,
             plain,

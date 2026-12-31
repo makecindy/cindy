@@ -1536,7 +1536,7 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
-  it.each(['own-clear', 'later-deletion', 'unverified-peer-clear'] as const)(
+  it.each(['own-clear', 'later-deletion', 'unverified-peer-clear', 'matched-push', 'peer-push', 'later-push'] as const)(
     'replays a queued successor beside an attachment only with a verified clear baseline: %s',
     async mode => {
       setDataOwnerGeneration(ownerId, 1);
@@ -1556,7 +1556,7 @@ describe('composerDraftSyncBridge', () => {
       localPushCb?.({
         sessionKey, op: 'clear', revision: 2, draft: null, clearedAt, updatedAt: clearedAt,
       }, { dataOwnerId: ownerId, ownerGeneration: 1 });
-      if (mode === 'unverified-peer-clear') {
+      if (mode === 'unverified-peer-clear' || mode.endsWith('-push')) {
         bridge.stageLocalTextEdit(sessionKey, next);
         expect(readMissingHostDrafts(ownerPrefix)).toEqual([expect.objectContaining({
           sessionId: sessionKey,
@@ -1583,7 +1583,14 @@ describe('composerDraftSyncBridge', () => {
 
       const file = hostImage();
       const record = { sessionKey, text: '', attachments: [file], revision: 4, updatedAt: clearedAt + 2 };
-      localList.mockResolvedValueOnce({ drafts: [record], revision: 5 });
+      localList.mockResolvedValueOnce({
+        drafts: [record],
+        revision: 5,
+        ...(mode.endsWith('-push') ? {
+          clearedBySessionKey: { [sessionKey]: mode === 'later-push' ? clearedAt + 1 : clearedAt },
+          localClearRequestedAtBySessionKey: { [sessionKey]: mode === 'peer-push' ? requestedAt + 1 : requestedAt },
+        } : {}),
+      });
       const textRevision = mode === 'later-deletion' ? 3 : 2;
       localMutate.mockImplementationOnce(async (mutation: ComposerDraftMutation) => {
         if (mutation.op !== 'setText' || (mutation.baseRevision ?? 0) < textRevision) {
@@ -1593,11 +1600,15 @@ describe('composerDraftSyncBridge', () => {
       });
       const restarted = createBridge({ isKnownLocalSession: () => true });
       await restarted.hydrateOwner(ownerId, ownerPrefix);
-      expect(localMutate.mock.calls.at(-1)?.[0]).toMatchObject({
-        op: 'setText',
-        baseRevision: mode === 'unverified-peer-clear' ? 0 : 2,
-      });
-      expect(activeText.get(sessionKey) ?? null).toEqual(mode === 'own-clear' ? next : null);
+      if (mode === 'peer-push' || mode === 'later-push') {
+        expect(localMutate).toHaveBeenCalledOnce();
+      } else {
+        expect(localMutate.mock.calls.at(-1)?.[0]).toMatchObject({
+          op: 'setText',
+          baseRevision: mode === 'unverified-peer-clear' ? 0 : 2,
+        });
+      }
+      expect(activeText.get(sessionKey) ?? null).toEqual(mode === 'own-clear' || mode === 'matched-push' ? next : null);
       expect(activeAttachments.get(sessionKey)?.map(item => item.id)).toEqual([file.id]);
       expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
     },
@@ -17440,6 +17451,7 @@ describe('composerDraftSyncBridge', () => {
 
   it.each([
     'marked-replay-reconciles',
+    'matched-clear',
     'legacy-import-reconciles',
     'marked-replay-deferred-ownership',
     'marked-replay-preserved-when-reconcile-fails',
@@ -17452,6 +17464,7 @@ describe('composerDraftSyncBridge', () => {
       const key = ownerPrefix + sessionKey;
       const now = Date.now();
       const recoveredDoc = plainTextToComposerDocument('recovered body over browser comment');
+      const matchedClear = mode === 'matched-clear';
       const isLegacy = mode === 'legacy-import-reconciles';
       const failReconcile = mode === 'marked-replay-preserved-when-reconcile-fails';
 
@@ -17463,6 +17476,7 @@ describe('composerDraftSyncBridge', () => {
           text: recoveredDoc,
           updatedAt: now - 5_000,
           missingHostHandler: true,
+          ...(matchedClear ? { localClearBaseline: { revision: 1, clearedAt: now - 1000, requestedAt: now - 6000 } } : {}),
         })).toBe(true);
       }
 
@@ -17513,6 +17527,10 @@ describe('composerDraftSyncBridge', () => {
       localList.mockImplementation(async () => ({
         revision: hostDraft.revision,
         drafts: [hostDraft],
+        ...(matchedClear ? {
+          clearedBySessionKey: { [sessionKey]: now - 1000 },
+          localClearRequestedAtBySessionKey: { [sessionKey]: now - 6000 },
+        } : {}),
       }));
       localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
         if (mutation.op === 'importLegacy') {
@@ -17554,7 +17572,7 @@ describe('composerDraftSyncBridge', () => {
         op: 'setText',
         sessionKey,
         text: 'recovered body over browser comment',
-        baseRevision: 0,
+        baseRevision: matchedClear ? 1 : 0,
       }));
       expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(
         'recovered body over browser comment',

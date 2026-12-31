@@ -1475,10 +1475,9 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
         };
         state.drafts[sessionKey] = nextRecord;
-        delete state.clearedAt[sessionKey];
+        if (state.localClearRequestedAt[sessionKey] === undefined) delete state.clearedAt[sessionKey];
         delete state.clearedTextCursor[sessionKey];
         delete state.clearedRevision[sessionKey];
-        delete state.localClearRequestedAt[sessionKey];
         recordWriteCursor(
           lastAnyWriteByScopeSession,
           scopeSessionKey,
@@ -1760,11 +1759,10 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         };
         preserveAnyWriteCursor(scopeSessionKey, existing);
         state.drafts[sessionKey] = nextRecord;
-        if (existingHasSharedContent) {
+        if (existingHasSharedContent && state.localClearRequestedAt[sessionKey] === undefined) {
           delete state.clearedAt[sessionKey];
           delete state.clearedTextCursor[sessionKey];
           delete state.clearedRevision[sessionKey];
-          delete state.localClearRequestedAt[sessionKey];
         }
         recordWriteCursor(
           lastBrowserCommentsWriteByScopeSession,
