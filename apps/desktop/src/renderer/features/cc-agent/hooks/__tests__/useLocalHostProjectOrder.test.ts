@@ -8,8 +8,8 @@ import { useLocalHostProjectOrder } from '../useRemoteHostProjectOrders';
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
 const ownerStamp = { dataOwnerId: 'owner', ownerGeneration: 1 };
-const unread: SyncedProjectOrderSnapshot = { authoritative: false, manualProjectOrder: [], ownerStamp, projectOrder: 'activity' };
-const saved: SyncedProjectOrderSnapshot = { authoritative: true, manualProjectOrder: ['local:/b', 'local:/a'], ownerStamp, projectOrder: 'custom' };
+const unread: SyncedProjectOrderSnapshot = { available: true, authoritative: false, manualProjectOrder: [], ownerStamp, projectOrder: 'activity' };
+const saved: SyncedProjectOrderSnapshot = { available: true, authoritative: true, manualProjectOrder: ['local:/b', 'local:/a'], ownerStamp, projectOrder: 'custom' };
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => {
