@@ -2783,20 +2783,23 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
 const hostHardOfflineMemory = createHardOfflineMemory({ now: () => Date.now() });
 let activeConnectivityProbe: Promise<boolean> | null = null;
 let activeConnectivityProbeInvalidated = false;
-let outboundEvidence = 0;
-let lastConnectivityProbeFailure: { reason: string; reportedAt: number } | null = null;
+let outboundEvidence = { online: true };
+let lastConnectivityProbeFailure: { reason: string; systemReportedOffline: boolean; reportedAt: number } | null = null;
 
-function logConnectivityProbeFailure(reason: 'system-offline' | 'gateway-5xx' | 'timeout' | 'transport'): void {
+function logConnectivityProbeFailure(reason: 'gateway-5xx' | 'timeout' | 'transport' | 'no-probe-address'): void {
   const now = Date.now();
-  if (lastConnectivityProbeFailure?.reason === reason && now - lastConnectivityProbeFailure.reportedAt < 60_000) return;
-  lastConnectivityProbeFailure = { reason, reportedAt: now };
-  log.info('outbound connectivity probe failed', { reason });
+  const systemReportedOffline = !net.isOnline();
+  const last = lastConnectivityProbeFailure;
+  if (last?.reason === reason && last.systemReportedOffline === systemReportedOffline && now - last.reportedAt < 60_000) return;
+  lastConnectivityProbeFailure = { reason, systemReportedOffline, reportedAt: now };
+  log.info('outbound connectivity probe failed', { reason, systemReportedOffline });
 }
 
 function noteHostHardOfflineFailure(signals?: Parameters<typeof classifyNetworkRecoveryReason>[0]): void {
-  outboundEvidence += 1;
   hostHardOfflineMemory.noteHardOffline();
-  if (!signals || classifyNetworkRecoveryReason(signals) !== 'remote-device') networkRecoveryAutoResume.notifyOutboundOffline();
+  if (signals && classifyNetworkRecoveryReason(signals) === 'remote-device') return;
+  outboundEvidence = { online: false };
+  networkRecoveryAutoResume.notifyOutboundOffline();
 }
 
 function isHostLocallyOffline(): boolean {
@@ -2817,35 +2820,48 @@ function resolveConnectivityProbeUrl(): string | null {
   return null;
 }
 
+async function requestHostOutboundConnectivity(): Promise<boolean> {
+  const probeUrl = resolveConnectivityProbeUrl();
+  if (!probeUrl) {
+    const online = net.isOnline();
+    if (!online) logConnectivityProbeFailure('no-probe-address');
+    return online;
+  }
+  const signal = AbortSignal.timeout(OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS);
+  try {
+    const response = await outboundFetch(probeUrl, { method: 'HEAD', signal, cache: 'no-store' });
+    const online = response.status !== 502 && response.status !== 503 && response.status !== 504;
+    if (online) lastConnectivityProbeFailure = null;
+    else logConnectivityProbeFailure('gateway-5xx');
+    return online;
+  } catch (error) {
+    logConnectivityProbeFailure(signal.aborted || (error instanceof Error && error.name === 'TimeoutError')
+      ? 'timeout' : 'transport');
+    return false;
+  }
+}
+
+async function probeHostOutboundConnectivity(recheckStaleSuccess: boolean): Promise<boolean> {
+  activeConnectivityProbeInvalidated = false;
+  const evidence = outboundEvidence;
+  const online = await requestHostOutboundConnectivity();
+  if (evidence !== outboundEvidence) {
+    if (!online || outboundEvidence.online) return online;
+    return recheckStaleSuccess ? probeHostOutboundConnectivity(false) : false;
+  }
+  if (activeConnectivityProbeInvalidated) return online;
+  if (online) hostHardOfflineMemory.noteOutboundOnline();
+  else noteHostHardOfflineFailure();
+  return online;
+}
+
 export async function checkHostOutboundConnectivity(): Promise<boolean> {
   if (activeConnectivityProbe) {
     return activeConnectivityProbeInvalidated
       ? activeConnectivityProbe.then(checkHostOutboundConnectivity)
       : activeConnectivityProbe;
   }
-  activeConnectivityProbeInvalidated = false;
-  const evidence = outboundEvidence;
-  const run: Promise<boolean> = (async () => {
-    const probeUrl = resolveConnectivityProbeUrl();
-    if (!probeUrl) return net.isOnline();
-    const signal = AbortSignal.timeout(OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS);
-    try {
-      const response = await outboundFetch(probeUrl, { method: 'HEAD', signal, cache: 'no-store' });
-      const online = response.status !== 502 && response.status !== 503 && response.status !== 504;
-      if (online) lastConnectivityProbeFailure = null;
-      else logConnectivityProbeFailure(net.isOnline() ? 'gateway-5xx' : 'system-offline');
-      return online;
-    } catch (error) {
-      logConnectivityProbeFailure(!net.isOnline() ? 'system-offline' : signal.aborted || (error instanceof Error && error.name === 'TimeoutError')
-        ? 'timeout' : 'transport');
-      return false;
-    }
-  })().then((online) => {
-    if (evidence !== outboundEvidence || activeConnectivityProbeInvalidated) return online;
-    if (online) hostHardOfflineMemory.noteOutboundOnline();
-    else noteHostHardOfflineFailure();
-    return online;
-  }).finally(() => {
+  const run: Promise<boolean> = probeHostOutboundConnectivity(true).finally(() => {
     if (activeConnectivityProbe === run) activeConnectivityProbe = null;
   });
   activeConnectivityProbe = run;
@@ -3349,7 +3365,7 @@ export function notifyNetworkRecoveryRemoteDeviceOnline(agentDeviceId: string): 
 }
 
 export function notifyNetworkRecoveryConnectivityConfirmed(): void {
-  outboundEvidence += 1;
+  outboundEvidence = { online: true };
   hostHardOfflineMemory.noteOutboundOnline();
   networkRecoveryAutoResume.notifyConnectivityConfirmed();
 }

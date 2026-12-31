@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
+import { createHeldRequests, loadHostConnectivity } from '../maker-ipc/__tests__/hostConnectivityHarness.js';
 import {
   createSleepAware,
   createSleepSchedulerGate,
@@ -690,6 +691,24 @@ describe('sleep-aware scheduler gate', () => {
       await h.advance(1_000);
       expect(h.canTick(h.due)).toBe(false);
       expect(probe).toHaveBeenCalledTimes(2);
+    } finally { h.dispose(); }
+  });
+
+  it('keeps scheduled tasks held when an outage is reported before an older probe succeeds', async () => {
+    const { requests, outboundFetch } = createHeldRequests();
+    const host = loadHostConnectivity({ outboundFetch });
+    const h = schedulerGate(undefined, vi.fn(() => host.check()));
+    try {
+      h.wake();
+      expect(h.canTick(h.due)).toBe(false);
+      host.noteFailure({ message: 'ENOTFOUND' });
+      requests[0].resolve({ status: 200 });
+      await vi.waitFor(() => expect(outboundFetch).toHaveBeenCalledTimes(2));
+      await h.advance(1_000);
+      expect(h.canTick(h.due)).toBe(false);
+      requests[1].resolve({ status: 200 });
+      await vi.waitFor(() => expect(h.canTick(h.due)).toBe('sleep-catch-up'));
+      expect(outboundFetch).toHaveBeenCalledTimes(2);
     } finally { h.dispose(); }
   });
 

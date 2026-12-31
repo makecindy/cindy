@@ -698,16 +698,11 @@ export class NetworkRecoveryAutoResume {
     }
     const current = this.recoveryProbeSample;
     if (current && now < current.validUntil) return current.result;
-    const generation = this.outboundProbeGeneration;
     const sample: NonNullable<typeof this.recoveryProbeSample> = {
       validUntil: Number.POSITIVE_INFINITY,
       result: this.deps.probeConnectivity().catch(() => false).then((online) => {
         if (this.recoveryProbeSample !== sample) {
           return this.deps.now() - this.lastConfirmedOnlineAt <= RECENT_CONNECTIVITY_GRACE_MS;
-        }
-        if (online && generation !== this.outboundProbeGeneration) {
-          this.recoveryProbeSample = null;
-          return false;
         }
         this.probeStep = online || this.waits.size === 0
           ? 0
