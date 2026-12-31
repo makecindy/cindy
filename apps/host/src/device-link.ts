@@ -3009,6 +3009,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     remoteAgentHost = createRemoteAgentHost({
       ...(builtin ? {
         ...builtin,
+        runtimeSelectionDeviceId: () => (current() && deps.canRegister() ? client.getSelfDeviceId() ?? null : null),
         startHosted: async (input) => {
           refuseWhileHeld();
           assertCurrent();
