@@ -1572,7 +1572,7 @@ const usagePricing = createHostUsagePricing({
 const ownerBackgroundDrain = createShutdownDrainRegistry();
 let hostPeerUsageSyncDrain: (() => Promise<void>) | null = null;
 ownerBackgroundDrain.register(() => usagePricing.drain());
-ownerBackgroundDrain.register(() => drainGeneratedImageRecovery());
+ownerBackgroundDrain.register(() => drainGeneratedImageRecovery({ abortNetwork: true }));
 ownerBackgroundDrain.register(() => hostPeerUsageSyncDrain?.());
 let flushPendingDefaultClaudeInvalidation: (() => Promise<void>) | null = null;
 let flushPendingDefaultXaiInvalidation: (() => Promise<void>) | null = null;

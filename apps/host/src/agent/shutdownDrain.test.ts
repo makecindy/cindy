@@ -207,7 +207,7 @@ test('host generated image recovery drains on shutdown and refuses deferred prof
     isClosing: () => registry.closing,
     registerProfileRelease: fn => { resumeProfileRelease = fn; },
   });
-  registry.register(() => drainGeneratedImageRecovery());
+  registry.register(() => drainGeneratedImageRecovery({ abortNetwork: true }));
 
   await recoverGeneratedImagesForHistory('deferred-session');
   await registry.track(signal => reconcileGeneratedImageRecovery(signal));
@@ -428,6 +428,7 @@ test('authRefreshAbortControl waits briefly for an already-sent rotated refresh,
   t.after(() => control1.dispose());
   let refreshSent!: () => void;
   const sent = new Promise<void>(resolve => { refreshSent = resolve; });
+  let releaseInTransit!: () => void;
   let stale = false;
   let getMeCalls = 0;
   const sig1 = control1.capture();
@@ -453,9 +454,8 @@ test('authRefreshAbortControl waits briefly for an already-sent rotated refresh,
       }
       refreshSent();
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, 60);
+        releaseInTransit = resolve;
         init?.signal?.addEventListener('abort', () => {
-          clearTimeout(timer);
           reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
         }, { once: true });
       });
@@ -488,6 +488,9 @@ test('authRefreshAbortControl waits briefly for an already-sent rotated refresh,
   control1.abort(300);
   assert.equal(sig1.signal.aborted, true);
   assert.equal(sig1.inFlightSignal.aborted, false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sig1.inFlightSignal.aborted, false);
+  releaseInTransit();
   const lateResult = await inTransit;
   assert.equal(lateResult, null);
   assert.equal(getMeCalls, 0);
@@ -596,15 +599,17 @@ test('authRefreshAbortControl waits briefly for an already-sent rotated refresh,
   authClosedFlag = false;
   let retryEntered!: () => void;
   const retryStarted = new Promise<void>(resolve => { retryEntered = resolve; });
+  let releaseRetry!: () => void;
+  let retrySignals!: { signal: AbortSignal; inFlightSignal: AbortSignal };
   const trackedRetry = retryControl.track(async (signals) => {
+    retrySignals = signals;
     assert.equal(signals.signal.aborted, false);
     assert.equal(signals.inFlightSignal.aborted, false);
     assert.equal(retryControl.hasActive(), true);
     retryEntered();
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(resolve, 60);
+      releaseRetry = resolve;
       signals.inFlightSignal.addEventListener('abort', () => {
-        clearTimeout(timer);
         reject(new Error('aborted'));
       }, { once: true });
     });
@@ -613,6 +618,11 @@ test('authRefreshAbortControl waits briefly for an already-sent rotated refresh,
   await retryStarted;
   authClosedFlag = true;
   retryControl.abort(retryControl.hasActive() ? 300 : 0);
+  assert.equal(retrySignals.signal.aborted, true);
+  assert.equal(retrySignals.inFlightSignal.aborted, false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(retrySignals.inFlightSignal.aborted, false);
+  releaseRetry();
   assert.equal(await trackedRetry, 'rotated-on-retry');
   assert.equal(retryControl.hasActive(), false);
 });

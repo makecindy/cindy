@@ -94,12 +94,12 @@ export function createHostGeneratedImages(deps: {
       activeProfileReleases.delete(run);
     }
   }
-  async function drainAll() {
-    deferred = undefined;
+  async function drainAll(options?: { abortNetwork?: boolean }) {
+    if (options?.abortNetwork) deferred = undefined;
     while (activeProfileReleases.size > 0) {
       await Promise.allSettled([...activeProfileReleases]);
     }
-    await delivery.drainRecoveries({ abortNetwork: true });
+    await delivery.drainRecoveries(options);
   }
   setGeneratedImageRecovery(
     recoverFromHistory,
