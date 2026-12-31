@@ -1,4 +1,5 @@
 
+import { bridgeImages } from './bridgeImages.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, constants } from 'node:fs';
 import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from 'node:fs/promises';
@@ -155,20 +156,61 @@ async function serializeRecovery<T>(key: string, run: () => Promise<T>): Promise
 function createRequestSizeController(
   resolveSession: (headers: Record<string, string>) => string | null | undefined,
   preprocessor: InlineImagePreprocessor = { prepare: async () => null },
-  resolveProvider?: (headers: Record<string, string>, modelId: string) => string | null | undefined,
+  resolveProvider?: (headers: Record<string, string>, modelId: string, url: string) => string | null | undefined,
+  resolveLimit?: (providerId: string, modelId: string, headers: Record<string, string>, url: string) => number | undefined,
 ): RequestSizeController {
+  const preservation = async (headers: Record<string, string>, signal: AbortSignal) => {
+    const hostedId = resolveSession(headers);
+    const hosted = hostedId ? hostedAttachmentPreservation(hostedId) : undefined;
+    if (hosted) return hosted;
+    const snapshot = getCurrentDbClientSnapshot();
+    if (!snapshot) return 'no-db';
+    const db = snapshot.client.drizzle;
+    const sessionId = resolveSession(headers);
+    if (!sessionId || !/^[\w-]+$/.test(sessionId)) return 'no-session';
+    const session = await db.select({ status: sessions.status, remoteHostId: sessions.remoteHostId })
+      .from(sessions).where(eq(sessions.id, sessionId)).get();
+    if (!session || session.status === 'deleted') return 'session-missing';
+    if (session.remoteHostId) return 'remote-session';
+    const scope = captureMediaRefCompensationScope();
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      scope.assertStillValid();
+      if (getCurrentDbClientSnapshot() !== snapshot || resolveSession(headers) !== sessionId) {
+        throw new Error('Attachment recovery owner changed');
+      }
+    };
+    return attachmentPreservation(sessionId, assertCurrent);
+  };
   const controller: RequestSizeController = {
+    inspectEncodedImages: ctx => {
+      const id = resolveProvider?.(ctx.headers, '', ctx.url);
+      return !!id && resolveLimit?.(id, '', ctx.headers, ctx.url) !== undefined;
+    },
+    withBridge: (ctx, route, signal, send) => bridgeImages.run({
+      high: route.imageLimit, signal, retried: false,
+      preserve: async images => {
+        const batch = await preservation(ctx.headers, signal);
+        if (typeof batch === 'string') return null;
+        return batch(signal, async save => {
+          const files: string[] = [];
+          for (const { bytes, mime } of images) files.push(await save(bytes, mime, files.length));
+          return files;
+        });
+      },
+    }, send),
     enabled: () => process.env.XDT_REQUEST_SIZE_CONTROL_DISABLE !== '1',
     format: ctx => ctx.url.includes('/responses') ? 'responses' : ctx.url.includes('/messages') ? 'anthropic' : ctx.url.includes('/chat/completions') ? 'chat' : null,
     route: (ctx, body) => {
       const modelId = typeof body === 'object' && body !== null && typeof (body as { model?: unknown }).model === 'string'
         ? (body as { model: string }).model : undefined;
-      const providerId = resolveProvider ? resolveProvider(ctx.headers, modelId ?? '') ?? undefined : ctx.headers['x-cindy-pi-provider-id'];
+      const providerId = resolveProvider ? resolveProvider(ctx.headers, modelId ?? '', ctx.url) ?? undefined : ctx.headers['x-cindy-pi-provider-id'];
       const sessionId = resolveSession(ctx.headers) ?? '';
       const prefix = `${sessionId}|${providerId ?? ''}|${ctx.url}|${modelId ?? ''}|`;
       const denied = new Set<string>();
       for (const [key, mimes] of deniedRouteMimes) if (key.startsWith(prefix)) for (const mime of mimes) denied.add(mime);
-      return { endpoint: ctx.url, providerId, modelId, deniedMimeTypes: [...denied] };
+      const imageLimit = providerId && modelId ? resolveLimit?.(providerId, modelId, ctx.headers, ctx.url) : undefined;
+      return { endpoint: ctx.url, providerId, modelId, ...(imageLimit !== undefined ? { imageLimit } : {}), deniedMimeTypes: [...denied] };
     },
     preprocessor,
     retry: async (body, error, ctx, signal) => {
@@ -263,29 +305,9 @@ function createRequestSizeController(
         return result;
       };
       try {
-        const hostedId = resolveSession(policy.context?.headers ?? {});
-        const hosted = hostedId ? hostedAttachmentPreservation(hostedId) : undefined;
-        if (hosted) return await hosted(policy.signal, preserve => controlRequestSize(
-          body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve, observer,
-        ));
-        const snapshot = getCurrentDbClientSnapshot();
-        if (!snapshot) return await compressOnly('no-db');
-        const db = snapshot.client.drizzle;
-        const sessionId = resolveSession(policy.context?.headers ?? {});
-        if (!sessionId || !/^[\w-]+$/.test(sessionId)) return await compressOnly('no-session');
-        const session = await db.select({ status: sessions.status, remoteHostId: sessions.remoteHostId })
-          .from(sessions).where(eq(sessions.id, sessionId)).get();
-        if (!session || session.status === 'deleted') return await compressOnly('session-missing');
-        if (session.remoteHostId) return await compressOnly('remote-session');
-        const scope = captureMediaRefCompensationScope();
-        const assertCurrent = () => {
-          policy.signal.throwIfAborted();
-          scope.assertStillValid();
-          if (getCurrentDbClientSnapshot() !== snapshot || resolveSession(policy.context?.headers ?? {}) !== sessionId) {
-            throw new Error('Attachment recovery owner changed');
-          }
-        };
-        return await attachmentPreservation(sessionId, assertCurrent)(policy.signal, preserve => controlRequestSize(
+        const batch = await preservation(policy.context?.headers ?? {}, policy.signal);
+        if (typeof batch === 'string') return await compressOnly(batch);
+        return await batch(policy.signal, preserve => controlRequestSize(
           body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve, observer,
         ));
       } catch (error) {

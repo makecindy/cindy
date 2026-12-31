@@ -1,3 +1,4 @@
+import { sendImageBridge } from './bridgeImages.js';
 import { normalizeProviderRequest } from '@cindy/model-compat';
 import { createHash } from 'node:crypto';
 import type { Effort, ProviderModelRecord } from '@cindy/model-providers';
@@ -109,7 +110,7 @@ export function createClaudeProviderBridge(options: {
       );
     }
     if (effectiveNativeFetch) return effectiveNativeFetch(_url, init);
-    if (options.protocol === 'openai-responses') return options.fetchImpl(options.url, init);
+    if (options.protocol === 'openai-responses') return sendImageBridge(options.fetchImpl, options.url, init, readBoundedErrorText);
     let translated: ReturnType<typeof translateResponsesRequestWithContext>;
     try {
       translated = translateResponsesRequestWithContext(responses, { capabilities: {
@@ -126,7 +127,7 @@ export function createClaudeProviderBridge(options: {
     const send = (request: typeof translated.request): Promise<Response> => {
       const normalized = normalizeProviderRequest(request, { harness: 'claude-code', protocol: 'openai-chat', upstreamBase: options.url, model: responses.model }, { reasoningEffortAlreadyMapped: true });
       const body = lunaChatToolPayload(normalized, { api: 'openai-completions', id: responses.model });
-      return options.fetchImpl(options.url, { ...init, body: JSON.stringify(body) });
+      return sendImageBridge(options.fetchImpl, options.url, { ...init, body: JSON.stringify(body) }, readBoundedErrorText);
     };
     let upstream = await send(translated.request);
     if (!upstream.ok && options.capabilities?.systemMessagePolicy === undefined

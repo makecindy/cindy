@@ -31,8 +31,14 @@ function installCindyCacheRecovery(pi) {
       return Array.isArray(value) ? value : [];
     } catch { return []; }
   }
+  const imageRoutes = new Map();
+  const imageBudget = model => model && imageRoutes.get(JSON.stringify([model.provider, model.id, model.baseUrl, model.api]));
   function readRules() {
+    imageRoutes.clear();
     return new Map(rules().flatMap(rule => {
+      if (rule && (rule.imageBudget === null || (Number.isSafeInteger(rule.imageBudget) && rule.imageBudget > 0))) {
+        imageRoutes.set(JSON.stringify([rule.provider, rule.id, rule.baseUrl, rule.api]), rule.imageBudget);
+      }
       if (!rule || typeof rule !== 'object' || typeof rule.providerId !== 'string'
         || !/^[a-f0-9]{64}$/.test(rule.routeKey)) return [];
       return [[JSON.stringify([rule.provider, rule.id, rule.baseUrl, rule.api]),
@@ -498,13 +504,18 @@ function installCindyCacheRecovery(pi) {
     const key = route(ctx.model);
     // Use the same input snapshot as the modern wrapper, including tool rounds
     // across expiry. Before any input exists, preserve native preparation calls.
-    if (!key || !(turn ? turn.learned.has(key) : active(load()?.routes[key], Date.now()))) return;
-    const payload = event.payload;
+    const high = imageBudget(ctx.model);
+    const payload = typeof high === 'number'
+      ? cindyProjectImages(event.payload, high, preserveRequestImage).payload : event.payload;
+    if (!key || !(turn ? turn.learned.has(key) : active(load()?.routes[key], Date.now()))) {
+      return payload === event.payload ? undefined : payload;
+    }
     if (payload && typeof payload === 'object' && !Array.isArray(payload)) return withoutCache(payload, cacheFields(ctx.model));
   });
   return {
     refreshRules,
     ownRegistry: registry => ownedRegistries.add(registry),
+    imageBudget,
     accepts: model => Boolean(route(model)),
     wrap(model, options, invoke, provider = model.provider) {
       return (async function* () {

@@ -1,3 +1,4 @@
+import { deflateSync, crc32 } from 'node:zlib';
 import { createServer } from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from '../native-provider-adapter-source.js';
@@ -12,6 +13,20 @@ import type { AgentEvent } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
 const binary = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../../../apps/pi-bin', process.platform + '-' + process.arch, process.platform === 'win32' ? 'pi.exe' : 'pi');
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
+function imageFixture(index: number) {
+  const chunk = (name: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(name), data]);
+    const result = Buffer.alloc(body.length + 8);
+    result.writeUInt32BE(data.length);
+    body.copy(result, 4);
+    result.writeUInt32BE(crc32(body), body.length + 4);
+    return result;
+  };
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', Buffer.from('00000001000000010802000000', 'hex')),
+    chunk('IDAT', deflateSync(Buffer.from([0, index, 100, 150]))), chunk('IEND', Buffer.alloc(0))]);
+}
+
 function responses() {
   const item = { id: 'msg_fixture', type: 'message', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text: 'OK', annotations: [], logprobs: [] }] };
   const response = { id: 'resp_fixture', object: 'response', status: 'completed', model: 'fixture', output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } };
@@ -141,6 +156,151 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
       await handle?.close();
       gateway.closeAllConnections();
       await new Promise<void>(resolve => gateway.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  it('projects 13 uploads and 38 reads only on the wire and recovers a lower image limit once', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-images-'));
+    const home = path.join(root, 'agent');
+    const files = Array.from({ length: 51 }, (_, i) => {
+      const file = path.join(root, i + '.png');
+      writeFileSync(file, imageFixture(i));
+      return file;
+    });
+    const requests: string[][] = [];
+    let results = 0;
+    let omitted: string[] = [];
+    const gateway = createServer(async (req, res) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      requests.push(Array.from(raw.matchAll(/data:image\/png;base64,([\w+/=]+)/g), match => match[1]));
+      const n = requests.length;
+      if (n === 39) {
+        const messages = JSON.parse(raw).input as Array<{ content?: Array<{ text?: string }> }>;
+        omitted = messages.flatMap(item => Array.isArray(item.content) ? item.content.flatMap(part => {
+          const match = part.text?.match(/^Earlier image omitted\. Use read on (".*") if needed\.$/);
+          return match ? [JSON.parse(match[1]) as string] : [];
+        }) : []);
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: '请求中的图片数量超过上限（最多 20 张，当前 22 张）' } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (n > 38) { res.end(responses()); return; }
+      const item = { type: 'function_call', id: 'fc_' + n, call_id: 'call_' + n, name: 'read',
+        arguments: JSON.stringify({ path: files[n + 12] }) };
+      for (const event of [
+        { type: 'response.created', response: { id: 'resp_' + n, output: [] } },
+        { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
+        { type: 'response.function_call_arguments.delta', output_index: 0, delta: item.arguments },
+        { type: 'response.output_item.done', output_index: 0, item },
+        { type: 'response.completed', response: { id: 'resp_' + n, status: 'completed', output: [item], usage: { input_tokens: 10, output_tokens: 1 } } },
+      ]) res.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
+      res.end();
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
+      const address = gateway.address();
+      if (!address || typeof address === 'string') throw new Error('missing listener');
+      const agent = new PiAgent({ binaryPath: binary, logger,
+        auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }),
+          triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: { endpoint: 'http://127.0.0.1:0' }, resolvePiAgentHome: () => home,
+        resolvePiNativeProviders: async () => ({ providers: [{ id: 'fixture', name: 'Fixture', api: 'openai-responses',
+          baseUrl: 'http://127.0.0.1:' + address.port + '/v1', apiKeyEnvVar: 'CINDY_PI_KEY_FIXTURE',
+          models: [{ id: 'fixture', requestImageBudget: 50, contextWindow: 1000000, maxTokens: 4096, input: ['text', 'image'] }] }],
+          env: { CINDY_PI_KEY_FIXTURE: 'fixture-key' } }),
+        preparePiExtraSpawnConfig: async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: root } }),
+      });
+      const config = { sessionId: 'images', workingDir: root, model: 'fixture', providerId: 'fixture', permissionMode: 'bypassPermissions' as const };
+      handle = await agent.startSession(config);
+      const collect = async (session: AgentSessionHandle) => {
+        for await (const event of session.events()) {
+          if (event.type === 'tool_result') results++;
+          if (event.type === 'error') throw new Error(JSON.stringify([event.data, requests.map(r => r.length)]));
+          if (event.type === 'done') { expect(event.data).toMatchObject({ status: 'completed' }); break; }
+        }
+      };
+      await handle.send({ type: 'user', content: [{ type: 'text', text: 'Read charts' },
+        ...files.slice(0, 13).map(file => ({ type: 'image' as const, path: file }))] });
+      await collect(handle);
+      const all = files.map(file => readFileSync(file).toString('base64'));
+      expect(requests).toHaveLength(40);
+      expect(requests[37]).toEqual(all.slice(0, 50));
+      expect(requests[38]).toEqual(all.slice(29));
+      expect(omitted.slice(0, 13).map(file => readFileSync(file).toString('base64'))).toEqual(all.slice(0, 13));
+      expect(requests[39].length).toBeLessThanOrEqual(20);
+      expect(requests[39]).toEqual(all.slice(-requests[39].length));
+      expect(results).toBe(38);
+      await handle.close();
+      const sessions = path.join(home, 'sessions');
+      const transcript = path.join(sessions, readdirSync(sessions, { recursive: true, encoding: 'utf8' }).find(name => name.endsWith('.jsonl'))!);
+      const history = readFileSync(transcript, 'utf8');
+      for (const image of all) expect(history).toContain(image);
+      handle = await agent.startSession({ ...config, resumeSessionId: transcript });
+      await handle.send({ type: 'user', content: 'Continue' });
+      await collect(handle);
+      expect(results).toBe(38);
+      expect(requests[40]).toEqual(all.slice(29));
+    } finally {
+      await handle?.close();
+      gateway.closeAllConnections();
+      await new Promise<void>(resolve => gateway.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 90000);
+
+  it.each([400, 413])('uses Vertex HTTP %i instead of the error body for image recovery', async status => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'pi-vertex-limit-'));
+    const counts: number[] = [];
+    const server = createServer(async (req, res) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      counts.push(raw.match(/"inlineData"/g)?.length ?? 0);
+      if (counts.length === 1) {
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'too many images: got 2, maximum 1' } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('data: ' + JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: 'done' }] }, finishReason: 'STOP' }] }) + '\n\n');
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('missing listener');
+      const model = 'gemini-3-flash-preview';
+      const agent = new PiAgent({ binaryPath: binary, logger,
+        auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }),
+          triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: { endpoint: 'http://127.0.0.1:0' }, resolvePiAgentHome: () => path.join(root, 'agent'),
+        resolvePiNativeProviders: async () => ({ providers: [{ id: 'fixture', name: 'Fixture', api: 'google-vertex', recoverImageCount: true,
+          baseUrl: 'http://127.0.0.1:' + address.port + '/v1', apiKeyEnvVar: 'CINDY_PI_KEY_FIXTURE',
+          models: [{ id: model, contextWindow: 1000000, maxTokens: 4096, input: ['text', 'image'] }] }],
+          env: { CINDY_PI_KEY_FIXTURE: 'fixture-key' } }),
+        preparePiExtraSpawnConfig: async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: root } }),
+      });
+      handle = await agent.startSession({ sessionId: 'images', workingDir: root, model, providerId: 'fixture' });
+      await handle.send({ type: 'user', content: [{ type: 'text', text: 'Describe' }, ...[1, 2].map(i => {
+        const file = path.join(root, i + '.png');
+        writeFileSync(file, imageFixture(i));
+        return { type: 'image' as const, path: file };
+      })] });
+      const errors: unknown[] = [];
+      for await (const event of handle.events()) {
+        if (event.type === 'error') errors.push(event.data);
+        if (event.type === 'done') break;
+      }
+      expect(counts, JSON.stringify(errors)).toEqual(status === 400 ? [2, 1] : [2]);
+      if (status === 400) expect(errors).toEqual([]);
+      else expect(errors.length).toBeGreaterThan(0);
+    } finally {
+      await handle?.close();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
       rmSync(root, { recursive: true, force: true });
     }
   }, 30000);

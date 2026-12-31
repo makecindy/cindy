@@ -1,3 +1,4 @@
+export { requestImageRejection, projectRequestImages } from './request-images';
 export { prepareResponsesCompatibility, createResponsesCompatibilityAdapter, type ResponsesCompatibilityPolicy } from './responses';
 export { normalizeXaiResponsesWebSearch } from './upstream/adapters/xai-web-search';
 export { normalizeXaiToolParameters, isXaiSchemaTarget } from './upstream/adapters/xai-tool-schema';

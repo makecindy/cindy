@@ -9,6 +9,7 @@ export type ImageRouteInfo = {
   modelId?: string;
   endpoint?: string;
   deniedMimeTypes?: string[];
+  imageLimit?: number;
 };
 
 export interface PreparedImage {
@@ -347,6 +348,7 @@ function extractRawMediaCandidate(
 }
 
 class BufferJsonMediaScanner {
+  imageBlocks = 0;
   private offset = 0;
   private latestUserInput = -1;
   private readonly len: number;
@@ -549,7 +551,7 @@ class BufferJsonMediaScanner {
         objectType = this.readShortStringOrSkip(32);
       } else if (key === 'role') {
         role = this.readShortStringOrSkip(32);
-      } else if (key === 'content' || key === 'output' || key === 'input') {
+      } else if (key === 'content' || key === 'output') {
         pathStack.push(key);
         this.walkValue(format, out, assistants, pathStack);
         pathStack.pop();
@@ -646,9 +648,14 @@ class BufferJsonMediaScanner {
       }
     }
 
+    const imageBlock = (format === 'responses' && objectType === 'input_image')
+      || (format === 'chat' && objectType === 'image_url')
+      || (format === 'anthropic' && objectType === 'image');
+    if (imageBlock) this.imageBlocks++;
     if (sourceRange) {
       const candidate = extractRawMediaCandidate(this.buf, sourceRange, defaultMimeType, textType);
       if (candidate) {
+        if (!imageBlock && isImageMimeType(candidate.mimeType)) this.imageBlocks++;
         const audio = objectType === 'input_audio';
         if (audio && (!/^audio\/[\w.+-]+$/i.test(candidate.mimeType)
           || !candidate.rawBuf.length || candidate.rawBuf.length % 4 !== 0)) return;
@@ -952,6 +959,12 @@ export function summarizeInlineRequestImages(body: Buffer, format?: WireFormat):
   } catch { return emptyStats(); }
 }
 
+export function countRequestImageBlocks(body: Buffer): number {
+  const scanner = new BufferJsonMediaScanner(body);
+  scanner.scan(['responses', 'chat', 'anthropic']);
+  return scanner.imageBlocks;
+}
+
 export function countInlineRequestImages(body: Buffer, format?: WireFormat): number {
   return summarizeInlineRequestImages(body, format).imageCount;
 }
@@ -997,7 +1010,7 @@ export function requestSizeBudgetAfterRejection(
       const limit = error.limitCount !== undefined && error.limitCount < actual.images
         ? error.limitCount : Math.floor(actual.images * 0.44);
       next.triggerImages = Math.min(family?.trigger ?? Infinity, previous?.triggerImages ?? Infinity, limit);
-      next.targetImages = Math.min(family?.keep ?? Infinity, previous?.targetImages ?? Infinity, Math.floor(next.triggerImages * 0.44));
+      next.targetImages = Math.min(family?.keep ?? Infinity, previous?.targetImages ?? Infinity, next.triggerImages, Math.max(1, Math.floor(next.triggerImages * 0.44)));
     }
   }
   return mergeRequestSizeBudgets(previous, next);
@@ -1085,6 +1098,13 @@ export async function controlRequestSize(
   const disableRemoval = policy.allowRemoval === false;
   const trigger = disableRemoval ? Number.MAX_SAFE_INTEGER : policy.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER;
   const target = disableRemoval ? Number.MAX_SAFE_INTEGER : policy.targetBytes ?? DEFAULT_REQUEST_SIZE_TARGET;
+  const family = familyLimit(policy.modelFamily);
+  const configured = policy.route?.imageLimit;
+  if (configured !== undefined && !disableRemoval) {
+    const high = Math.min(configured, family?.trigger ?? Infinity, policy.triggerImages ?? Infinity);
+    policy = { ...policy, triggerImages: high,
+      targetImages: Math.min(policy.targetImages ?? Infinity, Math.max(1, Math.floor(high * 0.44)), high) };
+  }
   const familyPolicy = disableRemoval ? undefined : policy.triggerImages === undefined ? familyLimit(policy.modelFamily)
     : { trigger: policy.triggerImages, keep: policy.targetImages ?? Math.floor(policy.triggerImages * 0.44) };
   const quickLimit = Math.min(trigger, DEFAULT_QUICK_PATH_BYTES);

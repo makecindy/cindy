@@ -1,3 +1,4 @@
+export { requestImageRejection, projectRequestImages } from '@cindy/model-compat/protocol';
 export { parseModelAccessExchangeRate } from './modelAccessExchangeRate.js';
 export { parseModelDisplayPricing, type ModelDisplayPricing, type ModelDisplayPricingSummary, type SummaryQuote } from './modelDisplayPricing.js';
 export { compactModelDisplayName } from './compactModelName.js';
@@ -52,6 +53,7 @@ export type {
   ProviderModelDiscoverySource,
   ProviderModelRouteConfig,
   ProviderRuntimeModelConfig,
+  RequestImageLimit,
   PiReasoningEffort,
   PiModelApi,
   ProviderVideoApi,
@@ -64,7 +66,7 @@ export type {
   OAuthProviderDescriptor,
 } from "./types.js";
 
-export { NATIVE_SUBSCRIPTION_AUTHS, NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS, PI_MODEL_APIS, PI_REASONING_EFFORTS, PROVIDER_VIDEO_APIS, isProviderVideoApi } from "./types.js";
+export { isRequestImageLimit, NATIVE_SUBSCRIPTION_AUTHS, NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS, PI_MODEL_APIS, PI_REASONING_EFFORTS, PROVIDER_VIDEO_APIS, isProviderVideoApi } from "./types.js";
 export { isLocalOnlyProviderForAgent, isOpenAiSubscriptionProvider, isClaudeSubscriptionProvider, supportsSubscriptionFastPolicy, providerCatalogId, isCustomRoutedProvider, isOrganizationManagedProvider, isCindyDistributedProvider, isCindyAutoModelId } from './provider-identity.js';
 export { acceptsWebpImageInput, type ImageRouteIdentity } from './imageInputCapability.js';
 export { sourceProviderForPreset } from './providerPresetIdentity.js';

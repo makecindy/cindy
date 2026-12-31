@@ -1,7 +1,7 @@
 import { win32 } from 'node:path';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { controlRequestSize, countInlineRequestImages, hasRequestMediaMarkers, mergeRequestSizeBudgets, readInlineImageBase64Hint, requestSizeBudgetAfterRejection, summarizeInlineRequestImages, type InlineImagePreprocessor } from './request-size-control.js';
+import { controlRequestSize, countRequestImageBlocks, countInlineRequestImages, hasRequestMediaMarkers, mergeRequestSizeBudgets, readInlineImageBase64Hint, requestSizeBudgetAfterRejection, summarizeInlineRequestImages, type InlineImagePreprocessor } from './request-size-control.js';
 import { classifyRequestSizeError } from './request-size-errors.js';
 
 const imageData = (value: number, bytes = 400) => Buffer.alloc(bytes, value).toString('base64');
@@ -48,6 +48,40 @@ it.each(['responses', 'anthropic'] as const)('keeps PDFs outside image limits an
 });
 
 describe('request size control', () => {
+  it.each([
+    '请求中的图片数量超过上限（最多 50 张，当前 51 张）',
+    '图片数量超限，当前 51 张，上限为 50 张',
+    'Too many images: got 51, maximum 50',
+    'At most 50 images per request are allowed',
+  ])('reads the request limit from %s', message => {
+    expect(classifyRequestSizeError(JSON.stringify({ error: { message } })))
+      .toEqual({ kind: 'image-count', limitCount: 50 });
+  });
+
+  it('does not infer a limit from usage, status or unrelated errors', () => {
+    expect(classifyRequestSizeError('too many images: got 51')).toEqual({ kind: 'image-count' });
+    expect(classifyRequestSizeError('图片数量超过限制，当前 51 张')).toEqual({ kind: 'image-count' });
+    for (const text of ['图片大小超过上限（最多 50 MB）', '每分钟最多 50 张图片', '图片格式不支持', 'maximum 50 images per minute']) {
+      expect(classifyRequestSizeError(text)).toEqual({ kind: 'other' });
+    }
+  });
+  it('counts references and repeated blocks without projecting image-shaped tool arguments', async () => {
+    const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: imageData(8) } };
+    const tool = { type: 'tool_use', id: 'fixture', name: 'send', input: { content: [image, image] } };
+    const raw = Buffer.from(JSON.stringify({ messages: [
+      { role: 'assistant', content: [tool] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'fixture', content: [image, image] }] },
+    ] }));
+    expect(countRequestImageBlocks(raw)).toBe(2);
+    const result = await controlRequestSize(raw, 'anthropic', { route: { imageLimit: 1 } }, preserve);
+    expect(countRequestImageBlocks(result!.body)).toBe(1);
+    expect(JSON.parse(result!.body.toString()).messages[0].content[0]).toEqual(tool);
+    expect(countRequestImageBlocks(Buffer.from(JSON.stringify({ input: [{ type: 'function_call_output', output: [
+      { type: 'input_image', file_id: 'img' }, { type: 'input_image', image_url: 'https://example.invalid/p' },
+      { type: 'input_text', text: 'https://example.invalid/p' }, { type: 'input_audio', input_audio: { data: 'AAAA', format: 'wav' } },
+    ] }] })))).toBe(2);
+  });
+
   it('classifies nested provider size errors after decoding', () => {
     expect(classifyRequestSizeError('{"error":{"message":"Exceeded maximum number of images (50) allowed"}}')).toMatchObject({ kind: 'image-count', limitCount: 50 });
     expect(classifyRequestSizeError('image exceeds 5 MB maximum: 7473812 bytes')).toMatchObject({ kind: 'single-image-too-large', limitBytes: 5 * 1024 * 1024 });

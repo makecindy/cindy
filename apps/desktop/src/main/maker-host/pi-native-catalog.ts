@@ -265,6 +265,7 @@ export function buildPiNativeProvidersFromConfigs(
     auth?: { method?: string; oauth?: unknown };
     runtimes: {
       pi?: {
+        requestImageLimit?: ProviderRuntimeModelConfig['requestImageLimit'];
         baseUrl: string;
         wireProtocol?: ProviderWireProtocol;
         requestPath?: string;
@@ -274,6 +275,7 @@ export function buildPiNativeProvidersFromConfigs(
         piCatalogProviderId?: string;
         catalogPresetId?: string;
         models: Array<{
+          requestImageLimit?: ProviderRuntimeModelConfig['requestImageLimit'];
           id: string;
           name?: string;
           nameExplicit?: boolean;
@@ -492,6 +494,7 @@ export function buildPiNativeProvidersFromConfigs(
     providers.push({
       ...(adapterProvider ? { adapterProvider } : {}),
       id: runtimeCustomProviderId(cfg.id),
+      ...(authMethod !== 'oauth' ? { recoverImageCount: true } : {}),
       name: cfg.name,
       baseUrl: authMethod === 'oauth' ? oauthProxyEndpoint! : rt.baseUrl,
       ...(authMethod === 'oauth' ? { cacheIdentityBaseUrl: rt.baseUrl } : {}),
@@ -563,8 +566,10 @@ export function buildPiNativeProvidersFromConfigs(
           (m.selectedInterface?.wireModelId
             ? discoveredVideoModelMaxOutput(m.selectedInterface.wireModelId)
             : undefined);
+        const imageLimit = configuredModel.requestImageLimit ?? rt.requestImageLimit;
         const spec: PiNativeModelSpec = {
           id: m.id,
+          ...(authMethod !== 'oauth' && imageLimit ? { requestImageBudget: imageLimit.maxImages - imageLimit.safetyMargin } : {}),
           ...(m.selectedInterface ? { wireId: m.selectedInterface.wireModelId } : {}),
           ...(authMethod === 'oauth' ? { cacheIdentityBaseUrl: modelBaseUrl ?? rt.baseUrl } : {}),
           ...(resolved?.supportsFastMode !== undefined ? { supportsFastMode: resolved.supportsFastMode } : {}),

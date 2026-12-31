@@ -500,6 +500,7 @@ export function buildUserProvider(
       rt.piCatalogProviderId,
       rt.supportsImageGeneration,
     );
+    if (rt.requestImageLimit) routing[agent]!.requestImageLimit = rt.requestImageLimit;
     if (rt.catalogPresetId) routing[agent]!.catalogPresetId = rt.catalogPresetId;
     if (rt.imageApi === "openai-images") routing[agent]!.imageApi = rt.imageApi;
     if (isProviderVideoApi(rt.videoApi)) routing[agent]!.videoApi = rt.videoApi;
@@ -870,6 +871,8 @@ export function buildUserProvider(
             : {}),
         ...(nativeApi !== undefined ? { nativeApi } : {}),
         userModelConfig: structuredClone(storedModel),
+        ...(storedModel.requestImageLimit ?? rt.requestImageLimit
+          ? { requestImageLimit: storedModel.requestImageLimit ?? rt.requestImageLimit } : {}),
         ...(m.api ? { api: m.api, ...(agent === 'pi' ? { piApi: m.api } : {}) } : {}),
         ...(importedApi && !m.piApi && !m.api ? {
           api: importedApi, ...(agent === 'pi' ? { piApi: importedApi } : {}),

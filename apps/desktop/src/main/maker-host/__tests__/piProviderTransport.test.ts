@@ -1,3 +1,4 @@
+import { bridgeImages } from '../bridgeImages.js';
 import { describe, expect, it, vi } from 'vitest';
 import { classifyCodexError } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
 import * as openaiCompletions from '@earendil-works/pi-ai/api/openai-completions';
@@ -21,6 +22,50 @@ const reply = [
 ].map(value => `data: ${JSON.stringify(value)}\n\n`).join('') + 'data: [DONE]\n\n';
 
 describe('Pi-owned transport for Cindy harnesses', () => {
+  it('distinguishes concurrent Vertex 400 and 413 responses with the same image error', async () => {
+    const { createServer } = await import('node:http');
+    const { once } = await import('node:events');
+    const received = new Map<number, number[]>();
+    const server = createServer(async (req, res) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const code = raw.includes('case-413') ? 413 : 400;
+      const counts = received.get(code) ?? [];
+      counts.push(raw.match(/"inlineData"/g)?.length ?? 0);
+      received.set(code, counts);
+      if (counts.length === 1) {
+        res.writeHead(code, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: code === 413 ? 400 : 413, message: 'too many images: got 2, maximum 1' } }));
+      } else {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end('data: ' + JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] }) + '\n\n');
+      }
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('missing listener');
+      const base = PROVIDER_MODEL_CATALOG.providers.google.find(item => item.id.startsWith('gemini-3'))!;
+      const row = { ...base, upstream: 'http://127.0.0.1:' + address.port + '/v1',
+        execution: { ...base.execution, pi: { ...base.execution.pi, api: 'google-vertex' as const } } };
+      const send = createPiProviderFetch({ row, providerId: 'vertex', apiKey: 'fixture-key', fetchImpl: globalThis.fetch });
+      const run = (code: number) => bridgeImages.run({ signal: new AbortController().signal,
+        high: 2, retried: false, preserve: async images => images.map((_, i) => '/fixture/' + i + '.png') }, async () => {
+        const input = [{ role: 'user', content: [{ type: 'input_text', text: 'case-' + code },
+          ...['YQ==', 'Yg=='].map(data => ({ type: 'input_image', image_url: 'data:image/png;base64,' + data }))] }];
+        return (await send('http://unused.invalid', { body: JSON.stringify({ model: row.id, input, stream: true }) })).text();
+      });
+      const [recovered, failed] = await Promise.all([run(400), run(413)]);
+      expect(received.get(400)).toEqual([2, 1]);
+      expect(received.get(413)).toEqual([2]);
+      expect(recovered).toContain('response.completed');
+      expect(failed).toContain('response.failed');
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
   it('drops empty thinking signatures and whitespace-only text blocks while retaining substantive assistant output', () => {
     expect(sanitizePiAssistantContent([
       { type: 'thinking', thinking: 'stale', thinkingSignature: '' },

@@ -242,6 +242,43 @@ describe('ProviderConnectionDialog incremental header editing', () => {
     });
   });
 
+  it('validates, saves and clears the shared request image limit from advanced settings', async () => {
+    const harness = createIsolatedProviderHarness({
+      id: 'image-gateway', name: 'Images', auth: { method: 'apiKey' },
+      runtimes: { pi: { baseUrl: 'https://gateway.example.test/v1', wireProtocol: 'openai-chat',
+        models: [{ id: 'gpt-test', name: 'GPT Test', requestImageLimit: { maxImages: 8, safetyMargin: 1 } }] } },
+    }, {});
+    const user = userEvent.setup();
+    const onSaved = vi.fn();
+    const open = async () => {
+      render(<ProviderConnectionDialog initial={harness.buildInitialDialogConfig()} focusAgent="pi"
+        onSaved={onSaved} onClose={vi.fn()} />);
+      await waitForDialogReady();
+      openAdvancedSection();
+      return ['imageMax', 'imageMargin'].map(key =>
+        screen.getByLabelText('settings.providers.custom.fields.' + key) as HTMLInputElement);
+    };
+    const save = () => user.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+    const [max, margin] = await open();
+    await user.type(max, '50');
+    await user.type(margin, '50');
+    await save();
+    expect(harness.updateCustomProvider).not.toHaveBeenCalled();
+    await user.clear(margin);
+    await user.type(margin, '5');
+    await save();
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    cleanup();
+    const [restoredMax, restoredMargin] = await open();
+    expect([restoredMax.value, restoredMargin.value]).toEqual(['50', '5']);
+    await user.clear(restoredMax);
+    await save();
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2));
+    const runtime = harness.getStoredConfig().runtimes.pi!;
+    expect(runtime.requestImageLimit).toBeUndefined();
+    expect(runtime.models[0].requestImageLimit).toEqual({ maxImages: 8, safetyMargin: 1 });
+  });
+
   it('preserves existing X-Gateway-Auth and X-Org headers when adding X-Trace', async () => {
     const harness = createIsolatedProviderHarness(
       {

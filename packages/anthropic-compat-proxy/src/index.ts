@@ -6,6 +6,7 @@ export type { OversizedRequestRecovery } from './types.js';
 export {
   controlRequestSize,
   countInlineRequestImages,
+  countRequestImageBlocks,
   hasRequestMediaMarkers,
   mergeRequestSizeBudgets,
   readInlineImageBase64Hint,

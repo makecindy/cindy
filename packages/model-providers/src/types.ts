@@ -97,6 +97,7 @@ export type OAuthProviderDescriptor =
   OAuthAuthorizationCodeDescriptor | OAuthDeviceCodeDescriptor;
 
 export interface RoutingDescriptor {
+  requestImageLimit?: RequestImageLimit;
   catalogPresetId?: string;
   usagePresetId?: string;
   modelInterface?: ModelInterfaceSnapshot;
@@ -183,6 +184,7 @@ export interface CatalogModel {
   reasoningOffEffort?: ModelMetadata["reasoningOffEffort"];
   reasoningRequired?: boolean;
   userModelConfig?: ProviderRuntimeModelConfig;
+  requestImageLimit?: RequestImageLimit;
   supportsStore?: boolean;
   supportsLongCacheRetention?: false;
   maxToolCallIdLength?: 64 | null;
@@ -290,7 +292,21 @@ export interface Provider {
   embeddingDefaults?: { standard: string; draft?: string; best?: string };
 }
 
+export interface RequestImageLimit {
+  maxImages: number;
+  safetyMargin: number;
+}
+
+export function isRequestImageLimit(value: unknown): value is RequestImageLimit {
+  if (!value || typeof value !== "object" || !("maxImages" in value) || !("safetyMargin" in value)) return false;
+  const { maxImages, safetyMargin } = value;
+  return typeof maxImages === "number" && Number.isSafeInteger(maxImages)
+    && typeof safetyMargin === "number" && Number.isSafeInteger(safetyMargin)
+    && safetyMargin >= 0 && safetyMargin < maxImages;
+}
+
 export interface ProviderRuntimeModelConfig extends ModelMetadata {
+  requestImageLimit?: RequestImageLimit;
   opaqueModelId?: true;
   listedUpstream?: true;
   missingUpstream?: true;
@@ -360,6 +376,7 @@ export interface Catalog {
 }
 
 export interface CustomProviderRuntimeConfig {
+  requestImageLimit?: RequestImageLimit;
   supportsDeferredTools?: boolean;
   catalogPresetId?: string;
   wireProtocol?: ProviderWireProtocol;

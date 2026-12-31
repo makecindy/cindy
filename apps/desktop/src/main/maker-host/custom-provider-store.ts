@@ -1,4 +1,4 @@
-import { pickModelMetadata, MODEL_METADATA_FIELDS, PROVIDER_VIDEO_APIS, isProviderVideoApi, validDiscoveredModelSource } from '@cindy/model-providers';
+import { isRequestImageLimit, pickModelMetadata, MODEL_METADATA_FIELDS, PROVIDER_VIDEO_APIS, isProviderVideoApi, validDiscoveredModelSource } from '@cindy/model-providers';
 import {
   mergeDiscoveredRuntimeModels,
   openRouterDiscoveryCatalogUrl,
@@ -168,6 +168,7 @@ function isClaudeMessagesRuntime(agent: string, wireProtocol: unknown): boolean 
 function validateRuntime(agent: string, rt: unknown): ValidationResult {
   if (!rt || typeof rt !== 'object') return invalid(`runtime '${agent}' must be an object`);
   const r = rt as Record<string, unknown>;
+  if (r.requestImageLimit !== undefined && !isRequestImageLimit(r.requestImageLimit)) return invalid('Invalid provider request image limit');
   if (typeof r.baseUrl !== 'string' || r.baseUrl.trim().length === 0) {
     return invalid(`runtime '${agent}' baseUrl required`);
   }
@@ -282,6 +283,7 @@ function validateRuntime(agent: string, rt: unknown): ValidationResult {
         return invalid(`runtime '${agent}' model.route.requestPath invalid`);
       }
     }
+    if (mm.requestImageLimit !== undefined && !isRequestImageLimit(mm.requestImageLimit)) return invalid('Invalid model request image limit');
     if (mm.reasoning !== undefined && typeof mm.reasoning !== 'boolean') {
       return invalid(`runtime '${agent}' model.reasoning must be a boolean`);
     }
@@ -561,6 +563,7 @@ function normalizeRuntime(
   const models = rt.models
     .map((m) => ({
       id: m.id.trim(),
+      ...(m.requestImageLimit ? { requestImageLimit: m.requestImageLimit } : {}),
       name: m.name.trim(),
       ...pickModelMetadata({ ...m, name: m.name.trim() }),
       ...(m.discoveredMetadata ? { discoveredMetadata: m.discoveredMetadata } : {}),
@@ -609,6 +612,7 @@ function normalizeRuntime(
     });
   const out: CustomProviderRuntimeConfig = {
     baseUrl: rt.baseUrl.trim(),
+    ...(rt.requestImageLimit ? { requestImageLimit: rt.requestImageLimit } : {}),
     models,
     ...(rt.catalogPresetId ? { catalogPresetId: rt.catalogPresetId } : {}),
   };
@@ -831,6 +835,7 @@ function parseRuntimes(raw: string): Partial<Record<AgentKind, CustomProviderRun
             const route = parseStoredModelRoute(agent, baseUrl, m.route);
             return {
               id: String(m.id),
+              ...(isRequestImageLimit(m.requestImageLimit) ? { requestImageLimit: m.requestImageLimit } : {}),
               name: String(m.name ?? ''),
               ...pickModelMetadata(m),
               ...(typeof m.interfaceId === 'string' && m.interfaceId.trim() && m.interfaceId.length <= 256 ? { interfaceId: m.interfaceId } : {}),
@@ -866,6 +871,7 @@ function parseRuntimes(raw: string): Partial<Record<AgentKind, CustomProviderRun
           })
       : [];
     const entry: CustomProviderRuntimeConfig = {
+      ...(isRequestImageLimit(r.requestImageLimit) ? { requestImageLimit: r.requestImageLimit } : {}),
       ...(isCatalogPresetId(r.catalogPresetId) ? { catalogPresetId: r.catalogPresetId } : {}),
       baseUrl,
       models,

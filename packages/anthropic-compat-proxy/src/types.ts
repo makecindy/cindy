@@ -29,6 +29,8 @@ export interface OversizedRequestCompactor {
 }
 
 export interface RequestSizeController {
+  inspectEncodedImages?: (ctx: RequestTransformCtx) => boolean;
+  withBridge?: (ctx: RequestTransformCtx, route: ImageRouteInfo, signal: AbortSignal, send: () => Promise<void>) => Promise<void>;
   enabled?: () => boolean;
   format?: (ctx: RequestTransformCtx, body: unknown) => WireFormat | null;
   route?: (ctx: RequestTransformCtx, body: unknown) => ImageRouteInfo;

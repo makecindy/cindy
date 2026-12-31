@@ -118,6 +118,7 @@ import type {
   ProviderView,
   ProviderWireProtocol,
 } from '@cindy/model-providers';
+import { applyImageLimits, imageLimitFields } from './requestImageLimits';
 import { SettingsTextInput } from './SettingsTextInput';
 import { ProviderKeySyncCheckbox } from './ProviderKeySyncCheckbox';
 import { CURRENT_CINDY_REGION } from '@/../shared/brandRegion';
@@ -532,6 +533,9 @@ export function ProviderConnectionDialog({
 
   const formId = useId();
   const fieldId = (key: string) => `${formId}-${key}`;
+  const [imageLimits, setImageLimits] = useState(() => imageLimitFields(initial ?? draft?.config));
+  const [imageScope, setImageScope] = useState('');
+  const imageFields = imageLimits.get(imageScope) ?? { max: '', margin: '' };
   const [fieldError, setFieldError] = useState<{ id: string; message: string } | null>(null);
   const errorFor = (key: string) =>
     fieldError?.id === fieldId(key) ? fieldError.message : undefined;
@@ -1515,6 +1519,9 @@ export function ProviderConnectionDialog({
   const f = rt[activeTab];
   const detectedVertex = detection?.signature === detectionSignature && detection.preset?.id === 'google-vertex'
     ? detection.preset.runtimes[activeTab] : undefined;
+  const imageModels = [...new Set(VISIBLE_AGENTS.flatMap(agent => rt[agent].models
+    .filter(model => model.id.trim() && isChatEligible({ id: model.id, mode: model.mode ?? model.discoveredMetadata?.mode }))
+    .map(model => model.id.trim())))];
   const mediaOnly = f.models.some(model => model.id.trim()) && !firstProviderChatModel(f.models, catalogModels?.[activeTab], f.baseUrl);
   const boundPreset = presets.find(preset => preset.id === f.catalogPresetId);
   const templateBound = Boolean(f.catalogPresetId);
@@ -2274,6 +2281,13 @@ export function ProviderConnectionDialog({
       editing && initial
         ? initial.id
         : uniqueCustomProviderId(trimmedName, new Set(existingIds ?? []));
+    const invalidLimit = applyImageLimits(runtimes, imageLimits);
+    if (invalidLimit) {
+      setImageScope(invalidLimit.invalid);
+      setShowAdvanced(true);
+      toast.error(t('settings.providers.custom.fields.invalidImageLimit'));
+      return;
+    }
     const config: CustomProviderConfig = {
       id,
       name: trimmedName,
@@ -2320,6 +2334,7 @@ export function ProviderConnectionDialog({
     }
   }, [
     name,
+    imageLimits,
     activeTab,
     simpleAdding,
     draft,
@@ -3118,6 +3133,30 @@ export function ProviderConnectionDialog({
             </button>
             {showAdvanced && (
               <div id={fieldId('advanced-fields')} className="flex flex-col gap-4">
+                {!initial?.auth?.native && !mediaOnly && (
+                  <div className="flex flex-col gap-2">
+                    <FieldLabel>{t('settings.providers.custom.fields.imageLimit')}</FieldLabel>
+                    <Select label={t('settings.providers.custom.fields.imageLimit')}
+                      value={imageScope ? 'model:' + imageScope : 'default'}
+                      onValueChange={key => setImageScope(key === 'default' ? '' : key.slice('model:'.length))}
+                      options={[{ value: 'default', label: t('settings.providers.custom.fields.imageDefault') },
+                        ...imageModels.map(id => ({ value: 'model:' + id, label: id }))]} />
+                    <div className="grid grid-cols-2 gap-3">
+                      {(['max', 'margin'] as const).map(key => (
+                        <FormField key={key} id={fieldId('images-' + key)}
+                          label={key === 'max' ? t('settings.providers.custom.fields.imageMax') : t('settings.providers.custom.fields.imageMargin')}>
+                          {control => (
+                            <SettingsTextInput {...control} surface="ivory" inputClassName="scroll-my-24" value={imageFields[key]}
+                              placeholder={(imageScope && !imageFields.max && imageLimits.get('')?.[key]) || (key === 'margin' ? '0' : '')}
+                              onChange={value => setImageLimits(previous => new Map(previous).set(imageScope,
+                                key === 'max' && !value ? { max: '', margin: '' } : { ...imageFields, [key]: value }))} />
+                          )}
+                        </FormField>
+                      ))}
+                    </div>
+                    <p className="text-12 text-[var(--text-secondary)]">{t('settings.providers.custom.fields.imageLimitHint')}</p>
+                  </div>
+                )}
             {(editing || !onDetected) && !templateBound && (
               <div className="flex flex-col gap-1.5">
                 <FieldLabel>{t('settings.providers.custom.fields.wireProtocol')}</FieldLabel>

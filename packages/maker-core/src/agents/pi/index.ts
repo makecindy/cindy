@@ -2453,7 +2453,25 @@ export class PiAgent extends BaseAgent {
       settingsJsonPath,
       { ...opts, compactionModelOverrides, routerCompactionOverride },
     );
-    const cacheRequestRulesContent = JSON.stringify(cacheRequestRules);
+    const imageRoutes = nativeProviders.flatMap(provider => provider.models.flatMap(model =>
+      (!provider.recoverImageCount && model.requestImageBudget === undefined) || provider.nativeAuth ? [] : [{
+        provider: provider.id, id: model.wireId ?? model.id, api: model.api ?? provider.api,
+        baseUrl: model.baseUrl ?? provider.baseUrl, imageBudget: model.requestImageBudget ?? null,
+      }]));
+    const routes = new Map(cacheRequestRules.map(rule =>
+      [JSON.stringify([rule.provider, rule.id, rule.api, rule.baseUrl]), rule] as const));
+    const additional = imageRoutes.filter(rule => {
+      const current = routes.get(JSON.stringify([rule.provider, rule.id, rule.api, rule.baseUrl]));
+      if (current) Object.assign(current, { imageBudget: rule.imageBudget });
+      return !current;
+    });
+    let cacheRequestRulesContent = JSON.stringify([...cacheRequestRules, ...additional]);
+    if (Buffer.byteLength(cacheRequestRulesContent) > 256 * 1024 && imageRoutes.length) {
+      if (imageRoutes.some(route => route.imageBudget !== null)) {
+        throw new Error('Image limit configuration exceeds the Pi runtime configuration budget.');
+      }
+      cacheRequestRulesContent = JSON.stringify(cacheRequestRules, (key, value) => key === 'imageBudget' ? undefined : value);
+    }
     const modelConfigHash = createHash('sha256').update(modelsJsonContent)
       .update('\n').update(cacheRequestRulesContent).digest('hex');
     const modelsJsonHash = createHash('sha256')

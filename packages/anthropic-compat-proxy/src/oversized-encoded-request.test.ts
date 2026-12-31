@@ -57,6 +57,7 @@ function payload(images = 8, size = 6000) {
 
 async function harness(options: {
   limit?: number;
+  imageLimit?: number;
   statuses?: number[];
   format?: 'responses' | null;
   enabled?: boolean;
@@ -84,6 +85,8 @@ async function harness(options: {
     logger: { info: record, warn: record },
     requestSizeController: {
       enabled: () => options.enabled !== false,
+      inspectEncodedImages: () => options.imageLimit !== undefined,
+      route: () => ({ imageLimit: options.imageLimit }),
       format: () => options.format === undefined ? 'responses' : options.format,
       control: async (body, format, policy) => {
         sources.push(Buffer.from(body));
@@ -141,6 +144,15 @@ describe('oversized zstd requests', () => {
     expect((await post(proxy.url, zstdCompressSync(payload()), headers)).status).toBe(200);
     expect(received).toHaveLength(1);
     expect(received[0]!.headers['content-encoding']).toBeUndefined();
+  });
+
+  it('enforces configured image counts even on small compressed requests', async () => {
+    const { proxy, received } = await harness({ imageLimit: 1 });
+    const body = zstdCompressSync(payload(3, 600));
+    expect(body.length).toBeLessThan(20_000);
+    expect((await post(proxy.url, body, zstd)).status).toBe(200);
+    expect(received[0].headers['content-encoding']).toBeUndefined();
+    expect(received[0].body.toString().match(/"input_image"/g)).toHaveLength(1);
   });
 
   it('keeps a request within the budget compressed and untouched', async () => {

@@ -36,6 +36,7 @@ import {
   type RoutingDescriptor,
 } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
+import { sendImageBridge } from './bridgeImages.js';
 import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, lunaChatToolPayload, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
 import { compactOversizedCodexExec, deduplicateResponsesToolDeclarations, normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
 import { createCodexResponsesCompatibilityAdapter, hasResponsesToolAudio, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools, replaceResponsesToolResultImagesWithNotice } from '@cindy/model-compat';
@@ -70,6 +71,7 @@ import {
   createXaiModelInputRecoveryRule,
   createXaiModelInputSanitizeTransform,
   countInlineRequestImages,
+  countRequestImageBlocks,
   createVllmResponsesCompatibilityRule,
   sanitizeXaiModelInputBody,
   sanitizeXaiModelInputFromBody,
@@ -934,7 +936,7 @@ function bridgeUpstreamErrorRelay(observe: ReturnType<typeof bridgeUpstreamError
   return {
     fetchImpl: (async (input, init) => {
       upstreamUrl = undefined;
-      const response = await outboundFetch(input, init);
+      const response = await sendImageBridge(outboundFetch, input, init, readBoundedResponseText);
       upstreamUrl = response.url || (input instanceof Request ? input.url : String(input));
       return response;
     }) as typeof fetch,
@@ -4883,10 +4885,24 @@ async function createCodexProxyHandle(
     return decision instanceof Promise ? decision.then(prepareForward) : prepareForward(decision);
   };
   const attachmentRecovery = createAttachmentRecovery(sessionIdFromHeaders);
-  const requestSizeController = createRequestSizeController(sessionIdFromHeaders, imagePreprocessor, (headers, model) =>
-      providerContextForRequest(headers, model).providerId ?? guestProviderId
+  const requestSizeController = createRequestSizeController(sessionIdFromHeaders, imagePreprocessor, (headers, model, url) => {
+      const customPath = parseCodexCustomProviderPath(url);
+      const context = providerContextForRequest(headers, model, url);
+      const custom = customPath.kind === 'route' ? customProviderRouteSnapshot(customPath.routeId, frozenCustomProviderRoutes)?.providerId : null;
+      return context.subagentRoute?.providerId ?? custom ?? context.providerId ?? guestProviderId
         ?? gatewayProviderIdForRewrittenModel(model)
-        ?? ((frozenAuthInjection ?? getCodexProxyAuthInjection()) === 'oauth-bearer' ? 'openai' : 'xd'));
+        ?? ((frozenAuthInjection ?? getCodexProxyAuthInjection()) === 'oauth-bearer' ? 'openai' : 'xd');
+    },
+    (providerId, model, headers, url) => {
+      const modelId = providerContextForRequest(headers, model, url).catalogModel ?? model;
+      const provider = getActiveCatalog().providers.find(item => item.id === providerId);
+      const models = provider?.models.codex;
+      if (!model && models?.some(item => item.requestImageLimit)) return 0;
+      const limit = (models?.find(item => item.id === modelId)
+        ?? models?.find(item => item.selectedInterface?.wireModelId === modelId))?.requestImageLimit
+        ?? provider?.routing.codex?.requestImageLimit;
+      return limit && limit.maxImages - limit.safetyMargin;
+    });
   const fitWebSocketRequest = async (
     request: Buffer,
     parsed: unknown,
@@ -4924,10 +4940,12 @@ async function createCodexProxyHandle(
       }
     }
     const context = { reqId: 0, method: 'POST', url: ctx.url, headers: ctx.headers };
+    const imageRoute = requestSizeController.route?.(context, parsed) ?? {};
+    const enabled = requestSizeController.enabled?.() !== false;
     try {
       const controlled = await requestSizeController.control(request, 'responses', {
-        context, signal, route: requestSizeController.route?.(context, parsed) ?? {},
-        allowRemoval: fullReplay && requestSizeController.enabled?.() !== false,
+        context, signal, route: imageRoute,
+        allowRemoval: enabled && (fullReplay || imageRoute.imageLimit !== undefined),
         triggerBytes: CODEX_WEBSOCKET_MESSAGE_LIMIT_BYTES,
         targetBytes: CODEX_WEBSOCKET_MESSAGE_TARGET_BYTES,
       });
@@ -4940,6 +4958,9 @@ async function createCodexProxyHandle(
     } catch (error) {
       log.info('request size control skipped', { reqId: 0, reason: 'error', originalBytes: request.length,
         imageCount: countInlineRequestImages(request, 'responses'), errorType: error instanceof Error ? 'Error' : typeof error });
+    }
+    if (enabled && imageRoute.imageLimit !== undefined && countRequestImageBlocks(request) > imageRoute.imageLimit) {
+      throw new Error('Cannot preserve images within the request limit. Compact the conversation.');
     }
     if (!fullReplay || request.length <= CODEX_WEBSOCKET_MESSAGE_LIMIT_BYTES) return request;
     const recover = attachmentRecovery({ reqId: 0, method: 'POST', url: ctx.url, headers: ctx.headers });

@@ -10,6 +10,9 @@ export const providersSettings = defineSettings({
     descriptionKey: 'settings.providers.custom.keySync.help',
     keywordKeys: [
       'settings.providers.custom.fields.apiKey',
+      'settings.providers.custom.fields.imageLimit',
+      'settings.providers.custom.fields.imageMax',
+      'settings.providers.custom.fields.imageMargin',
       'settings.providers.custom.keySync.title',
       'settings.providers.custom.imageGenerationReload.title',
       'settings.providers.custom.imageGenerationReload.description',

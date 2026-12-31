@@ -1,3 +1,8 @@
+import { createServer } from 'node:http';
+import { buildUserProvider } from '@cindy/model-providers';
+import { bindHostedAttachmentPreservation } from '../attachmentPreservation.js';
+import { setCustomProviders } from '../active-catalog.js';
+import { setCustomProviderKeyReader } from '../provider-route.js';
 import sharp from 'sharp';
 import type { ResponseObserver } from '@cindy/anthropic-compat-proxy';
 import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '@cindy/maker-core/tool-lifecycle';
@@ -229,6 +234,88 @@ it.each(['codex', 'claude-code'] as const)('passes the selected provider to imag
     codex?.unregister(sessionId);
     await codex?.disposeCodexProxy();
     await claude?.disposeAnthropicCompatProxy();
+  }
+});
+
+it.each(['codex', 'claude-code'] as const)('enforces a model image budget and recovers on the %s Vertex bridge', async engine => {
+  const { createAnthropicCompatProxy } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+  const counts: number[] = [];
+  const gateway = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    counts.push(body.match(/"inlineData"/g)?.length ?? 0);
+    if (counts.length === 1) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: '请求中的图片数量超过上限（最多 1 张，当前 2 张）' } }));
+    } else {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('data: ' + JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: 'Success' }] }, finishReason: 'STOP' }] }) + '\n\n');
+    }
+  });
+  gateway.listen(0, '127.0.0.1');
+  await once(gateway, 'listening');
+  const address = gateway.address();
+  if (!address || typeof address === 'string') throw new Error('missing listener');
+  const baseUrl = 'http://127.0.0.1:' + address.port + '/v1';
+  const sessionId = 'vertex-' + engine;
+  const model = 'gemini-3-flash-preview';
+  const provider = buildUserProvider({ id: 'vertex-fixture', name: 'Fixture', runtimes: {
+    [engine]: { baseUrl, wireProtocol: 'google-generative-ai', requestImageLimit: { maxImages: 50, safetyMargin: 0 },
+      models: [{ id: model, name: model, api: 'google-vertex', supportsImageInput: true,
+        requestImageLimit: { maxImages: 6, safetyMargin: 1 } }] },
+  } });
+  const recovery = createAttachmentRecoveryService({
+    getUserDataDir: () => { throw new Error('Unbound session'); }, media: {} as never,
+  });
+  const factory = { ...ports(), createRequestSizeController: recovery.createRequestSizeController, outboundFetch: globalThis.fetch };
+  const codex = engine === 'codex' ? createCodexProxyHost(factory) : undefined;
+  const claude = engine === 'claude-code' ? createAnthropicCompatProxyHost({
+    ...factory, createPiWebSocketRequestPreparer: () => undefined, resolvePiWebSocketUpstream: () => undefined,
+    piWebSocketTransforms: () => [], getPiNativeSubscriptionHandler: () => undefined,
+    getResponsesBridgeHandler: () => undefined, subscriptionRequestAllowsFast: () => true,
+  } as unknown as AnthropicCompatProxyHostPorts) : undefined;
+  const saved: Buffer[] = [];
+  const release = bindHostedAttachmentPreservation(sessionId, async (_signal, run) =>
+    run(async bytes => '/fixture/' + saved.push(bytes) + '.png'));
+  setCustomProviders([provider]);
+  setCustomProviderKeyReader(() => 'fixture-key');
+  current.kind = sessionId;
+  codex?.registerComposed(sessionId, sessionId, '');
+  codex?.setCodexProxyAuthInjection('env-key');
+  claude?.setClaudeProxySessionIdResolver(id => id);
+  setSessionProvider(sessionId, provider.id);
+  let proxy: Awaited<ReturnType<typeof createAnthropicCompatProxy>> | undefined;
+  try {
+    if (codex) await codex.ensureCodexProxyReady();
+    else await claude!.ensureAnthropicCompatProxyReady();
+    const options = captured.find(entry => entry.kind === sessionId)!.options;
+    const headers: Record<string, string> = codex ? { 'thread-id': sessionId } : { 'x-claude-code-session-id': sessionId };
+    const url = codex ? '/v1/responses' : '/v1/messages';
+    proxy = await createAnthropicCompatProxy({ upstream: baseUrl, transformRequest: [],
+      routingTransform: options.routingTransform as RoutingTransform, requestSizeController: options.requestSizeController as RequestSizeController });
+    const content = await Promise.all(Array.from({ length: 6 }, async (_, i) => {
+      const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: { r: i, g: 23, b: 45 } } }).png().toBuffer();
+      const data = png.toString('base64');
+      return codex ? { type: 'input_image', image_url: 'data:image/png;base64,' + data }
+        : { type: 'image', source: { type: 'base64', media_type: 'image/png', data } };
+    }));
+    const response = await fetch(proxy.url + url, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ model, stream: true, max_tokens: 512, [codex ? 'input' : 'messages']: [{ role: 'user', content }] }) });
+    const text = await response.text();
+    expect(counts, text.slice(-350)).toEqual([2, 1]);
+    expect(text).toContain('Success');
+    expect(saved).toHaveLength(5);
+  } finally {
+    release();
+    await proxy?.dispose();
+    clearSessionProvider(sessionId);
+    setCustomProviders([]);
+    setCustomProviderKeyReader(() => null);
+    codex?.unregister(sessionId);
+    await codex?.disposeCodexProxy();
+    await claude?.disposeAnthropicCompatProxy();
+    gateway.closeAllConnections();
+    await new Promise<void>(resolve => gateway.close(() => resolve()));
   }
 });
 
@@ -468,6 +555,58 @@ it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'].flatMap(r
     }
   },
 );
+
+it.each([false, true])('limits only images in the current WebSocket frame (incremental=%s)', async incremental => {
+  const recovery = createAttachmentRecoveryService({
+    getUserDataDir: () => { throw new Error('Unbound session'); }, media: {} as never,
+  });
+  const host = createCodexProxyHost({ ...ports(), createRequestSizeController: recovery.createRequestSizeController });
+  const id = 'frame-limit-' + incremental;
+  const release = bindHostedAttachmentPreservation(id, async (_signal, run) =>
+    run(async (_bytes, _mime, index) => '/fixture/' + index + '.png'));
+  current.kind = id;
+  host.registerComposed(id, id, '');
+  setCustomProviders([buildUserProvider({ id, name: id, runtimes: { codex: {
+    baseUrl: 'https://fixture.invalid/v1', wireProtocol: 'openai-responses',
+    models: [{ id: 'fixture', name: 'Fixture' }], requestImageLimit: { maxImages: 3, safetyMargin: 1 },
+  } } })]);
+  setSessionProvider(id, id);
+  try {
+    await host.ensureCodexProxyReady();
+    const options = captured.find(entry => entry.kind === id)!.options as unknown as {
+      webSocketTransforms: (context: { url: string; headers: Record<string, string> }) => { outbound: Transform };
+    };
+    const { outbound } = options.webSocketTransforms({ url: '/backend-api/codex/responses', headers: { 'thread-id': id } });
+    const input = await Promise.all([1, 2, 3].map(async r => {
+      const data = await sharp({ create: { width: 8, height: 8, channels: 3, background: { r, g: 80, b: 10 } } }).png().toBuffer();
+      return { type: 'input_image', image_url: 'data:image/png;base64,' + data.toString('base64') };
+    }));
+    const previous = incremental ? 'resp-existing' : undefined;
+    const payload = Buffer.from(JSON.stringify({ type: 'response.create', model: 'fixture', previous_response_id: previous,
+      input: [{ role: 'user', content: input }] }));
+    const header = Buffer.alloc(8);
+    header[0] = 129;
+    header[1] = 128 | 126;
+    header.writeUInt16BE(payload.length, 2);
+    const frames: Buffer[] = [];
+    const reader = createWebSocketMessageTransform(true, decoded => { frames.push(decoded); return decoded; });
+    reader.resume();
+    const done = once(reader, 'end');
+    outbound.pipe(reader);
+    outbound.end(Buffer.concat([header, payload]));
+    await done;
+    expect(frames).toHaveLength(1);
+    const body = JSON.parse(frames[0].toString());
+    expect(body.previous_response_id).toBe(previous);
+    expect(body.input[0].content.map((block: { type: string }) => block.type)).toEqual(['input_text', 'input_text', 'input_image']);
+  } finally {
+    release();
+    setCustomProviders([]);
+    clearSessionProvider(id);
+    host.unregister(id);
+    await host.disposeCodexProxy();
+  }
+});
 
 it('compresses PNGs in an incremental Codex WebSocket frame without removing images', async () => {
   const recovery = createAttachmentRecoveryService({

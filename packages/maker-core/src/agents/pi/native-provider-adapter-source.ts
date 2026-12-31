@@ -1,3 +1,4 @@
+import { projectRequestImages, requestImageRejection } from '@cindy/model-providers';
 import { isInputItemLimitRejection } from '@cindy/maker-shared/context-overflow-error';
 
 export function nativeProviderAdapterAliases(
@@ -95,6 +96,79 @@ function cindyAdapterError(error: any, alias: CindyAdapterAlias) {
   return { ...error, provider: alias.id,
     ...(alias.provider !== alias.id && text.startsWith(prefix) && cindyInputItemLimit(text, alias.provider)
       ? { errorMessage: alias.id + text.slice(alias.provider.length) } : {}) };
+}
+
+const cindyProjectImages = ${projectRequestImages.toString()};
+const cindyImageRejection = ${requestImageRejection.toString()};
+const retainedImageFiles = new Map<string, string>();
+let retainedImageBytes = 0;
+function preserveRequestImage(data: string | Uint8Array, mime: string) {
+  const home = process.env.PI_CODING_AGENT_DIR;
+  const format = /^image\/(png|jpeg|webp|gif)$/i.exec(mime)?.[1];
+  const bytes = typeof data === 'string' ? Buffer.from(data, 'base64') : Buffer.from(data);
+  if (!home || !path.isAbsolute(home) || !format || !bytes.length) throw new Error('Cannot preserve the original image.');
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  let file = retainedImageFiles.get(digest);
+  if (!file) {
+    if (retainedImageBytes + bytes.length > 512 * 1024 * 1024) throw new Error('Session image storage is full. Compact the conversation.');
+    const dir = path.join(home, 'request-images');
+    mkdirSync(dir, { mode: 0o700, recursive: true });
+    if (realpathSync(dir) !== path.join(realpathSync(home), 'request-images')) throw new Error('Invalid session image directory.');
+    file = path.join(dir, randomUUID() + '.' + format);
+    writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 });
+    retainedImageFiles.set(digest, file);
+    retainedImageBytes += bytes.length;
+  }
+  if (!lstatSync(file).isFile() || statSync(file).size !== bytes.length
+    || createHash('sha256').update(readFileSync(file)).digest('hex') !== digest) throw new Error('Session image unavailable.');
+  return 'Earlier image omitted. Use read on ' + JSON.stringify(file) + ' if needed.';
+}
+
+async function* streamWithImageLimit(budget: number | null, options: any, invoke: (opts: any) => any) {
+  let high = budget ?? undefined;
+  let rejected = Infinity;
+  let rejectedBody: unknown;
+  let delivered = false;
+  const advice = 'Image count exceeds the request limit. Lower the image limit or compact the conversation.';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let status: number | undefined;
+    let images = 0;
+    let retry = false;
+    const stream = invoke({ ...options,
+      ...(attempt ? { maxRetries: 0 } : {}),
+      onPayload: async (payload: unknown, model: unknown) => {
+        options?.signal?.throwIfAborted();
+        const next = attempt ? rejectedBody : await options?.onPayload?.(payload, model);
+        const result = cindyProjectImages(next === undefined ? payload : next, high, preserveRequestImage);
+        if (!attempt) rejectedBody = result.payload;
+        images = result.images;
+        if (images >= rejected) throw new Error(advice);
+        return result.payload;
+      },
+      onResponse: async (response: { status: number }, model: unknown) => {
+        status = status === undefined ? response.status : -1;
+        return options?.onResponse?.(response, model);
+      },
+    });
+    for await (const event of stream) {
+      if (event.type === 'error') {
+        const limit = cindyImageRejection(event.error?.errorMessage ?? '');
+        if (!attempt && !delivered && status === 400 && limit !== undefined && images && !options?.signal?.aborted) {
+          rejected = images;
+          high = limit !== null && limit < images ? limit : Math.floor(images * 0.44);
+          retry = true;
+          break;
+        }
+        if ((attempt || (limit !== undefined && (status === 400 || status === undefined))) && !options?.signal?.aborted) {
+          yield { ...event, error: { ...event.error, errorMessage: advice + (status === undefined
+            ? ' HTTP status unavailable.' : ' HTTP ' + status + '.') } };
+          return;
+        }
+      } else delivered = true;
+      yield event;
+    }
+    if (!retry || options?.signal?.aborted) return;
+  }
 }
 
 async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any) {
@@ -330,7 +404,9 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
         const invoke = (requestOptions: any) => simple
           ? api.streamSimple(nativeModel, nativeContext, responsesOptions(nativeModel, requestOptions, routeSignal))
           : api.stream(nativeModel, nativeContext, responsesOptions(nativeModel, requestOptions, routeSignal));
-        const events = cacheRecovery ? cacheRecovery.wrap(model, nativeOptions, invoke, nativeModel.provider) : invoke(nativeOptions);
+        const budget = cacheRecovery?.imageBudget?.(model);
+        const send = budget === undefined ? invoke : (next: any) => streamWithImageLimit(budget, next, invoke);
+        const events = cacheRecovery ? cacheRecovery.wrap(model, nativeOptions, send, nativeModel.provider) : send(nativeOptions);
         return (async function* () {
           for await (const event of events) yield { ...event,
             ...(event.partial ? { partial: { ...event.partial, provider: alias.id } } : {}),
@@ -406,7 +482,8 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
       const observeResponses = process.env.CINDY_PI_TURN_TOOL_POLICY && !CINDY_HOSTED
         && prepared.model.api === 'openai-responses'
         && /^https:\/\/api\.openai\.com\/v1\/?$/.test(prepared.model.baseUrl);
-      if (!wrapCache && !observeResponses && !validateResponses) return prepared;
+      const budget = registered.has(prepared.model.provider) ? undefined : cacheRecovery?.imageBudget?.(prepared.model);
+      if (!wrapCache && !observeResponses && !validateResponses && budget === undefined) return prepared;
       const original = prepared.provider;
       if (typeof original?.stream !== 'function' || typeof original.streamSimple !== 'function') return prepared;
       const provider = new Proxy({}, { get(_target, property) {
@@ -415,8 +492,9 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
             const invoke = (next: any) => original[property].call(original, model, grokImageContext(model, context),
               responsesOptions(model, next, routeSignal));
             const request = (next: any) => observeResponses ? observeResponsesRequest(model, next, invoke, ctx) : invoke(next);
-            return wrapCache ? apis!.lazyStream(model, async () =>
-              cacheRecovery.wrap(model, options, request, original.id)) : request(options);
+            const send = budget === undefined ? request : (next: any) => streamWithImageLimit(budget, next, request);
+            return wrapCache || budget !== undefined ? apis!.lazyStream(model, async () =>
+              wrapCache ? cacheRecovery.wrap(model, options, send, original.id) : send(options)) : request(options);
           };
         }
         const value = Reflect.get(original, property, original);
@@ -432,7 +510,7 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
   pi.on('session_start', async (_event: any, ctx: any) => {
     const models = ctx.modelRegistry.getAll();
     if (aliases.length || models.some((model: any) => cacheRecovery?.accepts(model)
-      || model.api === 'openai-responses')) {
+      || cacheRecovery?.imageBudget?.(model) !== undefined || model.api === 'openai-responses')) {
       if (!apis) await loadApis();
       registerAliases(models, aliases, ctx);
       installCacheRequests(ctx);

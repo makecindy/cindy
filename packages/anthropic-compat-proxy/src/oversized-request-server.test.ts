@@ -3,7 +3,7 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { gzipSync } from 'node:zlib';
+import { deflateSync, crc32, gzipSync } from 'node:zlib';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAnthropicCompatProxy, ReplaySourceStore, withReplaySpoolRoot } from './server.js';
 import type { LocalRequestHandler, ProxyOptions } from './types.js';
@@ -15,6 +15,118 @@ const recoverInlineAttachments = (body: Parameters<typeof recover>[0], limit: nu
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); await closeTestConnections(); });
+
+function imageFixture(index: number) {
+  const chunk = (name: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(name), data]);
+    const result = Buffer.alloc(body.length + 8);
+    result.writeUInt32BE(data.length);
+    body.copy(result, 4);
+    result.writeUInt32BE(crc32(body), body.length + 4);
+    return result;
+  };
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', Buffer.from('00000001000000010802000000', 'hex')),
+    chunk('IDAT', deflateSync(Buffer.from([0, index, 100, 150]))), chunk('IEND', Buffer.alloc(0))]);
+}
+
+it('enforces configured image budgets on upload and tool blocks before dispatch', async () => {
+  const received: string[][] = [];
+  const upstream = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    received.push(Array.from(raw.matchAll(/data:image\/png;base64,([\w+/=]+)/g), match => match[1]));
+    res.end('ok');
+  });
+  const port = await listenOnAvailableLoopbackPort(upstream);
+  cleanup.push(() => new Promise(resolve => upstream.close(() => resolve())));
+  const files = new Map<string, Buffer>();
+  const proxy = await createAnthropicCompatProxy({ upstream: 'http://127.0.0.1:' + port, transformRequest: [],
+    requestSizeController: { format: () => 'responses',
+      route: ctx => ({ imageLimit: Number(ctx.headers['x-test-limit']) || undefined }),
+      control: (body, format, policy) => controlRequestSize(body, format, policy, async (data, _, index) => {
+        files.set(String(index), data);
+        return String(index);
+      }) },
+  });
+  cleanup.push(() => proxy.dispose());
+  const all = Array.from({ length: 80 }, (_, i) => imageFixture(i).toString('base64'));
+  for (const [limit, total, kept] of [[50, 50, 50], [50, 51, 22], [45, 45, 45], [45, 46, 19], [45, 50, 23],
+    [1, 51, 1], [50, 80, 22], [0, 51, 51]]) {
+    const images = all.slice(0, total).map(data => ({ type: 'input_image', image_url: 'data:image/png;base64,' + data }));
+    const input = [{ role: 'user', content: images.slice(0, 13) },
+      ...images.slice(13).flatMap((image, i) => [
+        { type: 'function_call', name: 'read', call_id: String(i), arguments: '{}' },
+        { type: 'function_call_output', call_id: String(i), output: [{ type: 'input_text', text: 'done' }, image] },
+      ])];
+    const result = await fetch(proxy.url + '/v1/responses', { method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-test-limit': String(limit) },
+      body: JSON.stringify({ model: 'fixture', input }) });
+    expect(await result.text()).toBe('ok');
+    expect(received.at(-1)).toEqual(all.slice(total - kept, total));
+    if (kept < total) expect(files.get('0')).toEqual(imageFixture(0));
+  }
+  expect(received).toHaveLength(8);
+});
+
+it('stops Claude Code compatibility fallbacks after the reduced request is rejected', async () => {
+  const counts: number[] = [];
+  const upstream = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    counts.push(raw.match(/"type":"image"/g)?.length ?? 0);
+    res.writeHead(400);
+    res.end('too many images: got 2, maximum 1');
+  });
+  const port = await listenOnAvailableLoopbackPort(upstream);
+  cleanup.push(() => new Promise(resolve => upstream.close(() => resolve())));
+  const proxy = await createAnthropicCompatProxy({ upstream: 'http://127.0.0.1:' + port, transformRequest: [],
+    requestSizeController: { format: () => 'anthropic',
+      control: (body, format, policy) => controlRequestSize(body, format, policy, async () => '/fixture/image.png') },
+  });
+  cleanup.push(() => proxy.dispose());
+  const send = async (session: string, text: string, thinking: boolean) => {
+    const response = await fetch(proxy.url + '/v1/messages', { method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-claude-code-session-id': session },
+      body: JSON.stringify({ model: 'fixture', thinking, messages: [{ role: 'user', content: [
+        { type: 'text', text }, ...[0, 1].map(i => ({ type: 'image', source: {
+          type: 'base64', media_type: 'image/png', data: imageFixture(i).toString('base64'),
+        } })),
+      ] }] }) });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain('compact the conversation');
+  };
+  await send('a', 'first', true);
+  await send('a', 'first', true);
+  await send('a', 'first', false);
+  expect(counts).toEqual([2, 1]);
+  await send('b', 'first', true);
+  await send('a', 'continue', true);
+  expect(counts).toEqual([2, 1, 2, 1, 2, 1]);
+});
+
+it('does not retry when a 400 recovery only changes formatting', async () => {
+  let calls = 0;
+  const upstream = createServer((req, res) => {
+    req.resume();
+    calls++;
+    res.writeHead(400);
+    res.end('请求中的图片数量超过上限（最多 1 张，当前 2 张）');
+  });
+  const port = await listenOnAvailableLoopbackPort(upstream);
+  cleanup.push(() => new Promise(resolve => upstream.close(() => resolve())));
+  const proxy = await createAnthropicCompatProxy({ upstream: 'http://127.0.0.1:' + port, transformRequest: [],
+    requestSizeController: { format: () => 'responses', control: async () => null },
+    requestSizeRetry: async body => Buffer.concat([body, Buffer.from(' ')]),
+  });
+  cleanup.push(() => proxy.dispose());
+  const response = await fetch(proxy.url + '/v1/responses', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ input: [{ role: 'user', content: [{ type: 'input_image', file_id: 'f' },
+      { type: 'input_image', image_url: 'https://example.invalid/image.png' }] }] }) });
+  expect(response.status).toBe(400);
+  await response.text();
+  expect(calls).toBe(1);
+});
 
 it('attests measured local bytes before dispatch and leaves upstream 413 responses unattested', async () => {
   const upstream = createServer(async (req, res) => {

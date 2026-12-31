@@ -28,6 +28,7 @@ import { buildUserProvider, isAgentSelectableModel, mergeDiscoveredRuntimeModels
 import { mapCodexAppServerModelsToCatalog } from '../codex-model-discovery.js';
 
 import { collectModelDiscoveryPagesWithStatus } from '../model-discovery-pages.js';
+import { applyImageLimits, imageLimitFields } from '../../../renderer/components/settings/requestImageLimits.js';
 import { appendDiscoveredCustomProviderModels } from '../../../renderer/lib/customProviders.js';
 
 const CREATE_SQL = `
@@ -85,6 +86,47 @@ afterEach(() => {
 });
 
 describe('custom provider updates through the runtime database proxy', () => {
+  it('persists image limits across engines and restart, clears overrides and rejects invalid margins', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'image-limits-'));
+    const file = join(directory, 'fixture.db');
+    try {
+      mountDb(file);
+      const config = structuredClone(valid);
+      config.runtimes.codex!.models.push({ id: 'other', name: 'Other' });
+      config.runtimes.pi = { ...structuredClone(config.runtimes.codex!), wireProtocol: 'openai-chat' };
+      const fields = imageLimitFields(config);
+      fields.set('', { max: '50', margin: '5' });
+      fields.set('other', { max: '12', margin: '' });
+      expect(applyImageLimits(config.runtimes, fields)).toBeUndefined();
+      await createCustomProvider(config);
+      clearCurrentDbClient(client!);
+      raw!.close(); raw = null; client = null;
+      mountDb(file, false);
+      const restored = (await getCustomProvider(config.id))!;
+      for (const agent of ['pi', 'codex'] as const) {
+        expect(buildUserProvider(restored).models[agent]!.map(model => model.requestImageLimit)).toEqual([
+          { maxImages: 50, safetyMargin: 5 }, { maxImages: 12, safetyMargin: 0 },
+        ]);
+      }
+      expect(buildUserProvider(valid).models.codex![0].requestImageLimit).toBeUndefined();
+      const edited = imageLimitFields(restored);
+      edited.delete('other');
+      applyImageLimits(restored.runtimes, edited);
+      await updateCustomProvider(restored.id, restored);
+      expect(buildUserProvider((await getCustomProvider(config.id))!).models.pi![1].requestImageLimit)
+        .toEqual({ maxImages: 50, safetyMargin: 5 });
+      for (const [max, margin] of [['', '2'], ['1', '1'], ['-1', '0'], ['1.5', '0'], ['9007199254740992', '0']]) {
+        edited.set('', { max, margin });
+        expect(applyImageLimits(restored.runtimes, edited)).toEqual({ invalid: '' });
+        restored.runtimes.pi!.requestImageLimit = { maxImages: Number(max), safetyMargin: Number(margin) };
+        expect(validateCustomProviderConfig(restored).ok).toBe(false);
+      }
+    } finally {
+      if (client) clearCurrentDbClient(client);
+      raw?.close(); raw = null; client = null;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
   it.each(['settings', 'login'] as const)('keeps confirmed image output across incomplete %s refreshes until the image catalog withdraws it', async (entry) => {
     mountDb();
     const base = 'https://openrouter.ai/api/v1';

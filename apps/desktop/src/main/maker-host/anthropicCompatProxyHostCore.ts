@@ -1194,6 +1194,16 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
         const sdk = headerValue(headers, 'x-claude-code-session-id');
         const session = pi || (sdk ? _resolveCcSessionId?.(sdk) : null);
         return (session ? getSessionProvider(session) : null) ?? 'xd';
+      }, (providerId, modelId, headers) => {
+        const provider = getActiveCatalog().providers.find(item => item.id === providerId);
+        const agent = headerValue(headers, 'x-cindy-pi-session-id') ? 'pi' : 'claude-code';
+        const id = agent === 'pi' ? modelId : routeLookupModelId(provider, modelId);
+        const models = provider?.models[agent];
+        if (!modelId && models?.some(item => item.requestImageLimit)) return 0;
+        const limit = (models?.find(item => item.id === id)
+          ?? models?.find(item => item.selectedInterface?.wireModelId === id))?.requestImageLimit
+          ?? provider?.routing[agent]?.requestImageLimit;
+        return limit && limit.maxImages - limit.safetyMargin;
       }),
       routingTransform: createModelRoutingTransform(),
       revalidateBeforeDispatch: (_decision, ctx) => {

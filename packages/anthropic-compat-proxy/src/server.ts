@@ -1,7 +1,7 @@
 import { classifyUpstreamHttpError, isUpstreamHttpStatus, responsesInputItemCount, type ResponseStreamDiagnostics } from '@cindy/model-compat';
 import { installResponseGuard } from './response-guard.js';
 import { collectRecoverableBody, reserveAttachmentTransferDisk, type RecoverableBodyDiagnostics } from './oversized-attachments.js';
-import { countInlineRequestImages, mergeRequestSizeBudgets, readRequestSizeControlDiagnostics, requestSizeBudgetAfterRejection, requestSizeModelFamily, summarizeInlineRequestImages, withParsedBodyHint, type ImageRouteInfo, type InlineImageSourceStats, type RequestSizeBudget, type RequestSizeControlDiagnostics, type WireFormat } from './request-size-control.js';
+import { hasRequestMediaMarkers, countRequestImageBlocks, mergeRequestSizeBudgets, readRequestSizeControlDiagnostics, requestSizeBudgetAfterRejection, requestSizeModelFamily, summarizeInlineRequestImages, withParsedBodyHint, type ImageRouteInfo, type InlineImageSourceStats, type RequestSizeBudget, type RequestSizeControlDiagnostics, type WireFormat } from './request-size-control.js';
 import { classifyRequestSizeError, type RequestSizeError } from './request-size-errors.js';
 import { sha256HexChunked } from './incremental-hash.js';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
@@ -919,6 +919,8 @@ function decodeBodyForLog(buf: Buffer, contentEncoding: string | undefined, maxO
   return buf;
 }
 
+const rejectedImageResponses = new WeakSet<ServerResponse>();
+
 function forward(
   target: UpstreamTarget,
   method: string,
@@ -947,6 +949,7 @@ function forward(
   recoverUpstreamOversized?: (body: Buffer, signal: AbortSignal, error: () => RequestSizeError) => Promise<Buffer | null>,
   recoverRequestSize?: (body: Buffer, error: ReturnType<typeof classifyRequestSizeError>, signal: AbortSignal, ctx?: RequestTransformCtx) => Promise<Buffer | null>,
   requestContext?: RequestTransformCtx,
+  imageRetry = false,
 ): void {
   const notifyForwardLifecycle = (notify: () => void): void => {
     try {
@@ -1167,7 +1170,12 @@ function forward(
       (rule.statusCodes?.includes(status) ?? (status === 400 || status === 422)) &&
       rule.enabled() && (canRetry || rule.unrecoverableCode),
     );
-    const boundedErrorBody = !!rewrite || status === 404 || recoveryRules.some(
+    if (imageRetry && status >= 400) {
+      rejectedImageResponses.add(clientRes);
+      respHeaders['x-should-retry'] = 'false';
+    }
+    const imageRetryFailure = imageRetry && status === 400;
+    const boundedErrorBody = !!rewrite || status === 404 || imageRetryFailure || (status === 400 && !!activeRecoverSize) || recoveryRules.some(
       (rule) => rule.boundedErrorBody && rule.statusCodes?.includes(status),
     );
     const recoveryBodyLimit = boundedErrorBody ? RECOVERY_ERROR_BODY_LIMIT_BYTES : Infinity;
@@ -1194,6 +1202,7 @@ function forward(
         let recovered: Buffer | null | undefined;
         try { recovered = await recoverOversizedFn(currentBody, recoveryAbort.signal, () => {
           const error = classifyRequestSizeError(decodeBodyForLog(Buffer.concat(early413Chunks), String(upstreamRes.headers['content-encoding'] ?? '')).toString('utf8'));
+          if (error.kind === 'image-count') return { kind: 'request-too-large', limitBytes: error.limitBytes };
           return error.kind === 'other' ? { kind: 'request-too-large' } : error;
         }); }
         catch { recovered = undefined; }
@@ -1232,7 +1241,7 @@ function forward(
       })();
       return;
     }
-    if (activeRules.length > 0 || recover413 || recoverSize400 || (rewrite && !(contentLength > recoveryBodyLimit))) {
+    if (activeRules.length > 0 || recover413 || recoverSize400 || ((imageRetryFailure || rewrite) && !(contentLength > recoveryBodyLimit))) {
       const chunks: Buffer[] = [];
       let bufferedBytes = 0;
       const failBufferedResponse = (
@@ -1297,6 +1306,8 @@ function forward(
         const unreadableRecoveryBody = boundedErrorBody && encoding !== '' && encoding !== 'identity' &&
           decodedErrBody === errBody;
         const decodedText = unreadableRecoveryBody ? '' : decodedErrBody.toString('utf8');
+        const imageRejected = status === 400 && (activeRecoverSize || imageRetryFailure)
+          && classifyRequestSizeError(decodedText).kind === 'image-count';
         if (status === 400 && activeRecoverSize && canRetry) {
           const currentBody = pendingBody ?? Buffer.alloc(0);
           const recoverSizeFn = activeRecoverSize;
@@ -1326,6 +1337,7 @@ function forward(
                 headerDelete, responseObserver, transformResponse, rewriteErrorResponse, clientModel,
                 outboundProxy, pathOverride, responseToolUseIds, threadMintedIdCache,
                 requestDeclaredStream, beforeRetryFn, forwardLifecycle,
+                undefined, undefined, undefined, sizeError.kind === 'image-count',
               );
               return;
             }
@@ -1334,7 +1346,7 @@ function forward(
         const currentBody = pendingBody ?? Buffer.alloc(0);
         const beforeRetryFn = activeBeforeRetry;
         for (const [matchedIndex, rule] of activeRules.entries()) {
-          if (!canRetry) break;
+          if (!canRetry || imageRejected) break;
           if (!rule.matches(decodedText)) continue;
           const stripped = rule.strip(currentBody, decodedText);
           if (!stripped) continue;
@@ -1481,6 +1493,17 @@ function forward(
           .map((rule) => rule.unrecoverableCode?.(currentBody))
           .find((code) => !!code);
         releasePendingBody();
+        if (imageRejected) {
+          rejectedImageResponses.add(clientRes);
+          respHeaders['x-should-retry'] = 'false';
+          delete respHeaders['content-encoding'];
+          delete respHeaders['content-length'];
+          respHeaders['content-type'] = 'application/json';
+          clientRes.writeHead(status, upstreamRes.statusMessage, respHeaders);
+          clientRes.end(JSON.stringify({ error: { type: 'image_count_exceeded',
+            message: 'Image count exceeds the request limit. Lower the image limit or compact the conversation.' } }));
+          return;
+        }
         if (recoveryCode) {
           delete respHeaders['content-encoding'];
           delete respHeaders['content-length'];
@@ -2285,6 +2308,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
   const MAX_LEARNED_REQUEST_SIZE_ROUTES = 512;
   const routeKeySecret = randomBytes(32);
   const learnedRequestSizeRoutes = new Map<string, RequestSizeBudget>();
+  const failedClaudeImages = new Map<string, number>();
   const getLearnedRequestSizeRoute = (key: string): RequestSizeBudget | undefined => {
     const existing = learnedRequestSizeRoutes.get(key);
     if (!existing) return undefined;
@@ -2570,11 +2594,12 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       options?: { propagateControlErrors?: boolean; parsedBody?: unknown; spoolSource?: { filePath: string; bytes: number } },
     ) => {
       if (!requestSizeController) return null;
-      const route = requestSizeController.route?.(requestCtx, parsed) ?? {};
+      const resolved = requestSizeController.route?.(requestCtx, parsed) ?? {};
+      const route = options?.propagateControlErrors ? { ...resolved, imageLimit: undefined } : resolved;
       sizeIdentity = { key: requestSizeRouteKey(requestCtx, parsed, format, route), route, format };
       if (sizeControlEnabled) {
         if (options?.spoolSource) {
-        } else {
+        } else if (!sizeControlledAtIngress) {
           replayStore.setMemory(body);
         }
       }
@@ -3115,6 +3140,28 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       res.off('close', abortRecovery);
     }
 
+    if (sizeControlEnabled && headers['content-encoding'] && headers['content-encoding'] !== 'identity'
+      && requestSizeController?.inspectEncodedImages?.(requestCtx)) {
+      const release = isZstdEncoded(headers) ? tryAcquireDecodingSlot() : null;
+      res.once('close', abortRecovery);
+      try {
+        const decoded = release && await decodeZstdJsonBuffer({ headers, body: rawBody, maxBodyBytes, signal: recoveryAbort.signal });
+        if (!decoded || typeof decoded === 'string') {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'Cannot verify the image limit on this encoded request. Send uncompressed JSON.' } }));
+          return null;
+        }
+        if (requestSizeController.route?.(requestCtx, decoded.parsed)?.imageLimit !== undefined) {
+          rawBody = decoded.body;
+          ingressParsedBody = decoded.parsed;
+          delete headers['content-encoding'];
+          headers['content-length'] = String(rawBody.length);
+        }
+      } finally {
+        res.off('close', abortRecovery);
+        release?.();
+      }
+    }
     if (requestGuard) {
       try {
         rawBody = requestGuard.transformBody(rawBody);
@@ -3152,7 +3199,20 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     }
     decision = applyDispatchGate(decision, reqId, requestCtx);
 
-    if (requestSizeController && jsonRequest && !sizeControlledAtIngress) {
+    const imageLimitFailure = () => {
+      res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: { type: 'image_limit_unavailable',
+        message: 'Cannot safely fit images within this request limit. Check the image limit or compact the conversation.' } }));
+      return null;
+    };
+    if (sizeControlledAtIngress && jsonRequest && rawParsed === undefined) rawParsed = readParsedBody();
+    const finalRoute = sizeControlledAtIngress && jsonRequest && sizeControlEnabled
+      ? requestSizeController?.route?.(requestCtx, rawParsed) : undefined;
+    if (finalRoute && sizeIdentity) {
+      sizeIdentity.route = finalRoute;
+      sizeIdentity.key = requestSizeRouteKey(requestCtx, rawParsed, sizeIdentity.format, finalRoute);
+    }
+    if (requestSizeController && jsonRequest && (!sizeControlledAtIngress || finalRoute?.imageLimit !== undefined)) {
       let sizeParsed = rawParsed;
       if (sizeParsed === undefined) {
         try { sizeParsed = rawParsed = readParsedBody(); }
@@ -3198,6 +3258,31 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       } else logRequestSizeSkip('format-unknown', rawBody);
     }
 
+    const claudeSession = headers['x-claude-code-session-id'];
+    if (claudeSession && sizeControlEnabled && sizeIdentity?.format === 'anthropic'
+      && isRecord(rawParsed) && Array.isArray(rawParsed.messages) && hasRequestMediaMarkers(rawBody, false)) {
+      const fingerprint = createHmac('sha256', routeKeySecret)
+        .update(JSON.stringify([claudeSession, sizeIdentity.key, sizeIdentity.route.imageLimit, decision?.upstreamOverride,
+          decision?.pathOverride, rawParsed.messages])).digest('hex');
+      const expires = failedClaudeImages.get(fingerprint);
+      if (expires && expires > Date.now()) return imageLimitFailure();
+      res.once('finish', () => {
+        if (!rejectedImageResponses.has(res)) return;
+        const now = Date.now();
+        for (const [key, expiry] of failedClaudeImages) {
+          if (expiry > now && failedClaudeImages.size < 128) break;
+          failedClaudeImages.delete(key);
+        }
+        failedClaudeImages.set(fingerprint, now + 2000);
+      });
+    }
+    const allowedImages = sizeControlEnabled ? sizeIdentity?.route.imageLimit : undefined;
+    const fitsImageLimit = (body: Buffer) => {
+      if (allowedImages === undefined) return true;
+      try { return countRequestImageBlocks(body) <= allowedImages; }
+      catch { return false; }
+    };
+    if (!fitsImageLimit(rawBody)) return imageLimitFailure();
     if (decision?.localHandler) {
       void replayStore.release();
       let localRawBody = rawBody;
@@ -3263,13 +3348,16 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           ...(dumpRequestBody ? { body: dumpBody(localRawBody, DEBUG_REQUEST_DUMP_MAX_BYTES) } : {}),
         });
       }
-      await runLocalHandler(
-        decision.localHandler,
+      if (!fitsImageLimit(localRawBody)) return imageLimitFailure();
+      const handler = decision.localHandler;
+      const dispatch = () => runLocalHandler(handler,
         { rawBody: localRawBody, parsedBody: localParsedBody, ctx: requestCtx, res },
-        logger,
-        reqId,
-        opts.localResponseObserver,
-      );
+        logger, reqId, opts.localResponseObserver);
+      if (sizeControlEnabled && requestSizeController?.withBridge && sizeIdentity) {
+        res.once('close', abortRecovery);
+        try { await requestSizeController.withBridge(requestCtx, sizeIdentity.route, recoveryAbort.signal, dispatch); }
+        finally { res.off('close', abortRecovery); }
+      } else await dispatch();
       return null;
     }
     const route = resolveForwardRoute(decision, res, reqId);
@@ -3381,6 +3469,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       try { outBody = requestGuard.transformBody(outBody, transformCtx); }
       catch { res.destroy(); return null; }
     }
+    if (outBody !== rawBody && !fitsImageLimit(outBody)) return imageLimitFailure();
     if (outBody.length > maxBodyBytes) {
       respondRequestTooLarge({
         req, res, logger, reqId, method, url, headers,
@@ -3613,8 +3702,11 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       const imageRoute = sizeIdentity?.route ?? requestSizeController.route?.(requestCtx, parsed) ?? {};
       const key = sizeIdentity?.key ?? requestSizeRouteKey(requestCtx, parsed, format, imageRoute);
       const budgetBody = decodedZstd ? source : body;
+      const countRetry = error.kind === 'image-count' || error.limitCount !== undefined;
+      const images = countRetry ? countRequestImageBlocks(budgetBody) : 0;
+      if (countRetry && !images) return null;
       const proposed = requestSizeBudgetAfterRejection(learnedRequestSizeRoutes.get(key), error,
-        { bytes: budgetBody.length, images: error.kind === 'image-count' || error.limitCount !== undefined ? countInlineRequestImages(budgetBody) : 0 },
+        { bytes: budgetBody.length, images },
         requestSizeModelFamily(imageRoute.modelId));
       let recovered: Buffer | null;
       const encodedHeader = headers['content-encoding'];
@@ -3644,6 +3736,10 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         }
         signal.throwIfAborted();
         if (!recovered || recovered.equals(body) || recovered.length > maxBodyBytes) return null;
+        if (countRetry) {
+          const remaining = countRequestImageBlocks(recovered);
+          if (remaining >= images || remaining > Math.min(proposed.triggerImages ?? images, imageRoute.imageLimit ?? images)) return null;
+        }
         pendingBudget = { key, rule: proposed };
         completed = true;
         return recovered;
@@ -4242,6 +4338,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       }
       outboundAgentPool.destroy();
       learnedRequestSizeRoutes.clear();
+      failedClaudeImages.clear();
       provenWebSocketHandshakes.clear();
       await Promise.all(Array.from(activeReplayStores, store => store.release()));
       await new Promise<void>((resolve) => server.close(() => resolve()));

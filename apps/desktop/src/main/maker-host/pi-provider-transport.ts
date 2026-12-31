@@ -1,3 +1,6 @@
+import { bridgeImages, fitBridgeImages, imageAdvice, retryImageBudget } from './bridgeImages.js';
+import { observeVertexStatus } from './vertexResponseStatus.js';
+import { requestImageRejection } from '@cindy/model-compat';
 import { randomUUID, createHash } from 'node:crypto';
 import { parseBase64DataUrl } from '@cindy/maker-shared';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
@@ -409,18 +412,65 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
     const routeHeaders = withOpenCodeGoSessionHeader(withProviderAppAttribution(model.baseUrl, options.headers), {
       providerId: options.providerId, catalogPresetId: options.catalogPresetId, upstream: model.baseUrl, sessionId,
     });
-    const events = adapter.streamSimple(model, context, {
+    const scope = bridgeImages.getStore();
+    const start = (high?: number, rejected?: number) => adapter.streamSimple(model, context, {
       apiKey: cloudflareGateway ? undefined : options.apiKey, env: options.env,
       headers: cloudflareGateway ? cloudflareGatewayHeaders(options.apiKey, routeHeaders) : routeHeaders,
       ...(sessionId ? { sessionId } : {}),
       ...(!['google-vertex', 'bedrock-converse-stream'].includes(model.api)
         ? { fetch: diagnosticFetch } : {}),
       signal, maxRetries: 0,
-      ...(onPayload ? { onPayload } : {}),
+      ...(scope ? {
+        onPayload: async (payload: unknown) => {
+          const transformed = onPayload ? onPayload(payload) : payload;
+          const fitted = await fitBridgeImages(scope, transformed, high);
+          imageCount = fitted.images;
+          if (rejected !== undefined && imageCount >= rejected) throw new Error(imageAdvice);
+          return fitted.payload;
+        },
+        ...(model.api === 'bedrock-converse-stream' ? {
+          onResponse: (response: { status: number }) => { httpStatus = response.status; },
+        } : {}),
+      } : onPayload ? { onPayload } : {}),
       reasoning: nativeThinkingLevel(request.reasoning?.effort, options.row, model),
       maxTokens: typeof request.max_output_tokens === 'number' ? Math.min(request.max_output_tokens, model.maxTokens) : model.maxTokens,
     });
-    const iterator = events[Symbol.asyncIterator]();
+    let imageCount = 0;
+    async function* send() {
+      let high = scope?.high;
+      let rejected: number | undefined;
+      let delivered = false;
+      for (;;) {
+        const observer = scope && model.api === 'google-vertex' ? observeVertexStatus(model.baseUrl, signal) : undefined;
+        try {
+          const invoke = () => start(high, rejected);
+          const events = observer ? observer.run(invoke) : invoke();
+          const source = events[Symbol.asyncIterator]();
+          try {
+            for (;;) {
+              const next = await (observer ? observer.run(() => source.next()) : source.next());
+              if (next.done) return;
+              if (observer) httpStatus = observer.status();
+              const event = next.value;
+              if (scope && event.type === 'error' && !delivered && !signal.aborted) {
+                const limit = retryImageBudget(scope, imageCount, httpStatus, event.error.errorMessage ?? '');
+                if (limit !== undefined) {
+                  rejected = imageCount;
+                  high = limit;
+                  httpStatus = undefined;
+                  break;
+                }
+              }
+              delivered = true;
+              yield event;
+              if (event.type === 'done' || event.type === 'error') return;
+            }
+          } finally { await source.return?.(); }
+        } finally { observer?.close(); }
+        signal.throwIfAborted();
+      }
+    }
+    const iterator = scope ? send() : start()[Symbol.asyncIterator]();
     const translator = new ChatSseTranslator(model.id, { toolContext: converted.toolContext });
     const encoder = new TextEncoder();
     const pending: Uint8Array[] = [];
@@ -477,13 +527,19 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
                   { type: 'response.output_item.done', output_index, item: historyItem }]);
               }
               emit(terminalEvents); ended = true;
-            } else if (event.type === 'error') { emit(translator.fail(failureMessage('adapter-event', event.error))); ended = true; }
+            } else if (event.type === 'error') {
+              const countFailure = scope && (scope.retried || ((httpStatus === 400 || httpStatus === undefined)
+                && requestImageRejection(event.error.errorMessage ?? '') !== undefined));
+              emit(translator.fail((countFailure ? imageAdvice + ' ' : '') + failureMessage('adapter-event', event.error)));
+              ended = true;
+            }
+            if (ended) await iterator.return?.(undefined);
           }
           if (pending.length) controller.enqueue(pending.shift()!);
           else controller.close();
         } catch { abort.abort(); controller.error(new Error(failureMessage('stream-read'))); }
       },
-      async cancel() { abort.abort(); await iterator.return?.(); },
+      async cancel() { abort.abort(); await iterator.return?.(undefined); },
     }), { headers: { 'content-type': 'text/event-stream' } });
   };
 }

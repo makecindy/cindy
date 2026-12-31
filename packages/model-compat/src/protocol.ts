@@ -1,3 +1,5 @@
+export { requestImageRejection, projectRequestImages } from './request-images';
+
 export type CompatibilityProtocol = 'openai-responses' | 'openai-chat' | 'anthropic' | 'google';
 export type CompatibilityHarness = 'codex' | 'claude-code' | 'pi';
 

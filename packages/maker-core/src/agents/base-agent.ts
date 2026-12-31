@@ -191,6 +191,7 @@ export interface PiNativeModelCost {
 }
 
 export interface PiNativeModelSpec {
+  requestImageBudget?: number;
   supportsFastMode?: boolean;
   id: string;
   wireId?: string;
@@ -241,6 +242,7 @@ export type PiGatewayModelSpec = Pick<
 >;
 
 export interface PiNativeProviderSpec {
+  recoverImageCount?: boolean;
   nativeAuth?: { file: string; assertCurrent(): void; persistSessionAuth?(sessionFile: string): void };
   adapterProvider?: string;
   id: string;

@@ -119,6 +119,7 @@ export function providerViewToCustomProviderConfig(p: ProviderView): CustomProvi
     const catalogPresetId = routing?.catalogPresetId ?? models[0]?.catalogPresetId;
     runtimes[agent] = {
       baseUrl: routing?.upstream ?? '',
+      ...(routing?.requestImageLimit ? { requestImageLimit: routing.requestImageLimit } : {}),
       ...(catalogPresetId ? { catalogPresetId } : {}),
       ...(routing?.requestPath ? { requestPath: routing.requestPath } : {}),
       ...(routing?.wireProtocol ? { wireProtocol: routing.wireProtocol } : {}),
