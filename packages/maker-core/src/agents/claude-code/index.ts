@@ -7426,9 +7426,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           try {
             await Promise.race([
               q.interrupt(),
-              new Promise<void>((_, reject) =>
-                setTimeout(() => reject(new Error('INTERRUPT_TIMEOUT')), ABORT_INTERRUPT_TIMEOUT_MS),
-              ),
+              new Promise<void>((_, reject) => {
+                setTimeout(() => reject(new Error('INTERRUPT_TIMEOUT')), ABORT_INTERRUPT_TIMEOUT_MS).unref?.();
+              }),
             ]);
           } finally {
             stop.pending -= 1;

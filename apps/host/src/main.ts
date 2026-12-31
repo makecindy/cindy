@@ -7,6 +7,7 @@ import { assertUnattendedDesktopIdle } from './unattended/desktop.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown, MAC_SHUTDOWN_CUT_REQUESTS_MS } from './finish-host-shutdown.ts';
+import { trackAgentProcesses } from './agent/agent-process-shutdown.ts';
 import {
   WINDOWS_SHUTDOWN_REQUEST_GRACE_MS,
   wireHostWindowsShutdown,
@@ -342,7 +343,7 @@ import { createOrcaRemoteWorkerForwarder } from '../../desktop/src/main/maker-ip
 import { compactHostToolResults } from './agent/toolResultCompactionCore.js';
 import { createHostAgentAuth } from './agent/auth-service.js';
 import { startMemoryLog } from '../../desktop/src/main/process-monitor/memory-log.js';
-import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
+import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, sealLogsForExit, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
@@ -5811,6 +5812,7 @@ function projectAuthState() {
 let stopIdleImMaintenance: ReturnType<typeof startIdleWorktreeMaintenance> | undefined;
 let stopBotCanonicalRotation: (() => void) | undefined;
 
+let endAgentProcesses: (() => Promise<void>) | undefined;
 function disposeOwnerRuntime(): Promise<void> {
   return maintenanceLifecycle.runDisposal(disposeOwnerRuntimeWithMaintenance);
 }
@@ -5926,11 +5928,14 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => closingConnections);
     await attempt(() => providerGroupCutover.beforeOwnerChange());
     await attempt(() => inputQueue.dispose());
+    const endingAgents = endAgentProcesses?.();
+    endingAgents?.catch(() => {});
     await attempt(() => (agentGraph?.maker as { shutdown?: () => Promise<void> } | undefined)?.shutdown?.());
     await attempt(() => inputQueue.drainHistories());
     await attempt(() => agentGraph?.piPackages.close());
     await attempt(() => codexRuntime?.close());
     await attempt(() => claudeProxy?.close());
+    await attempt(() => endingAgents);
     await attempt(() => mcpRuntime?.close());
     platformClient?.close(); platformClient = null;
     await attempt(() => platformTools?.close());
@@ -7748,6 +7753,11 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
     },
     dispose: async () => {
+      if (process.platform !== 'win32') {
+        const tracking = trackAgentProcesses();
+        await tracking.catch(() => {});
+        endAgentProcesses = async () => (await tracking)();
+      }
       try { reapCodexToolTreesSync(); }
       catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }
       const errors: unknown[] = [];
@@ -7756,7 +7766,9 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
       }
       if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'Host runtime cleanup failed');
     },
-    stopProxy: () => profileOccupancy.drainClients(stopHostSystemProxySettings),
+    stopProxy: async () => {
+      try { await profileOccupancy.drainClients(stopHostSystemProxySettings); } finally { await sealLogsForExit(); }
+    },
     closeResources() {
       commitVolatileAppSession('signed-out', null, true);
       releaseMaintenanceOwner();
