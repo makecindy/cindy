@@ -578,6 +578,7 @@ export function useFileContent(
             if (
               !result.ok &&
               !remote &&
+              isDocxPath(targetRelPath) &&
               (displayed.kind === 'binary' ||
                 displayed.kind === 'cached' ||
                 displayed.kind === 'oversize')
@@ -608,6 +609,7 @@ export function useFileContent(
                 retryLater(queue);
               } else if (
                 !(remoteHostId || deviceId) &&
+                isDocxPath(targetRelPath) &&
                 (stateRef.current.content.kind === 'binary' ||
                   stateRef.current.content.kind === 'oversize')
               ) {

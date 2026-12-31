@@ -22,6 +22,35 @@ vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() }),
 }));
 
+vi.mock('@/components/markdown/PlaintextEditor', async () => {
+  const React = await import('react');
+  return {
+    PlaintextEditor: React.forwardRef(function MockPlaintextEditor(
+      props: { initialValue: string },
+      ref: React.ForwardedRef<unknown>,
+    ) {
+      React.useImperativeHandle(ref, () => ({
+        getValue: () => props.initialValue,
+        hasPendingChanges: () => false,
+        flushPendingChanges: () => undefined,
+        setValue: () => undefined,
+        scrollToLine: () => undefined,
+        getViewportTopLine: () => 1,
+        getSelectionText: () => null,
+        getSelectionLineRange: () => null,
+        insertMarkdownTableAt: () => undefined,
+        search: {
+          findAll: () => 0,
+          setActive: () => undefined,
+          clear: () => undefined,
+          indexOfLine: () => 0,
+        },
+      }));
+      return <textarea data-testid="mock-plaintext-editor" readOnly value={props.initialValue} />;
+    }),
+  };
+});
+
 const readDocxPreview = vi.fn();
 const readFile = vi.fn();
 const stat = vi.fn();
@@ -118,6 +147,7 @@ beforeEach(() => {
       openSystemPreview: vi.fn(async () => true),
       openPath: vi.fn(async () => ({ success: true })),
       showItemInFolder: vi.fn(async () => ({ success: true })),
+      onSelectionContextMenuAddToChat: () => () => undefined,
       appShortcuts: {
         getState: () => ({ platform: 'darwin', overrides: {}, globalFailures: [] }),
         onChanged: () => () => undefined,
@@ -332,6 +362,29 @@ it('clears on permission and validation failures and retries fresh content', asy
     screen.queryByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported')),
   ).toBeNull();
   expect(readDocxPreview).toHaveBeenCalledTimes(3);
+});
+
+it('clears local text and shows permission error on changed-badge refresh', async () => {
+  readFile
+    .mockReset()
+    .mockResolvedValueOnce({
+      ok: true,
+      data: {
+        content: '旧文本内容',
+        relPath: 'notes.txt',
+        size: 12,
+        mtimeMs: 1000,
+        truncated: false,
+      },
+    })
+    .mockResolvedValue({ ok: false, code: 'READ_FAILED', message: 'permission denied' });
+  renderLocalDocx('/work/docs/notes.txt');
+  const editor = (await screen.findByTestId('mock-plaintext-editor')) as HTMLTextAreaElement;
+  expect(editor.value).toBe('旧文本内容');
+  fireEvent.click(refreshBadge());
+  expect(await screen.findByTitle('permission denied')).toBeTruthy();
+  expect(screen.queryByTestId('mock-plaintext-editor')).toBeNull();
+  expect(readFile).toHaveBeenCalledTimes(2);
 });
 
 it('clears loaded local DOCX when a file change notification becomes unreadable and recovers', async () => {

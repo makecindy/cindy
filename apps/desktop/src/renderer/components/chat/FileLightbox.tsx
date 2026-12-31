@@ -213,7 +213,11 @@ export function FileLightbox({
   useEffect(() => {
     if (refreshToken === 0 || remote) return;
     pendingRefresh.current = contentRef.current;
-    refresh({ preserveEditor: true });
+    if (contentRef.current?.kind === 'binary' && isDocxPath(contentRef.current.stat.relPath)) {
+      refresh({ preserveEditor: true });
+    } else {
+      refresh();
+    }
   }, [refreshToken, refresh, remote]);
   useEffect(() => {
     const before = pendingRefresh.current;

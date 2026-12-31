@@ -121,15 +121,22 @@ function terminateActiveWorker(): void {
   activeChildren.clear();
 }
 
-export async function parseDocxBufferInWorker(
+async function withDocxPreviewSlot<T>(work: () => Promise<T>): Promise<T> {
+  const releaseCapacity = acquireDocxPreviewSlot();
+  try {
+    return await work();
+  } finally {
+    releaseCapacity();
+  }
+}
+
+function parseDocxBufferInWorkerQueued(
   bytes: Uint8Array,
   options: {
     timeoutMs?: number;
     fork?: () => DocxPreviewProcessChildLike;
-    reserved?: boolean;
-  } = {},
+  },
 ): Promise<DocxPreviewData> {
-  const releaseCapacity = options.reserved === true ? null : acquireDocxPreviewSlot();
   const run = async (): Promise<DocxPreviewData> => {
     const taskId = ++nextTaskId;
     const timeoutMs = options.timeoutMs ?? DOCX_READ_TIMEOUT_MS;
@@ -230,11 +237,17 @@ export async function parseDocxBufferInWorker(
 
   const chained = workerQueue.then(run, run);
   workerQueue = chained.catch(() => undefined);
-  try {
-    return await chained;
-  } finally {
-    releaseCapacity?.();
-  }
+  return chained;
+}
+
+export async function parseDocxBufferInWorker(
+  bytes: Uint8Array,
+  options: {
+    timeoutMs?: number;
+    fork?: () => DocxPreviewProcessChildLike;
+  } = {},
+): Promise<DocxPreviewData> {
+  return withDocxPreviewSlot(() => parseDocxBufferInWorkerQueued(bytes, options));
 }
 
 export interface ReadDocxPreviewDeps extends ReadFileBytesDeps {
@@ -254,21 +267,21 @@ export async function readDocxPreview(
   if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) {
     throwIpcError('INVALID_PARAMS', 'filePath must be an absolute path');
   }
-  const releaseCapacity = acquireDocxPreviewSlot();
-  try {
+  return withDocxPreviewSlot(async () => {
     const { bytes } = await readFileBytesForPreview(
       { filePath, maxSize: READ_FILE_BYTES_CAP },
       deps,
     );
-    const parser = deps.parseDocx ?? parseDocxBufferInWorker;
-    return await parser(bytes, {
+    const options = {
       ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
       ...(deps.fork ? { fork: deps.fork } : {}),
-      reserved: true,
-    });
-  } finally {
-    releaseCapacity();
-  }
+    };
+    const parser = deps.parseDocx;
+    if (parser && parser !== parseDocxBufferInWorker) {
+      return parser(bytes, options);
+    }
+    return parseDocxBufferInWorkerQueued(bytes, options);
+  });
 }
 
 export const _testHooks = {

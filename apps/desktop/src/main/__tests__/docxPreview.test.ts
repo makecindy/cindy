@@ -2909,6 +2909,70 @@ describe('readDocxPreview', () => {
     await expect(Promise.all(active)).resolves.toHaveLength(4);
   });
 
+  it('shares preview capacity between direct parsing and file entry and recovers after failures', async () => {
+    const buffer = await buildSampleDocx();
+    const children: FakeChild[] = [];
+    const fork = () => {
+      const child = new FakeChild(false);
+      children.push(child);
+      return asChild(child);
+    };
+    const pendingOpens = Array.from({ length: 2 }, () =>
+      Promise.withResolvers<FileHandleLike>(),
+    );
+    let openCalls = 0;
+    const deps = makeDeps(buffer, {
+      fork: inProcessFork,
+      open: () => pendingOpens[openCalls++].promise,
+    });
+    const files = pendingOpens.map(() => readDocxPreview({ filePath: ABS }, deps));
+    await vi.waitFor(() => expect(openCalls).toBe(2));
+    const direct = Array.from({ length: 2 }, () =>
+      parseDocxBufferInWorker(new Uint8Array(buffer), { fork }),
+    );
+    const directOutcomes = direct.map(codeOf);
+    await vi.waitFor(() => expect(children).toHaveLength(1));
+    expect(await codeOf(readDocxPreview({ filePath: ABS }, deps))).toBe('PRECONDITION_FAILED');
+    expect(openCalls).toBe(2);
+    for (let i = 0; i < 2; i += 1) {
+      await vi.waitFor(() => expect(children).toHaveLength(i + 1));
+      const child = children[i];
+      await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+      const posted = child.posted[0] as { id: number };
+      child.emit('message', {
+        id: posted.id,
+        error: { code: 'INVALID_PARAMS', message: '[INVALID_PARAMS] failed' },
+      });
+    }
+    expect(await Promise.all(directOutcomes)).toEqual(['INVALID_PARAMS', 'INVALID_PARAMS']);
+
+    const retried = Array.from({ length: 2 }, () =>
+      parseDocxBufferInWorker(new Uint8Array(buffer), { fork }),
+    );
+    const retriedOutcomes = retried.map(codeOf);
+    const selfReserved = {
+      fork: () => {
+        throw new Error('should not fork while full');
+      },
+      reserved: true,
+    };
+    const reservedAttempt = codeOf(parseDocxBufferInWorker(buffer, selfReserved));
+    for (let i = 2; i < 4; i += 1) {
+      await vi.waitFor(() => expect(children).toHaveLength(i + 1));
+      const child = children[i];
+      await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+      const posted = child.posted[0] as { id: number };
+      child.emit('message', {
+        id: posted.id,
+        error: { code: 'INVALID_PARAMS', message: '[INVALID_PARAMS] failed' },
+      });
+    }
+    expect(await Promise.all(retriedOutcomes)).toEqual(['INVALID_PARAMS', 'INVALID_PARAMS']);
+    for (const pending of pendingOpens) pending.resolve(readableHandle(buffer));
+    await expect(Promise.all(files)).resolves.toHaveLength(2);
+    expect(await reservedAttempt).toBe('PRECONDITION_FAILED');
+  });
+
   it('fails the current preview on timeout, kills the child, and serves the next document', async () => {
     const buffer = await buildSampleDocx();
     const child = new FakeChild(false);
