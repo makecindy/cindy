@@ -332,3 +332,66 @@ it.each([
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it.each([false, true])('falls back to timestamps instead of failing when a child entry reports zero inode (signed=%s)', async signed => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x3-zero-ino-'));
+  const root = path.join(dir, 'hello');
+  const sub = path.join(root, 'sub');
+  const zeroInoName = signed ? 'stray.txt' : '.DS_Store';
+  const zeroInoPath = path.join(root, zeroInoName);
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(sub, 'main.js'), 'original');
+  fs.writeFileSync(zeroInoPath, 'zero-ino-v1');
+  if (signed) {
+    fs.writeFileSync(path.join(root, 'cindy-signatures.json'), JSON.stringify({
+      statement: {
+        files: [{
+          path: 'sub/main.js',
+          bytes: 8,
+          sha256: crypto.createHash('sha256').update('original').digest('hex'),
+        }],
+      },
+    }));
+  }
+  const ghost: InstalledGhost = {
+    dir: root,
+    enabled: true,
+    approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+    manifest: { id: 'hello', schemaVersion: 2, kind: 'chip', name: 'Hello', version: '1.0.0', entry: 'sub/main.js' },
+  };
+  let bumpedTime = false;
+  const realLstatSync = fs.lstatSync;
+  const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((...args: Parameters<typeof fs.lstatSync>) => {
+    const stat = realLstatSync(...args);
+    if (!stat || typeof stat !== 'object' || path.basename(String(args[0])) !== zeroInoName) return stat;
+    return new Proxy(stat as object, {
+      get(target, prop, receiver) {
+        if (prop === 'ino') return typeof (target as fs.BigIntStats).ino === 'bigint' ? 0n : 0;
+        if (bumpedTime && (prop === 'mtimeNs' || prop === 'ctimeNs')) {
+          return ((target as fs.BigIntStats)[prop] as bigint) + 1_000_000n;
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  }) as typeof fs.lstatSync);
+  try {
+    const ok = await snapshotInstalledGhostPackage('hello', { listInstalled: () => [ghost] });
+    expect(ok.status).toBe('prepared');
+
+    const origGenerate = JSZip.prototype.generateAsync;
+    const zipSpy = vi.spyOn(JSZip.prototype, 'generateAsync').mockImplementation(function (this: JSZip, ...args) {
+      bumpedTime = true;
+      return origGenerate.apply(this, args);
+    });
+    try {
+      const failed = await snapshotInstalledGhostPackage('hello', { listInstalled: () => [ghost] });
+      expect(failed).toEqual({ status: 'error', code: 'read_failed' });
+    } finally {
+      zipSpy.mockRestore();
+    }
+  } finally {
+    lstatSpy.mockRestore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
