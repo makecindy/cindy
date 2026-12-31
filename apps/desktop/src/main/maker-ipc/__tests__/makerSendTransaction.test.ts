@@ -4078,6 +4078,24 @@ describe('maker SEND transaction', () => {
     expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'json-text', false, 'follow-up', true);
   });
 
+  it('treats pasted clipboard JSON text as a short Codex follow-up', async () => {
+    const text = JSON.stringify({ notes: Array.from({ length: 24 }, (_, index) => index) }, null, 2);
+    const content = JSON.stringify({
+      text, images: [], files: [],
+      pastedTextRanges: [{ start: 0, end: text.length, display: 'Pasted text (26 lines)' }],
+    });
+    const { deps } = createDeps();
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content: text }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+        persistUserMessage: { clientId: 'pasted-json', content },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'pasted-json', false, 'follow-up', true);
+  });
+
   it('links both attachment and text inputs to accepted Pi entries for exact retries', async () => {
     const { deps, session } = createDeps();
     session.agentKind = 'pi';

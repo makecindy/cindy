@@ -149,9 +149,10 @@ export function isShortTextFollowup(content: unknown): boolean {
   if (typeof content === 'string') content = decodePersistedTextEnvelope(content);
   if (typeof content === 'string') return isPlainShortText(content);
   if (!content || typeof content !== 'object' || Array.isArray(content)) return false;
-  const { text, images, files, slashCommandRanges, ...rest } = content as Record<string, unknown>;
+  const { text, images, files, slashCommandRanges, pastedTextRanges, ...rest } = content as Record<string, unknown>;
   return typeof text === 'string' && !Object.keys(rest).length
     && [images, files, slashCommandRanges].every(value => value === undefined || (Array.isArray(value) && value.length === 0))
+    && (pastedTextRanges === undefined || Array.isArray(pastedTextRanges))
     && isPlainShortText(text);
 }
 

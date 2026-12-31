@@ -3718,6 +3718,23 @@ describe('createContextOverflowRollover', () => {
     expect(deps.commitRebuild).toHaveBeenCalledOnce();
   });
 
+  it.each(['serialized', 'parsed'] as const)('accepts clipboard plain text with pastedTextRanges as a Codex follow-up: %s', async form => {
+    const text = JSON.stringify({ notes: Array.from({ length: 24 }, (_, index) => index) }, null, 2);
+    const stored = {
+      text, images: [], files: [],
+      pastedTextRanges: [{ start: 0, end: text.length, display: 'Pasted text (26 lines)' }],
+    };
+    const deps = makeDeps([
+      msg('user', { text: 'Review the recordings', files: [{ name: 'fixture.mp3' }] }, 'u1', 1),
+      msg('error', localBodyFailure, 'e1', 2),
+      msg('user', form === 'serialized' ? JSON.stringify(stored) : stored, 'u2', 3),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined,
+      { codexPlainTextFollowup: true })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+  });
+
   it('independent review does not rebuild when the rejected Codex turn showed assistant output', async () => {
     const deps = makeDeps([
       msg('user', 'First input', 'u1'),
