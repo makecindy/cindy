@@ -9,6 +9,7 @@
     "directories": "Folder kerja (yang pertama menjadi default)",
     "remove": "Hapus",
     "add": "Tambah folder",
+    "enterPath": "Masukkan jalur",
     "permissions": "Batas izin",
     "plan": "Hanya baca",
     "ask": "Tamu mengonfirmasi penulisan dan perintah",
@@ -5449,6 +5450,7 @@
           "antigravityHydrogenDescription": "Dirancang untuk pengkodean sehari-hari dan eksekusi cepat.",
           "contextLimitRoute": "Sekarang {{tokens}} token",
           "contextLimitOverWindow": "Melebihi jendela konteks yang dinyatakan penyedia; permintaan bisa gagal.",
+          "contextLimitOllamaNote": "Nilai ini hanya berlaku untuk Cindy dan tidak memperbesar jendela konteks server Ollama. Jika perlu konteks lebih panjang, periksa pengaturan Ollama atau OLLAMA_CONTEXT_LENGTH di konfigurasi startup-nya.",
           "restoreDefault": "Pulihkan default",
           "engines": "Dukungan engine",
           "enginesHint": "Mode kompatibilitas mengonversi permintaan secara lokal di Cindy, nonaktif secara default, dan bisa diaktifkan bila diperlukan.",
@@ -20928,6 +20930,7 @@
       "targetModelLabel": "Model tujuan: {{model}}",
       "companionModelRequired": "Pilih model yang tersedia untuk obrolan ini, atau atur model rekan di Pengaturan → Penyedia model → Perutean cerdas pada komputer utamanya, lalu coba lagi pesan awal.",
       "companionDefaultModelHint": "{{message}} Jika Anda baru saja mengubah model default untuk rekan, Anda bisa mengembalikannya di Penyedia model → Grup model. Jika penggantian masih gagal, buka pengaturan rekan dan pilih “Mulai ulang Rekan” untuk membangun ulang konteks (riwayat obrolan dan pesan tertunda tetap disimpan, sedangkan pilihan model tertunda yang gagal akan dihapus); setelah itu pilih model yang tersedia atau dengan jendela konteks lebih kecil lalu kirim lagi.",
+      "codexLocalRequestBodyLimit": "Permintaan Codex ({{observed}} byte) melebihi batas proksi lokal ({{limit}} byte). Kirim pesan teks singkat untuk melanjutkan.",
       "codexCompactProxyLimit": "Permintaan pemadatan Codex ({{observed}} byte) melebihi batas proksi lokal ({{limit}} byte). Saat Anda melanjutkan, Cindy akan menyusun ulang konteks dari riwayat tersimpan.",
       "companionRequestTooLarge": "Percakapan rekan ini melebihi batas ukuran permintaan Proxy lokal. Kompres atau bangun ulang percakapan untuk mempertahankan progres teks dan antrean pesan.",
       "requestStillTooLarge": "Permintaan masih melebihi batas ukuran setelah dikompres atau dibangun ulang. Tidak ada yang dikirim ulang; persingkat pesan atau hapus lampiran besar lalu coba lagi.",
@@ -23185,7 +23188,8 @@
         "unarchived_one": "Dipulihkan {{count}} tugas",
         "unarchived_other": "Dipulihkan {{count}} tugas",
         "partialFailure": "Dipulihkan {{ok}}, {{fail}} gagal. Coba lagi.",
-        "empty": "Tidak ada tugas terarsip yang bisa dipulihkan di proyek ini"
+        "empty": "Tidak ada tugas terarsip yang bisa dipulihkan di proyek ini",
+        "nothingToRestore": "Tidak ada tugas terarsip yang bisa dipulihkan"
       },
       "bulkSelection": {
         "selected": "{{count}} dipilih",

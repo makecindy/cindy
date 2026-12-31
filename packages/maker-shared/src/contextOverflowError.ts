@@ -2,6 +2,13 @@ import { stripCodexHttpDiagnosticTrailer, unwrapUpstreamErrorBody } from './erro
 
 export const CONTEXT_OVERFLOW_REASON = 'context-overflow';
 export const PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON = 'context_length_exceeded';
+export const CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON = 'codex-local-request-body-limit';
+
+export interface LocalRequestBodyLimit {
+  observedBytes: number;
+  limitBytes: number;
+  measurement: 'exact' | 'lower-bound';
+}
 export const PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE =
   'Even with shortened tool results, this request may exceed the context window. Compact the task or start a new task with smaller inputs.';
 
@@ -121,6 +128,13 @@ function readRequestBodyError(body: string): { type?: string; reason?: string; m
   }
 }
 
+export function codexLocalRequestBodyLimitReceipt(message: string): string | undefined {
+  const text = message.trim();
+  if (text.length > 8192 || !/^(?:unexpected status|HTTP)\s+413\b/i.test(text)) return;
+  const trailer = text.slice(stripCodexHttpDiagnosticTrailer(text).length);
+  return /, request id: (cindy-body-limit-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(trailer)?.[1];
+}
+
 export function codexCompactProxyLimit(message: string, compacting = false): { observed: string; limit: string } | undefined {
   const text = message.trim();
   const prefix = /^Error running remote compact task(?::|\r?\n)\s*/i;
@@ -148,6 +162,11 @@ export function proxyRequestBodyLimit(detail: string): { observed: string; limit
   if (!Number.isSafeInteger(bytes) || !Number.isSafeInteger(limit) || limit <= 0 || bytes < limit) return;
   if (bytes === limit && !match[1].startsWith('>')) return;
   return { observed: match[1], limit: match[2] };
+}
+
+export function codexLocalRequestBodyLimit(message: string): { observed: string; limit: string } | undefined {
+  const limit = proxyRequestBodyLimit(message.replace(/^request body too large: ≥/, 'request body too large: >'));
+  return limit && { observed: limit.observed.replace(/^>/, '≥'), limit: limit.limit };
 }
 
 function isRequestBodyTooLargeEnvelope(body: string): boolean {

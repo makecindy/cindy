@@ -55,7 +55,12 @@ async function fixture(t: TestContext) {
     async prepare(target, physical, check) {
       check();
       assert.equal(connection, null);
-      if (target.owner) connection = new DatabaseSync(ownerDatabasePath(physical, target.owner), { readOnly: false });
+      if (target.owner) {
+        const physicalStat = fs.statSync(physical, { bigint: true });
+        const profileStat = fs.lstatSync(profile, { bigint: true });
+        assert.deepEqual([physicalStat.dev, physicalStat.ino], [profileStat.dev, profileStat.ino]);
+        connection = new DatabaseSync(ownerDatabasePath(profile, target.owner), { readOnly: false });
+      }
       prepared.push(target.mode);
     },
     verifyCloudOwner(owner) { assert.ok(['A', 'B'].includes(owner)); },

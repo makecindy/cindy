@@ -232,8 +232,8 @@ async function deletable(context: TestContext, reopened?: Profile, secrets = new
       credentials: { isAvailable: () => keychain.unlocked, encrypt: value => value, decrypt: value => value }, archiveLanes: async () => [], purgeSecrets(record) { done.push('bot:' + record.channel); },
       log: { warn() {} } }),
   });
-  const addSchedule = (id: string, source: string) => db.prepare(`INSERT INTO schedules (id, name, prompt, status, source, working_dir, cron_expr, timezone,
-    agent_kind, notify_desktop, created_at, updated_at) VALUES (?, ?, 'check', 'paused', ?, ?, '0 9 * * *', 'UTC', 'claude-code', 0, 1, 1)`).run(id, id, source, workspace);
+  const addSchedule = (id: string, source: string, workingDir = workspace) => db.prepare(`INSERT INTO schedules (id, name, prompt, status, source, working_dir, cron_expr, timezone,
+    agent_kind, notify_desktop, created_at, updated_at) VALUES (?, ?, 'check', 'paused', ?, ?, '0 9 * * *', 'UTC', 'claude-code', 0, 1, 1)`).run(id, id, source, workingDir);
   const schedules = () => db.prepare('SELECT id, working_dir AS dir FROM schedules ORDER BY id').all() as Array<{ id: string; dir: string }>;
   const remove = (options: object = {}) => f.act({ botId: 'example', action: 'delete', confirmName: 'Example', ...options });
   const task = (id = 'canonical') => db.prepare('SELECT status FROM sessions WHERE id=?').pluck().get(id);
@@ -252,6 +252,9 @@ async function neverRuns(f: Awaited<ReturnType<typeof deletable>>, id: string) {
 test('deleting a companion on the Host removes its files, bots, schedules and tasks, and tells the owner windows', { timeout: 30_000 }, async t => {
   const f = await deletable(t);
   f.addSchedule('own', 'project');
+  f.addSchedule('user', 'user');
+  const otherWorkspace = path.join(path.dirname(f.home), 'other', 'workspace');
+  f.addSchedule('other', 'user', otherWorkspace);
   await addBotImConnectionRecord({ botId: 'example', channel: 'telegram' });
   const other = await addBotImConnectionRecord({ botId: 'other', channel: 'telegram' });
   assert.equal(await upsertRecentWorkdir(f.workspace, 1, process.platform, f.client), true);
@@ -262,7 +265,7 @@ test('deleting a companion on the Host removes its files, bots, schedules and ta
   assert.equal(f.status(), undefined);
   assert.equal(f.task(), 'deleted');
   assert.equal(fs.existsSync(f.home), false);
-  assert.deepEqual(f.schedules(), []);
+  assert.deepEqual(f.schedules(), [{ id: 'other', dir: otherWorkspace }]);
   assert.deepEqual(listBotImConnections().map(row => row.id), [other.id]);
   assert.equal(f.db.prepare('SELECT count(*) FROM recent_workdirs').pluck().get(), 0);
   assert.deepEqual(f.done, ['bot:telegram', 'memory:in place', 'attention:canonical', 'files:canonical', 'cloud:example:false',
@@ -280,6 +283,7 @@ test('deleting a companion on the Host removes its files, bots, schedules and ta
 test('keeping the project moves the files, their schedules and other tasks, and keeps the conversations as archived tasks', { timeout: 30_000 }, async t => {
   const f = await deletable(t);
   f.addSchedule('own', 'project');
+  f.addSchedule('user', 'user');
   f.db.prepare("UPDATE sessions SET user_send_at=1 WHERE id='canonical'").run();
   f.db.prepare("INSERT INTO sessions(id,title,working_dir,agent_kind,source,status,created_at,updated_at) VALUES ('other','Other',?,'pi','desktop','active',1,1)").run(f.workspace);
   fs.writeFileSync(path.join(f.workspace, 'notes.md'), 'kept');
@@ -292,7 +296,7 @@ test('keeping the project moves the files, their schedules and other tasks, and 
   assert.equal(f.status(), undefined);
   assert.equal(f.task(), 'archived');
   assert.equal(f.task('other'), 'active');
-  assert.deepEqual(f.schedules(), [{ id: 'own', dir }]);
+  assert.deepEqual(f.schedules(), [{ id: 'own', dir }, { id: 'user', dir }]);
   assert.deepEqual(f.done, ['memory:in place', 'cloud:example:true', 'memory:project moved', 'wallpaper:example']);
 });
 

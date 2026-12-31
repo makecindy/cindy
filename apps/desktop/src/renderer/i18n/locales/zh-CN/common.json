@@ -9,6 +9,7 @@
     "directories": "主要工作目录（第一项为默认目录）",
     "remove": "移除",
     "add": "添加目录",
+    "enterPath": "手动输入路径",
     "permissions": "权限上限",
     "plan": "只读",
     "ask": "由受邀方确认写入和命令",
@@ -5402,6 +5403,7 @@
           "antigravityHydrogenDescription": "为日常编程和快速执行而设计。",
           "contextLimitRoute": "当前 {{tokens}} tokens",
           "contextLimitOverWindow": "已超过供应商声明的上下文窗口，请求可能失败。",
+          "contextLimitOllamaNote": "这里的数值只作用于 Cindy，不会扩大 Ollama 服务端的上下文窗口。需要更长上下文时，请在 Ollama 设置或启动配置的 OLLAMA_CONTEXT_LENGTH 中核对。",
           "restoreDefault": "恢复默认",
           "engines": "引擎支持",
           "enginesHint": "兼容模式由 Cindy 在本地转换请求，默认关闭，可按需开启。",
@@ -20841,6 +20843,7 @@
       "targetModelLabel": "目标模型：{{model}}",
       "companionModelRequired": "为此对话选择一个可用模型，或到主力电脑的「设置 → 模型供应商 → 智能路由 → 伙伴的模型」配置后重试原消息。",
       "companionDefaultModelHint": "{{message}}。如果刚改过伙伴的默认模型，可在「模型供应商 → 智能路由」里改回原模型。若仍无法切换，请到伙伴设置里选择「重启伙伴」重建上下文（历史记录和待发消息会保留，失败的待切换模型选择会被清理），重启后重新选择可用或上下文窗口较小的模型再发送。",
+      "codexLocalRequestBodyLimit": "Codex 请求体积为 {{observed}} 字节，超过本机 Proxy 上限 {{limit}} 字节。发送一条短文本可继续任务。",
       "codexCompactProxyLimit": "Codex 压缩请求（{{observed}} 字节）超过本机 Proxy 上限（{{limit}} 字节）。继续任务时，Cindy 会根据已保存的记录重建上下文。",
       "companionRequestTooLarge": "当前伙伴对话的历史请求超过本机 Proxy 大小限制。可压缩或重建当前对话以保留文字进度与待发队列，再继续对话。",
       "requestStillTooLarge": "压缩或重建后请求仍超过大小限制，请精简当前消息或移除大附件后再试，已避免重复发送。",
@@ -23089,7 +23092,8 @@
         "unarchived_one": "已恢复 {{count}} 个任务",
         "unarchived_other": "已恢复 {{count}} 个任务",
         "partialFailure": "已恢复 {{ok}} 个，{{fail}} 个失败，请重试",
-        "empty": "该项目下没有可恢复的任务"
+        "empty": "该项目下没有可恢复的任务",
+        "nothingToRestore": "没有可恢复的任务"
       },
       "bulkSelection": {
         "selected": "已选 {{count}} 个",
