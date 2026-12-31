@@ -287,9 +287,22 @@ it('marks a changed @ query as searching at once and ignores the results of the 
   await vi.waitFor(() => expect(h.at?.state).toMatchObject({ kind: 'ready', items: [{ name: 'h-first' }] }));
   expect(h.at?.state).not.toMatchObject({ searching: true });
 
-  moveCaret(editor, 5);
-  await vi.waitFor(() => expect(h.at?.query).toBe('hel'));
-  await vi.waitFor(() => expect(h.at?.state).toMatchObject({ searching: true }), { timeout: 100 });
+  const heldScans: Array<() => void> = [];
+  const realSetTimeout = window.setTimeout;
+  const timer = vi.spyOn(window, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) => {
+    if (ms !== 200) return realSetTimeout(run, ms, ...args);
+    heldScans.push(run);
+    return 0;
+  }) as typeof window.setTimeout);
+  try {
+    moveCaret(editor, 5);
+    await vi.waitFor(() => expect(h.at?.query).toBe('hel'));
+    await vi.waitFor(() => expect(h.at?.state).toMatchObject({ searching: true }));
+    expect(h.scans.at(-1)?.query).toBe('h');
+  } finally {
+    timer.mockRestore();
+  }
+  heldScans.forEach((run) => run());
   await vi.waitFor(() => expect(h.scans.at(-1)?.query).toBe('hel'));
   const stale = h.scans.at(-1)!;
 
