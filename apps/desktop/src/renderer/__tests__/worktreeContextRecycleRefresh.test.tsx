@@ -161,6 +161,27 @@ afterEach(() => {
 });
 
 describe('WorktreeContext recycle refresh', () => {
+  it('replaces the pending snapshot after a checkout change without listing all worktrees again', async () => {
+    const checkedOut = { sessionId: 'open', path: '/repo/.cindy-worktrees/open' };
+    const pending = { ...checkedOut, pendingCommit: 'b'.repeat(40) };
+    mocks.worktreeListAll.mockResolvedValue([pending]);
+    mocks.worktreeGetForSession.mockResolvedValue(checkedOut);
+
+    function SnapshotProbe() {
+      const worktree = useWorktreeForSession('open', { includeInvalid: true });
+      return <span data-testid="checkout-state">
+        {worktree?.pendingCommit ? 'snapshot' : worktree ? 'checked out' : ''}
+      </span>;
+    }
+
+    const view = render(<WorktreeProvider><SnapshotProbe /></WorktreeProvider>);
+    await waitFor(() => expect(view.getByTestId('checkout-state').textContent).toBe('snapshot'));
+    await act(async () => emitWorktreeChanged('open'));
+    expect(view.getByTestId('checkout-state').textContent).toBe('checked out');
+    expect(mocks.worktreeListAll).toHaveBeenCalledTimes(1);
+    expect(mocks.worktreeGetForSession).toHaveBeenCalledExactlyOnceWith('open');
+  });
+
   it('shows the real sidebar icon after a persisted tool result, shares it with the composer, and keeps it after switching tasks', async () => {
     mocks.worktreeListAll.mockResolvedValue([]);
     const content = (active: boolean) => (

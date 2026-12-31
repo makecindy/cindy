@@ -8,15 +8,32 @@ export default {
   notCovered: 'Uses isolated example data without an account, network calls or real Host writes',
   cases: {
     'pending-route': { about: 'Existing member pending route names its next model in both the status and picker', viewport: { width: 480, height: 340 } },
+    'pending-custom-route': { about: 'Existing member pending custom route names its route and target model', viewport: { width: 480, height: 340 } },
     'pending-source-toggle': { about: 'Disable and restore the only source of an existing member’s pending route', viewport: { width: 480, height: 340 } },
     'pending-effort': { about: 'Pending route shows the edited task effort before saving', viewport: { width: 480, height: 340 } },
     'pending-reset': { about: 'Clearing the task effort removes the previous pending override', viewport: { width: 480, height: 340 } },
     default: { about: 'Existing member selected, identity dirty, append action blocked' },
     'pending-model': { about: 'Reopening an existing worker shows the chosen model ahead of a stale runtime projection' },
+    'pending-mixed-route': { about: 'Saving and reopening a mixed-model route shows its name until the next send' },
     'read-only': { about: 'Older execution host only shows member details' },
     pencil: { about: 'The detail pencil is keyboard accessible', viewport: { width: 520, height: 380 } },
   },
   async check(page, ui) {
+    if (ui.case === 'pending-custom-route') {
+      const runtime = page.locator('[data-existing-runtime]');
+      const status = runtime.getByRole('status');
+      const trigger = runtime.getByRole('button').first();
+      await trigger.waitFor();
+      await ui.capture('runtime');
+      if (ui.role === 'after') {
+        assert.match(await status.innerText(), /GPT-5\.4/i);
+        assert.match(await trigger.innerText(), /QA Luna 低档路由/);
+        const label = await trigger.getAttribute('aria-label');
+        assert.ok(label.search(/gpt-4o/i) >= 0);
+        assert.ok(label.search(/gpt-4o/i) < label.search('QA Luna 低档路由'));
+      }
+      return;
+    }
     if (ui.case === 'pending-source-toggle') {
       const source = page.getByRole('checkbox', { name: 'Writing · Demo' });
       const runtime = page.locator('[data-existing-runtime]');
@@ -94,6 +111,31 @@ export default {
 
     const target = page.getByRole('group', { name: ui.case === 'read-only' ? '审查' : '开发 5', exact: true });
     await target.waitFor();
+    if (ui.case === 'pending-mixed-route') {
+      const runtime = page.locator('[data-existing-runtime]');
+      const trigger = runtime.getByRole('button').first();
+      const status = runtime.getByRole('status').filter({ hasText: ' · ' });
+      await target.click();
+      await trigger.click();
+      await page.getByText('Writing', { exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('orca.teamView.existingEdit.saveChanges') }).click();
+      for (const stage of ['saved', 'reopened']) {
+        if (stage === 'reopened') {
+          await page.locator('button[data-team-member-id="pending"]').click();
+          await runtime.waitFor({ state: 'detached' });
+          await target.click();
+        }
+        await status.waitFor();
+        await trigger.filter({ hasText: 'Writing' }).waitFor();
+        await ui.capture(stage);
+        if (ui.role === 'after') {
+          assert.match(await status.innerText(), / · Writing$/);
+          assert.match(await trigger.getAttribute('aria-label'), /nova-3-pro.*Writing/is);
+          assert.match(await target.innerText(), /nova-3-pro/i);
+        }
+      }
+      return;
+    }
     if (ui.case === 'pending-model') {
       const runtime = page.locator('[data-existing-runtime]');
       await target.click();

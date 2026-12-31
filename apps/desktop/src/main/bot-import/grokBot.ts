@@ -6,7 +6,7 @@ import JSZip from 'jszip';
 import yaml from 'js-yaml';
 import { parse as parseToml } from 'smol-toml';
 import { parseRoutineInput, type RoutineInput, type RoutineTrigger } from '@cindy/maker-scheduler';
-import { validateBotAvatarBuffer } from '../localDb/ipc/botAvatarSelection.js';
+import { validateBotAvatarBuffer } from '../localDb/ipc/botAvatarBytes.js';
 import { normalizeBotSkillSlug, validateBotSkillFiles } from '../maker-ipc/botSkillStore.js';
 import { isImportedCredentialField, isWebhookCapabilityUrl, urlCredentialValues } from './connectionCatalog.js';
 import { captureImportReads, createImportBudget, fingerprint, readImportFile, snapshotFingerprintAsync, type ImportReadBudget } from './files.js';

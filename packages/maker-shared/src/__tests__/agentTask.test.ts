@@ -395,6 +395,22 @@ describe('mergeAgentTaskUpdate', () => {
 });
 
 describe('applyAgentTaskUpdateEvent', () => {
+  it('clears a previous ACP summary on resume and retains the cleared value at completion', () => {
+    const first = applyAgentTaskUpdateEvent(undefined, { provider: 'acp', taskId: 'child', status: 'completed', summary: 'old' }, 'acp', NOW)!;
+    const resumed = applyAgentTaskUpdateEvent(first, { provider: 'acp', taskId: 'child', status: 'running', summary: '' }, 'acp', NOW)!;
+    const done = applyAgentTaskUpdateEvent(resumed, { provider: 'acp', taskId: 'child', status: 'completed', summary: '' }, 'acp', NOW)!;
+    expect(done.get('child')?.summary).toBe('');
+  });
+
+  it('drops the previous ACP summary across all aliases when a resumed child omits its summary', () => {
+    const child = { provider: 'acp', taskId: 'child', parentToolUseId: 'spawn' };
+    const first = applyAgentTaskUpdateEvent(undefined, { ...child, status: 'completed', summary: 'first' }, 'acp', NOW)!;
+    const resumed = applyAgentTaskUpdateEvent(first, { ...child, status: 'running' }, 'acp', NOW)!;
+    const ended = applyAgentTaskUpdateEvent(resumed, { ...child, status: 'completed' }, 'acp', NOW)!;
+    expect(resumed.get('child')).toMatchObject({ status: 'running', summary: undefined });
+    expect(ended.get('spawn')).toMatchObject({ status: 'completed', summary: undefined });
+  });
+
   it('indexes a task under both its taskId and parentToolUseId', () => {
     const map = applyAgentTaskUpdateEvent(undefined, { taskId: 'task-1', parentToolUseId: 'tu-1', status: 'running' }, 'claude-code', NOW);
     expect(map).not.toBeNull();
@@ -774,6 +790,44 @@ describe('buildAgentTaskCardModel', () => {
     expect(buildAgentTaskCardModel({ toolName: 'Task', toolInput: { prompt: 'Only prompt' } }).title)
       .toBe('Only prompt');
     expect(buildAgentTaskCardModel({ toolName: 'Task', toolInput: {} }).title).toBeNull();
+  });
+
+  it('uses the ACP subagent name as the title before its description', () => {
+    expect(buildAgentTaskCardModel({
+      toolName: 'acp:subagent',
+      toolInput: { name: 'Counter', description: 'Count the rows' },
+      result: 'Verified 42 by the child',
+    })).toMatchObject({
+      provider: 'acp',
+      title: 'Counter',
+      description: 'Count the rows',
+      summary: 'Verified 42 by the child',
+    });
+  });
+
+  it('falls back to the ACP subagent description when the title is missing from input or update', () => {
+    expect(buildAgentTaskCardModel({
+      toolName: 'acp:subagent',
+      toolInput: { description: 'Count the rows' },
+    })).toMatchObject({
+      provider: 'acp',
+      title: 'Count the rows',
+      description: 'Count the rows',
+    });
+    expect(buildAgentTaskCardModel({
+      toolName: 'acp:subagent',
+      toolInput: { description: 'Count the rows' },
+      update: {
+        provider: 'acp',
+        taskId: 'acp-subagent-1',
+        status: 'completed',
+        description: 'Count the rows',
+      },
+    })).toMatchObject({
+      provider: 'acp',
+      title: 'Count the rows',
+      description: 'Count the rows',
+    });
   });
 
   it('infers status (result → completed) and provider (collab → codex), and surfaces usage', () => {

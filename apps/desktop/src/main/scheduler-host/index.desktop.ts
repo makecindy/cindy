@@ -1,6 +1,7 @@
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
 import {
   commitDesktopBoundScheduleModelGroupDecision,
+  findDesktopModelGroupLocationName,
   modelGroupSessionStart,
   resolveDesktopBoundScheduleModelGroup,
 } from '../model-groups/sessionStart.desktop.js';
@@ -160,6 +161,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         resolveDesktopBoundScheduleModelGroup(request, (sessionId, permanentTarget) =>
           readSessionPermanentModelGroupSelection(sessionId, permanentTarget)),
       commitBoundModelGroupDecision: (decisionId) => commitDesktopBoundScheduleModelGroupDecision(decisionId),
+      remoteSourceName: findDesktopModelGroupLocationName,
       recoverBoundModelGroup: (...args) => recoverScheduledBoundModelGroup(...args),
       maker: deps.maker,
       bootstrapSession: bootstrapScheduledSession,
@@ -214,13 +216,13 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       resolveRouteCopyCapabilities,
       resolveDefaultModelRoute: resolveDefaultScheduleRoute,
       admitPluginEngine: async (route) => {
-        const target = { providerId: route.providerId, model: route.model, effort: route.effort, permissionMode: route.permissionMode };
+        const target = { providerId: route.providerId, model: route.model, effort: route.effort, carriedFastMode: route.carriedFastMode, permissionMode: route.permissionMode };
         const deviceId = route.agentDeviceId?.trim() || null;
         if (deviceId) {
           return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId, { forAdmission: true }));
         }
-        return admitPluginEngineSwitchTarget(target, await listPluginEngineViewsForAdmission(target.providerId), readModelDisableOverrides(),
-          route.boundSession ? pluginEngineSettingsOf : undefined);
+        return admitPluginEngineSwitchTarget(target, await listPluginEngineViewsForAdmission(target.providerId, target.model), readModelDisableOverrides(),
+          pluginEngineSettingsOf);
       },
       schedulerQueue: {
         getLastUserActionAt: getSessionLastUserActionAt,

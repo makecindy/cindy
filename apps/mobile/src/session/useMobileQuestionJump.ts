@@ -4,8 +4,12 @@ import type { MobileMakerTransport } from '../device-link/mobileMakerTransport';
 import { mobileDebugLog } from '../debug/mobileDebugLog';
 import { classifyNavIndexError } from './mobileNavIndex';
 import type { MessageReadingPosition } from './messageReadingPosition';
-import { locateMobileQuestion, type MobileQuestionReadingLocation } from './mobileQuestionJump';
+import {
+  extendMobileQuestionLocation, locateMobileQuestion, MOBILE_QUESTION_NEWER_AUTO_LIMIT, type MobileQuestionReadingLocation,
+} from './mobileQuestionJump';
 import type { RemoteMessage } from './types';
+
+export type MobileQuestionJumpOutcome = 'focused' | 'notFound' | 'unavailable' | 'failed' | 'stale';
 
 const noSection = () => null;
 const noSubscription = () => () => {};
@@ -26,12 +30,16 @@ export function useMobileQuestionReading({
   const locationRef = useRef<MobileQuestionReadingLocation | null>(null);
   const [historyRevision, setHistoryRevision] = useState(0);
   const seq = useRef(0);
+  const newer = useRef<{ remaining: number; pending: (() => boolean) | null }>(
+    { remaining: MOBILE_QUESTION_NEWER_AUTO_LIMIT, pending: null });
+  const allowNewer = useCallback(() => { newer.current.remaining = MOBILE_QUESTION_NEWER_AUTO_LIMIT; }, []);
   const setLocation = useCallback((next: MobileQuestionReadingLocation | null) => {
     if (locationRef.current === next) return;
     locationRef.current?.section.setActive(false);
     locationRef.current = next;
+    allowNewer();
     setReadingLocation(next);
-  }, []);
+  }, [allowNewer]);
   const cancelJump = useCallback(() => { seq.current += 1; }, []);
   const exit = useCallback(() => {
     cancelJump();
@@ -99,7 +107,32 @@ export function useMobileQuestionReading({
     }
     onHistoryError(error ?? null);
   }, [section, visibleSnapshot?.hasMore]);
-  return { active, snapshot: visibleSnapshot, position, begin, exit, setLocation, loadOlder, historyRevision };
+  const loadNewer = useCallback(async (around: MobileMakerTransport['aroundMessagesByClientId']) => {
+    const location = locationRef.current;
+    const budget = newer.current;
+    if (!location || !remoteHistoryAvailable || budget.pending?.() || budget.remaining <= 0) return;
+    budget.remaining -= 1;
+    const requested = seq.current;
+    const isCurrent = () => seq.current === requested && locationRef.current === location;
+    budget.pending = isCurrent;
+    let result: Awaited<ReturnType<typeof extendMobileQuestionLocation>> = null;
+    try {
+      result = await extendMobileQuestionLocation({ location, around, isCurrent });
+    } catch (error) {
+      const failure = classifyNavIndexError(error);
+      if (isCurrent() && failure.kind !== 'aborted') {
+        mobileDebugLog('warn', 'device-link', '[nav-index]', { stage: 'reading-newer', code: failure.code });
+      }
+    } finally {
+      if (budget.pending === isCurrent) budget.pending = null;
+    }
+    if (!isCurrent()) return;
+    if (result === 'connected') setLocation(null);
+    else if (result === null) budget.remaining = 0;
+  }, [remoteHistoryAvailable, setLocation]);
+  return {
+    active, snapshot: visibleSnapshot, position, begin, cancelJump, exit, setLocation, loadOlder, loadNewer, allowNewer, historyRevision,
+  };
 }
 
 export function useMobileQuestionJump(input: {
@@ -120,16 +153,16 @@ export function useMobileQuestionJump(input: {
   const latest = useRef(input);
   useLayoutEffect(() => { latest.current = input; });
   const logged = useRef<string | null>(null);
-  return useCallback(async (clientId: string) => {
+  return useCallback(async (clientId: string): Promise<MobileQuestionJumpOutcome> => {
     const {
       reading, deviceId, sessionId, tail, clearedAtMs, sideChatBoundary, around,
       isInTimeline, captureRawAuthority, syncHistory, onFocus, onNotFound, onError,
     } = latest.current;
-    if (!deviceId) return;
+    if (!deviceId) return 'stale';
     const stillSelected = reading.begin();
     if (isInTimeline(clientId)) {
       onFocus(clientId);
-      return;
+      return 'focused';
     }
     const authority = captureRawAuthority();
     const isCurrent = () => stillSelected() && authority.isCurrent();
@@ -146,26 +179,33 @@ export function useMobileQuestionJump(input: {
       });
       if (!isCurrent()) {
         if (result?.kind === 'section') result.location.section.setActive(false);
-        return;
+        return 'stale';
       }
       if (!result) {
         report('NAV_INDEX_TARGET_NOT_FOUND');
         onNotFound();
-        return;
+        return 'notFound';
       }
       if (result.kind !== 'current') reading.setLocation(result.kind === 'section' ? result.location : null);
       onFocus(clientId);
+      return 'focused';
     } catch (error) {
-      if (!isCurrent()) return;
+      if (!isCurrent()) return 'stale';
       if (isHistoryViewUnavailable(error)) {
         report('NAV_INDEX_HISTORY_UNAVAILABLE');
         await syncHistory().catch(() => undefined);
-        return;
+        return 'unavailable';
       }
       const failure = classifyNavIndexError(error);
-      if (failure.kind === 'aborted') return;
+      if (failure.kind === 'aborted') return 'stale';
+      if (failure.code === 'SYNC_NOT_FOUND') {
+        report('NAV_INDEX_TARGET_NOT_FOUND');
+        onNotFound();
+        return 'notFound';
+      }
       report(failure.code);
       onError(error);
+      return 'failed';
     }
   }, []);
 }

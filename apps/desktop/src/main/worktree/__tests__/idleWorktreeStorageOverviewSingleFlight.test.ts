@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   gateWaiters: new Map<number, () => void>(),
   activeGitCalls: 0,
   peakGitConcurrency: 0,
+  cleanupCommands: [] as string[][],
   gitDirFallbackCalls: [] as Array<{ cwd?: string; timeoutMs?: number; repairSafeDirectory?: boolean }>,
   oldEpochSec: Math.floor(Date.UTC(2026, 10, 1, 0, 0, 0) / 1000),
 }));
@@ -61,11 +62,22 @@ vi.mock('../piSubagentReferences', () => ({
   readPiSubagentWorktreeReferences,
 }));
 
+vi.mock('../removeDirectory', () => ({
+  removeDirectoryWithBoundedRetries: async () => {
+    state.cleanupCommands.push(['remove-directory']);
+    throw new Error('synthetic refusal');
+  },
+}));
+
 vi.mock('../gitExec', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../gitExec')>();
   return {
     ...actual,
     gitExec: vi.fn(async (args: readonly string[], cwd?: string, opts?: { timeoutMs?: number; repairSafeDirectory?: boolean }) => {
+      if (args.includes('multibox') || args[0] === 'branch' || (args[0] === 'worktree' && args[1] !== 'list')) {
+        state.cleanupCommands.push([...args]);
+        throw new Error('synthetic refusal');
+      }
       state.activeGitCalls += 1;
       state.peakGitConcurrency = Math.max(state.peakGitConcurrency, state.activeGitCalls);
       try {
@@ -132,10 +144,12 @@ vi.mock('../gitExec', async (importOriginal) => {
 
 import {
   _setWorktreeAutoCleanupPolicyStoreForTest,
+  cleanupIdleWorktrees,
   invalidateWorktreeSizeCache,
   listWorktreeCleanupCandidates,
   listWorktreeStorageOverview,
   runIdleWorktreeAutoCleanupIfEnabled,
+  type IdleCleanupDeps,
 } from '../idleWorktreeCleanup';
 import * as worktreeStore from '../worktreeStore';
 import { worktreeProbeQueue } from '../worktreeProbeQueue';
@@ -162,7 +176,7 @@ function waitForGate(index: number): Promise<void> {
 function createRepoWithWorktrees(
   repoName: string,
   wtNames: string[],
-  options: { symlinkDotGit?: boolean; mtimeDate?: Date } = {},
+  options: { dotGit?: 'missing-pointer' | 'symlink'; mtimeDate?: Date } = {},
 ): { repo: string; worktrees: string[] } {
   const repo = path.join(root, repoName);
   const managedRoot = path.join(repo, '.cindy-worktrees');
@@ -175,17 +189,15 @@ function createRepoWithWorktrees(
     const realGitDir = path.join(root, `${repoName}-${name}-gitdir`);
     fs.mkdirSync(realGitDir, { recursive: true });
     const dotGitPath = path.join(wt, '.git');
-    if (options.symlinkDotGit) {
-      if (process.platform === 'win32') {
-        fs.writeFileSync(dotGitPath, `gitdir: ${path.join(root, `${repoName}-${name}-missing-pointer`)}\n`);
-      } else {
-        fs.symlinkSync(realGitDir, dotGitPath, 'dir');
-      }
+    if (options.dotGit === 'missing-pointer') {
+      fs.writeFileSync(dotGitPath, `gitdir: ${path.join(root, `${repoName}-${name}-missing-pointer`)}\n`);
+    } else if (options.dotGit === 'symlink') {
+      fs.symlinkSync(realGitDir, dotGitPath, 'dir');
     } else {
       fs.writeFileSync(dotGitPath, `gitdir: ${realGitDir}\n`);
     }
     if (options.mtimeDate) {
-      if (options.symlinkDotGit && process.platform !== 'win32') {
+      if (options.dotGit === 'symlink') {
         fs.lutimesSync(dotGitPath, options.mtimeDate, options.mtimeDate);
       } else {
         fs.utimesSync(dotGitPath, options.mtimeDate, options.mtimeDate);
@@ -233,6 +245,7 @@ beforeEach(() => {
   state.gateWaiters.clear();
   state.activeGitCalls = 0;
   state.peakGitConcurrency = 0;
+  state.cleanupCommands = [];
   state.gitDirFallbackCalls = [];
   readLocalWorktreeReferences.mockClear();
   listRecycleRecords.mockClear();
@@ -324,14 +337,14 @@ describe('listWorktreeStorageOverview single-flight, DB snapshot sharing, and fa
     expect(candidates.items[0].category).toBe('protected');
   });
 
-  it('bounds conflictSnapshot .git symlink fallback concurrency and timeout budget in overview and auto-cleanup', async () => {
+  it('bounds conflictSnapshot missing .git pointer target fallback concurrency and timeout budget in overview and auto-cleanup', async () => {
     const oldDate = new Date(state.oldEpochSec * 1000);
-    const r1 = createRepoWithWorktrees('symlink-repo-1', ['w1', 'w2', 'w3', 'w4'], {
-      symlinkDotGit: true,
+    const r1 = createRepoWithWorktrees('missing-pointer-repo-1', ['w1', 'w2', 'w3', 'w4'], {
+      dotGit: 'missing-pointer',
       mtimeDate: oldDate,
     });
-    const r2 = createRepoWithWorktrees('symlink-repo-2', ['w1', 'w2', 'w3', 'w4'], {
-      symlinkDotGit: true,
+    const r2 = createRepoWithWorktrees('missing-pointer-repo-2', ['w1', 'w2', 'w3', 'w4'], {
+      dotGit: 'missing-pointer',
       mtimeDate: oldDate,
     });
     state.refsByOwner.set('owner-a', [
@@ -372,4 +385,37 @@ describe('listWorktreeStorageOverview single-flight, DB snapshot sharing, and fa
     expect(state.peakGitConcurrency).toBeLessThanOrEqual(2);
     expect(readLocalWorktreeReferences).toHaveBeenCalledTimes(1);
   }, 15_000);
+
+  it.skipIf(process.platform === 'win32')('protects POSIX .git symlinks and never dispatches a cleanup command', async () => {
+    const { repo, worktrees: [target] } = createRepoWithWorktrees('symlink-repo', ['w1'], {
+      dotGit: 'symlink',
+      mtimeDate: new Date(state.oldEpochSec * 1000),
+    });
+    state.refsByOwner.set('owner-a', [
+      { id: 's-link', status: 'archived', workingDir: repo, worktreePath: null, source: 'desktop', currentDatabase: true },
+    ]);
+    const policy = new Map<string, unknown>([['overrides', { enabled: true, idleDays: 7, deleteMergedBranches: true }]]);
+    _setWorktreeAutoCleanupPolicyStoreForTest({
+      get: (key: string, fallback?: unknown) => (policy.has(key) ? policy.get(key) : fallback),
+      set: (key: string, value: unknown) => { policy.set(key, value); },
+    } as never);
+    const deps: IdleCleanupDeps = {
+      withLock: (_path, run) => run(),
+      withLegacyGuard: (run) => run(() => true),
+    };
+
+    const removed = await track(runIdleWorktreeAutoCleanupIfEnabled(deps));
+    const manual = await cleanupIdleWorktrees({ baseRepo: repo, paths: [target] }, deps);
+    const forced = await cleanupIdleWorktrees({ baseRepo: repo, paths: [target], force: true }, deps);
+    expect(state.cleanupCommands).toEqual([]);
+    expect(removed).toBe(0);
+    for (const { results } of [manual, forced]) {
+      expect(results).toEqual([expect.objectContaining({ path: target, ok: false, skippedReason: 'failed' })]);
+    }
+    const { items } = await listWorktreeCleanupCandidates(repo);
+    expect(items).toEqual([
+      expect.objectContaining({ path: target, category: 'protected', protectedReason: 'check-unavailable' }),
+    ]);
+    expect(fs.lstatSync(path.join(target, '.git'), { bigint: true }).isSymbolicLink()).toBe(true);
+  });
 });

@@ -76,6 +76,30 @@ describe('createWorkLouderCodexActiveWindowRouter', () => {
     expect(router.resolve({ type: 'command', commandId: 'composer.submit' })).toBeNull();
   });
 
+  it.each(['approval.approve', 'approval.decline'] as const)(
+    'handles %s only in the focused Cindy window',
+    (commandId) => {
+      const main = fakeWindow('main');
+      const secondary = fakeWindow('secondary');
+      const utility = fakeWindow('utility');
+      let focused: typeof main | null = secondary;
+      const router = createWorkLouderCodexActiveWindowRouter({
+        getFocusedWindow: () => focused,
+        getMainWindow: () => main,
+        isActionWindow: (win) => win?.id === 'main' || win?.id === 'secondary',
+      });
+
+      expect(router.resolve({ type: 'command', commandId })).toBe(secondary);
+      focused = main;
+      expect(router.resolve({ type: 'command', commandId })).toBe(main);
+      focused = utility;
+      expect(router.resolve({ type: 'command', commandId })).toBeNull();
+      focused = null;
+      expect(router.resolve({ type: 'command', commandId })).toBeNull();
+      expect(router.resolve({ type: 'command', commandId: 'newTask' })).toBe(main);
+    },
+  );
+
   it('leaves voice, send, and scroll on the system frontmost app when Cindy is not focused', () => {
     const main = fakeWindow('main');
     const utility = fakeWindow('utility');

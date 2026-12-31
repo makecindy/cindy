@@ -61,7 +61,7 @@ export struct CompanionAvatar {
   }
 
   build() {
-    if (!this.row.group) {
+    if (!this.row.group || this.row.cloudImage) {
       Portrait({ row: this.row, portraitSize: this.portraitSize, load: this.load })
     } else if (this.row.faces?.length) {
       Stack({ alignContent: Alignment.TopStart }) {

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "companion-import:start",
+  "row": "| `companion-import:start` | invoke | contract | — | 0 | `bot-import/registration.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

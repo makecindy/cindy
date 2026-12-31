@@ -488,6 +488,18 @@ export function resolveDraftPluginSourceRoute(
     });
 }
 
+export function isLocalCustomModelGroupSelection(
+  config: ModelGroupsConfig,
+  selection: ModelGroupSelection | null | undefined,
+  isRemoteDraft: boolean,
+): boolean {
+  if (isRemoteDraft || !selection || selection.deviceId) {
+    return false;
+  }
+  const route = config.routes.find((item) => item.id === selection.id);
+  return Boolean(route && !route.parent);
+}
+
 export function userDefinedModelGroupRoutes(config: ModelGroupsConfig | null | undefined): ModelGroupRoute[] {
   return (config?.routes ?? []).filter((route) => !route.parent && !route.hidden);
 }

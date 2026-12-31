@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { readImRuntimePorts } from '../../../../desktop/src/main/im/shared/runtimePorts.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
@@ -50,6 +51,7 @@ export type RegionalTeamInputs = Pick<RegionalInputs, 'runtime' | 'transports' |
 export interface RegionalOffer {
   version: 1;
   teammatesDrained?(receipt: Readonly<RegionalReceipt>): boolean;
+  onTeammatesReady?(): void;
   peerInstance: string;
   assertReady(): void;
   pair: Pair;
@@ -72,7 +74,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
   const realm = ports.realm(), instance = ports.instance(), { credentials, captureDocument, sendToDocument } = ports;
   if (!offer || !admission || !db || !owner.dataOwnerId || owner.dataOwnerId !== db.userId ||
       (realm !== 'cn' && realm !== 'global') || !ports.current()) return;
-  const { peerInstance, pair, wechat, team, teammatesDrained } = offer;
+  const { peerInstance, pair, wechat, team, teammatesDrained, onTeammatesReady } = offer;
   const acquireHandoff = ports.acquireHandoff ?? acquireRegionalImHandoff;
   const { profile } = admission;
   const identity = Object.freeze({ ...owner, dataOwnerId: db.userId, profile, instance, realm });
@@ -181,7 +183,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       }
       if (channel.startsWith('wechatBot:') || channel.startsWith('wecomGroupNotification:')) {
         const wechatRuntime = wx;
-        return wechatRuntime ? args => wechatRuntime.invoke(request, channel as Parameters<typeof wechatRuntime.invoke>[1], args) : null;
+        return wechatRuntime ? args => wechatRuntime.invoke(request, channel as Parameters<typeof wechatRuntime.invoke>[1], args, randomUUID()) : null;
       }
       return null;
     };
@@ -204,6 +206,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
           partition: { credentials, owner, profile, realm: identity.realm, assertCurrent: current },
           readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
           readRealm: ports.realm, admission: ports.admission, holdGeneration: ports.holdGeneration,
+          connectionSignal: connection.signal,
           captureDocument, sendToDocument, canSendToDocument: ports.canSendToDocument });
         const results = await Promise.allSettled([controllers.start(), wx.start(lease, check)]);
         for (const r of results) if (r.status === 'rejected') throw r.reason;
@@ -226,6 +229,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
         transports: { ...team.transports, wechat: wx!.wechat } });
       term.assertCurrent();
       teamReady = true;
+      onTeammatesReady?.();
     }
     const requireTeam = () => { term.assertCurrent(); if (!teamReady) deny(); return term; };
     const whenReady = async () => { await startup; requireTeam(); };
@@ -246,7 +250,13 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       whenReady,
       check, term, start, preserveReply() { heldReceipt = true; },
       handles() { if (!active) deny(); term.assertCurrent(); return { controllers: controllers!, wx: wx! }; },
-      promoteActive() { handoff?.markActive(dispatchRegional, whenReady); },
+      promoteActive() {
+        handoff?.markActive(dispatchRegional, whenReady, async (markdown, check, beforeSend) => {
+          check();
+          term.assertCurrent();
+          await wx!.notifications.publishMarkdown(markdown, beforeSend ? async () => { check(); await beforeSend(); } : undefined);
+        });
+      },
       async stop() {
         let resolveDrained!: () => void;
         let rejectDrained!: (error: unknown) => void;
@@ -433,11 +443,19 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
         host.retireCleanly(prior);
       } else {
         try {
-          ports.admission()?.assertCurrent();
           host.retireCleanly(prior);
         } catch {
           host.releaseRetired();
         }
+      }
+    } else if (previous?.phase === 'take') {
+      const prior = previous;
+      previous = undefined;
+      previousConnectionLost = false;
+      try {
+        if (!host.retireCleanly(prior)) host.releaseRetired();
+      } catch {
+        host.releaseRetired();
       }
     } else {
       host.releaseRetired();

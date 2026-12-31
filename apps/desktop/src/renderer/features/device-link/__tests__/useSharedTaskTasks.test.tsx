@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { mockSharingVaultState } from './sharedTaskRelay';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { applySecondaryWindowAssignment } from '@/lib/secondaryWindow';
 import { clearSharedTaskHostRemoteDisabled } from '../sharedTaskVisibility';
+import { _resetRemoteConnectionV2ForTests } from '@/features/remote-connection-v2/useRemoteConnectionV2';
 import { notifySharedTaskMembershipChanged, useSharedTaskTasks } from '../useSharedTaskTasks';
 import { acknowledgeSharedTaskCompletion, applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity } from '../remoteSessionActivityStore';
 
@@ -33,6 +35,7 @@ function Probe() { useSharedTaskTasks(); return null; }
 async function render() { await act(async () => root.render(createElement(Probe))); }
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  _resetRemoteConnectionV2ForTests();
   vi.useFakeTimers(); vi.resetAllMocks(); setDataOwnerGeneration('guest');
   clearRemoteSessionActivity();
   state.account.mockImplementation(async command => command.action === 'list' ? [task] : {});
@@ -48,7 +51,7 @@ beforeEach(() => {
   } } });
   root = createRoot(document.createElement('div'));
 });
-afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
+afterEach(async () => { await act(async () => root.unmount()); _resetRemoteConnectionV2ForTests(); vi.useRealTimers(); });
 
 it.each(['cindy-make', 'cindy-make-merge'])('leaves a restored %s membership before publishing its session', async source => {
   state.invoke.mockResolvedValue({ id: task.sessionId, source });
@@ -400,4 +403,148 @@ it('does not poll shared tasks from a prewarmed window until it is assigned', as
   } finally {
     window.history.replaceState(null, '', original);
   }
+});
+
+
+it('stops polling shared-task:account while the sharing vault is unreadable and retries after the cooldown', async () => {
+  const emitVault = mockSharingVaultState();
+  state.account.mockRejectedValue(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"));
+  await render();
+  await act(async () => {});
+  await act(async () => { emitVault(true); });
+  const lists = () => state.account.mock.calls.filter(([command]) => command.action === 'list').length;
+  expect(lists()).toBe(1);
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  await act(async () => { state.status?.({ status: 'online' }); });
+  await act(async () => vi.advanceTimersByTimeAsync(4 * 60_000));
+  expect(lists()).toBe(1);
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(lists()).toBe(2);
+});
+
+it('resumes shared-task polling immediately when the sharing vault unreadable state clears', async () => {
+  const emitVault = mockSharingVaultState();
+  state.account
+    .mockRejectedValueOnce(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"))
+    .mockResolvedValue([]);
+  await render();
+  await act(async () => {});
+  const lists = () => state.account.mock.calls.filter(([command]) => command.action === 'list').length;
+  expect(lists()).toBe(1);
+  await act(async () => { emitVault(true); });
+  await act(async () => { emitVault(false); });
+  expect(lists()).toBe(2);
+});
+
+it('ignores a stale account vault failure after switching accounts', async () => {
+  const pending: Array<{ resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
+  state.account.mockImplementation(command => command.action === 'list'
+    ? new Promise((resolve, reject) => { pending.push({ resolve, reject }); })
+    : Promise.resolve({}));
+  await render();
+  await act(async () => { await Promise.resolve(); });
+  expect(pending).toHaveLength(1);
+  setDataOwnerGeneration('other');
+  await act(async () => { root.render(createElement(Probe)); });
+  await act(async () => { await Promise.resolve(); });
+  expect(pending).toHaveLength(2);
+  await act(async () => { pending[1].resolve([]); await Promise.resolve(); await Promise.resolve(); });
+  await act(async () => {
+    pending[0].reject(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  await act(async () => { notifySharedTaskMembershipChanged(); await Promise.resolve(); });
+  expect(pending).toHaveLength(3);
+});
+
+it('ignores a stale account success after the new account entered vault cooldown', async () => {
+  const emitVault = mockSharingVaultState();
+  const pending: Array<{ resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
+  state.account.mockImplementation(command => command.action === 'list'
+    ? new Promise((resolve, reject) => { pending.push({ resolve, reject }); })
+    : Promise.resolve({}));
+  await render();
+  await act(async () => { await Promise.resolve(); });
+  expect(pending).toHaveLength(1);
+  setDataOwnerGeneration('other');
+  await act(async () => { root.render(createElement(Probe)); });
+  await act(async () => { await Promise.resolve(); });
+  expect(pending).toHaveLength(2);
+  await act(async () => { emitVault(true); });
+  await act(async () => {
+    pending[1].reject(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  await act(async () => { pending[0].resolve([]); await Promise.resolve(); await Promise.resolve(); });
+  await act(async () => { notifySharedTaskMembershipChanged(); await Promise.resolve(); });
+  expect(pending).toHaveLength(2);
+});
+
+it('retries on reconnect and on schedule after an unflagged vault error', async () => {
+  state.account.mockRejectedValueOnce(new Error('AGENT_NET_SHARING_VAULT_UNREADABLE')).mockResolvedValue([]);
+  await render();
+  await act(async () => {});
+  const attempts = () => state.account.mock.calls.filter(([command]) => command.action === 'list').length;
+  expect(attempts()).toBe(1);
+  await act(async () => { state.status?.({ status: 'online' }); });
+  expect(attempts()).toBe(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+  expect(attempts()).toBe(4);
+});
+
+it.each([
+  'cindy:shared-task-membership-changed',
+  'cindy:shared-task-access-ended',
+])('preserves %s bypass across sharing vault cooldown and consumes it once after recovery', async eventName => {
+  const emitVault = mockSharingVaultState();
+  state.account.mockImplementation(async command => command.action === 'list' ? [task] : {});
+  state.invoke.mockRejectedValue(new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled'));
+  await render();
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  const lists = () => state.account.mock.calls.filter(([command]) => command.action === 'list').length;
+  const invokes = () => state.invoke.mock.calls.filter(([targetPeer]) => targetPeer === peer).length;
+  expect(lists()).toBe(1);
+  expect(invokes()).toBe(1);
+
+  await act(async () => { emitVault(true); });
+  await act(async () => { window.dispatchEvent(new Event(eventName)); await Promise.resolve(); });
+  expect(lists()).toBe(1);
+  expect(invokes()).toBe(1);
+
+  await act(async () => { emitVault(false); await Promise.resolve(); await Promise.resolve(); });
+  expect(lists()).toBe(2);
+  expect(invokes()).toBe(2);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(lists()).toBe(3);
+  expect(invokes()).toBe(2);
+});
+
+it('preserves membership-change bypass until sharing vault cooldown expires and consumes it once', async () => {
+  const emitVault = mockSharingVaultState();
+  state.account.mockImplementation(async command => command.action === 'list' ? [task] : {});
+  state.invoke.mockRejectedValue(new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled'));
+  await render();
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  await act(async () => { notifySharedTaskMembershipChanged(); await Promise.resolve(); await Promise.resolve(); });
+  const lists = () => state.account.mock.calls.filter(([command]) => command.action === 'list').length;
+  const invokes = () => state.invoke.mock.calls.filter(([targetPeer]) => targetPeer === peer).length;
+  expect(lists()).toBe(2);
+  expect(invokes()).toBe(2);
+
+  await act(async () => { emitVault(true); });
+  await act(async () => { notifySharedTaskMembershipChanged(); await Promise.resolve(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(4 * 60_000); });
+  expect(lists()).toBe(2);
+  expect(invokes()).toBe(2);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(lists()).toBe(3);
+  expect(invokes()).toBe(3);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(lists()).toBe(4);
+  expect(invokes()).toBe(3);
 });

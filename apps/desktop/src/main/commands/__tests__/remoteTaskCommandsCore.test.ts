@@ -27,7 +27,8 @@ it.each([true, false])('archive undo checks the original operation at restore.be
     const read = () => {
       const stored = db.prepare('SELECT status, updatedAt FROM sessions').get()!;
       return { id: 'fixture', status: String(stored.status), updatedAt: Number(stored.updatedAt),
-        lastActivityAt: 1, source: 'desktop', pinnedAt: null, hiddenAt: null, remoteHostId: null, agentDeviceId: null,
+        lastActivityAt: 1, source: 'desktop', pinnedAt: null, snoozedUntil: null, snoozedAt: null, userSendAt: null,
+        hiddenAt: null, remoteHostId: null, agentDeviceId: null,
         worktreePath: null, orcaRole: null, orcaRemoteLead: null, activeTurnStartedAt: null, lastTurnEndedAt: null,
         automation: 0, goal: 0, shared: 0, queued: 0, attached: 0 };
     };

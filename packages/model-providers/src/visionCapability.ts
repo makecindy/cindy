@@ -38,8 +38,12 @@ const VISION_MODEL_IDS = new Set([
   'deepseek-v4-flash',
   'deepseek/deepseek-v4-flash',
   'deepseek-v4.1-flash',
+  'deepseek-v4.1-flash-1214',
+  'deepseek-v4-1-flash-261214',
   'deepseek/deepseek-v4.1-flash',
 ]);
+
+const DEEPSEEK_V41_FLASH_VARIANT = /^(?:deepseek\/)?deepseek-v4[.-]1-flash(?:-(?:ultra-fast|economy|fast|free|1017|1214|261017|261214))*(?::(?:batch|1017|1214|261017|261214))?$/i;
 
 const TEXT_ONLY_GPT4_IDS = new Set([
   'gpt-4', 'gpt-4-0314', 'gpt-4-0613',
@@ -51,6 +55,7 @@ export function classifyVisionCapability(model: string): VisionCapability {
   const id = normalizeVisionModelId(model);
   if (EXPLICIT_VISION_MARKER.test(id)) return 'vision';
   if (VISION_MODEL_IDS.has(id.toLowerCase())) return 'vision';
+  if (DEEPSEEK_V41_FLASH_VARIANT.test(id)) return 'vision';
   const gptId = id.toLowerCase().replace(/^openai\//, '').replace(/:(?:auto|batch)$/, '');
   if (/^gpt-(?:oss|3\.5)(?:-|$)/.test(gptId) || TEXT_ONLY_GPT4_IDS.has(gptId)) return 'no-vision';
   if (/^gpt-(?:4o|4\.1|4\.5|4-turbo|[56](?:\.\d+)?)(?:-|$)/.test(gptId)) return 'vision';

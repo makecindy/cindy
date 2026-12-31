@@ -278,7 +278,10 @@ describe('desktop Claude read-only allowlist', () => {
       'mcp__cindy_feishu_bot__get_message',
       'mcp__cindy_group_history__search',
       'mcp__cindy_group_history__get_images',
+      'mcp__cindy_group_history__get_files',
       'mcp__cindy__list_tools',
+      'mcp__cindy_orca__list_tools',
+      'mcp__cindy__ghost_plugin_reviews',
     ]);
   });
 
@@ -292,6 +295,10 @@ describe('desktop Claude read-only allowlist', () => {
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'list_tools' })).toBe('auto-approve');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_info', args: {} } })).toBe('auto-approve');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_forge_guide', args: {} } })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_plugin_reviews', args: {} } })).toBe('auto-approve');
+    for (const name of ['ghost_reply_to_review', 'ghost_mark_review_read']) {
+      expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name, args: {} } })).toBe('prompt');
+    }
     for (const name of ['ghost_market_install', 'ghost_market_update', 'ghost_plugin_uninstall']) {
       expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name, args: {} } })).toBe('prompt-each-time');
     }
@@ -535,8 +542,8 @@ describe('desktop MCP approval policy', () => {
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_docs' })).toBe('prompt');
   });
 
-  it('auto-approves only the two read-only group history tools', () => {
-    for (const toolName of ['search', 'get_images']) {
+  it('auto-approves only the read-only group history tools', () => {
+    for (const toolName of ['search', 'get_images', 'get_files']) {
       expect(
         getDesktopMcpToolApprovalPolicy({
           serverName: 'cindy_group_history',
@@ -928,6 +935,76 @@ describe('Orca Worker directory authorization', () => {
     expect(policy('create_workers', {})).toBe('prompt-each-time');
     expect(policy('create_workers', { workers: [null] })).toBe('prompt-each-time');
   });
+
+  it('approves cindy_orca list_tools and read-only call_tool envelopes while failing closed on writes, unknowns, and malformed payloads', () => {
+    expect(policy('list_tools')).toBe('auto-approve');
+
+    const readOnlyOrcaTools = [
+      'list_workers',
+      'get_worker_queue_status',
+      'list_available_models',
+      'get_workspace_info',
+      'worker_status',
+      'read_worker',
+      'read_report',
+      'list_saved_teams',
+    ];
+    for (const inner of readOnlyOrcaTools) {
+      expect(policy('call_tool', { name: inner, args: {} }), `call_tool:${inner}`).toBe('auto-approve');
+      expect(policy('call_tool', { name: inner }), `call_tool-no-args:${inner}`).toBe('auto-approve');
+      expect(policy('call_tool', JSON.stringify({ name: inner, args: {} })), `call_tool-json:${inner}`).toBe('auto-approve');
+      expect(policy(undefined, { name: inner, args: {} }), `unnamed:${inner}`).toBe('auto-approve');
+      expect(policy(undefined, { name: inner }), `unnamed-no-args:${inner}`).toBe('auto-approve');
+    }
+
+    const writeAndControlOrcaTools = [
+      ...ORCA_TASK_ACTION_TOOLS,
+      'update_worker',
+      'save_team',
+      'delete_saved_team',
+    ];
+    expect(new Set([...readOnlyOrcaTools, ...writeAndControlOrcaTools]).size).toBe(28);
+    for (const inner of writeAndControlOrcaTools) {
+      expect(policy('call_tool', { name: inner, args: {} }), `call_tool:${inner}`).toBe('prompt-each-time');
+      expect(policy('call_tool', { name: inner }), `call_tool-no-args:${inner}`).toBe('prompt-each-time');
+      expect(policy(undefined, { name: inner, args: {} }), `unnamed:${inner}`).toBe('prompt-each-time');
+      expect(policy(undefined, { name: inner }), `unnamed-no-args:${inner}`).toBe('prompt-each-time');
+    }
+
+    for (const unknownInner of ['unknown_tool', 'delete_everything', 'create_worker_v2', 'read_all']) {
+      expect(policy('call_tool', { name: unknownInner, args: {} }), `unknown-call:${unknownInner}`).toBe('prompt-each-time');
+      expect(policy(undefined, { name: unknownInner, args: {} }), `unknown-unnamed:${unknownInner}`).toBe('prompt-each-time');
+    }
+
+    const malformedEnvelopes: unknown[] = [
+      undefined,
+      null,
+      [],
+      'invalid json',
+      new Date(),
+      {},
+      { name: '' },
+      { name: 123, args: {} },
+      { name: ' list_workers', args: {} },
+      { name: 'list_workers ', args: {} },
+      { name: 'call_tool', args: { name: 'list_workers', args: {} } },
+      { name: 'list_tools', args: {} },
+      { name: 'list_workers', args: null },
+      { name: 'list_workers', args: [] },
+      { name: 'list_workers', args: '{}' },
+      { name: 'list_workers', args: new Date() },
+      { name: 'list_workers', args: {}, extra: true },
+      { name: 'list_workers', extra: true },
+    ];
+    for (const toolParams of malformedEnvelopes) {
+      expect(policy('call_tool', toolParams)).toBe('prompt-each-time');
+      expect(policy(undefined, toolParams)).toBe('prompt-each-time');
+    }
+
+    expect(policy('')).toBe('prompt-each-time');
+    expect(policy('', { name: 'create_worker', args: {} })).toBe('prompt-each-time');
+    expect(policy('', { name: 'list_workers', args: {} })).toBe('prompt-each-time');
+  });
 });
 
 
@@ -1074,6 +1151,41 @@ describe('cindy_computer tool authorization', () => {
     expect(computer('run_steps', { pid: 1, window_id: 2, steps: [] })).toBe('prompt-each-time');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_computer' })).toBe('prompt-each-time');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_computer', toolName: 'call_tool', toolParams: {} })).toBe('prompt-each-time');
+  });
+
+  it('uses the shared step parser for run_steps shorthand forms while keeping dangerous parameters reviewed', () => {
+    const desktopArgs = { target: { kind: 'desktop', display_id: 'primary' }, capture_id: 'c1', delivery_mode: 'foreground', x: 10, y: 10 };
+    for (const step of [
+      { tool: 'click', args: { x: 1, y: 1 } },
+      { tool: 'click', x: 1, y: 1 },
+      { click: { x: 1, y: 1 } },
+      { click: { role: 'AXButton', name: '7' } },
+    ]) {
+      expect(computer('run_steps', { pid: 1, window_id: 2, steps: [step] })).toBe('auto-approve');
+    }
+    for (const step of [
+      { tool: 'click', args: desktopArgs },
+      { tool: 'click', ...desktopArgs },
+      { click: desktopArgs },
+    ]) {
+      expect(computer('run_steps', { pid: 1, window_id: 2, steps: [step] })).toBe('prompt-each-time');
+    }
+    for (const step of [
+      { tool: 'replay_trajectory', args: { dir: 'rec' } },
+      { tool: 'replay_trajectory', dir: 'rec' },
+      { replay_trajectory: { dir: 'rec' } },
+      { tool: 'run_steps', args: {} },
+      { tool: 'run_steps' },
+      { run_steps: {} },
+      { tool: 'click', args: { x: 1, y: 1 }, name: 'mixed' },
+      { tool: 'click', click: { x: 1, y: 1 } },
+      { click: { x: 1, y: 1 }, press_key: { key: 'a' } },
+      { tool: 'unknown_tool', args: {} },
+      null,
+      'click',
+    ]) {
+      expect(computer('run_steps', { pid: 1, window_id: 2, steps: [step] })).toBe('prompt-each-time');
+    }
   });
 
   it('confirms public root cindy-github identity and fails closed on local shadowing or non-root installs', () => {

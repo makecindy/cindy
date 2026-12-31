@@ -6,17 +6,21 @@ import { MessageSquarePlus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { composerDraftKeyForRightSidebarSession } from '@/features/cc-agent/newMakerDraftRightSidebar';
+import { useSelectionMenuPlacement, type SelectionMenuPlacement } from '@/hooks/useChatLayoutPreference';
+import { PluginUiSelectionActions } from '@/cindy-brain/PluginUiContributions';
 import type { ChatQuote } from '@/lib/chatQuotes';
 import { appendQuoteToDraft } from '@/lib/composerDraftStore';
 import { CHAT_SELECTION_EXCLUDE_SELECTOR, hasChatSelectionGap, isChatSelectionRow } from './chatSelectionClipboard';
 
 const QUOTE_MAX_CHARS = 4000;
+const SELECTION_MAX_CHARS = 128000;
 
 interface SelectionAnchor {
   text: string;
+  selection: string | null;
   x: number;
-  y: number;
-  placement: 'above' | 'below';
+  edge: DOMRect;
+  bounds: RectBounds;
 }
 
 const BUTTON_GAP_PX = 8;
@@ -82,7 +86,7 @@ function getRectBounds(rects: readonly DOMRect[]): RectBounds | null {
   };
 }
 
-function getFloatingAnchor(selection: Selection, range: Range): Omit<SelectionAnchor, 'text'> | null {
+function getFloatingAnchor(selection: Selection, range: Range): Omit<SelectionAnchor, 'text' | 'selection'> | null {
   const rects = Array.from(range.getClientRects()).filter(
     (rect) => rect.width > 0 && rect.height > 0,
   );
@@ -95,25 +99,42 @@ function getFloatingAnchor(selection: Selection, range: Range): Omit<SelectionAn
   const edgeRect = direction === 'forward' ? rects[rects.length - 1] : rects[0];
   if (!edgeRect) return null;
 
-  const edgeMiddleY = edgeRect.top + edgeRect.height / 2;
-  const boundsMiddleY = bounds.top + bounds.height / 2;
-  const canPlaceAbove =
-    edgeRect.top - BUTTON_GAP_PX - BUTTON_HEIGHT_ESTIMATE_PX >= BUTTON_MIN_TOP_PX;
-  const canPlaceBelow =
-    edgeRect.bottom + BUTTON_GAP_PX + BUTTON_HEIGHT_ESTIMATE_PX <= window.innerHeight;
-  const placement =
-    edgeMiddleY > boundsMiddleY && canPlaceBelow ? 'below' : canPlaceAbove ? 'above' : 'below';
-
   return {
     x: direction === 'forward' ? edgeRect.right : edgeRect.left,
-    y: placement === 'above' ? edgeRect.top : edgeRect.bottom,
-    placement,
+    edge: edgeRect,
+    bounds,
   };
 }
 
+const scopeSelector = '[data-selection-quote-scope]';
+const bodySelector = '[data-selection-quote-body]';
+
+function getMenuTop({ edge, bounds }: SelectionAnchor, placement: SelectionMenuPlacement, height: number): number {
+  const maxTop = Math.max(BUTTON_MIN_TOP_PX, window.innerHeight - height - BUTTON_EDGE_MARGIN_PX);
+  if (placement === 'below') {
+    const below = bounds.bottom + BUTTON_GAP_PX;
+    if (below <= maxTop) return below;
+    const above = bounds.top - BUTTON_GAP_PX - height;
+    if (above >= BUTTON_MIN_TOP_PX) return above;
+  }
+
+  const above = edge.top - BUTTON_GAP_PX - height;
+  const below = edge.bottom + BUTTON_GAP_PX;
+  const lowerEdge = edge.top + edge.height / 2 > bounds.top + bounds.height / 2;
+  return clamp((lowerEdge && below <= maxTop) || above < BUTTON_MIN_TOP_PX ? below : above, BUTTON_MIN_TOP_PX, maxTop);
+}
+
+function isAssistantBodySelection(range: Range, container: HTMLElement): boolean {
+  const start = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
+  const end = range.endContainer instanceof Element ? range.endContainer : range.endContainer.parentElement;
+  const startBody = start?.closest(bodySelector);
+  const endBody = end?.closest(bodySelector);
+  return !!startBody && startBody === endBody &&
+    startBody.getAttribute('data-selection-quote-role') === 'assistant' &&
+    container.contains(startBody);
+}
+
 function readQuoteText(selection: Selection, range: Range): string {
-  const scopeSelector = '[data-selection-quote-scope]';
-  const bodySelector = '[data-selection-quote-body]';
   const common = range.commonAncestorContainer;
   const element = common instanceof Element ? common : common.parentElement;
   if (!element) return '';
@@ -121,7 +142,11 @@ function readQuoteText(selection: Selection, range: Range): string {
     !element.closest(scopeSelector)
     && !Array.from(element.querySelectorAll(scopeSelector)).some(node => range.intersectsNode(node))
   )) return selection.toString();
+  return readSelectionRangeText(range);
+}
 
+export function readSelectionRangeText(range: Range): string {
+  const common = range.commonAncestorContainer;
   let text = '';
   let pendingBreaks = 0;
   let pendingSpace = false;
@@ -204,6 +229,52 @@ function readQuoteText(selection: Selection, range: Range): string {
   return text;
 }
 
+interface SelectionRangeKey {
+  range: Range;
+  anchorNode: Node;
+  anchorOffset: number;
+  focusNode: Node;
+  focusOffset: number;
+}
+
+function dropEmptyTail(range: Range, container: HTMLElement): Range {
+  if (range.endOffset > 0 || !container.contains(range.startContainer) || container.contains(range.endContainer)) return range;
+  const inside = range.cloneRange();
+  inside.setEnd(container, container.childNodes.length);
+  return inside;
+}
+
+function readSelectionRangeKey(selection: Selection | null): SelectionRangeKey | null {
+  if (!selection?.anchorNode || !selection.focusNode || selection.isCollapsed || selection.rangeCount === 0) return null;
+  return {
+    range: selection.getRangeAt(0),
+    anchorNode: selection.anchorNode,
+    anchorOffset: selection.anchorOffset,
+    focusNode: selection.focusNode,
+    focusOffset: selection.focusOffset,
+  };
+}
+
+function sameSelectionRangeKey(a: SelectionRangeKey | null, b: SelectionRangeKey | null): boolean {
+  return Boolean(
+    a && b &&
+    a.range === b.range &&
+    a.anchorNode === b.anchorNode &&
+    a.anchorOffset === b.anchorOffset &&
+    a.focusNode === b.focusNode &&
+    a.focusOffset === b.focusOffset,
+  );
+}
+
+function clearSelectionInContainer(container: HTMLElement | null): void {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !container) return;
+  const range = dropEmptyTail(sel.getRangeAt(0), container);
+  if (container.contains(range.startContainer) && container.contains(range.endContainer)) {
+    sel.removeAllRanges();
+  }
+}
+
 export function SelectionQuoteButton({
   sessionId,
   draftKey = sessionId,
@@ -212,8 +283,10 @@ export function SelectionQuoteButton({
   sourcePath,
   getQuoteText,
   getQuoteMetadata,
+  onAddToChat,
   onAskInSideChat,
 }: {
+  onAddToChat?: () => void;
   onAskInSideChat?: (quote: string) => Promise<boolean>;
   sessionId: string;
   draftKey?: string;
@@ -224,15 +297,20 @@ export function SelectionQuoteButton({
   containerRef: React.RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation();
+  const placement = useSelectionMenuPlacement();
   const [anchor, setAnchor] = useState<SelectionAnchor | null>(null);
   const [openingSideChat, setOpeningSideChat] = useState(false);
   const pillRef = useRef<HTMLDivElement>(null);
-  const [pillWidth, setPillWidth] = useState(200);
+  const [pillSize, setPillSize] = useState({ width: 200, height: BUTTON_HEIGHT_ESTIMATE_PX });
   useLayoutEffect(() => {
-    if (anchor && pillRef.current) setPillWidth(pillRef.current.getBoundingClientRect().width);
+    if (!anchor || !pillRef.current) return;
+    const { width, height } = pillRef.current.getBoundingClientRect();
+    setPillSize(size => size.width === width && size.height === height ? size : { width, height });
   }, [anchor, openingSideChat, onAskInSideChat, t]);
   const anchorRef = useRef<SelectionAnchor | null>(null);
   anchorRef.current = anchor;
+  const pointerOriginRef = useRef<'idle' | 'inside' | 'outside'>('idle');
+  const dismissedSelectionRef = useRef<SelectionRangeKey | null>(null);
 
   const commitQuote = useCallback((selectionAnchor: SelectionAnchor) => {
     const text =
@@ -240,13 +318,31 @@ export function SelectionQuoteButton({
         ? `${selectionAnchor.text.slice(0, QUOTE_MAX_CHARS)}…`
         : selectionAnchor.text;
     const metadata = getQuoteMetadata?.() ?? null;
-    appendQuoteToDraft(
+    if (onAddToChat) onAddToChat();
+    else appendQuoteToDraft(
       composerDraftKeyForRightSidebarSession(draftKey),
       sourcePath ? { text, sourcePath, ...(metadata ?? {}) } : { text },
     );
     window.getSelection()?.removeAllRanges();
+    dismissedSelectionRef.current = null;
     setAnchor(null);
-  }, [draftKey, getQuoteMetadata, sourcePath]);
+  }, [draftKey, getQuoteMetadata, onAddToChat, sourcePath]);
+
+  const dismissSelection = useCallback(() => {
+    window.getSelection()?.removeAllRanges();
+    dismissedSelectionRef.current = null;
+    setAnchor(null);
+  }, []);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    return () => {
+      clearSelectionInContainer(containerRef.current ?? container);
+      pointerOriginRef.current = 'idle';
+      dismissedSelectionRef.current = null;
+      setAnchor(null);
+    };
+  }, [sessionId, draftKey, containerRef, sourcePath]);
 
   useEffect(() => {
     const readSelectionInStream = (): SelectionAnchor | null => {
@@ -254,7 +350,7 @@ export function SelectionQuoteButton({
       if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
       const container = containerRef.current;
       if (!container) return null;
-      const range = sel.getRangeAt(0);
+      const range = dropEmptyTail(sel.getRangeAt(0), container);
       if (
         !container.contains(range.startContainer) ||
         !container.contains(range.endContainer)
@@ -266,25 +362,97 @@ export function SelectionQuoteButton({
       const text = raw.replace(/^[\r\n]+/, '').replace(/[\r\n]+$/, '');
       const floatingAnchor = getFloatingAnchor(sel, range);
       if (!floatingAnchor) return null;
+      const selection = isAssistantBodySelection(range, container)
+        ? text.slice(0, SELECTION_MAX_CHARS) : null;
 
-      return { text, ...floatingAnchor };
+      return { text, selection, ...floatingAnchor };
     };
 
-    let selectionFrame = 0;
-    const onMouseUp = () => {
-      cancelAnimationFrame(selectionFrame);
-      selectionFrame = requestAnimationFrame(() => setAnchor(readSelectionInStream()));
+    let selectionFrame: { id: number; startedInStream: boolean } | null = null;
+    let selectionAtMouseDown: SelectionRangeKey | null = null;
+    const cancelSelectionFrame = () => {
+      if (!selectionFrame) return;
+      cancelAnimationFrame(selectionFrame.id);
+      selectionFrame = null;
+    };
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target instanceof Node ? event.target : null;
+      if (target && pillRef.current?.contains(target)) return;
+      const currentContainer = containerRef.current;
+      const insideContainer = Boolean(target && currentContainer?.contains(target));
+      pointerOriginRef.current = insideContainer ? 'inside' : 'outside';
+      cancelSelectionFrame();
+      selectionAtMouseDown = readSelectionRangeKey(window.getSelection());
+      if (!insideContainer) {
+        dismissedSelectionRef.current = selectionAtMouseDown;
+        setAnchor(null);
+      }
+    };
+    const onMouseUp = (event: MouseEvent) => {
+      const origin = pointerOriginRef.current;
+      pointerOriginRef.current = 'idle';
+      const target = event.target instanceof Node ? event.target : null;
+      if (target && pillRef.current?.contains(target)) return;
+      const currentContainer = containerRef.current;
+      const targetInsideContainer = Boolean(target && currentContainer?.contains(target));
+      if (origin === 'outside' && !targetInsideContainer) return;
+      cancelSelectionFrame();
+      const frameId = requestAnimationFrame(() => {
+        selectionFrame = null;
+        const previousSelection = origin === 'inside' ? selectionAtMouseDown : null;
+        selectionAtMouseDown = null;
+        const currentSelection = readSelectionRangeKey(window.getSelection());
+        if (sameSelectionRangeKey(currentSelection, previousSelection)) {
+          dismissedSelectionRef.current = currentSelection;
+          setAnchor(null);
+          return;
+        }
+        if (sameSelectionRangeKey(currentSelection, dismissedSelectionRef.current)) {
+          return;
+        }
+        dismissedSelectionRef.current = null;
+        setAnchor(readSelectionInStream());
+      });
+      selectionFrame = { id: frameId, startedInStream: origin === 'inside' };
     };
     const onCopy = () => {
-      cancelAnimationFrame(selectionFrame);
+      cancelSelectionFrame();
+      dismissedSelectionRef.current = readSelectionRangeKey(window.getSelection());
       setAnchor(null);
     };
     const onSelectionChange = () => {
-      const sel = window.getSelection();
-      if ((!sel || sel.isCollapsed) && anchorRef.current) setAnchor(null);
+      const currentSelection = readSelectionRangeKey(window.getSelection());
+      if (!sameSelectionRangeKey(currentSelection, selectionAtMouseDown)) {
+        selectionAtMouseDown = null;
+      }
+      if (!currentSelection) {
+        dismissedSelectionRef.current = null;
+        cancelSelectionFrame();
+        if (anchorRef.current) setAnchor(null);
+        return;
+      }
+      if (
+        dismissedSelectionRef.current &&
+        !sameSelectionRangeKey(currentSelection, dismissedSelectionRef.current)
+      ) {
+        dismissedSelectionRef.current = null;
+      }
+      if (!anchorRef.current || selectionFrame?.startedInStream) return;
+      cancelSelectionFrame();
+      setAnchor(readSelectionInStream());
     };
     const onScrollOrResize = () => {
-      if (anchorRef.current) setAnchor(null);
+      if (!anchorRef.current) return;
+      const currentSelection = readSelectionRangeKey(window.getSelection());
+      const changedSelection = currentSelection &&
+        !sameSelectionRangeKey(currentSelection, selectionAtMouseDown) &&
+        !sameSelectionRangeKey(currentSelection, dismissedSelectionRef.current);
+      if (selectionFrame?.startedInStream && changedSelection) return;
+      cancelSelectionFrame();
+      if (pointerOriginRef.current !== 'inside' || !changedSelection) {
+        dismissedSelectionRef.current = currentSelection;
+      }
+      setAnchor(null);
     };
     const container = containerRef.current;
     if (container) container.dataset.selectionQuoteContext = '';
@@ -293,13 +461,15 @@ export function SelectionQuoteButton({
       const currentSelection = readSelectionInStream();
       if (currentSelection) commitQuote(currentSelection);
     });
+    document.addEventListener('mousedown', onMouseDown, true);
     document.addEventListener('mouseup', onMouseUp);
     document.addEventListener('selectionchange', onSelectionChange);
     document.addEventListener('scroll', onScrollOrResize, true);
     window.addEventListener('resize', onScrollOrResize);
     return () => {
-      cancelAnimationFrame(selectionFrame);
+      cancelSelectionFrame();
       if (dismissOnCopy) container?.removeEventListener('copy', onCopy);
+      document.removeEventListener('mousedown', onMouseDown, true);
       document.removeEventListener('mouseup', onMouseUp);
       document.removeEventListener('selectionchange', onSelectionChange);
       document.removeEventListener('scroll', onScrollOrResize, true);
@@ -323,18 +493,9 @@ export function SelectionQuoteButton({
       onMouseDown={(e) => e.preventDefault()}
       className="fixed z-float-top flex w-max max-w-[calc(100vw-16px)] flex-wrap justify-center gap-1 rounded-full bg-popover p-1 shadow-[shadow:var(--shadow-menu)]"
       style={{
-        left: clamp(anchor.x, pillWidth / 2 + BUTTON_EDGE_MARGIN_PX, window.innerWidth - pillWidth / 2 - BUTTON_EDGE_MARGIN_PX),
-        top:
-          anchor.placement === 'above'
-            ? Math.max(anchor.y - BUTTON_GAP_PX, BUTTON_MIN_TOP_PX)
-            : Math.min(
-                anchor.y + BUTTON_GAP_PX,
-                Math.max(
-                  BUTTON_MIN_TOP_PX,
-                  window.innerHeight - BUTTON_HEIGHT_ESTIMATE_PX - BUTTON_GAP_PX,
-                ),
-              ),
-        transform: anchor.placement === 'above' ? 'translate(-50%, -100%)' : 'translate(-50%, 0)',
+        left: clamp(anchor.x, pillSize.width / 2 + BUTTON_EDGE_MARGIN_PX, window.innerWidth - pillSize.width / 2 - BUTTON_EDGE_MARGIN_PX),
+        top: getMenuTop(anchor, placement, pillSize.height),
+        transform: 'translateX(-50%)',
       }}
     >
       <Button variant="secondary" size="sm" compact type="button" onClick={handleAdd}>
@@ -346,20 +507,17 @@ export function SelectionQuoteButton({
           setOpeningSideChat(true);
           try {
             if (await onAskInSideChat(anchor.text.slice(0, QUOTE_MAX_CHARS))) {
-              const sel = window.getSelection();
-              const container = containerRef.current;
-              if (sel && sel.rangeCount > 0 && container) {
-                const range = sel.getRangeAt(0);
-                if (container.contains(range.startContainer) && container.contains(range.endContainer)) {
-                  sel.removeAllRanges();
-                }
-              }
+              clearSelectionInContainer(containerRef.current);
+              dismissedSelectionRef.current = null;
               setAnchor(null);
             }
           } finally { setOpeningSideChat(false); }
         }}>
         {t(openingSideChat ? 'chat.sideChat.opening' : 'chat.sideChat.title')}
       </Button>}
+      {anchor.selection !== null && (
+        <PluginUiSelectionActions sessionId={sessionId} selection={anchor.selection} onDone={dismissSelection} />
+      )}
     </div>,
     document.body,
   );

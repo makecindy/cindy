@@ -2,15 +2,22 @@ import {
   createProviderShareQuotaAccounts,
   emptyProviderShareQuotaAccount,
   type ProviderShareQuotaAccountPorts,
+  type ProviderShareQuotaAccounts,
+  type ProviderShareQuotaReadOptions,
 } from '../../../../desktop/src/main/device-link/providerShareQuotaAccountCore.js';
 import { providerGroupCodexUsageSnapshot } from '../../../../desktop/src/main/provider-group/usage.js';
+import type { CodexAccountUsagePayload } from '../../../../desktop/src/main/usageBroadcasterCore.js';
 import type { SubscriptionProvider } from '../../../../desktop/src/shared/subscriptionAccounts.js';
-import type { ProviderShareQuotaAccountResult } from '../../../../desktop/src/shared/providerShareInsights.js';
+import type {
+  ProviderShareQuotaAccount,
+  ProviderShareQuotaAccountResult,
+} from '../../../../desktop/src/shared/providerShareInsights.js';
 import { pluginEngineKeyFromProviderId } from '../../../../desktop/src/shared/pluginEngines.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostEnterpriseQuotaReader } from '../enterprise-quota.js';
 import type { HostUsageService } from '../usage-service.js';
 import type { createHostServerApi } from '../../server-api.js';
+import type { SubscriptionAccountUsageInput } from './providerGroup/subscriptionAccountFactsCore.js';
 import { captureSharePolicyRuntime, type SharePolicyInputs } from './providerSharePolicyInputsCore.js';
 
 export interface ShareQuotaPool {
@@ -28,23 +35,38 @@ export interface SharePoolPlacement {
   login(kind: SubscriptionProvider, id: string): { usageFingerprint: string; generation: number } | null;
 }
 
+type PoolRows = Omit<SharePoolPlacement, 'login'>;
+
+function poolRows(ref: NonNullable<ReturnType<PoolRows['resolve']>>, inputs: PoolRows): { poolId: string; ids: string[] } | undefined {
+  const pool = inputs.read(ref.kind);
+  if (!pool) return undefined;
+  if (pool.disconnected && ref.providerId === ref.kind) return { poolId: ref.kind, ids: [] };
+  const pinned = ref.providerId === ref.kind ? undefined : inputs.pinned(ref);
+  const poolId = pinned ? inputs.placement(ref.kind, pinned) : ref.providerId;
+  const ids = pool.accounts.filter(row => !row.paused && (!pinned || pinned === row.id)
+    && inputs.placement(ref.kind, row.id) === poolId && !(pool.disconnected && poolId === ref.kind)).map(row => row.id);
+  return { poolId, ids };
+}
+
+export function shareQuotaLoginTargets(providerId: string, inputs: PoolRows): { kind: SubscriptionProvider; accountIds: string[] } | null {
+  if (!inputs.readable()) changed();
+  const ref = inputs.resolve(providerId);
+  if (!ref || ref.apiKey) return null;
+  return { kind: ref.kind, accountIds: poolRows(ref, inputs)?.ids ?? [ref.ownAccount ?? 'default'] };
+}
+
 export function readShareQuotaPool(providerId: string, inputs: SharePoolPlacement): ShareQuotaPool | undefined {
   if (!inputs.readable()) changed();
   const ref = inputs.resolve(providerId);
   if (!ref || ref.apiKey) return undefined;
-  const pool = inputs.read(ref.kind);
-  if (!pool) return undefined;
-  if (pool.disconnected && ref.providerId === ref.kind) return { kind: ref.kind, poolId: ref.kind, accounts: [] };
-  const pinned = ref.providerId === ref.kind ? undefined : inputs.pinned(ref);
-  const poolId = pinned ? inputs.placement(ref.kind, pinned) : ref.providerId;
-  const accounts = pool.accounts.flatMap(row => {
-    if (row.paused || (pinned && pinned !== row.id)) return [];
-    if (inputs.placement(ref.kind, row.id) !== poolId || (pool.disconnected && poolId === ref.kind)) return [];
-    const login = inputs.login(ref.kind, row.id);
+  const rows = poolRows(ref, inputs);
+  if (!rows) return undefined;
+  const accounts = rows.ids.flatMap(id => {
+    const login = inputs.login(ref.kind, id);
     if (!login?.usageFingerprint.trim() || !Number.isSafeInteger(login.generation) || login.generation < 0) return [];
-    return [{ id: row.id, identity: login.usageFingerprint, generation: login.generation }];
+    return [{ id, identity: login.usageFingerprint, generation: login.generation }];
   });
-  return { kind: ref.kind, poolId, accounts };
+  return { kind: ref.kind, poolId: rows.poolId, accounts };
 }
 
 export interface ShareQuotaInputs extends Pick<SharePolicyInputs, 'lifecycle' | 'capture' | 'providers'> {
@@ -55,12 +77,23 @@ export interface ShareQuotaInputs extends Pick<SharePolicyInputs, 'lifecycle' | 
   modelAccessApiBaseUrl(): string;
   deviceLinkApiBaseUrl(): string;
   quotaGeneration(): number;
+  prepareLogins(providerId: string, check: () => void, options?: ProviderShareQuotaReadOptions): Promise<void>;
   standaloneLogin(providerId: string): ReturnType<SharePoolPlacement['login']> | 'not-applicable';
   pluginEngineSuspended: ProviderShareQuotaAccountPorts['pluginEngineSuspended'];
   pluginEnginePoolUsages: ProviderShareQuotaAccountPorts['pluginEnginePoolUsages'];
   pool(providerId: string): ShareQuotaPool | undefined;
+  liveUsage(kind: SubscriptionProvider, account: ShareQuotaPool['accounts'][number]): SubscriptionAccountUsageInput | undefined;
   readUsage(kind: SubscriptionProvider, accountId: string, fallbackKeys: readonly string[]): Promise<Record<string, unknown> | null>;
   legacyCodexProvider(accountId: string): string | undefined;
+  codexCachedUsage?(providerId: string): Promise<CodexAccountUsagePayload | null>;
+}
+
+type ClaudeUsage = NonNullable<SubscriptionAccountUsageInput['claudeUsage']>;
+
+function withStoredPlan(live: ClaudeUsage, stored: Record<string, unknown> | null): ClaudeUsage {
+  if (!stored || live.subscriptionType || live.planTier || live.planDisplayName) return live;
+  const { subscriptionType, planTier, planDisplayName } = stored as Partial<ClaudeUsage>;
+  return { ...live, subscriptionType, planTier, planDisplayName };
 }
 
 function changed(): never {
@@ -118,14 +151,19 @@ export function createShareQuotaInputs(inputs: ShareQuotaInputs) {
         seen.add(account.identity);
         return true;
       });
-      const entries = await Promise.all(unique.map(async ({ id, identity }) => {
+      const entries = await Promise.all(unique.map(async account => {
+        const { id, identity } = account;
+        const live = inputs.liveUsage(pool.kind, account);
+        if (pool.kind === 'openai' && live?.codexUsage) return { kind: pool.kind, usage: { codexUsage: live.codexUsage } };
         const legacy = pool.kind === 'openai' && id !== 'default' ? inputs.legacyCodexProvider(id) : undefined;
         const fallback = id === 'default' ? [pool.kind === 'openai' ? 'codex' : 'claude-code'] : legacy ? ['codex:' + legacy] : [];
         const value = await guarded(() => inputs.readUsage(pool.kind, id, fallback).catch(() => null));
-        if (value?.accountFingerprint !== identity) return { kind: pool.kind, usage: undefined };
+        const stored = value?.accountFingerprint === identity ? value : null;
+        if (pool.kind === 'anthropic' && live?.claudeUsage) return { kind: pool.kind, usage: { claudeUsage: withStoredPlan(live.claudeUsage, stored) } };
+        if (!stored) return { kind: pool.kind, usage: undefined };
         const usage = pool.kind === 'anthropic'
-          ? { claudeUsage: value }
-          : { codexUsage: providerGroupCodexUsageSnapshot(value) };
+          ? { claudeUsage: stored }
+          : { codexUsage: providerGroupCodexUsageSnapshot(stored) };
         return { kind: pool.kind, usage };
       }));
       assertCurrent();
@@ -138,11 +176,12 @@ export function createShareQuotaInputs(inputs: ShareQuotaInputs) {
       scopeKey: () => key,
       listProviders: () => guarded(() => inputs.providers.listProviders({ allowSideEffects: false })),
       pluginEngineSuspended: engine => { assertCurrent(); return inputs.pluginEngineSuspended(engine); },
-      pluginEnginePoolUsages: id => guarded(() => inputs.pluginEnginePoolUsages(id)),
+      pluginEnginePoolUsages: (id, options) => guarded(() => inputs.pluginEnginePoolUsages(id, options)),
       subscriptionPoolUsages,
       claudeSubscriptionUsage: (id, options) => subscription(() => usage.readClaudeSubscription(id, options)),
-      xaiSubscriptionUsage: id => subscription(() => usage.readXaiSubscription(id)),
+      xaiSubscriptionUsage: (id, options) => subscription(() => usage.readXaiSubscription(id, options)),
       codexRateLimits: id => subscription(() => usage.readCodexRateLimits(id)),
+      ...(inputs.codexCachedUsage ? { codexCachedUsage: id => subscription(() => inputs.codexCachedUsage!(id)) } : {}),
       personalCloudMember() {
         assertCurrent();
         const kind = inputs.accountKind() ?? changed();
@@ -178,27 +217,45 @@ export function createShareQuotaInputs(inputs: ShareQuotaInputs) {
     }
     return active = bind(key, providerId, standalone, stamp);
   }
-  return {
-    async result(providerId: string): Promise<ProviderShareQuotaAccountResult> {
-      const { check } = captureSharePolicyRuntime(inputs);
-      const plugin = pluginEngineKeyFromProviderId(providerId);
-      const poolStamp = () => plugin ? undefined : JSON.stringify(inputs.pool(providerId));
-      const before = poolStamp();
-      const entry = reader(providerId, !plugin && before === undefined);
+  async function readGuarded<T>(
+    providerId: string,
+    read: (quota: ProviderShareQuotaAccounts) => Promise<T>,
+    fallback: () => T,
+    options?: ProviderShareQuotaReadOptions,
+  ): Promise<T> {
+    const { check } = captureSharePolicyRuntime(inputs);
+    const plugin = pluginEngineKeyFromProviderId(providerId);
+    const prepare = async () => {
+      if (plugin) return;
+      await inputs.prepareLogins(providerId, check, options);
       check();
-      if (!entry) return emptyProviderShareQuotaAccount('unavailable');
-      try {
-        const result = await entry.accounts.result(providerId);
-        entry.assertCurrent();
-        if (before !== poolStamp()) return emptyProviderShareQuotaAccount('unavailable');
-        entry.assertCurrent();
-        return result;
-      } catch (error) {
-        if (!(error instanceof LoginChanged)) throw error;
-        entry.assertAuthority();
-        if (active === entry) active = undefined;
-        return emptyProviderShareQuotaAccount('unavailable');
-      }
+    };
+    await prepare();
+    const poolStamp = () => plugin ? undefined : JSON.stringify(inputs.pool(providerId));
+    const before = poolStamp();
+    const entry = reader(providerId, !plugin && before === undefined);
+    check();
+    if (!entry) return fallback();
+    try {
+      const value = await read(entry.accounts);
+      await prepare();
+      entry.assertCurrent();
+      if (before !== poolStamp()) return fallback();
+      entry.assertCurrent();
+      return value;
+    } catch (error) {
+      if (!(error instanceof LoginChanged)) throw error;
+      entry.assertAuthority();
+      if (active === entry) active = undefined;
+      return fallback();
+    }
+  }
+  return {
+    result(providerId: string): Promise<ProviderShareQuotaAccountResult> {
+      return readGuarded(providerId, quota => quota.result(providerId), () => emptyProviderShareQuotaAccount('unavailable'));
+    },
+    accounts(providerId: string, options?: ProviderShareQuotaReadOptions): Promise<ProviderShareQuotaAccount[]> {
+      return readGuarded(providerId, quota => quota.accounts(providerId, options), () => [emptyProviderShareQuotaAccount('unavailable')], options);
     },
   };
 }

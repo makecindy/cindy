@@ -7,6 +7,18 @@ type ViewIntent = Omit<PluginViewUsageActivation, 'revision'>;
 const accepted = new WeakSet<ViewIntent>();
 let navigation: { id: string; intent: ViewIntent } | undefined;
 
+export function trackIndependentPluginView(instanceId: string) {
+  const { acquirePanelSlot, releasePanelSlot } = window.electronAPI?.ghosts ?? {};
+  if (!acquirePanelSlot || !releasePanelSlot) return;
+  const scope = crypto.randomUUID();
+  const slot = acquirePanelSlot(instanceId, scope, scope).catch(() => null);
+  return () => {
+    void slot.then(lease => {
+      if (lease?.acquired && lease.token) void releasePanelSlot(instanceId, lease.token, scope).catch(() => {});
+    });
+  };
+}
+
 export function capturePluginViewIntent(
   instanceId: string, kind: ViewIntent['kind'], source: ViewIntent['source'] = 'user',
 ): ViewIntent {

@@ -1,6 +1,7 @@
 import {
   parseProviderShareInvitationIntent,
   parseProviderShareLink,
+  type ProviderShareAcceptResult,
   type ProviderShareInvitationIntent,
   type ProviderShareLinkPreview,
   type ProviderShareRequestState,
@@ -37,7 +38,12 @@ import {
   startProviderShareCrossRegion,
   stopProviderShareCrossRegion,
 } from './providerShareCrossRegion.js';
-import { forgetProviderShareGuestPrefs, isProviderShareCredentialConsentSkipped, retryProviderShareGuestPrefsRemovals } from './providerShareGuestPrefs.js';
+import {
+  forgetProviderShareGuestPrefs,
+  isProviderShareCredentialConsentSkipped,
+  retryProviderShareGuestPrefsRemovals,
+  withProviderShareGuestLeave,
+} from './providerShareGuestPrefs.js';
 import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
 import { invalidateProviderMetadataContinuity } from './providerMetadataContinuity.js';
 import { resetStandbyCatalogBackoff } from './providerShareAvailabilityBackoff.js';
@@ -169,6 +175,7 @@ const requests = createProviderShareGuestRequests({
     sendRequest: (invitation, card) => providerShareApi.sendRequest(invitation, card),
     getRequest: requestId => providerShareApi.getRequest(requestId),
     withdraw: requestId => providerShareApi.withdraw(requestId),
+    acceptInvitation: memberId => providerShareApi.acceptInvitation(memberId),
     leave: memberId => providerShareApi.leave(memberId),
   },
   identityCard: invitation => fetchIdentityCard('share-request', sha256Hex(invitation)),
@@ -184,6 +191,7 @@ const requests = createProviderShareGuestRequests({
   refreshReceived: reason => refreshReceivedShares(reason),
   refreshReceivedAfterCurrent: reason => refreshReceivedSharesAfterCurrent(reason),
   prefs: {
+    withLeave: (shareId, leave) => withProviderShareGuestLeave(shareId, leave),
     forget: shareId => forgetProviderShareGuestPrefs(shareId),
     setCredentialConsent: (shareId, region, skip) => setProviderShareCredentialConsentFromIpc(shareId, region, skip),
     credentialConsentSkipped: shareId => isProviderShareCredentialConsentSkipped(shareId),
@@ -209,6 +217,10 @@ export function getProviderShareRequest(requestId: string): Promise<ProviderShar
 
 export function withdrawProviderShareRequest(requestId: string): Promise<void> {
   return requests.withdraw(requestId);
+}
+
+export function acceptProviderShareInvitation(memberId: string): Promise<ProviderShareAcceptResult> {
+  return requests.acceptInvitation(memberId);
 }
 
 export function leaveProviderShare(memberId: string): Promise<void> {

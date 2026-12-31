@@ -1,4 +1,6 @@
-import { bookmarkHistoryReadingTail, historyReadingTailChanged, type HistoryReadingTail } from '@cindy/maker-shared/message-window';
+import {
+  bookmarkHistoryReadingTail, historyReadingTailAdvanced, historyReadingTailChanged, type HistoryReadingTail,
+} from '@cindy/maker-shared/message-window';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -14,9 +16,10 @@ export type MessageReadingPosition = {
 export function shouldRestoreMobileReadingPosition(
   saved: MessageReadingPosition | undefined,
   currentTail: HistoryReadingTail | undefined,
+  tailFresh = true,
 ): boolean {
   if (!saved || saved.atEnd || !saved.anchor) return false;
-  return !historyReadingTailChanged(saved.readingTail, currentTail);
+  return !(tailFresh ? historyReadingTailChanged : historyReadingTailAdvanced)(saved.readingTail, currentTail);
 }
 
 interface ReadingPositionStorage {

@@ -141,7 +141,7 @@ describe('permission persistence without a live runtime', () => {
         INSERT INTO bot_session_links (bot_id,session_id,role,route_key) VALUES ('bot-1','lane','channel','im:dingtalk:connection:group:test');`);
       const { session, send } = welcomeRuntime('lane', 'codex');
       await session.setPermissionMode(mode === 'untracked Auto' ? 'auto' : 'bypassPermissions');
-      const policy = createDingTalkTurnPermissionPolicy('guest-input', false);
+      const policy = createDingTalkTurnPermissionPolicy('guest-input', false)!;
       let guard!: () => void;
       let cleanup: (() => void) | undefined;
       session.setTurnLifecycleObserver({

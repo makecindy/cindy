@@ -1154,4 +1154,48 @@ describe('远控另一台电脑时的供应商聚合路由（sourceRoutes）', (
       delete catalogs.byDevice[normalShareKey];
     }
   });
+
+  it('keeps followSession active on home catalog instead of locking remoteBrowse onto an empty share', () => {
+    const emptyShareKey = 'model-catalog:' + JSON.stringify(['device-b', 'share:empty-plugin']);
+    const normalShareKey = 'model-catalog:' + JSON.stringify(['device-b', 'share:abc']);
+    catalogs.byDevice[emptyShareKey] = [];
+    catalogs.byDevice[normalShareKey] = catalogs.byDevice['share:abc'];
+    try {
+      renderControlledTaskPanel(
+        {
+          catalogHostDeviceId: 'device-b',
+          selectedDeviceId: 'share:empty-plugin',
+          devices: [
+            { deviceId: 'share:empty-plugin', name: 'Empty Share' },
+            {
+              deviceId: 'share:abc',
+              name: 'S Shared · zhuyuan',
+              favoriteSource: {
+                shareId: 'abc',
+                memberId: 'm2',
+                providerId: 's-shared',
+                owner: { region: 'global' },
+              },
+            },
+          ],
+        },
+        {
+          modelId: 'gemini-4-neon',
+          currentProviderId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          followSession: {
+            active: true,
+            label: 'Follow companion',
+            onFollow: vi.fn(),
+          },
+        },
+      );
+
+      expect(screen.queryByText('newChat.modelSelector.remoteEmpty')).toBeNull();
+      expect(within(list()).getByText('B Model')).toBeTruthy();
+      expect(within(list()).getByText('Follow companion')).toBeTruthy();
+    } finally {
+      delete catalogs.byDevice[emptyShareKey];
+      delete catalogs.byDevice[normalShareKey];
+    }
+  });
 });

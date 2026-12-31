@@ -4,7 +4,8 @@ import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { chromium } from 'playwright-core';
+import type { chromium } from 'playwright-core';
+import { hostChromium } from './chromium-loader.js';
 
 const exec = promisify(execFile);
 const PROBE_TIMEOUT_MS = 10_000;
@@ -38,7 +39,26 @@ const versionMismatch: HostChromiumReadiness = {
 
 export function resolveHostChromiumExecutable(packaged: boolean, bundled: string | null): string | null {
   const configured = process.platform === 'linux' ? process.env.CINDY_HOST_CHROMIUM_EXECUTABLE?.trim() : undefined;
-  return packaged ? (bundled ? configured || bundled : null) : chromium.executablePath();
+  return packaged ? (bundled ? configured || bundled : null) : hostChromium().executablePath();
+}
+
+export function createHostChromiumRuntime(layout: {
+  packaged: boolean;
+  chromiumExecutable: string | null;
+  chromiumInventory?: ChromiumProbeOptions['release'];
+}, deps: ChromiumProbeDeps = {}) {
+  let executable = layout.packaged ? resolveHostChromiumExecutable(true, layout.chromiumExecutable) : undefined;
+  const options = {
+    get executablePath() {
+      if (executable === undefined) executable = resolveHostChromiumExecutable(false, null);
+      return executable;
+    },
+    release: layout.chromiumInventory,
+  };
+  return {
+    get executablePath() { return options.executablePath; },
+    probe: createHostChromiumProbe(options, deps),
+  };
 }
 
 async function matchesRelease(executable: string, { inventory, entry }: NonNullable<ChromiumProbeOptions['release']>) {
@@ -71,7 +91,6 @@ async function appArmorRestrictsUserns() {
 
 export function createHostChromiumProbe(options: ChromiumProbeOptions, deps: ChromiumProbeDeps = {}) {
   let result: Promise<HostChromiumReadiness> | undefined;
-  const launch = deps.launch ?? (opts => chromium.launch(opts));
   const linux = deps.linux ?? process.platform === 'linux';
   const missingLibraries = deps.missingLibraries ?? readMissingLibraries;
   const restricted = deps.appArmorRestrictsUserns ?? appArmorRestrictsUserns;
@@ -79,8 +98,9 @@ export function createHostChromiumProbe(options: ChromiumProbeOptions, deps: Chr
     const executable = options.executablePath;
     if (!executable || !path.isAbsolute(executable)) return startFailed;
     if (options.release && !await matchesRelease(executable, options.release)) return versionMismatch;
+    const launcher = deps.launch ? { launch: deps.launch } : hostChromium();
     try {
-      const browser = await launch({ executablePath: executable, headless: true, chromiumSandbox: true, timeout: PROBE_TIMEOUT_MS });
+      const browser = await launcher.launch({ executablePath: executable, headless: true, chromiumSandbox: true, timeout: PROBE_TIMEOUT_MS });
       await browser.close();
       return { available: true };
     } catch (error) {
@@ -98,5 +118,8 @@ export function createHostChromiumProbe(options: ChromiumProbeOptions, deps: Chr
       return startFailed;
     }
   }
-  return () => result ??= probe();
+  return () => result ??= probe().catch(error => {
+    result = undefined;
+    throw error;
+  });
 }

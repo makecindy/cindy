@@ -22,6 +22,7 @@ import {
   type TaskInboxRow,
   type TaskInboxViewItem,
 } from '../localDb/taskInboxViewCore.js';
+import type { AutoRunTiming } from '@cindy/maker-shared/live-task-priority';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import {
@@ -29,6 +30,7 @@ import {
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
 import { remoteVisibleSessionSql } from '../localDb/ipc/botRemoteVisibility.js';
+import { nonTerminalBoundaryMessageSql } from '../localDb/sessionTerminal.js';
 import type { ControlSteerOutcome } from './agent-input-coordinator.desktop.js';
 import type { PersistedSessionActivityFacts } from './sessionActivityProjection.js';
 import type { SessionQueueInspectionEntry } from './sessionQueueInspection.js';
@@ -85,6 +87,7 @@ LEFT JOIN messages tail ON tail.rowid = (
   SELECT m.rowid FROM messages m
   WHERE m.session_id = s.id AND m.rewind_at IS NULL
     AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
+    AND ${nonTerminalBoundaryMessageSql('m')}
   ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1
 )
 WHERE s.status = 'active'
@@ -188,6 +191,7 @@ export interface VoiceSessionControllerDeps {
   ): number | null | 'locked';
   queryVisibleSessions?(): Promise<VoiceVisibleSessionRow[]>;
   queryFollowingSessionIds?(): Promise<ReadonlySet<string>>;
+  queryAutoRunTimings?(): Promise<ReadonlyMap<string, readonly AutoRunTiming[]>>;
   isProjectMuted?(row: VoiceVisibleSessionRow): boolean;
   createBatchActivityReader?(
     persisted: ReadonlyMap<string, PersistedSessionActivityFacts>,
@@ -776,9 +780,10 @@ export function createVoiceSessionController(
           reason: 'TASK_LIST_UNAVAILABLE',
         };
       }
-      const [rows, followingSessionIds] = await Promise.all([
+      const [rows, followingSessionIds, autoRunTimings] = await Promise.all([
         deps.queryVisibleSessions(),
         deps.queryFollowingSessionIds ? deps.queryFollowingSessionIds() : Promise.resolve(undefined),
+        deps.queryAutoRunTimings?.(),
       ]);
       const persisted = buildPersistedActivityFactsMap(rows);
       const readActivity =
@@ -798,6 +803,7 @@ export function createVoiceSessionController(
           readActivity,
           getLiveSession: deps.getLiveSession,
           followingSessionIds,
+          autoRunTimings,
           isProjectMuted: deps.isProjectMuted,
           now: deps.now,
         },

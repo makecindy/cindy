@@ -55,7 +55,7 @@ import { useBotGroupRoster } from '@/session/useBotGroupRoster';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from '@/session/BotGroupAvatars';
 import { botGroupPictureFromAvatar } from '@cindy/maker-shared/botGroupChat';
 import { OFFLINE_AVATAR_OPACITY } from '@/session/BotGroupList';
-import { botGroupMemberLinks, orderedBotGroups } from '@/session/botGroupRemote';
+import { botGroupAvatarMembers, orderedBotGroups } from '@/session/botGroupRemote';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { orderedTeammates, teammateResourceRoute } from '@/session/teammateNavigation';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -128,9 +128,7 @@ function IncomingShareGroupTile({
   const styles = useThemedStyles(makeStyles);
   const identityFor = useBotGroupIdentities(row.host.deviceId);
   const name = resolveRemoteText(row.item.display.title, i18n.language);
-  const members = botGroupMemberLinks(row.item, i18n.language).map((member) =>
-    identityFor(member.botId, member.label, row.groupMembers?.find((identity) => identity.botId === member.botId)),
-  );
+  const members = botGroupAvatarMembers(row, i18n.language, identityFor);
   return (
     <Pressable
       accessibilityRole="button"

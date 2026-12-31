@@ -1116,6 +1116,12 @@ describe('mobile composer rich input HTML', () => {
     expect(selection.anchorNode).toBe(children[0]);
     expect(selection.anchorOffset).toBe(4);
     expect(focusCalls).toBe(0);
+    windowStub.cindyComposer?.applyDocument({
+      version: 1,
+      nodes: [{ type: 'text', text: 'draft' }, { type: 'quote', quote: { text: 'quoted' } }],
+    }, false, { nodeIndex: 2, offset: 0 });
+    expect(children).toHaveLength(3);
+    expect(selection.anchorNode).toBe(children[2]);
     expect(legacyHtml).not.toContain('.flatMap(');
   });
 

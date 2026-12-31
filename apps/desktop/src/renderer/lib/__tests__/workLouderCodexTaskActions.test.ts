@@ -96,6 +96,81 @@ describe('workLouderCodexTaskActions', () => {
     expect(mocks.toast.success).toHaveBeenCalled();
   });
 
+  it('copies assistant prose without trailing goal blocks', async () => {
+    mocks.listMessagesFor.mockResolvedValueOnce([
+      {
+        role: 'assistant',
+        content: 'Done.\n```json\n{"goal_status":"complete","reason":"ok"}\n```',
+        id: 'assistant-1',
+        createdAt: '2026-08-18T02:00:00.000Z',
+      },
+    ]);
+
+    await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
+
+    expect(mocks.writeText).toHaveBeenCalledWith('## Cindy\n\nDone.');
+    expect(mocks.toast.success).toHaveBeenCalled();
+  });
+
+  it('copies assistant prose with non-verdict goal JSON intact', async () => {
+    mocks.listMessagesFor.mockResolvedValueOnce([
+      {
+        role: 'assistant',
+        content: 'Payload:\n{"goal_status":"draft","count":2}',
+        id: 'assistant-1',
+        createdAt: '2026-08-18T02:00:00.000Z',
+      },
+      {
+        role: 'assistant',
+        content: '{"goal_setup":"ready"}',
+        id: 'assistant-2',
+        createdAt: '2026-08-18T01:00:00.000Z',
+      },
+    ]);
+
+    await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
+
+    expect(mocks.writeText).toHaveBeenCalledWith(
+      '## Cindy\n\n{"goal_setup":"ready"}\n\n## Cindy\n\nPayload:\n{"goal_status":"draft","count":2}',
+    );
+  });
+
+  it('drops assistant sections whose visible body is empty after removing goal blocks', async () => {
+    mocks.listMessagesFor.mockResolvedValueOnce([
+      {
+        role: 'assistant',
+        content: '```json\n{"goal_status":"complete","reason":"ok"}\n```',
+        id: 'goal-only',
+        createdAt: '2026-08-18T02:00:00.000Z',
+      },
+      {
+        role: 'user',
+        content: 'hello',
+        id: 'user-1',
+        createdAt: '2026-08-18T01:00:00.000Z',
+      },
+    ]);
+
+    await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
+
+    expect(mocks.writeText).toHaveBeenCalledWith('## User\n\nhello');
+    expect(mocks.writeText.mock.calls[0]![0]).not.toContain('## Cindy');
+    expect(mocks.writeText.mock.calls[0]![0]).not.toContain('goal_status');
+  });
+
+  it('warns instead of copying an empty heading for a goal-only conversation', async () => {
+    mocks.listMessagesFor.mockResolvedValueOnce([
+      { role: 'assistant', content: '{"goal_setup":true,"ready":true}', id: 'goal-only', createdAt: '2026-08-18T02:00:00.000Z' },
+    ]);
+
+    await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
+
+    expect(mocks.writeText).not.toHaveBeenCalled();
+    expect(mocks.toast.warning).toHaveBeenCalledWith(
+      'settings.shortcuts.workLouderCodex.commands.copyConversationMarkdown.empty',
+    );
+  });
+
   it('continues across trimmed remote pages even when a page contains only tool rows', async () => {
     const createdAt = '2026-08-18T02:00:00.000Z';
     const agentMeta = { remoteRowsTrimmed: true, remoteContentTruncated: true };

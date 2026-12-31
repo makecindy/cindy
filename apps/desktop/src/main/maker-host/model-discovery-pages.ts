@@ -1,4 +1,4 @@
-import { isOpenRouterModelsUrl, mergeModelMetadata, parseModelsListResponse, type DiscoveredModel } from '@cindy/model-providers';
+import { isOpenRouterModelsUrl, mergeDiscoveredModelMetadata, mergeModelMetadata, parseModelsListResponse, type DiscoveredModel } from '@cindy/model-providers';
 
 export interface CollectedModelDiscoveryPages {
   models: DiscoveredModel[] | null;
@@ -29,15 +29,20 @@ function hasUnfollowedPagination(data: Record<string, unknown>, collected: numbe
 }
 
 function mergeDiscoveredModel(previous: DiscoveredModel, model: DiscoveredModel): DiscoveredModel {
-  return {
+  const merged = {
     ...previous,
     ...model,
     name: model.discoveredMetadata?.name ?? previous.discoveredMetadata?.name ?? previous.name,
     contextWindow: model.contextWindow ?? previous.contextWindow,
-    discoveredMetadata: mergeModelMetadata(previous.discoveredMetadata, model.discoveredMetadata),
+    discoveredMetadata: mergeDiscoveredModelMetadata(previous.discoveredMetadata, model.discoveredMetadata ?? {},
+      { openRouterCatalog: false, nativeApiInferred: model.nativeApiInferred }),
     ...(previous.discoveredCost || model.discoveredCost
       ? { discoveredCost: { ...previous.discoveredCost, ...model.discoveredCost } } : {}),
   };
+  if ([previous, model].some(m => m.discoveredMetadata?.nativeApi !== undefined && !m.nativeApiInferred)) {
+    delete merged.nativeApiInferred;
+  }
+  return merged;
 }
 
 function outputSignature(model: DiscoveredModel): string {

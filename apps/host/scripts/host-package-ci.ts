@@ -10,6 +10,7 @@ import { desktopClientBuildEnv } from '../../../scripts/shared/client-endpoint-b
 import { tarExecutable } from '../../../scripts/shared/packaged-env.mts';
 import { verifyPackagedReviewPdf } from './host-package-pdf.ts';
 import { HOST_PACKAGE_RENDERER_CONFIG } from './host-package-inputs.ts';
+import { assertOpenToOtherUsers } from './host-package-release.ts';
 import { assertPackagedTreeObserver } from './host-package-tree-observer.ts';
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
@@ -191,6 +192,7 @@ async function checkRelease(dir: string, region: Region) {
   assert.equal(release.arch, process.arch);
   assert.equal(release.environment, undefined);
   assert.ok(release.version);
+  assertOpenToOtherUsers(dir);
   await assertPackagedTreeObserver(dir, process.platform, process.arch);
   return release;
 }

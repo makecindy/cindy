@@ -87,6 +87,12 @@ describe('resolve interaction source boundary', () => {
     );
   });
 
+  it('keeps desktop-only permission approval available to the local owner', () => {
+    const decision = { kind: 'permission', behavior: 'allow' };
+    expect(() => fromDeviceLink(decision, true)).toThrow('PERMISSION_DENIED');
+    expect(() => assertResolveInteractionOrigin(decision, true)).not.toThrow();
+  });
+
   it.each([
     { kind: 'plugin_setup', action: 'run_action', actionId: 'oauth:account' },
     { kind: 'issue_confirm', confirmed: true },

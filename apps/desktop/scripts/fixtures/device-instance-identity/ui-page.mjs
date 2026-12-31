@@ -17,18 +17,20 @@ export default {
   notCovered: 'Live device discovery, sign-in, remote-control commands and network connectivity.',
   stubs: {
     'src/renderer/contexts/AuthContext': {
-      partial: 'export const useAuth = () => ({ mode: "cloud", dataOwnerId: "fixture" });',
+      partial: `export const useAuth = () => ({ mode: 'cloud', dataOwnerId: 'fixture', isAuthenticated: true });
+export const useOptionalAuthUser = () => null;`,
     },
     'src/renderer/hooks/useActiveMainView': {
       partial: 'export const useActiveMainView = () => ({ navigateToView() {} });',
     },
-    'src/renderer/components/sidebar/MobileDownloadDialog': 'export const MobileDownloadDialog = () => null;',
+    'src/renderer/components/sidebar/MobileDownloadDialog':
+      'export const MobileDownloadDialog = () => null; export const resolveMobileDownloadUrl = () => null;',
     'src/renderer/hooks/useDeviceLinkSettings': {
       partial: `const noop = async () => undefined; let settings;
 export const useDeviceLinkSettings = () => settings ??= {
-  enabled: true, linkStatus: 'online', devices: ${data}.directory, controlledBy: [],
-  revokedControllers: [], disabledControlDeviceIds: [], listError: null, refreshing: false,
-  refresh: noop, setEnabled: noop, rename: noop, remove: noop, disconnectAll: noop,
+  stateKnown: true, enabled: true, linkStatus: 'online', connectionIssue: null, standby: false,
+  devices: ${data}.directory, controlledBy: [], revokedControllers: [], disabledControlDeviceIds: [],
+  listError: null, listDenied: false, refreshing: false, refresh: noop, disconnect: noop, setEnabled: noop, rename: noop, remove: noop, disconnectAll: noop,
   revoke: noop, restore: noop, setDeviceControlEnabled: noop, rejoining: false, rejoin: noop,
 };`,
     },
@@ -64,15 +66,17 @@ export const useMachineSwitcher = () => ({
   },
   async check(page, ui) {
     const modal = page.getByRole('dialog');
-    const row = (scope, entry) => scope.locator(`[data-device-id="${entry.deviceId}"]`);
-    const checkNames = async (scope) => {
-      assert.equal(await row(scope, release).getByText('DEV', { exact: true }).count(), 0);
-      await row(scope, development).getByText('DEV', { exact: true }).waitFor();
-      await row(scope, release).getByText('v0.1.190', { exact: true }).waitFor();
-      await row(scope, development).getByText(await ui.t('remoteDevice.statusModal.card.remoteControlOff')).waitFor();
+    const checkNames = async (row, remoteControlOff) => {
+      assert.equal(await row(release).getByText('DEV', { exact: true }).count(), 0);
+      await row(development).getByText('DEV', { exact: true }).waitFor();
+      await row(release).getByText('v0.1.190', { exact: true }).waitFor();
+      await row(development).getByText(await ui.t(remoteControlOff)).waitFor();
     };
     await ui.capture('device-list');
-    if (ui.role === 'after') await checkNames(page.getByTestId('device-list'));
+    if (ui.role === 'after') {
+      const cards = page.getByTestId('device-list');
+      await checkNames((entry) => cards.locator(`[data-device-id="${entry.deviceId}"]`), 'remoteDevice.statusModal.card.remoteControlOff');
+    }
     await page.getByRole('button', { name: new RegExp(await ui.t('ccAgent.sidebar.machineSwitcher.menuTrigger')) }).click();
     const menu = page.getByRole('menu');
     await menu.waitFor();
@@ -90,6 +94,8 @@ export const useMachineSwitcher = () => ({
     await page.getByTestId('open-status').click();
     await modal.waitFor();
     await ui.capture('status-and-control');
-    if (ui.role === 'after') await checkNames(modal);
+    if (ui.role === 'after') {
+      await checkNames((entry) => modal.locator(`[data-status-row="${entry.deviceId}"]`), 'statusDevices.device.hint.peerOff');
+    }
   },
 };

@@ -8,6 +8,7 @@ import {
   AUTO_REVIEW_USER_INTENT,
   INHERITED_CAPABILITY_SELECTION,
   MAIN_OWNED_SEND_CONTEXT,
+  type ModelCompactionPolicy,
   type SendOptions,
   type StartSessionOptions,
   type TurnPermissionOrigin,
@@ -19,6 +20,7 @@ import {
   projectAutoReviewUserReferences,
   type AutoReviewUserIntent,
 } from '@cindy/maker-shared/auto-review-intent';
+import type { ExecutionActor, ExecutionActorKind } from '@cindy/maker-shared/execution-policy';
 import { REMOTE_AGENT_PLUGIN_ENGINE_KIND, REMOTE_AGENT_RELAY_KEY_PATTERN, type RemoteAgentEngineKind, type RemoteAgentKind } from '@cindy/device-link';
 
 import {
@@ -82,6 +84,7 @@ export interface RemoteAgentWireWorkspace {
   shell: string;
   osVersion?: string;
   homeDir?: string;
+  homeDirRealPath?: string;
   isGitRepo: boolean;
 }
 
@@ -117,6 +120,7 @@ export interface RemoteAgentWireStartOptions {
   vendorOptions?: Record<string, unknown>;
   invalidResumeCallback?: boolean;
   contextWindowBudget?: number;
+  compactionPolicy?: ModelCompactionPolicy;
   subscriptionReservePercent?: number;
 }
 
@@ -137,9 +141,15 @@ export interface RemoteAgentWireImportFile {
   data: string;
 }
 
+export interface RemoteAgentWireCachedBundle {
+  key: string;
+  digest: string;
+}
+
 export interface RemoteAgentWirePersonal {
   memory?: string;
   files: RemoteAgentWireFile[];
+  cachedBundles?: RemoteAgentWireCachedBundle[];
   permissions?: { allow?: string[]; deny?: string[]; ask?: string[] };
   instructions?: string;
   managedSkills?: RemoteAgentWireManagedSkill[];
@@ -158,6 +168,7 @@ export const REMOTE_AGENT_SYNC_FILE_BYTES = 512 * 1024;
 export const REMOTE_AGENT_SYNC_TOTAL_BYTES = 4 * 1024 * 1024;
 export const MAX_MANAGED_SKILL_BYTES = 16 * 1024 * 1024;
 export const MAX_MANAGED_SKILLS = 512;
+export const MAX_PERSONAL_CACHE_BUNDLES = 256;
 
 const MANAGED_SKILL_PART = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -210,6 +221,7 @@ export interface RemoteAgentOpenPayload {
   imageDeliveryEpoch?: number;
   sessionId: string;
   virtualWorkspace?: boolean;
+  acceptsWorkspaceNames?: boolean;
   groupAssigned?: boolean;
   relay?: string;
   relayModelAccess?: boolean;
@@ -217,6 +229,7 @@ export interface RemoteAgentOpenPayload {
   acceptsGroupSwitch?: boolean;
   groupSwitchToken?: string;
   requireGroupSwitchToken?: true;
+  acceptsCacheMiss?: true;
   options: RemoteAgentWireStartOptions;
   workspace: RemoteAgentWireWorkspace;
   projectFiles: RemoteAgentWireFile[];
@@ -245,7 +258,12 @@ export const PROJECT_INSTRUCTION_DIRECTORIES = [
   '.pi/skills',
   '.pi/prompts',
 ] as const;
-const PERSONAL_PREFIXES = ['.claude/skills/', '.claude/agents/', '.claude/commands/', '.claude/rules/', '.agents/skills/', '.codex/skills/'];
+export const PERSONAL_PREFIXES = ['.claude/skills/', '.claude/agents/', '.claude/commands/', '.claude/rules/', '.agents/skills/', '.codex/skills/'] as const;
+
+export function isPersonalBundleKey(key: string): boolean {
+  if (!isSafeProjectFilePath(key) || !PERSONAL_PREFIXES.some((prefix) => key.startsWith(prefix))) return false;
+  return key.split('/').length === 3;
+}
 
 const START_STRING_FIELDS = [
   'effort', 'userPrompt', 'botProfilePrompt', 'botProfileContextPrompt', 'botUserProfilePrompt',
@@ -278,6 +296,7 @@ export function encodeStartOptions(opts: StartSessionOptions, kind?: RemoteAgent
     const value = record[key];
     if (typeof value === 'boolean') (wire as unknown as Record<string, unknown>)[key] = value;
   }
+  if (kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && opts.fastMode === 'ultrafast') wire.fastMode = 'ultrafast';
   if (opts.vendorOptions) {
     const vendor: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(opts.vendorOptions)) {
@@ -293,7 +312,24 @@ export function encodeStartOptions(opts: StartSessionOptions, kind?: RemoteAgent
   if (reservePercent !== undefined) wire.subscriptionReservePercent = reservePercent;
   const contextWindowBudget = normalizeContextWindowBudget(opts.contextWindowBudget);
   if (contextWindowBudget !== null) wire.contextWindowBudget = contextWindowBudget;
+  const compactionPolicy = normalizeWireCompactionPolicy(opts.compactionPolicy);
+  if (compactionPolicy !== undefined) wire.compactionPolicy = compactionPolicy;
   return wire;
+}
+
+export function normalizeWireCompactionPolicy(value: unknown): ModelCompactionPolicy | undefined {
+  if (!isRecord(value)) return undefined;
+  if (value.mode === 'native') return { mode: 'native' };
+  if (
+    value.mode === 'pct'
+    && typeof value.pct === 'number'
+    && Number.isInteger(value.pct)
+    && value.pct >= 50
+    && value.pct <= 95
+  ) {
+    return { mode: 'pct', pct: value.pct };
+  }
+  return undefined;
 }
 
 export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions {
@@ -318,6 +354,7 @@ export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions 
     const item = optBool(value[key]);
     if (item !== undefined) (wire as unknown as Record<string, unknown>)[key] = item;
   }
+  if (value.fastMode === 'ultrafast') wire.fastMode = 'ultrafast';
   if (isRecord(value.vendorOptions)) {
     const vendor: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value.vendorOptions)) {
@@ -331,6 +368,8 @@ export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions 
   if (reservePercent !== undefined) wire.subscriptionReservePercent = reservePercent;
   const contextWindowBudget = normalizeContextWindowBudget(value.contextWindowBudget);
   if (contextWindowBudget !== null) wire.contextWindowBudget = contextWindowBudget;
+  const compactionPolicy = normalizeWireCompactionPolicy(value.compactionPolicy);
+  if (compactionPolicy !== undefined) wire.compactionPolicy = compactionPolicy;
   return wire;
 }
 
@@ -349,6 +388,7 @@ function decodeWorkspace(value: unknown): RemoteAgentWireWorkspace {
     shell: optString(value.shell, 256) ?? 'bash',
     ...(optString(value.osVersion, 256) ? { osVersion: optString(value.osVersion, 256) } : {}),
     ...(optString(value.homeDir, 4096) ? { homeDir: optString(value.homeDir, 4096) } : {}),
+    ...(optString(value.homeDirRealPath, 4096) ? { homeDirRealPath: optString(value.homeDirRealPath, 4096) } : {}),
     isGitRepo: value.isGitRepo === true,
   };
 }
@@ -388,6 +428,7 @@ export function decodeOpenPayload(value: unknown): RemoteAgentOpenPayload {
     ...(typeof value.imageDeliveryEpoch === 'number' && Number.isSafeInteger(value.imageDeliveryEpoch) && value.imageDeliveryEpoch >= 0
       ? { imageDeliveryEpoch: value.imageDeliveryEpoch } : {}),
     ...(value.virtualWorkspace === true ? { virtualWorkspace: true } : {}),
+    ...(value.acceptsWorkspaceNames === true ? { acceptsWorkspaceNames: true } : {}),
     ...(value.groupAssigned === true ? { groupAssigned: true } : {}),
     ...(typeof value.relay === 'string' && REMOTE_AGENT_RELAY_KEY_PATTERN.test(value.relay) ? { relay: value.relay } : {}),
     ...(value.relayModelAccess === true ? { relayModelAccess: true } : {}),
@@ -399,6 +440,7 @@ export function decodeOpenPayload(value: unknown): RemoteAgentOpenPayload {
       ? { groupSwitchToken: value.groupSwitchToken }
       : {}),
     ...(value.requireGroupSwitchToken === true ? { requireGroupSwitchToken: true as const } : {}),
+    ...(value.acceptsCacheMiss === true ? { acceptsCacheMiss: true as const } : {}),
     options: decodeStartOptions(value.options),
     workspace: decodeWorkspace(value.workspace),
     projectFiles,
@@ -463,6 +505,17 @@ function decodePersonal(value: unknown): RemoteAgentWirePersonal {
         : [];
     }),
   };
+  if (Array.isArray(value.cachedBundles)) {
+    if (value.cachedBundles.length > MAX_PERSONAL_CACHE_BUNDLES) throw new Error('REMOTE_AGENT_INVALID');
+    const seenKeys = new Set<string>();
+    const cachedBundles = value.cachedBundles.flatMap((item): RemoteAgentWireCachedBundle[] => {
+      if (!isRecord(item) || typeof item.key !== 'string' || typeof item.digest !== 'string') return [];
+      if (!isPersonalBundleKey(item.key) || !/^[0-9a-f]{64}$/.test(item.digest) || seenKeys.has(item.key)) return [];
+      seenKeys.add(item.key);
+      return [{ key: item.key, digest: item.digest }];
+    });
+    if (cachedBundles.length) personal.cachedBundles = cachedBundles;
+  }
   const memory = optString(value.memory);
   if (memory) personal.memory = memory;
   const instructions = optString(value.instructions);
@@ -629,6 +682,7 @@ export interface RemoteAgentWireSendOptions {
   retryTranscriptUserEntryId?: string;
   userName?: string;
   planMode?: boolean;
+  preservePlanMode?: boolean;
   throwOnStartFailure?: boolean;
   origin?: unknown;
   turnAttemptToken?: number;
@@ -643,6 +697,7 @@ export interface RemoteAgentWireSendOptions {
     delegatedContinuation?: true;
     inheritedCapabilitySelection?: string;
     asyncQuestionAnswer?: true;
+    executionActor?: ExecutionActor;
   };
 }
 
@@ -679,6 +734,7 @@ export async function encodeSendOptions(
     retryTranscriptUserEntryId: opts.retryTranscriptUserEntryId,
     userName: opts.userName,
     planMode: opts.planMode,
+    preservePlanMode: opts.preservePlanMode,
     throwOnStartFailure: opts.throwOnStartFailure,
     origin: jsonSafe(opts.origin),
     turnAttemptToken: opts.turnAttemptToken,
@@ -720,6 +776,10 @@ export async function encodeSendOptions(
   if (opts[AUTO_REVIEW_DELEGATED_CONTINUATION]) cindy.delegatedContinuation = true;
   if (typeof opts[INHERITED_CAPABILITY_SELECTION] === 'string') cindy.inheritedCapabilitySelection = opts[INHERITED_CAPABILITY_SELECTION];
   if (opts[ASYNC_QUESTION_ANSWER]) cindy.asyncQuestionAnswer = true;
+  if (opts.executionActor) {
+    const actor = normalizeWireExecutionActor(opts.executionActor);
+    if (actor) cindy.executionActor = actor;
+  }
   if (Object.keys(cindy).length) wire.cindy = cindy;
   return {
     wire,
@@ -750,6 +810,20 @@ function sanitizeWireAutoReviewUserIntent(value: unknown): AutoReviewUserIntent 
   });
 }
 
+type TurnPermissionImChannel = Extract<TurnPermissionOrigin, { kind: 'im' }>['channel'];
+
+const TURN_PERMISSION_IM_CHANNELS: Record<TurnPermissionImChannel, true> = {
+  feishu: true,
+  discord: true,
+  slack: true,
+  wechat: true,
+  telegram: true,
+  dingtalk: true,
+  wecom: true,
+  imessage: true,
+  cindy: true,
+};
+
 function decodeOrigin(value: unknown): TurnPermissionOrigin | undefined {
   if (!isRecord(value) || typeof value.kind !== 'string') return undefined;
   switch (value.kind) {
@@ -759,8 +833,9 @@ function decodeOrigin(value: unknown): TurnPermissionOrigin | undefined {
     case 'hook':
       return typeof value.source === 'string' ? { kind: 'hook', source: value.source } : undefined;
     case 'im': {
-      const channels = ['feishu', 'discord', 'slack', 'wechat', 'telegram', 'dingtalk', 'wecom', 'imessage'] as const;
-      const channel = channels.find((item) => item === value.channel);
+      const channel = typeof value.channel === 'string' && Object.hasOwn(TURN_PERMISSION_IM_CHANNELS, value.channel)
+        ? (value.channel as TurnPermissionImChannel)
+        : undefined;
       return channel ? prune({ kind: 'im' as const, channel, taskId: optString(value.taskId, 256) }) : undefined;
     }
     default:
@@ -782,6 +857,7 @@ export async function decodeSendOptions(value: unknown, callbacks: DecodeSendCal
     retryTranscriptUserEntryId: optString(value.retryTranscriptUserEntryId, 256),
     userName: optString(value.userName, 256),
     planMode: optBool(value.planMode),
+    preservePlanMode: optBool(value.preservePlanMode),
     throwOnStartFailure: optBool(value.throwOnStartFailure),
     origin: isRecord(value.origin) && ['user', 'scheduler', 'goal'].includes(value.origin.kind as string) ? value.origin : undefined,
     turnAttemptToken: optNumber(value.turnAttemptToken),
@@ -838,6 +914,26 @@ export async function decodeSendOptions(value: unknown, callbacks: DecodeSendCal
     const inherited = optString(cindy.inheritedCapabilitySelection);
     if (inherited !== undefined) opts[INHERITED_CAPABILITY_SELECTION] = inherited;
     if (cindy.asyncQuestionAnswer === true) opts[ASYNC_QUESTION_ANSWER] = true;
+    const actor = normalizeWireExecutionActor(cindy.executionActor);
+    if (actor) opts.executionActor = actor;
   }
   return opts as SendOptions;
+}
+
+const EXECUTION_ACTOR_KINDS: ReadonlySet<ExecutionActorKind> = new Set([
+  'owner',
+  'automation',
+  'guest',
+  'unknown',
+]);
+
+function normalizeWireExecutionActor(value: unknown): ExecutionActor | undefined {
+  if (!isRecord(value) || value.version !== 1 || typeof value.kind !== 'string') return undefined;
+  if (!EXECUTION_ACTOR_KINDS.has(value.kind as ExecutionActorKind)) return undefined;
+  const surface = optString(value.surface, 64);
+  return {
+    version: 1,
+    kind: value.kind as ExecutionActorKind,
+    ...(surface ? { surface } : {}),
+  };
 }

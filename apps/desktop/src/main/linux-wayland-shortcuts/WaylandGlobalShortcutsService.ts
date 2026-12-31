@@ -34,7 +34,8 @@ const READY_TIMEOUT_MS = 15_000;
 const STOP_GRACE_MS = 500;
 const FORCE_KILL_AFTER_SIGTERM_MS = 2_000;
 const RECONNECT_DELAY_MS = 1_500;
-const MAX_RECONNECT_ATTEMPTS = 3;
+const MAX_RECONNECT_DELAY_MS = 60_000;
+const FIXED_DELAY_RECONNECT_ATTEMPTS = 3;
 const PORTAL_APP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 const WAYLAND_HELPER_ENV_ALLOWLIST = [
@@ -600,10 +601,11 @@ export class WaylandGlobalShortcutsService {
         this.wasPortalAvailable &&
         !this.stopped &&
         unavailableReason !== 'app-id-required' &&
-        unavailableReason !== 'helper-dependency-missing' &&
-        this.reconnectAttempts < MAX_RECONNECT_ATTEMPTS
+        unavailableReason !== 'helper-dependency-missing'
       ) {
         this.reconnectAttempts += 1;
+        const backoffSteps = Math.max(0, this.reconnectAttempts - FIXED_DELAY_RECONNECT_ATTEMPTS);
+        const reconnectDelayMs = Math.min(RECONNECT_DELAY_MS * 2 ** backoffSteps, MAX_RECONNECT_DELAY_MS);
         this.started = false;
         this.readyPromise = null;
         this.clearReconnectTimer();
@@ -612,7 +614,7 @@ export class WaylandGlobalShortcutsService {
           if (!this.stopped) {
             void this.start();
           }
-        }, RECONNECT_DELAY_MS);
+        }, reconnectDelayMs);
         this.reconnectTimer.unref?.();
       }
     };

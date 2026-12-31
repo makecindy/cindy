@@ -3,9 +3,11 @@ import { createHostIpcDocumentPolicy, type HostIpcDocumentScope } from './hostIp
 
 export { BOT_RESOURCES_IPC } from './hostIpcEntries/botResources.js';
 export { isCompanionCloudChannel, isCompanionCloudReadChannel } from './hostIpcEntries/companionCloud.js';
+export { DEVICE_LINK_CONNECTION_ISSUE_CHANNEL, DEVICE_LINK_GET_STATE_CHANNEL, DEVICE_LINK_LIST_DEVICES_CHANNEL, DEVICE_LINK_READS_IPC, DEVICE_LINK_STATUS_CHANGED_CHANNEL } from './hostIpcEntries/deviceLinkReads.js';
 export { DEVICE_LINK_SETTINGS_OBSERVATION_CHANNEL, DEVICE_LINK_SETTINGS_OBSERVATION_IPC } from './hostIpcEntries/deviceLinkSettingsObservation.js';
 export { LIVE_SCREEN_REPLY_IPC, VIEWER_RELAY_IPC } from './hostIpcEntries/liveScreen.js';
 export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.js';
+export { ORCA_PEER_BOARD_CHANGED } from './hostIpcEntries/orcaPeerCollab.js';
 export { ORCA_SAVED_TEAMS_CHANGED } from './hostIpcEntries/orcaSavedTeams.js';
 export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
 export { PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES, PROFILE_UPDATE_BODY_LIMIT } from './hostIpcEntries/profile.js';
@@ -95,6 +97,7 @@ export interface HostIpcEntry {
 export const HOST_IPC_PROTOCOL = 1;
 
 export const HOST_STARTUP_RESUME_CAPABILITY = 'startup-resume-v1';
+export const HOST_GUEST_ADOPTION_CAPABILITY = 'guest-adoption-v1';
 export const HOST_IPC_PATH_PREFIX = '/api/ipc/';
 export const HOST_IPC_MANIFEST_PATH = '/control/ipc-manifest';
 export const HOST_IPC_CALLER_DOCUMENT_HEADER = 'x-cindy-ipc-document';

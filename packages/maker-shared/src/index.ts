@@ -8,6 +8,7 @@ export * from './brandIdentity.js';
 export * from './commandIntent.js';
 export * from './commandDisplay.js';
 export * from './cindyMakeFeature.js';
+export * from './cindyCallTool.js';
 export * from './composerPalette.js';
 export * from './dataUrl.js';
 export * from './deviceList.js';

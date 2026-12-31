@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
@@ -157,9 +158,40 @@ describe('LegalTermsUpdateGate', () => {
     await act(async () => resolve(payload(true)));
 
     expect(screen.getByTestId('legal-terms-update-dialog')).toBeTruthy();
-    expect(document.activeElement).toBe(screen.getByTestId('legal-terms-update-agree'));
+    expect(document.activeElement).toBe(screen.getByTestId('legal-terms-update-dialog'));
     expect(background.inert).toBe(true);
     background.remove();
+  });
+
+  it.each([
+    ['空格', ' '],
+    ['回车', '{Enter}'],
+  ])('弹出时不默认选中按钮，正在输入时按%s不会同意或退出登录', async (_name, key) => {
+    let resolve: (value: ReturnType<typeof payload>) => void = () => {};
+    electronAPI.getAnalyticsSettings.mockReturnValue(new Promise((r) => (resolve = r)));
+    const user = userEvent.setup();
+    render(<LegalTermsUpdateGate />);
+    await user.keyboard('ni');
+    await act(async () => resolve(payload(true)));
+    const dialog = screen.getByRole('alertdialog', { name: 'legalTermsUpdate.title' });
+
+    await user.keyboard(key + key);
+    expect(electronAPI.acceptLegalTermsUpdate).not.toHaveBeenCalled();
+    expect(auth.logout).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(dialog);
+  });
+
+  it('按 Tab 和 Shift+Tab 仍能选中按钮，再按回车同意', async () => {
+    const user = userEvent.setup();
+    render(<LegalTermsUpdateGate />);
+    await screen.findByTestId('legal-terms-update-dialog');
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '服务条款' }));
+    screen.getByTestId('legal-terms-update-dialog').focus();
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(screen.getByTestId('legal-terms-update-agree'));
+    await user.keyboard('{Enter}');
+    expect(electronAPI.acceptLegalTermsUpdate).toHaveBeenCalledTimes(1);
   });
 
   it('gives up waiting after a timeout and leaves the app usable', async () => {
@@ -215,7 +247,7 @@ describe('LegalTermsUpdateGate', () => {
     expect(lateDialog.inert).toBe(true);
 
     lateButton.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
-    expect(document.activeElement).toBe(screen.getByTestId('legal-terms-update-agree'));
+    expect(document.activeElement).toBe(screen.getByTestId('legal-terms-update-dialog'));
 
     fireEvent.click(screen.getByText('legalTermsUpdate.agree'));
     await act(async () => {});
