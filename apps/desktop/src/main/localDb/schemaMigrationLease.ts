@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { samePersistedDigest } from '../restartStableIdentityCore.js';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile';
 import { readSchemaMigrationBootIdentity } from './schemaMigrationBootIdentity';
 
@@ -135,6 +136,7 @@ type RecordSnapshot =
       state: 'readable';
       owner: LeaseOwner | null;
       fingerprint: string;
+      observationFingerprint: string;
       identity: string;
       bytes: Buffer;
     };
@@ -159,12 +161,21 @@ function readRecord(filePath: string): RecordSnapshot {
     if (!bytes || !before.isFile() || identity(before) !== identity(after)) {
       return { state: 'unreadable' };
     }
+    const fingerprint = crypto.createHash('sha256').update(identity(after)).update(bytes).digest('hex');
+    const observationFingerprint = process.platform === 'win32'
+      ? fingerprint
+      : crypto
+          .createHash('sha256')
+          .update([after.ino, after.size, after.mtimeNs, after.ctimeNs, after.birthtimeNs].join(':'))
+          .update(bytes)
+          .digest('hex');
     return {
       state: 'readable',
       owner: parseOwner(bytes),
       bytes,
       identity: [after.dev, after.ino, after.size, after.mtimeNs, after.birthtimeNs].join(':'),
-      fingerprint: crypto.createHash('sha256').update(identity(after)).update(bytes).digest('hex'),
+      fingerprint,
+      observationFingerprint,
     };
   } catch (error) {
     return { state: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable' };
@@ -214,13 +225,13 @@ async function clearInactiveRecord(filePath: string): Promise<SchemaLeaseFailure
       !previous ||
       typeof previous.boot !== 'string' ||
       previous.boot === boot ||
-      previous.fingerprint !== record.fingerprint
+      !samePersistedDigest(record.observationFingerprint, record.fingerprint, previous.fingerprint)
     ) {
       const candidate = `${observationPath}.${crypto.randomUUID()}.tmp`;
       let fd: number | undefined;
       try {
         fd = fs.openSync(candidate, 'wx', 0o600);
-        fs.writeFileSync(fd, JSON.stringify({ boot, fingerprint: record.fingerprint }), 'utf8');
+        fs.writeFileSync(fd, JSON.stringify({ boot, fingerprint: record.observationFingerprint }), 'utf8');
         fs.fsyncSync(fd);
         fs.closeSync(fd);
         fd = undefined;
