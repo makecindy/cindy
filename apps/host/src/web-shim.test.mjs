@@ -14,6 +14,8 @@ import {
 import { buildWebShim } from './web-client-build.mjs';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
+import { createModelImageInputUnsupportedError, isModelImageInputUnsupportedError } from '../../desktop/src/shared/inputError.ts';
+import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
 const source = await buildWebShim(fileURLToPath(new URL('../../web/shim.js', import.meta.url)));
 const cleanups = [];
@@ -45,6 +47,31 @@ function browser(respond = () => ({}), script = source, openEvents = (_url, { si
   cleanups.push(close);
   return { api: window.electronAPI, window, calls, redirects, opened, focus: () => listeners.get('focus')?.(), close };
 }
+
+test('web shim preserves PRECONDITION_FAILED MODEL_IMAGE_INPUT_UNSUPPORTED error from /api/input/enqueue and /api/input/steer', async (t) => {
+  const rejectImage = async () => throwIpcError('PRECONDITION_FAILED', createModelImageInputUnsupportedError().message);
+  const service = createHostService({
+    input: {
+      enqueue: rejectImage,
+      steer: rejectImage,
+    },
+  });
+  const server = createHostServer({
+    token: 'test-token',
+    service,
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const port = server.address().port;
+  const b = browser(async (url, body) => fetch(`http://127.0.0.1:${port}${url}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer test-token' },
+    body: JSON.stringify(body),
+  }));
+  const isExpected = error => Boolean(error) && error.code === 'PRECONDITION_FAILED' && isModelImageInputUnsupportedError(error);
+  await assert.rejects(() => b.api.maker.input.enqueue('codex-session', { clientId: 'web-img-1', text: 'look' }), isExpected);
+  await assert.rejects(() => b.api.maker.input.steer('codex-session', { clientId: 'web-img-2', text: 'look' }), isExpected);
+});
 
 test('browser-only task actions preserve synchronous paths and same-origin navigation', async () => {
   const b = browser();

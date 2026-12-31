@@ -1857,7 +1857,7 @@ import {
   hydrateSessionProvider,
   setSessionProvider,
 } from '../maker-host/session-provider-store.js';
-import { isTextOnlyCodexRoute } from '../maker-host/sessionImageInputCore.js';
+import { assertPreSendLocalCodexImageInput } from '../maker-host/sessionImageInputCore.js';
 import { createModelImageInputUnsupportedError } from '../../shared/inputError.js';
 import { getActiveCatalog, getXdGatewayModelAccessSnapshot, setDiscoveredProviderModels } from '../maker-host/active-catalog.js';
 import { createSilentGatewaySwitchForSend } from './silentGatewaySwitch.js';
@@ -23123,34 +23123,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function assertLocalCodexImageInput(sessionId: string, requestedRoute: unknown): Promise<void> {
-    const row = await getSessionRowSnapshot(sessionId);
-    if (row?.source !== 'desktop' || row.status !== 'active' || row.agentKind !== 'codex' || row.remoteHostId ||
-        row.agentDeviceId || row.orcaRole || row.orcaRemoteLead || isSessionSharedTaskActive(sessionId) ||
-        parseScheduledModelBaseline(row.scheduledModelBaseline)) return;
-    const control = getSessionRuntimeControlSnapshot(sessionId);
-    if (control.pending || agentSwitchPending.get(sessionId)) return;
-    const live = maker.getSession(sessionId);
-    const route = control.effectiveOverride ?? {
-      agentKind: live?.agentKind ?? row.agentKind,
-      model: live?.model ?? row.model,
-      providerId: hasSessionProvider(sessionId) ? getSessionProvider(sessionId) : row.providerId,
-      agentDeviceId: row.agentDeviceId,
-    };
-    if (route.agentKind !== 'codex' || route.agentDeviceId || !route.model || !route.providerId) return;
-    if (requestedRoute && typeof requestedRoute === 'object' &&
-        (('agentKind' in requestedRoute && requestedRoute.agentKind !== route.agentKind) ||
-         ('model' in requestedRoute && requestedRoute.model !== route.model) ||
-         ('providerId' in requestedRoute && requestedRoute.providerId !== route.providerId) ||
-         ('remoteHostId' in requestedRoute && requestedRoute.remoteHostId))) return;
-    if (!isTextOnlyCodexRoute({
-      sessionId, providerId: route.providerId, model: route.model, catalog: getActiveCatalog(),
-    })) return;
-    await agentSwitchPending.restore?.(sessionId);
-    if (agentSwitchPending.get(sessionId) ||
-        await activeModelGroupBinding(sessionId, row) ||
-        getSessionRuntimeControlSnapshot(sessionId).generation !== control.generation ||
-        agentSwitchPending.get(sessionId)) return;
-    throwIpcError('PRECONDITION_FAILED', createModelImageInputUnsupportedError().message);
+    await assertPreSendLocalCodexImageInput(sessionId, requestedRoute, {
+      readSessionRow: getSessionRowSnapshot,
+      isSharedTaskActive: isSessionSharedTaskActive,
+      getRuntimeControlSnapshot: getSessionRuntimeControlSnapshot,
+      hasPendingAgentSwitch: (id) => Boolean(agentSwitchPending.get(id)),
+      restorePendingAgentSwitch: (id) => agentSwitchPending.restore?.(id),
+      getLiveSession: (id) => maker.getSession(id),
+      hasSessionProvider,
+      getSessionProvider,
+      getCatalog: getActiveCatalog,
+      hasActiveModelGroupBinding: async (id, row) => Boolean(await activeModelGroupBinding(id, row)),
+      onRejected: () => throwIpcError('PRECONDITION_FAILED', createModelImageInputUnsupportedError().message),
+    });
   }
 
   async function activeModelGroupBinding(sessionId: string, row: {

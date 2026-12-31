@@ -23,7 +23,8 @@ import { createSessionRewindStop } from '../../../desktop/src/main/maker-ipc/ses
 import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/interruptedTurn.ts';
 import { isAcpToolFreeTurnUnsupportedError } from '../../../desktop/src/shared/inputError.ts';
-import { sanitizeSessionRefDevices } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { isAutomaticInputOriginKind, normalizeAgentInputClearBoundaryMs, sanitizeSessionRefDevices, updateQueuedMessageContent } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { queuedFilesContainImage, userMessageContainsImage } from '../../../desktop/src/main/maker-host/sessionImageInputCore.ts';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampSharedTaskInput } from '../../../desktop/src/main/maker-ipc/sharedTaskInput.ts';
 import { assertSharedTaskInputCurrent, bindSharedTaskInput } from './sharedTaskInputCore.ts';
@@ -74,7 +75,6 @@ import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { requireQueueHoldReleaseClientId, requireQueueMoveAnchor } from '../../../desktop/src/main/maker-ipc/inputQueueEditCore.ts';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
-import { normalizeAgentInputClearBoundaryMs, updateQueuedMessageContent } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../../desktop/src/shared/worktreeProvisioning.ts';
 import { queuedInputBelongsTo, stopOwnedSessionInput } from '../../../desktop/src/main/maker-ipc/sessionExecutionOwnership.ts';
 import { toGroupTaskFile } from '../../../desktop/src/main/maker-ipc/groupTaskFiles.ts';
@@ -2207,6 +2207,12 @@ export function createInputQueue(deps) {
           }
           if (handoff && handoff.revalidatesOnAccept !== true) bindTaskActionInput(id, queued, handoff.taskActionDeliveryGuard);
           if (ssh) queued.createOpts.remoteHostId = ssh.authority.remoteHostId;
+          if (!handoff && !remoteAssignment && !assertCompanionInput && !schedulerContinuation
+              && typeof item?.[MCP_APP_MESSAGE_GUARD] !== 'function' && !item?.sharedTask && !caller?.sharedTask
+              && !isAutomaticInputOriginKind(queued.origin?.kind) && queuedFilesContainImage(queued.files)) {
+            await deps.assertPreSendCodexImageInput?.(id, item?.createOpts);
+            check();
+          }
           const prepared = await prepareAttachments(id, queued, admission, undefined, handoff?.assertTaskPending);
           if (schedulerContinuation) {
             prepared.item.origin = schedulerContinuation.origin;
@@ -2437,6 +2443,12 @@ export function createInputQueue(deps) {
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
+          if (message && typeof message === 'object' && 'type' in message && message.type === 'user' && userMessageContainsImage(message)) {
+            await deps.assertPreSendCodexImageInput?.(id, createOpts);
+            assertCurrent();
+            refuseWhileHeld();
+            assertLearnRevisionSendAvailable(id);
+          }
           try {
             return await executor.send(id, message, createOpts, sendOpts, inputRouteSignal(id), checkNew);
           } finally {
@@ -2616,6 +2628,12 @@ export function createInputQueue(deps) {
             await awaitPreviousWriterSnapshot(id, state, admission, assertSteerReady);
             assertSteerReady();
             if (row.origin?.kind === 'orca') steerOptions.beforeMutation = () => coordinatorDeps.assertQueuedOrcaAuthority(id, row);
+          }
+          if (!steersStoredRow && !control?.handoff && typeof item?.[MCP_APP_MESSAGE_GUARD] !== 'function'
+              && !item?.sharedTask && !getDeviceLinkInvokeContext()?.sharedTask
+              && !isAutomaticInputOriginKind(composed.origin?.kind) && queuedFilesContainImage(composed.files)) {
+            await deps.assertPreSendCodexImageInput?.(id, item?.createOpts);
+            assertSteerReady();
           }
           const prepared = steersStoredRow ? { item: composed, ownerId: null } : await prepareAttachments(id, composed, admission);
           let ownerActivated = false;
