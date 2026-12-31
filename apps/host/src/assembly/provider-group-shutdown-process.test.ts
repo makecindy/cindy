@@ -20,7 +20,7 @@ test('the real Host closes the provider group while the account is still signed 
   await mkdir(profile, { recursive: true, mode: 0o700 });
   await prepareLocalProfileSession(profile);
   const file = path.join(root, 'steps.jsonl');
-  const steps = () => existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { step: string; mode: string }) : [];
+  const steps = () => existsSync(file) ? readFileSync(file, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line) as { step: string; mode: string }) : [];
   const windowSpki = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
   const host = await launchUnsupervisedRealHost({ t, profileDir: profile, windowSpki, preload: observed, env: { CINDY_TEST_GROUP_STEPS: file } });
   await waitForRuntimeState(profile, host.endpoint.instanceId, ['ready'], 150_000);
