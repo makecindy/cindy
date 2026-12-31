@@ -12166,6 +12166,13 @@ assertRouteCurrent();
         planCycleActive = false;
         planCyclePreserveArmed = false;
         currentTurnPlanModeActive = false;
+        const terminalErrorUsage = (turn.error?.message || turn.status === 'failed')
+          ? buildCodexReceiptUsagePayload(
+              unsettledBeforeEndTurn,
+              turnOriginByTurnId.get(turn.id)?.model ?? activeTurnModel ?? mutableModel,
+              turn.id,
+            )
+          : undefined;
         if (turn.error?.message) {
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
@@ -12177,6 +12184,7 @@ assertRouteCurrent();
             data: {
               ...classified.data,
               ...(assistantAttemptFailure ? { assistantAttemptFailure } : {}),
+              ...(terminalErrorUsage ? { usage: terminalErrorUsage } : {}),
               isTerminal: true,
             },
             source: 'codex',
@@ -12192,6 +12200,7 @@ assertRouteCurrent();
               isTerminal: true,
               reason: 'turn-failed',
               ...(assistantAttemptFailure ? { assistantAttemptFailure } : {}),
+              ...(terminalErrorUsage ? { usage: terminalErrorUsage } : {}),
             },
             source: 'codex',
           });
