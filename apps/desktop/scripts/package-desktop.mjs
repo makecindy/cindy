@@ -53,6 +53,7 @@ import {
 import { PLUGIN_PAGE_MANUAL_SKILL_PATH } from '../src/shared/pluginPageManual.mjs';
 import { applyMacSigningConfigToEnv, applyReleaseCdnBaseUrlToEnv } from './ci/release-regions.mjs';
 import { startupSupport } from './ci/startup-host.mjs';
+import { createMacUpdateParts } from './ci/update-parts.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -302,11 +303,13 @@ async function finishDarwin({
   baseName,
   appName,
   arch,
+  version,
   versionless,
   allowUnsigned,
   noSign,
   macSigningIdentity,
   webAuthnProvisioningProfile,
+  updateParts,
 }) {
   const packagedDir = path.join(DESKTOP_ROOT, 'out', `${appName}-darwin-${arch}`);
   const appPath = path.join(packagedDir, `${appName}.app`);
@@ -335,6 +338,10 @@ async function finishDarwin({
       identity: macSigningIdentity ?? { ...resolveAppleIdentity(), applePassword },
       webAuthnProvisioningProfile,
     });
+    if (updateParts) {
+      console.log('==> Creating update parts...');
+      files.push(...await createMacUpdateParts({ appPath, artifactDir, baseName: `${baseName}-${arch}`, version, arch }));
+    }
     return { files, signing: { mode: 'developer-id+notarized' } };
   }
 
@@ -582,6 +589,7 @@ async function main() {
         macSigningIdentity,
         webAuthnProvisioningProfile,
         webAuthnAppleTeamId,
+        updateParts: args.updateParts,
       });
 
       const buildInfo = buildBuildInfo({
