@@ -27296,6 +27296,10 @@
     "export": {
       "title": "タスクをエクスポート",
       "sensitiveWarning": "全チャット履歴とツール出力を含みます。機密情報が含まれる場合があるため、信頼できる相手にだけ共有してください。",
+      "formatLabel": "エクスポート形式",
+      "formatBundle": "タスクパッケージ",
+      "formatMarkdown": "Markdown テキスト",
+      "markdownHint": "あなたと AI のテキストのみを含みます。ツール履歴、思考過程、画像ファイルは含まれません。",
       "encryptLabel": "パスワードでエクスポートファイルを暗号化する",
       "passwordPlaceholder": "パスワード（4文字以上）",
       "passwordConfirmPlaceholder": "パスワードを再入力",
@@ -27311,6 +27315,7 @@
       "doneFull": "エクスポートしました。受け取り側はそのまま会話を続けられます。",
       "donePartial": "エクスポートしました。一部の履歴トランスクリプトが欠落しています（継続は可能です）。",
       "doneDbOnly": "チャット履歴のみエクスポートしました（受け取り側はシームレスに継続できません）。",
+      "doneMarkdown": "Markdown としてエクスポートしました",
       "failed": "エクスポートに失敗しました"
     },
     "error": {

@@ -27296,6 +27296,10 @@
     "export": {
       "title": "작업 내보내기",
       "sensitiveWarning": "전체 채팅 기록과 도구 출력이 포함되며 민감한 정보가 있을 수 있습니다. 신뢰하는 사람에게만 공유하세요.",
+      "formatLabel": "내보내기 형식",
+      "formatBundle": "작업 패키지",
+      "formatMarkdown": "Markdown 텍스트",
+      "markdownHint": "사용자와 AI의 텍스트만 포함하며 도구 기록, 추론 과정, 이미지 파일은 포함하지 않습니다.",
       "encryptLabel": "비밀번호로 내보내기 파일 암호화",
       "passwordPlaceholder": "비밀번호(4자 이상)",
       "passwordConfirmPlaceholder": "비밀번호 다시 입력",
@@ -27311,6 +27315,7 @@
       "doneFull": "내보냈습니다. 받는 사람이 대화를 그대로 이어갈 수 있습니다.",
       "donePartial": "내보냈습니다. 일부 기록 트랜스크립트가 누락되었습니다(이어가기는 가능합니다).",
       "doneDbOnly": "채팅 기록만 내보냈습니다(받는 사람이 원활하게 이어갈 수 없습니다).",
+      "doneMarkdown": "Markdown으로 내보냈습니다",
       "failed": "내보내기 실패"
     },
     "error": {

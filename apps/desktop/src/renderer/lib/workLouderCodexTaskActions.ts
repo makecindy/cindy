@@ -1,3 +1,4 @@
+import type { Message } from '@/lib/ccAgent.types';
 import { ApiError } from '@/lib/httpClient';
 import { toast } from '@/lib/toast';
 import { forkAtMessage } from '@/lib/sessionService';
@@ -65,19 +66,15 @@ async function listRecentMessages(
   return listMessagesFor(sessionId, { limit: MESSAGE_PAGE_LIMIT });
 }
 
-async function listMarkdownSectionsNewestFirst(sessionId: string): Promise<string[]> {
-  const sections: string[] = [];
+export async function forEachTaskMessagePageNewestFirst(
+  sessionId: string,
+  visit: (page: Message[]) => boolean | void | Promise<boolean | void>,
+): Promise<boolean> {
   const seenCursors = new Set<string>();
   let cursor: { before?: string; beforeTs?: number } = {};
   for (;;) {
     const page = await listMessagesFor(sessionId, { limit: MESSAGE_PAGE_LIMIT, ...cursor });
-    for (const message of page) {
-      const heading =
-        message.role === 'user' ? 'User' : message.role === 'assistant' ? 'Cindy' : null;
-      if (!heading) continue;
-      const text = sessionMessageDisplayText(message, 'markdown');
-      if (text) sections.push(`## ${heading}\n\n${text}`);
-    }
+    if ((await visit(page)) === false) return false;
     const hasMore =
       page.length >= MESSAGE_PAGE_LIMIT || page.some((row) => row.agentMeta?.remoteRowsTrimmed === true);
     if (!hasMore) break;
@@ -92,6 +89,20 @@ async function listMarkdownSectionsNewestFirst(sessionId: string): Promise<strin
       ...(Number.isFinite(nextBeforeTs) ? { beforeTs: nextBeforeTs } : {}),
     };
   }
+  return true;
+}
+
+async function listMarkdownSectionsNewestFirst(sessionId: string): Promise<string[]> {
+  const sections: string[] = [];
+  await forEachTaskMessagePageNewestFirst(sessionId, (page) => {
+    for (const message of page) {
+      const heading =
+        message.role === 'user' ? 'User' : message.role === 'assistant' ? 'Cindy' : null;
+      if (!heading) continue;
+      const text = sessionMessageDisplayText(message, 'markdown');
+      if (text) sections.push(`## ${heading}\n\n${text}`);
+    }
+  });
   return sections;
 }
 

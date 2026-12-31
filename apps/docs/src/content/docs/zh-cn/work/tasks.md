@@ -109,7 +109,11 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-27
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionShareExportDialog.tsx"
+  - "apps/desktop/src/renderer/lib/sessionMarkdownExport.ts"
+  - "apps/desktop/src/main/sessionMarkdownSave.ts"
+  - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
+verified: 2026-12-31
 verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 ---
 
@@ -377,3 +381,7 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 打开「设置」→「通用」→「协同」→「伙伴主聊轮换」。要按当前上下文占用轮换，填入 Token 数并保存。留空关闭此条件。缺少当前底层会话的读数时，仍按消息数、字节数和年龄检查。轮换保留主聊、历史、定时任务和绑定。
 
 点「重置主聊轮换」可单独恢复默认值。默认每 60 分钟检查，空闲 30 分钟后，达到 800 条消息、8 MiB，或满 30 天且至少 40 条消息即可轮换。达到 2000 条或 16 MiB 无需等空闲。
+
+## 导出任务
+
+在桌面端打开本机任务的菜单并选择**导出任务…**。默认保持**任务包**可生成用于另一台 Cindy 导入的 `.cshare` 文件；切换到**Markdown 文本**可将你和 AI 的对话文字保存为 `.md` 文件，不含工具记录、思考过程和图片文件。
