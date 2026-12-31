@@ -45,6 +45,34 @@ describe('restart diagnosis', () => {
     expect(service.summary()).toBeNull();
   });
 
+  it('selects the closest 100 records before ordering the excerpt by time', async () => {
+    const anchor = Date.parse(at);
+    const records = Array.from({ length: 101 }, (_, index) => ({
+      ts: new Date(anchor - index * 1000).toISOString(), msg: String(index),
+    }));
+    const service = createCrashDiagnosisService({
+      collect: vi.fn().mockResolvedValue({ records }), currentRunStartedAt: anchor + 1, reports: () => [report('abnormal')],
+    });
+
+    const evidence = await service.prepare();
+    expect(evidence?.logs).toBe(records.slice(0, 100).reverse().map(record => JSON.stringify(record)).join('\n'));
+  });
+
+  it('keeps proximity priority under the character limit and preserves ties across the anchor', async () => {
+    const anchor = Date.parse(at);
+    const earlier = { ts: new Date(anchor - 2000).toISOString(), msg: 'before' };
+    const first = { ts: new Date(anchor + 1000).toISOString(), msg: 'first' };
+    const second = { ...first, msg: 'second' };
+    const large = { ts: new Date(anchor - 3000).toISOString(), msg: 'x'.repeat(15_900) };
+    const service = createCrashDiagnosisService({
+      collect: vi.fn().mockResolvedValue({ records: [large, first, earlier, second] }),
+      currentRunStartedAt: anchor + 5000, reports: () => [report('abnormal')],
+    });
+
+    const evidence = await service.prepare();
+    expect(evidence?.logs).toBe([earlier, first, second].map(record => JSON.stringify(record)).join('\n'));
+  });
+
   it('classifies a previous run whose main renderer was killed externally', () => {
     const killed = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
       report('crash-exit', 'render-process-gone:killed'),

@@ -1365,6 +1365,11 @@ interface ElectronAPI {
     readonly active: boolean;
     openAssistant(): Promise<'opened' | 'unavailable'>;
   };
+  hostSwitch?: {
+    get(): Promise<import('../shared/windowSlashCommands').HostSwitchState>;
+    set(enabled: boolean): Promise<import('../shared/windowSlashCommands').HostSwitchState>;
+    relaunch(): Promise<boolean>;
+  };
   readonly mcpAppRetentionV2?: boolean;
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
   performanceTrace: import('../shared/performanceTrace').PerformanceTraceAPI;
@@ -1374,6 +1379,7 @@ interface ElectronAPI {
   companionImport: import('@cindy/maker-shared/companion-import').CompanionImportApi;
   modelFavoritesHost: import('../shared/modelFavoritesSync').ModelFavoritesHostApi;
   hostModelFavorites?: import('../shared/modelFavoritesSync').HostModelFavoritesApi;
+  hostNewMakerDefaults?: import('../shared/modelFavoritesSync').HostNewMakerDefaultsApi;
   setupMigration: import('../shared/setupMigration').SetupMigrationApi;
   platform: string;
   /** 当前 Desktop 构建是否具备 Beta 更新渠道。 */
@@ -2719,7 +2725,7 @@ interface ElectronAPI {
     recoveringSession?: boolean;
     localSessionBlock?: 'other-instance' | 'unavailable';
     /** Client mode only: why the Host serving this window did not start (shared/hostStartFailure.ts). */
-    hostUnavailable?: { reason: string } | null;
+    hostUnavailable?: { reason: string; hasMultipleAccounts?: boolean } | null;
   }>;
   authGetLoginState: () => Promise<DesktopLoginActionResult>;
   authDispatchLoginAction: (action: DesktopLoginAction) => Promise<DesktopLoginActionResult>;

@@ -70,7 +70,8 @@
     "SERVICE_CONNECTED": "Connexion au service Cindy de cet ordinateur établie",
     "SERVICE_HISTORY": "Le bureau et les appareils distants partagent les mêmes tâches. Les tâches de fond continuent après la fermeture de l’application. Votre ancien historique reste à part. Pour le consulter, désactivez le service au démarrage et rouvrez Cindy.",
     "SERVICE_UPDATE": "Le bureau et le service en arrière-plan ont des versions différentes. Installez la même version pour la même région, puis rouvrez Cindy.",
-    "WRITER_RESTART_REQUIRED": "Le transfert a été enregistré. Redémarrez votre ordinateur une fois, puis lancez le service en arrière-plan de Cindy. Si vous avez déjà redémarré, envoyez le code ci-dessous au support.",
+    "WRITER_RESTART_REQUIRED": "Le passage a commencé. Redémarrez cet ordinateur une fois, puis ouvrez Cindy avant de modifier des fichiers qui s’y trouvent. La première ouverture peut prendre une à deux minutes sans qu’aucune fenêtre ne s’affiche ; n’ouvrez pas Cindy une deuxième fois. Si ce message réapparaît après le redémarrage, redémarrez encore une fois. S’il revient sans cesse, envoyez le code ci-dessous au support.",
+    "HOST_RESTART_REQUIRED": "Le service d’arrière-plan de Cindy n’a pas pu démarrer : il faut redémarrer l’ordinateur une fois. Rouvrez ensuite Cindy. Si vous avez déjà redémarré, envoyez le code ci-dessous au support au lieu de redémarrer encore.",
     "WRITER_UPGRADE_REQUIRED": "Mettez Cindy à jour, puis rouvrez-le pour utiliser ce profil.",
     "HOST_PROFILE_ADOPTED": "Ce profil utilise désormais le service d’arrière-plan de Cindy. Fermez l’ancienne application et ouvrez le client Cindy à jour.",
     "WRITER_STILL_RUNNING": "Une ancienne version ou une autre instance de Cindy utilise encore ce profil. Quittez-la complètement, y compris dans la zone de notification, puis réessayez.",
@@ -80,6 +81,11 @@
     "KEYCHAIN_UNREADABLE": "Cindy n’a pas pu lire votre connexion sur ce Mac et ne s’est donc pas ouvert. Votre connexion et vos données restent intactes. Déverrouillez le Mac, puis rouvrez Cindy. Si macOS demande si Cindy peut utiliser le trousseau, choisissez Autoriser. Si ce message réapparaît, envoyez le code ci-dessous au support.",
     "HANDOVER_PENDING": "Le transfert du profil est inachevé. Lancez la même version du service en arrière-plan de Cindy ou une version plus récente pour continuer. Ne revenez pas à une version antérieure et ne supprimez aucun fichier manuellement.",
     "ROUTINES_WAITING": "Certains Amis ont encore d’anciennes routines qui n’ont pas été converties en automatisations. Cindy n’est donc pas passé à son service en arrière-plan. Vos routines et vos données restent intactes. Rouvrez Cindy pour réessayer. Si ce message réapparaît, envoyez à l’assistance les noms des Amis ci-dessous.",
+    "SWITCH_POSTPONED": "Le passage au service en arrière-plan n’a pas abouti cette fois-ci. Vous pouvez continuer à utiliser Cindy normalement. Une nouvelle tentative aura lieu à la prochaine ouverture.",
+    "ENTRY_REFUSED": "Cindy ne reconnaît pas ce fichier dans son dossier de données. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
+    "ENTRY_REFUSED_HELP": "Quittez les programmes susceptibles de l’utiliser, déplacez le fichier ailleurs sans le supprimer, puis rouvrez Cindy. Si Cindy ne s’ouvre toujours pas, redémarrez l’ordinateur et réessayez.",
+    "ENTRY_LINKED": "Ce fichier du dossier de données de Cindy est lié à un fichier situé ailleurs. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
+    "ENTRY_LINKED_HELP": "Quittez les programmes susceptibles de l’utiliser, faites une copie du fichier, remplacez l’original par la copie en gardant le même nom, puis rouvrez Cindy. Si Cindy ne s’ouvre toujours pas, redémarrez l’ordinateur et réessayez.",
     "WINDOW_DATA_COPY_FAILED": "Impossible de copier les anciennes données de fenêtre (connexions du navigateur intégré, réglages d’interface, brouillons et positions de fenêtre). Les fichiers d’origine restent intacts. Vous pouvez réessayer ou ouvrir Cindy sans les copier.",
     "WINDOW_DATA_COPY_RETRY": "Réessayer",
     "WINDOW_DATA_COPY_SKIP": "Continuer sans copier",
@@ -3275,6 +3281,7 @@
         "preview": "Essayer maintenant",
         "previewStarting": "Ouverture de l’écran de confidentialité. Une fois l’écran masqué, appuyez sur n’importe quelle touche pour tester le verrouillage.",
         "previewUnavailable": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible.",
+        "lockerUnavailable": "Impossible d’activer l’écran de confidentialité car aucun verrouillage d’écran disponible n’a été trouvé dans cet environnement.",
         "delay": {
           "30": "30 s",
           "60": "1 min",
@@ -6104,6 +6111,16 @@
         "disabled": "LSP désactivé : prend effet dans les nouvelles sessions Agent",
         "toggleFailed": "Impossible de basculer LSP"
       }
+    },
+    "hostSwitch": {
+      "title": "Passer au service d’arrière-plan de Cindy",
+      "description": "Les tâches s’exécutent dans le service d’arrière-plan et continuent après la fermeture de Cindy. Le passage commence à la prochaine ouverture de Cindy. Il ne sera plus possible de revenir à une ancienne version.",
+      "confirmTitle": "Passer au service d’arrière-plan de Cindy ?",
+      "confirmDescription": "Cindy redémarre et commence le passage, puis vous demande de redémarrer l’ordinateur une fois. Ensuite, il n’est plus possible de revenir à une ancienne version de Cindy. Tous les comptes de cet ordinateur passent en même temps.",
+      "confirmAction": "Activer et redémarrer Cindy",
+      "notStarted": "Le changement n’a pas pu commencer la dernière fois ; ce réglage a donc été désactivé. Vous pouvez continuer à utiliser Cindy normalement ou réessayer.",
+      "disabled": "Désactivé. Cet ordinateur ne changera pas",
+      "failed": "Impossible d’enregistrer ce réglage. Réessayez"
     },
     "betaChannel": {
       "title": "Canal bêta",
@@ -13886,6 +13903,11 @@
         "HOST_START_FAILED": {
           "body": "Le service d’arrière-plan Cindy a rencontré une erreur au démarrage.",
           "action": "Redémarrez le service d’arrière-plan Cindy, puis rouvrez Cindy. Si cela se reproduit, exécutez cindy-host status pour en voir la raison."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Reconnectez-vous",
+          "body": "La connexion enregistrée sur cet ordinateur n’a pas pu être lue. Vos données locales et vos conversations sont toujours là, et vous pourrez continuer après vous être reconnecté.",
+          "multipleAccounts": "Les autres comptes devront également se reconnecter individuellement."
         }
       }
     },
@@ -30799,7 +30821,10 @@
       "refused": "Le modèle a refusé la demande",
       "location": "Cet emplacement est indisponible pour cette tâche"
     },
+    "cooldownKind": {"connection": "Échec de connexion", "billing": "Échec de facturation", "model": "Échec du modèle", "device": "Échec de l’appareil"},
+    "cooldownScope": {"device": "Appareil", "provider": "Fournisseur", "account": "Compte", "model": "Modèle"},
     "why": {
+      "cooldownUntil": "Ignoré temporairement après un échec récent ; le délai est partagé entre les tâches. Lors de la sélection, il restait environ {{seconds}} secondes avant un nouvel essai.",
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",
       "expiring": "Première selon le quota",
       "order": "La première source disponible",

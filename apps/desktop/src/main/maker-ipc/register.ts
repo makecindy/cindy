@@ -498,6 +498,7 @@ import {
   reconcileResolvedSelectionRoute,
   reconcileScheduledModelRouteBeforeBaseline,
   recordScheduledBoundByokModel,
+  PiModelWindowConfirmationError,
   type ScheduledModelSelection,
   ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
@@ -1667,6 +1668,8 @@ import {
   type MakerSessionAgentSwitchHandlerDeps,
 } from './sessionAgentSwitchHandler.js';
 import {
+  isLocalWorkerAcpExit,
+  LOCAL_WORKER_ACP_EXIT_REQUIRED,
   pendingHarnessRuntimeMutation,
   userStagedSelectionProjection,
   workerModelGroupRouteAxes,
@@ -1725,7 +1728,7 @@ import {
   errorContentToData,
   readPiRequestBodyRejectionError,
 } from './contextOverflowRollover.js';
-import { COMPACT_RECOVERY_FAILED_MARKER, compactOversizedCompanionSession } from './companionRequestTooLargeRecovery.js';
+import { tryCompactOversizedCompanionWithPorts } from './companionRequestTooLargeRecovery.js';
 import {
   classifyCodexHistoryOversized,
   reserveCodexForkCleanup,
@@ -5495,7 +5498,7 @@ interface OrcaCollabService {
     };
   }) => Promise<
     | ({ workerId: string; sessionId: string; modelGroup?: string } & Extract<
-        import('./sessionControlService.js').SessionRuntimeSetResult, { ok: true }>)
+        import('./sessionControlService.js').SessionRuntimeSetResult<EngineKind>, { ok: true }>)
     | { ok: false; errorCode: string; message: string }
   >;
   listAvailableModels: (params: {
@@ -24760,30 +24763,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             message: 'This Worker runs on another computer; change its model on that computer.' };
         }
         const workerRow = await getSessionRowSnapshot(found.sessionId);
-        if (workerRow?.agentKind === 'acp') {
-          return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
-            message: 'This Worker runs on a plugin engine; its model can only be changed in its own task window.' };
+        const exitsAcp = workerRow?.agentKind === 'acp';
+        if (exitsAcp && !isLocalWorkerAcpExit(patch, getSelfDeviceId())) {
+          return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LOCAL_WORKER_ACP_EXIT_REQUIRED };
         }
         await assertCurrent();
         const generation = expectedGeneration ?? getSessionRuntimeControlSnapshot(found.sessionId).generation;
         const assertGenerationCurrent = () => {
           if (!sessionRuntimeGenerationMatches(found.sessionId, generation)) throw generationConflict;
         };
-        const setBuiltinWorkerRuntime = async (params: Parameters<typeof sessionControlService.setSessionRuntime>[0]) => {
-          const result = await sessionControlService.setSessionRuntime({ ...params, builtinSourceOnly: true });
-          if (!result.ok) return result;
-          const agentKind = builtinAgentKindOrNull(result.effectiveProfile.agentKind);
-          if (!agentKind) {
-            return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'This Worker now runs on a plugin engine.' };
-          }
-          const pendingAgentKind = result.pendingMutation
-            ? builtinAgentKindOrNull(result.pendingMutation.profile.agentKind)
-            : null;
-          const pendingMutation = result.pendingMutation && pendingAgentKind
-            ? { ...result.pendingMutation, profile: { ...result.pendingMutation.profile, agentKind: pendingAgentKind } }
-            : null;
-          return { ...result, effectiveProfile: { ...result.effectiveProfile, agentKind }, pendingMutation };
-        };
+        const setBuiltinWorkerRuntime = (params: Parameters<typeof sessionControlService.setSessionRuntime>[0]) =>
+          sessionControlService.setSessionRuntime({
+            ...params,
+            ...(exitsAcp ? { patch: { ...params.patch, agentDeviceId: null } } : { builtinSourceOnly: true }),
+          });
         assertGenerationCurrent();
         const requestedModelGroup = patch.modelGroup?.trim() || undefined;
         if (requestedModelGroup) {
@@ -25975,7 +25968,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     rehydrateColdPiRuntimeForWindowVerification,
     closeSession: (sessionId) => maker.closeSession(sessionId, 'runtime-refresh'),
     drainPersistQueue,
-    commitRebuild: (sessionId, handoff, meta, signal) => commitContextRecoveryWithPorts({
+    commitRebuild: (sessionId, handoff, meta, signal, assertBeforeCommit) => commitContextRecoveryWithPorts({
       captureDataOwnerBroadcastScope: (...args) => captureDataOwnerBroadcastScope(...args),
       getCurrentDbClientSnapshot: (...args) => getCurrentDbClientSnapshot(...args),
       get sessions() { return sessions; },
@@ -25986,14 +25979,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       createDbMessage: (...args) => createDbMessage(...args),
       createId: (...args) => createId(...args),
       log: { info: (...args) => log.info(...args), warn: (...args) => log.warn(...args) },
-    }, sessionId, handoff, meta, signal),
-    clearNativeSession: (sessionId, expectedClearedAt, expectedSdkSessionId, signal) => clearNativeSessionRecoveryWithPorts({
+    }, sessionId, handoff, meta, signal, assertBeforeCommit),
+    clearNativeSession: (sessionId, expectedClearedAt, expectedSdkSessionId, signal, assertBeforeCommit) => clearNativeSessionRecoveryWithPorts({
       captureDataOwnerBroadcastScope: (...args) => captureDataOwnerBroadcastScope(...args),
       getCurrentDbClientSnapshot: (...args) => getCurrentDbClientSnapshot(...args),
       isDataOwnerBroadcastScopeCurrent: (...args) => isDataOwnerBroadcastScopeCurrent(...args),
       clearUnusedNativeSessionInDb: (...args) => clearUnusedNativeSessionInDb(...args),
       broadcastSessionPatched: (...args) => broadcastSessionPatched(...args),
-    }, sessionId, expectedClearedAt, expectedSdkSessionId, signal),
+    }, sessionId, expectedClearedAt, expectedSdkSessionId, signal, assertBeforeCommit),
     setPendingHandoff: (...args) => agentHandoffPending.set(...args),
     readPendingHandoffGeneration: (sessionId) => agentHandoffPending.readGeneration(sessionId),
     hasPendingUnconsumedHandoff: async (sessionId) => Boolean(await agentHandoffPending.peek(sessionId)),
@@ -30113,7 +30106,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (result.contextWindowConfirmationRequired) {
       const targetWindow = result.contextWindowConfirmationRequired;
       const currentWindow = result.currentContextWindowForConfirmation;
-      throw new Error(
+      throw new PiModelWindowConfirmationError(
         typeof currentWindow === 'number' && currentWindow > 0
           ? targetWindow < currentWindow
             ? t('scheduler.piModelSelection.smallerContextWindow')
@@ -30613,101 +30606,49 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           throwIpcError('PRECONDITION_FAILED', 'The session owner changed during compaction');
         }
       };
-      const recoveryRow = await readContextRecoverySession(sessionId);
-      if (
-        recoveryRow &&
-        recoveryRow.status === 'active' &&
-        !recoveryRow.remoteHostId &&
-        !recoveryRow.agentDeviceId &&
-        recoveryRow.agentKind === 'pi' &&
-        isBotChatContext(recoveryRow) &&
-        !isHeadlessGhostSetupTurn(sessionId) &&
-        !bindingStore.findByTarget(sessionId)
-      ) {
-        assertRecoveryOwner();
-        await drainPersistQueue();
-        assertRecoveryOwner();
-        const history = await listMessagesForAgentHandoff(sessionId, 400);
-        assertRecoveryOwner();
-        const latestRejection = readPiRequestBodyRejectionError(history, undefined, recoveryRow.providerId, true);
-        const errorRow = history.at(-1);
-        if (latestRejection && errorRow) {
-          if (maker.getSession(sessionId)?.isTurnRunning()) {
-            throwIpcError('SESSION_RUNNING', 'Cannot compact while a turn is running');
-          }
-          const latestRebuildMeta = await findLatestContextRebuildMeta(sessionId);
-          assertRecoveryOwner();
-          return compactOversizedCompanionSession({
+      const companionRecovery = await tryCompactOversizedCompanionWithPorts({
+        sessionId,
+        instructions,
+        assertCurrent: assertRecoveryOwner,
+        readSession: readContextRecoverySession,
+        isExternalSession: (id) => isHeadlessGhostSetupTurn(id) || Boolean(bindingStore.findByTarget(id)),
+        drainPersistQueue,
+        listHistory: (id) => listMessagesForAgentHandoff(id, 400),
+        findLatestRebuildMeta: findLatestContextRebuildMeta,
+        findLatestUser: findLatestUserMessageForRebuild,
+        getLiveSession: (id) => maker.getSession(id),
+        rebuildSession: async (onCommitted, guardMutation, guardCommit) => {
+          if (!contextOverflowRolloverHolder) return false;
+          return contextOverflowRolloverHolder.prepareUnhealthySession(
             sessionId,
-            instructions,
-            row: recoveryRow,
-            latestError: latestRejection,
-            latestRebuildMeta,
-            history,
-            findLatestUser: async () => {
-              assertRecoveryOwner();
-              try {
-                return await findLatestUserMessageForRebuild(sessionId);
-              } catch (cause) {
-                throwIpcError(
-                  'PRECONDITION_FAILED',
-                  `${COMPACT_RECOVERY_FAILED_MARKER} Could not read the request that exceeded the size limit.`,
-                  { cause },
-                );
-              } finally {
-                assertRecoveryOwner();
-              }
-            },
-            hasLiveSession: () => {
-              const live = maker.getSession(sessionId);
-              return Boolean(live && !live.getUsageSnapshot().needsRollover);
-            },
-            tryCompactLive: async (compactInstructions, guardMutation, guardDelivery) => {
-              const live = maker.getSession(sessionId);
-              if (!live?.capabilities.manualCompact?.supported) return { noop: true };
-              if (live.isTurnRunning()) {
-                throwIpcError('SESSION_RUNNING', 'Cannot compact while a turn is running');
-              }
-              await guardMutation?.();
-              return live.compactSession(compactInstructions, guardDelivery);
-            },
-            rebuildSession: async (onCommitted) => {
-              if (!contextOverflowRolloverHolder) return false;
-              return contextOverflowRolloverHolder.prepareUnhealthySession(sessionId, undefined, true, onCommitted);
-            },
-            persistCompactRecovery: async () => {
-              assertRecoveryOwner();
-              const updated = await updateMessageContent(sessionId, errorRow.clientId, {
-                ...(errorContentToData(errorRow.content) as Record<string, unknown>),
-                diagnosticOnly: true,
-              }, undefined, {
-                role: 'error',
-                isCurrent: () => isDataOwnerBroadcastScopeCurrent(recoveryOwner),
-                assertCommit: assertRecoveryOwner,
-              });
-              assertRecoveryOwner();
-              if (!updated) {
-                throwIpcError('PRECONDITION_FAILED', 'The recovered error is no longer available');
-              }
-              broadcastMessageRow(sessionId, updated, recoveryOwner);
-            },
-            onCompactRecovered: (id) => {
-              agentInputCoordinatorHolder?.clearError(id);
-            },
-            beforeMutation: async () => {
-              assertRecoveryOwner();
-              await beforeMutation?.();
-              assertRecoveryOwner();
-            },
-            beforeDelivery: async () => {
-              assertRecoveryOwner();
-              await beforeDelivery?.();
-              assertRecoveryOwner();
-            },
-            log,
+            undefined,
+            true,
+            onCommitted,
+            undefined,
+            { beforeMutation: guardMutation, beforeCommit: guardCommit },
+          );
+        },
+        markErrorDiagnosticOnly: async (errorClientId, diagnosticContent) => {
+          const updated = await updateMessageContent(sessionId, errorClientId, diagnosticContent, undefined, {
+            role: 'error',
+            isCurrent: () => isDataOwnerBroadcastScopeCurrent(recoveryOwner),
+            assertCommit: assertRecoveryOwner,
           });
-        }
-      }
+          assertRecoveryOwner();
+          if (!updated) {
+            throwIpcError('PRECONDITION_FAILED', 'The recovered error is no longer available');
+          }
+          broadcastMessageRow(sessionId, updated, recoveryOwner);
+        },
+        onCompactRecovered: (id) => {
+          agentInputCoordinatorHolder?.clearError(id);
+        },
+        beforeMutation,
+        beforeDelivery: beforeDelivery ? () => beforeDelivery() : undefined,
+        beforeCommit: assertRecoveryOwner,
+        log,
+      });
+      if (companionRecovery.handled) return companionRecovery.result;
       try {
         const sess = await getOrResumeSessionForHistory(sessionId, 'compact');
         if (!sess?.capabilities.manualCompact?.supported) {

@@ -313,6 +313,7 @@ interface TurnState extends MediaCollection {
   streamingOutputInvalidated: boolean;
   sentStructuredPlan: boolean;
   outboundTurnToken: string | null;
+  typingStarted?: boolean;
   presenter: TurnPresenter;
   unsentImagesReported: boolean;
   allowedFileRoots: string[];
@@ -2116,7 +2117,7 @@ export function createTurnRunner(
     return persisted;
   }
 
-  function buildImAutoReviewSendOptions(
+  function buildImAutoReviewSendOptionsImpl(
     rowId: string,
     makerSession: MakerSession,
     item: QueuedSend,
@@ -2642,6 +2643,7 @@ export function createTurnRunner(
         item,
         runtime.readAutoReviewHistory,
       );
+      startTypingFor(item.turn);
       failureSource = 'session.send';
       const { sendResult, outcome } = await sendWithDirectTurn(item, state.makerSession, outgoingMessage as UserMessage, {
         planMode: false,
@@ -4980,6 +4982,7 @@ export function createTurnRunner(
   }
 
   function endOutboundTurnFor(turn: TurnState): void {
+    stopTypingFor(turn);
     const token = turn.outboundTurnToken;
     if (token === null) return;
     turn.outboundTurnToken = null;
@@ -4990,6 +4993,24 @@ export function createTurnRunner(
         `endOutboundTurn failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+  }
+
+  function buildImAutoReviewSendOptions(...args: Parameters<typeof buildImAutoReviewSendOptionsImpl>) {
+    const result = buildImAutoReviewSendOptionsImpl(...args);
+    if (args[4]) startTypingFor(args[2].turn);
+    return result;
+  }
+
+  function startTypingFor(turn: TurnState): void {
+    if (turn.typingStarted || !im.setTyping) return;
+    turn.typingStarted = true;
+    void im.setTyping(turn.userId, true).catch(() => {});
+  }
+
+  function stopTypingFor(turn: TurnState): void {
+    if (!turn.typingStarted) return;
+    turn.typingStarted = false;
+    void im.setTyping?.(turn.userId, false).catch(() => {});
   }
 
   function completeTurnCallback(turn: TurnState): void {
@@ -5818,6 +5839,7 @@ export function createTurnRunner(
     releaseTurnInteractionRoute(turn, 'overload_retry');
     turn.releaseHeadlessSetupTurn?.();
     turn.releaseHeadlessSetupTurn = null;
+    stopTypingFor(turn);
     turn.overloadRetryCount += 1;
     if (!runtime.isExecutionPaused(rowId)) showRecoveryNotice(turn, formatChannelRecoveryNotice(decision, errData));
     if (decision.action === 'switch-model-group') {
@@ -6891,6 +6913,7 @@ export function createTurnRunner(
     if (claim.phase !== 'claimed') return false;
     if (phase === 'dispatched') claim.dispatch?.(claim.startedAt);
     claim.phase = phase;
+    if (phase === 'settled') stopTypingFor(item.turn);
     claimedInputs.delete(item);
     return true;
   }

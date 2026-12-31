@@ -328,6 +328,7 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 写操作采用细粒度语义（`setText` / `addAttachment` / `removeAttachment` / `clear` / `importLegacy`）与宿主单调 `revision`：图片与 ≤ 20 MiB 非图片文件可在草稿阶段以 `remoteRef`（`oss-attachment://` 或 `peer-attachment://`）预上传并在目标电脑落盘为 `cindy-media://blobs/` 或受控 `chat-attachments/drafts/`；> 20 MiB 非图片文件留在本地直到发送。
 - 真实发送时若附件已落盘于目标电脑（Desktop 侧标记仅本地使用的 `remoteMaterializedOnTarget` 并在出站剥离，Mobile 侧直接携带目标 `cindy-media://` 或 `stagedPath`），出站跳过二次上传。旧宿主返回 `CHANNEL_NOT_ALLOWED` 时控制端静默降级为纯本地草稿持久化，不影响发送与既有协议；无新 relay frame 或数据库迁移。
 - 图片草稿附件（`ComposerDraftAttachment` / `ComposerDraftAttachmentInput`）追加可选字段 `annotationStrokes`（含画笔、文字与 `crop` 裁剪标记，总序列化上限 512 KiB）与 `annotationImageSize`，仅对未烧录的图片附件生效并随 `composer-drafts.json` 持久化；已落盘于目标电脑的远端图片在增改或清除标注时，通过仅本地的 `remoteMaterializedOnTarget: true` 标记复用目标 `mediaUrl` 发送轻量 `addAttachment`（出站剥离标记且不重传图片字节）。旧宿主自动忽略新字段并在回包中省略标注，控制端识别后按 peer 代次缓存不支持结论并保留本地内存标注、不再重复发送，旧控制端读取含新字段的草稿时同样忽略未知字段。
+- 网页批注草稿（`ComposerDraftRecord.browserComments`）作为可选字段随本机 `composer-drafts.json` 持久化（单草稿上限 50 条、总序列化上限 512 KiB；页面辅助字段 `pageUrl` / `editableText` / `styleChanges` 单值上限 32 KiB、`provenance` 单值上限 8 KiB、选择器上限 4 KiB，写入端对超长辅助字段做截断或省略超长 `editableText`，不截断用户评论且单条超限不阻断同草稿其余批注落盘），截图仅引用既有 `cindy-media://blobs/` 地址而不写入内联图片字节；写操作新增仅本机允许的 `setBrowserComments`（远端调用返回 `PERMISSION_DENIED`），变更广播一律沿用既有 `addAttachment` 操作码（含删空最后一条批注、`draft: null` 场景，以保持旧端与移动端版本游标兼容并避免触发最后一个普通附件被删的清理分支）。远端出口（Desktop 主进程与 Host 的远端 `get` / `list` / `mutate` 响应及经 `forwardPush` 发往远端的 `maker:composer-draft:changed` 推送）一律剥离 `browserComments`，仅含批注的草稿对远端投影为 `null`（`list` 中省略），本机窗口及 Host 到本机桌面窗口的推送照旧接收完整内容。远端调用发起 `clear`（`sent` / `manual`）时仅清空正文与附件并保留本机网页批注，仍向远端返回 `{ applied, draft: null, revision, clearedAt }` 确认清空并保留 `clearedRevision` / `clearedAt` 墓碑以拒绝晚到的旧正文写入；远程任务/远程新任务草稿收到远端清空事件时同样保留本机控制端内存中的未发送批注，仅在本机发送或丢弃时清空；`deleted` 与本机 `clear` 照旧连同批注一起清空并推进批注清空游标以拒绝晚到的旧批注写入。跨设备同步暂不同步网页批注，控制端不对远端目标发送 `setBrowserComments` 也不上传批注截图；旧端读取含 `browserComments` 的本地草稿记录时直接忽略未知字段，截图文件缺失时按无图降级而不阻塞正文与其他附件。
 - Desktop 输入框在输入法组字期间及组字结束后的短暂落定窗口内不外传未选字的拼音等中间态：这段时间到了草稿同步时机只发组字开始前已落定的文字，正在组字的正文也不被其他设备的回包或清空覆盖；落定后按原有的保存节奏同步最终文字（选定后文字未变且无待发保存时立即补发一次），不增加 `setText` 次数；页面关闭时先于其他待发保存把组字中的正文强制落盘，避免丢稿。
 
 ## 同账号 Harness 只读状态
@@ -601,3 +602,10 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 - **清空**：`RemoteDesktopCapabilities` 追加可选能力位 `clipboardClear` 和 `clipboardEmptyIsCleared`。前者表示被控端接受 `clipboardContent` 的 `action: "clear"`，请求须带 `sync: true` 和 `version`，版本不符时拒绝。后者表示被控端的 `CLIPBOARD_EMPTY` 已确认剪贴板里没有任何格式。
 - 核对版本与清空须在同一次系统操作里完成，不能先查版本再调用无条件清空。Windows 打开剪贴板后核对，GNOME 与 Hyprland 只释放 Cindy 自己仍持有的内容；macOS 没有原子接口，在同一脚本内连续核对与清空，版本不连续时不算清空成功。做不到核对的 Linux X11 不声明 `clipboardClear`；手机端没有对应原生接口，不清空手机本机，iOS 清空后仍可带动电脑清空。
 - 控制端只清空本次租约内由同步写入、版本未变的那一份。未声明能力的旧端不会收到 `clear`，它回复的 `CLIPBOARD_EMPTY` 也不会触发清空。中转无需升级。
+
+## 共享生图的失败原因
+
+- `maker:remote-agent:v1` 的 `shared-image` 读取结果为 `state: 'failed'` 时追加可选字段 `reason` 和 `notSent: true`，不新增通道、能力位或中转帧。`reason` 只取 `apps/desktop/src/main/cindy-media/sharedImageFailure.ts` 的固定清单，不带原始错误、账号、路径或提示词；接收端遇到清单外的值按 `unknown` 处理。
+- 仅当提供方能确认生图请求没有发出时才带 `notSent: true`，使用方据此显示明确失败。缺少该字段时一律按结果未知处理，不自动重试。组内转发沿用执行电脑给出的结论，不自行补上。
+- `sharedImageFailure.ts` 的 `REFUSED_BEFORE_DISPATCH` 只能列出仅在发请求之前出现的原因。以后若在请求发出之后再做授权或额度检查，必须改为明确记录请求是否已发出，不能继续按原因推断。
+- 旧提供方只返回 `state`，新使用方保持“未能确认结果”；旧使用方忽略新字段，行为不变。

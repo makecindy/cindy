@@ -130,11 +130,21 @@
 电脑的 `SYNC_FAILED` 先看 `meta.reason`。没有对应连接错误码的失败也会带固定原因，清单外的错误只记 `UNCLASSIFIED`，不记原文；没有 `reason` 的是旧版本。
 
 - `METADATA_SCOPE_CHANGED`：读取远程模型目录期间，读取的前提变了，结果作废。`meta.code` 说明变了什么：`SOURCE` 只有目录来源变了，自动重读一次后又变；`TARGET_FENCE` 这台设备的访问被撤销、拒绝或断开；`LOCAL_PRECONDITION` 本机不再允许这次读取；`SESSION_BOUNDARY`、`OWNER`、`ENDPOINT` 是登录状态、账号或服务地址变了；`ALL_TARGETS` 是所有设备的目录缓存一起清空；`NONE_DETECTED` 是没看到变化；`UNKNOWN` 是没有取到。同时变了几项时，按“登录状态、账号、服务地址、全部清空、设备访问、本机条件、目录来源”取最前一项。多个窗口合并等待同一次读取时，会一起失败并共用一个变化类型：有等待方看到具体变化就记具体变化，不会被 `NONE_DETECTED` 盖掉；各自看到的具体变化不同时，记后处理的那个。所以某个窗口报出的变化，可能发生在另一个等待方。
-- `MODEL_VISIBILITY_NOT_READY`：对方的目录还没准备好，或给出的有效期已过。`REMOTE_AGENT_UNAVAILABLE`：远程模型暂不可用，包括本机同时进行的目录读取过多。这两种由对方返回时，`meta.code` 是 `OTHER`；由本机抛出时没有 `meta.code`。
+- `MODEL_VISIBILITY_NOT_READY`：对方的目录还没准备好，或给出的有效期已过。`REMOTE_AGENT_UNAVAILABLE`：远程模型暂不可用，包括本机同时进行的目录读取过多。这两种由对方返回时，`meta.code` 是 `OTHER`（`maker:model-catalog:read` 除外，见下文）；由本机抛出时没有 `meta.code`。
 - `DEVICE_LINK_CONTROL_DISABLED`、`DEVICE_LINK_STANDBY`、`PERMISSION_DENIED`：本机关闭了对这台设备的控制、连接归本机另一个实例，或当前账号不能使用设备互联。
 - `UNSUPPORTED_CAPABILITY`、`FILE_PEER_CANCELLED`、`REMOTE_DAEMON_OUTBOUND_FAILED`、`ABORTED`：对方版本不支持、直连已取消、后台服务没有给出原因、请求被取消。
 - `reason=NOT_FOUND` 时，`meta.code` 为 `NO_LOCAL_HANDLER` 表示对方在线但没有注册这项操作，`SESSION_NOT_FOUND` 表示对方回答任务不存在，处理期间对方切换账号也会这样回答。`SESSION_NOT_FOUND` 只认一种固定文案，其他“任务不存在”的写法仍记成 `OTHER`，看占比时不要当成全部。
-- 失败按窗口、设备、操作、通道、集合和连接错误码分组，每个统计周期（最长 30 秒）每组只报第一次。没有连接错误码的失败同属一组，所以条数不是失败总数，同一周期里后出现的其他原因不会报出。
+- `meta.channel=maker:model-catalog:read`（经任务电脑读取模型目录）另看两项，取值都来自固定清单，没有 `meta.kind` 的是旧版本：
+  - `meta.kind` 是读的哪一项。前缀 `share-` 表示来源是别人分享的供应商，`device-` 是自己的另一台电脑；后面是 `providers`、`providers-live`（发送前核对）、`providers-group-status`、`capabilities-<引擎>`、`agent-status`、`available-agents` 或 `plugin-engines`，清单外记 `capabilities-other` 或 `other`。不带前缀的 `locations` 是来源列表，`retry-share` 是用户手动重试，`other` 是清单外的操作。不记是哪个来源：同一台任务电脑上的两个来源，只有完整的 `meta.kind` 和其余分组条件都相同时才会合在一起，`share-` 与 `device-` 始终分开。只上报失败，某一项没有记录不能证明它读取成功。
+  - `meta.code` 只在连接错误码是 `IPC_ERROR` 时按下列清单分类；认不出时沿用其他通道对 `IPC_ERROR` 的取值，都不匹配时为 `OTHER`，包括来源自己给出的其他文案。`INVOKE_TIMEOUT` 这类外层错误不带 `meta.code`：
+    - `SOURCE_NOT_LISTED`、`SOURCE_UNLISTED_DURING_READ`：来源在读取前或读完时不在任务电脑的可用列表里。离线、关闭远程控制、分享暂停和移除都会这样，不能当作已被移除；后者还会盖住来源本来返回的失败。
+    - `SOURCE_DIRECTORY_DEGRADED`：来源列表暂时不完整，无法判断来源还在不在。
+    - `SOURCE_ACCESS_REFUSED`：来源拒绝访问或关闭了远程控制。分享来源的拒绝多半先变成 `REMOTE_AGENT_SHARE_UNAVAILABLE`。
+    - `SOURCE_READ_REJECTED`：来源返回了其他失败。
+    - `SAME_ACCOUNT_REQUIRED`：不是同账号控制。`CATALOG_ACCOUNT_CHANGED`：任务电脑换了账号，或当时没有可用的账号数据。
+    - `REMOTE_AGENT_SHARE_*`、`DEVICE_LINK_*`：任务电脑返回的错误码。`DEVICE_LINK_TIMEOUT`、`DEVICE_LINK_DEVICE_OFFLINE` 这类多半说的是任务电脑到来源这一段，不能当作任务电脑离线。
+  - 按读取项拆开后，每个周期的条数会比旧版本多。一个周期最多 64 个分组，占满后其他通道后到的新失败也只计入本机汇总，不上报。
+- 失败按窗口、设备、操作、通道、集合（或模型目录的读取项）和连接错误码分组，每个统计周期（最长 30 秒）每组只报第一次。没有连接错误码的失败同属一组，所以条数不是失败总数，同一周期里后出现的其他原因不会报出。
 - 10 秒内相邻的同类记录会合并进 `repeatCount`，`reason` 或 `meta.code` 不同的不合并。和旧版本比总量时，要按 `repeatCount` 累加，不能直接比条数。
 
 手机的 `sync phase failed` 先看 `reason`，外层错误码会把多种原因并在一起：`SYNC_FAILED` 可能是 `SYNC_NOT_FOUND`（电脑上没有这个任务）、`SYNC_UNRESPONSIVE` 等，只有 `reason` 也是 `SYNC_FAILED` 才是未识别的错误。这类事件按错误码、阶段和 `reason` 的组合限频，通常每种组合每分钟最多一条；限频表只保留最近记录的 32 种组合，超出后最早的会被淘汰，同一分钟内可能再记一次。原因分得更细后，条数也会变，不能直接和旧版本比。外层为 `SYNC_CHANNEL_NOT_ALLOWED` 时，`reason` 只按固定文案区分来源：
