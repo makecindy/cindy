@@ -1191,13 +1191,17 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
           if (!registration || registration.aborted || guestProviderRouteForSession(piSession)) return null;
           const provider = getPiProxySessionProvider(piSession, token);
           const selected = isPiProxySubagentRoute(piSession, token) ? provider : getSessionProvider(piSession);
-          if ((provider && provider !== 'xd') || (selected && selected !== 'xd') || readPoolExecutionRoute(piSession)) return null;
+          const pool = readPoolExecutionRoute(piSession);
+          if (provider && provider !== 'xd' && selected && provider !== selected
+            && (!pool || poolAuthorizationProvider(piSession, provider) !== selected)) return null;
           let registrationId = piDeltaRegistrations.get(registration);
           if (registrationId === undefined) {
             registrationId = randomUUID();
             piDeltaRegistrations.set(registration, registrationId);
           }
-          return defaultContext(['pi', piSession, registrationId]);
+          const identity = ['pi', piSession, registrationId];
+          if (provider && provider !== 'xd') return resolveByokRequestDelta(outbound, provider, 'pi', identity);
+          return pool || (selected && selected !== 'xd') ? null : defaultContext(identity);
         }
         const sdkSession = headerValue(request.headers, 'x-claude-code-session-id');
         const session = sdkSession && observeCcSessionId(sdkSession);
