@@ -240,10 +240,15 @@ export const LINK_OPEN_LOST = 'LINK_OPEN_LOST';
 export const PEER_UNREACHABLE = 'PEER_UNREACHABLE';
 export const PEER_NOT_REACHED_MESSAGE = 'peer is listed online but could not be reached yet';
 export const PEER_NOT_REACHED_UNSENT_MESSAGE = `${PEER_NOT_REACHED_MESSAGE} (request not sent)`;
+export const PEER_OFFLINE_UNCONFIRMED_MESSAGE = 'peer went offline before confirming the request';
 
 export function isPeerNotReachedError(error: unknown): boolean {
   return error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED'
     && (error.message === PEER_NOT_REACHED_MESSAGE || error.message === PEER_NOT_REACHED_UNSENT_MESSAGE);
+}
+
+export function isPeerOfflineUnconfirmedError(error: unknown): boolean {
+  return error instanceof DeviceLinkError && error.code === 'NOT_CONNECTED' && error.message === PEER_OFFLINE_UNCONFIRMED_MESSAGE;
 }
 
 export interface WsWireEpochCheck {
@@ -4430,6 +4435,8 @@ export class DeviceLinkClient {
         if (env.id && pending) {
           const p = pending;
           const notSent = p.expectKind === 'link-accept' ? isSharedTaskPeer(p.dst) : this.wasNeverWritten(env.id, p, neverWritten);
+          const offlineUnconfirmed = payload.code === 'DEVICE_OFFLINE' && p.expectKind === 'invoke-result' && isSharedTaskPeer(p.dst)
+            && !notSent && !(env.src === undefined && neverWritten === undefined && this.wasOnlyCopyReturned(p));
           this.pending.delete(env.id);
           if (routeDeviceId) this.discardOutboundRouteAttemptsForId(routeDeviceId, env.id);
           if (p.reliableDst) {
@@ -4450,7 +4457,8 @@ export class DeviceLinkClient {
           }
           p.reject(unreachable
             ? new DeviceLinkError('NOT_CONNECTED', notSent ? PEER_NOT_REACHED_UNSENT_MESSAGE : PEER_NOT_REACHED_MESSAGE)
-            : new DeviceLinkError(payload.code, payload.message));
+            : offlineUnconfirmed ? new DeviceLinkError('NOT_CONNECTED', PEER_OFFLINE_UNCONFIRMED_MESSAGE)
+              : new DeviceLinkError(payload.code, payload.message));
           return true;
         }
         if (payload.dst && terminalRouteFailure && !stalePeerRouteError) {
@@ -8530,6 +8538,10 @@ export class DeviceLinkClient {
     if (!isSharedTaskPeer(pending.dst) || pending.writeFailed) return false;
     return !pending.hasWritten()
       || (pending.firstWriteSocket === this.ws && neverWritten?.[id] === pending.writtenFrames);
+  }
+
+  private wasOnlyCopyReturned(pending: PendingRequest): boolean {
+    return !pending.writeFailed && pending.writtenFrames === 1 && pending.firstWriteSocket === this.ws;
   }
 
   private abandonReliablePending(
