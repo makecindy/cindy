@@ -61,6 +61,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { cn, basename } from '@/lib/utils';
 import type {
   FileDiff,
+  ReviewActiveAutoRepo,
   ReviewBranchBaseCandidate,
   ReviewBranchDiffData,
   ReviewBranchDiffWarning,
@@ -556,18 +557,74 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     ctx.workdir,
     reviewVisible && reposDiscoveryEnabled,
   );
+  const dataOwner = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
   const taskRepoKey = `${sessionId ?? ''}\0${ctx.workdir ?? ''}`;
+  const effectiveRepoScopeKey = `${dataOwner.dataOwnerId}\0${dataOwner.generation}\0${taskRepoKey}`;
   const [selectedRepoOverride, setSelectedRepoOverride] = useState<{
     key: string;
     repoPath: string | null;
+  } | null>(null);
+  const lastEffectiveRepoRef = useRef<{
+    key: string;
+    repoPath: string | null;
+    autoRepo: ReviewActiveAutoRepo | null;
   } | null>(null);
   const rememberedRepoPath =
     selectedRepoOverride?.key === taskRepoKey
       ? selectedRepoOverride.repoPath
       : (getSelectedReviewRepo(sessionId, ctx.workdir) ?? state.selectedRepoPath ?? null);
+  const previousEffectiveRepo =
+    lastEffectiveRepoRef.current?.key === effectiveRepoScopeKey
+      ? lastEffectiveRepoRef.current
+      : null;
   const effectiveRepoPath = reposDiscoveryEnabled
-    ? resolveEffectiveReviewRepoPath(reposState.data, rememberedRepoPath)
+    ? resolveEffectiveReviewRepoPath(
+        reposState.data,
+        rememberedRepoPath,
+        previousEffectiveRepo
+          ? {
+              repoPath: previousEffectiveRepo.repoPath,
+              isAutoRepo: previousEffectiveRepo.autoRepo !== null,
+            }
+          : null,
+      )
     : null;
+  useEffect(() => {
+    if (!reposDiscoveryEnabled) {
+      lastEffectiveRepoRef.current = null;
+      return;
+    }
+    if (reposState.data === null) {
+      if (lastEffectiveRepoRef.current?.key !== effectiveRepoScopeKey) {
+        lastEffectiveRepoRef.current = null;
+      }
+      return;
+    }
+    if (!reposState.data.eligible) {
+      lastEffectiveRepoRef.current = null;
+      return;
+    }
+    const retainedAutoRepo =
+      effectiveRepoPath === null
+        ? (reposState.data.activeAutoRepo ??
+          (reposState.data.truncated ? (previousEffectiveRepo?.autoRepo ?? null) : null))
+        : null;
+    lastEffectiveRepoRef.current = {
+      key: effectiveRepoScopeKey,
+      repoPath: effectiveRepoPath,
+      autoRepo: retainedAutoRepo,
+    };
+  }, [
+    effectiveRepoPath,
+    effectiveRepoScopeKey,
+    previousEffectiveRepo?.autoRepo,
+    reposDiscoveryEnabled,
+    reposState.data,
+  ]);
   const repoParam = useMemo(
     () => (effectiveRepoPath ? { repoPath: effectiveRepoPath } : {}),
     [effectiveRepoPath],
@@ -624,11 +681,6 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
   const [commitFailure, setCommitFailure] = useState<ReviewCommitFailureState | null>(null);
   const [operationSummary, setOperationSummary] = useState<ReviewStageOperationSummary | null>(
     null,
-  );
-  const dataOwner = useSyncExternalStore(
-    subscribeDataOwnerGeneration,
-    getDataOwnerGeneration,
-    getDataOwnerGeneration,
   );
   const activeSessionIdRef = useRef(sessionId);
   activeSessionIdRef.current = sessionId;
@@ -1909,6 +1961,14 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       } else {
         setSelectedReviewRepo(sessionId, ctx.workdir, nextRepoPath);
       }
+      lastEffectiveRepoRef.current = {
+        key: effectiveRepoScopeKey,
+        repoPath: nextRepoPath,
+        autoRepo:
+          nextRepoPath === null && reposState.data?.eligible
+            ? (reposState.data.activeAutoRepo ?? previousEffectiveRepo?.autoRepo ?? null)
+            : null,
+      };
       setSelectedRepoOverride({ key: taskRepoKey, repoPath: nextRepoPath });
       setDiffExpansionOverrides(new Map());
       setSelectedCappedFileId(null);
@@ -1919,7 +1979,18 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         ...repoSwitchResetPatch(descriptor),
       });
     },
-    [clearOperationNotice, ctx, descriptor, effectiveRepoPath, pendingKey, sessionId, taskRepoKey],
+    [
+      clearOperationNotice,
+      ctx,
+      descriptor,
+      effectiveRepoPath,
+      effectiveRepoScopeKey,
+      pendingKey,
+      previousEffectiveRepo?.autoRepo,
+      reposState.data,
+      sessionId,
+      taskRepoKey,
+    ],
   );
   const copyGitApplyCommand = useCallback(() => {
     const availability = getGitApplyCopyAvailability(visibleDiffs, hideWhitespace, platform);
@@ -1978,7 +2049,12 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       ? [retainedMissingRepo, ...reposState.data.repos]
       : reposState.data.repos
     : [];
-  const activeAutoRepo = reposState.data?.eligible ? reposState.data.activeAutoRepo : null;
+  const activeAutoRepo = reposState.data?.eligible
+    ? (reposState.data.activeAutoRepo ??
+      (reposState.data.truncated && effectiveRepoPath === null
+        ? (previousEffectiveRepo?.autoRepo ?? null)
+        : null))
+    : null;
   const totalSelectableRepos = selectorRepos.length + (activeAutoRepo ? 1 : 0);
   const repoSelectorBanner =
     reposDiscoveryEnabled &&
@@ -2123,7 +2199,13 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         deviceId={deviceLinkDeviceId}
         repoPath={source === 'turn' ? null : effectiveRepoPath}
         draftScopeKey={
-          source === 'turn' ? 'turn' : (effectiveRepoPath ?? data?.scope.repoRoot ?? null)
+          source === 'turn'
+            ? 'snapshot:turn'
+            : effectiveRepoPath
+              ? `repo:${effectiveRepoPath}`
+              : data?.scope.repoRoot
+                ? `root:${data.scope.repoRoot}`
+                : null
         }
       >
       <header

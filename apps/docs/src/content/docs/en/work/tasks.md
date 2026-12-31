@@ -21,11 +21,11 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/main/git-review/commitOpsCore.ts"
+  - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review/ReviewRepoSelector.tsx"
   - "apps/desktop/src/main/git-review/multiRepoCore.ts"
   - "apps/desktop/src/main/git-review/ipc.ts"
-  - "apps/desktop/src/main/git-review/commitOpsCore.ts"
-  - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
   - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
@@ -206,12 +206,6 @@ In a writable desktop task, open **Review** in the right sidebar and expand a fi
 
 Add comments across files and edit or remove them below the diff. **Send comments** sends one message to the current task and leaves your chat draft intact. Uncheck **Clear after sending** to keep the comments. If sending fails, check the task and retry. Comments stay in this window until cleared or the window reloads.
 
-### Switch repositories in a multi-repository folder
-
-In a local desktop task whose project folder isn’t a Git or SVN repository itself, Cindy scans up to two levels below it for Git repositories. When two or more repositories are available, a repository selector appears at the top of **Review** (when only one is found and the task isn’t working in another repository, **Review** opens it directly without a selector). Each item shows the relative path, branch and changed file count when available, with a notice if the scan reached its limit or timed out.
-
-Before you manually pick a repository, if the task is already working in a worktree, deeper directory or another repository outside the scanned list, **Review** keeps following it and pins **Current task repository** (with name and branch) at the top of the selector so you can switch away and back at any time. Diffs, commit history, branch comparison, previews, opening files, staging, discarding, committing and pushing all follow the selected repository. Review comments, expanded states and commit drafts stay isolated per repository. Each task remembers its last chosen repository; if the list is truncated or timed out, Cindy keeps your selection and only falls back to the default when the directory is confirmed removed or no longer a repository. Switching is disabled while a Git write operation is running. SSH tasks, tasks on another computer and shared-task guests keep the existing single-repository view without a selector.
-
 ## Continue a project task from chat
 
 Select **Done** in the inbox to move a task linked to a chat to **Processed**. Ask a follow-up in the same conversation to continue with the same task and workspace. You can also select **Restore session** in **Processed**. To end the conversation, choose **Archive**. Your next message will start a new task.
@@ -278,6 +272,12 @@ If the target has pending edits or a Git operation in progress, handle those fir
 ## Hand off a failed commit to the Agent
 
 When a commit from the desktop Review tab is rejected by a pre-commit check or Git hook, the failure notice shows the reason and offers **Fix with Agent**. Selecting it adds the condensed, redacted output to the current task’s composer without sending it, keeping any existing draft and attachments so you can review before sending.
+
+## Switch repositories in a multi-repository folder
+
+In a local desktop task whose project folder isn’t a Git or SVN repository itself, Cindy scans up to two levels below it for Git repositories. When two or more repositories are available, a repository selector appears at the top of **Review** (when only one is found and the task isn’t working in another repository, **Review** opens it directly without a selector). Each item shows the relative path, branch and changed file count when available, with a notice if the scan reached its limit or timed out.
+
+Before you manually pick a repository, if the task is already working in a worktree, deeper directory or another repository outside the scanned list, **Review** keeps following it and pins **Current task repository** (with name and branch) at the top of the selector so you can switch away and back at any time. Diffs, commit history, branch comparison, previews, opening files, staging, discarding, committing and pushing all follow the selected repository. Review comments, expanded states and commit drafts stay isolated per repository. Each task remembers its last chosen repository; if the list is truncated or timed out, Cindy keeps your selection and only falls back to the default when the directory is confirmed removed or no longer a repository. Switching is disabled while a Git write operation is running. SSH tasks, tasks on another computer and shared-task guests keep the existing single-repository view without a selector.
 
 ## Restore an archived task’s worktree
 

@@ -85,12 +85,18 @@ export function resetSelectedReviewReposForTests(): void {
   selectedRepoByTask.clear();
 }
 
+export interface PreviousEffectiveReviewRepo {
+  repoPath: string | null;
+  isAutoRepo: boolean;
+}
+
 export function resolveEffectiveReviewRepoPath(
   reposResult: ReviewReposResult | null,
   rememberedRepoPath: string | null,
+  previousEffective: PreviousEffectiveReviewRepo | null = null,
 ): string | null {
   if (reposResult === null) {
-    return rememberedRepoPath ?? null;
+    return rememberedRepoPath ?? previousEffective?.repoPath ?? null;
   }
   if (!reposResult.eligible) return null;
   if (rememberedRepoPath) {
@@ -99,6 +105,14 @@ export function resolveEffectiveReviewRepoPath(
     }
     if (reposResult.truncated) {
       return rememberedRepoPath;
+    }
+  }
+  if (reposResult.truncated && previousEffective) {
+    if (previousEffective.repoPath !== null) {
+      return previousEffective.repoPath;
+    }
+    if (previousEffective.isAutoRepo) {
+      return null;
     }
   }
   if (reposResult.activeAutoRepo) return null;

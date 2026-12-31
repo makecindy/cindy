@@ -30,6 +30,7 @@ import {
   setSelectedReviewRepo,
 } from '../ReviewRepoSelector';
 import { ReviewTabBody } from '../ReviewTabBody';
+import { useReviewSender } from '../reviewSender';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: vi.fn() },
@@ -1613,5 +1614,333 @@ describe('ReviewTabBody multi-repository selection', () => {
         name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"alpha"}',
       }),
     ).toBeTruthy();
+  });
+
+  it('preserves implicitly selected repo on incomplete rescan, switches on complete removal, and isolates across task switches', async () => {
+    stubResizeObserver();
+    let phase: 'initial' | 'truncated-missing' | 'truncated-auto' | 'complete-missing' = 'initial';
+    const repos = vi.fn(async (params: { sessionId: string }): Promise<ReviewReposResult> => {
+      if (params.sessionId === 's-implicit-b') {
+        return {
+          eligible: true,
+          repos: [
+            { relativePath: 'gamma', branch: 'main', isDetached: false, changedFiles: 1 },
+            { relativePath: 'delta', branch: 'dev', isDetached: false, changedFiles: 0 },
+          ],
+          defaultRepoPath: 'gamma',
+          activeAutoRepo: null,
+          truncated: true,
+          truncatedReason: null,
+        };
+      }
+      if (phase === 'truncated-missing') {
+        return {
+          eligible: true,
+          repos: [{ relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 1 }],
+          defaultRepoPath: 'beta',
+          activeAutoRepo: null,
+          truncated: true,
+          truncatedReason: null,
+        };
+      }
+      if (phase === 'truncated-auto') {
+        return {
+          eligible: true,
+          repos: [{ relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 1 }],
+          defaultRepoPath: null,
+          activeAutoRepo: {
+            name: 'alpha',
+            branch: 'main',
+            isDetached: false,
+            changedFiles: 1,
+          },
+          truncated: true,
+          truncatedReason: null,
+        };
+      }
+      if (phase === 'complete-missing') {
+        return {
+          eligible: true,
+          repos: [{ relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 1 }],
+          defaultRepoPath: 'beta',
+          activeAutoRepo: null,
+          truncated: false,
+          truncatedReason: null,
+        };
+      }
+      return {
+        eligible: true,
+        repos: [
+          { relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 1 },
+          { relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 1 },
+        ],
+        defaultRepoPath: 'alpha',
+        activeAutoRepo: null,
+        truncated: false,
+        truncatedReason: null,
+      };
+    });
+    const alphaData = makeReviewData('s-implicit-a', 'alpha', 'main', 'alpha.ts');
+    const betaData = makeReviewData('s-implicit-a', 'beta', 'dev', 'beta.ts');
+    const gammaData = makeReviewData('s-implicit-b', 'gamma', 'main', 'gamma.ts');
+    const get = vi.fn(async (params: { sessionId: string; repoPath?: string | null }) => {
+      if (params.sessionId === 's-implicit-b') return gammaData;
+      return params.repoPath === 'beta' ? betaData : alphaData;
+    });
+    const commits = vi.fn(async (params: { sessionId: string; repoPath?: string | null }) =>
+      makeCommitsData(params.sessionId, `/workspace/${params.repoPath ?? 'alpha'}`, 'main'),
+    );
+    const stageFile = vi.fn(
+      async (payload: { repoPath?: string }): Promise<ReviewStageOperationResult> => ({
+        data: payload.repoPath === 'beta' ? betaData : alphaData,
+        operation: { action: 'stage', succeeded: ['alpha.ts'], failed: [], partial: false },
+      }),
+    );
+
+    vi.stubGlobal('electronAPI', {
+      maker: makeMakerStub(),
+      gitReview: { repos, get, commits, stageFile },
+    });
+
+    const view = render(
+      <ConfirmDialogProvider>
+        <ReviewTabBody
+          state={baseReviewState()}
+          ctx={baseCtx({ sessionId: 's-implicit-a', workdir: '/workspace-a' })}
+        />
+      </ConfirmDialogProvider>,
+    );
+
+    expect((await screen.findAllByText('alpha.ts')).length).toBeGreaterThan(0);
+
+    phase = 'truncated-missing';
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(repos).toHaveBeenCalledTimes(2));
+
+    expect(
+      screen.getByRole('button', {
+        name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"alpha"}',
+      }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.stageAll' }));
+    await waitFor(() => expect(stageFile).toHaveBeenCalledTimes(1));
+    expect(stageFile.mock.calls[0]?.[0]).toMatchObject({
+      sessionId: 's-implicit-a',
+      repoPath: 'alpha',
+    });
+
+    phase = 'truncated-auto';
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(repos).toHaveBeenCalledTimes(3));
+
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.stageAll' }));
+    await waitFor(() => expect(stageFile).toHaveBeenCalledTimes(2));
+    expect(stageFile.mock.calls[1]?.[0]).toMatchObject({
+      sessionId: 's-implicit-a',
+      repoPath: 'alpha',
+    });
+
+    phase = 'complete-missing';
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(screen.getAllByText('beta.ts').length).toBeGreaterThan(0));
+    expect(get).toHaveBeenLastCalledWith({
+      sessionId: 's-implicit-a',
+      ignoreWhitespace: false,
+      repoPath: 'beta',
+    });
+
+    view.rerender(
+      <ConfirmDialogProvider>
+        <ReviewTabBody
+          state={baseReviewState()}
+          ctx={baseCtx({ sessionId: 's-implicit-b', workdir: '/workspace-b' })}
+        />
+      </ConfirmDialogProvider>,
+    );
+
+    expect((await screen.findAllByText('gamma.ts')).length).toBeGreaterThan(0);
+    expect(get).toHaveBeenLastCalledWith({
+      sessionId: 's-implicit-b',
+      ignoreWhitespace: false,
+      repoPath: 'gamma',
+    });
+  });
+
+  it('preserves activeAutoRepo when it disappears on an incomplete rescan and switches only after complete scan', async () => {
+    stubResizeObserver();
+    const sessionId = 's-auto-incomplete';
+    let phase: 'initial' | 'truncated-no-auto' | 'complete-no-auto' = 'initial';
+    const repos = vi.fn(async (): Promise<ReviewReposResult> => {
+      if (phase === 'truncated-no-auto') {
+        return {
+          eligible: true,
+          repos: [{ relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 1 }],
+          defaultRepoPath: 'beta',
+          activeAutoRepo: null,
+          truncated: true,
+          truncatedReason: null,
+        };
+      }
+      if (phase === 'complete-no-auto') {
+        return {
+          eligible: true,
+          repos: [{ relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 1 }],
+          defaultRepoPath: 'beta',
+          activeAutoRepo: null,
+          truncated: false,
+          truncatedReason: null,
+        };
+      }
+      return {
+        eligible: true,
+        repos: [
+          { relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 0 },
+          { relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 1 },
+        ],
+        defaultRepoPath: null,
+        activeAutoRepo: {
+          name: 'alpha/.cindy-worktrees/wt',
+          branch: 'wt',
+          isDetached: false,
+          changedFiles: 1,
+        },
+        truncated: false,
+        truncatedReason: null,
+      };
+    });
+    const wtData = makeReviewData(sessionId, 'alpha/.cindy-worktrees/wt', 'wt', 'wt.ts');
+    const betaData = makeReviewData(sessionId, 'beta', 'dev', 'beta.ts');
+    const get = vi.fn(async (params: { repoPath?: string | null }) =>
+      params.repoPath === 'beta' ? betaData : wtData,
+    );
+    const commits = vi.fn(async (params: { repoPath?: string | null }) =>
+      makeCommitsData(sessionId, `/workspace/${params.repoPath ?? 'alpha/.cindy-worktrees/wt'}`, 'wt'),
+    );
+    const stageFile = vi.fn(
+      async (payload: { repoPath?: string }): Promise<ReviewStageOperationResult> => ({
+        data: payload.repoPath === 'beta' ? betaData : wtData,
+        operation: { action: 'stage', succeeded: ['wt.ts'], failed: [], partial: false },
+      }),
+    );
+
+    vi.stubGlobal('electronAPI', {
+      maker: makeMakerStub(),
+      gitReview: { repos, get, commits, stageFile },
+    });
+
+    render(
+      <ConfirmDialogProvider>
+        <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId })} />
+      </ConfirmDialogProvider>,
+    );
+
+    expect((await screen.findAllByText('wt.ts')).length).toBeGreaterThan(0);
+
+    phase = 'truncated-no-auto';
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(repos).toHaveBeenCalledTimes(2));
+
+    expect(
+      screen.getByRole('button', {
+        name: 'rightSidebar.review.repoSelector.currentTaskAriaLabel:{"name":"alpha/.cindy-worktrees/wt"}',
+      }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.stageAll' }));
+    await waitFor(() => expect(stageFile).toHaveBeenCalledTimes(1));
+    expect(stageFile.mock.calls[0]?.[0]).not.toHaveProperty('repoPath');
+
+    phase = 'complete-no-auto';
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(screen.getAllByText('beta.ts').length).toBeGreaterThan(0));
+    expect(get).toHaveBeenLastCalledWith({
+      sessionId,
+      ignoreWhitespace: false,
+      repoPath: 'beta',
+    });
+  });
+
+  it('isolates comment drafts between a child repository named turn and historical turn snapshots', async () => {
+    stubResizeObserver();
+    const sessionId = 's-turn-repo-draft';
+    const send = vi.fn(async (_message: string) => true);
+    const repos = vi.fn(async (): Promise<ReviewReposResult> => ({
+      eligible: true,
+      repos: [
+        { relativePath: 'turn', branch: 'main', isDetached: false, changedFiles: 1 },
+        { relativePath: 'other', branch: 'dev', isDetached: false, changedFiles: 0 },
+      ],
+      defaultRepoPath: 'turn',
+      activeAutoRepo: null,
+      truncated: false,
+      truncatedReason: null,
+    }));
+    const turnRepoData = makeReviewData(sessionId, 'turn', 'main', 'src/a.ts');
+    const get = vi.fn(async () => turnRepoData);
+    const commits = vi.fn(async () => makeCommitsData(sessionId, '/workspace/turn', 'main'));
+    const snapshotDiff: FileDiff = {
+      ...turnRepoData.diffs.unstaged[0],
+      id: 'set-1:turn/src/a.ts',
+      path: 'turn/src/a.ts',
+      source: 'turn',
+    };
+    const getTurnChangeSets = vi.fn(async () => [
+      {
+        id: 'set-1',
+        cwd: '/workspace',
+        state: 'complete' as const,
+        incompleteReasons: [] as string[],
+        diffs: [snapshotDiff],
+      },
+    ]);
+
+    vi.stubGlobal('electronAPI', {
+      maker: {
+        ...makeMakerStub(),
+        getTurnChangeSets,
+      },
+      gitReview: { repos, get, commits },
+    });
+
+    function Harness({ reviewState }: { reviewState: ReviewState }) {
+      useReviewSender(sessionId, null, send);
+      return (
+        <ConfirmDialogProvider>
+          <ReviewTabBody state={reviewState} ctx={baseCtx({ sessionId })} />
+        </ConfirmDialogProvider>
+      );
+    }
+
+    const snapshotState = baseReviewState({
+      descriptor: { kind: 'turn-set', changeSetIds: ['set-1'] },
+    });
+    const liveGitState = baseReviewState({
+      descriptor: { kind: 'unstaged' },
+    });
+
+    const view = render(<Harness reviewState={snapshotState} />);
+
+    const snapCommentBtns = await screen.findAllByRole('button', { name: /addComment/ });
+    fireEvent.click(snapCommentBtns[0]);
+    const snapBox = await screen.findByRole('textbox');
+    fireEvent.change(snapBox, { target: { value: 'snapshot note' } });
+    expect(snapBox).toHaveProperty('value', 'snapshot note');
+
+    view.rerender(<Harness reviewState={liveGitState} />);
+    expect((await screen.findAllByText('src/a.ts')).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('textbox')).toBeNull();
+
+    const gitCommentBtns = screen.getAllByRole('button', { name: /addComment/ });
+    fireEvent.click(gitCommentBtns[0]);
+    const gitBox = await screen.findByRole('textbox');
+    fireEvent.change(gitBox, { target: { value: 'repo turn note' } });
+    fireEvent.click(screen.getByText('rightSidebar.review.sendComments'));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls[0]?.[0]).toContain('turn/src/a.ts');
+    expect(send.mock.calls[0]?.[0]).toContain('repo turn note');
+    expect(send.mock.calls[0]?.[0]).not.toContain('snapshot note');
+
+    view.rerender(<Harness reviewState={snapshotState} />);
+    const restoredSnapBox = await screen.findByRole('textbox');
+    expect(restoredSnapBox).toHaveProperty('value', 'snapshot note');
   });
 });
