@@ -71,6 +71,7 @@ import {
   type TurnPermissionPolicy,
   botRuntimeSkillPolicy,
   isolatedBotProfile,
+  type CodexCommandGateBinding,
 } from '../base-agent.js';
 import { canonicalSkillPathAsync, skillEntryPath, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
 import {
@@ -3702,6 +3703,7 @@ assertRouteCurrent();
 
     let createTransport: (modelProvider?: string, catalogArgs?: string[]) => import('./app-server/transport.js').Transport;
     let localBinaryPath: string | undefined;
+    let commandGate: CodexCommandGateBinding | undefined;
     if (remoteHostId) {
       if (!this.deps.getRemoteCodexTransport) {
         throw new Error(
@@ -3716,27 +3718,35 @@ assertRouteCurrent();
       if (hostPurpose !== 'control-plane') {
         env = { ...env };
         applyMacOsPkillGuardEnv(env, { mode: 'login-shell' });
+        commandGate = await this.deps.codexCommandGate?.bindAppServer();
+        if (commandGate) env = { ...env, ...commandGate.env };
       }
       createTransport = (modelProvider, catalogArgs = extraArgs) => createStdioTransport({
         exclusiveReader: true,
         binaryPath,
         env,
-        extraArgs: modelProvider
-          ? [...catalogArgs, '-c', `model_provider=${JSON.stringify(modelProvider)}`]
-          : catalogArgs,
-        onProcessSpawned: (pid, child) => this.deps.registerLocalCodexAppServerProcess?.({
-          pid, child,
-          ...(dedicatedSessionId ? { sessionId: dedicatedSessionId } : {}),
-          role:
-            hostPurpose === 'control-plane'
-              ? 'control-plane-service'
-              : 'task-host',
-        }),
+        extraArgs: [
+          ...catalogArgs,
+          ...(modelProvider ? ['-c', `model_provider=${JSON.stringify(modelProvider)}`] : []),
+          ...(commandGate?.extraArgs ?? []),
+        ],
+        onProcessSpawned: (pid, child) => {
+          if (commandGate) child.once('exit', () => commandGate?.releaseAll('app-server-exited'));
+          return this.deps.registerLocalCodexAppServerProcess?.({
+            pid, child,
+            ...(dedicatedSessionId ? { sessionId: dedicatedSessionId } : {}),
+            role:
+              hostPurpose === 'control-plane'
+                ? 'control-plane-service'
+                : 'task-host',
+          });
+        },
       });
     }
 
     const host = new AppServerHost({
       createTransport,
+      commandGate,
       prepareNativeRequestCatalog,
       supportsModelProviderSelection: codexProxyActive && !remoteHostId,
       defaultModelProviderId,
@@ -3762,7 +3772,10 @@ assertRouteCurrent();
         this.deps.getCodexSubagentIdentity?.({ childThreadId }),
       codexOpenAiWebSocketsEnabled,
       codexSubagentRoutingProfile,
-      onRetired: hostRetirementCleanup,
+      onRetired: async () => {
+        commandGate?.dispose();
+        await hostRetirementCleanup?.();
+      },
       onProcessExitConfirmed: () => {
         this.exitConfirmedHosts.add(host);
         this.settleLateConfirmedHostExit(key, host);

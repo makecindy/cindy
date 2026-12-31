@@ -7262,32 +7262,42 @@
     "agentResource": {
       "saveFailed": "儲存失敗，請重試。",
       "title": "Agent 資源佔用",
-      "description": "限制 Agent 命令列任務佔用的系統資源，避免並行測試或建置拖慢電腦。預設全速，只作用於本機 Agent，不影響遠端（SSH）機器。",
+      "description": "限制 Agent 命令列任務佔用的系統資源，避免並行測試或建置拖慢電腦。預設「自動」，只作用於本機 Agent，不影響遠端（SSH）機器。",
       "preset": "檔位",
       "presets": {
         "full": "全速",
-        "balanced": "均衡",
-        "background": "背景"
+        "balanced": "自動",
+        "background": "低佔用"
       },
       "presetHints": {
-        "full": "不限制（預設），Agent 全速使用系統資源；從其他檔位切回時，已在跑的 Agent 重啟後才完全恢復全速。",
-        "balanced": "命令排隊 + 低優先順序 + 工具鏈限核：Agent 照常幹活，前景操作永遠優先。",
-        "background": "最低優先順序（macOS 上壓到能效核）+ 嚴格限併發：機器安靜流暢，Agent 明顯變慢。",
+        "full": "不限制，Agent 全速使用系統資源；從其他檔位切回時，已在跑的 Agent 重啟後才完全恢復全速。",
+        "balanced": "預設檔位。電腦空閒時照常執行；變慢或記憶體吃緊時少開新的重量級命令，緩解後逐步恢復。",
+        "background": "最低優先順序 + 嚴格限併發：機器安靜流暢，Agent 明顯變慢。",
         "custom": "目前為自訂組合，可直接調整下方各項。"
       },
       "maxConcurrent": "併發命令上限",
-      "maxConcurrentHint": "Claude Code 引擎所有命令的併發上限，超出的排隊等待；0 表示不限。Codex 命令在自身沙箱內執行、不經此閘門，由優先順序與限核層覆蓋。",
+      "maxConcurrentHint": "本機所有任務共用。測試、建置等重量級命令（包括在背景執行的）達到上限後排隊等待；0 表示不限。Pi 和插件引擎不排隊，由優先順序和限核覆蓋。",
       "priority": "程序優先順序",
-      "priorityHint": "調低後 Agent 只用空閒資源，前景應用優先；約 15 秒內對執行中的 Agent 生效，調回正常只對新啟動的 Agent 生效。",
+      "priorityHint": "調低後 Agent 和它啟動的命令讓出資源，前景應用優先；約 15 秒內對執行中的命令生效。在 Mac 上，「低」只在電腦變慢時起作用，調回後立即恢復；其他系統上，部分執行中的 Agent 重啟後才完全恢復。",
       "priorityOptions": {
         "normal": "正常",
         "low": "低",
         "lowest": "最低"
       },
       "capThreads": "限制工具鏈並行度",
-      "capThreadsHint": "注入 VITEST_MAX_FORKS、MAKEFLAGS 等環境變數，防止單條測試或建置命令佔滿全部 CPU 核心；只對新啟動的 Agent 生效，你自己設定過的同名變數不會被覆蓋。",
+      "capThreadsHint": "注入 CARGO_BUILD_JOBS、GOMAXPROCS 等環境變數，防止單條測試或建置命令佔滿全部 CPU 核心；只對新啟動的 Agent 生效，你自己設定過的同名變數不會被覆蓋。",
       "delegationDepth": "巢狀派單深度上限",
-      "delegationDepthHint": "任務沿來源鏈最多可繼續派生多少層新任務，預設 4；設為 0 表示不限制深度校驗（並發和頻次熔斷仍然生效）。調高或關閉後立即生效。"
+      "delegationDepthHint": "任務沿來源鏈最多可繼續派生多少層新任務，預設 4；設為 0 表示不限制深度校驗（並發和頻次熔斷仍然生效）。調高或關閉後立即生效。",
+      "powerSaving": "供電不足時自動省電",
+      "powerSavingHint": "在 Mac 上，電量降到 20%、接上電源仍在掉電，或開啟了低耗電模式時，重量級命令最多同時執行 2 條，Agent 降到最低優先順序。你的設定不會改動，供電恢復後自動還原。",
+      "powerNotice": {
+        "lowBattery": "電量不足，Agent 已放慢以省電。",
+        "losingCharge": "充電跟不上耗電，Agent 已放慢以省電。",
+        "lowPowerMode": "低耗電模式已開啟，Agent 已放慢以省電。",
+        "resume": "恢復原速",
+        "dismiss": "關閉提示",
+        "resumeFailed": "恢復原速失敗，請重試。"
+      }
     },
     "piPackages": {
       "title": "Pi 擴充功能",

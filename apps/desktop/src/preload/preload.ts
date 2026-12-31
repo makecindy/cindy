@@ -6236,6 +6236,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   } satisfies import('../shared/sshAccess').SshDeviceHostsApi,
 
+  agentPowerNotice: {
+    read: () => ipcRenderer.invoke('agent-power-notice:request', 'read'),
+    resumeSpeed: () => ipcRenderer.invoke('agent-power-notice:request', 'resume-speed'),
+    onChanged: (callback: (notice: import('../shared/agentPowerNotice').AgentPowerNotice | null) => void) => {
+      const listener = (_event: unknown, notice: import('../shared/agentPowerNotice').AgentPowerNotice | null) => callback(notice);
+      ipcRenderer.on('agent-power-notice:changed', listener);
+      return () => ipcRenderer.removeListener('agent-power-notice:changed', listener);
+    },
+  } satisfies import('../shared/agentPowerNotice').AgentPowerNoticeApi,
+
   taskManagement: {
     read: () => ipcRenderer.invoke('task-management:request', { operation: 'read' }),
     update: (patch: Partial<import('../shared/taskManagement').TaskArchiveSettings>, owner: import('../shared/taskManagement').TaskArchiveOwner) => ipcRenderer.invoke('task-management:request', { operation: 'update', patch, owner }),

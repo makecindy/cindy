@@ -7262,32 +7262,42 @@
     "agentResource": {
       "saveFailed": "存之未成，请再试。",
       "title": "Agent 资源之占",
-      "description": "限 Agent 命令行差事所占之系统资源，免并行测试或构建拖慢此机。常例全速，唯施于此机之 Agent，不及远程（SSH）之机。",
+      "description": "限 Agent 命令行差事所占之系统资源，免并行测试或构建拖慢此机。常例自适，唯施于此机之 Agent，不及远程（SSH）之机。",
       "preset": "等第",
       "presets": {
         "full": "疾行",
-        "balanced": "中和",
-        "background": "隐行"
+        "balanced": "自适",
+        "background": "徐行"
       },
       "presetHints": {
-        "full": "不设限（常例），Agent 全速用系统资源；自他档切回时，已在跑之 Agent 须重启方全复全速。",
-        "balanced": "命令排队 + 低优先级 + 工具链限核：Agent 照常理事，前台操作恒居其先。",
-        "background": "最低优先级（macOS 上压至能效核）+ 严限并发：机器静如止水，Agent 明显趋缓。",
+        "full": "不设限，Agent 全速用系统资源；自他档切回时，已在跑之 Agent 须重启方全复全速。",
+        "balanced": "常例之等。机闲则如常而行；机滞或内存告急，则少启繁重之命令，缓则渐复。",
+        "background": "最低优先级 + 严限并发：机器静如止水，Agent 明显趋缓。",
         "custom": "今为自订之组合，可径调下方各项。"
       },
       "maxConcurrent": "并行命令之限",
-      "maxConcurrentHint": "Claude Code 引擎诸命令之并发上限，逾者排队以待；0 谓不限。Codex 命令行于自身沙箱、不经此闸，由优先级与限核之层涵之。",
+      "maxConcurrentHint": "本机诸差事共之。测试、构建等繁重命令（后台者亦计）及限则排队以待；0 谓不限。Pi 与法器引擎不排队，由优先级与限核涵之。",
       "priority": "进程先后",
-      "priorityHint": "调低则 Agent 唯用闲置资源，前台应用居先；约 15 秒内施于方行之 Agent，调回正常则唯施于新启之 Agent。",
+      "priorityHint": "调低则 Agent 及其所启之命令让出资源，前台应用居先；约 15 秒内施于方行之命令。于 Mac，「低」唯机滞时乃行，调回即复；于他系统，方行之 Agent 或须重启方全复。",
       "priorityOptions": {
         "normal": "常",
         "low": "低",
         "lowest": "至低"
       },
       "capThreads": "限工具链并行度",
-      "capThreadsHint": "注入 VITEST_MAX_FORKS、MAKEFLAGS 等环境变量，免单条测试或构建命令占尽 CPU 内核；唯施于新启之 Agent，君自设之同名变量不为所覆。",
+      "capThreadsHint": "注入 CARGO_BUILD_JOBS、GOMAXPROCS 等环境变量，免单条测试或构建命令占尽 CPU 内核；唯施于新启之 Agent，君自设之同名变量不为所覆。",
       "delegationDepth": "嵌套派单深度之限",
-      "delegationDepthHint": "任务沿来源链至多可续派生新任务几层，常例 4；设为 0 则不限深度校验（并发与频次熔断仍行）。调高或闭之则立效。"
+      "delegationDepthHint": "任务沿来源链至多可续派生新任务几层，常例 4；设为 0 则不限深度校验（并发与频次熔断仍行）。调高或闭之则立效。",
+      "powerSaving": "电力不足时自行节电",
+      "powerSavingHint": "于 Mac，电量降至 20%、接电而犹耗，或已启低电量模式，则繁重命令至多并行 2 条，Agent 降为最低优先级。所设不改，电力既复则自还。",
+      "powerNotice": {
+        "lowBattery": "电量不足，Agent 已缓行以节电。",
+        "losingCharge": "充不敌耗，Agent 已缓行以节电。",
+        "lowPowerMode": "低电量模式已启，Agent 已缓行以节电。",
+        "resume": "复原速",
+        "dismiss": "闭此提示",
+        "resumeFailed": "复原速未成，请再试。"
+      }
     },
     "piPackages": {
       "title": "Pi 扩充",

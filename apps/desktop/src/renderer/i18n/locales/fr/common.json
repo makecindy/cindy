@@ -7403,32 +7403,42 @@
     "agentResource": {
       "saveFailed": "Échec de l'enregistrement. Réessayez.",
       "title": "Ressources utilisées par les Agents",
-      "description": "Limitez les ressources système que le travail en ligne de commande des Agents peut utiliser, afin que les tests ou builds parallèles ne ralentissent pas votre ordinateur. Par défaut à pleine vitesse ; s'applique uniquement aux Agents locaux, pas aux machines distantes (SSH).",
+      "description": "Limitez les ressources système que le travail en ligne de commande des Agents peut utiliser, afin que les tests ou builds parallèles ne ralentissent pas votre ordinateur. Par défaut : Automatique ; s'applique uniquement aux Agents locaux, pas aux machines distantes (SSH).",
       "preset": "Profil",
       "presets": {
         "full": "Pleine vitesse",
-        "balanced": "Équilibré",
-        "background": "Arrière-plan"
+        "balanced": "Automatique",
+        "background": "Faible impact"
       },
       "presetHints": {
-        "full": "Aucune limite (par défaut). Les Agents utilisent la machine à pleine vitesse ; lors du retour depuis un autre profil, les Agents déjà en cours d'exécution ne retrouvent pleinement leurs capacités qu'après redémarrage.",
-        "balanced": "File d'attente des commandes + priorité réduite + plafonds de threads de la chaîne d'outils : les Agents continuent de travailler tandis que les applications au premier plan restent toujours prioritaires.",
+        "full": "Aucune limite. Les Agents utilisent la machine à pleine vitesse ; lors du retour depuis un autre profil, les Agents déjà en cours d'exécution ne retrouvent pleinement leurs capacités qu'après redémarrage.",
+        "balanced": "Par défaut. Les commandes s'exécutent librement quand l'ordinateur est peu sollicité. S'il ralentit ou manque de mémoire, moins de nouvelles commandes lourdes démarrent, puis la limite remonte progressivement.",
         "background": "Priorité la plus basse (cœurs d'efficacité sur macOS) + limite de concurrence stricte : silencieux et réactif, mais les Agents s'exécutent nettement plus lentement.",
         "custom": "Combinaison personnalisée. Ajustez directement les champs ci-dessous."
       },
       "maxConcurrent": "Limite de commandes simultanées",
-      "maxConcurrentHint": "Nombre maximal de commandes que le moteur Claude Code peut exécuter simultanément ; les commandes supplémentaires attendent dans une file. 0 signifie illimité. Les commandes Codex s'exécutent dans leur propre sandbox sans hook par commande et sont couvertes à la place par les niveaux de priorité et de plafond de threads.",
+      "maxConcurrentHint": "Partagé par toutes les tâches de cet ordinateur. Les commandes lourdes, comme les tests et les builds, y compris en arrière-plan, attendent dans une file une fois la limite atteinte. 0 signifie illimité. Pi et les moteurs de plugins ne passent pas par la file ; les limites de priorité et de threads s'y appliquent.",
       "priority": "Priorité des processus",
-      "priorityHint": "Réduisez-la pour que les Agents n'utilisent que la capacité inactive et que les applications au premier plan restent réactives. La réduction s'applique aux Agents en cours d'exécution en 15 secondes environ ; le retour à Normale ne s'applique qu'aux Agents nouvellement démarrés.",
+      "priorityHint": "Réduisez-la pour que les Agents et leurs commandes cèdent la place aux applications au premier plan. Les commandes en cours s'ajustent en 15 secondes environ. Sur Mac, Basse n'agit que lorsque l'ordinateur ralentit et la vitesse revient aussitôt ; sur les autres systèmes, certains Agents ne récupèrent entièrement qu'après un redémarrage.",
       "priorityOptions": {
         "normal": "Normale",
         "low": "Basse",
         "lowest": "La plus basse"
       },
       "capThreads": "Plafonner le parallélisme de la chaîne d'outils",
-      "capThreadsHint": "Injecte des variables d'environnement comme VITEST_MAX_FORKS et MAKEFLAGS pour qu'une seule commande de test ou de build ne puisse pas accaparer tous les cœurs du processeur. S'applique uniquement aux Agents nouvellement démarrés ; les variables que vous définissez vous-même ne sont jamais écrasées.",
+      "capThreadsHint": "Injecte des variables d'environnement comme CARGO_BUILD_JOBS et GOMAXPROCS pour qu'une seule commande de test ou de build ne puisse pas accaparer tous les cœurs du processeur. S'applique uniquement aux Agents nouvellement démarrés ; les variables que vous définissez vous-même ne sont jamais écrasées.",
       "delegationDepth": "Limite de profondeur de délégation",
-      "delegationDepthHint": "Nombre maximal de délégations imbriquées de tâches le long de la chaîne source. Par défaut 4 ; 0 désactive le contrôle de profondeur (les limites de concurrence et de débit restent actifs). Les modifications prennent effet immédiatement."
+      "delegationDepthHint": "Nombre maximal de délégations imbriquées de tâches le long de la chaîne source. Par défaut 4 ; 0 désactive le contrôle de profondeur (les limites de concurrence et de débit restent actifs). Les modifications prennent effet immédiatement.",
+      "powerSaving": "Économiser l'énergie quand elle manque",
+      "powerSavingHint": "Sur Mac, lorsque la batterie descend à 20 %, continue de se vider sur secteur ou que le mode économie d'énergie est activé, 2 commandes lourdes au maximum s'exécutent en même temps et les Agents passent à la priorité la plus basse. Vos réglages restent inchangés et s'appliquent de nouveau dès que l'alimentation est rétablie.",
+      "powerNotice": {
+        "lowBattery": "La batterie est faible. Les Agents ralentissent pour économiser l'énergie.",
+        "losingCharge": "La batterie se vide sur secteur. Les Agents ralentissent pour économiser l'énergie.",
+        "lowPowerMode": "Le mode économie d'énergie est activé. Les Agents ralentissent pour économiser l'énergie.",
+        "resume": "Rétablir la vitesse",
+        "dismiss": "Fermer",
+        "resumeFailed": "Impossible de rétablir la vitesse. Réessayez."
+      }
     },
     "piPackages": {
       "title": "Extensions Pi",

@@ -2,8 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
-
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: {
@@ -16,16 +15,99 @@ vi.mock('../maker-host/logger-adapter.js', () => ({
 
 import {
   __testing,
+  getAgentResourceSettingsStore,
+  inspectAgentResourceSettings,
+  isBalancedAgentResources,
   readAgentResourceSettings,
+  readAgentResourceSettingsState,
+  resetAgentResourceSettings,
   writeAgentResourceSetting,
 } from '../maker-host/agent-resource-settings-store';
+import { UNLIMITED_AGENT_RESOURCES, balancedAgentResources } from '../../shared/agentResourcePresets';
 import { configureUserDataDir } from '../userDataPath';
 
+const BALANCED = balancedAgentResources(os.availableParallelism());
+const CUSTOM_LIMIT = BALANCED.maxConcurrentCommands + 1;
+
+describe('balanced by default', () => {
+  let userDataDir: string;
+  let file: string;
+  const save = (value: Record<string, unknown>) => fs.writeFileSync(file, JSON.stringify(value));
+  const saved = () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf-8')) as Record<string, unknown> : null);
+
+  beforeEach(() => {
+    userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-resource-default-'));
+    configureUserDataDir(userDataDir);
+    file = path.join(userDataDir, 'agent-resource-settings.json');
+  });
+  afterEach(() => {
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  });
+
+  it('is balanced until someone chooses otherwise', () => {
+    expect(readAgentResourceSettings()).toMatchObject(BALANCED);
+    expect(isBalancedAgentResources(readAgentResourceSettings())).toBe(true);
+    save({ maxDelegationDepth: 6 });
+    expect(readAgentResourceSettings()).toMatchObject({ ...BALANCED, maxDelegationDepth: 6 });
+  });
+
+  it.each([
+    [{ maxConcurrentCommands: 7 }],
+    [{ processPriority: 'low' }],
+    [{ capToolchainThreads: true, maxDelegationDepth: 2 }],
+    [{ maxConcurrentCommands: 2, processPriority: 'lowest', capToolchainThreads: true }],
+  ])('keeps limits saved by an earlier version as they were: %j', async (earlier) => {
+    save(earlier);
+    const expected = { ...UNLIMITED_AGENT_RESOURCES, ...earlier };
+    expect(readAgentResourceSettings()).toMatchObject(expected);
+    expect(inspectAgentResourceSettings()).toMatchObject({ status: 'ready', value: expected });
+    expect(getAgentResourceSettingsStore().inspect()).toMatchObject({ status: 'ready', value: expected });
+    writeAgentResourceSetting('saveWhenPowerIsShort', false);
+    expect(readAgentResourceSettings()).toMatchObject(expected);
+  });
+
+  it('remembers full speed and goes back to balanced on request', () => {
+    for (const key of ['maxConcurrentCommands', 'processPriority', 'capToolchainThreads'] as const) {
+      writeAgentResourceSetting(key, UNLIMITED_AGENT_RESOURCES[key]);
+    }
+    expect(saved()).toEqual(UNLIMITED_AGENT_RESOURCES);
+    expect(readAgentResourceSettings()).toMatchObject(UNLIMITED_AGENT_RESOURCES);
+
+    for (const key of ['maxConcurrentCommands', 'processPriority', 'capToolchainThreads'] as const) {
+      writeAgentResourceSetting(key, BALANCED[key]);
+    }
+    expect(saved()).toBeNull();
+    expect(readAgentResourceSettingsState()).toMatchObject({ value: BALANCED, isCustomized: false });
+  });
+
+  it('changes only the limit that was edited', () => {
+    writeAgentResourceSetting('maxConcurrentCommands', CUSTOM_LIMIT);
+    expect(saved()).toEqual({ ...BALANCED, maxConcurrentCommands: CUSTOM_LIMIT });
+    expect(inspectAgentResourceSettings()).toMatchObject({ value: { ...BALANCED, maxConcurrentCommands: CUSTOM_LIMIT } });
+    resetAgentResourceSettings();
+    expect(readAgentResourceSettings()).toMatchObject(BALANCED);
+  });
+
+  it('treats edits and clears from another device the same way', async () => {
+    const store = getAgentResourceSettingsStore();
+    const edited = await store.commitAtomic({ set: { maxConcurrentCommands: CUSTOM_LIMIT } });
+    expect(edited.value).toMatchObject({ ...BALANCED, maxConcurrentCommands: CUSTOM_LIMIT });
+    const reread = store.inspect();
+    expect(reread.revision).toBe(edited.revision);
+
+    const cleared = await store.commitAtomic({ clear: ['maxConcurrentCommands'] });
+    expect(cleared).toMatchObject({ value: BALANCED, isCustomized: false });
+    expect(saved()).toBeNull();
+
+    save({ maxConcurrentCommands: 0, processPriority: 'normal', capToolchainThreads: false });
+    const partly = await store.commitAtomic({ clear: ['maxConcurrentCommands'] });
+    expect(partly.value).toMatchObject({ ...UNLIMITED_AGENT_RESOURCES, maxConcurrentCommands: BALANCED.maxConcurrentCommands });
+  });
+});
+
 describe('agent resource settings store', () => {
-  it('defaults to unlimited concurrency (0)', () => {
-    expect(__testing.normalize(undefined).maxConcurrentCommands).toBe(0);
-    expect(__testing.normalize({}).maxConcurrentCommands).toBe(0);
-    expect(__testing.normalize(null).maxConcurrentCommands).toBe(0);
+  it('defaults to the balanced limit', () => {
+    for (const raw of [undefined, {}, null]) expect(__testing.normalize(raw)).toMatchObject(BALANCED);
   });
 
   it('preserves zero as the unlimited value', () => {
@@ -39,22 +121,25 @@ describe('agent resource settings store', () => {
   });
 
   it('falls back to default on non-numeric values', () => {
-    expect(__testing.normalize({ maxConcurrentCommands: '5' }).maxConcurrentCommands).toBe(0);
-    expect(__testing.normalize({ maxConcurrentCommands: Number.NaN }).maxConcurrentCommands).toBe(0);
+    expect(__testing.normalize({ maxConcurrentCommands: '5' }).maxConcurrentCommands).toBe(BALANCED.maxConcurrentCommands);
+    expect(__testing.normalize({ maxConcurrentCommands: Number.NaN }).maxConcurrentCommands).toBe(BALANCED.maxConcurrentCommands);
     expect(
       __testing.normalize({ maxConcurrentCommands: Number.POSITIVE_INFINITY }).maxConcurrentCommands,
-    ).toBe(0);
+    ).toBe(BALANCED.maxConcurrentCommands);
   });
 
-  it('defaults process priority to normal and only accepts known tiers', () => {
-    expect(__testing.normalize({}).processPriority).toBe('normal');
+  it('defaults process priority to low and only accepts known tiers', () => {
+    expect(__testing.normalize({}).processPriority).toBe('low');
+    expect(__testing.normalize({ processPriority: 'normal' }).processPriority).toBe('normal');
     expect(__testing.normalize({ processPriority: 'low' }).processPriority).toBe('low');
     expect(__testing.normalize({ processPriority: 'lowest' }).processPriority).toBe('lowest');
-    expect(__testing.normalize({ processPriority: 'turbo' }).processPriority).toBe('normal');
-    expect(__testing.normalize({ processPriority: 19 }).processPriority).toBe('normal');
+    expect(__testing.normalize({ processPriority: 'turbo' }).processPriority).toBe('low');
+    expect(__testing.normalize({ processPriority: 19 }).processPriority).toBe('low');
   });
 
   it('defaults delegation depth limit to 4 and falls back on missing or invalid values', () => {
+    expect([undefined, {}, { saveWhenPowerIsShort: 'no' }].map((raw) => __testing.normalize(raw).saveWhenPowerIsShort)).toEqual([true, true, true]);
+    expect(__testing.normalize({ saveWhenPowerIsShort: false }).saveWhenPowerIsShort).toBe(false);
     expect(__testing.normalize(undefined).maxDelegationDepth).toBe(4);
     expect(__testing.normalize({}).maxDelegationDepth).toBe(4);
     expect(__testing.normalize(null).maxDelegationDepth).toBe(4);
@@ -82,11 +167,11 @@ describe('agent resource settings store', () => {
     }
   });
 
-  it('defaults toolchain thread cap to off and only accepts literal true', () => {
-    expect(__testing.normalize({}).capToolchainThreads).toBe(false);
-    expect(__testing.normalize({ capToolchainThreads: true }).capToolchainThreads).toBe(true);
-    expect(__testing.normalize({ capToolchainThreads: 'yes' }).capToolchainThreads).toBe(false);
-    expect(__testing.normalize({ capToolchainThreads: 1 }).capToolchainThreads).toBe(false);
+  it('defaults toolchain thread cap to on and only accepts a literal boolean', () => {
+    expect(__testing.normalize({}).capToolchainThreads).toBe(true);
+    expect(__testing.normalize({ capToolchainThreads: false }).capToolchainThreads).toBe(false);
+    expect(__testing.normalize({ capToolchainThreads: 'no' }).capToolchainThreads).toBe(true);
+    expect(__testing.normalize({ capToolchainThreads: 0 }).capToolchainThreads).toBe(true);
   });
 
   it('does not clobber out-of-process file edits when writing another key', () => {
@@ -111,6 +196,7 @@ describe('agent resource settings store', () => {
         processPriority: 'low',
         capToolchainThreads: true,
         maxDelegationDepth: 4,
+        saveWhenPowerIsShort: true,
       });
     } finally {
       fs.rmSync(userDataDir, { recursive: true, force: true });
