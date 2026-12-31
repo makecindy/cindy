@@ -1,4 +1,5 @@
 import { customMcpSecretStorageKey } from '@/../shared/providerSecrets';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
 
 import type { CustomMcpConfig, CustomMcpListEntry, CustomMcpOAuthState } from '@/../shared/customMcp';
 
@@ -68,25 +69,36 @@ export async function updateCustomMcpServer(
 ): Promise<void> {
   const t = token.trim();
   const storageKey = customMcpSecretStorageKey(config.id);
+  const owner = getDataOwnerGeneration();
   let tokenChanged = false;
-  let previousToken: string | null = null;
+  let published = false;
   if (!t && clearToken) {
-    previousToken = await readCustomMcpToken(config.id);
-    const removed = await window.electronAPI.safeStorageRemove(storageKey);
-    if (!removed?.success) throw new Error(removed?.error ?? 'MCP_TOKEN_REMOVE_FAILED');
-    tokenChanged = true;
-  }
-  try {
-    await window.electronAPI.maker.updateCustomMcpServer(config);
-  } catch (err) {
+    const previousToken = await readCustomMcpToken(config.id);
     if (previousToken) {
+      const removed = await window.electronAPI.safeStorageRemove(storageKey);
+      if (!removed?.success) throw new Error(removed?.error ?? 'MCP_TOKEN_REMOVE_FAILED');
+      tokenChanged = true;
       try {
-        await window.electronAPI.safeStorageStore(storageKey, previousToken);
-      } catch {
+        await window.electronAPI.maker.updateCustomMcpServer(config);
+        published = true;
+      } catch (err) {
+        if (isDataOwnerGenerationCurrent(owner)) {
+          try {
+            await window.electronAPI.safeStorageStore(storageKey, previousToken);
+          } catch {
+          }
+        }
+        throw err;
       }
+    } else {
+      await window.electronAPI.maker.updateCustomMcpServer(config);
+      published = true;
+      const removed = await window.electronAPI.safeStorageRemove(storageKey);
+      if (!removed?.success) throw new Error(removed?.error ?? 'MCP_TOKEN_REMOVE_FAILED');
+      tokenChanged = true;
     }
-    throw err;
   }
+  if (!published) await window.electronAPI.maker.updateCustomMcpServer(config);
   if (t) {
     try {
       const ok = await window.electronAPI.safeStorageStore(storageKey, t);

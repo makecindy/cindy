@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { customMcpSecretStorageKey } from '@/../shared/providerSecrets';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { updateCustomMcpServer } from '../customMcpServers';
 
 describe('updateCustomMcpServer', () => {
   afterEach(() => {
+    setDataOwnerGeneration(null, 0);
     vi.restoreAllMocks();
   });
 
@@ -15,7 +17,7 @@ describe('updateCustomMcpServer', () => {
         order.push(`remove:${key}`);
         return { success: true };
       }),
-      safeStorageRead: vi.fn(async () => null),
+      safeStorageRead: vi.fn(async () => 'old-token'),
       safeStorageStore: vi.fn(async () => true),
       maker: {
         updateCustomMcpServer: vi.fn(async () => {
@@ -54,6 +56,7 @@ describe('updateCustomMcpServer', () => {
   });
 
   it('restores the existing token when publishing the configuration fails', async () => {
+    setDataOwnerGeneration('owner-a', 1);
     const store = vi.fn(async () => true);
     window.electronAPI = {
       safeStorageRemove: vi.fn(async () => ({ success: true })),
@@ -71,5 +74,47 @@ describe('updateCustomMcpServer', () => {
     };
     await expect(updateCustomMcpServer(config, '', true)).rejects.toThrow('rejected');
     expect(store).toHaveBeenCalledWith(customMcpSecretStorageKey(config.id), 'old-token');
+  });
+
+  it('does not write the rollback token into another account namespace', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    const store = vi.fn(async () => true);
+    window.electronAPI = {
+      safeStorageRemove: vi.fn(async () => ({ success: true })),
+      safeStorageRead: vi.fn(async () => 'old-token'),
+      safeStorageStore: store,
+      maker: {
+        updateCustomMcpServer: vi.fn(async () => {
+          setDataOwnerGeneration('owner-b', 2);
+          throw new Error('rejected');
+        }),
+        refreshCustomMcpCodex: vi.fn(async () => {}),
+      },
+    } as unknown as typeof window.electronAPI;
+
+    await expect(updateCustomMcpServer({
+      id: 'custom_local', name: 'Local', transport: 'stdio',
+      url: '', headers: {}, stdio: { command: 'npx', args: [], env: {} },
+    }, '', true)).rejects.toThrow('rejected');
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  it('leaves the stored token untouched when it cannot be read and publishing fails', async () => {
+    const remove = vi.fn(async () => ({ success: true }));
+    window.electronAPI = {
+      safeStorageRemove: remove,
+      safeStorageRead: vi.fn(async () => null),
+      safeStorageStore: vi.fn(async () => true),
+      maker: {
+        updateCustomMcpServer: vi.fn(async () => { throw new Error('encrypt_failed'); }),
+        refreshCustomMcpCodex: vi.fn(async () => {}),
+      },
+    } as unknown as typeof window.electronAPI;
+
+    await expect(updateCustomMcpServer({
+      id: 'custom_local', name: 'Local', transport: 'stdio',
+      url: '', headers: {}, stdio: { command: 'npx', args: [], env: {} },
+    }, '', true)).rejects.toThrow('encrypt_failed');
+    expect(remove).not.toHaveBeenCalled();
   });
 });
