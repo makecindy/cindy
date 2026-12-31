@@ -761,7 +761,7 @@ test('wires real catalog wiring, events, catalogPush and HostProviderShareGuest 
   assert.equal(catalogCallbacks.length, 1);
 });
 
-test('catalog wiring module stays dormant: no production importer, channel or timer', () => {
+test('catalog wiring module is loaded only through the share activation, without a channel or timer of its own', () => {
   const apps = path.join(import.meta.dirname, '..', '..', '..');
   const mine = [
     path.join('host', 'src', 'assembly', 'provider-share-catalog-wiring.ts'),
@@ -774,8 +774,8 @@ test('catalog wiring module stays dormant: no production importer, channel or ti
     .filter(file => /\.[cm]?[jt]sx?$/.test(file) && !/\.test\.|__tests__/.test(file) &&
       /provider-share-catalog-wiring|providerShareCatalogWiringCore|createHostShareCatalogWiring|createShareCatalogWiringCore/
         .test(fs.readFileSync(path.join(apps, file), 'utf8'))));
-  assert.deepEqual(users.filter(file => !mine.includes(file)), []);
-  assert.equal(users.length, mine.length);
+  assert.deepEqual(users.filter(file => !mine.includes(file)), [path.join('host', 'src', 'assembly', 'provider-share-activation.ts')]);
+  assert.equal(users.length, mine.length + 1);
   for (const file of mine) {
     const text = fs.readFileSync(path.join(apps, file), 'utf8');
     assert.doesNotMatch(text, /set(?:Interval|Timeout)\(|hostIpcEntries|ipcMain|from 'electron'/, file);
