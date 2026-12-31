@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { useState } from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import type { NavigateFunction } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConfirmOptions, ConfirmWithCheckboxOptions } from '@/components/ui/confirm-dialog-provider';
 import { Toast } from '@/components/ui/toast/Toast';
@@ -101,26 +100,24 @@ function makeSession(id: string, patch: Partial<Session> = {}): Session {
 
 function makeProjectNode(
   sessions: Session[],
-  patch: Partial<ProjectNode> & { workingDir: string },
+  patch: Partial<Omit<ProjectNode, 'sessions'>> & { workingDir: string },
 ): ProjectNode {
   const scope = patch.scope ?? 'local';
   const defaultKey =
-    sessions[0] !== undefined
-      ? projectIdentityKeyForSession(sessions[0])
-      : `${scope}:${patch.workingDir}`;
+    (sessions[0] !== undefined ? projectIdentityKeyForSession(sessions[0]) : null) ??
+    `${scope}:${patch.workingDir}`;
   return {
-    projectKey: patch.projectKey ?? defaultKey,
+    projectKey: defaultKey,
     scope,
-    workingDir: patch.workingDir,
-    remoteHostId: patch.remoteHostId ?? null,
-    deviceLinkDeviceId: patch.deviceLinkDeviceId ?? null,
-    deviceLinkDeviceName: patch.deviceLinkDeviceName ?? null,
-    deviceLinkConnectionStatus: patch.deviceLinkConnectionStatus ?? null,
-    displayName: patch.displayName ?? 'Demo',
-    segments: patch.segments ?? 1,
-    sessions,
-    latestActivityAt: patch.latestActivityAt ?? '2026-12-30T00:00:00.000Z',
+    remoteHostId: null,
+    deviceLinkDeviceId: null,
+    deviceLinkDeviceName: null,
+    deviceLinkConnectionStatus: null,
+    displayName: 'Demo',
+    segments: 1,
+    latestActivityAt: '2026-12-30T00:00:00.000Z',
     ...patch,
+    sessions,
   };
 }
 
@@ -191,12 +188,12 @@ function mountBulk(
     viewedSessionId?: string;
     patchLocal?: ReturnType<typeof vi.fn<(id: string, patch: Partial<Session>) => void>>;
     refreshSessions?: ReturnType<typeof vi.fn<() => Promise<unknown>>>;
-    navigate?: ReturnType<typeof vi.fn<NavigateFunction>>;
+    navigate?: ReturnType<typeof vi.fn>;
   } = {},
 ) {
   const patchLocal = options.patchLocal ?? vi.fn<(id: string, patch: Partial<Session>) => void>();
   const refreshSessions = options.refreshSessions ?? vi.fn<() => Promise<unknown>>(async () => undefined);
-  const navigate = options.navigate ?? vi.fn<NavigateFunction>();
+  const navigate = options.navigate ?? vi.fn();
   const confirmDialog = vi.fn<(opts: ConfirmOptions, signal?: AbortSignal) => Promise<boolean>>(
     async () => true,
   );
@@ -234,12 +231,12 @@ function mountGroup(
     viewedSessionId?: string;
     patchLocal?: ReturnType<typeof vi.fn<(id: string, patch: Partial<Session>) => void>>;
     refreshSessions?: ReturnType<typeof vi.fn<() => Promise<unknown>>>;
-    navigate?: ReturnType<typeof vi.fn<NavigateFunction>>;
+    navigate?: ReturnType<typeof vi.fn>;
   } = {},
 ) {
   const patchLocal = options.patchLocal ?? vi.fn<(id: string, patch: Partial<Session>) => void>();
   const refreshSessions = options.refreshSessions ?? vi.fn<() => Promise<unknown>>(async () => undefined);
-  const navigate = options.navigate ?? vi.fn<NavigateFunction>();
+  const navigate = options.navigate ?? vi.fn();
   const confirmDialog = vi.fn<(opts: ConfirmOptions) => Promise<boolean>>(async () => true);
 
   const view = renderHook(
