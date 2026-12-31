@@ -13898,6 +13898,11 @@
         "HOST_START_FAILED": {
           "body": "O serviço em segundo plano da Cindy encontrou um erro ao iniciar.",
           "action": "Reinicie o serviço em segundo plano da Cindy e abra a Cindy novamente. Se acontecer de novo, execute cindy-host status para ver o motivo."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Entre novamente",
+          "body": "Não foi possível ler o login salvo neste computador. Seus dados locais e conversas continuam aqui, e você poderá continuar depois de entrar novamente.",
+          "multipleAccounts": "Outras contas também precisarão entrar novamente uma por uma."
         }
       }
     },
