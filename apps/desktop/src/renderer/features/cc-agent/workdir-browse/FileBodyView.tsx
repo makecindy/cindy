@@ -12,11 +12,16 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { ListTree, Save, Table2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import {
+  getDataOwnerGeneration,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { fileBrowserApiFor } from '@/lib/fileBrowserTransport';
 import { createFileTransferProgressValues } from '@/lib/fileTransferProgress';
 
@@ -103,6 +108,31 @@ const CONTEXT_MENU_VIEWPORT_PADDING = 8;
 const CONTEXT_MENU_ESTIMATED_WIDTH = 168;
 const CONTEXT_MENU_ESTIMATED_HEIGHT = 40;
 
+function remoteSourceIdentity(
+  remoteHostId: string | null | undefined,
+  deviceId: string | null | undefined,
+  sessionId: string | null | undefined,
+  dataOwner: ReturnType<typeof getDataOwnerGeneration>,
+): string | null {
+  if (!remoteHostId && !deviceId) return null;
+  return JSON.stringify([
+    remoteHostId ?? null,
+    deviceId ?? null,
+    sessionId ?? null,
+    dataOwner.dataOwnerId,
+    dataOwner.generation,
+  ]);
+}
+
+function remoteDocumentIdentity(
+  workdir: string,
+  relPath: string | null | undefined,
+  cachedRelPath: string,
+): string | null {
+  if (!workdir || !cachedRelPath) return null;
+  return JSON.stringify([workdir, relPath ?? null, cachedRelPath]);
+}
+
 function getContextMenuPosition(x: number, y: number): { x: number; y: number } {
   const maxX = Math.max(
     CONTEXT_MENU_VIEWPORT_PADDING,
@@ -166,6 +196,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   ref,
 ) {
   const { t } = useTranslation();
+  const dataOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const saveFileShortcut = useAppShortcutDisplay('save-file');
   const bodyRootRef = useRef<HTMLDivElement>(null);
   const showContentSpinner = useDelayedFlag(content.kind === 'loading');
@@ -888,9 +919,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         workdir={workdir}
         stat={content.stat}
         cachePath={content.cachePath}
-        remoteSourceId={
-          deviceId ? `device:${deviceId}` : remoteHostId ? `ssh:${remoteHostId}` : null
-        }
+        remoteSourceId={remoteSourceIdentity(remoteHostId, deviceId, sessionId, dataOwner)}
+        remoteDocumentId={remoteDocumentIdentity(workdir, relPath, content.stat.relPath)}
         stale={content.stale === true}
         progress={content.progress}
         visible={visible}
@@ -1504,6 +1534,7 @@ function CachedFileView({
   stat,
   cachePath,
   remoteSourceId,
+  remoteDocumentId,
   stale,
   progress,
   visible,
@@ -1513,6 +1544,7 @@ function CachedFileView({
   stat: { relPath: string; size: number; mtimeMs: number };
   cachePath: string;
   remoteSourceId?: string | null;
+  remoteDocumentId?: string | null;
   visible: boolean;
   stale?: boolean;
   progress?: Extract<FileContent, { kind: 'fetching' }>;
@@ -1538,6 +1570,7 @@ function CachedFileView({
           stat={stat}
           cachePath={cachePath}
           remoteSourceId={remoteSourceId}
+          remoteDocumentId={remoteDocumentId}
           visible={visible}
           onPdfRenderStateChange={onPdfRenderStateChange}
         />
@@ -1607,6 +1640,7 @@ function CachedFileBody({
   stat,
   cachePath,
   remoteSourceId,
+  remoteDocumentId,
   visible,
   onPdfRenderStateChange,
 }: {
@@ -1614,6 +1648,7 @@ function CachedFileBody({
   stat: { relPath: string; size: number; mtimeMs: number };
   cachePath: string;
   remoteSourceId?: string | null;
+  remoteDocumentId?: string | null;
   visible: boolean;
   onPdfRenderStateChange?: (failed: boolean, target: { relPath: string; cachePath?: string }) => void;
 }) {
@@ -1681,6 +1716,7 @@ function CachedFileBody({
         visible={visible}
         remote
         remoteSourceId={remoteSourceId}
+        remoteDocumentId={remoteDocumentId}
         localCopyPath={cachePath}
       />
     );

@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import type { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { __testing as dataOwnerGenerationTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 import { DocxPreview } from '../DocxPreview';
 import { FileBodyView } from '../FileBodyView';
@@ -118,6 +121,7 @@ describe('DocxPreview', () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    dataOwnerGenerationTesting.reset();
     (window as unknown as { electronAPI?: unknown }).electronAPI = origElectronApi;
   });
 
@@ -847,5 +851,463 @@ describe('DocxPreview', () => {
       await vi.advanceTimersByTimeAsync(120_000);
     });
     expect(readDocxPreview).toHaveBeenCalledTimes(2);
+  });
+
+  type RemoteCachedContent = Extract<
+    ComponentProps<typeof FileBodyView>['content'],
+    { kind: 'cached' }
+  >;
+  type RemoteBodyProps = {
+    workdir?: string;
+    relPath?: string;
+    remoteHostId?: string | null;
+    deviceId?: string | null;
+    sessionId?: string;
+    visible?: boolean;
+  };
+  const remoteCachedContent = (
+    cachePath: string,
+    options: {
+      relPath?: string;
+      size?: number;
+      mtimeMs?: number;
+      progress?: RemoteCachedContent['progress'];
+    } = {},
+  ): RemoteCachedContent => ({
+    kind: 'cached',
+    stat: {
+      relPath: options.relPath ?? 'docs/report.docx',
+      type: 'file',
+      size: options.size ?? 100,
+      mtimeMs: options.mtimeMs ?? 1000,
+    },
+    cachePath,
+    ...(options.progress ? { progress: options.progress } : {}),
+  });
+  const renderRemoteBody = (content: RemoteCachedContent, props: RemoteBodyProps = {}) => (
+    <FileBodyView
+      workdir={props.workdir ?? '/remote/work'}
+      relPath={props.relPath ?? 'docs/report.docx'}
+      remoteHostId={props.remoteHostId ?? null}
+      deviceId={props.deviceId ?? null}
+      sessionId={props.sessionId ?? 'task-a'}
+      visible={props.visible ?? true}
+      content={content}
+    />
+  );
+
+  it('keeps a remote cached preview across versioned cache paths and download progress transitions', async () => {
+    const oldCache = '/cache/source-a-v2-11111111111111111111-report.docx';
+    const newCache = '/cache/source-a-v2-22222222222222222222-report.docx';
+    const oldContent = remoteCachedContent(oldCache);
+    readDocxPreview.mockResolvedValueOnce(headingData('远端初版'));
+    const view = render(renderRemoteBody(oldContent, { deviceId: 'device-a' }));
+    expect(await screen.findByRole('heading', { name: '远端初版' })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: oldCache });
+
+    const progressOne = {
+      kind: 'fetching' as const,
+      requestId: 'download-1',
+      received: 10,
+      total: 200,
+    };
+    view.rerender(
+      renderRemoteBody({ ...oldContent, progress: progressOne }, { deviceId: 'device-a' }),
+    );
+    expect(screen.getByRole('heading', { name: '远端初版' })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    const progressTwo = {
+      kind: 'fetching' as const,
+      requestId: 'download-2',
+      received: 20,
+      total: 200,
+    };
+    view.rerender(
+      renderRemoteBody({ ...oldContent, progress: progressTwo }, { deviceId: 'device-a' }),
+    );
+    expect(screen.getByRole('heading', { name: '远端初版' })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+
+    const refresh = deferred<DocxPreviewData>();
+    readDocxPreview.mockImplementationOnce(() => refresh.promise);
+    const newContent = remoteCachedContent(newCache, { size: 200, mtimeMs: 2000 });
+    view.rerender(renderRemoteBody(newContent, { deviceId: 'device-a' }));
+    expect(screen.getByRole('heading', { name: '远端初版' })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: newCache });
+    view.rerender(renderRemoteBody(newContent, { deviceId: 'device-a' }));
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      refresh.resolve(headingData('远端新版'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '远端新版' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '远端初版' })).toBeNull();
+
+    const sameMetaCache = '/cache/source-a-v2-33333333333333333333-report.docx';
+    const sameMetaRefresh = deferred<DocxPreviewData>();
+    readDocxPreview.mockImplementationOnce(() => sameMetaRefresh.promise);
+    const sameMetaContent = remoteCachedContent(sameMetaCache, { size: 200, mtimeMs: 2000 });
+    view.rerender(renderRemoteBody(sameMetaContent, { deviceId: 'device-a' }));
+    expect(screen.getByRole('heading', { name: '远端新版' })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledTimes(3);
+    expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: sameMetaCache });
+    await act(async () => {
+      sameMetaRefresh.resolve(headingData('远端再版'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '远端再版' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '远端新版' })).toBeNull();
+
+    view.rerender(renderRemoteBody(sameMetaContent, { deviceId: 'device-a', visible: false }));
+    view.rerender(renderRemoteBody(sameMetaContent, { deviceId: 'device-a', visible: true }));
+    expect(screen.getByRole('heading', { name: '远端再版' })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the remote preview while a new version path queues and retries', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const oldCache = '/cache/source-a-v2-11111111111111111111-report.docx';
+    const newCache = '/cache/source-a-v2-22222222222222222222-report.docx';
+    readDocxPreview.mockResolvedValueOnce(headingData('排队旧版'));
+    const view = render(
+      renderRemoteBody(remoteCachedContent(oldCache), { deviceId: 'device-a' }),
+    );
+    await flushPromises();
+    expect(screen.getByRole('heading', { name: '排队旧版' })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    const retried = deferred<DocxPreviewData>();
+    readDocxPreview
+      .mockImplementationOnce(() => Promise.reject(queueBusyError()))
+      .mockImplementationOnce(() => retried.promise);
+    const newContent = remoteCachedContent(newCache, { size: 200, mtimeMs: 2000 });
+    view.rerender(renderRemoteBody(newContent, { deviceId: 'device-a' }));
+    await flushPromises();
+    expect(screen.getByRole('heading', { name: '排队旧版' })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: newCache });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(screen.getByRole('heading', { name: '排队旧版' })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledTimes(3);
+    expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: newCache });
+    await act(async () => {
+      retried.resolve(headingData('排队新版'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '排队新版' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '排队旧版' })).toBeNull();
+  });
+
+  it('ignores stale remote version responses and clears retries on switch or unmount', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pathFor = (version: string) => `/cache/source-a-v2-${version}-report.docx`;
+    readDocxPreview.mockResolvedValueOnce(headingData('当前版'));
+    const view = render(
+      renderRemoteBody(remoteCachedContent(pathFor('111')), { deviceId: 'device-a' }),
+    );
+    await flushPromises();
+    expect(screen.getByRole('heading', { name: '当前版' })).toBeTruthy();
+    const second = deferred<DocxPreviewData>();
+    const third = deferred<DocxPreviewData>();
+    readDocxPreview
+      .mockImplementationOnce(() => second.promise)
+      .mockImplementationOnce(() => third.promise);
+    view.rerender(
+      renderRemoteBody(remoteCachedContent(pathFor('222'), { size: 200, mtimeMs: 2000 }), {
+        deviceId: 'device-a',
+      }),
+    );
+    view.rerender(
+      renderRemoteBody(remoteCachedContent(pathFor('333'), { size: 300, mtimeMs: 3000 }), {
+        deviceId: 'device-a',
+      }),
+    );
+    expect(screen.getByRole('heading', { name: '当前版' })).toBeTruthy();
+    await act(async () => {
+      third.resolve(headingData('终版'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '终版' })).toBeTruthy();
+    await act(async () => {
+      second.resolve(headingData('陈旧版'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '终版' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '陈旧版' })).toBeNull();
+    expect(readDocxPreview).toHaveBeenCalledTimes(3);
+
+    readDocxPreview.mockImplementationOnce(() => Promise.reject(queueBusyError()));
+    view.rerender(
+      renderRemoteBody(remoteCachedContent(pathFor('444'), { size: 400, mtimeMs: 4000 }), {
+        deviceId: 'device-a',
+      }),
+    );
+    await flushPromises();
+    expect(readDocxPreview).toHaveBeenCalledTimes(4);
+    const fourth = deferred<DocxPreviewData>();
+    readDocxPreview.mockImplementationOnce(() => fourth.promise);
+    view.rerender(
+      renderRemoteBody(remoteCachedContent(pathFor('555'), { size: 500, mtimeMs: 5000 }), {
+        deviceId: 'device-a',
+      }),
+    );
+    await flushPromises();
+    expect(readDocxPreview).toHaveBeenCalledTimes(5);
+    expect(screen.getByRole('heading', { name: '终版' })).toBeTruthy();
+    await act(async () => {
+      fourth.resolve(headingData('切换版'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '切换版' })).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(5);
+
+    readDocxPreview.mockRejectedValueOnce(
+      new Error('[PRECONDITION_FAILED] document content exceeds the size limit'),
+    );
+    view.rerender(
+      renderRemoteBody(remoteCachedContent(pathFor('666'), { size: 600, mtimeMs: 6000 }), {
+        deviceId: 'device-a',
+      }),
+    );
+    await flushPromises();
+    expect(screen.getByText('已取回到本地，可用系统应用打开')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '切换版' })).toBeNull();
+    expect(readDocxPreview).toHaveBeenCalledTimes(6);
+
+    readDocxPreview.mockImplementationOnce(() => Promise.reject(queueBusyError()));
+    view.rerender(
+      renderRemoteBody(remoteCachedContent(pathFor('777'), { size: 700, mtimeMs: 7000 }), {
+        deviceId: 'device-a',
+      }),
+    );
+    await flushPromises();
+    expect(readDocxPreview).toHaveBeenCalledTimes(7);
+    view.unmount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(7);
+  });
+
+  it('isolates remote host, device, task session, and data owner changes at a shared cache path', async () => {
+    const content = remoteCachedContent('/cache/shared.docx');
+    const verifyIsolation = async (
+      initial: RemoteBodyProps,
+      next: RemoteBodyProps,
+      labels: [string, string],
+    ) => {
+      readDocxPreview.mockReset();
+      readDocxPreview.mockResolvedValueOnce(headingData(labels[0]));
+      const view = render(renderRemoteBody(content, initial));
+      expect(await screen.findByRole('heading', { name: labels[0] })).toBeTruthy();
+      const pending = deferred<DocxPreviewData>();
+      readDocxPreview.mockImplementationOnce(() => pending.promise);
+      view.rerender(renderRemoteBody(content, next));
+      expect(screen.queryByRole('heading', { name: labels[0] })).toBeNull();
+      expect(readDocxPreview).toHaveBeenCalledTimes(2);
+      expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: '/cache/shared.docx' });
+      await act(async () => {
+        pending.resolve(headingData(labels[1]));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByRole('heading', { name: labels[1] })).toBeTruthy();
+      expect(screen.queryByRole('heading', { name: labels[0] })).toBeNull();
+      view.unmount();
+    };
+    await verifyIsolation(
+      { remoteHostId: 'ssh-a' },
+      { remoteHostId: 'ssh-b' },
+      ['主机甲', '主机乙'],
+    );
+    await verifyIsolation(
+      { deviceId: 'device-a' },
+      { deviceId: 'device-b' },
+      ['设备甲', '设备乙'],
+    );
+    await verifyIsolation(
+      { deviceId: 'device-a', sessionId: 'task-a' },
+      { deviceId: 'device-a', sessionId: 'task-b' },
+      ['任务甲', '任务乙'],
+    );
+
+    readDocxPreview.mockReset();
+    setDataOwnerGeneration('owner-a', 1);
+    readDocxPreview.mockResolvedValueOnce(headingData('用户甲'));
+    const ownerView = render(renderRemoteBody(content, { deviceId: 'device-a' }));
+    expect(await screen.findByRole('heading', { name: '用户甲' })).toBeTruthy();
+    const ownerRefresh = deferred<DocxPreviewData>();
+    readDocxPreview.mockImplementationOnce(() => ownerRefresh.promise);
+    await act(async () => {
+      setDataOwnerGeneration('owner-b', 2);
+    });
+    expect(screen.queryByRole('heading', { name: '用户甲' })).toBeNull();
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      ownerRefresh.resolve(headingData('用户乙'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '用户乙' })).toBeTruthy();
+    ownerView.unmount();
+  });
+
+  it('isolates different original remote paths sharing a cache path', async () => {
+    readDocxPreview.mockResolvedValueOnce(headingData('原路径甲'));
+    const view = render(
+      renderRemoteBody(remoteCachedContent('/cache/shared.docx'), {
+        deviceId: 'device-a',
+        workdir: '/remote/work-a',
+        relPath: 'docs/report.docx',
+      }),
+    );
+    expect(await screen.findByRole('heading', { name: '原路径甲' })).toBeTruthy();
+    const workdirRefresh = deferred<DocxPreviewData>();
+    readDocxPreview.mockImplementationOnce(() => workdirRefresh.promise);
+    view.rerender(
+      renderRemoteBody(remoteCachedContent('/cache/shared.docx'), {
+        deviceId: 'device-a',
+        workdir: '/remote/work-b',
+        relPath: 'docs/report.docx',
+      }),
+    );
+    expect(screen.queryByRole('heading', { name: '原路径甲' })).toBeNull();
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      workdirRefresh.resolve(headingData('原目录乙'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '原目录乙' })).toBeTruthy();
+
+    const relPathRefresh = deferred<DocxPreviewData>();
+    readDocxPreview.mockImplementationOnce(() => relPathRefresh.promise);
+    view.rerender(
+      renderRemoteBody(remoteCachedContent('/cache/shared.docx', { relPath: 'docs/other.docx' }), {
+        deviceId: 'device-a',
+        workdir: '/remote/work-b',
+        relPath: 'docs/other.docx',
+      }),
+    );
+    expect(screen.queryByRole('heading', { name: '原目录乙' })).toBeNull();
+    expect(readDocxPreview).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      relPathRefresh.resolve(headingData('原路径乙'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '原路径乙' })).toBeTruthy();
+  });
+
+  it('isolates local and remote previews sharing a path and conservatively hides without stable identity', async () => {
+    readDocxPreview.mockResolvedValueOnce(headingData('本地版'));
+    const localView = render(
+      <DocxPreview workdir="/cache" relPath="report.docx" size={100} mtimeMs={1000} />,
+    );
+    expect(await screen.findByRole('heading', { name: '本地版' })).toBeTruthy();
+    const remotePending = deferred<DocxPreviewData>();
+    readDocxPreview.mockImplementationOnce(() => remotePending.promise);
+    localView.rerender(
+      <DocxPreview
+        workdir="/cache"
+        relPath="report.docx"
+        size={100}
+        mtimeMs={1000}
+        remote
+        remoteSourceId='["ssh-a",null,"task-a"]'
+        remoteDocumentId='["/remote/work","docs/report.docx"]'
+        localCopyPath="/cache/report.docx"
+      />,
+    );
+    expect(screen.queryByRole('heading', { name: '本地版' })).toBeNull();
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: '/cache/report.docx' });
+    await act(async () => {
+      remotePending.resolve(headingData('远端同名版'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '远端同名版' })).toBeTruthy();
+    localView.unmount();
+
+    readDocxPreview.mockResolvedValueOnce(headingData('未知来源旧版'));
+    const fallbackView = render(
+      <DocxPreview
+        workdir="/cache"
+        relPath="v1-report.docx"
+        size={100}
+        mtimeMs={1000}
+        remote
+        localCopyPath="/cache/v1-report.docx"
+      />,
+    );
+    expect(await screen.findByRole('heading', { name: '未知来源旧版' })).toBeTruthy();
+    const fallbackPending = deferred<DocxPreviewData>();
+    readDocxPreview.mockImplementationOnce(() => fallbackPending.promise);
+    fallbackView.rerender(
+      <DocxPreview
+        workdir="/cache"
+        relPath="v2-report.docx"
+        size={100}
+        mtimeMs={1000}
+        remote
+        localCopyPath="/cache/v2-report.docx"
+      />,
+    );
+    expect(screen.queryByRole('heading', { name: '未知来源旧版' })).toBeNull();
+    expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: '/cache/v2-report.docx' });
+    await act(async () => {
+      fallbackPending.resolve(headingData('未知来源新版'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '未知来源新版' })).toBeTruthy();
+    fallbackView.unmount();
+
+    readDocxPreview.mockResolvedValueOnce(headingData('缺文档身份旧版'));
+    const partialIdentityView = render(
+      <DocxPreview
+        workdir="/cache"
+        relPath="v1-partial.docx"
+        size={100}
+        mtimeMs={1000}
+        remote
+        remoteSourceId='["device-a",null,"task-a"]'
+        localCopyPath="/cache/v1-partial.docx"
+      />,
+    );
+    expect(await screen.findByRole('heading', { name: '缺文档身份旧版' })).toBeTruthy();
+    const partialPending = deferred<DocxPreviewData>();
+    readDocxPreview.mockImplementationOnce(() => partialPending.promise);
+    partialIdentityView.rerender(
+      <DocxPreview
+        workdir="/cache"
+        relPath="v2-partial.docx"
+        size={100}
+        mtimeMs={1000}
+        remote
+        remoteSourceId='["device-a",null,"task-a"]'
+        localCopyPath="/cache/v2-partial.docx"
+      />,
+    );
+    expect(screen.queryByRole('heading', { name: '缺文档身份旧版' })).toBeNull();
+    await act(async () => {
+      partialPending.resolve(headingData('缺文档身份新版'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '缺文档身份新版' })).toBeTruthy();
   });
 });

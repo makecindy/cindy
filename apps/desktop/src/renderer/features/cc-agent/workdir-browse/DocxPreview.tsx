@@ -35,6 +35,7 @@ export interface DocxPreviewProps {
   visible?: boolean;
   remote?: boolean;
   remoteSourceId?: string | null;
+  remoteDocumentId?: string | null;
   invalidDocumentFallback?: ReactNode;
   localCopyPath?: string | null;
 }
@@ -243,13 +244,30 @@ export function DocxPreview({
   visible = true,
   remote = false,
   remoteSourceId = null,
+  remoteDocumentId = null,
   invalidDocumentFallback,
   localCopyPath = null,
 }: DocxPreviewProps) {
   const { t } = useTranslation();
   const absPath = joinPath(workdir, relPath);
-  const sourceKey = `${remote ? 'remote' : 'local'}\0${remoteSourceId ?? ''}\0${absPath}\0${localCopyPath ?? ''}`;
-  const fileKey = `${sourceKey}\0${size}\0${mtimeMs}`;
+  const stableRemoteIdentity =
+    remote &&
+    remoteSourceId !== null &&
+    remoteSourceId !== '' &&
+    remoteDocumentId !== null &&
+    remoteDocumentId !== '';
+  const sourceKey = stableRemoteIdentity
+    ? JSON.stringify(['remote', remoteSourceId, remoteDocumentId])
+    : remote
+      ? JSON.stringify([
+          'remote-fallback',
+          remoteSourceId ?? null,
+          remoteDocumentId ?? null,
+          absPath,
+          localCopyPath ?? null,
+        ])
+      : JSON.stringify(['local', absPath, localCopyPath ?? null]);
+  const fileKey = `${sourceKey}\0${absPath}\0${size}\0${mtimeMs}`;
   const [state, setState] = useState<LoadState>(() => ({
     kind: 'loading',
     sourceKey,
