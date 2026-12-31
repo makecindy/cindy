@@ -242,7 +242,8 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
 
   it.runIf(process.platform === 'darwin')('logs the standby launchd state code without paths or launch details', async () => {
     const { startDesktopStandby } = await import('../standby.js');
-    const bridge = await import('../index.desktop.js');
+    await import('../index.desktop.js');
+    const bridge = await import('../bridgeCore.js');
     const manager = await vi.importActual<typeof import('../../../../../remote-daemon/src/service/serviceManager.js')>(
       '../../../../../remote-daemon/src/service/serviceManager.js',
     );

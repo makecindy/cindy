@@ -12,7 +12,7 @@ import type { RemoteDaemonEdgeConfig, RemoteDaemonSettings } from '../../../../r
 import {
   ensureAndAttachIndependentRemoteDaemon, getActiveRemoteDaemonBridge,
   revokeRemoteDaemonEdge, syncSettingsToRemoteDaemon,
-} from './index.desktop.js';
+} from './bridgeCore.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('remote-desktop-service');
@@ -180,9 +180,9 @@ export function startDesktopStandby(options: {
   reconcile(true);
   const timer = setInterval(() => reconcile(), 10000);
   timer.unref();
-  return () => {
+  return Object.assign(() => {
     stopped = true;
     clearInterval(timer);
     off();
-  };
+  }, { settled: () => queue });
 }

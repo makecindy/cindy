@@ -23,7 +23,7 @@ vi.mock('../../../../../remote-daemon/src/service/windowsStandby.js', () => ({
   windowsStandbyRemoved: hooks.taskRemoved,
   rememberWindowsStandby: vi.fn(),
 }));
-vi.mock('../index.desktop.js', () => {
+vi.mock('../bridgeCore.js', () => {
   const client = { isDesktopStandby: true, get currentRemoteDesktop() { return hooks.busy ? {} : null; }, get matchesDesktopVersion() { return hooks.matches; }, syncEdgeConfig: hooks.send, disconnect: () => { hooks.attached = false; } };
   return {
     getActiveRemoteDaemonBridge: () => hooks.attached ? client : null,
