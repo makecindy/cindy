@@ -502,6 +502,7 @@ let opens: number;
 function createHost(extra: Partial<Parameters<typeof createRemoteAgentHost>[0]> = {}) {
   return createRemoteAgentHost({
     readLimits: () => limits,
+    checkHostedReserve: async () => 'ok',
     isAgentAvailable: () => true,
     startHosted: async (input) => fakeAgent(input),
     isControllerAuthorized: () => true,
@@ -1832,7 +1833,7 @@ describe('remote connection pool with a real host', () => {
       extraDirs: { supported: false as const, reason: 'not-implemented' as const },
       writableDirs: { supported: false as const, reason: 'not-implemented' as const },
     };
-    const hostWithUpgrade = createRemoteAgentHost({
+    const hostWithUpgrade = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => limits,
       isAgentAvailable: () => true,
       isControllerAuthorized: () => true,
@@ -1932,7 +1933,7 @@ describe('remote connection pool with a real host', () => {
     limits = { perDevice: 16, total: 64 };
     const pool = newPool();
     let peerSupportsWritableDirs = true;
-    const hostWithDowngrade = createRemoteAgentHost({
+    const hostWithDowngrade = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => limits,
       isAgentAvailable: () => true,
       isControllerAuthorized: () => true,

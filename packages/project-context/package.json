@@ -18,9 +18,9 @@
     "format": "prettier --write src/"
   },
   "dependencies": {
+    "@cindy/frontmatter": "workspace:*",
     "chalk": "^5.4.0",
     "commander": "^12.1.0",
-    "gray-matter": "^4.0.3",
     "ignore": "^5.3.2",
     "js-yaml": "^4.3.3",
     "micromatch": "^4.0.8",

@@ -16,6 +16,7 @@ export interface SessionQueuedMessageEntry {
   enqueuedAtMs: number | null;
   content: string;
   consuming: boolean;
+  held?: boolean;
 }
 
 export type SessionQueueListErrorCode =
@@ -120,10 +121,9 @@ export function registerListSessionQueueTool(
       if (normalized.remote && ctx && !callerSessionId && ctx.hostCaller?.kind !== "plugin") {
         return errorPayload("NO_SESSION_CONTEXT", "当前 MCP 调用没有绑定 session，无法跨电脑查询队列。");
       }
-      const result =
-        normalized.remote && callerSessionId
-          ? await deps.listSessionQueue(normalized.sessionId, callerSessionId)
-          : await deps.listSessionQueue(normalized.sessionId);
+      const result = callerSessionId
+        ? await deps.listSessionQueue(normalized.sessionId, callerSessionId)
+        : await deps.listSessionQueue(normalized.sessionId);
       if (!result.ok) {
         if (result.errorCode === "NOT_FOUND") {
           return errorPayload(
@@ -166,8 +166,14 @@ export function registerListSessionQueueTool(
         }
       }
       const stall = result.queueStall;
-      const head = result.messages[0];
-      if (stall && head && !head.consuming && stall.queuedMessageId === head.queuedMessageId
+      const stallIndex = stall
+        ? result.messages.findIndex((entry) => entry.queuedMessageId === stall.queuedMessageId && entry.held !== true)
+        : -1;
+      const head = stall && stallIndex >= 0
+        && result.messages.slice(0, stallIndex).every((entry) => entry.held === true || entry.source === "orca")
+        ? result.messages[stallIndex]
+        : undefined;
+      if (stall && head && !head.consuming
         && (queued_message_id === undefined || queued_message_id === head.queuedMessageId)
         && runtimeResult?.ok && !runtimeFields.active && !runtimeFields.queue_block
         && (stall.reason === "dispatch_blocked" || stall.reason === "retry_required" || stall.reason === "delivery_unknown")) {

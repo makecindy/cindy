@@ -20,6 +20,7 @@ import { chromium } from 'playwright-core';
 import { createHostDeviceLink } from '../device-link.ts';
 import { createHostGhostManager } from '../plugins-installed.ts';
 import { createHostPluginRuntime } from './runtime.ts';
+import { provideGhostReconnectLookup } from './roster-changed.ts';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -220,6 +221,29 @@ test('Host serves plugin management to certified controllers and binds package c
   assert.deepEqual(listed.result.items.map(item => item.ref.id), legacy.map(g => g.instanceKey));
   const detail = await phone.invoke(REMOTE_RESOURCE_GET_CHANNEL, { ref: resource(legacy[0].instanceKey), client: clientOptions });
   assert.ok(detail.ok && !detail.result.actions.some(a => a.id.startsWith('open:')));
+  let suggestion;
+  const releaseLookup = provideGhostReconnectLookup(ghost => {
+    if (ghost.manifest.id !== 'legacy-active') throw new Error('unreadable');
+    return suggestion;
+  });
+  cleanup.after(releaseLookup);
+  const readUsage = async () => {
+    const reply = await phone.invoke(REMOTE_RESOURCE_GET_CHANNEL, { ref: resource(legacy[0].instanceKey), client: clientOptions });
+    assert.ok(reply.ok, JSON.stringify(reply.error));
+    return reply.result.blocks.find(block => block.id === 'capabilities').data.usage;
+  };
+  const plainUsage = detail.result.blocks.find(block => block.id === 'capabilities').data.usage;
+  assert.equal(plainUsage.setup.state, 'unknown');
+  for (const [next, accountReconnect] of [[{}, 'here'], [{ sourcePluginName: 'Private source' }, 'source']]) {
+    suggestion = next;
+    assert.deepEqual(await readUsage(), { ...plainUsage, accountReconnect });
+    assert.deepEqual((await read(desk, 'snapshot', { read: 'installed' })).ghosts,
+      snapshot.ghosts.map((ghost, index) => index === 0 ? { ...ghost, accountReconnect } : ghost));
+  }
+  suggestion = undefined;
+  assert.deepEqual(await readUsage(), plainUsage);
+  assert.deepEqual((await read(desk, 'snapshot', { read: 'installed' })).ghosts, snapshot.ghosts);
+  releaseLookup();
   const first = snapshot.ghosts[0];
   const approval = ghostInstallApprovalToken(first.approval);
   const wrong = await phone.management('begin', { kind: 'enable', operationId: randomUUID(), expectedInstalledApproval: approval }, legacy[1].instanceKey);

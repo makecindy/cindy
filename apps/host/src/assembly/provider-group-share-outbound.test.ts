@@ -158,7 +158,7 @@ async function setupCombo(
     };
     hostedRuns.set(deviceId, stats);
     void machine.host.dispose();
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       async startHosted(input: HostedStartInput) {
         const resumeId = input.options.resumeSessionId;

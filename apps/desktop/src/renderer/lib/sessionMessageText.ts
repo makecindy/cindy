@@ -2,6 +2,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { getOwnedShareHost } from '@/features/device-link/ownedSharedTasks';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { stripStrictGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import type { Message } from '@/lib/ccAgent.types';
 import { stripChatQuoteMarkerLines } from '@/lib/chatQuotes';
 import { parseUserContent } from '@/lib/imageRef';
@@ -18,6 +19,7 @@ function trimmedText(value: unknown, format: MessageTextFormat): string | null {
 export function sessionMessageDisplayText(
   message: Message,
   format: MessageTextFormat = 'display',
+  goalVerdicts: 'hide' | 'preserve' = 'hide',
 ): string | null {
   if (message.role === 'user') {
     const parsed = parseUserContent(message.content);
@@ -35,8 +37,9 @@ export function sessionMessageDisplayText(
   }
 
   if (message.role === 'assistant') {
-    const direct = trimmedText(message.content, format);
-    if (direct) return direct;
+    const assistantText = (text: string) =>
+      trimmedText(goalVerdicts === 'hide' ? stripStrictGoalVerdictBlock(text) : text, format);
+    if (typeof message.content === 'string') return assistantText(message.content);
 
     if (Array.isArray(message.content)) {
       const text = message.content
@@ -48,7 +51,7 @@ export function sessionMessageDisplayText(
             : [];
         })
         .join('');
-      return trimmedText(text, format);
+      return assistantText(text);
     }
   }
 

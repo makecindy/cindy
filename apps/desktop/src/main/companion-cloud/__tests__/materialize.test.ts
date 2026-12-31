@@ -6,7 +6,7 @@ import { mergeCompanionWorkbench, readCompanionWorkbench } from '../../maker-ipc
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
 import { importBotSkillDirectory, listBotSkillSources, readBotSkillSource, saveBotSkillSource, setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
 import { describe, expect, it, vi } from 'vitest';
-import { CompanionRestoreBlockedError, importCloudHistoryDetailed, materializeCompanion } from '../materialize.js';
+import { CompanionRestoreBlockedError, importCloudHistoryDetailed, importCloudHistoryMessages, materializeCompanion } from '../materialize.js';
 import { createCompanionMirror, type CompanionMirrorCursor } from '../mirror.js';
 import { createCompanionCloudState } from '../state.js';
 import { createCompanionStore, storedValueHash } from '../store.js';
@@ -225,6 +225,58 @@ describe('materializeCompanion', () => {
       await run();
       expect(state.isDemoted(actor.externalId)).toBe(false);
       expect((await destination.read('digest_takeover.md')).body).toBe('digest body');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('completes V2 take-over when target project_*.md files lack required frontmatter or cloud contains legacy frontmatter', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-cloud-v2-memory-'));
+    try {
+      const destinationDir = path.join(dir, 'destination');
+      const destination = new MemoryStorage(destinationDir, DEFAULT_MEMORY_CONFIG, undefined, true);
+      await destination.init(dir);
+      await fs.writeFile(path.join(destinationDir, 'project_plan.md'), '---\ntitle: Local draft\n---\nold local content\n', 'utf8');
+      await fs.writeFile(path.join(destinationDir, 'project_notes.md'), '# Unstructured local note\nlocal text\n', 'utf8');
+
+      const cloudPlan = '---\ntitle: Project Plan\ndescription: Active plan\ntype: project\nupdatedAt: "2026-12-24T00:00:00.000Z"\n---\nSynced plan from computer A\n';
+      const cloudNotes = '---\ntitle: Project Notes\ndescription: Active notes\ntype: project\nupdatedAt: "2026-12-24T00:00:00.000Z"\n---\nSynced notes from computer A\n';
+      const cloudLegacy = '---\ntitle: Legacy Entry\n---\nHistorical cloud memory without description or type\n';
+      const prefs: Array<{ key: string; value: unknown }> = [
+        profilePref,
+        { key: 'companion.memory.v1:project_plan.md', value: { filename: 'project_plan.md', content: cloudPlan } },
+        { key: 'companion.memory.v1:project_notes.md', value: { filename: 'project_notes.md', content: cloudNotes } },
+        { key: 'companion.memory.v1:project_legacy.md', value: { filename: 'project_legacy.md', content: cloudLegacy } },
+      ];
+      const service = createBotMemoryService({
+        getStore: async () => destination as unknown as MakerMemoryStore,
+        readBot: async () => ({ scopeKey: 'proj:bot_mia', canonicalSessionId: null }),
+        requestRefresh: async () => undefined,
+      });
+      const restoreMemory = vi.fn((id: string, filename: string, raw: string) => service.restoreRaw(id, filename, raw));
+      const local = fakeLocal({
+        readMemory: (_id, filename) => fs.readFile(path.join(destinationDir, filename), 'utf8').catch(error => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        }),
+        restoreMemory,
+        removeMemory: (id, filename) => service.removeRaw(id, filename),
+      });
+      const log = { warn: vi.fn(), info: vi.fn() };
+      const { api } = cloud(prefs);
+      const { state } = memoryState();
+      state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
+
+      await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM, log });
+      expect(state.isDemoted(actor.externalId)).toBe(false);
+      expect(log.warn).not.toHaveBeenCalledWith('Companion content could not be restored', expect.anything());
+      expect(await fs.readFile(path.join(destinationDir, 'project_plan.md'), 'utf8')).toBe(cloudPlan);
+      expect(await fs.readFile(path.join(destinationDir, 'project_notes.md'), 'utf8')).toBe(cloudNotes);
+      expect(await fs.readFile(path.join(destinationDir, 'project_legacy.md'), 'utf8')).toBe(cloudLegacy);
+
+      restoreMemory.mockClear();
+      await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM, log });
+      expect(restoreMemory).not.toHaveBeenCalled();
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -1509,5 +1561,76 @@ describe('skill files on take-over', () => {
       roomId: async () => ROOM,
     })).rejects.toThrow('CLEAR_DB_FAILED');
     expect(local.host.insertHistory).not.toHaveBeenCalled();
+  });
+
+  it('imports newer incremental messages even when preceded by a full page of backfilled older rows', async () => {
+    const now = 1_800_000_000_000;
+    const backfilled = Array.from({ length: 100 }, (_, i) =>
+      roomMessage(`old-${200 - i}`, 200 - i, 'human', 'backfilled old', now - (90 + i) * 86_400_000));
+    const fresh = [
+      roomMessage('report-new', 100, actor.id, 'private report', now - 30_000),
+      roomMessage('recent-user', 99, 'human', 'recent question', now - 60_000),
+    ];
+    const room = [...backfilled, ...fresh];
+    const { api, calls } = fakeApi((route, method) => {
+      if (route === '/preferences' && method === 'GET') return [{ ...profilePref, revision: 1 }];
+      if (route.startsWith(`/conversations/${ROOM}/messages?`)) {
+        const before = /before=(\d+)/.exec(route)?.[1];
+        return room.filter(row => !before || BigInt(row.seq) < BigInt(before)).slice(0, 100);
+      }
+      throw new Error(`unexpected ${method} ${route}`);
+    });
+    const local = fakeLocal();
+    const outcome = await importCloudHistoryDetailed({
+      api,
+      host: local.host,
+      sessionId: 'session-1',
+      botActorId: actor.id,
+      roomId: ROOM,
+      mode: 'incremental',
+      sinceCreatedAt: now - 600_000,
+    });
+    expect(calls.map(call => call.route)).toEqual([
+      `/conversations/${ROOM}/messages?limit=100`,
+      `/conversations/${ROOM}/messages?limit=100&before=101`,
+    ]);
+    expect(outcome.inserted).toBe(2);
+    expect(outcome.hasMoreOlder).toBe(false);
+    expect(vi.mocked(local.host.insertHistory).mock.calls.map(call => call[1].clientId)).toEqual([
+      'cloud-history:recent-user',
+      'cloud-history:report-new',
+    ]);
+  });
+
+  it('logs only controlled error codes when attachment download fails during history import', async () => {
+    const now = 1_800_000_000_000;
+    const local = fakeLocal();
+    const log = { warn: vi.fn(), info: vi.fn() };
+    const inserted = await importCloudHistoryMessages({
+      host: local.host,
+      sessionId: 'session-1',
+      roomId: ROOM,
+      messages: [{
+        id: 'm-att-1',
+        role: 'assistant',
+        text: 'hello',
+        createdAt: now,
+        attachments: [
+          { mediaId: 'med-1', name: 'a.png' },
+          { mediaId: 'med-2', name: 'b.png' },
+        ],
+      }],
+      download: async (_roomId, mediaId) => {
+        if (mediaId === 'med-1') {
+          throw Object.assign(new Error('ENOSPC: no space left on /Users/secret/blob'), { code: 'ENOSPC' });
+        }
+        throw new Error('failed writing /Users/secret/other.png');
+      },
+      log,
+    });
+    expect(inserted).toBe(1);
+    expect(log.warn).toHaveBeenNthCalledWith(1, 'Companion history attachment not brought over', { code: 'ENOSPC' });
+    expect(log.warn).toHaveBeenNthCalledWith(2, 'Companion history attachment not brought over', { code: 'ATTACHMENT_DOWNLOAD_FAILED' });
+    expect(JSON.stringify(log.warn.mock.calls)).not.toContain('/Users/secret');
   });
 });

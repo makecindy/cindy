@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -16,7 +17,7 @@ import { projectCreationRoot } from '../projectCreation.js';
 import { getActiveDataOwnerPushStamp } from '../appSessionState.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
-import { assertBotHome } from '../workspace-migration/service.js';
+import { assertBotHome, syncDirectory } from '../workspace-migration/service.js';
 import { entry } from '../workspace-migration/tree.js';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 
@@ -51,27 +52,123 @@ function numberedFolder(name: string, suffix: number): string {
   return suffix === 1 ? name : `${name}-${suffix}`;
 }
 
+const claimedTargets = new Set<string>();
+
+function claimTarget(target: string): (() => void) | null {
+  const key = target.normalize('NFC').toLowerCase();
+  if (claimedTargets.has(key)) return null;
+  claimedTargets.add(key);
+  return () => { claimedTargets.delete(key); };
+}
+
 async function allocateRetainedProjectDir(
   rootDir: string,
   displayName: string,
   assertCurrent: () => void,
-): Promise<string> {
+): Promise<{ target: string; release: () => void }> {
   assertCurrent();
   await fs.mkdir(rootDir, { recursive: true });
   const baseName = projectCreationFolderName(displayName || 'Project');
   for (let suffix = 1; suffix <= 1000; suffix += 1) {
     assertCurrent();
-    const candidate = path.join(rootDir, numberedFolder(baseName, suffix));
-    const stat = await fs.lstat(candidate).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return null;
+    const target = path.join(rootDir, numberedFolder(baseName, suffix));
+    const release = claimTarget(target);
+    if (!release) continue;
+    try {
+      if (!await entry(target)) return { target, release };
+    } catch (error) {
+      release();
       throw error;
-    });
-    if (!stat) return candidate;
+    }
+    release();
   }
   throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
 }
 
-async function moveDirectory(source: string, target: string, assertCurrent: () => void): Promise<void> {
+interface RetainedProject {
+  target: string;
+  copyId?: string;
+}
+
+function parseRetainedProject(text: string): RetainedProject {
+  let project: RetainedProject = { target: text };
+  if (text.startsWith('{')) {
+    try {
+      project = JSON.parse(text) as RetainedProject;
+    } catch {
+      throw new Error('INVALID_RETAINED_PROJECT_DIR');
+    }
+    if (typeof project.copyId !== 'string' || !/^[a-f0-9-]{36}$/.test(project.copyId)) {
+      throw new Error('INVALID_RETAINED_PROJECT_DIR');
+    }
+  }
+  if (typeof project.target !== 'string' || !path.isAbsolute(project.target) || isTeammateProjectPath(project.target)) {
+    throw new Error('INVALID_RETAINED_PROJECT_DIR');
+  }
+  return project;
+}
+
+const originalDir = (source: string) => `${source}.cindy-moved`;
+const copyDir = ({ target, copyId }: RetainedProject) => path.join(path.dirname(target), `.cindy-moving-${copyId}`);
+const copyMark = (dir: string, { copyId }: RetainedProject) => path.join(dir, `.cindy-moved-${copyId}`);
+
+const UNSUPPORTED_FLUSH = new Set(['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']);
+
+async function flushFile(file: string): Promise<void> {
+  const windows = process.platform === 'win32';
+  const { mode } = await fs.stat(file);
+  const readOnly = windows && !(mode & 0o200);
+  if (readOnly) await fs.chmod(file, 0o600);
+  try {
+    const handle = await fs.open(file, windows ? 'r+' : 'r');
+    try { await handle.sync(); } finally { await handle.close(); }
+  } finally {
+    if (readOnly) await fs.chmod(file, mode);
+  }
+}
+
+async function whereSupported(flush: Promise<void>): Promise<void> {
+  await flush.catch((error: NodeJS.ErrnoException) => {
+    if (!UNSUPPORTED_FLUSH.has(error.code ?? '')) throw error;
+  });
+}
+
+async function flushCopy(dir: string): Promise<void> {
+  for (const item of await fs.readdir(dir, { withFileTypes: true })) {
+    const file = path.join(dir, item.name);
+    if (item.isDirectory()) await flushCopy(file);
+    else if (item.isFile()) await whereSupported(flushFile(file));
+  }
+  await whereSupported(syncDirectory(dir));
+}
+
+async function settleMove(source: string, project: RetainedProject, assertCurrent: () => void): Promise<void> {
+  const { target, copyId } = project;
+  const original = originalDir(source);
+  if (copyId && !await entry(target) && await entry(copyMark(copyDir(project), project))) {
+    assertCurrent();
+    await fs.rename(copyDir(project), target);
+  }
+  const verified = !!copyId && !!await entry(copyMark(target, project));
+  if (!(await entry(target))?.isDirectory()
+    || (!verified && (await entry(original) || (copyId && await entry(copyDir(project)))))) {
+    throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
+  }
+  assertCurrent();
+  if (!verified) return;
+  await whereSupported(syncDirectory(path.dirname(target)));
+  await whereSupported(syncDirectory(path.dirname(source)));
+  await fs.rm(original, { recursive: true, force: true });
+  await whereSupported(syncDirectory(path.dirname(source)));
+  await fs.rm(copyMark(target, project), { force: true });
+}
+
+async function moveDirectory(
+  source: string,
+  target: string,
+  assertCurrent: () => void,
+  record: (project: RetainedProject) => void,
+): Promise<void> {
   const moved = await withWin32TransientRetry(async () => {
     assertCurrent();
     try {
@@ -89,10 +186,23 @@ async function moveDirectory(source: string, target: string, assertCurrent: () =
       if (await entry(target)) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
     },
   });
-  if (!moved) {
-    await fs.cp(source, target, { recursive: true, verbatimSymlinks: true });
-    await fs.rm(source, { recursive: true, force: true });
+  if (moved) return;
+  const project = { target, copyId: randomUUID() }, copy = copyDir(project);
+  record(project);
+  await whereSupported(syncDirectory(path.dirname(source)));
+  try {
+    await fs.cp(source, copy, { recursive: true, verbatimSymlinks: true });
+    await fs.writeFile(copyMark(copy, project), '', { flag: 'wx' });
+    await flushCopy(copy);
+    await whereSupported(syncDirectory(path.dirname(copy)));
+    assertCurrent();
+    if (await entry(target)) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
+    await fs.rename(source, originalDir(source));
+  } catch (error) {
+    await fs.rm(copy, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
   }
+  await settleMove(source, project, assertCurrent);
 }
 
 export async function detachTeammateModelFromProjectAutomations(projectDir: string): Promise<boolean> {
@@ -154,18 +264,16 @@ export async function promoteBotWorkspaceToProject(
     if (error.code === 'ENOENT') return undefined;
     throw error;
   });
-  const previousTarget = receipt?.toString('utf8');
-  if (receipt !== undefined && !previousTarget) throw new Error('INVALID_RETAINED_PROJECT_DIR');
+  if (receipt === null) throw new Error('INVALID_RETAINED_PROJECT_DIR');
+  const previous = receipt && parseRetainedProject(receipt.toString('utf8'));
   const stat = await entry(oldProjectDir);
-  if (previousTarget && (!path.isAbsolute(previousTarget) || isTeammateProjectPath(previousTarget))) {
-    throw new Error('INVALID_RETAINED_PROJECT_DIR');
-  }
+  if ((stat || !previous) && await entry(originalDir(oldProjectDir))) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
   if (!stat) {
-    if (!previousTarget) return { oldProjectDir, retainedProjectDir: null };
-    if (!(await entry(previousTarget))?.isDirectory()) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
+    if (!previous) return { oldProjectDir, retainedProjectDir: null };
+    await settleMove(oldProjectDir, previous, deps.assertCurrent);
     deps.assertCurrent();
-    await detachTeammateModelFromProjectAutomations(previousTarget);
-    return { oldProjectDir, retainedProjectDir: normalizeWorkingDirForStorage(previousTarget) ?? previousTarget };
+    await detachTeammateModelFromProjectAutomations(previous.target);
+    return { oldProjectDir, retainedProjectDir: normalizeWorkingDirForStorage(previous.target) ?? previous.target };
   }
 
   let retainedProjectDir: string;
@@ -185,15 +293,28 @@ export async function promoteBotWorkspaceToProject(
 
   if (!stat.isDirectory()) return { oldProjectDir, retainedProjectDir: null };
 
-  const targetDir = previousTarget ?? await allocateRetainedProjectDir(
-    await (deps.projectCreationRoot ?? projectCreationRoot)(), deps.displayName, deps.assertCurrent,
-  );
-  if (await entry(targetDir)) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
+  if (previous?.copyId) {
+    deps.assertCurrent();
+    await fs.rm(copyDir(previous), { recursive: true, force: true });
+  }
+  const claimed = previous
+    ? { target: previous.target, release: claimTarget(previous.target) }
+    : await allocateRetainedProjectDir(
+      await (deps.projectCreationRoot ?? projectCreationRoot)(), deps.displayName, deps.assertCurrent,
+    );
+  if (!claimed.release) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
+  try {
+    if (await entry(claimed.target)) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
+    deps.assertCurrent();
+    if (!previous) atomicWriteFileSync(receiptPath, claimed.target, { durable: true });
+    await moveDirectory(oldProjectDir, claimed.target, deps.assertCurrent, project => {
+      atomicWriteFileSync(receiptPath, JSON.stringify(project), { durable: true });
+    });
+  } finally {
+    claimed.release();
+  }
   deps.assertCurrent();
-  if (!previousTarget) atomicWriteFileSync(receiptPath, targetDir, { durable: true });
-  await moveDirectory(oldProjectDir, targetDir, deps.assertCurrent);
-  deps.assertCurrent();
-  retainedProjectDir = normalizeWorkingDirForStorage(targetDir) ?? targetDir;
+  retainedProjectDir = normalizeWorkingDirForStorage(claimed.target) ?? claimed.target;
   await detachTeammateModelFromProjectAutomations(retainedProjectDir);
   return { oldProjectDir, retainedProjectDir };
 }

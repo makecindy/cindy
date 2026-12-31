@@ -1,9 +1,11 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { GIT_REVIEW_REMOTE_OP_CHANNEL, isScopedPeer, parseSharedTaskPeer } from '@cindy/device-link';
+import { getSensitiveMediaBlocklist } from '@cindy/file-browser-core';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
-import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import type { createInboundDispatch } from '../../../desktop/src/main/device-link/dispatch.js';
 import type { createRemoteControlAccess } from '../../../desktop/src/main/device-link/remoteControlAccessCore.js';
 import { captureSharedTaskPeer, sharedTaskWorkdirGeneration } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
@@ -11,7 +13,37 @@ import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-lin
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { remoteVisibleSessionSql } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import type { GitReviewRemoteOpArgs } from '../../../desktop/src/main/git-review/reviewWriteCommandsCore.js';
+import { createIpcError, isIpcErrorCode, type IpcErrorCode } from '../../../desktop/src/shared/ipc-errors.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
+import {
+  SSH_REVIEW_UNAVAILABLE,
+  type GitReviewRemoteOpArgs,
+  type GitReviewRemoteOpResult,
+} from '../../../desktop/src/main/git-review/reviewWriteCommandsCore.js';
+import {
+  createGuestReviewVisibility,
+  filterGuestReviewFileDiff as filterSharedGuestReviewFileDiff,
+  recountReviewStatus,
+  type GuestReviewVisibility,
+} from '../../../desktop/src/main/git-review/guestReviewCore.js';
+import { summarizeDiffEntries } from '../../../desktop/src/shared/gitReviewCapped.js';
+import type {
+  FileDiff,
+  ReviewCappedDiffData,
+  ReviewData,
+  ReviewFileDiffData,
+  ReviewScope,
+  ReviewStatus,
+} from '../../../desktop/src/shared/gitReviewWire.js';
+import {
+  foldProfilePath,
+  isProfileWorkspaceDir,
+  matchInsidePaths,
+  OWN_SHARE,
+  resolveKnownProfileDirs,
+  resolveRealTarget,
+  SYSTEM_ALIASES,
+} from './deviceProfileBoundary.js';
 import type { GitReviewSshPool } from './git-review-ssh.js';
 
 export type DeviceReviewAuthority = {
@@ -214,4 +246,200 @@ export function captureDeviceReview(
       local.root(dir);
     },
   };
+}
+
+const log = createLogger('host-guest-review');
+const GUEST_REVIEW_READ_ERROR = 'Git review could not be read';
+const FIXED_GUEST_REVIEW_TEXTS = new Set([
+  SSH_REVIEW_UNAVAILABLE,
+  'SSH workspace review could not connect to the remote host',
+  'SSH is not available on this Host',
+  'SSH review host is not available',
+  'SSH review target changed',
+  'The SSH connection changed',
+  'SSH workspace review requires an absolute remote working directory',
+  'Cannot isolate shared Git review',
+  'Remote Git returned an invalid binary response',
+  'Remote Git review request was cancelled',
+  'Remote Git review is not authorized',
+  'Shared review workspace unavailable',
+  'Repository is outside this account projects',
+  'No active account owns this request',
+  'Git request belongs to an inactive account',
+  'Git review read exceeded its time budget',
+  'Session does not exist',
+  'Unable to verify Git review session',
+  'ignoreWhitespace must be a boolean',
+  'path is required',
+  'path is invalid',
+  'oldPath must be a string',
+  'oldPath is invalid',
+]);
+const GUEST_REPORT_INTERVAL_MS = 60_000;
+const nextGuestReportAt = new Map<string, number>();
+
+function reportGuestFailure(message: string, details: { count: number } | { code: IpcErrorCode }): void {
+  const now = performance.now();
+  if (now < (nextGuestReportAt.get(message) ?? 0)) return;
+  nextGuestReportAt.set(message, now + GUEST_REPORT_INTERVAL_MS);
+  log.warn(message, details);
+}
+
+function isFixedReviewMessage(message: string): boolean {
+  let text = message;
+  for (;;) {
+    const prefix = /^\[([A-Z][A-Z0-9_]*)\] /.exec(text);
+    if (!prefix || !(isIpcErrorCode(prefix[1]) || prefix[1] === 'SSH_UNAVAILABLE')) return FIXED_GUEST_REVIEW_TEXTS.has(text);
+    text = text.slice(prefix[0].length);
+  }
+}
+
+function reviewErrorCode(message: string): IpcErrorCode {
+  const code = /^\[([A-Z][A-Z0-9_]*)\]/.exec(message)?.[1];
+  return isIpcErrorCode(code) ? code : 'INTERNAL';
+}
+
+function withoutRawDiffErrors(diffs: readonly FileDiff[]): FileDiff[] {
+  let replaced = 0;
+  const safe = diffs.map(diff => {
+    if (diff.kind !== 'unrenderable') return diff;
+    if (diff.error !== null) replaced++;
+    return { ...diff, error: null, index: { oldOid: null, newOid: null } };
+  });
+  if (replaced > 0) reportGuestFailure('guest review could not read some diffs', { count: replaced });
+  return safe;
+}
+
+function guestReviewScope(scope: ReviewScope): ReviewScope {
+  return { ...scope, workdir: null, worktreePath: null, workingDir: null, repoRoot: null, resolutionChain: [] };
+}
+
+export function guestReviewResult<T extends ReviewData | ReviewFileDiffData>(result: T): T {
+  const scoped = { ...result, scope: guestReviewScope(result.scope) };
+  if (!('status' in scoped) || !scoped.status) return scoped;
+  const { status } = scoped;
+  return {
+    ...scoped,
+    status: {
+      ...status,
+      scope: guestReviewScope(status.scope),
+      inProgress: status.inProgress.map(state => ({ ...state, path: '' })),
+    },
+  };
+}
+
+export function guestReviewReply(reply: GitReviewRemoteOpResult): GitReviewRemoteOpResult {
+  if (reply.ok || !('message' in reply)) return reply;
+  if (isFixedReviewMessage(reply.message)) return reply;
+  return { ok: false, message: createIpcError(reviewErrorCode(reply.message), GUEST_REVIEW_READ_ERROR).message };
+}
+
+export function throwGuestReviewError(error: unknown, signal: AbortSignal): never {
+  const message = error instanceof Error ? error.message : String(error);
+  if (isFixedReviewMessage(message)) throw error;
+  const code = reviewErrorCode(message);
+  if (!signal.aborted) reportGuestFailure('guest review failed', { code });
+  throwIpcError(code, GUEST_REVIEW_READ_ERROR);
+}
+
+export {
+  canGuestReadReviewFileDiff, filterGuestReviewStatus, type GuestReviewVisibility,
+} from '../../../desktop/src/main/git-review/guestReviewCore.js';
+
+export async function openGuestReviewVisibility(
+  scope: ReviewScope,
+  options?: { profileDir?: string; ownerId?: string | null },
+): Promise<GuestReviewVisibility> {
+  return createGuestReviewVisibility(scope, {
+    resolveRealTarget, matchInsidePaths, showsGitOnlyChanges: false,
+    async openPlaces({ repoRoot, workingDir, workdir }) {
+      const homeRaw = homedir();
+      const realDir = (dir: string) => resolveRealTarget(path.resolve(dir.replace(/^~(?=$|[\\/])/, homeRaw)));
+      const [root, realRepoRoot, home, profiles] = await Promise.all([
+        realDir(workingDir ?? workdir ?? repoRoot), realDir(repoRoot), resolveRealTarget(homeRaw), resolveKnownProfileDirs(options?.profileDir),
+      ]);
+      const ownerId = options?.ownerId !== undefined ? options.ownerId : getActiveAppSession().dataOwnerId;
+      const homes = [homeRaw, home].map(foldProfilePath);
+      const always = [
+        ...getSensitiveMediaBlocklist().filter(entry => !homes.includes(foldProfilePath(entry))),
+        ...SYSTEM_ALIASES,
+      ];
+      const around = profiles.filter(profile => isProfileWorkspaceDir(profile, root, ownerId));
+      const inRoot = matchInsidePaths([root]);
+      const inKept = matchInsidePaths([...always, ...profiles.filter(profile => !around.includes(profile))]);
+      const inAround = matchInsidePaths(around);
+      return {
+        repoRoot: realRepoRoot,
+        hides: file => OWN_SHARE?.test(file) === true || inKept(file) || (inAround(file) && !inRoot(file)),
+      };
+    },
+  });
+}
+
+async function filterCappedDiffData(
+  capped: ReviewCappedDiffData | null,
+  visibility: GuestReviewVisibility,
+  hiddenPaths: Set<string>,
+): Promise<ReviewCappedDiffData | null> {
+  if (!capped) return null;
+  const allowed = await Promise.all(capped.files.map(file => visibility.allowsFile(file)));
+  const files = capped.files.filter((file, index) => {
+    if (allowed[index]) return true;
+    hiddenPaths.add(file.path);
+    return false;
+  });
+  if (files.length === 0) return null;
+  return {
+    ...capped,
+    stats: summarizeDiffEntries(files),
+    files,
+  };
+}
+
+export async function filterGuestReviewDiffs(
+  status: ReviewStatus,
+  diffs: ReviewData['diffs'],
+  visibility: GuestReviewVisibility,
+): Promise<ReviewData['diffs']> {
+  const hiddenPaths = new Set<string>();
+  const [stagedAllowed, unstagedAllowed, cappedStaged, cappedUnstaged] = await Promise.all([
+    Promise.all(diffs.staged.map(diff => visibility.allowsFile(diff))),
+    Promise.all(diffs.unstaged.map(diff => visibility.allowsFile(diff))),
+    filterCappedDiffData(diffs.capped?.staged ?? null, visibility, hiddenPaths),
+    filterCappedDiffData(diffs.capped?.unstaged ?? null, visibility, hiddenPaths),
+  ]);
+  for (let index = 0; index < diffs.staged.length; index += 1) {
+    if (!stagedAllowed[index]) hiddenPaths.add(diffs.staged[index]!.path);
+  }
+  for (let index = 0; index < diffs.unstaged.length; index += 1) {
+    if (!unstagedAllowed[index]) hiddenPaths.add(diffs.unstaged[index]!.path);
+  }
+  const staged = withoutRawDiffErrors(
+    diffs.staged.filter((diff, index) => stagedAllowed[index] && !hiddenPaths.has(diff.path)));
+  const unstaged = withoutRawDiffErrors(
+    diffs.unstaged.filter((diff, index) => unstagedAllowed[index] && !hiddenPaths.has(diff.path)));
+  if (hiddenPaths.size > 0) {
+    status.files = status.files.filter(file => !hiddenPaths.has(file.path));
+    recountReviewStatus(status);
+  }
+  return diffs.capped
+    ? {
+        staged,
+        unstaged,
+        capped: {
+          staged: cappedStaged,
+          unstaged: cappedUnstaged,
+        },
+      }
+    : {
+        staged,
+        unstaged,
+      };
+}
+
+export async function filterGuestReviewFileDiff(
+  ...args: Parameters<typeof filterSharedGuestReviewFileDiff>
+): Promise<ReviewFileDiffData> {
+  const shown = await filterSharedGuestReviewFileDiff(...args);
+  return shown.diff ? { ...shown, diff: withoutRawDiffErrors([shown.diff])[0]! } : shown;
 }

@@ -15,9 +15,10 @@ const compiled = ts.transpileModule(
 ).outputText;
 
 function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask', serverName = 'cindy') {
+  const warn = vi.fn();
   const context: Record<string, any> = {
     fetch: fetchImpl, URL, Headers, AbortController, TextDecoder, process: { env: {} },
-    Date, setTimeout, clearTimeout, createHash,
+    Date, setTimeout, clearTimeout, createHash, console: { warn, error: vi.fn() },
     guestToolGate: null, toolsDisabledForTurn: () => false,
     currentPermissionState: () => ({ mode: permissionMode }),
     FILE_WRITE_BUILTINS: new Set(), READONLY_BUILTINS: new Set(),
@@ -50,7 +51,7 @@ function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask', serve
     { toolName: 'cindy_mcp_call_tool', toolCallId, input },
     { ui: { input: async (_title: string, body: string) => { approvals.push(JSON.parse(body)); return 'allow'; } } },
   );
-  return { call, gateway, client,
+  return { call, gateway, client, warn,
     approvals, approveInput,
     invoke: (input: unknown, toolCallId = 'call') => registered.find(t => t.name === 'cindy_mcp_call_tool').execute(toolCallId, input),
     approve: () => approvalHook({ toolName: 'cindy_mcp_call_tool', toolCallId: 'call',
@@ -606,18 +607,205 @@ describe('Pi MCP request lifecycle', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it('marks an expired session for recovery while leaving authentication failures alone', async () => {
-    let status = 200;
+  it.each([404, 410])('marks an expired session for recovery on HTTP %i while leaving authentication failures alone', async (expiredStatus) => {
+    let status = expiredStatus;
     const h = gatewayWithFetch(vi.fn(async () => Response.json({ result: {} }, {
       status, headers: status === 200 ? { 'mcp-session-id': 'fixture-session' } : {},
     })));
+    await expect(h.call()).rejects.toThrow(`HTTP ${expiredStatus}`);
+    expect(h.client.needsReconnect).toBe(false);
+    status = 200;
     await h.client.initialize();
     status = 401;
     await expect(h.call()).rejects.toThrow('HTTP 401');
     expect(h.client.needsReconnect).toBe(false);
-    status = 404;
-    await expect(h.call()).rejects.toThrow('HTTP 404');
+    status = expiredStatus;
+    await expect(h.call()).rejects.toThrow(`HTTP ${expiredStatus}`);
     expect(h.client.needsReconnect).toBe(true);
+  });
+
+  it.each([404, 410])('reconnects an expired session on HTTP %i before returning the non-replayed call error', async (expiredStatus) => {
+    let status = 200;
+    const h = gatewayWithFetch(vi.fn(async (_url, options) => {
+      const body = JSON.parse(String(options?.body));
+      if (body.method === 'initialize') {
+        return Response.json({ result: {} }, { headers: { 'mcp-session-id': 'reconnected-session' } });
+      }
+      return Response.json({ result: {}, ...(status === expiredStatus ? {} : { content: [{ type: 'text', text: 'ok' }] }) }, {
+        status,
+        headers: status === 200 ? { 'mcp-session-id': 'fixture-session' } : {},
+      });
+    }));
+    const reconnect = vi.fn(async () => ({ client: h.client, tools: [{ name: 'ghost_call', inputSchema: {
+      type: 'object', properties: { ghost_id: { type: 'string' } }, required: ['ghost_id'],
+    } }] }));
+    h.gateway.registerReconnect('cindy', reconnect);
+    await h.client.initialize();
+    status = expiredStatus;
+
+    await expect(h.call()).rejects.toThrow(new RegExp(`HTTP ${expiredStatus}.*not replayed`));
+
+    expect(reconnect).toHaveBeenCalledTimes(1);
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+
+  it('logs throttled sanitized reconnect diagnostics on expired-session recovery failure and recovery', async () => {
+    let callStatus = 200;
+    let initStatus = 200;
+    let toolsListError = false;
+    const h = gatewayWithFetch(vi.fn(async (_url, options) => {
+      const body = JSON.parse(String(options?.body));
+      if (body.method === 'initialize') {
+        return Response.json({ result: {} }, {
+          status: initStatus,
+          headers: initStatus === 200 ? { 'mcp-session-id': 'fixture-session' } : {},
+        });
+      }
+      if (body.method === 'tools/list') {
+        if (toolsListError) {
+          return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32000, message: 'secret-token-leak' } });
+        }
+        return Response.json({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            tools: [{
+              name: 'ghost_call',
+              inputSchema: { type: 'object', properties: { ghost_id: { type: 'string' } }, required: ['ghost_id'] },
+            }],
+          },
+        });
+      }
+      return Response.json({ result: {} }, {
+        status: callStatus,
+        headers: callStatus === 200 ? { 'mcp-session-id': 'fixture-session' } : {},
+      });
+    }));
+    h.gateway.registerReconnect('cindy', () => h.connect());
+    await h.client.initialize();
+    callStatus = 404;
+    initStatus = 401;
+
+    await expect(h.call()).rejects.toThrow(/HTTP 404.*not replayed/);
+    expect(h.warn).toHaveBeenCalledTimes(1);
+    expect(h.warn).toHaveBeenLastCalledWith('[cindy-bridge] reconnect cindy failed: HTTP 401');
+
+    await h.list({ server: 'cindy' });
+    expect(h.warn).toHaveBeenCalledTimes(1);
+
+    initStatus = 200;
+    toolsListError = true;
+    await h.list({ server: 'cindy' });
+    expect(h.warn).toHaveBeenCalledTimes(2);
+    expect(h.warn).toHaveBeenLastCalledWith('[cindy-bridge] reconnect cindy failed: MCP tools/list returned an error');
+    expect(h.warn.mock.calls.flat().join('\n')).not.toContain('secret-token-leak');
+
+    toolsListError = false;
+    await h.list({ server: 'cindy' });
+    expect(h.warn).toHaveBeenCalledTimes(3);
+    expect(h.warn).toHaveBeenLastCalledWith('[cindy-bridge] reconnect cindy recovered (1 tools)');
+  });
+
+  it('does not log reconnect failure diagnostics for cancelled recovery', async () => {
+    const h = gatewayWithFetch(vi.fn());
+    const abortError = new Error('aborted');
+    abortError.name = 'AbortError';
+    const reconnect = vi.fn(async () => { throw abortError; });
+    h.gateway.registerReconnect('cindy', reconnect);
+    h.gateway.markUnavailable('cindy', 'HTTP 503');
+
+    const controller = new AbortController();
+    controller.abort();
+    await expect(h.list({ server: 'cindy' }, controller.signal)).rejects.toThrow('request cancelled');
+    expect(reconnect).not.toHaveBeenCalled();
+
+    await h.list({ server: 'cindy' });
+    expect(reconnect).toHaveBeenCalledTimes(1);
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+
+  it('throttles repeated remote startup timeouts across elapsed timing jitter while logging stage transitions', async () => {
+    vi.useFakeTimers();
+    let timeoutPhase: 'initialize' | 'tools/list' | null = 'initialize';
+    let initDelayMs = 0;
+    const jitters = [1, 2, 1, 0, 3];
+    let jitterIndex = 0;
+    const h = gatewayWithFetch(vi.fn(async (_url, options) => {
+      const body = JSON.parse(String(options?.body));
+      if (body.method === 'notifications/cancelled') return new Response(null, { status: 202 });
+      if (body.method === timeoutPhase) {
+        const jitter = jitters[jitterIndex++] ?? 0;
+        return new Promise<Response>((_resolve, reject) => {
+          options!.signal!.addEventListener('abort', () => {
+            if (jitter > 0) vi.setSystemTime(Date.now() + jitter);
+            reject(new Error('aborted'));
+          }, { once: true });
+        });
+      }
+      if (body.method === 'initialize') {
+        if (initDelayMs > 0) await new Promise(resolve => setTimeout(resolve, initDelayMs));
+        return Response.json({ result: {} }, { headers: { 'mcp-session-id': 'fixture-session' } });
+      }
+      if (body.method === 'tools/list') {
+        return Response.json({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            tools: [{
+              name: 'ghost_call',
+              inputSchema: { type: 'object', properties: { ghost_id: { type: 'string' } }, required: ['ghost_id'] },
+            }],
+          },
+        });
+      }
+      return Response.json({ result: {} });
+    }));
+    const remoteServer = {
+      name: 'remote_fixture',
+      url: 'https://example.test/mcp',
+      remote: { startupTimeoutMs: 100, requestTimeoutMs: 100 },
+    };
+    h.gateway.registerReconnect('remote_fixture', () => h.connect(remoteServer));
+    h.gateway.markUnavailable('remote_fixture', 'HTTP 404');
+
+    const first = h.list({ server: 'remote_fixture' });
+    await vi.advanceTimersByTimeAsync(100);
+    await first;
+    expect(h.warn).toHaveBeenCalledTimes(1);
+    expect(h.warn).toHaveBeenLastCalledWith(
+      '[cindy-bridge] reconnect remote_fixture failed: startup timed out during initialize after 101ms (startup budget 100ms, request limit 100ms)',
+    );
+
+    const second = h.list({ server: 'remote_fixture' });
+    await vi.advanceTimersByTimeAsync(100);
+    await second;
+    const third = h.list({ server: 'remote_fixture' });
+    await vi.advanceTimersByTimeAsync(100);
+    await third;
+    expect(h.warn).toHaveBeenCalledTimes(1);
+
+    timeoutPhase = 'tools/list';
+    initDelayMs = 10;
+    const fourth = h.list({ server: 'remote_fixture' });
+    await vi.advanceTimersByTimeAsync(100);
+    await fourth;
+    expect(h.warn).toHaveBeenCalledTimes(2);
+    expect(h.warn).toHaveBeenLastCalledWith(
+      '[cindy-bridge] reconnect remote_fixture failed: startup timed out during tools/list after 100ms (startup budget 100ms, request limit 100ms)',
+    );
+
+    initDelayMs = 15;
+    const fifth = h.list({ server: 'remote_fixture' });
+    await vi.advanceTimersByTimeAsync(100);
+    await fifth;
+    expect(h.warn).toHaveBeenCalledTimes(2);
+
+    timeoutPhase = null;
+    initDelayMs = 0;
+    await h.list({ server: 'remote_fixture' });
+    expect(h.warn).toHaveBeenCalledTimes(3);
+    expect(h.warn).toHaveBeenLastCalledWith('[cindy-bridge] reconnect remote_fixture recovered (1 tools)');
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('bounds broad discovery, pages all tools, and inspects the full searchable description', async () => {

@@ -35,6 +35,11 @@ export function safeWindowRect(g: WindowGeometry): LayoutRect {
     height: Math.max(0, g.height - g.insets.top - g.insets.bottom) };
 }
 
+export function bottomSheetRegion(g: WindowGeometry, region: LayoutRect): LayoutRect {
+  const reachesSafeBottom = Math.abs(region.y + region.height - (g.height - g.insets.bottom)) < 1;
+  return reachesSafeBottom ? { ...region, height: g.height - region.y } : region;
+}
+
 export function windowDivision(g: WindowGeometry): { axis: 'vertical' | 'horizontal'; first: LayoutRect; second: LayoutRect } | null {
   const safe = safeWindowRect(g);
   for (const r of g.regions) {

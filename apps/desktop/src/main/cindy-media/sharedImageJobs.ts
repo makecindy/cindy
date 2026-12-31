@@ -1,22 +1,25 @@
 import { REMOTE_AGENT_READ_MAX_BYTES } from '@cindy/device-link';
+import { sharedImageFailure, type SharedImageFailure, type SharedImageFailureReason } from './sharedImageFailure.js';
 
 type Image = { buffer: Buffer; mimeType: string };
 type ReadResult =
-  | { state: 'pending' | 'failed' }
+  | { state: 'pending' }
+  | { state: 'failed'; reason: SharedImageFailureReason; notSent?: true }
   | { state: 'complete'; data: string; mimeType: string; size: number };
 const GENERATION_TIMEOUT_MS = 180_000;
 const RESULT_LIFETIME_MS = 300_000;
 const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
 const MAX_ACTIVE_JOBS = 4;
 
-export function createSharedImageJobs() {
+export function createSharedImageJobs(onFailure?: (failure: SharedImageFailure) => void) {
   const jobs = new Map<string, {
     controller: string;
     relay?: string;
     assertAllowed(): void;
     cancellation: AbortController;
     timer: ReturnType<typeof setTimeout>;
-    state: { status: 'pending' | 'failed' | 'released' } | { status: 'complete'; image: Image };
+    state: { status: 'pending' | 'released' } | { status: 'failed'; failure: SharedImageFailure }
+      | { status: 'complete'; image: Image };
   }>();
   const keyFor = (controller: string, requestId: string) => JSON.stringify([controller, requestId]);
 
@@ -53,9 +56,11 @@ export function createSharedImageJobs() {
       };
       jobs.set(key, job);
       const signal = AbortSignal.any([cancellation.signal, AbortSignal.timeout(GENERATION_TIMEOUT_MS)]);
+      let handedOff = false;
       void Promise.resolve().then(() => {
         signal.throwIfAborted();
         assertAllowed();
+        handedOff = true;
         return generate(signal);
       }).then((image) => {
         signal.throwIfAborted();
@@ -64,8 +69,11 @@ export function createSharedImageJobs() {
           throw new Error('SHARED_IMAGE_INVALID');
         }
         job.state = { status: 'complete', image };
-      }).catch(() => {
-        if (job.state.status !== 'released') job.state = { status: 'failed' };
+      }).catch((error: unknown) => {
+        if (cancellation.signal.aborted) return;
+        const failure = sharedImageFailure(error, !handedOff);
+        job.state = { status: 'failed', failure };
+        onFailure?.(failure);
       });
     },
 
@@ -74,6 +82,10 @@ export function createSharedImageJobs() {
       if (!job) throw new Error('SHARED_IMAGE_NOT_FOUND');
       job.assertAllowed();
       if (job.state.status === 'released') throw new Error('SHARED_IMAGE_NOT_FOUND');
+      if (job.state.status === 'failed') {
+        const { reason, notSent } = job.state.failure;
+        return { state: 'failed', reason, ...(notSent ? { notSent } : {}) };
+      }
       if (job.state.status !== 'complete') return { state: job.state.status };
       const image = job.state.image;
       const size = image.buffer.length;

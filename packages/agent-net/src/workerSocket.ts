@@ -9,7 +9,8 @@ import { MAX_CONTROL_BYTES } from '@cindy/agent-net-protocol';
 import { shortDeviceRef, type WsWireGuard } from '@cindy/device-link';
 import { isWsWireGuardAuthorized } from './portableSocket.js';
 import type { AgentNetSocketOptions } from './socket.js';
-import type { PeerRule } from './socketPorts.js';
+import { formatPeerDialReport, shouldLogPeerDial } from './peerDialLog.js';
+import type { PeerDialReport, PeerRule } from './socketPorts.js';
 import { DRAIN_LOW_WATER_BYTES, type PathPreference, type RelayRoute, type UdpRebindReason } from './types.js';
 import type { SessionConfig, SessionHandle } from './session/peer.js';
 import { WorkerSessions } from './session/workerSessions.js';
@@ -86,6 +87,7 @@ export type AgentNetWorkerSocketOptions = Omit<AgentNetSocketOptions, 'hasRoute'
   relayStuckMs?: number;
 };
 
+interface RelayClose { code: number; category: string; grant?: Pick<Delegation, 'id' | 'expiresAt'> }
 interface PeerStatus {
   available: boolean;
   path: 'direct' | 'relay' | null;
@@ -184,6 +186,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   }
 
   private readonly network = new Map<number, WebSocket>();
+  private readonly handovers = new Map<number, RelayClose | null>();
   private readonly http = new Map<number, AbortController>();
   private readonly known = new Set<string>();
   private directory = new Map<string, DeviceCertificate>();
@@ -239,7 +242,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       socket.worker.once('error', () => { finish(new Error('AGENT_NET_WORKER_FAILED')); socket.dispose(1006); });
       socket.worker.once('exit', () => { finish(new Error('AGENT_NET_WORKER_EXITED')); socket.dispose(1006); });
     });
-    const { onDirectory: _directory, onDelegationRequests: _requests, onDelegations: _grants, onPathChanged: _path, onRelayReplaced, tap: _tap, client: _client, workerFile: _file, assertCurrent: _guard,
+    const { onDirectory: _directory, onDelegationRequests: _requests, onDelegations: _grants, onPathChanged: _path, onPeerDial: _peerDial, onPeerDialSlow: _peerDialSlow, onRelayReplaced, tap: _tap, client: _client, workerFile: _file, assertCurrent: _guard,
       log: _log, onLog: _onLog, uplinkKeepalive: _keepalive, uplinkMaxQueueDelayMs: _queueDelay, networkChangeProbeMs: _probe, pathMoveLogIntervalMs: _moveLog,
       relayStuckMs: _stuck, onRelayClosed: _relayClosed, onUdpRebound: _udpRebound, hasRoute: _hasRoute,
       observeUdpTraffic, native, webrtcRuntime, webrtcRole, ...portable } = options;
@@ -581,6 +584,12 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     }
     if (message.type === 'closed') { this.dispose(message.code); return; }
     if (message.type === 'relay-replaced') { this.options.onRelayReplaced?.(); return; }
+    if (message.type === 'ws-closed') {
+      const closed = this.handovers.get(message.id);
+      this.handovers.delete(message.id);
+      if (closed && message.reported === true) this.reportRelayClosed(closed);
+      return;
+    }
     if (message.type === 'relay-closed') {
       if (typeof message.localReason === 'string' && /^[A-Z0-9_]{1,80}$/.test(message.localReason)) {
         this.options.log?.warn(`agent-net relay connection was ended by this device (${message.localReason}); reconnecting`);
@@ -640,6 +649,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     }
     if (message.type === 'buffered') { this.setRemoteQueued(message.queued); return; }
     if (message.type === 'path') { this.logPath(message.id, message.path); this.options.onPathChanged?.(message.id, message.path); return; }
+    if (message.type === 'peer-dial') { this.notePeerDial(message.id, message.report); return; }
     if (message.type === 'frame-in') { this.emit('message', { toString: () => message.frame }); return; }
     if (message.type === 'log' && typeof message.message === 'string') {
       if (message.level === 'warn') this.options.log?.warn(message.message);
@@ -659,6 +669,9 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       if (refusal && (refusal.grantKey === null || (grant !== undefined && `${grant.id}:${grant.expiresAt}` === refusal.grantKey))) {
         refusal.wsIds.add(message.id);
         refusal.code = null;
+      }
+      if (message.standby === true) {
+        for (const id of [...this.network.keys(), message.id]) if (!this.handovers.has(id)) this.handovers.set(id, null);
       }
       const factory = this.client.transport.createWebSocket ?? ((url: string, options: WebSocket.ClientOptions) => new WebSocket(url, options));
       let relayClosed!: () => void;
@@ -713,8 +726,9 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
             const category = ['access unavailable', 'access revoked', 'credential expired', 'network moved', 'service restart', 'heartbeat timeout'].includes(text)
               ? text : text ? 'other' : 'empty';
             this.options.log?.info(`agent-net relay connection ${opened ? 'closed' : 'failed'} code=${code} reason=${category}`);
-            this.options.onRelayClosed?.(code, category, undefined, grant);
-            this.emit('relay-closed', code, category);
+            const closed = { code, category, grant };
+            if (this.handovers.has(message.id)) this.handovers.set(message.id, closed);
+            else this.reportRelayClosed(closed);
           }
           relay('close', code);
         });
@@ -728,6 +742,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     const ws = this.network.get(message.id);
     if (message.type === 'ws-close') {
       this.network.delete(message.id);
+      this.handovers.delete(message.id);
       if (ws) {
         const validCode = typeof message.code === 'number' && Number.isInteger(message.code)
           && (message.code === 1000 || (message.code >= 3000 && message.code <= 4999));
@@ -743,6 +758,10 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     else if (message.type === 'ws-send' && ws?.readyState === WebSocket.OPEN && ws.bufferedAmount < RELAY_SEND_BUFFER_CAP_BYTES) {
       this.sendToRelay(ws, message.data);
     }
+  }
+  private reportRelayClosed({ code, category, grant }: RelayClose): void {
+    this.options.onRelayClosed?.(code, category, undefined, grant);
+    this.emit('relay-closed', code, category);
   }
   private readonly relayStallTimers = new WeakMap<WebSocket, ReturnType<typeof setTimeout>>();
 
@@ -825,6 +844,13 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     timer.unref?.();
     ws.once('close', () => clearInterval(timer));
   }
+  private notePeerDial(id: unknown, report: PeerDialReport): void {
+    if (typeof id !== 'string') return;
+    this.options.onPeerDial?.(id, report);
+    if (!this.options.log || !shouldLogPeerDial(report)) return;
+    const line = `agent-net dial peer=${shortDeviceRef(id)} ${formatPeerDialReport(report)}`;
+    if (report.outcome === 'failed') this.options.log.warn(line); else this.options.log.info(line);
+  }
   private logPath(id: unknown, path: unknown, moved = false): void {
     if (typeof id !== 'string' || !this.options.log) return;
     const next = path === 'direct' || path === 'relay' ? path : null;
@@ -898,6 +924,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       closeWebSocketGracefully(ws);
     }
     this.network.clear();
+    this.handovers.clear();
     const refusal = this.renewalRefusal;
     this.renewalRefusal = null;
     for (const [id, request] of this.renewals) {

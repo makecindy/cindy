@@ -6,7 +6,6 @@ import path from 'node:path';
 
 import { captureImportRequest, withImportRequest, currentImportRequest, importRuntime, importPath, importExecution, ImportAdmissionError } from './sessionImportOwnership.js';
 
-import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
 import { recordPrRefsForImportedMessages } from '../git-context/prRefsStore.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
@@ -14,7 +13,7 @@ import { createLogger } from '../logger.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { PLUGIN_ENGINE_AGENT_KIND, PLUGIN_ENGINE_DEFAULT_MODEL, type NewTaskPluginEngineSelection, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
-import { checkImportDirectory } from './checkImportDirectory.js';
+import { withImportDirectoryCheck } from './checkImportDirectory.js';
 import { buildImportHandoffMarker } from './handoff.js';
 import { invalidateImportScan, resolveSourceSessions } from './scan.js';
 import { adapterFor } from './sources/index.js';
@@ -249,11 +248,6 @@ function isPluginEngineUsable(view: PluginEngineView): boolean {
     && (view.defaultModelAllowed !== false || view.models.length > 0);
 }
 
-function isDeepSeekPluginEngine(view: PluginEngineView): boolean {
-  const hay = `${view.ghostId} ${view.harnessId} ${view.providerId} ${view.name}`.toLowerCase();
-  return hay.includes('deepseek') || /(?:^|[:_-])dsh(?:$|[:_-])/.test(hay);
-}
-
 export function pickPluginEngineRoute(
   preferred: SourceAdapter['preferredPluginEngine'],
   selectedPlugin: NewTaskPluginEngineSelection | undefined,
@@ -269,12 +263,7 @@ export function pickPluginEngineRoute(
   const usable = views.filter(isPluginEngineUsable);
   if (usable.length === 0) return null;
 
-  let chosen: PluginEngineView | undefined;
-  if (preferred === 'antigravity') {
-    chosen = usable.find((v) => isAntigravityEngine(v));
-  } else if (preferred === 'deepseek') {
-    chosen = usable.find(isDeepSeekPluginEngine);
-  }
+  let chosen = preferred && usable.find(preferred);
   if (!chosen && selectedPlugin && !selectedPlugin.deviceId) {
     chosen = usable.find((v) => v.providerId === selectedPlugin.providerId);
   }
@@ -582,9 +571,23 @@ function deferImportRecovery(job: Job): void {
   if (jobs.get(job.view.requestId) === job) jobs.delete(job.view.requestId);
 }
 
+async function resolveJobSources(job: Job): Promise<Map<string, SourceSession>> {
+  const { signal } = job.controller;
+  if (signal.aborted) return new Map();
+  const cancelled = Promise.withResolvers<Map<string, SourceSession>>();
+  const cancel = () => cancelled.resolve(new Map());
+  signal.addEventListener('abort', cancel, { once: true });
+  const scan = resolveSourceSessions(job.keys, { includeImported: true }).catch(() => new Map<string, SourceSession>());
+  try {
+    return await Promise.race([importExecution.getStore()?.track(scan) ?? scan, cancelled.promise]);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
 async function runJob(job: Job): Promise<void> {
   const { signal } = job.controller;
-  const sources = await resolveSourceSessions(job.keys, { includeImported: true }).catch(() => new Map<string, SourceSession>());
+  const sources = await resolveJobSources(job);
   const queue = job.keys.filter((k) => {
     const item = itemView(job, k);
     if (signal.aborted || !isPendingItem(item)) return false;
@@ -595,19 +598,19 @@ async function runJob(job: Job): Promise<void> {
     return true;
   });
   const directories = new Map<string, Promise<boolean | null>>();
-  const checkDirectory = (cwd: string) => {
-    const known = directories.get(cwd);
-    if (known) return known;
-    const pending = checkImportDirectory(cwd, job.controller.signal);
-    directories.set(cwd, pending);
-    return pending;
-  };
-  const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
+  const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, () => withImportDirectoryCheck(signal, async check => {
+    const checkDirectory = (cwd: string) => {
+      const known = directories.get(cwd);
+      if (known) return known;
+      const pending = check(cwd);
+      directories.set(cwd, pending);
+      return pending;
+    };
     for (let key = queue.shift(); key; key = queue.shift()) {
       if (signal.aborted || !importAdmitted(job)) return;
       await importOne(job, key, sources.get(key)!, checkDirectory);
     }
-  });
+  }));
   const settled = await Promise.allSettled(workers);
   const failed = settled.find(result => result.status === 'rejected');
   if (!importAdmitted(job) || settled.some(result => result.status === 'rejected' && result.reason instanceof ImportAdmissionError)) {

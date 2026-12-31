@@ -1,10 +1,10 @@
 import { beforeAll, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ channel: 'maker:remote-resources:invoke', remote: vi.fn(), start: vi.fn(), sources: vi.fn(), preview: vi.fn(), status: vi.fn(), packages: vi.fn(), invitePackage: vi.fn(), grokGuide: vi.fn(), openGrok: vi.fn(), pickGrok: vi.fn(), importGrokText: vi.fn(), handlers: new Map<string, (event: unknown, operation: unknown, input?: unknown) => Promise<unknown>>() }));
+const h = vi.hoisted(() => ({ channel: 'maker:remote-resources:invoke', remote: vi.fn(), start: vi.fn(), sources: vi.fn(), preview: vi.fn(), status: vi.fn(), packages: vi.fn(), invitePackage: vi.fn(), grokGuide: vi.fn(), openGrok: vi.fn(), pickGrok: vi.fn(), importGrokText: vi.fn(), importGrokFile: vi.fn(), handlers: new Map<string, (event: unknown, operation: unknown, input?: unknown) => Promise<unknown>>() }));
 vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: () => null }, ipcMain: { handle: (name: string, fn: (event: unknown, operation: unknown, input?: unknown) => Promise<unknown>) => h.handlers.set(name, fn) } }));
-vi.mock('../host.js', () => ({ startCompanionImport: h.start, submitRemoteCompanionImport: h.start, listCompanionImportSources: h.sources, previewCompanionImport: h.preview, getCompanionImportResult: h.status, readRemoteCompanionImport: h.remote, listNativeBotPackages: h.packages, inviteNativeBotPackage: h.invitePackage, getGrokBotImportGuide: h.grokGuide, openGrokBotApp: h.openGrok, pickGrokBotExportFile: h.pickGrok, importGrokBotExportText: h.importGrokText }));
+vi.mock('../host.js', () => ({ startCompanionImport: h.start, submitRemoteCompanionImport: h.start, listCompanionImportSources: h.sources, previewCompanionImport: h.preview, getCompanionImportResult: h.status, readRemoteCompanionImport: h.remote, listNativeBotPackages: h.packages, inviteNativeBotPackage: h.invitePackage, getGrokBotImportGuide: h.grokGuide, openGrokBotApp: h.openGrok, chooseGrokBotExportFile: h.pickGrok, importGrokBotExportFile: h.importGrokFile, importGrokBotExportText: h.importGrokText }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 vi.mock('../../device-link/invoke-context.js', () => ({ getDeviceLinkInvokeContext: () => ({ controllerDeviceId: 'phone', channel: h.channel }) }));
-import { registerCompanionImport } from '../registration.js';
+import { pickHostGrokBotExport, registerCompanionImport } from '../registration.js';
 import { registerRemoteResourcesIpc } from '../../device-link/remoteResourcesIpc.js';
 import { CompanionImportError } from '../types.js';
 import { extractIpcError } from '../../../shared/ipcError.js';
@@ -29,22 +29,39 @@ it.each([
   ['start', 'INVALID_SELECTION'], ['status', 'OWNER_CHANGED'],
 ] as const)('decodes %s failures after Electron drops custom Error fields', async (operation, code) => {
   h[operation].mockRejectedValueOnce(new CompanionImportError(code));
-  const error = await h.handlers.get('companion-import')!({ sender: { id: 1 } }, operation, 'fixture').catch(error => error);
+  const error = await h.handlers.get(`companion-import:${operation}`)!({ sender: { id: 1 } }, 'fixture').catch(error => error);
   if (!(error instanceof Error)) throw new Error('Expected IPC rejection');
   expect(error).toMatchObject({ code });
-  const serialized = new Error(`Error invoking remote method 'companion-import': Error: ${error.message}`);
+  const serialized = new Error(`Error invoking remote method 'companion-import:${operation}': Error: ${error.message}`);
   expect(extractIpcError(serialized)).toEqual({ code, message: code });
 });
+it('opens the file picker in this window and reads the chosen export here or through the background service', async () => {
+  const event = { sender: { id: 23 } };
+  const forward = vi.fn().mockResolvedValue([{ id: 'host-source' }]);
+  h.pickGrok.mockResolvedValueOnce(undefined);
+  expect(await pickHostGrokBotExport(event as never, forward)).toBeUndefined();
+  expect(forward).not.toHaveBeenCalled();
+  h.pickGrok.mockResolvedValue('/fixture/export.zip');
+  expect(await pickHostGrokBotExport(event as never, forward)).toEqual([{ id: 'host-source' }]);
+  expect(forward).toHaveBeenCalledWith({ filePath: '/fixture/export.zip' });
+  expect(h.importGrokFile).not.toHaveBeenCalled();
+  h.importGrokFile.mockResolvedValueOnce([{ id: 'local-source' }]);
+  expect(await h.handlers.get('companion-import:pick-grok-bot-file')!(event, undefined)).toEqual([{ id: 'local-source' }]);
+  expect(h.importGrokFile).toHaveBeenCalledWith('/fixture/export.zip', 'renderer:23');
+  h.pickGrok.mockReset().mockRejectedValueOnce(new CompanionImportError('OWNER_CHANGED'));
+  await expect(pickHostGrokBotExport(event as never, forward)).rejects.toThrow('[OWNER_CHANGED] OWNER_CHANGED');
+});
 it('encodes invalid operations and hides unexpected local failures', async () => {
-  await expect(h.handlers.get('companion-import')!({ sender: { id: 1 } }, 'unknown')).rejects.toThrow('[INVALID_REQUEST] INVALID_REQUEST');
+  for (const operation of ['preview', 'status', 'import-grok-bot-text'])
+    await expect(h.handlers.get(`companion-import:${operation}`)!({ sender: { id: 1 } }, undefined)).rejects.toThrow('[INVALID_REQUEST] INVALID_REQUEST');
   h.start.mockRejectedValueOnce(new Error('fixture private filesystem path'));
-  await expect(h.handlers.get('companion-import')!({ sender: { id: 1 } }, 'start', {})).rejects.toThrow('[IMPORT_FAILED] IMPORT_FAILED');
+  await expect(h.handlers.get('companion-import:start')!({ sender: { id: 1 } }, {})).rejects.toThrow('[IMPORT_FAILED] IMPORT_FAILED');
   h.start.mockRejectedValueOnce(new CompanionImportError('fixture unknown private failure'));
-  await expect(h.handlers.get('companion-import')!({ sender: { id: 1 } }, 'start', {})).rejects.toThrow('[IMPORT_FAILED] IMPORT_FAILED');
+  await expect(h.handlers.get('companion-import:start')!({ sender: { id: 1 } }, {})).rejects.toThrow('[IMPORT_FAILED] IMPORT_FAILED');
 });
 it.each(COMPANION_IMPORT_ERROR_CODES)('preserves the typed %s code through the local handler and decoder', async code => {
   h.start.mockRejectedValueOnce(new CompanionImportError(code));
-  const error = await h.handlers.get('companion-import')!({ sender: { id: 1 } }, 'start', {}).catch(error => error);
+  const error = await h.handlers.get('companion-import:start')!({ sender: { id: 1 } }, {}).catch(error => error);
   if (!(error instanceof Error)) throw new Error('Expected IPC rejection');
   expect(extractIpcError(new Error(error.message))?.code).toBe(code);
 });

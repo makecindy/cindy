@@ -25,6 +25,9 @@ import { modelGroupAlignmentTarget } from '../../shared/modelGroupNextTurn.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
+import { readInheritedAutoReservePercent } from '../device-link/providerShareReserveRuntime.js';
+import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
+import { profileHandoverEpoch } from '../profileHandoverEpoch.js';
 import { invalidateSyncBatchKey, readInSyncBatch } from '../readBatchScope.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 
@@ -177,8 +180,9 @@ function readFrom(file: string, { repair = true }: { repair?: boolean } = {}): B
   }
 }
 
-let dispatchIndex: { file: string; state: Promise<BindingsState> } | undefined;
-let syncCache: { file: string; state: BindingsState } | undefined;
+let dispatchIndex: { key: string; state: Promise<BindingsState> } | undefined;
+let syncCache: { key: string; state: BindingsState } | undefined;
+const cacheKey = (file: string) => file + profileHandoverEpoch();
 const bindingListeners = new Set<(sessionId: string) => void>();
 
 export function subscribeModelGroupSessionBindings(listener: (sessionId: string) => void): () => void {
@@ -205,9 +209,9 @@ async function readIfPresent(file: string): Promise<string | null> {
   }
 }
 
-async function loadDispatchIndex(file: string): Promise<BindingsState> {
+async function loadDispatchIndex(file: string, key: string): Promise<BindingsState> {
   const loaded = parseState(await readIfPresent(file) ?? await readIfPresent(`${file}.bak`));
-  if (file === filePath()) syncCache = { file, state: cloneState(loaded) };
+  if (file === filePath()) syncCache = { key, state: cloneState(loaded) };
   return loaded;
 }
 
@@ -215,11 +219,12 @@ async function readDispatchState(): Promise<BindingsState | null> {
   const file = filePath();
   if (!file) return null;
   while (file === filePath()) {
-    if (dispatchIndex?.file !== file) dispatchIndex = { file, state: loadDispatchIndex(file) };
+    const key = cacheKey(file);
+    if (dispatchIndex?.key !== key) dispatchIndex = { key, state: loadDispatchIndex(file, key) };
     const current = dispatchIndex;
     try {
       const state = await current.state;
-      if (dispatchIndex === current && file === filePath()) return state;
+      if (dispatchIndex === current && file === filePath() && key === cacheKey(file)) return state;
     } catch (error) {
       if (dispatchIndex !== current) continue;
       dispatchIndex = undefined;
@@ -254,6 +259,23 @@ export async function readModelGroupReservePolicyForDispatch(
   model: string,
   agentDeviceId?: string,
 ): Promise<{ percent: number; autoSwitch: boolean } | undefined> {
+  const routed = await readRoutedReservePolicy(sessionId, providerId, model, agentDeviceId);
+  if (routed) return routed.percent > 0 ? routed : undefined;
+  return agentDeviceId ? undefined : readLocalClaudeReservePolicy(providerId);
+}
+
+function readLocalClaudeReservePolicy(providerId: string): { percent: number; autoSwitch: boolean } | undefined {
+  if (resolveSubscriptionPoolProvider(providerId)?.kind !== 'anthropic') return undefined;
+  const percent = readInheritedAutoReservePercent(providerId);
+  return percent > 0 ? { percent, autoSwitch: true } : undefined;
+}
+
+async function readRoutedReservePolicy(
+  sessionId: string,
+  providerId: string,
+  model: string,
+  agentDeviceId?: string,
+): Promise<{ percent: number; autoSwitch: boolean } | undefined> {
   const entry = await readModelGroupBindingForDispatch(sessionId);
   if (!entry) return undefined;
   const [, boundProviderId, boundModel, deviceId] = modelGroupCandidateBaseKey(entry.pickedKey).split('\u0000');
@@ -270,8 +292,10 @@ export async function readModelGroupReservePolicyForDispatch(
     }
   }
   if (!candidate) return undefined;
-  const percent = candidateReservePercent(target.route, candidate);
-  return percent > 0 ? { percent, autoSwitch: modelGroupAutoSwitchFor(config, entry.selection) } : undefined;
+  return {
+    percent: candidateReservePercent(target.route, candidate),
+    autoSwitch: modelGroupAutoSwitchFor(config, entry.selection),
+  };
 }
 
 export async function readModelGroupReserveForDispatch(
@@ -305,8 +329,8 @@ function writeTo(file: string, state: BindingsState): boolean {
       bindings: Object.fromEntries(newestBindings),
       ...(newestDetached.length > 0 ? { detached: Object.fromEntries(newestDetached) } : {}),
     }));
-    dispatchIndex = { file, state: Promise.resolve(cloneState(nextState)) };
-    syncCache = { file, state: nextState };
+    dispatchIndex = { key: cacheKey(file), state: Promise.resolve(cloneState(nextState)) };
+    syncCache = { key: cacheKey(file), state: nextState };
     invalidateSyncBatchKey(MODEL_GROUP_BINDINGS_BATCH_KEY);
     return true;
   } catch (error) {
@@ -501,13 +525,15 @@ export function clearModelGroupSessionState(sessionId: string): void {
   notifyBindingChanged(sessionId);
 }
 
+function cachedState(file: string): BindingsState {
+  if (syncCache?.key !== cacheKey(file)) syncCache = { key: cacheKey(file), state: readFrom(file) };
+  return syncCache.state;
+}
+
 export function isModelGroupSessionDetached(sessionId: string): boolean {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return false;
-  if (syncCache?.file !== file) {
-    syncCache = { file, state: readFrom(file) };
-  }
-  return syncCache.state.detached.has(sessionId);
+  return cachedState(file).detached.has(sessionId);
 }
 
 export function readModelGroupSessionBinding(sessionId: string, { repair = true }: { repair?: boolean } = {}): ModelGroupSessionBinding | null {
@@ -515,7 +541,7 @@ export function readModelGroupSessionBinding(sessionId: string, { repair = true 
   if (!file || !validSessionId(sessionId)) return null;
   const state = readFrom(file, { repair });
   if (repair) {
-    syncCache = { file, state };
+    syncCache = { key: cacheKey(file), state };
     invalidateSyncBatchKey(MODEL_GROUP_BINDINGS_BATCH_KEY);
   }
   return state.bindings.get(sessionId) ?? null;
@@ -524,10 +550,7 @@ export function readModelGroupSessionBinding(sessionId: string, { repair = true 
 function currentBindingsMap(): Bindings | null {
   const file = filePath();
   if (!file) return null;
-  if (syncCache?.file !== file) {
-    syncCache = { file, state: readFrom(file) };
-  }
-  return syncCache.state.bindings;
+  return cachedState(file).bindings;
 }
 
 export function peekModelGroupSessionBinding(sessionId: string): ModelGroupSessionBinding | null {

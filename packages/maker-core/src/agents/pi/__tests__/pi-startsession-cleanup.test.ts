@@ -1,3 +1,6 @@
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
+import { CINDY_BRIDGE_EXTENSION_SOURCE } from '../cindy-bridge-source.js';
 import { withProjectCheckout } from '../../shared/project-checkout.js';
 import {
   existsSync,
@@ -1804,16 +1807,16 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   });
 
   type PendingFixture = NonNullable<PiSubagentRunStatus['tasks'][number]['pendingApproval']>;
-  const harnessHook = (placeholder: string, id = 'hook-1'): PendingFixture => ({
-    id, method: 'input', title: 'cindy:harness-hook', placeholder,
+  const lifecycleHook = (placeholder: string, id = 'hook-1'): PendingFixture => ({
+    id, method: 'input', title: 'cindy:tool-lifecycle', placeholder,
   });
-  const toolBeforeHook = harnessHook(JSON.stringify({
-    name: 'tool.before',
-    toolName: 'bash',
-    toolUseId: 'bash-1',
-    input: { command: 'git status' },
+  const toolBeforeHook = lifecycleHook(JSON.stringify({
+    phase: 'call',
+    toolName: 'read',
+    toolCallId: 'read-1',
+    input: { path: 'fixture.txt' },
   }));
-  function mockHarnessHookRun(
+  function mockInternalRun(
     runId: string,
     taskId: string,
     ready: () => boolean,
@@ -1842,18 +1845,17 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
   }
 
   it.each([
-    ['tool.before', toolBeforeHook],
-    ['compaction.before', harnessHook(JSON.stringify({ name: 'compaction.before' }))],
-    ['non-JSON payload', harnessHook('not json')],
-    ['unknown hook name', harnessHook(JSON.stringify({ name: 'tool.after', toolName: 'bash' }))],
-    ['tool.before without a tool name', harnessHook(JSON.stringify({ name: 'tool.before', input: {} }))],
-    ['array payload', harnessHook('[]')],
-  ] as const)('answers continue for a durable Subagent harness hook without an approval prompt (%s)', async (_case, pending) => {
+    [toolBeforeHook, {}],
+    [{ ...toolBeforeHook, title: 'cindy:request-preferences', placeholder: '{"provider":"p","model":"m"}' }, { fast: false }],
+    [{ ...toolBeforeHook, title: 'cindy:model-request-control' }, { error: 'Model request control failed' }],
+    [lifecycleHook('not json'), { error: 'Tool hook failed' }],
+    [{ ...toolBeforeHook, title: 'cindy:unknown' }, { error: 'Unsupported internal request' }],
+  ] as const)('answers durable internal requests without prompting ($title)', async (pending, expected) => {
     useFakePollClock();
     const runId = '123e4567-e89b-42d3-a456-426614174098';
     const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
     let ready = false;
-    mockHarnessHookRun(runId, 'tool-harness-hook', () => ready, [pending]);
+    mockInternalRun(runId, 'tool-internal-hook', () => ready, [pending]);
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'allow' }) as const);
     const handle = await new PiAgent(buildDeps()).startSession(opts());
     handle.setInteractionResolver(resolver);
@@ -1861,12 +1863,12 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
     await pollUntil(() => expect(control).toHaveBeenCalledWith(
       expect.any(String),
-      'tool-harness-hook',
+      'tool-internal-hook',
       'approval',
       expect.objectContaining({
         childId: `${runId}-1`,
         approvalId: 'hook-1',
-        value: JSON.stringify({ action: 'continue' }),
+        value: JSON.stringify(expected),
         runtimeOwnerId: ownerId(),
       }),
     ));
@@ -1875,72 +1877,137 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     await closeWithoutPolls(handle.close());
   });
 
+  it('answers five result hooks and preferences while background permission is pending', async () => {
+    useFakePollClock();
+    const status = pendingSubagentRun({ toolName: 'write', input: { path: 'a.txt' } });
+    const hooks = Array.from({ length: 5 }, (_, i) => lifecycleHook(JSON.stringify({
+      phase: 'result', toolName: 'read', toolCallId: String(i), input: {}, result: {},
+    }), 'result-' + i));
+    status.tasks[0]!.pendingInternalRequests = [...hooks,
+      { ...toolBeforeHook, id: 'prefs', title: 'cindy:request-preferences', placeholder: '{"model":"m","provider":"p"}' }];
+    let ready = false;
+    mockRunDiscovery().mockImplementation(async () => ready ? [status] : []);
+    const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
+    const run = vi.fn(async () => {
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      return {};
+    });
+    const handle = await new PiAgent(buildDeps({ toolLifecycleControl: { enabled: () => true, run } })).startSession(opts());
+    let allow!: () => void;
+    const resolver = vi.fn(() => new Promise<{ kind: 'permission'; behavior: 'allow' }>(resolve => {
+      allow = () => resolve({ kind: 'permission', behavior: 'allow' });
+    }));
+    handle.setInteractionResolver(resolver);
+    ready = true;
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(run).toHaveBeenCalledTimes(5);
+    expect(control.mock.calls.map(call => call[3]?.value).sort()).toEqual(['{"fast":false}', ...hooks.map(() => '{}')].sort());
+    expect(resolver).toHaveBeenCalledOnce();
+    allow();
+    await pollUntil(() => expect(control.mock.calls.at(-1)?.[3]).toMatchObject({ confirmed: true }));
+    await closeWithoutPolls(handle.close());
+  });
+
+  it('runs detached hooks after navigation and fences replies at account teardown', async () => {
+    useFakePollClock();
+    const status = pendingSubagentRun({});
+    const task = status.tasks[0]!;
+    delete task.pendingApproval;
+    mockRunDiscovery().mockResolvedValue([status]);
+    vi.spyOn(piSubagentRuns, 'countPiSubagentRunDirectories').mockResolvedValue(1);
+    vi.spyOn(piSubagentRuns, 'stopPiSubagentRunsForAccountBoundary').mockResolvedValue(true);
+    const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
+    const verdicts = [{}, { decision: 'deny' as const }, { input: { path: 'new.txt' } }];
+    let release!: () => void;
+    const run = vi.fn(async (_sid: string, event: { toolCallId: string }) =>
+      verdicts[Number(event.toolCallId)] ?? new Promise<Record<string, never>>(resolve => { release = () => resolve({}); }));
+    const handle = await new PiAgent(buildDeps({ toolLifecycleControl: { enabled: () => true, run } })).startSession(opts());
+    await closeWithoutPolls(handle.close({ reason: 'navigation' }));
+    task.pendingInternalRequests = Array.from({ length: 4 }, (_, i) => lifecycleHook(JSON.stringify({
+      phase: 'call', toolName: 'read', input: {}, toolCallId: String(i),
+    }), 'hook-' + i));
+    await pollUntil(() => expect(run).toHaveBeenCalledTimes(4));
+    await pollUntil(() => expect(control).toHaveBeenCalledTimes(3));
+    expect(control.mock.calls.map(call => call[3]?.value).sort()).toEqual(verdicts.map(v => JSON.stringify(v)).sort());
+    const closing = handle.close({ reason: 'account-boundary' });
+    release();
+    await closeWithoutPolls(closing);
+    expect(control).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps durable Subagent hooks out of Auto-review', async () => {
     useFakePollClock();
     const runId = '123e4567-e89b-42d3-a456-42661417409c';
     const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
     let ready = false;
-    mockHarnessHookRun(runId, 'tool-harness-auto', () => ready);
+    mockInternalRun(runId, 'tool-internal-auto', () => ready);
+    const run = vi.fn(async () => ({ decision: 'deny' as const, reason: 'blocked' }));
     const review = vi.fn(async () => ({ verdict: 'allow' as const }));
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'allow' }) as const);
-    const handle = await new PiAgent(buildDeps({ reviewAutoPermissionAction: review as never }))
+    const handle = await new PiAgent(buildDeps({ toolLifecycleControl: { enabled: () => true, run }, reviewAutoPermissionAction: review as never }))
       .startSession({ ...opts(), permissionMode: 'auto' });
     handle.setInteractionResolver(resolver);
     ready = true;
 
     await pollUntil(() => expect(control).toHaveBeenCalledWith(
       expect.any(String),
-      'tool-harness-auto',
+      'tool-internal-auto',
       'approval',
-      expect.objectContaining({ approvalId: 'hook-1', value: JSON.stringify({ action: 'continue' }) }),
+      expect.objectContaining({ approvalId: 'hook-1', value: JSON.stringify({ decision: 'deny', reason: 'blocked' }) }),
     ));
+    expect(run).toHaveBeenCalledWith('s1', expect.objectContaining({ engine: 'pi', toolName: 'read' }));
     expect(review).not.toHaveBeenCalled();
     expect(resolver).not.toHaveBeenCalled();
 
     await closeWithoutPolls(handle.close());
   });
 
-  it('still forwards a real cindy:permission with its tool and input next to a hook', async () => {
+  it.each(['allow', 'deny', 'rewrite'])('runs the child bridge before durable permission checks (%s)', async mode => {
     useFakePollClock();
     const runId = '123e4567-e89b-42d3-a456-42661417409d';
     const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
-    let ready = false;
-    mockHarnessHookRun(runId, 'tool-harness-mixed', () => ready, [
-      toolBeforeHook,
-      {
-        id: 'approval-2',
-        method: 'confirm',
-        title: 'cindy:permission',
-        message: JSON.stringify({ toolName: 'bash', input: { command: 'printf fixture' } }),
-      },
-    ]);
+    const queue: PendingFixture[] = [];
+    mockInternalRun(runId, 'tool-internal-mixed', () => queue.length > 0, queue);
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'allow' }) as const);
-    const handle = await new PiAgent(buildDeps()).startSession(opts());
+    const run = vi.fn(async () => mode === 'deny' ? { decision: 'deny' as const }
+      : mode === 'rewrite' ? { input: { path: 'changed.txt' } } : {});
+    const handle = await new PiAgent(buildDeps({ toolLifecycleControl: { enabled: () => true, run } })).startSession(opts());
     handle.setInteractionResolver(resolver);
-    ready = true;
-
-    await pollUntil(() => {
-      expect(control).toHaveBeenCalledWith(
-        expect.any(String),
-        'tool-harness-mixed',
-        'approval',
-        expect.objectContaining({ childId: `${runId}-1`, approvalId: 'hook-1', value: JSON.stringify({ action: 'continue' }) }),
-      );
-      expect(control).toHaveBeenCalledWith(
-        expect.any(String),
-        'tool-harness-mixed',
-        'approval',
-        expect.objectContaining({ childId: `${runId}-2`, approvalId: 'approval-2', confirmed: true }),
-      );
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const start = source.indexOf('  // Native plugin hooks run before');
+    const end = source.indexOf('  // ── 权限门', start);
+    const on = vi.fn();
+    runInNewContext(ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
+      process: { env: { CINDY_PI_TOOL_LIFECYCLE: 'call' } }, pi: { on }, guestToolGate: null,
+      currentPermissionState: () => ({ reviewOnly: false }), retainBridgeOriginal: () => undefined,
     });
-    expect(resolver).toHaveBeenCalledOnce();
-    expect(resolver).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'permission',
-      toolName: 'bash',
-      input: { command: 'printf fixture' },
-      title: 'Subagent: bash',
-    }));
-
+    const event = { toolName: 'read', toolCallId: 'read-1', input: { path: 'fixture.txt' } };
+    const hook = on.mock.calls.find(([name]) => name === 'tool_call')![1];
+    const verdict = await hook(event, { ui: { input: async (title: string, placeholder: string) => {
+      queue.push({ id: 'hook-1', method: 'input', title, placeholder });
+      await pollUntil(() => expect(control).toHaveBeenCalledOnce());
+      queue.shift();
+      return control.mock.calls[0]![3]?.value;
+    } } });
+    expect(run).toHaveBeenCalledOnce();
+    if (mode === 'deny') {
+      expect(verdict).toMatchObject({ block: true });
+      expect(resolver).not.toHaveBeenCalled();
+    } else {
+      expect(verdict).toBeUndefined();
+      const file = mode === 'rewrite' ? 'changed.txt' : 'fixture.txt';
+      writeFileSync(path.join(agentHome, file), 'fixture');
+      queue.push({ id: 'approval-2', method: 'confirm', title: 'cindy:permission', message: JSON.stringify(event) });
+      await pollUntil(() => expect(control).toHaveBeenCalledWith(
+        expect.any(String), 'tool-internal-mixed', 'approval',
+        expect.objectContaining({ childId: `${runId}-1`, approvalId: 'approval-2', confirmed: true }),
+      ));
+      expect(resolver).toHaveBeenCalledOnce();
+      expect(resolver).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'permission', toolName: 'read', input: { path: file }, title: 'Subagent: read',
+      }));
+      expect(readFileSync(path.join(agentHome, event.input.path), 'utf8')).toBe('fixture');
+    }
     await closeWithoutPolls(handle.close());
   });
 
@@ -2384,11 +2451,55 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(review).not.toHaveBeenCalled();
   });
 
-  async function resolveDurableRequest(run: PiSubagentRunStatus, permissionMode: 'ask' | 'auto' | 'bypassPermissions') {
+  const readRequests = [
+    ['read', { path: 'notes.txt' }],
+    ['grep', { pattern: 'x', path: 'notes.txt' }],
+    ['find', { pattern: '*', path: 'notes' }],
+    ['ls', { path: 'notes' }],
+    ['bash', { command: 'cat < notes.txt' }],
+    ['powershell', { command: 'Get-Content notes.txt' }],
+  ] as const;
+  const credentialPath = '/fixture-home/.ssh/id_rsa';
+
+  it.each(readRequests.flatMap(([toolName, input]) => [
+    { toolName, input, evidence: 'credential', sent: { resolvedCredentialPaths: [credentialPath] }, reviewed: [credentialPath], status: 'credential-paths' },
+    { toolName, input, evidence: 'missing', sent: {}, reviewed: null, status: 'unverifiable' },
+    { toolName, input, evidence: 'malformed', sent: { resolvedCredentialPaths: credentialPath }, reviewed: null, status: 'unverifiable' },
+  ]))('confirms a durable Subagent $toolName with $evidence read evidence', async ({ toolName, input, sent, reviewed, status }) => {
+    const { control, resolver, review } = await resolveDurableRequest(
+      pendingSubagentRun({ toolName, input, ...sent }, {}, 'input'), 'auto', 'ask',
+    );
+    expect(review).toHaveBeenCalledOnce();
+    const action = review.mock.calls[0]![0].action as { description: string };
+    expect(action).toMatchObject({ kind: 'other', requireConsent: true });
+    expect(JSON.parse(action.description)).toEqual({
+      toolName, input, resolvedCredentialPaths: reviewed, credentialEvidenceStatus: status,
+    });
+    expect(resolver).toHaveBeenCalledOnce();
+    expect(control.mock.calls[0]![3]).toMatchObject({ value: 'allow' });
+  });
+
+  it.each([
+    ...readRequests.filter(([toolName]) => toolName !== 'bash' && toolName !== 'powershell'),
+    ['bash', { command: 'git status' }],
+  ] as const)('keeps an ordinary durable Subagent %s silent in Auto', async (toolName, input) => {
+    const { control, resolver, review } = await resolveDurableRequest(
+      pendingSubagentRun({ toolName, input, resolvedCredentialPaths: [] }, {}, 'input'), 'auto', 'ask',
+    );
+    expect(control.mock.calls[0]![3]).toMatchObject({ value: 'allow' });
+    expect(review).not.toHaveBeenCalled();
+    expect(resolver).not.toHaveBeenCalled();
+  });
+
+  async function resolveDurableRequest(
+    run: PiSubagentRunStatus,
+    permissionMode: 'ask' | 'auto' | 'bypassPermissions',
+    verdict: 'allow' | 'ask' = 'allow',
+  ) {
     useFakePollClock();
     const discovery = deferSubagentDiscovery(run);
     const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
-    const review = vi.fn(async () => ({ verdict: 'allow' as const }));
+    const review = vi.fn<NonNullable<AgentDeps['reviewAutoPermissionAction']>>(async () => ({ verdict }));
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'allow' }) as const);
     const handle = await new PiAgent(buildDeps({ reviewAutoPermissionAction: review }))
       .startSession({ ...opts(), permissionMode });

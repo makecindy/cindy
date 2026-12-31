@@ -286,6 +286,7 @@ export function RemoteDesktopControls({
         !video.viewerDisplaySupported ||
         !connected ||
         !controlling ||
+        viewOnly ||
         video.busy,
       selected: video.autoFitEnabled,
     },
@@ -535,7 +536,7 @@ export function RemoteDesktopControls({
             key={displayId}
             video={video}
             connected={connected}
-            controlling={controlling}
+            controlling={controlling && !viewOnly}
             displayControl={
               <View>
                 {displays.length > 0 &&

@@ -511,3 +511,143 @@ it('preserves a bounded declared card height through repeated public history pro
       ...(expected !== undefined ? { initialHeight: expected } : {}) });
   }
 });
+
+it('gates ui/message in the sandbox wrapper on browser userActivation with a single-use async grace window', () => {
+  const html = mcpAppSandboxDocument('bridge-key', 'http://127.0.0.1:5001/resource.html');
+  const script = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
+  const handlers = new Map<string, (event: unknown) => void>();
+  const frame = { setAttribute: vi.fn(), style: {}, src: '', srcdoc: '', contentWindow: { postMessage: vi.fn() } };
+  const posted: Array<{ key: string; message: { id?: number; method?: string } }> = [];
+  const userActivation = { isActive: false };
+  let now = 1_000;
+  const window = {
+    location: { href: 'http://127.0.0.1:5000/sandbox.html' },
+    ReactNativeWebView: { postMessage: (raw: string) => posted.push(JSON.parse(raw)) },
+    parent: { postMessage: vi.fn() },
+    addEventListener: (name: string, fn: (event: unknown) => void) => handlers.set(name, fn),
+  };
+  new Script(script).runInNewContext({
+    window,
+    document: { createElement: () => frame, body: { appendChild: vi.fn() } },
+    navigator: { userActivation },
+    performance: { now: () => now },
+    URL,
+  });
+  const receive = handlers.get('message')!;
+  const origin = 'http://127.0.0.1:5001';
+  const page = (data: unknown) => receive({ source: frame.contentWindow, origin, data });
+  const send = (id: number) => ({ jsonrpc: '2.0', id, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: `m-${id}` }] } });
+  receive({ source: window, data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready', params: {} } });
+  posted.length = 0;
+
+  page({ type: 'cindy:resource-activation' });
+  page({ type: 'cindy:resource-interaction' });
+  page(send(1));
+  expect(posted).toEqual([]);
+  expect(frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, origin);
+
+  userActivation.isActive = true;
+  page({ jsonrpc: '2.0', id: 2, method: 'ui/update-model-context', params: {} });
+  userActivation.isActive = false;
+  now += 6_000;
+  page(send(3));
+  page(send(4));
+  expect(posted.map(item => item.message.id)).toEqual([2, 3]);
+  expect(frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 4, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, origin);
+
+  userActivation.isActive = true;
+  page({ jsonrpc: '2.0', id: 5, method: 'ui/update-model-context', params: {} });
+  userActivation.isActive = false;
+  now += 10_001;
+  page(send(6));
+  expect(posted.map(item => item.message.id)).toEqual([2, 3, 5]);
+  expect(frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 6, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, origin);
+
+  userActivation.isActive = true;
+  page({ jsonrpc: '2.0', id: 7, method: 'ui/update-model-context', params: {} });
+  userActivation.isActive = false;
+  page({ jsonrpc: '2.0', id: 8, method: 'ui/initialize', params: {} });
+  page(send(9));
+  expect(posted.map(item => item.message.id)).toEqual([2, 3, 5, 7, 8]);
+  expect(frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 9, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, origin);
+
+  userActivation.isActive = true;
+  page(send(10));
+  now += 500;
+  page(send(11));
+  expect(posted.map(item => item.message.id)).toEqual([2, 3, 5, 7, 8, 10, 11]);
+
+  page({ type: 'cindy:resource-activation' });
+  userActivation.isActive = false;
+  now += 6_000;
+  page(send(12));
+  page(send(13));
+  expect(posted.map(item => item.message.id)).toEqual([2, 3, 5, 7, 8, 10, 11, 12]);
+  expect(frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 13, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, origin);
+});
+
+it('reports trusted non-repeating interactions from data-cindy-runtime and reinstalls after document.open', () => {
+  const prepared = withHostAppSdk('<!doctype html><head></head><body>App</body>', sdkUrl);
+  const match = prepared.match(/<script data-cindy-runtime>([\s\S]*?)<\/script>/);
+  expect(match).toBeTruthy();
+  const listeners = new Map<string, Array<(event: unknown) => void>>();
+  const postMessage = vi.fn();
+  const windowObj = {
+    parent: { postMessage },
+    addEventListener: (name: string, fn: (event: unknown) => void) => {
+      const list = listeners.get(name) ?? [];
+      list.push(fn);
+      listeners.set(name, list);
+    },
+    removeEventListener: vi.fn(),
+  };
+  class FakeForm {
+    get method() { return 'get'; }
+    submit() {}
+  }
+  class FakeDocument {
+    open() { listeners.clear(); return this; }
+    write() {}
+    writeln() {}
+  }
+  const doc = new FakeDocument();
+  new Script(match![1]).runInNewContext({
+    window: windowObj,
+    document: doc,
+    Document: FakeDocument,
+    HTMLFormElement: FakeForm,
+  });
+  const emit = (type: string, event: { isTrusted: boolean; repeat?: boolean }) => {
+    for (const fn of listeners.get(type) ?? []) fn(event);
+  };
+  emit('pointerdown', { isTrusted: false });
+  emit('pointerup', { isTrusted: true, repeat: true });
+  emit('keydown', { isTrusted: true, repeat: true });
+  expect(postMessage).not.toHaveBeenCalled();
+
+  emit('pointerdown', { isTrusted: true });
+  emit('pointerup', { isTrusted: true });
+  emit('touchend', { isTrusted: true });
+  emit('keydown', { isTrusted: true, repeat: false });
+  expect(postMessage.mock.calls).toEqual([
+    [{ type: 'cindy:resource-activation' }, '*'],
+    [{ type: 'cindy:resource-activation' }, '*'],
+    [{ type: 'cindy:resource-activation' }, '*'],
+    [{ type: 'cindy:resource-activation' }, '*'],
+  ]);
+
+  postMessage.mockClear();
+  doc.open();
+  emit('pointerup', { isTrusted: true });
+  expect(postMessage.mock.calls).toEqual([[{ type: 'cindy:resource-activation' }, '*']]);
+});

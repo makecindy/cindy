@@ -6,6 +6,8 @@ import {
   isOrphanedCodexAccount,
   isStandaloneApiKeyPoolConnection,
   observeSubscriptionAccountUsage,
+  readLegacySubscriptionBelowReserve,
+  readSubscriptionAccountReserveHold,
   rediscoverSubscriptionPoolCodexModels,
   refreshSubscriptionPoolClaudeModels,
 } from './runtime.js';
@@ -17,6 +19,8 @@ export const { withSubscriptionAccounts, resolveSubscriptionPoolProvider } = cre
   isOrphanedCodexAccount,
   isStandaloneApiKeyPoolConnection,
   observeSubscriptionAccountUsage,
+  readLegacySubscriptionBelowReserve,
+  readSubscriptionAccountReserveHold,
   rediscoverSubscriptionPoolCodexModels,
   refreshSubscriptionPoolClaudeModels,
   settleOpenAiGroupAccountHealth,

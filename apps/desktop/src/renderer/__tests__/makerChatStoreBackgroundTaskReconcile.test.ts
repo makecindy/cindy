@@ -246,13 +246,19 @@ describe('seedBackgroundTaskSnapshots stale running 对账', () => {
 type FanOutCb = (data: unknown, ownerStamp?: unknown) => void;
 
 function makeElectronApiStub(listTasks: ReturnType<typeof vi.fn>) {
+  let eventCb: FanOutCb | null = null;
   let activityCb: FanOutCb | null = null;
   let messageCb: FanOutCb | null = null;
   let remoteCb: FanOutCb | null = null;
   const fanOut = () => () => () => {};
   const stub = {
     maker: {
-      onEvent: fanOut(),
+      onEvent: (cb: FanOutCb) => {
+        eventCb = cb;
+        return () => {
+          eventCb = null;
+        };
+      },
       onStatusChanged: fanOut(),
       onInputProjection: fanOut(),
       onInteractionRequest: fanOut(),
@@ -289,6 +295,7 @@ function makeElectronApiStub(listTasks: ReturnType<typeof vi.fn>) {
   };
   return {
     stub,
+    emitEvent: (payload: unknown) => eventCb?.(payload),
     emitActivity: (payload: unknown) => activityCb?.(payload),
     emitMessage: (payload: unknown) => messageCb?.(payload),
     emitRemote: (payload: unknown) => remoteCb?.(payload),
@@ -437,6 +444,109 @@ describe('optional IPC subscription lifecycle (#4655)', () => {
       }
     },
   );
+});
+
+describe('Claude task wakes through maker:event', () => {
+  const sid = 'task-wake';
+  const hostTurn = { runtime: 'host', seq: 1 };
+  let emit: ReturnType<typeof makeElectronApiStub>['emitEvent'];
+  const event = (type: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    emit({ sessionId: sid, event: { type, source: 'claude-code', data, ...extra } });
+  const status = (data: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
+    event('status', { status: 'Thinking', isRunning: true, ...data }, { hostTurn, ...extra });
+  const task = (taskId: string, state: 'running' | 'completed' | 'failed') =>
+    event('agent_task_update', { provider: 'claude-code', taskId, taskType: 'local_agent', status: state });
+  const finish = (turnContinuationId?: number) => {
+    status({ status: 'Done', isRunning: false }, { turnContinuationId });
+    expect(makerChatStore.getSnapshot(sid).agentStatus.isRunning).toBe(turnContinuationId !== undefined);
+    event('done', {}, { hostTurn, turnContinuationId });
+  };
+  const running = () => makerChatStore.getRunningSnapshot().get(sid)?.isRunning;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    const made = makeElectronApiStub(vi.fn());
+    emit = made.emitEvent;
+    vi.stubGlobal('window', { electronAPI: made.stub });
+    makerChatStore.initGlobalListeners();
+    status();
+    task('a', 'running');
+  });
+
+  afterEach(() => {
+    makerChatStore.__teardownGlobalListeners();
+    makerChatStore.purgeSession(sid);
+    transportMocks.dynamicRemoteIds.delete(sid);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it.each([1, undefined])('stops immediately after the wake with continuation %s', (id) => {
+    finish(id);
+    expect(running()).toBe(true);
+    task('a', 'completed');
+    expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(1);
+    status({ providerInitiatedTurn: true });
+    expect(running()).toBe(true);
+    finish();
+    expect(running()).toBe(false);
+    expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(0);
+  });
+
+  it('does not spend a later wake on a replayed start or a remote continuation', () => {
+    finish(1);
+    status({ providerInitiatedTurn: true });
+    task('a', 'completed');
+    status({ providerInitiatedTurn: true });
+    expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(1);
+    finish(2);
+    transportMocks.dynamicRemoteIds.add(sid);
+    status({ providerInitiatedTurn: true });
+    expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(1);
+    expect(running()).toBe(true);
+    finish();
+    expect(running()).toBe(false);
+  });
+
+  it('settles multiple completed tasks in one provider continuation', () => {
+    task('b', 'running');
+    finish(1);
+    task('a', 'completed');
+    task('b', 'completed');
+    expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(2);
+
+    status({ providerInitiatedTurn: true });
+    expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(0);
+    expect(running()).toBe(true);
+    finish();
+
+    expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(0);
+    expect(running()).toBe(false);
+  });
+
+  it('consumes wakes from separate segments, preserving usage and ignoring repeated starts', () => {
+    status({ tokenUsage: 42, costUsd: 1 });
+    task('b', 'running');
+    finish(1);
+    task('a', 'failed');
+    status();
+    status({ providerInitiatedTurn: true }, { turnScope: 'background' });
+    status({ providerInitiatedTurn: true }, { source: 'codex' });
+    expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(1);
+    status({ providerInitiatedTurn: true });
+    expect(makerChatStore.getSnapshot(sid)).toMatchObject({
+      pendingTaskWake: 0,
+      agentStatus: { tokenUsage: 42, costUsd: 1 },
+    });
+    task('b', 'completed');
+    status({ providerInitiatedTurn: true });
+    expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(1);
+    finish(2);
+    expect(running()).toBe(true);
+    status({ providerInitiatedTurn: true });
+    finish();
+    expect(running()).toBe(false);
+  });
 });
 
 describe('活动熄灭触发的 stale running 对账', () => {

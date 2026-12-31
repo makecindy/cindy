@@ -428,4 +428,65 @@ describe('deriveAutoTitleSeed — 会话/项目引用', () => {
     expect(seed?.text).not.toContain('Referenced');
     expect(seed?.text).not.toContain(HREF);
   });
+
+  it.each([
+    {
+      name: '任务引用',
+      link: `[推文内容准备](${HREF})`,
+      reference: { kind: 'session' as const, href: HREF, sessionId: 'src-1', title: '推文内容准备' },
+      expected: '基于 推文内容准备 ，帮我创建仓库',
+    },
+    {
+      name: '过长的消息引用',
+      link: `${HREF}?message=m-1`,
+      reference: {
+        kind: 'message' as const,
+        href: `${HREF}?message=m-1`,
+        sessionId: 'src-1',
+        messageClientId: 'm-1',
+        text: '整理一份周末露营需要带的装备清单，再按重量排序',
+      },
+      expected: '基于 整理一份周末露营需要带的装备清单… ，帮我创建仓库',
+    },
+  ])('句中的$name在原位置显示简短标题,不留下空洞', ({ link, reference, expected }) => {
+    const text = `基于 ${link} ，帮我创建仓库`;
+    const start = text.indexOf(link);
+    const seed = deriveAutoTitleSeed(
+      queued({ text, agentReferences: [{ ...reference, start, end: start + link.length }] }),
+      LABELS,
+    );
+
+    expect(seed).toEqual({ text: expected, isUserText: true });
+  });
+
+  it('句中引用没有标题时仍只用用户文字,不露出链接', () => {
+    const text = `看看 ${HREF} 里的结论`;
+    const start = text.indexOf(HREF);
+    const seed = deriveAutoTitleSeed(
+      queued({
+        text,
+        agentReferences: [
+          { kind: 'session', start, end: start + HREF.length, href: HREF, sessionId: 'src-1' },
+        ],
+      }),
+      LABELS,
+    );
+
+    expect(seed).toEqual({ text: '看看  里的结论', isUserText: true });
+  });
+
+  it('伙伴引用是收件人而非话题,不写进标题', () => {
+    const href = 'cindy://bot/b1';
+    const seed = deriveAutoTitleSeed(
+      queued({
+        text: `${href} 帮我看下日志`,
+        agentReferences: [
+          { kind: 'bot', start: 0, end: href.length, href, botId: 'b1', name: '小助手' } as never,
+        ],
+      }),
+      LABELS,
+    );
+
+    expect(seed).toEqual({ text: '帮我看下日志', isUserText: true });
+  });
 });

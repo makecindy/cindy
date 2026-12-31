@@ -73,6 +73,11 @@ export function isDbTransportOutcomeUnknown(error: unknown): boolean {
   );
 }
 
+export function isDbTransportFailure(error: unknown): boolean {
+  const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  return code === DB_TRANSPORT_NOT_SENT || code === DB_TRANSPORT_OUTCOME_UNKNOWN || code === DB_RPC_CANCELLED;
+}
+
 export interface DbTransportTerminationInfo {
   code: number | null;
   signal: string | null;

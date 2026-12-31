@@ -123,8 +123,10 @@ export default {
         const original = getComputedStyle(bar).backgroundImage;
         const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
         for (const offset of [450, 0, 750, 0, 350]) {
+          const previous = scroller.scrollTop;
           scroller.scrollTop = offset;
           await frame();
+          if (scroller.scrollTop === previous) throw new Error(`Rapid scroll to ${offset} did not move the page from ${previous}`);
           if (getComputedStyle(bar).backgroundImage !== original) throw new Error('Header wallpaper switched during rapid scroll');
         }
       });

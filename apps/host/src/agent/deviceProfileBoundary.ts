@@ -1,36 +1,68 @@
 import { realpath } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import path from 'node:path';
-import { isPathAllowedAgainst, stripWinNamespace } from '@cindy/file-browser-core';
+import { stripWinNamespace } from '@cindy/file-browser-core';
 import { legacyBrandUserDataDirNames } from '@cindy/maker-shared/brand-identity';
 import { dataOwnerStorageKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { resolveOfficialUserDataDirs } from '../../../desktop/src/main/devCliFlags.js';
 import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { resolveHostAppDataDir } from '../profile-path.mjs';
 
 export const DEVICE_PROFILE_BOUNDARY_NOTES = {
-  profiles: 'Every known Cindy profile directory on this machine is protected together (current profile, official Desktop profiles, legacy brand profiles, and both Host regions), including targets that do not exist yet.',
-  workspaces: 'Inside any Cindy profile directory, only Cindy workspace layouts (dialogues/<date>/<task>, bots/<bot>/workspace, im-working-dir/<name>, chat-workspaces/<name>) are eligible, and anything under owners/ must belong to the active account.',
+  profiles: 'Every known Cindy profile directory on this machine is protected together (current profile, official Desktop profiles, attached client profiles, legacy brand profiles, and both Host regions), including targets that do not exist yet.',
+  workspaces: 'Inside any Cindy profile directory, only Cindy workspace layouts (dialogues/<date>/<task>, bots/<bot>/workspace, bot-groups/<group>/files, im-working-dir/<name>, chat-workspaces/<name>, task-copies/project-<id>) are eligible, and anything under owners/ must belong to the active account.',
 };
 
-const CASE_INSENSITIVE = process.platform === 'darwin' || process.platform === 'win32';
-const PROFILE_WORKSPACE_MIN_DEPTH = new Map<string, number>([
-  ['dialogues', 3],
-  ['bots', 3],
-  ['im-working-dir', 2],
-  ['chat-workspaces', 2],
-]);
+const ATTACHED_CLIENT_DATA_PARENT = 'CindyClient';
+const PROFILE_WORKSPACE = /^(?:dialogues\/[^/]+\/[^/]+|bots\/[^/]+\/workspace|bot-groups\/[^/]+\/files|(?:im-working-dir|chat-workspaces)\/[^/]+|task-copies\/project-[^/]+)(?:\/|$)/;
+export const SYSTEM_ALIASES = process.platform === 'darwin' ? ['/System/Volumes', '/.nofollow', '/.resolve', '/.vol'] : [];
+export const OWN_SHARE = process.platform === 'win32' ? new RegExp(`^\\\\\\\\(localhost|127\\.[\\d.]+|${hostname()}(\\.[^\\\\]+)?|[^\\\\]+\\.ipv6-literal\\.net)\\\\`, 'i') : null;
 
-function canonicalPath(file: string): string {
-  return path.resolve(process.platform === 'win32' ? stripWinNamespace(file) : file);
+function pathApiForPlatform(platform: NodeJS.Platform) {
+  return platform === 'win32' ? path.win32 : platform === process.platform ? path : path.posix;
+}
+
+function canonicalPathForPlatform(file: string, platform: NodeJS.Platform = process.platform): string {
+  const api = pathApiForPlatform(platform);
+  return api.resolve(platform === 'win32' ? stripWinNamespace(file) : file);
+}
+
+export function foldProfilePathForPlatform(file: string, platform: NodeJS.Platform): string {
+  if (platform !== 'darwin' && platform !== 'win32') return file;
+  const folded = file.normalize('NFC').replace(/\p{DI}/gu, '').toUpperCase().toLowerCase();
+  return platform === 'win32' ? folded.replace(/(?<=..):[^\\]*|[. ]+(?=\\|$)/g, '') : folded;
 }
 
 export function foldProfilePath(file: string): string {
-  return CASE_INSENSITIVE ? file.toLowerCase() : file;
+  return foldProfilePathForPlatform(file, process.platform);
 }
 
-export function isInsideProfilePath(root: string, file: string): boolean {
-  return !isPathAllowedAgainst(foldProfilePath(file), [foldProfilePath(root)]);
+function pathPrefixForPlatform(file: string, platform: NodeJS.Platform): string {
+  const sep = platform === 'win32' ? path.win32.sep : path.posix.sep;
+  const folded = foldProfilePathForPlatform(canonicalPathForPlatform(file, platform), platform);
+  return folded.endsWith(sep) ? folded : folded + sep;
+}
+
+export function matchInsidePaths(
+  roots: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): (file: string) => boolean {
+  const prefixes = roots.filter(Boolean).map(root => pathPrefixForPlatform(root, platform));
+  return file => {
+    if (!file) return false;
+    const target = pathPrefixForPlatform(file, platform);
+    return prefixes.some(prefix => target.startsWith(prefix));
+  };
+}
+
+export function isInsideProfilePath(
+  root: string,
+  file: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!root || !file) return false;
+  return matchInsidePaths([root], platform)(file);
 }
 
 export async function resolveRealTarget(file: string): Promise<string> {
@@ -38,7 +70,8 @@ export async function resolveRealTarget(file: string): Promise<string> {
     return await realpath(file);
   } catch (error) {
     const parent = path.dirname(file);
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === file) throw error;
+    const { code } = error as NodeJS.ErrnoException;
+    if ((code !== 'ENOENT' && code !== 'ENOTDIR') || parent === file) throw error;
     return path.join(await resolveRealTarget(parent), path.basename(file));
   }
 }
@@ -56,12 +89,20 @@ function configuredAppDataDirs(): string[] {
     } catch {
     }
   }
+  const { APPDATA, XDG_CONFIG_HOME, CINDY_HOST_APP_DATA_DIR } = process.env;
+  if (CINDY_HOST_APP_DATA_DIR) dirs.push(CINDY_HOST_APP_DATA_DIR);
+  if (APPDATA) dirs.push(APPDATA);
+  if (process.platform === 'linux' && XDG_CONFIG_HOME) dirs.push(XDG_CONFIG_HOME);
   const home = homedir();
   if (home) {
-    if (process.platform === 'linux') dirs.push(path.join(home, '.config'));
-    else if (process.platform === 'win32') dirs.push(path.join(home, 'AppData', 'Roaming'));
+    const standard = process.platform === 'darwin'
+      ? ['Library', 'Application Support']
+      : process.platform === 'win32'
+        ? ['AppData', 'Roaming']
+        : ['.config'];
+    dirs.push(path.join(home, ...standard));
   }
-  return dirs;
+  return dirs.filter(dir => path.isAbsolute(dir));
 }
 
 export function listKnownProfileDirs(profileDir?: string): string[] {
@@ -71,7 +112,12 @@ export function listKnownProfileDirs(profileDir?: string): string[] {
     raw.push(getUserDataDir());
   } catch {
   }
-  const extraNames = [...legacyBrandUserDataDirNames(), path.join('CindyHost', 'cn'), path.join('CindyHost', 'global')];
+  const extraNames = [
+    ...legacyBrandUserDataDirNames(),
+    ATTACHED_CLIENT_DATA_PARENT,
+    path.join('CindyHost', 'cn'),
+    path.join('CindyHost', 'global'),
+  ];
   for (const apps of configuredAppDataDirs()) {
     raw.push(...resolveOfficialUserDataDirs(apps));
     for (const name of extraNames) raw.push(path.join(apps, name));
@@ -86,7 +132,7 @@ export function listKnownProfileDirs(profileDir?: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const dir of raw) {
-    const resolved = canonicalPath(dir);
+    const resolved = canonicalPathForPlatform(dir);
     const key = foldProfilePath(resolved);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -101,7 +147,7 @@ export async function resolveKnownProfileDirs(profileDir?: string): Promise<stri
       try {
         return await resolveRealTarget(dir);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return canonicalPath(dir);
+        if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return canonicalPathForPlatform(dir);
         throw error;
       }
     }),
@@ -109,7 +155,7 @@ export async function resolveKnownProfileDirs(profileDir?: string): Promise<stri
   const seen = new Set<string>();
   const out: string[] = [];
   for (const dir of resolved) {
-    const normalized = canonicalPath(dir);
+    const normalized = canonicalPathForPlatform(dir);
     const key = foldProfilePath(normalized);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -118,25 +164,31 @@ export async function resolveKnownProfileDirs(profileDir?: string): Promise<stri
   return out;
 }
 
-export function relativePartsBelowProfile(profile: string, target: string): string[] | null {
-  const foldedProfile = foldProfilePath(canonicalPath(profile));
-  const foldedTarget = foldProfilePath(canonicalPath(target));
-  if (foldedTarget === foldedProfile || !isInsideProfilePath(foldedProfile, foldedTarget)) return null;
-  const rel = path.relative(foldedProfile, foldedTarget);
-  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
-  return rel.split(path.sep);
+export function relativePartsBelowProfile(
+  profile: string,
+  target: string,
+  platform: NodeJS.Platform = process.platform,
+): string[] | null {
+  const api = pathApiForPlatform(platform);
+  const foldedProfile = foldProfilePathForPlatform(canonicalPathForPlatform(profile, platform), platform);
+  const foldedTarget = foldProfilePathForPlatform(canonicalPathForPlatform(target, platform), platform);
+  if (foldedTarget === foldedProfile || !isInsideProfilePath(foldedProfile, foldedTarget, platform)) return null;
+  const rel = api.relative(foldedProfile, foldedTarget);
+  if (!rel || rel === '..' || rel.startsWith(`..${api.sep}`) || api.isAbsolute(rel)) return null;
+  return rel.split(api.sep);
 }
 
 export function placeInProfile(
   profile: string,
   target: string,
   ownerId: string | null = getActiveAppSession().dataOwnerId,
+  platform: NodeJS.Platform = process.platform,
 ): { shared: boolean; parts: string[] } {
-  const parts = relativePartsBelowProfile(profile, target);
+  const parts = relativePartsBelowProfile(profile, target, platform);
   if (!parts) return { shared: false, parts: [] };
   if (parts[0] !== 'owners') return { shared: true, parts };
   if (!ownerId) return { shared: false, parts: [] };
-  const ownerKey = foldProfilePath(dataOwnerStorageKey(ownerId));
+  const ownerKey = foldProfilePathForPlatform(dataOwnerStorageKey(ownerId), platform);
   return { shared: false, parts: parts[1] === ownerKey ? parts.slice(2) : [] };
 }
 
@@ -144,9 +196,16 @@ export function isProfileWorkspaceDir(
   profile: string,
   dir: string,
   ownerId: string | null = getActiveAppSession().dataOwnerId,
+  platform: NodeJS.Platform = process.platform,
 ): boolean {
-  const { parts } = placeInProfile(profile, dir, ownerId);
-  const minDepth = PROFILE_WORKSPACE_MIN_DEPTH.get(parts[0] ?? '');
-  if (minDepth === undefined || parts.length < minDepth) return false;
-  return parts[0] !== 'bots' || parts[2] === 'workspace';
+  return PROFILE_WORKSPACE.test(placeInProfile(profile, dir, ownerId, platform).parts.join('/'));
+}
+
+export function storedAncestors(file: string): string[] {
+  const found: string[] = [];
+  for (let dir = file; ; dir = path.dirname(dir)) {
+    const stored = normalizeWorkingDirForStorage(dir);
+    if (stored) found.push(stored);
+    if (path.dirname(dir) === dir) return found;
+  }
 }

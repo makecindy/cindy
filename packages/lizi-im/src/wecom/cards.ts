@@ -3,8 +3,9 @@ import type {
   TemplateCardButton,
 } from '@wecom/aibot-node-sdk';
 
-import type { InteractiveCardButton, InteractiveCardSpec, InteractiveCardVerbatim } from '../types.js';
+import type { InteractiveCardButton, InteractiveCardSpec } from '../types.js';
 import { tt } from '../transportText.js';
+import { commandReference, FENCE, splitVerbatim, withCommandReference } from '../verbatim.js';
 import { WECOM_MAX_MESSAGE_BYTES } from './codec.js';
 
 export const WECOM_CARD_MAX_BUTTONS = 6;
@@ -16,7 +17,6 @@ const MAX_SUBTITLE_CHARS = 112;
 const MAX_QUOTE_CHARS = 480;
 const MAX_BUTTON_LABEL_CHARS = 12;
 const LONG_BODY_COMPANION_THRESHOLD = 360;
-const FENCE = '```';
 const CODE_BLOCK = /^[ \t]*(`{3,})[^`\n]*\n(?:([\s\S]*?)\n)??[ \t]*\1`*[ \t]*$/gm;
 
 export const WECOM_BUTTON_KEY_PREFIX = 'btn:';
@@ -28,12 +28,6 @@ export interface BuiltWecomCard {
   totalPages: number;
   longBodyMarkdown?: string;
   verbatimFileText?: string;
-}
-
-interface VerbatimSplit {
-  before: string;
-  text: string;
-  after: string;
 }
 
 export function parseWecomButtonKey(
@@ -82,30 +76,19 @@ export function stripMarkdownForWecomCard(source: string): string {
   return stripAroundCodeBlocks(normalizeNewlines(source)).trim();
 }
 
-function splitVerbatim(body: string, verbatim?: InteractiveCardVerbatim): VerbatimSplit | null {
-  if (!verbatim) return null;
-  const text = normalizeNewlines(verbatim.text);
-  const block = `\n${text}\n${FENCE}`;
-  const start = body.lastIndexOf(block);
-  if (start < 0) return null;
-  return {
-    before: body.slice(0, start).replace(/(^|\n)```[^`\n]*$/, '$1'),
-    text,
-    after: body.slice(start + block.length),
-  };
-}
-
 function verbatimCompanion(
+  reference: string,
   before: string,
   full: string,
 ): Pick<BuiltWecomCard, 'longBodyMarkdown' | 'verbatimFileText'> {
-  const prose = before.trim();
-  const markdown = [prose, FENCE, full, FENCE].filter(Boolean).join('\n');
+  const note = before.trim();
+  const prose = [`[${reference}]`, note].filter(Boolean).join('\n');
+  const markdown = [prose, FENCE, full, FENCE].join('\n');
   if (![prose, full].some((part) => part.includes(FENCE)) &&
     Buffer.byteLength(markdown, 'utf8') <= WECOM_MAX_MESSAGE_BYTES) {
     return { longBodyMarkdown: markdown };
   }
-  return { ...(prose ? { longBodyMarkdown: prose } : {}), verbatimFileText: full };
+  return { ...(note ? { longBodyMarkdown: prose } : {}), verbatimFileText: full };
 }
 
 function truncateLine(text: string, maxChars: number): string {
@@ -139,7 +122,7 @@ export function buildWecomTemplateCard(
 ): BuiltWecomCard {
   const plainTitle = stripMarkdownForWecomCard(spec.title ?? '');
   const body = normalizeNewlines(spec.body ?? '');
-  const verbatim = splitVerbatim(body, spec.verbatim);
+  const verbatim = splitVerbatim(body, spec.verbatim && normalizeNewlines(spec.verbatim.text));
   const plainBody = verbatim
     ? `${stripAroundCodeBlocks(verbatim.before)}${verbatim.text}${stripAroundCodeBlocks(verbatim.after)}`.trim()
     : stripMarkdownForWecomCard(body);
@@ -284,10 +267,15 @@ export function buildWecomTemplateCard(
   const companionMarkdown = bodyForCard.length > bodyQuoteLimit
     ? markdownBody
     : longBodyMarkdown;
-  const companion = verbatim && spec.verbatim
-    ? bodyForCard === subTitle && spec.verbatim.full === spec.verbatim.text
-      ? {}
-      : verbatimCompanion(verbatim.before, spec.verbatim.full)
-    : companionMarkdown ? { longBodyMarkdown: companionMarkdown } : {};
+  if (verbatim && spec.verbatim) {
+    if (bodyForCard === subTitle && spec.verbatim.full === spec.verbatim.text) return { card, page, totalPages };
+    const reference = commandReference(taskId);
+    card.main_title = {
+      ...card.main_title,
+      title: truncateLine(withCommandReference(resolvedTitle, reference), MAX_TITLE_CHARS),
+    };
+    return { card, page, totalPages, ...verbatimCompanion(reference, verbatim.before, spec.verbatim.full) };
+  }
+  const companion = companionMarkdown ? { longBodyMarkdown: companionMarkdown } : {};
   return { card, page, totalPages, ...companion };
 }

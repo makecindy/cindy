@@ -57,6 +57,24 @@ const chatStream = [
 ].map(frame => `data: ${JSON.stringify(frame)}\r\n\r\n`).join('') + 'data: [DONE]\r\n\r\n';
 
 describe('Claude Code custom provider translation', () => {
+  const message = 'The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input. Request id: req-synthetic-1';
+  it.each([
+    JSON.stringify({ code: 'InvalidParameter', message, param: '', type: 'BadRequest' }),
+    JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message } }) }),
+    JSON.stringify({ error: { message: JSON.stringify({ detail: message }) } }),
+    'InvalidParameter: ' + message,
+  ])('recognizes the gateway input parameter limit without logging the request id (%#)', async body => {
+    const events: unknown[] = [];
+    const messages = Array.from({ length: 1301 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'hello' }));
+    const result = await runBridge('openai-responses', true, '', () => {}, {
+      onDiagnostic: event => events.push(event),
+      fetchImpl: async () => new Response(body, { status: 400 }),
+    }, 'max', false, {}, { model: 'tongyi/deepseek-v4.1-flash-1214', messages });
+    expect(result.status).toBe(400);
+    expect(JSON.parse(result.body).error.message).toBe(body);
+    expect(events).toEqual([{ event: 'upstream-http-error', status: 400, reason: 'input-item-limit', inputItemCount: 1301 }]);
+  });
+
   it.each([
     ['limit', 400, { event: 'upstream-http-error', status: 400, reason: 'input-item-limit', inputItemCount: 1 }],
     ['echo', 400, { event: 'upstream-http-error', status: 400, reason: 'unknown', inputItemCount: 1 }],
@@ -93,9 +111,12 @@ describe('Claude Code custom provider translation', () => {
     ['aliyun-bailian-token-plan-team-cn', 'low'],
     ['aliyun-bailian-token-plan-team-cn', 'high'],
     ['aliyun-bailian-token-plan-team-cn', 'max'],
-  ] as const)('preserves %s DeepSeek reasoning and tools at %s through the native Chat bridge', async (providerId, effort) => {
+  ].flatMap(([providerId, effort]) =>
+    ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1214'].map(modelId => [providerId, effort, modelId] as const),
+  ))('preserves %s reasoning and tools at %s for %s through the native Chat bridge', async (providerId, effort, modelId) => {
+    const wireEffort = modelId === 'deepseek-v4.1-flash-1214' && effort === 'low' ? 'high' : effort;
     const base = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1';
-    const model = providerModelRecord('deepseek-v4.1-flash', base, 'openai-chat')!;
+    const model = providerModelRecord(modelId, base, 'openai-chat')!;
     expect(model.execution.pi.compat).toMatchObject({ thinkingFormat: 'qwen', supportsReasoningEffort: true });
     const extras = {
       url: base + '/chat/completions', model, providerId, nativeUpstream: base,
@@ -139,7 +160,7 @@ describe('Claude Code custom provider translation', () => {
     expect(second.body).toContain('done');
     expect(second.body).toContain('message_stop');
     expect(sent).toHaveLength(2);
-    for (const request of sent) expect(request).toMatchObject({ model: model.id, stream: true, reasoning_effort: effort, enable_thinking: true });
+    for (const request of sent) expect(request).toMatchObject({ model: model.id, stream: true, reasoning_effort: wireEffort, enable_thinking: true });
     expect(sent[1].messages).toEqual(expect.arrayContaining([
       expect.objectContaining({ role: 'assistant', reasoning_content: 'fixture thought', tool_calls: [
         expect.objectContaining({ id: tool.id, function: { name: 'lookup', arguments: '{"key":"demo"}' } }),

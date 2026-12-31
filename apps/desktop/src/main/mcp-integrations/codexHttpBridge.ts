@@ -17,6 +17,7 @@ import {
   createMcpToolResultBucket,
   type Logger,
   type McpToolResultBucket,
+  type PiExtraSpawnConfig,
   type TakeMcpToolResult,
 } from '@cindy/maker-core';
 import {
@@ -53,7 +54,7 @@ export interface CodexHttpBridge {
   enableMcpToolResultRecording?(
     sessionId: string,
     sessionInstanceId?: string,
-  ): { take: TakeMcpToolResult; clear: () => void; dispose: () => void };
+  ): { take: TakeMcpToolResult; readCatalogFootprint?: PiExtraSpawnConfig['readMcpCatalogFootprint']; clear: () => void; dispose: () => void };
   shutdown(): Promise<void>;
 }
 
@@ -101,6 +102,7 @@ interface DispatchOpts {
   isInstanceGenerationCurrent?: () => boolean;
   threadInstanceQuery: string | null;
   onToolCallResult?: (receipt: ObservedMcpToolCallResult) => void;
+  onCatalogFootprint?: (bytes: number, trimmed: boolean) => void;
   maxRequestBodyBytes: number;
   reserveOwnedTransport?: (transports: Map<string, SessionTransport>, ownerKey: string | null) => OwnedTransportRejection | null;
   onTransportInitialized?: (transports: Map<string, SessionTransport>, ownerKey: string | null, sessionId: string) => void;
@@ -108,10 +110,16 @@ interface DispatchOpts {
   onTransportRequestSettled?: (transports: Map<string, SessionTransport>, ownerKey: string | null, sessionId: string) => void;
 }
 
+type TransportCloseReason =
+  | 'heap_pressure' | 'global_cap' | 'server_connection_limit' | 'idle_duplicate'
+  | 'orphan_server_limit' | 'orphan_idle' | 'orphan_global_limit'
+  | 'session_ended' | 'instance_ended' | 'shutdown' | 'client_delete'
+  | 'owner_ended_during_init' | 'initialize_failed' | 'transport_closed';
+
 interface SessionTransport {
   transport: StreamableHTTPServerTransport;
   mcpServer: McpServer;
-  close(): Promise<void>;
+  close(reason: TransportCloseReason): Promise<void>;
   ownerSessionId?: string;
   ownerSessionInstanceId?: string;
   initializedAt: number;
@@ -249,6 +257,7 @@ async function startCodexHttpBridge(
   const sessionCtxById = new Map<string, LiziMcpSessionContext[]>();
   const sessionTokenBySessionId = new Map<string, Array<{ token: string; generation: number }>>();
   let nextTokenGeneration = 0;
+  const catalogByBucket = new WeakMap<McpToolResultBucket, Map<string, { bytes: number; trimmed: boolean }>>();
   const receiptBuckets = new Map<string, McpToolResultBucket[]>();
   const activeSessionCtx = (sessionId: string): LiziMcpSessionContext | undefined => {
     const stack = sessionCtxById.get(sessionId);
@@ -285,12 +294,14 @@ async function startCodexHttpBridge(
     }
   };
 
-  const closeTransport = (transports: Map<string, SessionTransport>, sessionId: string): void => {
+  const closeTransport = (
+    transports: Map<string, SessionTransport>, sessionId: string, reason: TransportCloseReason,
+  ): void => {
     const entry = transports.get(sessionId);
     if (!entry) return;
     transports.delete(sessionId);
     syncOrphanSweepTimer();
-    void entry.close().catch((e: unknown) => {
+    void entry.close(reason).catch((e: unknown) => {
       log.warn('transport close threw', { message: (e as Error).message });
     });
   };
@@ -367,7 +378,7 @@ async function startCodexHttpBridge(
       if (isTransportBusy(entry, now) || sessionId === protectedSessionId) continue;
       if (newestByOwner.get(ownerKey) === sessionId) continue;
       if (now - entry.lastActivityAt < ownedTransportIdleTimeoutMs) continue;
-      closeTransport(transports, sessionId);
+      closeTransport(transports, sessionId, 'heap_pressure');
       log.info('evicted owned MCP transport', {
         serverName,
         reason: 'heap_pressure',
@@ -421,7 +432,7 @@ async function startCodexHttpBridge(
     if (!evicted) return false;
     const [evictedKey, { sessions }] = evicted;
     for (const { serverName, transports, sessionId, entry } of sessions) {
-      closeTransport(transports, sessionId);
+      closeTransport(transports, sessionId, 'global_cap');
       log.info('evicted owned MCP transport', {
         serverName,
         reason: 'global_cap',
@@ -451,7 +462,7 @@ async function startCodexHttpBridge(
     for (const [sessionId, entry] of owned) {
       if (remainingToEvict <= 0) break;
       if (isTransportBusy(entry, now)) continue;
-      closeTransport(transports, sessionId);
+      closeTransport(transports, sessionId, 'server_connection_limit');
       remainingToEvict -= 1;
     }
     if (remainingToEvict > 0) return { rejection: 'server_connection_limit' };
@@ -493,7 +504,7 @@ async function startCodexHttpBridge(
       const idleSuperseded =
         evictIdleSuperseded && now - entry.lastActivityAt >= ownedDuplicateIdleTimeoutMs;
       if (!exceedsCap && !idleSuperseded) continue;
-      closeTransport(transports, sessionId);
+      closeTransport(transports, sessionId, exceedsCap ? 'server_connection_limit' : 'idle_duplicate');
       if (exceedsCap) remainingOverflow -= 1;
     }
   };
@@ -524,7 +535,7 @@ async function startCodexHttpBridge(
           remainingOrphans.push({ transports, sessionId, entry });
           continue;
         }
-        closeTransport(transports, sessionId);
+        closeTransport(transports, sessionId, exceedsCap ? 'orphan_server_limit' : 'orphan_idle');
         if (exceedsCap) orphanOverflow -= 1;
       }
     }
@@ -535,7 +546,7 @@ async function startCodexHttpBridge(
     for (const { transports, sessionId, entry } of remainingOrphans) {
       if (globalOverflow <= 0) break;
       if (entry.activeRequests > 0 || sessionId === protectedSessionId) continue;
-      closeTransport(transports, sessionId);
+      closeTransport(transports, sessionId, 'orphan_global_limit');
       globalOverflow -= 1;
     }
   };
@@ -701,6 +712,9 @@ async function startCodexHttpBridge(
       }
 
       const ownerSessionInstanceId = sessionTokenCtx?.sessionInstanceId ?? instanceQuery ?? undefined;
+      const receiptForCatalog = sessionQuery
+        ? activeReceiptBucket(receiptBucketKey(sessionQuery, ownerSessionInstanceId))
+        : undefined;
       const handshakeInstance = req.method === 'POST' && !req.headers['mcp-session-id']
         ? ownerSessionInstanceId : undefined;
       const handshake = handshakeInstance === undefined ? undefined
@@ -757,6 +771,10 @@ async function startCodexHttpBridge(
             pruneOwnedTransportsUnderPressure(now, sessionId);
             syncOrphanSweepTimer();
           },
+          ...(receiptForCatalog ? {
+            onCatalogFootprint: (bytes, trimmed) =>
+              catalogByBucket.get(receiptForCatalog)?.set(serverName, { bytes, trimmed }),
+          } : {}),
           onToolCallResult: (receipt: ObservedMcpToolCallResult) => {
             const alsCtx = getLiziMcpSessionContext();
             const targetSessionId = sessionQuery ?? alsCtx?.sessionId;
@@ -771,6 +789,7 @@ async function startCodexHttpBridge(
               acpBucket.record(normalizedReceipt);
               return;
             }
+            if (receipt.invocationId) return;
             recordHostMcpPresentationReceipt({
               sessionId: targetSessionId,
               serverName: normalizedReceipt.serverName,
@@ -856,7 +875,7 @@ async function startCodexHttpBridge(
         if (entry.ownerSessionId !== sessionId) continue;
         transports.delete(mcpSessionId);
         closed++;
-        void entry.close().catch((e: unknown) => {
+        void entry.close('session_ended').catch((e: unknown) => {
           log.warn('transport close threw', { message: (e as Error).message });
         });
       }
@@ -888,7 +907,7 @@ async function startCodexHttpBridge(
         if (entry.ownerSessionInstanceId !== sessionInstanceId) continue;
         transports.delete(mcpSessionId);
         closed++;
-        void entry.close().catch((e: unknown) => {
+        void entry.close('instance_ended').catch((e: unknown) => {
           log.warn('transport close threw', { message: (e as Error).message });
         });
       }
@@ -921,7 +940,7 @@ async function startCodexHttpBridge(
     for (const transports of transportsByServer.values()) {
       for (const session of transports.values()) {
         try {
-          await session.close();
+          await session.close('shutdown');
         } catch (e) {
           log.warn('transport close threw', { message: (e as Error).message });
         }
@@ -1062,15 +1081,24 @@ async function startCodexHttpBridge(
     enableMcpToolResultRecording: (sessionId, sessionInstanceId) => {
       const key = receiptBucketKey(sessionId, sessionInstanceId);
       const bucket = createMcpToolResultBucket();
+      const catalog = new Map<string, { bytes: number; trimmed: boolean }>();
+      catalogByBucket.set(bucket, catalog);
       const stack = receiptBuckets.get(key);
       if (stack) stack.push(bucket);
       else receiptBuckets.set(key, [bucket]);
       return {
         take: (query) => bucket.take(query),
+        readCatalogFootprint: (names) => {
+          const seen = names.flatMap(name => catalog.get(name) ?? []);
+          if (!seen.length) return undefined;
+          return { bytes: seen.reduce((sum, entry) => sum + entry.bytes, 0), trimmed: seen.some(entry => entry.trimmed) };
+        },
         clear: () => {
           bucket.clear();
         },
         dispose: () => {
+          catalog.clear();
+          catalogByBucket.delete(bucket);
           bucket.clear();
           const currentStack = receiptBuckets.get(key);
           if (!currentStack) return;
@@ -1146,6 +1174,8 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
       res.end('Unknown session');
       log.warn('unknown MCP session', {
         serverName, method: req.method,
+        mcpSessionId: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(sessionId)
+          ? prefixId(sessionId) : null,
         session: prefixId(ownerSessionId),
         instance: prefixId(ownerSessionInstanceId),
         transportCount: opts.getTransportCount(),
@@ -1374,9 +1404,15 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
 
   const mcpServer = createMcpServer();
   let serverClosed = false;
-  const closeMcpServerOnce = (): Promise<void> => {
+  let closeReason: TransportCloseReason = 'transport_closed';
+  const sessionLogFields = (id: string) => ({
+    serverName, mcpSessionId: prefixId(id),
+    session: prefixId(ownerSessionId), instance: prefixId(ownerSessionInstanceId),
+  });
+  const closeMcpServerOnce = (reason: TransportCloseReason): Promise<void> => {
     if (serverClosed) return Promise.resolve();
     serverClosed = true;
+    closeReason = reason;
     return mcpServer.close();
   };
   const transport = createCatalogTransport(body.params.clientInfo.name, serverName, opts.serverNames, {
@@ -1394,8 +1430,9 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
         activeRequests: 0,
       });
       opts.onTransportInitialized?.(transports, ownerKey, newId);
-      log.debug('mcp session initialized', { serverName, sessionId: newId });
+      log.info('mcp session initialized', sessionLogFields(newId));
     },
+    onsessionclosed: () => { closeReason = 'client_delete'; },
   }, opts.onToolCallResult, {
     onClientMatch: (diagnostic) => {
       log.info('antigravity catalog transport client check', { ...diagnostic });
@@ -1403,14 +1440,14 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     onToolsListProjection: (diagnostic) => {
       log.info('antigravity catalog tools/list projection', { ...diagnostic });
     },
-  }, log);
+  }, log, opts.onCatalogFootprint);
   transport.onclose = () => {
     if (transport.sessionId) {
       transports.delete(transport.sessionId);
       opts.onTransportClosed?.();
-      log.debug('mcp session closed', { serverName, sessionId: transport.sessionId });
+      log.info('mcp session closed', { ...sessionLogFields(transport.sessionId), reason: closeReason });
     }
-    void closeMcpServerOnce().catch((e: unknown) => {
+    void closeMcpServerOnce(closeReason).catch((e: unknown) => {
       log.warn('mcp server close threw', { message: (e as Error).message });
     });
   };
@@ -1421,13 +1458,13 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     if (transport.sessionId && closedOwnerStatus() !== null) {
       transports.delete(transport.sessionId);
       opts.onTransportClosed?.();
-      void closeMcpServerOnce().catch((e: unknown) => {
+      void closeMcpServerOnce('owner_ended_during_init').catch((e: unknown) => {
         log.warn('transport close threw', { message: (e as Error).message });
       });
     }
   } catch (err) {
     try {
-      await closeMcpServerOnce();
+      await closeMcpServerOnce('initialize_failed');
     } catch {
     }
     try {

@@ -28,14 +28,29 @@ export function createProviderGroupLeaseReporter(deps: ProviderGroupLeaseReporte
   });
   const cancel = deps.clearTimeout ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   const lastSent = new Map<string, string>();
+  const latestSeq = new Map<string, number>();
+  const retryPending = new Map<string, string>();
   let counter = 0;
+  let lastSeq = 0;
   let debounce: unknown = null;
   let heartbeat: unknown = null;
+  let retry: unknown = null;
   let disposed = false;
 
   function nextSeq(): number {
     counter = (counter + 1) % 1000;
-    return deps.now() * 1000 + counter;
+    const candidate = deps.now() * 1000 + counter;
+    const seq = candidate > lastSeq ? candidate : lastSeq + 1;
+    lastSeq = seq;
+    return seq;
+  }
+
+  function scheduleRetry(): void {
+    if (disposed || retry !== null) return;
+    retry = schedule(() => {
+      retry = null;
+      flush('retry');
+    }, PROVIDER_GROUP_LEASE_RETRY_MS);
   }
 
   function collect(): Map<string, ProviderGroupRemoteLease[]> {
@@ -49,8 +64,9 @@ export function createProviderGroupLeaseReporter(deps: ProviderGroupLeaseReporte
     return byOwner;
   }
 
-  function flush(force: boolean): void {
+  function flush(reason: 'notify' | 'heartbeat' | 'retry'): void {
     if (disposed) return;
+    const force = reason === 'heartbeat';
     const byOwner = collect();
     for (const owner of lastSent.keys()) if (!byOwner.has(owner)) byOwner.set(owner, []);
     let anyRunning = false;
@@ -61,29 +77,45 @@ export function createProviderGroupLeaseReporter(deps: ProviderGroupLeaseReporte
       const previous = lastSent.get(owner);
       if (previous === undefined && !entries.length) continue;
       if (!force && previous === serialized) continue;
+      if (reason === 'notify' && retryPending.get(owner) === serialized) continue;
+      retryPending.delete(owner);
       if (!entries.length) lastSent.delete(owner);
       else lastSent.set(owner, serialized);
-      void deps.send(owner, nextSeq(), entries).catch((error) => {
-        lastSent.set(owner, '');
-        if (!disposed && heartbeat === null) {
-          heartbeat = schedule(() => {
-            heartbeat = null;
-            flush(false);
-          }, PROVIDER_GROUP_LEASE_RETRY_MS);
-        }
-        deps.log.warn('provider group: reporting running tasks failed', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
+      const seq = nextSeq();
+      latestSeq.set(owner, seq);
+      void deps.send(owner, seq, entries).then(
+        () => {
+          if (!lastSent.has(owner) && latestSeq.get(owner) === seq) latestSeq.delete(owner);
+        },
+        (error) => {
+          if (!disposed && latestSeq.get(owner) === seq) {
+            lastSent.set(owner, '');
+            retryPending.set(owner, serialized);
+            scheduleRetry();
+          }
+          deps.log.warn('provider group: reporting running tasks failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      );
     }
-    if (heartbeat !== null) {
-      cancel(heartbeat);
-      heartbeat = null;
+    if (retryPending.size === 0 && retry !== null) {
+      cancel(retry);
+      retry = null;
     }
-    if (anyRunning) heartbeat = schedule(() => {
-      heartbeat = null;
-      flush(true);
-    }, PROVIDER_GROUP_LEASE_HEARTBEAT_MS);
+    if (!anyRunning) {
+      if (heartbeat !== null) {
+        cancel(heartbeat);
+        heartbeat = null;
+      }
+      return;
+    }
+    if (heartbeat === null) {
+      heartbeat = schedule(() => {
+        heartbeat = null;
+        flush('heartbeat');
+      }, PROVIDER_GROUP_LEASE_HEARTBEAT_MS);
+    }
   }
 
   return {
@@ -91,15 +123,17 @@ export function createProviderGroupLeaseReporter(deps: ProviderGroupLeaseReporte
       if (disposed || debounce !== null) return;
       debounce = schedule(() => {
         debounce = null;
-        flush(false);
+        flush('notify');
       }, PROVIDER_GROUP_LEASE_DEBOUNCE_MS);
     },
     dispose() {
       disposed = true;
       if (debounce !== null) cancel(debounce);
       if (heartbeat !== null) cancel(heartbeat);
+      if (retry !== null) cancel(retry);
       debounce = null;
       heartbeat = null;
+      retry = null;
     },
   };
 }

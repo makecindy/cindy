@@ -8,7 +8,7 @@ import { readUtilityTextStream, streamTextResult } from './streamText.js';
 import { isOpenAiSubscriptionProvider, providerCatalogId } from '@cindy/model-providers';
 import { randomUUID } from 'node:crypto';
 
-import { type AgentKind, type Maker } from '@cindy/maker-core';
+import type { AgentKind, Maker, OneShotPart } from '@cindy/maker-core';
 import { normalizeProviderRequest, type CompatibilityHarness } from '@cindy/model-compat';
 import {
   appendProviderRequestPath,
@@ -34,6 +34,10 @@ import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js'
 import { MANAGED_OLLAMA_PROVIDER_ID, isManagedSidecarProviderId } from '../../shared/localModelRuntime.js';
 import { parseAuxiliaryModelRef, type ParsedAuxiliaryModelRef } from '../../shared/auxiliaryModelChain.js';
 import { requestUtilityTextWithinTimeout } from './utilityTextTimeout.js';
+import {
+  isRemoteUtilityRoute,
+  type RemoteUtilityRoute, type RemoteUtilityTextOptions, type RemoteUtilityTextReply,
+} from './remoteUtilityTextTypes.js';
 import type { UtilityTransportTrace } from './utilityTransportTrace.js';
 import {
   MAX_REASONING_REQUESTS,
@@ -71,6 +75,7 @@ export interface UtilityTextDispatchRoute {
   providerId: string;
   agentKind: AgentKind;
   model: string;
+  agentDeviceId?: string;
 }
 
 export type UtilityTextCandidate = {
@@ -96,6 +101,7 @@ export type UtilityTextRequestOptions = {
   reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
   disableReasoning?: boolean;
   signal?: AbortSignal;
+  parts?: OneShotPart[];
   systemPrompt?: string;
   onText?: (text: string) => void;
   onUsage?: UtilityTextUsageObserver;
@@ -105,8 +111,10 @@ export type UtilityTextRequestOptions = {
   providerId?: string;
   agentKind?: AgentKind;
   model?: string;
+  agentDeviceId?: string;
   pinnedProfileId?: string;
   bypassAuxiliaryModelHealth?: boolean;
+  reservePercent?: number;
 };
 
 export const DEDICATED_AUTO_REVIEW_CANDIDATES = Object.freeze([
@@ -164,6 +172,8 @@ export type AutoReviewAuxiliaryFallback = (
 export interface OneShotCandidatesPorts {
   getCatalog?: typeof getActiveCatalog;
   acquireSubscriptionAccount?: typeof import('../subscription-accounts/runtime.js').acquireSubscriptionAccount;
+  prepareCodexLoginReserve?(providerId: string, model: string | undefined, reservePercent: number): Promise<() => boolean>;
+  readLegacySubscriptionBelowReserve: typeof import('../subscription-accounts/runtime.js').readLegacySubscriptionBelowReserve;
   createUsageRecorder?: (attribution: AuxiliaryAttribution) => AuxiliaryUsageRecorder;
 
   readClaudeApiKey: typeof import('../maker-host/auth-adapters.js').readClaudeApiKey;
@@ -184,6 +194,8 @@ export interface OneShotCandidatesPorts {
   isAuxiliaryModelTemporarilyUnavailable?: (providerId: string, model: string, auxiliaryRef?: string, onClaim?: (release: () => void) => void) => boolean;
   captureAuxiliaryHealthObserver?: (chain?: ReturnType<typeof import('./resolveAuxiliaryModelChain.js').getEffectiveAuxiliaryModelChain>) => (result: UtilityTextResult, options: { sessionId?: string; operation?: AuxiliaryNoticeOperation; routeGuards?: ReadonlyMap<string, () => boolean> }) => void;
   reportAuxiliaryChainOutcome?: (outcome: 'success' | 'no_candidate' | 'failed') => void;
+  requestRemoteText?: (route: RemoteUtilityRoute, prompt: string, opts: RemoteUtilityTextOptions) => Promise<RemoteUtilityTextReply>;
+  captureRemoteRoute?: (route: RemoteUtilityRoute) => () => boolean;
 }
 
 export function createOneShotCandidates(ports: OneShotCandidatesPorts) {
@@ -504,6 +516,15 @@ async function requestUtilityText(
   },
 ): Promise<UtilityTextResult> {
   const owner = activeOwnerScopeKey();
+  if (opts?.agentDeviceId) {
+    const { agentDeviceId, agentKind } = opts;
+    const providerId = opts.providerId?.trim();
+    const model = opts.model?.trim();
+    if (!providerId || !model || (agentKind !== 'codex' && agentKind !== 'claude-code' && agentKind !== 'pi')) {
+      return { ok: false, reason: 'no_candidate', attempts: [] };
+    }
+    return requestRemoteProviderText(prompt, { agentDeviceId, providerId, agentKind, model }, opts);
+  }
   const explicitProviderId = opts?.providerId?.trim()
     || inferUniqueProviderId(opts?.agentKind, opts?.model);
   if (explicitProviderId) {
@@ -615,35 +636,42 @@ function captureAuxiliaryRoutes(refs: readonly string[]) {
       credentialRevision: getProviderRouteCredentialRevision(route.providerId),
     });
   };
-  const routes = refs.flatMap((ref) => {
+  const guards = refs.flatMap((ref): (() => boolean)[] => {
     const parsed = parseAuxiliaryModelRef(ref);
-    if (!parsed || (parsed.kind === 'catalog' && parsed.route.agentDeviceId)) return [];
+    if (!parsed) return [];
+    if (parsed.kind === 'catalog' && isRemoteUtilityRoute(parsed.route)) {
+      return ports.captureRemoteRoute ? [ports.captureRemoteRoute(parsed.route)] : [];
+    }
     const route = auxiliaryRefDispatchRoute(parsed);
-    return [{ route, snapshot: snapshotRoute(route) }];
+    const snapshot = snapshotRoute(route);
+    return [() => !isProviderRouteMutationInProgress(route.providerId) && snapshotRoute(route) === snapshot];
   });
-  return () => routes.every(({ route, snapshot }) =>
-      !isProviderRouteMutationInProgress(route.providerId) && snapshotRoute(route) === snapshot,
-    );
+  return () => guards.every(isCurrent => isCurrent());
 }
 
 function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefined {
   const chain = getEffectiveAuxiliaryModelChain();
-  if (chain.source !== 'custom' || chain.refs.length === 0) return undefined;
+  if (chain.source !== 'custom') return undefined;
+  const refs = chain.refs.filter((ref) => {
+    const parsed = parseAuxiliaryModelRef(ref);
+    return parsed && !(parsed.kind === 'catalog' && isRemoteUtilityRoute(parsed.route));
+  });
+  if (refs.length === 0) return undefined;
   const ownerScopeKey = activeOwnerScopeKey();
   const chainSnapshot = stableSnapshot(chain);
-  const routesCurrent = captureAuxiliaryRoutes(chain.refs);
+  const routesCurrent = captureAuxiliaryRoutes(refs);
   const stillCurrent = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerScopeKey
     && stableSnapshot(getEffectiveAuxiliaryModelChain()) === chainSnapshot && routesCurrent();
 
   return (prompt, opts) => auxiliaryRequestContext.run({ collect: false, connectRetry: true }, async () => {
     const { systemPrompt, evidence } = splitAutoReviewPrompt(prompt);
     const attempts: UtilityTextAttempt[] = [];
-    const queue = chain.refs.map(ref => ({ ref, attempt: 1 }));
+    const queue = refs.map(ref => ({ ref, attempt: 1 }));
     for (const { ref, attempt } of queue) {
       if (attempt > 1 && !await opts.retry?.beforeRetry()) break;
       if (opts.signal?.aborted || !stillCurrent()) break;
       const parsed = parseAuxiliaryModelRef(ref);
-      if (!parsed || (parsed.kind === 'catalog' && parsed.route.agentDeviceId)) continue;
+      if (!parsed) continue;
       const route = auxiliaryRefDispatchRoute(parsed);
       const routing = getCatalog().providers.find((provider) => provider.id === route.providerId)
         ?.routing[route.agentKind];
@@ -801,6 +829,7 @@ function auxiliaryRefDispatchRoute(parsed: ParsedAuxiliaryModelRef): UtilityText
       providerId: parsed.route.providerId,
       agentKind: parsed.route.agentKind,
       model: parsed.route.model,
+      ...(parsed.route.agentDeviceId ? { agentDeviceId: parsed.route.agentDeviceId } : {}),
     };
   }
   const profile = getUtilityModelProfile(parsed.id);
@@ -818,6 +847,10 @@ async function runDefaultProfileCandidates(
   opts?: UtilityTextRequestOptions,
 ): Promise<Extract<UtilityTextResult, { ok: true }> | null> {
   for (const candidate of candidates) {
+    if (opts?.parts && !profileAcceptsImages(candidate.profile)) {
+      attempts.push({ ...skippedAttempt(candidate.profile, 'model_unavailable'), incompatibleInput: true });
+      continue;
+    }
     if (isUtilityRouteDisabled(candidate.profile)) {
       attempts.push(skippedAttempt(candidate.profile, 'model_unavailable'));
       continue;
@@ -844,7 +877,7 @@ async function runDefaultProfileCandidates(
     const candidateOpts: UtilityTextRequestOptions = {
       ...(opts ?? {}),
       beforeDispatch: async (route) => {
-        if (isUtilityRouteDisabled(candidate.profile)) return false;
+        if (isUtilityRouteDisabled(candidate.profile) || (opts?.parts && !profileAcceptsImages(candidate.profile))) return false;
         if (opts?.beforeDispatch && !(await opts.beforeDispatch(route))) return false;
         return !isUtilityRouteDisabled(candidate.profile);
       },
@@ -950,8 +983,11 @@ async function requestDefaultUtilityText(
   const attempts: UtilityTextAttempt[] = [];
   const settle = (result: UtilityTextResult): UtilityTextResult => {
     if (callerCancelled || opts?.signal?.aborted || !requestSnapshotStillCurrent()) return result;
+    if (!result.ok && result.reason === 'no_candidate' && result.attempts.length > 0 &&
+      result.attempts.every(attempt => attempt.incompatibleInput)) return result;
+    const predictionAnswered = opts?.source === 'prompt-prediction' && attempts.some(attempt => attempt.outputRejected);
     reportAuxiliaryChainOutcome?.(
-      result.ok
+      result.ok || predictionAnswered
         ? 'success'
         : result.attempts.some((attempt) => attempt.status === 'failed') ? 'failed' : 'no_candidate',
     );
@@ -959,7 +995,9 @@ async function requestDefaultUtilityText(
   };
   for (const ref of chain.refs) {
     const parsed = parseAuxiliaryModelRef(ref);
-    if (!parsed || (parsed.kind === 'catalog' && parsed.route.agentDeviceId)) continue;
+    if (!parsed) continue;
+    const remoteRoute = parsed.kind === 'catalog' && isRemoteUtilityRoute(parsed.route) ? parsed.route : null;
+    if (remoteRoute && !ports.requestRemoteText) continue;
     if (
       requestOpts.beforeDispatch
       && !(await requestOpts.beforeDispatch(auxiliaryRefDispatchRoute(parsed)))
@@ -980,6 +1018,8 @@ async function requestDefaultUtilityText(
       const resolved = await resolveUtilityTextCandidates(maker, capability, parsed.id);
       const success = await runDefaultProfileCandidates(prompt, resolved.candidates, resolved.attempts, requestOpts);
       result = success ?? failedChainResult(resolved.attempts);
+    } else if (remoteRoute) {
+      result = await requestRemoteProviderText(prompt, remoteRoute, requestOpts);
     } else {
       result = await requestExplicitProviderText(prompt, { ...requestOpts, ...parsed.route });
     }
@@ -1006,6 +1046,48 @@ function stableSnapshot(value: unknown): string {
     return entry;
   };
   return JSON.stringify(normalize(value));
+}
+
+const REMOTE_TEXT_TIMEOUT_MS = 20_000;
+
+async function requestRemoteProviderText(
+  prompt: string,
+  route: RemoteUtilityRoute,
+  opts: UtilityTextRequestOptions,
+): Promise<UtilityTextResult> {
+  const { providerId, model } = route;
+  const transport: UtilityModelTransport = route.agentKind === 'codex' ? 'codex-responses' : 'litellm-chat-completions';
+  const unsuccessful = (failure: Omit<Extract<RemoteUtilityTextReply, { ok: false }>, 'ok'> & { outputRejected?: true }): UtilityTextResult => {
+    const attempt = { providerId, model, transport, ...failure } as UtilityTextAttempt;
+    return { ok: false, reason: attempt.status === 'skipped' ? 'no_candidate' : aggregateFailureReason([attempt]), attempts: [attempt] };
+  };
+  const requestRemoteText = ports.requestRemoteText;
+  if (!requestRemoteText) return unsuccessful({ status: 'skipped', reason: 'unsupported_transport' });
+  const timeoutMs = opts.timeoutMs ?? REMOTE_TEXT_TIMEOUT_MS;
+  return requestUtilityTextWithinTimeout(async (signal) => {
+    try {
+      const reply = await requestRemoteText(route, prompt, {
+        signal,
+        timeoutMs,
+        beforeDispatch: async () => !opts.beforeDispatch || opts.beforeDispatch(route),
+        systemPrompt: opts.systemPrompt,
+        responseInstructions: opts.responseInstructions,
+        maxTokens: opts.maxTokens,
+        reasoningEffort: opts.reasoningEffort,
+        disableReasoning: opts.disableReasoning,
+      });
+      if (!reply.ok) {
+        const { ok: _ok, ...failure } = reply;
+        return unsuccessful(failure);
+      }
+      const text = reply.text.trim();
+      validateUtilityResponse(text, opts);
+      opts.onText?.(text);
+      return { ok: true, text, providerId, model, transport };
+    } catch (error) {
+      return unsuccessful({ status: 'failed', ...classifyExecutionFailure(error) });
+    }
+  }, timeoutMs, opts.signal, () => unsuccessful({ status: 'failed', reason: 'timeout' }));
 }
 
 async function requestExplicitProviderText(
@@ -1070,6 +1152,11 @@ async function requestExplicitProviderText(
       }],
     };
   }
+  if (opts.parts && !acceptsImages(catalogModel)) {
+    return { ok: false, reason: 'no_candidate', attempts: [{
+      providerId: provider.id, model, transport, status: 'skipped', reason: 'model_unavailable', incompatibleInput: true,
+    }] };
+  }
   if (requestedModel && !configuredModels.some((item) =>
     item.id === requestedModel
     && isModelSelectableForNewRoute(item, { userProvider: provider.source === 'user' }))) {
@@ -1102,7 +1189,7 @@ async function requestExplicitProviderText(
     if (!currentProvider || !currentProvider.agents.includes(agentKind)) return false;
     const currentModel = currentProvider.models[agentKind]?.find((item) => item.id === model);
     if (
-      !currentModel ||
+      !currentModel || (opts.parts && !acceptsImages(currentModel)) ||
       !isModelSelectableForNewRoute(currentModel, { userProvider: currentProvider.source === 'user' })
     ) return false;
     return stableSnapshot({
@@ -1132,12 +1219,14 @@ async function requestExplicitProviderText(
       reasoningEffort: opts.reasoningEffort,
       disableReasoning: opts.disableReasoning,
       signal: opts.signal,
+      ...(opts.parts ? { parts: opts.parts } : {}),
       systemPrompt: opts.systemPrompt,
       onText: opts.onText,
       responseInstructions: opts.responseInstructions,
       validateResponse: opts.validateResponse,
       beforeDispatch: opts.beforeDispatch,
       routeStillCurrent,
+      reservePercent: opts.reservePercent,
     });
   }
 
@@ -1255,6 +1344,7 @@ async function requestExplicitProviderText(
         reasoningEffort: requestOpts?.reasoningEffort,
         disableReasoning: requestOpts?.disableReasoning,
         signal: requestOpts?.signal,
+        ...(requestOpts?.parts ? { parts: requestOpts.parts } : {}),
         systemPrompt: requestOpts?.systemPrompt,
         onText: requestOpts?.onText,
         responseInstructions: requestOpts?.responseInstructions,
@@ -1326,12 +1416,14 @@ async function requestBuiltinProviderText(
     reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
     disableReasoning?: boolean;
     signal?: AbortSignal;
+    parts?: OneShotPart[];
     systemPrompt?: string;
     onText?: (text: string) => void;
     responseInstructions?: string;
     validateResponse?: (text: string) => boolean;
     beforeDispatch?: (route: UtilityTextDispatchRoute) => Promise<boolean>;
     routeStillCurrent?: () => boolean;
+    reservePercent?: number;
   },
 ): Promise<UtilityTextResult> {
   const profile: UtilityModelProfile = {
@@ -1409,6 +1501,7 @@ async function requestBuiltinProviderText(
         maxTokens: requestOpts?.maxTokens ?? input.maxTokens,
         timeoutMs: requestOpts?.timeoutMs ?? input.timeoutMs,
         signal: requestOpts?.signal ?? input.signal,
+        ...(requestOpts?.parts ? { parts: requestOpts.parts } : {}),
         systemPrompt: requestOpts?.systemPrompt,
         onText: requestOpts?.onText,
         responseInstructions: requestOpts?.responseInstructions,
@@ -1439,11 +1532,25 @@ async function requestBuiltinProviderText(
         let creds: Awaited<ReturnType<typeof getChatgptBridgeAuth>>;
         let credentialStillCurrent: (() => boolean) | undefined;
         try {
+          const normalizedModel = catalogModel ? input.model.replace(/^chatgpt\//, '').replace(/\[1m\]$/, '') : undefined;
           lease = await ports.acquireSubscriptionAccount?.(
-            input.provider.id, catalogModel ? input.model.replace(/^chatgpt\//, '').replace(/\[1m\]$/, '') : undefined,
-            [], false, { resuming: false },
+            input.provider.id, normalizedModel,
+            [], false, { resuming: false, ...(input.reservePercent ? { reservePercent: input.reservePercent } : {}) },
           ) ?? null;
           if (signal.aborted) return cancelledUtilityTextResult(profile);
+          let reserveCurrent: (() => boolean) | undefined;
+          if (!lease && input.reservePercent) {
+            if (input.provider.id !== 'openai' && ports.prepareCodexLoginReserve) {
+              reserveCurrent = await ports.prepareCodexLoginReserve(input.provider.id, normalizedModel, input.reservePercent);
+            }
+            const belowReserve = reserveCurrent
+              ? !reserveCurrent()
+              : await ports.readLegacySubscriptionBelowReserve('openai', normalizedModel, input.reservePercent);
+            if (signal.aborted) return cancelledUtilityTextResult(profile);
+            if (belowReserve === true) {
+              return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
+            }
+          }
           if (lease) {
             lease.assertDispatchable();
             lease.running(true);
@@ -1455,7 +1562,7 @@ async function requestBuiltinProviderText(
             );
             creds = auth;
             credentialStillCurrent = () => {
-              try { lease?.assertDispatchable(); return auth.canDispatch(); }
+              try { lease?.assertDispatchable(); return (reserveCurrent?.() ?? true) && auth.canDispatch(); }
               catch { return false; }
             };
           } else {
@@ -1504,6 +1611,7 @@ async function requestBuiltinProviderText(
             timeoutMs: requestOpts?.timeoutMs ?? input.timeoutMs,
             supportsMaxOutputTokens: false,
             signal,
+            ...(requestOpts?.parts ? { parts: requestOpts.parts } : {}),
             systemPrompt: requestOpts?.systemPrompt,
             onText: requestOpts?.onText,
             responseInstructions: requestOpts?.responseInstructions,
@@ -1567,6 +1675,7 @@ async function requestBuiltinProviderText(
         maxTokens: requestOpts?.maxTokens ?? input.maxTokens,
         timeoutMs: requestOpts?.timeoutMs ?? input.timeoutMs,
         signal: requestOpts?.signal ?? input.signal,
+        ...(requestOpts?.parts ? { parts: requestOpts.parts } : {}),
         systemPrompt: requestOpts?.systemPrompt,
         onText: requestOpts?.onText,
         responseInstructions: requestOpts?.responseInstructions,
@@ -1696,6 +1805,7 @@ async function resolveCodexCandidate(
           maxTokens: opts?.maxTokens,
           timeoutMs: opts?.timeoutMs,
           signal: opts?.signal,
+          ...(opts?.parts ? { parts: opts.parts } : {}),
           systemPrompt: opts?.systemPrompt,
           responseInstructions: opts?.responseInstructions,
           onUsage: observer
@@ -1742,6 +1852,7 @@ function resolveLiteLlmCandidate(profile: UtilityModelProfile): UtilityTextCandi
         reasoningEffort: opts?.reasoningEffort,
         disableReasoning: opts?.disableReasoning,
         signal: opts?.signal,
+        ...(opts?.parts ? { parts: opts.parts } : {}),
         systemPrompt: opts?.systemPrompt,
         onText: opts?.onText,
         responseInstructions: opts?.responseInstructions,
@@ -1768,6 +1879,7 @@ async function requestLiteLlmText(input: {
   reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
   disableReasoning?: boolean;
   signal?: AbortSignal;
+  parts?: OneShotPart[];
   systemPrompt?: string;
   onText?: (text: string) => void;
   responseInstructions?: string;
@@ -1809,7 +1921,7 @@ async function requestLiteLlmText(input: {
                   content: instructions,
                 }]
               : []),
-            { role: 'user', content: input.prompt },
+            { role: 'user', content: chatContent(input) },
           ],
         }),
       });
@@ -1866,6 +1978,34 @@ async function requestLiteLlmText(input: {
 }
 
 type ProviderWire = 'chat-completions' | 'anthropic-messages' | 'responses';
+
+function acceptsImages(model: CatalogModel | undefined, fallback = false): boolean {
+  return model?.supportsImageInput ?? model?.modalities?.input.includes('image') ?? fallback;
+}
+
+function profileAcceptsImages(profile: UtilityModelProfile): boolean {
+  const provider = getCatalog().providers.find(item => item.id === utilityProfileRouteProviderId(profile));
+  const declared = profile.transport === 'litellm-chat-completions'
+    ? [provider?.models.codex, ...Object.values(provider?.models ?? {})].flatMap(models => models ?? [])
+    : provider?.models.codex ?? [];
+  const model = declared.find(item => item.id === profile.model
+    && (item.supportsImageInput !== undefined || item.modalities !== undefined));
+  return acceptsImages(model, profile.supportsImageInput);
+}
+
+function chatContent(input: { parts?: OneShotPart[]; prompt: string }) {
+  return input.parts?.map(part => part.type === 'image'
+    ? { type: 'image_url', image_url: { url: part.url } } : part) ?? input.prompt;
+}
+
+function anthropicContent(input: { parts?: OneShotPart[]; prompt: string }) {
+  return input.parts?.map(part => {
+    if (part.type === 'text') return part;
+    const mediaType = part.url.startsWith('data:image/png;') ? 'image/png' : 'image/jpeg';
+    const data = part.url.slice(part.url.indexOf(',') + 1);
+    return { type: 'image', source: { type: 'base64', media_type: mediaType, data } };
+  }) ?? input.prompt;
+}
 
 function findProviderModel(
   provider: ReturnType<typeof getActiveCatalog>['providers'][number],
@@ -1961,6 +2101,7 @@ async function requestProviderHttpText(input: {
   isOllama?: boolean;
   supportsMaxOutputTokens?: boolean;
   signal?: AbortSignal;
+  parts?: OneShotPart[];
   systemPrompt?: string;
   onText?: (text: string) => void;
   responseInstructions?: string;
@@ -2017,7 +2158,7 @@ async function requestProviderHttpText(input: {
           ...(rung.kind === 'off' ? { thinking: { type: 'disabled' } } : {}),
           ...(effort ? { output_config: { effort } } : {}),
           ...(input.onText ? { stream: true } : {}),
-          messages: [{ role: 'user', content: input.prompt }],
+          messages: [{ role: 'user', content: anthropicContent(input) }],
         };
       }
       const chatOffViaCompat = step.wire === 'chat-completions'
@@ -2027,7 +2168,9 @@ async function requestProviderHttpText(input: {
       const body: Record<string, unknown> = step.wire === 'responses'
         ? {
           model,
-          input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: input.prompt }] }],
+          input: [{ type: 'message', role: 'user', content: input.parts?.map(part => part.type === 'image'
+            ? { type: 'input_image', image_url: part.url }
+            : { type: 'input_text', text: part.text }) ?? [{ type: 'input_text', text: input.prompt }] }],
           ...(instructions ? { instructions } : {}),
           ...(!minimal ? { store: false, stream: true } : {}),
           ...(maxTokens !== undefined && input.supportsMaxOutputTokens !== false
@@ -2047,7 +2190,7 @@ async function requestProviderHttpText(input: {
           ...(input.onText ? { stream: true, ...(!minimal ? { stream_options: { include_usage: true } } : {}) } : {}),
           messages: [
             ...(instructions ? [{ role: 'system', content: instructions }] : []),
-            { role: 'user', content: input.prompt },
+            { role: 'user', content: chatContent(input) },
           ],
         };
       if (minimal || !input.compat) return body;
@@ -2433,6 +2576,7 @@ async function requestCustomProviderText(input: {
   reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
   disableReasoning?: boolean;
   signal?: AbortSignal;
+  parts?: OneShotPart[];
   systemPrompt?: string;
   onText?: (text: string) => void;
   responseInstructions?: string;
@@ -2518,6 +2662,7 @@ async function requestCustomProviderText(input: {
     timeoutMs: input.timeoutMs,
     isOllama: input.isOllama,
     signal: input.signal,
+    ...(input.parts ? { parts: input.parts } : {}),
     systemPrompt: input.systemPrompt,
     onText: input.onText,
     responseInstructions: input.responseInstructions,
@@ -2647,7 +2792,7 @@ function requestWithDiagnostics(...args: Parameters<typeof requestUtilityText>) 
   const opts = args[2];
   const collect = opts?.source === 'auxiliary-model-connection-test'
     || (!!ports.captureAuxiliaryHealthObserver && !opts?.providerId && !opts?.agentKind && !opts?.bypassAuxiliaryModelHealth);
-  return auxiliaryRequestContext.run({ collect, connectRetry: false }, () => meteredUtilityText(...args));
+  return auxiliaryRequestContext.run({ collect: !opts?.parts && collect, connectRetry: false }, () => meteredUtilityText(...args));
 }
 
 return { captureAuxiliaryRoutes, isUtilityRoutePaymentRequired, agentSupportsOneShot, getUtilityTextCandidates, isUtilityRouteDisabled, requestUtilityText: requestWithDiagnostics, requestExplicitUtilityText: metered(requestExplicitUtilityText), createCustomAutoReviewFallback, requestDedicatedAutoReviewCandidateText: metered(requestDedicatedAutoReviewCandidateText, 'auto-review'), toAnthropicApiModelId };

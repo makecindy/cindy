@@ -101,6 +101,7 @@ export class PiRpcProcess {
     commandType: string;
   }>();
   private closed = false;
+  private exitNotified = false;
   private startupStderr = '';
   private receivedRpcResponse = false;
   private exitError: Error | null = null;
@@ -134,6 +135,8 @@ export class PiRpcProcess {
       opts.onStderrLine?.(redacted);
     });
     this.transport.onClose((info) => {
+      if (this.exitNotified) return;
+      this.exitNotified = true;
       this.closed = true;
       this.exitError = this.createExitError(
         `pi process exited (code=${info.code}, signal=${info.signal})`,
@@ -228,10 +231,16 @@ export class PiRpcProcess {
 
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
-    const attempt = this.performClose();
+    let resolveAttempt!: () => void;
+    let rejectAttempt!: (err: unknown) => void;
+    const attempt = new Promise<void>((resolve, reject) => {
+      resolveAttempt = resolve;
+      rejectAttempt = reject;
+    });
     this.closePromise = attempt;
-    void attempt.catch(() => {
+    this.performClose().then(resolveAttempt, (err) => {
       if (this.closePromise === attempt) this.closePromise = null;
+      rejectAttempt(err);
     });
     return attempt;
   }
@@ -239,8 +248,12 @@ export class PiRpcProcess {
   private async performClose(): Promise<void> {
     this.closed = true;
     let killError: unknown = null;
+    const killRemoteSession = this.transport.killRemoteSession;
+    if (killRemoteSession) {
+      this.failAllPending(this.exitError ?? this.createExitError('pi RPC transport is closed'));
+    }
     try {
-      await this.transport.killRemoteSession?.();
+      await killRemoteSession?.call(this.transport);
     } catch (err) {
       killError = new Error(
         `pi killRemoteSession failed: ${err instanceof Error ? err.message : String(err)} — remote daemon session may still be running`,
@@ -252,10 +265,11 @@ export class PiRpcProcess {
     } catch (err) {
       transportError = err;
     }
-    if (transportError) {
-      this.failAllPending(
-        transportError instanceof Error ? transportError : new Error(String(transportError)),
-      );
+    if (this.pending.size > 0) {
+      const closeError = transportError
+        ? (transportError instanceof Error ? transportError : new Error(String(transportError)))
+        : (this.exitError ?? this.createExitError('pi RPC transport is closed'));
+      this.failAllPending(closeError);
     }
     if (killError) throw killError;
     if (transportError) throw transportError;
@@ -318,14 +332,16 @@ export class PiRpcProcess {
 
     const event = obj as PiRpcEvent;
     this.recordEventFrameDiagnostics(event);
-    for (const [id, entry] of this.pending) {
-      if (!entry.refreshTimeoutOnEvent?.(event)) continue;
-      clearTimeout(entry.timer);
-      entry.timer = setTimeout(() => {
-        if (this.pending.get(id) !== entry) return;
-        this.pending.delete(id);
-        entry.reject(new PiRpcRequestTimeoutError(entry.commandType, entry.timeoutMs));
-      }, entry.timeoutMs);
+    if (!this.closed) {
+      for (const [id, entry] of this.pending) {
+        if (!entry.refreshTimeoutOnEvent?.(event)) continue;
+        clearTimeout(entry.timer);
+        entry.timer = setTimeout(() => {
+          if (this.pending.get(id) !== entry) return;
+          this.pending.delete(id);
+          entry.reject(new PiRpcRequestTimeoutError(entry.commandType, entry.timeoutMs));
+        }, entry.timeoutMs);
+      }
     }
     this.opts.onEvent(event);
   }

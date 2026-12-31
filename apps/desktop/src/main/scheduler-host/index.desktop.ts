@@ -216,12 +216,12 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       resolveRouteCopyCapabilities,
       resolveDefaultModelRoute: resolveDefaultScheduleRoute,
       admitPluginEngine: async (route) => {
-        const target = { providerId: route.providerId, model: route.model, effort: route.effort, permissionMode: route.permissionMode };
+        const target = { providerId: route.providerId, model: route.model, effort: route.effort, carriedFastMode: route.carriedFastMode, permissionMode: route.permissionMode };
         const deviceId = route.agentDeviceId?.trim() || null;
         if (deviceId) {
           return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId, { forAdmission: true }));
         }
-        return admitPluginEngineSwitchTarget(target, await listPluginEngineViewsForAdmission(target.providerId), readModelDisableOverrides(),
+        return admitPluginEngineSwitchTarget(target, await listPluginEngineViewsForAdmission(target.providerId, target.model), readModelDisableOverrides(),
           pluginEngineSettingsOf);
       },
       schedulerQueue: {

@@ -13,6 +13,7 @@ import { wallpaperReadingFill, type WallpaperChoice } from '@/theme/wallpaper';
 import { Platform } from 'react-native';
 import { clearSharedTaskInvitationIntent, receiveSharedTaskInvitationIntent, getPendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';
 import { onSharedTaskMembershipChanged } from '@/device-link/sharedTaskMembershipSignal';
+import sharedTask from '@/i18n/locales/zh-CN/sharedTask.json';
 import SharedSessionScreen from '../../app/shared-session';
 
 const h = vi.hoisted(() => ({
@@ -22,7 +23,7 @@ const h = vi.hoisted(() => ({
   link: { sharedTaskAvailable: true, invoke: vi.fn(), openLink: vi.fn(), closeLink: vi.fn(), readDeviceList: vi.fn() },
   api: { list: vi.fn(), get: vi.fn(), join: vi.fn(), leave: vi.fn(), close: vi.fn(), isPrivateOwner: vi.fn(), noteHostClosed: vi.fn(), transportBlockReason: vi.fn(), transportPolicy: vi.fn() },
   store: { getSessions: vi.fn(), removeDevice: vi.fn(), setDeviceSessions: vi.fn(), upsertDeviceSession: vi.fn() },
-  t: (key: string, options?: { title?: string; link?: string }) => key === 'sharedTask.invitationMessage' ? `Join “${options?.title}”\n${options?.link}\nOpen the link, or paste it into Join Shared Task in Cindy.` : options?.title ? key + ':' + options.title : key,
+  t: (key: string, options?: { title?: string; link?: string }) => key === 'sharedTask.inviteNotice' ? sharedTask.inviteNotice : key === 'sharedTask.invitationMessage' ? `Join “${options?.title}”\n${options?.link}\nOpen the link, or paste it into Join Shared Task in Cindy.` : options?.title ? key + ':' + options.title : key,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: h.t }) }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: vi.fn(async () => null), setItem: vi.fn(async () => undefined) } }));
@@ -1160,4 +1161,13 @@ it.each(['blur', 'owner-change'] as const)('handles confirmed host-close fallbac
     expect(h.api.noteHostClosed).not.toHaveBeenCalled();
     expect(membershipNotifications).not.toHaveBeenCalled();
   }
+});
+
+it('explains the Worker restriction on guest messages before sharing', async () => {
+  h.params = { sessionId: 'task', deviceId: 'host' };
+  h.link.invoke.mockResolvedValue({ available: true, detail: null });
+  await render();
+  expect(findButton('sharedTask.open')).toBeDefined();
+  expect(element.textContent).toContain('访客的消息沿用房主为任务选择的权限设置，包括完全访问');
+  expect(element.textContent).toContain('访客的消息不能触发 Agent 向 Worker 派活');
 });

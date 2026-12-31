@@ -113,7 +113,15 @@ export type GhostScreenResult =
 export type GhostAssistantScreenResult =
   | { action: 'allow' }
   | { action: 'rewrite'; ghostId: string; ghostName: string; text: string }
-  | { action: 'render'; ghostId: string; ghostName: string; html: string; height?: number; text: string };
+  | {
+      action: 'render';
+      ghostId: string;
+      ghostName: string;
+      html: string;
+      height?: number;
+      text: string;
+      rewriteBy?: { ghostId: string; ghostName: string };
+    };
 
 export interface GhostSubscriptionGatewayDeps {
   listGhosts(): InstalledGhost[];
@@ -532,6 +540,10 @@ export class GhostSubscriptionGateway {
         this.deps.log?.info('ghost hook rendered assistant message', { ghostId, sessionId: input.sessionId });
       }
     }
+    const rewriteBy = lastRewriteGhost && {
+      ghostId: installedGhostStoragePart(lastRewriteGhost),
+      ghostName: lastRewriteGhost.manifest.name,
+    };
     if (renderGhost) {
       return {
         action: 'render',
@@ -540,15 +552,11 @@ export class GhostSubscriptionGateway {
         html: renderHtml,
         height: renderHeight,
         text: currentText,
+        ...(rewriteBy && currentText !== input.text ? { rewriteBy } : {}),
       };
     }
-    if (lastRewriteGhost) {
-      return {
-        action: 'rewrite',
-        ghostId: installedGhostStoragePart(lastRewriteGhost),
-        ghostName: lastRewriteGhost.manifest.name,
-        text: currentText,
-      };
+    if (rewriteBy) {
+      return { action: 'rewrite', ...rewriteBy, text: currentText };
     }
     return { action: 'allow' };
   }
@@ -931,6 +939,13 @@ export class GhostSubscriptionGateway {
       ...(p.action === 'context' ? { blocks: parseGhostContextBlocks(p.blocks) } : {}),
       ...(p.action === 'memories' ? { entries: parseGhostMemoryEntries(p.entries) } : {}),
     });
+  }
+
+  hasPendingHook(ghostId: string): boolean {
+    for (const pending of this.pendingHooks.values()) {
+      if (pending.ghostId === ghostId) return true;
+    }
+    return false;
   }
 
   dropGhost(ghostId: string): void {

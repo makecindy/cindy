@@ -4,6 +4,7 @@ import type { OutputLimitDetails } from '@cindy/maker-shared';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 
 import type { SubagentRecentActivity, WorkflowProgressEntry } from '@cindy/maker-shared/agent-task';
+import type { MessageSourcePlugin } from '@cindy/maker-shared/message-source';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import type { SubagentObservation } from '@cindy/maker-shared/subagent-observation';
 import {
@@ -20,6 +21,7 @@ export {
 
 export type AgentEventType =
   | 'text'
+  | 'user_message'
   | 'thinking'
   | 'tool_use'
   | 'tool_result'
@@ -36,6 +38,12 @@ export type AgentEventType =
   | 'session_id'
   | 'done'
   | 'error';
+
+export interface UserMessageEventData {
+  text: string;
+  receivedAt: number;
+  sourcePlugin: MessageSourcePlugin;
+}
 
 export interface TurnDiffEventData {
   turnId: string;

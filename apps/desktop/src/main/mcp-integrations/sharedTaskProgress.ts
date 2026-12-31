@@ -1,4 +1,4 @@
-import type { InvokeResultPayload } from '@cindy/device-link';
+import { isPeerOfflineUnconfirmedError, type InvokeResultPayload } from '@cindy/device-link';
 import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
@@ -96,7 +96,7 @@ export function createSharedTaskProgressReader(deps: SharedTaskCallerAccess & { 
       return { ok: true, title: typeof session.title === 'string' ? session.title : '', inTurn,
         observedAt: new Date().toISOString(), events: page.reverse().flatMap(progressEvent), nextBefore };
     } catch (error) {
-      const code = record(error)?.code;
+      const code = isPeerOfflineUnconfirmedError(error) ? 'DEVICE_OFFLINE' : record(error)?.code;
       const message = error instanceof Error ? error.message : '共享任务连接不可用。';
       const classified = classifyRemoteHistoryError(typeof code === 'string' ? code : 'INTERNAL', message);
       if (classified.errorCode === 'REMOTE_ACCESS_REVOKED') return failure(classified.errorCode, '当前账号或任务的共享访问已失效。');

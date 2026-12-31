@@ -105,6 +105,13 @@ describe('help ask core', () => {
     return vi.mocked(value.requestUtilityText).mock.calls[1]?.[0] ?? '';
   }
 
+  it('explains the cross-session restriction for other group members with tool access', async () => {
+    const prompt = await answerPromptFor('buddies', 'Can another group member ask my buddy to message an existing session?');
+
+    expect(prompt).toContain('Even with tool access, your buddy cannot send messages to other sessions when responding to another member.');
+    expect(prompt).toContain('Approval cannot override this restriction.');
+  });
+
   it.each(['feishu-bot', 'integrations'])('explains group member access under a buddy when help routes to %s alone', async (topic) => {
     const prompt = await answerPromptFor(topic, 'A buddy replies through my bot. How can other group members ask it questions?');
 
