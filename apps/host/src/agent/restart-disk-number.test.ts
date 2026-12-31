@@ -124,8 +124,10 @@ async function renumberedStats(t: TestContext, root: string) {
 
 async function disk(t: TestContext) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'disk-number-')));
+  const closing: Array<() => Promise<void>> = [];
+  t.after(async () => { for (const close of closing) await close(); });
   const volume = requested ? imageDisk(t, root) : await renumberedStats(t, root);
-  return { path: volume.path, async restart(files: string[]) {
+  return { path: volume.path, closing, async restart(files: string[]) {
     const read = () => files.map(file => lstatSync(file, { bigint: true }));
     const before = read();
     await volume.renumber();
@@ -243,7 +245,7 @@ async function fixture(t: TestContext) {
         await runtime.release();
       }
     })();
-    t.after(stop);
+    volume.closing.push(stop);
     return { pid: endpoint.pid, stop };
   }
 
@@ -331,4 +333,5 @@ test('an import cut short before the restart resumes after the disk gets another
   const outcome = await f.coordinate(f.binding);
   assert.equal(outcome, 'CLIENT', f.refusal());
   assert.equal(lstatSync(join(f.target, 'settings.json'), { bigint: true }).ino, imported);
+  await f.stop();
 });

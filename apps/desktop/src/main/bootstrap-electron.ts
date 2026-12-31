@@ -15,7 +15,9 @@ import { authenticatedHostAttachment } from './host-cutover-launch.js';
 import { authenticatedClientSingleton, retireDesktopTransports } from './host-cutover-launch.js';
 import {
   acquireScopedSingleInstanceLock,
+  buildPreReadyRelaunchArgs,
   getActiveAttachedClientData,
+  renameClientDataAfterLock,
   resolveAttachedServiceProfile,
   resolveBusinessUserDataDir,
 } from './attachedClientDataCore.js';
@@ -6392,7 +6394,8 @@ const shouldRequestLockForInstance =
     schedulerPassive: process.env.XDT_SCHEDULER_PASSIVE === '1',
   });
 const realUserDataDirForLock = resolveBusinessUserDataDir(app.getPath('userData'));
-const lockScopeDirForLock = authenticatedClientSingleton(realUserDataDirForLock, process.env) ?? (
+const serviceLockScopeDir = authenticatedClientSingleton(realUserDataDirForLock, process.env);
+const lockScopeDirForLock = serviceLockScopeDir ?? (
   getCindyVersionLockScope() === 'profile'
     ? realUserDataDirForLock
     : getCindyVersionLockScope() === 'dev'
@@ -6440,6 +6443,12 @@ const startupGate = runSingleInstanceStartupGate({
     ensureDir: (dir) => fs.mkdirSync(dir, { recursive: true }),
     layout: getActiveAttachedClientData(),
   }),
+  restartAfterLock: () => {
+    if (!renameClientDataAfterLock(getActiveAttachedClientData(), serviceLockScopeDir !== undefined)) return false;
+    app.relaunch({ args: buildPreReadyRelaunchArgs(process.argv.slice(1)) });
+    app.exit(0);
+    return true;
+  },
   onLockRejected: () => {
     if (startupUrlForLock && windowsHandoff) {
       const queued = windowsHandoff.forward(startupUrlForLock, startupRequestForLock);

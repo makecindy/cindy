@@ -66,6 +66,7 @@ export interface AttachedClientDataLayout {
   readonly profileDir: string;
   readonly scope: string;
   readonly root: string;
+  readonly renameTo?: string;
   readonly sessionDataDir: string;
   readonly crashDumpsDir: string;
 }
@@ -77,7 +78,7 @@ export interface AttachedClientDataPlan {
   readonly profileDir: string;
   readonly scope: string;
   readonly root: string;
-  readonly previousRoot: string;
+  readonly renameTo?: string;
   readonly sessionDataDir: string;
   readonly crashDumpsDir: string;
 }
@@ -181,6 +182,10 @@ function directoryScope(directory: string): { realDir: string; scope: string; re
   }
 }
 
+function entryExists(target: string): boolean {
+  return lstatSync(target, { bigint: true, throwIfNoEntry: false }) !== undefined;
+}
+
 function clientDataName(region: CindyRegion, scope: string): string {
   return `${region}-${scope.slice(0, 16)}`;
 }
@@ -267,7 +272,7 @@ export function peekAttachedClientDataRoot(input: {
     }
     const root = (input.unattendedService ? [recorded, scope] : [recorded])
       .map(value => path.join(verifiedParent, clientDataName(input.region, value)))
-      .find(candidate => lstatSync(candidate, { bigint: true, throwIfNoEntry: false }));
+      .find(entryExists);
     if (!root) return null;
     const verifiedRoot = verifyOwnedRealDirectory(root, true);
     if (
@@ -300,27 +305,34 @@ export function resolveAttachedClientDataPlan(input: AttachedClientDataInput): A
     throw recoveryFailure('DIRECTORY');
   }
   const parent = ensureIsolatedChildDir(realAppData, ATTACHED_CLIENT_DATA_PARENT, realProfile, input.platform);
-  const name = clientDataName(input.region, recorded);
+  const stableRoot = path.join(parent, clientDataName(input.region, recorded));
+  const previousName = clientDataName(input.region, scope);
+  const keepsPrevious = input.unattendedService && !entryExists(stableRoot) && entryExists(path.join(parent, previousName));
+  const name = keepsPrevious ? previousName : path.basename(stableRoot);
   const root = path.join(parent, name);
   return Object.freeze({
+    ...(keepsPrevious ? { renameTo: stableRoot } : {}),
     ...(input.unattendedService ? { unattendedService: true as const } : {}),
     parent,
     name,
     profileDir: realProfile,
     scope,
     root,
-    previousRoot: path.join(parent, clientDataName(input.region, scope)),
     sessionDataDir: path.join(root, 'session'),
     crashDumpsDir: path.join(root, 'Crashpad'),
   });
 }
 
-function keepPreviousRoot(plan: AttachedClientDataPlan): void {
-  if (existsSync(plan.root) || !existsSync(plan.previousRoot)) return;
+export function renameClientDataAfterLock(
+  layout: AttachedClientDataLayout | null,
+  serviceVerified: boolean,
+): boolean {
+  if (!serviceVerified || !layout?.renameTo) return false;
   try {
-    renameSync(verifyOwnedRealDirectory(plan.previousRoot, true), plan.root);
-  } catch (error) {
-    if (!existsSync(plan.root)) throw error;
+    if (!entryExists(layout.renameTo)) renameSync(verifyOwnedRealDirectory(layout.root, true), layout.renameTo);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -328,7 +340,6 @@ export function ensureAttachedClientDataDirs(
   plan: AttachedClientDataPlan,
   platform: NodeJS.Platform,
 ): AttachedClientDataLayout {
-  if (plan.unattendedService) keepPreviousRoot(plan);
   const firstServiceConnection = plan.unattendedService && !existsSync(plan.root);
   const root = ensureIsolatedChildDir(plan.parent, plan.name, plan.profileDir, platform);
   const sessionDataDir = ensureIsolatedChildDir(root, 'session', plan.profileDir, platform);
@@ -336,6 +347,7 @@ export function ensureAttachedClientDataDirs(
   return Object.freeze({
     ...(plan.unattendedService ? { unattendedService: true as const } : {}),
     ...(firstServiceConnection ? { firstServiceConnection: true as const } : {}),
+    ...(plan.renameTo ? { renameTo: plan.renameTo } : {}),
     profileDir: plan.profileDir,
     scope: plan.scope,
     root,

@@ -35,10 +35,15 @@ export interface ProfileCutover {
   sealRetirement?(): void;
 }
 
-function accountFileIdentity(path: string): string {
+function accountFile(path: string) {
   const stat = lstatSync(path, { bigint: true });
   if (!stat.isFile() || stat.nlink !== 1n || !stat.ino) throw new AdmissionError('HANDOVER_UNVERIFIED');
-  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+  const recorded = restartStableIdentity(stat);
+  return { recorded, identity: [stat.dev, recorded].join('/') };
+}
+
+function accountFileIdentity(path: string): string {
+  return accountFile(path).identity;
 }
 
 export async function admitHostProfile(profile: string, drizzleDir: string, cutover?: ProfileCutover, held?: () => boolean) {
@@ -109,8 +114,8 @@ export async function admitHostProfile(profile: string, drizzleDir: string, cuto
       for (const entry of files) {
         if (!entry.isFile()) throw new AdmissionError('HANDOVER_UNVERIFIED');
         const file = join(root, entry.name);
-        const identity = accountFileIdentity(file);
-        if (imported && imported.files.get(entry.name) !== restartStableIdentity(lstatSync(file, { bigint: true }))) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        const { identity, recorded } = accountFile(file);
+        if (imported && imported.files.get(entry.name) !== recorded) throw new AdmissionError('HANDOVER_UNVERIFIED');
         const indexPath = file + '-shm';
         const before = lstatSync(indexPath, { bigint: true, throwIfNoEntry: false });
         if (before && (!before.isFile() || before.nlink !== 1n)) throw new AdmissionError('HANDOVER_UNVERIFIED');

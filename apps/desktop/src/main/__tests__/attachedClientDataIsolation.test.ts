@@ -8,7 +8,6 @@ import {
   ATTACHED_CLIENT_DATA_PARENT,
   acquireScopedSingleInstanceLock,
   applyAttachedClientElectronPaths,
-  ensureAttachedClientDataDirs,
   flushAttachedClientStorageSafely,
   getActiveAttachedClientData,
   isIsolatedClientWriteTarget,
@@ -16,11 +15,15 @@ import {
   peekAttachedClientDataRoot,
   prepareAttachedClientDataDir,
   readAttachedFallbackJson,
+  renameClientDataAfterLock,
   resetAttachedClientDataForTest,
-  resolveAttachedClientDataPlan,
   resolveBusinessUserDataDir,
 } from '../attachedClientDataCore.js';
-import { recordedCutoverScope } from '../host-cutover-launch.js';
+import { recoveryStage } from '../handoverFailureCore.js';
+import { authenticatedClientSingleton, recordedCutoverScope } from '../host-cutover-launch.js';
+import { runSingleInstanceStartupGate } from '../singleInstanceStartupGate.js';
+import { attachUnattendedDesktop } from '../unattendedDesktop.js';
+import { serviceIdentity } from '../unattendedHostCore.js';
 import { startMainCompileCache, type MainCompileCacheRuntime } from '../mainCompileCache.js';
 
 const tempRoots: string[] = [];
@@ -75,10 +78,10 @@ describe('attachedClientDataCore', () => {
     expect(again?.root).toBe(layout!.root);
   });
 
-  it('keeps the window data an unattended service client saved under the name that included the disk number', () => {
+  function savedUnderPreviousName() {
     const root = mkRoot('cindy-g3-renamed-');
     const appDataDir = path.join(root, 'appData');
-    const profileDir = path.join(root, 'service', 'profile');
+    const profileDir = path.join(root, '.cindy-host-unattended', 'global', 'profile');
     mkdirSync(appDataDir, { mode: 0o700 });
     mkdirSync(profileDir, { recursive: true, mode: 0o700 });
     const input = {
@@ -92,44 +95,97 @@ describe('attachedClientDataCore', () => {
     const previous = path.join(parent, `global-${first.scope.slice(0, 16)}`);
     writeFileSync(path.join(first.root, 'Preferences'), 'saved');
     renameSync(first.root, previous);
-    mkdirSync(path.join(parent, 'global-0123456789abcdef'), { mode: 0o700 });
+    const saved = (directory: string) => readFileSync(path.join(directory, 'Preferences'), 'utf8');
+    const start = (layout: ReturnType<typeof open>, windowHoldsLock: boolean) => {
+      const events: string[] = [];
+      const gate = runSingleInstanceStartupGate({
+        shouldRequestLock: true,
+        isPackaged: true,
+        acquireLock: () => !windowHoldsLock,
+        restartAfterLock: () => renameClientDataAfterLock(layout, true),
+        onLockAcquired: () => events.push('window'),
+        onLockRejected: () => events.push('rejected'),
+        initStartupDiagnostics: () => {},
+        shouldDeliverVersionOpenEvents: () => false,
+        deliverVersionOpenEvents: () => {},
+        runColdStartLaunchAction: () => {},
+        registerPackagedOsIntegrations: () => {},
+      });
+      return { events, opensWindow: gate.canRunPrimaryLifecycle };
+    };
+    return { home: root, input, open, parent, previous, stable: first.root, saved, start };
+  }
 
-    expect(peekAttachedClientDataRoot(input)).toBe(previous);
-    expect(existsSync(previous)).toBe(true);
-    const updated = open();
-    expect(peekAttachedClientDataRoot(input)).toBe(first.root);
-    expect(updated.root).toBe(first.root);
-    expect(updated.firstServiceConnection).toBeUndefined();
-    expect(readFileSync(path.join(updated.root, 'Preferences'), 'utf8')).toBe('saved');
-    expect(readdirSync(parent).sort()).toEqual([path.basename(first.root), 'global-0123456789abcdef'].sort());
-
-    mkdirSync(previous, { mode: 0o700 });
-    writeFileSync(path.join(previous, 'Preferences'), 'older');
-    expect(readFileSync(path.join(open().root, 'Preferences'), 'utf8')).toBe('saved');
-    expect(readFileSync(path.join(previous, 'Preferences'), 'utf8')).toBe('older');
+  it('leaves the window data in place while an older window still holds the lock', () => {
+    const f = savedUnderPreviousName();
+    expect(peekAttachedClientDataRoot(f.input)).toBe(f.previous);
+    const layout = f.open();
+    expect(layout.root).toBe(f.previous);
+    expect(layout.sessionDataDir).toBe(path.join(f.previous, 'session'));
+    expect(layout.firstServiceConnection).toBeUndefined();
+    expect(f.start(layout, true)).toEqual({ events: ['rejected'], opensWindow: false });
+    expect(readdirSync(f.parent)).toEqual([path.basename(f.previous)]);
+    expect(f.saved(f.previous)).toBe('saved');
   });
 
-  it('keeps the saved window data when two clients start at the same time', () => {
-    const root = mkRoot('cindy-g3-rename-race-');
-    const appDataDir = path.join(root, 'appData');
-    const profileDir = path.join(root, 'service', 'profile');
-    mkdirSync(appDataDir, { mode: 0o700 });
-    mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-    const plan = resolveAttachedClientDataPlan({
-      appDataDir, profileDir, region: 'global', platform: process.platform, sameDirectoryCutover: false, unattendedService: true,
-    })!;
-    mkdirSync(plan.previousRoot, { mode: 0o700 });
-    writeFileSync(path.join(plan.previousRoot, 'Preferences'), 'saved');
-    const { previousRoot } = plan;
-    let reads = 0;
-    const late = { ...plan, get previousRoot() {
-      reads += 1;
-      if (reads === 2) renameSync(previousRoot, plan.root);
-      return previousRoot;
-    } };
-    expect(ensureAttachedClientDataDirs(late, process.platform).root).toBe(plan.root);
-    expect(reads).toBe(2);
-    expect(readFileSync(path.join(plan.root, 'Preferences'), 'utf8')).toBe('saved');
+  it.skipIf(process.platform === 'win32')('leaves the window data in place when the service runs another version', async () => {
+    const f = savedUnderPreviousName();
+    const layout = f.open();
+    const env = {};
+    const service = serviceIdentity(process.platform, { uid: process.getuid!(), username: 'test', homedir: f.home }, 'global', '');
+    expect(service.profile).toBe(f.input.profileDir);
+    const release = { version: '0.1.216', commit: 'c'.repeat(40), region: 'global' as const };
+    for (const [name, value] of Object.entries({
+      '.service-key-check': 'enrolled', 'host-api-token': 'token',
+      'host-endpoint.json': JSON.stringify({ ...release, instanceId: 'a', pid: 1, baseUrl: 'http://127.0.0.1:1' }),
+    })) writeFileSync(path.join(service.profile, name), value, { mode: 0o600 });
+    const refused = await attachUnattendedDesktop(service, { ...release, version: '0.1.217' }, env).catch((error: unknown) => error);
+    expect(recoveryStage(refused)).toBe('UPDATE');
+    expect(renameClientDataAfterLock(layout, authenticatedClientSingleton(f.input.profileDir, env) !== undefined)).toBe(false);
+    expect(readdirSync(f.parent)).toEqual([path.basename(f.previous)]);
+    expect(f.open().root).toBe(f.previous);
+    expect(f.saved(f.previous)).toBe('saved');
+  });
+
+  it('renames the window data once the service is verified and no other window is open, then restarts', () => {
+    const f = savedUnderPreviousName();
+    mkdirSync(path.join(f.parent, 'global-0123456789abcdef'), { mode: 0o700 });
+    expect(f.start(f.open(), false)).toEqual({ events: [], opensWindow: false });
+
+    const restarted = f.open();
+    expect(peekAttachedClientDataRoot(f.input)).toBe(f.stable);
+    expect(restarted.root).toBe(f.stable);
+    expect(restarted.firstServiceConnection).toBeUndefined();
+    expect(f.saved(restarted.root)).toBe('saved');
+    expect(readdirSync(f.parent).sort()).toEqual([path.basename(f.stable), 'global-0123456789abcdef'].sort());
+    expect(f.start(restarted, false)).toEqual({ events: ['window'], opensWindow: true });
+
+    mkdirSync(f.previous, { mode: 0o700 });
+    writeFileSync(path.join(f.previous, 'Preferences'), 'older');
+    expect(f.start(f.open(), false)).toEqual({ events: ['window'], opensWindow: true });
+    expect(f.saved(f.open().root)).toBe('saved');
+    expect(f.saved(f.previous)).toBe('older');
+  });
+
+  it('restarts without touching the window data when another start renamed it first', () => {
+    const f = savedUnderPreviousName();
+    const [late, first] = [f.open(), f.open()];
+    expect(f.start(first, false).opensWindow).toBe(false);
+    expect(f.start(late, false)).toEqual({ events: [], opensWindow: false });
+    expect(f.open().root).toBe(f.stable);
+    expect(f.saved(f.stable)).toBe('saved');
+  });
+
+  it.runIf(typeof process.getuid === 'function' && process.getuid() !== 0)('keeps working from the previous name when the rename fails', () => {
+    const f = savedUnderPreviousName();
+    const layout = f.open();
+    chmodSync(f.parent, 0o500);
+    try {
+      expect(f.start(layout, false)).toEqual({ events: ['window'], opensWindow: true });
+      expect(f.saved(layout.root)).toBe('saved');
+    } finally {
+      chmodSync(f.parent, 0o700);
+    }
   });
 
   it('returns null for non-managed mode and Linux cutover without touching paths', () => {
