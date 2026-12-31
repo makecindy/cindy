@@ -1448,6 +1448,7 @@ interface ElectronAPI {
   pageZoomOut: () => Promise<{ ok: true; zoomFactor: number }>;
   pageZoomReset: () => Promise<{ ok: true; zoomFactor: number }>;
   accessibilitySupport: import('../shared/accessibilitySupport').AccessibilitySupportBridge;
+  unsentWork?: import('../shared/unsentWork').UnsentWorkApi;
   composerClipboard: import('../shared/composerClipboard').ComposerClipboardBridge;
   /** Device screens of another computer shown inside this window (sidebar tab). */
   liveScreenEmbed?: import('../shared/remoteDesktopViewer').LiveScreenEmbedBridge;
@@ -4209,6 +4210,11 @@ interface ElectronAPI {
     truncatedRows: boolean;
     truncatedColumns: boolean;
   }>;
+
+  /** Read-only `.docx` document preview parsed in main with ZIP/size/text bounds. */
+  readDocxPreview: (params: {
+    filePath: string;
+  }) => Promise<import('../shared/docxPreview').DocxPreviewData>;
 
   // ── File header peek IPC (F-FI-8 fallback inference) ──
   /**

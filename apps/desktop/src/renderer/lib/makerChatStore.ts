@@ -551,6 +551,7 @@ import {
   clearIssueConfirmDraftsForSession,
   type IssueConfirmDraft,
 } from '@/lib/issueConfirmDraftStore';
+import { registerUnsentWork } from '@/lib/unsentWork';
 import { clearUserMessageEditDrafts } from '@/lib/userMessageEditDrafts';
 import {
   discardQueueComposerEditSession,
@@ -12477,6 +12478,17 @@ function hasStartedAnswer(draft: AskUserDraft | undefined): boolean {
   return Boolean(draft && (draft.attachments?.length || draft.selectedLabels?.length
     || draft.skippedKeys?.length || Object.keys(draft.answers).length));
 }
+
+function hasUnsentAnswer(state: SessionChatState): boolean {
+  if (state.pendingPlanReview?.annotations?.length) return true;
+  return [
+    ...allPendingQuestions(state).map((question) => questionDraftFor(state, question.requestId)),
+    state.protectedAskUser?.draft,
+    ...(state.parkedProtectedAsks ?? []).map((parked) => parked.draft),
+  ].some((draft) => hasStartedAnswer(draft) || Boolean(draft?.customInput?.trim()));
+}
+
+registerUnsentWork('question', () => [...sessions.values()].some(hasUnsentAnswer));
 
 function peekPendingInteractions(sessionId: string): PendingInteractionContent | null {
   const state = sessions.get(sessionId);
