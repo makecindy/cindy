@@ -274,7 +274,7 @@ export function createHostCompanionEntry(ports: {
       const actor = ownActors.get(profile.id);
       if (!actor || !canonical.has(profile.id) || profile.status === 'archived' || profile.status === 'deleting') return [];
       return [{
-        id: profile.id, actorId: actor.id, name: actor.name, description: profile.description,
+        id: profile.id, actorId: actor.id, name: profile.displayName, description: profile.description,
         avatar: actor.avatar ?? profile.avatar, avatarColor: profile.avatarColor,
         status: profile.status, canonicalSessionId: canonical.get(profile.id),
         lastMessagePreview: null, lastMessageAt: null, lastMessageRole: null,
@@ -436,7 +436,7 @@ export function createHostCompanionEntry(ports: {
         const values = { name: row.name, description: row.description, identity: row.identity ?? '' };
         const title = botProfileCopy.title;
         const large = Object.values(values).some(text => text.length > 12_000);
-        if (!large) resource.actions = [{ id: 'profile', label: title, fields: botProfileFields(),
+        if (!large) resource.actions = [...(resource.actions ?? []), { id: 'profile', label: title, fields: botProfileFields(),
           ...(stage && stage !== 'ready' && stage !== 'avatar' ? { disabled: true } : {}) }];
         resource.blocks = [...resource.blocks ?? [], large
           ? { id: 'profile', primitive: 'markdown', title, fallbackMarkdown: Object.values(values).join('\n\n').slice(0, 60_000) }

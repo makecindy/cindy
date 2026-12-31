@@ -582,7 +582,7 @@ test('companion-entry lists from the last roster while one refresh runs, and wai
   configureHostOwner({ userDataDir: profile, ownerId: 'companion-entry-stale-list-fixture' });
   configureAppDataDir(path.join(profile, 'app-data'));
   const rows = {
-    profiles: [{ id: 'home-bot', description: 'Fixture buddy', avatar: '🙂', avatarColor: 'blue', status: 'active',
+    profiles: [{ id: 'home-bot', displayName: 'Home buddy', description: 'Fixture buddy', avatar: '🙂', avatarColor: 'blue', status: 'active',
       hiddenAt: null, pinnedAt: null, updatedAt: 1, currentVersion: 1 }],
     links: [{ botId: 'home-bot', sessionId: 'home-session' }],
   };
@@ -633,6 +633,7 @@ test('companion-entry lists from the last roster while one refresh runs, and wai
   assert.deepEqual(routes, ['/me', '/actors']);
 
   clock = 60_001;
+  rows.profiles[0].displayName = 'Renamed buddy';
   const hung = Promise.withResolvers();
   me = () => hung.promise;
   const first = list();
@@ -640,6 +641,7 @@ test('companion-entry lists from the last roster while one refresh runs, and wai
   assert.equal(await listedNow(first), true, 'an expired roster is listed without waiting for the identity read');
   assert.equal(await listedNow(second), true);
   assert.deepEqual(await roster(first), ['home-bot']);
+  assert.equal((await first.read).items[0].display.title, 'Renamed buddy');
   assert.deepEqual(await roster(second), ['home-bot']);
   assert.deepEqual(routes, ['/me', '/actors', '/me'], 'concurrent stale lists share one background refresh');
   hung.reject(new Error('network unavailable'));

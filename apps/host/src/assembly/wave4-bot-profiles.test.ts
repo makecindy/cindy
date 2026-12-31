@@ -730,11 +730,17 @@ test('mobile profile changes persist through the Host writer and reject stale ve
   const client = { protocolVersion: 1 as const, primitives: ['form', 'action'] };
   const read = () => entry.get!(ctx, { ref, client });
   const previous = await read();
-  const input = { name: 'Beta', description: 'About Beta', identity: 'Reviewer' };
+  const input = { name: 'Beta', description: 'Reviewer profile', identity: 'Reviewer' };
   await entry.invokeSettingsAction(ctx, { client, collectionId: ref.collectionId, resourceRef: ref,
     actionId: previous.actions![0].id, input }, () => {});
   const current = await read();
   assert.notEqual(previous.revision, current.revision);
+  const titles = async (query = '') => (await entry.list(ctx, { client, collectionId: ref.collectionId, query }))
+    .items.map(item => item.display.title);
+  assert.equal(current.display.title, input.name);
+  assert.deepEqual(await titles(), [input.name]);
+  assert.deepEqual(await titles('beTA'), [input.name]);
+  assert.deepEqual(await titles('Alpha'), []);
   const form = current.blocks?.find(block => block.id === 'profile');
   assert.deepEqual((form!.data as { values: unknown }).values, input);
   assert.equal(f.botChanges.at(-1)?.botId, f.botId);
