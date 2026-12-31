@@ -116,6 +116,7 @@ vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: () => ({ sessions: state.localSessions }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
+  remoteProjectsStore: { getDeviceLifecycleEpoch: () => 0 },
   useRemoteProjectSessions: () => state.remoteSessions,
   useRemoteInitialDiscoverySettled: () => true,
   useRemoteBootstrapLoadingDeviceIds: () => new Set(),

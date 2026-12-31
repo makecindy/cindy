@@ -1,5 +1,12 @@
 import { isWindowShown, subscribeWindowShown } from '@/hooks/useWindowVisible';
 import { extractIpcError } from '@/utils/ipcError';
+import {
+  capturePeerUpstreamAttempt,
+  isPeerSteadilyUnavailableError,
+  recordPeerUpstreamDisconnected,
+  subscribePeerUpstreamCleared,
+  type PeerUpstreamAttemptFence,
+} from './remoteChannelBackoff';
 
 const RETRY_BASE_MS = 5_000;
 const RETRY_MAX_MS = 15_000;
@@ -18,6 +25,8 @@ interface ReadState {
   until: number;
   timer?: ReturnType<typeof setTimeout>;
   attempt?: object;
+  upstreamFence?: PeerUpstreamAttemptFence;
+  awaitingPeer: boolean;
   attemptWasRequested: boolean;
   ignoreAttemptFailure: boolean;
   recoveredDuringAttempt: boolean;
@@ -49,6 +58,7 @@ export function createRemoteResourceReadRetry(deviceLink: object, read: (deviceI
       state = {
         failures: 0,
         until: 0,
+        awaitingPeer: false,
         attemptWasRequested: false,
         ignoreAttemptFailure: false,
         recoveredDuringAttempt: false,
@@ -147,6 +157,14 @@ export function createRemoteResourceReadRetry(deviceLink: object, read: (deviceI
     }
   });
 
+  const offUpstreamCleared = subscribePeerUpstreamCleared((deviceId) => {
+    const state = states.get(deviceId);
+    if (!state?.awaitingPeer || state.attempt) return;
+    state.awaitingPeer = false;
+    readEarly(state);
+    arm(deviceId, state);
+  });
+
   const clearAll = () => {
     for (const deviceId of [...states.keys()]) forget(deviceId);
   };
@@ -157,6 +175,8 @@ export function createRemoteResourceReadRetry(deviceLink: object, read: (deviceI
       stopTimer(state);
       const attempt = {};
       state.attempt = attempt;
+      state.upstreamFence = capturePeerUpstreamAttempt(deviceId);
+      state.awaitingPeer = false;
       state.attemptWasRequested = state.readRequested;
       state.ignoreAttemptFailure = false;
       state.recoveredDuringAttempt = false;
@@ -200,7 +220,11 @@ export function createRemoteResourceReadRetry(deviceLink: object, read: (deviceI
       state.failures += 1;
       state.until = Date.now()
         + withJitter(Math.min(RETRY_BASE_MS * 2 ** (state.failures - 1), RETRY_MAX_MS));
-      state.automaticRetryDue = state.failures <= MAX_AUTOMATIC_RETRIES && !state.responsiveReadUsed;
+      state.awaitingPeer = isPeerSteadilyUnavailableError(deviceId, error)
+        && state.upstreamFence !== undefined
+        && recordPeerUpstreamDisconnected(deviceId, error, state.upstreamFence);
+      state.automaticRetryDue = !state.awaitingPeer
+        && state.failures <= MAX_AUTOMATIC_RETRIES && !state.responsiveReadUsed;
       yieldTurn(deviceId);
       arm(deviceId, state);
     },
@@ -256,6 +280,7 @@ export function createRemoteResourceReadRetry(deviceLink: object, read: (deviceI
     clearAll,
     dispose(): void {
       offShown();
+      offUpstreamCleared();
       readers.delete(reader);
       clearAll();
     },

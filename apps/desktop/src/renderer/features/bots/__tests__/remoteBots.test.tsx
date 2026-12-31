@@ -41,9 +41,10 @@ import {
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
 } from '@cindy/maker-shared/botGroupChat';
-import { DeviceLinkError, parseRemoteCollectionListRequest, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
+import { DeviceLinkError, PEER_NOT_REACHED_MESSAGE, parseRemoteCollectionListRequest, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { parseRemoteBots, remoteBotKey, isRemoteBotUnread, remoteBotUnread } from '../remoteBotRoster';
 import { setDataOwnerGeneration, getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { clearAllPeerUpstreamDisconnected, clearPeerUpstreamDisconnected, isPeerUpstreamDisconnected } from '@/features/device-link/remoteChannelBackoff';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { resetBotReadStateForTests, startBotReadStateSync, getBotReadStateSyncStatus, subscribeBotReadState } from '../botReadState';
 import { botReadStateFixture } from './botReadStateFixture';
@@ -1636,6 +1637,81 @@ describe.each([
       expect(result.current.bots).toHaveLength(1);
       expect(result.current.groups.size).toBe(1);
     });
+
+  describe('when the computer is listed online but cannot be reached', () => {
+    const notReached = () => new Error(`Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_NOT_CONNECTED] ${PEER_NOT_REACHED_MESSAGE}`);
+    beforeEach(() => clearAllPeerUpstreamDisconnected());
+    afterEach(() => clearAllPeerUpstreamDisconnected());
+
+    it('reads each list once, then waits for the connection probe to succeed', async () => {
+      let reachable = false;
+      onList(async (collectionId) => {
+        if (!reachable) throw notReached();
+        return healthy(collectionId);
+      });
+      const { result } = mount();
+      await advance(0);
+      await advance(3_600_000);
+      expect(calls()).toEqual({ teammates: 1, groups: 1 });
+      expect(isPeerUpstreamDisconnected('a')).toBe(true);
+
+      reachable = true;
+      act(() => clearPeerUpstreamDisconnected('a'));
+      await advance(0);
+      expect(calls()).toEqual({ teammates: 2, groups: 2 });
+      expect(result.current.bots).toHaveLength(1);
+      expect(result.current.groups.size).toBe(1);
+      await advance(3_600_000);
+      expect(calls()).toEqual({ teammates: 2, groups: 2 });
+    });
+
+    it('waits again after every probe that turns out not to have reached it', async () => {
+      onList(async () => { throw notReached(); });
+      mount();
+      await advance(0);
+      for (let round = 1; round <= 3; round += 1) {
+        const before = calls();
+        act(() => clearPeerUpstreamDisconnected('a'));
+        await advance(600_000);
+        const after = calls();
+        expect(after.teammates - before.teammates).toBeLessThanOrEqual(1);
+        expect(after.groups - before.groups).toBeLessThanOrEqual(1);
+        expect(isPeerUpstreamDisconnected('a')).toBe(true);
+      }
+    });
+
+    it('keeps retrying when the connection recovered while the read was failing', async () => {
+      const pending: Array<(error: Error) => void> = [];
+      let reachable = false;
+      onList(collectionId => (reachable
+        ? Promise.resolve(healthy(collectionId))
+        : new Promise((_, reject) => { pending.push(reject); })));
+      const { result } = mount();
+      await advance(0);
+      act(() => clearPeerUpstreamDisconnected('a'));
+      reachable = true;
+      await act(async () => { pending.forEach(reject => reject(notReached())); });
+      expect(isPeerUpstreamDisconnected('a')).toBe(false);
+      await advance(delays[0]);
+      expect(calls()).toEqual({ teammates: 2, groups: 2 });
+      expect(result.current.bots).toHaveLength(1);
+    });
+
+    it('reads at once when it comes back online', async () => {
+      let reachable = false;
+      onList(async (collectionId) => {
+        if (!reachable) throw notReached();
+        return healthy(collectionId);
+      });
+      const { result } = mount();
+      await advance(0);
+      reachable = true;
+      act(() => h.status({ status: 'online', dataPathChangedDeviceId: 'a' }));
+      await advance(0);
+      expect(calls()).toEqual({ teammates: 2, groups: 2 });
+      expect(result.current.bots).toHaveLength(1);
+    });
+  });
 
   it('stops retrying on its own after two attempts and still honours a later change', async () => {
     let failing = true;
