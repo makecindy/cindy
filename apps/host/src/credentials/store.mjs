@@ -6,8 +6,8 @@ import { unattendedCodec } from '../unattended/vault.ts';
 import { desktopKeyCodec } from './desktop-key.ts';
 import { createNativeCredentialCodec } from './native-codec.mjs';
 
-import { deriveLinuxOsCryptKey, decryptOsCryptPayload, encryptOsCryptPayload } from './oscrypt.mjs';
-import { readLinuxKeyringSecret } from './linux-keyring.mjs';
+import { LinuxCredentialError } from './linux-desktop-codec.ts';
+import { linuxKeyCodec, openLinuxCodec } from './linux-codec.ts';
 
 const MAX_DECRYPT_CACHE_ENTRIES = 256;
 const CREDENTIAL_PROBE_PLAINTEXT = 'cindy-host-credential-round-trip-probe-v1';
@@ -157,10 +157,10 @@ export async function createCredentialStore(options) {
   let codec = options.codec ?? unattendedCodec(options.userDataDir) ?? desktopKeyCodec(options.userDataDir);
   if (!codec) {
     if (platform === 'linux') {
-      const key = await (options.keyPromise
-        ?? readLinuxKeyringSecret(options.keyringApplication).then(deriveLinuxOsCryptKey)
-      ).catch(() => { throw new SafeStorageUnavailableError('Unlock the system keyring before connecting Cindy Host.'); });
-      codec = { encrypt: value => encryptOsCryptPayload(value, key), decrypt: value => decryptOsCryptPayload(value, key) };
+      codec = await (options.keyPromise?.then(linuxKeyCodec) ?? openLinuxCodec(options)).catch(error => {
+        throw new SafeStorageUnavailableError(error instanceof LinuxCredentialError ? error.message
+          : 'Unlock the system keyring before connecting Cindy Host.');
+      });
     } else if (platform === 'darwin' || platform === 'win32') {
       codec = createNativeCredentialCodec(options);
     } else {
@@ -278,6 +278,48 @@ export async function createCredentialStore(options) {
     return { status: 'ok', value: plaintext, rawCiphertext: ciphertext };
   }
 
+  function backedUp(recordKey, ciphertext) {
+    const prefix = `${recordKey}.enc.unreadable-`;
+    return fs.readdirSync(dir).some(name => name.startsWith(prefix) && name.endsWith(UNREADABLE_BACKUP_SUFFIX) &&
+      readExistingCiphertext(path.join(dir, name)) === ciphertext);
+  }
+
+  function keepUnreadable(recordKey, ciphertext) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const backupPath = path.join(
+      dir,
+      `${recordKey}.enc.unreadable-${backupTimestamp()}-${randomUUID().slice(0, 8)}${UNREADABLE_BACKUP_SUFFIX}`,
+    );
+    fs.writeFileSync(backupPath, ciphertext, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    return backupPath;
+  }
+
+  let sameKey = !codec.keepsUnreadable;
+  function assertSameKey() {
+    let unreadable;
+    for (const name of !sameKey && fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+      const recordKey = /^([a-zA-Z0-9_-]+)\.enc(?:\.bak)?$/.exec(name)?.[1];
+      if (!recordKey) continue;
+      const record = readDetailed(recordKey);
+      if (record.status === 'ok' || (record.status === 'decrypt-failed' && backedUp(recordKey, record.ciphertext))) {
+        sameKey = true;
+        return;
+      }
+      unreadable ??= record.error;
+    }
+    if (unreadable) throw unreadable;
+  }
+
+  function prepareReplacement(recordKey) {
+    if (!codec.keepsUnreadable) return;
+    assertSameKey();
+    const existing = readDetailed(recordKey);
+    if (existing.status === 'io-error') throw existing.error;
+    if (existing.status === 'decrypt-failed' && !backedUp(recordKey, existing.ciphertext)) {
+      keepUnreadable(recordKey, existing.ciphertext);
+    }
+  }
+
   function writeCiphertextAtomically(recordKey, encrypted, assertCommit) {
     const file = recordPath(recordKey);
     const backup = `${file}.bak`;
@@ -333,7 +375,10 @@ export async function createCredentialStore(options) {
 
   return {
     relayRecord: (owner, id, guard, expectedRoot) => captureRelayRecord(options.userDataDir, owner, id, codec, guard, expectedRoot),
-    encrypt: value => codec.encrypt(value),
+    encrypt(value) {
+      assertSameKey();
+      return codec.encrypt(value);
+    },
     decrypt: value => decryptCached(value),
     observeSnapshot(recordKey, changed) {
       const file = recordPath(recordKey);
@@ -388,6 +433,7 @@ export async function createCredentialStore(options) {
     },
     write(recordKey, value, assertCommit) {
       recordPath(recordKey);
+      prepareReplacement(recordKey);
       writeCiphertextAtomically(recordKey, codec.encrypt(value), assertCommit);
     },
     remove(recordKey, assertCommit) {
@@ -421,13 +467,7 @@ export async function createCredentialStore(options) {
     readDetailed,
     writeRawBackup(recordKey, rawCiphertext) {
       recordPath(recordKey);
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const backupPath = path.join(
-        dir,
-        `${recordKey}.enc.unreadable-${backupTimestamp()}-${randomUUID().slice(0, 8)}${UNREADABLE_BACKUP_SUFFIX}`,
-      );
-      fs.writeFileSync(backupPath, rawCiphertext, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-      return backupPath;
+      return keepUnreadable(recordKey, rawCiphertext);
     },
     removeRawBackup(backupPath) {
       if (typeof backupPath !== 'string' || path.dirname(backupPath) !== dir) return;

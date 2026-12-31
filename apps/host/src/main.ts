@@ -478,7 +478,7 @@ import { applyAppShortcutChange } from './app-shortcuts-change.js';
 import { applySidebarSettingsChange } from './sidebar-settings-change.js';
 import { createHostByokCodexRefresher, createHostByokRuntime, type HostByokRuntime } from './agent/byok-runtime.js';
 import { isExternalOrganizationByokUser } from '../../desktop/src/main/model-access/organizationManaged.js';
-import { createCredentialStore } from './credentials/store.mjs';
+import { createCredentialStore, SafeStorageUnavailableError } from './credentials/store.mjs';
 import { adoptDesktopCredentialKey } from './credentials/desktop-key.js';
 import { createHostServer } from './server.mjs';
 import { createHostSshRuntime } from './ssh/runtime.js';
@@ -692,13 +692,16 @@ if (command === 'providers') {
     process.exitCode = 1;
   }
 } else if (command === 'status') {
+  let unavailableReason = 'Credential store is unavailable; unlock it to inspect sign-in status.';
   try {
     const login = await readAdoptedSessionState({
       userDataDir: resolveHostDataDir(),
       keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
-    }).catch((error: unknown) => (isUndecryptableCredentialError(error)
-      ? { authenticated: null, realm: null, signInUnreadable: true }
-      : { authenticated: null, realm: null, credentialStoreUnavailable: true }));
+    }).catch((error: unknown) => {
+      if (isUndecryptableCredentialError(error)) return { authenticated: null, realm: null, signInUnreadable: true };
+      if (process.platform === 'linux' && error instanceof SafeStorageUnavailableError) unavailableReason = error.message;
+      return { authenticated: null, realm: null, credentialStoreUnavailable: true };
+    });
     const processStatus = await readHostProcessStatus(resolveHostDataDir());
     const state = { ...login, ...processStatus,
       skillProjectionBoundary: await readStatusSkillProjectionBoundary(processStatus) };
@@ -724,7 +727,7 @@ if (command === 'providers') {
         console.log('Run cindy-host login again to finish setting up this account\'s Skills.');
       }
       if ('signInUnreadable' in login) console.error('Saved sign-in cannot be read. Your local data is intact; sign in again with Cindy or cindy-host login.');
-      if ('credentialStoreUnavailable' in login) console.error('Credential store is unavailable; unlock it to inspect sign-in status.');
+      if ('credentialStoreUnavailable' in login) console.error(unavailableReason);
     }
   } catch (error) {
     console.error(`cindy-host status failed: ${error instanceof Error ? error.message : String(error)}`);

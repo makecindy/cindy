@@ -1,5 +1,5 @@
 import { execFile, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -72,6 +72,23 @@ it('buffers macOS open-url during managed release verification and replays it on
     if (child.error) throw child.error;
     expect(child.status, child.stderr).toBe(0);
     expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual(['cindy://session/task-1?device=desktop&message=m%202']);
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+it('opens the keyring for the Host without starting the Desktop', () => {
+  const profile = mkdtempSync(path.join(tmpdir(), 'cindy-credential-start-'));
+  const receipt = path.join(profile, 'receipt.json');
+  try {
+    const child = spawnSync(process.execPath, [
+      '--require', localRequire.resolve('tsx/cjs'),
+      path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receipt, 'credential-helper',
+    ], { encoding: 'utf8' });
+    if (child.error) throw child.error;
+    expect(child.status, child.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual({ userData: profile, appName: 'Cindy', admitted: null, appReady: false, v8Flags: [] });
+    expect(readdirSync(profile)).toEqual(['receipt.json']);
   } finally {
     rmSync(profile, { recursive: true, force: true });
   }

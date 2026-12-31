@@ -87,12 +87,13 @@ import {
 import { createKeychainMarkerIo } from './devKeychainMarkerIo.js';
 import { isPackagedNativeAbiSmoke, runPackagedNativeAbiSmoke } from './packagedNativeAbiSmoke.js';
 import { abortStartup, isStartupAborted } from './startupAbort.js';
+import { isLinuxCredentialHelper, runLinuxCredentialHelper } from './linuxCredentialHelper.js';
 import { enableBaselineCodeFlushing } from './process-monitor/v8-code-flushing.js';
 
 if (isPackagedNativeAbiSmoke()) {
   void runPackagedNativeAbiSmoke();
 } else {
-  void launchDesktop(protocol, startDesktop).catch((err) => {
+  void (isLinuxCredentialHelper() ? runLinuxCredentialHelper() : launchDesktop(protocol, startDesktop)).catch((err) => {
     if (isStartupAborted(err)) return;
     stderr.write(`[cindy] fatal: ${(err as Error).stack ?? err}\n`);
     app.exit(1);

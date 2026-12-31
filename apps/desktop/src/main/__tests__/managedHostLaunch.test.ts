@@ -15,7 +15,7 @@ import { build } from 'esbuild';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cutoverScope, retirementFileIdentity } from '../host-cutover-launch';
 import { recoveryFailure, recoveryMessage, recoveryStage } from '../handoverFailureCore';
-import { linuxCutoverPaths } from '../linuxCutoverBinding';
+import { linuxCutoverPaths, publishLinuxRetirement } from '../linuxCutoverBinding';
 import { initLogger } from '../logger';
 import { sendCredentialKey } from '../managedCredentialKey';
 import { describeProfileCheck, formatProfileCheck, type ProfileCheck } from '../managedProfileCheckCore';
@@ -43,11 +43,10 @@ afterEach(async () => {
   await rm(appData, { recursive: true, force: true });
 });
 
-function installed(host: string) {
-  const platform = windows ? 'win32' as const : 'darwin' as const;
+function installed(host: string, platform: 'win32' | 'darwin' | 'linux' = windows ? 'win32' : 'darwin') {
   const resources = path.join(appData, 'app', 'Resources');
   const bin = path.join(resources, 'cindy-host', 'bin');
-  const desktop = windows ? path.join(appData, 'app', 'Cindy.exe') : path.join(appData, 'app', 'MacOS', 'Cindy');
+  const desktop = path.join(appData, 'app', ...(windows ? ['Cindy.exe'] : platform === 'linux' ? ['Cindy'] : ['MacOS', 'Cindy']));
   mkdirSync(bin, { recursive: true });
   mkdirSync(path.dirname(desktop), { recursive: true });
   writeFileSync(desktop, 'desktop fixture');
@@ -133,6 +132,26 @@ posix('hands the key to the coordinator without leaving it in arguments, setting
   expect(seen.env).not.toHaveProperty('OPENSSL_CONF');
   const visible = JSON.stringify([seen.args, seen.flags, seen.env]);
   for (const encoding of ['hex', 'base64', 'latin1'] as const) expect(visible).not.toContain(key.toString(encoding));
+});
+
+it.skipIf(windows || process.getuid?.() === 0).each([
+  [['--password-store=basic', '--password-store=gnome-libsecret'], 'gnome-libsecret'],
+  [['--password-store=somewhere-else'], null],
+  [[], null],
+])('tells the Linux Host which keyring the desktop was started with: %j', async (args, store) => {
+  const report = path.join(appData, 'keyring.json');
+  const f = installed(`import { writeFileSync, renameSync } from 'node:fs';
+writeFileSync(${JSON.stringify(report + '.tmp')}, JSON.stringify({ store: process.env.CINDY_HOST_PASSWORD_STORE ?? null }));
+renameSync(${JSON.stringify(report + '.tmp')}, ${JSON.stringify(report)});
+`, 'linux');
+  mkdirSync(path.join(f.source, '.dev-instances'), { mode: 0o700 });
+  publishLinuxRetirement(linuxCutoverPaths(appData, 'global'), f.source, 'linux:' + randomUUID(), 'fixture', 1);
+  vi.stubEnv('CINDY_HOST_PASSWORD_STORE', 'inherited');
+  const argv = process.argv;
+  process.argv = [f.desktop, ...args];
+  try { expect(await launcher.enterManagedDesktop(f.input, f.resources, verify)).toBe('coordinate'); }
+  finally { process.argv = argv; }
+  expect(await vi.waitFor(() => JSON.parse(readFileSync(report, 'utf8')), { timeout: 15_000 })).toEqual({ store });
 });
 
 posix('omits --use-system-ca and propagates NODE_USE_SYSTEM_CA=0 when explicitly disabled', async () => {

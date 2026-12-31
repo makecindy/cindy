@@ -39,6 +39,7 @@ import { isWindowsUpdateRunning } from './windowsUpdateLock.js';
 import { CREDENTIAL_KEY_FD, receiveCredentialKey, sendCredentialKey } from './managedCredentialKey.js';
 import type { DesktopCredentialKey } from './desktopCredentialKey.js';
 import { managedHostEnvironment } from './managedHostEnvironment.js';
+import { linuxPasswordStoreEnvironment } from './linuxPasswordStore.js';
 import {
   checkNotCompleted, describeProfileCheck, formatProfileCheck, parseProfileCheck, MAX_PROFILE_ANSWER, type ProfileCheck,
 } from './managedProfileCheckCore.js';
@@ -648,7 +649,8 @@ function hostChild(input: Installation, resources: string, phase: Phase, binding
   const useSystemCa = process.env.NODE_USE_SYSTEM_CA !== '0';
   const env = { ...managedHostEnvironment(input.platform), ...(useSystemCa ? {} : { NODE_USE_SYSTEM_CA: '0' }),
     CINDY_HOST_REGION: input.region, CINDY_HOST_APP_DATA_DIR: input.appData,
-    CINDY_HOST_DATA_DIR: locations(input).target, CINDY_HOST_PORT: '0', CINDY_MANAGED_HANDOVER: '1' };
+    CINDY_HOST_DATA_DIR: locations(input).target, CINDY_HOST_PORT: '0', CINDY_MANAGED_HANDOVER: '1',
+    ...(input.platform === 'linux' ? linuxPasswordStoreEnvironment(process.argv) : {}) };
   const args = [...(useSystemCa ? ['--use-system-ca'] : []), ...(mac ? ['--disable-sigusr1'] : []),
     main, 'serve', '--handover-to-host', '--managed-handover=' + phase, '--profile-binding=' + binding];
   if (phase === 'coordinate') args.push('--retiring-pid=' + process.pid);
