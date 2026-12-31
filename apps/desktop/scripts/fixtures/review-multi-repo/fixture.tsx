@@ -161,6 +161,23 @@ const NARROW_REPOS: ReviewReposResult = {
   ],
 };
 
+const LONG_LIST_REPOS: ReviewReposResult = {
+  eligible: true,
+  defaultRepoPath: 'services/worker-22',
+  activeAutoRepo: null,
+  truncated: false,
+  truncatedReason: null,
+  repos: Array.from({ length: 22 }, (_, index) => {
+    const num = String(index + 1).padStart(2, '0');
+    return {
+      relativePath: `services/worker-${num}`,
+      branch: index === 21 ? 'feat/batch-checkpoint' : 'main',
+      isDetached: false,
+      changedFiles: index % 4,
+    };
+  }),
+};
+
 const SINGLE_REPOS: ReviewReposResult = {
   eligible: false,
   defaultRepoPath: null,
@@ -172,6 +189,7 @@ const SINGLE_REPOS: ReviewReposResult = {
 
 function reposForCase(variant: string): ReviewReposResult {
   if (variant === 'dropdown-expanded') return EXPANDED_REPOS;
+  if (variant === 'dropdown-long-list') return LONG_LIST_REPOS;
   if (variant === 'narrow-long-path') return NARROW_REPOS;
   if (variant === 'single-repo') return SINGLE_REPOS;
   return DEFAULT_REPOS;

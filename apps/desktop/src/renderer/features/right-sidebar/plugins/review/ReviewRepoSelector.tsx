@@ -156,10 +156,12 @@ export function ReviewRepoSelector({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [listboxEl, setListboxEl] = useState<HTMLDivElement | null>(null);
   const listboxId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const listboxRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const pendingScrollRef = useRef<'none' | 'open' | 'navigate'>('none');
 
   const allOptions: SelectorOption[] = [
     ...(activeAutoRepo
@@ -214,10 +216,40 @@ export function ReviewRepoSelector({
   }, [disabled, open]);
 
   useEffect(() => {
-    if (open && currentIndex >= 0) {
+    if (!open || !listboxEl || currentIndex < 0) return;
+    const mode = pendingScrollRef.current;
+    if (mode === 'none') return;
+    const scrollTarget = () => {
       optionRefs.current[currentIndex]?.scrollIntoView?.({ block: 'nearest' });
+    };
+    scrollTarget();
+    if (mode === 'navigate') {
+      pendingScrollRef.current = 'none';
+      return;
     }
-  }, [open, currentIndex, query]);
+    const hasAvailableHeight = () =>
+      typeof getComputedStyle === 'function' &&
+      getComputedStyle(listboxEl)
+        .getPropertyValue('--radix-popover-content-available-height')
+        .trim().length > 0;
+    if (hasAvailableHeight() || typeof ResizeObserver === 'undefined') {
+      pendingScrollRef.current = 'none';
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      if (pendingScrollRef.current !== 'open') {
+        observer.disconnect();
+        return;
+      }
+      scrollTarget();
+      if (hasAvailableHeight()) {
+        pendingScrollRef.current = 'none';
+        observer.disconnect();
+      }
+    });
+    observer.observe(listboxEl);
+    return () => observer.disconnect();
+  }, [open, listboxEl, currentIndex, query]);
 
   if (allOptions.length === 0) return null;
   if (allOptions.length < 2 && !(truncated && selectedRepoPath !== null)) return null;
@@ -268,14 +300,21 @@ export function ReviewRepoSelector({
       event.preventDefault();
       if (visibleOptions.length > 0) {
         const step = event.key === 'ArrowDown' ? 1 : -1;
+        pendingScrollRef.current = 'navigate';
         setActiveIndex((currentIndex + step + visibleOptions.length) % visibleOptions.length);
       }
     } else if (event.key === 'Home') {
       event.preventDefault();
-      if (visibleOptions.length > 0) setActiveIndex(0);
+      if (visibleOptions.length > 0) {
+        pendingScrollRef.current = 'navigate';
+        setActiveIndex(0);
+      }
     } else if (event.key === 'End') {
       event.preventDefault();
-      if (visibleOptions.length > 0) setActiveIndex(visibleOptions.length - 1);
+      if (visibleOptions.length > 0) {
+        pendingScrollRef.current = 'navigate';
+        setActiveIndex(visibleOptions.length - 1);
+      }
     } else if (event.key === 'Enter') {
       event.preventDefault();
       const chosen = visibleOptions[currentIndex];
@@ -294,6 +333,7 @@ export function ReviewRepoSelector({
           if (disabled && nextOpen) return;
           setOpen(nextOpen);
           if (nextOpen) {
+            pendingScrollRef.current = 'open';
             setQuery('');
             setActiveIndex(
               Math.max(
@@ -301,6 +341,8 @@ export function ReviewRepoSelector({
                 allOptions.findIndex((option) => option.key === selected.key),
               ),
             );
+          } else {
+            pendingScrollRef.current = 'none';
           }
         }}
       >
@@ -347,7 +389,7 @@ export function ReviewRepoSelector({
           align="start"
           sideOffset={4}
           aria-label={t('rightSidebar.review.repoSelector.listAria')}
-          className="flex max-h-[min(24rem,var(--radix-popover-content-available-height))] w-[22rem] max-w-[calc(100vw-1rem)] flex-col gap-1 p-1"
+          className="flex max-h-[min(24rem,var(--radix-popover-content-available-height,24rem))] w-[22rem] max-w-[calc(100vw-1rem)] flex-col gap-1 p-1"
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             if (showSearch) inputRef.current?.focus();
@@ -370,6 +412,7 @@ export function ReviewRepoSelector({
               placeholder={t('rightSidebar.review.repoSelector.searchPlaceholder')}
               value={query}
               onChange={(value) => {
+                pendingScrollRef.current = 'navigate';
                 setQuery(value);
                 setActiveIndex(0);
               }}
@@ -379,6 +422,7 @@ export function ReviewRepoSelector({
           <div
             ref={(node) => {
               listboxRef.current = node;
+              setListboxEl(node);
               if (typeof panelRef === 'function') panelRef(node);
               else if (panelRef && 'current' in panelRef) {
                 (panelRef as { current: HTMLDivElement | null }).current = node;
@@ -393,6 +437,12 @@ export function ReviewRepoSelector({
               currentIndex >= 0 ? `${listboxId}-${currentIndex}` : undefined
             }
             onKeyDown={showSearch ? undefined : handleNavigationKeyDown}
+            onWheel={() => {
+              if (pendingScrollRef.current === 'open') pendingScrollRef.current = 'none';
+            }}
+            onPointerDown={() => {
+              if (pendingScrollRef.current === 'open') pendingScrollRef.current = 'none';
+            }}
             className="relative min-h-0 overflow-y-auto focus:outline-none"
           >
             <MenuHighlightLayer />
@@ -413,7 +463,10 @@ export function ReviewRepoSelector({
                     checked: isSelected,
                     current: index === currentIndex,
                   })}
-                  onMouseMove={() => setActiveIndex(index)}
+                  onMouseMove={() => {
+                    if (pendingScrollRef.current === 'open') pendingScrollRef.current = 'none';
+                    setActiveIndex(index);
+                  }}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => pickOption(option)}
                   className={cn(

@@ -908,7 +908,7 @@ describe('ReviewTabBody multi-repository selection', () => {
   it('clears stale MarkdownDiffPreview and ImageDiffPreview when switching repos with the same filename', async () => {
     const [mdDiff] = parseGitDiffs(
       'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n',
-      'unstaged',
+      { source: 'unstaged' },
     );
     const betaMdDeferred = Promise.withResolvers<ReviewMarkdownPreviewData>();
     const loadMarkdown = vi.fn(async (): Promise<ReviewMarkdownPreviewData> => ({
@@ -1044,6 +1044,9 @@ describe('ReviewTabBody multi-repository selection', () => {
       await waitFor(() =>
         expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' }),
       );
+      scrollIntoView.mockClear();
+      fireEvent.mouseMove(screen.getAllByRole('option')[2]!);
+      expect(scrollIntoView).not.toHaveBeenCalled();
     } finally {
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }
