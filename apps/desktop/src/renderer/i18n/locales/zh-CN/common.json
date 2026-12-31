@@ -90,7 +90,8 @@
     "WINDOW_DATA_COPY_FAILED": "未能带入原来的窗口资料（内嵌浏览器登录、界面设置、草稿和窗口位置等）。原目录里的资料完好无损。可以重试，或先不带过去直接打开 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重试",
     "WINDOW_DATA_COPY_SKIP": "先不带过去",
-    "WINDOW_DATA_COPY_CANCEL": "退出"
+    "WINDOW_DATA_COPY_CANCEL": "退出",
+    "MAC_LOGIN_SESSION_BUSY": "你在退出过 macOS 登录后重新打开了 Cindy，但旧后台仍有任务在运行，暂未重启后台。当前任务里可能暂时无法打开网页、文件或系统弹窗；等任务结束后退出并重开 Cindy 即可恢复。"
   },
   "antigravityVerification": {
     "title": "Google 账号需要验证",

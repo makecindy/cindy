@@ -90,7 +90,8 @@
     "WINDOW_DATA_COPY_FAILED": "元のウィンドウデータ（内蔵ブラウザのログイン、画面設定、下書き、ウィンドウ位置など）をコピーできませんでした。元のフォルダのデータはそのまま残っています。再試行するか、コピーせずに Cindy を開くことができます。",
     "WINDOW_DATA_COPY_RETRY": "再試行",
     "WINDOW_DATA_COPY_SKIP": "コピーせずに続行",
-    "WINDOW_DATA_COPY_CANCEL": "終了"
+    "WINDOW_DATA_COPY_CANCEL": "終了",
+    "MAC_LOGIN_SESSION_BUSY": "macOS からログアウトして再ログインした際に実行中のタスクがあったため、以前のバックグラウンドサービスを維持しています。リンク・ファイル・システムダイアログが開けない場合があります。タスク完了後に Cindy を終了して開き直すと回復します。"
   },
   "antigravityVerification": {
     "title": "Google アカウントの確認",

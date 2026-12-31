@@ -6,7 +6,13 @@ import {
 } from './host-window-adapters/hostLibraryPickWindowCore.js';
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
-import { hasManagedRetirement, managedSwitchPostponed, pendingManagedRetirement } from './profileHandoverLauncher.js';
+import {
+  consumeStaleMacLoginSessionNotice,
+  hasManagedRetirement,
+  hasStaleMacLoginSessionNotice,
+  managedSwitchPostponed,
+  pendingManagedRetirement,
+} from './profileHandoverLauncher.js';
 import { installedHandoverSwitch } from './hostHandoverSwitchCore.js';
 import { registerHandoverSwitchIpc, reopenAfterFailedSwitch } from './hostHandoverSwitchIpc.js';
 import { prepareCustomVersionForHandoverWithRollback } from './profileHandoverCustomVersion.js';
@@ -547,7 +553,13 @@ import { enrollDesktopOutboxRootOnLockAcquired } from './cindy-media/outboxEnrol
 import { describeErrorChain } from './utils/errorChain.js';
 import { clearLegacyImagesFromWindow, createStorageIpcHandlers } from './cindy-media/storageIpc';
 import { registerLocalAgentConfirmationIpc, cancelLocalAgentConfirmations } from './local-agent/confirmation.js';
-import { confirmInWindow, isMainConfirmationHostWindow, registerMainConfirmationIpc } from './mainConfirmation.js';
+import {
+  confirmInWindow,
+  isMainConfirmationHostWindow,
+  onMainConfirmationHostReady,
+  registerMainConfirmationIpc,
+  showNoticeInWindow,
+} from './mainConfirmation.js';
 import { disposeLocalAgentHost, localAgentConnections, localAgentDeveloperConnection, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } from './local-agent/service.js';
 import { clearLocalEntries, remoteMediaMemoryCounters } from './device-link/remoteMediaCacheStore';
 import {
@@ -8193,6 +8205,19 @@ const registerIpcHandlers = () => {
   registerSidebarWindowExpansionIpc();
   registerWindowMaximizedStateIpc();
   registerMainConfirmationIpc();
+  if (hasStaleMacLoginSessionNotice()) {
+    const showStaleLoginSessionNotice = () => {
+      if (!hasStaleMacLoginSessionNotice()) return true;
+      if (!showNoticeInWindow(mainWindowRef, t('profileHandover.MAC_LOGIN_SESSION_BUSY'))) return false;
+      consumeStaleMacLoginSessionNotice();
+      return true;
+    };
+    if (!showStaleLoginSessionNotice()) {
+      const stop = onMainConfirmationHostReady(() => {
+        if (showStaleLoginSessionNotice()) stop();
+      });
+    }
+  }
   ipcMain.on('window-minimize', (event) => {
     const window = BrowserWindow.fromWebContents(event.sender) ?? mainWindowRef;
     if (window) minimizeWindow(window);
