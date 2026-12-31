@@ -310,6 +310,7 @@ export async function openDmThreadTab(opts: {
   deviceId?: string;
   deviceName?: string;
   botName?: string;
+  animate?: boolean;
 }): Promise<string | null> {
   const sessionId = opts.sidebarSessionId ?? opts.rootSessionId;
   const focusPatch = opts.focusMessageId ? { focusMessageId: opts.focusMessageId, focusNonce: nextFocusNonce() } : undefined;
@@ -333,7 +334,9 @@ export async function openDmThreadTab(opts: {
   if (pendingPluginSelection) pendingPluginSelection.isCurrent = isCurrent;
   const reveal = () => {
     setActiveGlobalTabId(null);
-    requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
+    requestRightSidebarVisibility('open', {
+      sessionId, userInitiated: true, ...(opts.animate === false ? { animate: false } : {}),
+    });
   };
   let selection: PendingPluginSelection | null = null;
   const revealOptimistically = () => {

@@ -1416,9 +1416,17 @@ export function createXdtHelperMcpServer(
       const entries = sendToSession && toolAllowed(allowed, sendToSession)
         ? [{ ...entryTools[0]!, description: jobDiscovery(allowed) + listToolsWithSendDiscovery }, callListing(allowed)]
         : [{ ...entryTools[0]!, description: jobDiscovery(allowed) + entryTools[0]!.description }, entryTools[1]!];
+      const questionTools = await asyncQuestionListing();
+      const context = resolveLiziMcpSessionContext(sessionCtx);
+      if (context.agentKind === 'codex' && !isOrcaWorkerVendorOptions(context.vendorOptions)
+        && questionTools.some(tool => tool.name === 'manage_user_questions')) {
+        const listing = entries[0]!;
+        entries[0] = { ...listing, description: listing.description
+          + ' After using native request_user_input_async, call manage_user_questions directly to review pending questions and withdraw obsolete ones, including questions clearly answered in ordinary chat.' };
+      }
       return { tools: [
         ...entries,
-        ...(await asyncQuestionListing()),
+        ...questionTools,
         ...(await ownerInteractionListing()),
         ...(await machineListing()),
         ...(allowed.categories?.has('bots')

@@ -88,6 +88,9 @@ export async function executeSidebarCommand(
   if (command.type === 'open-background-tasks-tab') {
     await openBackgroundTasksTab(command.sessionId, {
       ...(command.focusTaskId ? { focusTaskId: command.focusTaskId } : {}),
+      ...(command.focusTaskKind ? { focusTaskKind: command.focusTaskKind } : {}),
+      ...(command.focusTaskTitle ? { focusTaskTitle: command.focusTaskTitle } : {}),
+      ...(command.focusTaskCommand ? { focusTaskCommand: command.focusTaskCommand } : {}),
     });
     return;
   }

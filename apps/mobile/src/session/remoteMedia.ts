@@ -75,12 +75,14 @@ export interface MobileResolvedRemoteMedia {
 }
 
 export interface MobileRemoteMediaFetchOptions {
+  videoUploadRequested?: () => boolean;
   metadataOnly?: boolean;
   yieldsToReads?: boolean;
   onFileTrace?: (trace: number) => void;
   playback?: boolean;
   adaptivePlayback?: boolean | 'stalled';
   originalImage?: boolean;
+  originalCacheMiss?: boolean;
   revalidate?: boolean;
   latest?: boolean;
   beforeFetch?: () => Promise<unknown>;

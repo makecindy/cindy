@@ -14,7 +14,7 @@ import path from 'node:path';
 import { createHostIpcDocumentPolicy, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { getHostDocumentLifetime, captureWritableGrant, capturePickedDirectory, createHostDocumentRegistry } from './document-lifetime.ts';
-import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, PICKER_GRANT_TTL_MS, recordClientDirectorySelection, takeClientDirectorySelections } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.ts';
+import { CROSS_PROCESS_CLOCK_SKEW_MS, DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, PICKER_GRANT_TTL_MS, recordClientDirectorySelection, takeClientDirectorySelections } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.ts';
 
 const writable = 'maker:set-writable-dirs';
 const lock = 'maker:input:set-edit-lock';
@@ -730,4 +730,60 @@ test('consumed picker grants stay rejected across document disconnect, multi-rec
     { retained: [], workingDir: undefined },
   ), /PERMISSION_DENIED/);
   u2.disconnect();
+});
+
+test('document open, renew and directory picker grants tolerate 15ms forward clock skew without extending expiry, reject skew beyond 2s, and block replay across the skewed window', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { directory, selection } = await picked(t);
+  const f = fixture(t);
+
+  assert.equal((await f.control('too-far', 'open', { born: f.now() + CROSS_PROCESS_CLOCK_SKEW_MS + 1 })).status, 403);
+  assert.equal((await f.control('expired', 'open', { born: f.now() - DOCUMENT_LIFETIME_MS })).status, 403);
+
+  const openSkewed = await f.control('skew-open', 'open', { born: f.now() + 15 });
+  assert.equal(openSkewed.status, 200);
+  await f.call('skew-open', lock, { args: ['open-lock', true], documentTicket: openSkewed.body.result });
+  assert.deepEqual([...f.held], ['open-lock']);
+  f.advance(DOCUMENT_LIFETIME_MS);
+  t.mock.timers.tick(DOCUMENT_LIFETIME_MS);
+  assert.equal(f.held.size, 0);
+
+  const renewDoc = await f.open('skew-renew');
+  await f.call('skew-renew', lock, { args: ['renew-lock', true], documentTicket: renewDoc });
+  assert.equal((await f.control('skew-renew', 'renew', { ticket: renewDoc, sent: f.now() + CROSS_PROCESS_CLOCK_SKEW_MS + 1 })).status, 403);
+  assert.equal((await f.control('skew-renew', 'renew', { ticket: renewDoc, sent: f.now() - DOCUMENT_LIFETIME_MS })).status, 403);
+  f.advance(DOCUMENT_LIFETIME_MS / 2);
+  t.mock.timers.tick(DOCUMENT_LIFETIME_MS / 2);
+  assert.equal((await f.control('skew-renew', 'renew', { ticket: renewDoc, sent: f.now() + 15 })).status, 200);
+  f.advance(DOCUMENT_LIFETIME_MS);
+  t.mock.timers.tick(DOCUMENT_LIFETIME_MS);
+  assert.equal(f.held.size, 0);
+
+  const pickDoc = await f.open('page');
+  const makePick = (expiresAt, id = randomUUID(), doc = 'page') => ({ ...selection, id, document: doc, expiresAt });
+  assert.equal((await f.use('page', pickDoc, makePick(f.now() + PICKER_GRANT_TTL_MS + CROSS_PROCESS_CLOCK_SKEW_MS + 1))).status, 403);
+  assert.equal((await f.use('page', pickDoc, makePick(f.now()))).status, 403);
+
+  const acceptedPick = makePick(f.now() + PICKER_GRANT_TTL_MS + 15);
+  assert.equal((await f.use('page', pickDoc, acceptedPick)).status, 200);
+  assert.deepEqual(f.effects, [[directory]]);
+
+  const renewAcrossPickerTtl = async (doc, ticket) => {
+    for (let step = 0; step < 5; step++) {
+      f.advance(DOCUMENT_LIFETIME_MS / 2);
+      t.mock.timers.tick(DOCUMENT_LIFETIME_MS / 2);
+      assert.equal((await f.control(doc, 'renew', { ticket, sent: f.now() })).status, 200);
+    }
+  };
+  f.beforeApply(() => renewAcrossPickerTtl('page', pickDoc));
+  const clampedPick = makePick(f.now() + PICKER_GRANT_TTL_MS + 15);
+  assert.equal((await f.use('page', pickDoc, clampedPick)).status, 403);
+  f.beforeApply(() => {});
+
+  const replayDoc = await f.open('replay-page');
+  const replayPick = makePick(f.now() + PICKER_GRANT_TTL_MS + 1_500, randomUUID(), 'replay-page');
+  assert.equal((await f.use('replay-page', replayDoc, replayPick)).status, 200);
+  await renewAcrossPickerTtl('replay-page', replayDoc);
+  f.advance(500);
+  assert.equal((await f.use('replay-page', replayDoc, replayPick)).status, 403);
 });

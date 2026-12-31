@@ -24,6 +24,7 @@ import {
 } from '../../shared/controlledModelCatalog.js';
 
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { logicalPoolShare } from './agentNetPoolTarget.js';
 import { noteMetadataScopeChange, type MetadataScopeChange } from './metadataScopeChange.js';
 
 const log = createLogger('device-link:metadata');
@@ -86,7 +87,7 @@ function resolveMetadataRead(target: string, channel: string, args: unknown[]): 
 
 function sourceDeviceId(peer: string): string {
   const share = parseProviderSharePeer(peer);
-  return share?.role === 'host' ? `share:${share.shareId}` : peer;
+  return share?.role === 'host' ? `share:${logicalPoolShare(share.shareId)}` : peer;
 }
 
 class ProviderMetadataFailureError extends Error {

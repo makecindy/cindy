@@ -5934,7 +5934,7 @@ export function getGhostCindySlot(): GhostCindySlot {
       searchWeb: (params) => getCindyProxySearchService().search(params),
       isModelAccessReady,
       isModelAccessTransientlyUnavailable,
-      oneshotText: async ({ prompt, maxTokens, timeoutMs, route, signal }) => {
+      oneshotText: async ({ prompt, parts, maxTokens, timeoutMs, route, signal }) => {
         signal?.throwIfAborted();
         const ownerScope = activeOwnerScopeKey();
         const deadline = performance.now() + timeoutMs;
@@ -5955,6 +5955,7 @@ export function getGhostCindySlot(): GhostCindySlot {
         }
         const r = await requestUtilityText(getMaker(), prompt, {
           source: 'plugin-text',
+          ...(parts ? { parts } : {}),
           maxTokens,
           timeoutMs: remainingMs,
           ...(signal ? { signal } : {}),
@@ -9285,6 +9286,7 @@ export function registerGhostIpc(
     installShare: (snapshot, prompt, assertScope) => requireRemotePluginManagementServices().installShare(snapshot, prompt, assertScope),
   });
   mobilePluginPages = new MobilePluginPages({
+    translate: t,
     onOpened: (id, surface) => recordPluginFunction(id, 'user', surface === 'mainView' ? 'main-view' : 'panel'),
     answerModelPicker: (pageId, requestId, route) => getGhostModelPicker().resolve(pageId, requestId, route),
     management: remotePluginManagement,
@@ -9458,7 +9460,7 @@ export function registerGhostIpc(
   ghostSetupKvStore = ghostKv;
   configurePluginSettings({
     entries: () => pluginSettingsEntries(listPluginHostUi(), readPluginHostUi),
-    read: instance => ghostKv.read(instance),
+    readStrict: ghostKv.readStrict,
     write: (instance, value) => {
       ghostKv.write(instance, value);
       getGhostSetupChangeBus().emit(instance, { source: 'kv' });

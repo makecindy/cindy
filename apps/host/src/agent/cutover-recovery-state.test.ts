@@ -23,7 +23,7 @@ import { managedCutoverExitCode, spawnNotStartedError } from '../../../desktop/s
 import { finishHostShutdown } from '../finish-host-shutdown.ts';
 import { admitHostProfile } from './handover-admission.js';
 import { createOwnerBoundaryStop } from './owner-boundary.ts';
-import { captureCutoverStartup, openProductionCutover, startHostProfileCutover } from './production-cutover.js';
+import { captureCutoverStartup, monitorOriginalRegistration, openProductionCutover, startHostProfileCutover } from './production-cutover.js';
 import { localWriterBoot } from './retirement-coordinator.js';
 import type { WindowsCutoverPorts } from './windows-production-cutover.js';
 import { createWindowsShutdownLifecycle } from './windowsShutdownLifecycleCore.js';
@@ -233,6 +233,33 @@ test('H2: finishHostShutdown + finishCleanShutdown only record clean exit after 
     assert.ok(row.clean && row.clean.length > 0);
     assert.equal(row.boot, f.state.boot);
   } finally { dbAfterClean.close(); }
+});
+
+test('a proxy helper that writes at every Host start neither repeats the restart nor blocks a normal reopen', {
+  skip: linuxDedicatedTargetOnly,
+}, async t => {
+  const f = createWindowsHostCutoverFixture(t);
+  let starts = 0;
+  const startWithHelper = () => {
+    const folder = join(f.profile, 'proxy-helper', 'Local Storage', 'leveldb');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'LOG'), `start ${++starts}`);
+    return f.launchHost();
+  };
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  await assert.rejects(startWithHelper(), { code: 'WRITER_RESTART_REQUIRED' });
+  f.state.boot = 'win32:' + randomUUID();
+  t.mock.timers.tick(60_000);
+  f.state.started = Date.now() - 1_000;
+
+  for (const opening of ['after the one restart', 'after a normal close', 'after another normal close']) {
+    const host = await startWithHelper().catch((error: unknown) => assert.fail(`${opening}: ${String(error)}`));
+    try { await host.finishCleanShutdown(() => {}); }
+    finally { await host.closeAfterShutdown(host.release); }
+  }
+  assert.equal(starts, 4);
+  writeFileSync(join(f.profile, 'settings.json'), '{}');
+  await assert.rejects(startWithHelper(), { code: 'WRITER_RESTART_REQUIRED' }, 'any other change still needs a restart');
 });
 
 test('H3: windowsShutdownLifecycleCore distinguishes query, cancel, confirm, timeout, drain error and barrier abort', async () => {
@@ -581,11 +608,16 @@ test('H6: macOS clean_exit invalidates on post-clean in-profile write, blocks sa
     } finally { db.close(); }
   })();
   const initialBoot = await localWriterBoot();
+  const monitorRegistration = () => {
+    const registration = monitorOriginalRegistration(profile);
+    try { return registration.initial; } finally { registration.close(); }
+  };
   const makeSnapshot = (bootId: string) => ({
     scope: cutoverScope(profile),
     before: new Map(),
     boot: { machine: initialBoot.machine, boot: bootId },
     retired,
+    registered: monitorRegistration(),
     quietSinceBoot: true,
     revision: String(lstatSync(profile, { bigint: true }).ctimeNs),
   });

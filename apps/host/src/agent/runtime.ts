@@ -105,9 +105,7 @@ import { createBashConcurrencyHooks, mergeClaudeHooks } from '../../../desktop/s
 import { createReadImageHook } from '../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardEvaluator } from '../../../desktop/src/main/maker-host/claude-hooks/desktop-input-shell-guard-hook.js';
 import { createMacosHeadlessChromeShellGuardEvaluator } from '../../../desktop/src/main/maker-host/claude-hooks/macos-headless-chrome-shell-guard-hook.js';
-import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/agent-resource-settings-store.js';
-import { createCommandConcurrencyGate } from '../../../desktop/src/main/maker-host/command-concurrency-gate.js';
-import { heavyCommandLimit } from '../../../desktop/src/main/maker-host/cpu-pressure.js';
+import { sharedCodexCommandGate, sharedCommandGate } from '../../../desktop/src/main/maker-host/shared-command-gate.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange, recordKnownFilePreimage } from '../../../desktop/src/main/turn-change-set/store.js';
 import { isCurrentCodexImport, readCodexHistoryHasProductPrompt, writeCodexHistoryHasProductPrompt } from '../../../desktop/src/main/maker-host/session-storage.js';
 import { buildPiRuntimeConfig, claudeUpstreamEndpoint, createAgentRuntimeConfigs } from '../../../desktop/src/main/maker-host/runtimeConfigsCore.js';
@@ -793,13 +791,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getCodexHome: () => path.join(options.userDataDir, 'codex-home'), getCodexBinaryPath: resolveCodexBinaryPath,
   }) : null;
   const piModelResolvers = createPiModelResolvers({ getCatalog: modelContext.getSelectableCatalog, resolveContextProviderId: modelContext.resolveContextProviderId });
-  const commandConcurrencyGate = createCommandConcurrencyGate({
-    readMaxConcurrent: () => {
-      const { maxConcurrentCommands: total, capToolchainThreads } = readAgentResourceSettings();
-      return { total, heavy: heavyCommandLimit(total, capToolchainThreads) };
-    },
-    log: LOGGER.child('command-gate'),
-  });
+  const commandConcurrencyGate = sharedCommandGate();
   const claudeCommandGate: ClaudeCommandGateAdapter = {
     bindQuery: (queryScope) => ({
       hooks: mergeClaudeHooks(
@@ -814,6 +806,10 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       ),
       releaseTool: (toolUseId, reason) =>
         commandConcurrencyGate.release(toolUseId, reason, queryScope.scopeId),
+      releaseLaunchedTool: (toolUseId, reason) =>
+        commandConcurrencyGate.releaseForeground(toolUseId, reason, queryScope.scopeId),
+      moveToolToBackground: (toolUseId, reason) =>
+        commandConcurrencyGate.moveToBackground(toolUseId, reason, queryScope.scopeId),
       releaseScope: (reason, options) =>
         commandConcurrencyGate.releaseSession(queryScope.scopeId, reason, options),
     }),
@@ -882,6 +878,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const codex = resolveCodexBinaryPath && codexModelResolvers
     ? new CodexAgent(explicitPorts<AgentDeps>({
         codexReconnectSleepGate: undefined,
+        getCodexLocalRequestBodyLimit: undefined,
         ...PORTS_ONLY_CLAUDE_READS,
         ...PORTS_ONLY_PI_READS,
         ...PORTS_ONLY_CLAUDE_AND_PI_READ,
@@ -909,6 +906,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
           return resolveCodexBinaryPath();
         },
         logger: LOGGER,
+        codexCommandGate: sharedCodexCommandGate(),
         registerLocalCodexAppServerProcess: ({ pid, role, child }) => registerCodexProcessRole(pid, role, child),
         getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
         getMcpToolApprovalEvidence: undefined,
@@ -1108,7 +1106,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     isGroupTask: options.isProviderGroupTask ?? (() => false),
   });
   const checkTurnProvider = config.piGoogleAiUltra?.guardTurn(checkSelectedProvider, () => maker) ?? checkSelectedProvider;
-  const deviceStarter = options.deviceLink && (options.providerGroupDevices?.guardStarter ?? (starter => starter))(createHostScheduleAgentStarter({
+  const deviceStarter = options.deviceLink && createHostScheduleAgentStarter({
     link: options.deviceLink,
     readProviderGroupBinding: options.readProviderGroupBinding,
     ...(options.providerGroupDevices && options.readProviderGroupBinding
@@ -1121,7 +1119,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     managedSkills: options.getManagedSkills,
     disabledSkillPaths: readRuntimeDisabledSkillPaths,
     ghostRoster: options.getGhostRosterPrompt,
-  }));
+  });
   const sharedModelTasks = deviceStarter && options.sharedModels ? createHostSharedModelTasks(options.sharedModels, {
     deviceStarter,
     readProviderGroupBinding: options.readProviderGroupBinding,
@@ -1137,12 +1135,13 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     ghostRoster: options.getGhostRosterPrompt,
     webFetch: hostOutbound.guardedOutboundFetch,
   }) : null;
+  const remoteTaskStarter = sharedModelTasks?.startDeviceAgentSession ?? deviceStarter;
   const maker = new Maker(explicitPorts<MakerDeps>({
     createOneShotUsageRecorder,
     agents,
     storage: options.storage,
     listFallbackPluginEngineSkills: undefined,
-    startDeviceAgentSession: sharedModelTasks?.startDeviceAgentSession ?? deviceStarter,
+    startDeviceAgentSession: remoteTaskStarter && (options.providerGroupDevices?.guardStarter ?? (starter => starter))(remoteTaskStarter),
     lifecycleHooks: createHostMakerLifecycleHooks(startOptions, { ...options, modelContext, checkTurnProvider }),
     logger: LOGGER,
     toolLoopReviewer: autoReview.toolLoopReviewer,

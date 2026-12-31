@@ -30,6 +30,7 @@ export type PeerLinks = Pick<DeviceLinkClient,
   hasPendingInvokeResult?(dst: string, requestId: string): boolean;
   hasPeerViewPackageSupport?(dst: string): boolean;
   hasActiveOutboundLink?(dst: string): boolean;
+  canReadFocusedHistory?(dst: string, sessionId: string): boolean;
   canCancelInvokeBeforeWrite?(dst: string): boolean;
   getInboundSessionToken?(dst: string): symbol | undefined;
   hasDetachedInboundSession?(dst: string, token: symbol): boolean;

@@ -6636,7 +6636,29 @@ export default async function cindyBridge(piApi: any) {
       '. Values above the maximum are rejected as invalid.'
     );
   }
-  const bashTool = createBashTool(process.cwd(), {
+  async function findBashInUnicodeGitInstall() {
+    const pathValue = process.env.PATH ?? '';
+    const nonAscii = /[^\p{ASCII}]/u;
+    if (process.platform !== 'win32' || !nonAscii.test(pathValue)) return undefined;
+
+    const win = path.win32;
+    const isFile = async (candidate) => stat(candidate).then((info) => info.isFile(), () => false);
+    for (const base of [process.env.ProgramFiles, process.env['ProgramFiles(x86)']]) {
+      if (base && await isFile(win.join(base, 'Git', 'bin', 'bash.exe'))) return undefined;
+    }
+
+    for (const entry of pathValue.split(';')) {
+      const directory = win.normalize(entry.trim().replace(/^"|"$/g, ''));
+      if (!/^[a-z]:[\\/]/i.test(directory) || !await isFile(win.join(directory, 'git.exe'))) continue;
+      if (!nonAscii.test(directory) || win.basename(directory).toLowerCase() !== 'cmd') return undefined;
+      const root = win.dirname(directory);
+      const bash = win.join(root, 'bin', 'bash.exe');
+      if (await isFile(bash) && await isFile(win.join(root, 'usr', 'bin', 'sh.exe'))) return bash;
+      return undefined;
+    }
+  }
+
+  const bashOptions = {
     // PI_SESSION_FILE 会暴露 agentHome，继而让一次获批的 shell 定位并篡改
     // permission file；其余 PI_SESSION_* 元数据对完成编码任务也不是必需能力。
     exposeSessionEnvironment: false,
@@ -6651,7 +6673,15 @@ export default async function cindyBridge(piApi: any) {
       cwd,
       env: isolatedBashEnvironment(env, bashPackageHome),
     }),
-  });
+  };
+  const bashCwd = process.cwd();
+  const bashTool = createBashTool(bashCwd, bashOptions);
+  let unicodeGitBashTool;
+  function resolveLocalBashTool() {
+    if (bashOptions.shellPath || process.platform !== 'win32') return bashTool;
+    return unicodeGitBashTool ??= findBashInUnicodeGitInstall().then((shellPath) =>
+      shellPath ? createBashTool(bashCwd, { ...bashOptions, shellPath }) : bashTool);
+  }
   var bashParameters = bashTool.parameters;
   if (
     bashParameters &&
@@ -6681,7 +6711,8 @@ export default async function cindyBridge(piApi: any) {
           'Direct Pi management changes are routed through the host. Use cindy_pi_command to run the Pi command through Cindy.',
         );
       }
-      return bashTool.execute(id, nextParams as any, signal, onUpdate as any);
+      const localBashTool = await resolveLocalBashTool();
+      return localBashTool.execute(id, nextParams as any, signal, onUpdate as any);
     },
   });
 
@@ -6896,6 +6927,7 @@ export default async function cindyBridge(piApi: any) {
         summarize?: unknown;
         customInstructions?: unknown;
         label?: unknown;
+        preserveModel?: unknown;
       };
       try {
         payload = JSON.parse(decodeURIComponent(args.trim()));
@@ -6912,11 +6944,34 @@ export default async function cindyBridge(piApi: any) {
         ? payload.label.trim().slice(0, 120)
         : undefined;
       await ctx.waitForIdle();
-      await ctx.navigateTree(payload.entryId, {
+      const beforeModel = ctx.model;
+      const beforeThinking = ctx.thinkingLevel;
+      const navResult = await ctx.navigateTree(payload.entryId, {
         summarize: payload.summarize === true,
         ...(customInstructions ? { customInstructions } : {}),
         ...(label ? { label } : {}),
       });
+      if (!navResult?.cancelled && payload.preserveModel !== false) {
+        if (
+          beforeModel &&
+          beforeModel.provider !== 'cindy-runtime-router' &&
+          typeof pi.setModel === 'function' &&
+          (ctx.model?.provider !== beforeModel.provider || ctx.model?.id !== beforeModel.id)
+        ) {
+          const restored = await pi.setModel(beforeModel);
+          if (restored === false) {
+            throw new Error('Cannot restore the selected model after branch navigation');
+          }
+        }
+        if (
+          typeof beforeThinking === 'string' &&
+          beforeThinking.length > 0 &&
+          ctx.thinkingLevel !== beforeThinking &&
+          typeof pi.setThinkingLevel === 'function'
+        ) {
+          pi.setThinkingLevel(beforeThinking);
+        }
+      }
     },
   });
 

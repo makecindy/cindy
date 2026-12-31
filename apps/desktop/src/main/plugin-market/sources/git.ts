@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 import type { IpcErrorCode } from '../../../shared/ipc-errors.js';
+import { releaseCachePath, retainCachePath } from './cacheLease.js';
 
 const GIT_OPERATION_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -180,8 +181,9 @@ export async function cloneMarketplace(
   executor: GitExecutor = defaultExecutor,
   inspect?: (repoDir: string, phase: 'cloned' | 'checked-out') => Promise<void>,
 ): Promise<string> {
-  const stagingPath = `${destPath}.staging-${crypto.randomUUID()}`;
+  const stagingPath = path.join(path.dirname(destPath), `.staging-${crypto.randomBytes(11).toString('base64url')}`);
   const timeoutMs = GIT_OPERATION_TIMEOUT_MS;
+  retainCachePath(stagingPath);
   try {
     if (input.sparsePaths.length === 0) {
       await executor(['clone', input.url, stagingPath], { timeoutMs });
@@ -213,6 +215,8 @@ export async function cloneMarketplace(
   } catch (error) {
     await fs.promises.rm(stagingPath, { recursive: true, force: true }).catch(() => undefined);
     throw classifyGitFailure(error, [stagingPath, destPath]);
+  } finally {
+    releaseCachePath(stagingPath);
   }
 }
 
