@@ -43,7 +43,7 @@ import { Button } from '@/components/ui/button';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
 import { toWorkdirRel } from '../../../shared/workdirPath';
-import type { DocumentGitTarget } from './DocumentGitChanges';
+import type { DocumentGitOutcome, DocumentGitTarget } from './DocumentGitChanges';
 import {
   lazy,
   Suspense,
@@ -86,11 +86,12 @@ interface TextLightboxProps {
   filePath: string;
   fileName?: string;
   initialLine?: number;
+  initialFragment?: string;
   triggerRef?: React.RefObject<HTMLElement | null>;
   onClose: () => void;
   changedBadge?: ReactNode;
   refreshToken?: number;
-  onRefreshed?: (fresh: boolean) => void;
+  onRefreshed?: (fresh: boolean, token?: number) => void;
   forceModal?: boolean;
 }
 
@@ -137,6 +138,7 @@ export function TextLightbox(props: TextLightboxProps) {
     !disabled &&
     !collection &&
     !hasInitialLineTarget(props.initialLine) &&
+    !props.initialFragment &&
     getMediaPreviewOpenPreference() === 'sidebar';
   const isMermaid = isMermaidDocumentPath(props.filePath);
   const directTarget = !isMermaid && isDirectSidebarFileCandidate(props.filePath)
@@ -171,6 +173,7 @@ export function TextLightbox(props: TextLightboxProps) {
         items={items}
         source={props.filePath}
         initialLine={props.initialLine}
+        initial={props.initialFragment ? <TextDocumentLightbox {...props} /> : undefined}
         triggerRef={props.triggerRef}
         onClose={props.onClose}
       />
@@ -189,7 +192,7 @@ export function TextLightbox(props: TextLightboxProps) {
   );
 }
 
-function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed, forceModal }: TextLightboxProps) {
+function TextDocumentLightbox({ filePath, fileName, initialLine, initialFragment, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed, forceModal }: TextLightboxProps) {
   const { t } = useTranslation();
   const restorePreviewFocus = usePreviewFocusReturn();
   const collection = useContext(ActivePreviewCollection);
@@ -216,7 +219,13 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }, [filePath, sessionId, workingDir, localConfirmed, remoteOrigin]);
   const showingChanges = review !== null && review.sessionId === sessionId
     && review.workingDir === workingDir && review.relPath === currentRelPath;
-  const changesTarget = showingChanges ? review : null;
+  const [refreshRead, setRefreshRead] = useState<{ token: number; fresh: boolean } | null>(null);
+  const [diffOutcome, setDiffOutcome] = useState<DocumentGitOutcome | null>(null);
+  const completedReadToken = refreshRead?.token;
+  const changesTarget = useMemo(() => {
+    if (!showingChanges || !review) return null;
+    return completedReadToken ? { ...review } : review;
+  }, [showingChanges, review, completedReadToken]);
   const previewRemoteMediaOrigin = useMemo(
     () => (remoteOrigin ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir) : undefined),
     [remoteOrigin, sessionFileCtx.origin, sessionFileCtx.workingDir],
@@ -227,7 +236,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<PlaintextEditorHandle>(null);
-  const initialLineScrollKeyRef = useRef<string | null>(null);
+  const initialScrollKeyRef = useRef<string | null>(null);
 
   const displayName = useMemo(() => fileName ?? basename(filePath), [fileName, filePath]);
   const renderable = useMemo(() => detectRenderable(filePath), [filePath]);
@@ -240,10 +249,16 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }, [filePath]);
 
   const [showSpinner, setShowSpinner] = useState(false);
-  const onRefreshedRef = useRef(onRefreshed);
-  onRefreshedRef.current = onRefreshed;
-  const seenRefreshTokenRef = useRef(refreshToken);
-  const pendingRefreshTokenRef = useRef<number | null>(null);
+  const reportedRefresh = useRef<typeof refreshRead>(null);
+  useEffect(() => {
+    if (!refreshRead || refreshRead.token !== refreshToken) return;
+    if (changesTarget && diffOutcome?.target !== changesTarget) return;
+    const fresh = refreshRead.fresh && (!changesTarget || diffOutcome?.fresh === true);
+    const reported = reportedRefresh.current;
+    if (reported?.token === refreshToken && (reported.fresh || !fresh)) return;
+    reportedRefresh.current = { token: refreshToken, fresh };
+    onRefreshed?.(fresh, refreshToken);
+  }, [refreshRead, refreshToken, changesTarget, diffOutcome, onRefreshed]);
 
   const targetLine = initialLine != null && Number.isFinite(initialLine) && initialLine >= 1
     ? Math.floor(initialLine)
@@ -252,8 +267,12 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const [showSource, setShowSource] = useState(csvTargetLine !== null);
   useEffect(() => {
     setShowSource(csvTargetLine !== null);
+    setSearch(false);
   }, [filePath, csvTargetLine]);
   const showingCsvTable = isCsv && !showSource;
+  const hasSearchableEditor =
+    loadState.phase === 'ready' &&
+    ((renderable.kind === 'text' && !isCsv) || renderable.kind === 'code' || showSource);
   const csvTable = useMemo(() => {
     if (!showingCsvTable || loadState.phase !== 'ready') return null;
     return parseDelimitedPreview(loadState.content, {
@@ -271,6 +290,10 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const openSearch = () => {
     setShowSource(true);
     setSearch(true);
+  };
+  const updateSourceView = (next: boolean) => {
+    if (!next) setSearch(false);
+    setShowSource(next);
   };
   useEffect(() => {
     if (!search) {
@@ -311,6 +334,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       !disabled &&
       !collection &&
       targetLine === null &&
+      !initialFragment &&
       getMediaPreviewOpenPreference() === 'sidebar' &&
       deferredSidebarTarget !== null,
     open: (isCurrent) => openResolvedFileInSidebar(deferredSidebarTarget!, isCurrent),
@@ -335,8 +359,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }, [onClose, triggerRef]);
 
   useEffect(() => {
-    initialLineScrollKeyRef.current = null;
-  }, [filePath, initialLine]);
+    initialScrollKeyRef.current = null;
+  }, [filePath, initialLine, initialFragment]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => setIsVisible(true));
@@ -384,7 +408,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         handledFullscreenExit = fullscreen || ownsNativeFullscreen;
         return;
       }
-      if (search) {
+      if (search && hasSearchableEditor) {
         e.preventDefault();
         setSearch(false);
         return;
@@ -401,7 +425,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       window.removeEventListener('keyup', onKeyUp, true);
     };
-  }, [handleClose, search, renderable.kind, showSource]);
+  }, [handleClose, search, hasSearchableEditor]);
 
   useEffect(() => {
     const container = document.querySelector('[data-scroll-container]') as HTMLElement | null;
@@ -419,12 +443,10 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
 
   useEffect(() => {
     let cancelled = false;
-    if (refreshToken > 0 && refreshToken !== seenRefreshTokenRef.current) {
-      pendingRefreshTokenRef.current = refreshToken;
-    } else if (refreshToken <= 0) {
-      pendingRefreshTokenRef.current = null;
+    if (refreshToken <= 0) {
+      setRefreshRead(null);
+      reportedRefresh.current = null;
     }
-    seenRefreshTokenRef.current = refreshToken;
     setLoadState({ phase: 'loading' });
     setFetchProgress(initialDownloadProgress());
     const track = createDownloadProgressTracker();
@@ -432,11 +454,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     let fetching = remoteOrigin !== null;
     const reportRefresh = (fresh: boolean) => {
       if (refreshToken <= 0) return;
-      if (pendingRefreshTokenRef.current === refreshToken) {
-        pendingRefreshTokenRef.current = null;
-        setReview((current) => (current ? { ...current } : current));
-      }
-      onRefreshedRef.current?.(fresh);
+      setRefreshRead((current) =>
+        current?.token === refreshToken && current.fresh === fresh ? current : { token: refreshToken, fresh });
     };
     (async () => {
       try {
@@ -514,18 +533,18 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
 
 
   useEffect(() => {
-    if (loadState.phase !== 'ready' || targetLine === null || showingCsvTable) return;
+    if (loadState.phase !== 'ready' || showingCsvTable || (targetLine === null && !initialFragment)) return;
 
-    const line = targetLine;
-    const scrollKey = `${filePath}:${line}:${renderable.kind}`;
-    if (initialLineScrollKeyRef.current === scrollKey) return;
+    const scrollKey = JSON.stringify([filePath, targetLine, initialFragment, renderable.kind]);
+    if (initialScrollKeyRef.current === scrollKey) return;
 
     if (renderable.kind !== 'markdown') {
+      if (targetLine === null) return;
       const raf = requestAnimationFrame(() => {
         const editor = editorRef.current;
         if (!editor) return;
-        editor.scrollToLine(line);
-        initialLineScrollKeyRef.current = scrollKey;
+        editor.scrollToLine(targetLine);
+        initialScrollKeyRef.current = scrollKey;
       });
       return () => cancelAnimationFrame(raf);
     }
@@ -534,20 +553,26 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       const scroller = bodyScrollRef.current;
       if (!scroller) return;
 
-      const entries = Array.from(
-        scroller.querySelectorAll<HTMLElement>('[data-source-line]'),
-      ).map((el) => ({ el, line: Number(el.getAttribute('data-source-line')) }));
-      const target = pickSourceLineAnchor(entries, line)?.el;
+      let target: Element | undefined;
+      const line = targetLine;
+      if (line === null) {
+        target = Array.from(scroller.querySelectorAll('h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]'))
+          .find((heading) => heading.id === initialFragment);
+      } else {
+        const entries = Array.from(scroller.querySelectorAll('[data-source-line]'),
+          (el) => ({ el, line: Number(el.getAttribute('data-source-line')) }));
+        target = pickSourceLineAnchor(entries, line)?.el;
+      }
       if (target) {
         const targetRect = target.getBoundingClientRect();
         const scrollerRect = scroller.getBoundingClientRect();
         scroller.scrollTop = targetRect.top - scrollerRect.top + scroller.scrollTop;
-        initialLineScrollKeyRef.current = scrollKey;
       }
+      if (target || initialFragment) initialScrollKeyRef.current = scrollKey;
     });
 
     return () => cancelAnimationFrame(raf);
-  }, [filePath, loadState.phase, renderable.kind, showingCsvTable, targetLine]);
+  }, [filePath, loadState.phase, renderable.kind, showingCsvTable, targetLine, initialFragment]);
 
   async function copyPath() {
     try {
@@ -612,7 +637,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       const mediaOrigin = isFileUrlHostHref(target, fileParentDir)
         ? undefined
         : previewRemoteMediaOrigin;
-      const normalized = normalizeMarkdownImageSrc(target, fileParentDir, true, mediaOrigin);
+      const normalized = normalizeMarkdownImageSrc(target, fileParentDir, true,
+        mediaOrigin ?? (previewRemoteMediaOrigin ? null : undefined));
       if (!normalized) continue;
       const src = rewriteToRemoteMediaOrigin(normalized, mediaOrigin);
       out.push({
@@ -676,7 +702,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
               }
             />
             <Suspense fallback={null}>
-              <DocumentGitChanges target={changesTarget} />
+              <DocumentGitChanges target={changesTarget} onSettled={setDiffOutcome} />
             </Suspense>
           </>
         ) : <>
@@ -737,7 +763,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
                 </DropdownMenuItem>
               ) : null}
               {renderable.kind === 'markdown' || isCsv ? (
-                <DropdownMenuItem onClick={() => setShowSource((value) => !value)}>
+                <DropdownMenuItem onClick={() => updateSourceView(!showSource)}>
                   {t(
                     isCsv
                       ? showSource
@@ -770,7 +796,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           }
         />
 
-        {search ? (
+        {search && hasSearchableEditor ? (
           <div className="absolute right-4 top-[72px] z-page-float">
             <DocSearchBar
               ref={searchInput}
@@ -877,7 +903,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
             <SegmentedControl
               density="sm"
               value={showSource ? 'source' : 'table'}
-              onValueChange={(next) => setShowSource(next === 'source')}
+              onValueChange={(next) => updateSourceView(next === 'source')}
               aria-label={t('ccAgent.workdirBrowse.fileBody.spreadsheet.viewModeAria')}
               options={[
                 {
@@ -917,9 +943,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
             </div>
           )}
 
-        {contentReady &&
-          loadState.phase === 'ready' &&
-          ((renderable.kind === 'text' && !isCsv) || renderable.kind === 'code' || showSource) && (
+        {hasSearchableEditor && (
             <PlaintextEditor
               key={filePath}
               ref={editorRef}

@@ -1707,7 +1707,7 @@ it.each(['expiry', 'eviction'])('closes a hidden view on %s and accepts only its
   if (reason === 'expiry') {
     await vi.advanceTimersByTimeAsync(30_000);
   } else {
-    for (const caller of ['renderer:2', 'renderer:3']) {
+    for (const caller of ['renderer:2', 'renderer:3', 'renderer:4', 'renderer:5']) {
       const peer = await f.host.open(caller, 'task', 'card', {});
       await f.host.setSuspended(caller, 'task', peer.viewId, true, true);
       void f.host.waitForRetentionRelease(caller, 'task', peer.viewId, earliest, true, earliest);
@@ -1725,8 +1725,20 @@ it.each(['expiry', 'eviction'])('closes a hidden view on %s and accepts only its
   await f.dispatch({ jsonrpc: '2.0', method: 'tools/call', id: 81, params: { name: 'form', arguments: {} } });
   await f.dispatch({ jsonrpc: '2.0', id: 'unrelated', result: {} });
   expect(closed).not.toHaveBeenCalled();
-  await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 82, params: { state: { draft: 'last' } } });
-  await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 83, params: { state: { draft: 'second' } } });
+  const stale = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 80, params: { state: { draft: 'stale' } } };
+  await expect(handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', f.viewId, {
+    op: 'message', retainedTeardownId: null, message: stale,
+  }, async () => {})).resolves.toEqual({ retainedSaveDeferred: true });
+  await handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', f.viewId, {
+    op: 'message', retainedTeardownId: 'other-teardown', message: stale,
+  }, async () => {});
+  expect(save).not.toHaveBeenCalled();
+  await handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', f.viewId, {
+    op: 'message', retainedTeardownId: teardown.id, message: { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 82, params: { state: { draft: 'last' } } },
+  }, async () => {});
+  await handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', f.viewId, {
+    op: 'message', retainedTeardownId: teardown.id, message: { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 83, params: { state: { draft: 'second' } } },
+  }, async () => {});
   await vi.advanceTimersByTimeAsync(0);
   await expect(f.poll(event.seq)).resolves.toEqual([expect.objectContaining({ message: { jsonrpc: '2.0', id: 82, result: {} } })]);
   expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ json: '{"draft":"last"}' }));
@@ -1812,8 +1824,12 @@ it.each(['empty batch', 'discarded batch'] as const)(
     await transport.send({ jsonrpc: '2.0', id: 72, result: {} });
     await vi.advanceTimersByTimeAsync(0);
     expect(poll.mock.calls.slice(-2)).toEqual([[event.seq], [event.seq + 1]]);
-    await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 73, params: { state: { draft: 'last' } } });
-    await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 74, params: { state: { draft: 'duplicate' } } });
+    await handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', f.viewId, {
+      op: 'message', retainedTeardownId: teardown.id, message: { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 73, params: { state: { draft: 'last' } } },
+    }, async () => {});
+    await handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', f.viewId, {
+      op: 'message', retainedTeardownId: teardown.id, message: { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 74, params: { state: { draft: 'duplicate' } } },
+    }, async () => {});
     await expect(receipt).resolves.toEqual([expect.objectContaining({ message: { jsonrpc: '2.0', id: 73, result: {} } })]);
     expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ json: '{"draft":"last"}' }));
     await f.dispatch({ jsonrpc: '2.0', id: teardown.id, result: {} });
@@ -1852,11 +1868,11 @@ it('defers local tools and resource reads, pauses poll reads, and executes each 
   expect(f.methods.callTool).toHaveBeenCalledOnce();
 });
 
-it.each([false, true])('evicts the least recently interacted with when a third plugin window retains a view (window hidden=%s)', async windowHidden => {
+it.each([false, true])('evicts the least recently interacted with when a fifth plugin window retains a view (window hidden=%s)', async windowHidden => {
   const hiddenCallers = new Set<string>();
   const { host, viewId, peerConfigs } = await fixture('renderer:1', true, undefined, {
     uninitialized: true,
-    peerPluginInstances: ['second', 'third'],
+    peerPluginInstances: ['second', 'third', 'fourth', 'fifth'],
     localPluginEnvironment: caller => ({
       read: () => {
         const visible = !hiddenCallers.has(caller);
@@ -1880,12 +1896,20 @@ it.each([false, true])('evicts the least recently interacted with when a third p
   const second = await open('renderer:2', peerConfigs[0]);
   const idle = await retain('renderer:2', second.viewId, offscreenSince + 1, offscreenSince - 20);
   const third = await open('renderer:3', peerConfigs[1]);
-  const recent = await retain('renderer:3', third.viewId, offscreenSince + 2, offscreenSince - 1);
+  const thirdRetained = await retain('renderer:3', third.viewId, offscreenSince + 2, offscreenSince - 8);
+  const fourth = await open('renderer:4', peerConfigs[2]);
+  const fourthRetained = await retain('renderer:4', fourth.viewId, offscreenSince + 3, offscreenSince - 5);
+  const fifth = await open('renderer:5', peerConfigs[3]);
+  const recent = await retain('renderer:5', fifth.viewId, offscreenSince + 4, offscreenSince - 1);
   await expect(idle.evict).resolves.toBe(true);
   hiddenCallers.delete('renderer:1');
   await host.setSuspended('renderer:1', 'task', viewId, false);
   await expect(first.evict).resolves.toBe(false);
   await host.releaseCaller('renderer:3');
+  await host.releaseCaller('renderer:4');
+  await host.releaseCaller('renderer:5');
+  await expect(thirdRetained.evict).resolves.toBe(false);
+  await expect(fourthRetained.evict).resolves.toBe(false);
   await expect(recent.evict).resolves.toBe(false);
 });
 
@@ -2095,7 +2119,7 @@ function withRetentionModes<T extends object>(scenarios: T[]) {
 }
 
 it.each(withRetentionModes([
-  { windowHidden: false, resource: false, duration: 5_000 },
+  { windowHidden: false, resource: false, duration: 15_000 },
   { windowHidden: true, resource: false, duration: 30_000 },
   { windowHidden: true, resource: true, duration: 60_000 },
 ]))('matches the Host retention deadline from the original departure ($duration ms, v2=$retentionV2)', async input => {
@@ -2143,9 +2167,9 @@ it.each(retentionModes)('matches desktop plugin eviction and leaves custom MCP o
   const disposeDocument = vi.fn();
   const firstCaller = 'renderer:1';
   const f = await fixture(firstCaller, true, undefined, {
-    uninitialized: true, peerPluginInstances: ['second', 'third'], disposeDocument, retentionV2, customMcpPeer: true,
+    uninitialized: true, peerPluginInstances: ['second', 'third', 'fourth', 'fifth'], disposeDocument, retentionV2, customMcpPeer: true,
   });
-  const customConfig = f.peerConfigs[2];
+  const customConfig = f.peerConfigs[4];
   const custom = await f.host.openResource('renderer:2', 'task', {
     id: 'form', title: 'Form', serverId: customConfig.id, serverRevision: appServerRevision(customConfig),
     resourceUri: 'ui://form', assertCurrent() {},
@@ -2171,7 +2195,7 @@ it.each(retentionModes)('matches desktop plugin eviction and leaves custom MCP o
   const ignored = await register(f.host, custom.viewId, 'renderer:2', false, offscreenSince - 50);
   expect(ignored.decision.reply).toBe('resume');
   await expect(ignored.reply).resolves.toBe(false);
-  const [second, third] = await Promise.all(['renderer:2', 'renderer:3'].map((caller, index) => {
+  const [second, third, fourth, fifth] = await Promise.all(['renderer:2', 'renderer:3', 'renderer:4', 'renderer:5'].map((caller, index) => {
     const config = f.peerConfigs[index];
     return f.host.openResource(caller, 'task', {
       id: 'form', title: 'Form', serverId: config.id, serverRevision: appServerRevision(config),
@@ -2179,17 +2203,23 @@ it.each(retentionModes)('matches desktop plugin eviction and leaves custom MCP o
     }, {});
   }));
   const secondVisit = await register(f.host, second.viewId, 'renderer:2', true, offscreenSince - 20);
-  const thirdVisit = await register(f.host, third.viewId, 'renderer:3', true, offscreenSince - 1);
+  const thirdVisit = await register(f.host, third.viewId, 'renderer:3', true, offscreenSince - 8);
+  const fourthVisit = await register(f.host, fourth.viewId, 'renderer:4', true, offscreenSince - 5);
+  const fifthVisit = await register(f.host, fifth.viewId, 'renderer:5', true, offscreenSince - 1);
   await expect(secondVisit.reply).resolves.toBe(true);
   expect(observed).toEqual(planned);
   expect(planned).toEqual([second.viewId]);
-  expect(retained.map(entry => entry.viewId)).toEqual([f.viewId, third.viewId]);
+  expect(retained.map(entry => entry.viewId)).toEqual([f.viewId, third.viewId, fourth.viewId, fifth.viewId]);
   expect(disposeDocument).not.toHaveBeenCalled();
   await f.host.releaseCaller(firstCaller);
   await f.host.releaseCaller('renderer:3');
+  await f.host.releaseCaller('renderer:4');
+  await f.host.releaseCaller('renderer:5');
   await expect(first.reply).resolves.toBe(false);
   await expect(thirdVisit.reply).resolves.toBe(false);
-  expect(disposeDocument.mock.calls.map(([id]) => id)).toEqual([f.viewId, third.viewId]);
+  await expect(fourthVisit.reply).resolves.toBe(false);
+  await expect(fifthVisit.reply).resolves.toBe(false);
+  expect(disposeDocument.mock.calls.map(([id]) => id)).toEqual([f.viewId, third.viewId, fourth.viewId, fifth.viewId]);
 });
 
 it.each(withRetentionModes([{ caller: 'renderer:1', limit: 16 }, { caller: 'device:phone', limit: 4 }]))(
@@ -2321,7 +2351,9 @@ it.each(withRetentionModes(['reply', 'timeout', 'owner switch'].map(ending => ({
     expect(disposeDocument).toHaveBeenCalledTimes(releases);
     for (const id of [82, 83]) {
       replay('save');
-      await f.dispatch(message(id));
+      await handleMcpAppFrameOperation(f.host, caller, 'task', f.viewId, {
+        op: 'message', retainedTeardownId: teardown.id, message: message(id),
+      }, async () => {});
     }
     await vi.advanceTimersByTimeAsync(0);
     replay('reply', 'owner', teardown.id);
@@ -2353,4 +2385,136 @@ it.each(retentionModes)('matches the single latest buffered save on ordinary off
   expect(planned).toEqual(drafts[1]);
   expect(chooseMcpAppSuspendedSave(drafts, true)).toBeUndefined();
   expect(disposeDocument).toHaveBeenCalledExactlyOnceWith(f.viewId);
+});
+
+it('rejects ui/message while suspended and never replays it on resume', async () => {
+  const sendMessage = vi.fn(async () => {});
+  const f = await fixture('renderer:1', true, '<p>Card</p>', { sendMessage });
+  const initial = await f.poll(0);
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true);
+  await f.dispatch({
+    jsonrpc: '2.0', id: 901, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: 'Hidden' }] },
+  });
+  expect(sendMessage).not.toHaveBeenCalled();
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, false);
+  const events = await f.poll(initial.at(-1)!.seq);
+  expect(events.map(event => event.message)).toContainEqual({
+    jsonrpc: '2.0', id: 901, error: { code: -32000, message: 'MCP_APP_VIEW_UNAVAILABLE' },
+  });
+  expect(sendMessage).not.toHaveBeenCalled();
+});
+
+it('serializes in-flight ui/message per View and enforces per-view and per-session rate limits', async () => {
+  let releaseFirst!: () => void;
+  let blockFirst = true;
+  const sendMessage = vi.fn(async () => {
+    if (!blockFirst) return;
+    blockFirst = false;
+    await new Promise<void>(resolve => { releaseFirst = resolve; });
+  });
+  let now = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const f = await fixture('renderer:1', true, '<p>Card</p>', { sendMessage });
+  const msg = (id: number, text = `m-${id}`): JSONRPCMessage => ({
+    jsonrpc: '2.0', id, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text }] },
+  });
+
+  const first = f.dispatch(msg(1));
+  await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
+  await f.dispatch(msg(2));
+  await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining({
+    id: 2, error: expect.objectContaining({ message: expect.stringContaining('MCP_APP_MESSAGE_RATE_LIMITED') }),
+  })));
+  releaseFirst();
+  await first;
+  await vi.waitFor(() => expect(f.outgoing).toContainEqual({ jsonrpc: '2.0', id: 1, result: {} }));
+
+  for (let id = 3; id <= 7; id++) {
+    await f.dispatch(msg(id));
+    await vi.waitFor(() => expect(f.outgoing).toContainEqual({ jsonrpc: '2.0', id, result: {} }));
+  }
+  await f.dispatch(msg(8));
+  await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining({
+    id: 8, error: expect.objectContaining({ message: expect.stringContaining('MCP_APP_MESSAGE_RATE_LIMITED') }),
+  })));
+  expect(sendMessage).toHaveBeenCalledTimes(6);
+
+  const openReadyView = async (sessionId: string, cardId: string) => {
+    const doc = await f.host.open('renderer:1', sessionId, cardId, {});
+    await f.host.dispatch('renderer:1', sessionId, doc.viewId, {
+      jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+      params: { protocolVersion: '2026-01-26', appInfo: { name: 'App', version: '1' }, appCapabilities: {} },
+    });
+    await f.host.dispatch('renderer:1', sessionId, doc.viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+    return doc.viewId;
+  };
+  const secondView = await openReadyView('task', 'card-2');
+  for (let id = 10; id < 16; id++) {
+    await f.host.dispatch('renderer:1', 'task', secondView, msg(id));
+    await vi.waitFor(() => expect(f.outgoing).toContainEqual({ jsonrpc: '2.0', id, result: {} }));
+  }
+  const thirdView = await openReadyView('task', 'card-3');
+  await f.host.dispatch('renderer:1', 'task', thirdView, msg(20));
+  await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining({
+    id: 20, error: expect.objectContaining({ message: expect.stringContaining('MCP_APP_MESSAGE_RATE_LIMITED') }),
+  })));
+  expect(sendMessage).toHaveBeenCalledTimes(12);
+
+  const otherSessionView = await openReadyView('other-task', 'card-other');
+  await f.host.dispatch('renderer:1', 'other-task', otherSessionView, msg(21));
+  await vi.waitFor(() => expect(f.outgoing).toContainEqual({ jsonrpc: '2.0', id: 21, result: {} }));
+  expect(sendMessage).toHaveBeenCalledTimes(13);
+
+  now += 60_001;
+  await f.dispatch(msg(22));
+  await vi.waitFor(() => expect(f.outgoing).toContainEqual({ jsonrpc: '2.0', id: 22, result: {} }));
+  expect(sendMessage).toHaveBeenCalledTimes(14);
+});
+
+it('retains session ui/message rate tracking when a sweep runs during async admission validation', async () => {
+  const sendMessage = vi.fn(async () => {});
+  const f = await fixture('renderer:1', true, '<p>Card</p>', { sendMessage });
+  const card = await f.readCard();
+  const delayedCard = deferred<McpAppRecord>();
+  f.readCard.mockImplementationOnce(async () => card).mockImplementationOnce(() => delayedCard.promise);
+  vi.useFakeTimers();
+
+  const msg = (id: number): JSONRPCMessage => ({
+    jsonrpc: '2.0', id, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: `m-${id}` }] },
+  });
+  const first = f.dispatch(msg(1));
+  await vi.advanceTimersByTimeAsync(30_000);
+  delayedCard.resolve(card);
+  await first;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.outgoing).toContainEqual({ jsonrpc: '2.0', id: 1, result: {} });
+
+  const openReadyView = async (cardId: string) => {
+    const doc = await f.host.open('renderer:1', 'task', cardId, {});
+    await f.host.dispatch('renderer:1', 'task', doc.viewId, {
+      jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+      params: { protocolVersion: '2026-01-26', appInfo: { name: 'App', version: '1' }, appCapabilities: {} },
+    });
+    await f.host.dispatch('renderer:1', 'task', doc.viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+    await vi.advanceTimersByTimeAsync(0);
+    return doc.viewId;
+  };
+  const secondView = await openReadyView('card-sweep-2');
+  const thirdView = await openReadyView('card-sweep-3');
+  for (let id = 2; id <= 7; id++) {
+    await f.host.dispatch('renderer:1', 'task', secondView, msg(id));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.outgoing).toContainEqual({ jsonrpc: '2.0', id, result: {} });
+  }
+  for (let id = 8; id <= 12; id++) {
+    await f.host.dispatch('renderer:1', 'task', thirdView, msg(id));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.outgoing).toContainEqual({ jsonrpc: '2.0', id, result: {} });
+  }
+  await f.host.dispatch('renderer:1', 'task', thirdView, msg(13));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.outgoing).toContainEqual(expect.objectContaining({
+    id: 13, error: expect.objectContaining({ message: expect.stringContaining('MCP_APP_MESSAGE_RATE_LIMITED') }),
+  }));
+  expect(sendMessage).toHaveBeenCalledTimes(12);
 });

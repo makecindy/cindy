@@ -27,4 +27,6 @@
   - **断线分区**：手机与电脑断开后，任务留在断开前的分区。运行、等待回答、未读等实时状态照常清空，界面不显示为运行中；断开前最后一次的值由 `apps/mobile/src/session/offlineInboxSignals.ts` 单独保留，只用于分组、排序和筛选。电脑重新应答、该任务有新事件或任务被移除时释放。首页列表缓存随任务保存创建来源、自动化跟进和这份状态，重开 App 后分区不变。新增影响分区的实时信号时，须同步保留并写入缓存。
   - **自定义 `React.memo` 比较器**：给带手动字段比对 comparator 的 memo 组件（如 `GeneratedFilesCard`、`WorkToolActivityRow` 等）新增解构 prop 时必须同步更新 comparator，避免静默不重渲染（已由 `pnpm check:engineering-guards` 的 `memoCustomComparatorPropCoverage` 机械门禁）。
 - **Orca 回报合批**：`queuedTurnBatch.ts` 只合并队首连续、派发设置一致的合格消息，不等新消息、不重排。仅宿主标记的 Worker 主动回报可跨发送方合批，且须去同一 Lead；不得与系统兜底回报混批。只合并模型输入，逐条保留 Worker 身份、历史来源与可见内容；混合来源后的队列提示按条标注来源，不把后续消息归为队首发送方。真人输入和独立授权的请求逐条派发。
+- **云桌面启动不等人点击**：云桌面在绑定设备之前没有人能连上去，启动期停在任何弹框上都会让开通和重装失败。登录并连上设备互联之前新增弹框、确认或手动重试时，用 `apps/desktop/src/main/unattendedCloudGuest.ts` 的 `isUnattendedCloudGuest()` 判断：有安全默认值的直接采用（首次选择引擎目录用默认目录），可恢复的失败按递增间隔自动重试（服务地址清单），只作提醒的写日志后继续。普通电脑的询问保持不变。Host 启动不弹框，新增步骤也不得等待终端输入。
+- **云桌面上 Cindy 停了要能自己回来**：云桌面由用户级服务 `cindy-keepalive.service` 每分钟检查 Cindy 主进程并重新拉起（`apps/desktop/src/main/cloudKeepalive.ts` 安装，逻辑在 `apps/desktop/resources/linux/cloud-keepalive.sh`）。它用 `releases/*/Cindy` 进程、更新锁 `updates/.updating` 和 `cindy-*.db*` 的修改时间判断是否在运行、是否在更新、能否退回上一版；改动安装布局、数据目录、更新锁或本地数据库文件名时须同步这个脚本。详见 `docs/linux.md`。
 - **测试目录替身**：测 `os.homedir()` 时注入替身，不要只改 `process.env.HOME`（threads 池下 libuv 不读线程 env）。

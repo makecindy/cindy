@@ -4770,6 +4770,7 @@
         "desktop:chat.remoteError.REMOTE_COMPAT_MODE_UNSUPPORTED",
         "desktop:chat.rewind.errors.remoteNotSupported",
         "desktop:chat.systemCard.context.noLiveSession",
+        "desktop:chat.systemCard.contextRebuild.labelNewSession",
         "desktop:chat.userMessage.forkErrors.codexStateUnavailable",
         "desktop:chat.rewind.errors.noLiveQuery",
         "desktop:chat.userMessage.forkErrors.unsupportedHistory",
