@@ -435,6 +435,9 @@ export const AgentTaskCard = memo(function AgentTaskCard({
         t,
       );
   const bashCommand = isBash ? readInputString(toolCall?.toolInput, ['command']) : undefined;
+  const bashPanelCommand = isBash
+    ? (bashCommand ?? (update?.description?.trim() || undefined))
+    : undefined;
   const providerLabel = isWorkflow
     ? t('chat.agentTask.provider.workflow')
     : isBash
@@ -491,8 +494,20 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     panelReachable;
   const openInPanel = useCallback(() => {
     if (!sessionId || !panelTaskId) return;
-    void settleUserSidebarOpen(openBackgroundTasksTab(sessionId, { focusTaskId: panelTaskId }));
-  }, [sessionId, panelTaskId]);
+    void settleUserSidebarOpen(
+      openBackgroundTasksTab(
+        sessionId,
+        isBash
+          ? {
+              focusTaskId: panelTaskId,
+              focusTaskKind: 'bash',
+              ...(title ? { focusTaskTitle: title } : {}),
+              ...(bashPanelCommand ? { focusTaskCommand: bashPanelCommand } : {}),
+            }
+          : { focusTaskId: panelTaskId },
+      ),
+    );
+  }, [sessionId, panelTaskId, isBash, title, bashPanelCommand]);
   const openSubagentInPanel = useCallback(() => {
     if (!sessionId || !subagentFocusId) return;
     void settleUserSidebarOpen(openSubagentsTab(sessionId, {

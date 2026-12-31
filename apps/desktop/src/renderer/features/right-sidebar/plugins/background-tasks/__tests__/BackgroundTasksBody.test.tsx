@@ -70,7 +70,14 @@ const emit = async (id: string, status: string, extra: Record<string, unknown> =
   });
   await flush();
 };
-const mount = async (state: { focusTaskId?: string | null } = {}) => {
+const mount = async (
+  state: {
+    focusTaskId?: string | null;
+    focusTaskKind?: 'bash' | null;
+    focusTaskTitle?: string | null;
+    focusTaskCommand?: string | null;
+  } = {},
+) => {
   const ctx = { sessionId: sid, patchState: vi.fn() } as never;
   const view = render(<BackgroundTasksBody state={state} ctx={ctx} active shellVisible />);
   await flush();
@@ -569,4 +576,93 @@ describe('BackgroundTasksBody 通过 focusTaskId 定位后台命令', () => {
       expect(text()).not.toContain('run-b');
     },
   );
+
+  it('独立窗口历史未包含命令时仍按命令详情读取输出且不伪造完成状态', async () => {
+    h.rows = [];
+    h.readTail.mockResolvedValueOnce({
+      ok: true,
+      text: 'detached output line\n',
+      size: 21,
+      ageMs: 2_000,
+      truncated: false,
+    });
+    await mount({
+      focusTaskId: 'job-detached',
+      focusTaskKind: 'bash',
+      focusTaskTitle: '构建项目',
+      focusTaskCommand: 'pnpm build',
+    });
+    expect(openedTask()).toBe('job-detached');
+    expect(h.readTail).toHaveBeenCalledWith(sid, 'job-detached');
+    expect(text()).toContain('构建项目');
+    expect(text()).toContain('pnpm build');
+    expect(text()).toContain('detached output line');
+    expect(text()).toContain(UNCONFIRMED);
+    expect(text()).not.toContain('已完成');
+    expect(text()).not.toContain('最终结果');
+    expect(text()).not.toContain('暂无进度');
+    expect(screen.queryByRole('button', { name: '停止' })).toBeNull();
+  });
+
+  it('独立窗口占位命令输出不可读时展示现有不可用提示', async () => {
+    h.rows = [];
+    h.readTail.mockResolvedValueOnce({ ok: false, reason: 'not_found' });
+    await mount({
+      focusTaskId: 'job-missing-log',
+      focusTaskKind: 'bash',
+      focusTaskTitle: '构建项目',
+      focusTaskCommand: 'pnpm build',
+    });
+    expect(openedTask()).toBe('job-missing-log');
+    expect(h.readTail).toHaveBeenCalledWith(sid, 'job-missing-log');
+    expect(text()).toContain('暂时看不到输出');
+    expect(text()).toContain(UNCONFIRMED);
+    expect(text()).not.toContain('已完成');
+  });
+
+  it('独立窗口占位命令在真实命令稍后到达时切换为真实项且列表不重复', async () => {
+    h.rows = [];
+    await mount({
+      focusTaskId: 'job-a',
+      focusTaskKind: 'bash',
+      focusTaskTitle: '构建',
+      focusTaskCommand: 'run-a',
+    });
+    expect(openedTask()).toBe('job-a');
+    expect(text()).toContain(UNCONFIRMED);
+
+    await emit('a', 'running', { title: '构建', description: 'run-a' });
+    expect(openedTask()).toBe('job-a');
+    expect(text()).toContain('运行中');
+    expect(text()).not.toContain(UNCONFIRMED);
+    expect(screen.getByRole('button', { name: '停止' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await flush();
+    expect(document.querySelectorAll('[data-background-task-row]')).toHaveLength(1);
+    expect(row('job-a').textContent).toContain('构建');
+  });
+
+  it('未带 focusTaskKind 时历史为空仍沿用工作流兜底行为', async () => {
+    const getWorkflowProgress = vi.fn<
+      (sessionId: string, taskId: string) => Promise<null>
+    >(async () => null);
+    (
+      window as unknown as {
+        electronAPI: {
+          maker: {
+            getPendingInteractions: () => Promise<unknown[]>;
+            getWorkflowProgress: (sessionId: string, taskId: string) => Promise<null>;
+          };
+          deviceLink: Record<string, unknown>;
+          localDb: Record<string, unknown>;
+        };
+      }
+    ).electronAPI.maker.getWorkflowProgress = getWorkflowProgress;
+    h.rows = [];
+    await mount({ focusTaskId: 'wf-legacy' });
+    expect(openedTask()).toBeUndefined();
+    expect(getWorkflowProgress).toHaveBeenCalledWith(sid, 'wf-legacy');
+    expect(text()).toContain('暂无进度');
+  });
 });

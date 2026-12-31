@@ -3,6 +3,8 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BackgroundTaskOutputTailResult } from '../../../../shared/backgroundTaskOutput';
+import type { OpenBackgroundTasksTabOptions } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -28,13 +30,19 @@ const {
   storeRows,
   toastErrorMock,
 } = vi.hoisted(() => ({
-  readTailMock: vi.fn(),
+  readTailMock: vi.fn<
+    (sessionId: string, taskId: string) => Promise<BackgroundTaskOutputTailResult>
+  >(),
   remoteState: { value: false },
-  stopBackgroundTaskMock: vi.fn(async () => {}),
-  openBackgroundTasksTabMock: vi.fn(async () => {}),
+  stopBackgroundTaskMock: vi.fn<(sessionId: string, taskId: string) => Promise<void>>(
+    async () => {},
+  ),
+  openBackgroundTasksTabMock: vi.fn<
+    (sessionId: string, opts?: OpenBackgroundTasksTabOptions) => Promise<void>
+  >(async () => {}),
   panelReachableState: { value: false },
   storeRows: { value: [] as unknown[] },
-  toastErrorMock: vi.fn(),
+  toastErrorMock: vi.fn<(message: string) => void>(),
 }));
 vi.mock('@/lib/makerTransport', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/makerTransport')>()),
@@ -365,7 +373,12 @@ describe('AgentTaskCard background command panel navigation', () => {
 
       fireEvent.click(mainButton!);
       expect(openBackgroundTasksTabMock).toHaveBeenCalledTimes(1);
-      expect(openBackgroundTasksTabMock).toHaveBeenCalledWith('s-1', { focusTaskId: 'b-1' });
+      expect(openBackgroundTasksTabMock).toHaveBeenCalledWith('s-1', {
+        focusTaskId: 'b-1',
+        focusTaskKind: 'bash',
+        focusTaskTitle: 'Run desktop unit tests directly',
+        focusTaskCommand: 'pnpm test:unit',
+      });
       expect(setExpandedMock).not.toHaveBeenCalled();
 
       openBackgroundTasksTabMock.mockClear();
@@ -457,7 +470,12 @@ describe('AgentTaskCard background command panel navigation', () => {
     );
     expect(mainButton).not.toBeNull();
     fireEvent.click(mainButton!);
-    expect(openBackgroundTasksTabMock).toHaveBeenCalledWith('s-1', { focusTaskId: 'b-1' });
+    expect(openBackgroundTasksTabMock).toHaveBeenCalledWith('s-1', {
+      focusTaskId: 'b-1',
+      focusTaskKind: 'bash',
+      focusTaskTitle: 'Run desktop unit tests directly',
+      focusTaskCommand: 'pnpm test:unit',
+    });
   });
 
   it('opens the panel on chat-only history replay when a unique launch receipt locates the command', async () => {
@@ -478,7 +496,12 @@ describe('AgentTaskCard background command panel navigation', () => {
     );
     expect(mainButton).not.toBeNull();
     fireEvent.click(mainButton!);
-    expect(openBackgroundTasksTabMock).toHaveBeenCalledWith('s-1', { focusTaskId: 'b-1' });
+    expect(openBackgroundTasksTabMock).toHaveBeenCalledWith('s-1', {
+      focusTaskId: 'b-1',
+      focusTaskKind: 'bash',
+      focusTaskTitle: 'Run desktop unit tests directly',
+      focusTaskCommand: 'pnpm test:unit',
+    });
   });
 
   it('falls back to inline expand when background records are cleared and no chat record locates the command', async () => {
@@ -567,6 +590,11 @@ describe('AgentTaskCard background command panel navigation', () => {
     );
     expect(mainButton).not.toBeNull();
     fireEvent.click(mainButton!);
-    expect(openBackgroundTasksTabMock).toHaveBeenCalledWith('s-1', { focusTaskId: 'b-1' });
+    expect(openBackgroundTasksTabMock).toHaveBeenCalledWith('s-1', {
+      focusTaskId: 'b-1',
+      focusTaskKind: 'bash',
+      focusTaskTitle: 'Run desktop unit tests directly',
+      focusTaskCommand: 'pnpm test:unit',
+    });
   });
 });

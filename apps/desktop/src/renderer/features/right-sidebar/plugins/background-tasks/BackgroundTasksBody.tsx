@@ -738,8 +738,19 @@ export function BackgroundTasksBody({
   );
 
   const focusTaskId = state.focusTaskId ?? null;
+  const focusTaskKind = state.focusTaskKind ?? null;
+  const focusTaskTitle = state.focusTaskTitle ?? null;
+  const focusTaskCommand = state.focusTaskCommand ?? null;
   useEffect(() => {
     if (!focusTaskId) return;
+    const clearFocusState = () => {
+      ctx.patchState({
+        focusTaskId: null,
+        focusTaskKind: null,
+        focusTaskTitle: null,
+        focusTaskCommand: null,
+      });
+    };
     const resolved = resolveTaskFocusTarget({
       focusTaskId,
       running: runningResolved,
@@ -758,8 +769,36 @@ export function BackgroundTasksBody({
     ) {
       return;
     } else if (hasBashReceiptInMessages(focusTaskId, inputs.messages)) {
-      ctx.patchState({ focusTaskId: null });
+      clearFocusState();
       return;
+    } else if (focusTaskKind === 'bash') {
+      const titleText = typeof focusTaskTitle === 'string' ? focusTaskTitle.trim() : '';
+      const commandText =
+        typeof focusTaskCommand === 'string' && focusTaskCommand.trim()
+          ? focusTaskCommand.trim()
+          : undefined;
+      setSyntheticFocusItem({
+        key: focusTaskId,
+        taskId: focusTaskId,
+        kind: 'bash',
+        title: titleText,
+        status: 'completed',
+        provider: 'claude-code',
+        ...(commandText
+          ? {
+              update: {
+                provider: 'claude-code',
+                taskId: focusTaskId,
+                status: 'completed',
+                taskType: 'local_bash',
+                ...(titleText ? { title: titleText } : {}),
+                description: commandText,
+              },
+            }
+          : {}),
+        orderIndex: -1,
+      });
+      setSelectedKey(focusTaskId);
     } else {
       setSyntheticFocusItem({
         key: focusTaskId,
@@ -772,9 +811,12 @@ export function BackgroundTasksBody({
       });
       setSelectedKey(focusTaskId);
     }
-    ctx.patchState({ focusTaskId: null });
+    clearFocusState();
   }, [
     focusTaskId,
+    focusTaskKind,
+    focusTaskTitle,
+    focusTaskCommand,
     runningResolved,
     completedResolved,
     inputs.taskUpdates,
@@ -788,6 +830,7 @@ export function BackgroundTasksBody({
     setSelectedKey(key);
   }, []);
   const handleBack = useCallback(() => {
+    setSyntheticFocusItem(null);
     setSelectedKey(null);
   }, []);
 
@@ -809,11 +852,16 @@ export function BackgroundTasksBody({
   const listNow = useNowTicker(visible && !selectedItem && runningBashTaskIds.length > 0);
 
   if (selectedItem && selectedItem.kind === 'bash') {
+    const isSyntheticBash = syntheticFocusItem !== null && selectedItem === syntheticFocusItem;
     return (
       <BashCommandDetail
         key={selectedItem.key}
         item={selectedItem}
-        unconfirmed={unconfirmedCommands.has(selectedItem) || unconfirmedKeys.has(selectedItem.key)}
+        unconfirmed={
+          isSyntheticBash ||
+          unconfirmedCommands.has(selectedItem) ||
+          unconfirmedKeys.has(selectedItem.key)
+        }
         sessionId={sessionId}
         messages={inputs.messages}
         remote={remote}
