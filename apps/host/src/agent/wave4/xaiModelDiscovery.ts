@@ -65,7 +65,8 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
     }
   };
 
-  const deps = (providerId: string, refresh = true): XaiModelDiscoveryDeps => ({
+  const deps = (providerId: string, refresh = true): XaiModelDiscoveryDeps => {
+    const built: XaiModelDiscoveryDeps = {
     fetchImpl: ports.fetchImpl,
     getAccessToken: () => ports.grok.getGrokAccessToken(providerId),
     peekAccessToken: () => ports.grok.peekGrokAccessToken(providerId),
@@ -82,7 +83,9 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
     getScopeKey: () => providerId === 'xai' ? activeOwnerScopeKey() : `${activeOwnerScopeKey()}:${providerId}`,
     log,
     ...ports.overrides,
-  });
+    };
+    return { ...built, getScopeKey: () => (held() ? 'profile-held' : `${built.getScopeKey()}#${holdEpoch}`) };
+  };
 
   const ids = () => ['xai', ...ports.accountIds().filter(id => id !== 'xai')];
 
@@ -120,6 +123,12 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
         ? (clear('xai'), discardXaiModelsDiskCache(deps('xai', false)).catch(() => undefined))
         : Promise.resolve();
       void dropped.then(() => guarded('xai', undefined, () => refreshXaiModelsFromHttp(deps('xai')))).catch(() => false);
+    },
+    knownAccountIds: () => [...new Set([...ids(), ...touched])].filter(id => id !== 'xai'),
+    dropAccount(providerId: string) {
+      if (closed || held()) return;
+      clear(providerId);
+      void discardXaiModelsDiskCache(deps(providerId, false)).catch(() => undefined);
     },
     close() {
       if (closed) return;

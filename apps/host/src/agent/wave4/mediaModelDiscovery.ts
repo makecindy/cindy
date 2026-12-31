@@ -48,7 +48,7 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
   };
   const imagesApiKey = () => ports.readImagesApiKey()?.trim() ?? '';
   const common = {
-    getOwnerScopeKey: () => activeOwnerScopeKey(),
+    getOwnerScopeKey: () => (held() ? 'profile-held' : `${activeOwnerScopeKey()}#${holdEpoch}`),
     isOwnerBoundaryPending: () => isAppSessionBoundaryPending(),
     fetchImplementation: ports.fetchImpl,
     log,
@@ -112,14 +112,14 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
       });
     },
     credentialChanged() {
-      if (closed || !ports.isCurrent()) return;
+      if (closed || held() || !ports.isCurrent()) return;
       setImagesKeyConfigured(Boolean(imagesApiKey()));
       openai.clear();
       if (imagesApiKey()) void scoped('openai', unscopedOperation(), () => openai.refresh()).catch(() => undefined);
     },
     pauseForHold() { holdEpoch += 1; },
     resume() {
-      if (closed || held()) return;
+      if (closed || held() || !ports.isCurrent()) return;
       setImagesKeyConfigured(Boolean(imagesApiKey()));
       xaiStarted = true;
       void scoped('xai', unscopedOperation(), () => xai.refresh()).catch(() => undefined);

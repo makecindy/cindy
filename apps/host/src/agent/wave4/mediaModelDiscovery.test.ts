@@ -256,3 +256,48 @@ test('a media refresh already on its way when the hold starts publishes nothing,
   await settle(() => f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
   assert.ok(f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
 });
+
+test('a key change while the profile is held changes nothing, and resuming then reconciles a removed key', async () => {
+  const f = fixture();
+  f.discovery.resume();
+  await settle(() => f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null));
+  f.discovery.pauseForHold();
+  f.held.value = true;
+  f.key.value = null;
+  f.keyFlags.length = 0;
+  f.applied.length = 0;
+  f.discovery.credentialChanged();
+  assert.equal(f.keyFlags.length, 0);
+  assert.equal(f.applied.length, 0);
+  f.held.value = false;
+  f.discovery.resume();
+  assert.deepEqual(f.keyFlags, [false]);
+  assert.ok(f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot === null));
+});
+
+test('resuming after a key replaced during a hold drops the old list and fetches with the new key', async () => {
+  const f = fixture();
+  f.discovery.resume();
+  await settle(() => f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null));
+  f.discovery.pauseForHold();
+  f.key.value = 'sk-replaced';
+  f.applied.length = 0;
+  f.urls.length = 0;
+  f.discovery.resume();
+  assert.ok(f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot === null));
+  await settle(() => f.urls.some(entry => entry.auth === 'Bearer sk-replaced'));
+  assert.ok(f.urls.some(entry => entry.auth === 'Bearer sk-replaced'));
+});
+
+test('resuming after a hold sends a new request instead of reusing the one on its way before the hold', async () => {
+  let release!: () => void;
+  const f = fixture({ holdXai: new Promise<void>(resolve => { release = resolve; }) });
+  f.discovery.resume();
+  await settle(() => f.urls.some(entry => entry.url.endsWith('/image-generation-models')));
+  const before = f.urls.filter(entry => entry.url.endsWith('/image-generation-models')).length;
+  f.discovery.pauseForHold();
+  f.discovery.resume();
+  await settle(() => f.urls.filter(entry => entry.url.endsWith('/image-generation-models')).length > before);
+  assert.equal(f.urls.filter(entry => entry.url.endsWith('/image-generation-models')).length, before + 1);
+  release();
+});

@@ -158,7 +158,9 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     write();
     if (id === 'openai-images') mediaModelDiscovery.credentialChanged();
     if (id !== 'xai') return;
-    const next = xaiLoginIdentity(value);
+    noteXaiAccountChange(previous, xaiLoginIdentity(value));
+  };
+  const noteXaiAccountChange = (previous: string | null | undefined, next: string | null) => {
     const sameKnownAccount = previous !== undefined && previous !== null && previous !== '' && previous === next;
     if (sameKnownAccount) return;
     const otherAccount = previous === null || next === null || (previous !== undefined && previous !== '' && next !== '' && previous !== next);
@@ -240,15 +242,34 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   });
   const mediaModelDiscovery = createHostMediaModelDiscovery({
     grok,
-    readImagesApiKey: () => builtinStore.get('openai-images'),
+    readImagesApiKey: () => {
+      try { return builtinStore.get('openai-images'); } catch {
+        log.warn('The saved images API key cannot be read; treating it as not configured');
+        return null;
+      }
+    },
     fetchImpl: hostOutbound.outboundFetch,
     isCurrent,
     isHeld: profileHeld,
   });
   let mediaDiscoveryOwed = false;
+  let grokIdentitiesBeforeHold: Map<string, string | null | undefined> | undefined;
+  const readGrokIdentity = (id: string): string | null | undefined => {
+    if (id === 'xai') return readXaiIdentity();
+    try { return grok.grokAccountIdentity(id); } catch { return undefined; }
+  };
   const resumeGrokAndMediaDiscovery = () => {
     if (profileHeld()) { mediaDiscoveryOwed = true; return; }
     mediaDiscoveryOwed = false;
+    const before = grokIdentitiesBeforeHold;
+    grokIdentitiesBeforeHold = undefined;
+    for (const [id, was] of before ?? []) {
+      const sameKnownAccount = was !== undefined && was !== null && was !== '' && was === readGrokIdentity(id);
+      if (sameKnownAccount) continue;
+      if (id !== 'xai') { xaiModelDiscovery.dropAccount(id); continue; }
+      xaiModelDiscovery.accountChanged({ clear: true });
+      mediaModelDiscovery.xaiAccountChanged({ clear: true });
+    }
     void xaiModelDiscovery.resume().catch(() => undefined);
     mediaModelDiscovery.resume();
   };
@@ -256,18 +277,25 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     ...hostNativeModelDiscovery,
     resume: (...args: Parameters<typeof hostNativeModelDiscovery.resume>) => {
       const result = hostNativeModelDiscovery.resume(...args);
-      resumeGrokAndMediaDiscovery();
+      try { resumeGrokAndMediaDiscovery(); } catch {
+        log.warn('Grok and image model refresh at start-up failed');
+      }
       return result;
     },
     pauseForHold() {
       hostNativeModelDiscovery.pauseForHold();
+      grokIdentitiesBeforeHold ??= new Map(['xai', ...xaiModelDiscovery.knownAccountIds()].map(id => [id, readGrokIdentity(id)]));
       xaiModelDiscovery.pauseForHold();
       mediaModelDiscovery.pauseForHold();
       mediaDiscoveryOwed = true;
     },
     async onProfileWritable() {
-      await hostNativeModelDiscovery.onProfileWritable();
-      if (mediaDiscoveryOwed) resumeGrokAndMediaDiscovery();
+      try { await hostNativeModelDiscovery.onProfileWritable(); } catch {
+        log.warn('Resuming the native model discovery after the hold failed');
+      }
+      if (mediaDiscoveryOwed) {
+        try { resumeGrokAndMediaDiscovery(); } catch { log.warn('Grok and image model refresh after the hold failed'); }
+      }
     },
   };
   const captureMigrationGuard = (): (() => void) => {

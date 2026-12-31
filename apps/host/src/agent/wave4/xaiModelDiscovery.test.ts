@@ -294,3 +294,40 @@ test('a rejected request that comes back after the hold started does not touch t
   assert.equal(await refresh, false);
   assert.deepEqual(f.recovered, []);
 });
+
+test('an account change whose saved-list removal is still queued when a hold starts leaves the saved list alone', async () => {
+  const f = fixture();
+  await f.discovery.hydrateFromCache();
+  fs.mkdirSync(path.dirname(cacheFile('xai')), { recursive: true });
+  fs.writeFileSync(cacheFile('xai'), JSON.stringify({ fetchedAt: new Date().toISOString(), models: [{ id: 'grok-old' }] }));
+  f.discovery.accountChanged({ clear: true });
+  f.discovery.pauseForHold();
+  await waitForXaiDiscoveryIdleForTest();
+  assert.ok(fs.readFileSync(cacheFile('xai'), 'utf8').includes('grok-old'));
+});
+
+test('resuming after a hold sends a new request instead of reusing the one on its way before the hold', async () => {
+  let release!: () => void;
+  const f = fixture({ accounts: [], hold: new Promise<void>(resolve => { release = resolve; }) });
+  const listCalls = () => f.calls.filter(call => !call.url.includes('/user')).length;
+  const before = f.discovery.refreshAccount('xai');
+  await settle(() => listCalls() >= 1);
+  f.discovery.pauseForHold();
+  const resumed = f.discovery.resume();
+  await settle(() => listCalls() >= 2);
+  release();
+  await before;
+  await resumed;
+  assert.equal(listCalls(), 2);
+});
+
+test('an extra Grok account that was dropped has its published list and saved list removed', async () => {
+  const f = fixture();
+  await f.discovery.refreshAccount('grok-work');
+  await waitForXaiDiscoveryIdleForTest();
+  assert.ok(fs.existsSync(cacheFile('grok-work')));
+  f.discovery.dropAccount('grok-work');
+  await waitForXaiDiscoveryIdleForTest();
+  assert.ok(f.cleared.includes('grok-work'));
+  assert.equal(fs.existsSync(cacheFile('grok-work')), false);
+});
