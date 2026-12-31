@@ -243,6 +243,39 @@ it('reports a speech turn refused by a realtime-only companion with the model-un
   expect(hasVoiceConversationLease()).toBe(true);
 });
 
+it.each([false, true])('uses saved speech settings for reply synthesis (prior voice=%s)', async prior => {
+  const provider = buildUserProvider({
+    id: 'byok', name: 'Speech',
+    runtimes: { codex: { baseUrl: 'https://speech.test/v1', wireProtocol: 'openai-chat',
+      models: ['tts-1', 'tts-1-hd'].map(id => ({ id, name: id, mode: 'audio_speech' as const })) } },
+  }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  h.catalog = { ...BUNDLED_CATALOG, providers: [provider] };
+  h.readKey.mockReturnValue('test-key');
+  const base = { providerId: provider.id, agent: 'codex', modelId: 'tts-1', protocol: 'openai', voice: 'alloy', speed: 1 };
+  const saved = { ...base, modelId: 'tts-1-hd', voice: 'nova', speed: 1.25 };
+  await call('set-global-speech', base);
+  if (prior) await call('set-companion-override', 'bot', { speechVoice: 'coral', speechProtocol: 'openai' });
+  await call('set-preference', 'bot', saved);
+  await expect(call('preference', 'bot')).resolves.toMatchObject({ selection: saved });
+  h.queryOne.mockResolvedValueOnce({ content: 'Saved answer', agentMeta: '{"turnCompleted":true}' });
+  vi.mocked(outboundFetch).mockResolvedValueOnce(new Response(new Uint8Array([0, 1]), {
+    headers: { 'Content-Type': 'audio/pcm' },
+  }));
+  const bridge = getRemoteVoiceCallBridge()!;
+  const push = vi.fn();
+  try {
+    await bridge.handleInvoke('phone', {
+      op: 'open-reply', callId: 'read', botId: 'bot', sessionId: 'canonical', messageId: 'history',
+    }, push);
+    await bridge.handleInvoke('phone', { op: 'read-segment', callId: 'read', index: 0 }, push);
+    expect(JSON.parse(String(vi.mocked(outboundFetch).mock.calls[0]?.[1]?.body))).toMatchObject({
+      model: 'tts-1-hd', voice: 'nova', speed: 1.25,
+    });
+  } finally {
+    await bridge.handleInvoke('phone', { op: 'end', callId: 'read' }, push);
+  }
+});
+
 it('opens a usage-only rich reply but excludes failed sampling attempts', async () => {
   await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });
   const bridge = getRemoteVoiceCallBridge()!;

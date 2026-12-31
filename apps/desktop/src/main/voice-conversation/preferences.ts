@@ -570,7 +570,7 @@ export function resolveEffectiveVoiceCallConfig(input: {
       ? legacyRealtimeMap[botId]
       : null;
   const legacyBotSpeech =
-    botId && !override && Object.hasOwn(legacySpeechMap, botId)
+    botId && Object.hasOwn(legacySpeechMap, botId)
       ? legacySpeechMap[botId]
       : null;
 
@@ -581,12 +581,12 @@ export function resolveEffectiveVoiceCallConfig(input: {
     globalPref.realtimeTier ?? DEFAULT_REALTIME_VOICE_TIER,
     globalPref.realtimeTierVoicePreferences,
   );
-  const baseSpeech = resolveCatalogSpeech(
-    legacyBotSpeech ?? globalPref.speechSelection,
-    speechModels,
-  );
+  const companionSpeech = legacyBotSpeech ? resolveCatalogSpeech(legacyBotSpeech, speechModels) : null;
+  const baseSpeech = companionSpeech ?? (legacyBotSpeech && !override
+    ? null
+    : resolveCatalogSpeech(globalPref.speechSelection, speechModels));
 
-  const legacyMode = legacyBotRealtime ? 'realtime' : legacyBotSpeech ? 'speech' : undefined;
+  const legacyMode = legacyBotRealtime ? 'realtime' : legacyBotSpeech && !override ? 'speech' : undefined;
   const explicitMode = override?.mode ?? legacyMode ?? (globalPref.modeCustomized ? globalPref.mode : undefined);
   const modeExplicit = explicitMode !== undefined;
   let mode: VoiceCallMode = explicitMode ?? DEFAULT_VOICE_CALL_MODE;
@@ -613,7 +613,7 @@ export function resolveEffectiveVoiceCallConfig(input: {
       realtimeVoiceFallback = true;
     }
   }
-  if (baseSpeech && override?.speechVoice) {
+  if (!companionSpeech && baseSpeech && override?.speechVoice) {
     if (isSpeechVoiceOverrideCompatible(override, baseSpeech)) {
       speechSelection = {
         ...baseSpeech.selection,

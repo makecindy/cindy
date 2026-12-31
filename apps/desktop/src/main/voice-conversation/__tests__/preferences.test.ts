@@ -135,6 +135,31 @@ it('uses a DashScope realtime custom voice only on the route where it was select
   expect(resolveProxy(proxyB, proxySystem)).toMatchObject({ selection: { voice: 'coral' }, voiceOverrideFallback: false });
 });
 
+it('resolves a later full speech selection after reload and still follows subsequent voice and reset writes', () => {
+  const models: VoiceConversationModel[] = ['tts-1', 'tts-1-hd'].map(id => ({
+    id, name: id, providerId: 'xd', providerName: 'Cindy AI', protocol: 'openai', protocolLocked: true,
+  }));
+  const global = { modelId: 'tts-1', voice: 'alloy', speed: 1 };
+  const saved = { modelId: 'tts-1-hd', voice: 'nova', speed: 1.25 };
+  const voice = { speechVoice: 'coral', speechProtocol: 'openai' as const };
+  let settings = normalizeVoiceInputSettings({
+    conversationSelection: global, companionVoiceOverrides: { bot: voice, other: voice },
+  });
+  const resolve = (botId: string) => resolveEffectiveVoiceCallConfig({
+    settings, botId, realtimeModels: [], speechModels: models,
+  }).speechSelection;
+  settings = normalizeVoiceInputSettings(JSON.parse(JSON.stringify({
+    ...settings, conversationSelections: updateCompanionVoicePreference(settings, 'bot', saved),
+  })));
+  expect(resolve('bot')).toMatchObject(saved);
+  expect(resolve('other')).toMatchObject({ ...global, voice: 'coral' });
+  expect(resolve('default')).toMatchObject(global);
+  settings = normalizeVoiceInputSettings({ ...settings, ...updateCompanionVoiceOverride(settings, 'bot', voice) });
+  expect(resolve('bot')).toMatchObject({ ...global, voice: 'coral' });
+  settings = normalizeVoiceInputSettings({ ...settings, ...updateCompanionVoiceOverride(settings, 'bot', null) });
+  expect(resolve('bot')).toMatchObject(global);
+});
+
 it('applies a legacy full realtime write after the companion has a newer override', () => {
   const model: RealtimeVoiceModel = {
     id: 'gpt-realtime', name: 'Realtime', providerId: 'byok', providerName: 'BYOK', agent: 'codex',

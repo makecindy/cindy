@@ -65,7 +65,7 @@ export function receiveRemoteVoiceClip({ callId, deviceId, itemId, request, time
 export function playRemoteVoiceClip(
   clip: RemoteVoiceClip,
   name: string,
-  { playsWhenMuted = false }: { playsWhenMuted?: boolean } = {},
+  { playsWhenMuted = false, onStarted }: { playsWhenMuted?: boolean; onStarted?(): void } = {},
 ): CancellableVoiceTask<void> {
   let cancelled = false;
   let stop = () => { cancelled = true; };
@@ -98,6 +98,7 @@ export function playRemoteVoiceClip(
         );
         stop = () => release(resolve);
         player.play();
+        onStarted?.();
       });
     } finally {
       if (playsWhenMuted) {
