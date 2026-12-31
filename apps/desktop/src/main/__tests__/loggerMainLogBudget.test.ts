@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -416,5 +418,87 @@ it('跨日后旧一天的失败写入不返还新一天的预算', async () => {
     vi.useRealTimers();
     open.mockRestore();
     vi.restoreAllMocks();
+  }
+});
+
+it('并发写入进程同时准入时按磁盘共享预留拒绝超额记录', async () => {
+  // reset-modules: 需要两个各自独立的 logger 模块状态,模拟共享同一日志目录的两个写入进程
+  vi.resetModules();
+  const first = await import('../logger.js');
+  // reset-modules: 第二个独立模块状态模拟共享同一日志目录的另一写入进程
+  vi.resetModules();
+  const second = await import('../logger.js');
+  const dir = path.join(root, 'two-writers');
+  const streams: fs.WriteStream[] = [];
+  const origCreateWriteStream = fs.createWriteStream.bind(fs);
+  const open = vi.spyOn(fs, 'createWriteStream').mockImplementation((...args) => {
+    const stream = origCreateWriteStream(...args);
+    streams.push(stream);
+    return stream;
+  });
+  try {
+    first.initLogger({ isDev: false, level: 'trace', logDir: dir });
+    second.initLogger({ isDev: false, level: 'trace', logDir: dir });
+    first.__testing.setMainLogDayByteLimit(4096);
+    second.__testing.setMainLogDayByteLimit(4096);
+    const firstLogger = first.createLogger('first-writer');
+    const secondLogger = second.createLogger('second-writer');
+    firstLogger.info(`first record ${'a'.repeat(3300)}`);
+    secondLogger.info(`second record ${'b'.repeat(3300)}`);
+    first.flushMainLogSync();
+    second.flushMainLogSync();
+    const file = fs.readdirSync(dir).find((name) => name.startsWith('main-') && name.endsWith('.log'));
+    const text = file ? fs.readFileSync(path.join(dir, file), 'utf8') : '';
+    const kept = Number(text.includes('first record')) + Number(text.includes('second record'));
+    expect(kept).toBe(1);
+    expect(text).toContain('main log day size limit (4096 bytes) reached; dropping non-fatal records');
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(4096);
+  } finally {
+    open.mockRestore();
+    first.flushMainLogSync({ enterSyncMode: true });
+    second.flushMainLogSync({ enterSyncMode: true });
+    await Promise.all(streams.map(async (stream) => {
+      if (stream.closed) return;
+      const closed = once(stream, 'close').catch(() => undefined);
+      if (!stream.writableEnded && !stream.destroyed) {
+        try { stream.end(); } catch { stream.destroy(); }
+      }
+      await closed;
+    }));
+  }
+});
+
+it('共享日志目录中的存活写入进程预留计入当日上限,已退出进程的预留被忽略并清理', async () => {
+  // reset-modules: initLogger 每进程只初始化一次,当日预算与日志槽位需从全新模块状态开始
+  vi.resetModules();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(2026, 11, 30, 12, 0, 0));
+    const { createLogger, initLogger, __testing, flushMainLogSync } = await import('../logger.js');
+    const dir = path.join(root, 'peer-reserve');
+    initLogger({ isDev: false, level: 'trace', logDir: dir });
+    __testing.setMainLogDayByteLimit(4096);
+    const logger = createLogger('peer');
+    const livePeer = path.join(dir, `.main-log-reserve-${process.ppid}-live`);
+    fs.writeFileSync(livePeer, JSON.stringify({ '2026-12-30': 4000 }));
+    logger.info(`blocked line ${'c'.repeat(300)}`);
+    flushMainLogSync();
+    const file = fs.readdirSync(dir).find((name) => name.startsWith('main-') && name.endsWith('.log'));
+    const withLivePeer = file ? fs.readFileSync(path.join(dir, file), 'utf8') : '';
+    expect(withLivePeer).not.toContain('blocked line');
+    expect(withLivePeer).toContain('main log day size limit (4096 bytes) reached; dropping non-fatal records');
+    expect(fs.existsSync(livePeer)).toBe(true);
+    fs.unlinkSync(livePeer);
+    const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']);
+    const deadPid = Number(dead.stdout.toString());
+    const stalePeer = path.join(dir, `.main-log-reserve-${deadPid}-dead`);
+    fs.writeFileSync(stalePeer, JSON.stringify({ '2026-12-30': 4000 }));
+    logger.info(`accepted line ${'d'.repeat(120)}`);
+    flushMainLogSync();
+    const afterStale = file ? fs.readFileSync(path.join(dir, file), 'utf8') : '';
+    expect(afterStale).toContain('accepted line');
+    expect(fs.existsSync(stalePeer)).toBe(false);
+  } finally {
+    vi.useRealTimers();
   }
 });

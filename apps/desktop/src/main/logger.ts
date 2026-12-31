@@ -42,10 +42,15 @@ const NODE_PROC_WARNING_PREFIX = /^\(node:\d+\)\s/;
 const NODE_PROC_WARNING_KIND = /^\(node:\d+\)\s+(?:\[[^\]]+\]\s+)?([A-Za-z][\w]*)/;
 const WARN_FOLD_WINDOW_MS = 60_000;
 const WARN_FOLD_MAX_KEYS = 64;
+const MAIN_LOG_RESERVE_PREFIX = '.main-log-reserve-';
 let mainLogDayByteLimit = MAX_MAIN_LOG_BYTES_PER_DAY;
 let mainLogBudgetDateKey = '';
 let mainLogBudgetBytes = 0;
+let mainLogBudgetDiskBytes = 0;
 let mainLogBudgetNoticeDateKey = '';
+let mainLogReserveFileName = '';
+let mainLogReservePublished = '';
+let mainForeignReserve: Record<string, number> = {};
 const warnFolds = new Map<string, { nextAt: number; suppressed: number }>();
 
 export const __testing = {
@@ -385,6 +390,9 @@ export function initLogger(opts?: InitOptions): void {
       : '';
     mainSlot.dir = logDir;
     agentSlot.dir = logDir;
+    mainLogReserveFileName = `${MAIN_LOG_RESERVE_PREFIX}${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+    mainLogReservePublished = '';
+    mainForeignReserve = {};
     const bootNow = new Date();
     ensureDailySlot(mainSlot, bootNow);
     ensureDailySlot(agentSlot, bootNow);
@@ -530,6 +538,15 @@ async function cleanupOldDailyLogs(dir: string, prefix: string, ext: string): Pr
   try { files = await fs.promises.readdir(dir); } catch { return; }
   const cutoff = Date.now() - LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000;
   for (const f of files) {
+    if (f.startsWith(MAIN_LOG_RESERVE_PREFIX)) {
+      if (!f.endsWith('.tmp')) {
+        const pid = mainLogReservePid(f);
+        if (pid > 0 && !processLooksAlive(pid)) {
+          try { await fs.promises.unlink(path.join(dir, f)); } catch { }
+        }
+      }
+      continue;
+    }
     if (!f.startsWith(prefix) || !f.endsWith(ext)) continue;
     const dateStr = f.slice(prefix.length, f.length - ext.length);
     const t = Date.parse(`${dateStr}T00:00:00`);
@@ -903,6 +920,14 @@ export function flushMainLogSync(options?: FlushMainLogSyncOptions): void {
     } catch {
     }
   }
+
+  if (mainSlot.dir && mainLogBudgetDateKey) {
+    const disk = mainLogDayDiskBytes(mainLogBudgetDateKey, mainSlot.dateKey === mainLogBudgetDateKey ? mainSlot.stream : null);
+    mainLogBudgetDiskBytes = disk;
+    mainLogBudgetBytes = disk + mainLogDayReservedBytes(mainLogBudgetDateKey);
+  }
+  mainForeignReserve = {};
+  publishMainLogReservation({});
 }
 
 function writeRecordFormatSentinel(slot: DailySlot): void {
@@ -1118,49 +1143,183 @@ function openStreamSizeBytes(stream: fs.WriteStream | null | undefined): number 
   try { return fs.fstatSync(fd).size; } catch { return -1; }
 }
 
+function mainLogDayDiskBytes(dateKey: string, stream?: fs.WriteStream | null): number {
+  if (!mainSlot.dir || !dateKey) return 0;
+  const openBytes = openStreamSizeBytes(stream);
+  if (openBytes >= 0) return openBytes;
+  try { return fs.statSync(dailyLogPath(mainSlot, dateKey)).size; } catch { return 0; }
+}
+
 function mainLogDayUsedBytes(dateKey: string, stream?: fs.WriteStream | null): number {
-  let bytes = 0;
-  if (mainSlot.dir && dateKey) {
-    const openBytes = openStreamSizeBytes(stream);
-    if (openBytes >= 0) {
-      bytes = openBytes;
-    } else {
-      try { bytes = fs.statSync(dailyLogPath(mainSlot, dateKey)).size; } catch { }
-    }
+  return mainLogDayDiskBytes(dateKey, stream) + mainLogDayReservedBytes(dateKey);
+}
+
+function mainLogReservedMapByDate(): Record<string, number> {
+  const map: Record<string, number> = {};
+  const add = (dateKey: string, bytes: number): void => {
+    if (!dateKey || bytes <= 0) return;
+    map[dateKey] = (map[dateKey] ?? 0) + bytes;
+  };
+  for (const entry of mainPendingQueue) add(entry.dateKey, Buffer.byteLength(entry.line));
+  for (const flight of mainInFlights) add(flight.dateKey, Buffer.byteLength(flight.payload));
+  for (const entry of mainFailedRetiredFatals) add(entry.dateKey, Buffer.byteLength(entry.line));
+  return map;
+}
+
+function roundMainLogReserveBytes(bytes: number): number {
+  if (bytes <= 0) return 0;
+  const chunk = mainLogDayByteLimit >= 1024 * 1024 ? 4096 : 1;
+  return Math.ceil(bytes / chunk) * chunk;
+}
+
+function publishMainLogReservation(source?: Record<string, number>): void {
+  if (!mainSlot.dir || !mainLogReserveFileName) return;
+  const incoming = source ?? mainLogReservedMapByDate();
+  const ordered: Record<string, number> = {};
+  for (const key of Object.keys(incoming).sort()) {
+    const bytes = incoming[key];
+    if (!Number.isFinite(bytes) || bytes <= 0) continue;
+    const value = key === mainLogBudgetDateKey ? roundMainLogReserveBytes(bytes) : Math.ceil(bytes);
+    if (value > 0) ordered[key] = value;
   }
-  return bytes + mainLogDayReservedBytes(dateKey);
+  if (!source) {
+    const foreign: Record<string, number> = {};
+    for (const key of Object.keys(ordered)) {
+      if (key !== mainLogBudgetDateKey) foreign[key] = ordered[key];
+    }
+    mainForeignReserve = foreign;
+  }
+  const payload = Object.keys(ordered).length === 0 ? '' : JSON.stringify(ordered);
+  if (payload === mainLogReservePublished) return;
+  const filePath = path.join(mainSlot.dir, mainLogReserveFileName);
+  try {
+    if (!payload) {
+      try { fs.unlinkSync(filePath); } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return;
+      }
+    } else {
+      const tmpPath = `${filePath}.tmp`;
+      fs.writeFileSync(tmpPath, payload, 'utf8');
+      fs.renameSync(tmpPath, filePath);
+    }
+    mainLogReservePublished = payload;
+  } catch {
+  }
+}
+
+function publishActiveMainLogReservation(extraBytes = 0): void {
+  if (!mainSlot.dir || !mainLogReserveFileName || !mainLogBudgetDateKey) return;
+  const pending = Math.max(0, mainLogBudgetBytes - mainLogBudgetDiskBytes) + extraBytes;
+  const map: Record<string, number> = { ...mainForeignReserve };
+  if (pending > 0) map[mainLogBudgetDateKey] = pending;
+  else delete map[mainLogBudgetDateKey];
+  publishMainLogReservation(map);
+}
+
+function mainLogReservePid(name: string): number {
+  const rest = name.slice(MAIN_LOG_RESERVE_PREFIX.length);
+  const dash = rest.indexOf('-');
+  const digits = dash === -1 ? rest : rest.slice(0, dash);
+  if (!/^\d+$/.test(digits)) return -1;
+  const pid = Number(digits);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : -1;
+}
+
+function processLooksAlive(pid: number): boolean {
+  if (pid === process.pid) return true;
+  try { process.kill(pid, 0); return true; } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function readPeerMainLogReservedBytes(dateKey: string): number {
+  if (!mainSlot.dir) return 0;
+  let names: string[];
+  try { names = fs.readdirSync(mainSlot.dir); } catch { return 0; }
+  let total = 0;
+  for (const name of names) {
+    if (!name.startsWith(MAIN_LOG_RESERVE_PREFIX) || name === mainLogReserveFileName || name.endsWith('.tmp')) continue;
+    const pid = mainLogReservePid(name);
+    if (pid < 0) continue;
+    const filePath = path.join(mainSlot.dir, name);
+    let raw: string;
+    try {
+      raw = fs.readFileSync(filePath, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      if (processLooksAlive(pid)) total += mainLogDayByteLimit;
+      else { try { fs.unlinkSync(filePath); } catch { } }
+      continue;
+    }
+    if (!processLooksAlive(pid)) {
+      try { fs.unlinkSync(filePath); } catch { }
+      continue;
+    }
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); } catch { total += mainLogDayByteLimit; continue; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      total += mainLogDayByteLimit;
+      continue;
+    }
+    const value = (parsed as Record<string, unknown>)[dateKey];
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) total += Math.ceil(value);
+  }
+  return total;
 }
 
 function syncMainLogDayBudget(dateKey: string): void {
   if (mainLogBudgetDateKey === dateKey) return;
   mainLogBudgetDateKey = dateKey;
-  mainLogBudgetBytes = mainLogDayUsedBytes(dateKey, mainSlot.dateKey === dateKey ? mainSlot.stream : null);
+  const disk = mainLogDayDiskBytes(dateKey, mainSlot.dateKey === dateKey ? mainSlot.stream : null);
+  mainLogBudgetDiskBytes = disk;
+  mainLogBudgetBytes = disk + mainLogDayReservedBytes(dateKey);
+  publishMainLogReservation();
 }
 
 function recomputeMainLogDayBudget(dateKey: string, stream?: fs.WriteStream | null): void {
   if (dateKey !== mainLogBudgetDateKey) return;
-  mainLogBudgetBytes = mainLogDayUsedBytes(dateKey, stream);
+  const disk = mainLogDayDiskBytes(dateKey, stream);
+  mainLogBudgetDiskBytes = disk;
+  mainLogBudgetBytes = disk + mainLogDayReservedBytes(dateKey);
+  publishActiveMainLogReservation();
 }
 
 function chargeMainLogBytes(bytes: number): void {
   mainLogBudgetBytes += bytes;
+  publishActiveMainLogReservation();
 }
 
 function releaseMainLogBytes(dateKey: string, bytes: number): void {
   if (dateKey !== mainLogBudgetDateKey) return;
   mainLogBudgetBytes = Math.max(0, mainLogBudgetBytes - bytes);
+  publishActiveMainLogReservation();
+}
+
+function writeMainLogLimitNotice(now: Date, dateKey: string): void {
+  if (mainLogBudgetNoticeDateKey === dateKey) return;
+  mainLogBudgetNoticeDateKey = dateKey;
+  const notice = `[${localTimestamp(now)}] [${LEVEL_TAG.warn}] [logger] main log day size limit (${mainLogDayByteLimit} bytes) reached; dropping non-fatal records\n`;
+  writeMainLine(notice, now, true);
 }
 
 function admitMainLogLine(line: string, now: Date, isFatal: boolean): boolean {
   const dateKey = slotDay(mainSlot, now);
   syncMainLogDayBudget(dateKey);
+  if (isFatal) return true;
   const bytes = Buffer.byteLength(line);
-  if (!isFatal && mainLogBudgetBytes + bytes > mainLogDayByteLimit) {
-    if (mainLogBudgetNoticeDateKey !== dateKey) {
-      mainLogBudgetNoticeDateKey = dateKey;
-      const notice = `[${localTimestamp(now)}] [${LEVEL_TAG.warn}] [logger] main log day size limit (${mainLogDayByteLimit} bytes) reached; dropping non-fatal records\n`;
-      writeMainLine(notice, now, true);
-    }
+  if (mainLogBudgetBytes + bytes > mainLogDayByteLimit) {
+    writeMainLogLimitNotice(now, dateKey);
+    return false;
+  }
+  publishActiveMainLogReservation(bytes);
+  const peerReserved = readPeerMainLogReservedBytes(dateKey);
+  const diskNow = mainLogDayDiskBytes(dateKey, mainSlot.dateKey === dateKey ? mainSlot.stream : null);
+  const freshUsed = mainLogBudgetBytes + Math.max(0, diskNow - mainLogBudgetDiskBytes);
+  if (freshUsed + peerReserved + bytes > mainLogDayByteLimit) {
+    mainLogBudgetDiskBytes = diskNow;
+    mainLogBudgetBytes = freshUsed;
+    publishActiveMainLogReservation();
+    writeMainLogLimitNotice(now, dateKey);
     return false;
   }
   return true;
