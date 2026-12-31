@@ -3,7 +3,8 @@ import { Ellipsis } from 'lucide-react-native';
 import { Stack, useFocusEffect } from 'expo-router';
 import { stackGestureOptions } from '@/platform/stackScreenOptions';
 import { useIsFocused } from 'expo-router/react-navigation';
-import { AppState, BackHandler, Platform, StyleSheet, View } from 'react-native';
+import { AppState, BackHandler, Platform, StyleSheet } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
@@ -173,7 +174,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
   const nativeHeader = usesNativeStackHeader();
   const optionsVisible = taskActions.actionSheetSession !== null;
   const renameVisible = taskActions.renameSessionTarget !== null;
-  return <View style={[styles.page, { backgroundColor: colors.surface }]}>
+  return <SafeAreaView edges={nativeHeader ? [] : ['top']} style={[styles.page, { backgroundColor: colors.surface }]}>
     {returnsToTaskList ? <Stack.Screen options={stackGestureOptions(nativeBackMatchesHome)} /> : null}
     <SimpleStackHeader title={session.title} onBack={back} rightToolbar={nativeHeader ? (
       <Stack.Toolbar placement="right"><Stack.Toolbar.Button icon="ellipsis"
@@ -199,6 +200,6 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
       onCancel={taskActions.closeRenameSession} onConfirm={taskActions.confirmRenameSession}
       saving={false} visible={renameVisible}
     />}</MountOnFirstOpen>
-  </View>;
+  </SafeAreaView>;
 }
 const styles = StyleSheet.create({ page: { flex: 1 } });

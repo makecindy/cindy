@@ -244,6 +244,10 @@ vi.mock('@/device-link/useSharedTaskAccess', () => ({ useSharedTaskAccess: () =>
 vi.mock('@/device-link/useMobileMakerTransport', () => ({ useMobileMakerTransport: () => state.maker }));
 vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => state.push }));
 vi.mock('@/utils/useGuardedBack', () => ({ useGuardedBack: () => state.back }));
+vi.mock('react-native-safe-area-context', () => ({
+  SafeAreaView: ({ children, edges }: { children: React.ReactNode; edges?: readonly string[] }) =>
+    <div data-safe-edges={edges?.join(' ') ?? 'top right bottom left'}>{children}</div>,
+}));
 vi.mock('@/platform/chrome/SimpleStackHeader', () => ({
   usesNativeStackHeader: () => state.platform === 'ios',
   SimpleStackHeader: ({ onBack, title, right, rightToolbar }: {
@@ -1232,7 +1236,7 @@ it('closes the plugin page View on background and opens a fresh one on return', 
 
 it.each([
   ['ios', false], ['ios', true], ['android', false], ['android', true],
-])('keeps back and the correct task actions on %s (guest=%s)', async (platform, guest) => {
+])('protects the plugin header and keeps back and the correct task actions on %s (guest=%s)', async (platform, guest) => {
   state.platform = platform;
   const deviceId = guest ? sharedTaskHostPeer('shared-task', 'provider') : 'provider';
   state.back.mockClear();
@@ -1241,6 +1245,9 @@ it.each([
   state.taskAction.mockClear();
   await act(async () => render(<PluginSessionPage deviceId={deviceId}
     session={{ id: 'page-task', title: 'Checks', source: 'plugin-page' } as RemoteSession} />));
+  const header = container.querySelector('header');
+  expect(header?.closest('[data-safe-edges]')?.getAttribute('data-safe-edges') ?? '')
+    .toBe(platform === 'android' ? 'top' : '');
   const button = (text: string) => [...container.querySelectorAll('button')].find(item => item.textContent === text);
   await act(async () => button('Back')!.click());
   expect(state.back).toHaveBeenCalledOnce();
