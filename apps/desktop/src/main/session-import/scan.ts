@@ -350,7 +350,9 @@ async function runScan(scopeKey: string, force: boolean, deadline: number, previ
   const checked = new Map(previous?.result.candidates.map(candidate => [candidate.key, candidate]));
   for (const candidate of result.candidates) {
     const before = checked.get(candidate.key);
-    if (candidate.missingDir === null && before?.cwd === candidate.cwd) candidate.missingDir = before.missingDir;
+    if (candidate.missingDir !== null || !before || before.dialogue || before.cwd !== candidate.cwd) continue;
+    const { missingDir, groupKey, groupName, groupPath } = before;
+    Object.assign(candidate, { missingDir, groupKey, groupName, groupPath });
   }
   await scanCandidateDirectories(result.candidates, env, force, deadline);
   log.info('session import scan complete', {
@@ -422,7 +424,8 @@ export async function resolveSourceSessions(
   const out = new Map<string, SourceSession>();
   for (const k of keys) {
     const session = latest.sessions.get(k) ?? first.sessions.get(k);
-    if (session && (options.includeImported === true || !latest.imported.has(k))) out.set(k, session);
+    const imported = latest.imported.has(k) || latest.imported.has(session?.underlyingNativeKey ?? k);
+    if (session && (options.includeImported === true || !imported)) out.set(k, session);
   }
   return out;
 }

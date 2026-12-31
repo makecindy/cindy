@@ -513,6 +513,52 @@ it('does not offer a task that was imported while its source stopped being liste
   expect([...imported.value.keys()]).toEqual([]);
 });
 
+it.each([true, false])('does not offer a wrapper whose native task is imported once the wrapper stops being listed (imported before %s)', async (before) => {
+  vi.useFakeTimers();
+  mockHelpers(child => {
+    child.emit('message', { started: true });
+    child.emit('message', { exists: true, worktreeRoot: null });
+  });
+  folders(1);
+  const wrapper: SourceSession = { ...fixtures.sessions[0]!, source: 'paseo', sourceSessionId: 'w', underlyingNativeKey: 'codex:n' };
+  fixtures.sessions = [wrapper];
+  fixtures.imported = before ? ['n'] : [];
+  await elapsed(() => scanImportSources());
+  fixtures.imported = ['n'];
+  fixtures.sessions = [];
+  const keys = ['paseo:w', 'codex:gone'];
+  expect([...(await elapsed(() => resolveSourceSessions(keys))).value.keys()]).toEqual([]);
+  fixtures.sessions = [wrapper];
+  expect([...(await elapsed(() => resolveSourceSessions(keys))).value.keys()]).toEqual([]);
+  expect([...(await elapsed(() => resolveSourceSessions(keys, { includeImported: true }))).value.keys()]).toEqual(['paseo:w']);
+});
+
+it('leaves a folder unconfirmed when its task turns from a dialogue into a project before the folder is checked', async () => {
+  vi.useFakeTimers();
+  folders(1);
+  fixtures.sessions[0]!.dialogue = true;
+  mockHelpers(child => { child.emit('message', { started: true }); });
+  expect((await elapsed(() => scanImportSources())).value.candidates).toMatchObject([{ dialogue: true, missingDir: false }]);
+  folders(1);
+  await elapsed(() => resolveSourceSessions(['codex:gone']));
+  expect((await scanImportSources()).candidates).toMatchObject([{ dialogue: false, missingDir: null }]);
+});
+
+it('keeps a repository group when listing the sources again gets only a partial answer', async () => {
+  vi.useFakeTimers();
+  folders(1);
+  let partial = false;
+  mockHelpers(child => {
+    child.emit('message', { started: true });
+    child.emit('message', partial ? { partial: { exists: true, worktreeRoot: null } } : { exists: true, worktreeRoot: 'root' });
+  });
+  await elapsed(() => scanImportSources());
+  partial = true;
+  await vi.advanceTimersByTimeAsync(1000);
+  await elapsed(() => resolveSourceSessions(['codex:gone']));
+  expect((await scanImportSources()).candidates).toMatchObject([{ missingDir: false, groupName: 'root' }]);
+});
+
 it('does not list sources again once a joined recheck has used up the request', async () => {
   vi.useFakeTimers();
   folders(18);
