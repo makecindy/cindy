@@ -165,15 +165,20 @@ function collectCellParts(node: Node, parts: string[]): void {
       return;
     }
     if (/^https?:\/\//i.test(href) && URL.canParse(href)) {
-      const label = normalizeCellWhitespace(linkParts.join(''));
+      const rawLabel = linkParts.join('');
+      const label = normalizeCellWhitespace(rawLabel);
       if (label) {
         const url = new URL(href).href.replace(
-          /\\|&(?=(?:#\d+|#x[\da-f]+|[a-z][\da-z]*);)/gi,
-          '\\$&',
+          /\\+\||\\|&(?=(?:#\d+|#x[\da-f]+|[a-z][\da-z]*);)/gi,
+          (match) => (match.endsWith('|') ? match : `\\${match}`),
         );
         const destination = /[()]/.test(url) ? `<${url}>` : url;
-        const escapedLabel = label.replace(/[\\[\]`*_~<>&]/g, '\\$&');
-        parts.push(`[${escapedLabel}](${destination})`);
+        const escapedLabel = label.replace(/\\+\||[\\[\]`*_~<>&]/g, (match) =>
+          match.endsWith('|') ? match : `\\${match}`,
+        );
+        const before = /^\s/.test(rawLabel) ? ' ' : '';
+        const after = /\s$/.test(rawLabel) ? ' ' : '';
+        parts.push(`${before}[${escapedLabel}](${destination})${after}`);
         return;
       }
     }

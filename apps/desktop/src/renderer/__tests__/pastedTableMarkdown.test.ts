@@ -291,6 +291,46 @@ describe('pastedTableToMarkdown', () => {
     ]);
   });
 
+  it('keeps whitespace at the edges of a web link label between adjacent cell text', () => {
+    const html =
+      '<table><tr><th>Name</th><th>Link</th></tr>' +
+      '<tr><td>Report</td><td>Go<a href="https://example.com/report"> here </a>now</td></tr>' +
+      '<tr><td>Details</td><td>See<a href="https://example.com/report"><br>details<br></a>below</td></tr></table>';
+
+    const markdown = pastedTableToMarkdown(html);
+    expect(markdown).toContain('| Report | Go [here](https://example.com/report) now |');
+    expect(markdown).toContain('| Details | See [details](https://example.com/report) below |');
+  });
+
+  it('keeps backslashes before a pipe in the rendered web link label and destination', () => {
+    const html =
+      '<table><tr><th>Name</th><th>Link</th></tr>' +
+      '<tr><td>Report</td><td><a href="https://example.com/report?filter=x\\|y">x\\|y\\\\|z</a></td></tr></table>';
+
+    expect(parseGfmTable(pastedTableToMarkdown(html)!)).toMatchObject([
+      {
+        type: 'table',
+        children: [
+          expect.anything(),
+          {
+            children: [
+              expect.anything(),
+              {
+                children: [
+                  {
+                    type: 'link',
+                    url: 'https://example.com/report?filter=x\\|y',
+                    children: [{ type: 'text', value: 'x\\|y\\\\|z' }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
   it('preserves deep links, project paths, and chat KaTeX cell content cleanly', () => {
     const sessionHref = 'xdt-maker://session/ee59672a-5591-48a7-a44d-aa97e3808c64';
     const projectHref = 'xdt-maker://project/%2FUsers%2Fdemo%2Frepo';
