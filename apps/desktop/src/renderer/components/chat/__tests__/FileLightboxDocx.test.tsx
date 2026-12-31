@@ -113,7 +113,15 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function LocalDocxLightbox({ filePath, onClose = vi.fn() }: { filePath: string; onClose?: () => void }) {
+function LocalDocxLightbox({
+  filePath,
+  onClose = vi.fn(),
+  onRefreshed,
+}: {
+  filePath: string;
+  onClose?: () => void;
+  onRefreshed?: (fresh: boolean) => void;
+}) {
   const [refreshToken, setRefreshToken] = useState(0);
   return (
     <ChatSessionFileProvider
@@ -123,6 +131,7 @@ function LocalDocxLightbox({ filePath, onClose = vi.fn() }: { filePath: string; 
         filePath={filePath}
         onClose={onClose}
         refreshToken={refreshToken}
+        onRefreshed={onRefreshed}
         changedBadge={
           <FileChangedBadge onClick={() => setRefreshToken((token) => token + 1)} />
         }
@@ -131,16 +140,22 @@ function LocalDocxLightbox({ filePath, onClose = vi.fn() }: { filePath: string; 
   );
 }
 
-function localDocxTree(filePath = '/work/docs/brief.docx') {
+function localDocxTree(
+  filePath = '/work/docs/brief.docx',
+  onRefreshed?: (fresh: boolean) => void,
+) {
   return (
     <Tooltip.Provider>
-      <LocalDocxLightbox filePath={filePath} />
+      <LocalDocxLightbox filePath={filePath} onRefreshed={onRefreshed} />
     </Tooltip.Provider>
   );
 }
 
-function renderLocalDocx(filePath = '/work/docs/brief.docx') {
-  return render(localDocxTree(filePath));
+function renderLocalDocx(
+  filePath = '/work/docs/brief.docx',
+  onRefreshed?: (fresh: boolean) => void,
+) {
+  return render(localDocxTree(filePath, onRefreshed));
 }
 
 function refreshBadge() {
@@ -490,7 +505,8 @@ it('keeps loaded local DOCX nodes and scroll through changed-badge refresh delay
     .mockResolvedValueOnce(initial)
     .mockImplementationOnce(() => refreshParse.promise);
 
-  renderLocalDocx();
+  const onRefreshed = vi.fn();
+  renderLocalDocx('/work/docs/brief.docx', onRefreshed);
   const oldHeading = await screen.findByRole('heading', { name: '旧版标题' });
   const oldParagraph = screen.getByText('旧版正文');
   const scroller = oldHeading.closest('.overflow-auto') as HTMLElement;
@@ -516,6 +532,7 @@ it('keeps loaded local DOCX nodes and scroll through changed-badge refresh delay
   expect(screen.getByRole('heading', { name: '旧版标题' })).toBe(oldHeading);
   expect(oldHeading.closest('.overflow-auto')).toBe(scroller);
   expect(scroller.scrollTop).toBe(180);
+  expect(onRefreshed).not.toHaveBeenCalled();
 
   await act(async () => {
     refreshParse.resolve(updated);
@@ -527,6 +544,7 @@ it('keeps loaded local DOCX nodes and scroll through changed-badge refresh delay
   expect(screen.getByText('新版正文')).toBeTruthy();
   expect(screen.queryByRole('heading', { name: '旧版标题' })).toBeNull();
   expect(scroller.scrollTop).toBe(180);
+  expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(true);
 });
 
 it('clears on file switch and ignores a late previous-file parse reply', async () => {
@@ -764,7 +782,8 @@ it.each([
     '/cache/source-a-v2-11111111111111111111-brief.docx',
   ],
 ])('keeps remote DOCX body, node, and scroll through %s refresh stages', async (_label, oldCache, newCache) => {
-  const loaded = await loadRemoteDocx({ cachePath: oldCache });
+  const onRefreshed = vi.fn();
+  const loaded = await loadRemoteDocx({ cachePath: oldCache, props: { onRefreshed } });
   const refreshDownload = deferred<RemoteDownload>();
   const refreshRead = deferred<{ ok: false; code: 'BINARY_FILE' }>();
   const refreshStat = deferred<ReturnType<typeof cacheMeta>>();
@@ -809,12 +828,14 @@ it.each([
   expect(loaded.heading.closest('.overflow-auto')).toBe(loaded.scroller);
   expect(loaded.scroller.scrollTop).toBe(180);
 
+  expect(onRefreshed).not.toHaveBeenCalled();
   await resolveStage(refreshParse, headingData('远程新版标题', '远程新版正文'));
   const newHeading = await screen.findByRole('heading', { name: '远程新版标题' });
   expect(newHeading.closest('.overflow-auto')).toBe(loaded.scroller);
   expect(loaded.scroller.scrollTop).toBe(180);
   expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull();
   expect(screen.getByText('远程新版正文')).toBeTruthy();
+  expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(true);
   expect(chatFetch).toHaveBeenCalledTimes(2);
   expect(readFile).toHaveBeenCalledTimes(2);
   expect(stat).toHaveBeenCalledTimes(2);
@@ -937,7 +958,7 @@ it('clears loaded remote DOCX on a forbidden refresh, ignores a waiting parse, a
   expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull();
   expect(loaded.heading.isConnected).toBe(false);
   expect(screen.queryByText(i18n.t('chat.remoteFile.staleBadge'))).toBeNull();
-  expect(onRefreshed).toHaveBeenLastCalledWith(false);
+  expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(false);
   expect(readFile).toHaveBeenCalledTimes(2);
   expect(stat).toHaveBeenCalledTimes(2);
   expect(readDocxPreview).toHaveBeenCalledTimes(2);
@@ -946,6 +967,7 @@ it('clears loaded remote DOCX on a forbidden refresh, ignores a waiting parse, a
   expect(screen.queryByRole('heading', { name: '等待解析结果' })).toBeNull();
   expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull();
   expect(screen.getByText(i18n.t('logic.errors.openFileFailed'))).toBeTruthy();
+  expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(false);
   expect(readFile).toHaveBeenCalledTimes(2);
   expect(stat).toHaveBeenCalledTimes(2);
   expect(readDocxPreview).toHaveBeenCalledTimes(2);
@@ -972,7 +994,7 @@ it('clears loaded remote DOCX on a forbidden refresh, ignores a waiting parse, a
   expect(screen.queryByText(i18n.t('logic.errors.openFileFailed'))).toBeNull();
   expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull();
   expect(screen.queryByText(i18n.t('chat.remoteFile.staleBadge'))).toBeNull();
-  expect(onRefreshed).toHaveBeenLastCalledWith(true);
+  expect(onRefreshed.mock.calls).toEqual([[false], [true]]);
   expect(chatFetch).toHaveBeenCalledTimes(4);
   expect(readFile).toHaveBeenCalledTimes(3);
   expect(stat).toHaveBeenCalledTimes(3);
@@ -1133,8 +1155,10 @@ it('clears old remote DOCX on unreadable cache refresh and recovers fresh conten
 });
 
 it('clears old remote DOCX on rejected refresh parse and recovers on the next badge click', async () => {
+  const onRefreshed = vi.fn();
   const loaded = await loadRemoteDocx({
     cachePath: '/cache/source-a-v2-11111111111111111111-brief.docx',
+    props: { onRefreshed },
   });
   const failedDownload = deferred<RemoteDownload>();
   const failedRead = deferred<{ ok: false; code: 'BINARY_FILE' }>();
@@ -1153,6 +1177,7 @@ it('clears old remote DOCX on rejected refresh parse and recovers on the next ba
   await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
   await resolveStage(failedStat, cacheMeta(failedCache, 2345, 2000));
   await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(2));
+  expect(onRefreshed).not.toHaveBeenCalled();
   await act(async () => {
     failedParse.reject(new Error('[INVALID_PARAMS] invalid archive'));
     await Promise.resolve();
@@ -1160,6 +1185,7 @@ it('clears old remote DOCX on rejected refresh parse and recovers on the next ba
   });
   await waitFor(() => expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull());
   expect(loaded.heading.isConnected).toBe(false);
+  expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(false);
 
   const retryDownload = deferred<RemoteDownload>();
   const retryRead = deferred<{ ok: false; code: 'BINARY_FILE' }>();
@@ -1178,9 +1204,11 @@ it('clears old remote DOCX on rejected refresh parse and recovers on the next ba
   await waitFor(() => expect(stat).toHaveBeenCalledTimes(3));
   await resolveStage(retryStat, cacheMeta(newCache, 3456, 3000));
   await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(3));
+  expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(false);
   await resolveStage(retryParse, headingData('解析恢复标题', '解析恢复正文'));
   expect(await screen.findByRole('heading', { name: '解析恢复标题' })).toBeTruthy();
   expect(screen.queryByRole('heading', { name: '远程旧版标题' })).toBeNull();
+  expect(onRefreshed.mock.calls).toEqual([[false], [true]]);
   expect(readDocxPreview).toHaveBeenCalledTimes(3);
 });
 
@@ -1296,7 +1324,8 @@ it('ignores late remote downloads after unmount and close-reopen without display
 
 it('does not stack duplicate remote DOCX refresh clicks, same-version success, or focus', async () => {
   const oldCache = '/cache/source-a-v2-11111111111111111111-brief.docx';
-  const loaded = await loadRemoteDocx({ cachePath: oldCache });
+  const onRefreshed = vi.fn();
+  const loaded = await loadRemoteDocx({ cachePath: oldCache, props: { onRefreshed } });
   const firstRefresh = deferred<RemoteDownload>();
   const secondRefresh = deferred<RemoteDownload>();
   chatFetch.mockReturnValueOnce(firstRefresh.promise).mockReturnValueOnce(secondRefresh.promise);
@@ -1335,7 +1364,9 @@ it('does not stack duplicate remote DOCX refresh clicks, same-version success, o
   await resolveStage(refreshRead, { ok: false, code: 'BINARY_FILE' });
   await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
   expect(screen.getByRole('heading', { name: '远程旧版标题' })).toBe(loaded.heading);
+  expect(onRefreshed).not.toHaveBeenCalled();
   await resolveStage(refreshStat, cacheMeta(oldCache, 1234, 1000));
+  await waitFor(() => expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(true));
   await act(async () => {
     await Promise.resolve();
     await Promise.resolve();
@@ -1347,6 +1378,7 @@ it('does not stack duplicate remote DOCX refresh clicks, same-version success, o
   expect(screen.getByRole('heading', { name: '远程旧版标题' })).toBe(loaded.heading);
   expect(loaded.heading.closest('.overflow-auto')).toBe(loaded.scroller);
   expect(loaded.scroller.scrollTop).toBe(180);
+  expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(true);
   expect(chatFetch).toHaveBeenCalledTimes(3);
   expect(readFile).toHaveBeenCalledTimes(2);
   expect(stat).toHaveBeenCalledTimes(2);
@@ -1615,6 +1647,9 @@ it('binds a completed pending remote DOCX refresh to its initiating callback acr
   await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
   await resolveStage(refreshStat, cacheMeta(newCache, 2345, 2000));
   await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(2));
+  expect(firstOnRefreshed).not.toHaveBeenCalled();
+  expect(secondOnRefreshed).not.toHaveBeenCalled();
+  expect(thirdOnRefreshed).not.toHaveBeenCalled();
   await resolveStage(refreshParse, headingData('同版回调新版', '同版回调正文'));
   expect(await screen.findByRole('heading', { name: '同版回调新版' })).toBeTruthy();
   expect(firstOnRefreshed).toHaveBeenCalledExactlyOnceWith(true);
@@ -1691,6 +1726,7 @@ it('keeps a failed modal PDF view without extra rereads or remounts on same-vers
 it('recovers a modal local DOCX parse failure on same-version refresh with one extra parse', async () => {
   mockBinaryReadFile();
   mockStatMeta(1234, 1000);
+  const onRefreshed = vi.fn();
   const recoveryParse = deferred<DocxParseResult>();
   readDocxPreview
     .mockReset()
@@ -1699,12 +1735,13 @@ it('recovers a modal local DOCX parse failure on same-version refresh with one e
     })
     .mockImplementationOnce((_params: ReadDocxParams): Promise<DocxParseResult> => recoveryParse.promise);
 
-  renderLocalDocx();
+  renderLocalDocx('/work/docs/brief.docx', onRefreshed);
   await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
   expect(
     await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported')),
   ).toBeTruthy();
   expect(screen.queryByRole('heading')).toBeNull();
+  expect(onRefreshed).not.toHaveBeenCalled();
 
   const refreshRead = deferred<ReadFileResult>();
   const refreshStat = deferred<StatResult>();
@@ -1723,12 +1760,14 @@ it('recovers a modal local DOCX parse failure on same-version refresh with one e
   await flushActMicrotasks();
   expect(readDocxPreview).toHaveBeenCalledTimes(2);
   expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: '/work/docs/brief.docx' });
+  expect(onRefreshed).not.toHaveBeenCalled();
 
   await resolveStage(recoveryParse, headingData('本地恢复标题', '本地恢复正文'));
   expect(await screen.findByRole('heading', { name: '本地恢复标题' })).toBeTruthy();
   expect(
     screen.queryByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported')),
   ).toBeNull();
+  expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(true);
   expect(readFile).toHaveBeenCalledTimes(2);
   expect(stat).toHaveBeenCalledTimes(2);
   expect(readDocxPreview).toHaveBeenCalledTimes(2);
@@ -1749,12 +1788,14 @@ it('recovers a modal local DOCX parse failure on same-version refresh with one e
   await flushActMicrotasks();
   expect(readDocxPreview).toHaveBeenCalledTimes(2);
   expect(screen.getByRole('heading', { name: '本地恢复标题' })).toBeTruthy();
+  expect(onRefreshed.mock.calls).toEqual([[true], [true]]);
 });
 
 it('recovers a modal remote DOCX parse failure on same-version refresh with one extra parse', async () => {
   const cachePath = '/cache/source-a-v2-11111111111111111111-brief.docx';
   mockBinaryReadFile();
   mockStatMeta(1234, 1000);
+  const onRefreshed = vi.fn();
   const recoveryParse = deferred<DocxParseResult>();
   chatFetch.mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => ({
     ok: true,
@@ -1769,7 +1810,7 @@ it('recovers a modal remote DOCX parse failure on same-version refresh with one 
     })
     .mockImplementationOnce((_params: ReadDocxParams): Promise<DocxParseResult> => recoveryParse.promise);
 
-  renderRemoteDocx();
+  renderRemoteDocx({ onRefreshed });
   await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
   expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: cachePath });
@@ -1777,6 +1818,7 @@ it('recovers a modal remote DOCX parse failure on same-version refresh with one 
     await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.remoteNotSupported')),
   ).toBeTruthy();
   expect(screen.queryByRole('heading')).toBeNull();
+  expect(onRefreshed).not.toHaveBeenCalled();
 
   chatFetch.mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => ({
     ok: true,
@@ -1791,12 +1833,14 @@ it('recovers a modal remote DOCX parse failure on same-version refresh with one 
   await flushActMicrotasks();
   expect(readDocxPreview).toHaveBeenCalledTimes(2);
   expect(readDocxPreview).toHaveBeenLastCalledWith({ filePath: cachePath });
+  expect(onRefreshed).not.toHaveBeenCalled();
 
   await resolveStage(recoveryParse, headingData('远程恢复标题', '远程恢复正文'));
   expect(await screen.findByRole('heading', { name: '远程恢复标题' })).toBeTruthy();
   expect(
     screen.queryByText(i18n.t('ccAgent.workdirBrowse.unrenderable.remoteNotSupported')),
   ).toBeNull();
+  expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(true);
   expect(chatFetch).toHaveBeenCalledTimes(2);
   expect(readFile).toHaveBeenCalledTimes(2);
   expect(stat).toHaveBeenCalledTimes(2);
@@ -1815,26 +1859,30 @@ it('recovers a modal remote DOCX parse failure on same-version refresh with one 
   await flushActMicrotasks();
   expect(readDocxPreview).toHaveBeenCalledTimes(2);
   expect(screen.getByRole('heading', { name: '远程恢复标题' })).toBeTruthy();
+  expect(onRefreshed.mock.calls).toEqual([[true], [true]]);
 });
 
 it('keeps a modal local DOCX parse in flight without duplicate parses on same-version refresh', async () => {
   mockBinaryReadFile();
   mockStatMeta(1234, 1000);
+  const onRefreshed = vi.fn();
   const parse = deferred<DocxParseResult>();
   readDocxPreview
     .mockReset()
     .mockImplementationOnce((_params: ReadDocxParams): Promise<DocxParseResult> => parse.promise);
 
-  renderLocalDocx();
+  renderLocalDocx('/work/docs/brief.docx', onRefreshed);
   await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
   fireEvent.click(refreshBadge());
   await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
   await flushActMicrotasks();
   expect(readDocxPreview).toHaveBeenCalledTimes(1);
+  expect(onRefreshed).not.toHaveBeenCalled();
 
   await resolveStage(parse, headingData('在途恢复标题', '在途恢复正文'));
   expect(await screen.findByRole('heading', { name: '在途恢复标题' })).toBeTruthy();
+  expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(true);
   expect(readFile).toHaveBeenCalledTimes(2);
   expect(stat).toHaveBeenCalledTimes(2);
   expect(readDocxPreview).toHaveBeenCalledTimes(1);
@@ -1844,6 +1892,7 @@ it('keeps a modal remote DOCX parse in flight without duplicate parses on same-v
   const cachePath = '/cache/source-a-v2-11111111111111111111-brief.docx';
   mockBinaryReadFile();
   mockStatMeta(1234, 1000);
+  const onRefreshed = vi.fn();
   const parse = deferred<DocxParseResult>();
   chatFetch
     .mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => ({
@@ -1862,7 +1911,7 @@ it('keeps a modal remote DOCX parse in flight without duplicate parses on same-v
     .mockReset()
     .mockImplementationOnce((_params: ReadDocxParams): Promise<DocxParseResult> => parse.promise);
 
-  renderRemoteDocx();
+  renderRemoteDocx({ onRefreshed });
   await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
   fireEvent.click(refreshBadge());
@@ -1871,13 +1920,81 @@ it('keeps a modal remote DOCX parse in flight without duplicate parses on same-v
   await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
   await flushActMicrotasks();
   expect(readDocxPreview).toHaveBeenCalledTimes(1);
+  expect(onRefreshed).not.toHaveBeenCalled();
 
   await resolveStage(parse, headingData('远程在途标题', '远程在途正文'));
   expect(await screen.findByRole('heading', { name: '远程在途标题' })).toBeTruthy();
+  expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(true);
   expect(chatFetch).toHaveBeenCalledTimes(2);
   expect(readFile).toHaveBeenCalledTimes(2);
   expect(stat).toHaveBeenCalledTimes(2);
   expect(readDocxPreview).toHaveBeenCalledTimes(1);
+});
+
+it('does not report a pending modal local DOCX refresh after unmount while parsing', async () => {
+  mockBinaryReadFile();
+  mockStatMeta(1234, 1000);
+  const refreshParse = deferred<DocxParseResult>();
+  readDocxPreview
+    .mockReset()
+    .mockResolvedValueOnce(headingData('关闭前初版'))
+    .mockImplementationOnce((_params: ReadDocxParams): Promise<DocxParseResult> => refreshParse.promise);
+  const onRefreshed = vi.fn();
+
+  const view = renderLocalDocx('/work/docs/brief.docx', onRefreshed);
+  expect(await screen.findByRole('heading', { name: '关闭前初版' })).toBeTruthy();
+  mockStatMeta(2345, 2000);
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(2));
+  expect(onRefreshed).not.toHaveBeenCalled();
+
+  view.unmount();
+  await act(async () => {
+    refreshParse.resolve(headingData('关闭前新版'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(onRefreshed).not.toHaveBeenCalled();
+});
+
+it('does not report a pending modal remote DOCX refresh after unmount while parsing', async () => {
+  mockBinaryReadFile();
+  mockStatMeta(1234, 1000);
+  const cachePath = '/cache/source-a-v2-11111111111111111111-brief.docx';
+  const nextCache = '/cache/source-a-v2-22222222222222222222-brief.docx';
+  const refreshParse = deferred<DocxParseResult>();
+  chatFetch
+    .mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => ({
+      ok: true,
+      cachePath,
+      stale: false,
+      size: 1234,
+    }))
+    .mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => ({
+      ok: true,
+      cachePath: nextCache,
+      stale: false,
+      size: 2345,
+    }));
+  readDocxPreview
+    .mockReset()
+    .mockResolvedValueOnce(headingData('远程关闭前初版'))
+    .mockImplementationOnce((_params: ReadDocxParams): Promise<DocxParseResult> => refreshParse.promise);
+  const onRefreshed = vi.fn();
+
+  const view = renderRemoteDocx({ onRefreshed });
+  expect(await screen.findByRole('heading', { name: '远程关闭前初版' })).toBeTruthy();
+  fireEvent.click(refreshBadge());
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(2));
+  expect(onRefreshed).not.toHaveBeenCalled();
+
+  view.unmount();
+  await act(async () => {
+    refreshParse.resolve(headingData('远程关闭前新版'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(onRefreshed).not.toHaveBeenCalled();
 });
 
 it('does not stack a modal DOCX same-version refresh with a pending queue retry', async () => {
@@ -1885,6 +2002,7 @@ it('does not stack a modal DOCX same-version refresh with a pending queue retry'
   try {
     mockBinaryReadFile();
     mockStatMeta(1234, 1000);
+    const onRefreshed = vi.fn();
     const queuedParse = deferred<DocxParseResult>();
     readDocxPreview
       .mockReset()
@@ -1893,7 +2011,7 @@ it('does not stack a modal DOCX same-version refresh with a pending queue retry'
       })
       .mockImplementationOnce((_params: ReadDocxParams): Promise<DocxParseResult> => queuedParse.promise);
 
-    renderLocalDocx();
+    renderLocalDocx('/work/docs/brief.docx', onRefreshed);
     await flushActMicrotasks();
     expect(readDocxPreview).toHaveBeenCalledTimes(1);
 
@@ -1902,21 +2020,79 @@ it('does not stack a modal DOCX same-version refresh with a pending queue retry'
     expect(readFile).toHaveBeenCalledTimes(2);
     expect(stat).toHaveBeenCalledTimes(2);
     expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    expect(onRefreshed).not.toHaveBeenCalled();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(100);
     });
     expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    expect(onRefreshed).not.toHaveBeenCalled();
 
     await act(async () => {
       queuedParse.resolve(headingData('队列恢复标题', '队列恢复正文'));
       for (let index = 0; index < 8; index += 1) await Promise.resolve();
     });
     expect(screen.getByRole('heading', { name: '队列恢复标题' })).toBeTruthy();
+    expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(true);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
     expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not stack a modal remote DOCX same-version refresh with a pending queue retry', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const cachePath = '/cache/source-a-v2-11111111111111111111-brief.docx';
+    mockBinaryReadFile();
+    mockStatMeta(1234, 1000);
+    const onRefreshed = vi.fn();
+    const queuedParse = deferred<DocxParseResult>();
+    const download = { ok: true as const, cachePath, stale: false, size: 1234 };
+    chatFetch
+      .mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => download)
+      .mockImplementationOnce(async (_params: ChatFetchParams): Promise<RemoteDownload> => download);
+    readDocxPreview
+      .mockReset()
+      .mockImplementationOnce(async (_params: ReadDocxParams): Promise<DocxParseResult> => {
+        throw new Error('[PRECONDITION_FAILED] too many concurrent document previews');
+      })
+      .mockImplementationOnce((_params: ReadDocxParams): Promise<DocxParseResult> => queuedParse.promise);
+
+    renderRemoteDocx({ onRefreshed });
+    await flushActMicrotasks();
+    expect(chatFetch).toHaveBeenCalledTimes(1);
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(refreshBadge());
+    await flushActMicrotasks();
+    expect(chatFetch).toHaveBeenCalledTimes(2);
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(stat).toHaveBeenCalledTimes(2);
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    expect(onRefreshed).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    expect(onRefreshed).not.toHaveBeenCalled();
+
+    await act(async () => {
+      queuedParse.resolve(headingData('远程队列恢复标题', '远程队列恢复正文'));
+      for (let index = 0; index < 8; index += 1) await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: '远程队列恢复标题' })).toBeTruthy();
+    expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(true);
   } finally {
     vi.useRealTimers();
   }

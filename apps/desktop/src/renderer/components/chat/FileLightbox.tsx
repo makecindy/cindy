@@ -87,6 +87,13 @@ type PendingRefresh = {
   report: (fresh: boolean) => void;
   retainDocx?: boolean;
   docxRetry?: PendingDocxRetry;
+  docx?: { readSettled: boolean; key?: string };
+};
+
+type DocxRenderState = {
+  key: string;
+  relPath: string;
+  status: 'pending' | 'rendered' | 'error';
 };
 
 export function FileLightbox({
@@ -149,6 +156,8 @@ export function FileLightbox({
     : null;
   const [failed, setFailed] = useState(false);
   const [copyStale, setCopyStale] = useState(false);
+  const copyStaleRef = useRef(copyStale);
+  copyStaleRef.current = copyStale;
   const [retry, setRetry] = useState(0);
   const [docxRetryKey, setDocxRetryKey] = useState(0);
   const [progress, setProgress] = useState(initialDownloadProgress);
@@ -195,6 +204,20 @@ export function FileLightbox({
   const isPreviewFailedRef = useRef<
     ((content: FileContent, targetRelPath: string) => boolean) | null
   >(null);
+  const docxRenderRef = useRef<DocxRenderState | null>(null);
+  const settlePendingDocxRefresh = useCallback(() => {
+    const pending = pendingRefresh.current;
+    if (!pending?.docx || !pending.docx.readSettled || !pending.docx.key) return;
+    if (pending.requestId !== requestGeneration.current) {
+      pendingRefresh.current = null;
+      return;
+    }
+    const renderState = docxRenderRef.current;
+    if (!renderState || renderState.key !== pending.docx.key) return;
+    if (renderState.status === 'pending') return;
+    pendingRefresh.current = null;
+    pending.report(renderState.status === 'rendered' && !copyStaleRef.current);
+  }, []);
   useLayoutEffect(
     () => () => {
       requestGeneration.current += 1;
@@ -255,6 +278,8 @@ export function FileLightbox({
             pendingRefresh.current = null;
             displayedDocxRef.current = null;
             setLocal(null);
+          } else if (isDocxPath(filePath)) {
+            pendingRefresh.current = null;
           }
           setFailed(true);
           setCopyStale(true);
@@ -299,6 +324,7 @@ export function FileLightbox({
             report: reportRequestRefresh,
             ...(previousDocxTarget ? { retainDocx: !failedDocx } : {}),
             ...(docxRetry ? { docxRetry } : {}),
+            ...(isDocxPath(filePath) ? { docx: { readSettled: false } } : {}),
           } : null;
           if (previousDocxTarget) {
             rereadLocal.current?.({ preserveEditor: true });
@@ -309,6 +335,7 @@ export function FileLightbox({
       })
       .catch(() => {
         if (!isCurrentRequest()) return;
+        if (isDocxPath(filePath)) pendingRefresh.current = null;
         setFailed(true);
         setCopyStale(true);
         reportRequestRefresh(false);
@@ -381,6 +408,39 @@ export function FileLightbox({
     bodyContent.kind === 'binary' &&
     bodyContent.stat.relPath === bodyLocation.relPath &&
     isDocxPath(bodyContent.stat.relPath);
+  const docxRenderKey =
+    displayedDocx && bodyLocation && bodyContent.kind === 'binary'
+      ? JSON.stringify([
+          remoteCopyIdentity?.sourceId ?? null,
+          remoteCopyIdentity?.documentId ?? null,
+          bodyLocation.workdir,
+          bodyLocation.relPath,
+          bodyContent.stat.size,
+          bodyContent.stat.mtimeMs,
+        ])
+      : null;
+  if (docxRenderKey && bodyLocation) {
+    const current = docxRenderRef.current;
+    if (!current || current.key !== docxRenderKey) {
+      docxRenderRef.current = {
+        key: docxRenderKey,
+        relPath: bodyLocation.relPath,
+        status: 'pending',
+      };
+    }
+  } else {
+    docxRenderRef.current = null;
+  }
+  const handlePreviewRenderStateChange = useCallback(
+    (failed: boolean, target: { relPath: string; cachePath?: string }) => {
+      setPreviewFailed(failed, target);
+      const renderState = docxRenderRef.current;
+      if (!renderState || renderState.relPath !== target.relPath) return;
+      renderState.status = failed ? 'error' : 'rendered';
+      settlePendingDocxRefresh();
+    },
+    [setPreviewFailed, settlePendingDocxRefresh],
+  );
   if (pendingRefresh.current?.docxRetry && bodyContent.kind === 'loading') {
     pendingRefresh.current.docxRetry = undefined;
   }
@@ -411,6 +471,7 @@ export function FileLightbox({
         if (refreshToken > 0) notifyRefresh?.(fresh);
       },
       ...(docxRetry ? { docxRetry } : {}),
+      ...(local && isDocxPath(local) ? { docx: { readSettled: false } } : {}),
     };
     if (pendingContent.kind === 'binary' && isDocxPath(pendingContent.stat.relPath)) {
       refresh({ preserveEditor: true });
@@ -421,8 +482,10 @@ export function FileLightbox({
   useEffect(() => {
     const before = pendingRefresh.current;
     if (!before || content === before.content) return;
-    if (content.kind === 'loading') return;
-    pendingRefresh.current = null;
+    if (content.kind === 'loading') {
+      if (before.docx) before.docx.readSettled = false;
+      return;
+    }
     const retry = before.docxRetry;
     if (
       retry &&
@@ -434,12 +497,31 @@ export function FileLightbox({
       bodyLocation?.workdir === retry.workdir &&
       bodyLocation.relPath === retry.relPath
     ) {
+      before.docxRetry = undefined;
+      if (before.docx && docxRenderRef.current) {
+        docxRenderRef.current.status = 'pending';
+      }
       setDocxRetryKey((value) => value + 1);
     }
+    if (before.docx && content.kind === 'binary' && isDocxPath(content.stat.relPath)) {
+      before.content = content;
+      before.docx.readSettled = true;
+      before.docx.key = docxRenderKey ?? undefined;
+      settlePendingDocxRefresh();
+      return;
+    }
+    pendingRefresh.current = null;
     if (before.requestId === requestGeneration.current) {
       before.report(content.kind !== 'error' && !copyStale);
     }
-  }, [content, copyStale, bodyLocation?.workdir, bodyLocation?.relPath]);
+  }, [
+    content,
+    copyStale,
+    bodyLocation?.workdir,
+    bodyLocation?.relPath,
+    docxRenderKey,
+    settlePendingDocxRefresh,
+  ]);
   const unrenderable =
     content.kind === 'binary' &&
     !isImagePath(content.stat.relPath) &&
@@ -557,7 +639,7 @@ export function FileLightbox({
                 sessionId={ctx.sessionId}
                 allowEdit={false}
                 remoteCopyIdentity={remoteCopyIdentity}
-                onPdfRenderStateChange={displayedDocx ? setPreviewFailed : undefined}
+                onPdfRenderStateChange={displayedDocx ? handlePreviewRenderStateChange : undefined}
               />
             </DisableAutoSidebarPreviewProvider>
           ) : failed ? (
