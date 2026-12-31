@@ -11804,6 +11804,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         ghostName?: string;
         reason?: string;
         text?: string;
+        literalText?: boolean;
       } | null;
       if (!p?.sessionId || !p.clientId || !p.ghostId) return;
       const blocked = {
@@ -11817,6 +11818,10 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           typeof queuedItem?.createOpts.planMode === 'boolean'
             ? queuedItem.createOpts.planMode
             : getSentMessagePlanMode(p.sessionId!, p.clientId!);
+        const literalText =
+          p.literalText === true ||
+          queuedItem?.literalText === true ||
+          queuedItem?.chatMessage.literalText === true;
         if (s.messages.some((m) => m.clientId === p.clientId)) {
           return {
             ...s,
@@ -11826,6 +11831,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
                     ...m,
                     blockedByGhost: blocked,
                     isPendingPersist: false,
+                    ...(literalText ? { literalText: true } : {}),
                     ...(typeof m.retryPlanMode !== 'boolean' &&
                     typeof queuedPlanMode === 'boolean'
                       ? { retryPlanMode: queuedPlanMode }
@@ -11842,6 +11848,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           isStreaming: false,
           createdAt: new Date().toISOString(),
           blockedByGhost: blocked,
+          ...(literalText ? { literalText: true } : {}),
           ...(queuedItem?.chatMessage.retryFiles
             ? { retryFiles: queuedItem.chatMessage.retryFiles }
             : {}),

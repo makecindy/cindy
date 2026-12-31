@@ -53,6 +53,7 @@ type MessageOptions = {
   images?: Array<{ base64: string; mimeType: string; originalName?: string }>;
   isLastUserMessage?: boolean;
   sessionRunning?: boolean;
+  blockedByGhost?: { ghostId: string; ghostName: string; reason: string };
 };
 
 function message({
@@ -63,6 +64,7 @@ function message({
   images,
   isLastUserMessage = true,
   sessionRunning = false,
+  blockedByGhost,
 }: MessageOptions = {}) {
   return (
     <MemoryRouter>
@@ -80,6 +82,7 @@ function message({
               messageClientId="message-1"
               isLastUserMessage={isLastUserMessage}
               sessionRunning={sessionRunning}
+              blockedByGhost={blockedByGhost}
             />
           </ConfirmDialogProvider>
         </Tooltip.Provider>
@@ -310,5 +313,45 @@ describe('UserMessage unsent edits', () => {
     const lastCall = vi.mocked(commitEditAndResendWithRunningRetry).mock.calls.at(-1)?.[0];
     expect(lastCall?.text).toBe('/compact');
     expect(lastCall?.literalText).toBeUndefined();
+  });
+
+  it('preserves literalText when resending a plugin-blocked UserMessage unchanged and drops it on edit', async () => {
+    const resendBlocked = vi.spyOn(makerChatStore, 'resendBlockedMessage').mockResolvedValue(undefined);
+    const blockedByGhost = {
+      ghostId: 'dlp-guard',
+      ghostName: 'DLP Guard',
+      reason: 'Blocked',
+    };
+    const view = startEditing(undefined, {
+      content: '/compact explain this command',
+      literalText: true,
+      blockedByGhost,
+    });
+    fireEvent.click(button('chat.userMessage.editSend'));
+    await waitFor(() => expect(editor()).toBeNull());
+    expect(resendBlocked).toHaveBeenLastCalledWith(
+      'task-a',
+      'message-1',
+      '/compact explain this command',
+      {
+        literalText: true,
+        slashCommandRanges: [],
+      },
+    );
+    view.unmount();
+
+    startEditing('/compact', {
+      content: '/compact explain this command',
+      literalText: true,
+      blockedByGhost,
+    });
+    fireEvent.click(button('chat.userMessage.editSend'));
+    await waitFor(() => expect(editor()).toBeNull());
+    expect(resendBlocked).toHaveBeenLastCalledWith(
+      'task-a',
+      'message-1',
+      '/compact',
+      {},
+    );
   });
 });

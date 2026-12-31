@@ -247,6 +247,20 @@ describe('interrupted continuation enqueue contract', () => {
     expect(rollback).toHaveBeenCalledExactlyOnceWith('task', 'input', 'blocked');
     expect(broadcast).toHaveBeenCalledExactlyOnceWith({ sessionId: 'task', clientId: 'input', text: 'prompt', ...verdict });
     expect(rollback.mock.invocationCallOrder[0]).toBeLessThan(broadcast.mock.invocationCallOrder[0]);
+
+    const literalItem = {
+      clientId: 'input-literal',
+      text: '/compact explain this command',
+      literalText: true,
+    } as Parameters<typeof hooks.onUserMessageBlocked>[1];
+    hooks.onUserMessageBlocked('task', literalItem, verdict);
+    expect(broadcast).toHaveBeenLastCalledWith({
+      sessionId: 'task',
+      clientId: 'input-literal',
+      text: '/compact explain this command',
+      literalText: true,
+      ...verdict,
+    });
   });
 
   it('fails a pending scheduler auto-resume before dispatching unrelated user input', () => {
