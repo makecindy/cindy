@@ -254,6 +254,22 @@ it('reads page assets and granted files through the Host without exposing its vi
   expect(f.sent.at(-1)).toMatchObject({ action: 'message', input: { viewId: 'host-view', message: { params: { arguments: { file: link('host-view') } } } } });
 });
 
+it('forwards save admission and its deferred receipt through the local Host bridge', async () => {
+  const f = fixture();
+  const view = await f.openCard();
+  const page = state.mounts.get(view.viewId)!;
+  const oldSave = { jsonrpc: '2.0', id: 2, method: 'cindy/view-state/set', params: { state: { draft: 'old' } } };
+  const finalSave = { ...oldSave, id: 3, params: { state: { draft: 'latest' } } };
+  f.reply.mockResolvedValueOnce({ retainedSaveDeferred: true }).mockResolvedValueOnce({});
+  await expect(page.frame({ op: 'message', retainedTeardownId: null, message: oldSave }))
+    .resolves.toEqual({ retainedSaveDeferred: true });
+  await expect(page.frame({ op: 'message', retainedTeardownId: 41, message: finalSave })).resolves.toEqual({});
+  expect(f.sent.slice(-2).map(request => request.input)).toEqual([
+    { op: 'message', viewId: 'host-try-1', retainedTeardownId: null, message: oldSave },
+    { op: 'message', viewId: 'host-try-1', retainedTeardownId: 41, message: finalSave },
+  ]);
+});
+
 it('opens a page without a task and never falls back to a task card', async () => {
   const f = fixture();
   await f.call(1, null, { op: 'open-resource', openId: 'page', source: { instanceId: 'plugin', viewId: 'board' }, context: {} });

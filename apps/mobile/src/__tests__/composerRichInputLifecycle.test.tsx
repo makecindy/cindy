@@ -24,6 +24,11 @@ import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-t
 import { hasUncreatedHostSession, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { lateVoiceRefinementPatch, trackLateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import { buildOutboxItem } from '@/session/sessionOutbox';
+import { mobileSourceRouteForModel } from '@/session/sourceRouteProviders';
+import { applyPluginEnginePick, applyRemoteAgentPick, buildRemoteCreateSessionOptions, resolveSubmitGuardCatalog } from '@/session/newSession';
+import { reconcileNewSessionSubmitDraft } from '@/session/newSessionRuntimeReconciliation';
+import type { NewSessionCreationParams } from '@/session/newSessionCreation';
+import { newSessionDraft } from './fixtures/newSession';
 
 const pageSource = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8').replaceAll('\r\n', '\n'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const newSessionSource = ts.createSourceFile('new.tsx', readFileSync('app/sessions/new.tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -57,7 +62,7 @@ function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSou
     }).outputText);
   }
   if (ts.isVariableDeclaration(node) && (node.name.getText(sourceFile) === 'handleHoldToTalkAction'
-    || ['dismissComposerKeyboard', 'handleHoldToTalkActiveChange', 'retryFailedVoiceRecording', 'restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession'].includes(node.name.getText(sourceFile)))
+    || ['dismissComposerKeyboard', 'handleHoldToTalkActiveChange', 'retryFailedVoiceRecording', 'restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession', 'activeDraftSourceRoute'].includes(node.name.getText(sourceFile)))
     && node.initializer && (ts.isCallExpression(node.initializer) || ts.isArrowFunction(node.initializer))) {
     const callback = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
     const callbackName = node.name.getText(sourceFile);
@@ -1559,21 +1564,23 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
   await running;
 });
 
-it('keeps the polished words and the bubble already on screen when a new task is saved', async () => {
+function newMessageHarness(overrides: Record<string, unknown> = {}) {
   const noop = () => undefined;
   const ref = <T,>(current: T) => ({ current });
   const persistNewSessionCreationDraft = vi.fn(async ({ record }: { record: DurableOutboxRecord }) => record);
   const replaceCreatedSessionRoute = vi.fn();
   const setError = vi.fn();
-  const createMessageSession = pageCallback('createMessageSession', {
+  const startNewSessionCreation = vi.fn<(params: NewSessionCreationParams) => void>();
+  const bindings = {
     ...voiceDictationBindings(), AbortController, setError, persistNewSessionCreationDraft, replaceCreatedSessionRoute,
     buildOutboxItem, trackLateVoiceRefinement, retractSubmittedDialogueCreation: noop, newSessionErrorFromSubmit: String,
     leaveForeignOutboxRecovery: () => false, creatingRef: ref(false), mainCheckoutBusyRef: ref(false),
     voicePermissionRequestInFlightRef: ref(false), voiceStartupInFlightRef: ref(false), voiceStopInFlightRef: ref(false),
     voiceRecordingActiveRef: ref(false), voiceIsProcessing: false, voiceState: 'idle',
     selectedDeviceId: 'd1', selectedDeviceName: 'Mac', selectedDeviceRef: ref('d1'), runtimePendingRef: ref(false),
-    pluginEnginePick: null, remoteAgentPick: null, effectiveModelGroupId: null, activeDraftSourceRouteId: null,
-    activeAttachedSourceRouteId: null, implicitMobileSourceRouteSelection: noop, hostModelGroupsPayload: null, sourcePinned: false,
+    pluginEnginePick: null, remoteAgentPick: null, effectiveModelGroupId: null, effectiveModelGroupName: null,
+    mobileSourceRouteForModel, attachedSourceRouteChoice: null, hostModelGroupsPayload: null, sourcePinned: false,
+    basePillModelSummary: 'B', catalogModelName: null, remoteAgentModelName: null,
     planModeCapability: false, planModeDraftOn: false, collabDraft: null, deviceProvidersRef: ref({ ready: false }),
     getCachedDeviceProviders: () => null,
     draft: { agentKind: 'claude', model: '', permissionMode: 'ask', workspaceKind: 'dialogue', workingDir: '' },
@@ -1582,7 +1589,7 @@ it('keeps the polished words and the bubble already on screen when a new task is
     firstMessageRef: ref('spoken words'), firstMessageInputRef: ref(null), Keyboard: { dismiss: noop },
     auth: { user: { id: 'u1' } }, getMobileAuthOwner: () => ({ accountKey: 'a1' }),
     captureNewSessionOwner: () => ({ isCurrentOwner: () => true, worktreeAccountId: 'u1' }),
-    applyPluginEnginePick: (value: unknown) => value, applyRemoteAgentPick: (value: unknown) => value,
+    applyPluginEnginePick, applyRemoteAgentPick,
     getSelfHostedRelayRouteGeneration: () => 1, createMobileMakerTransport: () => ({}), invoke: noop,
     flushRecoveredDraft: async () => undefined, waitForPastePlaceholdersSettled: async () => undefined,
     navigation: { isFocused: () => true }, router: {}, outboxRecoveryRef: ref(null), attachmentsRef: ref([]), attachmentPreviews: {},
@@ -1595,7 +1602,74 @@ it('keeps the polished words and the bubble already on screen when a new task is
     remoteSessionStore: { getSessionDeviceId: noop, upsertDeviceSession: noop }, noteLocalSend: noop,
     beginNewSessionBackgroundDelivery: () => noop, holdBackgroundConnection: noop, newSessionDraftSyncPaused: true,
     voiceDictionaryLearningTrackerRef: ref(null), composerAnnotationsRef: ref(null), mobileDebugLog: noop,
+    ...overrides,
+  };
+  const activeDraftSourceRoute = pageCallback('activeDraftSourceRoute', bindings)();
+  const createMessageSession = pageCallback('createMessageSession', {
+    ...bindings, activeDraftSourceRoute, activeDraftSourceRouteId: activeDraftSourceRoute?.id ?? null,
+    startNewSessionCreation, worktreeCanDefer: false, isWorktreeCreateIntentCurrent: () => true, runtimeOptions: {}, prePlanPermissionModeRef: ref(null),
+    t: (key: string) => key, setDraft: noop, resolveWorktreeCreateErrorKey: noop, getDeviceProvidersGen: () => 0,
+    resolveSubmitGuardCatalog, reconcileNewSessionSubmitDraft, targetAgentHasFast: () => false, agentAuthGateHint: noop,
+    getConnectionEpoch: noop, openLink: noop, subscribe: noop, deviceLinkStatus: 'online', getPresenceAvailability: () => true,
+    prepareNewSessionCreation: async () => ({
+      sessionId: 'new-task', deviceIdSnapshot: 'd1', firstMessageClientId: 'new-task-message', abortIfDeviceSwitched: async () => false,
+    }),
   });
+  return { createMessageSession, setError, persistNewSessionCreationDraft, startNewSessionCreation, replaceCreatedSessionRoute };
+}
+
+const sourceRouteA = {
+  id: 'src:pool:A', name: 'A', parent: { id: 'pool', name: 'Pool' },
+  candidates: [{ agentKind: 'pi', providerId: 'p', model: 'A' }],
+};
+
+function routedMessage(overrides: Record<string, unknown> = {}) {
+  return newMessageHarness({
+    draft: newSessionDraft({ agentKind: 'pi', providerId: 'p', model: 'B' }),
+    attachedSourceRouteChoice: { controlledDeviceId: 'd1', id: sourceRouteA.id },
+    hostModelGroupsPayload: { sourceRoutes: [], expandedRoutes: [sourceRouteA] },
+    ...overrides,
+  });
+}
+
+it('hands only the displayed model to direct creation when the saved route belongs to another model', async () => {
+  const h = routedMessage({ draft: newSessionDraft({ agentKind: 'pi', providerId: 'p', model: 'B', permissionMode: 'plan' }) });
+  await h.createMessageSession();
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith(null);
+  expect(h.startNewSessionCreation).toHaveBeenCalledOnce();
+  const params = h.startNewSessionCreation.mock.calls[0]![0];
+  expect(params.resolveModelRoute).toBeUndefined();
+  expect(buildRemoteCreateSessionOptions(params.draft)).toMatchObject({ agentKind: 'pi', providerId: 'p', model: 'B' });
+});
+
+it.each([
+  ['different model', {}, 'B', undefined],
+  ['matching implicit route', { hostModelGroupsPayload: { sourceRoutes: [], expandedRoutes: [sourceRouteA, {
+    ...sourceRouteA, id: 'src:pool:B', name: 'B', candidates: [{ agentKind: 'pi', providerId: 'p', model: 'B' }],
+  }] } }, 'B', 'src:pool:B'],
+  ['matching model', { draft: newSessionDraft({ agentKind: 'pi', providerId: 'p', model: 'A' }) }, 'A', sourceRouteA.id],
+  ['attachment from another host', {
+    draft: newSessionDraft({ agentKind: 'pi', providerId: 'p', model: 'A' }),
+    attachedSourceRouteChoice: { controlledDeviceId: 'd2', id: sourceRouteA.id },
+    hostModelGroupsPayload: { sourceRoutes: [], expandedRoutes: [{ ...sourceRouteA, hidden: true }] },
+  }, 'A', undefined],
+  ['pinned source', { draft: newSessionDraft({ agentKind: 'pi', providerId: 'p', model: 'A' }), sourcePinned: true }, 'A', undefined],
+  ['plugin over a matching built-in draft', {
+    draft: newSessionDraft({ agentKind: 'pi', providerId: 'p', model: 'A' }),
+    pluginEnginePick: { providerId: 'acp-plugin:demo', model: 'B', permissionMode: 'ask', effort: '' },
+  }, 'B', undefined],
+] as const)('persists the effective route with the new task (%s)', async (_label, overrides, model, routeId) => {
+  const h = routedMessage(overrides);
+  await h.createMessageSession();
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith(null);
+  expect(h.persistNewSessionCreationDraft).toHaveBeenCalledOnce();
+  const creation = h.persistNewSessionCreationDraft.mock.calls[0]![0].record.creation!;
+  expect(creation.modelRoute?.routeId).toBe(routeId);
+  expect(buildRemoteCreateSessionOptions(creation.draft).model).toBe(model);
+});
+
+it('keeps the polished words and the bubble already on screen when a new task is saved', async () => {
+  const { createMessageSession, setError, persistNewSessionCreationDraft, replaceCreatedSessionRoute } = newMessageHarness();
   const refinedText = Promise.resolve('Polished words');
   await createMessageSession({ submittedText: 'spoken words', refinedText }, 'voice-bubble');
   expect(setError).toHaveBeenCalledExactlyOnceWith(null);
