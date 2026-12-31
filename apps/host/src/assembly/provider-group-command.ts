@@ -57,8 +57,15 @@ const eligible = (group: string) => supportsSubscriptionFastPolicy(getActiveCata
 export function createHostGroupFastPolicy(sources: Pick<HostProviderGroupCommandSources,
   'storage' | 'invokeRemoteAgent' | 'selfDeviceId' | 'notifyFastPolicyChanged' | 'assertWritable' | 'isHeldForDesktop' | 'profileHoldGeneration'
   | 'boundTimers'>) {
-  const { groups, withWriter } = sources.storage;
+  const { groups } = sources.storage;
   const timers = sources.boundTimers ?? PROVIDER_GROUP_REAL_TIMERS;
+  const writing = new Set<Promise<unknown>>();
+  function withWriter<T>(task: () => Promise<T>): Promise<T> {
+    const work = sources.storage.withWriter(task);
+    const settled: Promise<unknown> = work.catch(() => {}).finally(() => { writing.delete(settled); });
+    writing.add(settled);
+    return work;
+  }
   const refused = (): never => throwIpcError('PRECONDITION_FAILED', 'Host provider group writer unavailable');
   function captureScope() {
     const scope = captureProviderManagementScope();
@@ -78,15 +85,29 @@ export function createHostGroupFastPolicy(sources: Pick<HostProviderGroupCommand
     prepare: (...args) => withWriter(() => groupFastPolicyStore.prepare(...args)),
     acknowledge: (...args) => withWriter(() => groupFastPolicyStore.acknowledge(...args)),
   };
-  async function receiveLocal(command: RemoteAgentFastPolicy, check: () => void) {
-    const self = sources.selfDeviceId();
-    if (!self) throwIpcError('PRECONDITION_FAILED', '[REMOTE_AGENT_UNAVAILABLE] Computer identity is not ready');
+  const selfDevice = () => sources.selfDeviceId()
+    ?? throwIpcError('PRECONDITION_FAILED', '[REMOTE_AGENT_UNAVAILABLE] Computer identity is not ready');
+  async function accept(origin: string, command: RemoteAgentFastPolicy, self: string, check: () => void) {
     const scope = captureScope();
     const assertCurrent = () => { scope(); check(); };
-    const result = await withWriter(() => groupFastPolicyStore.receive(self, command, self, assertCurrent, undefined, false, true));
+    const result = await withWriter(() => groupFastPolicyStore.receive(origin, command, self, assertCurrent, undefined, false, origin === self));
     await sources.notifyFastPolicyChanged();
     assertCurrent();
     return { revision: result.revision, allowFast: result.allowFast };
+  }
+  const receiveLocal = async (command: RemoteAgentFastPolicy, check: () => void) => {
+    const self = selfDevice();
+    return accept(self, command, self, check);
+  };
+  async function receive(origin: string, command: RemoteAgentFastPolicy) {
+    if (command.binding?.providerShareGuest) {
+      throw new Error('[REMOTE_AGENT_UNSUPPORTED] This computer cannot run shared tasks directly yet');
+    }
+    return accept(origin, command, selfDevice(), () => {});
+  }
+  async function forget(hostSessionIds: readonly string[]): Promise<void> {
+    const assertCurrent = captureScope();
+    await withWriter(() => groupFastPolicyStore.forgetSessions(hostSessionIds, assertCurrent));
   }
   const sync = createGroupFastPolicySync({
     store, eligible, ownerKey: activeOwnerScopeKey, captureScope,
@@ -114,7 +135,10 @@ export function createHostGroupFastPolicy(sources: Pick<HostProviderGroupCommand
     },
     notify: async () => { await sources.notifyFastPolicyChanged(); },
   };
-  return Object.assign(sync, { bind });
+  return Object.assign(sync, {
+    bind, receive, forget,
+    async settled() { while (writing.size) await Promise.all([...writing]); },
+  });
 }
 
 export function createHostProviderGroupCommand(sources: HostProviderGroupCommandSources) {
@@ -163,5 +187,17 @@ export function createHostProviderGroupCommand(sources: HostProviderGroupCommand
     },
     remote: cutover.remote,
   };
-  return createProviderGroupCommandCore(ports);
+  const core = createProviderGroupCommandCore(ports);
+  let stopRefresh = () => {};
+  return {
+    ...core,
+    receiveFastPolicy: fastPolicy.receive,
+    forgetFastPolicy: fastPolicy.forget,
+    startFastPolicyRefresh() { stopRefresh(); stopRefresh = fastPolicy.start(); },
+    async close() {
+      stopRefresh();
+      await core.close();
+      await fastPolicy.settled();
+    },
+  };
 }

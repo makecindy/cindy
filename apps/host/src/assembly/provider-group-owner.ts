@@ -91,7 +91,7 @@ export type HostProviderGroupAccountFactsFactory = (owner: SubscriptionAccountFa
 export interface HostProviderGroupOwnerAccountAllocation {
   accountFacts(factory: HostProviderGroupAccountFactsFactory): HostProviderGroupAccountFactsFactory;
   readonly acquireAccount: HostProviderGroupExecutionPrerequisites['acquireAccount'];
-  canSwitchAccount?(providerId: string, hostSessionId: string, model: string, check: () => void): Promise<boolean>;
+  canSwitchAccount?(providerId: string, hostSessionId: string, model: string, check: () => void, reservePercent?: number): Promise<boolean>;
   readonly allocator: NonNullable<HostPoolSchedulingDeps['allocator']>;
   readonly memoryCooling: NonNullable<HostPoolSchedulingDeps['memoryCooling']>;
   close(): void | Promise<void>;
@@ -106,8 +106,8 @@ export interface HostProviderGroupShareExecutionPort {
 }
 
 export interface HostProviderGroupOwnerSources extends Pick<ProviderGroupWiringSources,
-  'hostUsageService' | 'goal' | 'companionShadow' | 'withAvailabilityPolicyMutation'> {
-  codexRuntime(): (NonNullable<ReturnType<ProviderGroupWiringSources['codexRuntime']>> & HostCodexHistorySource) | null;
+  'hostUsageService' | 'fastPolicies' | 'goal' | 'companionShadow' | 'withAvailabilityPolicyMutation'> {
+  codexRuntime(): HostCodexHistorySource | null;
   nativeHistoryLink(): HostNativeHistoryLink | null;
   deviceLink(): Link | null;
   isProfileHeld(): boolean;
@@ -443,7 +443,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
         },
       }),
       hostUsageService: activeSources.hostUsageService,
-      codexRuntime: activeSources.codexRuntime,
+      fastPolicies: activeSources.fastPolicies,
       ...(activeSources.goal ? { goal: activeSources.goal } : {}),
       ...(activeSources.companionShadow ? { companionShadow: activeSources.companionShadow } : {}),
     });
@@ -527,8 +527,8 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
         noteReshareDenied: (agentDeviceId: string, reshareKey: string) => activeReshare.noteDenied(agentDeviceId, reshareKey),
         reshareNeedsUpdate: (agentDeviceId: string) => activeReshare.needsUpdate(agentDeviceId),
         bindFastPolicy: bundle.command.dispatchFastPolicy,
-        canSwitchSubscriptionAccount: (providerId: string, hostSessionId: string, model: string, check: () => void) =>
-          activeSources.accounts?.canSwitchAccount?.(providerId, hostSessionId, model, check) ?? Promise.resolve(false),
+        canSwitchSubscriptionAccount: (providerId: string, hostSessionId: string, model: string, check: () => void, reservePercent: number) =>
+          activeSources.accounts?.canSwitchAccount?.(providerId, hostSessionId, model, check, reservePercent) ?? Promise.resolve(false),
       };
     },
     sync(): void {

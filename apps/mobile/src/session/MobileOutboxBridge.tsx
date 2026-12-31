@@ -456,7 +456,7 @@ export function MobileOutboxBridge() {
         endNewSessionBackgroundDelivery(record);
       },
       enqueue: async (r, preSend, onRequestWritten) => {
-        const projection = await maker(r, preSend ? { preSend, onRequestWritten } : undefined).input.enqueue(
+        const projection = await maker(r, { requireConnected: true, ...(preSend ? { preSend, onRequestWritten } : {}) }).input.enqueue(
           r.item.sessionId,
           r.prepared!,
           {

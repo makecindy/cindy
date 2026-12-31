@@ -47,17 +47,27 @@ function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSou
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText);
   }
+  if (sourceFile === pageSource && ts.isPropertyAssignment(node) && node.name.getText(sourceFile) === 'onShortPress') {
+    pageCallbacks.set('onShortPress', ts.transpileModule(`(${node.initializer.getText(sourceFile)})`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText);
+  }
+  if (sourceFile === pageSource && ts.isCallExpression(node) && node.expression.getText(sourceFile) === 'useFocusEffect') {
+    const callback = node.arguments[0] && ts.isCallExpression(node.arguments[0]) ? node.arguments[0].arguments[0]?.getText(sourceFile) : undefined;
+    if (callback === '() => dismissComposerKeyboard') pageCallbacks.set('visitScreen', `(${callback})`);
+  }
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'send' && sourceFile === pageSource) {
     pageCallbacks.set('send', ts.transpileModule(`(${node.getText(sourceFile)})`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText);
   }
   if (ts.isVariableDeclaration(node) && (node.name.getText(sourceFile) === 'handleHoldToTalkAction'
-    || ['restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession', 'activeDraftSourceRoute'].includes(node.name.getText(sourceFile)))
+    || ['dismissComposerKeyboard', 'handleHoldToTalkActiveChange', 'retryFailedVoiceRecording', 'restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession', 'activeDraftSourceRoute'].includes(node.name.getText(sourceFile)))
     && node.initializer && (ts.isCallExpression(node.initializer) || ts.isArrowFunction(node.initializer))) {
     const callback = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
     const callbackName = node.name.getText(sourceFile);
-    pageCallbacks.set(sourceFile === newSessionSource && callbackName === 'handleHoldToTalkAction' ? 'newHoldToTalkAction' : callbackName, ts.transpileModule(`(${callback.getText(sourceFile)})`, {
+    pageCallbacks.set(sourceFile === newSessionSource && callbackName === 'handleHoldToTalkAction' ? 'newHoldToTalkAction'
+      : sourceFile === newSessionSource && callbackName === 'retryFailedVoiceRecording' ? 'newRetryFailedVoiceRecording' : callbackName, ts.transpileModule(`(${callback.getText(sourceFile)})`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText);
   }
@@ -174,6 +184,7 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
     setConfig: vi.fn(),
     focus: vi.fn(),
     blur: vi.fn(),
+    hideKeyboard: vi.fn(),
     snapshot: vi.fn((requestId: number) => bridge.onMessage({ nativeEvent: { data: JSON.stringify({
       type: 'snapshot', requestId, documentId: page.id, document: page.document, pendingPaste: false,
     }) } })),
@@ -193,7 +204,11 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
     currentPasteHandlers = next;
     renderDocument(page.document);
   };
-  return { ref, page, send, onChangeDocument, onHeightChange, onPasteImagesLoadFailed, renderDocument, renderPasteHandlers };
+  const renderEditable = (next: boolean) => {
+    editable = next;
+    renderDocument(page.document);
+  };
+  return { ref, page, send, onChangeDocument, onHeightChange, onPasteImagesLoadFailed, renderDocument, renderPasteHandlers, renderEditable };
 }
 
 it('uses the WebView send capture for A and acknowledges only the current editor document', async () => {
@@ -521,6 +536,7 @@ it.each(['cancel', 'switch', 'dictated-save', 'original-dictation', 'resume-save
     const draftSource = createComposerDraftSource(stashed);
     const bindings: Record<string, unknown> = {
       sessionId: 'task', deviceId: 'device', deviceIdRef: { current: 'device' }, currentSession, currentSessionRef: { current: currentSession },
+      queueEditSessionMetaRef: { current: { sessionId: 'task', deviceId: 'device', status: currentSession.status } },
       sessionRemovedKeyRef: { current: null }, composerDocumentRef, draftRef,
       queueEditDraftScope: createQueueEditDraftScope(owner, 'device', 'task'),
       queueEditingRef: { current: null }, messageEditingRef: { current: null }, voiceDictationMarks,
@@ -776,6 +792,15 @@ function voiceSelection(documentId: number, textLength = 5) {
   return { type: 'selection', documentId, before: caret, through: caret };
 }
 
+function pageVisit(composerInputRef: { current: ComposerRichInputHandle | null }) {
+  const dismissComposerKeyboard = pageCallback('dismissComposerKeyboard', { composerInputRef });
+  const leave: () => void = pageCallback('visitScreen', { dismissComposerKeyboard })();
+  const voice: (active: boolean) => void = pageCallback('handleHoldToTalkActiveChange', {
+    dismissComposerKeyboard, holdToTalkActiveRef: { current: false }, resumeHomeMoveIfIdle: () => {},
+  });
+  return { leave, voice };
+}
+
 function mountVoiceOverlayEdit(platform: 'ios' | 'android' = 'android') {
   Platform.OS = platform;
   const { ref, page, send, renderDocument } = mount();
@@ -986,13 +1011,186 @@ it.each(['blur', 'web-blur', 'replaced', 'background', 'reload', 'terminated', '
     if (reason === 'blur') act(() => ref.current!.blur());
     if (reason === 'web-blur') send({ type: 'blur' });
     if (reason === 'replaced') act(() => ref.current!.applyDocumentAndSetSelection(textComposerDocument('other'), 5));
-    if (reason === 'background') appState('background');
+    if (reason === 'background') { appState('background'); appState('active'); }
     if (reason === 'reload') send({ type: 'ready' });
     if (reason === 'terminated') act(() => bridge.onRenderProcessGone());
     if (reason === 'inactive') active = false;
     send(selection);
     active = true;
-    if (reason === 'background') appState('active');
+    send(voiceSelection(page.id));
+    expect(bridge.showKeyboard).not.toHaveBeenCalled();
+  },
+);
+
+it.each([true, false])('opens the Android keyboard once when the empty composer is tapped (ready=%s)', ready => {
+  Platform.OS = 'android';
+  const { ref, page, send, renderDocument } = mount();
+  renderDocument(textComposerDocument(''));
+  if (ready) send({ type: 'ready' });
+  act(() => pageCallback('onShortPress', { composerCollapsedPress: undefined, composerInputRef: ref })());
+  if (!ready) send({ type: 'ready' });
+  expect(page.focus).toHaveBeenCalledOnce();
+  expect(bridge.requestFocus).toHaveBeenCalledOnce();
+  send({ type: 'focus' });
+  expect(bridge.showKeyboard).not.toHaveBeenCalled();
+  send(voiceSelection(page.id, 0));
+  send(voiceSelection(page.id, 0));
+  expect(bridge.showKeyboard).toHaveBeenCalledExactlyOnceWith(42);
+});
+
+it.each(['ready later', 'never ready', 'blur', 'web-blur', 'background', 'terminated', 'voice', 'left', 'unmounted'] as const)(
+  'asks for the keyboard again until the input connection is there (%s)', async outcome => {
+    vi.useFakeTimers();
+    Platform.OS = 'android';
+    const refusals = outcome === 'never ready' ? 31 : outcome === 'ready later' ? 2 : 1;
+    for (let count = 0; count < refusals; count += 1) bridge.showKeyboard.mockResolvedValueOnce(false);
+    const { ref, page, send } = mount();
+    send({ type: 'ready' });
+    act(() => ref.current!.focus({ showKeyboard: true }));
+    send(voiceSelection(page.id));
+    expect(bridge.showKeyboard).toHaveBeenCalledOnce();
+    if (outcome === 'blur') act(() => ref.current!.blur());
+    if (outcome === 'web-blur') send({ type: 'blur' });
+    if (outcome === 'background') { appState('background'); appState('active'); }
+    if (outcome === 'voice') pageVisit(ref).voice(true);
+    if (outcome === 'left') pageVisit(ref).leave();
+    if (outcome === 'unmounted') { act(() => root?.unmount()); root = undefined; }
+    if (outcome === 'terminated') act(() => bridge.onRenderProcessGone());
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(bridge.showKeyboard).toHaveBeenCalledTimes(outcome === 'ready later' ? 3 : outcome === 'never ready' ? 31 : 1);
+  },
+);
+
+it.each(['background', 'voice', 'left', 'blur', 'readonly'] as const)('forgets a composer tap made before the editor is ready after %s', reason => {
+  Platform.OS = 'android';
+  const { ref, page, send, renderEditable } = mount();
+  act(() => ref.current!.focus({ showKeyboard: true }));
+  if (reason === 'background') { appState('background'); appState('active'); }
+  if (reason === 'voice') pageVisit(ref).voice(true);
+  if (reason === 'left') pageVisit(ref).leave();
+  if (reason === 'blur') act(() => ref.current!.blur());
+  if (reason === 'readonly') { renderEditable(false); renderEditable(true); }
+  send({ type: 'ready' });
+  send(voiceSelection(page.id));
+  expect(page.focus).not.toHaveBeenCalled();
+  expect(bridge.requestFocus).not.toHaveBeenCalled();
+  expect(bridge.showKeyboard).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('opens the keyboard for a voice edit that follows a cancelled composer tap (ready=%s)', ready => {
+  Platform.OS = 'android';
+  const { ref, page, send } = mount();
+  if (ready) send({ type: 'ready' });
+  act(() => ref.current!.focus({ showKeyboard: true }));
+  const visit = pageVisit(ref);
+  visit.voice(true);
+  act(() => ref.current!.applyDocumentAndFocusSelection(textComposerDocument('voice suffix'), 5, { showKeyboardIf: () => true }));
+  visit.voice(false);
+  if (!ready) send({ type: 'ready' });
+  send(voiceSelection(page.id));
+  expect(bridge.showKeyboard).toHaveBeenCalledExactlyOnceWith(42);
+});
+
+it.each(['waiting', 'refused', 'shown'] as const)('takes the focus back when the app leaves a composer tap whose keyboard is %s', async keyboard => {
+  vi.useFakeTimers();
+  Platform.OS = 'android';
+  if (keyboard === 'refused') bridge.showKeyboard.mockResolvedValue(false);
+  const { ref, page, send } = mount();
+  send({ type: 'ready' });
+  act(() => ref.current!.focus({ showKeyboard: true }));
+  if (keyboard !== 'waiting') send(voiceSelection(page.id));
+  await act(() => vi.advanceTimersByTimeAsync(20));
+  appState('background');
+  expect(page.blur).toHaveBeenCalledTimes(keyboard === 'shown' ? 0 : 1);
+  bridge.showKeyboard.mockResolvedValue(true);
+});
+
+it.each(['voice', 'left'] as const)('puts an open keyboard away and keeps the editor focused after %s', reason => {
+  Platform.OS = 'android';
+  const { ref, page, send } = mount();
+  send({ type: 'ready' });
+  act(() => ref.current!.focus({ showKeyboard: true }));
+  send(voiceSelection(page.id));
+  if (reason === 'voice') pageVisit(ref).voice(true);
+  else pageVisit(ref).leave();
+  expect(page.hideKeyboard).toHaveBeenCalledOnce();
+  expect(page.blur).not.toHaveBeenCalled();
+});
+
+it('brings the keyboard back for a voice edit without any words', () => {
+  const { page, send, handle, nextFrame } = mountVoiceOverlayEdit();
+  handle({ type: 'edit', text: '' });
+  act(() => nextFrame.mock.calls[0]![0]());
+  expect(page.focus).toHaveBeenCalledOnce();
+  send(voiceSelection(page.id, 2));
+  expect(bridge.showKeyboard).toHaveBeenCalledExactlyOnceWith(42);
+});
+
+it.each([true, false])('puts the keyboard away for a voice retry only when there is a recording to retry (%s)', async retained => {
+  const dismissComposerKeyboard = vi.fn();
+  const idle = () => ({ current: false });
+  await pageCallback('retryFailedVoiceRecording', {
+    dismissComposerKeyboard, failedVoiceRetry: { peek: () => retained ? {} : null },
+    voicePermissionRequestInFlightRef: idle(), voiceStartupInFlightRef: idle(), voiceStopInFlightRef: idle(), voiceRecordingActiveRef: idle(),
+    voiceState: 'error', voiceIsProcessing: false, mobileVoiceCallStore: { getState: () => ({}), isActiveOrVisible: () => false },
+    deviceId: 'phone', voiceRetryRunSeqRef: { current: 0 }, voiceRetryAbortRef: { current: null }, voiceCaretPlacementSeqRef: { current: 0 },
+    AbortController, setVoiceCaretPlacementPending: vi.fn(), setVoiceError: vi.fn(), clearVoiceSpeakerFiltered: vi.fn(), setVoiceState: vi.fn(),
+    createMobileCindyVoiceCredential: () => { throw new Error('offline'); }, formatRemoteError: () => 'offline', resumeHomeMoveIfIdle: vi.fn(),
+  })();
+  expect(dismissComposerKeyboard).toHaveBeenCalledTimes(retained ? 1 : 0);
+});
+
+it('leaves the iOS editor alone when a voice recording takes over', () => {
+  Platform.OS = 'ios';
+  const { ref, page, send } = mount();
+  send({ type: 'ready' });
+  pageVisit(ref).voice(true);
+  expect(page.hideKeyboard).not.toHaveBeenCalled();
+});
+
+it('keeps an ordinary focus that waits for the editor while the app is away', () => {
+  Platform.OS = 'android';
+  const { ref, page, send } = mount();
+  act(() => ref.current!.focus());
+  appState('background'); appState('active');
+  send({ type: 'ready' });
+  expect(page.focus).toHaveBeenCalledOnce();
+  expect(bridge.showKeyboard).not.toHaveBeenCalled();
+});
+
+it('opens the keyboard for a composer tap that rebuilds a crashed editor', () => {
+  Platform.OS = 'android';
+  const { ref, page, send } = mount();
+  for (let count = 0; count < 2; count += 1) {
+    send({ type: 'ready' });
+    act(() => bridge.onRenderProcessGone());
+  }
+  act(() => ref.current!.focus({ showKeyboard: true }));
+  send({ type: 'ready' });
+  send(voiceSelection(page.id));
+  expect(bridge.showKeyboard).toHaveBeenCalledExactlyOnceWith(42);
+});
+
+it('opens the collapsed composer instead of focusing it on a short press', () => {
+  const composerCollapsedPress = vi.fn();
+  const focus = vi.fn();
+  pageCallback('onShortPress', { composerCollapsedPress, composerInputRef: { current: { focus } } })();
+  expect(composerCollapsedPress).toHaveBeenCalledOnce();
+  expect(focus).not.toHaveBeenCalled();
+});
+
+it.each(['blur', 'web-blur', 'replaced', 'background', 'terminated', 'hidden', 'readonly', 'old-build', 'ios'] as const)(
+  'does not open the keyboard for a composer tap after %s', reason => {
+    Platform.OS = reason === 'ios' ? 'ios' : 'android';
+    bridge.composerAvailable = reason !== 'old-build';
+    const { ref, page, send } = mount(reason === 'hidden', {}, reason !== 'readonly');
+    send({ type: 'ready' });
+    act(() => ref.current!.focus({ showKeyboard: true }));
+    if (reason === 'blur') act(() => ref.current!.blur());
+    if (reason === 'web-blur') send({ type: 'blur' });
+    if (reason === 'replaced') act(() => ref.current!.applyDocumentAndSetSelection(textComposerDocument('other'), 5));
+    if (reason === 'background') { appState('background'); appState('active'); }
+    if (reason === 'terminated') act(() => bridge.onRenderProcessGone());
     send(voiceSelection(page.id));
     expect(bridge.showKeyboard).not.toHaveBeenCalled();
   },
@@ -1005,6 +1203,8 @@ it('does not request the Android keyboard on ordinary focus or silent dictation 
   act(() => ref.current!.applyDocumentAndFocusSelection(textComposerDocument('focus'), 5));
   send(voiceSelection(page.id));
   act(() => ref.current!.applyDocumentAndSetSelection(textComposerDocument('quiet'), 5));
+  send(voiceSelection(page.id));
+  act(() => ref.current!.focus());
   send(voiceSelection(page.id));
   expect(bridge.showKeyboard).not.toHaveBeenCalled();
 });

@@ -32,7 +32,7 @@ for (const engine of ['claude-code', 'codex', 'pi']) {
    const delegate: AutoReviewDelegate = Object.assign(reviewer, { prepareRequest });
    const deps = { withAutoReviewContext, resolveAutoReviewDecision, opts: { sessionId: 's', workingDir: '/work' },
     mutableProviderId: undefined, mutableModel: 'm', mutableCatalogModel: 'm', autoReviewDecisionCache: new Map(),
-    autoReviewActionContext: { precedingBlockedActions: [], record: vi.fn() }, autoReviewAgentText: { snapshot: () => undefined },
+    autoReviewActionContext: { precedingBlockedActions: [], settle: vi.fn((_request, decision) => decision) }, autoReviewAgentText: { snapshot: () => undefined },
     runtimeWorkspaceRoots: () => ['/work'], runtimeWritableRoots: () => ['/work'], sessionReviewPlatform: 'linux',
     mutableExtraDirs: [], mutableWritableDirs: [] };
    const runtime = new Function(...Object.keys(deps), script).call({ deps: { reviewAutoPermissionAction: delegate } }, ...Object.values(deps));
@@ -49,7 +49,7 @@ for (const engine of ['claude-code', 'codex', 'pi']) {
    const snapshot=vi.fn(()=>undefined);
    const delegate:AutoReviewDelegate=async()=>({verdict:'allow'});
    const deps={withAutoReviewContext,opts:{sessionId:'s',workingDir:'/work'},mutableProviderId:undefined,mutableModel:'m',mutableCatalogModel:'m',
-    autoReviewActionContext:{precedingBlockedActions:[],record:vi.fn()},autoReviewAgentText:{snapshot},autoReviewDecisionCache:new Map(),
+    autoReviewActionContext:{precedingBlockedActions:[],settle:vi.fn((_request,decision)=>decision)},autoReviewAgentText:{snapshot},autoReviewDecisionCache:new Map(),
     resolveAutoReviewDecision:vi.fn(async()=>({verdict:'allow'})),runtimeWorkspaceRoots:()=>['/work'],runtimeWritableRoots:()=>['/work'],
     sessionReviewPlatform:'linux',mutableExtraDirs:[],mutableWritableDirs:[]};
    const runtime=new Function(...Object.keys(deps),script).call({deps:{reviewAutoPermissionAction:delegate}},...Object.values(deps));
@@ -64,16 +64,16 @@ for (const engine of ['claude-code', 'codex', 'pi']) {
    const barrier=new Promise<void>(resolve=>{release=resolve;});
    const delegate:AutoReviewDelegate=async()=>({verdict:'allow'});
    delegate.prepareRequest=async request=>{if(++calls===2){entered();await barrier;}return request;};
-   const record=vi.fn();
+   const settle=vi.fn((_request,decision)=>decision);
    const deps={withAutoReviewContext,opts:{sessionId:'s',workingDir:'/work'},mutableProviderId:undefined,mutableModel:'m',mutableCatalogModel:'m',
-    autoReviewActionContext:{precedingBlockedActions:[],record},autoReviewAgentText:{snapshot:()=>undefined},autoReviewDecisionCache:new Map(),
+    autoReviewActionContext:{precedingBlockedActions:[],settle},autoReviewAgentText:{snapshot:()=>undefined},autoReviewDecisionCache:new Map(),
     resolveAutoReviewDecision:vi.fn(async()=>({verdict:'allow'})),runtimeWorkspaceRoots:()=>['/work'],runtimeWritableRoots:()=>['/work'],
     sessionReviewPlatform:'linux',mutableExtraDirs:[],mutableWritableDirs:[]};
    const runtime=new Function(...Object.keys(deps),script).call({deps:{reviewAutoPermissionAction:delegate}},...Object.values(deps));
    const result=runtime.run();await waiting;
-   expect(record).not.toHaveBeenCalled();runtime.invalidate(kind);release();
+   expect(settle).not.toHaveBeenCalled();runtime.invalidate(kind);release();
    expect((await result).verdict).toBe(kind==='unchanged'?'allow':'block');
-   expect(record).toHaveBeenCalledTimes(kind==='unchanged'?1:0);
+   expect(settle).toHaveBeenCalledTimes(kind==='unchanged'?1:0);
   });
  });
 }

@@ -8,7 +8,7 @@ import { createSubscriptionAccountAgents, type SubscriptionAccountAgentPorts,
 import { apiKeyPoolMember, apiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, readCreatedSubscriptionProvidersIfReadable,
   resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
-import { poolBoundBelowReserve, poolReserveHold } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
+import { poolBoundReserveHold, poolReserveHold, type PoolReserveHold } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { accountDirectory, accountOwnerPrefix, defaultPool, readAccountBinding, readLegacyCodexProviderId, readOpenAiLegacyAccountsIfReadable, readPool,
   replaceTaskAccountBinding } from '../../../desktop/src/main/subscription-accounts/store.js';
 import type { SubscriptionAccountView, SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
@@ -35,7 +35,7 @@ export const HOST_SUBSCRIPTION_ACCOUNTS_NOTES = {
   routedChange: '智能路由在任务中途换账号或换连接时，用 routedChange 先改写任务账号，再另起会话；写库失败会还原，路由提交前不启动。',
   placement: '账号归属文件读不出时，分不清哪个账号属于独立连接，没有账号记录的新任务一律拒绝；已有记录的任务照旧用原账号。',
   limit: '额度用完先记录冷却。启动时失败，由桌面共用的启动循环排除试过的账号再取一个；续旧会话、指定账号、引擎没停下时都不换。运行中失败只记冷却，换不换由 executionCore 判断。全部账号都用完时停下，等最早的重置时间。Claude 账号在启动前就拒绝；ChatGPT 账号可能还有额外额度，续旧会话的任务照旧交给 OpenAI 判断，和桌面一致。',
-  reserve: '别的电脑或分享来宾来用时，按本机设的最低保留配额停下。已绑定或指定了账号的任务由启动租约拒绝；没有账号表、只有 ChatGPT 主登录时，由 readLegacySubscriptionBelowReserve 在启动和每次发送前拒绝。它和 runHost 发送前的检查读同一处：同一份登录的实时额度和存下来的记录，哪个新用哪个，只更新记录里有的那几项限额，和桌面一致。都没有时先重读一次，仍没有就按读不到额度拦下。读到了但账号本来就没有限额的照常放行。没写明属于哪个登录的记录，要先读到过这份登录自己的额度才算数。设了保留配额时，ChatGPT 额度超过 30 秒就重读，Claude 只在接近保留线时才这么勤。本人在本机直接选用时，也按智能路由的最低保留配额检查；发送前已到保留线或读不到额度，先换到同一连接里有余量的账号，没有可换的才拦下。',
+  reserve: '别的电脑或分享来宾来用时，按本机设的最低保留配额停下。已绑定或指定了账号的任务由启动租约拒绝；没有账号表、只有 ChatGPT 主登录时，由 readLegacySubscriptionBelowReserve 在启动和每次发送前拒绝。它和 runHost 发送前的检查读同一处：同一份登录的实时额度和存下来的记录，哪个新用哪个，只更新记录里有的那几项限额，和桌面一致。都没有时先重读一次，仍没有就按读不到额度拦下。读到了但账号本来就没有限额的照常放行。没写明属于哪个登录的记录，要先读到过这份登录自己的额度才算数。设了保留配额时，ChatGPT 额度超过 30 秒就重读，Claude 只在接近保留线时才这么勤。本人在本机直接选用时，也按智能路由的最低保留配额检查；发送前已到保留线或读不到额度，先换到同一连接里有余量的账号，没有可换的才拦下。没进账号表的单独 ChatGPT 登录由 readStandaloneReserveHold 在每次发送前检查，和桌面共用 standaloneCodexReserveCore；登录文件或额度读不出就停下，已登出和用 API 密钥的照常交给引擎。',
   login: '主账号或旧式独立 ChatGPT 连接登录、退出后，loginChanged 立即作废这个账号的缓存并重读（没有账号表、只登录了一个账号时也一样），刚登录完就能发消息，也不显示上一个登录的额度。换登录的途中（settled 为 false）只作废不重读，否则会拿旧登录又启动一次 Codex；主 ChatGPT 账号要等旧进程关掉（onAuthBoundary）才算换完。',
   handover: '桌面占用资料期间可能给任务换账号、新建独立连接或改智能路由的选择。交还后第一次读账号文件、归属文件和智能路由绑定都会重新读盘，不用占用前的缓存，也不把旧账号写回去。',
   view: '账号列表、任务账号、供应商已连接和智能路由可用性都读同一份事实。分享额度和分组经 activeHostSubscriptionAccounts().facts 读它，不另建一份；那里提供 facts、known、onAccountChange，分组还可以经 credentialOf、rejectCredential 上报坏登录；分享只用前三个；都不能作废登录。已知事实先返回并在后台刷新，第一次读最多等 firstReadMs，晚到的结果用 changed 通知。没有绑定到 Cindy 的主账号一律当作未登录，不看之前读到的登录状态，所以智能路由不会把任务记到它名下。',
@@ -54,6 +54,7 @@ export interface HostSubscriptionAccountsPorts {
   chatgpt: HostChatgptAccounts;
   readLegacySubscriptionBelowReserve: SubscriptionAccountAgentPorts['readLegacySubscriptionBelowReserve'];
   routeAllowsModel(providerId: string, model: string | undefined): boolean;
+  readStandaloneReserveHold(providerId: string, model: string, reservePercent: number): Promise<PoolReserveHold | null>;
   held(): boolean;
   holdGeneration(): number;
   changed(provider: SubscriptionProvider): void;
@@ -436,12 +437,13 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
       rejectCredential: facts.rejectCredential,
       onAccountChange: facts.onAccountChange,
     },
-    async belowReserve(kind: SubscriptionProvider, accountId: string, model: string, reservePercent: number): Promise<boolean | undefined> {
+    async boundReserveHold(kind: SubscriptionProvider, accountId: string, model: string, reservePercent: number): Promise<PoolReserveHold | false | undefined> {
       const info = await facts.facts(kind, accountId, captureCheck(), { reservePercent });
-      if (info?.unavailable) return reservePercent > 0;
+      if (info?.unavailable) return reservePercent > 0 && 'quotaUnreadable';
       return info?.authenticated
-        ? poolBoundBelowReserve(kind, info.usage ?? {}, model, reservePercent, Date.now()) : undefined;
+        ? poolBoundReserveHold(kind, info.usage ?? {}, model, reservePercent, Date.now()) : undefined;
     },
+    readStandaloneReserveHold: ports.readStandaloneReserveHold,
     captureCheck,
     loginChanged(providerId: string, settled = true): void {
       const kind = providerId === 'anthropic' ? 'anthropic' : 'openai';

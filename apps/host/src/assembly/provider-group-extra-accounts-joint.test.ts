@@ -406,7 +406,7 @@ async function createJointFixture(
   graph = createHostAgentGraph({
     userDataDir: profile, harnessRoot, gateway: null, getManagedSkills: () => [],
     binaryPath: () => claudeBinary, codexBinaryPath: () => codexBinary,
-    codexRuntime, claudeProxy, mcpRuntime, mcpProviders: [],
+    codexRuntime, fastPolicies: codexRuntime.fastPolicies, claudeProxy, mcpRuntime, mcpProviders: [],
     storage: new OwnerSessionStorage({ db: () => client }),
     isProfileHeld: () => held, providerConfig: config,
     isProviderGroupTask,
@@ -543,6 +543,7 @@ async function createJointFixture(
   const groupOwner = wireHostProviderGroupOwner(ownerServices, groupStore, {
     ...accountPorts,
     codexRuntime: () => codexRuntime as never,
+    fastPolicies: () => codexRuntime.fastPolicies,
     nativeHistoryLink: () => null,
     deviceLink: () => null,
     isProfileHeld: () => held,

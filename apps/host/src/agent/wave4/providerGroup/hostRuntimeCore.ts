@@ -324,6 +324,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
         },
       });
       commandOwner = command;
+      command.startFastPolicyRefresh?.();
       let closing: Promise<void> | undefined;
       return {
         command, runtime, scheduling, policy, rebalance, execution,
