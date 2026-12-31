@@ -783,15 +783,10 @@ const FEISHU_MESSAGE_RECALLED_CODE = 230011;
 const FEISHU_MESSAGE_DELETED_CODE = 230110;
 
 function rejectedMessagePost(err: unknown): RejectedMessagePost | undefined {
-  const status = (err as { response?: { status?: number } } | null)?.response?.status;
-  if ((status !== undefined && (status < 400 || status >= 500)) || hasRedactedMessageReceipt(err)) return undefined;
   const code = thrownBusinessCode(err);
-  if (
-    (code === FEISHU_MESSAGE_RECALLED_CODE || code === FEISHU_MESSAGE_DELETED_CODE) &&
-    status !== undefined &&
-    status !== 400
-  ) {
-    return undefined;
+  if (code === FEISHU_MESSAGE_RECALLED_CODE || code === FEISHU_MESSAGE_DELETED_CODE) {
+    const status = (err as { response?: { status?: number } } | null)?.response?.status;
+    if ((status !== undefined && status !== 400) || hasRedactedMessageReceipt(err)) return undefined;
   }
   const data = err as { data?: { message_id?: string }; response?: { data?: { data?: { message_id?: string } } } } | null;
   return code && !data?.data?.message_id && !data?.response?.data?.data?.message_id
