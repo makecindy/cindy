@@ -3122,9 +3122,6 @@
       "sessionDoneLabel": "Systembenachrichtigungen",
       "sessionDoneHint": "Benachrichtigen, wenn eine Aufgabe abgeschlossen wird, ein Fehler auftritt oder eine Antwort erforderlich ist. Reguläre Aufgaben senden nur Benachrichtigungen, wenn das Fenster im Hintergrund ist. Wenn Agent Notch oder die Dynamic Island aktiviert ist, übernehmen diese die Hinweise; ist nur die Dynamic Island aktiv, kommen Fehler weiterhin als Systembenachrichtigung.",
       "sessionDoneAria": "Systembenachrichtigungen für Aufgaben umschalten",
-      "strongReminderLabel": "Deutliche Hinweise",
-      "strongReminderHint": "Wenn eine Aufgabe abgeschlossen wird, ein Fehler auftritt oder eine Antwort erforderlich ist, blinken ihre Zeile in der Aufgabenliste und der Rahmen der Unterhaltung kurz und bleiben hervorgehoben, bis du sie ansiehst. Praktisch bei mehreren geteilten Bereichen oder Fenstern.",
-      "strongReminderAria": "Deutliche Hinweise umschalten",
       "feishuLabel": "Eine Direktnachricht über Feishu / Lark senden, wenn eine Aufgabe abgeschlossen wird oder eine Antwort erforderlich ist",
       "feishuHint": "Sendet eine private Nachricht über den verknüpften Feishu- oder Lark-Bot; nur, wenn das Fenster nicht fokussiert ist.",
       "feishuDisabledHint": "Richte zuerst den Bot unter „Feishu / Lark Bot“ ein und sende ihm eine Direktnachricht, um die Verknüpfung abzuschließen.",
@@ -23100,8 +23097,6 @@
         "needsAttention": "Wartet auf deine Eingabe",
         "done": "Abgeschlossen — zum Anzeigen klicken",
         "error": "Fehlgeschlagen — zum Anzeigen klicken",
-        "needsAttentionShort": "Antwort nötig",
-        "errorShort": "Fehler",
         "autoContinuePending": "Wartet auf automatische Fortsetzung"
       },
       "scheduleBinding": {

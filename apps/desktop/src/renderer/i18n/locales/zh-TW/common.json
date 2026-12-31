@@ -3084,9 +3084,6 @@
       "sessionDoneLabel": "系統通知",
       "sessionDoneHint": "任務完成、出錯或需要回覆時提醒。一般任務僅在視窗處於背景時通知；開啟任務膠囊或在動態島顯示任務時，改由它們提醒；只開動態島時，出錯仍發系統通知。",
       "sessionDoneAria": "切換任務系統通知",
-      "strongReminderLabel": "強提醒",
-      "strongReminderHint": "任務完成、出錯或需要回覆時，任務列表中的對應任務和對話區邊框會閃爍幾下，並保持醒目顯示，直到你查看。適合同時開啟多個分欄或視窗時使用。",
-      "strongReminderAria": "切換強提醒",
       "feishuLabel": "任務完成或需要回覆時傳送飛書 / Lark 訊息",
       "feishuHint": "透過已繫結的飛書或 Lark 機器人，向你私聊傳送一條訊息；僅在視窗失焦時傳送。",
       "feishuDisabledHint": "需要先在「飛書 / Lark 機器人」中配置 bot 並向它傳送一條訊息以完成繫結。",
@@ -22947,8 +22944,6 @@
         "needsAttention": "等待你處理",
         "done": "已完成 — 點選檢視",
         "error": "任務出錯 — 點選檢視",
-        "needsAttentionShort": "等你回覆",
-        "errorShort": "失敗",
         "autoContinuePending": "等待自動繼續"
       },
       "scheduleBinding": {
