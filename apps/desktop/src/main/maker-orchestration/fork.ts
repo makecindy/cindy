@@ -24,7 +24,7 @@ import type { ForkSessionArgs } from '../localDb/client/tx/types.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { botProfiles, botSessionLinks, sessions, messages } from '../localDb/schema';
-import { sessionToCamel } from '../localDb/mapper';
+import { parseStoredContent, sessionToCamel } from '../localDb/mapper';
 import { parseAgentMetaRecord } from '../localDb/messageMutations.js';
 import { DELETED_USER_HEAD_TOMBSTONE_SQL, isValidDeletedMessageTombstone } from '../localDb/messageTombstoneEvidence.js';
 import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot.js';
@@ -400,10 +400,10 @@ function withoutInputsClaudeNeverReceived<T extends ForkDeliveryRow>(rows: T[]):
 
 function forkHandoffContent(row: ForkDeliveryRow): unknown {
   if (row.role !== 'user') return parseJsonContent(row.content);
-  if (row.content.startsWith('"') && parseAgentMetaRecord(row.agentMeta)?.autoReviewUserText !== row.content) {
-    return parseJsonContent(row.content);
+  if (parseAgentMetaRecord(row.agentMeta)?.autoReviewUserText === row.content) {
+    return row.content;
   }
-  return row.content;
+  return parseStoredContent('user', row.content);
 }
 
 function embeddedRefusedTurnStart(row: ForkTimelineMessage): { afterClientId?: string; createdAt?: number } | undefined {

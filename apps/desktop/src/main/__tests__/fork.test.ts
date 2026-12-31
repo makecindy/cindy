@@ -29,7 +29,7 @@ import { commitContextRebuildWithPorts } from '../localDb/contextRebuildPersiste
 import { planMessageDelete } from '../localDb/worker/opHandlers/messageDeletePlan.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { writeMessageRow } from '../localDb/messageWrite.js';
-import { messageToCamel } from '../localDb/mapper.js';
+import { messageToCamel, serializeMessageContent } from '../localDb/mapper.js';
 import { admitTaskAction } from '../maker-ipc/taskActionAuthorization.js';
 import { configureUserDataDir } from '../userDataPath.js';
 import { configureOwnerContext, ownerScopedPath } from '../ownerContext.js';
@@ -4990,6 +4990,101 @@ describe('forkSessionAtMessage', () => {
     expect(handoff).toContain('Retain the retry result');
     expect(handoff).not.toMatch(/rejected|old preview|trimmed preview|native result|selected question/i);
   });
+
+  it.each(['recovery', 'switch-fallback', 'switch-native'] as const)(
+    'decodes text-only serialized user envelopes while preserving verbatim JSON (%s)',
+    async (mode) => {
+      const agentKind = mode === 'recovery' ? 'cc' : 'codex';
+      const sdkSessionId = mode === 'recovery' ? 'claude-source' : 'fresh-codex-thread';
+      const serializedInputs = [
+        '1.10',
+        '1234567890123456789',
+        '"hello"',
+        '{"text":"literal","extra":1}',
+        '{"text":"only text"}',
+      ];
+      const verbatimEnvelope = '{"text":"verbatim","images":[],"files":[]}';
+      const verbatimTextOnly = '{"text":"verbatim only"}';
+      const history = [
+        ...serializedInputs.map((text) => ({
+          role: 'user',
+          content: serializeMessageContent('user', text),
+          agentMeta: JSON.stringify({ delivery: 'turn', autoReviewUserText: text }),
+        })),
+        {
+          role: 'user',
+          content: serializeMessageContent('user', verbatimEnvelope),
+          agentMeta: JSON.stringify({ delivery: 'turn', autoReviewUserText: verbatimEnvelope }),
+        },
+        {
+          role: 'user',
+          content: verbatimTextOnly,
+          agentMeta: JSON.stringify({ delivery: 'turn', autoReviewUserText: verbatimTextOnly }),
+        },
+        { role: 'assistant', content: 'Acknowledged literal payloads' },
+        ...(mode === 'recovery'
+          ? []
+          : [
+              {
+                role: 'agent_switch',
+                content: JSON.stringify({
+                  fromAgentKind: 'cc',
+                  toAgentKind: 'codex',
+                  resumed: false,
+                  fromSdkSessionId: 'claude-source',
+                  handoff: 'Trimmed preview',
+                  handoffChars: 5000,
+                  consumed: true,
+                }),
+              },
+              ...(mode === 'switch-native'
+                ? [
+                    { role: 'user', agentKind: 'codex', content: '/compact' },
+                    {
+                      role: 'assistant',
+                      agentKind: 'codex',
+                      content: 'Native result',
+                      agentMeta: JSON.stringify({
+                        turnCompleted: true,
+                        nativeForkAnchor: { agentKind: 'codex', kind: 'turn', sdkSessionId, id: 'compact-turn' },
+                      }),
+                    },
+                  ]
+                : []),
+            ]),
+      ].map((row, i) => makeMessageRow({ id: `ser-${i}`, clientId: `ser-${i}`, createdAt: 1000 + i, rowid: i + 1, ...row }));
+      const target = makeMessageRow({ role: 'user', agentKind, content: 'Next question', createdAt: 2000, rowid: 20 });
+      selectQueue.push([makeSourceRow({ agentKind, sdkSessionId })], [target], history, [
+        makeSourceRow({
+          agentKind,
+          sdkSessionId: mode === 'switch-native' ? 'child-thread' : null,
+          parentSessionId: 'src-session',
+        }),
+      ]);
+      if (mode === 'switch-native') {
+        forkSdkSessionMock.mockResolvedValueOnce({
+          newSdkSessionId: 'child-thread',
+          uuidMap: new Map(),
+          usedNativeForkAnchor: true,
+        });
+      }
+
+      await forkSessionAtMessage('src-session', target.clientId);
+
+      const tx = txCalls.find((call) => call.name === 'fork.session')!.args as { resetHandoff?: { handoff: string } };
+      const handoff = mode === 'switch-native' ? tx.resetHandoff?.handoff : forkRecoveryContentFromTx().handoff;
+      expect(handoff).toContain('[User]\n1.10\n');
+      expect(handoff).toContain('[User]\n1234567890123456789\n');
+      expect(handoff).toContain('[User]\n"hello"\n');
+      expect(handoff).toContain('[User]\n{"text":"literal","extra":1}\n');
+      expect(handoff).toContain('[User]\n{"text":"only text"}\n');
+      expect(handoff).toContain(`[User]\n${verbatimEnvelope}\n`);
+      expect(handoff).toContain(`[User]\n${verbatimTextOnly}\n`);
+      expect(handoff).not.toContain('{"text":"1.10"}');
+      expect(handoff).not.toContain('\\"hello\\"');
+      expect(handoff).not.toContain('\\"only text\\"');
+    },
+  );
 
   it.each([
     { compacted: false, refork: false, eventRole: 'assistant', completed: true },
