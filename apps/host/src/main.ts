@@ -3484,6 +3484,7 @@ const contextRecovery = createHostContextRecoveryWiring({
   pendingHandoff,
   log: createLogger('context-recovery'),
   rehydrateColdPiRuntimeForWindowVerification: sessionId => runtimeSelection.rehydrateColdPiRuntimeForWindowVerification(sessionId),
+  persistRoute: (sessionId, providerId) => runtimeSelection.persistSessionFields(sessionId, { providerId }),
 });
 const isSessionTurnPendingCompletion = (id: string): boolean => agentGraph?.maker.getSession(id)?.isTurnRunning() === true
   || inputQueue.isTurnRunning(id) || inputQueue.isTurnRecovering(id);

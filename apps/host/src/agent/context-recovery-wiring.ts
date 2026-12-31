@@ -14,6 +14,7 @@ export function createHostContextRecoveryWiring(deps: {
   pendingHandoff: HostRecoveryPorts['pendingHandoff'];
   log: HostRecoveryPorts['log'] & { warn(message: string): void };
   rehydrateColdPiRuntimeForWindowVerification?: HostRecoveryPorts['rehydrateColdPiRuntimeForWindowVerification'];
+  persistRoute?: HostRecoveryPorts['persistRoute'];
 }) {
   const { openKinds } = deps;
   const graph = () => {
@@ -56,6 +57,7 @@ export function createHostContextRecoveryWiring(deps: {
       pendingHandoff: deps.pendingHandoff,
       log: deps.log,
       rehydrateColdPiRuntimeForWindowVerification: deps.rehydrateColdPiRuntimeForWindowVerification,
+      persistRoute: deps.persistRoute,
     }, runtime),
   };
 }

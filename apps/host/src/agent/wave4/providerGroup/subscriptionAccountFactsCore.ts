@@ -205,6 +205,7 @@ export function createHostSubscriptionAccountFacts(
     stamp: Stamp,
     cacheOnly: boolean,
     reservePercent: number,
+    fresh: boolean,
   ): Promise<Entry | null> {
     const prev = cache.get(key);
     const account = readers.pool(provider)?.accounts.find(entry => entry.id === accountId);
@@ -235,7 +236,7 @@ export function createHostSubscriptionAccountFacts(
       let usageTriedAt = known?.usageTriedAt;
       let usageRetryAt = known?.usageRetryAt;
       const reuse = !!known && ((usageRetryAt ?? 0) > now()
-        || (usageAt !== undefined && now() - usageAt < usageTtl(provider, usage, reservePercent, now())));
+        || (!fresh && usageAt !== undefined && now() - usageAt < usageTtl(provider, usage, reservePercent, now())));
       const usageSkipped = cacheOnly && auth.authenticated && !reuse;
       if (!cacheOnly && auth.authenticated && !reuse) {
         const value = await readers.readUsage(provider, accountId).catch(() => undefined);
@@ -312,7 +313,7 @@ export function createHostSubscriptionAccountFacts(
       const entry = joinable && await joinable.promise.catch(() => null);
       if (!fresh && entry && current(key, stamp) && (cacheOnly || !entry.usageSkipped) && !usageDue(provider, entry, reservePercent)) return entry;
       next.willRead = false;
-      return joinable && !current(key, stamp) ? null : read(provider, accountId, key, stamp, cacheOnly, reservePercent);
+      return joinable && !current(key, stamp) ? null : read(provider, accountId, key, stamp, cacheOnly, reservePercent, fresh);
     };
     const next: Flight = { stamp, cacheOnly, reservePercent, willRead: fresh && !!joinable, promise: Promise.resolve(null) };
     const promise = next.promise = latest().then(entry => {

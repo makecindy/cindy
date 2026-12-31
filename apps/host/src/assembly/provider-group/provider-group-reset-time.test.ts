@@ -12,12 +12,13 @@ const NOW = 1_800_000_000_000, RESET = 1_900_000_000_000;
 const LIMIT = { message: 'limit reached', sdkError: 'rate_limit' };
 const spent = { ...claudeUsage(100, 40), updatedAt: NOW };
 
-async function open(t: TestContext, answer: (channel: string) => unknown = () => spent) {
+async function open(t: TestContext, answer: (channel: string) => unknown = () => spent, taskUsage?: HostUsageResetSources['taskUsage']) {
   await providerGroupFixture(t);
   const calls: unknown[][] = [], notes: string[] = [];
   const state = { beforeDispatch: () => {} };
   const resetAt = createHostUsageReset({
     now: () => NOW,
+    ...(taskUsage ? { taskUsage } : {}),
     usage: () => ({
       async readClaudeSubscription(...args: unknown[]) { calls.push(['local', ...args]); return spent; },
     }) as unknown as ReturnType<HostUsageResetSources['usage']>,
@@ -46,6 +47,27 @@ test('a limited task waits for the window of the account it runs on, here or on 
   assert.equal(await f.resetAt('s-local', { ...LIMIT, providerGroupUsageLimit: { resetAtMs: 42 } } as typeof LIMIT), 42);
   assert.equal(await f.resetAt('missing', LIMIT), null);
 });
+
+for (const [family, agentKind, providerId, model, own] of [
+  ['Claude', 'cc', 'anthropic', 'claude-fable-5-2', { claudeUsage: { ...spent, fiveHour: { ...spent.fiveHour!, resetsAt: RESET / 1000 + 600 } } }],
+  ['ChatGPT', 'codex', 'openai', 'gpt-5.5', { codexUsage: { appServerBuckets: { codex: { updatedAt: NOW, limitId: 'codex', limitName: null,
+    primary: { usedPercent: 100, windowMinutes: 300, resetsAt: RESET / 1000 + 600 }, secondary: null } }, webSnapshot: null } }],
+] as const) {
+  test(`a limited task bound to one of several ${family} accounts waits for that account's own window`, async t => {
+    const asked: unknown[] = [];
+    let answer: object | null = own;
+    const f = await open(t, undefined, async (...args) => { asked.push(args); return answer as never; });
+    await getDbClient().drizzle.insert(sessions).values({ id: 's-bound', title: 'bound', workingDir: '/work', agentKind, model, status: 'active',
+      createdAt: 1, updatedAt: 1, providerId, sdkSessionId: 'native-1' });
+
+    assert.equal(await f.resetAt('s-bound', LIMIT), RESET + 600_000);
+    assert.deepEqual(asked, [[providerId, { sessionId: 's-bound', nativeSessionId: 'native-1' }]]);
+
+    answer = null;
+    assert.equal(await f.resetAt('s-bound', LIMIT), null);
+    assert.deepEqual(f.calls, [], 'the usage of the whole connection is never read for a bound task');
+  });
+}
 
 test('an answer about another account, a shared computer and an account change never supply a time', async t => {
   const f = await open(t, () => ({ ...spent, providerId: 'anthropic-ffffffff' }));

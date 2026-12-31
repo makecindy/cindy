@@ -529,3 +529,58 @@ test('a closed allocator or a changed owner refuses before reading any account',
     remote: false, resuming: false, exclude: new Set() }, next.acquire, f.check), /UNSUPPORTED_CAPABILITY/);
   assert.equal(f.state.reads, reads);
 });
+
+test('an account taken for a task that is about to start keeps its place until that start takes it over or thirty seconds pass', async t => {
+  const f = await fixture(t, [{ limit: 1, limitSet: true }, { limit: 1, limitSet: true }]);
+  const [first, second] = f.rows;
+  let at = Date.now();
+  f.ports.now = () => at;
+  f.facts.set(first!.id, signedIn('alice'));
+  f.facts.set(second!.id, signedIn('bob'));
+  const take = (task: string) => f.allocator.acquire('openai', MODEL, [`task:${task}`], false, {
+    includeApiKeys: true, remote: false, ownComputer: false, agent: 'codex', resuming: false, exclude: new Set(),
+  }, f.check);
+
+  const chosen = await take('t1');
+  assert.throws(() => chosen.reserveForTask('t1'), /Cannot transfer/);
+  await writeAccountBindings(['task:t1'], 'openai', first!.id);
+  chosen.reserveForTask('t1');
+  chosen.release();
+  assert.equal(f.allocator.load(first!.id), 1);
+  assert.equal((await take('t2')).accountId, second!.id);
+
+  const started = await take('t1');
+  assert.deepEqual([started.accountId, f.allocator.load(first!.id)], [first!.id, 1]);
+  started.release();
+  assert.equal(f.allocator.load(first!.id), 0);
+
+  const again = await take('t1');
+  again.reserveForTask('t1');
+  again.release();
+  at += 29_999;
+  assert.equal(f.allocator.load(first!.id), 1);
+  at += 1;
+  assert.equal(f.allocator.load(first!.id), 0);
+});
+
+test('an account is given up only for a reason of its own, and only while the connection has another account signed in as someone else', async t => {
+  const f = await fixture(t, [{}, {}]);
+  const [first, second] = f.rows;
+  f.ports.knownSubscription = id => f.facts.get(id) as MixedSubscriptionFacts ?? null;
+  const reason = () => f.allocator.readSwitchReason(first!.id, MODEL, 'codex');
+  f.facts.set(second!.id, signedIn('bob'));
+
+  for (const [facts, expected] of [
+    [signedIn('alice'), null], [signedIn('alice', { usage: limitedUsage() }), 'plan-exhausted'], [{ authenticated: false }, 'unusable'],
+    [{ authenticated: false, unavailable: true }, null], [signedIn('alice', { models: ['another-model'] }), 'unusable'],
+  ] as const) {
+    f.facts.set(first!.id, facts as MixedSubscriptionFacts);
+    assert.equal(reason(), expected, JSON.stringify(facts));
+  }
+
+  f.facts.set(first!.id, signedIn('bob', { usage: limitedUsage() }));
+  assert.equal(reason(), null, 'both rows are the same person');
+  f.facts.set(first!.id, signedIn('alice', { usage: limitedUsage() }));
+  await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(row => row.id === second!.id ? { ...row, paused: true } : row) }));
+  assert.equal(reason(), null, 'the other account is paused');
+});

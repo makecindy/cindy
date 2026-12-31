@@ -265,6 +265,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
             ...(executionSources.relocate ? { relocate: executionSources.relocate } : {}),
             ...(executionSources.sleep ? { sleep: executionSources.sleep } : {}),
             ...(executionSources.recoveryLease ? { recoveryLease: executionSources.recoveryLease } : {}),
+            ...(executionSources.accountSwitch ? { accountSwitch: executionSources.accountSwitch } : {}),
             ...(executionSources.shareHandoff ? { shareHandoff: executionSources.shareHandoff } : {}),
             ...(executionSources.readBoundSubscriptionBelowReserve
               ? { readBoundSubscriptionBelowReserve: executionSources.readBoundSubscriptionBelowReserve } : {}),

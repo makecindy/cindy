@@ -8,7 +8,7 @@ import { mergeCooling, readSubscriptionAccountCooling,
   type SubscriptionAccountCoolingStore } from '../../../../../desktop/src/main/provider-group/coolingStore.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../../../../../desktop/src/main/provider-group/failurePolicy.js';
 import type { ProviderGroupRuntimePorts } from '../../../../../desktop/src/main/provider-group/runtimeCore.js';
-import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS } from '../../../../../desktop/src/main/provider-group/router.js';
+import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, PROVIDER_GROUP_LOCAL_PROVISIONAL_MS } from '../../../../../desktop/src/main/provider-group/router.js';
 import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFull, routeSchedulingCandidates,
   type RouteWeightStep, type SchedulableMember } from '../../../../../desktop/src/main/provider-group/scheduler.js';
 import { providerGroupMemberUsageState } from '../../../../../desktop/src/main/provider-group/usage.js';
@@ -27,8 +27,9 @@ import { PROVIDER_GROUP_REAL_TIMERS, type ProviderGroupBoundTimers } from './bou
 import type { AcquireMixedAccount } from './mixedPoolCore.js';
 
 type Check = () => void;
-type AcquireOptions = Parameters<AcquireMixedAccount>[4] & { keepBound?: true; probe?: true };
-export type MixedAccountLease = NonNullable<Awaited<ReturnType<AcquireMixedAccount>>> & { readonly pinned: boolean; assertCurrent(): void };
+type AcquireOptions = Parameters<AcquireMixedAccount>[4] & { keepBound?: boolean; probe?: true; planQuotaOnly?: boolean };
+export type MixedAccountLease = NonNullable<Awaited<ReturnType<AcquireMixedAccount>>>
+  & { readonly pinned: boolean; assertCurrent(): void; reserveForTask(taskId: string): void };
 type Access = { remote: boolean; ownComputer: boolean };
 
 export interface MixedSubscriptionFacts {
@@ -83,6 +84,7 @@ interface Request extends Access {
   creditsFallback: boolean;
   control: boolean;
   keepBound: boolean;
+  planQuotaOnly: boolean;
 }
 
 interface Member extends SchedulableMember {
@@ -164,6 +166,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   const kind = ports.kind ?? 'openai';
   const owner = activeOwnerScopeKey();
   const running = new Map<string, Set<symbol>>();
+  const pendingStarts = new Map<string, { accountId: string; token: symbol; until: number }>();
   const lastPicked = new Map<string, string>();
   const weights = new Map<string, Map<string, number>>();
   const cooling = new Map<string, Record<string, number>>();
@@ -186,8 +189,17 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   let flight: Promise<void> = Promise.resolve();
   const now = () => ports.now?.() ?? Date.now();
   const live = () => { if (closed || activeOwnerScopeKey() !== owner) refused(); };
-  const runningOf = (id: string) => running.get(id)?.size ?? 0;
   const changed = (providerId: string) => { if (!closed) ports.changed?.(providerId); };
+  function dropPendingStart(key: string) {
+    const pending = pendingStarts.get(key);
+    if (!pending) return;
+    pendingStarts.delete(key);
+    if (running.get(pending.accountId)?.delete(pending.token)) changed(accountProviderId(kind, pending.accountId));
+  }
+  const runningOf = (id: string) => {
+    for (const [key, pending] of [...pendingStarts]) if (pending.until <= now()) dropPendingStart(key);
+    return running.get(id)?.size ?? 0;
+  };
 
   function remember(id: string, info: MixedSubscriptionFacts | null | undefined, pool = readPool(kind)) {
     const account = pool?.accounts.find(entry => entry.id === id);
@@ -323,6 +335,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   function shut(): Promise<void> {
     closed = true;
     running.clear();
+    pendingStarts.clear();
     pausedReads.clear();
     saves.clear();
     const abandon = () => {
@@ -440,15 +453,30 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     for (const providerId of providers) changed(providerId);
   }
 
-  function blockReason(request: Request, account: SubscriptionAccountConfig, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
+  function blockReason(request: Pick<Request, 'model' | 'agent'>, account: Pick<SubscriptionAccountConfig, 'id'>, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
     const api = apiKeyPoolMember(account.id);
     if (api) return ports.apiKeys.unavailable(api.connectionId, request.agent) ? 'unusable' : null;
     if (coolingOf(account.id, request.model)) return 'unusable';
     const info = facts.get(account.id);
     if (!info || info.unavailable) return null;
     if (!info.authenticated) return 'unusable';
-    if (info.models && !supportsModel(account.id, info, request.model)) return 'unusable';
+    if (request.model && info.models && !supportsModel(account.id, info, request.model)) return 'unusable';
     return usageOf(info, request.model, now()).limited ? 'plan-exhausted' : null;
+  }
+
+  function hasOtherAccount(accountId: string): boolean {
+    if (closed || activeOwnerScopeKey() !== owner) return false;
+    syncEpoch();
+    const pool = readPool(kind);
+    const providerId = accountProviderId(kind, accountId);
+    if (!pool || (pool.disconnected && providerId === kind)) return false;
+    const open = providerAccounts(kind, pool.accounts, providerId).filter(account => !account.paused);
+    if (!open.some(account => account.id === accountId)) return false;
+    for (const account of open) {
+      const info = ports.knownSubscription?.(account.id);
+      if (info) remember(account.id, info, pool);
+    }
+    return new Set(open.map(account => profileKey(account.id))).size >= 2;
   }
 
   function freshUnusable(request: Request, account: SubscriptionAccountConfig | undefined, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
@@ -466,7 +494,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     syncEpoch();
     if (saves.size || removals.size) flush();
     const ref = resolveSubscriptionPoolProvider(providerId);
-    if (!ref || ref.kind !== kind || (kind === 'openai' && options.keepBound !== true && (!model || control)) || options.includeApiKeys !== true) refused();
+    if (!ref || ref.kind !== kind || (kind === 'openai' && options.keepBound === undefined && (!model || control)) || options.includeApiKeys !== true) refused();
     const pool = readPool(kind) ?? refused();
     const found = keys.map(key => readAccountBinding(key, kind)).filter(entry => entry !== undefined);
     let binding: (typeof found)[number] | undefined = found[0];
@@ -489,7 +517,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       resuming: options.resuming, exclude: new Set(options.exclude), reservePercent: options.reservePercent ?? 0,
       ...(accountId ? { accountId } : {}), ...(binding ? { binding } : {}),
       selectionProvider, needsModels: kind === 'openai' && !options.resuming && !control && !!model, creditsFallback: kind === 'openai',
-      control, keepBound: options.keepBound === true,
+      control, keepBound: options.keepBound === true, planQuotaOnly: options.planQuotaOnly === true,
     };
   }
 
@@ -552,7 +580,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     const reason = fresh && !freshPaused && bound && !request.accountId ? blockReason(request, bound, facts) : null;
     const freshExcluded = fresh && !freshPaused && !!bound && !request.accountId && request.exclude.has(bound.id);
     const freshBlocked = !freshPaused && (reason !== null || freshExcluded || freshUnusable(request, bound, facts));
-    const planQuotaOnly = reason === 'plan-exhausted';
+    const planQuotaOnly = request.planQuotaOnly || reason === 'plan-exhausted';
     const at = now();
     const build = (rebind: boolean, credits: boolean): Member[] => group.map(account => {
       const api = apiKeyPoolMember(account.id);
@@ -681,6 +709,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     const generation = clears(selected);
     const active = running.get(selected) ?? new Set<symbol>();
     let released = false;
+    let handedOff = false;
     const disconnected = (pool: SubscriptionPoolConfig | null) => !pool
       || (pool.disconnected === true && accountProviderId(kind, selected) === kind)
       || !pool.accounts.some(account => account.id === selected)
@@ -758,9 +787,20 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         else active.delete(token);
         if (before !== active.has(token)) changed(request.ref.providerId);
       },
+      reserveForTask(taskId) {
+        assertCurrent();
+        if (request.control || readAccountBinding(`task:${taskId}`, kind)?.accountId !== selected)
+          throw new Error('Cannot transfer the subscription account reservation');
+        const key = `task:${taskId}`;
+        dropPendingStart(key);
+        active.add(token);
+        pendingStarts.set(key, { accountId: selected, token, until: now() + PROVIDER_GROUP_LOCAL_PROVISIONAL_MS });
+        handedOff = true;
+      },
       release() {
         if (released) return;
         released = true;
+        if (handedOff) return;
         const freed = active.delete(token);
         if (!active.size && running.get(selected) === active) running.delete(selected);
         if (freed) changed(request.ref.providerId);
@@ -794,6 +834,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       },
     };
     if (request.control) return handle;
+    for (const key of request.keys) dropPendingStart(key);
     running.set(selected, active);
     active.add(token);
     try {
@@ -869,6 +910,12 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       return plan(request, facts).schedule();
     }) satisfies ProviderGroupRuntimePorts['readSubscriptionPoolScheduling'],
     clearCooling,
+    hasOtherAccount,
+    readSwitchReason(accountId: string, model: string | undefined, agent: AgentKind): 'unusable' | 'plan-exhausted' | null {
+      if (!hasOtherAccount(accountId)) return null;
+      const reason = blockReason({ model: model ?? '', agent }, { id: accountId }, known);
+      return reason && kind === 'anthropic' ? 'unusable' : reason;
+    },
     memoryCooling(provider: SubscriptionProvider, accountId: string): ProviderGroupCooling | undefined {
       if (provider !== kind || closed || activeOwnerScopeKey() !== owner) return undefined;
       syncEpoch();

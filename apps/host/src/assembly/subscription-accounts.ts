@@ -25,6 +25,7 @@ export interface HostSubscriptionAccountsDeps
   assertWritable(): void;
   remoteInvocationAllowed(providerId: string): boolean;
   republish(): Promise<unknown>;
+  loadChanged(provider: SubscriptionProvider): void;
 }
 
 type CodexEngine = Pick<CodexAgent, 'refreshLocalModels' | 'disposeAccountHosts' | 'readAccountRateLimits'>;
@@ -49,13 +50,14 @@ export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexP
   });
   const coolingStore = createHostSubscriptionCoolingStore(ports.holdGeneration);
   const remoteModels = createRemoteModelAccessStore({ filePath: () => ownerScopedPath('remote-model-access.json'), scopeKey: activeOwnerScopeKey });
-  const { legacyCanRun } = createGroupRouteAccess({ remoteProviderAccess: () => ({ isRemoteProviderInvocationAllowed: remoteInvocationAllowed }),
+  const { legacyCanRun, routeAllows } = createGroupRouteAccess({ remoteProviderAccess: () => ({ isRemoteProviderInvocationAllowed: remoteInvocationAllowed }),
     remoteModelAccess: () => remoteModels, readModelDisableOverrides });
   const allocator = (kind: SubscriptionProvider) => createHostMixedAccountAllocator({
     kind, facts, coolingStore, assertWritable,
     apiKeys: { hasKey: () => false, usable: () => false, unavailable: () => true, revision: () => 0 },
     routeAllows: () => false,
     legacyCanRun,
+    changed: () => ports.loadChanged(kind),
   });
   const allocators = { anthropic: allocator('anthropic'), openai: allocator('openai') };
   const commands = createHostSubscriptionAccountCommands({
@@ -71,6 +73,7 @@ export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexP
   });
   const accounts = {
     ...createHostSubscriptionAccountsCore({ ...ports, facts, allocators, chatgpt,
+      routeAllowsModel: (providerId, model) => routeAllows(providerId, model ?? '', { remote: false, ownComputer: false }),
       readLegacySubscriptionBelowReserve: (provider, model, reservePercent) =>
         readHostBoundSubscriptionBelowReserve(provider, '', model ?? '', reservePercent) }),
     change: commands.run, signingIn: commands.signingIn,

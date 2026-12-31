@@ -3,6 +3,7 @@ import { createHostProviderExecutionCheck, createProviderGroupTaskCheck } from '
 import type { ProviderGroupExecutionGate } from '../../agent/wave4/providerGroup/executionGateCore.js';
 import { createHostProviderGroupAccountPorts, type HostProviderGroupAccountPortsDeps } from '../provider-group-account-ports.js';
 import type { HostProviderGroupOwner } from '../provider-group-owner.js';
+import { hostTaskAccountSwitch } from '../../agent/accountSwitchCore.js';
 import { createHostGroupStorage } from '../provider-group-storage.js';
 import { closeHostOwners, retireHostOwners } from './owner-lifecycle.js';
 import { createHostProviderGroupRecovery, type HostProviderGroupRecoverySources } from './provider-group-recovery.js';
@@ -23,7 +24,7 @@ export interface HostProviderGroupCutoverEvidence {
   readonly executionGate?: ProviderGroupExecutionGate;
 }
 
-export type HostProviderGroupCutoverDeps = Omit<HostProviderGroupHostDeps, 'createAccountPorts' | 'executionGate' | 'recoveryLease' | 'remoteModelAccess'>
+export type HostProviderGroupCutoverDeps = Omit<HostProviderGroupHostDeps, 'createAccountPorts' | 'executionGate' | 'recoveryLease' | 'accountSwitch' | 'remoteModelAccess'>
   & Pick<HostProviderGroupAccountPortsDeps, 'remoteModelAccess'>;
 
 const PRODUCTION: HostProviderGroupCutoverEvidence = { entries: HOST_IPC_ENTRIES, executionGate: { open: () => true } };
@@ -63,7 +64,7 @@ export function createHostProviderGroupCutover(
       owner = host.wire(given, {
         ...deps,
         ...(evidence.executionGate ? { executionGate: evidence.executionGate } : {}),
-        ...(recovery ? { recoveryLease: recovery.lease } : {}),
+        ...(recovery ? { recoveryLease: recovery.lease, accountSwitch: hostTaskAccountSwitch } : {}),
         createAccountPorts: services => createHostProviderGroupAccountPorts({
           services, remoteProviderAccess: () => deps.remoteProviderAccess(), remoteModelAccess: () => deps.remoteModelAccess(),
         }),

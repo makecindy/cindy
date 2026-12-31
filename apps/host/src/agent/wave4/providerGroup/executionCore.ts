@@ -9,6 +9,7 @@ import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/loca
 import type { AutoRetryOutcome } from '../../../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
 import type { InterruptedTurnErrorSignals } from '../../../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.js';
 import { readModelGroupReservePolicyForDispatch } from '../../../../../desktop/src/main/model-groups/sessionBindings.js';
+import { createAccountSwitchRounds } from '../../../../../desktop/src/main/provider-group/accountSwitchRoundsCore.js';
 import type { createProviderGroupBindings } from '../../../../../desktop/src/main/provider-group/bindings.js';
 import type { ProviderGroupRuntime, ProviderGroupRuntimePorts } from '../../../../../desktop/src/main/provider-group/runtimeCore.js';
 import {
@@ -23,7 +24,7 @@ import {
   localGroupMemberKey, readProviderGroupSessionRow, withTimeout, type ProviderGroupMemberLocator, type ProviderGroupSessionRow,
 } from '../../../../../desktop/src/main/provider-group/sessionGroupCore.js';
 import type { createProviderGroupStore } from '../../../../../desktop/src/main/provider-group/storeCore.js';
-import { apiKeyPoolAllowsAutoSwitch } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
+import { apiKeyPoolAllowsAutoSwitch, migratedLocalAccountGroup } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { getUserDataDir } from '../../../../../desktop/src/main/userDataPath.js';
 import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON, type AutoResumeInfo } from '../../../../../desktop/src/shared/agentInputQueue.js';
 import { isPluginGroupProviderId } from '../../../../../desktop/src/shared/pluginGroupIdentity.js';
@@ -107,6 +108,11 @@ export interface ProviderGroupTurnExecutor {
   onTurnError(sessionId: string, signals: InterruptedTurnErrorSignals, token: number, hooks: ProviderGroupTurnErrorHooks): Promise<void>;
 }
 
+export interface ProviderGroupAccountSwitch {
+  multiAccountTurn(sessionId: string): boolean;
+  read(sessionId: string): Promise<string | null>;
+}
+
 export interface ProviderExecutionSources {
   assertDeviceAuthorized(peer: string, channel: string, sessionId: string, source: NonNullable<ExecutionTurn['source']>): void;
   acquireAccount: AcquireMixedAccount;
@@ -117,6 +123,7 @@ export interface ProviderExecutionSources {
   readBoundSubscriptionBelowReserve?(providerId: string, sessionId: string, model: string, reservePercent: number,
     nativeSessionId?: string | null): Promise<boolean | undefined>;
   recoveryLease?: ProviderGroupRecoveryLease;
+  accountSwitch?: ProviderGroupAccountSwitch;
   shareHandoff?: Pick<ProviderGroupShareHandoff, 'unreachable' | 'admit' | 'handoff' | 'authorized' | 'release' | 'leave'>;
 }
 
@@ -181,6 +188,10 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
   const beforeSend = new Set<Promise<void>>();
   const stopping = new AbortController();
   const continuity = createProviderGroupContinuity(ports.sleep);
+  const accountRounds = createAccountSwitchRounds(Date.now);
+  const accountFailure = ({ cause }: Switching) => cause === 'usage-limit' || cause === 'auth' || cause === 'overload';
+  const readAccountSwitch = (id: string, decision: Switching) => ports.accountSwitch && accountFailure(decision)
+    ? accountRounds.untried(id, ports.accountSwitch.read(id)) : Promise.resolve(null);
   const unreachable = (sessionId: string, config: ProviderGroupConfig, agentKind: string, model: string): ReadonlySet<string> =>
     ports.shareHandoff?.unreachable(config, { sessionId, agentKind, model })
     ?? sharedKeys(config);
@@ -435,9 +446,12 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         if (!turn || !eligible) throw error;
         if (decision.connection && target.agentDeviceId
           && await turn.awaitReturn(target, { connectionLost: decision.connection === 'lost', knownDown: true }) === 'back') return;
-        if (decision.cool) cool(target.key, decision, signals);
+        const account = await readAccountSwitch(id, decision);
+        current();
+        if (decision.cool && !account) cool(target.key, decision, signals);
         runtime.directory.invalidate(target.agentDeviceId ?? '', { providerIds: [target.providerId] });
-        const outcome = await turn.switchAway(target.key, moveTo(target.key, member));
+        const outcome = await turn.switchAway(target.key, moveTo(target.key, member), undefined, account !== null);
+        if (!outcome.moved && outcome.stayed && account) return accountRounds.note(id, account);
         if (!outcome.moved) throw error;
         await settleMove(outcome.value);
       }
@@ -625,6 +639,12 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           current();
           if (!eligible) throw result.error;
           leased ||= !!admission && !lost;
+          const limited = route.agentDeviceId || account ? null : await readAccountSwitch(id, decision);
+          current();
+          if (limited) {
+            accountRounds.note(id, limited);
+            continue;
+          }
           excluded.add(route.memberKey);
           router.markTried(id, route.memberKey);
           if (decision.cool) cool(route.memberKey, decision, signals);
@@ -655,16 +675,23 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
   }
   const leases = ports.recoveryLease;
 
+  const accountOnlyGroup = (providerId: string, config: ProviderGroupConfig | null) =>
+    config ? !!config.localAccountIds?.length : migratedLocalAccountGroup(providerId);
+
   function mayHandleTurnError(sessionId: string, signals: InterruptedTurnErrorSignals): boolean {
     try {
-      if (closed || !leases || !ports.relocate || !ports.live() || activeOwnerScopeKey() !== owner || getCurrentDbClientSnapshot() !== db
+      const decision = decideProviderGroupFailure(signals, 'run');
+      if (closed || !leases || !ports.live() || activeOwnerScopeKey() !== owner || getCurrentDbClientSnapshot() !== db
         || isAppSessionBoundaryPending() || ports.held() || ports.admission() !== lease || signals.reason === 'remote_agent_restarted'
-        || decideProviderGroupFailure(signals, 'run').action !== 'switch') return false;
+        || decision.action !== 'switch') return false;
       const binding = bindings.readProviderGroupBinding(sessionId);
-      if (!binding || binding.groupDeviceId || isPluginGroupProviderId(binding.providerId)) return false;
+      const otherAccount = accountFailure(decision) && ports.accountSwitch?.multiAccountTurn(sessionId) === true;
+      if (!binding) return otherAccount;
+      if (binding.groupDeviceId || isPluginGroupProviderId(binding.providerId)) return false;
       const config = groups.readProviderGroup(binding.providerId);
-      return !!config?.autoSwitch && !config.localAccountIds?.length && config.members.some(m => m.key === binding.memberKey)
-        && config.members.some(m => m.key !== binding.memberKey);
+      if (accountOnlyGroup(binding.providerId, config)) return otherAccount && config?.autoSwitch !== false;
+      return !!ports.relocate && !!config?.autoSwitch && config.members.some(m => m.key === binding.memberKey)
+        && (otherAccount || config.members.some(m => m.key !== binding.memberKey));
     } catch {
       return false;
     }
@@ -677,7 +704,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
     const relocate = ports.relocate, recovery = leases?.leaseRecovery(id, token) ?? null;
     const source = getDeviceLinkInvokeContext();
     const peer = source?.controllerDeviceId, channel = source?.channel;
-    if (!leases || !relocate || !recovery || decision.action !== 'switch' || signals.reason === 'remote_agent_restarted'
+    if (!leases || !recovery || decision.action !== 'switch' || signals.reason === 'remote_agent_restarted'
       || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || inFlight.has(id) || (source && (!peer?.trim() || !channel || source.sharedTask
         || isScopedPeer(peer) || isProviderSharePeer(peer)))) return declined;
     const { scope, write } = checkpoints({
@@ -687,31 +714,21 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
     });
     write();
     const binding = bindings.readProviderGroupBinding(id);
-    if (!binding || binding.groupDeviceId || isPluginGroupProviderId(binding.providerId)) return declined;
-    const { providerId } = binding;
-    const config: ProviderGroupConfig | null = groups.readProviderGroup(providerId);
-    const bound = config?.members.find(member => member.key === binding.memberKey);
-    if (!config?.autoSwitch || config.localAccountIds?.length || !bound || bindings.isProviderGroupReleased(id, { providerId })) return declined;
-    const eligible = await withTimeout(ports.isEligible(id, {
+    if (binding && (binding.groupDeviceId || isPluginGroupProviderId(binding.providerId))) return declined;
+    const eligibility = () => withTimeout(ports.isEligible(id, {
       kind: 'failure', token, lease: recovery, ...(signals.reason ? { reason: signals.reason } : {}),
     }), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);
-    write();
-    const row = await withTimeout(readProviderGroupSessionRow(db.client.drizzle, id), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);
-    let expected: Binding = binding;
-    const { stable, current } = grouped(write, id, providerId, config, () => false, () => expected);
-    current();
-    if (eligible !== true || !row?.model || row.remoteHostId || !providerGroupBindingMatchesLocation(binding, row)) return declined;
-    const agentKind = row.agentKind, model = row.model;
     const handBack = (accountsExhausted = false): Settled => {
+      accountRounds.reset(id);
       const next = closed ? null : leases.leaseRecovery(id, token) ? token : leases.rearmContinue(id, recovery, null);
       return { kind: 'hand-back', token: next ?? token, accountsExhausted };
     };
-    const proceed = (notice: ContinueNotice): Settled => {
-      current();
+    const proceed = (notice: ContinueNotice, check: Check): Settled => {
+      check();
       const continued = leases.rearmContinue(id, recovery, Date.now());
       if (continued === null) return handBack();
       try {
-        current();
+        check();
       } catch {
         leases.cancelContinue(id, continued);
         return handBack();
@@ -721,6 +738,36 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         mayContinue: () => ports.isEligible(id, { kind: 'failure', token: continued, lease: recovery }),
       };
     };
+    const config: ProviderGroupConfig | null = binding ? groups.readProviderGroup(binding.providerId) : null;
+    if (!binding || accountOnlyGroup(binding.providerId, config)) {
+      if (config?.autoSwitch === false || !accountFailure(decision) || ports.accountSwitch?.multiAccountTurn(id) !== true) return declined;
+      const unchanged = () => {
+        write();
+        if (!isDeepStrictEqual(bindings.readProviderGroupBinding(id), binding)) refused();
+      };
+      if (await eligibility() !== true) return declined;
+      unchanged();
+      const account = await readAccountSwitch(id, decision);
+      try {
+        unchanged();
+        if (!account) return decision.cause === 'overload' ? declined : handBack(decision.cause === 'usage-limit');
+        accountRounds.note(id, account);
+        return proceed({}, unchanged);
+      } catch {
+        return handBack();
+      }
+    }
+    const { providerId } = binding;
+    const bound = config?.members.find(member => member.key === binding.memberKey);
+    if (!relocate || !config?.autoSwitch || !bound || bindings.isProviderGroupReleased(id, { providerId })) return declined;
+    const eligible = await eligibility();
+    write();
+    const row = await withTimeout(readProviderGroupSessionRow(db.client.drizzle, id), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);
+    let expected: Binding = binding;
+    const { stable, current } = grouped(write, id, providerId, config, () => false, () => expected);
+    current();
+    if (eligible !== true || !row?.model || row.remoteHostId || !providerGroupBindingMatchesLocation(binding, row)) return declined;
+    const agentKind = row.agentKind, model = row.model;
     try {
       const { router } = scope, cool = cooling(router, providerId, model);
       const turn = continuity.open({
@@ -734,14 +781,20 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           waited = true;
           hooks.reconnecting?.(attempt, PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS);
         });
-        if (outcome === 'back') return proceed({ agentReconnect: { computer: runtime.directory.memberLabel(bound) } });
+        if (outcome === 'back') return proceed({ agentReconnect: { computer: runtime.directory.memberLabel(bound) } }, current);
         if (waited) hooks.switching?.();
       }
-      if (decision.cool) cool(bound.key, decision, signals);
+      const account = await readAccountSwitch(id, decision);
+      current();
+      if (decision.cool && !account) cool(bound.key, decision, signals);
       runtime.directory.invalidate(bound.agentDeviceId ?? '', { providerIds: [bound.providerId] });
       const moveTo = mover(id, providerId, { agentKind, model }, stable, relocate, stayed => { expected = stayed; });
       const outcome = await turn.switchAway(bound.key, moveTo(bound.key, key => config.members.some(member => member.key === key)),
-        () => hooks.switching?.());
+        () => hooks.switching?.(), account !== null);
+      if (!outcome.moved && outcome.stayed && account) {
+        accountRounds.note(id, account);
+        return proceed({}, current);
+      }
       if (!outcome.moved) {
         const exhausted = decision.cause === 'usage-limit' && outcome.exhausted === true;
         const now = exhausted ? await withTimeout(readProviderGroupSessionRow(db.client.drizzle, id), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS) : null;
@@ -760,7 +813,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       return proceed({ agentSwitch: {
         from: outcome.from ?? runtime.directory.memberLabel(bound), to: outcome.to,
         cause: decision.cause === 'auth' && isAcpSourceUnavailableError(signals.message ?? '', signals.reason) ? 'source-unavailable' : decision.cause,
-      } });
+      } }, current);
     } catch {
       return handBack();
     }

@@ -54,6 +54,7 @@ const PREFIX = createHash('sha256').update(OWNER).digest('hex').slice(0, 12);
 const SECOND = `cindy-${PREFIX}-22222222-2222-4222-8222-222222222222`;
 const THIRD = `cindy-${PREFIX}-33333333-3333-4333-8333-333333333333`;
 const MAIN = 'main';
+const THREAD = '01990000-0000-7000-8000-000000000001';
 const unix = { timeout: 120_000, skip: process.platform === 'win32' ? 'Fixture uses a POSIX executable script' : false };
 const encoded = (claims: object) => ['e30', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'synthetic'].join('.');
 
@@ -78,7 +79,8 @@ const ephemeral = args.some(arg => arg.includes('cli_auth_credentials_store="eph
 const onDisk = () => fs.existsSync(path.join(home, 'auth.json')) ? JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).tokens.access_token : null;
 let token = ephemeral ? null : onDisk();
 const account = () => token ? JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).fake : {};
-const used = () => ({ ...account(), ...(fs.existsSync(${JSON.stringify(quota)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(quota)}, 'utf8'))[account().id] : {}) }).usedPercent;
+const now = () => ({ ...account(), ...(fs.existsSync(${JSON.stringify(quota)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(quota)}, 'utf8'))[account().id] : {}) });
+const used = () => now().usedPercent;
 let threads = 0;
 let refreshed = () => {};
 const revoked = path.join(process.env.HOME, 'revoked-token');
@@ -91,7 +93,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   if (method === 'thread/start' || method === 'thread/resume') record('launch', { token, method, resumed: params?.threadId ?? null });
   if (method === 'model/list') record('models', { token });
   if (method === 'model/list' && account().replaced) fs.copyFileSync(path.join(process.env.HOME, 'next-login.json'), path.join(home, 'auth.json'));
-  if (method === 'turn/start') record('turn', { token });
+  if (method === 'turn/start') record('turn', { token, text: JSON.stringify(params.input) });
   if (method === 'turn/start') {
     const turn = { id: 'turn-' + process.pid + '-' + id, status: 'inProgress' };
     send({ id, result: { turn } });
@@ -101,6 +103,11 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       send({ method: 'item/completed', params: { threadId, turnId: turn.id, item: { id: 'reply', type: 'agentMessage', text: 'ok' } } });
       send({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'completed' } } });
     };
+    if (now().stops) {
+      const error = { message: "You've hit your usage limit. Try again later.", codexErrorInfo: 'usageLimitExceeded', additionalDetails: null };
+      send({ method: 'error', params: { threadId, turnId: turn.id, willRetry: false, error } });
+      return send({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'failed', error } } });
+    }
     if (!fs.existsSync(revoked) || fs.readFileSync(revoked, 'utf8') !== token) return reply();
     refreshed = renewed => {
       if (renewed && renewed !== token) { token = renewed; return reply(); }
@@ -279,7 +286,7 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
   t.after(() => graph.piPackages.close());
   t.after(closeCliProxyBridge);
 
-  const calls = (kind: string): { kind: string; home: string; token: string | null; resumed: string | null }[] =>
+  const calls = (kind: string): { kind: string; home: string; token: string | null; resumed: string | null; text?: string }[] =>
     (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : []).filter(call => call.kind === kind);
   const accountOf = (token: string | null) => {
     const { id } = token ? JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString()).fake : { id: 'none' };
@@ -322,12 +329,12 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
     .filter(name => fs.lstatSync(name).isFile()).sort()
     .map(name => `${name}\n${fs.readFileSync(name, 'utf8')}`);
   return { config, graph, project, profile, directoryOf, setAccount, nextLogin, revoke, waitForLogin, loginStarted, personSignsIn, savedLogins, published, remoteOpen, tokenOf, calls, requests, home, editStore, ...tasks,
-    launchedAs: () => calls('launch').map(call => accountOf(call.token)),
+    accountOf, launchedAs: () => calls('launch').map(call => accountOf(call.token)),
     sentAs: () => requests.filter(request => request.url.includes('/codex/')).map(request => accountOf(request.authorization?.replace(/^Bearer /, '') ?? null)),
     answer,
     renewals: () => requests.filter(request => request.url.includes('/oauth/token')).map(request => new URLSearchParams(request.body).get('refresh_token')),
     switchTo: (ownerId: string) => configureHostOwner({ userDataDir: profile, ownerId }),
-    setUsed: (id: string, usedPercent: FakeAccount['usedPercent']) => fs.writeFileSync(quota, JSON.stringify({ [id]: { usedPercent } })),
+    setUsed: (id: string, usedPercent: FakeAccount['usedPercent'], stops = false) => fs.writeFileSync(quota, JSON.stringify({ [id]: { usedPercent, stops } })),
     respondWith: (next: typeof respond) => { respond = next; }, hold: (value: boolean) => { held = value; if (value) holds++; } };
 }
 
@@ -453,33 +460,39 @@ test('a login that can no longer be renewed never falls back to another account'
   assert.ok(f.sentAs().every(account => account === SECOND), JSON.stringify(f.sentAs()));
 });
 
-test('a task whose ChatGPT account is signed out is refused and no other account is started', unix, async t => {
+test('a conversation kept on a signed-out ChatGPT account is refused, while a task without one starts on another account', unix, async t => {
   const f = await fixture(t, { [SECOND]: { signedIn: false } });
-  await writeAccountBindings(['task:task'], 'openai', SECOND);
+  await writeAccountBindings(['task:task', 'task:new-start'], 'openai', SECOND);
 
-  await assert.rejects(f.runTask('task', 'openai'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
-
+  await assert.rejects(f.runTask('task', 'openai', { resumeSessionId: THREAD }), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
   assert.deepEqual(f.launchedAs(), []);
   assert.equal(readAccountBinding('task:task', 'openai')?.accountId, SECOND);
+
+  await f.runTask('new-start', 'openai');
+  assert.deepEqual(f.launchedAs(), [MAIN]);
+  assert.equal(readAccountBinding('task:new-start', 'openai')?.accountId, 'default');
 });
 
-test('a task whose ChatGPT account is out of quota stays on it, leaving extra credits to OpenAI', unix, async t => {
+test('a conversation on a ChatGPT account out of quota stays there, leaving extra credits to OpenAI, while a task without one starts on another account', unix, async t => {
   const f = await fixture(t, { [SECOND]: { usedPercent: 100 } });
-  await writeAccountBindings(['task:task'], 'openai', SECOND);
+  await writeAccountBindings(['task:task', 'task:new-start'], 'openai', SECOND);
 
-  await f.runTask('task', 'openai');
+  await f.runTask('task', 'openai', { resumeSessionId: THREAD });
+  await f.runTask('new-start', 'openai');
 
-  assert.deepEqual(f.launchedAs(), [SECOND]);
+  assert.deepEqual(f.launchedAs(), [SECOND, MAIN]);
 });
 
-test('a task whose ChatGPT account was removed is refused and no other account is started', unix, async t => {
+test('a conversation kept on a removed ChatGPT account is refused, while a task without one starts on another account', unix, async t => {
   const f = await fixture(t);
-  await writeAccountBindings(['task:task'], 'openai', SECOND);
+  await writeAccountBindings(['task:task', 'task:new-start'], 'openai', SECOND);
   await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id !== SECOND) }));
 
-  await assert.rejects(f.runTask('task', 'openai'));
-
+  await assert.rejects(f.runTask('task', 'openai', { resumeSessionId: THREAD }));
   assert.deepEqual(f.launchedAs(), []);
+
+  await f.runTask('new-start', 'openai');
+  assert.deepEqual(f.launchedAs(), [MAIN]);
 });
 
 test('a ChatGPT task on a separate connection that no longer exists is refused, not moved to the main account', unix, async t => {
@@ -501,15 +514,15 @@ test('an old task that names no provider still runs on its own ChatGPT account',
   assert.equal(readAccountBinding('task:old-task', 'openai')?.accountId, SECOND);
 });
 
-for (const [name, accounts, reason] of [
-  ['its account is signed out', { [SECOND]: { signedIn: false } }, /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/],
-  ['the main account is signed out', { default: { signedIn: false } }, /codex not authenticated/],
+for (const [name, accounts, start, reason] of [
+  ['its account is signed out', { [SECOND]: { signedIn: false } }, { resumeSessionId: THREAD }, /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/],
+  ['the main account is signed out', { default: { signedIn: false } }, {}, /codex not authenticated/],
 ] as const) {
   test(`an old task that names no provider never starts on the main ChatGPT account when ${name}`, unix, async t => {
     const f = await fixture(t, accounts);
     await writeAccountBindings(['task:old-task'], 'openai', SECOND);
 
-    await assert.rejects(f.runTask('old-task', null), reason);
+    await assert.rejects(f.runTask('old-task', null, start), reason);
 
     assert.deepEqual(f.launchedAs(), []);
     assert.equal(readAccountBinding('task:old-task', 'openai')?.accountId, SECOND);
@@ -570,7 +583,7 @@ for (const next of ['message', 'task'] as const) {
     fs.cpSync(path.join(f.directoryOf(THIRD), 'auth.json'), path.join(linked, 'auth.json'));
 
     if (next === 'message') await assert.rejects(running.send('next'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
-    else await assert.rejects(f.runTask('second', 'openai'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+    else await assert.rejects(f.runTask('second', 'openai', { resumeSessionId: THREAD }), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
 
     assert.deepEqual(f.launchedAs(), [SECOND]);
     assert.ok(f.calls('launch')[0]!.home.startsWith(`${f.profile}${path.sep}`), f.calls('launch')[0]!.home);
@@ -736,17 +749,19 @@ test('once the desktop app signs Cindy out of the main ChatGPT account, nothing 
   await f.routeTo('task', { providerId: 'openai', accountId: 'default' }, true);
   assert.equal((await f.taskRow('task')).sdkSessionId, thread);
   assert.equal(readAccountBinding('task:task', 'openai')?.accountId, SECOND);
-  await assert.rejects(f.runTask('main-task', 'openai'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+  await assert.rejects(f.runTask('main-task', 'openai', { resumeSessionId: THREAD }), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
   await f.runTask('new-task', 'openai');
   await f.sendNext('task');
 
   assert.deepEqual(f.launchedAs(), [SECOND, SECOND, SECOND]);
 });
 
-for (const [name, id, onItsKey] of [
-  ['an account', 'account-task', false], ['an API key', 'key-task', true], ['an API key recorded by an older version', 'legacy-task', true],
+for (const [name, id, result] of [
+  ['an account', 'account-task', 'keeps the old task on that account'],
+  ['an API key', 'key-task', 'lets the old task start on another account of the same connection, but not resume'],
+  ['an API key recorded by an older version', 'legacy-task', 'never moves the old task to the main account, but it can be given another one'],
 ] as const) {
-  test(`deleting a connection that ${name} was merged into never moves the old task to the main account, but it can be given another one`, unix, async t => {
+  test(`deleting a connection that ${name} was merged into ${result}`, unix, async t => {
     const f = await fixture(t);
     const work = await createSubscriptionProvider('openai', SECOND, 'Work', () => 'aaaaaaaa');
     await placeSubscriptionAccount('openai', SECOND, 'merged');
@@ -757,13 +772,14 @@ for (const [name, id, onItsKey] of [
 
     await detachRemovedProviders(providerId => providerId === 'merged', () => {});
 
-    if (onItsKey) {
-      for (const extra of [{}, { resumeSessionId: '01990000-0000-7000-8000-000000000001' }])
+    if (id === 'account-task') await f.runTask(id, work);
+    else {
+      for (const extra of id === 'key-task' ? [{ resumeSessionId: THREAD }] : [{}, { resumeSessionId: THREAD }])
         await assert.rejects(f.runTask(id, 'openai', extra), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
-      await writeAccountBindings([`task:${id}`], 'openai', THIRD);
+      if (id === 'legacy-task') await writeAccountBindings([`task:${id}`], 'openai', THIRD);
       await f.runTask(id, 'openai');
-    } else await f.runTask(id, work);
-    assert.deepEqual([f.launchedAs(), f.sentAs()], [[onItsKey ? THIRD : SECOND], []]);
+    }
+    assert.deepEqual([f.launchedAs(), f.sentAs()], [[{ 'account-task': SECOND, 'key-task': MAIN, 'legacy-task': THIRD }[id]], []]);
   });
 }
 
@@ -1011,7 +1027,7 @@ test('a ChatGPT account added on Host signs in to its own folder, leaves the mai
 test('an expired ChatGPT account signed in again on Host runs its old task with the new login', unix, async t => {
   const f = await fixture(t, { [SECOND]: { signedIn: false } });
   await writeAccountBindings(['task:old-task'], 'openai', SECOND);
-  await assert.rejects(f.runTask('old-task', 'openai'));
+  await assert.rejects(f.runTask('old-task', 'openai', { resumeSessionId: THREAD }));
   const renewed = f.nextLogin({}, 2);
 
   await f.config.subscriptionAccounts.change({ action: 'login', providerId: 'openai', accountId: SECOND, loginKey: 'one' });
@@ -1070,7 +1086,7 @@ test('a removed ChatGPT account is gone from the list with its usage, and its ta
   assert.deepEqual(accounts.map(account => account.id), ['default', THIRD]);
   assert.equal(await readStoredAccountUsage('openai', SECOND, []), null);
   assert.notEqual(await readStoredAccountUsage('openai', THIRD, []), null);
-  await assert.rejects(f.runTask('old-task', 'openai'), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+  await assert.rejects(f.runTask('old-task', 'openai', { resumeSessionId: THREAD }), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
   assert.deepEqual(f.launchedAs(), []);
 });
 
@@ -1084,7 +1100,7 @@ test('from the window, a paused account takes no new task, a sign-in can be canc
   const shown = await change({ action: 'configure', accountId: SECOND, paused: true });
   assert.deepEqual(shown.accounts.map(account => [account.id, account.paused]), [['default', false], [SECOND, true], [THIRD, false]]);
   await writeAccountBindings(['task:old-task'], 'openai', SECOND);
-  await assert.rejects(f.runTask('old-task', 'openai'));
+  await assert.rejects(f.runTask('old-task', 'openai', { resumeSessionId: THREAD }));
   assert.deepEqual(f.launchedAs(), []);
 
   f.waitForLogin();
@@ -1162,6 +1178,7 @@ test('an account that already ran a task uses the new login right after signing 
 for (const open of [false, true]) {
   test(`a task that stopped ${open ? 'during a reply' : 'before it could start'} because its ChatGPT login ended goes on with the same account once that signs in again, and answers once`, unix, async t => {
     const f = await fixture(t);
+    await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, paused: account.id !== SECOND })) }));
     await writeAccountBindings(['task:task'], 'openai', SECOND);
     const chat = await f.chat('task', 'openai');
     if (open) {
@@ -1325,14 +1342,54 @@ for (const place of ['the main account Cindy keeps', 'the main account kept in t
   });
 }
 
-test('an open task whose ChatGPT account was removed says so, and no other account answers', unix, async t => {
+async function talking(t: TestContext) {
   const f = await fixture(t);
   await writeAccountBindings(['task:task'], 'openai', SECOND);
   const chat = await f.chat('task', 'openai');
-  assert.equal(await chat.say('first'), null);
+  assert.equal(await chat.say('the first question'), null);
+  const pause = (...ids: string[]) => updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, paused: ids.includes(account.id) })) }));
+  const turns = () => f.calls('turn').map(call => [f.accountOf(call.token), call.text!] as const);
+  return { ...f, chat, pause, turns };
+}
 
-  await f.config.subscriptionAccounts.change({ action: 'remove', providerId: 'openai', accountId: SECOND });
+for (const [name, block] of [
+  ['is paused', async f => { await f.pause(SECOND); }],
+  ['is removed', async f => { await f.config.subscriptionAccounts.change({ action: 'remove', providerId: 'openai', accountId: SECOND }); }],
+  ['is out of quota', async f => {
+    f.setUsed(SECOND, 100);
+    await activeHostSubscriptionAccounts()!.facts.facts('openai', SECOND, () => {}, { fresh: true });
+  }],
+  ['reaches its limit during a reply', async f => {
+    f.setUsed(SECOND, 100, true);
+    assert.match(await f.chat.say('hello?') ?? '', /usage limit/);
+  }],
+] satisfies [string, (f: Awaited<ReturnType<typeof talking>>) => Promise<unknown>][]) {
+  test(`when the ChatGPT account of an open conversation ${name}, the next message goes once to another account of the same connection, with the conversation`, unix, async t => {
+    const f = await talking(t);
+    await block(f);
+    f.published.length = 0;
 
-  assert.match(await chat.say('question') ?? '', /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
-  assert.deepEqual([f.launchedAs(), f.calls('turn').length], [[SECOND], 1]);
+    assert.equal(await f.chat.say('the second question'), null);
+
+    assert.ok(f.published.includes(SUBSCRIPTION_ACCOUNTS_CHANGED), 'open windows show the new account');
+    const sent = f.turns().filter(([, text]) => text.includes('the second question'));
+    assert.deepEqual(sent.map(([account]) => account), [MAIN]);
+    assert.match(sent[0]![1], /the first question/);
+    assert.equal(readAccountBinding('task:task', 'openai')?.accountId, 'default');
+    assert.deepEqual(f.launchedAs(), [SECOND, MAIN]);
+    if (name !== 'is removed') await f.config.subscriptionAccounts.change({ action: 'remove', providerId: 'openai', accountId: SECOND });
+  });
+}
+
+test('a paused ChatGPT account with no other account on its connection stops the message, and unpausing it sends that message once', unix, async t => {
+  const f = await talking(t);
+  await f.pause(SECOND, THIRD, 'default');
+
+  assert.match(await f.chat.say('the second question') ?? '', /account/i);
+  assert.deepEqual([f.turns().length, readAccountBinding('task:task', 'openai')?.accountId], [1, SECOND]);
+
+  await f.pause('default', THIRD);
+  assert.equal(await f.chat.retry(), null);
+  assert.deepEqual(f.turns().map(([account]) => account), [SECOND, SECOND]);
+  assert.match(f.turns()[1]![1], /the second question/);
 });

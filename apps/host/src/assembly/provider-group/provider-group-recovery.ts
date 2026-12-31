@@ -21,6 +21,7 @@ import {
 } from '../provider-group-recovery-wiring.js';
 import type { createHostGroupStorage } from '../provider-group-storage.js';
 import { createHostUsageReset, type HostUsageResetSources } from './provider-group-reset-time.js';
+import { activeHostSubscriptionAccounts } from '../../agent/subscriptionAccountsCore.js';
 
 export const HOST_PROVIDER_GROUP_RECOVERY_NOTES = {
   role: '轮次失败后的恢复在生产上的唯一一份接线：撞上限额先换分组成员，没有成员可换就等额度恢复；等待写盘，Host 重启后接着等。',
@@ -72,7 +73,8 @@ export function createHostProviderGroupRecovery(sources: HostProviderGroupRecove
       },
       clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
       isEligible: (sessionId, options) => eligibility.usageLimit(sessionId, options),
-      resolveResetAt: createHostUsageReset(sources),
+      resolveResetAt: createHostUsageReset({ ...sources,
+        taskUsage: (provider, keys) => activeHostSubscriptionAccounts()?.readTaskUsage(provider, keys) ?? Promise.resolve(undefined) }),
       readRow: getSessionRowSnapshotStrict,
       async isScheduleOriginCurrent(origin, sessionId) {
         const db = getCurrentDbClientSnapshot();

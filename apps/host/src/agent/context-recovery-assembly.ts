@@ -44,6 +44,7 @@ import { dbToMakerAgentKind, dbToMakerEngineKind } from '../../../desktop/src/sh
 import { DEFAULT_MODEL_COMPACTION_PCT } from '../../../desktop/src/shared/modelContextLimit.ts';
 import { MESSAGE_METADATA_REFRESH } from '../events.mjs';
 import { applySessionRuntimeOverrideForStart } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
+import { createHostAccountSwitch } from './accountSwitchCore.js';
 import { activeHostSubscriptionAccounts } from './subscriptionAccountsCore.js';
 import { explicitPorts } from './explicit-ports.ts';
 import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
@@ -73,6 +74,7 @@ export interface HostRecoveryPorts {
     set: NonNullable<ContextOverflowRolloverDeps['setPendingHandoff']>;
     readGeneration: NonNullable<ContextOverflowRolloverDeps['readPendingHandoffGeneration']>;
   };
+  persistRoute?(sessionId: string, providerId: string): Promise<unknown>;
   log: Log;
 }
 
@@ -85,7 +87,11 @@ export interface HostRecoveryRuntimePorts {
   readAutoReviewHistory: ReplayContextRecoveryPorts['readAutoReviewHistory'];
   coordinator: NonNullable<ReturnType<RecoveryCallbackPorts['getCoordinator']>>;
   noteRebuilt(sessionId: string): void;
+  cancelUsageLimitWait?(sessionId: string): void;
 }
+
+type Rollover = ReturnType<typeof createContextOverflowRollover>;
+type Retry = Parameters<Rollover['prepareNativeSessionRecovery']>[4];
 
 export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runtime: HostRecoveryRuntimePorts) {
   const readSession = (sessionId: string) => readContextRecoverySessionWithPorts({
@@ -111,7 +117,7 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
       }).catch(() => host.log.warn('Could not save the skipped input notice', { sessionId }));
     },
   });
-  return createContextOverflowRollover(explicitPorts<Parameters<typeof createContextOverflowRollover>[0]>({
+  const rollover = createContextOverflowRollover(explicitPorts<Parameters<typeof createContextOverflowRollover>[0]>({
     hasExternalRecoveryOwner: () => false,
     listCompanionSessionIds: (sessionId) => listBotRecallSessionIds(sessionId, COMPANION_SESSION_IDS_LIMIT),
     sendToSessionHint: undefined,
@@ -207,4 +213,25 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
     withCloseSuppressed: withRehydrateCloseSuppressed,
     log: host.log,
   }));
+  const accounts = createHostAccountSwitch<NonNullable<Retry>>({
+    getLiveSession: sessionId => host.getMaker().getSession(sessionId),
+    resolveCodexHistoryHome: async threadId => (await host.codexHistory.readCodexThreadStorageReadOnly(threadId))?.historyHome,
+    rebuild: async (sessionId, assertCurrent, retry) => {
+      await rollover.prepareNativeSessionRecovery(sessionId, 'retain-route', () => {
+        runtime.assertCurrent();
+        assertCurrent();
+      }, runtime.coordinator.getInputAbortSignal?.(sessionId), retry);
+    },
+    persistRoute: host.persistRoute,
+    cancelUsageLimitWait: sessionId => runtime.cancelUsageLimitWait?.(sessionId),
+    log: host.log,
+  });
+  return {
+    ...rollover,
+    async prepareUnhealthySession(...[sessionId, freshInputClientId, userInitiated, onCommitted, acpMedia, guards, retry]:
+      [...Parameters<Rollover['prepareUnhealthySession']>, retry?: Retry]): Promise<boolean> {
+      if (!onCommitted && await accounts.prepare(sessionId, retry)) return true;
+      return rollover.prepareUnhealthySession(sessionId, freshInputClientId, userInitiated, onCommitted, acpMedia, guards);
+    },
+  };
 }

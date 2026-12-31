@@ -21,11 +21,15 @@ import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/cod
 import { createCustomProvider, deleteCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { clearSessionProvider, setSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
+import { autoRouteIdForProviderReserve } from '../../../desktop/src/main/device-link/providerShareReserveCore.ts';
+import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
+import { writeModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.ts';
 import { getSessionRuntimeControlSnapshot } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 import { apiKeyMemberForConnection, apiKeyPoolMember, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
 import { createSubscriptionProvider, detachRemovedProviders, placeSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/placement.ts';
 import { accountDirectory, readAccountBinding, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.ts';
 import { parseScheduledModelBaseline } from '../../../desktop/src/shared/scheduledModelBaseline.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostClaudeProxyRuntime } from '../agent/claude-proxy-runtime.ts';
@@ -72,6 +76,9 @@ const THIRD = `cindy-${PREFIX}-33333333-3333-4333-8333-333333333333`;
 const MAIN = 'main';
 const unix = { timeout: 120_000, skip: process.platform === 'win32' ? 'Fixture uses POSIX executable scripts' : false };
 
+const openOnly = (kind: 'anthropic' | 'openai', ...ids: string[]) => updatePool(kind, pool => ({ ...pool,
+  accounts: pool.accounts.map(account => ({ ...account, paused: !ids.includes(account.id) })) }));
+
 const encodedJwt = (claims: object) => ['e30', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'synthetic'].join('.');
 
 const fakeClaudeScript = (logPath: string) => `#!${process.execPath}
@@ -81,8 +88,9 @@ const configDir = process.env.CLAUDE_CONFIG_DIR ?? '';
 const args = process.argv.slice(2);
 const accountFile = path.join(configDir || path.join(process.env.HOME, '.claude'), 'fake-account.json');
 const account = JSON.parse(fs.readFileSync(accountFile, 'utf8'));
-const record = kind => fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({
+const record = (kind, extra = {}) => fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({
   kind,
+  ...extra,
   pid: process.pid,
   configDir,
   resume: args.find(arg => arg.startsWith('--resume='))?.slice('--resume='.length) ?? null,
@@ -116,12 +124,17 @@ if (args.includes('status')) {
       const latest = fs.existsSync(accountFile) ? JSON.parse(fs.readFileSync(accountFile, 'utf8')) : account;
       if (!latest.signedIn) {
         send({
-          type: 'result', subtype: 'error_during_execution', ...base, is_error: true, duration_ms: 1, duration_api_ms: 1, num_turns: 1,
+          type: 'assistant', ...base, parent_tool_use_id: null, error: 'authentication_failed',
+          message: { id: 'msg', type: 'message', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'Not logged in · Please run /login' }], stop_reason: 'stop_sequence', stop_sequence: '', usage: { input_tokens: 0, output_tokens: 0 } },
+        });
+        send({
+          type: 'result', subtype: 'success', ...base, is_error: true, duration_ms: 1, duration_api_ms: 1, num_turns: 1,
           result: 'Not logged in · Please run /login', stop_reason: 'end_turn', total_cost_usd: 0,
           usage: { input_tokens: 0, output_tokens: 0 }, modelUsage: {}, permission_denials: [],
         });
         return;
       }
+      record('message', { content: JSON.stringify(message.message.content) });
       send({
         type: 'system', subtype: 'init', ...base, cwd: process.cwd(), tools: [], mcp_servers: [], model: '${CLAUDE_MODEL}',
         permissionMode: 'default', slash_commands: [], apiKeySource: 'none', output_style: 'default', skills: [], plugins: [], claude_code_version: '2.0.0',
@@ -161,7 +174,8 @@ const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
 const args = process.argv.slice(2);
 if (!args.includes('app-server')) { record('other', { args }); process.exit(0); }
 const ephemeral = args.some(arg => arg.includes('cli_auth_credentials_store="ephemeral"'));
-let token = ephemeral ? null : JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).tokens.access_token;
+const login = path.join(home, 'auth.json');
+let token = ephemeral || !fs.existsSync(login) ? null : JSON.parse(fs.readFileSync(login, 'utf8')).tokens.access_token;
 const account = () => token ? JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).fake : {};
 let threads = 0;
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
@@ -172,7 +186,17 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   if (method === 'thread/start' || method === 'thread/resume') {
     record('launch', { token, method, resumed: params?.threadId ?? null });
   }
+  if (method === 'turn/start' && !token) {
+    const turn = { id: 'turn-' + process.pid + '-' + id, status: 'inProgress' };
+    const error = { message: 'unexpected status 401 Unauthorized', codexErrorInfo: 'unauthorized', additionalDetails: null };
+    send({ id, result: { turn } });
+    send({ method: 'turn/started', params: { threadId, turn } });
+    send({ method: 'error', params: { threadId, turnId: turn.id, error, willRetry: false } });
+    send({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'failed', error } } });
+    return;
+  }
   if (method === 'turn/start') {
+    record('message', { token, content: JSON.stringify(params.input) });
     const turn = { id: 'turn-' + process.pid + '-' + id, status: 'inProgress' };
     send({ id, result: { turn } });
     send({ method: 'turn/started', params: { threadId, turn } });
@@ -200,7 +224,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 }).on('close', () => process.exit(0));
 `;
 
-interface FakeClaudeAccount { signedIn?: boolean; broken?: boolean; usedPercent?: number }
+interface FakeClaudeAccount { signedIn?: boolean; broken?: boolean; usedPercent?: number | null }
 interface FakeCodexAccount { signedIn?: boolean; usedPercent?: number; models?: string[] }
 
 async function createJointFixture(
@@ -268,7 +292,7 @@ async function createJointFixture(
     fs.mkdirSync(claudeDirOf(id), { recursive: true });
     fs.writeFileSync(path.join(claudeDirOf(id), 'fake-account.json'), JSON.stringify({
       signedIn, broken, email: `${id}@example.com`,
-      rateLimits: { five_hour: { utilization: usedPercent, resets_at: new Date(Date.now() + 3_600_000).toISOString() } },
+      rateLimits: usedPercent === null ? null : { five_hour: { utilization: usedPercent, resets_at: new Date(Date.now() + 3_600_000).toISOString() } },
     }));
   };
 
@@ -410,8 +434,27 @@ async function createJointFixture(
     for (const wake of [...eventWaiters]) wake();
   };
   const persistMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish() {} });
+  const quiet = {
+    debug() {},
+    info() {},
+    warn(message: string, meta?: unknown) { clearWarnings.push({ message, meta }); },
+    error() {},
+  };
+  const pendingHandoff = createHostAgentHandoffPending({
+    getOwner: getCurrentDbClientSnapshot,
+    publish: () => {},
+    log: quiet,
+  });
+  const recovery = {
+    getMaker: () => graph.maker, publish() {}, codexHistory: codexRuntime.codexHistory, log: quiet,
+    resolveVerifiedWindow: () => 200_000, resolveHandoffWindow: async () => 200_000,
+  };
   const queue = createInputQueue({
     getMaker: () => graph.maker,
+    pendingHandoff,
+    isContextRecoveryOpen: () => true,
+    createContextRecoveryRollover: (runtime: Parameters<typeof createHostContextRecoveryRollover>[1]) =>
+      createHostContextRecoveryRollover({ ...recovery, persistMessage, pendingHandoff } as never, runtime),
     hub: {
       publish: (event: Record<string, unknown>) => {
         events.push(event);
@@ -515,17 +558,6 @@ async function createJointFixture(
   let beforeClearBinding: ((sessionId: string) => void | Promise<void>) | null = null;
   const clearWarnings: Array<{ message: string; meta?: unknown }> = [];
 
-  const quiet = {
-    debug() {},
-    info() {},
-    warn(message: string, meta?: unknown) { clearWarnings.push({ message, meta }); },
-    error() {},
-  };
-  const pendingHandoff = createHostAgentHandoffPending({
-    getOwner: getCurrentDbClientSnapshot,
-    publish: () => {},
-    log: quiet,
-  });
   const runtimeSelection = createHostRuntimeSelection({
     userDataDir: profile,
     ...runtimeSelectionPorts,
@@ -552,10 +584,7 @@ async function createJointFixture(
     inputQueue: queue as unknown as Parameters<typeof createHostRuntimeSelection>[0]['inputQueue'],
     log: quiet as never,
   });
-  const rollover = createHostContextRecoveryRollover({
-    getMaker: () => graph.maker, publish() {}, codexHistory: codexRuntime.codexHistory, persistMessage: async () => {}, log: quiet,
-    resolveVerifiedWindow: () => 200_000, resolveHandoffWindow: async () => 200_000, pendingHandoff: { set() {}, readGeneration: () => 0 },
-  } as never, {
+  const rollover = createHostContextRecoveryRollover({ ...recovery, persistMessage: async () => {}, pendingHandoff: { set() {}, readGeneration: () => 0 } } as never, {
     assertCurrent() {}, drainHistories: async () => {}, coordinator: { clearError() {} }, resetWireNotes() {}, noteRebuilt() {},
     behindDurableWrites: async (_id: string, _label: string, write: () => Promise<void>) => write(),
   } as never);
@@ -696,23 +725,27 @@ async function createJointFixture(
     })));
   };
 
-  const claudeLaunches = (): Array<{ pid: number; configDir: string; resume: string | null }> =>
-    (fs.existsSync(claudeLog) ? fs.readFileSync(claudeLog, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [])
-      .filter((entry: { kind: string }) => entry.kind === 'launch');
+  const readLog = (file: string, kind: string) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [])
+    .filter((entry: { kind: string }) => entry.kind === kind);
+  const claudeLaunches = (): Array<{ pid: number; configDir: string; resume: string | null }> => readLog(claudeLog, 'launch');
 
-  const claudeLaunchedAccounts = () => claudeLaunches().map(entry => (entry.configDir === ''
+  const claudeAccountOf = (entry: { configDir: string }): string => (entry.configDir === ''
     ? MAIN
-    : ids.find(id => id !== 'default' && claudeDirOf(id) === entry.configDir) ?? entry.configDir));
+    : ids.find(id => id !== 'default' && claudeDirOf(id) === entry.configDir) ?? entry.configDir);
+  const claudeLaunchedAccounts = () => claudeLaunches().map(claudeAccountOf);
 
-  const codexLaunches = (): Array<{ pid: number; home: string; token: string | null; method: string; resumed: string | null }> =>
-    (fs.existsSync(codexLog) ? fs.readFileSync(codexLog, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [])
-      .filter((entry: { kind: string }) => entry.kind === 'launch');
+  const codexLaunches = (): Array<{ pid: number; home: string; token: string | null; method: string; resumed: string | null }> => readLog(codexLog, 'launch');
 
   const codexAccountOf = (token: string | null) => {
     const payload = token ? JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString()) : { fake: { id: 'none' } };
     return payload.fake.id === 'default' ? MAIN : payload.fake.id as string;
   };
   const codexLaunchedAccounts = () => codexLaunches().map(entry => codexAccountOf(entry.token));
+  const receivedBy = (text: string, earlier = 'First user message') => [
+    ...readLog(claudeLog, 'message').map((entry: { configDir: string; content: string }) => ({ account: claudeAccountOf(entry), content: entry.content })),
+    ...readLog(codexLog, 'message').map((entry: { token: string | null; content: string }) => ({ account: codexAccountOf(entry.token), content: entry.content })),
+  ].filter(entry => entry.content.replace(/["}\]]+$/, '').endsWith(text))
+    .map(entry => [entry.account, entry.content.includes(earlier) ? 'with the conversation' : 'message only']);
 
   const readBindingsDisk = () => {
     const localPath = ownerScopedUserDataPath('provider-group-bindings.json');
@@ -766,7 +799,7 @@ async function createJointFixture(
     isProviderGroupTask, assertProviderExecutionSupported, runtimeSelectionPorts,
     queue, rollover, runtimeSelection, clearWarnings,
     registerGroup, createSessionRow, sendGroupTurn, setClaudeAccount, setCodexAccount,
-    claudeDirOf, codexDirOf, claudeLaunches, claudeLaunchedAccounts, codexLaunches, codexLaunchedAccounts,
+    claudeDirOf, codexDirOf, claudeLaunches, claudeLaunchedAccounts, codexLaunches, codexLaunchedAccounts, receivedBy,
     writeClaudeHistory, writeCodexRollout, recordPersistedHistory,
     readBindingsDisk, setHeld, releaseHeld, setAuthorityLost,
     setBeforeClearBinding(fn: ((sessionId: string) => void | Promise<void>) | null) { beforeClearBinding = fn; },
@@ -898,7 +931,7 @@ test('4. switching a group ChatGPT task to another extra account closes the old 
   assert.equal(readAccountBinding('task:grp-codex-switch', 'openai')?.accountId, THIRD);
 });
 
-test('5. invalidated selected extra account (paused, signed out, or removed) is explicitly refused and never falls back to primary', unix, async t => {
+test('5. a paused, signed-out or removed extra account is explicitly refused while its connection has no other account open', unix, async t => {
   const f = await createJointFixture(t, { claude: { [THIRD]: { signedIn: false } } });
   await f.registerGroup('anthropic');
   await f.registerGroup('openai');
@@ -909,13 +942,10 @@ test('5. invalidated selected extra account (paused, signed out, or removed) is 
   assert.equal(c1.terminal?.type, 'done');
   assert.deepEqual(f.claudeLaunchedAccounts(), [SECOND]);
 
-  await updatePool('anthropic', pool => ({
-    ...pool,
-    accounts: pool.accounts.map(account => ({ ...account, paused: account.id === SECOND })),
-  }));
+  await openOnly('anthropic');
   const c2Live = await f.sendGroupTurn('grp-claude-inv', 'claude-code', 'anthropic', CLAUDE_MODEL, 'turn 2 live');
   assert.equal(c2Live.terminal?.type ?? 'rejected', c2Live.terminal ? 'error' : 'rejected', `test5 c2Live=${JSON.stringify(c2Live.terminal)}`);
-  if (c2Live.terminal) assert.match(JSON.stringify(c2Live.terminal), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE|paused|disabled/i);
+  if (c2Live.terminal) assert.match(JSON.stringify(c2Live.terminal), /No subscription account is available/);
 
   await f.graph.maker.closeSession('grp-claude-inv');
   f.queue.orcaCoordinator().clearSession('grp-claude-inv');
@@ -923,6 +953,7 @@ test('5. invalidated selected extra account (paused, signed out, or removed) is 
   assert.equal(c3Restart.terminal?.type ?? 'rejected', c3Restart.terminal ? 'error' : 'rejected', `test5 c3Restart=${JSON.stringify(c3Restart.terminal)}`);
   assert.deepEqual(f.claudeLaunchedAccounts(), [SECOND], 'paused extra Claude account must never fall back to primary');
 
+  await openOnly('anthropic', THIRD);
   await writeAccountBindings(['task:grp-claude-signedout'], 'anthropic', THIRD);
   await f.createSessionRow('grp-claude-signedout', 'claude-code', 'anthropic', CLAUDE_MODEL);
   const c4SignedOut = await f.sendGroupTurn('grp-claude-signedout', 'claude-code', 'anthropic', CLAUDE_MODEL, 'signed out');
@@ -935,10 +966,7 @@ test('5. invalidated selected extra account (paused, signed out, or removed) is 
   assert.equal(o1.terminal?.type, 'done', `test5 o1=${JSON.stringify(o1.terminal)}`);
   assert.deepEqual(f.codexLaunchedAccounts(), [SECOND]);
 
-  await updatePool('openai', pool => ({
-    ...pool,
-    accounts: pool.accounts.map(account => ({ ...account, paused: account.id === SECOND })),
-  }));
+  await openOnly('openai');
   await f.graph.maker.closeSession('grp-codex-inv');
   f.queue.orcaCoordinator().clearSession('grp-codex-inv');
   const o2Paused = await f.sendGroupTurn('grp-codex-inv', 'codex', 'openai', CODEX_MODEL, 'turn 2 paused');
@@ -953,6 +981,73 @@ test('5. invalidated selected extra account (paused, signed out, or removed) is 
   const o3Removed = await f.sendGroupTurn('grp-codex-inv', 'codex', 'openai', CODEX_MODEL, 'turn 3 removed');
   assert.equal(o3Removed.terminal?.type ?? 'rejected', o3Removed.terminal ? 'error' : 'rejected', `test5 o3Removed=${JSON.stringify(o3Removed.terminal)}`);
   assert.deepEqual(f.codexLaunchedAccounts(), [SECOND], 'removed extra ChatGPT account must never fall back to primary');
+});
+
+test('5b. a group task whose extra account is paused, signed out or removed goes on with its conversation on another account of the same connection', unix, async t => {
+  for (const [kind, agentKind, model] of [['anthropic', 'claude-code', CLAUDE_MODEL], ['openai', 'codex', CODEX_MODEL]] as const) {
+    for (const reason of ['paused', 'signed out', 'removed'] as const) {
+      await t.test(`${agentKind}: ${reason}`, async st => {
+        const f = await createJointFixture(st);
+        const id = `grp-moves-${agentKind}`;
+        await f.registerGroup(kind);
+        await updatePool(kind, pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, paused: account.id === THIRD })) }));
+        await writeAccountBindings([`task:${id}`], kind, SECOND);
+        await f.createSessionRow(id, agentKind, kind, model);
+        const before = await f.sendGroupTurn(id, agentKind, kind, model, 'before the change');
+        assert.equal(before.terminal?.type, 'done', JSON.stringify(before.terminal));
+        await f.recordPersistedHistory(id, f.graph.maker.getSession(id)!.sdkSessionId!);
+
+        if (reason === 'signed out') {
+          (kind === 'anthropic' ? f.setClaudeAccount : f.setCodexAccount)(SECOND, { signedIn: false });
+          await f.graph.maker.closeSession(id);
+          const noticed = await f.sendGroupTurn(id, agentKind, kind, model, 'the login is gone');
+          assert.match(JSON.stringify(noticed.terminal), /"error".*(Not logged in|401 Unauthorized)/);
+          assert.deepEqual(f.receivedBy('the login is gone'), []);
+        } else {
+          await updatePool(kind, pool => ({ ...pool, accounts: reason === 'removed' ? pool.accounts.filter(account => account.id !== SECOND)
+            : pool.accounts.map(account => ({ ...account, paused: account.id !== 'default' })) }));
+        }
+        const after = await f.sendGroupTurn(id, agentKind, kind, model, 'after the change');
+        assert.equal(after.terminal?.type, 'done', JSON.stringify(after.terminal));
+        assert.deepEqual([f.receivedBy('before the change'), f.receivedBy('after the change')],
+          [[[SECOND, 'message only']], [[MAIN, 'with the conversation']]]);
+        assert.equal(readAccountBinding(`task:${id}`, kind)?.accountId, 'default');
+      });
+    }
+  }
+});
+
+test('5c. a Claude task whose account is down to the kept-back quota, or cannot show its quota, sends nothing until another account has enough, then goes on there with its conversation', unix, async t => {
+  for (const [reason, usedPercent, refusal] of [['at the reserve', 96, /belowReserve|REMOTE_AGENT_GROUP_UNAVAILABLE/], ['quota unreadable', null, /quotaUnreadable/]] as const) {
+    for (const chosenByUser of [false, true]) {
+      await t.test(`${reason}, account chosen by ${chosenByUser ? 'the user' : 'Cindy'}`, async st => {
+        const f = await createJointFixture(st, { claude: { default: { usedPercent: 10 }, [SECOND]: { usedPercent }, [THIRD]: { usedPercent: 97 } } });
+        const id = 'grp-reserve-claude';
+        const send = (text: string) => f.sendGroupTurn(id, 'claude-code', 'anthropic', CLAUDE_MODEL, text);
+        await f.registerGroup('anthropic');
+        await openOnly('anthropic', SECOND, THIRD);
+        await writeAccountBindings([`task:${id}`], 'anthropic', SECOND);
+        await f.createSessionRow(id, 'claude-code', 'anthropic', CLAUDE_MODEL);
+        assert.equal((await send('before the reserve')).terminal?.type, 'done');
+        await f.recordPersistedHistory(id, f.graph.maker.getSession(id)!.sdkSessionId!);
+
+        const candidate = { agentKind: 'cc' as const, providerId: 'anthropic', model: CLAUDE_MODEL, accountId: SECOND };
+        writeModelGroupsConfig({ autoReservePercent: { [autoRouteIdForProviderReserve('anthropic')!]: 5 },
+          routes: chosenByUser ? [{ id: 'mine', name: 'Mine', strategy: 'order', reservePercent: 5, candidates: [candidate] }] : [] });
+        if (chosenByUser) assert.equal(bindModelGroupSession(id, { type: 'route', id: 'mine' }, modelGroupCandidateKey(candidate)), true);
+        const refused = await send('nowhere to go');
+        assert.match(JSON.stringify(refused.terminal), refusal);
+        assert.deepEqual([f.receivedBy('nowhere to go'), readAccountBinding(`task:${id}`, 'anthropic')?.accountId], [[], SECOND]);
+
+        await openOnly('anthropic', 'default', SECOND, THIRD);
+        const after = await send('one has enough');
+        if (chosenByUser) assert.match(JSON.stringify(after.terminal), refusal);
+        else assert.equal(after.terminal?.type, 'done', JSON.stringify(after.terminal));
+        assert.deepEqual([f.receivedBy('one has enough'), readAccountBinding(`task:${id}`, 'anthropic')?.accountId],
+          chosenByUser ? [[], SECOND] : [[[MAIN, 'with the conversation']], 'default']);
+      });
+    }
+  }
 });
 
 test('6. mixed OpenAI pool with an API key member never secretly falls back to the primary ChatGPT subscription account', unix, async t => {
@@ -1084,7 +1179,7 @@ test('7. unbound primary account (#26730) is never picked or launched as fallbac
   assert.equal(readAccountBinding('task:grp-claude-unbound-skip', 'anthropic')?.accountId, SECOND);
 });
 
-test('8. deleted API key connection (#26830) refuses bound tasks without primary fallback and succeeds after switching to a valid account', unix, async t => {
+test('8. deleted API key connection (#26830) refuses bound tasks while its connection has no account open, and moves them once one is', unix, async t => {
   const f = await createJointFixture(t);
   await createCustomProvider({
     id: 'merged-key',
@@ -1105,6 +1200,7 @@ test('8. deleted API key connection (#26830) refuses bound tasks without primary
   );
   const deletedKeyMemberId = apiKeyMemberForConnection('merged-key')!.id;
   await writeAccountBindings(['task:grp-deleted-apikey'], 'openai', deletedKeyMemberId, 'merged-key');
+  await writeAccountBindings(['task:grp-deleted-apikey-moves'], 'openai', deletedKeyMemberId, 'merged-key');
 
   await detachRemovedProviders(providerId => providerId === 'merged-key', () => {});
   await deleteCustomProvider('merged-key');
@@ -1115,19 +1211,21 @@ test('8. deleted API key connection (#26830) refuses bound tasks without primary
   await f.config.list();
   await f.registerGroup(work3);
 
+  await openOnly('openai');
   await f.createSessionRow('grp-deleted-apikey', 'codex', 'openai', CODEX_MODEL);
   const directRefused = await f.sendGroupTurn('grp-deleted-apikey', 'codex', 'openai', CODEX_MODEL, 'deleted api key binding');
   assert.equal(directRefused.terminal?.type ?? 'rejected', directRefused.terminal ? 'error' : 'rejected',
     `test8 directRefused=${JSON.stringify(directRefused.terminal)}`);
-  assert.match(JSON.stringify(directRefused), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/i);
+  assert.match(JSON.stringify(directRefused), /REMOTE_AGENT_GROUP_UNAVAILABLE/);
 
   await f.createSessionRow('grp-deleted-legacy-key', 'codex', 'openai', CODEX_MODEL);
   const legacyRefused = await f.sendGroupTurn('grp-deleted-legacy-key', 'codex', 'openai', CODEX_MODEL, 'deleted legacy api key binding');
   assert.equal(legacyRefused.terminal?.type ?? 'rejected', legacyRefused.terminal ? 'error' : 'rejected',
     `test8 legacyRefused=${JSON.stringify(legacyRefused.terminal)}`);
-  assert.match(JSON.stringify(legacyRefused), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/i);
+  assert.match(JSON.stringify(legacyRefused), /REMOTE_AGENT_GROUP_UNAVAILABLE/);
   assert.deepEqual(f.codexLaunchedAccounts(), [], 'deleted API key bindings must never fall back to primary ChatGPT account');
 
+  await openOnly('openai', 'default', SECOND, THIRD);
   await writeAccountBindings(['task:grp-deleted-apikey'], 'openai', THIRD);
   await f.groupStore.storage.bindings.writeProviderGroupBinding('grp-deleted-apikey', null);
   const directRecovered = await f.sendGroupTurn('grp-deleted-apikey', 'codex', 'openai', CODEX_MODEL, 'recovered on third account');
@@ -1142,6 +1240,12 @@ test('8. deleted API key connection (#26830) refuses bound tasks without primary
   assert.deepEqual(f.codexLaunchedAccounts(), [THIRD, THIRD], 'recovered tasks must run on the selected extra account with zero primary launches');
   assert.equal(f.codexLaunches()[0]!.home, f.codexDirOf(THIRD));
   assert.equal(f.codexLaunches()[1]!.home, f.codexDirOf(THIRD));
+
+  await openOnly('openai', 'default');
+  await f.createSessionRow('grp-deleted-apikey-moves', 'codex', 'openai', CODEX_MODEL);
+  const moved = await f.sendGroupTurn('grp-deleted-apikey-moves', 'codex', 'openai', CODEX_MODEL, 'the key is gone');
+  assert.equal(moved.terminal?.type, 'done', JSON.stringify(moved.terminal));
+  assert.deepEqual(f.receivedBy('the key is gone').map(([account]) => account), [MAIN]);
 });
 
 test('9. #26606 production group-storage wiring refuses deleted custom providers, admits configured groups and active bindings, and routes mixed pools without primary fallback', unix, async t => {
@@ -1443,8 +1547,8 @@ test('10. #26754 scheduled model override on a bound group task restores origina
   assert.equal(f.codexLaunchedAccounts().includes(MAIN), false);
 });
 
-test('11. #26754 paused or signed-out extra account after scheduled override never silently falls back to primary (Claude and ChatGPT)', unix, async t => {
-  await t.test('paused original extra account and paused scheduled target refuse with zero fallback launches', async st => {
+test('11. #26754 paused or signed-out extra account after scheduled override never falls back to a paused account, and moves with the conversation once another account is open (Claude and ChatGPT)', unix, async t => {
+  await t.test('a paused original extra account and a paused scheduled target are refused while no account is open, and never launched', async st => {
     const f = await createJointFixture(st);
     await f.registerGroup('anthropic');
     await f.registerGroup('openai');
@@ -1466,10 +1570,7 @@ test('11. #26754 paused or signed-out extra account after scheduled override nev
     const c2 = await f.sendGroupTurn('grp-sched-claude-paused', 'claude-code', 'anthropic', CLAUDE_MODEL_ALT, 'claude scheduled');
     assert.equal(c2.terminal?.type, 'done');
 
-    await updatePool('anthropic', pool => ({
-      ...pool,
-      accounts: pool.accounts.map(account => ({ ...account, paused: account.id === SECOND })),
-    }));
+    await openOnly('anthropic');
     await f.runtimeSelection.restoreScheduledModel('grp-sched-claude-paused');
     assert.equal(readAccountBinding('task:grp-sched-claude-paused', 'anthropic')?.accountId, SECOND);
     const cAfterRestore = f.claudeLaunchedAccounts().length;
@@ -1496,12 +1597,9 @@ test('11. #26754 paused or signed-out extra account after scheduled override nev
     const o2 = await f.sendGroupTurn('grp-sched-codex-paused', 'codex', 'openai', CODEX_MODEL_ALT, 'codex scheduled');
     assert.equal(o2.terminal?.type, 'done');
 
-    await updatePool('openai', pool => ({
-      ...pool,
-      accounts: pool.accounts.map(account => ({ ...account, paused: account.id === SECOND })),
-    }));
+    await openOnly('openai');
     await f.runtimeSelection.restoreScheduledModel('grp-sched-codex-paused');
-    assert.equal(readAccountBinding('task:grp-sched-codex-paused', 'openai')?.accountId, SECOND);
+    assert.equal(readAccountBinding('task:grp-sched-codex-paused', 'openai')?.accountId, THIRD, 'the restore waits while no account can take the task');
     const oAfterRestore = f.codexLaunchedAccounts().length;
     const o3 = await f.sendGroupTurn('grp-sched-codex-paused', 'codex', 'openai', CODEX_MODEL, 'codex after paused restore');
     assert.equal(o3.terminal?.type ?? 'rejected', o3.terminal ? 'error' : 'rejected',
@@ -1509,50 +1607,43 @@ test('11. #26754 paused or signed-out extra account after scheduled override nev
     assert.equal(f.codexLaunchedAccounts().length, oAfterRestore, 'paused restored ChatGPT extra account must not launch any fallback process');
     assert.equal(f.codexLaunchedAccounts().includes(MAIN), false, 'paused restored ChatGPT extra account must never fall back to primary');
 
-    await updatePool('anthropic', pool => ({
-      ...pool,
-      accounts: pool.accounts.map(account => ({ ...account, paused: account.id === THIRD })),
-    }));
-    await updatePool('openai', pool => ({
-      ...pool,
-      accounts: pool.accounts.map(account => ({ ...account, paused: account.id === THIRD })),
-    }));
-
     await writeAccountBindings(['task:grp-sched-claude-target-paused'], 'anthropic', SECOND);
     await f.createSessionRow('grp-sched-claude-target-paused', 'claude-code', 'anthropic', CLAUDE_MODEL);
-    const ctpBefore = f.claudeLaunchedAccounts().length;
-    await assert.rejects(
-      f.runtimeSelection.useScheduledModel(
-        'grp-sched-claude-target-paused',
-        { agentKind: 'claude-code', providerId: 'anthropic', model: CLAUDE_MODEL_ALT, accountId: THIRD, effort: null, fastMode: false },
-        { check() {} },
-      ),
-      /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/,
+    const claudeTarget = () => f.runtimeSelection.useScheduledModel(
+      'grp-sched-claude-target-paused',
+      { agentKind: 'claude-code', providerId: 'anthropic', model: CLAUDE_MODEL_ALT, accountId: THIRD, effort: null, fastMode: false },
+      { check() {} },
     );
-    assert.equal(f.claudeLaunchedAccounts().length, ctpBefore, 'paused Claude scheduled target must not launch fallback');
-    assert.equal(f.claudeLaunchedAccounts().includes(MAIN), false);
+    const claudeBefore = f.claudeLaunchedAccounts().length;
+    await assert.rejects(claudeTarget(), /No subscription account is available/);
+    assert.equal(f.claudeLaunchedAccounts().length, claudeBefore, 'a paused scheduled target must not launch anything while no account is open');
+    await openOnly('anthropic', SECOND);
+    await claudeTarget();
+    const claudeScheduled = await f.sendGroupTurn('grp-sched-claude-target-paused', 'claude-code', 'anthropic', CLAUDE_MODEL_ALT, 'claude scheduled on a paused target');
+    assert.equal(claudeScheduled.terminal?.type, 'done', JSON.stringify(claudeScheduled.terminal));
     await f.runtimeSelection.restoreScheduledModel('grp-sched-claude-target-paused');
-    const ctpRestored = await f.sendGroupTurn('grp-sched-claude-target-paused', 'claude-code', 'anthropic', CLAUDE_MODEL, 'claude restored after paused target');
-    assert.equal(ctpRestored.terminal?.type, 'done');
-    assert.equal(f.claudeLaunchedAccounts().at(-1), SECOND);
+    const claudeRestored = await f.sendGroupTurn('grp-sched-claude-target-paused', 'claude-code', 'anthropic', CLAUDE_MODEL, 'claude restored after paused target');
+    assert.equal(claudeRestored.terminal?.type, 'done', JSON.stringify(claudeRestored.terminal));
+    assert.deepEqual([...new Set(f.claudeLaunchedAccounts().slice(claudeBefore))], [SECOND], 'only the open account of the connection takes the task');
 
     await writeAccountBindings(['task:grp-sched-codex-target-paused'], 'openai', SECOND);
     await f.createSessionRow('grp-sched-codex-target-paused', 'codex', 'openai', CODEX_MODEL);
-    const otpBefore = f.codexLaunchedAccounts().length;
-    await assert.rejects(
-      f.runtimeSelection.useScheduledModel(
-        'grp-sched-codex-target-paused',
-        { agentKind: 'codex', providerId: 'openai', model: CODEX_MODEL_ALT, accountId: THIRD, effort: null, fastMode: false },
-        { check() {} },
-      ),
-      /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/,
+    const codexTarget = () => f.runtimeSelection.useScheduledModel(
+      'grp-sched-codex-target-paused',
+      { agentKind: 'codex', providerId: 'openai', model: CODEX_MODEL_ALT, accountId: THIRD, effort: null, fastMode: false },
+      { check() {} },
     );
-    assert.equal(f.codexLaunchedAccounts().length, otpBefore, 'paused ChatGPT scheduled target must not launch fallback');
-    assert.equal(f.codexLaunchedAccounts().includes(MAIN), false);
+    const codexBefore = f.codexLaunchedAccounts().length;
+    await assert.rejects(codexTarget(), /MODEL_SELECTION_UNAVAILABLE/);
+    assert.equal(f.codexLaunchedAccounts().length, codexBefore, 'a paused scheduled target must not launch anything while no account is open');
+    await openOnly('openai', SECOND);
+    await codexTarget();
+    const codexScheduled = await f.sendGroupTurn('grp-sched-codex-target-paused', 'codex', 'openai', CODEX_MODEL_ALT, 'codex scheduled on a paused target');
+    assert.equal(codexScheduled.terminal?.type, 'done', JSON.stringify(codexScheduled.terminal));
     await f.runtimeSelection.restoreScheduledModel('grp-sched-codex-target-paused');
-    const otpRestored = await f.sendGroupTurn('grp-sched-codex-target-paused', 'codex', 'openai', CODEX_MODEL, 'codex restored after paused target');
-    assert.equal(otpRestored.terminal?.type, 'done');
-    assert.equal(f.codexLaunchedAccounts().at(-1), SECOND);
+    const codexRestored = await f.sendGroupTurn('grp-sched-codex-target-paused', 'codex', 'openai', CODEX_MODEL, 'codex restored after paused target');
+    assert.equal(codexRestored.terminal?.type, 'done', JSON.stringify(codexRestored.terminal));
+    assert.deepEqual([...new Set(f.codexLaunchedAccounts().slice(codexBefore))], [SECOND], 'only the open account of the connection takes the task');
   });
 
   await t.test('known signed-out original extra account refuses with zero fallback launches (Claude and ChatGPT)', async st => {
@@ -1574,6 +1665,7 @@ test('11. #26754 paused or signed-out extra account after scheduled override nev
     assert.equal(ck2.terminal?.type, 'done');
     assert.equal(f.claudeLaunchedAccounts().at(-1), SECOND);
 
+    await openOnly('anthropic', THIRD);
     await f.runtimeSelection.restoreScheduledModel('grp-sched-claude-known-so');
     assert.equal(readAccountBinding('task:grp-sched-claude-known-so', 'anthropic')?.accountId, THIRD);
     const ckBefore = f.claudeLaunchedAccounts().length;
@@ -1594,8 +1686,9 @@ test('11. #26754 paused or signed-out extra account after scheduled override nev
     assert.equal(ok2.terminal?.type, 'done');
     assert.equal(f.codexLaunchedAccounts().at(-1), SECOND);
 
+    await openOnly('openai', THIRD);
     await f.runtimeSelection.restoreScheduledModel('grp-sched-codex-known-so');
-    assert.equal(readAccountBinding('task:grp-sched-codex-known-so', 'openai')?.accountId, THIRD);
+    assert.equal(readAccountBinding('task:grp-sched-codex-known-so', 'openai')?.accountId, SECOND, 'the restore waits while no account can take the task');
     const okBefore = f.codexLaunchedAccounts().length;
     const ok3 = await f.sendGroupTurn('grp-sched-codex-known-so', 'codex', 'openai', CODEX_MODEL, 'codex known signed-out restore');
     assert.equal(ok3.terminal?.type ?? 'rejected', ok3.terminal ? 'error' : 'rejected',
@@ -1627,12 +1720,13 @@ test('11. #26754 paused or signed-out extra account after scheduled override nev
     assert.equal(om2.terminal?.type, 'done');
 
     f.setCodexAccount(SECOND, { signedIn: false });
+    await openOnly('openai', SECOND);
     await f.runtimeSelection.restoreScheduledModel('grp-sched-codex-mid-so');
     const omBefore = f.codexLaunchedAccounts().length;
     const om3 = await f.sendGroupTurn('grp-sched-codex-mid-so', 'codex', 'openai', CODEX_MODEL, 'codex mid signed-out restore');
     assert.equal(om3.terminal?.type ?? 'rejected', om3.terminal ? 'error' : 'rejected',
       `test11 om3=${JSON.stringify(om3.terminal)}`);
-    assert.equal(f.codexLaunchedAccounts().length, omBefore, 'mid-session signed-out ChatGPT extra account must not launch any fallback process');
+    assert.deepEqual(f.codexLaunchedAccounts().slice(omBefore).filter(account => account !== 'none'), [], 'mid-session signed-out ChatGPT extra account must not launch any other account');
     assert.equal(f.codexLaunchedAccounts().includes(MAIN), false);
 
     await writeAccountBindings(['task:grp-sched-claude-mid-so'], 'anthropic', SECOND);
@@ -1653,12 +1747,38 @@ test('11. #26754 paused or signed-out extra account after scheduled override nev
     assert.equal(cm2.terminal?.type, 'done');
 
     f.setClaudeAccount(SECOND, { signedIn: false });
+    await openOnly('anthropic', SECOND);
     await f.runtimeSelection.restoreScheduledModel('grp-sched-claude-mid-so');
     const cm3 = await f.sendGroupTurn('grp-sched-claude-mid-so', 'claude-code', 'anthropic', CLAUDE_MODEL, 'claude mid signed-out restore');
     assert.equal(cm3.terminal?.type ?? 'rejected', cm3.terminal ? 'error' : 'rejected',
       `test11 cm3=${JSON.stringify(cm3.terminal)}`);
     assert.equal(f.claudeLaunchedAccounts().includes(MAIN), false, 'mid-session signed-out Claude extra account must never fall back to primary');
   });
+
+  for (const [kind, agentKind, model, alternative] of [['anthropic', 'claude-code', CLAUDE_MODEL, CLAUDE_MODEL_ALT], ['openai', 'codex', CODEX_MODEL, CODEX_MODEL_ALT]] as const) {
+    await t.test(`${agentKind}: a restored account that is paused gives way to another account of the same connection`, async st => {
+      const f = await createJointFixture(st);
+      const id = `grp-sched-moves-${agentKind}`;
+      await f.registerGroup(kind);
+      await writeAccountBindings([`task:${id}`], kind, SECOND);
+      await f.createSessionRow(id, agentKind, kind, model);
+      assert.equal((await f.sendGroupTurn(id, agentKind, kind, model, 'before the schedule')).terminal?.type, 'done');
+      const live = f.graph.maker.getSession(id)!.sdkSessionId!;
+      if (kind === 'anthropic') f.writeClaudeHistory(SECOND, live);
+      else f.writeCodexRollout(f.codexDirOf(SECOND), live);
+      await f.recordPersistedHistory(id, live);
+      await f.runtimeSelection.useScheduledModel(id, { agentKind, providerId: kind, model: alternative, accountId: THIRD, effort: null, fastMode: false }, { check() {} });
+      assert.equal((await f.sendGroupTurn(id, agentKind, kind, alternative, 'the scheduled message')).terminal?.type, 'done');
+
+      await openOnly(kind, 'default');
+      await f.runtimeSelection.restoreScheduledModel(id);
+      const after = await f.sendGroupTurn(id, agentKind, kind, model, 'after the schedule');
+      assert.equal(after.terminal?.type, 'done', JSON.stringify(after.terminal));
+      assert.deepEqual([f.receivedBy('the scheduled message').map(([account]) => account), f.receivedBy('after the schedule')],
+        [[THIRD], [[MAIN, 'with the conversation']]]);
+      assert.equal(readAccountBinding(`task:${id}`, kind)?.accountId, 'default');
+    });
+  }
 });
 
 test('12. wired binding clear and group admission refuse profile hold and lost authority with zero binding writes and zero primary fallback', unix, async t => {
@@ -2250,7 +2370,7 @@ test('14. #27445 removed extra account during scheduled override or restore expl
   });
 });
 
-test('15. linked login replacement stops provider-group Claude and ChatGPT tasks before next send or scheduled restore without old identity or primary fallback', unix, async t => {
+test('15. linked login replacement keeps provider-group Claude and ChatGPT tasks off the old identity before next send or scheduled restore', unix, async t => {
   const f = await createJointFixture(t);
   await f.registerGroup('anthropic');
   await f.registerGroup('openai');
@@ -2328,6 +2448,7 @@ test('15. linked login replacement stops provider-group Claude and ChatGPT tasks
   assert.equal(f.codexLaunches().at(-1)!.home, f.codexDirOf(THIRD));
 
   const claudeBeforeReplacedRestore = f.claudeLaunches().length;
+  await openOnly('anthropic', SECOND);
   await f.runtimeSelection.restoreScheduledModel('grp-linked-claude');
   const cRestored = await f.sendGroupTurn('grp-linked-claude', 'claude-code', 'anthropic', CLAUDE_MODEL, 'restore to replaced linked Claude');
   assert.equal(cRestored.terminal?.type ?? 'rejected', cRestored.terminal ? 'error' : 'rejected',
@@ -2340,6 +2461,7 @@ test('15. linked login replacement stops provider-group Claude and ChatGPT tasks
     f.writeCodexRollout(oLinkedHome, oLive.sdkSessionId);
     await f.recordPersistedHistory('grp-linked-codex', oLive.sdkSessionId);
   }
+  await openOnly('anthropic', THIRD);
   await f.runtimeSelection.useScheduledModel(
     'grp-linked-codex',
     { agentKind: 'claude-code', providerId: 'anthropic', model: CLAUDE_MODEL_ALT, accountId: THIRD, effort: null, fastMode: false },
@@ -2350,13 +2472,13 @@ test('15. linked login replacement stops provider-group Claude and ChatGPT tasks
   assert.equal(f.claudeLaunches().at(-1)!.configDir, f.claudeDirOf(THIRD));
 
   const codexBeforeReplacedRestore = f.codexLaunches().length;
+  await openOnly('openai', SECOND, 'default');
   await f.runtimeSelection.restoreScheduledModel('grp-linked-codex');
   const oRestored = await f.sendGroupTurn('grp-linked-codex', 'codex', 'openai', CODEX_MODEL, 'restore to replaced linked ChatGPT');
-  assert.equal(oRestored.terminal?.type ?? 'rejected', oRestored.terminal ? 'error' : 'rejected',
-    `restore to replaced linked ChatGPT must stop: oRestored=${JSON.stringify(oRestored.terminal)}`);
-  assert.equal(f.codexLaunches().length, codexBeforeReplacedRestore, 'restore to replaced linked ChatGPT must launch zero Codex processes');
+  assert.equal(oRestored.terminal?.type, 'done', JSON.stringify(oRestored.terminal));
+  assert.deepEqual([[...new Set(f.codexLaunchedAccounts().slice(codexBeforeReplacedRestore))], f.receivedBy('restore to replaced linked ChatGPT', 'linked codex initial')],
+    [[MAIN], [[MAIN, 'with the conversation']]], 'the restored task goes on with another account, never the replaced login');
   assert.equal(f.claudeLaunchedAccounts().includes(MAIN), false);
-  assert.equal(f.codexLaunchedAccounts().includes(MAIN), false);
 
   const seenFactsArgs: Array<{ provider: string; accountId: string; fresh?: boolean; reservePercent?: number }> = [];
   const alloc = createGroupAccountAllocation({
