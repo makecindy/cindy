@@ -12,7 +12,6 @@ const latest = 'local-db:messages:view';
 const detail = 'local-db:sessions:get';
 const send = 'maker:send';
 const file = 'device-link:file-peer';
-// A phone waits this long for the old open to be answered before it hands the open to a newly attached session.
 const OPEN_OBSERVATION_MS = 250;
 type Receive = Parameters<SessionWire['onData']>[0];
 
