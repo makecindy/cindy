@@ -142,6 +142,7 @@ describe('production reader to v2 coverage seam', () => {
     expect(Object.keys(inspection.fields).filter(id => !Object.hasOwn(report.fields, id)).sort())
       .toEqual([
         'agentResource.maxDelegationDepth',
+        'agentResource.saveWhenPowerIsShort',
         'deviceLink.keepAwakeOnBattery',
         'gitSafety.autoInitProjectGit',
         'gitSafety.mode',

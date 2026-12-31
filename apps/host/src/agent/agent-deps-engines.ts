@@ -23,6 +23,7 @@ export const PORTS_ONLY_CODEX_READS = {
   isolateCodexAccountSessions: undefined,
   needsCodexFastCatalog: undefined,
   onCodexLocalModelsListed: undefined,
+  codexCommandGate: undefined,
   prepareCodexExtraSpawnConfig: undefined,
   prepareCodexHostToolCatalog: undefined,
   prepareCodexLocalCredentialModeSwitch: undefined,

@@ -1,4 +1,8 @@
 import type { TrackedExecutionProcess } from '../../process-monitor/codex-process-registry.js';
+import {
+  COMMAND_NOT_STARTED_MESSAGE, COMMAND_PERMISSION_CHANGED_MESSAGE, type AdmitCommand, type CommandPermit,
+} from '../../maker-host/command-admission.js';
+import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
 
 import {
@@ -54,6 +58,8 @@ export interface ExecutorTaskMedia {
 
 export type ExecutorTaskMediaReader = (url: string, signal?: AbortSignal) => Promise<ExecutorTaskMedia>;
 
+export const FORWARDED_COMMAND_QUEUE_MAX_MS = 120_000;
+
 export interface RemoteExecutorOptions {
   workspace: ExecutorWorkspace;
   onLocalProcess?(child: TrackedExecutionProcess): void;
@@ -64,6 +70,8 @@ export interface RemoteExecutorOptions {
   videoMaxBytes?: number;
   capture?: ExecutorCaptureHooks;
   tempDir?: string;
+  commandLimits?(localEnv: NodeJS.ProcessEnv): Record<string, string>;
+  admitCommand?: AdmitCommand;
   backgroundWorkTimeoutMs?: number;
   extractPdfText?: PdfTextExtractor;
   webFetch?: GuardedFetch;
@@ -147,6 +155,7 @@ export class RemoteExecutor {
   private permissionGeneration = 0;
   private confirmationAbort = new AbortController();
   private confirmationTail?: Promise<void>;
+  private admissionAbort = new AbortController();
   private readonly unwatchCredentialGrant?: () => void;
 
   constructor(private readonly opts: RemoteExecutorOptions) {
@@ -197,11 +206,21 @@ export class RemoteExecutor {
     this.cancelPendingConfirmations();
   }
 
+  cancelQueuedCommands(): void {
+    const previous = this.admissionAbort;
+    this.admissionAbort = new AbortController();
+    previous.abort();
+  }
+
   cancelPendingConfirmations(): void {
     this.permissionGeneration += 1;
     const previous = this.confirmationAbort;
     this.confirmationAbort = new AbortController();
     previous.abort();
+  }
+
+  permissionVersion(): number {
+    return this.permissionGeneration;
   }
 
   recordApproval(action: ExecutorAction): void {
@@ -360,6 +379,7 @@ export class RemoteExecutor {
     if (this.closed) return;
     this.closed = true;
     this.cancelPendingConfirmations();
+    this.cancelQueuedCommands();
     this.unwatchCredentialGrant?.();
     await this.shell.close();
   }
@@ -509,15 +529,25 @@ export class RemoteExecutor {
           this.workspace.virtualizeDirs([this.shell.getTempDir()]);
           const command = this.workspace.mapCommand(str(body, 'command'), resolveExecutorShell().dialect);
           const cwd = this.resolvePath(optionalString(body, 'cwd') ?? this.workspace.workingDir);
-          await this.authorize({ kind: 'exec', command, cwd }, signal);
+          const action: ExecutorAction = { kind: 'exec', command, cwd };
+          const permissionVersion = this.permissionVersion();
+          await this.authorize(action, signal);
           const timeoutSeconds = optionalNumber(body, 'timeout');
           const timeoutMs = timeoutSeconds && timeoutSeconds > 0
             ? Math.min(timeoutSeconds, PI_BASH_MAX_TIMEOUT_SECONDS) * 1000
             : undefined;
+          const permit = await this.admitCommand(command, false, signal);
+          if (permit.status === 'refused') throw new ExecutorRequestError('BUSY', COMMAND_NOT_STARTED_MESSAGE);
+          if (permit.status === 'aborted') return { output: '', exitCode: null, aborted: true };
+          if (!this.stillAllowed(action, permissionVersion)) {
+            permit.release();
+            throw new ExecutorRequestError('EACCES', COMMAND_PERMISSION_CHANGED_MESSAGE);
+          }
           let result: Awaited<ReturnType<ShellSession['runForeground']>>;
           try {
             result = await this.shell.runForeground(command, { cwd, timeoutMs, signal, env: this.guardedCommandEnv() });
           } finally {
+            permit.release();
             this.opts.capture?.noteOpaqueWrite();
           }
           const diagnostic = [
@@ -731,7 +761,7 @@ export class RemoteExecutor {
   private guardedCommandEnv(): NodeJS.ProcessEnv {
     const env = { ...process.env };
     applyMacOsPkillGuardEnv(env, { mode: 'path-only' });
-    return env;
+    return { ...env, ...this.opts.commandLimits?.(env) };
   }
 
   private forwardedBashEnv(): NodeJS.ProcessEnv {
@@ -748,22 +778,49 @@ export class RemoteExecutor {
     return env;
   }
 
+  private stillAllowed(action: ExecutorAction, permissionVersion: number): boolean {
+    return permissionVersion === this.permissionVersion() || this.check(action).ok;
+  }
+
+  private async admitCommand(command: string, background: boolean, signal?: AbortSignal): Promise<CommandPermit> {
+    if (!this.opts.admitCommand) return { status: 'admitted', release: () => {} };
+    return this.opts.admitCommand({
+      command,
+      background,
+      giveUpAfterMs: FORWARDED_COMMAND_QUEUE_MAX_MS,
+      signal: signal ? AbortSignal.any([signal, this.admissionAbort.signal]) : this.admissionAbort.signal,
+    });
+  }
+
   private async bash(args: Record<string, unknown>, signal?: AbortSignal, startedEpoch?: number): Promise<ToolResult> {
     const rawCommand = args.command;
     if (typeof rawCommand !== 'string' || !rawCommand.trim()) return textResult('command is required.', true);
     const command = this.workspace.mapCommand(rawCommand, resolveExecutorShell().dialect);
     const cwd = await this.shell.resolveCwd();
-    await this.authorizeTool({ kind: 'exec', command, cwd }, signal);
+    const action: ExecutorAction = { kind: 'exec', command, cwd };
+    const permissionVersion = this.permissionVersion();
+    await this.authorizeTool(action, signal);
     const timeout = optionalNumber(args, 'timeout');
     const label = typeof args.description === 'string' && args.description.trim()
       ? args.description.trim()
       : undefined;
+    const background = args.run_in_background === true;
+    const permit = await this.admitCommand(command, background, signal);
+    if (permit.status === 'refused') return textResult(COMMAND_NOT_STARTED_MESSAGE, true);
+    if (permit.status === 'aborted') return textResult('[Command was interrupted]', true);
+    if (!this.stillAllowed(action, permissionVersion)) {
+      permit.release();
+      return textResult(COMMAND_PERMISSION_CHANGED_MESSAGE, true);
+    }
     let result: Awaited<ReturnType<ShellSession['run']>>;
+    let keepsRunning = false;
     try {
-      result = args.run_in_background === true
-        ? await this.shell.startBackground(command, cwd, startedEpoch, timeout, label)
+      result = background
+        ? await this.shell.startBackground(command, cwd, startedEpoch, timeout, label, permit.release)
         : await this.shell.run(command, cwd, timeout, signal);
+      keepsRunning = background && !result.isError;
     } finally {
+      if (!keepsRunning) permit.release();
       this.opts.capture?.noteOpaqueWrite();
     }
     return textResult(await this.mapText(result.text), result.isError);

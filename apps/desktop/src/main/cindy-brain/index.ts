@@ -9459,7 +9459,7 @@ export function registerGhostIpc(
   ghostSetupKvStore = ghostKv;
   configurePluginSettings({
     entries: () => pluginSettingsEntries(listPluginHostUi(), readPluginHostUi),
-    read: instance => ghostKv.read(instance),
+    readStrict: ghostKv.readStrict,
     write: (instance, value) => {
       ghostKv.write(instance, value);
       getGhostSetupChangeBus().emit(instance, { source: 'kv' });

@@ -706,6 +706,12 @@
       "progressUnavailable": "Limite {{limit}} · dados indisponíveis",
       "paused": "Este provedor compartilhado atingiu o limite de uso de 30 dias definido por quem compartilhou. Troque para outro provedor ou peça para ajustar o limite."
     },
+    "accountPick": {
+      "title": "Conta para uso remoto e compartilhado",
+      "description": "Novas tarefas vindas de compartilhamentos ou dos seus outros computadores escolhem a conta desta forma. As tarefas no computador do provedor que não usam roteamento inteligente também.",
+      "saveFailed": "Não foi possível salvar esta opção. Tente novamente.",
+      "unsupported": "O computador do provedor ainda não permite alterar isto aqui."
+    },
     "modelAccess": {
       "title": "Modelos permitidos para uso remoto",
       "description": "Limita apenas o uso remoto. O uso local não muda. As alterações salvas são aplicadas ao criar uma tarefa, trocar de modelo ou enviar a próxima mensagem.",
@@ -7100,7 +7106,7 @@
         "quota": "Verifique o saldo e a cota com o provedor."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },
@@ -7397,32 +7403,42 @@
     "agentResource": {
       "saveFailed": "Falha ao salvar. Tente novamente.",
       "title": "Uso de recursos do Agent",
-      "description": "Limite os recursos do sistema que o trabalho de linha de comando dos Agents pode usar, para que testes ou compilações em paralelo não deixem seu computador lento. O padrão é velocidade máxima e se aplica apenas a Agents locais, não a máquinas remotas (SSH).",
+      "description": "Limite os recursos do sistema que o trabalho de linha de comando dos Agents pode usar, para que testes ou compilações em paralelo não deixem seu computador lento. O padrão é Automático e se aplica apenas a Agents locais, não a máquinas remotas (SSH).",
       "preset": "Perfil",
       "presets": {
         "full": "Velocidade máxima",
-        "balanced": "Equilibrado",
-        "background": "Segundo plano"
+        "balanced": "Automático",
+        "background": "Baixo impacto"
       },
       "presetHints": {
-        "full": "Sem limites (padrão). Os Agents usam a máquina em velocidade máxima; ao voltar de outro perfil, os Agents já em execução só recuperam totalmente o desempenho após serem reiniciados.",
-        "balanced": "Fila de comandos + prioridade reduzida + limites de threads das ferramentas: os Agents continuam trabalhando, mas os aplicativos em primeiro plano sempre têm prioridade.",
+        "full": "Sem limites. Os Agents usam a máquina em velocidade máxima; ao voltar de outro perfil, os Agents já em execução só recuperam totalmente o desempenho após serem reiniciados.",
+        "balanced": "Padrão. Com o computador livre, os comandos são executados normalmente. Se ele ficar lento ou faltar memória, menos comandos pesados novos são iniciados, e o limite se recupera aos poucos.",
         "background": "Prioridade mínima (núcleos de eficiência no macOS) + limite rígido de simultaneidade: silencioso e responsivo, mas os Agents ficam visivelmente mais lentos.",
         "custom": "Combinação personalizada. Ajuste os campos abaixo diretamente."
       },
       "maxConcurrent": "Limite de comandos simultâneos",
-      "maxConcurrentHint": "Número máximo de comandos que o mecanismo do Claude Code pode executar ao mesmo tempo; comandos extras aguardam em uma fila. 0 significa ilimitado. Os comandos do Codex são executados em seu próprio sandbox, sem um hook por comando, e são controlados pelas camadas de prioridade e limite de threads.",
+      "maxConcurrentHint": "Compartilhado por todas as tarefas neste computador. Comandos pesados, como testes e builds, inclusive em segundo plano, aguardam em uma fila ao atingir o limite. 0 significa ilimitado. O Pi e os mecanismos de plugins não entram na fila e seguem os limites de prioridade e de threads.",
       "priority": "Prioridade do processo",
-      "priorityHint": "Reduza para que os Agents usem apenas a capacidade ociosa e os aplicativos em primeiro plano continuem responsivos. A redução alcança os Agents em execução em cerca de 15 segundos; voltar para Normal só se aplica a Agents iniciados depois.",
+      "priorityHint": "Reduza para que os Agents e os comandos deles cedam recursos aos aplicativos em primeiro plano. Os comandos em execução se ajustam em cerca de 15 segundos. No Mac, Baixa só atua quando o computador está lento e a velocidade volta na hora; em outros sistemas, alguns Agents só se recuperam totalmente depois de reiniciar.",
       "priorityOptions": {
         "normal": "Normal",
         "low": "Baixa",
         "lowest": "Mínima"
       },
       "capThreads": "Limitar paralelismo das ferramentas",
-      "capThreadsHint": "Injeta variáveis de ambiente como VITEST_MAX_FORKS e MAKEFLAGS para que um único comando de teste ou compilação não use todos os núcleos da CPU. Aplica-se apenas a Agents iniciados depois; variáveis definidas por você nunca são substituídas.",
+      "capThreadsHint": "Injeta variáveis de ambiente como CARGO_BUILD_JOBS e GOMAXPROCS para que um único comando de teste ou compilação não use todos os núcleos da CPU. Aplica-se apenas a Agents iniciados depois; variáveis definidas por você nunca são substituídas.",
       "delegationDepth": "Limite de profundidade de delegação",
-      "delegationDepthHint": "Número máximo de delegações aninhadas de tarefas ao longo da cadeia de origem. Padrão 4; 0 desativa a verificação de profundidade (os limites de concorrência e frequência continuam valendo). As alterações entram em vigor imediatamente."
+      "delegationDepthHint": "Número máximo de delegações aninhadas de tarefas ao longo da cadeia de origem. Padrão 4; 0 desativa a verificação de profundidade (os limites de concorrência e frequência continuam valendo). As alterações entram em vigor imediatamente.",
+      "powerSaving": "Economizar energia quando ela estiver baixa",
+      "powerSavingHint": "No Mac, quando a bateria cai para 20%, continua descarregando na tomada ou o Modo Pouca Energia está ativado, no máximo 2 comandos pesados são executados ao mesmo tempo e os Agents passam para a prioridade mínima. Seus ajustes não mudam e voltam a valer quando a energia se recupera.",
+      "powerNotice": {
+        "lowBattery": "A bateria está fraca. Os Agents estão mais lentos para economizar energia.",
+        "losingCharge": "A bateria está descarregando na tomada. Os Agents estão mais lentos para economizar energia.",
+        "lowPowerMode": "O Modo Pouca Energia está ativado. Os Agents estão mais lentos para economizar energia.",
+        "resume": "Retomar velocidade",
+        "dismiss": "Fechar",
+        "resumeFailed": "Não foi possível retomar a velocidade. Tente novamente."
+      }
     },
     "piPackages": {
       "title": "Extensões do Pi",
@@ -9751,7 +9767,8 @@
           "hintProjectUnavailable": "O modelo definido para “{{project}}” em Projetos e modelos não está disponível agora. Escolha outro lá ou um para este grupo aqui.",
           "hintFixed": "Este grupo tem um modelo próprio. As tarefas deste grupo cujo modelo não foi alterado mudam na próxima mensagem; as novas tarefas usam este modelo.",
           "followDefault": "Seguir a configuração de novas conversas",
-          "followProject": "Seguir o projeto “{{project}}”"
+          "followProject": "Seguir o projeto “{{project}}”",
+          "followCompanion": "Seguir amigo"
         },
         "permission": {
           "label": "Permissões",
@@ -9811,16 +9828,46 @@
           "resume": "Retomar",
           "chip": "Membros podem perguntar",
           "pausedChip": "Membros pausados",
-          "resumeFailed": "Não foi possível retomar. Tente mais tarde."
+          "resumeFailed": "Não foi possível retomar. Tente mais tarde.",
+          "enabledHint": "Quando ativado, outros membros que mencionarem o bot com @ também recebem respostas usando o projeto e o modelo deste grupo.",
+          "allChip": "Membros usam permissão do grupo",
+          "permission": {
+            "label": "Permissões dos membros",
+            "default": {
+              "title": "No máximo Revisão automática",
+              "hint": "Os pedidos deles não contam como sua aprovação, então ações externas ou sensíveis pedem sua confirmação primeiro. Suas próprias perguntas continuam usando as permissões deste grupo."
+            },
+            "all": {
+              "title": "Mesmas permissões deste grupo (como eu)",
+              "hint": "Os membros executam diretamente com as permissões deste grupo. A edição da memória pessoal e o controle entre tarefas continuam protegidos."
+            },
+            "allConfirm": {
+              "title": "Permitir que todos os membros de {{name}} usem as permissões do grupo?",
+              "description": "Os membros deixarão de ficar limitados à Revisão automática e usarão a permissão atual deste grupo ({{mode}}). Se depois você mudar este grupo para Acesso total, eles também terão Acesso total. Memória pessoal e controle entre tarefas continuam protegidos.",
+              "bypassTitle": "Permitir que todos os membros de {{name}} usem Acesso total?",
+              "bypassDescription": "Este grupo está em Acesso total. Qualquer pessoa no grupo que mencionar o bot com @ poderá ler ou gravar arquivos e executar comandos neste computador sem confirmação, e mensagens do grupo podem induzir ações. Memória pessoal e controle entre tarefas continuam protegidos. Ative apenas em grupos de confiança total.",
+              "confirm": "Permitir",
+              "cancel": "Cancelar"
+            },
+            "allBypassWarning": "Acesso total ativo: qualquer pessoa no grupo que mencionar o bot com @ pode ler ou gravar arquivos e executar comandos sem confirmação."
+          }
         },
         "statusCustom": "Ajustes próprios",
         "shownHint": "Mostrando {{shown}} de {{total}}. Digite um nome para filtrar.",
-        "fieldsNote": "Mudanças de projeto, modelo e permissões valem a partir da próxima tarefa criada neste grupo; tarefas em andamento não são movidas.",
+        "fieldsNote": "Alterações de modelo e permissão passam a valer na próxima mensagem. Alterações de projeto valem ao iniciar a próxima tarefa; tarefas em andamento não são movidas.",
         "channelCount_many": "{{count}} canais",
         "membersCount_many": "{{count}} abertos a membros",
         "dm": {
           "name": "Mensagens diretas",
           "kind": "Todas as mensagens diretas"
+        },
+        "dmNote": "Alterações de modelo e permissão passam a valer na próxima mensagem.",
+        "groupActivation": {
+          "label": "Quando responder",
+          "hint": "“Todas as mensagens” lê cada mensagem do grupo e consome mais chamadas de modelo.",
+          "mention": "Somente com @menção",
+          "always": "Todas as mensagens",
+          "alwaysChip": "Todas as mensagens"
         }
       },
       "companionBots": {
@@ -9834,7 +9881,8 @@
         "chats": "Grupos e mensagens diretas",
         "chatsHint": "Abra uma linha para dar a ela projeto, modelo e permissões próprios. O resto segue os padrões acima.",
         "more": "Mais configurações",
-        "connection": "Conexão"
+        "connection": "Conexão",
+        "chatsHintCompanion": "Abra uma linha para definir projeto, modelo e permissões próprios. O que não for definido segue o padrão do amigo."
       },
       "bots": {
         "title": "Bots",
@@ -30889,8 +30937,18 @@
       "refused": "O modelo recusou a solicitação",
       "location": "Esta tarefa não pode usar este local"
     },
-    "cooldownKind": {"connection": "Falha de conexão", "billing": "Falha de cobrança", "model": "Falha do modelo", "device": "Falha do dispositivo"},
-    "cooldownScope": {"device": "Dispositivo", "provider": "Provedor", "account": "Conta", "model": "Modelo"},
+    "cooldownKind": {
+      "connection": "Falha de conexão",
+      "billing": "Falha de cobrança",
+      "model": "Falha do modelo",
+      "device": "Falha do dispositivo"
+    },
+    "cooldownScope": {
+      "device": "Dispositivo",
+      "provider": "Provedor",
+      "account": "Conta",
+      "model": "Modelo"
+    },
     "why": {
       "cooldownUntil": "Ignorado temporariamente após uma falha recente; o tempo de espera é compartilhado entre tarefas. Na seleção, restavam cerca de {{seconds}} segundos para tentar novamente.",
       "expiringQuota": "Restam {{left}}% da cota, que é redefinida {{reset}}, por isso vai primeiro",
