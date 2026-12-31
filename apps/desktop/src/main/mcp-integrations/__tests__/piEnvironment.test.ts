@@ -1364,6 +1364,27 @@ describe('piEnvironment per-session identity', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it('applies the session MCP provider filter after readiness restores providers', async () => {
+    const providers: McpProvider[] = [makeProvider('cindy'), makeProvider('filtered_out')];
+    const env = createPiEnvironment({
+      startCodexHttpBridge,
+      withMcpRouteIdentity,
+      ensureMcpProvidersReady: async () => {
+        if (!providers.some(provider => provider.name === 'recovered')) providers.push(makeProvider('recovered'));
+      },
+    });
+    const config = await env.getPiExtraSpawnConfig(providers, noopLogger(), {
+      workingDir: '',
+      resolveMcpProviders: () => providers.filter(provider => provider.name !== 'filtered_out'),
+    });
+    try {
+      expect(config?.mcpBridge?.servers.map(server => server.name)).toEqual(['cindy', 'recovered']);
+    } finally {
+      config?.disposeSessionCtx?.();
+      await env.shutdownPiEnvironment();
+    }
+  });
+
   it('keeps builtin cindy_helper available when custom MCP providers are not ready', async () => {
     const env = createPiEnvironment({
       startCodexHttpBridge,

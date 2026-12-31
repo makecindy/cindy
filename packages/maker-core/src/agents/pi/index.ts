@@ -2571,7 +2571,6 @@ export class PiAgent extends BaseAgent {
           )
         : hardReadOnly ? [] : providers
     );
-    const mcpProviders = selectMcpProviders(this.deps.mcpProviders ?? []);
     const currentMcpProviders = () => selectMcpProviders(this.deps.mcpProviders ?? []);
     const filesystemReadTools = ['read', 'grep', 'find', 'ls'];
     const snapshotHiddenTools = imQuery?.snapshot ? new Set(filesystemReadTools) : undefined;
@@ -3698,8 +3697,9 @@ export class PiAgent extends BaseAgent {
     } else if (!reviewMode && !remoteSkipMcpBridge && this.deps.preparePiExtraSpawnConfig) {
       try {
         const extra = await this.deps.preparePiExtraSpawnConfig(
-          mcpProviders,
+          currentMcpProviders(),
           {
+          resolveMcpProviders: currentMcpProviders,
           sessionId: opts.sessionId,
           ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
           workingDir: opts.workingDir,
@@ -8023,6 +8023,7 @@ export class PiAgent extends BaseAgent {
           return { status: 'unsupported' };
         }
         const buildContext = (previewOnly: boolean, targetVendorOptions: Record<string, unknown>) => ({
+          resolveMcpProviders: currentMcpProviders,
           sessionId: opts.sessionId,
           ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
           workingDir: opts.workingDir,

@@ -66,22 +66,22 @@ export async function updateCustomMcpServer(
   token: string,
   clearToken: boolean,
 ): Promise<void> {
-  await window.electronAPI.maker.updateCustomMcpServer(config);
   const t = token.trim();
+  const storageKey = customMcpSecretStorageKey(config.id);
   let tokenChanged = false;
+  if (!t && clearToken) {
+    const removed = await window.electronAPI.safeStorageRemove(storageKey);
+    if (!removed?.success) throw new Error(removed?.error ?? 'MCP_TOKEN_REMOVE_FAILED');
+    tokenChanged = true;
+  }
+  await window.electronAPI.maker.updateCustomMcpServer(config);
   if (t) {
     try {
-      const ok = await window.electronAPI.safeStorageStore(customMcpSecretStorageKey(config.id), t);
+      const ok = await window.electronAPI.safeStorageStore(storageKey, t);
       if (!ok) console.warn('[customMcpServers] safeStorageStore returned false (safeStorage unavailable) — token not saved');
       else tokenChanged = true;
     } catch (err) {
       console.warn('[customMcpServers] safeStorageStore failed on update (non-fatal)', err);
-    }
-  } else if (clearToken) {
-    try {
-      await window.electronAPI.safeStorageRemove(customMcpSecretStorageKey(config.id));
-      tokenChanged = true;
-    } catch {
     }
   }
   if (tokenChanged) {

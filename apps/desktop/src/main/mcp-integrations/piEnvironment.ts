@@ -129,14 +129,16 @@ async function getPiExtraSpawnConfig(
   sessionCtx?: PiExtraSpawnConfigContext,
 ): Promise<PiExtraSpawnConfig | null> {
   const observedShutdownEpoch = shutdownEpoch;
-  let activeProviders = providers;
+  let readinessFailed = false;
   try {
     await ports.ensureMcpProvidersReady?.();
   } catch {
     logger.warn('pi MCP custom provider readiness check failed; continuing with builtin providers only');
-    activeProviders = providers.filter(provider => !(provider instanceof CustomMcpProvider));
+    readinessFailed = true;
   }
   if (environmentShuttingDown || observedShutdownEpoch !== shutdownEpoch) return null;
+  let activeProviders = sessionCtx?.resolveMcpProviders?.() ?? providers;
+  if (readinessFailed) activeProviders = activeProviders.filter(provider => !(provider instanceof CustomMcpProvider));
   const previewOnly = sessionCtx?.previewOnly === true;
   const vendorOptions = previewOnly
     ? { ...(sessionCtx?.vendorOptions ?? {}) }

@@ -309,6 +309,7 @@ export interface PiExtraSpawnConfigContext {
   recordMcpToolResults?: boolean;
   remoteHostId?: string | null;
   previewOnly?: boolean;
+  resolveMcpProviders?: () => McpProvider[];
 }
 
 export type CodexSubagentRoutingProfile = 'default' | 'configured' | 'oauth-default' | 'smart';

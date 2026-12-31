@@ -3199,6 +3199,30 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     }
   });
 
+  it('recomputes read-only IM MCP providers after startup readiness updates them', async () => {
+    const providers = [
+      { name: 'cindy' },
+      { name: 'local_custom', remoteCustomMcp: false },
+      { name: 'remote_custom', remoteCustomMcp: true },
+    ];
+    let resolved: string[] = [];
+    const handle = await new PiAgent(buildDeps({
+      mcpProviders: providers,
+      preparePiExtraSpawnConfig: async (_providers, ctx) => {
+        providers.push({ name: 'recovered_custom', remoteCustomMcp: true });
+        resolved = (ctx?.resolveMcpProviders?.() ?? []).map(provider => provider.name);
+        return { mcpBridge: null, mcpEnv: {} };
+      },
+    })).startSession({
+      ...opts(), readOnlyTools: true, imProjectQuery: { requested: false, imLazyWorktree: true },
+    });
+    try {
+      expect(resolved).toEqual(['cindy', 'remote_custom', 'recovered_custom']);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('does not surface an aborted gateway error when Host stop beats agent_start', async () => {
     const handle = await new PiAgent(buildDeps()).startSession(opts());
     const events: Array<{ type: string; data?: unknown }> = [];
