@@ -13,7 +13,13 @@ import {
 } from './assembly/windows-shutdown.ts';
 import { runReplacementStopCommand } from './assembly/host-replacement-stop.ts';
 import { startLinuxInstallWatch } from './agent/linuxInstallWatchCore.ts';
-import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
+import {
+  remoteEdgeHandoffAllowed,
+  settleHostRemoteDaemonStop,
+  type HostStopHandoffGates,
+  type HostStopIntent,
+  type HostStopOwner,
+} from './agent/hostStopCore.ts';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import { confirmCloudGuestWhenOnline, readCloudGuest } from '@cindy/auth-client/linux-cloud';
@@ -1218,7 +1224,12 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
     if (edge) activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
     activeDeviceLink.setDelegatedToDaemon(
       true,
-      (patch) => { if (live() && remoteDaemonBridge === currentBridge) currentBridge.syncSettings(patch); },
+      (patch) => {
+        if (!retiringDaemon && epoch === daemonEpoch && activeOwner === ownerAtAttach
+          && remoteDaemonBridge === currentBridge && deviceLink === activeDeviceLink) {
+          currentBridge.syncSettings(patch);
+        }
+      },
       {
         isOnline: () =>
           live() && remoteDaemonBridge === currentBridge &&
@@ -7718,9 +7729,19 @@ const hostCompanyTokenReporting = wireHostCompanyTokenReporting({
 let linuxInstallWatch: ReturnType<typeof startLinuxInstallWatch> | undefined;
 const runDrain = (owner: HostStopOwner): Promise<void> => {
   if (shuttingDown) return Promise.resolve();
-  const upgradeBridge = remoteEdgeHandoffAllowed(owner, { authClosed, authenticated: account.authenticated,
-    identityReady: hostDeviceIdentity.isRemoteIdentityReady(), boundaryPending: isAppSessionBoundaryPending(),
-    ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
+  const initialAuthClosed = authClosed;
+  const initialBoundaryPending = isAppSessionBoundaryPending();
+  const readHandoffGates = (): HostStopHandoffGates => ({
+    authClosed: initialAuthClosed,
+    authenticated: account.authenticated,
+    identityReady: hostDeviceIdentity.isRemoteIdentityReady(),
+    boundaryPending: initialBoundaryPending,
+    ownershipLost: cutoverSignal?.aborted === true,
+    revocationInProgress: Boolean(
+      retiringDaemon || logoutInFlight || invalidation || deletionFlight?.committed === true || accountSwitcher.isBusy(),
+    ),
+  });
+  const upgradeBridge = remoteEdgeHandoffAllowed(owner, readHandoffGates()) ? remoteDaemonBridge : null;
   shuttingDown = true;
   hostGuestAdoption.dispose();
   hostCompanyTokenReporting.dispose();
@@ -7738,14 +7759,27 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
     cutRequestsAfterMs: owner.source === 'sigterm' && process.platform === 'darwin' ? MAC_SHUTDOWN_CUT_REQUESTS_MS : undefined,
     handoff: () => beginHostOwnerHandoff().then(release => { releaseOwnerBoundary = release; }),
     prepare: async errors => {
-      if (upgradeBridge && remoteDaemonBridge === upgradeBridge && cutoverSignal?.aborted !== true &&
-          edgeRetirement.handoff(upgradeBridge, layout.version, daemonOwner, activeOwner)) {
-        remoteDaemonBridge = null;
-      } else if ((await retireRemoteDaemon('user'))?.status === 'failed') {
-        errors.push(new Error('Remote daemon revocation failed'));
-      }
       const settled = await Promise.allSettled([startup, authRefreshFlight, hostReviewPdf.dispose(), builtinDocsProvider?.close()]);
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
+    },
+    afterDrain: async (errors, drained) => {
+      const result = await settleHostRemoteDaemonStop({
+        owner,
+        drained,
+        gates: readHandoffGates,
+        hasBridge: () => Boolean(upgradeBridge && remoteDaemonBridge === upgradeBridge),
+        handoff: () => {
+          if (!upgradeBridge || !edgeRetirement.handoff(upgradeBridge, layout.version, daemonOwner, activeOwner)) {
+            return false;
+          }
+          daemonEpoch++;
+          remoteDaemonBridge = null;
+          daemonOwner = null;
+          return true;
+        },
+        retire: () => retireRemoteDaemon('user'),
+      });
+      if (result === 'failed') errors.push(new Error('Remote daemon revocation failed'));
     },
     dispose: async () => {
       try { reapCodexToolTreesSync(); }

@@ -11,6 +11,7 @@ export async function finishHostShutdown(boundary: OwnerBoundaryStop,
   ports: {
     handoff(): Promise<void>;
     prepare(errors: unknown[]): Promise<void>;
+    afterDrain?(errors: unknown[], drained: boolean): Promise<void>;
     dispose(): Promise<void>;
     stopProxy(): Promise<unknown>;
     closeResources(): void;
@@ -29,6 +30,10 @@ export async function finishHostShutdown(boundary: OwnerBoundaryStop,
         const undrained = drain.status === 'rejected' ? drain.reason : requestDrainFailure(drain.value);
         if (undrained) errors.push(undrained);
         if (prepared.status === 'rejected') errors.push(prepared.reason);
+        if (ports.afterDrain) {
+          try { await ports.afterDrain(errors, !undrained); }
+          catch (error) { errors.push(error); }
+        }
       },
       dispose: ports.dispose,
     });

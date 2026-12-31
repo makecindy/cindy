@@ -21,6 +21,13 @@ import { RemoteDaemonEdgeManager, type RevocableEdgeCredentialStore } from '../.
 import { createHostAccountSwitcher } from '../auth/account-switch.js';
 import { serializeHostSession } from '../auth/device-identity.mjs';
 import { attachHostToRemoteDaemon, type AttachedHostRemoteDaemonBridge } from '../remote-daemon-bridge.js';
+import { finishHostStop } from '../assembly/host-stop.js';
+import { finishHostShutdown } from '../finish-host-shutdown.js';
+import {
+  settleHostRemoteDaemonStop,
+  type HostStopHandoffGates,
+  type HostStopOwner,
+} from './hostStopCore.js';
 import { createOwnerBoundaryStop, runOwnerBoundary } from './owner-boundary.js';
 import { createHostEdgeRetirement } from './remote-daemon-revocation.js';
 import { allowSkillProjectionOwnerCommit, reconcileHostSkillProjectionOwner, refuseSkillProjectionOwnerCommit } from './skill-projection-owner.js';
@@ -91,11 +98,15 @@ async function fixture(t: TestContext, environment = false) {
     socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello-ack',
       payload: { serverProtocolVersion: PROTOCOL_VERSION, deviceId, userId, serverTime: Date.now() } }));
   }));
+  let daemonDisconnected = Promise.withResolvers<void>();
+  let edgeDisconnected = Promise.withResolvers<void>();
+  let settingsChanged = new EventEmitter();
   async function start() {
     daemon = new RemoteDaemonServer({
       rootDir, version: '1.0.0',
       adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => false },
       initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [] },
+      onSettingsChanged: (next) => { settingsChanged.emit('settings', next); },
     });
     edge = new RemoteDaemonEdgeManager({ daemon, credentialStore: environment ? undefined : store });
     daemon.attachEdgeManager(edge);
@@ -105,7 +116,15 @@ async function fixture(t: TestContext, environment = false) {
     return resumed;
   }
   async function attach() {
-    const connection = await attachHostToRemoteDaemon({ rootDir, hostVersion: '1.0.0', onInvoke: async () => assert.fail() });
+    daemonDisconnected = Promise.withResolvers<void>();
+    edgeDisconnected = Promise.withResolvers<void>();
+    const connection = await attachHostToRemoteDaemon({
+      rootDir,
+      hostVersion: '1.0.0',
+      onInvoke: async () => assert.fail(),
+      onDisconnected: () => { daemonDisconnected.resolve(); },
+      onEdgeStateChanged: (state) => { if (!state.connected) edgeDisconnected.resolve(); },
+    });
     assert(connection);
     bridge = connection;
   }
@@ -121,6 +140,22 @@ async function fixture(t: TestContext, environment = false) {
   assert.match(id!, /^[a-f0-9]{64}$/);
   return {
     dir, rootDir, original, host, intent, attach, id: id!, get bridge() { return bridge; }, get clears() { return clears; },
+    get daemon() { return daemon; },
+    async closeRelay() {
+      for (const socket of relay.clients) socket.terminate();
+      relay.close();
+      await Promise.race([edgeDisconnected.promise, once(new EventEmitter(), 'never', { signal: AbortSignal.timeout(4000) })]).catch(() => undefined);
+    },
+    async closeDaemon() {
+      edge?.dispose();
+      await daemon?.close();
+      if (bridge.client.isConnected) await daemonDisconnected.promise;
+    },
+    async waitForRevokedController(peerId: string) {
+      while (!daemon.getSettings().revokedControllers.includes(peerId)) {
+        await once(settingsChanged, 'settings', { signal: AbortSignal.timeout(4000) });
+      }
+    },
     failCleanup(onceOnly = false) { failClear = true; failClearOnce = onceOnly; },
     allowCleanup() { failClear = false; failClearOnce = false; },
     async retire(fault?: 'primary' | 'both') {
@@ -669,4 +704,207 @@ test('maybeAttachHostRemoteDaemon blocks while boundary is pending and deduplica
   assert(h.wired.getBridge());
   assert.equal(h.wired.getDaemonOwner(), 'owner-a');
   assert.deepEqual(h.boundaryNotices, [{ owner: 'owner-a', daemonOwner: null, bridgeAttached: false }]);
+});
+
+function openUpgradeGates(overrides: Partial<HostStopHandoffGates> = {}): HostStopHandoffGates {
+  return {
+    authClosed: false,
+    authenticated: true,
+    identityReady: true,
+    boundaryPending: false,
+    ownershipLost: false,
+    revocationInProgress: false,
+    ...overrides,
+  };
+}
+
+async function runStopWithRemoteDaemon(input: {
+  owner: HostStopOwner;
+  gates: () => HostStopHandoffGates;
+  hasBridge: () => boolean;
+  handoff: () => boolean;
+  retire: () => Promise<{ status?: string } | undefined>;
+  inFlightRequest?: () => Promise<void>;
+}) {
+  let clean = 0;
+  let closed = 0;
+  let failed = 0;
+  const server = {
+    async stopAccepting(handoff: Promise<void>) {
+      await handoff;
+      await input.inFlightRequest?.();
+      return { drained: true as const };
+    },
+    closeAllConnections() {},
+  };
+  const outcome = await finishHostStop(input.owner, {
+    shutdown: () => finishHostShutdown(createOwnerBoundaryStop({ beginStop() {} }), server, {
+      async handoff() {},
+      async prepare() {},
+      async afterDrain(errors, drained) {
+        const result = await settleHostRemoteDaemonStop({
+          owner: input.owner,
+          drained,
+          gates: input.gates,
+          hasBridge: input.hasBridge,
+          handoff: input.handoff,
+          retire: input.retire,
+        });
+        if (result === 'failed') errors.push(new Error('Remote daemon revocation failed'));
+      },
+      async dispose() {},
+      async stopProxy() {},
+      closeResources() {},
+      releaseService() {},
+    }),
+    finishClean: async () => { clean++; },
+    closeAfter: async () => { closed++; },
+    ownershipLost: () => false,
+  }, { error() {}, fail() { failed++; } });
+  return { outcome, clean, closed, failed };
+}
+
+test('upgrade stop preserves remote desktop edge and records clean exit across online, offline, and daemon-unreachable modes while user/uninstall still fail closed', async t => {
+  const upgradeOwner: HostStopOwner = { source: 'control', intent: 'upgrade', handoff: true };
+
+  const online = await fixture(t);
+  let onlineBridge: AttachedHostRemoteDaemonBridge | null = online.bridge;
+  const onlineResult = await runStopWithRemoteDaemon({
+    owner: upgradeOwner,
+    gates: () => openUpgradeGates(),
+    hasBridge: () => Boolean(onlineBridge),
+    handoff: () => {
+      if (!onlineBridge || !online.host().handoff(onlineBridge, '1.2.0', 'original', 'original')) return false;
+      onlineBridge = null;
+      return true;
+    },
+    retire: async () => assert.fail('online upgrade must not revoke remote daemon'),
+  });
+  assert.equal(onlineResult.outcome.status, 'completed');
+  assert.equal(onlineResult.clean, 1);
+  assert.equal(online.clears, 0);
+  assert.equal(fs.existsSync(online.intent), false);
+
+  const offline = await fixture(t);
+  await offline.closeRelay();
+  let offlineBridge: AttachedHostRemoteDaemonBridge | null = offline.bridge;
+  const offlineResult = await runStopWithRemoteDaemon({
+    owner: upgradeOwner,
+    gates: () => openUpgradeGates(),
+    hasBridge: () => Boolean(offlineBridge),
+    handoff: () => {
+      if (!offlineBridge || !offline.host().handoff(offlineBridge, '1.2.0', 'original', 'original')) return false;
+      offlineBridge = null;
+      return true;
+    },
+    retire: async () => assert.fail('offline upgrade must not revoke remote daemon'),
+  });
+  assert.equal(offlineResult.outcome.status, 'completed');
+  assert.equal(offlineResult.clean, 1);
+  assert.equal(offline.clears, 0);
+  assert.equal(fs.existsSync(offline.intent), false);
+
+  const unreachable = await fixture(t);
+  await unreachable.closeDaemon();
+  assert.equal(unreachable.bridge.client.isConnected, false);
+  let unreachableBridge: AttachedHostRemoteDaemonBridge | null = unreachable.bridge;
+  const unreachableUpgrade = await runStopWithRemoteDaemon({
+    owner: upgradeOwner,
+    gates: () => openUpgradeGates(),
+    hasBridge: () => Boolean(unreachableBridge),
+    handoff: () => {
+      if (!unreachableBridge || !unreachable.host().handoff(unreachableBridge, '1.2.0', 'original', 'original')) return false;
+      unreachableBridge = null;
+      return true;
+    },
+    retire: async () => assert.fail('unreachable upgrade without pending revocation must not force revocation'),
+  });
+  assert.equal(unreachableUpgrade.outcome.status, 'completed');
+  assert.equal(unreachableUpgrade.clean, 1);
+  assert.equal(fs.existsSync(unreachable.intent), false);
+
+  for (const intent of ['user', 'uninstall'] as const) {
+    const manual = await fixture(t);
+    await manual.closeDaemon();
+    const manualStop = await runStopWithRemoteDaemon({
+      owner: { source: 'control', intent, handoff: false },
+      gates: () => openUpgradeGates(),
+      hasBridge: () => true,
+      handoff: () => assert.fail(`${intent} stop must never hand off`),
+      retire: () => manual.host().retire(manual.bridge, 'user'),
+    });
+    assert.equal(manualStop.outcome.status, 'failed', intent);
+    assert.equal(manualStop.clean, 0, intent);
+    assert.equal(manualStop.failed, 1, intent);
+  }
+});
+
+test('upgrade stop while revocation is in progress or pending refuses handoff, enforces revocation, and delivers in-flight device kicks before handoff', async t => {
+  const upgradeOwner: HostStopOwner = { source: 'control', intent: 'upgrade', handoff: true };
+
+  const inFlightOk = await fixture(t);
+  let activeRetire: Promise<{ status: string }> | undefined = inFlightOk.host().retire(inFlightOk.bridge, 'logout');
+  const afterRevokeOk = await runStopWithRemoteDaemon({
+    owner: upgradeOwner,
+    gates: () => openUpgradeGates({ revocationInProgress: Boolean(activeRetire) }),
+    hasBridge: () => false,
+    handoff: () => assert.fail('upgrade must not hand off while revocation is in flight'),
+    retire: () => activeRetire!,
+  });
+  activeRetire = undefined;
+  assert.equal(afterRevokeOk.outcome.status, 'completed');
+  assert.equal(afterRevokeOk.clean, 1);
+  assert.equal(inFlightOk.clears, 1);
+
+  const inFlightFail = await fixture(t);
+  const failedRetire = inFlightFail.retire('both');
+  const afterRevokeFail = await runStopWithRemoteDaemon({
+    owner: upgradeOwner,
+    gates: () => openUpgradeGates({ revocationInProgress: true }),
+    hasBridge: () => false,
+    handoff: () => assert.fail('upgrade must not hand off while failing revocation is in flight'),
+    retire: () => failedRetire,
+  });
+  assert.equal(afterRevokeFail.outcome.status, 'failed');
+  assert.equal(afterRevokeFail.clean, 0);
+  assert.equal(afterRevokeFail.failed, 1);
+
+  const pendingOnDisk = await fixture(t);
+  fs.writeFileSync(pendingOnDisk.intent, pendingOnDisk.id, { mode: 0o600 });
+  await pendingOnDisk.closeDaemon();
+  const pendingResult = await runStopWithRemoteDaemon({
+    owner: upgradeOwner,
+    gates: () => openUpgradeGates(),
+    hasBridge: () => true,
+    handoff: () => pendingOnDisk.host().handoff(pendingOnDisk.bridge, '1.2.0', 'original', 'original'),
+    retire: () => pendingOnDisk.host().retire(pendingOnDisk.bridge, 'user'),
+  });
+  assert.equal(pendingResult.outcome.status, 'failed');
+  assert.equal(pendingResult.clean, 0);
+  assert.equal(pendingResult.failed, 1);
+
+  const kicking = await fixture(t);
+  let kickingBridge: AttachedHostRemoteDaemonBridge | null = kicking.bridge;
+  const kickResult = await runStopWithRemoteDaemon({
+    owner: upgradeOwner,
+    gates: () => openUpgradeGates(),
+    hasBridge: () => Boolean(kickingBridge),
+    inFlightRequest: async () => {
+      kickingBridge!.syncSettings({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: ['kicked-phone'],
+      });
+    },
+    handoff: () => {
+      if (!kickingBridge || !kicking.host().handoff(kickingBridge, '1.2.0', 'original', 'original')) return false;
+      kickingBridge = null;
+      return true;
+    },
+    retire: async () => assert.fail('upgrade after device kick sync should hand off cleanly'),
+  });
+  assert.equal(kickResult.outcome.status, 'completed');
+  assert.equal(kickResult.clean, 1);
+  await kicking.waitForRevokedController('kicked-phone');
+  assert.deepEqual(kicking.daemon.getSettings().revokedControllers, ['kicked-phone']);
 });
