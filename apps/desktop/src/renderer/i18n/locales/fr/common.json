@@ -13898,6 +13898,11 @@
         "HOST_START_FAILED": {
           "body": "Le service d’arrière-plan Cindy a rencontré une erreur au démarrage.",
           "action": "Redémarrez le service d’arrière-plan Cindy, puis rouvrez Cindy. Si cela se reproduit, exécutez cindy-host status pour en voir la raison."
+        },
+        "HOST_SIGN_IN_UNREADABLE": {
+          "title": "Reconnectez-vous",
+          "body": "La connexion enregistrée sur cet ordinateur n’a pas pu être lue. Vos données locales et vos conversations sont toujours là, et vous pourrez continuer après vous être reconnecté.",
+          "multipleAccounts": "Les autres comptes devront également se reconnecter individuellement."
         }
       }
     },
