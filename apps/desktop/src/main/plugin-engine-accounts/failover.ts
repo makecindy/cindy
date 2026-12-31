@@ -110,9 +110,10 @@ export async function preparePluginEngineModelSwitch(
   deps: Pick<PluginEngineFailoverDeps, 'isRunning' | 'rebuild' | 'assertSelectionCurrent'> & { detachModelGroup?: boolean },
 ): Promise<boolean> {
   if (row.remoteHostId || row.agentDeviceId || row.model === model) return false;
-  const owner = activeOwnerScopeKey();
   const task = taskAccount(sessionId, row);
-  if (!task || !await needsPluginAccountModelHandoff(task.providerId, task.accountId, model)) return false;
+  if (!task) return false;
+  const owner = activeOwnerScopeKey();
+  if (!await needsPluginAccountModelHandoff(task.providerId, task.accountId, model)) return false;
   if (task.providerId !== task.routeProviderId || deps.isRunning(sessionId)
     || (!deps.detachModelGroup && await readModelGroupRoutedAccount(sessionId, task.routeProviderId)))
     throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Cannot switch the task subscription account');
