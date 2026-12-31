@@ -5,12 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 
+import { providerShareGuestPeer } from '@cindy/device-link';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type BaseAgent, type StartSessionOptions } from '@cindy/maker-core';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 
+import { createHostAutoReview } from './auto-review.js';
 import { configureHostOwner } from './claude-auth.mjs';
 import type { HostChatgptAccounts } from './chatgptAccountsCore.js';
+import { createHostBuiltinRemoteHosting } from './remote-agent-builtin-hosting.js';
 import { activeHostSubscriptionAccounts, createHostSubscriptionAccountsCore, subscriptionAccountStatus } from './subscriptionAccountsCore.js';
 import { createMixedAccountAllocator } from './wave4/providerGroup/mixedAccountCore.js';
 import type { HostSubscriptionAccountFacts } from './wave4/providerGroup/subscriptionAccountFactsCore.js';
@@ -24,6 +27,8 @@ import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { setDiscoveredCodexModels } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
+import { RemoteAgentPoller, RemoteAgentRunClient } from '../../../desktop/src/main/remote-agent/controller/runClient.js';
+import { createRemoteAgentHost } from '../../../desktop/src/main/remote-agent/host/runHost.js';
 import { saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { createSubscriptionProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { accountDirectory, defaultPool, readAccountBinding, readPool, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.js';
@@ -300,6 +305,8 @@ async function limitedFixture(context: TestContext, kind: SubscriptionProvider, 
   let usageReads = 0;
   let failures = 0;
   let unlimited = false;
+  let held = false;
+  let loginReadable = true;
   const clock = Date.now;
   context.mock.method(Date, 'now', () => clock() + elapsed);
   const inAnHour = () => Math.floor(Date.now() / 1000) + 3_600;
@@ -307,7 +314,10 @@ async function limitedFixture(context: TestContext, kind: SubscriptionProvider, 
   const codexWindow = (usedPercent: number) => ({ primary: { usedPercent, windowDurationMins: 300, resetsAt: inAnHour() }, secondary: null });
   const accounts = createHostSubscriptionAccounts({
     claude: {
-      refreshClaudeCliLoginStatus: async () => ({ loggedIn: true, email: login.email }),
+      refreshClaudeCliLoginStatus: async () => {
+        if (!loginReadable) throw new Error('login status timed out');
+        return { loggedIn: true, email: login.email };
+      },
       async readClaudeCliPlanUsage() {
         usageReads++;
         if (!login.limits) throw new Error('usage cannot be read');
@@ -315,7 +325,7 @@ async function limitedFixture(context: TestContext, kind: SubscriptionProvider, 
         return { rateLimits: { five_hour: window(login.limits.main), ...(login.limits.model === undefined ? {} : { seven_day: window(login.limits.model) }) } };
       },
     } as never,
-    codexHome: () => codexHome, legacyCodexProvider: () => ({ authenticated: false }), held: () => false, holdGeneration: () => 0, changed() {}, assertWritable() {}, remoteInvocationAllowed: () => false,
+    codexHome: () => codexHome, legacyCodexProvider: () => ({ authenticated: false }), held: () => held, holdGeneration: () => 0, changed() {}, assertWritable() {}, remoteInvocationAllowed: () => false,
     outboundFetch: async () => { throw new Error('this fixture sends no request'); },
   });
   t.after(() => accounts.close());
@@ -336,7 +346,9 @@ async function limitedFixture(context: TestContext, kind: SubscriptionProvider, 
     fs.writeFileSync(path.join(directory, 'auth.json'), JSON.stringify({ account: { email }, tokens: { access_token: `synthetic-${email}`, account_id: 'workspace' } }));
   };
   return {
-    accounts, signIn, codexWindow, usageReads: () => usageReads,
+    accounts, signIn, codexWindow, id, profile, usageReads: () => usageReads,
+    accountsHeld: (value: boolean) => { held = value; },
+    loginUnreadable: () => { loginReadable = false; },
     usageUnreadable: () => { login.limits = null; },
     usageFails: (times: number) => { failures = times; },
     withoutLimits: () => { unlimited = true; },
@@ -538,4 +550,162 @@ test('a model found by refreshing the list can be chosen at once, by a new task 
   assert.equal(applied, 1);
   (await start('gpt-new', 'fresh'))!.release();
   running.release();
+});
+
+async function remoteChat(context: TestContext, f: Awaited<ReturnType<typeof limitedFixture>>, trust: 'guest' | 'owner', reserve: number) {
+  const t = lifoCleanup(context);
+  const reached: string[] = [];
+  const switches: string[] = [];
+  let finish!: () => void;
+  const closed = new Promise<void>(resolve => { finish = resolve; });
+  const handle = { id: 'native', agentKind: 'claude-code', model: MODEL, setInteractionResolver() {},
+    send: async () => { reached.push('send'); }, steer: async () => { reached.push('steer'); }, abort: async () => {}, close: async () => finish(),
+    events: () => ({ async *[Symbol.asyncIterator]() { await closed; } }),
+    getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }) };
+  const hosting = createHostBuiltinRemoteHosting({
+    getMaker: () => ({ listAvailableAgents: () => ['claude-code'] }) as never,
+    readProviders: async () => [], isRemoteProviderInvocationAllowed: () => true, piAgentHome: () => f.profile,
+    modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null, memberBudget: null, shareReservePercent: reserve }) }),
+    readInheritedReserve: () => 0, readBoundSubscriptionBelowReserve: readHostBoundSubscriptionBelowReserve, readBoundPluginEngineBelowReserve: async () => undefined,
+  });
+  const host = createRemoteAgentHost({ ...hosting, startHosted: async ({ hostSessionId }) => {
+    await writeAccountBindings([`task:${hostSessionId}`], 'anthropic', f.id);
+    return handle as never;
+  }, runsRoot: path.join(f.profile, 'runs'), captureOwner: () => 'owner', isOwnerCurrent: () => true,
+    isControllerAuthorized: () => true, controllerTrust: () => trust, providerAccess: { resolve: async () => 'anthropic', isAllowed: () => true },
+    bindGuestProviderRoute: async () => ({ routeToken: 'route', modelIds: [MODEL], release() {} }),
+    canSwitchLocalAccount: async ({ providerId }) => { switches.push(providerId); return false; } });
+  t.after(() => host.dispose());
+  const poller = new RemoteAgentPoller(async args =>
+    JSON.parse(JSON.stringify(await host.handle(trust === 'guest' ? providerShareGuestPeer('share', 'member', 'guest-device') : 'my-other-computer', JSON.parse(JSON.stringify(args[0]))) ?? null)));
+  const client = new RemoteAgentRunClient(randomUUID(), poller, { onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+    onRequest: async () => ({ type: 'callback', value: undefined }) }, randomUUID);
+  t.after(() => client.abandon('test-finished'));
+  await client.open('claude-code', { sessionId: 'task', virtualWorkspace: true, acceptsGroupSwitch: true, groupAssigned: true,
+    options: { model: MODEL, providerId: 'anthropic' }, workspace: { workingDir: '/controller/work', platform: 'darwin', shell: 'bash' },
+    projectFiles: [], ancestorFiles: [], personal: { files: [] }, mcpServers: [] });
+  return { reached, switches, call: (method: 'send' | 'steer') => client.call(method, [{ content: 'hello', attachments: [] }]) };
+}
+
+const SHARED_RESERVE = /REMOTE_AGENT_UNAVAILABLE.*owner quota reserve/;
+for (const [visitor, trust, held] of [['a guest', 'guest', SHARED_RESERVE], ['your other computer', 'owner', QUOTA_UNREADABLE]] as const) {
+  for (const [saved, used] of [['no saved usage', null], ['older saved usage well above the reserve', 10]] as const) {
+    test(`with ${saved}, a message from ${visitor} waits on the same account while account reads are refused, and the next one is sent once they work again`, async t => {
+      const f = await limitedFixture(t, 'anthropic', MODEL, { pooled: true });
+      f.signIn('owner@example.invalid', { main: 50 });
+      if (used !== null) await f.save('owner@example.invalid', used);
+      const task = await remoteChat(t, f, trust, RESERVE);
+
+      f.accountsHeld(true);
+      await assert.rejects(task.call('send'), held);
+      await assert.rejects(task.call('steer'), held);
+      assert.deepEqual([task.reached, task.switches], [[], []]);
+
+      f.accountsHeld(false);
+      await task.call('send');
+      assert.deepEqual(task.reached, ['send']);
+
+      f.signIn('owner@example.invalid', { main: 85 });
+      f.later(4 * MINUTE);
+      await assert.rejects(task.call('send'), trust === 'guest' ? SHARED_RESERVE : BELOW_RESERVE);
+      assert.equal(task.switches.includes('anthropic'), trust === 'guest');
+    });
+  }
+}
+
+test('a guest whose owner keeps no reserve is not stopped while account reads are refused', async t => {
+  const f = await limitedFixture(t, 'anthropic', MODEL, { pooled: true });
+  f.signIn('owner@example.invalid', { main: 50 });
+  const task = await remoteChat(t, f, 'guest', 0);
+  f.accountsHeld(true);
+
+  await task.call('send');
+
+  assert.deepEqual(task.reached, ['send']);
+});
+
+test('a network failure while reading usage does not stop a guest who was above the reserve', async t => {
+  const f = await limitedFixture(t, 'anthropic', MODEL, { pooled: true });
+  f.signIn('owner@example.invalid', { main: 50 });
+  const task = await remoteChat(t, f, 'guest', RESERVE);
+  await task.call('send');
+
+  f.usageUnreadable();
+  f.later(4 * MINUTE);
+  await task.call('send');
+
+  assert.deepEqual(task.reached, ['send', 'send']);
+});
+
+for (const [name, kind, model] of kinds) {
+  test(`only a refused ${name} account read raises an error; one that fails or times out still gives an answer`, async t => {
+    const f = await limitedFixture(t, kind, model, { pooled: true });
+    f.signIn('owner@example.invalid', { main: 50 });
+    f.accountsHeld(true);
+    await assert.rejects(f.beforeSend(), /owner changed/);
+    f.accountsHeld(false);
+    assert.equal(await f.beforeSend(), false);
+
+    f.usageUnreadable();
+    f.later(4 * MINUTE);
+    assert.equal(await f.beforeSend(), false);
+
+    if (kind === 'anthropic') {
+      f.loginUnreadable();
+      f.later(11 * MINUTE);
+      assert.equal(await f.beforeSend(), true);
+    }
+  });
+}
+
+test('while account reads are refused, a hosted ChatGPT task fails only that start or message', async t => {
+  const f = await limitedFixture(t, 'openai', 'gpt-5.4', { pooled: false });
+  f.signIn('owner@example.invalid', { main: 50 });
+  const reached: string[] = [];
+  const agent = f.accounts.wrap({ kind: 'codex', async startSession() {
+    reached.push('start');
+    return { id: 'thread', send: async () => { reached.push('send'); } };
+  } } as unknown as BaseAgent, { getState: async () => ({ authenticated: true, authSource: 'oauth' }) } as never);
+  const start = () => agent.startSession({ sessionId: 'hosted', providerId: 'openai', model: 'gpt-5.4', workingDir: '/',
+    deviceHosted: { guest: false }, subscriptionReservePercent: RESERVE } as unknown as StartSessionOptions);
+  const message = { type: 'user', content: 'hello' } as never;
+
+  f.accountsHeld(true);
+  await assert.rejects(start(), /owner changed/);
+  f.accountsHeld(false);
+  const session = await start();
+  f.accountsHeld(true);
+  await assert.rejects(session.send(message), /owner changed/);
+  f.accountsHeld(false);
+  await session.send(message);
+
+  assert.deepEqual(reached, ['start', 'send']);
+});
+
+test('while account reads are refused, only text requested with a reserve skips the ChatGPT account', async t => {
+  const f = await limitedFixture(t, 'openai', 'gpt-5.4', { pooled: false });
+  f.signIn('owner@example.invalid', { main: 50 });
+  t.after(() => setDiscoveredCodexModels([]));
+  setDiscoveredCodexModels([{ id: 'gpt-5.4', name: 'gpt-5.4' }] as never);
+  let logins = 0;
+  const getLogin = async () => { logins++; throw new Error('this fixture sends no request'); };
+  const { oneShot } = createHostAutoReview({
+    userDataDir: f.profile, getMaker: () => ({ listAvailableAgents: () => [] }) as never,
+    providerConfig: { grok: {}, oauth: { readCachedGenericOAuthAccessToken: () => null, getGenericOAuthLoginGeneration: () => 0 }, readKey: () => null, publicViews: () => [] } as never,
+    bridge: () => ({ getChatgptBridgeAuth: getLogin, getChatgptBridgeAuthForDispatch: getLogin }) as never,
+    logger: { debug() {}, info() {}, warn() {} },
+  });
+  const ask = (reservePercent?: number) => oneShot.requestExplicitUtilityText('hello', { providerId: 'openai', model: 'gpt-5.4', agentKind: 'codex',
+    ...(reservePercent ? { reservePercent } : {}) });
+
+  f.accountsHeld(true);
+  const refused = await ask(RESERVE);
+  assert.equal(refused.ok, false);
+  assert.equal(logins, 0);
+  await ask();
+  assert.equal(logins, 1);
+
+  f.accountsHeld(false);
+  await ask(RESERVE);
+  assert.equal(logins, 2);
 });

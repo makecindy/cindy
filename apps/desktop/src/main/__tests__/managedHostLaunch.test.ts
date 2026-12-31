@@ -40,7 +40,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   launcher.postponeManagedSwitch();
-  await rm(appData, { recursive: true, force: true });
+  await rm(appData, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 function installed(host: string) {

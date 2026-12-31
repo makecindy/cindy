@@ -401,6 +401,7 @@ type AgentResourceSettingsWire = {
   processPriority: AgentResourceProcessPriority;
   capToolchainThreads: boolean;
   maxDelegationDepth: number;
+  saveWhenPowerIsShort?: boolean;
   isCustomized: boolean;
   customizedKeys: string[];
   defaults: {
@@ -408,6 +409,7 @@ type AgentResourceSettingsWire = {
     processPriority: AgentResourceProcessPriority;
     capToolchainThreads: boolean;
     maxDelegationDepth: number;
+    saveWhenPowerIsShort?: boolean;
   };
 };
 
@@ -927,6 +929,13 @@ interface CCAgentPermissionRequestPayload {
   description?: string;
   suggestions?: unknown[];
   sharedProviderTrust?: { ownerName: string; providerLabel?: string };
+  attachmentSummary?: {
+    groupName: string;
+    isExternal: boolean;
+    threadTitle?: string;
+    files: { name: string; size: number }[];
+    totalBytes: number;
+  };
   autoReviewUnavailable?: boolean;
   autoReviewQuotaExhausted?: boolean;
   /** Auto-review's reason for asking; shown as the card's "why". */
@@ -5834,6 +5843,7 @@ interface ElectronAPI {
   sshAccess: import('../shared/sshAccess').SshAccessApi;
   sshDeviceHosts: import('../shared/sshAccess').SshDeviceHostsApi;
   taskManagement: import('../shared/taskManagement').TaskManagementApi;
+  agentPowerNotice?: import('../shared/agentPowerNotice').AgentPowerNoticeApi;
   sidebarSettings: {
     claimLegacyRendererOwner: () => import('../shared/sidebarSettings').SidebarLegacyRendererOwnerClaim;
     loadSnapshot: () => import('../shared/sidebarSettings').SidebarSettingsSnapshot;
@@ -8237,10 +8247,9 @@ interface ElectronAPI {
     imChatSettingsList: (
       channel: import('../shared/imChatSettings').ImChatSettingsChannel,
       options?: {
-        /** 用户点了「刷新」：不复用 30 秒内的群名单。 */
         refresh?: boolean;
-        /** 只给收起时的群数与头像用：不解析项目模型（`project.config` 都是 null）。 */
         summary?: boolean;
+        connectionId?: string | null;
       },
     ) => Promise<import('../shared/imChatSettings').ImChatSettingsList>;
     imChatSettingsSet: (
@@ -8248,11 +8257,13 @@ interface ElectronAPI {
       chatId: string,
       patch: import('../shared/imChatSettings').ImChatSettingsPatch,
       name: string | null,
+      connectionId?: string | null,
     ) => Promise<import('../shared/imChatSettings').ImChatSettingsView>;
     imChatSettingsResumeMembers: (
       channel: import('../shared/imChatSettings').ImChatSettingsChannel,
       chatId: string,
       name: string | null,
+      connectionId?: string | null,
     ) => Promise<import('../shared/imChatSettings').ImChatSettingsView>;
     imExistingTasksList: () => Promise<import('../shared/imExistingTasks').ImExistingTasksView>;
     imExistingTasksFollowDefault: (
@@ -8282,7 +8293,7 @@ interface ElectronAPI {
     /** Agent 资源占用治理(命令并发上限/进程优先级/工具链限核)。 */
     agentResourceSettingsGet: () => Promise<AgentResourceSettingsWire>;
     agentResourceSettingsSet: (
-      key: 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads' | 'maxDelegationDepth',
+      key: 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads' | 'maxDelegationDepth' | 'saveWhenPowerIsShort',
       value: number | string | boolean,
     ) => Promise<AgentResourceSettingsWire>;
     agentResourceSettingsReset: () => Promise<AgentResourceSettingsWire>;

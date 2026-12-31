@@ -1,4 +1,5 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
+import { clarifyAsyncQuestionReplyForModel } from '@cindy/maker-shared/interaction';
 import { GITHUB_QUERY_UNAVAILABLE_TEXT, isGithubProjectQuery, PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { SNAPSHOT_CHECKOUT_DESCRIPTION, SNAPSHOT_CHECKOUT_HINT, SNAPSHOT_TASK_ACTIONS, snapshotCheckoutConfirmation } from '../shared/snapshot-checkout-text.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -71,6 +72,7 @@ import {
   type TurnPermissionPolicy,
   botRuntimeSkillPolicy,
   isolatedBotProfile,
+  type CodexCommandGateBinding,
 } from '../base-agent.js';
 import { canonicalSkillPathAsync, skillEntryPath, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
 import {
@@ -1491,6 +1493,7 @@ async function resolveVerifiedLocalAudioPath(resolvedPath: string, mimeType?: st
 export interface ToAppServerInputOptions {
   supportsLocalAudio?: boolean;
   includeUnmanagedResizedOriginalPaths?: boolean;
+  asyncQuestionAnswer?: boolean;
 }
 
 export async function toAppServerInput(
@@ -1498,8 +1501,9 @@ export async function toAppServerInput(
   workingDir?: string,
   options?: ToAppServerInputOptions,
 ): Promise<UserInput[]> {
+  const modelText = options?.asyncQuestionAnswer ? clarifyAsyncQuestionReplyForModel : (text: string) => text;
   if (typeof content === 'string') {
-    return [{ type: 'text', text: content }];
+    return [{ type: 'text', text: modelText(content) }];
   }
 
   const resizer = getDefaultImageResizer();
@@ -1545,9 +1549,10 @@ export async function toAppServerInput(
 
   content.forEach((block, idx) => {
     if (block.type === 'text') {
-      requestTexts.push(block.text);
+      const text = modelText(block.text);
+      requestTexts.push(text);
       insertPreambleOnce();
-      plannedInputs.push({ type: 'requestText', text: block.text });
+      plannedInputs.push({ type: 'requestText', text });
     } else if (block.type === 'image') {
       imageNumber += 1;
       const raw = block.path;
@@ -3702,6 +3707,7 @@ assertRouteCurrent();
 
     let createTransport: (modelProvider?: string, catalogArgs?: string[]) => import('./app-server/transport.js').Transport;
     let localBinaryPath: string | undefined;
+    let commandGate: CodexCommandGateBinding | undefined;
     if (remoteHostId) {
       if (!this.deps.getRemoteCodexTransport) {
         throw new Error(
@@ -3716,27 +3722,35 @@ assertRouteCurrent();
       if (hostPurpose !== 'control-plane') {
         env = { ...env };
         applyMacOsPkillGuardEnv(env, { mode: 'login-shell' });
+        commandGate = await this.deps.codexCommandGate?.bindAppServer();
+        if (commandGate) env = { ...env, ...commandGate.env };
       }
       createTransport = (modelProvider, catalogArgs = extraArgs) => createStdioTransport({
         exclusiveReader: true,
         binaryPath,
         env,
-        extraArgs: modelProvider
-          ? [...catalogArgs, '-c', `model_provider=${JSON.stringify(modelProvider)}`]
-          : catalogArgs,
-        onProcessSpawned: (pid, child) => this.deps.registerLocalCodexAppServerProcess?.({
-          pid, child,
-          ...(dedicatedSessionId ? { sessionId: dedicatedSessionId } : {}),
-          role:
-            hostPurpose === 'control-plane'
-              ? 'control-plane-service'
-              : 'task-host',
-        }),
+        extraArgs: [
+          ...catalogArgs,
+          ...(modelProvider ? ['-c', `model_provider=${JSON.stringify(modelProvider)}`] : []),
+          ...(commandGate?.extraArgs ?? []),
+        ],
+        onProcessSpawned: (pid, child) => {
+          if (commandGate) child.once('exit', () => commandGate?.releaseAll('app-server-exited'));
+          return this.deps.registerLocalCodexAppServerProcess?.({
+            pid, child,
+            ...(dedicatedSessionId ? { sessionId: dedicatedSessionId } : {}),
+            role:
+              hostPurpose === 'control-plane'
+                ? 'control-plane-service'
+                : 'task-host',
+          });
+        },
       });
     }
 
     const host = new AppServerHost({
       createTransport,
+      commandGate,
       prepareNativeRequestCatalog,
       supportsModelProviderSelection: codexProxyActive && !remoteHostId,
       defaultModelProviderId,
@@ -3762,7 +3776,10 @@ assertRouteCurrent();
         this.deps.getCodexSubagentIdentity?.({ childThreadId }),
       codexOpenAiWebSocketsEnabled,
       codexSubagentRoutingProfile,
-      onRetired: hostRetirementCleanup,
+      onRetired: async () => {
+        commandGate?.dispose();
+        await hostRetirementCleanup?.();
+      },
       onProcessExitConfirmed: () => {
         this.exitConfirmedHosts.add(host);
         this.settleLateConfirmedHostExit(key, host);
@@ -7514,6 +7531,7 @@ assertRouteCurrent();
     ): Promise<UserInput[]> => {
       const inputOptions: ToAppServerInputOptions = {
         supportsLocalAudio: supportsLocalAudioInput(),
+        asyncQuestionAnswer: sendOpts?.[ASYNC_QUESTION_ANSWER],
         includeUnmanagedResizedOriginalPaths:
           !hosted && !hostedGuest && !opts.deviceHosted && !opts.remoteHostId && !hardReadOnly && !reviewMode,
       };
@@ -7571,7 +7589,7 @@ assertRouteCurrent();
         ? context.rawChannelText
         : undefined;
       const slash = localSource === undefined ? wireSlash : parseLeadingSlashToken(localSource.trim());
-      if (!slash) return toAppServerInput(content, opts.workingDir);
+      if (!slash) return toAppServerInput(content, opts.workingDir, inputOptions);
 
       const timeout = localSource === undefined ? undefined : new AbortController();
       const lookupSignal = timeout && sendOpts?.signal

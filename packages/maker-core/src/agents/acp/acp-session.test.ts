@@ -6796,7 +6796,7 @@ describe('AcpAgent (the acp engine)', () => {
     });
     await agent.startSession({ workingDir: '/w', model: '', providerId: 'acp-plugin:dsh-acp:dsh', botProfilePrompt: 'Prompt text alone cannot grant task privileges.', ...(trusted ? { pluginEngineTrustedCaller: true } : {}) });
     expect(contexts).toHaveLength(1);
-    expect(contexts[0]).toMatchObject({ mcpCallerKind: kind, mcpCallerAttested: attested });
+    expect(contexts[0]).toMatchObject({ mcpCallerKind: kind, mcpCallerAttested: attested, providerId: 'acp-plugin:dsh-acp:dsh' });
   });
 
   const briefingEngine = (agent: FakeAgent, roster: ReturnType<typeof vi.fn>, skills: ReturnType<typeof vi.fn>) => new AcpAgent({

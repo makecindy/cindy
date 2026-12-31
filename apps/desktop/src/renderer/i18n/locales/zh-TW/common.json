@@ -91,7 +91,8 @@
     "WINDOW_DATA_COPY_FAILED": "未能帶入原來的視窗資料（內嵌瀏覽器登入、介面設定、草稿與視窗位置等）。原目錄裡的資料完好無損。可以重試，或先不帶過去直接開啟 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重試",
     "WINDOW_DATA_COPY_SKIP": "先不帶過去",
-    "WINDOW_DATA_COPY_CANCEL": "結束"
+    "WINDOW_DATA_COPY_CANCEL": "結束",
+    "MAC_LOGIN_SESSION_BUSY": "你在登出 macOS 後重新開啟了 Cindy，但舊背景服務仍有任務在執行，暫未重啟背景服務。目前任務中可能暫時無法開啟網頁、檔案或系統提示窗；等任務結束後退出並重開 Cindy 即可恢復。"
   },
   "antigravityVerification": {
     "title": "驗證 Google 帳戶",
@@ -7263,32 +7264,42 @@
     "agentResource": {
       "saveFailed": "儲存失敗，請重試。",
       "title": "Agent 資源佔用",
-      "description": "限制 Agent 命令列任務佔用的系統資源，避免並行測試或建置拖慢電腦。預設全速，只作用於本機 Agent，不影響遠端（SSH）機器。",
+      "description": "限制 Agent 命令列任務佔用的系統資源，避免並行測試或建置拖慢電腦。預設「自動」，只作用於本機 Agent，不影響遠端（SSH）機器。",
       "preset": "檔位",
       "presets": {
         "full": "全速",
-        "balanced": "均衡",
-        "background": "背景"
+        "balanced": "自動",
+        "background": "低佔用"
       },
       "presetHints": {
-        "full": "不限制（預設），Agent 全速使用系統資源；從其他檔位切回時，已在跑的 Agent 重啟後才完全恢復全速。",
-        "balanced": "命令排隊 + 低優先順序 + 工具鏈限核：Agent 照常幹活，前景操作永遠優先。",
-        "background": "最低優先順序（macOS 上壓到能效核）+ 嚴格限併發：機器安靜流暢，Agent 明顯變慢。",
+        "full": "不限制，Agent 全速使用系統資源；從其他檔位切回時，已在跑的 Agent 重啟後才完全恢復全速。",
+        "balanced": "預設檔位。電腦空閒時照常執行；變慢或記憶體吃緊時少開新的重量級命令，緩解後逐步恢復。",
+        "background": "最低優先順序 + 嚴格限併發：機器安靜流暢，Agent 明顯變慢。",
         "custom": "目前為自訂組合，可直接調整下方各項。"
       },
       "maxConcurrent": "併發命令上限",
-      "maxConcurrentHint": "Claude Code 引擎所有命令的併發上限，超出的排隊等待；0 表示不限。Codex 命令在自身沙箱內執行、不經此閘門，由優先順序與限核層覆蓋。",
+      "maxConcurrentHint": "本機所有任務共用。測試、建置等重量級命令（包括在背景執行的）達到上限後排隊等待；0 表示不限。Pi 和插件引擎不排隊，由優先順序和限核覆蓋。",
       "priority": "程序優先順序",
-      "priorityHint": "調低後 Agent 只用空閒資源，前景應用優先；約 15 秒內對執行中的 Agent 生效，調回正常只對新啟動的 Agent 生效。",
+      "priorityHint": "調低後 Agent 和它啟動的命令讓出資源，前景應用優先；約 15 秒內對執行中的命令生效。在 Mac 上，「低」只在電腦變慢時起作用，調回後立即恢復；其他系統上，部分執行中的 Agent 重啟後才完全恢復。",
       "priorityOptions": {
         "normal": "正常",
         "low": "低",
         "lowest": "最低"
       },
       "capThreads": "限制工具鏈並行度",
-      "capThreadsHint": "注入 VITEST_MAX_FORKS、MAKEFLAGS 等環境變數，防止單條測試或建置命令佔滿全部 CPU 核心；只對新啟動的 Agent 生效，你自己設定過的同名變數不會被覆蓋。",
+      "capThreadsHint": "注入 CARGO_BUILD_JOBS、GOMAXPROCS 等環境變數，防止單條測試或建置命令佔滿全部 CPU 核心；只對新啟動的 Agent 生效，你自己設定過的同名變數不會被覆蓋。",
       "delegationDepth": "巢狀派單深度上限",
-      "delegationDepthHint": "任務沿來源鏈最多可繼續派生多少層新任務，預設 4；設為 0 表示不限制深度校驗（並發和頻次熔斷仍然生效）。調高或關閉後立即生效。"
+      "delegationDepthHint": "任務沿來源鏈最多可繼續派生多少層新任務，預設 4；設為 0 表示不限制深度校驗（並發和頻次熔斷仍然生效）。調高或關閉後立即生效。",
+      "powerSaving": "供電不足時自動省電",
+      "powerSavingHint": "在 Mac 上，電量降到 20%、接上電源仍在掉電，或開啟了低耗電模式時，重量級命令最多同時執行 2 條，Agent 降到最低優先順序。你的設定不會改動，供電恢復後自動還原。",
+      "powerNotice": {
+        "lowBattery": "電量不足，Agent 已放慢以省電。",
+        "losingCharge": "充電跟不上耗電，Agent 已放慢以省電。",
+        "lowPowerMode": "低耗電模式已開啟，Agent 已放慢以省電。",
+        "resume": "恢復原速",
+        "dismiss": "關閉提示",
+        "resumeFailed": "恢復原速失敗，請重試。"
+      }
     },
     "piPackages": {
       "title": "Pi 擴充功能",
@@ -9600,7 +9611,8 @@
           "hintProjectUnavailable": "專案「{{project}}」在「專案與模型」裡設定的模型目前無法使用。可以到那裡重新選擇，或在這裡為這個群組單獨選一個。",
           "hintFixed": "這個群組單獨設定了模型。群組裡沒有單獨改過模型的任務，收到下一則訊息時會切換過去；新任務直接使用它。",
           "followDefault": "跟隨「新對話配置」",
-          "followProject": "跟隨專案「{{project}}」"
+          "followProject": "跟隨專案「{{project}}」",
+          "followCompanion": "跟隨夥伴"
         },
         "permission": {
           "label": "權限",
@@ -9660,14 +9672,44 @@
           "resume": "恢復",
           "chip": "成員可提問",
           "pausedChip": "成員已暫停",
-          "resumeFailed": "恢復失敗，請稍後再試"
+          "resumeFailed": "恢復失敗，請稍後再試",
+          "enabledHint": "開啟後，群組裡其他成員 @ 機器人也會得到回答，使用本群組的專案和模型。",
+          "allChip": "群成員同我權限",
+          "permission": {
+            "label": "群成員權限",
+            "default": {
+              "title": "最高按自動審核執行",
+              "hint": "他們的要求不代表你的授權，對外或敏感修改會先徵詢你確認；你自己的提問仍按本群組權限。"
+            },
+            "all": {
+              "title": "所有群成員都按本群組權限執行（和我一樣）",
+              "hint": "群成員的請求直接按本群組權限執行，仍預設守住改寫個人記憶與跨任務操控的安全底線。"
+            },
+            "allConfirm": {
+              "title": "讓「{{name}}」的所有群成員都按本群組權限執行？",
+              "description": "放開後，群成員不再受限於自動審核，直接按本群組目前權限（「{{mode}}」）執行；之後若將本群組改為「完全訪問」，群成員也會同步變為完全訪問。改寫個人記憶與跨任務操控仍受保護。",
+              "bypassTitle": "讓「{{name}}」的所有群成員都按完全訪問執行？",
+              "bypassDescription": "本群組目前為「完全訪問」。放開後，群組裡任何人 @ 它都會免確認在這台電腦上讀寫檔案與執行命令；群組內容也可能誘導它執行操作。改寫個人記憶與跨任務操控仍受保護。只建議在你完全信任的群組裡開啟。",
+              "confirm": "確認放開",
+              "cancel": "取消"
+            },
+            "allBypassWarning": "目前為「完全訪問」：群組裡任何人 @ 它都會免確認讀寫檔案與執行命令。"
+          }
         },
         "statusCustom": "已單獨設定",
         "shownHint": "已顯示前 {{shown}} / {{total}} 個，輸入名稱可篩選。",
-        "fieldsNote": "更換專案、模型或權限後，群組裡下一次新建任務時生效，進行中的任務不會被移走。",
+        "fieldsNote": "模型和權限從下一則訊息開始生效；切換專案後，群組裡下一次新建任務時生效，進行中的任務不會被移走。",
         "dm": {
           "name": "私訊",
           "kind": "所有私訊"
+        },
+        "dmNote": "模型和權限從下一則訊息開始生效。",
+        "groupActivation": {
+          "label": "回覆觸發方式",
+          "hint": "「回覆全部訊息」會查看群組裡的每則訊息，會增加模型呼叫。",
+          "mention": "僅 @ 才回覆",
+          "always": "回覆全部訊息",
+          "alwaysChip": "回覆全部訊息"
         }
       },
       "companionBots": {
@@ -9681,7 +9723,8 @@
         "chats": "群組和私訊",
         "chatsHint": "點開某一行可以單獨設定專案、模型和權限，沒單獨設定的跟隨上面的預設。",
         "more": "更多設定",
-        "connection": "連線"
+        "connection": "連線",
+        "chatsHintCompanion": "點開某一行可以單獨設定專案、模型和權限，沒單獨設定的跟隨夥伴的預設。"
       },
       "bots": {
         "title": "機器人",
@@ -19746,6 +19789,9 @@
       "inputNotSupported": "這部電腦暫不支援向這個任務傳送這類訊息。",
       "taskClearedBeforeSend": "任務已清空或正在清空，訊息仍儲存在這部裝置上。",
       "pluginEngineLeadOnly": "那部電腦只接收 Lead 所在電腦傳給這個插件引擎任務的訊息。",
+      "attachmentMissingNamed": "找不到附件「{{name}}」的檔案，可能已被移動或刪除。放回原處後可以重試。",
+      "attachmentMissingList": "找不到這些附件的檔案：{{names}}。可能已被移動或刪除，放回原處後可以重試。",
+      "attachmentMissingUnnamed": "找不到附件的檔案，可能已被移動或刪除。放回原處後可以重試。",
       "invalidInput": "這則訊息包含無效內容，電腦未接收。",
       "maintenanceRetry": "Cindy 背景服務正在準備維護。草稿已保留，請稍後再試。",
       "profileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
@@ -20065,7 +20111,17 @@
       "ruleSeparator": "、",
       "submitting": "正在送出確認…",
       "submissionFailed": "未收到確認結果。請檢查連線，若確認框仍在，可重新點擊。",
-      "requestEnded": "這則權限請求已結束或已被處理，請以最新狀態為準。"
+      "requestEnded": "這則權限請求已結束或已被處理，請以最新狀態為準。",
+      "attachmentTargetLabel": "發往",
+      "attachmentExternalBadge": "外部群",
+      "attachmentExternalHint": "跨組織群組，送出後無法撤回，請核對目標與附件。",
+      "attachmentTopicLabel": "話題：",
+      "attachmentFilesHeaderOne": "附件 · 共 1 份",
+      "attachmentFilesHeader": "附件 · 共 {{count}} 份",
+      "attachmentTotalSize": "合計 {{size}}",
+      "attachmentMoreFilesOne": "還有 1 份",
+      "attachmentMoreFiles": "還有 {{count}} 份",
+      "attachmentMessageNote": "附言：{{text}}"
     },
     "deviceSwitcher": {
       "label": "裝置",
@@ -21056,8 +21112,8 @@
       "piContextWindowBudget": "本機預估，縮短工具結果後，本次輸入仍需約 {{estimatedInput, number}} tokens，可用輸入上限為 {{availableInput, number}} tokens（總視窗 {{contextWindow, number}}，為輸出保留 {{outputReserve, number}}）。這次請求未向模型傳送。可以先壓縮上下文再試，或建立新任務並精簡輸入。",
       "piOllamaContextNearLimit": "上下文可能接近上限，本機模型回傳了範本錯誤。可以先壓縮上下文再試，或縮小單次工具輸出，必要時建立新任務並寫明繼續所需的資訊。",
       "attachmentAccessDeniedTitle": "Cindy 無法讀取來源附件，訊息未傳送。",
-      "attachmentSourceUnavailableNamed": "附件「{{name}}」已無法使用",
-      "attachmentSourceUnavailable": "有附件已無法使用",
+      "attachmentSourceUnavailableNamed": "找不到附件「{{name}}」的檔案",
+      "attachmentSourceUnavailable": "有附件的檔案找不到了",
       "attachmentSourceUnavailableRecovery": "請移除或重新加入該附件後再傳送。",
       "workdirMissing": "該任務的工作目錄已不存在，這則訊息未送出。",
       "checkoutMissingObject": "Git 無法讀取簽出所需的物件，請先補全本機儲存庫再重試",
@@ -30290,8 +30346,18 @@
       "refused": "模型拒絕了請求",
       "location": "目前的任務無法使用此位置"
     },
-    "cooldownKind": {"connection": "連線失敗", "billing": "計費失敗", "model": "模型失敗", "device": "裝置失敗"},
-    "cooldownScope": {"device": "裝置範圍", "provider": "供應商範圍", "account": "帳號範圍", "model": "模型範圍"},
+    "cooldownKind": {
+      "connection": "連線失敗",
+      "billing": "計費失敗",
+      "model": "模型失敗",
+      "device": "裝置失敗"
+    },
+    "cooldownScope": {
+      "device": "裝置範圍",
+      "provider": "供應商範圍",
+      "account": "帳號範圍",
+      "model": "模型範圍"
+    },
     "why": {
       "cooldownUntil": "近期失敗後暫時略過，冷卻在任務間共用；選擇時距可重試約 {{seconds}} 秒。",
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",

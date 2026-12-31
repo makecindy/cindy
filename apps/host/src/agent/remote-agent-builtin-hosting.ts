@@ -3,8 +3,10 @@ import { isProviderSharePeer } from '@cindy/device-link';
 import type { Maker, StartSessionOptions } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import {
+  requireHostShareReserve,
   resolveEffectiveHostShareReserve,
   resolveEffectiveHostedReservePercent,
+  UNKNOWN_RESERVE_HOLD_PERCENT,
 } from '../../../desktop/src/main/device-link/providerShareReserveCore.js';
 import { hostedProviderOffersModel } from '../../../desktop/src/main/maker-host/guest-provider-route-store.js';
 import {
@@ -48,6 +50,7 @@ export interface HostBuiltinRemoteHostingPorts {
   piAgentHome(): string;
   settleContextWindowBudget?: HostedContextWindowBudgetResolver;
   readInheritedReserve(providerId: string): number;
+  requireInheritedReserve?(providerId: string): Promise<number>;
   readBoundSubscriptionBelowReserve(
     providerId: string,
     sessionId: string,
@@ -199,23 +202,28 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
       await purge.piSubagentRuns(hostSessionIds, ports.piAgentHome());
     },
     async checkHostedReserve({ trust, providerId, hostSessionId, model, nativeSessionId, controllerReservePercent }) {
-      const hostReserve = hostReserveFor(providerId);
-      const effectiveReserve = resolveEffectiveHostedReservePercent({
-        hostReserve,
-        controllerReserve: controllerReservePercent,
-        guest: trust === 'guest',
-      });
-      if (!effectiveReserve) return 'ok';
-      if (pluginEngineKeyFromProviderId(providerId)) {
-        const below = await ports.readBoundPluginEngineBelowReserve(
-          providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
-        ).catch(() => undefined);
-        return below === true ? 'below-reserve' : 'ok';
+      let effectiveReserve: number | undefined;
+      let settingFailure: { error: unknown } | undefined;
+      try {
+        effectiveReserve = resolveEffectiveHostedReservePercent({
+          hostReserve: await requireHostShareReserve(
+            ports.modelAccess()?.read(providerId),
+            () => (ports.requireInheritedReserve ?? ports.readInheritedReserve)(providerId),
+          ),
+          controllerReserve: controllerReservePercent,
+          guest: trust === 'guest',
+        });
+      } catch (error) {
+        settingFailure = { error };
+        effectiveReserve = UNKNOWN_RESERVE_HOLD_PERCENT;
       }
-      const below = await ports.readBoundSubscriptionBelowReserve(
-        providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
-      ).catch(() => undefined);
-      return below === true ? 'below-reserve' : 'ok';
+      if (!effectiveReserve) return 'ok';
+      const readBelowReserve = pluginEngineKeyFromProviderId(providerId)
+        ? ports.readBoundPluginEngineBelowReserve : ports.readBoundSubscriptionBelowReserve;
+      const below = await readBelowReserve(providerId, hostSessionId, model, effectiveReserve, nativeSessionId);
+      if (below !== true) return 'ok';
+      if (settingFailure) throw settingFailure.error;
+      return 'below-reserve';
     },
   };
 }

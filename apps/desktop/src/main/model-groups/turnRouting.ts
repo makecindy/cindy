@@ -18,6 +18,7 @@ import {
   type ModelGroupRoute,
   type ModelGroupsConfig,
   type ModelGroupSelection,
+  type ModelGroupTraceEntry,
   type ModelGroupTraceWhy,
 } from '../../shared/modelGroups.js';
 import {
@@ -45,8 +46,14 @@ export type ModelGroupTurnSwitchCause =
   | 'cache-expired'
   | 'alignment';
 
+export type ModelGroupTurnSwitchCooldown = Pick<
+  ModelGroupTraceEntry,
+  'modelName' | 'cooldownKind' | 'cooldownScope' | 'cooldownRemainingSeconds'
+>;
+
 export interface ModelGroupTurnSwitchNoteDetail {
   source: string;
+  cooldown?: ModelGroupTurnSwitchCooldown;
   destination?: string;
   usesCredits?: true;
   disabledModel?: true;
@@ -104,6 +111,7 @@ export interface ModelGroupTurnDecisionSwitch {
   toSource?: string;
   usesCredits?: true;
   disabledModel?: true;
+  cooldown?: ModelGroupTurnSwitchCooldown;
   decisionId?: string;
   target: {
     agentKind: ModelGroupAgentKind;
@@ -369,6 +377,17 @@ export async function evaluateModelGroupBeforeSend(
     ? `${currentTrace.modelName} · ${currentTrace.sourceName}`
     : `${current.model} · ${current.providerId}`;
 
+  const cooldownOnly = !turn.forceCurrentUnavailable && !nativeAccountMismatch && !currentBelowReserve
+    && currentTrace?.why === 'cooldown';
+  const skippedCooldown: ModelGroupTurnSwitchCooldown | undefined = cooldownOnly
+    ? {
+        modelName: currentTrace.modelName,
+        cooldownKind: currentTrace.cooldownKind,
+        cooldownScope: currentTrace.cooldownScope,
+        cooldownRemainingSeconds: currentTrace.cooldownRemainingSeconds,
+      }
+    : undefined;
+
   const switchTo = (
     cause: ModelGroupTurnSwitchCause,
     picked: ReturnType<typeof pickModelGroupCandidate>,
@@ -395,6 +414,7 @@ export async function evaluateModelGroupBeforeSend(
       toLabel: `${chosenTrace.modelName} · ${chosenTrace.sourceName}`,
       ...(extra.fromSource ? { fromSource: extra.fromSource } : {}),
       ...(extra.disabledModel ? { disabledModel: true } : {}),
+      ...(cause === 'preflight-unavailable' && skippedCooldown ? { cooldown: skippedCooldown } : {}),
       ...(chosenTrace.why === 'creditsFallback' ? { usesCredits: true } : {}),
       ...(extra.decisionId ? { decisionId: extra.decisionId } : {}),
       target: {
