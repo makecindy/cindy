@@ -91,6 +91,34 @@ describe('markdownToTelegramHtml', () => {
     expect(html).not.toContain('href="javascript');
   });
 
+  it('keeps balanced parentheses in link destinations and leaves surrounding punctuation outside', () => {
+    const url = 'https://en.wikipedia.org/wiki/Python_(programming_language)';
+    expect(markdownToTelegramHtml('([Python](' + url + ')).').html).toBe(
+      '(<a href="' + url + '">Python</a>).',
+    );
+  });
+
+  it('does not count backslash-escaped parentheses as delimiters', () => {
+    const md = '[x](https://a.b/a\\(b) [y](https://a.b/c\\)d)';
+    expect(markdownToTelegramHtml(md).html).toBe(
+      '<a href="https://a.b/a(b">x</a> <a href="https://a.b/c)d">y</a>',
+    );
+  });
+
+  it('keeps nested parentheses and escaped HTML in adjacent web links and images', () => {
+    const md = '[a](https://a.b/x(y(z))?a=1&b=2)![b](http://a.b/i(1).png)[c](https://c.d)';
+    expect(markdownToTelegramHtml(md).html).toBe(
+      '<a href="https://a.b/x(y(z))?a=1&amp;b=2">a</a><a href="http://a.b/i(1).png">b</a><a href="https://c.d">c</a>',
+    );
+  });
+
+  it('leaves incomplete and oversized destinations as text without losing the next link', () => {
+    const invalid = '[x](https://a.b/a(b) [y](https://' + 'a'.repeat(2046) + '(b))';
+    expect(markdownToTelegramHtml(invalid + ' [z](https://a.b)').html).toBe(
+      invalid + ' <a href="https://a.b">z</a>',
+    );
+  });
+
   it('标题渲染为粗体行, 引用渲染 blockquote', () => {
     const { html } = markdownToTelegramHtml('## Title\n> quoted');
     expect(html).toContain('<b>Title</b>');

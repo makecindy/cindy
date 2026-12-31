@@ -168,7 +168,7 @@ export async function listTaskShortcutCards(sessionId: string, db: GhostCardDb =
 }
 
 export async function listTaskArchiveCards(sessionId: string, db: GhostCardDb = defaultDb()) {
-  return db.select({ html: ghostCards.html }).from(ghostCards).where(and(
+  return db.select({ html: ghostCards.html, updatedAt: ghostCards.updatedAt }).from(ghostCards).where(and(
     eq(ghostCards.sessionId, sessionId),
     sql`instr(${ghostCards.html}, 'data-ghost-task-archive-auto') > 0`,
   ));

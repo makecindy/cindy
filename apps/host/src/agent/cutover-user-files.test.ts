@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
-import { cutoverScope, retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
+import { recordedCutoverScope, retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { admitHostProfile } from './handover-admission.js';
 import { captureCutoverStartup, openProductionCutover } from './production-cutover.js';
@@ -136,7 +136,7 @@ async function windows(t: TestContext): Promise<Computer> {
     store.exec('CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
     const stat = lstatSync(file, { bigint: true });
     store.prepare('INSERT INTO transport_close VALUES (?,?,?,?,?,?)').run(randomBytes(24).toString('hex'), boot.boot,
-      cutoverScope(profile), [stat.dev, stat.ino, stat.birthtimeNs].join('/'), 'local-v1', 1);
+      recordedCutoverScope(profile), [stat.ino, stat.birthtimeNs].join('/'), 'local-v1', 1);
   } finally { store.close(); }
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   let started = Date.now() - 60_000;

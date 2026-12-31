@@ -234,7 +234,8 @@ import { createHostServiceToolExecutor } from '../cindy-brain/hostServiceCatalog
 import { createDesktopTaskActionAuthorizer } from '../maker-ipc/taskActionHost.js';
 import { forkTaskAtMessage } from '../maker-ipc/fork.js';
 import { commitTaskRewind } from '../maker-ipc/rewind.js';
-import { parseBlobUrl, readFile as readAvatarBlob } from '../cindy-media/blobStore.desktop.js';
+import { parseBlobUrl, readFile as readAvatarBlob, resolveSafe as resolveMediaSafe } from '../cindy-media/blobStore.desktop.js';
+import { summarizeDirectGroupAttachments } from '../maker-ipc/chatServerGroupAttachmentsCore.js';
 import { sessionCanRead } from '../cindy-media/ledger.js';
 import { authorizeGroupAvatar, authorizeGroupTool, readGroupToolSource, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
 import { parseSessionCreatedBy, resolveDispatchGroupOrigin } from '../../shared/sessionOrigin.js';
@@ -791,6 +792,22 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       getUiLocale: getResolvedMainLocale,
       sharedTaskGuestsMayDelegate,
       input: getTaskActionInputState, getSession: getTaskActionSession, confirm: confirmTaskAction,
+      summarizeDirectGroupAttachments: (sessionId, thread, args) =>
+        summarizeDirectGroupAttachments(sessionId, thread, args, {
+          blobStore: {
+            parseBlobUrl: url => parseBlobUrl(url),
+            readFile: url => readAvatarBlob(url),
+            resolveSafe: url => resolveMediaSafe(url),
+          },
+          resolveGroupName: async (callerSessionId, selector) => {
+            const service = tryGetBotGroupChatService()?.agentTools;
+            if (!service) return undefined;
+            const target = selector ?? service.defaultGroupForSession(callerSessionId);
+            if (!target) return undefined;
+            const group = await service.getGroup({ groupId: target });
+            return group.ok && typeof group.name === 'string' && group.name ? group.name : undefined;
+          },
+        }),
     }),
   });
   const botReadsAccountHistory = async (sessionId: string | undefined): Promise<boolean> => {
@@ -2177,7 +2194,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           });
           await assertCurrent();
           group?.assertCurrent();
-          return current() ? result : denied;
+          if (!current()) return denied;
+          if (!result.ok) return result;
+          const callerPluginProviderId = isPluginEngineKind(row.agentKind) && row.providerId?.trim()
+            ? row.providerId.trim()
+            : undefined;
+          return callerPluginProviderId ? { ...result, callerPluginProviderId } : result;
         });
       },
       listAvailableModels: async params => {

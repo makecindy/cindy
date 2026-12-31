@@ -1725,8 +1725,20 @@ it.each(['expiry', 'eviction'])('closes a hidden view on %s and accepts only its
   await f.dispatch({ jsonrpc: '2.0', method: 'tools/call', id: 81, params: { name: 'form', arguments: {} } });
   await f.dispatch({ jsonrpc: '2.0', id: 'unrelated', result: {} });
   expect(closed).not.toHaveBeenCalled();
-  await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 82, params: { state: { draft: 'last' } } });
-  await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 83, params: { state: { draft: 'second' } } });
+  const stale = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 80, params: { state: { draft: 'stale' } } };
+  await expect(handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', f.viewId, {
+    op: 'message', retainedTeardownId: null, message: stale,
+  }, async () => {})).resolves.toEqual({ retainedSaveDeferred: true });
+  await handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', f.viewId, {
+    op: 'message', retainedTeardownId: 'other-teardown', message: stale,
+  }, async () => {});
+  expect(save).not.toHaveBeenCalled();
+  await handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', f.viewId, {
+    op: 'message', retainedTeardownId: teardown.id, message: { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 82, params: { state: { draft: 'last' } } },
+  }, async () => {});
+  await handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', f.viewId, {
+    op: 'message', retainedTeardownId: teardown.id, message: { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 83, params: { state: { draft: 'second' } } },
+  }, async () => {});
   await vi.advanceTimersByTimeAsync(0);
   await expect(f.poll(event.seq)).resolves.toEqual([expect.objectContaining({ message: { jsonrpc: '2.0', id: 82, result: {} } })]);
   expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ json: '{"draft":"last"}' }));
@@ -1812,8 +1824,12 @@ it.each(['empty batch', 'discarded batch'] as const)(
     await transport.send({ jsonrpc: '2.0', id: 72, result: {} });
     await vi.advanceTimersByTimeAsync(0);
     expect(poll.mock.calls.slice(-2)).toEqual([[event.seq], [event.seq + 1]]);
-    await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 73, params: { state: { draft: 'last' } } });
-    await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 74, params: { state: { draft: 'duplicate' } } });
+    await handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', f.viewId, {
+      op: 'message', retainedTeardownId: teardown.id, message: { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 73, params: { state: { draft: 'last' } } },
+    }, async () => {});
+    await handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', f.viewId, {
+      op: 'message', retainedTeardownId: teardown.id, message: { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 74, params: { state: { draft: 'duplicate' } } },
+    }, async () => {});
     await expect(receipt).resolves.toEqual([expect.objectContaining({ message: { jsonrpc: '2.0', id: 73, result: {} } })]);
     expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ json: '{"draft":"last"}' }));
     await f.dispatch({ jsonrpc: '2.0', id: teardown.id, result: {} });
@@ -2335,7 +2351,9 @@ it.each(withRetentionModes(['reply', 'timeout', 'owner switch'].map(ending => ({
     expect(disposeDocument).toHaveBeenCalledTimes(releases);
     for (const id of [82, 83]) {
       replay('save');
-      await f.dispatch(message(id));
+      await handleMcpAppFrameOperation(f.host, caller, 'task', f.viewId, {
+        op: 'message', retainedTeardownId: teardown.id, message: message(id),
+      }, async () => {});
     }
     await vi.advanceTimersByTimeAsync(0);
     replay('reply', 'owner', teardown.id);

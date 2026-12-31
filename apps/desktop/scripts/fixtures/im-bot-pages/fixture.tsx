@@ -96,7 +96,7 @@ void mountPage({
     const projectToken = 'a'.repeat(24);
     const chat = (chatId: string, name: string | null, extra: Record<string, unknown> = {}) => ({
       chatId, kind: 'group', name, avatarUrl: null, project: null, route: null, permissionMode: null,
-      members: false, membersPaused: false, memberLimit: 10, ...extra,
+      members: false, memberPermission: 'default', membersPaused: false, memberLimit: 10, ...extra,
     });
     const telegramChats = [
       chat('@dm', '', {
@@ -105,12 +105,15 @@ void mountPage({
       }),
       chat('-1001', '产品讨论组', {
         project: { token: projectToken, name: 'demo-shop', available: true, config: { route: null, permissionMode: 'auto' } },
+        permissionMode: 'bypassPermissions',
         members: true,
+        memberPermission: 'all',
+        groupActivation: 'always',
       }),
-      chat('-1002', '周末徒步群', { members: true, membersPaused: true }),
-      chat('-1003', '家里人'),
+      chat('-1002', '周末徒步群', { members: true, membersPaused: true, groupActivation: 'mention' }),
+      chat('-1003', '家里人', { groupActivation: 'mention' }),
     ];
-    const feishuChats = [telegramChats[0], chat('oc_demo', '视频测试群', { receiveTopicVideos: false })];
+    const feishuChats = [telegramChats[0], chat('oc_demo', '视频测试群', { receiveTopicVideos: false, members: true, memberPermission: 'default' })];
     const wecomChats = [telegramChats[0], chat('wrk-fixture-120456', null), chat('wrk-fixture-987654', null)];
     let existingTasks = ctx.data.existingTasks ?? [];
     let sources: Array<Record<string, unknown>> = [];
@@ -122,11 +125,24 @@ void mountPage({
       chats[index] = { ...chats[index], ...patch };
       return chats[index];
     }
-    const chatList = (channel: string) => ({
-      channel, connected: true, source: 'local', listError: null,
-      chats: chatsFor(channel),
-      projects: [{ token: projectToken, name: 'demo-shop', permissionMode: 'auto' }], channelProject: null,
-    });
+    const chatList = (channel: string, options?: { connectionId?: string | null }) => {
+      const companionId = options?.connectionId
+        ? (connections.find((c: { id: string; botId: string }) => c.id === options.connectionId)?.botId ?? 'bot-dash')
+        : channel === 'telegram' ? telegramCompanion : channel === 'feishu' ? (ctx.data.feishuCompanion ?? null) : null;
+      return {
+        channel, connected: true, source: 'local', listError: null,
+        chats: chatsFor(channel),
+        projects: [{ token: projectToken, name: 'demo-shop', permissionMode: 'auto' }], channelProject: null,
+        ...(companionId ? {
+          companionDefaults: {
+            botId: companionId,
+            name: companionId === 'bot-dash' ? 'Dash' : '小美',
+            route: { agentKind: 'codex', model: 'gpt-6.1-sol', providerId: 'openai', agentDeviceId: null, effort: 'high' },
+            permissionMode: 'auto',
+          },
+        } : {}),
+      };
+    };
     return {
       deviceLink: {
         listDevices: async () => ({ devices: [] }),
@@ -143,11 +159,17 @@ void mountPage({
             sessionIds.includes(task.sessionId) ? { ...task, followsDefault: true } : task);
           return { tasks: existingTasks, changed: sessionIds.length };
         },
-        imChatSettingsList: async (channel: string) => chatList(channel),
+        imChatSettingsList: async (channel: string, options?: { connectionId?: string | null }) => chatList(channel, options),
         imChatSettingsSet: async (channel: string, chatId: string, patch: Record<string, unknown>) =>
-          updateChat(channel, chatId, typeof patch.receiveTopicVideos === 'boolean' ? patch
-            : typeof patch.members === 'boolean' ? { members: patch.members, membersPaused: false }
-            : typeof patch.memberLimit === 'number' ? { memberLimit: patch.memberLimit, membersPaused: false } : {}),
+          updateChat(channel, chatId, {
+            ...(typeof patch.receiveTopicVideos === 'boolean' ? { receiveTopicVideos: patch.receiveTopicVideos } : {}),
+            ...(typeof patch.members === 'boolean' ? { members: patch.members, membersPaused: false, ...(patch.members ? {} : { memberPermission: 'default' }) } : {}),
+            ...(typeof patch.memberPermission === 'string' ? { memberPermission: patch.memberPermission } : {}),
+            ...(typeof patch.groupActivation === 'string' ? { groupActivation: patch.groupActivation } : {}),
+            ...(patch.permissionMode !== undefined ? { permissionMode: patch.permissionMode } : {}),
+            ...(patch.route !== undefined ? { route: patch.route } : {}),
+            ...(typeof patch.memberLimit === 'number' ? { memberLimit: patch.memberLimit, membersPaused: false } : {}),
+          }),
         imChatSettingsResumeMembers: async (channel: string, chatId: string) =>
           updateChat(channel, chatId, { membersPaused: false }),
         listAvailableAgents: async () => ['claude-code', 'codex', 'pi'],

@@ -42,6 +42,32 @@ import recordedAnswer from './fixtures/recorded-stream-answer.json';
 import recordedToolLoop from './fixtures/recorded-stream-tool-loop.json';
 import recordedToolCallsTimed from './fixtures/recorded-stream-tool-calls-timed.json';
 import recordedHeldAnswerTimed from './fixtures/recorded-stream-held-answer-timed.json';
+import { codexLocalRequestBodyLimitReceipt } from '@cindy/maker-shared/context-overflow-error';
+
+it('requires confirmation for a regular Codex 413 and distinguishes measured bytes', () => {
+  const receipt = 'cindy-body-limit-128d17d8-92f0-4d5d-8304-87b949815473';
+  const json = JSON.stringify({ error: {
+    type: 'proxy_error', reason: 'request_body_too_large', cindy_request_receipt: receipt,
+  } });
+  const status = 'unexpected status 413 Payload Too Large';
+  const error = { message: status + ': Request body too large, url: http://127.0.0.1:12345/v1/responses, request id: ' + receipt };
+  expect(codexLocalRequestBodyLimitReceipt(error.message)).toBe(receipt);
+  expect(codexLocalRequestBodyLimitReceipt(status + ': ' + json)).toBeUndefined();
+  expect(codexLocalRequestBodyLimitReceipt(status + ': ' + JSON.stringify({ error: { message: ', request id: ' + receipt } }))).toBeUndefined();
+  expect(codexLocalRequestBodyLimitReceipt(status + ': Payload Too Large')).toBeUndefined();
+  expect(codexLocalRequestBodyLimitReceipt(error.message.replace('413', '507'))).toBeUndefined();
+  expect(codexLocalRequestBodyLimitReceipt('Error running remote compact task: ' + error.message)).toBeUndefined();
+  expect(classifyCodexError(error, undefined, false, false, true).reason).toBeUndefined();
+  for (const measurement of ['exact', 'lower-bound'] as const) {
+    const limit = { observedBytes: 48_000_000, limitBytes: 44_040_192, measurement };
+    expect(classifyCodexError(error, undefined, false, false, true, false, limit).data).toMatchObject({
+      reason: 'codex-local-request-body-limit', errorStatus: 413, willRetry: false,
+      message: `request body too large: ${measurement === 'lower-bound' ? '≥' : ''}48000000 bytes exceeds proxy limit of 44040192 bytes`,
+    });
+    expect(classifyCodexError(error, undefined, false, false, false, false, limit).reason).toBeUndefined();
+    expect(classifyCodexError(error, undefined, false, false, true, true, limit).reason).toBeUndefined();
+  }
+});
 
 function noopLog(): {
   info: () => void;

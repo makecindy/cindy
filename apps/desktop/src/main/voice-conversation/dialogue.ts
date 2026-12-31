@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { REMOTE_TEXT_INPUT_CHARS } from '@cindy/device-link';
 import {
   VoiceCallContext,
   buildCompactActiveTasksSummary,
@@ -25,6 +26,7 @@ import {
 import { isContextOverflowErrorMessage } from '@cindy/maker-shared/context-overflow-error';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { probeRemoteText, requestRemoteText } from '../utility-model/remoteText.js';
 import { remoteVisibleSessionSql } from '../localDb/ipc/botRemoteVisibility.js';
 import {
   createMessage,
@@ -69,6 +71,20 @@ import type { ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 
 const log = createLogger('voice-conversation');
+const PROBE_WARNING_INTERVAL_MS = 60_000;
+const lastProbeWarnings = new Map<string, number>();
+
+function warnRemoteSpeechProbe(error: unknown): void {
+  const message = error instanceof Error ? error.message : undefined;
+  const code = message === 'REMOTE_TEXT_TIMEOUT' || message === 'REMOTE_TEXT_UNSUPPORTED' ||
+    message === 'REMOTE_TEXT_UNAVAILABLE' ? message : 'REMOTE_TEXT_UNKNOWN';
+  const now = Date.now();
+  const last = lastProbeWarnings.get(code);
+  if (last !== undefined && now >= last && now - last < PROBE_WARNING_INTERVAL_MS) return;
+  lastProbeWarnings.set(code, now);
+  log.warn('remote speech probe failed', { code });
+}
+
 const DEFAULT_POLL_MS = 600;
 const WAKEUP_POLL_MS = 50;
 const CHAT_SYNC_DEBOUNCE_MS = 150;
@@ -423,11 +439,69 @@ function formatMainChatTurnTime(
   }
 }
 
+function remoteSpeechPrompt(prompt: string): string {
+  if (prompt.length <= REMOTE_TEXT_INPUT_CHARS) return prompt;
+  const context: {
+    reference: string;
+    conversation: { role: string; text: string }[];
+    handoffs: { result?: string }[];
+    taskResult?: string;
+  } = JSON.parse(prompt);
+  let size = prompt.length;
+  const repeated = context.handoffs.findLast(item => item.result === context.taskResult);
+  if (repeated && context.taskResult !== undefined) {
+    size -= JSON.stringify(context.taskResult).length + ',"result":'.length;
+    delete repeated.result;
+  }
+  for (const handoff of context.handoffs) {
+    if (size <= REMOTE_TEXT_INPUT_CHARS) break;
+    if (handoff.result === undefined) continue;
+    size -= JSON.stringify(handoff.result).length + ',"result":'.length;
+    delete handoff.result;
+  }
+  if (size > REMOTE_TEXT_INPUT_CHARS) {
+    size -= JSON.stringify(context.reference).length - 2;
+    context.reference = '';
+  }
+  while (size > REMOTE_TEXT_INPUT_CHARS && context.conversation.length > 1) {
+    size -= JSON.stringify(context.conversation.shift()).length + 1;
+  }
+  while (size > REMOTE_TEXT_INPUT_CHARS && context.handoffs.length) {
+    size -= JSON.stringify(context.handoffs.shift()).length + (context.handoffs.length ? 1 : 0);
+  }
+  const shorten = (text: string) => {
+    const chars = Array.from(text);
+    return chars.slice(Math.ceil(chars.length / 2)).join('');
+  };
+  let bounded = JSON.stringify(context);
+  while (bounded.length > REMOTE_TEXT_INPUT_CHARS) {
+    const latest = context.conversation.at(-1);
+    if (context.taskResult && context.taskResult.length > (latest?.text.length ?? 0)) {
+      context.taskResult = shorten(context.taskResult);
+    } else if (latest?.text) {
+      latest.text = shorten(latest.text);
+    } else {
+      throw new Error('call_response_failed');
+    }
+    bounded = JSON.stringify(context);
+  }
+  return bounded;
+}
+
+type VoiceRoute = NonNullable<Awaited<ReturnType<typeof readVoiceCompanionRoute>>>;
+
+function sameVoiceRoute(route: VoiceRoute, latest: VoiceRoute | null): boolean {
+  return latest?.providerId === route.providerId && latest.agentDeviceId === route.agentDeviceId &&
+    latest.agentKind === route.agentKind && latest.model === route.model;
+}
+
 export class CompanionSpeechUnsupportedError extends Error {
-  constructor(reason: 'remote' | 'acp' = 'acp') {
+  constructor(reason: 'remote' | 'subscription' | 'acp' = 'acp') {
     super(reason === 'remote'
       ? 'The model is on another computer. Speech synthesis is not supported yet.'
-      : 'This companion does not support speech synthesis calls.');
+      : reason === 'subscription'
+        ? 'This subscription model is on another computer. Speech synthesis is not supported. Try realtime voice instead.'
+        : 'This companion does not support speech synthesis calls.');
   }
 }
 
@@ -499,7 +573,7 @@ export class CompanionCallDialogue {
 
   private async readActiveRoute() {
     if (this.input.botId) {
-      return readVoiceCompanionRoute(this.input.botId, this.input.sessionId);
+      return readVoiceCompanionRoute(this.input.botId, this.input.sessionId, this.input.mode ?? 'speech');
     }
     if (typeof readVoiceSessionRoute === 'function') {
       return readVoiceSessionRoute(this.input.sessionId);
@@ -512,7 +586,7 @@ export class CompanionCallDialogue {
       if (typeof isVoiceCompanionBindingValid === 'function') {
         return isVoiceCompanionBindingValid(this.input.botId, this.input.sessionId);
       }
-      return Boolean(await readVoiceCompanionRoute(this.input.botId, this.input.sessionId));
+      return Boolean(await readVoiceCompanionRoute(this.input.botId, this.input.sessionId, this.input.mode ?? 'speech'));
     }
     if (typeof isVoiceSessionBindingValid === 'function') {
       return isVoiceSessionBindingValid(this.input.sessionId, this.input.allowProviderShare);
@@ -736,11 +810,23 @@ export class CompanionCallDialogue {
     const isCompanion = Boolean(this.input.botId);
     if (!this.db) throw new Error('call_model_unavailable');
     if (this.input.botId) {
-      const binding = await readVoiceCompanionCallBinding(this.input.botId, this.input.sessionId);
+      const binding = await readVoiceCompanionCallBinding(this.input.botId, this.input.sessionId, this.input.mode ?? 'speech');
       this.assertActive();
       if (!binding) throw new Error('call_model_unavailable');
       if (typeof binding === 'string' && this.input.mode !== 'realtime') {
         throw new CompanionSpeechUnsupportedError(binding);
+      }
+      if (typeof binding !== 'string' && binding.agentDeviceId) {
+        try {
+          await probeRemoteText(binding.agentDeviceId);
+        } catch (error) {
+          warnRemoteSpeechProbe(error);
+          throw new Error('call_model_unavailable');
+        }
+        this.assertActive();
+        const latest = await this.readActiveRoute();
+        this.assertActive();
+        if (!sameVoiceRoute(binding, latest)) throw new Error('call_model_unavailable');
       }
     } else if (!(await this.hasValidTargetBinding())) {
       throw new Error('call_model_unavailable');
@@ -958,9 +1044,7 @@ export class CompanionCallDialogue {
         this.assertActive();
         if (signal.aborted) throw new Error('call_response_failed');
         if (route) {
-          const result = await requestExplicitUtilityText(prompt, {
-            source: 'voice-dialogue',
-            sessionId: this.input.sessionId,
+          const options = {
             ...route,
             systemPrompt,
             signal,
@@ -971,13 +1055,16 @@ export class CompanionCallDialogue {
             beforeDispatch: async () => {
               if (signal.aborted || !this.current() || this.ended) return false;
               const latest = await this.readActiveRoute();
-              return (
-                !signal.aborted && this.current() && !this.ended &&
-                latest?.providerId === route.providerId &&
-                latest.agentKind === route.agentKind &&
-                latest.model === route.model
-              );
+              return !signal.aborted && this.current() && !this.ended && sameVoiceRoute(route, latest);
             },
+          };
+          if (route.agentDeviceId) {
+            return requestRemoteText(remoteSpeechPrompt(prompt), { ...options, agentDeviceId: route.agentDeviceId });
+          }
+          const result = await requestExplicitUtilityText(prompt, {
+            source: 'voice-dialogue',
+            sessionId: this.input.sessionId,
+            ...options,
           });
           if (!result.ok) throw new Error('call_response_failed');
           return result.text;
@@ -1854,7 +1941,7 @@ export class CompanionCallDialogue {
     if (forceHandoff) return result;
     if (reportUnsupportedSpeech && this.input.botId && this.input.mode !== 'realtime') {
       const binding = await withReadTimeout(
-        readVoiceCompanionCallBinding(this.input.botId, this.input.sessionId),
+        readVoiceCompanionCallBinding(this.input.botId, this.input.sessionId, this.input.mode ?? 'speech'),
         LIVE_CONTEXT_READ_TIMEOUT_MS,
       ).catch(() => null);
       if (typeof binding === 'string' && !this.ended && this.current())

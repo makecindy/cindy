@@ -369,6 +369,7 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
     $HOST_MODE: 'full',
     $HOST_REGRESSIONS_RESULT: 'success',
     $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
+    $HOST_DIRECTION_RESULT: 'success',
   };
   const renderVerify = (overrides) =>
     Object.entries({ ...verifyDefaults, ...overrides }).reduce((acc, [k, v]) => acc.replaceAll(k, v), summary.run);
@@ -385,6 +386,7 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
       '$LINUX_MOBILE_UNIT_RESULT',
       '$LINUX_PACKAGES_UNIT_RESULT',
       '$HOST_REGRESSIONS_RESULT',
+      '$HOST_DIRECTION_RESULT',
     ]) {
       const aggregate = runBash(renderVerify({ [target]: result }));
       if (!aggregate) return t.skip('Git Bash is unavailable on this host');
@@ -560,6 +562,7 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     'linux-packages-unit',
     'host-regressions',
     'host-regressions-targeted',
+    'host-direction',
   ]);
   const host = workflow.jobs['host-regressions'];
   assert.equal(host.needs, 'changes');
@@ -706,8 +709,12 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     $HOST_MODE: 'none',
     $HOST_REGRESSIONS_RESULT: 'skipped',
     $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
+    $HOST_DIRECTION_RESULT: 'success',
   };
   assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {})).status, 0);
+  for (const result of ['failure', 'cancelled', 'skipped']) {
+    assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, { $HOST_DIRECTION_RESULT: result })).status, 0, `host-direction=${result}`);
+  }
   assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, { $VERIFY_GUARDS_RESULT: 'failure' })).status, 0);
   assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, { $RUNNER_FULL_REQUIRED: 'true', $LINUX_RUNNER_TESTS_RESULT: 'skipped' })).status, 0);
   assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
