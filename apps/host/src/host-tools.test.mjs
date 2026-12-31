@@ -1019,6 +1019,13 @@ test('Node Host remote history reports stopped Device Link and profile holds wit
   }
   assert.deepEqual((await call('list_sessions', {})).sessions?.map(row => row.id), ['task']);
   assert.equal((await call('get_chat_history', { session_ids: ['task'] })).ok, true);
+  const mixedStopped = await call('get_chat_history', { session_ids: ['task', 'peer::task'] });
+  assert.equal(mixedStopped.ok, true, JSON.stringify(mixedStopped));
+  assert.deepEqual(mixedStopped.messages?.map(row => row.id), ['m1'], JSON.stringify(mixedStopped));
+  assert.equal(mixedStopped.unread_remote_sessions?.length, 1, JSON.stringify(mixedStopped));
+  assert.equal(mixedStopped.unread_remote_sessions[0].sessionId, 'peer::task', JSON.stringify(mixedStopped));
+  assert.equal(mixedStopped.unread_remote_sessions[0].errorCode, 'REMOTE_UNSUPPORTED', JSON.stringify(mixedStopped));
+  assert.match(mixedStopped.unread_remote_sessions[0].message, /不支持|无法读取/, JSON.stringify(mixedStopped));
   stopped = false;
   assert.equal((await call('list_history_devices', {})).ok, true);
 

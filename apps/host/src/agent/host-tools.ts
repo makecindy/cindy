@@ -551,6 +551,7 @@ export function createHostToolService(options: Options) {
       history: { ...createHistoryToolCallbacks({
         authorizeCall,
         invokeRemote: historyRemote ? invokeHistory : options.invokeRemote,
+        available: historyRemote?.available,
         ...(options.companionHistory ? {
           companionCloud: {
             ...options.companionHistory,

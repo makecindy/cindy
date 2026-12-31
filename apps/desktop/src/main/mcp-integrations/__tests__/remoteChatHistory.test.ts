@@ -535,6 +535,26 @@ describe('readChatHistoryMessages mixed-query regressions', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
     expect(readLocal).not.toHaveBeenCalled();
   });
+
+  it('keeps local results and reports the remote session unavailable when the remote reader is stopped', async () => {
+    const localPage = { items: [{ ...localMessage }], nextCursor: null, hasMore: false };
+    const readLocal = vi.fn(async () => localPage);
+    const invokeRemote = vi.fn();
+
+    const result = await readChatHistoryMessages(
+      { ...baseArgs, sessionIds: ['session-local', 'device-a::session-remote'] },
+      { readLocal, invokeRemote, available: () => false },
+    );
+
+    expect(result).toMatchObject({ ok: true, page: localPage });
+    expect(readLocal).toHaveBeenCalledWith({ ...baseArgs, sessionIds: ['session-local'] });
+    expect(invokeRemote).not.toHaveBeenCalled();
+    const records = findSessionRecords(result, 'device-a::session-remote');
+    expect(records).toHaveLength(1);
+    const { errorCode, message } = unreadFields(records[0]!);
+    expect(errorCode).toBe('REMOTE_UNSUPPORTED');
+    expect(message).toMatch(UNSUPPORTED_HOST_MESSAGE);
+  });
 });
 
 describe('get_chat_history mixed local and remote links', () => {
