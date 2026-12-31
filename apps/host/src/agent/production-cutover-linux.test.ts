@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { constants } from 'node:fs';
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { constants, existsSync } from 'node:fs';
+import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { hostname, tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +14,7 @@ import { prepareCodexGlobalSkillsLinks } from '../../../desktop/src/main/maker-h
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { admitHostProfile } from './handover-admission.js';
 import { openLinuxCutover } from './linux-production-cutover.js';
-import { importLinuxProfileOnce, snapshotLinuxImportEntry } from './linux-profile-import.js';
+import { importLinuxProfileOnce, snapshotLinuxImportEntry, verifyStaleChromiumSingleton } from './linux-profile-import.js';
 import { readManagedCodexLinks } from './managedCodexLinksCore.js';
 import { readManagedSkillLinks } from './managedSkillLinksCore.js';
 
@@ -525,6 +525,192 @@ test('snapshotLinuxImportEntry copies allowed user, plugin-skill, and codex skil
       }),
       { code: 'HANDOVER_UNVERIFIED' },
       relLink,
+    );
+  }
+});
+
+test('snapshotLinuxImportEntry copies user-directory hard links independently, catches mid-copy mutation, and rejects protected hard links', {
+  skip: !supportsPosixDirFd,
+}, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'linux-import-hardlinks-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = join(root, 'CindyGlobal');
+  const target = join(root, 'CindyHost', 'global');
+  const pnpmStore = join(root, 'pnpm-store');
+  const gitOrigin = join(root, 'git-origin');
+  const anchorDirectory = (_fd: number, directory: string) => directory;
+
+  await mkdir(pnpmStore, { recursive: true });
+  await mkdir(gitOrigin, { recursive: true });
+  await mkdir(target, { recursive: true });
+
+  const storeFile = join(pnpmStore, 'pkg-index.js');
+  const gitObject = join(gitOrigin, 'pack-obj');
+  await writeFile(storeFile, 'module.exports = "from-pnpm-store";\n');
+  await writeFile(gitObject, 'git-object-bytes');
+
+  const dialoguePkg = join(source, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'app', 'node_modules', 'dep', 'index.js');
+  const dialogueGitObj = join(source, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'repo', '.git', 'objects', 'ab', 'cd1234');
+  const workspaceFile = join(source, 'owners', 'owner-a', 'bots', 'bot-a', 'workspace', 'shared.js');
+  await mkdir(dirname(dialoguePkg), { recursive: true });
+  await mkdir(dirname(dialogueGitObj), { recursive: true });
+  await mkdir(dirname(workspaceFile), { recursive: true });
+  await link(storeFile, dialoguePkg);
+  await link(gitObject, dialogueGitObj);
+  await link(storeFile, workspaceFile);
+
+  const srcOwners = join(source, 'owners');
+  const dstOwners = join(target, 'owners');
+  const copyDigest = await snapshotLinuxImportEntry(srcOwners, dstOwners, () => {}, {
+    profileRoot: source,
+    logicalPath: srcOwners,
+    anchorDirectory,
+  });
+  assert.equal(typeof copyDigest, 'string');
+  const verifyDigest = await snapshotLinuxImportEntry(dstOwners, undefined, () => {}, {
+    profileRoot: target,
+    logicalPath: dstOwners,
+    allowPreservedLinks: true,
+    anchorDirectory,
+  });
+  assert.equal(verifyDigest, copyDigest);
+
+  const copiedPkg = join(target, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'app', 'node_modules', 'dep', 'index.js');
+  const copiedGitObj = join(target, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'repo', '.git', 'objects', 'ab', 'cd1234');
+  const copiedPkgStat = await lstat(copiedPkg, { bigint: true });
+  const srcPkgStat = await lstat(dialoguePkg, { bigint: true });
+  assert.equal(copiedPkgStat.nlink, 1n);
+  assert.notEqual(copiedPkgStat.ino, srcPkgStat.ino);
+  await writeFile(storeFile, 'mutated-external-store');
+  assert.equal(await readFile(copiedPkg, 'utf8'), 'module.exports = "from-pnpm-store";\n');
+  assert.equal(await readFile(copiedGitObj, 'utf8'), 'git-object-bytes');
+
+  const raceSource = join(root, 'race-source');
+  const raceTarget = join(root, 'race-target');
+  const raceStore = join(root, 'race-store.bin');
+  const raceFile = join(raceSource, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'app', 'large.bin');
+  await mkdir(dirname(raceFile), { recursive: true });
+  await mkdir(raceTarget, { recursive: true });
+  await writeFile(raceStore, Buffer.alloc(300 * 1024, 0x41));
+  await link(raceStore, raceFile);
+  const raceTargetFile = join(raceTarget, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'app', 'large.bin');
+  let mutated = false;
+  await assert.rejects(
+    snapshotLinuxImportEntry(join(raceSource, 'owners'), join(raceTarget, 'owners'), () => {
+      if (!mutated && existsSync(raceTargetFile)) {
+        mutated = true;
+        spawnSync(process.execPath, ['-e', 'require("node:fs").writeFileSync(process.argv[1], Buffer.alloc(300 * 1024, 0x42))', raceStore]);
+      }
+    }, {
+      profileRoot: raceSource,
+      logicalPath: join(raceSource, 'owners'),
+      anchorDirectory,
+    }),
+    { code: 'HANDOVER_UNVERIFIED' },
+  );
+  assert.equal(mutated, true);
+
+  for (const relProtected of [
+    'owners/owner-a/settings.json',
+    'owners/owner-a/dialogues/worktree-markers/task.json',
+    'owners/owner-a/bots/bot-a/profile.json',
+  ]) {
+    const badProfile = join(root, 'bad-hl-' + relProtected.replace(/[^a-z0-9]/gi, '_'));
+    const badTarget = join(root, 'bad-hl-dst-' + relProtected.replace(/[^a-z0-9]/gi, '_'));
+    const badPath = join(badProfile, ...relProtected.split('/'));
+    await mkdir(dirname(badPath), { recursive: true });
+    await mkdir(badTarget, { recursive: true });
+    await link(gitObject, badPath);
+    await assert.rejects(
+      snapshotLinuxImportEntry(join(badProfile, 'owners'), join(badTarget, 'owners'), () => {}, {
+        profileRoot: badProfile,
+        logicalPath: join(badProfile, 'owners'),
+        anchorDirectory,
+      }),
+      { code: 'HANDOVER_UNVERIFIED' },
+      relProtected,
+    );
+  }
+});
+
+test('verifyStaleChromiumSingleton admits stale crashed singletons and rejects live or forged ones', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'linux-import-singleton-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const profile = join(root, 'CindyGlobal');
+  await mkdir(profile, { recursive: true });
+
+  const localHost = hostname();
+  const lockPath = join(profile, 'SingletonLock');
+  const cookiePath = join(profile, 'SingletonCookie');
+  const socketPath = join(profile, 'SingletonSocket');
+  await symlink(`${localHost}-424242`, lockPath);
+  await symlink('1234567890123456789', cookiePath);
+  await symlink(join(root, 'gone-chrome', 'SingletonSocket'), socketPath);
+
+  const lockStat = await lstat(lockPath, { bigint: true });
+  const cookieStat = await lstat(cookiePath, { bigint: true });
+  const socketStat = await lstat(socketPath, { bigint: true });
+
+  await verifyStaleChromiumSingleton(lockPath, 'SingletonLock', lockStat, { isPidAlive: () => false });
+  await verifyStaleChromiumSingleton(lockPath, 'SingletonLock', lockStat, {
+    isPidAlive: () => true,
+    bootStartNs: lockStat.mtimeNs + 1_000_000_000n,
+    readCmdline: async () => '/usr/bin/unrelated-daemon',
+  });
+  await verifyStaleChromiumSingleton(cookiePath, 'SingletonCookie', cookieStat);
+  await verifyStaleChromiumSingleton(socketPath, 'SingletonSocket', socketStat);
+
+  await assert.rejects(
+    verifyStaleChromiumSingleton(lockPath, 'SingletonLock', lockStat, {
+      isPidAlive: () => true,
+      bootStartNs: lockStat.mtimeNs - 1n,
+    }),
+    { code: 'HANDOVER_UNVERIFIED' },
+  );
+  await assert.rejects(
+    verifyStaleChromiumSingleton(lockPath, 'SingletonLock', lockStat, {
+      isPidAlive: () => true,
+      bootStartNs: null,
+    }),
+    { code: 'HANDOVER_UNVERIFIED' },
+  );
+  await assert.rejects(
+    verifyStaleChromiumSingleton(lockPath, 'SingletonLock', lockStat, {
+      isPidAlive: () => true,
+      bootStartNs: lockStat.mtimeNs + 1_000_000_000n,
+      readCmdline: async () => `/opt/cindy/Cindy --user-data-dir=${profile}`,
+    }),
+    { code: 'HANDOVER_UNVERIFIED' },
+  );
+
+  const foreignLock = join(root, 'foreign-SingletonLock');
+  await symlink(`${localHost}-other-424242`, foreignLock);
+  const foreignLockStat = await lstat(foreignLock, { bigint: true });
+  await assert.rejects(
+    verifyStaleChromiumSingleton(foreignLock, 'SingletonLock', foreignLockStat, { isPidAlive: () => false }),
+    { code: 'HANDOVER_UNVERIFIED' },
+  );
+
+  const existingSocket = join(root, 'live-chrome', 'SingletonSocket');
+  await mkdir(dirname(existingSocket), { recursive: true });
+  await writeFile(existingSocket, 'live');
+  for (const [name, badTarget] of [
+    ['SingletonLock', '/etc/passwd'],
+    ['SingletonLock', 'host-notapid'],
+    ['SingletonCookie', '../secret'],
+    ['SingletonSocket', '/tmp/not-a-socket'],
+    ['SingletonSocket', `${join(root, 'gone')}/../SingletonSocket`],
+    ['SingletonSocket', existingSocket],
+  ] as const) {
+    const badPath = join(root, 'bad-' + name + '-' + Math.random().toString(16).slice(2));
+    await symlink(badTarget, badPath);
+    const badStat = await lstat(badPath, { bigint: true });
+    await assert.rejects(
+      verifyStaleChromiumSingleton(badPath, name, badStat, { isPidAlive: () => false }),
+      { code: 'HANDOVER_UNVERIFIED' },
+      `${name} -> ${badTarget}`,
     );
   }
 });

@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { existsSync, promises as fs, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
@@ -716,4 +716,60 @@ test('Linux import preserves allowed profile, plugin-skill, and codex links, rew
   await fs.symlink(join(outside, 'external.txt'), join(badSource, 'owners', 'owner-a', 'dialogues', 'worktree-markers', 'task.json'));
   await assert.rejects(importLinuxProfileOnce(badSource, badTarget, () => {}), { code: 'HANDOVER_UNVERIFIED' });
   assert.deepEqual(await fs.readdir(badTarget), []);
+});
+
+test('Linux import copies dialogue/workspace hard links as independent files and skips stale crashed Chromium singletons', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'cutover-linux-hardlinks-singleton-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = join(root, 'CindyGlobal');
+  const target = join(root, 'CindyHost', 'global');
+  const externalStore = join(root, 'pnpm-store');
+  await fs.mkdir(source, { recursive: true, mode: 0o700 });
+  await fs.mkdir(target, { recursive: true, mode: 0o700 });
+  await fs.mkdir(externalStore, { recursive: true, mode: 0o700 });
+
+  const storeFile = join(externalStore, 'dep.js');
+  await fs.writeFile(storeFile, 'export const v = 1;\n');
+  const dialogueDep = join(source, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'app', 'node_modules', 'dep', 'index.js');
+  await fs.mkdir(join(source, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'app', 'node_modules', 'dep'), { recursive: true });
+  await fs.link(storeFile, dialogueDep);
+
+  const localHost = hostname();
+  const deadChild = await promisify(execFile)(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']);
+  const deadPid = Number(deadChild.stdout.trim());
+  await fs.symlink(`${localHost}-${deadPid}`, join(source, 'SingletonLock'));
+  await fs.symlink('9876543210987654321', join(source, 'SingletonCookie'));
+  await fs.symlink(join(root, 'gone-tmp', 'SingletonSocket'), join(source, 'SingletonSocket'));
+  await fs.writeFile(join(source, 'settings.json'), '{"ok":true}\n');
+
+  const imported = await importLinuxProfileOnce(source, target, () => {});
+  imported.finish();
+
+  const copiedDep = join(target, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'app', 'node_modules', 'dep', 'index.js');
+  const copiedStat = await fs.lstat(copiedDep, { bigint: true });
+  assert.equal(copiedStat.nlink, 1n);
+  assert.notEqual(copiedStat.ino, (await fs.lstat(dialogueDep, { bigint: true })).ino);
+  await fs.writeFile(storeFile, 'mutated-after-import');
+  assert.equal(await fs.readFile(copiedDep, 'utf8'), 'export const v = 1;\n');
+  for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+    await assert.rejects(fs.lstat(join(target, name)), { code: 'ENOENT' });
+  }
+
+  const liveSource = join(root, 'live-source');
+  const liveTarget = join(root, 'live-target');
+  await fs.mkdir(liveSource, { recursive: true, mode: 0o700 });
+  await fs.mkdir(liveTarget, { recursive: true, mode: 0o700 });
+  await fs.symlink(`${localHost}-${process.pid}`, join(liveSource, 'SingletonLock'));
+  await assert.rejects(importLinuxProfileOnce(liveSource, liveTarget, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  assert.deepEqual(await fs.readdir(liveTarget), []);
+
+  const foreignSource = join(root, 'foreign-source');
+  const foreignTarget = join(root, 'foreign-target');
+  await fs.mkdir(foreignSource, { recursive: true, mode: 0o700 });
+  await fs.mkdir(foreignTarget, { recursive: true, mode: 0o700 });
+  await fs.symlink(`${localHost}-other-${deadPid}`, join(foreignSource, 'SingletonLock'));
+  await assert.rejects(importLinuxProfileOnce(foreignSource, foreignTarget, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  assert.deepEqual(await fs.readdir(foreignTarget), []);
 });

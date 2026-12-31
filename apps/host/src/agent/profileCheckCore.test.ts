@@ -126,6 +126,77 @@ test('after takeover the check leaves the user\'s own files alone, as the takeov
   assert.deepEqual(await checkSharedProfile(profile, true), { ok: true });
 });
 
+test('linux import pre-check allows user hard links and singletons while refusing protected hard links, daemon symlinks, unreadable files and orphan db companions', posix, async t => {
+  const profile = newProfile(t);
+  const dialogueFile = join(profile, 'owners', 'a', 'dialogues', 'd', 'notes.md');
+  const outside = join(dirname(profile), 'outside-shared.md');
+  linkSync(dialogueFile, outside);
+  symlinkSync('host-12345', join(profile, 'SingletonLock'));
+  symlinkSync('9876543210', join(profile, 'SingletonCookie'));
+  symlinkSync('/tmp/cindy-gone/SingletonSocket', join(profile, 'SingletonSocket'));
+  assert.deepEqual(await checkSharedProfile(profile, false, { linuxImport: true }), { ok: true });
+
+  const protectedFile = join(profile, 'owners', 'a', 'settings.json');
+  const protectedAlias = join(dirname(profile), 'protected-alias.json');
+  linkSync(protectedFile, protectedAlias);
+  assert.deepEqual(await checkSharedProfile(profile, false, { linuxImport: true }), {
+    ok: false, operation: 'scan-profile', stage: 'entry', code: 'UNKNOWN', kind: 'hard-link', path: protectedFile,
+  });
+  rmSync(protectedAlias);
+  assert.deepEqual(await checkSharedProfile(profile, false, { linuxImport: true }), { ok: true });
+
+  const daemonRelease = join(profile, 'remote-daemon', 'versions', '1.0.0');
+  mkdirSync(daemonRelease, { recursive: true });
+  const daemonLink = join(profile, 'remote-daemon', 'current');
+  symlinkSync(daemonRelease, daemonLink);
+  assert.deepEqual(await checkSharedProfile(profile, false), { ok: true });
+  assert.deepEqual(await checkSharedProfile(profile, false, { linuxImport: true }), {
+    ok: false, operation: 'scan-profile', stage: 'entry', code: 'UNKNOWN', kind: 'link', path: daemonLink,
+  });
+  rmSync(daemonLink);
+
+  const orphanWal = join(profile, 'cindy-global.db-wal');
+  writeAt(orphanWal, 'wal');
+  assert.deepEqual(await checkSharedProfile(profile, false, { linuxImport: true }), {
+    ok: false, operation: 'scan-profile', stage: 'entry', code: 'UNKNOWN', kind: 'file', path: orphanWal,
+  });
+  rmSync(orphanWal);
+
+  for (const transientSidecar of [
+    'writer-admission.sqlite-wal',
+    'writer-admission.sqlite-shm',
+    'handover-reboot.sqlite-wal',
+    'cindy-host-service.lock.db-wal',
+    'cindy-host-other.lock.db-shm',
+  ]) {
+    writeAt(join(profile, transientSidecar), 'sidecar');
+  }
+  assert.deepEqual(await checkSharedProfile(profile, false, { linuxImport: true }), { ok: true });
+  for (const transientSidecar of [
+    'writer-admission.sqlite-wal',
+    'writer-admission.sqlite-shm',
+    'handover-reboot.sqlite-wal',
+    'cindy-host-service.lock.db-wal',
+    'cindy-host-other.lock.db-shm',
+  ]) {
+    rmSync(join(profile, transientSidecar));
+  }
+
+  if (process.getuid?.() !== 0) {
+    const secret = join(profile, 'owners', 'a', 'dialogues', 'd', 'secret.txt');
+    writeAt(secret, 'hidden');
+    chmodSync(secret, 0);
+    try {
+      assert.deepEqual(await checkSharedProfile(profile, false, { linuxImport: true }), {
+        ok: false, operation: 'scan-profile', stage: 'read', code: 'EACCES', kind: 'file', path: secret,
+      });
+    } finally {
+      chmodSync(secret, 0o600);
+    }
+  }
+  assert.deepEqual(await checkSharedProfile(profile, false, { linuxImport: true }), { ok: true });
+});
+
 test('a Host that still holds the profile in another process is told apart from one that is gone', async t => {
   const profile = newProfile(t);
   assert.equal(recoveryStage(unavailableHost(profile)), 'OFFLINE');

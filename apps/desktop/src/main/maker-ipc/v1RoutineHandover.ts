@@ -27,7 +27,13 @@ export function createDesktopRoutineHandover(getMainWindow: () => BrowserWindow 
     waiting: async () => buddiesWithUnconvertedRoutines(ownerScopedUserDataPath(), await localBuddies()),
     check: async () => withdrawn() ? undefined : checkManagedRetirement(),
     postpone: postponeManagedSwitch,
-    hint: () => withdrawn() || showNoticeInWindow(getMainWindow(), t('profileHandover.SWITCH_POSTPONED')),
+    hint: (refusal) => {
+      if (withdrawn()) return true;
+      const message = refusal?.path && refusal.kind !== 'missing'
+        ? `${t('profileHandover.SWITCH_POSTPONED')} (${refusal.path})`
+        : t('profileHandover.SWITCH_POSTPONED');
+      return showNoticeInWindow(getMainWindow(), message);
+    },
     retire() {
       if (!withdrawn() && app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && requestManagedRetirement(getActiveAppSession(),
         check => log.warn('handover postponed to the next start: the sign-in key could not be read', { check }))) app.quit();
