@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { throwIpcError } from '../../../utils/ipcValidate';
 import { createHistoryViewReader } from '../historyViewReader';
 import { withHistoryArtifacts } from '../historyViewOutline';
-import { displayedHistorySnapshot, HistoryViewController, historyViewLeaves, historyWorkSummaries, projectHistoryView, type HistoryMessageSource, type HistoryViewItem } from '@cindy/maker-shared/message-window';
+import { displayedHistorySnapshot, HistoryViewController, historyLoadedItems, historyViewLeaves, historyWorkSummaries, projectHistoryView, type HistoryMessageSource, type HistoryViewItem } from '@cindy/maker-shared/message-window';
 function row(n: number, role = 'thinking'): HistoryMessageSource {
   return { id: String(n), clientId: `c${n}`, rowid: n, role, content: 'body '.repeat(200), createdAt: new Date(1700000000000 + n).toISOString() };
 }
@@ -19,6 +19,31 @@ function reader(source: HistoryMessageSource[]) {
     return found;
   };
   return { list, api: createHistoryViewReader({ list, anchor, running: () => false }) };
+}
+function coveredIds(source: HistoryMessageSource[], items: readonly HistoryViewItem<HistoryMessageSource>[]): string[] {
+  return historyViewLeaves(items).flatMap((item) => item.type === 'messages' ? item.messages.map((message) => message.id)
+    : source.slice(Number(item.summary.firstMessageId), Number(item.summary.lastMessageId) + 1).map((message) => message.id));
+}
+async function walkHistory(
+  api: ReturnType<typeof createHistoryViewReader<HistoryMessageSource>>, source: HistoryMessageSource[], lazy: boolean,
+) {
+  const received: HistoryViewItem<HistoryMessageSource>[] = [];
+  const cursors: string[] = [];
+  let before: string | undefined;
+  do {
+    const page = await api.page('s', before, lazy);
+    expect(page.items.length).toBeGreaterThan(0);
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(1024 * 1024);
+    received.unshift(...page.items);
+    if (page.nextCursor) {
+      expect(Number(page.nextCursor)).toBeLessThan(Number(before ?? source.length));
+      cursors.push(page.nextCursor);
+    }
+    expect(page.hasMore).toBe(page.nextCursor !== null);
+    before = page.nextCursor ?? undefined;
+    expect(cursors.length).toBeLessThan(80);
+  } while (before);
+  return { received, cursors };
 }
 describe('host history view', () => {
   it('batch-validates page endpoints and rejects invalidated history before publishing', async () => {
@@ -532,12 +557,13 @@ describe('history scan budget', () => {
     expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(1024 * 1024);
   });
 
-  it.each(['progress', 'subagent'])('does not split work at a %s completion seal', async (kind) => {
+  it.each(['progress', 'subagent'])('pages work that only has %s completion seals without gaps', async (kind) => {
     const source = Array.from({ length: 2500 }, (_, n) => n % 50 === 0
       ? { ...row(n, 'assistant'), content: kind === 'progress' ? 'Continuing' : '# Child report',
           agentMeta: { turnCompleted: true, ...(kind === 'subagent' ? { parentUuid: 'child' } : {}) } }
       : row(n));
-    await expect(reader(source).api.page('s')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    const { received } = await walkHistory(reader(source).api, source, false);
+    expect(coveredIds(source, received)).toEqual(source.map((message) => message.id));
   });
 
   it('returns a full visible page before scanning an older oversized work group', async () => {
@@ -550,7 +576,8 @@ describe('history scan budget', () => {
     expect(page.hasMore).toBe(true);
     expect(page.nextCursor).toBe('2500');
     expect(list).toHaveBeenCalledTimes(1);
-    await expect(api.page('s', page.nextCursor!)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    const { received } = await walkHistory(api, [...older, ...latest], false);
+    expect(coveredIds([...older, ...latest], received)).toEqual([...older, ...latest].map((message) => message.id));
   });
   it('cuts an outlined page at the row budget and continues from its cursor', async () => {
     let n = 0;
@@ -620,10 +647,14 @@ describe('history scan budget', () => {
     expect(page.hasMore).toBe(false);
   });
 
-  it('stops a boundary-free history before a twenty-first query without returning partial groups', async () => {
-    const { api, list } = reader(Array.from({ length: 2500 }, (_, i) => row(i)));
-    await expect(api.page('s')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  it('stops a boundary-free history before a twenty-first query and serves what it read', async () => {
+    const source = Array.from({ length: 2500 }, (_, i) => row(i));
+    const { api, list } = reader(source);
+    const page = await api.page('s');
     expect(list).toHaveBeenCalledTimes(20);
+    expect(page.hasMore).toBe(true);
+    const ids = coveredIds(source, page.items);
+    expect(ids).toEqual(source.slice(Number(page.nextCursor)).map((message) => message.id));
   });
   it('keeps the latest complete turn when a full-message batch exceeds the byte budget', async () => {
     const older = Array.from({ length: 100 }, (_, i) => ({ ...row(i), content: 'x'.repeat(100_000) }));
@@ -633,14 +664,18 @@ describe('history scan budget', () => {
     expect(page.items).toEqual(projectHistoryView(latest, false, false));
     expect(page.nextCursor).toBe('100');
     expect(list).toHaveBeenCalledTimes(1);
-    await expect(api.page('s', '100')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    const { received } = await walkHistory(api, [...older, ...latest], false);
+    expect(coveredIds([...older, ...latest], received)).toEqual([...older, ...latest].map((message) => message.id));
   });
   it('stops retained bytes before projecting a large result batch', async () => {
-    const { api, list } = reader(Array.from({ length: 150 }, (_, i) => ({ ...row(i), content: 'x'.repeat(100000) })));
-    await expect(api.page('s')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    const source = Array.from({ length: 150 }, (_, i) => ({ ...row(i), content: 'x'.repeat(100000) }));
+    const { api, list } = reader(source);
+    const page = await api.page('s');
     expect(list).toHaveBeenCalledTimes(1);
+    expect(Number(page.nextCursor)).toBeGreaterThan(150 - 84);
+    expect(coveredIds(source, page.items)).toEqual(source.slice(Number(page.nextCursor)).map((message) => message.id));
   });
-  it.each(['latest-turn', 'in-flight'])('keeps loaded history readable when the %s outgrows the budget', async (growth) => {
+  it('keeps loaded history readable when the in-flight content outgrows the budget', async () => {
     const source = [row(0, 'user'), row(1), row(2, 'user')];
     let live: HistoryMessageSource[] = [];
     const base = reader(source);
@@ -655,8 +690,7 @@ describe('history scan budget', () => {
     await view.refresh();
     const loaded = view.getSnapshot();
     expect(loaded.items.length).toBeGreaterThan(0);
-    if (growth === 'in-flight') live = [{ ...row(3), content: 'x'.repeat(8 * 1024 * 1024) }];
-    else source.push(...Array.from({ length: 2500 }, (_, i) => row(i + 3)));
+    live = [{ ...row(3), content: 'x'.repeat(8 * 1024 * 1024) }];
     await view.refresh();
     expect(view.getSnapshot().error).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(displayedHistorySnapshot(view.getSnapshot())).toMatchObject({ ready: true, stale: true, error: null });
@@ -669,6 +703,193 @@ describe('history scan budget', () => {
       live: () => [{ ...row(1), content: 'x'.repeat(8 * 1024 * 1024) }], anchor: async () => row(0, 'user') });
     await expect(api.page('s')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(base.list).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe('a single turn that outgrows the scan budget', () => {
+  const steps = (count: number, commentaryEvery: number, shape: Partial<HistoryMessageSource> = {}) => {
+    const source: HistoryMessageSource[] = [{ ...row(0, 'user'), content: 'Question' }];
+    for (let step = 0; step < count; step++) {
+      const toolUseId = `call-${step}`;
+      source.push({ ...row(source.length, 'tool_use'), toolUseId, content: { toolName: 'Bash', toolUseId, input: { command: 'ls' } }, ...shape });
+      source.push({ ...row(source.length, 'tool_result'), toolUseId, content: '', ...shape });
+      if (commentaryEvery && step % commentaryEvery === commentaryEvery - 1) source.push({ ...row(source.length, 'assistant'), content: `Checked ${step}` });
+    }
+    return source;
+  };
+  const delivered = (source: HistoryMessageSource[]) => [...source,
+    { ...row(source.length, 'assistant'), content: '# Result\nDelivered', agentMeta: { turnCompleted: true } }];
+  const open = (source: HistoryMessageSource[], running: boolean, outlined = true) => {
+    const base = reader(source);
+    const byId = new Map(source.map((message) => [message.id, message]));
+    let read = 0;
+    const list = vi.fn(async (sid: string, opts: { before?: string; after?: string; limit: number }) => {
+      const rows = await base.list(sid, opts);
+      read += rows.length;
+      return rows;
+    });
+    const api = createHistoryViewReader<HistoryMessageSource>({ list,
+      ...(outlined ? { outline: list, hydrate: async (_sid: string, ids: string[]) => ids.map((id) => byId.get(id)!) } : {}),
+      anchor: async (_sid, id) => byId.get(id)!, running: () => running });
+    return { api, list, rowsRead: () => read };
+  };
+  const walk = (source: HistoryMessageSource[], running: boolean, outlined = true) =>
+    walkHistory(open(source, running, outlined).api, source, outlined);
+
+  it.each([
+    { budget: 'rows', source: () => steps(6500, 10) },
+    { budget: 'bytes', source: () => steps(4500, 10, { agentMeta: { padding: 'x'.repeat(1000) } }) },
+    { budget: 'rows without commentary', source: () => steps(6500, 0) },
+  ])('opens the latest page while the turn is still running ($budget)', async ({ source: build }) => {
+    const source = build();
+    const { api } = open(source, true);
+    const page = await api.page('s', undefined, true);
+    expect(coveredIds(source, page.items).at(-1)).toBe(source.at(-1)!.id);
+    expect(page.hasMore).toBe(true);
+    expect(page.nextCursor).toBe(coveredIds(source, page.items)[0]);
+  });
+
+  it.each([
+    { name: 'running with commentary', running: true, source: () => steps(6500, 10) },
+    { name: 'running without commentary', running: true, source: () => steps(6500, 0) },
+    { name: 'delivered, over the row budget', running: false, source: () => delivered(steps(13000, 10)) },
+    { name: 'delivered, over the byte budget', running: false, source: () => delivered(steps(6000, 10, { agentMeta: { padding: 'x'.repeat(1000) } })) },
+    { name: 'delivered without commentary', running: false, source: () => delivered(steps(6500, 0)) },
+  ])('walks back to the question without gaps or repeats ($name)', async ({ running, source: build }) => {
+    const source = build();
+    const { received, cursors } = await walk(source, running);
+    expect(coveredIds(source, received)).toEqual(source.map((message) => message.id));
+    expect(new Set(cursors).size).toBe(cursors.length);
+    const keys = received.map((item) => item.key);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it('keeps every call on the same page as its result', async () => {
+    const source = delivered(steps(6500, 0));
+    const { cursors } = await walk(source, false);
+    for (const cursor of cursors) expect(source[Number(cursor)].role).not.toBe('tool_result');
+  });
+
+  it.each([
+    { name: 'commentary', commentaryEvery: 10, pages: 5 },
+    { name: 'tool calls only', commentaryEvery: 0, pages: 5 },
+  ])('needs about one page per scan window for a turn with $name', async ({ commentaryEvery, pages }) => {
+    const source = steps(13000, commentaryEvery);
+    expect((await walk(source, true)).cursors.length).toBeLessThanOrEqual(pages);
+  });
+
+  it('stops reading a running turn once the latest page is full', async () => {
+    const source = steps(6500, 10);
+    const { api, rowsRead } = open(source, true);
+    const page = await api.page('s', undefined, true);
+    expect(rowsRead()).toBe(2000);
+    expect(page.items.length).toBeGreaterThanOrEqual(19);
+  });
+
+  it('reads on to the question when a running turn fits the budget but shows few items', async () => {
+    const source = steps(2000, 0);
+    const page = await open(source, true).api.page('s', undefined, true);
+    expect(page.hasMore).toBe(false);
+    expect(coveredIds(source, page.items)).toEqual(source.map((message) => message.id));
+  });
+
+  it('keeps the page start while new steps arrive', async () => {
+    const source = steps(6500, 0);
+    const starts = new Set<string>();
+    for (let round = 0; round < 40; round++) {
+      starts.add((await open(source, true).api.page('s', undefined, true)).nextCursor!);
+      const toolUseId = `late-${round}`;
+      source.push({ ...row(source.length, 'tool_use'), toolUseId, content: { toolName: 'Bash', toolUseId, input: {} } },
+        { ...row(source.length + 1, 'tool_result'), toolUseId, content: '' });
+    }
+    expect(starts.size).toBeLessThanOrEqual(2);
+  });
+
+  it('keeps a subagent whole when it fits beside the rest of the turn', async () => {
+    const source = steps(6000, 10);
+    const agent = 'toolu_agent';
+    source.push({ ...row(source.length, 'tool_use'), toolUseId: agent, content: { toolName: 'Agent', toolUseId: agent, input: {} } });
+    for (let step = 0; step < 300; step++) source.push({ ...row(source.length), content: 'x', agentMeta: { parentUuid: agent } });
+    source.push(...steps(5900, 10).slice(1).map((message, index) => ({ ...message, id: String(source.length + index),
+      clientId: `c${source.length + index}`, rowid: source.length + index,
+      createdAt: new Date(1700000000000 + source.length + index).toISOString(),
+      ...(message.toolUseId ? { toolUseId: `late-${message.toolUseId}` } : {}),
+      ...(message.role === 'tool_use' ? { content: { ...message.content as object, toolUseId: `late-${message.toolUseId}` } } : {}) })));
+    const { received } = await walk(source, false);
+    const cards = historyViewLeaves(received).filter((item) => item.type === 'messages' && item.deferred?.parentToolUseId === agent);
+    expect(cards.map((item) => item.type === 'messages' && item.deferred?.messageCount)).toEqual([300]);
+    const ids = coveredIds(source, received);
+    expect(ids).toEqual(source.filter((message) =>
+      (message.agentMeta as { parentUuid?: string } | null | undefined)?.parentUuid !== agent).map((message) => message.id));
+  });
+
+  it('reads back to the call of a subagent that is still within the scan', async () => {
+    const agent = 'toolu_agent';
+    const source = [row(0, 'user'),
+      { ...row(1, 'tool_use'), toolUseId: agent, content: { toolName: 'Agent', toolUseId: agent, input: {} } }];
+    while (source.length < 5000) source.push(source.length % 50 === 0
+      ? { ...row(source.length, 'assistant'), content: `Checked ${source.length}` }
+      : { ...row(source.length), content: 'x', agentMeta: { parentUuid: agent } });
+    const { received } = await walk(source, true);
+    const cards = historyViewLeaves(received).flatMap((item) => item.type === 'messages' && item.deferred ? [item.deferred] : []);
+    expect(cards.map((card) => card.messageCount)).toEqual([source.filter((message) => message.role === 'thinking').length]);
+  });
+
+  it('shows the main conversation when a subagent started beyond the scan', async () => {
+    const agent = 'toolu_agent';
+    const source = [row(0, 'user'),
+      { ...row(1, 'tool_use'), toolUseId: agent, content: { toolName: 'Agent', toolUseId: agent, input: {} } }];
+    while (source.length < 13000) source.push(source.length % 100 === 0
+      ? { ...row(source.length, 'assistant'), content: `Checked ${source.length}` }
+      : { ...row(source.length), content: 'x', agentMeta: { parentUuid: agent } });
+    const { received } = await walk(source, true);
+    const shown = historyViewLeaves(received).flatMap((item) => item.type === 'messages' ? item.messages.map((message) => message.id) : []);
+    expect(shown).toEqual(source.filter((message) => message.role !== 'thinking').map((message) => message.id));
+  });
+
+  it('cuts again when the folded steps would not fit in one page', async () => {
+    const source = steps(6500, 2).map((message) => message.role === 'assistant'
+      ? { ...message, content: `Checked ${'x'.repeat(350)}` } : message);
+    const { received } = await walk(source, false);
+    expect(coveredIds(source, received)).toEqual(source.map((message) => message.id));
+  });
+
+  it('reads a bounded number of rows per page when every progress note stays visible', async () => {
+    const source = steps(6500, 10).map((message) => message.role === 'assistant'
+      ? { ...message, content: `# Finding\n${'x'.repeat(3000)}` } : message);
+    const { api, rowsRead } = open(source, true);
+    let before: string | undefined;
+    for (let page = 0; page < 10; page++) before = (await api.page('s', before, true)).nextCursor ?? undefined;
+    expect(rowsRead()).toBeLessThanOrEqual(10 * 2000);
+  });
+
+  it('lets a mounted client follow a turn past the budget and page back to its question', async () => {
+    const source = steps(20, 10);
+    const full = steps(6500, 10);
+    const { api } = open(full, true);
+    const base = open(source, true);
+    let current = base.api;
+    const view = new HistoryViewController<HistoryMessageSource>({
+      page: (before) => current.page('s', before, true),
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    current = api;
+    await view.refresh();
+    expect(view.getSnapshot().error).toBeNull();
+    for (let turn = 0; turn < 20 && view.getSnapshot().hasMore; turn++) await view.refresh(true);
+    const items = historyLoadedItems(view.getSnapshot());
+    expect(view.getSnapshot()).toMatchObject({ error: null, ready: true, hasMore: false });
+    expect(coveredIds(full, items)).toEqual(full.map((message) => message.id));
+    view.setActive(false);
+  });
+
+  it('walks full-message pages for clients that do not defer details', async () => {
+    const source = delivered(steps(1500, 10));
+    const { received } = await walk(source, false, false);
+    expect(coveredIds(source, received)).toEqual(source.map((message) => message.id));
   });
 });
 
