@@ -91,7 +91,8 @@ async function fixture(context: TestContext) {
   t.after(() => memory.dispose());
   const scheduler = createHostScheduler({
     profileHold: () => state.held ? 'Fixture hold' : null, profileHoldGeneration: () => state.generation,
-    workingDirectory: {}, listProviders: async () => [], agents: () => ['claude-code'],
+    workingDirectory: { resolveRecoveredWorkingDir: (_id: string, dir: string) => dir },
+    listProviders: async () => [], agents: () => ['claude-code'],
     bootstrapSession: async () => assert.fail('an invited companion must not run by itself'),
     onSessionCreated() {}, broadcastSessionPatched() {}, publish() {}, logger: log,
     quietArchive: { getLiveSession: () => undefined, lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish() {} },
@@ -730,6 +731,28 @@ function hostRemoval(host: ImportFixture, servicePath?: Promise<void>) {
     async stopRetiredTask() {}, withTaskInputSuspended: <T>(_ids: string[], work: () => Promise<T>) => work(), onRetiredTasksChanged() {},
   } as unknown as Parameters<typeof createHostCompanionLocal>[0]).removeRetired;
 }
+
+test('cloud purge selects user automations by the workspace they will run in', { timeout: 60_000 }, async t => {
+  const host = await importFixture(t);
+  const { run } = await host.start();
+  const { botId } = await host.settled((await run()).requestId);
+  const inside = path.join(botProfileDir(host.ownerRoot, botId), 'workspace', 'nested');
+  const outside = path.join(host.ownerRoot, 'other');
+  host.db.prepare(`INSERT INTO sessions (id, title, working_dir, agent_kind, source, status, created_at, updated_at)
+    VALUES ('nested-task', 'Task', ?, 'pi', 'desktop', 'active', 1, 1)`).run(inside);
+  const add = host.db.prepare(`INSERT INTO schedules (id, name, prompt, status, source, working_dir, cron_expr, timezone,
+    agent_kind, notify_desktop, created_at, updated_at, workspace_kind, target_session_id, persistent_session)
+    VALUES (?, 'User', 'check', 'paused', 'user', ?, '0 9 * * *', 'UTC', 'pi', 0, 1, 1, ?, ?, ?)`);
+  add.run('dialogue', inside, 'dialogue', null, 0);
+  add.run('external', outside, 'project', 'nested-task', 1);
+  add.run('internal', inside, 'project', 'nested-task', 1);
+  add.run('bound', outside, 'project', 'nested-task', 0);
+  await hostRemoval(host)(botId, 'purge', () => {});
+  assert.deepEqual(host.rows("SELECT status FROM sessions WHERE id = 'nested-task'"), [{ status: 'deleted' }]);
+  assert.deepEqual(host.rows("SELECT id FROM schedules WHERE source = 'user' ORDER BY id"), [
+    { id: 'dialogue' }, { id: 'external' },
+  ]);
+});
 
 test('deleting an imported companion gives its automation back and removes its credentials', { timeout: 60_000 }, async t => {
   const host = await importFixture(t);

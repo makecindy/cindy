@@ -16,7 +16,6 @@ import {
   registerRetainedBotProject,
 } from '../../../desktop/src/main/maker-ipc/botDeleteProjectCore.js';
 import { withBotProfileLocks } from '../../../desktop/src/main/maker-ipc/botProfileLock.js';
-import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
 import type { ProjectAutomationLoader } from '../../../desktop/src/main/scheduler-host/project-automation-loader.js';
 
 type Owner = { client: DbClient; userDataDir: string; assertCurrent(): void };
@@ -69,7 +68,10 @@ export function createHostCompanionRemoval(ports: {
     assertCurrent();
     await ports.imports.prepare(botId);
     assertCurrent();
-    const projectDir = teammateWorkspaceDir(owner.userDataDir, botId);
+    const { sessionIds, ownedSessionIds, projectSessionIds, projectDir } = await readBotDeletionSessions(
+      owner.client.drizzle, owner.userDataDir, botId,
+    );
+    assertCurrent();
     const removeFolder = async () => {
       ports.closeMemory(botProfileDir(owner.userDataDir, botId));
       await removeBotProfileFolder(owner.userDataDir, botId);
@@ -77,7 +79,6 @@ export function createHostCompanionRemoval(ports: {
 
     const finalize = async () => {
       assertCurrent();
-      const { sessionIds, ownedSessionIds, projectSessionIds } = await readBotDeletionSessions(owner.client.drizzle, owner.userDataDir, botId);
       const taskIds = [...new Set([...sessionIds, ...projectSessionIds])];
       let retainedProjectDir: string | null = null;
       await ports.withTaskInputSuspended(taskIds, async () => {
@@ -150,6 +151,7 @@ export function createHostCompanionRemoval(ports: {
     } else {
       await ports.deleteProjectSchedules(projectDir, {
         assertCurrent,
+        pendingSessionIds: new Set([...ownedSessionIds, ...projectSessionIds]),
         finish: finalize,
       });
     }

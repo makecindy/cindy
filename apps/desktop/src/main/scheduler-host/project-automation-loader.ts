@@ -387,6 +387,7 @@ export class ProjectAutomationLoader {
     workingDir: string,
     cleanup?: {
       assertCurrent(): void;
+      pendingSessionIds?: ReadonlySet<string>;
       finish(): Promise<void>;
     },
     options?: {
@@ -398,7 +399,7 @@ export class ProjectAutomationLoader {
       cleanup?.assertCurrent();
       const includeUserSchedules = options?.includeUserSchedules ?? (cleanup !== undefined);
       const existing = includeUserSchedules
-        ? await this.workspaceSchedulesIn(workingDir, options?.removedSessionIds)
+        ? await this.workspaceSchedulesIn(workingDir, options?.removedSessionIds, cleanup?.pendingSessionIds)
         : await this.projectSchedulesIn(workingDir);
       for (const schedule of existing) {
         cleanup?.assertCurrent();
@@ -704,7 +705,11 @@ export class ProjectAutomationLoader {
     return targets;
   }
 
-  private async workspaceSchedulesIn(workingDir: string, removedSessionIds?: ReadonlySet<string>): Promise<Schedule[]> {
+  private async workspaceSchedulesIn(
+    workingDir: string,
+    removedSessionIds?: ReadonlySet<string>,
+    pendingSessionIds?: ReadonlySet<string>,
+  ): Promise<Schedule[]> {
     const logicalTarget = normalizedWorkingDirKey(workingDir);
     const physicalTarget = await workspaceTarget(workingDir);
     const matchesTarget = (candidate: string | null): boolean => {
@@ -719,14 +724,15 @@ export class ProjectAutomationLoader {
     for (const schedule of items) {
       if (schedule.source === 'bot') continue;
       const targetId = boundUserSessionId(schedule);
-      let dir = schedule.workingDir;
+      let dir = isUserAgentSchedule(schedule) && schedule.workspaceKind === 'dialogue' ? undefined : schedule.workingDir;
       if (targetId) {
         const target = targets.get(targetId);
         if (primaryHostTargetIsRemote(schedule, target)) continue;
         const removedWithWorkspace = !schedule.persistentSession && removedSessionIds?.has(targetId);
-        if (!target || (!removedWithWorkspace && target.status === 'deleted')
+        if (!target || (schedule.persistentSession && pendingSessionIds?.has(targetId))
+          || (!removedWithWorkspace && target.status === 'deleted')
           || (target.status === 'archived' && isManagedScheduledTarget(target))) {
-          if (!schedule.persistentSession || schedule.workspaceKind === 'dialogue') continue;
+          if (!schedule.persistentSession) continue;
         } else {
           if (target.remoteHostId || !target.workingDir?.trim()) continue;
           dir = this.deps.resolveRecoveredWorkingDir?.(targetId, target.workingDir) ?? target.workingDir;
@@ -938,9 +944,12 @@ async function physicalWorkingDir(workingDir: string, preserveCase = false): Pro
   return process.platform === 'win32' && !preserveCase ? normalized.toLowerCase() : normalized;
 }
 
+function isUserAgentSchedule(schedule: Schedule): boolean {
+  return schedule.executionMode !== 'script' && (schedule.source ?? 'user') === 'user';
+}
+
 function boundUserSessionId(schedule: Schedule): string | undefined {
-  if (schedule.executionMode === 'script') return undefined;
-  return (schedule.source ?? 'user') === 'user' ? schedule.targetSessionId : undefined;
+  return isUserAgentSchedule(schedule) ? schedule.targetSessionId : undefined;
 }
 
 function normalizedWorkingDirKey(workingDir: string): string {
