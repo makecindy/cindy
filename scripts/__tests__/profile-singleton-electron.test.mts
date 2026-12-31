@@ -8,7 +8,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { surviveLogoutUntilHostStops } from '../../apps/host/scripts/host-package-release.ts';
+import { runBehindHostUntilItStops } from '../../apps/host/scripts/host-package-release.ts';
 import { acquireDesktopStartupBarrier } from '../../apps/host/src/agent/platform-startup-barrier.ts';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -40,7 +40,7 @@ async function packagedHelpers(t: TestContext) {
   const executable = createRequire(path.join(repo, 'apps/desktop/package.json'))('electron') as unknown as string;
   const bundle = path.join(root, 'Electron.app');
   cpSync(path.resolve(executable, '../../..'), bundle, { recursive: true, verbatimSymlinks: true });
-  surviveLogoutUntilHostStops(bundle);
+  runBehindHostUntilItStops(bundle);
   const { build } = createRequire(path.join(repo, 'apps/host/package.json'))('esbuild') as typeof import('esbuild');
   await build({ entryPoints: {
     singleton: path.join(repo, 'apps/host/scripts/profile-singleton.cts'),
@@ -55,14 +55,25 @@ async function packagedHelpers(t: TestContext) {
 test('the process that holds the profile stays until the Host lets go when macOS shuts down', mac, async t => {
   const { profile, started, electron, script } = await packagedHelpers(t);
   let child: ChildProcess | undefined;
+  let settled: Promise<void> | undefined;
+  const types = new Set<string>();
+  const watchType = async (pid: number) => {
+    const deadline = Date.now() + 3_000;
+    while (Date.now() < deadline) {
+      types.add(seenBySystem(pid, 'ApplicationType'));
+      // real-wait: macOS reports the type of another process, and Electron changes it while starting
+      await delay(5);
+    }
+  };
   const barrier = await acquireDesktopStartupBarrier(profile, directory => {
     child = spawn(electron, [script('singleton'), directory], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     started.add(child.pid!);
+    settled = watchType(child.pid!);
     return child;
   });
   const pid = barrier.singletonPid!;
-  // real-wait: macOS reports the type of another process, and Electron may still change it while starting
-  await delay(3_000);
+  await settled;
+  assert.ok(!types.has('"Foreground"'), 'its icon must not show up in the Dock');
   assert.equal(seenBySystem(pid, 'ApplicationType'), '"BackgroundOnly"');
   assert.match(seenBySystem(pid, 'LSExcludeFromLogoutTermination'), /^(?:1|true)$/);
 
