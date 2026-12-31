@@ -51,6 +51,7 @@ import {
 } from '../appSessionState.js';
 import {
   getAuthState,
+  getSignedInAccountDevice,
   onAuthStateChange,
   receiveHostAuthState,
   resolveDelegatedHostOwnerId,
@@ -59,6 +60,7 @@ import {
 } from '../authManager.js';
 import { ownerScopedPath } from '../dataOwnerPath.js';
 import { configureUserDataDir } from '../userDataPath.js';
+import { projectHostAuthState } from '../../../../host/src/auth-state.js';
 
 function makeLocalHostAuthState(overrides: Partial<AuthState> = {}): AuthState {
   return {
@@ -136,6 +138,30 @@ describe('receiveHostAuthState local mode support', () => {
   afterEach(() => {
     setAuthRefreshOverride(null);
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('knows the account and computer that Host is signed in to, as remote unlock needs', () => {
+    const announce = (id: string | null, change: Partial<Parameters<typeof projectHostAuthState>[0]> = {}) => {
+      const state = projectHostAuthState({
+        account: { authenticated: id !== null, realm: 'cn' },
+        accountUser: id ? makeCloudHostAuthState(id).user : null,
+        owner: id, mode: id ? 'cloud' : 'signed-out', generation: 2, deviceId: 'host-device-1', ...change,
+      }) as AuthState;
+      receiveHostAuthState(state);
+      return state;
+    };
+    setAuthRefreshOverride(async () => makeSignedOutHostAuthState());
+    expect(getSignedInAccountDevice()).toBeNull();
+    const signedIn = announce('account-a');
+    expect(getSignedInAccountDevice()).toEqual({ realm: 'cn', membership: 'account-a', authDevice: 'host-device-1' });
+    receiveHostAuthState({ ...signedIn, ownerBoundaryPending: true });
+    expect(getSignedInAccountDevice()).toBeNull();
+    announce('account-b', { account: { authenticated: true, realm: 'global' } });
+    expect(getSignedInAccountDevice()).toEqual({ realm: 'global', membership: 'account-b', authDevice: 'host-device-1' });
+    announce('account-b', { deviceId: null });
+    expect(getSignedInAccountDevice()).toBeNull();
+    announce(null);
+    expect(getSignedInAccountDevice()).toBeNull();
   });
 
   it('commits local mode and keeps desktop-side ownerScopedUserDataPath readable when Host broadcasts local-v1', () => {

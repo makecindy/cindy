@@ -10,13 +10,14 @@ import type { createDesktopTurnProvisionerCore } from '../../../desktop/src/main
 import type { DesktopStopReason } from '../../../desktop/src/main/remote-desktop/controller.js';
 import { createStandbyRemoteDesktopRouter, type StandbyRemoteDesktopService } from '../../../desktop/src/main/remote-desktop/standbyRouting.js';
 import type { HostStopOwner } from '../agent/hostStopCore.js';
+import { createHostRemoteUnlock, type HostUnlockWindow } from './remoteUnlockCore.js';
 
 export const HOST_REMOTE_DESKTOP_NOTES = Object.freeze([
   'The remote desktop service and Host use one saved device identity, and the relay keeps only its newest connection. Host therefore waits for a running service to join the local bridge before it goes online, and the service keeps the connection until then. When the service does not join, Host claims the connection a moment before it connects, so the service leaves first.',
   'The authorization scope is the same text the desktop writes, so a computer that moves to Host keeps the permission it already gave.',
   'Closing Host waits until everything remote desktop is writing has finished, because a file that changes later would make the next start ask for a computer restart. Requests to the server are cut short, and a later start repeats them.',
   'That wait is shorter when the computer is about to end Host by force, so the tasks, files and database still get their turn. When the time is up, Host stops the system commands it was waiting for, because they would keep the process open, and does not record a clean exit.',
-  'Password unlock, plugin screens and single-window handoff need the desktop window or its signed helper. Host does not offer them and answers with a clear error. A Mac that cannot unlock says so even when asked for its lock state, because viewers stay silent about an unavailable state.',
+  'Plugin screens and single-window handoff need the desktop window. Host does not offer them and answers with a clear error.',
 ]);
 
 const SERVICE_JOIN_LIMIT_MS = 8_000;
@@ -75,6 +76,8 @@ export interface HostRemoteDesktopPorts {
   startStandby: typeof startDesktopStandby;
   turn(client: () => AgentNetClient | null, closing: AbortSignal): ReturnType<typeof createDesktopTurnProvisionerCore>;
   loadIce: StandbyOptions['loadIce'];
+  unlockPlatform?: NodeJS.Platform;
+  unlockWindow(): HostUnlockWindow | null;
   stopCommands(): void;
   activityChanged(): void;
   permissionsNeeded(): void;
@@ -138,6 +141,15 @@ export function createHostRemoteDesktop(ports: HostRemoteDesktopPorts) {
   };
   const authorized = (peer: string) => enabled() && !settings().revokedControllers.includes(peer);
   const turn = ports.turn(() => link?.agentNetClient() ?? null, closing.signal);
+  const unlock = createHostRemoteUnlock({
+    platform: ports.unlockPlatform,
+    window: ports.unlockWindow,
+    account() {
+      const account = ports.account();
+      return account ? { realm: account.realm, membership: account.ownerId, authDevice: account.deviceId } : null;
+    },
+    allowed: peer => !closed && authorized(peer),
+  });
 
   const router = createStandbyRemoteDesktopRouter({
     platform: () => process.platform,
@@ -216,10 +228,7 @@ export function createHostRemoteDesktop(ports: HostRemoteDesktopPorts) {
       if (op !== 'capabilities') throw new Error('DESKTOP_UNAVAILABLE');
       return { version: 1, enabled: false, canControl: false, platform: process.platform, displays: [] } satisfies RemoteDesktopCapabilities;
     }
-    if (op === 'credential') {
-      if ((value as { kind?: unknown }).kind === 'status' && process.platform !== 'darwin') return { version: 1, state: 'unavailable' };
-      throw new Error('CREDENTIAL_UNLOCK_UNAVAILABLE');
-    }
+    if (op === 'credential') return unlock.request(peer, value);
     await waitForService();
     const result = await router.route(peer, value, 'relay');
     return op === 'capabilities' ? describe(result) : result;
@@ -297,7 +306,10 @@ export function createHostRemoteDesktop(ports: HostRemoteDesktopPorts) {
     start,
     mayConnect: () => mayConnect,
     claimsConnection: () => claimed,
-    settingsChanged: () => changed(),
+    settingsChanged(): void {
+      unlock.settingsChanged();
+      changed();
+    },
     bind(next: HostRemoteDesktopLink): void {
       link = next;
       if (closed) return;
@@ -315,6 +327,7 @@ export function createHostRemoteDesktop(ports: HostRemoteDesktopPorts) {
       changed();
     },
     async stop(peer?: string, _lockScreen?: boolean, reason: DesktopStopReason = 'host-stop'): Promise<void> {
+      unlock.close(peer);
       if (closed || reason === 'shutdown') return;
       router.cancel(peer);
       if (reason === 'peer-closed') return;
@@ -323,12 +336,13 @@ export function createHostRemoteDesktop(ports: HostRemoteDesktopPorts) {
       if (!service || !active || (peer && active.peer !== peer)) return;
       await Promise.allSettled((active.leases ?? [active.lease]).map(lease => service.stopRemoteDesktopLease(lease)));
     },
-    signalingLost(): void {},
+    signalingLost: (peer?: string): void => { if (peer !== undefined) unlock.close(peer); },
     async revoke(): Promise<void> {
       if (closed) return;
       revoked = true;
       claimed = false;
       router.cancel();
+      unlock.close();
       changed();
       await within(REVOKE_LIMIT_MS, unlessAborted(closing.signal, Promise.all([start().then(() => standby?.settled()), turn.revoke()])));
     },
@@ -346,6 +360,7 @@ export function createHostRemoteDesktop(ports: HostRemoteDesktopPorts) {
     async close(limitMs: number): Promise<void> {
       closed = true;
       claimed = false;
+      unlock.close();
       closing.abort();
       cancelJoinLimit?.();
       cancelRejoin?.();

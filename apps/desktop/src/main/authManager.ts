@@ -1,4 +1,4 @@
-import { delegatedHostAuth } from './delegatedHostAuth.js';
+import { delegatedHostAuth, readDelegatedAccountDevice } from './delegatedHostAuth.js';
 import { getActiveAttachedClientData, resolveBusinessUserDataDir } from './attachedClientDataCore.js';
 import { createScopedTtlCache } from './authSnapshotCache.js';
 import { isDefinitiveRefreshError } from './authRefreshError.js';
@@ -4206,6 +4206,11 @@ export function getActiveAuthRealm(): AuthRegion {
 
 export function getLoginCaptchaChallengeUrl(): string {
   return authServerUrl(AUTH_REGION) + LOGIN_CAPTCHA_PAGE_PATH;
+}
+
+export function getSignedInAccountDevice(): ReturnType<typeof readDelegatedAccountDevice> {
+  if (authRefreshOverride) return readDelegatedAccountDevice();
+  return currentUser ? { realm: activeAuthRealm, membership: currentUser.id, authDevice: getDeviceId() } : null;
 }
 
 export function getCurrentUserId(): string | null {

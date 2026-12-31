@@ -18,6 +18,14 @@ export const delegatedHostAuth = {
   },
 };
 
+export function readDelegatedAccountDevice(): { realm: 'cn' | 'global'; membership: string; authDevice: string } | null {
+  if (!mirror?.isAuthenticated || mirror.ownerBoundaryPending || !mirror.user?.id || !mirror.deviceId) return null;
+  const { realm } = mirror;
+  return realm === 'cn' || realm === 'global'
+    ? { realm, membership: mirror.user.id, authDevice: mirror.deviceId }
+    : null;
+}
+
 function withoutHostAuthEnvelope(state: HostAuthState | null) {
   if (!state) return null;
   const copy: Record<string, unknown> = { ...state };

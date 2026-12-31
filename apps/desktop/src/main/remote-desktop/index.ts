@@ -30,6 +30,7 @@ import { createLogger } from '../logger';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { loadDesktopVideoIceConfig } from './iceConfig';
 import { remoteCredentialHost } from './credentialHost';
+import { answerCredentialRequest } from './remoteUnlockCore';
 import {
   desktopPermissionReady,
   isDesktopAttemptId,
@@ -1963,27 +1964,10 @@ export async function requestRemoteDesktop(
   const isObjectRequest = value !== null && typeof value === 'object' && !Array.isArray(value);
   const requestOp = isObjectRequest ? (value as { op?: unknown }).op : undefined;
   if (requestOp === 'credential') {
-    if (
-      (process.platform === 'darwin' || process.platform === 'linux') &&
-      'version' in (value as object) &&
-      (value as { version?: unknown }).version === 1 &&
-      'kind' in (value as object)
-    ) {
-      const kind = (value as { kind?: unknown }).kind;
-      if (kind === 'status') return { version: 1, state: await readDesktopLockState() };
-      if (kind === 'prepare') {
-        const credentials = remoteCredentialHost.currentIdentity?.();
-        if (!credentials) throw new Error('CREDENTIAL_INVALID_IDENTITY');
-        const descriptor = await remoteCredentialHost.configure(
-          credentials.realm,
-          credentials.membership,
-          credentials.authDevice,
-        );
-        return { version: 1, ready: true, descriptor };
-      }
-    }
     return process.platform === 'darwin' || process.platform === 'linux'
-      ? remoteCredentialHost.request(peer, value, (body) => remoteDesktop.request(peer, body, source))
+      ? answerCredentialRequest(remoteCredentialHost, readDesktopLockState, peer, value, (body) =>
+          remoteDesktop.request(peer, body, source),
+        )
       : remoteDesktop.request(peer, value, source);
   }
   return standbyRemoteDesktopRouter.route(peer, value, source);

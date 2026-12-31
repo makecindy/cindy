@@ -34,6 +34,7 @@ function setup(t: TestContext, options: { serviceRunning?: boolean; enabled?: bo
   let edge: HostRemoteDesktopLink['edgeConfig'] = async () => null;
   let closing!: AbortSignal;
   let turnOff = async () => { settings.remoteDesktopEnabled = false; };
+  let unlockWindow: ReturnType<HostRemoteDesktopPorts['unlockWindow']> = null;
   const ports: HostRemoteDesktopPorts = {
     profile: '/profile', installDir: '/app', serviceName: 'cindy',
     account: () => account,
@@ -50,6 +51,7 @@ function setup(t: TestContext, options: { serviceRunning?: boolean; enabled?: bo
       return { provision: async config => config, revoke: async () => { calls.turnRevoked++; }, settled: async () => { await granting; } };
     },
     loadIce: async () => ({ kind: 'stun' }),
+    unlockPlatform: 'darwin', unlockWindow: () => unlockWindow,
     stopCommands: () => { calls.commandsStopped++; },
     activityChanged: () => { calls.notices++; },
     permissionsNeeded: () => { calls.permissions++; },
@@ -83,6 +85,7 @@ function setup(t: TestContext, options: { serviceRunning?: boolean; enabled?: bo
     get closing() { return closing; },
     set turnOff(value: () => Promise<void>) { turnOff = value; },
     onChange(value: () => void) { notify = value; },
+    set unlockWindow(value: ReturnType<HostRemoteDesktopPorts['unlockWindow']>) { unlockWindow = value; },
   };
 }
 
@@ -185,7 +188,7 @@ test('a sign-out does not wait more than five seconds for the service', async t 
     service: () => null, serviceOwnsConnection: async () => false,
     startStandby: () => Object.assign(() => {}, { settled: () => hang.promise }),
     turn: () => ({ provision: async config => config, revoke: async () => {}, settled: async () => {} }),
-    loadIce: async () => ({ kind: 'stun' }), stopCommands() {}, activityChanged() {}, permissionsNeeded() {},
+    loadIce: async () => ({ kind: 'stun' }), unlockWindow: () => null, stopCommands() {}, activityChanged() {}, permissionsNeeded() {},
   });
   let done = false;
   const revoked = stuck.revoke().then(() => { done = true; });
@@ -280,12 +283,47 @@ test('features that need the desktop window answer with their own reason', async
   await flush();
   f.attach();
   const screen = { plugin: 'plugin', id: 'screen' };
-  const status = f.desktop.request(PHONE, { op: 'credential', version: 1, kind: 'status' });
-  if (process.platform === 'darwin') await assert.rejects(status, /CREDENTIAL_UNLOCK_UNAVAILABLE/);
-  else assert.deepEqual(await status, { version: 1, state: 'unavailable' });
+  await assert.rejects(f.desktop.request(PHONE, { op: 'credential', version: 1, kind: 'status' }), /CREDENTIAL_UNLOCK_UNAVAILABLE/);
   await assert.rejects(f.desktop.request(PHONE, { op: 'credential', version: 1, kind: 'prepare' }), /CREDENTIAL_UNLOCK_UNAVAILABLE/);
   await assert.rejects(f.desktop.request(PHONE, { op: 'start', displayId: 'screen', screen }), /DESKTOP_SCREEN_UNAVAILABLE/);
   await assert.rejects(f.desktop.request(PHONE, { op: 'start', displayId: 'window', handoff: 'request-1' }), /DESKTOP_HANDOFF_UNAVAILABLE/);
+});
+
+for (const [ending, end] of Object.entries({
+  'the account signs out': f => f.desktop.revoke(),
+  'remote desktop is switched off': f => { f.settings.remoteDesktopEnabled = false; f.desktop.settingsChanged(); },
+  'the device is removed': f => { f.settings.revokedControllers = [PHONE]; f.desktop.settingsChanged(); },
+  'the device leaves': f => f.desktop.stop(PHONE, undefined, 'peer-closed'),
+  'the device drops off the network': f => f.desktop.signalingLost(PHONE),
+  'Host closes': f => f.desktop.close(5_000),
+} satisfies Record<string, (f: ReturnType<typeof setup>) => unknown>)) {
+  test(`a password unlock ends as soon as ${ending}`, async t => {
+    const f = setup(t);
+    const asked: unknown[] = [];
+    f.unlockWindow = { call: async payload => { asked.push(payload); return payload.action === 'close' || new Promise(() => {}); } };
+    f.desktop.bind(f.link);
+    await flush();
+    const unlocking = assert.rejects(f.desktop.request(PHONE, { op: 'credential', version: 1, kind: 'prepare' }), /CREDENTIAL_CANCELLED/);
+    void end(f);
+    await unlocking;
+    assert.deepEqual(asked, [
+      { action: 'request', peer: PHONE, identity: { realm: 'global', membership: 'owner', authDevice: 'computer' }, message: { op: 'credential', version: 1, kind: 'prepare' } },
+      { action: 'close', ...(['the account signs out', 'Host closes'].includes(ending) ? {} : { peer: PHONE }) },
+    ]);
+  });
+}
+
+test('losing the relay leaves the unlock of a device that is still connected directly', async t => {
+  const f = setup(t);
+  const answer = Promise.withResolvers<unknown>();
+  f.unlockWindow = { call: async () => answer.promise };
+  f.desktop.bind(f.link);
+  await flush();
+  const unlocking = f.desktop.request(PHONE, { op: 'credential', version: 1, kind: 'prepare' });
+  await flush();
+  f.desktop.signalingLost();
+  answer.resolve({ version: 1, ready: true, descriptor: 'descriptor' });
+  assert.deepEqual(await unlocking, { version: 1, ready: true, descriptor: 'descriptor' });
 });
 
 test('a stop chosen in the service menu is saved, or handed to the window that owns the settings', async t => {

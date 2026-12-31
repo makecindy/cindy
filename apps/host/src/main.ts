@@ -1111,6 +1111,7 @@ const hostRemoteDesktop = assembleHostRemoteDesktop({
     return accountUser && currentDeviceId && currentSessionToken
       ? { userId: accountUser.id, deviceId: currentDeviceId, token: currentSessionToken, realm: account.realm === 'cn' ? 'cn' as const : 'global' as const } : null;
   },
+  get platformClient() { return platformClient; },
   request: (route, options) => serverApi(route, options),
   fetch: (url, init) => hostOutbound.outboundFetch(url, init),
   activityChanged: () => publishRemoteDesktop(),

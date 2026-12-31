@@ -37,7 +37,7 @@ test('only a packaged Host that took over the everyday profile runs remote deskt
   assert.equal(isEverydayDesktopProfile(everyday, appDataDir, 'unknown'), false);
   const sources = {
     instanceId: 'instance', profileDir: everyday, appDataDir, region: 'global', adopted: true, unattended: false, held: false,
-    settled: true, signedIn: null, leaving: null, release: { packaged: true, version: '1.0.0', root: '/opt/Cindy/resources/host' },
+    settled: true, signedIn: null, leaving: null, platformClient: null, release: { packaged: true, version: '1.0.0', root: '/opt/Cindy/resources/host' },
     request: async () => assert.fail(), fetch: async () => assert.fail(), activityChanged() {}, permissionsNeeded() {},
   } satisfies HostRemoteDesktopSources;
   assert.equal(assembleHostRemoteDesktop({ ...sources, release: { ...sources.release, packaged: false } }), undefined);
@@ -57,7 +57,7 @@ test('a sign-out withdraws the relay permission on the server with the account t
   const asked: unknown[] = [];
   const desktop = assembleHostRemoteDesktop({
     instanceId: 'leaving-instance', profileDir, appDataDir, region: 'global', adopted: true, unattended: false, held: false, settled: true,
-    signedIn: null, leaving: { userId: 'owner', deviceId: 'computer', token: 'synthetic-token', realm: 'global' },
+    signedIn: null, leaving: { userId: 'owner', deviceId: 'computer', token: 'synthetic-token', realm: 'global' }, platformClient: null,
     release: { packaged: true, version: '1.0.0', root: path.join(appDataDir, 'app', 'resources', 'host') },
     request: async <T>(_route: string, options: { method?: string; token?: string | null }) => {
       asked.push([options.method, options.token]);
@@ -78,7 +78,7 @@ function packagedProfile(t: TestContext, prefix: string) {
   fs.mkdirSync(path.join(profileDir, 'remote-desktop-service', 'state'), { recursive: true });
   return {
     instanceId: prefix, profileDir, appDataDir, region: 'global', adopted: true, unattended: false, held: false, settled: true,
-    signedIn: null, leaving: null, release: { packaged: true, version: '1.0.0', root: path.join(appDataDir, 'app', 'resources', 'host') },
+    signedIn: null, leaving: null, platformClient: null, release: { packaged: true, version: '1.0.0', root: path.join(appDataDir, 'app', 'resources', 'host') },
     request: async () => assert.fail(), fetch: async () => assert.fail(), activityChanged() {}, permissionsNeeded() {},
   } satisfies HostRemoteDesktopSources;
 }

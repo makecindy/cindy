@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { parseRemoteCredentialRequest } from '@cindy/device-link';
+import { resolveBusinessUserDataDir } from '../attachedClientDataCore';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import {
   credentialSigningIdentity,
@@ -322,7 +323,7 @@ export class RemoteCredentialHost {
     const starting = (async () => {
       const realm = this.configuredRealm;
       if (!realm) throw new Error('CREDENTIAL_INVALID_IDENTITY');
-      const directory = path.join(app.getPath('userData'), 'remote-desktop/credential-identity');
+      const directory = path.join(resolveBusinessUserDataDir(app.getPath('userData')), 'remote-desktop/credential-identity');
       if (process.platform === 'linux' && (await readLinuxUnlockState()) === 'unavailable')
         throw new Error('CREDENTIAL_UNLOCK_UNAVAILABLE');
       const command =

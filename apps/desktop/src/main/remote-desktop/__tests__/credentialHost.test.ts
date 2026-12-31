@@ -13,6 +13,7 @@ vi.mock('node:child_process', async (original) => ({
   spawn: mocks.spawn,
   execFile: mocks.execFile,
 }));
+import { applyAttachedClientElectronPaths, resetAttachedClientDataForTest } from '../../attachedClientDataCore';
 import { remoteCredentialHost } from '../credentialHost';
 
 describe.runIf(process.platform === 'darwin')('credential helper Keychain wait', () => {
@@ -69,6 +70,29 @@ describe.runIf(process.platform === 'darwin')('credential helper Keychain wait',
     expect(mocks.spawn).toHaveBeenCalledWith(binary, expect.any(Array), expect.any(Object));
     reply('descriptor');
     await expect(setup).resolves.toBe('descriptor');
+  });
+
+  it('keeps the identity that other devices already trust when the window moves to its own folder', async () => {
+    const folder = '/fake-profile/remote-desktop/credential-identity';
+    const configured = async () => {
+      const setup = remoteCredentialHost.configure('global', 'owner', 'device');
+      await vi.advanceTimersByTimeAsync(0);
+      reply('descriptor');
+      await setup;
+      return mocks.spawn.mock.lastCall?.[1];
+    };
+    expect(await configured()).toEqual([folder]);
+    remoteCredentialHost.dispose();
+    vi.spyOn(mocks.app, 'getPath').mockReturnValue('/fake-window');
+    applyAttachedClientElectronPaths({ setPath: vi.fn() }, {
+      profileDir: '/fake-profile', scope: 'fixture', root: '/fake-window',
+      sessionDataDir: '/fake-window/session', crashDumpsDir: '/fake-window/Crashpad',
+    });
+    try {
+      expect(await configured()).toEqual([folder]);
+    } finally {
+      resetAttachedClientDataForTest();
+    }
   });
 
   it('polls only for an authenticated peer and discards a late poll after close', async () => {

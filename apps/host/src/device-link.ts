@@ -2323,7 +2323,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     remoteDesktop: {
       stop: async (peer, lockScreen, reason) => { await deps.remoteDesktop?.stop(peer, lockScreen, reason); },
-      signalingLost: () => deps.remoteDesktop?.signalingLost(),
+      signalingLost: peer => deps.remoteDesktop?.signalingLost(peer),
     },
     requestRemoteDesktop: async (peer, value) => {
       if (!deps.remoteDesktop) throw new Error('[NOT_SUPPORTED] requestRemoteDesktop is not available on this Host');

@@ -1102,6 +1102,7 @@ describe('auth login-flow reset', () => {
     expect(deviceLinkSource).toContain('restartDeviceLinkForAuthRealmChange();');
     expect(deviceLinkSource).toContain('void stopArbitrationAndTeardown()');
     expect(deviceLinkSource).toContain('authManager.getActiveAuthRealm() !== targetRealm');
+    expect(deviceLinkSource).toContain('remoteCredentialHost.currentIdentity = () => authManager.getSignedInAccountDevice();');
     expect(hookControlSource).toContain('} else if (realmChanged) {');
     expect(hookControlSource).toContain('manager?.sync();');
   });
