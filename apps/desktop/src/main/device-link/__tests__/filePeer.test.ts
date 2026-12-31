@@ -576,6 +576,36 @@ describe('authorized file peer source', () => {
       expect(invoke.mock.calls.length).toBe(calls);
     } finally { vi.useRealTimers(); }
   });
+  it('delivers a validated cache hit while another file owns the peer connection', async () => {
+    mock.userData = await mkdtemp(path.join(os.tmpdir(), 'peer-busy-cache-'));
+    const metadata = { version: 'a'.repeat(64), size: 5, mimeType: 'text/plain' };
+    const invoke = receiveInvoke(metadata.version);
+    const peer = 'cache-while-busy';
+    const finish = async () => {
+      await mock.handlers.get('file-peer:host:write')!({}, mock.receiving!.sink, 0, Buffer.from('hello').toString('base64'));
+      mock.receiving!.reply();
+    };
+    try {
+      const original = tryPeerFile(peer, 'cached', invoke, undefined, undefined, metadata);
+      await vi.waitFor(() => expect(mock.receiving).toBeDefined());
+      await finish();
+      await (await original)?.dispose();
+      mock.receiving = undefined;
+      const large = tryPeerFile(peer, 'large', invoke);
+      await vi.waitFor(() => expect(mock.receiving).toBeDefined());
+      const calls = invoke.mock.calls.length;
+      const hit = await tryPeerFile(peer, 'cached', invoke, undefined, undefined, metadata);
+      expect(await readFile(hit!.path, 'utf8')).toBe('hello');
+      expect(invoke).toHaveBeenCalledTimes(calls);
+      await hit!.dispose();
+      await finish();
+      await (await large)?.dispose();
+    } finally {
+      await rm(mock.userData, { recursive: true, force: true });
+      mock.userData = '';
+    }
+  });
+
   it('keeps verified copies after consumer disposal, revalidates versions and isolates devices', async () => {
     mock.userData = await mkdtemp(path.join(os.tmpdir(), 'peer-file-cache-'));
     const version = 'a'.repeat(64), changed = 'b'.repeat(64);

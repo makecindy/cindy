@@ -60,10 +60,13 @@ describe('idle-only batch permission commit', () => {
     ]));
   }
 
-  function fixture(session?: Session) {
+  function fixture(session?: Session, reportUnsupportedPiPermissionMode = false) {
     const busy = vi.fn(() => session?.isTurnRunning() ?? false);
     const leased = vi.fn(async () => false);
-    const guard = batchPermissionGuard('task', expected, { operation: 'permission', owner: () => expected, busy, leased, runtimeGeneration: () => 0 });
+    const snapshot = session?.agentKind === 'pi' ? { ...expected, agentKind: 'pi' as const } : expected;
+    const guard = batchPermissionGuard('task', snapshot, {
+      operation: 'permission', owner: () => expected, busy, leased, runtimeGeneration: () => 0,
+    });
     const setPermissionMode = vi.fn(async (_mode: string, check?: () => void) => { check?.(); });
     const live = session ?? { permissionModeState: { mode: 'ask' }, setPermissionMode };
     const patched = vi.fn();
@@ -75,10 +78,25 @@ describe('idle-only batch permission commit', () => {
       onBotPermissionChanged: () => {},
       markRemoteSettingPersistedInsideHandler() {},
       log: { warn: vi.fn() } as never,
-    }, 'task', 'bypassPermissions', false, undefined, guard);
+    }, 'task', 'bypassPermissions', false, undefined, reportUnsupportedPiPermissionMode, guard);
     const stored = () => db.prepare('SELECT permission_mode FROM sessions').pluck().get();
     return { commit, stored, setPermissionMode, patched, busy, leased, guard };
   }
+
+  it('keeps the Pi capability check active inside a guarded permission commit', async () => {
+    db.exec("UPDATE sessions SET agent_kind = 'pi'");
+    const setPermissionMode = vi.fn();
+    const session = {
+      agentKind: 'pi', getStatus: () => 'active', hasStartedClosing: () => false, isTurnRunning: () => false,
+      permissionModeState: { mode: 'ask' }, capabilities: { permissionModes: [{ id: 'ask' }] }, setPermissionMode,
+    } as unknown as Session;
+    const task = fixture(session, true);
+    await expect(task.commit()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(setPermissionMode).not.toHaveBeenCalled();
+    expect(task.stored()).toBe('ask');
+    expect(task.patched).not.toHaveBeenCalled();
+    expect(hasSendToSessionLock('task')).toBe(false);
+  });
 
   it.each(['idle', 'turn started', 'another write'] as const)('checks a loaded session at the permission write boundary (%s)', async state => {
     let running = false;

@@ -1,4 +1,5 @@
 import type { AgentEvent, Maker, PermissionMode, Session } from '@cindy/maker-core';
+import { matchSupportedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import { eq } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
@@ -30,6 +31,7 @@ export async function commitSessionPermissionModeWith(
   mode: string,
   remote = false,
   beforeMutation?: () => Promise<void>,
+  reportUnsupportedPiPermissionMode = false,
   batch?: BatchPermissionGuard,
 ) {
   const {
@@ -71,6 +73,11 @@ export async function commitSessionPermissionModeWith(
       }
     };
     if (batch) assertBatchCurrent();
+    if (reportUnsupportedPiPermissionMode && !crossPluginTemp && sess?.agentKind === 'pi'
+        && sess.getStatus() === 'active' && !sess.hasStartedClosing() && isSessionPermissionMode(mode)
+        && matchSupportedPermissionMode(mode, sess.capabilities.permissionModes.map(option => option.id)) === null) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', `The live Pi session does not support permission mode '${mode}'.`);
+    }
     if (changed) invalidateSessionPermissionRecoveries(sessionId);
     let runtimeChanged = false;
     let changedBotId: string | undefined;
@@ -83,8 +90,9 @@ export async function commitSessionPermissionModeWith(
       await beforeMutation?.();
       assertOwnerCurrent();
       batch?.assertIdle();
-      const saved = await snapshot!.client.tx('bots.persistSessionPermission',
-        batch ? { sessionId, mode, expected: batch.expected } : { sessionId, mode }, undefined, batch?.assertIdle);
+      const saved = batch
+        ? await snapshot!.client.tx('bots.persistSessionPermission', { sessionId, mode, expected: batch.expected }, undefined, batch.assertIdle)
+        : await snapshot!.client.tx('bots.persistSessionPermission', { sessionId, mode });
       if (!saved.updated) throwIpcError('NOT_FOUND', 'session not found');
       changedBotId = saved.changedBotId;
       assertOwnerCurrent();

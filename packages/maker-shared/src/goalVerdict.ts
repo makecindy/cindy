@@ -8,7 +8,45 @@ function hasGoalVerdictKey(inner: string): boolean {
   return lower.includes('"goal_status"') || lower.includes('"goal_setup"');
 }
 
-function stripGoalVerdictBlockWith(content: string, hasVerdictKey: (inner: string) => boolean): string {
+function findFlatObjectStart(text: string): number {
+  let inString = false;
+  for (let i = text.length - 2; i >= 0; i--) {
+    const char = text[i];
+    if (char === '"') {
+      const quote = i;
+      while (text[i - 1] === '\\') i--;
+      if ((quote - i) % 2 === 0) inString = !inString;
+    } else if (!inString) {
+      if (char === '{') return i;
+      if (char === '}') return -1;
+    }
+  }
+  return -1;
+}
+
+function findVerdictStart(text: string, mode: 'strict' | 'loose'): number {
+  const lastOpen = text.lastIndexOf('{');
+  if (lastOpen < 0) return -1;
+  const simpleStart = text.indexOf('}', lastOpen + 1) === text.length - 1 ? lastOpen : -1;
+  if (mode === 'loose') {
+    return simpleStart >= 0 && hasGoalVerdictKey(text.slice(simpleStart + 1, -1)) ? simpleStart : -1;
+  }
+
+  const flatStart = findFlatObjectStart(text);
+  const start = flatStart < 0 ? simpleStart : flatStart;
+  const hasStrictKey = (index: number) => index >= 0 && STRICT_GOAL_VERDICT_KEY.test(text.slice(index + 1, -1));
+  if (!hasStrictKey(start)) return -1;
+  let fields: Record<string, unknown>;
+  try {
+    fields = JSON.parse(text.slice(start));
+  } catch {
+    return hasStrictKey(simpleStart) ? simpleStart : -1;
+  }
+  const allowedFields = fields.goal_setup === true ? GOAL_SETUP_FIELDS : GOAL_STATUS_FIELDS;
+  return Object.keys(fields).every((field) => allowedFields.has(field)) ? start : -1;
+}
+
+function stripGoalVerdictBlockWith(content: string, mode: 'strict' | 'loose'): string {
   if (
     !content ||
     typeof content !== 'string' ||
@@ -17,40 +55,21 @@ function stripGoalVerdictBlockWith(content: string, hasVerdictKey: (inner: strin
     return content;
   }
   const trimmed = content.trimEnd();
-  const openBrace = trimmed.lastIndexOf('{');
+  const fenced = trimmed.endsWith('```');
+  const text = fenced ? trimmed.slice(0, -3).trimEnd() : trimmed;
+  if (!text.endsWith('}')) return content;
+  const openBrace = findVerdictStart(text, mode);
   if (openBrace < 0) return content;
-  const closeBrace = trimmed.indexOf('}', openBrace + 1);
-  if (closeBrace < 0) return content;
-  const inner = trimmed.slice(openBrace + 1, closeBrace);
-  if (!hasVerdictKey(inner)) return content;
-  const afterClose = trimmed.slice(closeBrace + 1);
-  if (afterClose.endsWith('```') && afterClose.slice(0, -3).trim() === '') {
-    const beforeBrace = trimmed.slice(0, openBrace).trimEnd();
-    const fenceOpen = FENCE_OPEN_SUFFIX.exec(beforeBrace);
-    if (fenceOpen) {
-      return beforeBrace.slice(0, fenceOpen.index).trimEnd();
-    }
-  }
-  if (afterClose === '') {
-    return trimmed.slice(0, openBrace).trimEnd();
-  }
-  return content;
+  const beforeBrace = text.slice(0, openBrace).trimEnd();
+  if (!fenced) return beforeBrace;
+  const fenceOpen = FENCE_OPEN_SUFFIX.exec(beforeBrace);
+  return fenceOpen ? beforeBrace.slice(0, fenceOpen.index).trimEnd() : content;
 }
 
 export function stripGoalVerdictBlock(content: string): string {
-  return stripGoalVerdictBlockWith(content, hasGoalVerdictKey);
+  return stripGoalVerdictBlockWith(content, 'loose');
 }
 
 export function stripStrictGoalVerdictBlock(content: string): string {
-  return stripGoalVerdictBlockWith(content, (inner) => {
-    if (!STRICT_GOAL_VERDICT_KEY.test(inner)) return false;
-    let fields: Record<string, unknown>;
-    try {
-      fields = JSON.parse(`{${inner}}`);
-    } catch {
-      return true;
-    }
-    const allowedFields = fields.goal_setup === true ? GOAL_SETUP_FIELDS : GOAL_STATUS_FIELDS;
-    return Object.keys(fields).every((field) => allowedFields.has(field));
-  });
+  return stripGoalVerdictBlockWith(content, 'strict');
 }

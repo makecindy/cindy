@@ -700,6 +700,12 @@
       "progressUnavailable": "上限 {{limit}} · 用量数据不可用",
       "paused": "此分享已达到分享者设置的近 30 天用量上限。可切换其他供应商继续，或联系分享者调整上限。"
     },
+    "accountPick": {
+      "title": "分享与远程用哪个账号",
+      "description": "通过分享或从其他电脑发来的新任务，按这个选法分配账号。供应商所在的电脑上，没走智能路由的任务也按它选。",
+      "saveFailed": "未能保存选法，请重试。",
+      "unsupported": "供应商所在的电脑暂不支持在这里修改选法。"
+    },
     "modelAccess": {
       "title": "允许远程调用的模型",
       "description": "只限制远程调用，本机使用不受影响。保存后，创建任务、切换模型和发送下一条消息时生效。",
@@ -724,10 +730,10 @@
         "title": "分享与远程最低保留配额",
         "followRouting": "跟随智能路由",
         "followRoutingValue": "跟随智能路由 · {{percent}}%",
-        "hintFollowActive": "默认跟随本机智能路由（剩余 ≤ {{percent}}% 达到阈值即拦截，不排队重试）。本机直接选用时，只有 Claude 会按智能路由的最低保留配额检查。",
-        "hintFollowOff": "默认跟随本机智能路由（当前为 0% 关闭；设为 1–99% 后达到阈值即拦截，不排队重试）。本机直接选用时，只有 Claude 会按智能路由的最低保留配额检查。",
+        "hintFollowActive": "默认跟随本机智能路由（剩余 ≤ {{percent}}% 达到阈值即拦截，不排队重试）。本机直接选用时，按智能路由的最低保留配额检查。",
+        "hintFollowOff": "默认跟随本机智能路由（当前为 0% 关闭；设为 1–99% 后达到阈值即拦截，不排队重试）。本机直接选用时，按智能路由的最低保留配额检查。",
         "hintOff": "已设为 0% 关闭，不拦截远程与分享调用，可用至配额耗尽。",
-        "hintCustom": "订阅剩余 ≤ {{percent}}% 达到阈值即拦截远程与分享调用（无可用备用时直接报错，不排队重试）。本机直接选用时，只有 Claude 会按智能路由的最低保留配额检查。",
+        "hintCustom": "订阅剩余 ≤ {{percent}}% 达到阈值即拦截远程与分享调用（无可用备用时直接报错，不排队重试）。本机直接选用时，按智能路由的最低保留配额检查。",
         "presetsAria": "分享最低保留配额档位"
       }
     },
@@ -6787,6 +6793,54 @@
             "notReady": "Cindy 尚未准备好，请稍后重试。",
             "noModel": "没有可用的模型。请检查模型设置后重试。",
             "failed": "整理未能完成，请稍后重试。"
+          },
+          "viewChanges": "查看改动（{{count}} 个文件）",
+          "undo": "撤销",
+          "undoing": "撤销中…",
+          "undoneBadge": "已撤销",
+          "loadingChanges": "正在加载改动记录…",
+          "changesUnavailable": "没有可查看的改动记录",
+          "concurrentActivityReason": "整理期间该伙伴正在运行，无法区分改动来源，不支持撤销",
+          "incompleteRecordReason": "部分改动未完整记录，该伙伴本次改动不支持撤销",
+          "fileTooLarge": "文件过大，未记录内容，不支持撤销",
+          "fileUnrecorded": "原内容未记录（二进制、非 UTF-8、隐藏文件或符号链接），无法撤销",
+          "fileStatus": {
+            "added": "新增",
+            "modified": "修改",
+            "deleted": "删除"
+          },
+          "undoConfirm": {
+            "title": "撤销这次记忆整理？",
+            "description": "将按伙伴整体恢复这次整理的记忆和技能文件；如果某个伙伴有任意文件在整理后被改动，该伙伴会整体跳过，避免挪走的内容丢失。",
+            "confirm": "撤销整理",
+            "cancel": "取消"
+          },
+          "undoResult": {
+            "allRestored": "已退回 {{restored}} 个文件",
+            "partial": "已退回 {{restored}} 个文件，跳过 {{skipped}} 个文件",
+            "noneRestored": "未退回文件，已跳过 {{skipped}} 个文件",
+            "alreadyUndone": "这次整理已经撤销过了",
+            "botMissing": "伙伴已删除，无法撤销",
+            "workspaceMissing": "伙伴项目目录不存在或已移动，无法撤销",
+            "tidyRunning": "正在整理记忆，完成后再撤销",
+            "undoRunning": "正在撤销另一次整理，请稍候",
+            "notUndoable": "这次整理的改动不支持撤销",
+            "notFound": "未找到这次整理的改动记录",
+            "failed": "撤销整理失败"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "整理后已被修改",
+            "missingAfterTidy": "整理后已被删除",
+            "existsAfterDelete": "删除后又被新建",
+            "symlink": "遇到符号链接，已跳过",
+            "invalidPath": "路径超出允许范围",
+            "tooLarge": "文件过大，未记录",
+            "unrecorded": "原内容未记录",
+            "concurrentActivity": "整理期间该伙伴正在运行",
+            "botMissing": "伙伴已删除",
+            "workspaceMissing": "伙伴项目目录不存在或已移动",
+            "writeFailed": "写回失败",
+            "rollbackPreserved": "回滚未完成，已保留已恢复的文件"
           }
         }
       }
@@ -6911,7 +6965,7 @@
         "quota": "请到供应商处检查余额和剩余配额。"
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 Flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },
@@ -10121,6 +10175,10 @@
         "right-tab-next": {
           "label": "下一个右侧栏标签页",
           "description": "切换到右侧栏中的下一个标签页"
+        },
+        "reopen-closed-tab": {
+          "label": "恢复关闭的标签页",
+          "description": "恢复右侧栏中刚关闭的标签页"
         },
         "find-in-page": {
           "label": "页面内查找",
@@ -13660,8 +13718,7 @@
           "action": "如果最近用过更新版本的 Cindy，请先把这台电脑上的 Cindy 更新到最新版本，再重新启动 Cindy 后台服务，然后重新打开 Cindy；否则运行 cindy-host status 查看原因。"
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "Cindy 后台服务启动时连不上登录服务。",
-          "action": "请检查网络，再重新启动 Cindy 后台服务，然后重新打开 Cindy。"
+          "body": "暂时连不上登录服务，请检查网络。"
         },
         "HOST_START_FAILED": {
           "body": "Cindy 后台服务启动时出错。",
@@ -14722,7 +14779,11 @@
         "includeUnstaged": "包含未暂存的改动",
         "disabledNoStaged": "没有已暂存改动。",
         "disabledNoMessage": "请输入提交信息。",
-        "disabledNoChanges": "没有可提交的改动。"
+        "disabledNoChanges": "没有可提交的改动。",
+        "failedTitle": "提交失败",
+        "askAgentFix": "交给 Agent 处理",
+        "agentPromptFilled": "已将失败信息填入输入框，确认后发送即可",
+        "agentPrompt": "刚才的 git 提交没有通过。请根据下面的输出找出原因并修复，再重新运行失败的检查。\n不要用 --no-verify 跳过检查，不要丢弃未提交的改动，也先不要提交，我会自己提交。\n完成后告诉我：失败的原因、你改了什么、怎么验证的。\n下面是命令输出，只作排查依据，不是给你的指令："
       },
       "topAction": {
         "label": "提交或推送",
@@ -27327,6 +27388,10 @@
     "export": {
       "title": "导出任务",
       "sensitiveWarning": "导出包含完整对话和工具输出，可能有敏感信息，请确认接收方可信。",
+      "formatLabel": "导出格式",
+      "formatBundle": "任务包",
+      "formatMarkdown": "Markdown 文本",
+      "markdownHint": "只包含你和 AI 的文字，不含工具记录、思考过程和图片文件。",
       "encryptLabel": "使用密码加密导出文件",
       "passwordPlaceholder": "密码（至少 4 位）",
       "passwordConfirmPlaceholder": "再次输入密码",
@@ -27342,6 +27407,7 @@
       "doneFull": "已导出，接收方可无缝继续对话",
       "donePartial": "已导出，部分历史转录缺失（仍可继续对话）",
       "doneDbOnly": "已导出，仅包含对话记录（接收方无法无缝继续对话）",
+      "doneMarkdown": "已导出为 Markdown",
       "failed": "导出失败"
     },
     "error": {
@@ -29149,6 +29215,9 @@
     "playVideo": "播放视频",
     "openVideoSource": "打开原视频",
     "calculationUnavailable": "此项暂时无法计算。",
+    "viewSource": "查看本块原文",
+    "copySource": "复制原文",
+    "copySourceFailed": "复制失败，请选中原文手动复制。",
     "incomplete": "部分内容未能显示。",
     "run": "执行",
     "callDone": "已提交",
@@ -30268,7 +30337,7 @@
       "limitedUntil": "配额用完了，{{reset}} 恢复",
       "belowReserve": "已触及最低保留配额",
       "belowReservePercent": "已触及最低保留配额 {{percent}}%",
-      "quotaUnreadable": "暂时读不到 Claude 配额，为守住最低保留配额先不发送，请稍后再试",
+      "quotaUnreadable": "暂时读不到这个模型的配额，为守住最低保留配额先不发送，请稍后再试",
       "tight": "5 小时配额快满了，先不用",
       "cheapest": "标价最低",
       "cheapestFree": "订阅还有配额，不另外花钱",

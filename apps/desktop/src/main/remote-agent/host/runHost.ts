@@ -4696,13 +4696,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         fail('MODEL_SELECTION_UNAVAILABLE', 'Route unavailable: {"name":"","reasons":["belowReserve"]}');
       };
-      if (method === 'steer' || method === 'compactSession') {
-        await enforceHostedReserve(false);
-      }
-      if (run.groupRouted && method === 'steer' && run.providerId
-        && deps.groupRelay?.isMemberAllowed?.(run.providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) === false) {
-        fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'the assigned provider group member is paused or no longer available');
-      }
       const modelProbe = isModelSwitchProbe(method);
       const targetOptions = args[1] && typeof args[1] === 'object' && !Array.isArray(args[1])
         ? args[1] as Record<string, unknown> : undefined;
@@ -4819,6 +4812,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       let execBatchWindowOpened = false;
       try {
+        if (method === 'steer' || method === 'compactSession') {
+          await enforceHostedReserve(false);
+        }
+        if (run.groupRouted && method === 'steer' && run.providerId
+          && deps.groupRelay?.isMemberAllowed?.(run.providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) === false) {
+          fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'the assigned provider group member is paused or no longer available');
+        }
         if (method === 'send') {
           try {
             handle.validateSendOptions?.(callArgs[1] as SendOptions);
@@ -5871,6 +5871,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           uploadChunkBytes: REMOTE_AGENT_UPLOAD_CHUNK_BYTES,
           maxPayloadBytes: REMOTE_AGENT_MAX_PAYLOAD_BYTES,
           virtualWorkspace: true,
+          ...(!guest && !poolGuest ? { deviceShareWorkspace: true as const } : {}),
           ...(!guest && deps.providerAccess && deps.bindOwnerProviderRoute && deps.runtimeSelectionDeviceId?.()
             ? { runtimeSelectionReceipt: true as const } : {}),
           localApplication: true,
