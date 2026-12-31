@@ -8,10 +8,12 @@ if (variant.includes('prohibited')) app.setActivationPolicy('prohibited');
 app.setPath('userData', directory);
 app.commandLine.appendSwitch('disable-background-networking');
 process.once('disconnect', () => { note('host-gone'); app.exit(0); });
-if (variant.includes('ignoreterm')) process.on('SIGTERM', () => note('sigterm-ignored'));
 const acquired = app.requestSingleInstanceLock();
 app.on('before-quit', () => note('before-quit'));
 app.on('will-quit', () => note('will-quit'));
 process.on('exit', code => note('exit', { code }));
-app.whenReady().then(() => note('ready'));
+app.whenReady().then(() => {
+  if (variant.includes('ignoreterm')) process.on('SIGTERM', () => note('sigterm-ignored'));
+  note('ready');
+});
 process.send(acquired ? 'acquired' : 'in-use');

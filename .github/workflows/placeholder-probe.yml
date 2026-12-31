@@ -25,6 +25,10 @@ jobs:
           export PROBE_ELECTRON="$APP" PROBE_NODE="$(which node)" PROBE_END=1
           ./start.command
           for i in $(seq 1 90); do grep -q READY-TO-RESTART ~/cindy-logout-probe/probe.log && break; sleep 1; done
+          node -e '
+            const rows = require("node:fs").readFileSync(process.env.HOME + "/cindy-logout-probe/probe.log", "utf8").trim().split("\n").map(JSON.parse);
+            for (const row of rows.filter(r => r.event === "type" && r.when === "12s" && /^[CG]-/.test(r.variant))) { console.log("SIGTERM to", row.variant, row.pid); process.kill(row.pid, "SIGTERM"); }'
+          sleep 3
           kill -TERM "$(node -p "JSON.parse(require('node:fs').readFileSync(process.env.HOME + '/cindy-logout-probe/probe.log', 'utf8').split('\n')[0]).pid")"
           sleep 5
           grep -v still-running ~/cindy-logout-probe/probe.log

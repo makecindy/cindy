@@ -47,7 +47,7 @@ const describe = when => {
   for (const { variant, child } of children) {
     if (child.exitCode !== null || child.signalCode !== null) { note('type', { when, variant, type: 'gone' }); continue; }
     let type = '';
-    try { type = execFileSync('/usr/bin/lsappinfo', ['info', '-only', 'ApplicationType', String(child.pid)], { encoding: 'utf8' }).trim(); } catch (error) { type = 'error ' + error.message; }
+    try { type = ['ApplicationType', 'LSExcludeFromLogoutTermination'].map(key => execFileSync('/usr/bin/lsappinfo', ['info', '-only', key, String(child.pid)], { encoding: 'utf8' }).trim().replace(/.*=/, '')).join(' 排除='); } catch (error) { type = 'error ' + error.message; }
     note('type', { when, variant, pid: child.pid, type });
   }
 };
