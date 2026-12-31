@@ -6,7 +6,7 @@ import { currentUnattended, serviceStatus } from './unattended/cli.ts';
 import { assertUnattendedDesktopIdle } from './unattended/desktop.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
-import { finishHostShutdown } from './finish-host-shutdown.ts';
+import { finishHostShutdown, MAC_SHUTDOWN_CUT_REQUESTS_MS } from './finish-host-shutdown.ts';
 import {
   WINDOWS_SHUTDOWN_REQUEST_GRACE_MS,
   wireHostWindowsShutdown,
@@ -7785,6 +7785,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
   let releaseOwnerBoundary = () => {};
   const shutdownAfterUsage = () => finishHostShutdown(ownerBoundary, server, {
     requestGraceMs: owner.source === 'windows-shutdown' ? WINDOWS_SHUTDOWN_REQUEST_GRACE_MS : undefined,
+    cutRequestsAfterMs: owner.source === 'sigterm' && process.platform === 'darwin' ? MAC_SHUTDOWN_CUT_REQUESTS_MS : undefined,
     handoff: () => beginHostOwnerHandoff().then(release => { releaseOwnerBoundary = release; }),
     prepare: async errors => {
       if (upgradeBridge && remoteDaemonBridge === upgradeBridge && cutoverSignal?.aborted !== true &&

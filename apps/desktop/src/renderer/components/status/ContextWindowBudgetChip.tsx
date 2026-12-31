@@ -211,7 +211,9 @@ export function ContextWindowBudgetChip({
     refresh: refreshBounds,
     refreshIfStale: refreshBoundsIfStale,
   } = useSessionContextWindowBounds(deviceId, sessionId, model, makerAgent, providerId ?? null, agentDeviceId, useSavedTaskRoute);
-  const authoritativeBounds = agentDeviceId ? null : taskBounds;
+  const authoritativeBounds = !agentDeviceId && (taskBounds?.defaultWindow || taskBounds?.maxWindow)
+    ? taskBounds
+    : null;
   useEffect(() => {
     refreshIfStaleRef.current = refreshBoundsIfStale;
     return () => {
@@ -715,12 +717,18 @@ async function queryAuthoritativeBounds(
   route: { agent: MakerAgentKindWire; providerId: string | null; model: string } | undefined,
   agentDeviceId?: string,
 ): Promise<SessionContextWindowBounds | null> {
-  const raw = deviceId
-    ? await window.electronAPI.deviceLink.invoke(
-        deviceId, 'maker:get-context-window-bounds', [sessionId, route],
-      )
-    : await window.electronAPI.maker.getSessionContextWindowBounds(sessionId, route);
-  return normalizeSessionContextWindowBounds(raw, { allowBudgetOnly: Boolean(agentDeviceId) });
+  if (deviceId) {
+    const raw = await window.electronAPI.deviceLink.invoke(
+      deviceId, 'maker:get-context-window-bounds', [sessionId, route],
+    );
+    return normalizeSessionContextWindowBounds(raw, { allowBudgetOnly: Boolean(agentDeviceId) });
+  }
+  const raw = await window.electronAPI.maker.getSessionContextWindowBounds(sessionId, route);
+  const hasLocalBudget = raw?.defaultWindow === null && raw.maxWindow === null
+    && (raw.budget === null
+      ? raw.budgetCustomized === false
+      : raw.budgetCustomized === true && normalizeContextWindowBudget(raw.budget) === raw.budget);
+  return normalizeSessionContextWindowBounds(raw, { allowBudgetOnly: Boolean(agentDeviceId) || hasLocalBudget });
 }
 
 export function useSessionContextWindowBounds(

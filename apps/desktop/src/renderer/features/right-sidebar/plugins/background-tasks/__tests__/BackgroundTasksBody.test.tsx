@@ -3,11 +3,14 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import zh from '@/i18n/locales/zh-CN/common.json';
+import type { BackgroundTaskOutputTailResult } from '../../../../../../shared/backgroundTaskOutput';
 
 const h = vi.hoisted(() => ({
   rows: [] as unknown[],
   alive: [] as unknown[],
-  readTail: vi.fn(async () => ({ ok: false, reason: 'unavailable' })),
+  readTail: vi.fn<
+    (sessionId: string, taskId: string) => Promise<BackgroundTaskOutputTailResult>
+  >(async () => ({ ok: false, reason: 'unavailable' })),
   listTasks: vi.fn(),
   text: (_key: string, _options?: Record<string, unknown>): string => '',
 }));
@@ -29,7 +32,9 @@ vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => false, isSecondar
 
 import { stopBackgroundTask } from '@/lib/backgroundTaskStop';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { listMessagesFor } from '@/lib/makerTransport';
 import { BackgroundTasksBody } from '../BackgroundTasksBody';
+import { canLocateBashTaskInSession } from '../selectedTask';
 
 h.text = (key, options) => {
   let node: unknown = zh;
@@ -65,9 +70,16 @@ const emit = async (id: string, status: string, extra: Record<string, unknown> =
   });
   await flush();
 };
-const mount = async () => {
+const mount = async (
+  state: {
+    focusTaskId?: string | null;
+    focusTaskKind?: 'bash' | null;
+    focusTaskTitle?: string | null;
+    focusTaskCommand?: string | null;
+  } = {},
+) => {
   const ctx = { sessionId: sid, patchState: vi.fn() } as never;
-  const view = render(<BackgroundTasksBody state={{}} ctx={ctx} active shellVisible />);
+  const view = render(<BackgroundTasksBody state={state} ctx={ctx} active shellVisible />);
   await flush();
   return view;
 };
@@ -369,5 +381,288 @@ describe('BackgroundTasksBody 只带任务 ID 的更新', () => {
     expect(openedTask()).toBe('tu-a');
     expect(text()).toContain(UNCONFIRMED);
     expect(screen.queryByRole('button', { name: '停止' })).toBeNull();
+  });
+});
+
+describe('BackgroundTasksBody 通过 focusTaskId 定位后台命令', () => {
+  const openedTask = () =>
+    document.querySelector('[data-bash-command-detail]')?.getAttribute('data-bash-command-detail');
+
+  it.each([
+    ['running', '运行中'],
+    ['completed', '已完成'],
+    ['failed', '失败'],
+    ['stopped', '已停止'],
+  ] as const)('定位到 %s 状态的后台命令而不跳到其他命令', async (status, label) => {
+    h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
+    await emit('b', 'completed');
+    await emit('a', status);
+    await mount({ focusTaskId: 'job-a' });
+    expect(openedTask()).toBe('job-a');
+    expect(text()).toContain('构建');
+    expect(text()).toContain(label);
+    expect(text()).not.toContain('run-b');
+  });
+
+  it('历史回放带持久化 backgroundBashResult 时定位到命令详情', async () => {
+    h.rows = [
+      {
+        ...launch('a', '构建', 0),
+        agentMeta: {
+          agentTaskStatus: 'failed',
+          backgroundBashResult: { taskId: 'job-a', summary: 'exit code 2' },
+        },
+      },
+      result('a', 1),
+    ];
+    await mount({ focusTaskId: 'job-a' });
+    expect(openedTask()).toBe('job-a');
+    expect(text()).toContain('构建');
+    expect(text()).toContain('失败');
+    expect(text()).toContain('2');
+  });
+
+  it('只剩聊天启动回执时也能定位到命令详情且不显示空白工作流', async () => {
+    h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
+    h.readTail.mockResolvedValueOnce({
+      ok: true,
+      text: 'receipt output line\n',
+      size: 20,
+      ageMs: 1_000,
+      truncated: false,
+    });
+    await mount({ focusTaskId: 'job-a' });
+    expect(openedTask()).toBe('job-a');
+    expect(h.readTail).toHaveBeenCalledWith(sid, 'job-a');
+    expect(text()).toContain('构建');
+    expect(text()).toContain('run-a');
+    expect(text()).toContain('receipt output line');
+    expect(text()).toContain(UNCONFIRMED);
+    expect(text()).not.toContain('暂无进度');
+    expect(text()).not.toContain('run-b');
+  });
+
+  it('独立窗口消息晚于 focusTaskId 到达时仍会升级为命令详情', async () => {
+    h.rows = [launch('a', '构建', 0), result('a', 1)];
+    h.readTail.mockResolvedValueOnce({
+      ok: true,
+      text: 'delayed output line\n',
+      size: 20,
+      ageMs: 1_000,
+      truncated: false,
+    });
+    type MessagesResult = Awaited<ReturnType<typeof listMessagesFor>>;
+    let releaseMessages: (rows: MessagesResult) => void = () => {};
+    vi.mocked(listMessagesFor).mockImplementationOnce(
+      () => new Promise<MessagesResult>((resolve) => { releaseMessages = resolve; }),
+    );
+    await mount({ focusTaskId: 'job-a' });
+    await act(async () => {
+      releaseMessages(structuredClone(h.rows) as MessagesResult);
+    });
+    await flush();
+    expect(openedTask()).toBe('job-a');
+    expect(h.readTail).toHaveBeenCalledWith(sid, 'job-a');
+    expect(text()).toContain('构建');
+    expect(text()).toContain('run-a');
+    expect(text()).toContain('delayed output line');
+  });
+
+  it('两条启动共用回执编号时不跳到任何一条命令', async () => {
+    h.rows = [
+      launch('a', '构建', 0),
+      result('a', 1, 'Command running in background with ID: job-dup. Output is being written to: /tmp/job-dup.output'),
+      launch('b', '测试', 2),
+      result('b', 3, 'Command running in background with ID: job-dup. Output is being written to: /tmp/job-dup.output'),
+    ];
+    await mount({ focusTaskId: 'job-dup' });
+    expect(openedTask()).toBeUndefined();
+  });
+
+  it.each([
+    [
+      '运行中任务更新',
+      async () => {
+        h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
+        await emit('b', 'completed');
+        await emit('a', 'running');
+      },
+      'job-a',
+    ],
+    [
+      '已完成任务更新',
+      async () => {
+        h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
+        await emit('b', 'completed');
+        await emit('a', 'completed');
+      },
+      'job-a',
+    ],
+    [
+      '失败任务更新',
+      async () => {
+        h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
+        await emit('b', 'completed');
+        await emit('a', 'failed');
+      },
+      'job-a',
+    ],
+    [
+      '已停止任务更新',
+      async () => {
+        h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
+        await emit('b', 'completed');
+        await emit('a', 'stopped');
+      },
+      'job-a',
+    ],
+    [
+      '无启动消息的已结束孤立任务更新',
+      async () => {
+        h.rows = [];
+        await emit('a', 'completed', {
+          parentToolUseId: undefined,
+          title: '构建',
+          description: 'run-a',
+        });
+      },
+      'job-a',
+    ],
+    [
+      '历史回放持久化 backgroundBashResult',
+      async () => {
+        h.rows = [
+          {
+            ...launch('a', '构建', 0),
+            agentMeta: {
+              agentTaskStatus: 'failed',
+              backgroundBashResult: { taskId: 'job-a', summary: 'exit code 2' },
+            },
+          },
+          result('a', 1),
+          launch('b', '测试', 2),
+          result('b', 3),
+        ];
+      },
+      'job-a',
+    ],
+    [
+      '仅聊天记录唯一启动回执',
+      async () => {
+        h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
+      },
+      'job-a',
+    ],
+  ] as const)(
+    '卡片判断能定位时右侧栏都能打开到同一条命令：%s',
+    async (_label, setup, expectedDetailId) => {
+      await setup();
+      makerChatStore.ensureInitialMessages(sid);
+      await flush();
+      const snapshot = makerChatStore.getSnapshot(sid);
+      expect(
+        canLocateBashTaskInSession({
+          taskId: 'job-a',
+          messages: snapshot.messages,
+          taskUpdates: snapshot.taskUpdates,
+          isSessionStreaming: snapshot.isStreaming,
+        }),
+      ).toBe(true);
+      await mount({ focusTaskId: 'job-a' });
+      expect(openedTask()).toBe(expectedDetailId);
+      expect(text()).toContain('构建');
+      expect(text()).toContain('run-a');
+      expect(text()).not.toContain('暂无进度');
+      expect(text()).not.toContain('run-b');
+    },
+  );
+
+  it('独立窗口历史未包含命令时仍按命令详情读取输出且不伪造完成状态', async () => {
+    h.rows = [];
+    h.readTail.mockResolvedValueOnce({
+      ok: true,
+      text: 'detached output line\n',
+      size: 21,
+      ageMs: 2_000,
+      truncated: false,
+    });
+    await mount({
+      focusTaskId: 'job-detached',
+      focusTaskKind: 'bash',
+      focusTaskTitle: '构建项目',
+      focusTaskCommand: 'pnpm build',
+    });
+    expect(openedTask()).toBe('job-detached');
+    expect(h.readTail).toHaveBeenCalledWith(sid, 'job-detached');
+    expect(text()).toContain('构建项目');
+    expect(text()).toContain('pnpm build');
+    expect(text()).toContain('detached output line');
+    expect(text()).toContain(UNCONFIRMED);
+    expect(text()).not.toContain('已完成');
+    expect(text()).not.toContain('最终结果');
+    expect(text()).not.toContain('暂无进度');
+    expect(screen.queryByRole('button', { name: '停止' })).toBeNull();
+  });
+
+  it('独立窗口占位命令输出不可读时展示现有不可用提示', async () => {
+    h.rows = [];
+    h.readTail.mockResolvedValueOnce({ ok: false, reason: 'not_found' });
+    await mount({
+      focusTaskId: 'job-missing-log',
+      focusTaskKind: 'bash',
+      focusTaskTitle: '构建项目',
+      focusTaskCommand: 'pnpm build',
+    });
+    expect(openedTask()).toBe('job-missing-log');
+    expect(h.readTail).toHaveBeenCalledWith(sid, 'job-missing-log');
+    expect(text()).toContain('暂时看不到输出');
+    expect(text()).toContain(UNCONFIRMED);
+    expect(text()).not.toContain('已完成');
+  });
+
+  it('独立窗口占位命令在真实命令稍后到达时切换为真实项且列表不重复', async () => {
+    h.rows = [];
+    await mount({
+      focusTaskId: 'job-a',
+      focusTaskKind: 'bash',
+      focusTaskTitle: '构建',
+      focusTaskCommand: 'run-a',
+    });
+    expect(openedTask()).toBe('job-a');
+    expect(text()).toContain(UNCONFIRMED);
+
+    await emit('a', 'running', { title: '构建', description: 'run-a' });
+    expect(openedTask()).toBe('job-a');
+    expect(text()).toContain('运行中');
+    expect(text()).not.toContain(UNCONFIRMED);
+    expect(screen.getByRole('button', { name: '停止' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    await flush();
+    expect(document.querySelectorAll('[data-background-task-row]')).toHaveLength(1);
+    expect(row('job-a').textContent).toContain('构建');
+  });
+
+  it('未带 focusTaskKind 时历史为空仍沿用工作流兜底行为', async () => {
+    const getWorkflowProgress = vi.fn<
+      (sessionId: string, taskId: string) => Promise<null>
+    >(async () => null);
+    (
+      window as unknown as {
+        electronAPI: {
+          maker: {
+            getPendingInteractions: () => Promise<unknown[]>;
+            getWorkflowProgress: (sessionId: string, taskId: string) => Promise<null>;
+          };
+          deviceLink: Record<string, unknown>;
+          localDb: Record<string, unknown>;
+        };
+      }
+    ).electronAPI.maker.getWorkflowProgress = getWorkflowProgress;
+    h.rows = [];
+    await mount({ focusTaskId: 'wf-legacy' });
+    expect(openedTask()).toBeUndefined();
+    expect(getWorkflowProgress).toHaveBeenCalledWith(sid, 'wf-legacy');
+    expect(text()).toContain('暂无进度');
   });
 });

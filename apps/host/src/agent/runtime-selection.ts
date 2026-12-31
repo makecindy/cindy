@@ -197,7 +197,9 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp } from '../../../deskt
 import { makerToDbEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import { modelGroupFailureCooldown } from '../../../desktop/src/main/maker-ipc/botCandidateRecovery.js';
 import {
+  recoverScheduledGroupBeforeSend,
   runModelGroupBeforeSend,
+  type ScheduledGroupRecovery,
   type RunModelGroupBeforeSendPorts,
   type RunModelGroupBeforeSendSessionRow,
 } from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
@@ -1762,7 +1764,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }
       assertCurrent();
     },
-    async recoverBoundScheduleModelGroup(sessionId: string, modelGroupId: string, options: {
+    async recoverBoundScheduleModelGroup(sessionId: string, recovery: ScheduledGroupRecovery, options: {
       signal?: AbortSignal; assertCurrent(): void;
     }): Promise<boolean> {
       const profileSignal = deps.inputQueue.profileRouteStartupSignal();
@@ -1771,16 +1773,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         options.signal?.throwIfAborted();
         profileSignal.throwIfAborted();
       };
-      return withSendToSessionLock(sessionId, async () => {
+      return recoverScheduledGroupBeforeSend(sessionId, recovery, options.signal, routeOptions => {
         assertCurrent();
-        const result = await runHostModelGroupBeforeSend(sessionId, {
-          scheduled: true,
-          bootstrapAfterSwitch: false,
-          fallbackSelection: { type: 'route', id: modelGroupId },
-          forceCurrentUnavailable: true,
-          signal: options.signal,
-        }, assertCurrent);
-        return result.switched;
+        return runHostModelGroupBeforeSend(sessionId, routeOptions, assertCurrent);
       });
     },
     applyPendingAgentSwitchForControl: (sessionId: string, assertCurrent: () => void) =>

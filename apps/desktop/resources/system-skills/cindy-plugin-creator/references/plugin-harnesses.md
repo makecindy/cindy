@@ -201,6 +201,21 @@ Agent(或入口)能做到时,在 `initialize` 结果的**顶层** `_meta` 里声
 - **切换权限模式或计划模式时失效（`_cindy/invalidateSessionPermissions`）**：当用户切换权限模式（如 `ask` → `auto`）或切换计划模式时，即使 Agent 未声明 `auto` 模式导致 Cindy 未发送 `session/set_config_option`，Cindy 也会立即发送 JSON-RPC 通知 `_cindy/invalidateSessionPermissions`，参数为 `{ sessionId, reason: "permission_mode_changed" | "plan_mode_changed", permissionMode, planMode?, generation }`（无需回复）。声明了 `_meta.cindy.scope: "session"` 的 Agent 收到该通知后**必须清除**对应 `sessionId` 的全部内存会话级 `allow_always` 缓存，使后续工具调用重新发起 `session/request_permission`（以便进入 `auto` 自动审批或新模式策略）。
 - **运行中途切换的生效时机**：Cindy 在切换发生时立即写入 stdin 通知，不等当前 `session/prompt` 轮次结束。能在运行中并发读取 stdin 通知的 Agent（与处理 `session/cancel` 相同）须在当前轮次下一次工具调用前立即清缓存生效；已派发执行中的工具调用不回溯中止；切换瞬间仍在等待用户确认的挂起审批，即便用户随后点选「本任务总是允许」，Cindy 也会降级回传 `allow_once` 而不写入新模式的缓存。若 Agent 仅在轮次间隙处理非取消类 stdin 通知，受 stdio 顺序保证，最晚在下一轮 `session/prompt` 开始前清缓存生效。旧版 Cindy 忽略 `_meta.cindy.scope` 并按一次性审批处理；未实现该通知的旧 Agent 按 JSON-RPC 2.0 与 ACP `_` 前缀扩展通知约定直接忽略即可。
 
+**请求空闲时重启引擎进程（`_cindy/requestRuntimeRefresh`，可选）**：入口程序或它启动的 CLI 已升级，当前长驻进程仍是旧版时，可以请 Cindy 在任务空闲后关闭这个进程，下一条消息用新版接回同一会话。不要自行退出：Cindy 会把它当成意外退出，可能关掉等待用户回答的卡片，或取消待续跑的目标。
+
+1. 支持时，Cindy 在 `initialize` 请求的 `params._meta.cindy.runtimeRefresh` 发送 `{ "version": 1 }`。入口无需在回包中声明。
+2. 看到这个字段后，在 `session/new`、`session/load` 或 `session/resume` 成功后的任意时刻发送 JSON-RPC **通知**（不带 `id`，没有回执）：
+
+```json
+{ "jsonrpc": "2.0", "method": "_cindy/requestRuntimeRefresh", "params": { "sessionId": "<当前会话 ID>" } }
+```
+
+- 每个进程发一次即可，重复发送没有额外效果；`sessionId` 不是当前会话时忽略。
+- 这是请求，不是立即关闭。运行中的回合、后台工作、排队消息、等待用户处理的卡片和未完成的 `/goal` 都会让 Cindy 继续等待，之后约每分钟检查一次。Orca 协作中的任务不按这个请求关闭进程。等待期间入口必须照常处理消息，也不要因为没有动静而自行退出。
+- 关闭时按正常流程收尾：声明了 `sessionCapabilities.close` 的 Agent 先收到 `session/close`，随后进程被结束。
+- Agent 必须支持 `session/resume` 或 `session/load`，否则 Cindy 不会关闭进程。
+- 没有看到 `runtimeRefresh` 时不要发送。旧版 Cindy、只读审查、应用工具限制模式和其他电脑借用的任务都不提供它；入口可以自行决定是否保留空闲自退作为兜底。
+
 **发起者身份与策略拒绝（可选消费）**:Cindy 会在每条 `session/prompt` 与 `_session/steering` 请求的 `_meta.cindy.actor` 上默认按 append-only 方式附带发起者身份投影 `{ version: 1, kind: "owner" | "automation" | "guest" | "unknown", surface?: string }`（无需在 `initialize` 协商，旧引擎可安全忽略）。该字段仅作只读元数据，不改变 Cindy 宿主自身权限判定。当引擎需要基于自身访问策略拒绝本轮（且不希望 Cindy 按模型安全拒答触发换模型重试）时，可在 `session/prompt` 返回 `stopReason: "refusal"` 同时附带 `_meta.cindy.refusal: { kind: "policy", message?: string }`；Cindy 会清洗并截断 `message` 后按策略拒绝终止本轮。
 
 ### 入口进程

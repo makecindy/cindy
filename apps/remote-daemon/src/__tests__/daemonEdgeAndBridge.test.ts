@@ -436,6 +436,60 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     expect(nativeOffer).toHaveBeenCalledTimes(2);
   });
 
+  it('stops the replacement native stream when late capture-user-stopped arrives on the same lease', async () => {
+    const server = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'user-stop-replacement-native-stop'),
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [
+          { id: '1', name: 'Main', width: 1280, height: 720 },
+          { id: '2', name: 'Side', width: 1280, height: 720 },
+        ],
+        canControl: async () => true,
+        resolveVideoSource: async () => ({ kind: 'h264-command', executable: '/bin/sh', args: ['-c', 'exit 0'] }),
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    daemon = server;
+    await server.start();
+    const stop = vi.spyOn(NativeMediaClient.prototype, 'stop').mockResolvedValue();
+    const entered = new EventEmitter();
+    const inFlightReady = once(entered, 'offer');
+    vi.spyOn(NativeMediaClient.prototype, 'offer')
+      .mockResolvedValueOnce('answer-1')
+      .mockResolvedValueOnce('answer-2')
+      .mockImplementationOnce(() => new Promise((resolve) => entered.emit('offer', resolve)));
+
+    const first = await server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'start', displayId: '1', multiDisplay: true },
+    ]) as { lease: string };
+    const second = await server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'start', displayId: '2', multiDisplay: true },
+    ]) as { lease: string };
+    await server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'offer', lease: first.lease, sdp: 'v=0\r\n' },
+    ]);
+    await server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'offer', lease: second.lease, sdp: 'v=0\r\n' },
+    ]);
+
+    const pendingReplacement = server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'offer', lease: first.lease, sdp: 'v=0\r\n' },
+    ]).catch((error: unknown) => error);
+    const [finishReplacement] = await inFlightReady;
+
+    mediaEvents.stopped?.(first.lease, 'capture-user-stopped');
+    expect(server.getStatus().activeRemoteDesktop).toBeNull();
+    expect(stop).toHaveBeenCalledWith(first.lease);
+    expect(stop).toHaveBeenCalledWith(second.lease);
+
+    const stopCountBeforeResolve = stop.mock.calls.length;
+    finishReplacement('late-replacement-answer');
+    expect(await pendingReplacement).toBeInstanceOf(Error);
+    expect(stop.mock.calls.length).toBeGreaterThan(stopCountBeforeResolve);
+    expect(stop).toHaveBeenLastCalledWith(first.lease);
+  });
+
   it.each(['disconnect', 'revoke', 'takeover', 'media-stopped'] as const)(
     'does not restart capture when an obsolete native offer returns after %s', async (event) => {
       const startVideoPump = vi.fn<NonNullable<PlatformDesktopAdapter['startVideoPump']>>();
