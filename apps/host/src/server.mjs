@@ -1469,13 +1469,16 @@ export function createHostServer(input) {
         const health = await deps.probe();
         const localClient = request.headers.origin === undefined && isAuthorized(request.headers.authorization, deps.token);
         const release = localClient ? (deps.release ?? hostPackagedReleaseIdentity()) : undefined;
+        const rawLoginSession = localClient
+          ? (typeof deps.loginSession === 'function' ? deps.loginSession() : deps.loginSession)
+          : undefined;
         const legacyPluginApprovals = localClient ? deps.legacyPluginApprovals?.() : undefined;
         const pluginChromium = localClient ? deps.pluginChromium?.() : undefined;
         send(response, 200, { ...health,
           ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
           ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
           ...(release && typeof release.region === 'string' && release.region && health.region === undefined ? { region: release.region } : {}),
-          ...(localClient && typeof deps.loginSession === 'string' && deps.loginSession ? { loginSession: deps.loginSession } : {}),
+          ...(typeof rawLoginSession === 'string' && rawLoginSession ? { loginSession: rawLoginSession } : {}),
           ...(legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals }),
           ...(pluginChromium === undefined ? {} : { pluginChromium }),
         });
