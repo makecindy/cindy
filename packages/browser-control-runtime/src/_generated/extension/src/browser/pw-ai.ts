@@ -29,6 +29,7 @@ export {
   refLocator,
   respondToObservedDialogOnPage,
   respondToObservedDialogViaPlaywright,
+  prepareUserClosedDialogRetirementOnPage,
 } from "./pw-session.js";
 
 export {

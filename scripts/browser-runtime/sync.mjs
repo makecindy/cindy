@@ -422,6 +422,43 @@ import { resolveActionTargetIds } from "openclaw/plugin-sdk/browser-action-targe
         ],
       ]),
     },
+    {
+      desc: 'retire the user-closed dialog marker only after an action fully succeeds',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          `            navigationPolicy.ssrfPolicy || navigationPolicy.browserProxyMode,
+          );
+          const jsonOk = async (`,
+          `            navigationPolicy.ssrfPolicy || navigationPolicy.browserProxyMode,
+          );
+          let retireUserClosedDialog: (() => void) | undefined;
+          const jsonOk = async (`,
+        ],
+        [
+          `            return res.json({
+              ok: true,
+              targetId: responseTargetId,`,
+          `            const steps = extra?.results as Array<{ ok: boolean }> | undefined;
+            if (!extra?.blockedByDialog && !steps?.some((step) => !step.ok)) {
+              retireUserClosedDialog?.();
+            }
+            return res.json({
+              ok: true,
+              targetId: responseTargetId,`,
+        ],
+        [
+          `            browserProxyMode: navigationPolicy.browserProxyMode,
+            signal: req.signal,
+          });`,
+          `            browserProxyMode: navigationPolicy.browserProxyMode,
+            signal: req.signal,
+            onUserClosedDialogRetirement: (retire) => {
+              retireUserClosedDialog = retire;
+            },
+          });`,
+        ],
+      ]),
+    },
   ],
   'extension/src/browser/routes/agent.act.hooks.ts': [
     {
@@ -1504,8 +1541,251 @@ const UNTORN_DOWN_BROWSER_MESSAGE =
         ],
       ]),
     },
+    {
+      desc: 'let the caller retire the user-closed dialog marker after an action',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          `  markObservedDialogsHandledRemotelyForPage,
+  quarantineTargetWithoutClosing,`,
+          `  markObservedDialogsHandledRemotelyForPage,
+  prepareUserClosedDialogRetirementOnPage,
+  quarantineTargetWithoutClosing,`,
+        ],
+        [
+          `  signal?: AbortSignal;
+}): Promise<{
+  result?: unknown;`,
+          `  signal?: AbortSignal;
+  /** Receives the dialog marker reset, to call only after the whole action succeeds. */
+  onUserClosedDialogRetirement?: (retire: () => void) => void;
+}): Promise<{
+  result?: unknown;`,
+        ],
+        [
+          `  const dialogAbort = createObservedDialogAbortSignalForPage({
+    page,
+    parentSignal: opts.signal,`,
+          `  opts.onUserClosedDialogRetirement?.(prepareUserClosedDialogRetirementOnPage(page));
+  const dialogAbort = createObservedDialogAbortSignalForPage({
+    page,
+    parentSignal: opts.signal,`,
+        ],
+      ]),
+    },
+  ],
+  'extension/src/browser/pw-ai.ts': [
+    {
+      desc: 'export the user-closed dialog reset to browser routes',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          `  respondToObservedDialogViaPlaywright,
+} from "./pw-session.js";`,
+          `  respondToObservedDialogViaPlaywright,
+  prepareUserClosedDialogRetirementOnPage,
+} from "./pw-session.js";`,
+        ],
+      ]),
+    },
+  ],
+  'extension/src/browser/routes/agent.ts': [
+    {
+      desc: 'track page-changing agent routes for the user-closed dialog reset',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          'import { registerBrowserAgentDebugRoutes } from "./agent.debug.js";',
+          `import { registerBrowserAgentDebugRoutes } from "./agent.debug.js";
+import { trackPageChangingRoutes } from "./agent.shared.js";`,
+        ],
+        [
+          `  registerBrowserAgentSnapshotRoutes(app, ctx);
+  registerBrowserAgentActRoutes(app, ctx);
+  registerBrowserAgentDebugRoutes(app, ctx);
+  registerBrowserAgentStorageRoutes(app, ctx);`,
+          `  const tracked = trackPageChangingRoutes(app);
+  registerBrowserAgentSnapshotRoutes(tracked, ctx);
+  registerBrowserAgentActRoutes(tracked, ctx);
+  registerBrowserAgentDebugRoutes(tracked, ctx);
+  registerBrowserAgentStorageRoutes(tracked, ctx);`,
+        ],
+      ]),
+    },
+  ],
+  'extension/src/browser/routes/agent.shared.ts': [
+    {
+      desc: 'retire the user-closed dialog marker after a route successfully changes the page',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          'import type { PwAiModule } from "../pw-ai-module.js";',
+          `import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
+import type { PwAiModule } from "../pw-ai-module.js";`,
+        ],
+        [
+          'import type { BrowserRequest, BrowserResponse } from "./types.js";',
+          `import type { BrowserRequest, BrowserResponse, BrowserRouteRegistrar } from "./types.js";`,
+        ],
+        [
+          'type RouteTabContext = {',
+          `// /act is left out here and retires the marker from inside the action, without another page
+// lookup. Read-only routes are left out on purpose, so a late reply after looking at the page
+// still cannot reach the next dialog. A rejected or failed operation keeps the marker too.
+const PAGE_CHANGING_ROUTES: ReadonlySet<string> = new Set([
+  "/navigate",
+  "/download",
+  "/hooks/file-chooser",
+  "/cookies/set",
+  "/cookies/clear",
+  "/storage/:kind/set",
+  "/storage/:kind/clear",
+  "/set/offline",
+  "/set/headers",
+  "/set/credentials",
+  "/set/geolocation",
+  "/set/media",
+  "/set/timezone",
+  "/set/locale",
+  "/set/device",
+]);
+type PageChangingRequest = { retire?: () => void };
+const pageChangingRequests = new WeakMap<BrowserRequest, PageChangingRequest>();
+
+/** Retire the dialog marker once a page-changing route reports success. */
+export function trackPageChangingRoutes(app: BrowserRouteRegistrar): BrowserRouteRegistrar {
+  return {
+    get: (path, handler) => app.get(path, handler),
+    delete: (path, handler) => app.delete(path, handler),
+    post: (path, handler) =>
+      app.post(
+        path,
+        PAGE_CHANGING_ROUTES.has(path)
+          ? (req, res) => {
+              const request: PageChangingRequest = {};
+              pageChangingRequests.set(req, request);
+              const tracked: BrowserResponse = {
+                status: (code) => {
+                  res.status(code);
+                  return tracked;
+                },
+                json: (body) => {
+                  if ((body as { ok?: unknown } | undefined)?.ok === true) {
+                    request.retire?.();
+                  }
+                  res.json(body);
+                },
+              };
+              return handler(req, tracked);
+            }
+          : handler,
+      ),
+  };
+}
+
+async function prepareUserClosedDialogRetirement(
+  target: Parameters<PwAiModule["getPageForTargetId"]>[0],
+): Promise<(() => void) | undefined> {
+  try {
+    const pw = await getPwAiModule();
+    return pw?.prepareUserClosedDialogRetirementOnPage(await pw.getPageForTargetId(target));
+  } catch {
+    // The route's own page lookup reports connection and target errors.
+    return undefined;
+  }
+}
+
+type RouteTabContext = {`,
+        ],
+        [
+          `    return await params.run({
+      profileCtx,
+      tab,
+`,
+          `    const pageChanging = pageChangingRequests.get(params.req);
+    if (pageChanging && !getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
+      pageChanging.retire = await prepareUserClosedDialogRetirement({
+        cdpUrl: profileCtx.profile.cdpUrl,
+        targetId: tab.targetId,
+        ssrfPolicy: params.ctx.state().resolved.ssrfPolicy,
+      });
+    }
+    return await params.run({
+      profileCtx,
+      tab,
+`,
+        ],
+      ]),
+    },
   ],
   'extension/src/browser/pw-session.ts': [
+    {
+      desc: 'retire a user-closed dialog without applying a late response to another dialog',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          '  recentDialogs: BrowserObservedDialogRecord[];',
+          `  recentDialogs: BrowserObservedDialogRecord[];
+  userClosedDialog?: BrowserObservedDialogRecord;`,
+        ],
+        [
+          `  if (state.dialogAbortControllers.size === 0) {
+    return;
+  }`,
+          `  if (state.dialogAbortControllers.size === 0) {
+    return;
+  }
+  state.userClosedDialog = undefined;`,
+        ],
+        [
+          `    page.on("dialog", (dialog: Dialog) => {
+      observeDialog(state, dialog);
+    });`,
+          `    page.on("dialog", (dialog: Dialog) => {
+      observeDialog(state, dialog);
+    });
+    page.on("dialogclosed", (dialog: Dialog) => {
+      const index = state.pendingDialogs.findIndex((pending) => pending.dialog === dialog);
+      if (index < 0) return;
+      const [pending] = state.pendingDialogs.splice(index, 1);
+      const record: BrowserObservedDialogRecord = {
+        ...serializePendingDialog(pending),
+        closedAt: new Date().toISOString(),
+        closedBy: "remote",
+      };
+      appendRecentDialog(state, record);
+      state.userClosedDialog = record;
+    });`,
+        ],
+        [
+          '  const pending = resolvePendingDialogForResponse({',
+          `  const userClosed = state.dialogAbortControllers.size === 0 ? state.userClosedDialog : undefined;
+  const dialogId = normalizeOptionalString(opts.dialogId);
+  if (userClosed && (dialogId ? dialogId === userClosed.id : state.pendingDialogs.length === 0)) {
+    state.userClosedDialog = undefined;
+    return userClosed;
+  }
+  if (userClosed && !dialogId) {
+    throw new Error("The previous dialog was closed by the user and another is pending; pass dialogId.");
+  }
+  const pending = resolvePendingDialogForResponse({`,
+        ],
+        [
+          '/** Arm a one-shot automatic dialog response for a page. */',
+          `/**
+ * Remember the user-closed dialog before another operation runs. Call the result only after that
+ * operation succeeds, so that later dialog replies are meant for what comes next.
+ */
+export function prepareUserClosedDialogRetirementOnPage(page: Page): () => void {
+  const state = ensurePageState(page);
+  const marker = state.userClosedDialog;
+  return () => {
+    // A newer marker or an open dialog still has to stop a late reply from landing elsewhere.
+    if (state.userClosedDialog === marker && state.pendingDialogs.length === 0) {
+      state.userClosedDialog = undefined;
+    }
+  };
+}
+
+/** Arm a one-shot automatic dialog response for a page. */`,
+        ],
+      ]),
+    },
     {
       desc: 'use Playwright local-path uploads only for a live browser managed by this runtime',
       transform: (source) => applyExactReplacements(source, [

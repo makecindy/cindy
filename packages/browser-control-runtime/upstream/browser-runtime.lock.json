@@ -119,6 +119,14 @@
       "desc": "allow explicit browser proxies only for public hostnames named in the strict hostname allowlist"
     },
     {
+      "file": "extension/src/browser/pw-ai.ts",
+      "desc": "export the user-closed dialog reset to browser routes"
+    },
+    {
+      "file": "extension/src/browser/pw-session.ts",
+      "desc": "retire a user-closed dialog without applying a late response to another dialog"
+    },
+    {
       "file": "extension/src/browser/pw-session.ts",
       "desc": "use Playwright local-path uploads only for a live browser managed by this runtime"
     },
@@ -143,6 +151,10 @@
       "desc": "guard hover/drag/scrollIntoView/wait interactions with the same proxy navigation policy"
     },
     {
+      "file": "extension/src/browser/pw-tools-core.interactions.ts",
+      "desc": "let the caller retire the user-closed dialog marker after an action"
+    },
+    {
       "file": "extension/src/browser/routes/agent.act.hooks.ts",
       "desc": "apply the effective browser proxy mode to file-chooser click navigation"
     },
@@ -161,6 +173,18 @@
     {
       "file": "extension/src/browser/routes/agent.act.ts",
       "desc": "carry the effective browser proxy mode through interaction navigation guards"
+    },
+    {
+      "file": "extension/src/browser/routes/agent.act.ts",
+      "desc": "retire the user-closed dialog marker only after an action fully succeeds"
+    },
+    {
+      "file": "extension/src/browser/routes/agent.shared.ts",
+      "desc": "retire the user-closed dialog marker after a route successfully changes the page"
+    },
+    {
+      "file": "extension/src/browser/routes/agent.ts",
+      "desc": "track page-changing agent routes for the user-closed dialog reset"
     },
     {
       "file": "extension/src/browser/routes/tabs.ts",
@@ -212,7 +236,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "3e1b49b6345a8dffc34af4e6ec5057c2c4c8262e183f3b932f1f42f95efeef16",
+  "contentHash": "66ec5fea09915e2fda05f873f466a84eecac11ad0c5a5ddbad511fffa0764a76",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"
