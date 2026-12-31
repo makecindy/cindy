@@ -80,3 +80,10 @@ export async function stageSqliteVec(source: string, target: string, override?: 
   if (pointer) assert.equal(bytes.length, Number(pointer[2]));
   await writeFile(target, bytes);
 }
+
+export function renderHostLauncher(platform: NodeJS.Platform): string {
+  if (platform === 'win32') {
+    return '@echo off\r\nif "%NODE_USE_SYSTEM_CA%"=="0" goto :no_system_ca\r\n"%~dp0bin\\node.exe" --use-system-ca "%~dp0bin\\host.mjs" %*\r\nexit /b %ERRORLEVEL%\r\n:no_system_ca\r\n"%~dp0bin\\node.exe" "%~dp0bin\\host.mjs" %*\r\n';
+  }
+  return '#!/bin/sh\nset -eu\nHOST_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nif [ "${NODE_USE_SYSTEM_CA:-}" = "0" ]; then\n  exec "$HOST_ROOT/bin/node" "$HOST_ROOT/bin/host.mjs" "$@"\nfi\nexec "$HOST_ROOT/bin/node" --use-system-ca "$HOST_ROOT/bin/host.mjs" "$@"\n';
+}

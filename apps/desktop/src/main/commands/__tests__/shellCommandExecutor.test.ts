@@ -17,12 +17,12 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-async function expectProcessExited(pid: number): Promise<void> {
+async function expectProcessExited(pid: number, timeout = 1_500): Promise<void> {
   await vi.waitFor(
     () => {
       expect(isProcessAlive(pid)).toBe(false);
     },
-    { timeout: 1_500, interval: 50 },
+    { timeout, interval: 50 },
   );
 }
 
@@ -47,9 +47,12 @@ afterEach(async () => {
     } catch {
     }
   }
+  const pids = [...trackedPids];
   trackedPids.clear();
-  for (const dir of tempDirs.splice(0)) {
-    await fs.rm(dir, { recursive: true, force: true });
+  const dirs = tempDirs.splice(0);
+  await Promise.all(pids.map((pid) => expectProcessExited(pid, 5_000)));
+  for (const dir of dirs) {
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }
 });
 

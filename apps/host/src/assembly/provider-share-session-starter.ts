@@ -61,7 +61,7 @@ export interface HostShareSessionStarterDeps {
   readSession(sessionId: string): ShareSessionRow | null;
   readProviderGroupBinding: StartRemoteAgentDeps['readProviderGroupBinding'];
   rgPath(): string;
-  codexPath?: string | (() => string | undefined);
+  codexPath?: () => string | undefined;
   readonly mcpProviders: McpProvider[];
   prepareMcpBridge(
     providers: McpProvider[],
@@ -87,7 +87,10 @@ export function createHostShareSessionStarter(deps: HostShareSessionStarterDeps)
     getUserDataDir,
     media: { ...hostBlobStore, ...hostMediaIngest, ...hostMediaJournal },
   });
-  const resolveCodexPath = () => (typeof deps.codexPath === 'function' ? deps.codexPath() : deps.codexPath);
+  const resolveCodexPath = () => {
+    try { return deps.codexPath?.(); }
+    catch { return undefined; }
+  };
   const collect = { skipCredentials: true as const };
 
   return createProviderShareSessionStarterCore({
