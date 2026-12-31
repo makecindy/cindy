@@ -1491,6 +1491,57 @@ describe('readDocxPreview', () => {
     ]);
   });
 
+  it('ignores document-default outline levels when classifying headings', async () => {
+    const stylesXml = `<w:styles xmlns:w="${wordNamespace}">
+      <w:docDefaults>
+        <w:pPrDefault><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:pPrDefault>
+      </w:docDefaults>
+      <w:style w:type="paragraph" w:default="1" w:styleId="Normal"></w:style>
+      <w:style w:type="paragraph" w:styleId="StyledHeading"><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style>
+    </w:styles>`;
+    const buffer = await buildZip({
+      'word/styles.xml': stylesXml,
+      'word/document.xml': `<w:document><w:body>
+        <w:p><w:r><w:t>Body paragraph</w:t></w:r></w:p>
+        <w:p><w:pPr><w:outlineLvl w:val="2"/></w:pPr><w:r><w:t>Direct heading</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="StyledHeading"/></w:pPr><w:r><w:t>Style heading</w:t></w:r></w:p>
+      </w:body></w:document>`,
+    });
+    expect((await parseDocxBuffer(buffer)).blocks).toEqual([
+      { kind: 'paragraph', text: 'Body paragraph' },
+      { kind: 'heading', level: 3, text: 'Direct heading' },
+      { kind: 'heading', level: 2, text: 'Style heading' },
+    ]);
+  });
+
+  it('keeps heading numbering mixed with document-default numbering without default heading classification', async () => {
+    const stylesXml = `<w:styles xmlns:w="${wordNamespace}">
+      <w:docDefaults>
+        <w:pPrDefault><w:pPr>
+          <w:numPr><w:numId w:val="1"/><w:ilvl w:val="0"/></w:numPr>
+          <w:outlineLvl w:val="0"/>
+        </w:pPr></w:pPrDefault>
+      </w:docDefaults>
+      <w:style w:type="paragraph" w:default="1" w:styleId="Normal"></w:style>
+    </w:styles>`;
+    const buffer = await buildZip({
+      'word/styles.xml': stylesXml,
+      'word/numbering.xml': orderedNumbering,
+      'word/document.xml': `<w:document><w:body>
+        <w:p><w:r><w:t>Body before</w:t></w:r></w:p>
+        <w:p><w:pPr><w:outlineLvl w:val="0"/><w:numPr><w:numId w:val="1"/><w:ilvl w:val="0"/></w:numPr></w:pPr><w:r><w:t>Numbered heading</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Body after</w:t></w:r></w:p>
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBuffer(buffer);
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'Body before', marker: '1.' },
+      { kind: 'heading', level: 1, text: '2. Numbered heading' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'Body after', marker: '3.' },
+    ]);
+    expect(data.numberingIncomplete).toBeFalsy();
+  });
+
   it('applies document-default paragraph numbering beneath styles and direct properties', async () => {
     const numberingXml = `<w:numbering xmlns:w="${wordNamespace}">
       <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>

@@ -1023,7 +1023,13 @@ function parseDocumentDefaultParagraphStyle(xml: string): ParagraphStyle {
   if (!pPrDefault) return {};
   const pPr = firstElementContent(pPrDefault, 'pPr');
   if (!pPr) return {};
-  return paragraphProperties(stripRevisionPropertyChanges(pPr, ['pPrChange', 'rPrChange']));
+  const properties = paragraphProperties(
+    stripRevisionPropertyChanges(pPr, ['pPrChange', 'rPrChange']),
+  );
+  return {
+    ...(properties.numId !== undefined ? { numId: properties.numId } : {}),
+    ...(properties.ilvl !== undefined ? { ilvl: properties.ilvl } : {}),
+  };
 }
 
 function parseParagraphStyles(
@@ -1163,12 +1169,7 @@ function parseParagraphBlock(
   const style = id ? ctx.styles.get(id) : undefined;
   const direct = paragraphProperties(properties);
   const effectiveStyle = mergeParagraphStyle(style ?? {}, ctx.docDefaults);
-  const headingLevel =
-    direct.headingLevel ??
-    style?.headingLevel ??
-    namedHeadingLevel(id) ??
-    ctx.docDefaults.headingLevel ??
-    0;
+  const headingLevel = direct.headingLevel ?? style?.headingLevel ?? namedHeadingLevel(id) ?? 0;
   const text = extractParagraphText(paragraphXml, ctx);
   const num = isRemovedParagraphMark(properties)
     ? null
