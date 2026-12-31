@@ -339,11 +339,14 @@ describe('BackgroundWakeDeferral', () => {
   });
 
   function setup(opts?: {
-    beforeEnqueue?: (state: { ready: boolean }) => void | Promise<void>;
+    beforeEnqueue?: (state: { ready: boolean; runningCommands: number }) => void | Promise<void>;
     rejectSends?: number;
     beforeReject?: () => void;
     throwSends?: number;
     unrestored?: boolean;
+    failLogs?: boolean;
+    failSampling?: boolean;
+    withdrawable?: boolean;
   }) {
     vi.useFakeTimers();
     const state = { ready: false, runningCommands: 0 };
@@ -355,7 +358,11 @@ describe('BackgroundWakeDeferral', () => {
     const deferral = new BackgroundWakeDeferral({
       port: {
         canStartNow: () => state.ready && restored,
-        commandsHoldingWake: () => (state.runningCommands > 0 ? { engine: 'codex', running: state.runningCommands } : null),
+        commandsHoldingWake: () => {
+          if (opts?.failSampling) throw new TypeError('unexpected task snapshot');
+          return state.runningCommands > 0 ? { engine: 'codex', running: state.runningCommands } : null;
+        },
+        cancelQueued: () => opts?.withdrawable === true && sent.pop() !== undefined,
         prepare: async () => {
           restored = true;
         },
@@ -375,7 +382,13 @@ describe('BackgroundWakeDeferral', () => {
           return { ok: true, queuedMessageId: input.clientId };
         },
       },
-      log: { info: (message, meta) => logged.push([message, meta]), warn: () => undefined },
+      log: {
+        info: (message, meta) => {
+          if (opts?.failLogs) throw new Error('log unavailable');
+          logged.push([message, meta]);
+        },
+        warn: () => undefined,
+      },
     });
     let seq = 0;
     const notifier = new RemoteExecBackgroundNotifier({
@@ -587,12 +600,95 @@ describe('BackgroundWakeDeferral', () => {
     await t.signal();
     expect(t.sent).toHaveLength(1);
     expect(t.logged).toHaveLength(2);
-    expect(t.logged[1]).toEqual(['remote-exec background wake delivered after waiting for other commands',
+    expect(t.logged[1]).toEqual(['remote-exec background wake queued after waiting for other commands',
       { engine: 'codex', finishedCommands: 2, waitedMs: DEFAULT_BACKGROUND_WAKE_SETTLE_MS * 2 + DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS + 60_000 }]);
 
     await t.exit('bash_third');
     expect(t.sent).toHaveLength(2);
     expect(t.logged).toHaveLength(2);
+  });
+
+  it.each([
+    { name: 'sampling the running commands', failure: { failSampling: true } },
+    { name: 'writing the log', failure: { failLogs: true } },
+  ])('keeps delivery and cancellation intact when $name fails', async ({ failure }) => {
+    const t = setup(failure);
+    t.state.runningCommands = 1;
+    await t.exit('bash_read');
+    t.notifier.onJobObserved('bash_read');
+    t.state.ready = true;
+    await t.signal();
+    expect(t.sent).toEqual([]);
+
+    t.state.ready = false;
+    await t.exit('bash_unread');
+    t.state.ready = true;
+    await t.signal();
+    await t.signal();
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]).toContain('bash_unread');
+  });
+
+  it('logs the wait of a batch once when it is withdrawn from the queue and merged again', async () => {
+    const t = setup({ withdrawable: true });
+    t.state.runningCommands = 1;
+    await t.exit('bash_first');
+    t.state.ready = true;
+    await t.signal();
+    expect(t.logged).toHaveLength(2);
+
+    t.state.ready = false;
+    await t.exit('bash_second');
+    t.state.ready = true;
+    await t.signal();
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]).toContain('bash_first');
+    expect(t.sent[0]).toContain('bash_second');
+    expect(t.logged).toHaveLength(2);
+  });
+
+  it('logs the wait when a command starts between the readiness check and the enqueue', async () => {
+    let flipped = false;
+    const t = setup({
+      beforeEnqueue: (state) => {
+        if (flipped) return;
+        flipped = true;
+        state.ready = false;
+        state.runningCommands = 1;
+      },
+    });
+    t.state.ready = true;
+    await t.exit('bash_build');
+    t.state.runningCommands = 0;
+    t.state.ready = true;
+    await t.signal();
+    expect(t.sent).toHaveLength(1);
+    expect(t.logged.map(([message]) => message)).toEqual([
+      'remote-exec background wake waits for other commands',
+      'remote-exec background wake queued after waiting for other commands',
+    ]);
+  });
+
+  it('does not blame running commands while another wake is being delivered', async () => {
+    let release!: () => void;
+    const t = setup({ beforeEnqueue: () => new Promise<void>((resolve) => { release = resolve; }) });
+    t.state.ready = true;
+    await t.exit('bash_first');
+    t.state.runningCommands = 1;
+    await t.exit('bash_second');
+    expect(t.logged).toEqual([]);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.sent).toHaveLength(1);
+  });
+
+  it('ignores malformed task snapshots when attributing the wait', () => {
+    expect(countCommandsHoldingWake({
+      agentKind: 'codex',
+      isTurnRunning: () => false,
+      listBackgroundTasks: () => [{ backgroundCommandKind: 'work' } as never],
+      countPendingWakeContinuations: () => 0,
+    }, { canDispatchImmediately: true, hasPendingInteraction: false })).toBeNull();
   });
 
   it('logs nothing when a wake only waits for the current turn or is dropped while commands run', async () => {
@@ -724,6 +820,11 @@ describe('RemoteExecutor background exit notifications', () => {
       const bashDef = executor.toolDefinitions().find((tool) => tool.name === 'Bash');
       expect(bashDef?.description).toContain('notify you automatically when they finish');
       expect(bashDef?.description).toContain('while any other background command (such as a dev server) is still running');
+      expect(bashDef?.description).toContain('run a command in the foreground if you need its result');
+      const compact = makeExecutor({ compactToolCatalog: true, onExit: () => undefined });
+      expect(compact.toolDefinitions().find((tool) => tool.name === 'Bash')?.description)
+        .toContain('auto-notify once no other background command is running');
+      await compact.close();
 
       const workStarted = text(await executor.callTool('Bash', {
         command: 'echo work-done; exit 7',
@@ -840,6 +941,8 @@ describe('RemoteExecutor background exit notifications', () => {
       const tests = await start('pnpm test');
       expect(tests).toContain(waits);
       expect(tests).toContain('BashOutput before ending your turn');
+      expect(tests).toContain('do not start it again or poll in a loop');
+      expect(tests).not.toContain('foreground');
       expect(tests).not.toContain('no need to poll');
 
       await executor.callTool('KillShell', { shell_id: id(firstService) });

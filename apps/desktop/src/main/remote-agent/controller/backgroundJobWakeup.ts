@@ -21,6 +21,7 @@ export interface RemoteExecBackgroundDispatchInput {
 export interface BackgroundCommandWait {
   since?: number;
   engine?: string;
+  queuedLogged?: boolean;
 }
 
 export interface RemoteExecBackgroundContinuation {
@@ -288,7 +289,7 @@ export function countCommandsHoldingWake(
   if (!gates.canDispatchImmediately || gates.hasPendingInteraction || session.isTurnRunning()
     || session.countPendingWakeContinuations() > 0) return null;
   const tasks = session.listBackgroundTasks();
-  return tasks.length > 0 && tasks.every((task) => task.taskId.startsWith('bash_') && task.backgroundCommandKind !== undefined)
+  return tasks.length > 0 && tasks.every((task) => typeof task.taskId === 'string' && task.taskId.startsWith('bash_') && task.backgroundCommandKind !== undefined)
     ? { engine: session.agentKind, running: tasks.length }
     : null;
 }
@@ -338,9 +339,7 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
     const wake: HeldWake = { input, rejections: 0 };
     await this.prepare(input.sessionId);
     if (this.delivering.has(input.sessionId) || !this.opts.port.canStartNow(input.sessionId)) {
-      const held = this.hold(wake);
-      this.noteCommandWait(input);
-      return held;
+      return this.hold(wake);
     }
     const result = await this.deliver(wake);
     return result.ok ? result : this.keepAfterRejection(wake);
@@ -399,6 +398,7 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
       this.held.set(sessionId, bucket);
     }
     bucket.set(clientId, wake);
+    if ((this.delivering.get(sessionId) ?? clientId) === clientId) this.noteCommandWait(wake.input);
     return { ok: true, queuedMessageId: clientId };
   }
 
@@ -436,27 +436,39 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
   }
 
   private noteCommandWait(input: RemoteExecBackgroundDispatchInput): void {
-    if (!input.commandWait || input.commandWait.since !== undefined) return;
-    const holding = this.opts.port.commandsHoldingWake?.(input.sessionId);
-    if (!holding) return;
-    input.commandWait.since = Date.now();
-    input.commandWait.engine = holding.engine;
-    this.opts.log?.info?.('remote-exec background wake waits for other commands', {
-      engine: holding.engine,
-      finishedCommands: input.finishedCommands,
-      runningCommands: holding.running,
+    const wait = input.commandWait;
+    if (!wait || wait.since !== undefined) return;
+    this.runDiagnostic(() => {
+      const holding = this.opts.port.commandsHoldingWake?.(input.sessionId);
+      if (!holding) return;
+      wait.since = Date.now();
+      wait.engine = holding.engine;
+      this.opts.log?.info?.('remote-exec background wake waits for other commands', {
+        engine: holding.engine,
+        finishedCommands: input.finishedCommands,
+        runningCommands: holding.running,
+      });
     });
   }
 
-  private noteDelivered(input: RemoteExecBackgroundDispatchInput): void {
+  private noteQueued(input: RemoteExecBackgroundDispatchInput): void {
     const wait = input.commandWait;
-    if (wait?.since === undefined) return;
-    this.opts.log?.info?.('remote-exec background wake delivered after waiting for other commands', {
+    if (wait?.since === undefined || wait.queuedLogged) return;
+    const waitedMs = Date.now() - wait.since;
+    wait.queuedLogged = true;
+    this.runDiagnostic(() => this.opts.log?.info?.('remote-exec background wake queued after waiting for other commands', {
       engine: wait.engine,
       finishedCommands: input.finishedCommands,
-      waitedMs: Date.now() - wait.since,
-    });
-    wait.since = undefined;
+      waitedMs,
+    }));
+  }
+
+  private runDiagnostic(record: () => void): void {
+    try {
+      record();
+    } catch {
+      return;
+    }
   }
 
   private keepAfterRejection(wake: HeldWake): { ok: true; queuedMessageId: string } {
@@ -510,7 +522,7 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
           }
         },
       });
-      if (result.ok) this.noteDelivered(input);
+      if (result.ok) this.noteQueued(input);
       return result;
     } catch (error) {
       if (notReady) return this.hold(wake);

@@ -777,12 +777,12 @@ export class ShellSession {
     const others = [...this.jobs.values()].filter(other => other !== job && !other.killed);
     if (job.notifyOnExit) {
       return others.some(other => !other.done)
-        ? ' Other background commands are still running, so you will only be notified after all of them finish. If you need this result, read it with BashOutput before ending your turn, or run the command in the foreground.'
+        ? ' Other background commands are still running, so you will only be notified after all of them finish. If you need this result, check it with BashOutput before ending your turn; do not start it again or poll in a loop.'
         : ' You will be notified automatically when it finishes; no need to poll or set a timer.';
     }
     const unreported = others.some(other => other.notifyOnExit && !other.completedObserved && other.startedEpoch === job.startedEpoch);
     return unreported
-      ? ' While this keeps running, you will not be notified when other background commands finish. If you need their results, read them with BashOutput before ending your turn.'
+      ? ' While this keeps running, you will not be notified when other background commands finish. If you need their results, check them with BashOutput before ending your turn; do not poll in a loop.'
       : '';
   }
 
