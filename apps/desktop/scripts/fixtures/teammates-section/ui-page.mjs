@@ -515,7 +515,8 @@ export default {
         assert.equal(await picker.count(), 1);
         const [content, height] = await picker.evaluate(node => [node.scrollHeight, node.clientHeight]);
         assert.ok(content <= height, `device picker content ${content}px exceeds ${height}px at ${size}px`);
-        assert.equal((await section.locator('[data-teammate-unread-count]').innerText()).trim(), '1');
+        const unreadRow = rows.filter({ hasText: '草稿已完成' });
+        assert.equal((await unreadRow.locator('[data-teammate-unread-count]').innerText()).trim(), '1');
         for (const preview of ['日程已更新', '草稿已完成', '已校对', '周五发布']) assert.ok((await section.innerText()).includes(preview));
         for (const row of await rows.all()) {
           const box = await row.boundingBox();
