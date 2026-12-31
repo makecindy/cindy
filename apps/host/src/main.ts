@@ -2731,7 +2731,7 @@ async function ensureRuntime(
     if (hasClaudeBinary || piBinary) {
       claudeProxy = createHostClaudeProxyRuntime({ profileDir: dataDir,
         gateway: () => modelAccess?.gateway ?? null,
-        fastRequestPolicy: codexRuntime?.fastRequestPolicy ?? createHostSubscriptionFastPolicies({ groups: hostProviderGroups, bindings: hostProviderBindings }).requestPolicy,
+        fastRequestPolicy: codexRuntime?.fastRequestPolicy ?? fastPoliciesWithoutCodex.requestPolicy,
         runtimeModelRequestPolicy: hostModelRequestPolicy,
         isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
         subscriptions: codexRuntime?.subscriptions ?? null,
@@ -2798,6 +2798,7 @@ async function ensureRuntime(
       },
       toolLifecycleControl: taskPlugins.ghostToolLifecycleControl, ...pluginEvents.engine,
       codexRuntime,
+      fastPolicies: hostFastPolicies(),
       sshCodex: hostSsh.codex,
       claudeProxy,
       providerConfig,
@@ -3402,6 +3403,8 @@ const providerGroupCutover = createHostProviderGroupCutover({
   log: hostLog,
 });
 const { groups: hostProviderGroups, bindings: hostProviderBindings } = providerGroupCutover.storage;
+const fastPoliciesWithoutCodex = createHostSubscriptionFastPolicies({ groups: hostProviderGroups, bindings: hostProviderBindings });
+const hostFastPolicies = () => codexRuntime?.fastPolicies ?? fastPoliciesWithoutCodex.policies;
 const { assertProviderExecutionSupported, isProviderGroupTask } = providerGroupCutover;
 const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true,
   id => !!inputQueue.groupLaneAdmission(id));
@@ -4897,6 +4900,7 @@ const resumeCompanionInvitations = createHostCompanionRecovery({ profileDir, pro
 providerGroupCutover.start(hostWiringServices, {
   deviceLink: () => deviceLink,
   codexRuntime: () => codexRuntime,
+  fastPolicies: hostFastPolicies,
   remoteProviderAccess: () => remoteProviderAccessStore,
   remoteModelAccess: () => pluginEngines?.remoteModelAccess,
   hostUsageService: () => hostUsageService,
@@ -7420,7 +7424,8 @@ function startDeviceLink(): void {
         settleOptions?.guest ? { ignoreHostModelLimit: true } : undefined,
       ) ?? null,
     createFastModePolicy: (sessionId, providerId, requireGroupPolicy) =>
-      codexRuntime?.fastPolicies.createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
+      hostFastPolicies().createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
+    ...providerGroupCutover.hostingPorts,
   });
   deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
     ...hook,

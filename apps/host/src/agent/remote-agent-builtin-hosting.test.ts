@@ -130,6 +130,18 @@ test('omits the fast policy when the Host has no subscription fast policy runtim
   assert.equal('contextWindowBudget' in starts[0]!.options, false);
 });
 
+test('a task that needs the group Fast switch does not start without a Fast policy runtime', async () => {
+  const { hosting, starts } = harness({ createFastModePolicy: undefined });
+  await assert.rejects(hosting.startHosted(startInput({ requireGroupFastPolicy: true })), /REMOTE_AGENT_UNAVAILABLE/);
+  assert.equal(starts.length, 0);
+});
+
+test('takes group Fast policies from other computers only when the Host can store them', () => {
+  const receiveGroupFastPolicy: HostBuiltinRemoteHostingPorts['receiveGroupFastPolicy'] = async (_origin, command) => command;
+  assert.equal(harness({ receiveGroupFastPolicy }).hosting.fastPolicy, receiveGroupFastPolicy);
+  assert.equal('fastPolicy' in harness().hosting, false);
+});
+
 test('refuses shared-provider guests and provider groups before touching the runtime', async () => {
   const { hosting, starts } = harness();
   await assert.rejects(hosting.startHosted(startInput({ guest: true })), /REMOTE_AGENT_UNSUPPORTED/);
@@ -209,13 +221,14 @@ test('marks a provider restricted when it has a model allow-list or budget rules
   assert.equal(restricted({ ...OPEN_RULE, memberTokenLimit: { enabled: false } }), false);
 });
 
-test('purges hosted Claude transcripts, Claude artifacts and Pi subagent runs', async () => {
-  const { hosting, purged } = harness();
+test('purges hosted Claude transcripts, Claude artifacts, Pi subagent runs and group Fast bindings', async () => {
+  const { hosting, purged } = harness({ forgetGroupFastPolicy: async ids => { purged.push(['fast-bindings', ids]); } });
   await hosting.purgeHostedTranscripts(['host-session-1'], ['native-1']);
   assert.deepEqual(purged, [
     ['claude-transcripts', ['host-session-1']],
     ['claude-artifacts', ['native-1']],
     ['pi-runs', ['host-session-1'], '/profile/pi-agent-home'],
+    ['fast-bindings', ['host-session-1']],
   ]);
 });
 
