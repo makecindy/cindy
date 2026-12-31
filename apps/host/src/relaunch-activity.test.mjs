@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createHostRelaunchActivity } from './relaunch-activity.ts';
+import { createHostRelaunchActivity, isSettledWithoutAgentGraph } from './relaunch-activity.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
 
@@ -307,4 +307,99 @@ test('/api/relaunch/* authoritatively returns 200 idle ONLY when cleanly signed-
     body: '{}',
   });
   assert.equal(pausedRes.status, 409);
+});
+
+test('settled non-ready Host without agentGraph allows unlessBusy stop while still checking plugins/Pi and refusing transitions', async (t) => {
+  const baseSettled = {
+    startupSettled: true,
+    shuttingDown: false,
+    hasAgentGraph: false,
+    localRuntimePending: false,
+    boundaryPending: false,
+    accountSwitchBusy: false,
+    loginCommitSealed: false,
+    invalidating: false,
+    logoutInFlight: false,
+    authRefreshInFlight: false,
+    startupRetryInFlight: false,
+    deletionBusy: false,
+  };
+  assert.equal(isSettledWithoutAgentGraph(baseSettled), true);
+
+  for (const [label, override] of [
+    ['before startup settled', { startupSettled: false }],
+    ['shutting down', { shuttingDown: true }],
+    ['agentGraph present', { hasAgentGraph: true }],
+    ['local runtime pending', { localRuntimePending: true }],
+    ['app session boundary pending', { boundaryPending: true }],
+    ['account switch in flight', { accountSwitchBusy: true }],
+    ['login commit sealed', { loginCommitSealed: true }],
+    ['owner invalidating', { invalidating: true }],
+    ['logout in flight', { logoutInFlight: true }],
+    ['auth refresh in flight', { authRefreshInFlight: true }],
+    ['offline startup retry in flight', { startupRetryInFlight: true }],
+    ['account deletion busy', { deletionBusy: true }],
+  ]) {
+    assert.equal(isSettledWithoutAgentGraph({ ...baseSettled, ...override }), false, `expected busy during ${label}`);
+  }
+
+  const token = 'test-host-stop-nonready-0123456789abcdef';
+  const instanceId = 'inst-nonready-stop-1';
+  let state = { ...baseSettled };
+  let ghostBusy = false;
+  let piBusy = false;
+  let unavailableReason = { reason: 'HOST_SIGN_IN_SERVICE_UNREACHABLE' };
+  let stopStarts = 0;
+
+  const relaunchActivity = createHostRelaunchActivity({
+    resolveSources: () => makeSources({
+      anyBackgroundBashRunning: () => !isSettledWithoutAgentGraph(state),
+      anyGhostSessionBusy: () => ghostBusy,
+      anyPiSubagentRunning: () => piBusy,
+    }),
+    listInTurnSessionIds: () => [],
+  });
+
+  const server = createHostServer({
+    token,
+    instanceId,
+    relaunchActivity,
+    isOwnerReady: () => false,
+    isCleanlySignedOutIdle: () => false,
+    ownerUnavailableReason: () => unavailableReason,
+    claimStop: () => ({ status: 'claimed', start() { stopStarts += 1; }, withdraw() {} }),
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const sendStop = () => fetch(`${baseUrl}/control/stop`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+      'x-cindy-host-instance': instanceId,
+    },
+    body: JSON.stringify({ instanceId, upgrade: false, reason: 'user', whenIdle: true, unlessBusy: true }),
+  });
+
+  state = { ...baseSettled, startupRetryInFlight: true };
+  assert.equal((await sendStop()).status, 409);
+
+  state = { ...baseSettled };
+  ghostBusy = true;
+  assert.equal((await sendStop()).status, 409);
+  ghostBusy = false;
+  piBusy = true;
+  assert.equal((await sendStop()).status, 409);
+  piBusy = false;
+
+  const offlineStop = await sendStop();
+  assert.equal(offlineStop.status, 202);
+  assert.deepEqual(await offlineStop.json(), { stopping: true });
+
+  unavailableReason = { reason: 'HOST_SIGN_IN_UNREADABLE' };
+  const keychainStop = await sendStop();
+  assert.equal(keychainStop.status, 202);
+  assert.deepEqual(await keychainStop.json(), { stopping: true });
+  assert.ok(stopStarts >= 2);
 });

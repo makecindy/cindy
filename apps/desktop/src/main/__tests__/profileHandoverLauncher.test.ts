@@ -675,11 +675,13 @@ posix('replaces an idle macOS Host from a previous login session inside runManag
   };
   let stops = 0;
   let starts = 0;
+  let stopTimeoutMs: number | undefined;
   const result = await runManagedCoordinator(context, retiredPid, binding, {
     async preflight() { throw new Error('unexpected preflight'); },
     async readLoginSession() { return 'darwin-audit:100002'; },
-    async stopStaleSessionHost(endpoint) {
+    async stopStaleSessionHost(endpoint, _signal, timeoutMs) {
       stops += 1;
+      stopTimeoutMs = timeoutMs;
       expect(endpoint.instanceId).toBe(staleSession.instanceId);
       oldServer.server.close();
       oldServer.server.closeAllConnections();
@@ -694,8 +696,45 @@ posix('replaces an idle macOS Host from a previous login session inside runManag
   });
   expect(result).toBe('CLIENT');
   expect(stops).toBe(1);
+  expect(stopTimeoutMs).toBe(30_000);
   expect(starts).toBe(1);
   expect(JSON.parse(readFileSync(join(f.target, 'host-endpoint.json'), 'utf8')).instanceId).toBe(fresh.instanceId);
+});
+
+posix.each([
+  ['timeout while endpoint still present', false, { status: 'timeout', pidAlive: true, endpointPresent: true, lockBusy: true }],
+  ['timeout after endpoint already removed mid-shutdown', true, { status: 'timeout', pidAlive: true, endpointPresent: false, lockBusy: true }],
+  ['unconfirmed endpoint missing while writer active', true, { status: 'unconfirmed', reason: 'endpoint_missing_while_writer_active' }],
+  ['unconfirmed stop transport failed after endpoint removed', true, { status: 'unconfirmed', reason: 'stop_transport_failed' }],
+  ['unconfirmed aborted while stopping', false, { status: 'unconfirmed', reason: 'aborted' }],
+  ['tasks_running refusal after endpoint vanished', true, { status: 'unconfirmed', reason: 'tasks_running' }],
+] as const)('returns BUSY without starting a replacement on stale-session %s', async (_label, deleteEndpoint, stopOutcome) => {
+  const { f, context, binding, retiredPid, startServer } = await prepareAdoptedProfile();
+  await f.crashHost();
+  const staleSession = {
+    instanceId: randomUUID(),
+    pid: process.pid + 50028,
+    baseUrl: 'http://127.0.0.1:41247',
+    loginSession: 'darwin-audit:100001',
+  };
+  await startServer(staleSession, 'ok');
+  writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(staleSession));
+
+  let starts = 0;
+  const result = await runManagedCoordinator(context, retiredPid, binding, {
+    async preflight() { throw new Error('unexpected preflight'); },
+    async readLoginSession() { return 'darwin-audit:100002'; },
+    async stopStaleSessionHost() {
+      if (deleteEndpoint) rmSync(join(f.target, 'host-endpoint.json'), { force: true });
+      return stopOutcome;
+    },
+    async start() {
+      starts += 1;
+      return { pid: process.pid + 50029, exitCode: null, signalCode: null };
+    },
+  });
+  expect(result).toBe('BUSY');
+  expect(starts).toBe(0);
 });
 
 posix('keeps a busy macOS Host from a previous login session without spawning a replacement', async () => {

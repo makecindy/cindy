@@ -83,7 +83,7 @@ import {
   assembleWorkspaceMaintenanceSupervision,
   bootWorkspaceMaintenanceSupervision,
 } from './assembly/workspace-maintenance-supervision.js';
-import { createHostRelaunchActivity } from './relaunch-activity.js';
+import { createHostRelaunchActivity, isSettledWithoutAgentGraph } from './relaunch-activity.js';
 import { describeRelaunchTurns } from '../../desktop/src/main/relaunchTurnFacts.js';
 import {
   clearClaudeSessionBackgroundActivity, getClaudeSessionBackgroundActivity, listActiveClaudeBackgroundActivitySessions,
@@ -5156,7 +5156,21 @@ const hostRelaunchActivity = createHostRelaunchActivity({
     listClaudeBackgroundSessions: () => listActiveClaudeBackgroundActivitySessions(),
     anyGhostSessionBusy: () => plugins?.anySessionBusy() ?? false,
     anyBackgroundBashRunning: () => {
-      if (!agentGraph) return true;
+      if (!agentGraph) {
+        return !isSettledWithoutAgentGraph({
+          startupSettled,
+          shuttingDown,
+          hasAgentGraph: false,
+          localRuntimePending,
+          boundaryPending: isAppSessionBoundaryPending(),
+          accountSwitchBusy: accountSwitcher.isBusy(),
+          loginCommitSealed: loginFlow.isCommitSealed(),
+          invalidating: Boolean(invalidation),
+          logoutInFlight,
+          authRefreshInFlight: Boolean(authRefreshFlight),
+          deletionBusy: Boolean(deletionFlight?.busy),
+        });
+      }
       return agentGraph.maker.listActiveSessions().some(session => session.listBackgroundTasks().length > 0);
     },
     anyCindySlotJobRunning: () => plugins?.anyCindyRequestRunning() ?? false,

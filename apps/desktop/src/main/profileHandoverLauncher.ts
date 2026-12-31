@@ -909,11 +909,19 @@ async function waitUntilReady<T>(action: (signal: AbortSignal) => Promise<T>) {
   finally { clearTimeout(timer); }
 }
 
+const STALE_STOP_NOT_STARTED_REASONS = new Set([
+  'tasks_running',
+  'requests_active',
+  'stop_rejected',
+  'stop_unauthorized',
+  'instance_changed',
+]);
+
 type ChildPorts = {
   preflight(signal: AbortSignal): Promise<number | null>;
   start(): Promise<Pick<ReturnType<typeof spawn>, 'pid' | 'exitCode' | 'signalCode'>>;
   stopHost?(endpoint: CutoverEndpoint, signal: AbortSignal): Promise<ControlledHostStopResult>;
-  stopStaleSessionHost?(endpoint: CutoverEndpoint, signal: AbortSignal): Promise<ControlledHostStopResult>;
+  stopStaleSessionHost?(endpoint: CutoverEndpoint, signal: AbortSignal, timeoutMs?: number): Promise<ControlledHostStopResult>;
   readLoginSession?(): Promise<string | null>;
 };
 
@@ -1027,30 +1035,38 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
           await (processes.readLoginSession ?? readMacLoginSessionId)().catch(() => null),
         );
       let keepLiveStaleSession = probe.status === 'live' && !staleLoginSession;
-      let replacementSignal: AbortSignal | undefined;
       if (!keepLiveStaleSession && staleLoginSession && probe.status === 'live') {
-        replacementSignal = AbortSignal.timeout(REOPEN_START_LIMIT_MS);
+        const stopSignal = AbortSignal.timeout(REOPEN_START_LIMIT_MS);
         const stopped = await (processes.stopStaleSessionHost
-          ? processes.stopStaleSessionHost(probe.endpoint, replacementSignal)
+          ? processes.stopStaleSessionHost(probe.endpoint, stopSignal, REOPEN_START_LIMIT_MS)
           : requestControlledHostStop(target, probe.endpoint, {
-              upgrade: false, whenIdle: true, unlessBusy: true, signal: replacementSignal,
+              upgrade: false,
+              whenIdle: true,
+              unlessBusy: true,
+              timeoutMs: REOPEN_START_LIMIT_MS,
+              signal: stopSignal,
             }));
         if (stopped.status === 'stopped') {
           const afterStop = await probeHostEndpoint(target, expectedRelease);
           if (afterStop.status !== 'absent') throw recoveryFailure('VERIFY');
-        } else if (stopped.status === 'unconfirmed' && (stopped.reason === 'tasks_running' || stopped.reason === 'requests_active')) {
-          keepLiveStaleSession = true;
-        } else {
+        } else if (stopped.status === 'timeout') {
+          throw recoveryFailure('BUSY');
+        } else if (STALE_STOP_NOT_STARTED_REASONS.has(stopped.reason)) {
           const afterStop = await probeHostEndpoint(target, expectedRelease);
-          if (afterStop.status === 'live') keepLiveStaleSession = true;
-          else if (afterStop.status !== 'absent') throw recoveryFailure('BUSY');
+          if (afterStop.status === 'live' && sameEndpoint(afterStop.endpoint, probe.endpoint)) {
+            keepLiveStaleSession = true;
+          } else {
+            throw recoveryFailure('BUSY');
+          }
+        } else {
+          throw recoveryFailure('BUSY');
         }
       }
       if (keepLiveStaleSession) {
         check();
         result = 'CLIENT';
       } else {
-        const signal = replacementSignal ?? AbortSignal.timeout(REOPEN_START_LIMIT_MS);
+        const signal = AbortSignal.timeout(REOPEN_START_LIMIT_MS);
         if (probe.status === 'incompatible') {
           const stopped = await (processes.stopHost
             ? processes.stopHost(probe.endpoint, signal)

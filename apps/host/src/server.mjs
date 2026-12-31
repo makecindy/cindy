@@ -801,11 +801,16 @@ export function createHostServer(input) {
         }
         const intent = readControlStopIntent(body);
         if (!intent.ok) { send(response, 400, { error: intent.error }); return; }
-        if (body.whenIdle === true && !await otherRequestsSettled()) {
-          send(response, 409, { error: 'host_requests_active' }); return;
-        }
         if (body.unlessBusy === true && await tasksRunning()) {
           send(response, 409, { error: 'host_tasks_running' }); return;
+        }
+        if (body.whenIdle === true) {
+          if (!await otherRequestsSettled()) {
+            send(response, 409, { error: 'host_requests_active' }); return;
+          }
+          if (body.unlessBusy === true && await tasksRunning()) {
+            send(response, 409, { error: 'host_tasks_running' }); return;
+          }
         }
         if (response.destroyed || response.closed) return;
         const claim = deps.claimStop(intent.intent);

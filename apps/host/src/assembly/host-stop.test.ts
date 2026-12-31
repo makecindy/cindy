@@ -194,10 +194,10 @@ function terminalPorts(t: TestContext, server: Parameters<typeof finishHostShutd
   return { calls, ports, report };
 }
 
-async function businessInFlight(t: TestContext) {
+async function businessInFlight(t: TestContext, deps: Record<string, unknown> = {}) {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const host = await receiver(t, { async listSessions() { entered.resolve(); await release.promise; return []; } });
+  const host = await receiver(t, { async listSessions() { entered.resolve(); await release.promise; return []; }, ...deps });
   const business = fetch(host.origin + '/sessions', { headers: { authorization: 'Bearer ' + token } });
   t.after(async () => { release.resolve(); await Promise.allSettled([business]); });
   await entered.promise;
@@ -328,6 +328,22 @@ test('a stop that must not interrupt tasks is refused while one runs or cannot b
 
   const signedOut = await receiver(t, { isCleanlySignedOutIdle: () => true });
   assert.equal((await signedOut.stop(request)).status, 202);
+});
+
+test('unlessBusy rejects immediately before waiting on otherRequestsSettled when a task is already running', { timeout: 5000 }, async t => {
+  let checks = 0;
+  const host = await businessInFlight(t, {
+    relaunchActivity: { blockingActivity: async () => { checks += 1; return { busy: true }; } },
+  });
+  const startedAt = performance.now();
+  assert.deepEqual(
+    await host.stop({ upgrade: false, reason: 'user', whenIdle: true, unlessBusy: true }),
+    { status: 409, body: { error: 'host_tasks_running' } },
+  );
+  assert.equal(checks, 1);
+  assert.ok(performance.now() - startedAt < 2_000);
+  host.release();
+  assert.equal((await host.business).status, 200);
 });
 
 test('windows-shutdown uses tightened requestGraceMs (1500ms) while ordinary stops keep the default 5000ms grace', { timeout: 5000 }, async t => {
