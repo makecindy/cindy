@@ -13,8 +13,13 @@ beforeEach(() => { appData = mkdtempSync(join(tmpdir(), 'handover-switch-')); })
 afterEach(() => { rmSync(appData, { recursive: true, force: true }); });
 
 const saved = (region = 'global') => join(appData, `.cindy-handover-switch-${region}.json`);
-const start = (packaged: PackagedHandover | null, argv: string[] = [], region = 'global', started = () => false) =>
-  createHandoverSwitch({ packaged, appData, region, argv, started });
+const start = (
+  packaged: PackagedHandover | null,
+  argv: string[] = [],
+  region = 'global',
+  started = () => false,
+  beta?: () => boolean,
+) => createHandoverSwitch({ packaged, appData, region, argv, started, beta });
 
 describe('the switch that lets this computer move to the Host', () => {
   it.each([
@@ -108,6 +113,51 @@ describe('the switch that lets this computer move to the Host', () => {
     expect(start('off', [], 'cn').open()).toBe(false);
     expect(readdirSync(source)).toEqual([]);
     expect(readdirSync(appData).filter(name => name.startsWith('.cindy'))).toEqual(['.cindy-handover-switch-global.json']);
+  });
+
+  it('does not open or count a packaged default-on switch as chosen when beta updates are off or unreadable', () => {
+    const nonBeta = start('on', [], 'global', () => false, () => false);
+    expect([nonBeta.open(), nonBeta.chosen(), nonBeta.started()]).toEqual([false, false, false]);
+    const unreadable = start('on', [], 'global', () => false, () => { throw new Error('unreadable'); });
+    expect([unreadable.open(), unreadable.chosen()]).toEqual([false, false]);
+    const betaOn = start('on', [], 'global', () => false, () => true);
+    expect([betaOn.open(), betaOn.chosen()]).toEqual([true, false]);
+    start('off').choose(true);
+    expect([nonBeta.open(), nonBeta.chosen()]).toEqual([true, true]);
+    expect([unreadable.open(), unreadable.chosen()]).toEqual([true, true]);
+    start('off').choose(false);
+    expect([nonBeta.open(), nonBeta.chosen()]).toEqual([false, false]);
+    expect(start('off', [], 'global', () => true, () => false).started()).toBe(true);
+  });
+
+  it('reads beta state once per launch so turning beta off mid-session keeps a default-on switch visible and withdrawable until relaunch', () => {
+    let betaOn = true;
+    const readBeta = vi.fn(() => betaOn);
+    const first = start('on', [], 'global', () => false, readBeta);
+    expect(first.open()).toBe(true);
+    expect(first.beta()).toBe(true);
+    betaOn = false;
+    expect(first.open()).toBe(true);
+    expect(first.beta()).toBe(true);
+    expect(readBeta).toHaveBeenCalledOnce();
+    first.choose(false);
+    expect([first.open(), first.withdrawn()]).toEqual([false, true]);
+    const relaunchAppData = mkdtempSync(join(tmpdir(), 'handover-switch-relaunch-'));
+    try {
+      const nextWithoutSave = createHandoverSwitch({
+        packaged: 'on', appData: relaunchAppData, region: 'global', argv: [],
+        started: () => false, beta: () => betaOn,
+      });
+      expect([nextWithoutSave.beta(), nextWithoutSave.open(), nextWithoutSave.chosen()]).toEqual([false, false, false]);
+    } finally {
+      rmSync(relaunchAppData, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['off', 'on', 'stop'] as const)('keeps --handover-to-host working for %s packages even when beta updates are off or unreadable', packaged => {
+    expect(start(packaged, ['/app/Cindy', ARGUMENT], 'global', () => false, () => false).open()).toBe(true);
+    expect(start(packaged, ['/app/Cindy', ARGUMENT], 'global', () => false, () => { throw new Error('unreadable'); }).open()).toBe(true);
+    expect(start(packaged, ['/app/Cindy', ARGUMENT], 'global', () => false, () => false).chosen()).toBe(false);
   });
 });
 

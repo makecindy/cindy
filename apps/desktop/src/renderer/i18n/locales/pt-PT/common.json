@@ -83,6 +83,7 @@
     "HANDOVER_PENDING": "A transferência do perfil ficou incompleta. Inicia a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não voltes à versão anterior nem apagues ficheiros manualmente.",
     "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automatizações, por isso o Cindy não mudou para o serviço em segundo plano. As tuas rotinas e dados continuam intactos. Abre o Cindy de novo para tentar outra vez. Se a mensagem voltar a aparecer, envia ao suporte os nomes dos Amigos indicados abaixo.",
     "SWITCH_POSTPONED": "Desta vez não foi possível mudar para o serviço em segundo plano. Podes continuar a usar o Cindy normalmente. Será feita uma nova tentativa da próxima vez que o abrires.",
+    "SWITCH_POSTPONED_UNSENT": "Existe conteúdo por enviar, pelo que o Cindy não mudou para o serviço em segundo plano desta vez. Volta a abrir o Cindy quando terminares para tentar novamente.",
     "ENTRY_REFUSED": "O Cindy não reconhece este ficheiro na pasta de dados. Para proteger os teus dados, não foi aberto desta vez:",
     "ENTRY_REFUSED_HELP": "Fecha os programas que possam estar a usar o ficheiro, move-o para outro local sem o apagar e volta a abrir o Cindy. Se continuar a não abrir, reinicia o computador e tenta novamente.",
     "ENTRY_LINKED": "Este ficheiro na pasta de dados do Cindy está ligado a um ficheiro noutro local. Para proteger os teus dados, não foi aberto desta vez:",
@@ -90,7 +91,8 @@
     "WINDOW_DATA_COPY_FAILED": "Não foi possível copiar os dados anteriores da janela (sessões do navegador integrado, definições da interface, rascunhos e posições de janela). Os ficheiros originais continuam intactos. Podes tentar novamente ou abrir a Cindy sem os copiar.",
     "WINDOW_DATA_COPY_RETRY": "Tentar novamente",
     "WINDOW_DATA_COPY_SKIP": "Continuar sem copiar",
-    "WINDOW_DATA_COPY_CANCEL": "Sair"
+    "WINDOW_DATA_COPY_CANCEL": "Sair",
+    "MAC_LOGIN_SESSION_BUSY": "Terminaste a sessão no macOS e voltaste a iniciá-la enquanto uma tarefa ainda decorria, pelo que o serviço em segundo plano anterior foi mantido. Abrir ligações, ficheiros ou pedidos do sistema pode não funcionar até a tarefa terminar e fechares e voltares a abrir o Cindy."
   },
   "antigravityVerification": {
     "title": "Valide a sua Conta Google",
@@ -20447,7 +20449,17 @@
       "ruleSeparator": ", ",
       "submitting": "A enviar a sua decisão…",
       "submissionFailed": "Não foi recebida qualquer confirmação. Verifique a ligação e tente novamente se o pedido ainda estiver aberto.",
-      "requestEnded": "Este pedido de permissão terminou ou já foi tratado. Verifique o estado mais recente."
+      "requestEnded": "Este pedido de permissão terminou ou já foi tratado. Verifique o estado mais recente.",
+      "attachmentTargetLabel": "Enviar para",
+      "attachmentExternalBadge": "Grupo externo",
+      "attachmentExternalHint": "Grupo externo. Os ficheiros enviados não podem ser anulados — verifique o destino e os ficheiros.",
+      "attachmentTopicLabel": "Tópico:",
+      "attachmentFilesHeaderOne": "Anexos · 1 ficheiro",
+      "attachmentFilesHeader": "Anexos · {{count}} ficheiros",
+      "attachmentTotalSize": "Total {{size}}",
+      "attachmentMoreFilesOne": "Mais 1 ficheiro",
+      "attachmentMoreFiles": "Mais {{count}} ficheiros",
+      "attachmentMessageNote": "Mensagem: {{text}}"
     },
     "deviceSwitcher": {
       "label": "Dispositivo",
@@ -24463,6 +24475,12 @@
           "truncatedNotice": "A mostrar as primeiras {{shownRows}} linhas e {{shownCols}} colunas de {{totalRows}} linhas e {{totalCols}} colunas",
           "truncatedRowsNotice": "A mostrar as primeiras {{shownRows}} de {{totalRows}} linhas",
           "truncatedColsNotice": "A mostrar as primeiras {{shownCols}} de {{totalCols}} colunas"
+        },
+        "docx": {
+          "loading": "A carregar pré-visualização do documento…",
+          "empty": "Este documento está vazio",
+          "truncatedNotice": "O documento é grande; a pré-visualização está truncada — abra-o numa aplicação do sistema para ver o conteúdo completo",
+          "numberingIncompleteNotice": "Não foi possível restaurar com precisão alguns números de lista e não foram renumerados automaticamente"
         },
         "outline": {
           "title": "Estrutura",

@@ -297,6 +297,7 @@ export class PiNativeProviderProxyNotReadyError extends Error {
 
 export interface PiExtraSpawnConfigContext {
   agentKind?: AgentKind;
+  providerId?: string;
   sessionId?: string;
   sessionInstanceId?: string;
   workingDir: string;

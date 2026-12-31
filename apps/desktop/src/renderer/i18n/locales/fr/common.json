@@ -83,6 +83,7 @@
     "HANDOVER_PENDING": "Le transfert du profil est inachevé. Lancez la même version du service en arrière-plan de Cindy ou une version plus récente pour continuer. Ne revenez pas à une version antérieure et ne supprimez aucun fichier manuellement.",
     "ROUTINES_WAITING": "Certains Amis ont encore d’anciennes routines qui n’ont pas été converties en automatisations. Cindy n’est donc pas passé à son service en arrière-plan. Vos routines et vos données restent intactes. Rouvrez Cindy pour réessayer. Si ce message réapparaît, envoyez à l’assistance les noms des Amis ci-dessous.",
     "SWITCH_POSTPONED": "Le passage au service en arrière-plan n’a pas abouti cette fois-ci. Vous pouvez continuer à utiliser Cindy normalement. Une nouvelle tentative aura lieu à la prochaine ouverture.",
+    "SWITCH_POSTPONED_UNSENT": "Du contenu n’a pas encore été envoyé, le passage au service en arrière-plan n’a donc pas eu lieu cette fois-ci. Rouvrez Cindy une fois terminé pour réessayer.",
     "ENTRY_REFUSED": "Cindy ne reconnaît pas ce fichier dans son dossier de données. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
     "ENTRY_REFUSED_HELP": "Quittez les programmes susceptibles de l’utiliser, déplacez le fichier ailleurs sans le supprimer, puis rouvrez Cindy. Si Cindy ne s’ouvre toujours pas, redémarrez l’ordinateur et réessayez.",
     "ENTRY_LINKED": "Ce fichier du dossier de données de Cindy est lié à un fichier situé ailleurs. Pour protéger vos données, Cindy ne s’est pas ouvert cette fois-ci :",
@@ -90,7 +91,8 @@
     "WINDOW_DATA_COPY_FAILED": "Impossible de copier les anciennes données de fenêtre (connexions du navigateur intégré, réglages d’interface, brouillons et positions de fenêtre). Les fichiers d’origine restent intacts. Vous pouvez réessayer ou ouvrir Cindy sans les copier.",
     "WINDOW_DATA_COPY_RETRY": "Réessayer",
     "WINDOW_DATA_COPY_SKIP": "Continuer sans copier",
-    "WINDOW_DATA_COPY_CANCEL": "Quitter"
+    "WINDOW_DATA_COPY_CANCEL": "Quitter",
+    "MAC_LOGIN_SESSION_BUSY": "Vous vous êtes déconnecté puis reconnecté à macOS alors qu’une tâche était encore en cours ; l’ancien service en arrière-plan a donc été conservé. L’ouverture de liens, de fichiers ou de fenêtres système peut échouer jusqu’à la fin de la tâche et le redémarrage de Cindy."
   },
   "antigravityVerification": {
     "title": "Validez votre compte Google",
@@ -20447,7 +20449,17 @@
       "ruleSeparator": ", ",
       "submitting": "Envoi de votre décision…",
       "submissionFailed": "Aucune confirmation reçue. Vérifiez votre connexion et réessayez si la demande est toujours ouverte.",
-      "requestEnded": "Cette demande d'autorisation est terminée ou a déjà été traitée. Vérifiez le dernier statut."
+      "requestEnded": "Cette demande d'autorisation est terminée ou a déjà été traitée. Vérifiez le dernier statut.",
+      "attachmentTargetLabel": "Envoyer à",
+      "attachmentExternalBadge": "Groupe externe",
+      "attachmentExternalHint": "Groupe externe. Les fichiers envoyés ne peuvent pas être rappelés — vérifiez la destination et les fichiers.",
+      "attachmentTopicLabel": "Sujet :",
+      "attachmentFilesHeaderOne": "Pièces jointes · 1 fichier",
+      "attachmentFilesHeader": "Pièces jointes · {{count}} fichiers",
+      "attachmentTotalSize": "Total {{size}}",
+      "attachmentMoreFilesOne": "1 fichier supplémentaire",
+      "attachmentMoreFiles": "{{count}} fichiers supplémentaires",
+      "attachmentMessageNote": "Message : {{text}}"
     },
     "deviceSwitcher": {
       "label": "Appareil",
@@ -24463,6 +24475,12 @@
           "truncatedNotice": "Affichage des {{shownRows}} premières lignes et {{shownCols}} premières colonnes sur {{totalRows}} lignes et {{totalCols}} colonnes",
           "truncatedRowsNotice": "Affichage des {{shownRows}} premières lignes sur {{totalRows}}",
           "truncatedColsNotice": "Affichage des {{shownCols}} premières colonnes sur {{totalCols}}"
+        },
+        "docx": {
+          "loading": "Chargement de l’aperçu du document…",
+          "empty": "Ce document est vide",
+          "truncatedNotice": "Le document est volumineux ; l’aperçu est tronqué — ouvrez-le dans une application système pour voir tout le contenu",
+          "numberingIncompleteNotice": "Certains numéros de liste n’ont pas pu être restitués avec précision et n’ont pas été renumérotés automatiquement"
         },
         "outline": {
           "title": "Plan",
