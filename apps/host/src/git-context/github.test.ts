@@ -491,7 +491,7 @@ test('task archive PR lookup keeps an expired grant untouched and sends no refre
     }), outbound: emptyInstallations },
   });
   const ctx = { owner: ownerA, caller: 'local' as const, signal: new AbortController().signal };
-  const result = await github.pulls.statuses(ctx, [{ provider:'github',owner:'org',repo:'repo',prNumber:1 }], undefined, false);
+  const result = await github.pulls.archiveStatuses(ctx, [{ provider:'github',owner:'org',repo:'repo',prNumber:1 }]);
   assert.equal(result[0]?.ok, false);
   assert.ok(reads > 0);
   assert.deepEqual([writes, requests], [0, 0]);

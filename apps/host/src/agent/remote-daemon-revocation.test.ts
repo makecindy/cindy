@@ -249,9 +249,9 @@ test('same-owner upgrade preserves the edge, account changes require a receipt',
 const mainSource = ts.createSourceFile('main.ts', fs.readFileSync(new URL('../main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const extractedMainWiring = (() => {
   const variableNames = new Set([
-    'remoteDaemonBridge', 'edgeRetirement', 'daemonEpoch', 'daemonOwner', 'attachingDaemon', 'retiringDaemon', 'accountSwitcher',
+    'ensureRuntimeInFlight', 'remoteDaemonBridge', 'edgeRetirement', 'daemonEpoch', 'daemonOwner', 'attachingDaemon', 'retiringDaemon', 'accountSwitcher',
   ]);
-  const functionNames = new Set(['retireRemoteDaemon', 'syncHostRemoteDaemonEdgeConfig', 'maybeAttachHostRemoteDaemon']);
+  const functionNames = new Set(['runEnsureRuntime', 'retireRemoteDaemon', 'syncHostRemoteDaemonEdgeConfig', 'maybeAttachHostRemoteDaemon']);
   const snippets: string[] = [];
   function visit(node: ts.Node) {
     if (ts.isVariableStatement(node)) {

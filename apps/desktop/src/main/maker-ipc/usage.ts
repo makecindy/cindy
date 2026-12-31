@@ -163,10 +163,10 @@ export function syncClaudeSubscriptionUsageForAuthChange(providerId?: string): v
   });
 }
 
-async function readXaiCredentialsInfo(): Promise<{ accessToken: string } | null> {
+async function readXaiCredentialsInfo(options: { trigger: 'user' | 'background' }): Promise<{ accessToken: string } | null> {
   if (!hasGrokOAuthLogin()) return null;
   try {
-    const accessToken = await getGrokAccessToken();
+    const accessToken = await getGrokAccessToken('xai', options);
     return accessToken ? { accessToken } : null;
   } catch {
     return null;
