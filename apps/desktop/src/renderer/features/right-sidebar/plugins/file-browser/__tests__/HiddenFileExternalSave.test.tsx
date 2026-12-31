@@ -323,6 +323,31 @@ describe('995 hidden file tab external-change save', () => {
     expect(tabStillOpen(tab.id)).toBe(false);
   });
 
+  it.each([1, 2])('keeps the confirmation on activation after %i hidden save conflicts', async (conflictCount) => {
+    const { tab, editor } = await openDraft('notes.txt');
+    await hideTab();
+
+    for (let version = 1; version <= conflictCount; version++) {
+      const external = `external change ${version}`;
+      await writeDisk('notes.txt', external);
+      await closeAndChoose(tab.id);
+      expect(writeFile).not.toHaveBeenCalled();
+      expect(await readDisk('notes.txt')).toBe(external);
+      expect(tabStillOpen(tab.id)).toBe(true);
+      expect(toastError).toHaveBeenCalledTimes(version);
+      expect(toastError).toHaveBeenLastCalledWith(expect.stringContaining(manualBlocked()));
+    }
+
+    await act(async () => { await setActiveTab(sessionId, tab.id); });
+    expect(getBucket(sessionId).activeTabId).toBe(tab.id);
+    expect(editor.state.doc.toString()).toBe('original my edit');
+
+    await closeAndChoose(tab.id);
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(await readDisk('notes.txt')).toBe('original my edit');
+    expect(tabStillOpen(tab.id)).toBe(false);
+  });
+
   it('clicks the real background tab close button without activating it before the dialog', async () => {
     const { tab } = await openDraft('notes.txt');
     const other = await hideTab();

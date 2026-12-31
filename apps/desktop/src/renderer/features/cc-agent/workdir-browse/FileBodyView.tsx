@@ -459,13 +459,14 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   }, [alwaysEdit, content, relPath, setBaseline]);
 
   useEffect(() => {
-    if (content.kind !== 'text' || !relPath || content.relPath !== relPath) return;
+    const disk = latestDiskRef.current;
+    if (content.kind !== 'text' || !disk || !relPath || disk.relPath !== relPath) return;
     if (lastInitRelPathRef.current !== relPath) return;
-    const diskNormalized = normalizeBaseline(content.content);
+    const diskNormalized = normalizeBaseline(disk.content);
     const targetChanged =
       initialResolvedPathRef.current !== undefined &&
-      content.resolvedPath !== undefined &&
-      initialResolvedPathRef.current !== content.resolvedPath;
+      disk.resolvedPath !== undefined &&
+      initialResolvedPathRef.current !== disk.resolvedPath;
     if (
       !targetChanged &&
       inFlightWriteContentRef.current !== null &&
