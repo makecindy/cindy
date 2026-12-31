@@ -12,7 +12,7 @@ describe('attached client data isolation source contracts', () => {
   it('binds pre-ready attached isolation before await, exits window 1 on coordinate, and guards post-ready relaunch before bootstrap', () => {
     const preReadyBindIdx = indexSrc.indexOf('const earlyBound = bindPreReadyAttachedClient({');
     const enterManagedIdx = indexSrc.indexOf('await enterManagedDesktop(');
-    const coordIdx = indexSrc.indexOf("if (route === 'coordinate') exit(0);");
+    const coordIdx = indexSrc.indexOf("if (route === 'coordinate') abort(0);");
     const attachIdx = indexSrc.indexOf('await attachAdoptedDesktop(');
     const verifyPrepareIdx = indexSrc.indexOf('const verifiedLayout = prepareAttachedClientDataDir(attachedInput);');
     const relaunchGuardIdx = indexSrc.indexOf('if (preReadyRelaunch.relaunched)');

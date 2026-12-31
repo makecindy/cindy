@@ -324,7 +324,7 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
         }
         guard();
         stage = 'checkpoint';
-        const binding = () => digest([platform, version, region, machine, recorded(source), targetScope && recorded(target)]);
+        const binding = () => digest([platform, region, machine, recorded(source), targetScope && recorded(target)]);
         const publish = async (next: Checkpoint) => {
           guard();
           await ports.publishOutsideProfile(source, Object.freeze(next));
@@ -573,7 +573,7 @@ export async function managedRoute(input: Installation, result?: string, diagnos
           endpointStatus: probe.status,
           ledgerStage: recoveryStage(unavailableHost(target)),
           expectedScope: profileWitnessScope(target, input.platform),
-          expectedBinding: digest([input.platform, input.version, input.region, reboot.machine, recorded(input.source, input.platform), recorded(target)]),
+          expectedBinding: digest([input.platform, input.region, reboot.machine, recorded(input.source, input.platform), recorded(target)]),
           transport,
           witness: reboot,
           checkpoint,
@@ -592,7 +592,7 @@ export async function managedRoute(input: Installation, result?: string, diagnos
         requireMatch(reboot && (input.platform !== 'win32' || reboot.clean === null) &&
           checkpoint.id === transport.id && checkpoint.boot === transport.boot &&
           checkpoint.fingerprint === reboot.fingerprint && checkpoint.witnessBoot === reboot.boot &&
-          checkpoint.binding === digest([input.platform, input.version, input.region, reboot.machine, recorded(input.source, input.platform), recorded(target)]));
+          checkpoint.binding === digest([input.platform, input.region, reboot.machine, recorded(input.source, input.platform), recorded(target)]));
       }
       throw recoveryFailure('REBOOT');
     }
@@ -605,7 +605,7 @@ export async function managedRoute(input: Installation, result?: string, diagnos
     const probe = await probeHostEndpoint(target, expectedReleaseFor(input));
     if (probe.status === 'live') return 'attach';
     if (probe.status === 'incompatible') {
-      if (result) throw recoveryFailure('VERIFY');
+      if (result) throw recoveryFailure('BUSY');
       return 'coordinate';
     }
     if (result) throw recoveryFailure('OFFLINE');
@@ -1034,7 +1034,7 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
           } else if (isManagedStartFailure(error) && error.kind === 'exit-reboot') {
             check();
             const snap = input.platform === 'linux' ? null : readManagedReceipt(file, windows);
-            const expectedBinding = digest([input.platform, input.version, input.region, input.machine, recorded(input.source, input.platform), recorded(target)]);
+            const expectedBinding = digest([input.platform, input.region, input.machine, recorded(input.source, input.platform), recorded(target)]);
             const existing = loadCheckpoint(input);
             const decision = snap ? evaluateAdoptedReboot({
               platform: input.platform,

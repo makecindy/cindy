@@ -169,9 +169,9 @@ async function fixture(t: TestContext) {
   const { machine, boot } = await localWriterBoot();
   const exited = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
   await once(exited, 'exit');
-  const state = { boot };
+  const state = { boot, version: '1.2.3' };
   const context = () => ({
-    packaged: true, managed: true, platform: process.platform, version: '1.2.3', region: 'global' as const,
+    packaged: true, managed: true, platform: process.platform, version: state.version, region: 'global' as const,
     appData, source: paths.source, boot: state.boot, machine,
   });
   const original = { profile: paths.source, owner: account.dataOwnerId, ownerGeneration: account.generation,
@@ -251,7 +251,7 @@ async function fixture(t: TestContext) {
 
   let running: Awaited<ReturnType<typeof serve>> | undefined;
   let refusal: unknown;
-  const coordinate = (binding: string) => runManagedCoordinator(context(), exited.pid!, binding, {
+  const coordinate = (binding = managedBinding(context())) => runManagedCoordinator(context(), exited.pid!, binding, {
     async preflight() {
       try { await launchHost(); return 1; }
       catch (error) { return error instanceof AdmissionError && error.code === 'WRITER_RESTART_REQUIRED' ? 75 : 1; }
@@ -263,7 +263,7 @@ async function fixture(t: TestContext) {
     },
   });
   const binding = managedBinding(context());
-  assert.equal(await coordinate(binding), 'REBOOT');
+  assert.equal(await coordinate(), 'REBOOT');
   return {
     appData, paths, target, receipt, binding, context, coordinate, open, drizzle,
     running: () => running,
@@ -271,6 +271,7 @@ async function fixture(t: TestContext) {
     async stop() { await running!.stop(); running = undefined; },
     async restart() {
       state.boot = process.platform + ':' + randomUUID();
+      state.version = state.version === '1.2.3' ? '1.2.4' : '1.2.2';
       await volume.restart([paths.source, target, receipt]);
     },
     windowData: () => prepareAttachedClientDataDir({
@@ -279,15 +280,16 @@ async function fixture(t: TestContext) {
   };
 }
 
-test('a restart that gives the disk another number neither blocks the switch nor a Host that already took over', options, async t => {
+test('a restart that gives the disk another number while Cindy changes version neither blocks the switch nor a Host that already took over', options, async t => {
   const f = await fixture(t);
   const preferences = mac ? join(f.windowData()!.root, 'Preferences') : undefined;
   if (preferences) writeFileSync(preferences, '{"signedIn":true}');
   for (const round of ['switch', 'after the switch']) {
     await f.restart();
     assert.equal(await managedRoute(f.context()), 'coordinate', round);
-    assert.equal(managedBinding(f.context()), f.binding, round);
-    const outcome = await f.coordinate(f.binding);
+    assert.notEqual(managedBinding(f.context()), f.binding, round);
+    assert.equal(managedBinding({ ...f.context(), version: '1.2.3' }), f.binding, round);
+    const outcome = await f.coordinate();
     assert.equal(outcome, 'CLIENT', round + ': ' + f.refusal());
     assert.equal(await managedRoute(f.context()), 'attach', round);
     assert.equal(isHostProfileAdopted(f.target), true);
@@ -303,13 +305,14 @@ for (const replaced of ['profile', mac ? 'receipt' : 'target'] as const) {
   test('a replaced ' + replaced + ' is still refused after the disk gets another number', options, async t => {
     const f = await fixture(t);
     await f.restart();
+    const binding = managedBinding(f.context());
     const path = { profile: f.paths.source, target: f.target, receipt: f.receipt }[replaced];
     const original = join(f.appData, 'original');
     renameSync(path, original);
     cpSync(original, path, { recursive: true, preserveTimestamps: true });
     chmodSync(path, replaced === 'receipt' ? 0o600 : 0o700);
     assert.throws(() => managedBinding(f.context()));
-    assert.equal(await f.coordinate(f.binding), 'VERIFY');
+    assert.equal(await f.coordinate(binding), 'VERIFY');
     assert.equal(f.running(), undefined);
     assert.equal(isHostProfileAdopted(f.target), false);
     await assert.rejects(captureCutoverStartup(f.target, true), { code: 'HANDOVER_UNVERIFIED' });
@@ -330,7 +333,7 @@ test('an import cut short before the restart resumes after the disk gets another
   } finally { await first.release(); }
   const imported = lstatSync(join(f.target, 'settings.json'), { bigint: true }).ino;
   await f.restart();
-  const outcome = await f.coordinate(f.binding);
+  const outcome = await f.coordinate();
   assert.equal(outcome, 'CLIENT', f.refusal());
   assert.equal(lstatSync(join(f.target, 'settings.json'), { bigint: true }).ino, imported);
   await f.stop();

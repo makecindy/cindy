@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-android",
-  "documentNamespace": "https://cindy.app/spdx/mobile-android/b1c5c23a65d72096dee21d5e7a89edee506e1a0f2e2076ee85b21461b63d64f9",
+  "documentNamespace": "https://cindy.app/spdx/mobile-android/040f63a8ec427e601e4433f602f267bc4e7bd21e8b2aef43a4756aa819650aa6",
   "creationInfo": {
-    "created": "2026-12-30T04:35:39Z",
+    "created": "2026-12-30T23:46:17Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -2335,23 +2335,6 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/%40expo/xcpretty@4.4.7"
-        }
-      ]
-    },
-    {
-      "name": "@isaacs/nonrecursive-glob-match",
-      "SPDXID": "SPDXRef-Package-78d7f77828a0ab36",
-      "versionInfo": "1.1.0",
-      "downloadLocation": "NOASSERTION",
-      "filesAnalyzed": false,
-      "licenseConcluded": "BlueOak-1.0.0",
-      "licenseDeclared": "BlueOak-1.0.0",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/%40isaacs/nonrecursive-glob-match@1.1.0"
         }
       ]
     },
@@ -10551,8 +10534,8 @@
     },
     {
       "name": "ws",
-      "SPDXID": "SPDXRef-Package-3a09bf7e8fd1a8d0",
-      "versionInfo": "7.5.15",
+      "SPDXID": "SPDXRef-Package-334f1e1b139a4a0b",
+      "versionInfo": "7.5.16",
       "downloadLocation": "https://github.com/websockets/ws",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10562,14 +10545,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/ws@7.5.15"
+          "referenceLocator": "pkg:npm/ws@7.5.16"
         }
       ]
     },
     {
       "name": "ws",
-      "SPDXID": "SPDXRef-Package-4dddb3a9ee1ca430",
-      "versionInfo": "8.23.2",
+      "SPDXID": "SPDXRef-Package-d28ad0d3c05b4ed4",
+      "versionInfo": "8.23.4",
       "downloadLocation": "https://github.com/websockets/ws",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10579,7 +10562,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/ws@8.23.2"
+          "referenceLocator": "pkg:npm/ws@8.23.4"
         }
       ]
     },
@@ -11459,11 +11442,6 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-3038983da7195a33"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-78d7f77828a0ab36"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -13878,12 +13856,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-3a09bf7e8fd1a8d0"
+      "relatedSpdxElement": "SPDXRef-Package-334f1e1b139a4a0b"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-4dddb3a9ee1ca430"
+      "relatedSpdxElement": "SPDXRef-Package-d28ad0d3c05b4ed4"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
