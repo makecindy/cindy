@@ -123,6 +123,7 @@ export interface PiMcpServerRef {
   name: string;
   displayName?: string;
   url: string;
+  startupTimeoutMs?: number;
   remote?: {
     headerEnvVars: Record<string, string>;
     startupTimeoutMs: number;

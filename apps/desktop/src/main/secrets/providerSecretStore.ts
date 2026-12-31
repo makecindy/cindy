@@ -760,12 +760,6 @@ export function captureCustomMcpTokenMutation(mcpId: string): CustomMcpTokenMuta
       if (override?.committed) customMcpTokenReadOverrides.delete(scopedKey);
     },
     rollback() {
-      if (!current()) {
-        if (previousOverride) customMcpTokenReadOverrides.set(scopedKey, previousOverride);
-        else customMcpTokenReadOverrides.delete(scopedKey);
-        logCustomMcpTokenMutationFailure(operation, 'rollback', 'owner_changed');
-        return;
-      }
       try {
         restoreScopedCustomMcpToken(scopedKey, previousRaw);
       } catch {

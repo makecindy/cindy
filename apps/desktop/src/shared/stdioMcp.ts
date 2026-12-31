@@ -1,3 +1,5 @@
+export const STDIO_MCP_STARTUP_TIMEOUT_MS = 60_000;
+
 export interface StdioMcpConfig {
   command: string;
   args: string[];

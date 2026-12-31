@@ -1351,6 +1351,35 @@ describe('piEnvironment per-session identity', () => {
     }
   });
 
+  it('gives local stdio bridge descriptors the stdio startup budget', async () => {
+    const stdio = new CustomMcpProvider({
+      id: 'local_stdio', name: 'Local stdio', transport: 'stdio', url: '', headers: {},
+      stdio: { command: 'node', args: [], env: {} },
+    }, () => null, (read) => {
+      const server = new McpServer({ name: 'local_stdio', version: '1' });
+      server.tool('probe', {}, async () => { read(); return { content: [] }; });
+      return server;
+    });
+    const remote = new CustomMcpProvider({
+      id: 'remote_http', name: 'Remote HTTP', transport: 'http', url: 'https://example.test/mcp',
+      headers: {},
+    }, () => 'TOKEN');
+    const config = await getPiExtraSpawnConfig([makeProvider('cindy_memory'), stdio, remote], noopLogger(), {
+      workingDir: '',
+    });
+    try {
+      const servers = config!.mcpBridge!.servers;
+      expect(servers.find(server => server.name === 'local_stdio')).toMatchObject({ startupTimeoutMs: 60_000 });
+      expect(servers.find(server => server.name === 'cindy_memory')?.startupTimeoutMs).toBeUndefined();
+      expect(servers.find(server => server.name === 'remote_http')).toMatchObject({
+        remote: { startupTimeoutMs: 10_000 },
+      });
+      expect(servers.find(server => server.name === 'remote_http')?.startupTimeoutMs).toBeUndefined();
+    } finally {
+      config?.disposeSessionCtx?.();
+    }
+  });
+
   it('does not revive a startup waiting for MCP readiness after the environment shuts down', async () => {
     let release!: () => void;
     const ready = new Promise<void>(resolve => { release = resolve; });

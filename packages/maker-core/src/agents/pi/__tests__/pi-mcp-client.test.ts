@@ -57,7 +57,7 @@ function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask', serve
     approve: () => approvalHook({ toolName: 'cindy_mcp_call_tool', toolCallId: 'call',
       input: { server: 'cindy', tool: 'ghost_call', args: { ghost_id: 'demo' } } },
       { ui: { input: async () => 'allow' } }),
-    connect: (server: { name: string; displayName?: string; url: string; remote?: { startupTimeoutMs: number; requestTimeoutMs: number } } = {
+    connect: (server: { name: string; displayName?: string; url: string; startupTimeoutMs?: number; remote?: { startupTimeoutMs: number; requestTimeoutMs: number } } = {
       name: 'cindy', url: 'https://example.test/mcp',
     }) => context.connect(server, 'fake-token'),
     resultHook: (event: unknown) => resultHooks[0]?.(event),
@@ -254,6 +254,20 @@ describe('Pi MCP request lifecycle', () => {
     expect(methods).toEqual(exhausted
       ? ['initialize', 'notifications/initialized']
       : ['initialize', 'notifications/initialized', 'tools/list']);
+  });
+
+  it('allows a local bridge startup budget beyond the default window', async () => {
+    vi.useFakeTimers();
+    const h = gatewayWithFetch(async (_url, options) => {
+      const { method } = JSON.parse(String(options?.body));
+      if (method === 'initialize') await new Promise(resolve => setTimeout(resolve, 12_000));
+      return Response.json({ result: {} });
+    });
+    const connection = h.connect({
+      name: 'local_stdio', url: 'https://example.test/mcp', startupTimeoutMs: 60_000,
+    });
+    await vi.advanceTimersByTimeAsync(12_000);
+    await expect(connection).resolves.toMatchObject({ tools: [] });
   });
 
   it.each([

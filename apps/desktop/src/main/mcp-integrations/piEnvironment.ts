@@ -36,11 +36,13 @@ import { RUNTIME_MCP_NAMES_KEY } from '../maker-host/agentCapabilityCatalog.js';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
 import { REMOTE_COLLAB_SERVER_NAMES } from './codexHttpBridge.js';
 import { CustomMcpProvider } from './custom-mcp-provider.js';
+import { STDIO_MCP_STARTUP_TIMEOUT_MS } from '../../shared/stdioMcp.js';
 
 
 interface StartedPiBridge {
   bridge: CodexHttpBridge | null;
   serverNames: string[];
+  stdioServerNames: Set<string>;
   serverDisplayNames: Record<string, string>;
   remoteServers: NonNullable<PiExtraSpawnConfig['mcpBridge']>['servers'];
   mcpEnv: Record<string, string>;
@@ -151,7 +153,7 @@ async function getPiExtraSpawnConfig(
   if (started.retired) return getPiExtraSpawnConfig(activeProviders, logger, sessionCtx);
   started.refs += 1;
 
-  const { bridge, serverNames, serverDisplayNames, remoteServers, mcpEnv } = started;
+  const { bridge, serverNames, stdioServerNames, serverDisplayNames, remoteServers, mcpEnv } = started;
   const sessionId = sessionCtx?.sessionId?.trim();
   let disposed = false;
   const disposeLease = (): void => {
@@ -159,6 +161,12 @@ async function getPiExtraSpawnConfig(
     disposed = true;
     releaseGeneration(started);
   };
+  const localServer = (name: string, url: string) => ({
+    name,
+    ...(serverDisplayNames[name] ? { displayName: serverDisplayNames[name] } : {}),
+    url,
+    ...(stdioServerNames.has(name) ? { startupTimeoutMs: STDIO_MCP_STARTUP_TIMEOUT_MS } : {}),
+  });
 
   const disabledPluginIds = sessionId
     ? (readDisabledBuiltinPluginIds(sessionCtx?.vendorOptions) ??
@@ -235,11 +243,7 @@ async function getPiExtraSpawnConfig(
 
   if (!sessionId) {
     const servers = capabilityGated([
-      ...(bridge ? serverNames.map((name) => ({
-        name,
-        ...(serverDisplayNames[name] ? { displayName: serverDisplayNames[name] } : {}),
-        url: bridge.url(name),
-      })) : []),
+      ...(bridge ? serverNames.map((name) => localServer(name, bridge.url(name))) : []),
       ...cloneRemoteServers(remoteServers),
     ]);
     return {
@@ -266,14 +270,10 @@ async function getPiExtraSpawnConfig(
   const sessionToken = createHmac('sha256', PI_BRIDGE_SESSION_KEY).update(sessionId).digest('hex');
   if (previewOnly) {
     const servers = capabilityGated([
-      ...serverNames.map((name) => ({
-        name,
-        ...(serverDisplayNames[name] ? { displayName: serverDisplayNames[name] } : {}),
-        url: withMcpRouteIdentity(bridge.url(name), {
-          sessionId,
-          sessionInstanceId: sessionCtx?.sessionInstanceId,
-        }),
-      })),
+      ...serverNames.map((name) => localServer(name, withMcpRouteIdentity(bridge.url(name), {
+        sessionId,
+        sessionInstanceId: sessionCtx?.sessionInstanceId,
+      }))),
       ...cloneRemoteServers(remoteServers),
     ]);
     return {
@@ -354,14 +354,10 @@ async function getPiExtraSpawnConfig(
       receiptRecorder = bridge.enableMcpToolResultRecording(sessionId, sessionCtx.sessionInstanceId);
     }
     const servers = capabilityGated([
-      ...serverNames.map((name) => ({
-        name,
-        ...(serverDisplayNames[name] ? { displayName: serverDisplayNames[name] } : {}),
-        url: withMcpRouteIdentity(bridge.url(name), {
-          sessionId,
-          sessionInstanceId: sessionCtx?.sessionInstanceId,
-        }),
-      })),
+      ...serverNames.map((name) => localServer(name, withMcpRouteIdentity(bridge.url(name), {
+        sessionId,
+        sessionInstanceId: sessionCtx?.sessionInstanceId,
+      }))),
       ...cloneRemoteServers(remoteServers),
     ]);
     return {
@@ -524,7 +520,7 @@ async function ensureBridge(
 async function doStart(
   providers: McpProvider[],
   logger: MakerLogger,
-): Promise<Pick<StartedPiBridge, 'bridge' | 'serverNames' | 'serverDisplayNames' | 'remoteServers' | 'mcpEnv'> | null> {
+): Promise<Pick<StartedPiBridge, 'bridge' | 'serverNames' | 'stdioServerNames' | 'serverDisplayNames' | 'remoteServers' | 'mcpEnv'> | null> {
   const ctx: McpProviderContext = {
     agentKind: 'pi',
     workingDir: '',
@@ -556,6 +552,7 @@ async function doStart(
   };
 
   const serverFactories: Parameters<typeof startCodexHttpBridge>[0]['serverFactories'] = Object.create(null);
+  const stdioServerNames = new Set<string>();
   const serverDisplayNames: Record<string, string> = Object.create(null);
   const pluginIdByServerName: Record<string, string> = Object.create(null);
   const remoteServers: NonNullable<PiExtraSpawnConfig['mcpBridge']>['servers'] = [];
@@ -686,6 +683,7 @@ async function doStart(
       }
       return createServer();
     };
+    if (provider instanceof CustomMcpProvider && !provider.remoteCustomMcp) stdioServerNames.add(provider.name);
     if (provider.displayName?.trim()) serverDisplayNames[provider.name] = provider.displayName.trim();
     const pluginId = pluginIdForKnownProviderName(provider.name);
     if (pluginId) pluginIdByServerName[provider.name] = pluginId;
@@ -715,7 +713,7 @@ async function doStart(
     remoteServers: remoteServers.length,
     ...(bridge ? { port: bridge.port } : {}),
   });
-  return { bridge, serverNames, serverDisplayNames, remoteServers, mcpEnv };
+  return { bridge, serverNames, stdioServerNames, serverDisplayNames, remoteServers, mcpEnv };
 }
 return { getPiExtraSpawnConfig, invalidatePiEnvironment, shutdownPiEnvironment, resetPiEnvironmentForTest };
 }

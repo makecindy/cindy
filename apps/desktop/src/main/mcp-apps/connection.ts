@@ -8,7 +8,7 @@ import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontex
 import { SSEClientTransport, SseError } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { homedir } from 'node:os';
-import type { StdioMcpConfig } from '../../shared/stdioMcp.js';
+import { STDIO_MCP_STARTUP_TIMEOUT_MS, type StdioMcpConfig } from '../../shared/stdioMcp.js';
 import {
   ToolListChangedNotificationSchema,
   ResourceListChangedNotificationSchema,
@@ -388,7 +388,7 @@ export class AppConnection {
         this.invalidateTools(new Error('MCP_APP_CONNECTION_CLOSED'));
       };
       client.onclose = retire;
-      this.connecting = client.connect(transport, { timeout: local ? 60_000 : 30_000 }).then(() => {
+      this.connecting = client.connect(transport, { timeout: local ? STDIO_MCP_STARTUP_TIMEOUT_MS : 30_000 }).then(() => {
         if (this.closed || this.client !== client) throw new Error('MCP_APP_CONNECTION_CLOSED');
         initializePending = false;
         for (const schema of [
