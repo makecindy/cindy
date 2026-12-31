@@ -285,8 +285,14 @@ function isClaudeModelSwitchProbe(body: unknown, ctx: RequestTransformCtx): bool
   if (!isPlainObject(metadata) || Object.keys(metadata).length !== 1
     || typeof metadata.user_id !== 'string' || !metadata.user_id.trim()) return false;
 
-  if (!Array.isArray(system) || system.length !== 1) return false;
-  const [identity] = system;
+  if (!Array.isArray(system) || (system.length !== 1 && system.length !== 2)) return false;
+  if (system.length === 2) {
+    const [attribution] = system;
+    if (!isPlainObject(attribution) || attribution.type !== 'text' || Object.keys(attribution).length !== 2
+      || typeof attribution.text !== 'string' || !attribution.text.startsWith('x-anthropic-billing-header: cc_version=')
+      || attribution.text.includes('cc_is_subagent')) return false;
+  }
+  const identity = system.at(-1);
   if (!isPlainObject(identity) || identity.type !== 'text' || Object.keys(identity).length !== 2
     || identity.text !== "You are Claude Code, Anthropic's official CLI for Claude.") return false;
 

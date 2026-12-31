@@ -92,6 +92,7 @@ it('binds Claude payload scope to the current host session mapping', async () =>
 
 describe('Claude model switch background activity', () => {
   const sessionId = 'session-switch';
+  const attribution = { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.358; cc_entrypoint=cli; cch=00000;' };
   const part = { type: 'text', text: 'Hi', cache_control: { type: 'ephemeral' } };
   const probe = {
     model: 'claude-opus-4-6',
@@ -153,6 +154,13 @@ describe('Claude model switch background activity', () => {
     expect(broadcast).not.toHaveBeenCalled();
   });
 
+  it('keeps a switch probe with CLI attribution quiet on request and response', async () => {
+    const respond = await route({ ...probe, system: [attribution, ...probe.system] });
+    expect(getClaudeSessionBackgroundActivity(sessionId)).toBe(false);
+    respond()?.onEnd?.();
+    expect(getClaudeSessionBackgroundActivity(sessionId)).toBe(false);
+  });
+
   it('neither clears nor extends real work on the same session', async () => {
     const respond = await route({ ...probe, max_tokens: 128000 });
     expect(getClaudeSessionBackgroundActivity(sessionId)).toBe(true);
@@ -178,6 +186,10 @@ describe('Claude model switch background activity', () => {
     { name: 'other text', body: { ...probe, messages: [{ role: 'user', content: [{ ...part, text: 'Go' }] }] } },
     { name: 'extra history', body: { ...probe, messages: [...probe.messages, ...probe.messages] } },
     { name: 'custom system', body: { ...probe, system: [{ type: 'text', text: 'You are Claude Code' }] } },
+    { name: 'extra system instruction', body: { ...probe, system: [{ type: 'text', text: 'Go' }, ...probe.system] } },
+    { name: 'subagent attribution', body: {
+      ...probe, system: [{ ...attribution, text: attribution.text + ' cc_is_subagent=true;' }, ...probe.system],
+    } },
     { name: 'tools', body: { ...probe, tools: [{ name: 'run', input_schema: { type: 'object' } }] } },
     { name: 'stream', body: { ...probe, stream: true } },
     { name: 'subagent', body: probe, headers: { 'x-claude-code-agent-id': 'agent' } },
