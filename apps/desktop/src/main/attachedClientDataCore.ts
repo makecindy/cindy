@@ -5,10 +5,74 @@ import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { recoveryFailure } from './handoverFailureCore.js';
 
 export const ATTACHED_CLIENT_DATA_PARENT = 'CindyClient';
+export const PRE_READY_RELAUNCH_ARG = '--cindy-pre-ready-relaunch=1';
+export const FIRST_SERVICE_CONNECTION_RELAUNCH_ARG = '--cindy-first-service-connection-relaunch=1';
+
+export function hasPreReadyRelaunchArg(argv: readonly string[]): boolean {
+  return argv.includes(PRE_READY_RELAUNCH_ARG);
+}
+
+export function takePreReadyRelaunchFlags(argv: string[]): {
+  relaunched: boolean;
+  firstServiceConnection: boolean;
+} {
+  let relaunched = false;
+  let firstServiceConnection = false;
+  let write = 0;
+  for (let read = 0; read < argv.length; read += 1) {
+    const arg = argv[read]!;
+    if (arg === PRE_READY_RELAUNCH_ARG) {
+      relaunched = true;
+    } else if (arg === FIRST_SERVICE_CONNECTION_RELAUNCH_ARG) {
+      firstServiceConnection = true;
+    } else {
+      argv[write] = arg;
+      write += 1;
+    }
+  }
+  argv.length = write;
+  return { relaunched, firstServiceConnection };
+}
+
+export function buildPreReadyRelaunchArgs(
+  argv: readonly string[],
+  options?: { firstServiceConnection?: boolean },
+): string[] {
+  const cleaned = argv.filter(
+    (arg) =>
+      !arg.startsWith('--profile-handover-result=')
+      && arg !== PRE_READY_RELAUNCH_ARG
+      && arg !== FIRST_SERVICE_CONNECTION_RELAUNCH_ARG,
+  );
+  cleaned.push(PRE_READY_RELAUNCH_ARG);
+  if (options?.firstServiceConnection) {
+    cleaned.push(FIRST_SERVICE_CONNECTION_RELAUNCH_ARG);
+  }
+  return cleaned;
+}
+
+export function withFirstServiceConnection(layout: AttachedClientDataLayout): AttachedClientDataLayout {
+  if (layout.firstServiceConnection) return layout;
+  return Object.freeze({
+    ...layout,
+    firstServiceConnection: true as const,
+  });
+}
 
 export interface AttachedClientDataLayout {
   readonly unattendedService?: true;
   readonly firstServiceConnection?: true;
+  readonly profileDir: string;
+  readonly scope: string;
+  readonly root: string;
+  readonly sessionDataDir: string;
+  readonly crashDumpsDir: string;
+}
+
+export interface AttachedClientDataPlan {
+  readonly unattendedService?: true;
+  readonly parent: string;
+  readonly name: string;
   readonly profileDir: string;
   readonly scope: string;
   readonly root: string;
@@ -145,7 +209,11 @@ function ensureIsolatedChildDir(
     throw recoveryFailure('DIRECTORY');
   }
   if (!existing) {
-    mkdirSync(target, { mode: 0o700 });
+    try {
+      mkdirSync(target, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'EEXIST') throw error;
+    }
   }
   const verified = verifyOwnedRealDirectory(target, true);
   if (
@@ -157,7 +225,7 @@ function ensureIsolatedChildDir(
   return verified;
 }
 
-export function prepareAttachedClientDataDir(input: {
+export interface AttachedClientDataInput {
   appDataDir: string;
   profileDir: string;
   region: CindyRegion;
@@ -165,7 +233,48 @@ export function prepareAttachedClientDataDir(input: {
   sameDirectoryCutover: boolean;
   unattendedService?: true;
   expectedScope?: string;
-}): AttachedClientDataLayout | null {
+}
+
+export function peekAttachedClientDataRoot(input: {
+  appDataDir: string;
+  profileDir: string;
+  region: CindyRegion;
+  platform: NodeJS.Platform;
+  sameDirectoryCutover?: boolean;
+  unattendedService?: true;
+}): string | null {
+  if (!input.unattendedService && (!input.sameDirectoryCutover || input.platform === 'linux')) return null;
+  if (input.region !== 'global' && input.region !== 'cn' && input.region !== 'dev') return null;
+  try {
+    const { realDir: realProfile, scope } = directoryScope(input.profileDir);
+    const realAppData = realpathSync.native(input.appDataDir);
+    verifyOwnedRealDirectory(realAppData, false);
+    if (isSameOrDescendantPath(realProfile, realAppData, input.platform)) return null;
+    const parent = path.join(realAppData, ATTACHED_CLIENT_DATA_PARENT);
+    if (!lstatSync(parent, { bigint: true, throwIfNoEntry: false })) return null;
+    const verifiedParent = verifyOwnedRealDirectory(parent, true);
+    if (
+      isSameOrDescendantPath(realProfile, verifiedParent, input.platform)
+      || isSameOrDescendantPath(verifiedParent, realProfile, input.platform)
+    ) {
+      return null;
+    }
+    const root = path.join(verifiedParent, `${input.region}-${scope.slice(0, 16)}`);
+    if (!lstatSync(root, { bigint: true, throwIfNoEntry: false })) return null;
+    const verifiedRoot = verifyOwnedRealDirectory(root, true);
+    if (
+      isSameOrDescendantPath(realProfile, verifiedRoot, input.platform)
+      || isSameOrDescendantPath(verifiedRoot, realProfile, input.platform)
+    ) {
+      return null;
+    }
+    return verifiedRoot;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveAttachedClientDataPlan(input: AttachedClientDataInput): AttachedClientDataPlan | null {
   if (!input.unattendedService && (!input.sameDirectoryCutover || input.platform === 'linux')) return null;
   if (input.region !== 'global' && input.region !== 'cn' && input.region !== 'dev') {
     throw recoveryFailure('DIRECTORY');
@@ -184,19 +293,42 @@ export function prepareAttachedClientDataDir(input: {
   }
   const parent = ensureIsolatedChildDir(realAppData, ATTACHED_CLIENT_DATA_PARENT, realProfile, input.platform);
   const name = `${input.region}-${scope.slice(0, 16)}`;
-  const firstServiceConnection = input.unattendedService && !existsSync(path.join(parent, name));
-  const root = ensureIsolatedChildDir(parent, name, realProfile, input.platform);
-  const sessionDataDir = ensureIsolatedChildDir(root, 'session', realProfile, input.platform);
-  const crashDumpsDir = ensureIsolatedChildDir(root, 'Crashpad', realProfile, input.platform);
+  const root = path.join(parent, name);
   return Object.freeze({
     ...(input.unattendedService ? { unattendedService: true as const } : {}),
-    ...(firstServiceConnection ? { firstServiceConnection: true as const } : {}),
+    parent,
+    name,
     profileDir: realProfile,
     scope,
+    root,
+    sessionDataDir: path.join(root, 'session'),
+    crashDumpsDir: path.join(root, 'Crashpad'),
+  });
+}
+
+export function ensureAttachedClientDataDirs(
+  plan: AttachedClientDataPlan,
+  platform: NodeJS.Platform,
+): AttachedClientDataLayout {
+  const firstServiceConnection = plan.unattendedService && !existsSync(plan.root);
+  const root = ensureIsolatedChildDir(plan.parent, plan.name, plan.profileDir, platform);
+  const sessionDataDir = ensureIsolatedChildDir(root, 'session', plan.profileDir, platform);
+  const crashDumpsDir = ensureIsolatedChildDir(root, 'Crashpad', plan.profileDir, platform);
+  return Object.freeze({
+    ...(plan.unattendedService ? { unattendedService: true as const } : {}),
+    ...(firstServiceConnection ? { firstServiceConnection: true as const } : {}),
+    profileDir: plan.profileDir,
+    scope: plan.scope,
     root,
     sessionDataDir,
     crashDumpsDir,
   });
+}
+
+export function prepareAttachedClientDataDir(input: AttachedClientDataInput): AttachedClientDataLayout | null {
+  const plan = resolveAttachedClientDataPlan(input);
+  if (!plan) return null;
+  return ensureAttachedClientDataDirs(plan, input.platform);
 }
 
 export function applyAttachedClientElectronPaths(

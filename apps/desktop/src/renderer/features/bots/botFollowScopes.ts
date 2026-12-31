@@ -1,4 +1,5 @@
 import { useMemo, useSyncExternalStore } from 'react';
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { isGroupChatSidebarSession } from '@cindy/maker-shared/session-list';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
@@ -314,6 +315,10 @@ export function withGroupAssistantSessions(
 
 function isCompanionCollabLead(session: Session): boolean {
   return session.companion?.role === 'collab' && session.orcaRole !== 'worker';
+}
+
+export function isPartnerTaskSession(session: Session): boolean {
+  return isTaskListSession(session) && (session.source !== 'bot' || isTeammateTaskSession(session));
 }
 
 export function resolveSessionCreatorKeys(

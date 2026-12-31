@@ -614,6 +614,7 @@ import { MobileModelIconMark } from '@/session/MobileProviderMark';
 import { draftModelMemoryFor } from '@/session/draftModelMemory';
 import { mergedModelMemory, rememberModelChoice, routeContainsModel, type ModelChoice, type ModelSource } from '@/session/mergedModelMemory';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
+import { codexEffortDescription } from '@/session/modelQuickConfig';
 import { isModelCatalogPending, recordModelDisplayName, useModelDisplayName } from '@/session/modelDisplayNameCache';
 import { useRemoteAgentCatalogs, useRemoteAgentCatalogsWithStatus } from '@/session/useRemoteAgentCatalogs';
 import { restoredRemoteAgentUnusable as restoredRemoteAgentUnusableCheck } from '@/session/remoteAgentCatalogs';
@@ -3580,6 +3581,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         efforts,
         effort: resolvedEffort,
         labelOf,
+        descriptionOf: (level) => codexEffortDescription(t, remoteAgentPick.agentKind, efforts, level, { topTiersOnly: true }),
         onEffortChange: (next) => updateRemotePick({ effort: next }),
         speed: canFast
           ? {
@@ -3609,6 +3611,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       efforts,
       effort: resolvedEffort,
       labelOf,
+      descriptionOf: (level) => codexEffortDescription(t, draft.agentKind, efforts, level, { topTiersOnly: true }),
       onEffortChange: changeSelectedEffort,
       speed: canFast
         ? {

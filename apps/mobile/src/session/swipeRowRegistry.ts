@@ -1,6 +1,6 @@
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { i18n } from '@/i18n';
-import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
+import { isTransientRemoteError, withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import {
   mobileSessionBulkPatch,
   type MobileSessionBulkPatch,
@@ -250,7 +250,7 @@ export async function retryPatchWhileLatest<T>(
       return send(assertStillLatest);
     }, { maxAttempts });
   } catch (err) {
-    if (err === stale) return null;
+    if (err === stale || (isTransientRemoteError(err) && !isLatest())) return null;
     throw err;
   }
 }

@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { emptyPluginBrowserCache, mergePluginItems, readReusedMarketIcon, reuseMarketIcon, samePluginValue, PLUGIN_CATALOG_REFRESH_MS, type MarketIconCache } from './pluginBrowserCache';
+import { peekMarketDetailCache } from './marketDetailCache';
 import { ghostWebviewOwnerKey } from './ghostPluginViewModel';
 import { resolveSystemLocale } from '../../../../shared/locale';
 import type { PluginGridCache } from '../PluginVirtualGrid';
@@ -51,6 +52,37 @@ export function pluginCatalogMemory(ownerKey: string, target: string): CatalogMe
   const memory = emptyCatalogMemory();
   catalogs.set(target, { ownerKey, memory });
   return memory;
+}
+
+export function peekPublicMarketShare(ownerKey: string, url: string) {
+  const preview = peekMarketDetailCache(ownerKey)?.publicShare(url);
+  if (!preview) return;
+  const item = peekPublicMarketItem(ownerKey, preview.pluginId);
+  if (!item || !('sourceType' in item)) return item ?? preview;
+  const { pluginId, name, description, icon } = item;
+  return { pluginId, name, description, icon: icon && Date.parse(icon.expiresAt) > Date.now() ? icon.thumbnailUrl ?? icon.url : null };
+}
+
+export function peekPublicMarketItem(ownerKey: string, pluginId: string) {
+  const matches = (item: PluginMarketItem) => item.pluginId === pluginId && item.scope === 'public' && item.sourceType === 'server';
+  const detail = peekMarketDetailCache(ownerKey)?.publicItem(pluginId);
+  const local = catalogs.get('local');
+  if (local?.ownerKey !== ownerKey) return detail?.item;
+  const { snapshot, snapshotAt, todayPool, recommendationsAt, browser, marketIcons } = local.memory;
+  let latest = detail?.at ?? Date.now() - PLUGIN_CATALOG_REFRESH_MS;
+  let match: PluginMarketItem | undefined;
+  function consider(items: PluginMarketItem[] | undefined, at: number) {
+    if (at <= latest) return;
+    const item = items?.find(matches);
+    if (item) { match = item; latest = at; }
+  }
+  consider(snapshot?.items, snapshotAt);
+  consider(todayPool, recommendationsAt);
+  for (const list of browser.current.variants?.values() ?? [browser.current]) {
+    if (list.refreshedAt <= latest) continue;
+    for (const page of list.pages.values()) consider(page, list.refreshedAt);
+  }
+  return match ? readReusedMarketIcon(marketIcons, match, true) : detail?.item;
 }
 
 export function usePluginCatalogMemory(ownerKey: string, target: string, locationKey?: string): CatalogMemory {

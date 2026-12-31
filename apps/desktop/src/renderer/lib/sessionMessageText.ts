@@ -2,6 +2,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { getOwnedShareHost } from '@/features/device-link/ownedSharedTasks';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { stripStrictGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import type { Message } from '@/lib/ccAgent.types';
 import { stripChatQuoteMarkerLines } from '@/lib/chatQuotes';
 import { parseUserContent } from '@/lib/imageRef';
@@ -35,7 +36,10 @@ export function sessionMessageDisplayText(
   }
 
   if (message.role === 'assistant') {
-    const direct = trimmedText(message.content, format);
+    const direct = trimmedText(
+      typeof message.content === 'string' ? stripStrictGoalVerdictBlock(message.content) : message.content,
+      format,
+    );
     if (direct) return direct;
 
     if (Array.isArray(message.content)) {
@@ -48,7 +52,7 @@ export function sessionMessageDisplayText(
             : [];
         })
         .join('');
-      return trimmedText(text, format);
+      return trimmedText(stripStrictGoalVerdictBlock(text), format);
     }
   }
 
