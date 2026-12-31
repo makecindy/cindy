@@ -1,4 +1,4 @@
-import { isHostDeviceId, resolveExecutionTarget } from './executionTarget.js';
+import { isHostDeviceId, resolveExecutionTarget, switchesSessionHost } from './executionTarget.js';
 import {
   presentationDate,
   presentationText,
@@ -80,7 +80,7 @@ function canOpenHost(device: DeviceListDeviceLike, state: DeviceAccessState): bo
     { deviceLinkDeviceId: device.deviceId },
     state === 'ready' || state === 'busy' ? 'ready' : 'unavailable',
   );
-  return result.status === 'ready' && (result.target.kind === 'host' || result.target.kind === 'cloud');
+  return result.status === 'ready' && switchesSessionHost(result.target);
 }
 
 export function isCindyApp(app: string | null | undefined): boolean {

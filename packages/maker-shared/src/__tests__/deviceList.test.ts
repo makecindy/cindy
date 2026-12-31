@@ -74,6 +74,19 @@ describe('shared device list presentation model', () => {
     expect(isControllableDevice({ ...cloud, online: false })).toBe(false);
   });
 
+  it('does not repair invalid IDs into an existing Host in a mixed roster', () => {
+    const valid = device({ deviceId: 'device/1' });
+    const offline = device({ deviceId: 'desk:cn', online: false });
+    const invalid = [' device/1', 'device/1 ', 'desk cn', 'de\0sk', 'de\u007fsk', 'de\u009fsk']
+      .map(deviceId => device({ deviceId }));
+    for (const peer of invalid) {
+      expect(isControllableDevice(peer)).toBe(false);
+      expect(toDeviceListItem(peer).canOpen).toBe(false);
+    }
+    const rows = toDeviceListItems([offline, ...invalid, valid]);
+    expect(rows.map(row => [row.device.deviceId, row.canOpen])).toEqual([['device/1', true], ['desk:cn', false]]);
+  });
+
   it('uses user-facing platform labels', () => {
     expect(platformLabel('darwin')).toBe('macOS');
     expect(platformLabel('win32')).toBe('Windows');
