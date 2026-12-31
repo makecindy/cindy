@@ -305,17 +305,19 @@ function explainsFallback(place: DecisionPlace, source: DecisionSource): boolean
 export function projectCompanionDecisions(
   sources: readonly DecisionSource[],
   contentOf: (source: DecisionSource) => DecisionContentState | null | undefined,
-  isSettling: (sourceKey: string) => boolean,
+  isSettling: (sourceKey: string, hasContent?: boolean) => boolean,
   problemSources: readonly DecisionSource[] = [],
 ): CompanionDecisionState {
   const decisions = new Map<string, CompanionDecision>();
   const settling: DecisionSource[] = [];
   for (const source of sources) {
-    if (source.fallback && !hasDecisionContent(contentOf(source))
+    const content = contentOf(source);
+    const hasContent = hasDecisionContent(content);
+    if (source.fallback && !hasContent
       && [...decisions.values(), ...settling].some((place) => explainsFallback(place, source))) continue;
-    const sourceSettling = source.waiting && isSettling(decisionSourceKey(source));
+    const sourceSettling = source.waiting && isSettling(decisionSourceKey(source), hasContent);
     if (sourceSettling) settling.push(source);
-    for (const decision of decisionsForSource(source, contentOf(source), sourceSettling)) {
+    for (const decision of decisionsForSource(source, content, sourceSettling)) {
       if (!decisions.has(decision.key)) decisions.set(decision.key, decision);
     }
   }
@@ -331,11 +333,11 @@ export function projectCompanionDecisions(
 }
 
 export interface DecisionSubmission {
-  status: 'submitting' | InteractionOutcome;
+  status: 'submitting' | 'noLongerPending' | InteractionOutcome;
   answer: { kind: 'text'; text: string } | { kind: 'allow' } | { kind: 'deny' };
 }
 
-export type DecisionPanelItemState = 'waiting' | 'answered' | 'ended' | 'elsewhere' | 'offline';
+export type DecisionPanelItemState = 'waiting' | 'answered' | 'ended' | 'elsewhere' | 'offline' | 'noLongerPending' | 'pendingInTopic';
 
 export interface DecisionPanelItem {
   id: string;
@@ -345,9 +347,17 @@ export interface DecisionPanelItem {
 
 export type DecisionPanelGrowth = 'start' | 'end';
 
-function settledState(submission: DecisionSubmission | undefined): DecisionPanelItemState {
-  if (submission?.status === 'accepted' || submission?.status === 'submitting') return 'answered';
-  return submission && submission.status !== 'retry' ? 'ended' : 'elsewhere';
+function receiptState(submission: DecisionSubmission | undefined): DecisionPanelItemState | undefined {
+  if (submission?.status === 'accepted') return 'answered';
+  if (submission?.status === 'ended' || submission?.status === 'noLongerPending') return submission.status;
+  return undefined;
+}
+
+function missingDecisionState(submission: DecisionSubmission | undefined, offline: boolean): DecisionPanelItemState {
+  if (offline) return 'offline';
+  if (submission?.status === 'unconfirmed' || submission?.status === 'submitting') return 'waiting';
+  if (submission?.status === 'retry') return 'pendingInTopic';
+  return 'elsewhere';
 }
 
 export function reconcileDecisionPanel(
@@ -368,19 +378,25 @@ export function reconcileDecisionPanel(
     }
     if (decision) {
       remaining.delete(decision.key);
-      if (decision === item.decision && item.state === 'waiting') return item;
+      const state = receiptState(submissionOf(decision.key)) ?? 'waiting';
+      if (decision === item.decision && item.state === state) return item;
       changed = true;
-      return { ...item, decision, state: 'waiting' };
+      return { ...item, decision, state };
     }
     const submission = submissionOf(item.decision.key);
     const { deviceId } = item.decision;
-    const state = deviceId && !isConnected(deviceId) && submission?.status !== 'accepted'
-      ? 'offline' : settledState(submission);
+    const state = receiptState(submission) ?? missingDecisionState(submission, deviceId !== null && !isConnected(deviceId));
     if (state === item.state) return item;
     changed = true;
     return { ...item, state };
   });
-  const added = [...remaining.values()].map((decision): DecisionPanelItem => ({ id: decision.key, decision, state: 'waiting' }));
+  const added = [...remaining.values()]
+    .filter((decision) => decision.requestId !== null
+      || !next.some((item) => (item.state === 'waiting' || item.state === 'pendingInTopic')
+        && decisionSourceKey(item.decision) === decisionSourceKey(decision)))
+    .map((decision): DecisionPanelItem => ({
+      id: decision.key, decision, state: receiptState(submissionOf(decision.key)) ?? 'waiting',
+    }));
   if (!changed && added.length === 0) return previous;
   return growth === 'start' ? [...added, ...next] : [...next, ...added];
 }

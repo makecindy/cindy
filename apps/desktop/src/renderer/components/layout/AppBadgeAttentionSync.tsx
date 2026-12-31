@@ -31,7 +31,7 @@ import { useBotGroupList } from '@/features/bots/botGroupStore';
 import { isBotGroupUnread, subscribeBotReadState, getBotLastReadAtMap } from '@/features/bots/botReadState';
 import { useCompanionIslandChats } from '@/features/bots/useCompanionIslandChats';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
-import { isRemoteBotUnread } from '@/features/bots/remoteBotRoster';
+import { remoteBotUnread } from '@/features/bots/remoteBotRoster';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { cloudRemoteBots, withoutShadowedBots } from '@/features/bots/companionCloudPresentation';
 import { publishNavigationAttention } from '@/lib/navigationAttentionStore';
@@ -72,7 +72,7 @@ export function AppBadgeAttentionSync() {
     () => groups.filter(group => !group.archived && isBotGroupUnread(group) && isGroupAttentionEligible(group)),
     [groups, groupReadRevision],
   );
-  const teammates = unreadLocalBots + unreadAttentionGroups.length + remoteBots.filter(isRemoteBotUnread).length;
+  const teammates = unreadLocalBots + unreadAttentionGroups.length + remoteBots.filter(bot => remoteBotUnread(bot).unread).length;
   const platform = window.electronAPI?.platform;
   const usesTaskbarAttention = platform === 'win32' || platform === 'linux';
   const owner = getDataOwnerGeneration();

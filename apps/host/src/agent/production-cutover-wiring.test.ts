@@ -17,6 +17,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import { readWorktreeRuntimePaths } from '../../../desktop/src/main/worktree/runtimeLeases.js';
 import { acquireDesktopStartupBarrier, captureSingletonLock } from './platform-startup-barrier.js';
 import { openRebootWitness } from './reboot-witness.js';
+import { bootNamed } from '../test-support/boot-identity.js';
 import { prepareRetirementCutover } from './retirement-coordinator.js';
 import { admitHostProfile } from './handover-admission.js';
 import { createManagedHostStop } from '../assembly/windows-shutdown.js';
@@ -297,7 +298,7 @@ test('released log rotation preserves the reboot witness while version selection
   const witness = openRebootWitness(root);
   t.after(() => witness.close());
   const verify = async (boot: string) => (await prepareRetirementCutover({
-    target: root, witness, readBoot: async () => ({ machine: 'fixture', boot }),
+    target: root, witness, readBoot: async () => ({ machine: 'fixture', boot: bootNamed(boot) }),
     barrier: { assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
       writers: async () => ({ complete: true, pids: [] }),
       transports: async () => ({ telegram: 'closed', discord: 'closed', feishu: 'closed' }),
@@ -328,16 +329,39 @@ test('released log rotation preserves the reboot witness while version selection
   for (const marker of ['selected.json', 'versions']) {
     const path = join(root, 'cindy-versions', marker);
     if (marker === 'versions') mkdirSync(path);
-    else writeFileSync(path, '{"id":"other"}');
-    await assert.rejects(verify('next'), { code: 'HANDOVER_UNVERIFIED' });
+    else writeFileSync(path, '{"id":"original"}\n');
+    await assert.rejects(verify('next'), { code: 'WRITER_RESTART_REQUIRED' });
     rmSync(path, { recursive: true });
   }
   mkdirSync(join(root, 'cindy-versions', 'launches'));
-  writeFileSync(join(root, 'cindy-versions', 'launches', randomUUID() + '.json'), '{}');
+  const launchFile = join(root, 'cindy-versions', 'launches', randomUUID() + '.json');
+  writeFileSync(launchFile, '{}');
+  await assert.rejects(verify('next'), { code: 'WRITER_RESTART_REQUIRED' });
+  const linkSource = join(root, 'cindy-versions', 'link-source.json');
+  writeFileSync(linkSource, '{}');
+  rmSync(launchFile);
+  linkSync(linkSource, launchFile);
+  await assert.rejects(verify('next'), { code: 'HANDOVER_UNVERIFIED' });
+  rmSync(launchFile);
+  symlinkSync(linkSource, join(root, 'cindy-versions', 'selected.json'));
+  await assert.rejects(verify('next'), { code: 'HANDOVER_UNVERIFIED' });
+  rmSync(join(root, 'cindy-versions', 'selected.json'));
+  symlinkSync(join(root, 'cindy-versions', 'launches'), join(root, 'cindy-versions', 'versions'));
   await assert.rejects(verify('next'), { code: 'HANDOVER_UNVERIFIED' });
   rmSync(join(root, 'cindy-versions'), { recursive: true });
-  writeFileSync(join(logDir, 'settings.json'), 'business');
+  const customId = randomUUID();
+  const customFrameworks = join(root, 'cindy-versions', 'versions', customId, 'runtime', 'Cindy.app', 'Contents', 'Frameworks');
+  mkdirSync(join(customFrameworks, 'A'), { recursive: true });
+  symlinkSync('A', join(customFrameworks, 'Current'));
+  writeFileSync(join(root, 'cindy-versions', 'versions', customId, 'version.json'), '{"id":"' + customId + '"}');
+  writeFileSync(join(root, 'cindy-versions', 'selected.json'), '{"id":"original"}\n');
   await assert.rejects(verify('next'), { code: 'WRITER_RESTART_REQUIRED' });
+  await verify('custom-next');
+  rmSync(join(root, 'cindy-versions'), { recursive: true });
+  await assert.rejects(verify('custom-next'), { code: 'WRITER_RESTART_REQUIRED' });
+  await verify('after-custom-removed');
+  writeFileSync(join(logDir, 'settings.json'), 'business');
+  await assert.rejects(verify('after-custom-removed'), { code: 'WRITER_RESTART_REQUIRED' });
   await verify('later');
   mkdirSync(join(logDir, 'maker.log'));
   await assert.rejects(verify('later'), { code: 'HANDOVER_UNVERIFIED' });
@@ -368,7 +392,7 @@ test('an attached client singleton stays outside the shutdown fingerprint while 
   const witness = openRebootWitness(root);
   t.after(() => witness.close());
   const verify = async (boot: string) => (await prepareRetirementCutover({
-    target: root, witness, readBoot: async () => ({ machine: 'fixture', boot }),
+    target: root, witness, readBoot: async () => ({ machine: 'fixture', boot: bootNamed(boot) }),
     barrier: { assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
       writers: async () => ({ complete: true, pids: [] }),
       transports: async () => ({ telegram: 'closed', discord: 'closed', feishu: 'closed' }),
@@ -422,7 +446,7 @@ test('first admission consumes a scoped Desktop close receipt and a clean shutdo
   rmSync(foreign);
   const unfinished = join(root, '.handover-' + initial.retired.id);
   linkSync(witness, unfinished);
-  const reboot = { ...initial, boot: { ...initial.boot, boot: 'simulated-next-boot' }, quietSinceBoot: true };
+  const reboot = { ...initial, boot: { ...initial.boot, boot: bootNamed('second') }, quietSinceBoot: true };
   const barrier = async () => ({ signal: new AbortController().signal, assertCurrent() {}, async release() {} });
   const open = async (s: typeof initial) => (await openProductionCutover(root, s, barrier, async () => new Map()))!;
   const prior = await open(initial);
@@ -450,7 +474,7 @@ test('first admission consumes a scoped Desktop close receipt and a clean shutdo
     try { occupancy.admission!.assertCurrent(); await overnight.checkpoint(); }
     finally { occupancy.release(); }
   } finally { await overnight.release(); }
-  const next = await open({ ...reboot, boot: { ...reboot.boot, boot: 'another-boot' }, revision: String(lstatSync(root, { bigint: true }).ctimeNs) });
+  const next = await open({ ...reboot, boot: { ...reboot.boot, boot: bootNamed('third') }, revision: String(lstatSync(root, { bigint: true }).ctimeNs) });
   try {
     const occupancy = await admitHostProfile(root, root, next.cutover);
     const lease = occupancy.admission!;
@@ -466,7 +490,7 @@ test('first admission consumes a scoped Desktop close receipt and a clean shutdo
   } finally { await next.release(); }
 });
 
-test('a surviving reparented child prevents the first lease until the child has really exited', {
+test('a surviving reparented child of Cindy prevents the first lease until the child has really exited', {
   skip: process.platform !== 'darwin', timeout: 20_000,
 }, async t => {
   const profile = realpathSync(mkdtempSync(join(tmpdir(), 'cutover-orphan-')));
@@ -486,7 +510,8 @@ test('a surviving reparented child prevents the first lease until the child has 
   const connected = once(server, 'connection');
   const code = `const s = require('node:net').connect(${address.port}, '127.0.0.1', () => s.write(String(process.pid)))`;
   const parent = spawn(process.execPath, ['-e',
-    "const c=require('node:child_process').spawn(process.execPath,['-e',process.argv[1]],{stdio:'ignore'});c.unref()", code]);
+    "const c=require('node:child_process').spawn(process.execPath,['-e',process.argv[1]],{stdio:'ignore',argv0:process.argv[2]});c.unref()", code,
+    '/Applications/Cindy.app/Contents/Resources/tools/node']);
   const exit = once(parent, 'exit');
   const [socket] = await connected;
   try {
@@ -494,7 +519,7 @@ test('a surviving reparented child prevents the first lease until the child has 
     const pid = Number(data.toString());
     await exit;
     snapshot.quietSinceBoot = true;
-    snapshot.boot = { ...snapshot.boot, boot: 'fixture-next' };
+    snapshot.boot = { ...snapshot.boot, boot: bootNamed('second') };
     const inventory = async () => {
       const sample = (await captureCutoverStartup(profile, true))!;
       assert.ok(!('linux' in sample));

@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import {
   isDeterministicRemoteRefusalError,
-  isSharedTaskPeer,
+  parseSharedTaskPeer,
   RemoteDisabledPeerCooldown,
   sharedTaskHostPeer,
   startSharedTaskListPoller,
@@ -16,8 +16,16 @@ import type { RemoteSession } from '@/session/types';
 import { useDeviceLinkSharedTaskState } from './deviceLinkStateStore';
 import { useDeviceLinkActions } from './useDeviceLinkActions';
 import { useSharedTaskApi } from './useSharedTaskApi';
+import { endSharedTaskAccess } from './remoteAccessTargets';
 import { filterVisibleSharedTasks, leaveHiddenSharedTask } from './sharedTaskVisibility';
 import { onSharedTaskMembershipChanged } from './sharedTaskMembershipSignal';
+
+type SharedTaskList = Awaited<ReturnType<ReturnType<typeof useSharedTaskApi>['list']>>;
+
+function isShareRemoved(list: SharedTaskList, sharedTaskId: string): boolean {
+  return !list.authorityIncomplete && !list.unavailableSharedTaskIds?.includes(sharedTaskId)
+    && !list.some(task => task.sharedTaskId === sharedTaskId);
+}
 
 export function useSharedTasks(): readonly SharedTaskListItem[] {
   const { accountGeneration, isAuthenticated } = useAuth();
@@ -25,6 +33,7 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
   const { openLink, closeLink, invoke, getPresenceAvailability, readDeviceList } = useDeviceLinkActions();
   const { status: primaryStatus, sharedTaskAvailable, sharedTaskConnection } = useDeviceLinkSharedTaskState();
   const status = sharedTaskConnection?.status ?? primaryStatus;
+  const knownShares = useRef(new Set<string>());
   const [owned, setOwned] = useState<{ owner: ReturnType<typeof getMobileAuthOwner>; tasks: SharedTaskListItem[] } | null>(null);
   useEffect(() => {
     if (!isAuthenticated || status !== 'online' || sharedTaskAvailable !== true) {
@@ -72,10 +81,17 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
         const peers = new Set(tasks.map((task) => sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId)));
         for (const task of remoteSessionStore.getSessions()) {
           const peer = task.deviceLinkDeviceId;
-          if (peer && isSharedTaskPeer(peer) && !peers.has(peer) && !all.pendingGuestPeers?.has(peer)) {
+          const share = peer ? parseSharedTaskPeer(peer) : null;
+          if (share) knownShares.current.add(share.sharedTaskId);
+          if (peer && share && !peers.has(peer) && !all.pendingGuestPeers?.has(peer)) {
             closeLink(peer);
             remoteSessionStore.removeDevice(peer);
           }
+        }
+        for (const sharedTaskId of knownShares.current) {
+          if (!isShareRemoved(all, sharedTaskId)) continue;
+          endSharedTaskAccess(sharedTaskId);
+          knownShares.current.delete(sharedTaskId);
         }
         for (const task of tasks) {
           if (!current()) return null;

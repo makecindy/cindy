@@ -3,7 +3,13 @@ import {
   APP_EXIT_INTERRUPTED_REASON,
   CONTINUE_AFTER_ERROR_PROMPT,
 } from '@cindy/maker-shared/synthetic-trigger';
+import {
+  CONTEXT_OVERFLOW_REASON,
+  PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
+  PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON,
+} from '@cindy/maker-shared/context-overflow-error';
 import { i18n } from '@/i18n';
+import { localizeAgentError } from '@/session/agentErrorI18n';
 import { ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE, ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import {
   findRetryableDismissedErrorTailClientId,
@@ -207,6 +213,27 @@ describe('resolveSessionTailBanner — error-tail', () => {
     }));
     expect(encrypted).toMatchObject({ kind: 'error-tail', retryable: false });
     expect((encrypted as { text: string }).text).toContain('加密');
+  });
+
+  it.each([
+    ['Pi preflight from older history', CONTEXT_OVERFLOW_REASON, PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE, true],
+    ['Pi preflight with a budget', CONTEXT_OVERFLOW_REASON,
+      PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE + ' Estimated input: 270000 tokens. Available input: 265000 tokens (272000 window, 7000 reserved for output).', true],
+    ['provider rejection', PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, '400 context_length_exceeded: maximum context length exceeded', false],
+    ['provider reason with Pi wording', PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE, false],
+    ['generic overflow with a similar message', CONTEXT_OVERFLOW_REASON, PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE + ' Contact support.', false],
+  ])('localizes %s in the live error and restored tail', (_label, reason, rawError, preflight) => {
+    const text = preflight
+      ? '本地预估，加入工具结果后可能超过模型的上下文上限，因此未向模型发送这次请求。可以先压缩上下文再试，或新建任务并精简输入。'
+      : i18n.t('session.tail.contextOverflow');
+    const live = localizeAgentError(reason, null, rawError);
+    const tail = resolveSessionTailBanner(baseInput({
+      messages: [errorRow('overflow', '2026-01-01T00:00:02.000Z', { reason, message: rawError })],
+    }));
+    expect({ live, tail }).toEqual({
+      live: text,
+      tail: expect.objectContaining({ kind: 'error-tail', reason, rawError, text, retryable: false }),
+    });
   });
 
   it.each(['context-overflow', 'context_length_exceeded'])('keeps concrete overflow guidance for %s', reason => {

@@ -9,6 +9,7 @@ import { captureProviderShareMemberCommitFrom, isTransientProviderListFailure, m
   from '../../../../desktop/src/main/device-link/providerShareListAuthority.js';
 import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation }
   from '../../../../desktop/src/main/device-link/providerShareListContinuity.js';
+import { providerShareSource, type ProviderShareSourceList } from '../../../../desktop/src/main/device-link/providerShareSourceCore.js';
 import type { createHostAgentNetShareRoutes, HostSharingNetwork } from './agentNetShareRoutesCore.js';
 
 export const PROVIDER_SHARE_OWNED_PATH = '/api/device-link/provider-shares';
@@ -57,6 +58,22 @@ export interface ProviderShareListMergeDeps {
 const originKey = (route: AgentNetSharingRoute) => JSON.stringify([route.v, route.server, route.networkId, route.rootPublicKey]);
 const listIdentityKey = (route: AgentNetSharingRoute) => route.v === 3
   ? originKey(route) + (route.memberId || route.guest ? ':guest' : ':member') : originKey(route);
+const listKeyAt = (received: boolean, endpoint: string, route?: AgentNetSharingRoute | null) =>
+  (received ? PROVIDER_SHARE_RECEIVED_PATH : PROVIDER_SHARE_OWNED_PATH) + (route ? listIdentityKey(route) : ':legacy:' + endpoint);
+function listOrigins(net: Pick<ProviderShareListAgentNet, 'hosts'>, received: boolean, selected: AgentNetSharingRoute | null,
+  known: readonly AgentNetSharingRoute[], services: readonly AgentNetSharingRoute[]) {
+  const origins = new Map<string, AgentNetSharingRoute>();
+  for (const route of [...selected ? [selected] : [], ...known, ...services.map(item => ({ ...item, kind: 'provider-share' as const }))]) {
+    if (received || !route.memberId && !route.guest && net.hosts(route)) origins.set(listIdentityKey(route), route);
+  }
+  return origins;
+}
+export function ownedShareLists(net: Pick<ProviderShareListAgentNet, 'selected' | 'known' | 'services' | 'hosts' | 'allowsLegacy'>,
+  endpoint: string, region: string): ProviderShareSourceList[] {
+  const routes = [...listOrigins(net, false, net.selected(), net.known(), net.services()).values(), ...net.allowsLegacy() ? [null] : []];
+  return routes.map(route => ({ source: providerShareSource(route, region), key: listKeyAt(false, endpoint, route) }));
+}
+export const ownedLegacyList = (endpoint: string) => listKeyAt(false, endpoint);
 const resourceRoute = (origin: AgentNetSharingRoute, resourceId: string, hostDeviceId: string): AgentNetSharingRoute => ({ v: origin.v,
   kind: 'provider-share', resourceId, server: origin.server, networkId: origin.networkId, rootPublicKey: origin.rootPublicKey,
   region: origin.region, hostDeviceId });
@@ -102,8 +119,7 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
     return authority;
   };
   const live = () => authority && authority.key === deps.authorityOwnerKey() ? authority : null;
-  const listKey = (received: boolean, route?: AgentNetSharingRoute | null) =>
-    (received ? PROVIDER_SHARE_RECEIVED_PATH : PROVIDER_SHARE_OWNED_PATH) + (route ? listIdentityKey(route) : ':legacy:' + deps.endpoint());
+  const listKey = (received: boolean, route?: AgentNetSharingRoute | null) => listKeyAt(received, deps.endpoint(), route);
 
   async function aggregate(received: boolean, legacy: () => Promise<unknown>, scope: { isCurrent(): boolean }, onFresh?: (sources: ReadonlySet<string>) => void) {
     const path = received ? PROVIDER_SHARE_RECEIVED_PATH : PROVIDER_SHARE_OWNED_PATH;
@@ -135,12 +151,8 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
     const discoveryPending = !!net && received && !selected && net.active();
     const sources: Source[] = [];
     if (net) {
-      const origins = new Map<string, AgentNetSharingRoute>();
-      for (const route of [...selected ? [selected] : [], ...known, ...services.map(item => ({ ...item, kind: 'provider-share' as const }))]) {
-        if (received || !route.memberId && !route.guest && net.hosts(route)) origins.set(listIdentityKey(route), route);
-      }
       const reader = net;
-      for (const route of origins.values()) sources.push({ route, key: listKey(received, route), departed: new Set(),
+      for (const route of listOrigins(net, received, selected, known, services).values()) sources.push({ route, key: listKey(received, route), departed: new Set(),
         work: signal => reader.read(route, path, signal) });
     }
     if (legacyAllowed) sources.push({ key: listKey(received), departed: new Set(), work: () => legacy() });

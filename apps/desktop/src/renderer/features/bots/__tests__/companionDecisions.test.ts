@@ -186,9 +186,30 @@ describe('decision panel items', () => {
     const stateAfter = (submission: () => DecisionSubmission | undefined) =>
       reconcileDecisionPanel(first, [], submission, 'end')[0]?.state;
     expect(stateAfter(submitted('accepted'))).toBe('answered');
+    expect(stateAfter(submitted('submitting'))).toBe('waiting');
     expect(stateAfter(submitted('ended'))).toBe('ended');
-    expect(stateAfter(submitted('unconfirmed'))).toBe('ended');
+    expect(stateAfter(submitted('noLongerPending'))).toBe('noLongerPending');
     expect(stateAfter(none)).toBe('elsewhere');
+  });
+
+  it('keeps a vanished request open until a fresh decision or an authoritative outcome arrives', () => {
+    const [a] = decisions('a');
+    const first = reconcileDecisionPanel([], [a!], none, 'end');
+    const unconfirmed = reconcileDecisionPanel(first, [], submitted('unconfirmed'), 'end');
+    expect(unconfirmed[0]?.state).toBe('waiting');
+    const checkedPending = reconcileDecisionPanel(unconfirmed, [], submitted('retry'), 'end');
+    expect(checkedPending[0]?.state).toBe('pendingInTopic');
+    expect(reconcileDecisionPanel(checkedPending, [a!], submitted('retry'), 'end')[0]?.state).toBe('waiting');
+    expect(reconcileDecisionPanel(unconfirmed, [], submitted('noLongerPending'), 'end')[0]?.state).toBe('noLongerPending');
+  });
+
+  it('does not add an unavailable placeholder for a session whose card is still submitting', () => {
+    const [a] = decisions('a');
+    const first = reconcileDecisionPanel([], [a!], none, 'end');
+    const placeholder = decisionsForSource(source('a'), null, false);
+    const next = reconcileDecisionPanel(first, placeholder, submitted('submitting'), 'end');
+    expect(next).toHaveLength(1);
+    expect(next[0]).toMatchObject({ id: a!.key, state: 'waiting' });
   });
 
   it('does not claim an unreachable computer has been handled', () => {

@@ -406,7 +406,7 @@ MIT License
     SOFTWARE
 
 ------------------------------------------------------------------------------
-Cindy agent-net WebAssembly core sha256:e8997e2d977de0c23e925b65d08644528933a295ef768be2060d5ef50443c8fb
+Cindy agent-net WebAssembly core sha256:636aba3bb2183ad51bf8b856f2c728d5bf5285c9b6b3f70ea273bf7f7bb0dc2b
 License: Apache-2.0
 Source: https://github.com/makecindy/cindy/tree/main/packages/agent-net-core
 ------------------------------------------------------------------------------
@@ -2153,7 +2153,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-SECTION 2: npm packages (939 packages)
+SECTION 2: npm packages (938 packages)
 ==============================================================================
 
 - @antfu/install-pkg@1.1.0 — MIT — https://github.com/antfu/install-pkg
@@ -2247,7 +2247,7 @@ SECTION 2: npm packages (939 packages)
 - @img/sharp-linux-arm64@0.35.6 — Apache-2.0 — https://github.com/lovell/sharp
 - @img/sharp-linux-x64@0.35.6 — Apache-2.0 — https://github.com/lovell/sharp
 - @isaacs/fs-minipass@4.0.1 — ISC — https://github.com/npm/fs-minipass
-- @isaacs/nonrecursive-glob-match@1.1.0 — BlueOak-1.0.0
+- @isaacs/nonrecursive-glob-match@1.1.14 — BlueOak-1.0.0 — https://github.com/isaacs/nonrecursive-glob-match
 - @japont/unicode-range@1.0.0 — MIT — https://github.com/Japont/unicode-range
 - @koromix/koffi-linux-arm64@3.5.0 — MIT — https://github.com/Koromix/koffi
 - @koromix/koffi-linux-x64@3.5.0 — MIT — https://github.com/Koromix/koffi
@@ -2647,7 +2647,7 @@ SECTION 2: npm packages (939 packages)
 - gifenc@1.0.3 — MIT — https://github.com/mattdesl/gifenc
 - github-from-package@0.0.0 — MIT — https://github.com/substack/github-from-package
 - github-slugger@2.0.0 — ISC — https://github.com/Flet/github-slugger
-- glob@14.0.9 — BlueOak-1.0.0 — https://github.com/isaacs/node-glob
+- glob@15.0.20 — BlueOak-1.0.0 — https://github.com/isaacs/node-glob
 - glob@7.2.3 — ISC — https://github.com/isaacs/node-glob
 - google-auth-library@10.5.0 — Apache-2.0 — https://github.com/googleapis/google-auth-library-nodejs
 - google-auth-library@10.9.0 — Apache-2.0 — https://github.com/googleapis/google-cloud-node
@@ -2773,7 +2773,6 @@ SECTION 2: npm packages (939 packages)
 - long@5.3.2 — Apache-2.0 — https://github.com/dcodeIO/long.js
 - longest-streak@3.1.0 — MIT — https://github.com/wooorm/longest-streak
 - lowlight@3.3.0 — MIT — https://github.com/wooorm/lowlight
-- lru-cache@11.5.2 — BlueOak-1.0.0 — https://github.com/isaacs/node-lru-cache
 - lucide-react@0.468.0 — ISC — https://github.com/lucide-icons/lucide
 - magic-bytes.js@1.13.0 — MIT — https://github.com/LarsKoelpin/magic-bytes
 - make-dir@3.1.0 — MIT — https://github.com/sindresorhus/make-dir
@@ -2843,7 +2842,7 @@ SECTION 2: npm packages (939 packages)
 - mimic-fn@3.1.0 — MIT — https://github.com/sindresorhus/mimic-fn
 - mimic-response@3.1.0 — MIT — https://github.com/sindresorhus/mimic-response
 - minimalistic-assert@1.0.1 — ISC — https://github.com/calvinmetcalf/minimalistic-assert
-- minimatch@11.0.12 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
+- minimatch@11.0.31 — BlueOak-1.0.0 — https://github.com/isaacs/minimatch
 - minimatch@3.1.5 — ISC — https://github.com/isaacs/minimatch
 - minimatch@5.1.9 — ISC — https://github.com/isaacs/minimatch
 - minimist@1.2.8 — MIT — https://github.com/minimistjs/minimist
@@ -2893,7 +2892,7 @@ SECTION 2: npm packages (939 packages)
 - path-exists@4.0.0 — MIT — https://github.com/sindresorhus/path-exists
 - path-is-absolute@1.0.1 — MIT — https://github.com/sindresorhus/path-is-absolute
 - path-key@3.1.1 — MIT — https://github.com/sindresorhus/path-key
-- path-scurry@3.0.3 — BlueOak-1.0.0 — https://github.com/isaacs/path-scurry
+- path-scurry@4.1.8 — BlueOak-1.0.0 — https://github.com/isaacs/path-scurry
 - path-to-regexp@8.4.2 — MIT — https://github.com/pillarjs/path-to-regexp
 - pdfjs-dist@6.5.438 — Apache-2.0 — https://github.com/mozilla/pdf.js
 - picocolors@1.1.1 — ISC — https://github.com/alexeyraspopov/picocolors
@@ -3083,7 +3082,7 @@ SECTION 2: npm packages (939 packages)
 - workerpool@9.1.1 — Apache-2.0 — https://github.com/josdejong/workerpool
 - wrap-ansi@6.2.0 — MIT — https://github.com/chalk/wrap-ansi
 - wrappy@1.0.2 — ISC — https://github.com/npm/wrappy
-- ws@8.23.2 — MIT — https://github.com/websockets/ws
+- ws@8.23.4 — MIT — https://github.com/websockets/ws
 - xml@1.0.1 — MIT — http://github.com/dylang/node-xml
 - xml-js@1.6.11 — MIT — https://github.com/nashwaan/xml-js
 - xmlchars@2.2.0 — MIT — https://github.com/lddubeau/xmlchars
@@ -31804,7 +31803,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
 IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[168] Applies to: npm:@isaacs/nonrecursive-glob-match@1.1.0, npm:lru-cache@11.5.2, npm:minipass@7.1.3, npm:path-scurry@3.0.3, npm:sax@1.6.0, npm:tar@7.5.24
+[168] Applies to: npm:@isaacs/nonrecursive-glob-match@1.1.14, npm:minipass@7.1.3, npm:path-scurry@4.1.8, npm:sax@1.6.0, npm:tar@7.5.24
 ------------------------------------------------------------------------------
 # Blue Oak Model License
 
@@ -34273,7 +34272,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[247] Applies to: npm:chownr@3.0.0, npm:glob@14.0.9, npm:yallist@5.0.0
+[247] Applies to: npm:chownr@3.0.0, npm:glob@15.0.20, npm:yallist@5.0.0
 ------------------------------------------------------------------------------
 All packages under `src/` are licensed according to the terms in
 their respective `LICENSE` or `LICENSE.md` files.
@@ -41600,7 +41599,7 @@ OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[437] Applies to: npm:minimatch@11.0.12
+[437] Applies to: npm:minimatch@11.0.31
 ------------------------------------------------------------------------------
 # Blue Oak Model License
 
@@ -45849,7 +45848,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[561] Applies to: npm:ws@8.23.2
+[561] Applies to: npm:ws@8.23.4
 ------------------------------------------------------------------------------
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
 Copyright (c) 2013 Arnout Kazemier and contributors

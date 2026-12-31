@@ -22,6 +22,7 @@ import {
   clipMcpToolResultText,
   isPortableAcpToolMedia,
   parseAcpMcpToolName,
+  readAcpMcpInvocationId,
   resolveHostMcpReceipt,
   shouldAttachHostMcpProcessMedia,
 } from './mcp-tool-result.js';
@@ -40,10 +41,19 @@ import {
 
 const MAX_TOOL_OUTPUT_CHARS = 200_000;
 const MAX_RECENT_PERMISSION_REJECTIONS = 256;
-
-interface ToolState extends AcpToolCallFields {
+const MAX_MCP_INVOCATION_OWNERS = 4096;
+export interface AcpMcpInvocationOwner {
+  toolCallId: string;
+  token: symbol;
   settled: boolean;
 }
+
+interface ToolState extends AcpToolCallFields {
+  mcpInvocationToken?: symbol;
+  settled: boolean;
+}
+
+type ToolCallSource = 'update' | 'declaration' | 'permission';
 
 interface ThinkingBlock {
   blockId: string;
@@ -56,6 +66,7 @@ export interface AcpUpdateTranslatorOptions {
   now?: () => number;
   takeMcpToolResult?: TakeMcpToolResult;
   mcpServerNames?: readonly string[];
+  mcpInvocationOwners?: Map<string, AcpMcpInvocationOwner>;
   userMessageSource?: MessageSourcePlugin;
 }
 
@@ -74,6 +85,15 @@ function stringify(value: unknown): string {
   } catch {
     return '';
   }
+}
+
+function rememberBoundedId(ids: Set<string>, id: string, limit: number): void {
+  if (ids.has(id)) return;
+  if (ids.size >= limit) {
+    const oldest = ids.values().next().value;
+    if (oldest !== undefined) ids.delete(oldest);
+  }
+  ids.add(id);
 }
 
 function contentBlockText(block: AcpRecord): string {
@@ -220,6 +240,8 @@ export class AcpUpdateTranslator {
   private planTurnId: string | undefined;
   private readonly tools = new Map<string, ToolState>();
   private readonly recentPermissionRejections = new Set<string>();
+  private readonly invocationToolCallIds = new Set<string>();
+  private readonly cancelledMcpInvocationIds = new Set<string>();
   private readonly settledToolCalls = new Set<string>();
   private userMessage: { id?: string; text: string; receivedAt: number } | null = null;
   private pendingEchoes: PendingEcho[] = [];
@@ -288,10 +310,47 @@ export class AcpUpdateTranslator {
     return this.tools.get(toolCallId);
   }
 
-  isRejectedToolUpdate(update: AcpRecord): boolean {
+  shouldIgnoreToolUpdate(update: AcpRecord): boolean {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return false;
     const id = asNonEmptyString(update.toolCallId);
-    return id !== undefined && (this.recentPermissionRejections.has(id) || this.settledToolCalls.has(id));
+    if (id === undefined) return false;
+    if (this.recentPermissionRejections.has(id)) return true;
+    if (update.sessionUpdate === 'tool_call_update' && !this.tools.has(id) && this.settledToolCalls.has(id)) return true;
+    const expected = this.tools.get(id)?.mcpInvocationId;
+    const actual = readAcpMcpInvocationId(update._meta);
+    if (actual && this.cancelledMcpInvocationIds.has(actual)) return true;
+    if (expected === null) {
+      if (actual === undefined || actual === null) return false;
+      return update.sessionUpdate !== 'tool_call' || this.options.mcpInvocationOwners?.has(actual) === true;
+    }
+    if (expected !== undefined) {
+      if (actual === expected) return false;
+      if (update.sessionUpdate === 'tool_call' && actual) {
+        return this.options.mcpInvocationOwners?.has(actual) === true;
+      }
+      return true;
+    }
+    if (update.sessionUpdate === 'tool_call' && actual === undefined) return false;
+    if (update.sessionUpdate === 'tool_call_update') {
+      return actual !== undefined || this.invocationToolCallIds.has(id);
+    }
+    if (actual === undefined) return this.invocationToolCallIds.has(id);
+    return actual !== null && this.options.mcpInvocationOwners?.has(actual) === true;
+  }
+
+  cancelMcpInvocation(toolCallId: string): 'tagged' | 'legacy' | null {
+    const tool = this.tools.get(toolCallId);
+    if (!tool) return null;
+    const parsed = this.mountedMcpTool(tool);
+    if (!parsed) return null;
+    const invocationId = tool.mcpInvocationId;
+    if (!invocationId) {
+      this.options.takeMcpToolResult?.({ ...parsed, input: tool.rawInput, discard: true });
+      return 'legacy';
+    }
+    rememberBoundedId(this.cancelledMcpInvocationIds, invocationId, MAX_MCP_INVOCATION_OWNERS);
+    this.options.takeMcpToolResult?.({ ...parsed, input: tool.rawInput, invocationId, discard: true });
+    return 'tagged';
   }
 
   handleUpdate(update: AcpRecord, ownsTurnPlan = true): AgentEvent[] {
@@ -336,9 +395,9 @@ export class AcpUpdateTranslator {
       }
       case 'tool_call':
       case 'tool_call_update': {
-        if (this.isRejectedToolUpdate(update)) return events;
+        if (this.shouldIgnoreToolUpdate(update)) return events;
         const fields = normalizeToolCallFields(update);
-        if (fields) this.upsertTool(fields, events);
+        if (fields) this.upsertTool(fields, events, update.sessionUpdate === 'tool_call' ? 'declaration' : 'update');
         return events;
       }
       case 'plan':
@@ -388,8 +447,23 @@ export class AcpUpdateTranslator {
   noteToolCall(fields: AcpToolCallFields): { events: AgentEvent[]; toolCall: AcpToolCallFields } {
     const events: AgentEvent[] = [];
     this.flushUserMessage(events);
-    const tool = this.upsertTool(fields, events);
+    const tool = this.upsertTool(fields, events, 'permission');
     return { events, toolCall: { ...tool, ...fields } };
+  }
+
+  acceptToolCall(fields: AcpToolCallFields, freshPermissionIntroduction = false): AgentEvent[] {
+    const tool = this.tools.get(fields.toolCallId);
+    if (!tool || tool.settled) return [];
+    const previousInvocationId = tool.mcpInvocationId;
+    if (typeof fields.mcpInvocationId === 'string' || (freshPermissionIntroduction && tool.mcpInvocationId === undefined)) {
+      this.bindMcpInvocation(tool, fields.mcpInvocationId, true);
+    }
+    if (tool.mcpInvocationId !== previousInvocationId && tool.mcpInvocationId) {
+      const events: AgentEvent[] = [];
+      this.emitToolUse(tool, events, true);
+      return events;
+    }
+    return [];
   }
 
   rejectToolCall(toolCallId: string, message: string): AgentEvent[] {
@@ -397,6 +471,7 @@ export class AcpUpdateTranslator {
     if (!tool || tool.settled) return [];
     tool.settled = true;
     tool.status = 'failed';
+    this.releaseMcpInvocation(tool);
     releaseOutput(tool);
     this.recentPermissionRejections.add(toolCallId);
     if (this.recentPermissionRejections.size > MAX_RECENT_PERMISSION_REJECTIONS) {
@@ -547,8 +622,8 @@ export class AcpUpdateTranslator {
     return events;
   }
 
-  private upsertTool(fields: AcpToolCallFields, events: AgentEvent[]): ToolState {
-    if (!this.tools.has(fields.toolCallId) && this.settledToolCalls.has(fields.toolCallId)) {
+  private upsertTool(fields: AcpToolCallFields, events: AgentEvent[], source: ToolCallSource = 'update'): ToolState {
+    if (source === 'update' && !this.tools.has(fields.toolCallId) && this.settledToolCalls.has(fields.toolCallId)) {
       return { ...fields, settled: true };
     }
     this.flushText(events);
@@ -556,10 +631,13 @@ export class AcpUpdateTranslator {
     this.closeThinking(events);
     let tool = this.tools.get(fields.toolCallId);
     if (!tool) {
-      tool = { ...fields, settled: false };
+      tool = { ...fields, mcpInvocationId: undefined, settled: false };
       this.tools.set(fields.toolCallId, tool);
+      this.bindMcpInvocation(tool, fields.mcpInvocationId, source === 'declaration');
       this.emitToolUse(tool, events);
     } else {
+      const previousInvocationId = tool.mcpInvocationId;
+      if (!tool.settled) this.bindMcpInvocation(tool, fields.mcpInvocationId, source === 'declaration');
       const namingChanged = !tool.settled && (
         (fields.name !== undefined && fields.name !== tool.name)
         || (fields.title !== undefined && fields.title !== tool.title)
@@ -567,6 +645,7 @@ export class AcpUpdateTranslator {
       const wasMountedMcp = namingChanged && this.mountedMcpTool(tool) !== null;
       const metadataChanged = (fields.kind !== undefined && fields.kind !== tool.kind)
         || (fields.locations !== undefined && !isDeepStrictEqual(fields.locations, tool.locations));
+      const invocationChanged = tool.mcpInvocationId !== previousInvocationId;
       if (fields.title !== undefined) tool.title = fields.title;
       if (fields.name !== undefined) tool.name = fields.name;
       if (fields.kind !== undefined) tool.kind = fields.kind;
@@ -575,7 +654,8 @@ export class AcpUpdateTranslator {
       if (fields.locations !== undefined) tool.locations = fields.locations;
       if (!tool.settled && fields.rawOutput !== undefined) tool.rawOutput = fields.rawOutput;
       const inputChanged = fields.rawInput !== undefined && !isDeepStrictEqual(fields.rawInput, tool.rawInput);
-      if (!tool.settled && (inputChanged || metadataChanged || (namingChanged && (wasMountedMcp || this.mountedMcpTool(tool))))) {
+      if (!tool.settled && (inputChanged || metadataChanged || invocationChanged
+        || (namingChanged && (wasMountedMcp || this.mountedMcpTool(tool))))) {
         if (inputChanged) tool.rawInput = fields.rawInput;
         this.emitToolUse(tool, events, true);
       }
@@ -584,6 +664,47 @@ export class AcpUpdateTranslator {
       this.settleTool(tool, events, tool.status === 'failed' ? 'failed' : 'done');
     }
     return tool;
+  }
+
+  private bindMcpInvocation(tool: ToolState, id: string | null | undefined, declaration: boolean): void {
+    if (!declaration) return;
+    if (tool.mcpInvocationId !== id) this.releaseMcpInvocation(tool);
+    if (id === undefined) {
+      tool.mcpInvocationId = undefined;
+      tool.mcpInvocationToken = undefined;
+      this.invocationToolCallIds.delete(tool.toolCallId);
+      return;
+    }
+    const owners = this.options.mcpInvocationOwners;
+    if (id === null) {
+      if (tool.mcpInvocationId === undefined) tool.mcpInvocationId = null;
+      rememberBoundedId(this.invocationToolCallIds, tool.toolCallId, MAX_MCP_INVOCATION_OWNERS);
+      return;
+    }
+    if (this.cancelledMcpInvocationIds.has(id) || tool.mcpInvocationId === id) return;
+    if (owners?.has(id)) {
+      tool.mcpInvocationId = null;
+      tool.mcpInvocationToken = undefined;
+      return;
+    }
+    tool.mcpInvocationId = id;
+    tool.mcpInvocationToken = undefined;
+    rememberBoundedId(this.invocationToolCallIds, tool.toolCallId, MAX_MCP_INVOCATION_OWNERS);
+    if (!owners) return;
+    while (owners.size >= MAX_MCP_INVOCATION_OWNERS) {
+      let oldestSettledId: string | undefined;
+      for (const [invocationId, owner] of owners) {
+        if (owner.settled) {
+          oldestSettledId = invocationId;
+          break;
+        }
+      }
+      if (oldestSettledId === undefined) return;
+      owners.delete(oldestSettledId);
+    }
+    const token = Symbol();
+    tool.mcpInvocationToken = token;
+    owners.set(id, { toolCallId: tool.toolCallId, token, settled: false });
   }
 
   private rememberSettledToolCall(toolCallId: string): void {
@@ -620,6 +741,7 @@ export class AcpUpdateTranslator {
         }),
         toolUseId: tool.toolCallId,
         ...(mcp ? { mcpToolName: `mcp:${mcp.serverName}:${mcp.toolName}` } : {}),
+        ...(tool.mcpInvocationId ? { mcpInvocationId: tool.mcpInvocationId } : {}),
         ...(acpKind ? { acpKind } : {}),
         ...(tool.locations !== undefined ? { acpLocations: tool.locations } : {}),
         ...(inputPatch ? { acpInputPatch: true } : {}),
@@ -632,7 +754,11 @@ export class AcpUpdateTranslator {
     let isError = result !== 'done';
     let rendered = renderAcpToolContent(tool.content, tool.rawOutput);
     let processMedia = collectAcpToolProcessMedia(tool.content, tool.rawOutput);
-    if (this.options.takeMcpToolResult) {
+    const invocationId = tool.mcpInvocationId;
+    const canTakeReceipt = invocationId === undefined
+      || (invocationId !== null && tool.mcpInvocationToken !== undefined
+        && this.options.mcpInvocationOwners?.get(invocationId)?.token === tool.mcpInvocationToken);
+    if (this.options.takeMcpToolResult && canTakeReceipt) {
       const parsed = (tool.name ? parseAcpMcpToolName(tool.name, this.options.mcpServerNames) : null)
         ?? (tool.title ? parseAcpMcpToolName(tool.title, this.options.mcpServerNames) : null);
       if (parsed) {
@@ -640,6 +766,7 @@ export class AcpUpdateTranslator {
           serverName: parsed.serverName,
           toolName: parsed.toolName,
           input: tool.rawInput,
+          ...(invocationId ? { invocationId } : {}),
           requireExactInput: result !== 'done' || rendered.length > 0,
         });
         if (receipt) {
@@ -663,7 +790,15 @@ export class AcpUpdateTranslator {
       },
     });
     events.push({ type: 'tool_result', data: { summary: isError ? 'failed' : 'done', toolUseIds: [tool.toolCallId] } });
+    this.releaseMcpInvocation(tool);
     releaseOutput(tool);
+  }
+
+  private releaseMcpInvocation(tool: ToolState): void {
+    const invocationId = tool.mcpInvocationId;
+    const owners = this.options.mcpInvocationOwners;
+    const owner = invocationId && tool.mcpInvocationToken ? owners?.get(invocationId) : undefined;
+    if (owner && owner.token === tool.mcpInvocationToken) owner.settled = true;
   }
 
   private flushUserMessage(events: AgentEvent[]): void {
