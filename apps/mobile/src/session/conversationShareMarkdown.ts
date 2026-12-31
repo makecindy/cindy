@@ -85,8 +85,8 @@ export function buildConversationShareMarkdownFilename(
   fallbackTitle: string,
 ): string {
   const base =
-    sanitizeFilenameCandidate(title ? redactSensitiveText(title) : title)
-    || sanitizeFilenameCandidate(redactSensitiveText(fallbackTitle))
+    sanitizeFilenameCandidate(sanitizeHeadingMetadata(title))
+    || sanitizeFilenameCandidate(sanitizeHeadingMetadata(fallbackTitle))
     || FALLBACK_FILENAME_BASE;
   return `${base}.md`;
 }
@@ -164,9 +164,10 @@ function safeAttachmentDisplayName(raw: string): string {
     const basename = extractUrlPathnameBasename(normalized);
     return basename ? sanitizeSingleLine(redactSensitiveText(basename)) : "";
   }
-  const parts = normalized.split(/[\\/]/).filter(Boolean);
-  const leaf = (parts[parts.length - 1] ?? normalized).trim();
-  return leaf ? sanitizeSingleLine(redactSensitiveText(leaf)) : "";
+  const mediaFiltered = sanitizeHeadingMetadata(raw);
+  if (!mediaFiltered) return "";
+  const parts = mediaFiltered.split(/[\\/]/).filter(Boolean);
+  return (parts[parts.length - 1] ?? mediaFiltered).trim();
 }
 
 function destinationLabel(destination: string): string {
@@ -461,6 +462,159 @@ function findInlineCodeSpanEnd(
   return -1;
 }
 
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiTagNameChar(code: number): boolean {
+  return isAsciiLetter(code) || (code >= 48 && code <= 57) || code === 45;
+}
+
+function isAsciiAttrNameStart(code: number): boolean {
+  return isAsciiLetter(code) || code === 95 || code === 58;
+}
+
+function isAsciiAttrNameChar(code: number): boolean {
+  return (
+    isAsciiAttrNameStart(code)
+    || (code >= 48 && code <= 57)
+    || code === 46
+    || code === 45
+  );
+}
+
+function isInlineHtmlSpace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n";
+}
+
+function findInlineAngleConstructEnd(source: string, start: number): number {
+  if (source[start] !== "<" || start + 2 >= source.length) return -1;
+  const next = source[start + 1];
+
+  if (next === "!") {
+    if (source.startsWith("<!--", start)) {
+      if (source.startsWith("<!-->", start)) return start + 4;
+      if (source.startsWith("<!--->", start)) return start + 5;
+      const closeIdx = source.indexOf("-->", start + 4);
+      return closeIdx >= 0 ? closeIdx + 2 : -1;
+    }
+    if (source.startsWith("<![CDATA[", start)) {
+      const closeIdx = source.indexOf("]]>", start + 9);
+      return closeIdx >= 0 ? closeIdx + 2 : -1;
+    }
+    if (isAsciiLetter(source.charCodeAt(start + 2))) {
+      let i = start + 3;
+      while (i < source.length && isAsciiLetter(source.charCodeAt(i))) i += 1;
+      if (i < source.length && isInlineHtmlSpace(source[i])) {
+        const closeIdx = source.indexOf(">", i + 1);
+        return closeIdx >= 0 ? closeIdx : -1;
+      }
+    }
+    return -1;
+  }
+
+  if (next === "?") {
+    const closeIdx = source.indexOf("?>", start + 2);
+    return closeIdx >= 0 ? closeIdx + 1 : -1;
+  }
+
+  if (next === "/") {
+    if (!isAsciiLetter(source.charCodeAt(start + 2))) return -1;
+    let i = start + 3;
+    while (i < source.length && isAsciiTagNameChar(source.charCodeAt(i))) i += 1;
+    while (i < source.length && isInlineHtmlSpace(source[i])) i += 1;
+    return source[i] === ">" ? i : -1;
+  }
+
+  if (isAsciiLetter(source.charCodeAt(start + 1))) {
+    let schemeEnd = start + 2;
+    while (schemeEnd < source.length && schemeEnd - (start + 1) < 32) {
+      const code = source.charCodeAt(schemeEnd);
+      if (
+        isAsciiLetter(code)
+        || (code >= 48 && code <= 57)
+        || code === 43
+        || code === 45
+        || code === 46
+      ) {
+        schemeEnd += 1;
+      } else {
+        break;
+      }
+    }
+    if (schemeEnd - (start + 1) >= 2 && source[schemeEnd] === ":") {
+      let i = schemeEnd + 1;
+      while (i < source.length) {
+        const code = source.charCodeAt(i);
+        if (code === 62) return i;
+        if (code <= 32 || code === 60) break;
+        i += 1;
+      }
+    }
+  }
+
+  const emailEnd = source.indexOf(">", start + 1);
+  if (emailEnd > start + 1 && emailEnd - start <= 320) {
+    const candidate = source.slice(start + 1, emailEnd);
+    if (
+      /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/.test(
+        candidate,
+      )
+    ) {
+      return emailEnd;
+    }
+  }
+
+  if (!isAsciiLetter(source.charCodeAt(start + 1))) return -1;
+  let i = start + 2;
+  while (i < source.length && isAsciiTagNameChar(source.charCodeAt(i))) i += 1;
+
+  while (i < source.length) {
+    const wsStart = i;
+    while (i < source.length && isInlineHtmlSpace(source[i])) i += 1;
+    if (i >= source.length) return -1;
+    if (source[i] === ">") return i;
+    if (source[i] === "/" && source[i + 1] === ">") return i + 1;
+    if (i === wsStart || !isAsciiAttrNameStart(source.charCodeAt(i))) return -1;
+    i += 1;
+    while (i < source.length && isAsciiAttrNameChar(source.charCodeAt(i))) i += 1;
+    const afterName = i;
+    while (i < source.length && isInlineHtmlSpace(source[i])) i += 1;
+    if (source[i] !== "=") {
+      i = afterName;
+      continue;
+    }
+    i += 1;
+    while (i < source.length && isInlineHtmlSpace(source[i])) i += 1;
+    if (i >= source.length) return -1;
+    const quote = source[i];
+    if (quote === '"' || quote === "'") {
+      const closeQuote = source.indexOf(quote, i + 1);
+      if (closeQuote < 0) return -1;
+      i = closeQuote + 1;
+    } else {
+      const valStart = i;
+      while (i < source.length) {
+        const ch = source[i];
+        if (
+          isInlineHtmlSpace(ch)
+          || ch === '"'
+          || ch === "'"
+          || ch === "="
+          || ch === "<"
+          || ch === ">"
+          || ch === "`"
+        ) {
+          break;
+        }
+        i += 1;
+      }
+      if (i === valStart) return -1;
+    }
+  }
+  return -1;
+}
+
 function findMatchingBracket(
   source: string,
   openIndex: number,
@@ -481,6 +635,13 @@ function findMatchingBracket(
       }
       while (i + 1 < source.length && source[i + 1] === "`") i += 1;
       continue;
+    }
+    if (ch === "<") {
+      const angleEnd = findInlineAngleConstructEnd(source, i);
+      if (angleEnd >= 0) {
+        i = angleEnd;
+        continue;
+      }
     }
     if (ch === "[") {
       depth += 1;
@@ -757,6 +918,15 @@ function sanitizeImagesInText(
       }
     }
 
+    if (text[index] === "<") {
+      const angleEnd = findInlineAngleConstructEnd(text, index);
+      if (angleEnd >= 0) {
+        output += text.slice(index, angleEnd + 1);
+        index = angleEnd + 1;
+        continue;
+      }
+    }
+
     output += text[index];
     index += 1;
   }
@@ -877,6 +1047,14 @@ function rewriteReferencesInSegment(
       output += segment.slice(index, end);
       index = end;
       continue;
+    }
+    if (segment[index] === "<") {
+      const angleEnd = findInlineAngleConstructEnd(segment, index);
+      if (angleEnd >= 0) {
+        output += segment.slice(index, angleEnd + 1);
+        index = angleEnd + 1;
+        continue;
+      }
     }
     const isImage = segment[index] === "!" && segment[index + 1] === "[";
     const openBracket = isImage ? index + 1 : segment[index] === "[" ? index : -1;
@@ -1094,16 +1272,23 @@ function formatAttachmentNames(
   return formatAttachments ? formatAttachments(names) : `Attachments: ${names.join(", ")}`;
 }
 
+function sanitizeHeadingMetadata(value: string | null | undefined): string {
+  if (!value) return "";
+  const normalized = normalizeLineEndings(value);
+  const firstSanitized = sanitizeUnsafeInlineMedia(normalized);
+  const redacted = redactSensitiveText(firstSanitized);
+  const mediaSanitized =
+    redacted === firstSanitized ? redacted : sanitizeUnsafeInlineMedia(redacted);
+  return sanitizeSingleLine(mediaSanitized);
+}
+
 export function formatConversationShareMarkdown(
   messages: readonly ConversationShareMessage[],
   options: FormatConversationShareMarkdownOptions,
 ): string {
   const sections: string[] = [];
   const headingTitle =
-    sanitizeSingleLine(options.title ? redactSensitiveText(options.title) : options.title)
-    || sanitizeSingleLine(
-      options.fallbackTitle ? redactSensitiveText(options.fallbackTitle) : options.fallbackTitle,
-    );
+    sanitizeHeadingMetadata(options.title) || sanitizeHeadingMetadata(options.fallbackTitle);
   if (headingTitle) {
     sections.push(`# ${headingTitle}`);
   }
@@ -1116,12 +1301,10 @@ export function formatConversationShareMarkdown(
 
   for (const message of messages) {
     const speaker =
-      sanitizeSingleLine(
-        message.author?.name ? redactSensitiveText(message.author.name) : message.author?.name,
-      )
+      sanitizeHeadingMetadata(message.author?.name)
       || (message.kind === "assistant"
-        ? sanitizeSingleLine(redactSensitiveText(options.assistantLabel))
-        : sanitizeSingleLine(redactSensitiveText(options.userLabel)));
+        ? sanitizeHeadingMetadata(options.assistantLabel)
+        : sanitizeHeadingMetadata(options.userLabel));
 
     const messageBlocks: string[] = [`## ${speaker}`];
 

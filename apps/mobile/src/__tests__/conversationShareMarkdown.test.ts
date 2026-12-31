@@ -2247,4 +2247,177 @@ describe("formatConversationShareMarkdown", () => {
     );
     expect(plainMd).toContain("帮我看看：\n普通文字\n\n## You");
   });
+
+  it("skips inline HTML tags, autolinks, and comments before matching backticks while preserving inline code and portable images", () => {
+    const body = [
+      '<span title="`">x</span> ![p](https://cdn.example/p.png?X-Amz-Signature=demo-sig) `',
+      '<https://e.com/`> ![q](https://cdn.example/q.png?X-Amz-Signature=demo-sig) `',
+      '<span title="`"><img src="https://cdn.example/r.png?X-Amz-Signature=demo-sig"> `',
+      '<!-- ` --> ![c](https://cdn.example/c.png?X-Amz-Signature=demo-sig) `',
+      '`<span title="x"> ![in-code](cindy-media://blobs/keep.png)`',
+      '<span class="note">hi</span> ![ok](https://example.com/ok.png)',
+    ].join("\n\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "inline-html-ticks", kind: "assistant", body }],
+      { title: "HtmlTicks", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain('<span title="`">x</span> [p] `');
+    expect(markdown).toContain('<https://e.com/`> [q] `');
+    expect(markdown).toContain('<span title="`">[r.png] `');
+    expect(markdown).toContain("<!-- ` --> [c] `");
+    expect(markdown).not.toContain("X-Amz-Signature");
+    expect(markdown).toContain('`<span title="x"> ![in-code](cindy-media://blobs/keep.png)`');
+    expect(markdown).toContain('<span class="note">hi</span> ![ok](https://example.com/ok.png)');
+
+    const isolatedMd = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "html-tick-ref-1",
+          kind: "assistant",
+          body: '<span title="`">x</span> [Ref][1] `\n\n[1]: https://first.example/page',
+        },
+        {
+          clientId: "html-tick-ref-2",
+          kind: "assistant",
+          body: '<span title="`">y</span> [Ref][1] `\n\n[1]: https://second.example/page',
+        },
+      ],
+      { title: "HtmlTickRef", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    const links: Array<{ text: string; href: string }> = [];
+    marked.walkTokens(marked.lexer(isolatedMd), (token: Token) => {
+      if (token.type === "link") {
+        const link = token as Tokens.Link;
+        links.push({ text: link.text, href: link.href });
+      }
+    });
+    expect(links).toEqual([
+      { text: "Ref", href: "https://first.example/page" },
+      { text: "Ref", href: "https://second.example/page" },
+    ]);
+  });
+
+  it("filters unsafe media markup in titles, fallback titles, speakers, filenames, and attachments while keeping plain special-char titles intact", () => {
+    const htmlTitleMd = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "meta-1",
+          kind: "user",
+          author: {
+            key: "u1",
+            name: '<img src="https://alice:demo-pass@cdn.example/u.png">',
+            avatarText: "A",
+          },
+          body: "Hello",
+          attachments: [
+            { kind: "file", name: '<img src="https://alice:demo-pass@cdn.example">' },
+          ],
+        },
+      ],
+      {
+        title: '<img src="https://alice:demo-pass@cdn.example/a.png">',
+        userLabel: "You",
+        assistantLabel: "Cindy",
+      },
+    );
+    expect(htmlTitleMd).toContain("# [a.png]");
+    expect(htmlTitleMd).toContain("## [u.png]");
+    expect(htmlTitleMd).not.toContain("alice");
+    expect(htmlTitleMd).not.toContain("demo-pass");
+    expect(htmlTitleMd).not.toContain("cdn.example");
+
+    const mdTitleMd = formatConversationShareMarkdown(
+      [{ clientId: "meta-2", kind: "user", body: "Hello" }],
+      {
+        title: "![a](https://cdn.example/a.png?X-Amz-Signature=demo-sig)",
+        userLabel: "You",
+        assistantLabel: "Cindy",
+      },
+    );
+    expect(mdTitleMd).toContain("# [a]");
+    expect(mdTitleMd).not.toContain("X-Amz-Signature");
+
+    const fallbackTitleMd = formatConversationShareMarkdown(
+      [{ clientId: "meta-3", kind: "user", body: "Hello" }],
+      {
+        title: "",
+        fallbackTitle: '<img src="https://alice:demo-pass@cdn.example/fb.png">',
+        userLabel: "You",
+        assistantLabel: "Cindy",
+      },
+    );
+    expect(fallbackTitleMd).toContain("# [fb.png]");
+    expect(fallbackTitleMd).not.toContain("demo-pass");
+
+    const filename = buildConversationShareMarkdownFilename(
+      '<img src="https://alice:demo-pass@cdn.example/a.png">',
+      "Fallback",
+    );
+    expect(filename).not.toContain("alice");
+    expect(filename).not.toContain("demo-pass");
+    expect(filename).not.toContain("cdn.example");
+
+    const specialTitle = "Notes *bold* _it_ a < b [1] `code`";
+    const plainTitleMd = formatConversationShareMarkdown(
+      [{ clientId: "meta-4", kind: "user", body: "Hello" }],
+      { title: specialTitle, userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(plainTitleMd).toContain(`# ${specialTitle}\n`);
+  });
+
+  it("wraps rich button URLs containing parentheses in angle brackets so Markdown links stay intact", () => {
+    const richBody = [
+      "```cindy-ui",
+      JSON.stringify({ seq: 1, version: 1, op: "create", id: "root", kind: "stack" }),
+      JSON.stringify({
+        seq: 2,
+        op: "create",
+        id: "btn-close-paren",
+        kind: "button",
+        parent: "root",
+        props: { label: "Open", open: "https://example.com/file)name.pdf" },
+      }),
+      JSON.stringify({
+        seq: 3,
+        op: "create",
+        id: "btn-open-paren",
+        kind: "button",
+        parent: "root",
+        props: { label: "Doc", open: "https://example.com/dir(1/doc.pdf" },
+      }),
+      JSON.stringify({
+        seq: 4,
+        op: "create",
+        id: "btn-plain",
+        kind: "button",
+        parent: "root",
+        props: { label: "Plain", open: "https://example.com/plain.pdf" },
+      }),
+      "```",
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "rich-btn-parens", kind: "assistant", body: richBody }],
+      { title: "RichBtn", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("[Open](<https://example.com/file)name.pdf>)");
+    expect(markdown).toContain("[Doc](<https://example.com/dir(1/doc.pdf>)");
+    expect(markdown).toContain("[Plain](https://example.com/plain.pdf)");
+
+    const links: Array<{ text: string; href: string }> = [];
+    marked.walkTokens(marked.lexer(markdown), (token: Token) => {
+      if (token.type === "link") {
+        const link = token as Tokens.Link;
+        links.push({ text: link.text, href: link.href });
+      }
+    });
+    expect(links).toEqual([
+      { text: "Open", href: "https://example.com/file)name.pdf" },
+      { text: "Doc", href: "https://example.com/dir(1/doc.pdf" },
+      { text: "Plain", href: "https://example.com/plain.pdf" },
+    ]);
+  });
 });

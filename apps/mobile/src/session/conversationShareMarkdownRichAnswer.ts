@@ -60,6 +60,11 @@ function richNodeTitle(node: RichNode): string {
   );
 }
 
+function formatMarkdownLinkDestination(url: string): string {
+  const safe = url.replace(/[\n\r<>]/g, "");
+  return /[()\s]/.test(safe) ? `<${safe}>` : safe;
+}
+
 function visibleRichChildren(node: RichNode, values: RichValues): string[] {
   const current = values[richString(node, "bind", node.id)];
   if (node.kind === "details" && !current) return [];
@@ -143,7 +148,7 @@ export function conversationShareMarkdownRichBody(
         if (node.kind === "button") {
           const url = richOpenTarget(node, values);
           const link = url
-            ? `[${richString(node, "label", richString(node, "text")) || url}](${url})`
+            ? `[${richString(node, "label", richString(node, "text")) || url}](${formatMarkdownLinkDestination(url)})`
             : "";
           return [link, caption].filter(Boolean).join("\n");
         }
@@ -161,8 +166,7 @@ export function conversationShareMarkdownRichBody(
           } else if (node.kind !== "image" && /^https?:\/\//i.test(safeSrc)) {
             const webUrl = richSafeUrl(safeSrc);
             if (webUrl && isPortableHttpMediaUrl(webUrl)) {
-              const destination = /[()]/.test(webUrl) ? `<${webUrl}>` : webUrl;
-              media = `[${alt || webUrl}](${destination})`;
+              media = `[${alt || webUrl}](${formatMarkdownLinkDestination(webUrl)})`;
             }
           }
           return [media, caption].filter(Boolean).join("\n");
