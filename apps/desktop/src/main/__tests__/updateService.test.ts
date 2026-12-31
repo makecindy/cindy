@@ -243,6 +243,22 @@ type PiSubagentRunsModule = typeof import('@cindy/maker-core/pi-subagent-runs');
 let actualPiSubagentRuns: PiSubagentRunsModule | null = null;
 const acquirePiSubagentLaunchFenceSpy = vi.fn<PiSubagentRunsModule['acquirePiSubagentLaunchFence']>();
 const hasActivePiSubagentRunsSyncSpy = vi.fn<PiSubagentRunsModule['hasActivePiSubagentRunsSync']>();
+type ChildListener = (...args: unknown[]) => void;
+
+function trackChildListeners() {
+  const listeners = new Map<string, ChildListener>();
+  const waiters = new Map<string, Array<() => void>>();
+  const on = vi.fn((event: string, listener: ChildListener) => {
+    listeners.set(event, listener);
+    for (const wake of waiters.get(event) ?? []) wake();
+    waiters.delete(event);
+  });
+  const registered = (event: string) => listeners.has(event)
+    ? Promise.resolve()
+    : new Promise<void>((resolve) => { waiters.set(event, [...(waiters.get(event) ?? []), resolve]); });
+  return { listeners, on, registered };
+}
+
 const stopAllPiSubagentRunsForExitSpy = vi.fn<PiSubagentRunsModule['stopAllPiSubagentRunsForExit']>();
 
 vi.mock('@cindy/maker-core/pi-subagent-runs', async (importOriginal) => {
@@ -1196,16 +1212,17 @@ describe('agent-facing managed app update check', () => {
       Object.defineProperty(process, 'resourcesPath', { value: resourcesPath, configurable: true });
       const tmpdirSpy = vi.spyOn(os, 'tmpdir').mockReturnValue(TEST_ROOT);
       const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-      const childListeners = new Map<string, (...args: unknown[]) => void>();
+      const spawned = trackChildListeners();
+      const childListeners = spawned.listeners;
       spawnProcess.mockImplementationOnce(() => ({
         unref: vi.fn(),
-        on: vi.fn((event: string, listener: (...args: unknown[]) => void) => { childListeners.set(event, listener); }),
+        on: spawned.on,
       }));
       try {
         const pending = service.applyConfirmedAppUpdateForAgent({
           expectedVersion: '0.0.65', beforeRelaunch: async () => true,
         });
-        await vi.waitFor(() => { expect(childListeners.has('error')).toBe(true); });
+        await spawned.registered('error');
         childListeners.get('error')?.(Object.assign(new Error('spawn denied'), { code: 'EACCES' }));
         await vi.advanceTimersByTimeAsync(200);
         await expect(pending).resolves.toMatchObject({ status: 'failed', errorCode: 'updater_spawn_failed' });
@@ -1233,19 +1250,20 @@ describe('agent-facing managed app update check', () => {
       Object.defineProperty(process, 'resourcesPath', { value: resourcesPath, configurable: true });
       const tmpdirSpy = vi.spyOn(os, 'tmpdir').mockReturnValue(TEST_ROOT);
       const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-      const childListeners = new Map<string, (...args: unknown[]) => void>();
+      const spawned = trackChildListeners();
+      const childListeners = spawned.listeners;
       const unref = vi.fn();
       const kill = vi.fn().mockImplementationOnce(() => { throw new Error('ESRCH'); });
       spawnProcess.mockImplementationOnce(() => ({
         unref,
         kill,
-        on: vi.fn((event: string, listener: (...args: unknown[]) => void) => { childListeners.set(event, listener); }),
+        on: spawned.on,
       }));
       try {
         const pending = service.applyConfirmedAppUpdateForAgent({
           expectedVersion: '0.0.65', beforeRelaunch: async () => true,
         });
-        await vi.waitFor(() => { expect(childListeners.has('spawn')).toBe(true); });
+        await spawned.registered('spawn');
         await vi.advanceTimersByTimeAsync(5_000);
         await expect(pending).resolves.toMatchObject({ status: 'failed', errorCode: 'updater_spawn_failed' });
         expect(kill).toHaveBeenCalledTimes(1);
@@ -1280,18 +1298,19 @@ describe('agent-facing managed app update check', () => {
       Object.defineProperty(process, 'resourcesPath', { value: resourcesPath, configurable: true });
       const tmpdirSpy = vi.spyOn(os, 'tmpdir').mockReturnValue(TEST_ROOT);
       const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-      const childListeners = new Map<string, (...args: unknown[]) => void>();
+      const spawned = trackChildListeners();
+      const childListeners = spawned.listeners;
       const kill = vi.fn();
       spawnProcess.mockImplementationOnce(() => ({
         unref: vi.fn(),
         kill,
-        on: vi.fn((event: string, listener: (...args: unknown[]) => void) => { childListeners.set(event, listener); }),
+        on: spawned.on,
       }));
       try {
         const pending = service.applyConfirmedAppUpdateForAgent({
           expectedVersion: '0.0.65', beforeRelaunch: async () => true,
         });
-        await vi.waitFor(() => { expect(childListeners.has('error')).toBe(true); });
+        await spawned.registered('error');
         await vi.advanceTimersByTimeAsync(5_000);
         await expect(pending).resolves.toMatchObject({ status: 'failed', errorCode: 'updater_spawn_failed' });
 
@@ -1329,19 +1348,20 @@ describe('agent-facing managed app update check', () => {
       Object.defineProperty(process, 'resourcesPath', { value: resourcesPath, configurable: true });
       const tmpdirSpy = vi.spyOn(os, 'tmpdir').mockReturnValue(TEST_ROOT);
       const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-      const childListeners = new Map<string, (...args: unknown[]) => void>();
+      const spawned = trackChildListeners();
+      const childListeners = spawned.listeners;
       const unref = vi.fn();
       const kill = vi.fn();
       spawnProcess.mockImplementationOnce(() => ({
         unref,
         kill,
-        on: vi.fn((event: string, listener: (...args: unknown[]) => void) => { childListeners.set(event, listener); }),
+        on: spawned.on,
       }));
       try {
         const pending = service.applyConfirmedAppUpdateForAgent({
           expectedVersion: '0.0.65', beforeRelaunch: async () => true,
         });
-        await vi.waitFor(() => { expect(childListeners.has('spawn')).toBe(true); });
+        await spawned.registered('spawn');
         await vi.advanceTimersByTimeAsync(200);
         childListeners.get('spawn')?.();
         expect(unref).toHaveBeenCalledTimes(1);
@@ -1830,16 +1850,17 @@ describe('binary version checks after an applied update', () => {
     Object.defineProperty(process, 'resourcesPath', { value: resourcesPath, configurable: true });
     const tmpdirSpy = vi.spyOn(os, 'tmpdir').mockReturnValue(TEST_ROOT);
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-    const childListeners = new Map<string, (...args: unknown[]) => void>();
+    const spawned = trackChildListeners();
+    const childListeners = spawned.listeners;
     spawnProcess.mockImplementationOnce(() => ({
       unref: vi.fn(),
-      on: vi.fn((event: string, listener: (...args: unknown[]) => void) => { childListeners.set(event, listener); }),
+      on: spawned.on,
     }));
     service.initUpdateService();
     try {
       await service.checkForUpdate(updateManifest());
       ipcListeners.get('update-relaunch')?.({}, 'dark');
-      await vi.waitFor(() => { expect(childListeners.has('error')).toBe(true); });
+      await spawned.registered('error');
       const [, updaterArgs, updaterOptions] = spawnProcess.mock.calls.at(-1)! as unknown as [string, string[], { env: Record<string, string> }];
       expect(updaterArgs).not.toContain('--install-key');
       expect(updaterOptions.env.CINDY_VERSION_SYNC_KEY).toMatch(/^[0-9a-f-]{36}$/);
