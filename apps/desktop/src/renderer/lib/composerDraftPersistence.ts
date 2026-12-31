@@ -27,9 +27,15 @@ export interface PersistedSupersededRemoteSnapshot {
   updatedAt: number;
 }
 
+export interface PersistedLocalClearBaseline {
+  revision?: number;
+  clearedAt?: number;
+  requestedAt?: number;
+}
+
 interface StoredComposerDraft {
   missingHostHandler?: boolean;
-  localClearBaseline?: { revision: number; clearedAt: number };
+  localClearBaseline?: PersistedLocalClearBaseline;
   pendingClear?: PersistedLocalComposerDraftPendingClear;
   supersededSnapshot?: PersistedSupersededRemoteSnapshot;
   v: 1;
@@ -43,7 +49,7 @@ export interface PersistedComposerDraft {
   text: JSONContent;
   updatedAt: number;
   gestureAt?: number;
-  localClearBaseline?: { revision: number; clearedAt: number };
+  localClearBaseline?: PersistedLocalClearBaseline;
   pendingClear?: PersistedLocalComposerDraftPendingClear;
   supersededSnapshot?: PersistedSupersededRemoteSnapshot;
 }
@@ -111,6 +117,29 @@ function parseStoredSupersededSnapshot(
   };
 }
 
+function parseStoredLocalClearBaseline(
+  rawBaseline: unknown,
+): PersistedLocalClearBaseline | undefined {
+  if (!rawBaseline || typeof rawBaseline !== 'object') return undefined;
+  const candidate = rawBaseline as Partial<PersistedLocalClearBaseline>;
+  const hasObserved =
+    typeof candidate.revision === 'number' &&
+    Number.isSafeInteger(candidate.revision) &&
+    candidate.revision > 0 &&
+    typeof candidate.clearedAt === 'number' &&
+    Number.isSafeInteger(candidate.clearedAt) &&
+    candidate.clearedAt >= 0;
+  const hasRequestedAt =
+    typeof candidate.requestedAt === 'number' &&
+    Number.isSafeInteger(candidate.requestedAt) &&
+    candidate.requestedAt >= 0;
+  if (!hasObserved && !hasRequestedAt) return undefined;
+  return {
+    ...(hasObserved ? { revision: candidate.revision, clearedAt: candidate.clearedAt } : {}),
+    ...(hasRequestedAt ? { requestedAt: candidate.requestedAt } : {}),
+  };
+}
+
 function parseStored(raw: string): StoredComposerDraft | null {
   try {
     const parsed = JSON.parse(raw) as Partial<StoredComposerDraft> | null;
@@ -125,7 +154,7 @@ function parseStored(raw: string): StoredComposerDraft | null {
     ) {
       return null;
     }
-    const baseline = parsed.localClearBaseline;
+    const localClearBaseline = parseStoredLocalClearBaseline(parsed.localClearBaseline);
     const pendingClear = parseStoredPendingClear(parsed.pendingClear);
     const supersededSnapshot = parseStoredSupersededSnapshot(parsed.supersededSnapshot);
     return {
@@ -135,10 +164,7 @@ function parseStored(raw: string): StoredComposerDraft | null {
       ...(typeof parsed.gestureAt === 'number' && Number.isFinite(parsed.gestureAt)
         ? { gestureAt: parsed.gestureAt }
         : {}),
-      ...(baseline && Number.isSafeInteger(baseline.revision) && baseline.revision > 0 &&
-        Number.isSafeInteger(baseline.clearedAt) && baseline.clearedAt >= 0
-        ? { localClearBaseline: { revision: baseline.revision, clearedAt: baseline.clearedAt } }
-        : {}),
+      ...(localClearBaseline ? { localClearBaseline } : {}),
       ...(parsed.missingHostHandler === true ? { missingHostHandler: true } : {}),
       ...(pendingClear ? { pendingClear } : {}),
       ...(supersededSnapshot ? { supersededSnapshot } : {}),
@@ -374,6 +400,11 @@ export function updateMissingHostDraft(
   text?: JSONContent | null,
   through?: number,
   byGestureAt = false,
+  options?: {
+    localClearBaseline?: PersistedLocalClearBaseline;
+    preserveLocalClearRequestedAt?: number;
+    requiredLocalClearRequestedAt?: number;
+  },
 ): { updatedAt: number; gestureAt?: number } | undefined {
   try {
     const store = storage();
@@ -388,11 +419,29 @@ export function updateMissingHostDraft(
               ? (staged.pendingClear.gestureAt ?? staged.pendingClear.clearedAt)
               : staged.updatedAt))
         : staged.updatedAt;
-      if (staged.missingHostHandler && (through === undefined || stagedTime <= through)) store.removeItem(storageKey);
+      if (
+        staged.missingHostHandler &&
+        (through === undefined || stagedTime <= through) &&
+        (options?.preserveLocalClearRequestedAt === undefined ||
+          staged.localClearBaseline?.requestedAt !== options.preserveLocalClearRequestedAt)
+      ) {
+        store.removeItem(storageKey);
+      }
+      return undefined;
+    }
+    if (
+      options?.requiredLocalClearRequestedAt !== undefined &&
+      staged.localClearBaseline?.requestedAt !== options.requiredLocalClearRequestedAt
+    ) {
       return undefined;
     }
     if (JSON.stringify(staged.text) === JSON.stringify(text)) {
-      store.setItem(storageKey, JSON.stringify({ ...staged, missingHostHandler: true }));
+      const next: StoredComposerDraft = {
+        ...staged,
+        missingHostHandler: true,
+        ...(options?.localClearBaseline ? { localClearBaseline: options.localClearBaseline } : {}),
+      };
+      store.setItem(storageKey, JSON.stringify(next));
       return {
         updatedAt: staged.updatedAt,
         ...(staged.gestureAt !== undefined ? { gestureAt: staged.gestureAt } : {}),

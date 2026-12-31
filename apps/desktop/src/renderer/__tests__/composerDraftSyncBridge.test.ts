@@ -1517,6 +1517,87 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it.each([
+    'own-after-push',
+    'peer-after-push',
+    'later-clear-after-push',
+    'own-before-push',
+    'peer-before-push',
+    'remote-peer-push',
+  ] as const)(
+    'recovers edits staged before a clear push only when the tombstone matches the pending clear: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `restart-pre-push-clear-${mode}`;
+      const bridge = createBridge({ isKnownLocalSession: () => true });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      const clear = Promise.withResolvers<unknown>();
+      localMutate.mockReturnValueOnce(clear.promise);
+      const clearing = bridge.pushClear(sessionKey, 'sent');
+      const requestedAt = (localMutate.mock.calls[0]?.[0] as { updatedAt: number }).updatedAt;
+      const next = plainTextToComposerDocument('typed before push');
+      activeText.set(sessionKey, next);
+      bridge.stageLocalTextEdit(sessionKey, next);
+      await bridge.pushText(sessionKey, next);
+      expect(localMutate).toHaveBeenCalledOnce();
+      expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{
+        sessionId: sessionKey, text: next, localClearBaseline: { requestedAt },
+      }]);
+      const clearedAt = Date.now() + 1000;
+      if (mode === 'remote-peer-push') {
+        localPushCb?.({
+          sessionKey, op: 'clear', revision: 2, draft: null, clearedAt, updatedAt: clearedAt,
+          sourceDeviceId: 'peer-device',
+        }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+        bridge.resetForTest();
+        clear.resolve({ applied: true, revision: 2, draft: null, clearedAt });
+        await clearing;
+        return;
+      }
+      if (mode.endsWith('-after-push')) {
+        localPushCb?.({
+          sessionKey, op: 'clear', revision: 2, draft: null, clearedAt, updatedAt: clearedAt,
+        }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+        expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{
+          sessionId: sessionKey, text: next, localClearBaseline: { revision: 2, clearedAt, requestedAt },
+        }]);
+      }
+      bridge.resetForTest();
+      clear.resolve({ applied: true, revision: 2, draft: null, clearedAt });
+      await clearing;
+      activeText.clear();
+      const shouldRecover = mode === 'own-after-push' || mode === 'own-before-push';
+      const listedClearedAt = mode === 'later-clear-after-push' ? clearedAt + 1 : clearedAt;
+      const listedRequestedAt =
+        mode === 'peer-after-push' || mode === 'peer-before-push'
+          ? requestedAt + 1
+          : mode === 'later-clear-after-push'
+            ? requestedAt + 2
+            : requestedAt;
+      localList.mockResolvedValueOnce({
+        drafts: [],
+        revision: 2,
+        clearedBySessionKey: { [sessionKey]: listedClearedAt },
+        localClearRequestedAtBySessionKey: { [sessionKey]: listedRequestedAt },
+      });
+      const restarted = createBridge({ isKnownLocalSession: () => true });
+      await restarted.hydrateOwner(ownerId, ownerPrefix);
+      expect(activeText.get(sessionKey) ?? null).toEqual(shouldRecover ? next : null);
+      expect(localMutate).toHaveBeenCalledOnce();
+      if (!shouldRecover) {
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+      } else {
+        const edited = plainTextToComposerDocument('continued after pre-push restart');
+        activeText.set(sessionKey, edited);
+        restarted.stageLocalTextEdit(sessionKey, edited);
+        await restarted.pushText(sessionKey, edited);
+        expect(localMutate.mock.calls.at(-1)?.[0]).toMatchObject({ op: 'setText', baseRevision: 2 });
+      }
+    },
+  );
+
   it.each(['ack', 'lost-reply', 'lost-both', 'push-peer', 'push-failed-list', 'new-session', 'peer-clear', 'list-peer', 'failed-list', 'failed-list-edit', 'new-session-peer'] as const)(
     'keeps a queued local successor behind its clear until confirmed: %s', async mode => {
       setDataOwnerGeneration(ownerId, 1);
