@@ -12,7 +12,7 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
-import { isWindowShown, startVisibleInterval } from '@/hooks/useWindowVisible';
+import { startVisibleInterval } from '@/hooks/useWindowVisible';
 import { toast } from '@/lib/toast';
 import type { ProviderShareVisibility } from '../../../shared/providerShareInsights';
 import {
@@ -44,7 +44,7 @@ export function ProviderShareVisibilitySection({
     const generation = ++sequence.current;
     setView(null);
     const load = async () => {
-      if (reading || saving.current || !isWindowShown()) return;
+      if (reading || saving.current || document.visibilityState === 'hidden') return;
       reading = true;
       const write = writes.current;
       try {

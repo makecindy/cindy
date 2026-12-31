@@ -79,7 +79,7 @@ export function SharedProviderGroupStatus({
       void reload();
     };
     const reload = async () => {
-      if (!current() || pending || !isWindowShown()) return;
+      if (!current() || pending || document.visibilityState === 'hidden') return;
       clearTimeout(timer);
       queuedReload = false;
       queuedTransportRecovery = false;

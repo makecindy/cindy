@@ -206,7 +206,6 @@ export function useProviderShareWeeklyQuota(deviceId: string): ProviderWeeklyQuo
       if (timer) clearTimeout(timer);
       if (!current()) return;
       if (document.visibilityState === 'hidden') { clear(entry); return; }
-      if (!isWindowShown()) return;
       const remaining = Math.max(entry.readNotBefore, entry.lastRead + RECHECK_MS) - Date.now();
       if (remaining > 0) {
         timer = setTimeout(load, remaining);
@@ -236,7 +235,9 @@ export function useProviderShareWeeklyQuota(deviceId: string): ProviderWeeklyQuo
       void entry.pending.finally(() => {
         if (current()) {
           if (timer) clearTimeout(timer);
-          timer = setTimeout(load, Math.max(0, RECHECK_MS - (Date.now() - entry.lastRead)));
+          timer = setTimeout(() => {
+            if (isWindowShown()) load();
+          }, Math.max(0, RECHECK_MS - (Date.now() - entry.lastRead)));
         }
       });
     };

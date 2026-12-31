@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ReactElement, ReactNode } from 'react';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderShareReceived } from '@cindy/device-link';
 
@@ -50,9 +50,11 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
 
 const reads: string[] = [];
 let ownedChanged: (() => void) | undefined;
+let remaining = 73.2;
+let groupState = 'available';
 const count = (action: string) => reads.filter((read) => read === action).length;
 
-function answer(action: string): unknown {
+function answer(action: string, includeUsage = false): unknown {
   reads.push(action);
   switch (action) {
     case 'owned': return { ready: true, shares: [] };
@@ -68,10 +70,15 @@ function answer(action: string): unknown {
     case 'shared-provider-ids': return { ready: true, providerIds: ['xd'] };
     case 'insights':
       return {
-        version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' },
-        quota: { accounts: [] }, usage: null,
+        version: 1, capabilities: { quota: true, usage: true },
+        status: { quota: 'ready', usage: includeUsage ? 'ready' : 'not-requested' },
+        quota: { group: false, partial: false, accounts: [{
+          state: 'ready', updatedAt: null, windows: [],
+          balance: { remaining, total: 100, currency: 'USD', resetsAt: null, pools: [{ kind: 'plan', remaining, total: 100 }] },
+        }] },
+        usage: includeUsage ? { todayKey: '2026-12-31', coverageStart: null, parties: [] } : null,
       };
-    case 'maker:provider:list': return { providers: [{ id: 'openai', groupSize: 1, groupStatus: ['available'] }] };
+    case 'maker:provider:list': return { providers: [{ id: 'openai', groupSize: 1, groupStatus: [groupState] }] };
     default: throw new Error(`unexpected ${action}`);
   }
 }
@@ -113,10 +120,12 @@ beforeEach(() => {
   vi.useFakeTimers();
   setDataOwnerGeneration('locked-owner');
   reads.length = 0;
+  remaining = 73.2;
+  groupState = 'available';
   Object.assign(window, {
     electronAPI: {
       providerShare: {
-        command: async (command: { action: string }) => answer(command.action),
+        command: async (command: { action: string; includeUsage?: boolean }) => answer(command.action, command.includeUsage),
         onOwnedChanged: (listener: () => void) => {
           ownedChanged = listener;
           return () => undefined;
@@ -167,26 +176,67 @@ describe('share pages left open while the screen is locked', () => {
     for (const action of actions) expect(count(action)).toBeGreaterThan(catchUp);
   });
 
-  it('keeps showing the last quota while locked instead of falling back to loading', async () => {
+  it('keeps the quota shown while locked and replaces it after unlock', async () => {
     const view = render(<ProviderShareInsightsSection share={share} />);
     await pass(0);
-    const shown = view.container.innerHTML;
+    expect(view.container.textContent).toContain('73.20');
 
     await setLocked(true);
+    remaining = 41.5;
     await pass(HOUR_MS);
-    expect(view.container.innerHTML).toBe(shown);
+    expect(view.container.textContent).toContain('73.20');
+
+    await setLocked(false);
+    expect(view.container.textContent).toContain('41.50');
+    expect(view.container.textContent).not.toContain('73.20');
   });
 
-  it('rereads a sharing change that arrived during a short lock', async () => {
+  it('still opens usage details for someone using the covered screen remotely, without resuming the timer', async () => {
+    render(<ProviderShareInsightsSection share={share} />);
+    await pass(0);
+    await setLocked(true);
+    reads.length = 0;
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'providerShare.insights.usageTitle' })); });
+    await pass(0);
+    expect(count('insights')).toBe(1);
+    expect(screen.queryByText('providerShare.manage.loading')).toBeNull();
+
+    await pass(HOUR_MS);
+    expect(count('insights')).toBe(1);
+  });
+
+  it('still refreshes the group status on request while covered, without resuming the timer', async () => {
+    render(<SharedProviderGroupStatus deviceId="share:one" providerId="openai" initialSize={1} />);
+    await pass(0);
+    await setLocked(true);
+    reads.length = 0;
+    groupState = 'paused';
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'providerShare.received.groupStatus.refresh' }));
+    });
+    await pass(0);
+    expect(screen.getByText('providerShare.received.groupStatus.state.paused')).toBeTruthy();
+    await pass(HOUR_MS);
+    expect(count('maker:provider:list')).toBe(1);
+  });
+
+  it.each(readers)('%s loads once when opened while covered', async (_name, element, hourly, once) => {
+    await setLocked(true);
+    render(element());
+    await pass(HOUR_MS);
+    expect(Object.fromEntries(Object.keys(hourly).map((action) => [action, count(action)])))
+      .toEqual(Object.fromEntries(Object.keys(hourly).map((action) => [action, once])));
+  });
+
+  it('applies a sharing change that arrives while locked', async () => {
     render(<ProviderShareVisibilitySection providerId="xd" />);
     await pass(0);
     await setLocked(true);
     reads.length = 0;
     ownedChanged?.();
-    await pass(1_000);
-    expect(count('get-visibility')).toBe(0);
-
-    await setLocked(false);
+    await pass(HOUR_MS);
     expect(count('get-visibility')).toBe(1);
   });
 });

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { isWindowShown, subscribeWindowShown } from '@/hooks/useWindowVisible';
+import { startVisibleInterval } from '@/hooks/useWindowVisible';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { isProviderManagementOutdated, providerShareManagementCommand } from '@/features/provider-group/providerManagement';
 import type { ProviderShareCommandResult } from '../../../shared/providerShare';
@@ -34,6 +34,7 @@ export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProv
   useEffect(() => {
     let disposed = false;
     const current = () => !disposed && isDataOwnerGenerationCurrent(owner);
+    const visible = () => document.visibilityState !== 'hidden';
     const hosts: (string | null)[] = [null, ...JSON.parse(devicesKey)];
     const inFlight = new Set<string | null>();
     const refreshAgain = new Set<string | null>();
@@ -44,7 +45,7 @@ export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProv
       return { ready: state.ready, providerIds: state.shares.filter(share => share.members.length > 0).map(share => share.providerId) };
     };
     const load = async (deviceId: string | null) => {
-      if (!current() || !isWindowShown()) return;
+      if (!current() || !visible()) return;
       if (deviceId && Date.now() < (legacyRefreshAfter.get(deviceId) ?? 0)) return;
       if (inFlight.has(deviceId)) {
         refreshAgain.add(deviceId);
@@ -60,7 +61,7 @@ export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProv
           try {
             state = await providerShareManagementCommand({ action: 'shared-provider-ids' }, deviceId ?? undefined);
           } catch (error) {
-            if (!deviceId || !isProviderManagementOutdated(error) || !current() || !isWindowShown()) throw error;
+            if (!deviceId || !isProviderManagementOutdated(error) || !current() || !visible()) throw error;
             state = await readLegacy(deviceId);
           }
         }
@@ -80,17 +81,15 @@ export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProv
       }
     };
     const refresh = () => {
-      if (isWindowShown()) hosts.forEach(deviceId => { void load(deviceId); });
+      if (visible()) hosts.forEach(deviceId => { void load(deviceId); });
     };
     refresh();
     const off = window.electronAPI?.providerShare?.onOwnedChanged?.(() => { void load(null); });
-    const timer = window.setInterval(refresh, 30_000);
-    const offShown = subscribeWindowShown(refresh);
+    const stopRefreshing = startVisibleInterval(refresh, 30_000, { triggerOnResume: true });
     return () => {
       disposed = true;
       off?.();
-      window.clearInterval(timer);
-      offShown();
+      stopRefreshing();
     };
   }, [owner, devicesKey]);
 
