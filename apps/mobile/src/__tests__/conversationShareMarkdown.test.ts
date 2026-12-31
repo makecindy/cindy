@@ -907,4 +907,95 @@ describe("formatConversationShareMarkdown", () => {
     expect(markdown).not.toContain("e5.png");
     expect(markdown).not.toContain("indy-media");
   });
+
+  it("does not pair unpaired backticks across block boundaries while preserving wrapped same-paragraph code spans and reference isolation", () => {
+    const body = [
+      "First paragraph has a lone ` backtick",
+      "",
+      "![para-img](cindy-media://blobs/cross-para.png)",
+      '<img src="https://cdn.example.com/cross-html.png?token=placeholder-token" alt="CrossHtml">',
+      "",
+      "Second paragraph also has a lone ` backtick",
+      "",
+      "> Quote paragraph one with ` backtick",
+      ">",
+      "> ![quote-img](cindy-media://blobs/cross-quote.png)",
+      ">",
+      "> Quote paragraph two with ` backtick",
+      "",
+      "- List item one has a lone ` backtick",
+      "  ![ul-img](cindy-media://blobs/cross-ul.png)",
+      "- List item two has a lone ` backtick",
+      "",
+      "1. Ordered item one has ` backtick",
+      "   ![ol-img](xdt-image://cross-ol.png)",
+      "2. Ordered item two has ` backtick",
+      "",
+      "Before heading with ` backtick",
+      "### Section",
+      "![heading-img](cindy-media://blobs/cross-heading.png)",
+      "After heading with ` backtick",
+      "",
+      "Same paragraph wrapped `![keep-wrap](cindy-media://blobs/keep-wrap.png)",
+      'and <img src="xdt-image://keep-wrap-html.png">` stays code.',
+    ].join("\n");
+
+    const markdown = formatConversationShareMarkdown(
+      [{ clientId: "bt-bounds", kind: "assistant", body }],
+      { title: "Backticks", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    expect(markdown).toContain("[para-img]");
+    expect(markdown).toContain("[CrossHtml]");
+    expect(markdown).toContain("> [quote-img]");
+    expect(markdown).toContain("  [ul-img]");
+    expect(markdown).toContain("   [ol-img]");
+    expect(markdown).toContain("[heading-img]");
+    expect(markdown).not.toContain("cross-para.png");
+    expect(markdown).not.toContain("placeholder-token");
+    expect(markdown).not.toContain("cross-quote.png");
+    expect(markdown).not.toContain("cross-ul.png");
+    expect(markdown).not.toContain("cross-ol.png");
+    expect(markdown).not.toContain("cross-heading.png");
+
+    expect(markdown).toContain(
+      'Same paragraph wrapped `![keep-wrap](cindy-media://blobs/keep-wrap.png)\nand <img src="xdt-image://keep-wrap-html.png">` stays code.',
+    );
+
+    const refMarkdown = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "bt-ref-1",
+          kind: "assistant",
+          body: [
+            "Intro with lone ` backtick",
+            "",
+            "First [Report][1]",
+            "",
+            "Outro with lone ` backtick",
+            "",
+            "[1]: https://first.example/report",
+          ].join("\n"),
+        },
+        {
+          clientId: "bt-ref-2",
+          kind: "assistant",
+          body: "Second [Report][1]\n\n[1]: https://second.example/report",
+        },
+      ],
+      { title: "BacktickRefs", userLabel: "You", assistantLabel: "Cindy" },
+    );
+
+    const links: Array<{ text: string; href: string }> = [];
+    marked.walkTokens(marked.lexer(refMarkdown), (token: Token) => {
+      if (token.type === "link") {
+        const link = token as Tokens.Link;
+        links.push({ text: link.text, href: link.href });
+      }
+    });
+    expect(links).toEqual([
+      { text: "Report", href: "https://first.example/report" },
+      { text: "Report", href: "https://second.example/report" },
+    ]);
+  });
 });

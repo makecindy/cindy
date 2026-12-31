@@ -510,6 +510,77 @@ function parseHtmlImgTagAttrs(rawTagBody: string): {
   return { srcs, srcsetUrls, alt, title };
 }
 
+function computeInlineCodeStartContext(
+  source: string,
+  tickStart: number,
+): { startBqDepth: number; startMaxIndent: number } {
+  const lineStart = source.lastIndexOf("\n", tickStart - 1) + 1;
+  const linePrefix = source.slice(lineStart, tickStart);
+  const bqMatch = linePrefix.match(/^(?: {0,3}>[ \t]?)+/);
+  const startBqDepth = bqMatch ? (bqMatch[0].match(/>/g) ?? []).length : 0;
+  let rest = bqMatch ? linePrefix.slice(bqMatch[0].length) : linePrefix;
+  let indent = 0;
+  while (rest.length > 0) {
+    const wsMatch = rest.match(/^[ \t]+/);
+    const wsCols = wsMatch ? measureLeadingWhitespace(wsMatch[0], indent).cols : 0;
+    const afterWs = wsMatch ? rest.slice(wsMatch[0].length) : rest;
+    const listMatch = afterWs.match(/^([-+*]|\d{1,9}[.)])([ \t]+)/);
+    if (listMatch && wsCols <= 3) {
+      const markerCols =
+        listMatch[1].length
+        + measureLeadingWhitespace(listMatch[2], indent + wsCols + listMatch[1].length).cols;
+      indent += wsCols + markerCols;
+      rest = afterWs.slice(listMatch[0].length);
+      continue;
+    }
+    indent += wsCols;
+    break;
+  }
+  return { startBqDepth, startMaxIndent: indent + 3 };
+}
+
+function isInlineCodeBoundaryLine(
+  line: string,
+  startBqDepth: number,
+  startMaxIndent: number,
+): boolean {
+  const bqMatch = line.match(/^(?: {0,3}>[ \t]?)+/);
+  const lineBqDepth = bqMatch ? (bqMatch[0].match(/>/g) ?? []).length : 0;
+  if (lineBqDepth > startBqDepth) return true;
+  const stripped = bqMatch ? line.slice(bqMatch[0].length) : line;
+  if (/^[ \t]*$/.test(stripped)) return true;
+  const ws = measureLeadingWhitespace(stripped, 0);
+  if (ws.cols > startMaxIndent) return false;
+  const afterIndent = stripped.slice(ws.pos);
+  if (/^#{1,6}(?:[ \t]|$)/.test(afterIndent)) return true;
+  if (/^(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.test(afterIndent)) return true;
+  if (/^(?:`{3,}[^`]*$|~{3,})/.test(afterIndent)) return true;
+  if (/^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|=+[ \t]*)$/.test(afterIndent)) {
+    return true;
+  }
+  return false;
+}
+
+function findClosingTicksInRange(
+  source: string,
+  start: number,
+  end: number,
+  closingTicks: string,
+  tickCount: number,
+): number {
+  let searchFrom = start;
+  while (searchFrom < end) {
+    const candidate = source.indexOf(closingTicks, searchFrom);
+    if (candidate < 0 || candidate + tickCount > end) return -1;
+    const beforeOk = candidate === 0 || source[candidate - 1] !== "`";
+    const afterOk =
+      candidate + tickCount >= source.length || source[candidate + tickCount] !== "`";
+    if (beforeOk && afterOk) return candidate + tickCount;
+    searchFrom = candidate + 1;
+  }
+  return -1;
+}
+
 function findInlineCodeSpanEnd(source: string, tickStart: number): number {
   let tickCount = 0;
   while (tickStart + tickCount < source.length && source[tickStart + tickCount] === "`") {
@@ -517,15 +588,31 @@ function findInlineCodeSpanEnd(source: string, tickStart: number): number {
   }
   if (tickCount === 0) return -1;
   const closingTicks = "`".repeat(tickCount);
-  let searchFrom = tickStart + tickCount;
-  while (searchFrom < source.length) {
-    const candidate = source.indexOf(closingTicks, searchFrom);
-    if (candidate < 0) return -1;
-    const beforeOk = candidate === 0 || source[candidate - 1] !== "`";
-    const afterOk =
-      candidate + tickCount >= source.length || source[candidate + tickCount] !== "`";
-    if (beforeOk && afterOk) return candidate + tickCount;
-    searchFrom = candidate + 1;
+  const firstSearchFrom = tickStart + tickCount;
+  const firstNewline = source.indexOf("\n", firstSearchFrom);
+  const firstLineEnd = firstNewline < 0 ? source.length : firstNewline;
+
+  const sameLineHit = findClosingTicksInRange(
+    source,
+    firstSearchFrom,
+    firstLineEnd,
+    closingTicks,
+    tickCount,
+  );
+  if (sameLineHit >= 0) return sameLineHit;
+  if (firstNewline < 0) return -1;
+
+  const { startBqDepth, startMaxIndent } = computeInlineCodeStartContext(source, tickStart);
+  let lineStart = firstNewline + 1;
+  while (lineStart <= source.length) {
+    const nextNewline = source.indexOf("\n", lineStart);
+    const lineEnd = nextNewline < 0 ? source.length : nextNewline;
+    const line = source.slice(lineStart, lineEnd);
+    if (isInlineCodeBoundaryLine(line, startBqDepth, startMaxIndent)) return -1;
+    const hit = findClosingTicksInRange(source, lineStart, lineEnd, closingTicks, tickCount);
+    if (hit >= 0) return hit;
+    if (nextNewline < 0) break;
+    lineStart = nextNewline + 1;
   }
   return -1;
 }
