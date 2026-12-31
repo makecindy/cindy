@@ -386,7 +386,7 @@ import {
   readPluginEnginePoolSnapshot,
   readPluginEngineSessionAccountSnapshot,
 } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
-import { readInheritedAutoReservePercent } from '../../desktop/src/main/device-link/providerShareReserveRuntime.js';
+import { readInheritedAutoReservePercent, requireInheritedAutoReservePercent } from '../../desktop/src/main/device-link/providerShareReserveRuntime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
 import { readHostRemoteContextWindowCatalog } from './assembly/wiring/provider-directory.js';
 import { createHostBotGroupOutboxRuntime } from './ipc-bindings/maker-bot-group-outbox-runtime.js';
@@ -7373,6 +7373,7 @@ function startDeviceLink(): void {
     isRemoteProviderInvocationAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
     modelAccess: () => pluginEngines?.remoteModelAccess ?? null,
     readInheritedReserve: readInheritedAutoReservePercent,
+    requireInheritedReserve: id => requireInheritedAutoReservePercent(id, () => hostModelGroups.refresh()),
     readBoundSubscriptionBelowReserve: readHostBoundSubscriptionBelowReserve,
     readBoundPluginEngineBelowReserve,
     piAgentHome: () => path.join(resolveHostDataDir(), 'pi-agent-home'),
