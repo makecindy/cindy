@@ -48,6 +48,7 @@ export const CUSTODY_QUOTA_REPEAT_JITTER_MS = 90_000;
 export const CUSTODY_STARTUP_RETRY_BASE_MS = 30_000;
 export const CUSTODY_STARTUP_RETRY_MAX_DELAY_MS = 10 * 60_000;
 export const CUSTODY_STARTUP_RETRY_MAX_ATTEMPTS = 6;
+export const CUSTODY_REFRESH_MAX_ATTEMPTS = 6;
 
 const NEWLINE_TAB_PATTERN = /[\r\n\t]+/g;
 const ZERO_WIDTH_BIDI_CONTROL_PATTERN = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
@@ -690,64 +691,64 @@ export function createProviderShareCustodyService(
     const opScope = syncScope();
     if (loadFlight) return loadFlight;
     const opEpoch = epoch;
-    const startWriteVersion = writeVersion;
-    let shouldRefetch = false;
-    const flight = (async () => {
-      let raw: unknown;
-      try {
-        raw = await ports.fetchCustodyList();
-      } catch (error) {
-        if (errorRecord(error).status === 404) {
-          if (stopped || epoch !== opEpoch || activeScope !== opScope || ports.scopeKey() !== opScope || boundaryPending() || !ports.isOrgMember()) {
-            return;
+    const isStale = () => (
+      stopped
+      || epoch !== opEpoch
+      || activeScope !== opScope
+      || ports.scopeKey() !== opScope
+      || boundaryPending()
+      || !ports.isOrgMember()
+    );
+    const flight: Promise<void> = (async () => {
+      for (let attempt = 0; attempt < CUSTODY_REFRESH_MAX_ATTEMPTS; attempt += 1) {
+        if (isStale()) return;
+        const startWriteVersion = writeVersion;
+        let raw: unknown;
+        let notFound = false;
+        try {
+          raw = await ports.fetchCustodyList();
+        } catch (error) {
+          if (errorRecord(error).status === 404) {
+            notFound = true;
+          } else {
+            throw mapCustodyServerError(error);
           }
-          if (writeVersion !== startWriteVersion) {
-            shouldRefetch = true;
-            return;
-          }
+        }
+        if (isStale()) return;
+        if (writeVersion !== startWriteVersion) {
+          continue;
+        }
+        if (notFound) {
           featureEnabled = false;
           consoleUrlPath = CUSTODY_DEFAULT_CONSOLE_PATH;
           items.clear();
-          loaded = true;
-          cancelStartupRetryTimer();
-          startupRetryAttempts = 0;
-          reconcileTimers();
-          return;
+        } else {
+          const parsed = parseCustodyListResponse(raw);
+          featureEnabled = parsed.enabled;
+          consoleUrlPath = parsed.consoleUrlPath;
+          items.clear();
+          if (parsed.enabled) {
+            for (const item of parsed.items) {
+              items.set(item.providerId, item);
+            }
+          }
         }
-        throw mapCustodyServerError(error);
-      }
-      if (stopped || epoch !== opEpoch || activeScope !== opScope || ports.scopeKey() !== opScope || boundaryPending() || !ports.isOrgMember()) {
+        loaded = true;
+        cancelStartupRetryTimer();
+        startupRetryAttempts = 0;
+        reconcileTimers();
         return;
       }
-      if (writeVersion !== startWriteVersion) {
-        shouldRefetch = true;
-        return;
-      }
-      const parsed = parseCustodyListResponse(raw);
-      featureEnabled = parsed.enabled;
-      consoleUrlPath = parsed.consoleUrlPath;
-      items.clear();
-      if (parsed.enabled) {
-        for (const item of parsed.items) {
-          items.set(item.providerId, item);
-        }
-      }
-      loaded = true;
-      cancelStartupRetryTimer();
-      startupRetryAttempts = 0;
-      reconcileTimers();
-    })();
-    loadFlight = flight;
-    try {
-      await flight;
-    } finally {
+      if (isStale()) return;
+      loaded = false;
+      throw createIpcError('SHARE_READ_FAILED', 'CUSTODY_UNAVAILABLE');
+    })().finally(() => {
       if (epoch === opEpoch && loadFlight === flight) {
         loadFlight = null;
       }
-    }
-    if (shouldRefetch && !stopped && epoch === opEpoch && activeScope === opScope && ports.scopeKey() === opScope && !boundaryPending() && ports.isOrgMember()) {
-      await refreshList();
-    }
+    });
+    loadFlight = flight;
+    return flight;
   }
 
   function resolveLocalGroupMembers(providerId: string): { isGroup: boolean; memberProviderIds: string[] } {
