@@ -1732,6 +1732,89 @@ describe("PiAgent native auto-compaction ownership", () => {
       await handle.close();
     }
   });
+
+  it('ignores stale blocked control rejections after a newer turn installs its own control and payload limits', async () => {
+    const handle = await start();
+    try {
+      let rejectStale!: (reason: Error) => void;
+      await handle.send(
+        { type: 'user', content: 'Turn 1' },
+        {
+          [MODEL_REQUEST_CONTROL]: () => new Promise((_, reject) => {
+            rejectStale = reject;
+          }),
+        },
+      );
+      knobs.sentMessages = [];
+      knobs.onEvent?.({
+        type: 'extension_ui_request',
+        method: 'input',
+        id: 'mrc-stale',
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({ phase: 'select', provider: 'cindy', model: 'm' }),
+      });
+      await vi.waitFor(() => expect(rejectStale).toBeTypeOf('function'));
+
+      await handle.send(
+        { type: 'user', content: 'Turn 2' },
+        {
+          [MODEL_REQUEST_CONTROL]: async ({ request }) => ({ request }),
+        },
+      );
+      knobs.onEvent?.({ type: 'agent_start' });
+      knobs.onEvent?.({
+        type: 'extension_ui_request',
+        method: 'input',
+        id: 'mrc-fresh',
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({
+          phase: 'payload',
+          provider: 'cindy',
+          model: 'm',
+          request: { max_tokens: 1_000 },
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-fresh')).toBe(true);
+      });
+
+      rejectStale(Object.assign(new Error('stale block'), { action: 'block' }));
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-stale')).toBe(true);
+      });
+      const staleResponse = knobs.sentMessages.find((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-stale');
+      expect(JSON.parse(String(staleResponse?.value))).toEqual({ error: 'Model request control failed' });
+
+      knobs.onEvent?.({
+        type: 'message_start',
+        message: { role: 'assistant', provider: 'cindy', model: 'm', api: 'openai-completions' },
+      });
+      knobs.onEvent?.({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          provider: 'cindy',
+          model: 'm',
+          api: 'openai-completions',
+          stopReason: 'length',
+          content: [],
+          usage: { input: 199_000, output: 1_000, reasoning: 0 },
+        },
+      });
+      knobs.onEvent?.({ type: 'agent_settled' });
+      const events: Array<{ type: string; data?: Record<string, unknown> }> = [];
+      for await (const event of handle.events()) {
+        events.push(event as { type: string; data?: Record<string, unknown> });
+        if (event.type === 'done') break;
+      }
+      expect(events.find((event) => event.type === 'error')?.data).toMatchObject({
+        reason: 'output-limit',
+        outputLimit: { outputTokens: 1_000, reasoningTokens: 0 },
+      });
+    } finally {
+      await handle.close();
+    }
+  });
 });
 
 describe('Pi context text diagnostics', () => {
