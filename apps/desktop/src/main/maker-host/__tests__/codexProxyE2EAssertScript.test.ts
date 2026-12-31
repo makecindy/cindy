@@ -308,6 +308,48 @@ describe('assert-codex-proxy-e2e script', () => {
       .toThrow(/Sentinel occurrence count for .*thread=thread-1.*: 0, expected exactly 1/);
   });
 
+  it('rejects sentinel matches that only live in message metadata', () => {
+    const bodyDump = path.join(tempDir, 'bodies.ndjson');
+    writeAgentLog([
+      {
+        ts: 1,
+        seq: 1,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'thread-1',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 200,
+          inputDeveloperCount: 1,
+          appended: true,
+          alreadyPresent: false,
+        }),
+      },
+    ]);
+    const bodyDumpContent = [
+      {
+        threadId: 'thread-1',
+        body: {
+          input: [
+            {
+              type: 'message',
+              id: 'msg_SENTINEL',
+              role: 'developer',
+              content: [{ type: 'input_text', text: 'WRONG_PROMPT' }],
+            },
+          ],
+        },
+      },
+    ].map((record) => JSON.stringify(record)).join('\n') + '\n';
+    fs.writeFileSync(bodyDump, bodyDumpContent, 'utf8');
+
+    expect(() => runScript(['--thread', 'thread-1', '--sentinel', 'SENTINEL', '--body-dump', bodyDump]))
+      .toThrow(/Sentinel occurrence count for .*thread=thread-1.*: 0, expected exactly 1/);
+  });
+
   it('rejects zero-copy linked bodies when the expected sentinel is absent', () => {
     const bodyDump = path.join(tempDir, 'bodies.ndjson');
     writeAgentLog([

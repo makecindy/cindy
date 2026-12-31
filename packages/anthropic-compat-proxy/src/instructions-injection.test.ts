@@ -142,7 +142,7 @@ describe('instructions injection transform', () => {
 
     expect(transform({ instructions: 'BASE', input: [base] }, request)).toEqual(replay);
     expect(transform({ ...replay, instructions: 'PRODUCT_PROMPT' }, request)).toEqual(replay);
-    expect(transform({ input: { text: 'hello' } }, request)).toBeNull();
+    expect(transform({ input: 42 }, request)).toBeNull();
     expect(logger.errorEntries).toHaveLength(1);
   });
 
@@ -290,6 +290,26 @@ describe('instructions injection transform', () => {
     });
   });
 
+  it('wraps a supported single-object input and injects before it', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const transform = createInstructionsInjectionTransform({ registry });
+    const body = { input: { role: 'user', content: 'hi' } };
+
+    const result = transform(body, ctx({ 'thread-id': 'thread-1' }));
+
+    expect(result).toEqual({
+      input: [developerMessage('PRODUCT_PROMPT'), { role: 'user', content: 'hi' }],
+    });
+  });
+
+  it('treats a single-object developer input as already carrying the prompt', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const transform = createInstructionsInjectionTransform({ registry });
+    const body = { input: { role: 'developer', content: 'PRODUCT_PROMPT' } };
+
+    expect(transform(body, ctx({ 'thread-id': 'thread-1' }))).toBeNull();
+  });
+
   it('injects a developer message when the body has no instructions field', () => {
     const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
     const transform = createInstructionsInjectionTransform({ registry });
@@ -317,13 +337,13 @@ describe('instructions injection transform', () => {
     });
   });
 
-  it('logs an injection error for non-array input values without throwing', () => {
+  it('logs an injection error for non-array non-object input values without throwing', () => {
     const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
     const logger = makeLogger();
     const transform = createInstructionsInjectionTransform({ registry, logger });
 
     const result = transform(
-      { instructions: 'BASE', input: { value: 'hello' } },
+      { instructions: 'BASE', input: 42 },
       ctx({ 'thread-id': 'thread-1' }),
     );
 

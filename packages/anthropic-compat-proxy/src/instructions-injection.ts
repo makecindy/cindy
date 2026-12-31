@@ -239,8 +239,12 @@ export function createInstructionsInjectionTransform(
 
   const logInjection = createInjectionLogger(opts.logger);
 
-  return (body, ctx) => {
+  return (rawBody, ctx) => {
     if (!pathMatch(ctx.url)) return null;
+
+    const body = isPlainObject(rawBody) && isPlainObject(rawBody.input) && !Array.isArray(rawBody.input)
+      ? { ...rawBody, input: [rawBody.input] }
+      : rawBody;
 
     const inputDeveloperCount = countInputDeveloperMessages(body);
     const before = instructionsText(body);

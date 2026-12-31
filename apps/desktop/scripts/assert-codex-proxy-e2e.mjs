@@ -341,12 +341,15 @@ function assertInjections(events, opts) {
   return { selected, byThread };
 }
 
-function textContent(value) {
-  if (value == null) return '';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (Array.isArray(value)) return value.map(textContent).join('\n');
-  if (typeof value === 'object') return Object.values(value).map(textContent).join('\n');
+function messageText(message) {
+  if (!message || typeof message !== 'object') return '';
+  const content = message.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (part && typeof part === 'object' && typeof part.text === 'string' ? part.text : ''))
+      .join('\n');
+  }
   return '';
 }
 
@@ -363,7 +366,7 @@ function instructionMessages(input) {
 function instructionSurfaceText(body) {
   return [
     body.instructions,
-    ...instructionMessages(body.input).map((message) => textContent(message)),
+    ...instructionMessages(body.input).map((message) => messageText(message)),
   ].join('\n');
 }
 
@@ -400,7 +403,7 @@ function assertSentinelBodies(opts) {
 
   for (const body of selected) {
     for (const message of developerMessages(body.input)) {
-      const text = textContent(message);
+      const text = messageText(message);
       for (const marker of developerForbidden) {
         if (text.includes(marker)) {
           fail(`Developer input message contains forbidden marker "${marker}" in ${bodyLabel(body)}`);
