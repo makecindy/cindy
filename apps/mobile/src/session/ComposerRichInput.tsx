@@ -53,7 +53,7 @@ export interface ComposerRichInputHandle {
   applyDocumentAndFocusSelection(document: ComposerDocument, offset: number, options?: { showKeyboardIf: () => boolean; voiceKeyboardRound?: string }): void;
   applyDocumentAndSetSelection(document: ComposerDocument, offset: number, options?: { continuingVoiceEdit: true }): void;
   blur(): void;
-  focus(): void;
+  focus(options?: { showKeyboard: boolean }): void;
   insertNode(node: ComposerNode): void;
 }
 
@@ -220,7 +220,8 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         platform: Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'default',
       }),
     }), [generation]);
-    const focusEditor = useCallback(() => {
+    const focusEditor = useCallback((options?: { showKeyboard: boolean }) => {
+      if (options?.showKeyboard && Platform.OS === 'android') pendingKeyboardRef.current = () => true;
       if (!readyRef.current) {
         recovery.onInteraction();
         pendingFocusRef.current = true;
@@ -527,6 +528,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         readyRef.current = true;
         inject(`window.cindyComposer.setConfig(${JSON.stringify(runtimeConfig)});`);
         const pending = pendingDocumentRef.current;
+        const pendingKeyboard = pendingKeyboardRef.current;
         pendingDocumentRef.current = null;
         if (pending) applyDocument(pending.document, pending.focusAfter, pending.caret, pendingKeyboardRef.current);
         else applyDocument(webDocumentRef.current.document);
@@ -537,6 +539,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         }
         if (pendingFocusRef.current) {
           pendingFocusRef.current = false;
+          pendingKeyboardRef.current = pendingKeyboard;
           focusEditor();
         }
         return;

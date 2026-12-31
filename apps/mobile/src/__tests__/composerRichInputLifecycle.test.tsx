@@ -42,6 +42,11 @@ function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSou
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText);
   }
+  if (sourceFile === pageSource && ts.isPropertyAssignment(node) && node.name.getText(sourceFile) === 'onShortPress') {
+    pageCallbacks.set('onShortPress', ts.transpileModule(`(${node.initializer.getText(sourceFile)})`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText);
+  }
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'send' && sourceFile === pageSource) {
     pageCallbacks.set('send', ts.transpileModule(`(${node.getText(sourceFile)})`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -993,6 +998,47 @@ it.each(['blur', 'web-blur', 'replaced', 'background', 'reload', 'terminated', '
   },
 );
 
+it.each([true, false])('opens the Android keyboard once when the empty composer is tapped (ready=%s)', ready => {
+  Platform.OS = 'android';
+  const { ref, page, send, renderDocument } = mount();
+  renderDocument(textComposerDocument(''));
+  if (ready) send({ type: 'ready' });
+  act(() => pageCallback('onShortPress', { composerCollapsedPress: undefined, composerInputRef: ref })());
+  if (!ready) send({ type: 'ready' });
+  expect(page.focus).toHaveBeenCalledOnce();
+  expect(bridge.requestFocus).toHaveBeenCalledOnce();
+  send({ type: 'focus' });
+  expect(bridge.showKeyboard).not.toHaveBeenCalled();
+  send(voiceSelection(page.id, 0));
+  send(voiceSelection(page.id, 0));
+  expect(bridge.showKeyboard).toHaveBeenCalledExactlyOnceWith(42);
+});
+
+it('opens the collapsed composer instead of focusing it on a short press', () => {
+  const composerCollapsedPress = vi.fn();
+  const focus = vi.fn();
+  pageCallback('onShortPress', { composerCollapsedPress, composerInputRef: { current: { focus } } })();
+  expect(composerCollapsedPress).toHaveBeenCalledOnce();
+  expect(focus).not.toHaveBeenCalled();
+});
+
+it.each(['blur', 'web-blur', 'replaced', 'background', 'terminated', 'hidden', 'readonly', 'old-build', 'ios'] as const)(
+  'does not open the keyboard for a composer tap after %s', reason => {
+    Platform.OS = reason === 'ios' ? 'ios' : 'android';
+    bridge.composerAvailable = reason !== 'old-build';
+    const { ref, page, send } = mount(reason === 'hidden', {}, reason !== 'readonly');
+    send({ type: 'ready' });
+    act(() => ref.current!.focus({ showKeyboard: true }));
+    if (reason === 'blur') act(() => ref.current!.blur());
+    if (reason === 'web-blur') send({ type: 'blur' });
+    if (reason === 'replaced') act(() => ref.current!.applyDocumentAndSetSelection(textComposerDocument('other'), 5));
+    if (reason === 'background') appState('background');
+    if (reason === 'terminated') act(() => bridge.onRenderProcessGone());
+    send(voiceSelection(page.id));
+    expect(bridge.showKeyboard).not.toHaveBeenCalled();
+  },
+);
+
 it('does not request the Android keyboard on ordinary focus or silent dictation restore', () => {
   Platform.OS = 'android';
   const { ref, page, send } = mount();
@@ -1000,6 +1046,8 @@ it('does not request the Android keyboard on ordinary focus or silent dictation 
   act(() => ref.current!.applyDocumentAndFocusSelection(textComposerDocument('focus'), 5));
   send(voiceSelection(page.id));
   act(() => ref.current!.applyDocumentAndSetSelection(textComposerDocument('quiet'), 5));
+  send(voiceSelection(page.id));
+  act(() => ref.current!.focus());
   send(voiceSelection(page.id));
   expect(bridge.showKeyboard).not.toHaveBeenCalled();
 });

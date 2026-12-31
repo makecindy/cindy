@@ -17455,7 +17455,7 @@ function SessionComposerInput({
     },
     onAction: (action, trace) => onHoldToTalkAction(action, composerOpenForEdit, trace),
     onHoldActiveChange: onHoldToTalkActiveChange,
-    onShortPress: composerCollapsedPress ?? focusComposer,
+    onShortPress: composerCollapsedPress ?? (() => composerInputRef.current?.focus({ showKeyboard: true })),
     hybridDriver: holdToTalkHybridDriver,
     draftSnapshotRef: voiceDraftSnapshotRef,
     testID: 'session.holdToTalk',
