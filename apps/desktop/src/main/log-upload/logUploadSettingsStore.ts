@@ -140,10 +140,6 @@ export function refreshLogUploadSettingsFromDisk(): void {
   store.invalidateIfChanged();
 }
 
-export function isLogUploadSettingsReadable(): boolean {
-  return readRecord() !== null;
-}
-
 export function readLogUploadSettings(): LogUploadSettings {
   store.invalidateIfChanged();
   return store.read();
@@ -153,10 +149,22 @@ export function isCrashAutoUploadEnabled(
   channelDefault: AutoDiagnosticsDefault | (() => AutoDiagnosticsDefault) = readAutoDiagnosticsDefault,
 ): boolean {
   const record = readRecord();
-  if (!record) {
-    if (typeof channelDefault !== 'function') return false;
-    throw new Error('log-upload settings record is present but unreadable');
-  }
+  if (!record) throw new Error('log-upload settings record is present but unreadable');
+  return resolveRecordEnabled(record, channelDefault);
+}
+
+export function readCrashAutoUploadDisplayState(
+  channelDefault: AutoDiagnosticsDefault,
+): { enabled: boolean; customized: boolean } {
+  const record = readRecord();
+  if (!record) return { enabled: false, customized: false };
+  return { enabled: resolveRecordEnabled(record, channelDefault), customized: record.enabled !== undefined };
+}
+
+function resolveRecordEnabled(
+  record: { enabled?: boolean },
+  channelDefault: AutoDiagnosticsDefault | (() => AutoDiagnosticsDefault),
+): boolean {
   if (record.enabled !== undefined) return record.enabled;
   return resolveEffectiveAutoDiagnostics({
     customized: false,
@@ -165,20 +173,24 @@ export function isCrashAutoUploadEnabled(
   });
 }
 
-export function isCrashAutoUploadCustomized(): boolean {
-  return readRecord()?.enabled !== undefined;
+function writeProbed(write: () => void): void {
+  if (recordProbe === null) readRecord();
+  try {
+    write();
+  } catch (error) {
+    readRecord();
+    throw error;
+  }
 }
 
 export function setCrashAutoUploadEnabled(enabled: boolean): LogUploadSettings {
-  readRecord();
-  store.writePatch({ crashAutoUploadEnabled: enabled }, { preserveDefaults: true });
+  writeProbed(() => store.writePatch({ crashAutoUploadEnabled: enabled }, { preserveDefaults: true }));
   recordProbe = store.readState().isCustomized ? 'valid' : 'none';
   return store.read();
 }
 
 export function clearCrashAutoUploadOverride(): LogUploadSettings {
-  readRecord();
-  store.writePatch({ crashAutoUploadEnabled: DEFAULTS.crashAutoUploadEnabled });
+  writeProbed(() => store.writePatch({ crashAutoUploadEnabled: DEFAULTS.crashAutoUploadEnabled }));
   recordProbe = store.readState().isCustomized ? 'valid' : 'none';
   return store.read();
 }

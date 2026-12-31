@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   resolveClaimed: vi.fn(),
   clearAll: vi.fn(),
   nullRead: false,
+  settingsReads: 0,
+  gateReads: [] as number[],
 }));
 
 vi.mock('electron', () => ({
@@ -30,6 +32,7 @@ vi.mock('../../utils/readBoundedFile.js', async (importOriginal) => {
   return {
     ...actual,
     readBoundedFileNoFollowSync: (...args: Parameters<typeof actual.readBoundedFileNoFollowSync>) => {
+      if (String(args[0]).endsWith('log-upload-settings.json')) mocks.settingsReads += 1;
       if (!mocks.nullRead) return actual.readBoundedFileNoFollowSync(...args);
       mocks.nullRead = false;
       return null;
@@ -37,6 +40,18 @@ vi.mock('../../utils/readBoundedFile.js', async (importOriginal) => {
   };
 });
 vi.mock('../../authManager', () => ({ getAuthState: () => ({}), getDeviceId: () => 'device' }));
+vi.mock('../consentGate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../consentGate')>();
+  return {
+    ...actual,
+    evaluateGate: (...args: Parameters<typeof actual.evaluateGate>) => {
+      const before = mocks.settingsReads;
+      const verdict = actual.evaluateGate(...args);
+      if (args[1] !== 'manual') mocks.gateReads.push(mocks.settingsReads - before);
+      return verdict;
+    },
+  };
+});
 vi.mock('../../analytics-settings-store', () => ({
   isAnalyticsConsentRecordReadable: () => true,
   readAnalyticsConsentFromDisk: async () => true,
@@ -87,8 +102,9 @@ import { initLogUploadService, scheduleStartupBackfill } from '../index';
 import {
   __testing as storeTesting,
   getLogUploadSettingsStore,
-  isCrashAutoUploadCustomized,
   isCrashAutoUploadEnabled,
+  readCrashAutoUploadDisplayState,
+  setCrashAutoUploadEnabled,
 } from '../logUploadSettingsStore';
 import { resetThrottleForTests } from '../uploadRunner';
 
@@ -173,9 +189,9 @@ if (process.platform !== 'win32') {
 }
 
 describe.each([
-  ['fatal shutdown', fatalCrash],
-  ['startup backfill', startupBackfill],
-])('crash auto-upload through %s when the settings file cannot be read', (_name, crash) => {
+  ['fatal shutdown', fatalCrash, [1, 2]],
+  ['startup backfill', startupBackfill, [1]],
+] as const)('crash auto-upload through %s when the settings file cannot be read', (_name, crash, gateReads) => {
   it.each([
     ['the first store read', ['readFileSync'], false],
     ['a stat and the read after it with a warm cache', ['statSync', 'readFileSync'], true],
@@ -194,7 +210,7 @@ describe.each([
     expect([await crash(), await crash()]).toEqual([false, false]);
   });
 
-  it.each([1, 2])('keeps pending markers when gate read %i fails, then uploads once readable', async (at) => {
+  it.each([...gateReads])('keeps pending markers when gate read %i fails, then uploads once readable', async (at) => {
     writeFileSync(file(), ON);
     failSettingsIo(['openSync'], { at });
 
@@ -387,8 +403,88 @@ describe('recovering from an unreadable record', () => {
     writeFileSync(file(), ON);
     failSettingsIo(['openSync'], { times: Infinity });
 
-    expect(isCrashAutoUploadEnabled({ enabled: true, source: 'beta' })).toBe(false);
-    expect(isCrashAutoUploadCustomized()).toBe(false);
+    expect(readCrashAutoUploadDisplayState({ enabled: true, source: 'beta' })).toEqual({ enabled: false, customized: false });
+    expect(() => isCrashAutoUploadEnabled({ enabled: true, source: 'beta' })).toThrow('unreadable');
     expect(() => isCrashAutoUploadEnabled()).toThrow('unreadable');
+  });
+});
+
+describe('settings record reads and write failures', () => {
+  const set = (enabled: boolean) => mocks.handlers.get('log-upload:set-crash-auto')!({}, enabled);
+  const reset = () => mocks.handlers.get('log-upload:reset-crash-auto')!({});
+  const reads = (run: () => void): number => {
+    const before = mocks.settingsReads;
+    run();
+    return mocks.settingsReads - before;
+  };
+
+  it('reads the record once for each gate evaluation', async () => {
+    writeFileSync(file(), ON);
+    mocks.gateReads.length = 0;
+
+    expect(await fatalCrash()).toBe(true);
+
+    expect(mocks.gateReads).toEqual([1, 1]);
+  });
+
+  it('reads the record once for the settings page display', async () => {
+    writeFileSync(file(), ON);
+    isCrashAutoUploadEnabled();
+    const get = mocks.handlers.get('log-upload:settings-get')!;
+    const before = mocks.settingsReads;
+
+    await get({});
+
+    expect(mocks.settingsReads - before).toBe(1);
+  });
+
+  it('does not probe again before a write when the record was already seen', () => {
+    writeFileSync(file(), ON);
+    isCrashAutoUploadEnabled();
+
+    expect(reads(() => void setCrashAutoUploadEnabled(false))).toBe(0);
+    expect(isCrashAutoUploadEnabled()).toBe(false);
+  });
+
+  it('reports the stored choice and the channel default in one display state', () => {
+    expect(readCrashAutoUploadDisplayState({ enabled: true, source: 'beta' })).toEqual({ enabled: true, customized: false });
+    writeFileSync(file(), OFF);
+    expect(readCrashAutoUploadDisplayState({ enabled: true, source: 'beta' })).toEqual({ enabled: false, customized: true });
+  });
+
+  it.each([
+    ['turning the switch on', () => set(true)],
+    ['turning the switch off', () => set(false)],
+    ['settings page reset', () => reset()],
+  ])('stays blocked when %s fails on a just-corrupted record that is then removed', async (_name, write) => {
+    writeFileSync(file(), OFF);
+    expect(await fatalCrash()).toBe(false);
+    writeFileSync(file(), '{corrupt');
+    for (const name of ['renameSync', 'unlinkSync'] as const) {
+      vi.spyOn(fs, name).mockImplementation(() => {
+        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      });
+    }
+
+    await expect(write()).rejects.toThrow('[INTERNAL]');
+    vi.restoreAllMocks();
+    unlinkSync(file());
+
+    expect(await fatalCrash()).toBe(false);
+    expect(mocks.clearAll).not.toHaveBeenCalled();
+  });
+
+  it('keeps the newest stored choice when a write fails after the record was replaced', async () => {
+    writeFileSync(file(), ON);
+    expect(await fatalCrash()).toBe(true);
+    writeFileSync(file(), OFF);
+    vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw Object.assign(new Error('EIO'), { code: 'EIO' });
+    });
+
+    await expect(set(true)).rejects.toThrow('[INTERNAL]');
+    vi.restoreAllMocks();
+
+    expect(await fatalCrash()).toBe(false);
   });
 });
