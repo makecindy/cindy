@@ -2,6 +2,10 @@ import { isCloudDeviceId } from '@cindy/device-link/cloud-device-id';
 
 const MAX_HOST_DEVICE_ID_LENGTH = 128;
 
+export function isHostDeviceId(deviceId: unknown): boolean {
+  return typeof deviceId === 'string' && deviceId.length <= MAX_HOST_DEVICE_ID_LENGTH && deviceId.trim().length > 0;
+}
+
 export type ExecutionTarget =
   | { kind: 'local' }
   | { kind: 'host'; deviceId: string }
@@ -29,7 +33,7 @@ export function resolveExecutionTarget(
   }
   if (readiness !== 'ready') return { status: readiness };
   if (deviceId != null) {
-    if (!deviceId.trim() || deviceId.length > MAX_HOST_DEVICE_ID_LENGTH) return { status: 'unavailable' };
+    if (!isHostDeviceId(deviceId)) return { status: 'unavailable' };
     const kind = isCloudDeviceId(deviceId) ? 'cloud' : 'host';
     return { status: 'ready', target: { kind, deviceId } };
   }

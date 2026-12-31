@@ -1,4 +1,4 @@
-import { resolveExecutionTarget } from './executionTarget.js';
+import { isHostDeviceId, resolveExecutionTarget } from './executionTarget.js';
 import {
   presentationDate,
   presentationText,
@@ -105,9 +105,9 @@ export function toDeviceListItems<TDevice extends DeviceListDeviceLike>(
   localizer?: PresentationLocalizer,
 ): DeviceListItem<TDevice>[] {
   return devices
-    .map((device) => toDeviceListItem(device, now, revokedDevices, localizer))
-    .filter((item) => item.state !== 'self' && isCindyApp(item.device.app) && !isMobilePlatform(item.device.platform))
-    .map((item, index) => ({ index, item }))
+    .filter((device) => !device.isSelf && isHostDeviceId(device.deviceId)
+      && isCindyApp(device.app) && !isMobilePlatform(device.platform))
+    .map((device, index) => ({ index, item: toDeviceListItem(device, now, revokedDevices, localizer) }))
     .sort((a, b) => compareDeviceListItems(a.item, b.item) || a.index - b.index)
     .map(({ item }) => item);
 }

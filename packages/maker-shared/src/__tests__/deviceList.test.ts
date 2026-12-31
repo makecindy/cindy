@@ -55,12 +55,14 @@ describe('shared device list presentation model', () => {
     const peer = device({ deviceId });
     expect(isControllableDevice(peer)).toBe(false);
     expect(toDeviceListItem(peer).canOpen).toBe(false);
+    expect(toDeviceListItems([peer, { ...peer, online: false }])).toEqual([]);
   });
 
   it('accepts a full-length Host ID but rejects blank or oversized IDs', () => {
     expect(isControllableDevice(device({ deviceId: 'a'.repeat(128) }))).toBe(true);
     for (const deviceId of ['', ' ', 'a'.repeat(129)]) {
       expect(isControllableDevice(device({ deviceId }))).toBe(false);
+      expect(toDeviceListItems([device({ deviceId })])).toEqual([]);
     }
   });
 
