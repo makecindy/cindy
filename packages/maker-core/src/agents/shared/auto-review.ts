@@ -3964,10 +3964,24 @@ const QUOTED_SHELL_SPAN = /\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"/g;
 
 function quotedShellText(word: string): string | undefined {
   const single = /^'([^']*)'$/.exec(word)?.[1];
-  const text = single ?? /^"((?:[^"\\$`]|\\[\s\S])*)"$/.exec(word)?.[1]?.replace(/\\([$`"\\])/g, '$1');
-  return text === undefined || text.includes('\n') || text.includes("$'") || text.replace(QUOTED_SHELL_SPAN, '').includes('#')
-    ? undefined
-    : text;
+  return single ?? /^"((?:[^"\\$`]|\\[\s\S])*)"$/.exec(word)?.[1]?.replace(/\\([$`"\\])/g, '$1');
+}
+
+function rescannedShellSegments(text: string): { segments: string[]; unterminatedHeredoc: boolean } | null {
+  if (text.includes("$'")) return null;
+  if (text.includes('\n')) {
+    if (!text.includes('<<')) return null;
+    const split = splitExecutableSegmentsWithMeta(text, undefined, 'heredoc');
+    if (split.unterminatedHeredoc) return { segments: [], unterminatedHeredoc: true };
+    if (!split.hasHeredoc) return null;
+    if (split.preprocessed.replace(QUOTED_SHELL_SPAN, '').includes('#')) return null;
+    const segments = splitNormalizedSegments(split.preprocessed).map((s) => s.text);
+    return segments.some((part) => part.includes('\n')) ? null : { segments, unterminatedHeredoc: false };
+  }
+  if (text.replace(QUOTED_SHELL_SPAN, '').includes('#')) return null;
+  const split = splitExecutableSegmentsWithMeta(text, undefined, 'heredoc');
+  if (split.unterminatedHeredoc) return { segments: [], unterminatedHeredoc: true };
+  return { segments: split.segments.map((s) => s.text), unterminatedHeredoc: false };
 }
 
 const LITERAL_TEXT = /\\[\s\S]|(?<!\$)'[^']*'|(?<!\$)"(?:[^"\\$`]|\\[\s\S])*"/g;
@@ -4130,7 +4144,9 @@ function argumentsMayGainOptions(segment: string, commandTokens: readonly string
     && !expansionsAreInputs(command, commandTokens);
 }
 
-type RescannedText = { text: string; exact: boolean };
+type RescannedText =
+  | { segments: readonly string[]; exact: true }
+  | { text: string; exact: false; forcePrompt?: boolean };
 
 function segmentInvokesRescanningWrapper(segment: string): boolean {
   let current = stripShellControlTokens(tokenize(segment));
@@ -4170,10 +4186,18 @@ function textRescannedByShell(
   const text = sources.length === 1 && texts === 1 && !joinsArguments
     ? quotedShellText(sources[0]!.replace(COMMAND_OPTION_PREFIX, ''))
     : undefined;
-  const parts = text === undefined ? [] : splitTopLevelSegments(text);
-  const wrapsLaterCommand = parts.length > 1 && parts.some(segmentInvokesRescanningWrapper);
-  return text !== undefined && !wrapsLaterCommand
-    ? { text, exact: true }
+  const parsed = text === undefined ? null : rescannedShellSegments(text);
+  if (parsed?.unterminatedHeredoc) {
+    return { text: commandTokens.join(' ').replace(/['"\\]/g, ''), exact: false, forcePrompt: true };
+  }
+  const wrapsLaterCommand = parsed !== null
+    && parsed.segments.length > 1
+    && parsed.segments.some(segmentInvokesRescanningWrapper);
+  if (wrapsLaterCommand) {
+    return { text: commandTokens.join(' ').replace(/['"\\]/g, ''), exact: false, forcePrompt: true };
+  }
+  return parsed !== null
+    ? { segments: parsed.segments, exact: true }
     : { text: commandTokens.join(' ').replace(/['"\\]/g, ''), exact: false };
 }
 
@@ -4220,9 +4244,9 @@ function classifyShellSegment(
   if (argumentsMayGainOptions(segment, tokens)) return 'prompt';
   const rescanned = textRescannedByShell(segment, rawTokens, tokens);
   if (rescanned?.exact
-    ? splitTopLevelSegments(rescanned.text).some((part) =>
+    ? rescanned.segments.some((part) =>
       argumentsMayGainOptions(part, unwrapCommand(tokenize(part)).tokens))
-    : rescanned && expansionMayAddOptions(bin, rescanned.text)) return 'prompt';
+    : rescanned && (rescanned.forcePrompt || expansionMayAddOptions(bin, rescanned.text))) return 'prompt';
   if (segmentHasSideEffectRedirectOrSubstitution(segment)) return 'prompt';
   if (SUBSTITUTION_EXPANSION.test(segment)) return 'prompt';
   if (tokens.some((t, i) => (i === 0 || t.startsWith('-')) && (BRACE_EXPANSION.test(t) || t.includes("$'")))) return 'prompt';

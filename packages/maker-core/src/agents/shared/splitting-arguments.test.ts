@@ -235,6 +235,35 @@ describe('选项结束之后的参数', () => {
     }
   });
 
+  it('交给 shell 的文字含 heredoc 时正文不当成命令，后续真实命令仍正常判断', () => {
+    for (const command of [
+      "watch 'cat <<EOF\nsort $FILE\nEOF\nls'",
+      'watch \'cat <<EOF\nwatch sort "$FILE"\nEOF\nsort "$SAFE"\'',
+      "watch 'sort <<EOF\n$FILE\nEOF'",
+      'flock /dev/null -c \'cat <<EOF\n# heading\nEOF\nsort "$FILE"\'',
+      'watch "cat <<\'EOF\'\nit\'s\nEOF\nls"',
+    ]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('auto-approve');
+    }
+    for (const command of [
+      "watch 'cat <<EOF\nhello\nEOF\nsort $FILE'",
+      "watch 'sort <<EOF\n$FILE\nEOF\nsort $REAL'",
+      "watch 'sort $BAD <<EOF\na\nEOF'",
+      'flock /dev/null -c "cat <<EOF\nit\'s\nEOF\nsort \\$FILE"',
+      'watch \'cat <<EOF\nhello\nEOF\nwatch sort "$FILE"\'',
+      "watch 'cat <<EOF\n$(pwd)\nEOF\nls'",
+    ]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt');
+    }
+    for (const command of [
+      "watch 'cat <<EOF\nhello'",
+      "watch 'sort <<EOF'",
+      "watch 'cat <<EOF\n$(rm -rf /)\nEOF\nls'",
+    ]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt-each-time');
+    }
+  });
+
   it('引号里的文字不算前面变量名的一部分', () => {
     for (const command of ['sort "$HOME"$X', 'sort f$H"OME"', 'sort $H""OME', 'sort $H\\OME', "sort $H'OME'", 'sort $H\\\n"OME"', 'sort {a,\\\n"-r"}']) {
       expect(classifyShellCommand(command, roots, opts), command).toBe('prompt');
