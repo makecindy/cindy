@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { lstatSync, writeFileSync } = require('node:fs');
+const { existsSync, lstatSync, writeFileSync } = require('node:fs');
 const Module = require('node:module');
 const path = require('node:path');
 
@@ -56,7 +56,7 @@ const app = {
   exit: (code = 0) => {
     exitCalls.push(code);
     if (exitReturns) return;
-    if (isGpuScenario) {
+    if (isGpuScenario && !existsSync(receipt)) {
       writeFileSync(receipt, JSON.stringify({
         exitedVia: 'app.exit',
         exitCode: code,
@@ -184,7 +184,7 @@ const boundaries = {
     stripHandoverResultArg: argv => argv,
   },
 };
-const real = new Set(['./hostHandoverSwitchCore.js', './desktopCredentialKey.js', './profileStartupDiagnostics.js', './desktopStartupLifecycle.js', './devCliFlags.js', './devKeychainName.js',
+const real = new Set(['./hostHandoverSwitchCore.js', './desktopCredentialKey.js', './profileStartupDiagnostics.js', './desktopStartupLifecycle.js', './startupAbort.js', './devCliFlags.js', './devKeychainName.js',
   './devKeychainMarkerIo.js', './logger.js', './hostDelegationEnv.js', '@cindy/maker-shared/brand-identity']);
 if (scenario) {
   const gate = require('@cindy/maker-core/handover-gate');

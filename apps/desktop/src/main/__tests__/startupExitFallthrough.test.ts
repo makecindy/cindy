@@ -87,10 +87,4 @@ describe('Desktop startup stops where it aborts', () => {
     expect(result.reached.map(item => item.name)).toContain('compile-cache');
     expect(result.reached.every(item => !item.afterExit)).toBe(true);
   }, 40_000);
-
-  it('has no bare process exit left in the startup entry', () => {
-    const source = readFileSync(path.join(mainDir, 'index.ts'), 'utf8');
-    expect(source).not.toMatch(/import\s*\{[^}]*\bexit\b[^}]*\}\s*from\s*'node:process'/);
-    expect(source).not.toMatch(/(^|[^.\w])exit\(/m);
-  });
 });

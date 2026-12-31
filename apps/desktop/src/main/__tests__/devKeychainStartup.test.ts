@@ -414,7 +414,7 @@ describe('pre-ready GPU policy during managed-host startup', () => {
       if (second.error) throw second.error;
       expect(second.status).toBe(1);
       expect(second.stderr).toContain('dialog-shown');
-      expect(existsSync(receipt2)).toBe(false);
+      expect(JSON.parse(readFileSync(receipt2, 'utf8'))).toMatchObject({ exitedVia: 'app.exit', exitCode: 1 });
     } finally {
       rmSync(appData, { recursive: true, force: true });
     }
@@ -706,7 +706,7 @@ describe('pre-ready GPU policy during managed-host startup', () => {
       if (flipped.error) throw flipped.error;
       expect(flipped.status).toBe(1);
       expect(flipped.stderr).toContain('[PH-VERIFY]');
-      expect(existsSync(receiptFlip)).toBe(false);
+      expect(JSON.parse(readFileSync(receiptFlip, 'utf8'))).toMatchObject({ exitedVia: 'app.exit', exitCode: 1 });
 
       const clobbered = spawnSync(process.execPath, [
         '--require', localRequire.resolve('tsx/cjs'),
