@@ -1428,6 +1428,38 @@ function readableBareLink(href: string, children: ReactNode): { label: string; g
   return { label: externalLinkLabel(info), github: info.kind === 'github' ? info : null };
 }
 
+type MarkdownClickContext = {
+  href: string | undefined;
+  workingDir: string;
+  sessionId: string | undefined;
+  fileSessionId: string | undefined;
+  fileWorkingDir: string;
+  localConfirmed: boolean | undefined;
+  origin: SessionFileOrigin;
+  disableFileSidebar: boolean | undefined;
+  fileSidebarTargetSessionId: string | undefined;
+  allowPrivilegedLinks: boolean;
+  fromBarePath: boolean | undefined;
+  allowDocumentFragment: boolean;
+  localFileRefs: readonly KnownLocalFileRef[] | undefined;
+};
+
+type MarkdownClickLifetime = { generation: number; active: number; context?: MarkdownClickContext };
+
+function sameSessionFileOrigin(a: SessionFileOrigin, b: SessionFileOrigin): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'local' || b.kind === 'local') return true;
+  if (a.kind === 'ssh' && b.kind === 'ssh') return a.remoteHostId === b.remoteHostId;
+  if (a.kind !== 'device' || b.kind !== 'device') return false;
+  return a.deviceId === b.deviceId && a.ssh?.sessionId === b.ssh?.sessionId && a.ssh?.remoteHostId === b.ssh?.remoteHostId;
+}
+
+function sameKnownLocalFiles(a: readonly KnownLocalFileRef[] | undefined, b: readonly KnownLocalFileRef[] | undefined): boolean {
+  if (a === b) return true;
+  if ((a?.length ?? 0) !== (b?.length ?? 0)) return false;
+  return (a ?? []).every((file, index) => file.name === b?.[index]?.name && file.path === b?.[index]?.path);
+}
+
 function MarkdownTargetLink({
   href,
   children,
@@ -1445,6 +1477,8 @@ function MarkdownTargetLink({
   showFileIcon,
   githubChip,
   onPreviewOpenChange,
+  clickLifetimes,
+  clickLifetimeKey,
 }: {
   href?: string;
   children: ReactNode;
@@ -1462,6 +1496,8 @@ function MarkdownTargetLink({
   sessionId?: string;
   githubChip?: GithubLinkInfo | null;
   onPreviewOpenChange?: PreviewOpenReport;
+  clickLifetimes?: Map<string, MarkdownClickLifetime>;
+  clickLifetimeKey?: string;
 }) {
   const { t } = useTranslation();
   const openWith = useOpenWithMenu({ sessionId });
@@ -1474,6 +1510,37 @@ function MarkdownTargetLink({
     return allowPrivilegedLinks ? target : stripPrivilegedMarkdownTarget(target);
   }, [href, localFileRefs, allowPrivilegedLinks, allowDocumentFragment]);
   const target = useResolvedMarkdownTarget(initialTarget, workingDir, isStreaming);
+  const localLifetime = useRef<MarkdownClickLifetime>({ generation: 0, active: 0 });
+  const currentLifetime = useRef(localLifetime.current);
+  useLayoutEffect(() => {
+    let lifetime = clickLifetimes && clickLifetimeKey !== undefined ? clickLifetimes.get(clickLifetimeKey) : undefined;
+    if (!lifetime) {
+      lifetime = clickLifetimes && clickLifetimeKey !== undefined ? { generation: 0, active: 0 } : localLifetime.current;
+      if (clickLifetimes && clickLifetimeKey !== undefined) clickLifetimes.set(clickLifetimeKey, lifetime);
+    }
+    const previous = lifetime.context;
+    if (previous && (previous.href !== href || previous.workingDir !== workingDir || previous.sessionId !== sessionId ||
+      previous.fileSessionId !== fileCtx.sessionId || previous.fileWorkingDir !== fileCtx.workingDir ||
+      previous.localConfirmed !== fileCtx.localConfirmed || !sameSessionFileOrigin(previous.origin, fileCtx.origin) ||
+      previous.disableFileSidebar !== fileCtx.disableFileSidebar || previous.fileSidebarTargetSessionId !== fileSidebarTargetSessionId ||
+      previous.allowPrivilegedLinks !== allowPrivilegedLinks || previous.fromBarePath !== fromBarePath ||
+      previous.allowDocumentFragment !== allowDocumentFragment || !sameKnownLocalFiles(previous.localFileRefs, localFileRefs))) {
+      lifetime.generation += 1;
+    }
+    lifetime.context = { href, workingDir, sessionId, fileSessionId: fileCtx.sessionId, fileWorkingDir: fileCtx.workingDir, localConfirmed: fileCtx.localConfirmed, origin: fileCtx.origin, disableFileSidebar: fileCtx.disableFileSidebar, fileSidebarTargetSessionId, allowPrivilegedLinks, fromBarePath, allowDocumentFragment, localFileRefs };
+    lifetime.active += 1;
+    currentLifetime.current = lifetime;
+    return () => {
+      lifetime.active -= 1;
+      if (clickLifetimes && clickLifetimeKey !== undefined) {
+        queueMicrotask(() => {
+          if (lifetime.active === 0 && clickLifetimes.get(clickLifetimeKey) === lifetime) clickLifetimes.delete(clickLifetimeKey);
+        });
+      }
+    };
+  }, [clickLifetimes, clickLifetimeKey, href, workingDir, sessionId, fileCtx.sessionId, fileCtx.workingDir,
+    fileCtx.localConfirmed, fileCtx.origin, fileCtx.disableFileSidebar, fileSidebarTargetSessionId,
+    allowPrivilegedLinks, fromBarePath, allowDocumentFragment, localFileRefs]);
   const uncheckedBarePath = fromBarePath && (isStreaming || target.kind !== 'local-candidate' ||
     isRemoteFileOrigin(fileCtx.origin) || !isUnrequestedShareHref(target.href, workingDir));
   const openInlineTarget = async (browserTarget?: 'external') => {
@@ -1485,6 +1552,9 @@ function MarkdownTargetLink({
     } else if (target.kind === 'local-image-url') {
       setLightboxSrc(rewriteToRemoteMediaOrigin(withOpenedShareKey(target.href), remoteMediaOrigin));
     } else if (target.kind === 'local-candidate' && !uncheckedBarePath) {
+      const lifetime = currentLifetime.current;
+      const generation = ++lifetime.generation;
+      const isCurrent = () => lifetime.active > 0 && lifetime.generation === generation;
       try {
         let result: SmartResolveResult;
         let fragment: string | undefined;
@@ -1492,6 +1562,7 @@ function MarkdownTargetLink({
           const homeResult = isHomePath(target.href)
             ? await resolveRemoteHomePath(fileCtx.origin, workingDir, target.href)
             : null;
+          if (!isCurrent()) return;
           const absPath = isHomePath(target.href)
             ? homeResult?.absPath
             : resolveLocalPath(target.href, workingDir);
@@ -1504,6 +1575,7 @@ function MarkdownTargetLink({
             workdir: workingDir,
             absPath,
           });
+          if (!isCurrent()) return;
           if (verdict === 'nonfile' || verdict === 'forbidden') {
             toast.error(t(verdict === 'forbidden' ? 'chat.remoteFile.forbidden' : 'chat.markdownRenderer.fileUnavailable'));
             return;
@@ -1516,7 +1588,9 @@ function MarkdownTargetLink({
           const lookups = localLinkLookups(target);
           let step = lookups.next();
           while (!step.done) {
-            step = lookups.next(await resolveLocalPathSmart(step.value, workingDir, { refresh: true }));
+            const lookup = await resolveLocalPathSmart(step.value, workingDir, { refresh: true });
+            if (!isCurrent()) return;
+            step = lookups.next(lookup);
           }
           ({ result, fragment } = step.value);
         }
@@ -1536,11 +1610,13 @@ function MarkdownTargetLink({
         } else {
           await activateResolvedLocalTarget(
             resolved, { ...fileCtx, sidebarTargetSessionId: fileSidebarTargetSessionId },
-            setLightboxSrc, setTextLightboxFile, setModelLightboxPath,
+            src => { if (isCurrent()) setLightboxSrc(src); },
+            file => { if (isCurrent()) setTextLightboxFile(file); },
+            path => { if (isCurrent()) setModelLightboxPath(path); },
           );
         }
       } catch {
-        toast.error(t('chat.markdownRenderer.openLinkFailed'));
+        if (isCurrent()) toast.error(t('chat.markdownRenderer.openLinkFailed'));
       }
     }
   };
@@ -1573,14 +1649,18 @@ function MarkdownTargetLink({
   }
 
   if (target.kind === 'resolved-local') {
-    const openResolvedTarget = () =>
-      activateResolvedLocalTarget(
+    const openResolvedTarget = () => {
+      const lifetime = currentLifetime.current;
+      const generation = ++lifetime.generation;
+      const isCurrent = () => lifetime.active > 0 && lifetime.generation === generation;
+      return activateResolvedLocalTarget(
         target,
         { ...fileCtx, sidebarTargetSessionId: fileSidebarTargetSessionId },
-        setLightboxSrc,
-        setTextLightboxFile,
-        setModelLightboxPath,
+        src => { if (isCurrent()) setLightboxSrc(src); },
+        file => { if (isCurrent()) setTextLightboxFile(file); },
+        path => { if (isCurrent()) setModelLightboxPath(path); },
       );
+    };
     if (fromBarePath || !shouldRenderCodeReferenceLabel(target, children)) {
       return (
         <ResolvedLocalLink
@@ -1954,6 +2034,7 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
   galleryMessageKey,
   onPreviewOpenChange,
 }: MarkdownRendererBaseProps) {
+  const clickLifetimes = useRef(new Map<string, MarkdownClickLifetime>()).current;
   const embeddedMediaStreaming = mediaStreaming ?? isStreaming;
   const throttledContent = content;
   const unclosedSvgBodies = useMemo(
@@ -2272,6 +2353,7 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
         );
       },
       a: ({ children, href, ...props }) => {
+        const sourceOffset = useMessageOffset(props.node?.position?.start.offset);
         const rawProps = props as Record<string, unknown>;
         const fromBarePath = BARE_PATH_ATTR in rawProps;
         const rawLocalHref = rawProps[RAW_LOCAL_LINK_HREF_PROP];
@@ -2364,6 +2446,8 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
               href={targetHref}
               workingDir={workingDir}
               isStreaming={isStreaming}
+              clickLifetimes={clickLifetimes}
+              clickLifetimeKey={JSON.stringify([messageKey, targetHref, sourceOffset])}
               localFileRefs={localFileRefs}
               setLightboxSrc={setLightboxSrc}
               setTextLightboxFile={setTextLightboxFile}
@@ -2385,6 +2469,8 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
     [
       workingDir,
       localFileRefs,
+      messageKey,
+      clickLifetimes,
       isStreaming,
       emitSourceLines,
       currentSessionId,

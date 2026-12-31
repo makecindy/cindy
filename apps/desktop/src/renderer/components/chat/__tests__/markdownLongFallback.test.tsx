@@ -160,3 +160,189 @@ it.each([false, true])('bounds missing long-chain lookups during streaming=%s', 
   expect(calls).toHaveLength(513);
   notify.mockRestore();
 });
+
+it.each(['none', 'unique'] as const)('stops click-time fallback after unmount with a %s result', async (status) => {
+  let finish!: (result: { status: 'none' | 'unique'; candidates: string[] }) => void;
+  const resolvePath = vi.fn(() => new Promise<{ status: 'none' | 'unique'; candidates: string[] }>(resolve => { finish = resolve; }));
+  vi.stubGlobal('electronAPI', { resolvePath });
+  const notify = vi.spyOn(toast, 'error').mockImplementation(() => 'error');
+  const rendered = render(<MemoryRouter><Tooltip.Provider><MarkdownRenderer
+    content="[link](a.md#b.md#intro)" workingDir="/repo" isStreaming
+  /></Tooltip.Provider></MemoryRouter>);
+  fireEvent.click(screen.getByRole('link', { name: 'link' }));
+  expect(resolvePath).toHaveBeenCalledTimes(1);
+  rendered.unmount();
+  await act(async () => { finish({ status, candidates: status === 'unique' ? ['/repo/a.md'] : [] }); });
+  expect(resolvePath).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText('/repo/a.md')).toBeNull();
+  expect(notify).not.toHaveBeenCalled();
+  notify.mockRestore();
+});
+
+it('keeps a pending click through an equivalent rerender', async () => {
+  let finish!: (result: { status: 'none'; candidates: string[] }) => void;
+  const resolvePath = vi.fn(({ href }: { href: string }) => href === 'a.md#intro'
+    ? new Promise<{ status: 'none'; candidates: string[] }>(resolve => { finish = resolve; })
+    : Promise.resolve({ status: 'unique', candidates: ['/repo/a.md'], kind: 'file' }));
+  vi.stubGlobal('electronAPI', { resolvePath });
+  const view = () => <MemoryRouter><Tooltip.Provider><MarkdownRenderer
+    content="[link](a.md#intro)" workingDir="/repo" isStreaming
+    localFileRefs={[{ name: 'unrelated.md', path: '/repo/unrelated.md' }]}
+  /></Tooltip.Provider></MemoryRouter>;
+  const rendered = render(view());
+  fireEvent.click(screen.getByRole('link', { name: 'link' }));
+  rendered.rerender(view());
+  await act(async () => { finish({ status: 'none', candidates: [] }); });
+  expect((await screen.findByText('/repo/a.md')).getAttribute('data-fragment')).toBe('intro');
+  expect(resolvePath).toHaveBeenCalledTimes(2);
+});
+
+it('allows a later click on the same link to supersede a pending click', async () => {
+  const pending: Array<(result: { status: 'none' | 'unique'; candidates: string[] }) => void> = [];
+  const resolvePath = vi.fn(() => new Promise<{ status: 'none' | 'unique'; candidates: string[] }>(resolve => pending.push(resolve)));
+  vi.stubGlobal('electronAPI', { resolvePath });
+  render(<MemoryRouter><Tooltip.Provider><MarkdownRenderer
+    content="[link](a.md#intro)" workingDir="/repo" isStreaming
+  /></Tooltip.Provider></MemoryRouter>);
+  fireEvent.click(screen.getByRole('link', { name: 'link' }));
+  fireEvent.click(screen.getByRole('link', { name: 'link' }));
+  expect(pending).toHaveLength(2);
+  await act(async () => { pending[1]!({ status: 'unique', candidates: ['/repo/full.md'] }); });
+  expect(await screen.findByText('/repo/full.md')).toBeTruthy();
+  await act(async () => { pending[0]!({ status: 'none', candidates: [] }); });
+  expect(resolvePath).toHaveBeenCalledTimes(2);
+});
+
+it('does not open a previous target after the link changes', async () => {
+  let finish!: (result: { status: 'unique'; candidates: string[] }) => void;
+  const resolvePath = vi.fn(({ href }: { href: string }) => href.startsWith('a.md')
+    ? new Promise<{ status: 'unique'; candidates: string[] }>(resolve => { finish = resolve; })
+    : Promise.resolve({ status: 'unique', candidates: ['/repo/b.md'] }));
+  vi.stubGlobal('electronAPI', { resolvePath });
+  const view = (href: string) => <MemoryRouter><Tooltip.Provider><MarkdownRenderer
+    content={`[link](${href})`} workingDir="/repo" isStreaming
+  /></Tooltip.Provider></MemoryRouter>;
+  const rendered = render(view('a.md#intro'));
+  fireEvent.click(screen.getByRole('link', { name: 'link' }));
+  rendered.rerender(view('b.md#intro'));
+  await act(async () => { finish({ status: 'unique', candidates: ['/repo/a.md'] }); });
+  expect(screen.queryByText('/repo/a.md')).toBeNull();
+  fireEvent.click(screen.getByRole('link', { name: 'link' }));
+  expect(await screen.findByText('/repo/b.md')).toBeTruthy();
+  expect(resolvePath).toHaveBeenCalledTimes(2);
+});
+
+it('keeps independent pending clicks on different links', async () => {
+  const pending = new Map<string, (result: { status: 'unique'; candidates: string[] }) => void>();
+  const resolvePath = vi.fn(({ href }: { href: string }) => new Promise<{ status: 'unique'; candidates: string[] }>(resolve => { pending.set(href, resolve); }));
+  vi.stubGlobal('electronAPI', { resolvePath });
+  render(<MemoryRouter><Tooltip.Provider><MarkdownRenderer
+    content="[first](a.md#intro) [second](b.md#intro)" workingDir="/repo" isStreaming
+  /></Tooltip.Provider></MemoryRouter>);
+  fireEvent.click(screen.getByRole('link', { name: 'first' }));
+  fireEvent.click(screen.getByRole('link', { name: 'second' }));
+  await act(async () => { pending.get('b.md#intro')!({ status: 'unique', candidates: ['/repo/b.md'] }); });
+  expect(await screen.findByText('/repo/b.md')).toBeTruthy();
+  await act(async () => { pending.get('a.md#intro')!({ status: 'unique', candidates: ['/repo/a.md'] }); });
+  expect(await screen.findByText('/repo/a.md')).toBeTruthy();
+  expect(resolvePath).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a click valid when precheck resolves the same target', async () => {
+  let finishPrecheck!: (result: Record<string, { status: 'unique'; candidates: string[] }>) => void;
+  let finishClick!: (result: { status: 'unique'; candidates: string[] }) => void;
+  const resolvePathBatch = vi.fn(() => new Promise<Record<string, { status: 'unique'; candidates: string[] }>>(resolve => { finishPrecheck = resolve; }));
+  const resolvePath = vi.fn(() => new Promise<{ status: 'unique'; candidates: string[] }>(resolve => { finishClick = resolve; }));
+  vi.stubGlobal('electronAPI', { resolvePathBatch, resolvePath });
+  render(<MemoryRouter><Tooltip.Provider><MarkdownRenderer
+    content="[link](a.md#intro)" workingDir="/repo"
+  /></Tooltip.Provider></MemoryRouter>);
+  await waitFor(() => expect(resolvePathBatch).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('link', { name: 'link' }));
+  await act(async () => { finishPrecheck({ 'a.md#intro': { status: 'unique', candidates: ['/repo/full.md'] } }); });
+  await waitFor(() => expect(screen.getByRole('link', { name: 'link' }).querySelector('svg')).not.toBeNull());
+  await act(async () => { finishClick({ status: 'unique', candidates: ['/repo/full.md'] }); });
+  expect(await screen.findByText('/repo/full.md')).toBeTruthy();
+  expect(resolvePath).toHaveBeenCalledOnce();
+});
+
+it('a direct prechecked click supersedes an earlier pending click', async () => {
+  let finishPrecheck!: (result: Record<string, { status: 'unique'; candidates: string[] }>) => void;
+  let finishClick!: (result: { status: 'none'; candidates: string[] }) => void;
+  const resolvePathBatch = vi.fn(() => new Promise<Record<string, { status: 'unique'; candidates: string[] }>>(resolve => { finishPrecheck = resolve; }));
+  const resolvePath = vi.fn(() => new Promise<{ status: 'none'; candidates: string[] }>(resolve => { finishClick = resolve; }));
+  vi.stubGlobal('electronAPI', { resolvePathBatch, resolvePath });
+  render(<MemoryRouter><Tooltip.Provider><MarkdownRenderer
+    content="[link](a.md#intro)" workingDir="/repo"
+  /></Tooltip.Provider></MemoryRouter>);
+  await waitFor(() => expect(resolvePathBatch).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('link', { name: 'link' }));
+  await act(async () => { finishPrecheck({ 'a.md#intro': { status: 'unique', candidates: ['/repo/full.md'] } }); });
+  await waitFor(() => expect(screen.getByRole('link', { name: 'link' }).querySelector('svg')).not.toBeNull());
+  fireEvent.click(screen.getByRole('link', { name: 'link' }));
+  expect(await screen.findByText('/repo/full.md')).toBeTruthy();
+  await act(async () => { finishClick({ status: 'none', candidates: [] }); });
+  expect(resolvePath).toHaveBeenCalledOnce();
+});
+
+it.each(['working directory', 'attachment set'])('cancels a pending click when the %s changes', async (change) => {
+  let finish!: (result: { status: 'none'; candidates: string[] }) => void;
+  const resolvePath = vi.fn(() => new Promise<{ status: 'none'; candidates: string[] }>(resolve => { finish = resolve; }));
+  vi.stubGlobal('electronAPI', { resolvePath });
+  const view = (changed: boolean) => <MemoryRouter><Tooltip.Provider><MarkdownRenderer
+    content="[link](a.md#intro)" workingDir={changed && change === 'working directory' ? '/other' : '/repo'} isStreaming
+    localFileRefs={[{ name: 'other.md', path: changed && change === 'attachment set' ? '/repo/new.md' : '/repo/old.md' }]}
+  /></Tooltip.Provider></MemoryRouter>;
+  const rendered = render(view(false));
+  fireEvent.click(screen.getByRole('link', { name: 'link' }));
+  rendered.rerender(view(true));
+  await act(async () => { finish({ status: 'none', candidates: [] }); });
+  expect(resolvePath).toHaveBeenCalledOnce();
+  expect(screen.queryByText('/repo/a.md')).toBeNull();
+});
+
+it('keeps a pending click when the same message finishes streaming', async () => {
+  let finish!: (result: { status: 'unique'; candidates: string[] }) => void;
+  const resolvePath = vi.fn(() => new Promise<{ status: 'unique'; candidates: string[] }>(resolve => { finish = resolve; }));
+  const resolvePathBatch = vi.fn(() => new Promise<Record<string, { status: 'none'; candidates: string[] }>>(() => {}));
+  vi.stubGlobal('electronAPI', { resolvePath, resolvePathBatch });
+  const view = (streaming: boolean) => <MemoryRouter><Tooltip.Provider><MarkdownRenderer
+    content="[link](a.md#intro)" workingDir="/repo" isStreaming={streaming}
+  /></Tooltip.Provider></MemoryRouter>;
+  const rendered = render(view(true));
+  fireEvent.click(screen.getByRole('link', { name: 'link' }));
+  rendered.rerender(view(false));
+  await act(async () => { finish({ status: 'unique', candidates: ['/repo/a.md'] }); });
+  expect(await screen.findByText('/repo/a.md')).toBeTruthy();
+  expect(resolvePath).toHaveBeenCalledOnce();
+});
+
+it('keeps duplicate links independent within a message', async () => {
+  const pending: Array<(result: { status: 'unique'; candidates: string[] }) => void> = [];
+  const resolvePath = vi.fn(() => new Promise<{ status: 'unique'; candidates: string[] }>(resolve => pending.push(resolve)));
+  vi.stubGlobal('electronAPI', { resolvePath });
+  render(<MemoryRouter><Tooltip.Provider><MarkdownRenderer
+    content="[first](a.md#intro) [second](a.md#intro)" workingDir="/repo" isStreaming
+  /></Tooltip.Provider></MemoryRouter>);
+  fireEvent.click(screen.getByRole('link', { name: 'first' }));
+  fireEvent.click(screen.getByRole('link', { name: 'second' }));
+  await act(async () => { pending[1]!({ status: 'unique', candidates: ['/repo/second.md'] }); });
+  expect(await screen.findByText('/repo/second.md')).toBeTruthy();
+  await act(async () => { pending[0]!({ status: 'unique', candidates: ['/repo/first.md'] }); });
+  expect(await screen.findByText('/repo/first.md')).toBeTruthy();
+  expect(resolvePath).toHaveBeenCalledTimes(2);
+});
+
+it('cancels a pending click when the message identity changes', async () => {
+  let finish!: (result: { status: 'none'; candidates: string[] }) => void;
+  const resolvePath = vi.fn(() => new Promise<{ status: 'none'; candidates: string[] }>(resolve => { finish = resolve; }));
+  vi.stubGlobal('electronAPI', { resolvePath });
+  const view = (key: string) => <MemoryRouter><Tooltip.Provider><MarkdownRenderer
+    content="[link](a.md#intro)" workingDir="/repo" isStreaming streamFadeKey={key}
+  /></Tooltip.Provider></MemoryRouter>;
+  const rendered = render(view('first'));
+  fireEvent.click(screen.getByRole('link', { name: 'link' }));
+  rendered.rerender(view('second'));
+  await act(async () => { finish({ status: 'none', candidates: [] }); });
+  expect(resolvePath).toHaveBeenCalledOnce();
+});
