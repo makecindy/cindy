@@ -7,11 +7,13 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { providerShareIdOfAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
 import type { HostAgentLocation } from '../agent/agent-location.js';
 import { throwRemoteTargetUnavailable } from '../agent/remoteTargetCore.js';
+import type { HostReceivedShareAccess, HostShareDirectoryAccess } from '../agent/wave4/providerShareAccessCore.js';
 import type { GuestExecutionDeviceLink, GuestExecutionSession } from '../agent/wave4/providerShareGuestExecutionCore.js';
 import type { ReceivedShareHostSession } from '../agent/wave4/receivedShareHostLookupCore.js';
 import {
   createHostGroupShareRead, type GroupShareReadLink, type HostGroupShareReadSources,
 } from './provider-group-share-read.js';
+import type { HostShareGuestExecutionDeps } from './provider-share-guest-execution.js';
 
 const CATALOG_TIMEOUT_MS = 15_000;
 
@@ -27,7 +29,29 @@ export interface HostSharedModelSourceDeps extends Pick<HostGroupShareReadSource
   deviceLink(): SharedModelLink | null;
   passportId(): string | null | undefined;
   onProfileHold(listener: () => void): () => void;
+  sharing?(): SharedModelSharing | null;
 }
+
+export interface SharedModelSharing {
+  readonly session: SharedModelSession | null;
+  readonly crossRegion: SharedModelCrossRegion | null;
+}
+
+export type SharedModelCrossRegion = NonNullable<ReturnType<NonNullable<HostShareGuestExecutionDeps['crossRegion']>>>;
+
+export interface SharedModelSession {
+  readonly access: Pick<GuestExecutionSession['access'], 'onReceivedChanged'> & {
+    shareDirectory(): HostShareDirectoryAccess | null;
+    receivedShares(): Pick<HostReceivedShareAccess, 'list' | 'removed'> & { requests(): { refresh(reason: 'resolve'): Promise<unknown> } } | null;
+  };
+  readonly lifecycle: GuestExecutionSession['lifecycle'];
+}
+
+export const HOST_SHARED_MODEL_SOURCE_NOTES = {
+  reader: '收到的分享只有一个读取者。分享还没切到 Host，或者这一轮没能启动时，由这里自己读同区名单；分享在用时改用分享会话的名单和目录，自己的读取停下，不同时读两份。',
+  region: '自己读的名单只有同区，跨区分享一律拒绝。分享会话的名单两个区都有，跨区分享用会话里的跨区实例启动和读目录。',
+  changing: '分享启用或收回都调 sharingChanged：先停下或恢复自己的读取，再通知正在用分享的任务重新核对；会话不同，旧会话上的任务随之中止。',
+} as const;
 
 export function createHostSharedModelSource(deps: HostSharedModelSourceDeps) {
   const listeners = new Set<() => void>();
@@ -35,6 +59,7 @@ export function createHostSharedModelSource(deps: HostSharedModelSourceDeps) {
   let watched: { link: SharedModelLink; off: () => void } | null = null;
   let opened = false;
   let closed = false;
+  const sharing = () => (closed ? null : deps.sharing?.() ?? null);
 
   function emit(): void {
     if (opened && !closed) read.sync();
@@ -53,7 +78,7 @@ export function createHostSharedModelSource(deps: HostSharedModelSourceDeps) {
   }
 
   function readLink(): GroupShareReadLink | null {
-    const link = deviceLink();
+    const link = sharing() ? null : deviceLink();
     if (!link) return null;
     let adapted = readLinks.get(link);
     if (!adapted) {
@@ -74,20 +99,28 @@ export function createHostSharedModelSource(deps: HostSharedModelSourceDeps) {
     serverApi: deps.serverApi, account: deps.account, deviceId: deps.deviceId, deviceLink: readLink,
     holdGeneration: deps.holdGeneration, isProfileHeld: deps.isProfileHeld, warn: deps.warn,
   });
-  const receivedShares = () => {
+  const ownShares = () => {
     opened = true;
     const shares = read.ports.receivedShares();
     return shares && { ...shares, removed: (shareId: string) => shares.removed?.(shareId) === true };
   };
-  const shareDirectory = () => { opened = true; return read.ports.shareDirectory(); };
   const runtimeKey = () => { opened = true; return read.runtimeKey(); };
 
-  const session: GuestExecutionSession = {
-    access: { shareDirectory, receivedShares, onReceivedChanged: read.ports.onReceivedChanged },
+  const own: SharedModelSession = {
+    access: {
+      shareDirectory() { opened = true; return read.ports.shareDirectory(); },
+      receivedShares: ownShares,
+      onReceivedChanged: read.ports.onReceivedChanged,
+    },
     lifecycle: { runtimeKey, onRuntimeChanged: read.ports.onReceivedChanged },
   };
+  function current(): SharedModelSession | null {
+    const shared = sharing();
+    return shared ? shared.session : own;
+  }
+  const receivedShares = () => current()?.access.receivedShares() ?? null;
   const directorySession: ReceivedShareHostSession = {
-    access: { receivedShares },
+    access: { receivedShares: ownShares },
     authority: { current: () => runtimeKey() !== null },
     ownerStamp: getActiveDataOwnerPushStamp,
     passportId: deps.passportId,
@@ -99,7 +132,7 @@ export function createHostSharedModelSource(deps: HostSharedModelSourceDeps) {
   }
 
   function directoryFor() {
-    return shareDirectory() ?? throwIpcError('REMOTE_AGENT_SHARE_UNAVAILABLE', 'Shared providers are unavailable on this Host');
+    return current()?.access.shareDirectory() ?? throwIpcError('REMOTE_AGENT_SHARE_UNAVAILABLE', 'Shared providers are unavailable on this Host');
   }
 
   function captureAccess(agentDeviceId: string): () => void {
@@ -113,7 +146,7 @@ export function createHostSharedModelSource(deps: HostSharedModelSourceDeps) {
     const row = receivedRow(shareId);
     if (row?.status === 'paused') throwIpcError('REMOTE_AGENT_SHARE_PAUSED', 'The owner paused this shared provider');
     if (row) return;
-    const peerRegion = deviceLink()?.peerRegionShare(shareId) ?? null;
+    const peerRegion = sharing() ? false : deviceLink()?.peerRegionShare(shareId) ?? null;
     if (peerRegion) throwRemoteTargetUnavailable('share-cross-region', 'Shared providers from another region cannot run on this Host yet');
     if (peerRegion === false && receivedShares()?.removed(shareId)) throwIpcError('REMOTE_AGENT_SHARE_REMOVED', 'This shared provider is no longer shared with you');
   }
@@ -158,7 +191,9 @@ export function createHostSharedModelSource(deps: HostSharedModelSourceDeps) {
   const offSession = onAppSessionInvalidated(emit);
 
   return {
-    session,
+    get session() { return current(); },
+    crossRegion: () => sharing()?.crossRegion ?? null,
+    sharingChanged: emit,
     directorySession,
     location,
     recheckAccess,

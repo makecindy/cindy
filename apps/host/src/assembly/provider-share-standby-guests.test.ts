@@ -144,6 +144,27 @@ test('real lease receives a prepared assignment then loses it on withdrawal', as
   assert.equal(state.member, null);
 });
 
+const reshare = { shareId: 'upstream', memberId: 'pool-owner', joinedAt: 2 };
+
+test('work for a guest the share was passed on to is refused while the pool owner is offline, and ordinary work beside it still runs', async () => {
+  const { state, prepare } = fixture();
+  state.rows = [{ ...row, sessionId: 'passed-on', nonce: 'passed-on' }];
+  state.response.assignments.push({ ...assignment, sessionId: 'passed-on', reshare }, { ...assignment, sessionId: 'first-seen', reshare });
+  await prepare();
+  assert.deepEqual(state.events.filter(event => /^(grant|invalidate):/.test(event)), ['invalidate:' + peer + ':passed-on:passed-on', 'grant:main']);
+});
+
+test('a session already served here loses its access as soon as its work comes back as passed on', async () => {
+  const { state, lease, prepare, refresh } = integrated();
+  await prepare();
+  assert.equal(lease.taskAccess(peer, 'main')?.providerId, 'provider');
+  state.response.assignments[0].reshare = reshare;
+  await refresh();
+  assert.deepEqual([lease.taskAccess(peer, 'main'), lease.leases()], [null, []]);
+  await prepare();
+  assert.deepEqual([lease.taskAccess(peer, 'main'), lease.leases()], [null, []]);
+});
+
 test('temporary membership receipt is read back after each guarded update', async () => {
   const { state, scope, prepare } = fixture();
   const dir = fs.mkdtempSync(path.join(tmpdir(), 'standby-history-'));

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { sharedTaskRecoveryI18nKey } from '../../../desktop/src/shared/sharedTaskRecovery.js';
 import { slowFsScaledTimeout } from '../test-support/slow-fs-timeout.js';
 import {
   GROUP, GUEST, HOUR, MEMBER, OTHER_GUEST, OTHER_MEMBER, OWNER, SHARE, createShareServer, groupOf, shareComputer, shareWorkspace, until, usageFileOf,
@@ -43,12 +44,12 @@ async function recheck(t: TestContext, f: Awaited<ReturnType<typeof owned>>) {
   assert.ok(f.server.count('/delegations/check') > checks);
 }
 
-test('dormant: no production module loads the shared execution sources or assemblies', () => {
+test('only the cutover execution loads the shared execution assemblies', () => {
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-(direct|executor)-guest|providerShare(DirectSources|ExecutorSources|ExecutorGuest)Core/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(readers.sort(), ['agent/wave4/providerShareExecutorSourcesCore.ts', 'assembly/provider-share-direct-guest.ts',
+  assert.deepEqual(readers.sort(), ['agent/wave4/providerShareExecutorSourcesCore.ts', 'assembly/provider-share-cutover-execution.ts', 'assembly/provider-share-direct-guest.ts',
     'assembly/provider-share-executor-guest.ts'].map(file => path.normalize(file)));
   for (const file of readers) assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'), /registerHost|hostIpcEntries|hostIpcDomains/);
 });
@@ -176,6 +177,18 @@ test('a guest device the owner has blocked gets no task on another computer and 
   assert.equal(f.server.count('/delegations'), grants);
   f.owner.state.settings = { remoteControlEnabled: true, agentNetEnabled: false, revokedControllers: [] };
   assert.equal((await f.owner.allocate('session-1'))?.deviceId, 'mac-mini');
+});
+
+test('a guest of a share that is still being withdrawn gets no task on another computer and loses the one it has', async t => {
+  const f = await owned(t);
+  f.owner.state.withdrawing = 'another-share';
+  await f.owner.allocate('session-1');
+  await f.owner.direct.refresh();
+  assert.deepEqual(f.holders('session-1'), ['mac-mini']);
+  f.owner.state.withdrawing = SHARE;
+  assert.equal(await f.owner.allocate('session-2'), null);
+  await f.owner.direct.refresh();
+  assert.deepEqual(f.holders('session-1'), []);
 });
 
 test('an unreachable computer is skipped and the task goes to the next one', async t => {
@@ -339,9 +352,15 @@ test('tasks shared from this computer still start while its executor session is 
 test('an encrypted share is refused while encrypted authorization is not connected and never falls back to the plain one', async t => {
   const f = await owned(t);
   f.owner.state.encryptedShare = true;
+  f.owner.state.settings!.agentNetEnabled = true;
   assert.equal(await f.owner.allocate('session-1'), null);
+  assert.equal(await f.owner.allocate('session-1', GUEST, { prepareStandby: true }), null);
+  await assert.rejects(f.owner.allocate('session-1', GUEST, { preferredExecutorDeviceId: 'mac-mini' }),
+    error => sharedTaskRecoveryI18nKey(error) === 'sharedTaskRecovery.reason.unsupported');
   assert.equal(f.server.count('/delegations'), 0);
   assert.deepEqual(f.holders('session-1'), []);
+  await (await f.owner.converse(GUEST, 'session-1')).send('still served by the computer that shares');
+  assert.deepEqual([f.owner.texts(), f.mini.texts(), f.laptop.texts()], [['still served by the computer that shares'], [], []]);
 });
 
 for (const online of [true, false]) {

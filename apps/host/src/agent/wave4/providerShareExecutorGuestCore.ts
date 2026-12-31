@@ -118,7 +118,7 @@ export function createShareExecutorGuest(ports: ShareExecutorGuestPorts) {
   };
 
   return {
-    guest(owned: Guest): Guest {
+    guest<Owned extends Guest>(owned: Owned) {
       const pick = (controller: string) => (delegated(controller) ? providerAccess : owned.providerAccess);
       return {
         providerAccess: {
@@ -129,8 +129,8 @@ export function createShareExecutorGuest(ports: ShareExecutorGuestPorts) {
         },
         bindGuestProviderRoute: input => (delegated(input.controller) ? bindGuestProviderRoute : owned.bindGuestProviderRoute)(input),
         captureGuestExecution: controller => (delegated(controller) ? captureGuestExecution : owned.captureGuestExecution)(controller),
-        reshare: owned.reshare,
-      };
+        reshare: owned.reshare as Owned['reshare'],
+      } satisfies Guest;
     },
     remember(controller: string, sessionId: string) { receiptOf(controller, sessionId); },
     retry() { for (const id of [...pending.keys()]) send(id); },

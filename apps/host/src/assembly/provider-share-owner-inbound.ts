@@ -5,6 +5,7 @@ import { getSessionProvider } from '../../../desktop/src/main/maker-host/session
 import { hostedStartOptions, startHostedAfterFastPolicy } from '../../../desktop/src/main/remote-agent/host/hostedStartOptions.js';
 import type { RemoteAgentHostDeps } from '../../../desktop/src/main/remote-agent/host/runHost.js';
 import type { HostBuiltinRemoteHosting } from '../agent/remote-agent-builtin-hosting.js';
+import type { ShareDirectGuestExecution } from '../agent/wave4/providerShareDirectInboundGateCore.js';
 import {
   createProviderShareOwnerInboundCore,
   HOST_SHARE_DELEGATION_PORT_CLASSES,
@@ -13,7 +14,6 @@ import {
 } from '../agent/wave4/providerShareOwnerInboundCore.js';
 
 export const HOST_SHARE_OWNER_INBOUND_NOTES = {
-  dormant: '属主接收分享来宾远程对话的准入与委托休眠装配（R1–R5）：零生产导入者，不注册通道，不改生产 device-link.ts 对分享对端的拒绝，不改 main.ts，不引入第二写者。',
   reuse: 'R5 live() 直接复用 B11/B13 同一会话产出的 access、guest、pruneReshares、captureWritable（与 B6 usage.transact 单写者同源）及同会话委托/租约端口，不另建第二套属主访问、执行或用量实例。',
   auth: 'R1/R2 每次按对端重新取来宾访问（不缓存旧授权）；成员模型权限经 remoteModelAccess.allows(providerId, model, memberId) 判定；普通非分享对端原样走既有同账号授权、pluginEngines 与 builtin 托管。',
   execution: 'R3 按 isProviderSharePeer 分流 providerAccess 与 startHosted，展开 bindGuestProviderRoute、captureGuestExecution、reshare，并通过 membership.pruneReshares 接成员变更；撤权、移出成员、转分享撤回或代次变化通过 revalidateModelAccess / abortControllers / abortReshare 立即以 access-revoked 结束来宾运行。',
@@ -50,6 +50,7 @@ export interface HostShareOwnerInboundDeps {
   groupRelay?: RemoteAgentHostDeps['groupRelay'];
   sharedGroupStatus?: RemoteAgentHandler['sharedGroupStatus'];
   canSwitchLocalAccount?: RemoteAgentHostDeps['canSwitchLocalAccount'];
+  directGuestExecution?: ShareDirectGuestExecution;
   now?: () => number;
 }
 
@@ -131,6 +132,7 @@ export function createHostProviderShareOwnerInbound(deps: HostShareOwnerInboundD
     ...(deps.groupRelay ? { groupRelay: deps.groupRelay } : {}),
     ...(deps.sharedGroupStatus ? { sharedGroupStatus: deps.sharedGroupStatus } : {}),
     ...(deps.canSwitchLocalAccount ? { canSwitchLocalAccount: deps.canSwitchLocalAccount } : {}),
+    ...(deps.directGuestExecution ? { directGuestExecution: deps.directGuestExecution } : {}),
     managedSkills: deps.pluginEngines.managedSkills,
     now: deps.now,
   });

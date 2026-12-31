@@ -585,7 +585,7 @@ async function createRealDelegationFactoryHarness(t: TestContext) {
   };
 }
 
-test('owner delegation factory stays dormant with zero production importers and creates no second writer', async context => {
+test('owner delegation factory is loaded only by the cutover execution and creates no second writer', async context => {
   const t = lifoCleanup(context);
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
@@ -594,7 +594,7 @@ test('owner delegation factory stays dormant with zero production importers and 
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(
     readers.sort(),
-    ['agent/wave4/providerShareOwnerDelegationCore.ts', 'assembly/provider-share-owner-delegation.ts'].map(f => path.normalize(f)),
+    ['agent/wave4/providerShareOwnerDelegationCore.ts', 'assembly/provider-share-cutover-execution.ts', 'assembly/provider-share-owner-delegation.ts'].map(f => path.normalize(f)),
   );
   for (const file of readers) {
     assert.doesNotMatch(

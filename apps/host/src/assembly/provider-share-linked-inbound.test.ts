@@ -122,21 +122,37 @@ function world() {
   return { host, worker, stranger, strangerCert, create, route, shared, writes, owner, exec, ownerClient, workerClient };
 }
 
-test('linked inbound stays dormant with no production importer, channel or timer', () => {
+test('nothing loads linked inbound yet, and it has no channel or timer of its own', () => {
   const root = path.join(import.meta.dirname, '..');
   const sources = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-linked-inbound|providerShareLinkedInboundCore|createProviderShareLinkedInbound|createHostProviderShareLinkedInbound/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(sources.sort(), ['agent/wave4/providerShareLinkedInboundCore.ts', 'assembly/provider-share-linked-inbound.ts']
-    .map(file => path.normalize(file)));
-  for (const file of sources) assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'),
+  const own = ['agent/wave4/providerShareLinkedInboundCore.ts', 'assembly/provider-share-linked-inbound.ts'].map(file => path.normalize(file));
+  assert.deepEqual(sources.sort(), own);
+  for (const file of own) assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'),
     /setInterval|setTimeout|registerHost|hostIpcEntries|hostIpcDomains|ipcMain|provider-share-linked-executor/);
   const eager = () => { throw new Error('eager'); };
   assert.doesNotThrow(() => createHostProviderShareLinkedInbound({
     scope: eager, device: eager, official: eager, policyRevision: eager, node: eager, linked: eager,
     authority: { capture: eager }, reserve: eager, ownedGuest: eager,
   }));
+});
+
+test('a guest that wants to connect straight to the pool is refused even when everything else would allow it', async () => {
+  const { owner } = world();
+  const { state, inbound } = owner;
+  const pool = request({ resourceId: 'pool-0c9f1b5e-6f0e-4d43-9f43-0a3c1d5b7e21' });
+  let asked = 0;
+  state.ownedGuest = async () => { asked++; return true; };
+  state.sharingRoute = () => true;
+  for (const verdict of [true, null, false]) {
+    state.admission = () => verdict;
+    assert.equal(await inbound.authorize(pool), false, String(verdict));
+  }
+  assert.equal(asked, 0);
+  state.admission = () => true;
+  assert.equal(await inbound.authorize(request()), true);
 });
 
 test('delegation admission composes the linked verdict with owned guest access and fails closed', async () => {

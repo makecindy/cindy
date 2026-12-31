@@ -107,14 +107,14 @@ function fixture(executor = false) {
   return { api, direct, context, scope, state, lease, active, proof, guard, controller, trace, cleaned };
 }
 
-test('dispatch has no production importers or writer registration', () => {
+test('dispatch is loaded only by the shared execution, without a writer registration of its own', () => {
   const root = path.join(import.meta.dirname, '..');
   const files = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-delegation|providerShareDelegationCore|createShareDelegationCore|createHostShareDelegation/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(files.sort(), ['agent/wave4/providerShareDelegationCore.ts', 'agent/wave4/providerShareDirectSourcesCore.ts',
-    'agent/wave4/providerShareExecutorSourcesCore.ts', 'assembly/provider-share-delegation.ts',
+    'agent/wave4/providerShareExecutorSourcesCore.ts', 'assembly/provider-share-cutover-execution.ts', 'assembly/provider-share-delegation.ts',
     'assembly/provider-share-executor-guest.ts']
     .map(file => path.normalize(file)));
   for (const file of files) assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'),

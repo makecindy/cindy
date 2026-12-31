@@ -227,6 +227,19 @@ test('single subscriptions use the Host usage service and Claude refreshes only 
   assert.deepEqual(f.calls.filter(c => c !== 'list'), ['anthropic:cached', 'anthropic:fresh', 'codex:openai', 'xai:xai']);
 });
 
+test('a single subscription shows the usage its login facts already hold, without a second read by the usage service', async () => {
+  for (const [id, kind, usage, remaining] of [
+    ['anthropic', 'anthropic', { claudeUsage: subscription() }, 80],
+    ['openai', 'openai', { codexUsage: { webSnapshot: null, appServerBuckets: { codex: bucket() } } }, 60],
+  ] as const) {
+    const f = fixture();
+    f.inputs.standaloneLogin = () => ({ usageFingerprint: 'current', generation: 1, live: { kind, id: 'default', usage: usage as never } });
+    const result = await f.read(id) as { state: string; windows: { remainingPercent: number }[] };
+    assert.deepEqual([result.state, result.windows.map(row => row.remainingPercent)], ['ready', [remaining]]);
+    assert.deepEqual(f.calls.filter(call => /:(cached|fresh)$|^codex:/.test(call)), []);
+  }
+});
+
 test('late revocation prevents a fresh retry from the next account', async () => {
   const f = fixture();
   f.state.afterRead = () => { f.state.grant++; };

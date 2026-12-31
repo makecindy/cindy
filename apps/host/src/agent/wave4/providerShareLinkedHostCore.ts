@@ -18,7 +18,6 @@ import {
 } from './providerShareLinkedLiveCore.js';
 
 export const PROVIDER_SHARE_LINKED_HOST_NOTES = {
-  dormant: '属主侧关联分享（§17 L1）：登记来宾双钥、来访准入、撤回、待解绑与恢复。休眠，不注册通道、不进 hostIpcEntries，不起定时器；待解绑的重试只记下一次可推进的时间，由调用方再调 reconcile。',
   scope: '状态按 scope()（属主作用域键加登录代次）建立；代次一换整份退场，旧状态的所有调用报 AGENT_NET_OWNER_CHANGED，业务客户端一并关闭。',
   authority: '每次落盘前捕获统一写权，写前和替换文件前都复核；拿不到写权时撤回和待解绑仍然生效（准入立即拒绝），只是不落盘，也不向服务器发撤回请求。',
   tombstones: '撤回和待解绑按存储文件记下墓碑，重新打开存储（代次切换、桌面改过文件后重读）时重新套用，直到一次成功落盘把它们写进文件才清掉；同一来宾或同一分享重新登记成功落盘时，墓碑随这次落盘一起清掉。这样落盘失败也不会让被撤回的来宾回来。',
@@ -106,6 +105,15 @@ type Grant = { check(): void };
 const MAX_SERVER_RETRY_AFTER_MS = 30 * 60_000;
 const short = (id: string) => id.slice(0, 8);
 const ownerChanged = () => new Error('AGENT_NET_OWNER_CHANGED');
+
+export function admittedLinkedGuest(hosted: HostedLink, api: AgentNetClient | null, request: DelegationRequest): HostedGuest | null {
+  if (hosted.pendingUnlink || request.kind !== 'provider-share' || !api || hosted.route.networkId !== request.networkId
+    || hosted.route.rootPublicKey !== api.rootPublicKey || hosted.route.networkId !== api.certificate.networkId
+    || hosted.route.server !== api.base || hosted.route.hostDeviceId !== request.hostDeviceId
+    || api.identity.deviceId !== request.hostDeviceId) return null;
+  return findHostedGuest(hosted, { memberId: request.scope.memberId, guestDeviceId: request.guestDeviceId,
+    guestSigningKey: request.guestSigningKey, guestTransportKey: request.guestTransportKey }) ?? null;
+}
 
 export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSources) {
   const now = () => sources.now?.() ?? Date.now();
@@ -376,13 +384,7 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     if (!s) return null;
     const hosted = s.vault.hosted.find(h => h.shareId === request.resourceId);
     if (!hosted) return null;
-    if (hosted.pendingUnlink) return false;
-    const api = hostMember();
-    if (!api || hosted.route.networkId !== request.networkId || hosted.route.rootPublicKey !== api.rootPublicKey
-      || hosted.route.networkId !== api.certificate.networkId || hosted.route.server !== api.base
-      || hosted.route.hostDeviceId !== request.hostDeviceId || api.identity.deviceId !== request.hostDeviceId) return false;
-    const guest = findHostedGuest(hosted, { memberId: request.scope.memberId, guestDeviceId: request.guestDeviceId,
-      guestSigningKey: request.guestSigningKey, guestTransportKey: request.guestTransportKey });
+    const guest = admittedLinkedGuest(hosted, hostMember(), request);
     if (!guest) return false;
     if (!record) return true;
     touch(s, hosted.shareId, guest);

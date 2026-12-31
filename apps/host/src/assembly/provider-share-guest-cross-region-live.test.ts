@@ -491,6 +491,9 @@ test('the cross-region live module is loaded only by the Host share sources', ()
         if (/^apps\/host\/src\/assembly\/provider-share-(?:session-hooks|local-domain)\.ts$/.test(rel)) {
           text = text.replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';", '');
         }
+        if (rel === 'apps/host/src/agent/wave4/providerShareCatalogRouteCore.ts') {
+          text = text.replace("import type { HostCrossRegionInvokePorts } from './providerShareCrossRegionInvokeCore.js';", '');
+        }
         if (pattern.test(text)) offenders.push(rel);
       }
     }

@@ -93,12 +93,12 @@ function fixture() {
   return { api, inputs, state, authority, ticket, start, calls };
 }
 
-test('dormant proof assembly has no registered channel or production consumer', () => {
+test('nothing consumes the proof assembly yet', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-executor-proof|createHostShareExecutorProof/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(users, [path.join('assembly', 'provider-share-executor-proof.ts')]);
+  assert.deepEqual(users.sort(), ['provider-share-executor-proof.ts'].map(file => path.join('assembly', file)));
   assert.equal(findHostIpcEntry('provider-share:command'), undefined);
 });
 
