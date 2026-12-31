@@ -481,6 +481,21 @@ describe('relay reconnect while a backoff retry is pending', () => {
     expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(false);
   });
 
+  it('refreshes a reappeared source with a successful empty catalogue', async () => {
+    const host = 'reappeared-empty-host';
+    const source = 'studio';
+    const other = [{ agentDeviceId: 'other', name: 'Other' }];
+    await loadControlledPluginEngineLocations(host, vi.fn(async () => ({ locations: other })) as unknown as RemoteInvoke, true);
+    await loadControlledPluginEngines(host, source, vi.fn(async () => []) as unknown as RemoteInvoke, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(true);
+    await loadControlledPluginEngineLocations(
+      host,
+      vi.fn(async () => ({ locations: [...other, { agentDeviceId: source, name: 'Studio' }] })) as unknown as RemoteInvoke,
+      true,
+    );
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(false);
+  });
+
   it('wakes a locations-only host after its retry bookkeeping is evicted', async () => {
     vi.useFakeTimers();
     try {

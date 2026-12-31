@@ -1724,7 +1724,7 @@ function refreshReappearedControlledCatalogs(
 ): boolean {
   let changed = false;
   for (const [key, entry] of controlledCache) {
-    if (entry.settledUnavailable !== true) continue;
+    if (entry.settledUnavailable !== true && !(entry.supported === true && entry.engines.length === 0)) continue;
     try {
       const pair = JSON.parse(key) as unknown;
       if (!Array.isArray(pair) || pair.length !== 2 || pair[0] !== controlledDeviceId || typeof pair[1] !== 'string') continue;
