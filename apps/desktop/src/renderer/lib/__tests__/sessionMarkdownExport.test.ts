@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   listMessagesFor: vi.fn(),
   getSession: vi.fn(),
-  saveMarkdownFile: vi.fn(),
+  saveMarkdownFile: vi.fn<
+    (params: {
+      sessionId: string;
+      defaultFileName?: string;
+      content: string;
+    }) => Promise<{ status: 'ok' | 'canceled' | 'aborted' }>
+  >(),
 }));
 
 vi.mock('@/lib/makerTransport', () => ({
@@ -95,7 +101,10 @@ describe('closeUnclosedCodeFences', () => {
 
 describe('formatExportableMarkdownSection', () => {
   it('excludes rewound, synthetic, subagent, tool, thinking, and system card rows', () => {
-    const rewound = { ...makeMessage({ content: 'rolled back' }), rewindAt: 1700000000000 } as Message;
+    const rewound: Message & { rewindAt: number } = {
+      ...makeMessage({ content: 'rolled back' }),
+      rewindAt: 1700000000000,
+    };
     expect(formatExportableMarkdownSection(rewound)).toBeNull();
 
     expect(
@@ -210,7 +219,7 @@ describe('formatExportableMarkdownSection', () => {
       agentMeta: {
         sourcePlugin: {
           pluginId: 'p1',
-          pluginName: 'Feishu',
+          name: 'Feishu',
           relay: {
             platform: 'feishu',
             chatType: 'group',
@@ -297,11 +306,7 @@ describe('exportSessionMarkdown', () => {
     expect(status).toBe('ok');
     expect(mocks.listMessagesFor).toHaveBeenCalledTimes(2);
     expect(mocks.saveMarkdownFile).toHaveBeenCalledTimes(1);
-    const call = mocks.saveMarkdownFile.mock.calls[0][0] as {
-      sessionId: string;
-      defaultFileName: string;
-      content: string;
-    };
+    const call = mocks.saveMarkdownFile.mock.calls[0][0];
     expect(call.sessionId).toBe('session-1');
     expect(call.defaultFileName).toBe('Design Review.md');
     expect(call.content.startsWith('# Design Review\n\n## User\n\nFirst question\n\n## Cindy\n\nHere is code:\n```ts\nconst broken = 1;\n```\n\n')).toBe(true);
