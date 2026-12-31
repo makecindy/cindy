@@ -1493,4 +1493,232 @@ describe('orca remote worker runtime', () => {
     expect(deps.onTurnEnded).toHaveBeenCalledOnce();
     expect(deps.onTurnEnded).toHaveBeenCalledWith('proxy-2', { status: 'done', finalText: 'Other peer result' });
   });
+
+  it('backs off an offline device per device without letting an online awaiting device pull it back to 2s', async () => {
+    let nowMs = Date.parse('2026-10-09T10:24:00Z');
+    let nextTimer: { at: number; fn: () => void } | null = null;
+    const { deps, invoke } = setup();
+    const pendingReport = { clientIds: ['c-1'], baselineMessageId: null };
+    const polledDevices: Array<{ deviceId: string; at: number }> = [];
+    invoke.mockImplementation(async (deviceId, channel) => {
+      if (channel === 'maker:list-active') {
+        polledDevices.push({ deviceId, at: nowMs });
+        if (deviceId === 'offline-pc') throw new Error('[DEVICE_OFFLINE] target offline');
+        return { sessions: [{ sessionId: 'remote-2', isTurnRunning: true }] };
+      }
+      return { workingDir: '/work' };
+    });
+    const runtime = createOrcaRemoteWorkerRuntime({
+      ...deps,
+      now: () => nowMs,
+      setTimeout: vi.fn((fn: () => void, ms: number) => {
+        const handle = { at: nowMs + ms, fn };
+        nextTimer = handle;
+        return handle;
+      }),
+      clearTimeout: vi.fn((handle: unknown) => {
+        if (nextTimer === handle) nextTimer = null;
+      }),
+    });
+    runtime.track({ ...ref, deviceId: 'offline-pc', pendingReport });
+    runtime.track({
+      ...ref,
+      workerId: 'worker-2',
+      proxySessionId: 'proxy-2',
+      deviceId: 'online-pc',
+      remoteSessionId: 'remote-2',
+      pendingReport,
+    });
+
+    const tickToNext = async () => {
+      const currentTimer = nextTimer!;
+      expect(currentTimer).not.toBeNull();
+      nowMs = currentTimer.at;
+      nextTimer = null;
+      currentTimer.fn();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+
+    const start = nowMs;
+    while (nowMs - start < 32_000) {
+      await tickToNext();
+    }
+    const offlineTimes = polledDevices
+      .filter((entry) => entry.deviceId === 'offline-pc')
+      .map((entry) => entry.at - start);
+    const onlineTimes = polledDevices
+      .filter((entry) => entry.deviceId === 'online-pc')
+      .map((entry) => entry.at - start);
+    expect(offlineTimes).toEqual([2_000, 6_000, 14_000, 29_000]);
+    expect(onlineTimes.slice(0, 6)).toEqual([2_000, 4_000, 6_000, 8_000, 10_000, 12_000]);
+    runtime.stop();
+  });
+
+  it('backs off an idle offline device up to 60s and does not let a hung device block another device', async () => {
+    let nowMs = Date.parse('2026-10-09T10:24:00Z');
+    let nextTimer: { at: number; fn: () => void } | null = null;
+    const { deps, invoke } = setup();
+    let releaseHung!: () => void;
+    const hungGate = new Promise<void>((resolve) => { releaseHung = resolve; });
+    let hungStarted = false;
+    const fastPolls: number[] = [];
+    const idleOfflinePolls: number[] = [];
+    invoke.mockImplementation(async (deviceId, channel) => {
+      if (channel === 'maker:list-active') {
+        if (deviceId === 'hung-pc') {
+          hungStarted = true;
+          await hungGate;
+          throw new Error('[INVOKE_TIMEOUT] timed out');
+        }
+        if (deviceId === 'idle-offline-pc') {
+          idleOfflinePolls.push(nowMs);
+          throw new Error('[DEVICE_OFFLINE] target offline');
+        }
+        fastPolls.push(nowMs);
+        return { sessions: [{ sessionId: 'remote-fast', isTurnRunning: true }] };
+      }
+      return { workingDir: '/work' };
+    });
+    const runtime = createOrcaRemoteWorkerRuntime({
+      ...deps,
+      now: () => nowMs,
+      setTimeout: vi.fn((fn: () => void, ms: number) => {
+        const handle = { at: nowMs + ms, fn };
+        nextTimer = handle;
+        return handle;
+      }),
+      clearTimeout: vi.fn((handle: unknown) => {
+        if (nextTimer === handle) nextTimer = null;
+      }),
+    });
+    const start = nowMs;
+    runtime.track({
+      ...ref,
+      workerId: 'worker-hung',
+      proxySessionId: 'proxy-hung',
+      deviceId: 'hung-pc',
+      remoteSessionId: 'remote-hung',
+      pendingReport: { clientIds: ['c-1'], baselineMessageId: null },
+    });
+    runtime.track({
+      ...ref,
+      workerId: 'worker-fast',
+      proxySessionId: 'proxy-fast',
+      deviceId: 'fast-pc',
+      remoteSessionId: 'remote-fast',
+      pendingReport: { clientIds: ['c-2'], baselineMessageId: null },
+    });
+
+    const tickToNext = async () => {
+      const currentTimer = nextTimer!;
+      expect(currentTimer).not.toBeNull();
+      nowMs = currentTimer.at;
+      nextTimer = null;
+      currentTimer.fn();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+
+    await tickToNext();
+    expect(hungStarted).toBe(true);
+    await tickToNext();
+    await tickToNext();
+    expect(fastPolls.map((t) => t - start)).toEqual([2_000, 4_000, 6_000]);
+    releaseHung();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    runtime.stop();
+
+    nowMs = Date.parse('2026-10-09T11:00:00Z');
+    nextTimer = null;
+    const idleStart = nowMs;
+    const idleRuntime = createOrcaRemoteWorkerRuntime({
+      ...deps,
+      now: () => nowMs,
+      setTimeout: vi.fn((fn: () => void, ms: number) => {
+        const handle = { at: nowMs + ms, fn };
+        nextTimer = handle;
+        return handle;
+      }),
+      clearTimeout: vi.fn((handle: unknown) => {
+        if (nextTimer === handle) nextTimer = null;
+      }),
+    });
+    idleRuntime.track({ ...ref, deviceId: 'idle-offline-pc' });
+    while (nowMs - idleStart < 130_000) {
+      await tickToNext();
+    }
+    expect(idleOfflinePolls.map((t) => t - idleStart)).toEqual([15_000, 30_000, 60_000, 120_000, 180_000]);
+    idleRuntime.stop();
+  });
+
+  it('throttles repeated identical poll-failed warnings per device and error code and resets on recovery', async () => {
+    let nowMs = Date.parse('2026-10-09T10:24:00Z');
+    const { deps, invoke } = setup();
+    let mode: 'offline' | 'timeout' | 'online' = 'offline';
+    invoke.mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'maker:list-active') {
+        if (mode === 'offline') throw new Error('[DEVICE_OFFLINE] target offline');
+        if (mode === 'timeout') throw new Error('[INVOKE_TIMEOUT] timed out');
+        return { sessions: [] };
+      }
+      return { workingDir: '/work' };
+    });
+    const warn = vi.fn();
+    const runtime = createOrcaRemoteWorkerRuntime({
+      ...deps,
+      now: () => nowMs,
+      log: { info: vi.fn(), warn },
+    });
+    runtime.track({ ...ref, pendingReport: { clientIds: ['c-1'], baselineMessageId: null } });
+
+    await runtime.pollNow();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenLastCalledWith('orca remote worker: poll failed', {
+      deviceId: 'mac-mini',
+      err: '[DEVICE_OFFLINE] target offline',
+    });
+
+    nowMs += 30_000;
+    await runtime.pollNow();
+    nowMs += 30_000;
+    await runtime.pollNow();
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    nowMs += 5 * 60_000;
+    await runtime.pollNow();
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenLastCalledWith('orca remote worker: poll failed', {
+      deviceId: 'mac-mini',
+      err: '[DEVICE_OFFLINE] target offline',
+      suppressed: 2,
+    });
+
+    nowMs += 15_000;
+    await runtime.pollNow();
+    expect(warn).toHaveBeenCalledTimes(2);
+
+    mode = 'timeout';
+    nowMs += 15_000;
+    await runtime.pollNow();
+    expect(warn).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenLastCalledWith('orca remote worker: poll failed', {
+      deviceId: 'mac-mini',
+      err: '[INVOKE_TIMEOUT] timed out',
+      suppressed: 1,
+    });
+
+    mode = 'online';
+    nowMs += 15_000;
+    await runtime.pollNow();
+    mode = 'offline';
+    nowMs += 15_000;
+    await runtime.pollNow();
+    expect(warn).toHaveBeenCalledTimes(4);
+    expect(warn).toHaveBeenLastCalledWith('orca remote worker: poll failed', {
+      deviceId: 'mac-mini',
+      err: '[DEVICE_OFFLINE] target offline',
+    });
+    runtime.stop();
+  });
 });

@@ -83,6 +83,8 @@ export interface OrcaRemoteWorkerRuntimeDeps {
 
 export const REMOTE_WORKER_FAST_POLL_MS = 2_000;
 export const REMOTE_WORKER_IDLE_POLL_MS = 15_000;
+export const REMOTE_WORKER_OFFLINE_IDLE_POLL_MS = 60_000;
+export const REMOTE_WORKER_POLL_FAIL_LOG_COOLDOWN_MS = 5 * 60_000;
 const MISSING_REPLY_POLLS = 15;
 const MAX_REPORT_CHARS = 8_000;
 const REPORT_HISTORY_PAGE_SIZE = 100;
@@ -236,11 +238,20 @@ export function buildRemoteWorkerQueuedMessage(params: {
   };
 }
 
+interface DevicePollState {
+  nextDueAt: number;
+  consecutiveFailures: number;
+  inFlight: Promise<void> | null;
+  lastWarnKey: string | null;
+  lastWarnAt: number;
+  suppressedWarns: number;
+}
+
 export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps) {
   const workers = new Map<string, WorkerState>();
   const unreachableDevices = new Set<string>();
+  const deviceStates = new Map<string, DevicePollState>();
   let timer: unknown = null;
-  let polling = false;
   let stopped = false;
 
   const current = (state: WorkerState) =>
@@ -303,18 +314,126 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     }
   }
 
+  function trackedDeviceIds(): string[] {
+    return [...new Set([...workers.values()].map((state) => state.ref.deviceId))];
+  }
+
+  function workersOnDevice(deviceId: string): WorkerState[] {
+    return [...workers.values()].filter((state) => state.ref.deviceId === deviceId);
+  }
+
+  function pollIntervalMs(deviceId: string): number {
+    const hasAwaiting = [...workers.values()].some(
+      (state) => state.ref.deviceId === deviceId && state.awaiting !== null,
+    );
+    const failures = deviceStates.get(deviceId)?.consecutiveFailures ?? 0;
+    if (failures <= 0) {
+      return hasAwaiting ? REMOTE_WORKER_FAST_POLL_MS : REMOTE_WORKER_IDLE_POLL_MS;
+    }
+    if (hasAwaiting) {
+      return Math.min(
+        REMOTE_WORKER_IDLE_POLL_MS,
+        REMOTE_WORKER_FAST_POLL_MS * 2 ** Math.min(failures, 4),
+      );
+    }
+    return Math.min(
+      REMOTE_WORKER_OFFLINE_IDLE_POLL_MS,
+      REMOTE_WORKER_IDLE_POLL_MS * 2 ** Math.min(failures - 1, 4),
+    );
+  }
+
+  function ensureDeviceState(deviceId: string, now: number): DevicePollState {
+    let ds = deviceStates.get(deviceId);
+    if (!ds) {
+      ds = {
+        nextDueAt: now + pollIntervalMs(deviceId),
+        consecutiveFailures: 0,
+        inFlight: null,
+        lastWarnKey: null,
+        lastWarnAt: -Infinity,
+        suppressedWarns: 0,
+      };
+      deviceStates.set(deviceId, ds);
+    }
+    return ds;
+  }
+
+  function resetDeviceBackoff(deviceId: string): void {
+    const ds = deviceStates.get(deviceId);
+    if (!ds) return;
+    ds.consecutiveFailures = 0;
+    ds.lastWarnKey = null;
+    ds.lastWarnAt = -Infinity;
+    ds.suppressedWarns = 0;
+  }
+
+  function recordDevicePollFailure(deviceId: string, ds: DevicePollState, err: unknown): void {
+    ds.consecutiveFailures += 1;
+    const now = deps.now();
+    const message = errorMessage(err);
+    const key = errorCode(err) ?? message;
+    if (ds.lastWarnKey !== key) {
+      deps.log.warn('orca remote worker: poll failed', {
+        deviceId,
+        err: message,
+        ...(ds.suppressedWarns > 0 ? { suppressed: ds.suppressedWarns } : {}),
+      });
+      ds.lastWarnKey = key;
+      ds.lastWarnAt = now;
+      ds.suppressedWarns = 0;
+      return;
+    }
+    if (now - ds.lastWarnAt >= REMOTE_WORKER_POLL_FAIL_LOG_COOLDOWN_MS) {
+      deps.log.warn('orca remote worker: poll failed', {
+        deviceId,
+        err: message,
+        ...(ds.suppressedWarns > 0 ? { suppressed: ds.suppressedWarns } : {}),
+      });
+      ds.lastWarnAt = now;
+      ds.suppressedWarns = 0;
+      return;
+    }
+    ds.suppressedWarns += 1;
+  }
+
+  function pruneUnusedDevices(): void {
+    const active = new Set(trackedDeviceIds());
+    for (const deviceId of deviceStates.keys()) {
+      if (!active.has(deviceId)) deviceStates.delete(deviceId);
+    }
+  }
+
+  function rescheduleDevice(deviceId: string, tightenOnly = false): boolean {
+    const now = deps.now();
+    const ds = ensureDeviceState(deviceId, now);
+    const target = now + pollIntervalMs(deviceId);
+    if (tightenOnly && ds.nextDueAt <= target) return false;
+    ds.nextDueAt = target;
+    return true;
+  }
+
   function schedule(): void {
     if (stopped) return;
     if (timer !== null) deps.clearTimeout(timer);
     timer = null;
+    pruneUnusedDevices();
     if (workers.size === 0) return;
-    const fast = [...workers.values()].some((state) => state.awaiting !== null);
+    const now = deps.now();
+    let earliest = Infinity;
+    for (const deviceId of trackedDeviceIds()) {
+      const ds = ensureDeviceState(deviceId, now);
+      if (ds.inFlight) continue;
+      if (ds.nextDueAt < earliest) earliest = ds.nextDueAt;
+    }
+    if (!Number.isFinite(earliest)) return;
+    const delay = Math.max(0, earliest - now);
+    const scheduledFor = now + delay;
     timer = deps.setTimeout(
       () => {
         timer = null;
-        void pollOnce().finally(schedule);
+        void pollDueDevices(Math.max(deps.now(), scheduledFor));
       },
-      fast ? REMOTE_WORKER_FAST_POLL_MS : REMOTE_WORKER_IDLE_POLL_MS,
+      delay,
     );
   }
 
@@ -590,7 +709,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     await finishTurn(state, turn, messageId, awaiting, clientIds, last.senderMessageClientId);
   }
 
-  async function pollDevice(deviceId: string, states: WorkerState[]): Promise<void> {
+  async function pollDevice(deviceId: string, states: WorkerState[], ds: DevicePollState): Promise<void> {
     for (const state of states) {
       if (!current(state) || !state.delivery || state.reporting) continue;
       try { await withReportLock(state, () => reconcileReportDelivery(state)); }
@@ -618,10 +737,12 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       );
       if (!states.some(current)) return;
       setReachable(deviceId, true);
+      if (deviceStates.get(deviceId) === ds) resetDeviceBackoff(deviceId);
     } catch (err) {
       if (!states.some(current)) return;
       if (deviceUnreachable(err)) setReachable(deviceId, false);
-      deps.log.warn('orca remote worker: poll failed', { deviceId, err: errorMessage(err) });
+      if (deviceStates.get(deviceId) === ds) recordDevicePollFailure(deviceId, ds, err);
+      else deps.log.warn('orca remote worker: poll failed', { deviceId, err: errorMessage(err) });
       return;
     }
     for (const state of states) {
@@ -637,7 +758,12 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
         await checkAwaiting(state, running);
       } catch (err) {
         if (!current(state)) continue;
-        if (deviceUnreachable(err)) setReachable(deviceId, false);
+        if (deviceUnreachable(err)) {
+          setReachable(deviceId, false);
+          if (deviceStates.get(deviceId) === ds) {
+            ds.consecutiveFailures = Math.max(ds.consecutiveFailures, 1);
+          }
+        }
         deps.log.warn('orca remote worker: report check failed', {
           workerId: state.ref.workerId,
           err: errorMessage(err),
@@ -660,18 +786,42 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     }
   }
 
-  async function pollOnce(): Promise<void> {
-    if (polling) return;
-    polling = true;
-    try {
-      const byDevice = new Map<string, WorkerState[]>();
-      for (const state of workers.values()) {
-        byDevice.set(state.ref.deviceId, [...(byDevice.get(state.ref.deviceId) ?? []), state]);
+  function runDevicePoll(deviceId: string): Promise<void> {
+    const ds = ensureDeviceState(deviceId, deps.now());
+    if (ds.inFlight) return ds.inFlight;
+    const states = workersOnDevice(deviceId);
+    if (states.length === 0) return Promise.resolve();
+    const run = pollDevice(deviceId, states, ds).finally(() => {
+      if (deviceStates.get(deviceId) !== ds) return;
+      ds.inFlight = null;
+      if (stopped) return;
+      if (workersOnDevice(deviceId).length > 0) {
+        ds.nextDueAt = deps.now() + pollIntervalMs(deviceId);
+      } else {
+        deviceStates.delete(deviceId);
       }
-      await Promise.all([...byDevice].map(([deviceId, states]) => pollDevice(deviceId, states)));
-    } finally {
-      polling = false;
+      schedule();
+    });
+    ds.inFlight = run;
+    return run;
+  }
+
+  async function pollDueDevices(dueNow: number): Promise<void> {
+    if (stopped) return;
+    const due: string[] = [];
+    for (const deviceId of trackedDeviceIds()) {
+      const ds = ensureDeviceState(deviceId, dueNow);
+      if (!ds.inFlight && ds.nextDueAt <= dueNow) due.push(deviceId);
     }
+    const runs = due.map((deviceId) => runDevicePoll(deviceId));
+    schedule();
+    await Promise.all(runs);
+  }
+
+  async function pollOnce(): Promise<void> {
+    if (stopped) return;
+    const runs = trackedDeviceIds().map((deviceId) => runDevicePoll(deviceId));
+    await Promise.all(runs);
   }
 
   function withReportLock<T>(state: WorkerState, task: () => Promise<T>): Promise<T> {
@@ -844,13 +994,25 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
             : null,
         });
       }
-      if (timer === null) schedule();
+      const hadDevice = deviceStates.has(ref.deviceId);
+      const tightened = rescheduleDevice(ref.deviceId, hadDevice);
+      if (timer === null || tightened) schedule();
     },
 
     untrack(proxySessionId: string): void {
       const state = workers.get(proxySessionId);
       workers.delete(proxySessionId);
-      if (workers.size === 0) schedule();
+      if (state) {
+        if (workersOnDevice(state.ref.deviceId).length === 0) {
+          deviceStates.delete(state.ref.deviceId);
+          schedule();
+        } else {
+          rescheduleDevice(state.ref.deviceId, false);
+          schedule();
+        }
+      } else if (workers.size === 0) {
+        schedule();
+      }
       if (state?.inTurn) deps.onWorkerStateChanged(state.ref.leadSessionId);
     },
 
@@ -949,6 +1111,8 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
           throw new Error('remote worker owner or dispatch changed');
         const resolveReceipt = async (fallback: 'queued' | 'unknown', delivery?: Awaited<ReturnType<typeof readDelivery>> | null): Promise<RemoteWorkerDispatchResult> => {
           setReachable(ref.deviceId, true);
+          resetDeviceBackoff(ref.deviceId);
+          rescheduleDevice(ref.deviceId, false);
           schedule();
           if (params.initialTask) {
             const snapshot = delivery === undefined
@@ -1039,6 +1203,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       if (!state?.awaiting || state.awaiting.clientIds.at(-1) !== clientId) return;
       state.awaiting = state.awaiting.previous;
       await persist(state);
+      rescheduleDevice(state.ref.deviceId, false);
       schedule();
     },
 
@@ -1108,6 +1273,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       timer = null;
       workers.clear();
       unreachableDevices.clear();
+      deviceStates.clear();
       stopped = false;
     },
 
