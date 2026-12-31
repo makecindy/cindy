@@ -83,6 +83,7 @@
     "HANDOVER_PENDING": "La transferencia del perfil está pendiente. Inicia la misma versión del servicio en segundo plano de Cindy o una posterior para continuar. No vuelvas a una versión anterior ni borres archivos manualmente.",
     "ROUTINES_WAITING": "Algunos Amigos aún tienen rutinas antiguas sin convertir en automatizaciones, así que Cindy no ha cambiado a su servicio en segundo plano. Tus rutinas y datos siguen intactos. Abre Cindy de nuevo para volver a intentarlo. Si el mensaje reaparece, envía a soporte los nombres de los Amigos que aparecen abajo.",
     "SWITCH_POSTPONED": "Esta vez no se pudo cambiar al servicio en segundo plano. Puedes seguir usando Cindy con normalidad. Se volverá a intentar la próxima vez que lo abras.",
+    "SWITCH_POSTPONED_UNSENT": "Hay contenido sin enviar, así que esta vez no se cambió al servicio en segundo plano. Vuelve a abrir Cindy cuando termines para intentarlo de nuevo.",
     "ENTRY_REFUSED": "Cindy no reconoce este archivo de su carpeta de datos. Para proteger tus datos, esta vez no se ha abierto:",
     "ENTRY_REFUSED_HELP": "Cierra los programas que puedan estar usándolo, mueve el archivo a otro lugar sin eliminarlo y vuelve a abrir Cindy. Si sigue sin abrirse, reinicia el ordenador e inténtalo de nuevo.",
     "ENTRY_LINKED": "Este archivo de la carpeta de datos de Cindy está enlazado con un archivo de otro lugar. Para proteger tus datos, esta vez no se ha abierto:",

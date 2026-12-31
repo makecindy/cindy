@@ -3,15 +3,18 @@ import { app, ipcMain } from 'electron';
 import type { HostSwitchState } from '../shared/windowSlashCommands.js';
 import { HANDOVER_SWITCH_REQUIRES_BETA, installedHandoverSwitch, type HandoverSwitch } from './hostHandoverSwitchCore.js';
 import { createLogger } from './logger.js';
-import { hasManagedRetirement, managedSwitchPostponed } from './profileHandoverLauncher.js';
+import { hasManagedRetirement, managedSwitchPostponed, managedSwitchPostponedReason } from './profileHandoverLauncher.js';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 
 const log = createLogger('host-handover-switch');
 
-const state = (choice: HandoverSwitch): HostSwitchState => ({
-  enabled: choice.open(), failed: choice.failed(), postponed: choice.open() && managedSwitchPostponed(),
-});
+const state = (choice: HandoverSwitch): HostSwitchState => {
+  const enabled = choice.open();
+  const postponed = enabled && managedSwitchPostponed();
+  const postponedReason = postponed ? managedSwitchPostponedReason() : undefined;
+  return { enabled, failed: choice.failed(), postponed, ...(postponedReason ? { postponedReason } : {}) };
+};
 
 export function reopenAfterFailedSwitch(): void {
   if (installedHandoverSwitch()?.abandon() !== 'off') return;

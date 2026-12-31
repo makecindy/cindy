@@ -560,6 +560,7 @@ import {
   registerMainConfirmationIpc,
   showNoticeInWindow,
 } from './mainConfirmation.js';
+import { registerUnsentWorkIpc } from './unsentWorkQuery.js';
 import { disposeLocalAgentHost, localAgentConnections, localAgentDeveloperConnection, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } from './local-agent/service.js';
 import { clearLocalEntries, remoteMediaMemoryCounters } from './device-link/remoteMediaCacheStore';
 import {
@@ -5606,7 +5607,7 @@ function isPathAllowed(filePath: string): boolean {
 }
 
 let mainWindowRef: BrowserWindow | null = null;
-const routineHandover = createDesktopRoutineHandover(() => mainWindowRef, readRelaunchActivitySources);
+const routineHandover = createDesktopRoutineHandover(() => mainWindowRef, readRelaunchActivitySources, () => mainWindowHasVoiceCall);
 const personalLoadFailures = new WeakMap<BrowserWindow, number>();
 let mainWindowMaximizeRecoveryController: MainWindowMaximizeRecoveryController | null = null;
 let startupWindowCreationAllowed = false;
@@ -8207,6 +8208,7 @@ const registerIpcHandlers = () => {
   registerSidebarWindowExpansionIpc();
   registerWindowMaximizedStateIpc();
   registerMainConfirmationIpc();
+  registerUnsentWorkIpc();
   if (hasStaleMacLoginSessionNotice()) {
     const showStaleLoginSessionNotice = () => {
       if (!hasStaleMacLoginSessionNotice()) return true;

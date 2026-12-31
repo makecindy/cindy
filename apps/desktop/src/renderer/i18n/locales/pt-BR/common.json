@@ -83,6 +83,7 @@
     "HANDOVER_PENDING": "A transferência do perfil está incompleta. Inicie a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não volte à versão anterior nem exclua arquivos manualmente.",
     "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automações, por isso o Cindy não mudou para o serviço em segundo plano. Suas rotinas e seus dados continuam intactos. Abra o Cindy novamente para tentar outra vez. Se a mensagem voltar a aparecer, envie ao suporte os nomes dos Amigos abaixo.",
     "SWITCH_POSTPONED": "Desta vez não foi possível mudar para o serviço em segundo plano. Você pode continuar usando o Cindy normalmente. Uma nova tentativa será feita na próxima vez que você o abrir.",
+    "SWITCH_POSTPONED_UNSENT": "Há conteúdo não enviado, então o Cindy não mudou para o serviço em segundo plano desta vez. Abra o Cindy novamente quando terminar para tentar de novo.",
     "ENTRY_REFUSED": "O Cindy não reconhece este arquivo na pasta de dados. Para proteger seus dados, ele não foi aberto desta vez:",
     "ENTRY_REFUSED_HELP": "Feche os programas que possam estar usando o arquivo, mova-o para outro lugar sem excluí-lo e abra o Cindy novamente. Se ele ainda não abrir, reinicie o computador e tente de novo.",
     "ENTRY_LINKED": "Este arquivo na pasta de dados do Cindy está vinculado a um arquivo em outro lugar. Para proteger seus dados, ele não foi aberto desta vez:",
