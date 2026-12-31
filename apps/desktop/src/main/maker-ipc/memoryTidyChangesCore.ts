@@ -1611,7 +1611,6 @@ export async function undoTidyRunChanges(input: {
               failReason = recheck.isSymbolicLink() ? 'symlink' : 'modified-after-tidy';
             } else {
               await fs.unlink(item.targetPath);
-              await removeEmptyDirsUpToRoot(path.dirname(item.targetPath), item.rootDir, assertCurrent);
               completed.push({
                 kind: 'removed',
                 file,
@@ -1620,6 +1619,7 @@ export async function undoTidyRunChanges(input: {
                 priorContent: file.afterContent ?? '',
                 priorMode: current.mode,
               });
+              await removeEmptyDirsUpToRoot(path.dirname(item.targetPath), item.rootDir, assertCurrent);
             }
           } catch (error) {
             if (isAbortError(error)) throw error;

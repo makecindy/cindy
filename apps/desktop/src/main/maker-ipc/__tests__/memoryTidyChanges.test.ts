@@ -1,4 +1,4 @@
-import { promises as fs, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, promises as fs, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -1246,5 +1246,51 @@ describe('memoryTidyChanges', () => {
       injectExternalEdit = false;
       await fs.chmod(subZ, 0o755);
     }
+  });
+
+  it('rolls back an unlinked added file in a subdirectory when assertCurrent aborts during empty-dir cleanup', async () => {
+    const bot = await makeBot('bot-unlink-abort', 'UnlinkAbort');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    const sourceFile = path.join(memDir, 'source.md');
+    const topicDir = path.join(memDir, 'topics');
+    const topicFile = path.join(topicDir, 'x.md');
+    await fs.writeFile(sourceFile, 'important moved content\n');
+
+    let abortAfterUnlink = false;
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.unlink(sourceFile);
+        await fs.mkdir(topicDir, { recursive: true });
+        await fs.writeFile(topicFile, 'important moved content\n');
+        return { ok: true, output: 'Moved source.md into topics/x.md.' };
+      },
+      {
+        assertCurrent() {
+          if (abortAfterUnlink && !existsSync(topicFile)) {
+            throw new Error('OWNER_CHANGED');
+          }
+        },
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const runId = (await coordinator.getStatus()).recentRuns?.[0]?.id!;
+
+    abortAfterUnlink = true;
+    await expect(coordinator.undoRun(runId)).rejects.toThrow('OWNER_CHANGED');
+    abortAfterUnlink = false;
+
+    expect(await fs.readFile(topicFile, 'utf8')).toBe('important moved content\n');
+    await expect(fs.stat(sourceFile)).rejects.toThrow();
+    expect((await coordinator.getStatus()).recentRuns?.[0]?.undoneAt).toBeUndefined();
+
+    const retried = await coordinator.undoRun(runId);
+    expect(retried.status).toBe('undone');
+    expect(retried.restoredCount).toBe(2);
+    expect(retried.skippedCount).toBe(0);
+    expect(await fs.readFile(sourceFile, 'utf8')).toBe('important moved content\n');
+    await expect(fs.stat(topicFile)).rejects.toThrow();
   });
 });
