@@ -5450,6 +5450,7 @@
           "antigravityHydrogenDescription": "Dirancang untuk pengkodean sehari-hari dan eksekusi cepat.",
           "contextLimitRoute": "Sekarang {{tokens}} token",
           "contextLimitOverWindow": "Melebihi jendela konteks yang dinyatakan penyedia; permintaan bisa gagal.",
+          "contextLimitOllamaNote": "Nilai ini hanya berlaku untuk Cindy dan tidak memperbesar jendela konteks server Ollama. Jika perlu konteks lebih panjang, periksa pengaturan Ollama atau OLLAMA_CONTEXT_LENGTH di konfigurasi startup-nya.",
           "restoreDefault": "Pulihkan default",
           "engines": "Dukungan engine",
           "enginesHint": "Mode kompatibilitas mengonversi permintaan secara lokal di Cindy, nonaktif secara default, dan bisa diaktifkan bila diperlukan.",

@@ -5403,6 +5403,7 @@
           "antigravityHydrogenDescription": "日常のコーディングや素早い実行向け。",
           "contextLimitRoute": "現在 {{tokens}} tokens",
           "contextLimitOverWindow": "プロバイダーが宣言した上限を超えています。リクエストが失敗する可能性があります。",
+          "contextLimitOllamaNote": "この値は Cindy 側の設定で、Ollama サーバーのコンテキストウィンドウは拡張されません。より長いコンテキストが必要な場合は、Ollama の設定、または起動設定の OLLAMA_CONTEXT_LENGTH を確認してください。",
           "restoreDefault": "既定に戻す",
           "engines": "エンジン対応",
           "enginesHint": "互換モードでは Cindy がローカルでリクエストを変換します。初期状態ではオフですが、必要に応じて有効にできます。",

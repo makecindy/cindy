@@ -5403,6 +5403,7 @@
           "antigravityHydrogenDescription": "宜日常編程，執行迅捷。",
           "contextLimitRoute": "今 {{tokens}} tokens",
           "contextLimitOverWindow": "已逾上游所宣之長度，請求或將未成。",
+          "contextLimitOllamaNote": "此數唯行於 Cindy，不廣 Ollama 服務端之上下文窗口。欲增其長，請察 Ollama 設定，或啟動設定之 OLLAMA_CONTEXT_LENGTH。",
           "restoreDefault": "復預設",
           "engines": "引擎所支",
           "enginesHint": "相容模式由 Cindy 於此機轉換請求，預設為闔，可依需啟之。",
