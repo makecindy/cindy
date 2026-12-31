@@ -700,6 +700,13 @@
       "progressUnavailable": "Limit {{limit}} · usage data unavailable",
       "paused": "This shared provider has reached the 30-day usage limit set by the sharer. Switch to another provider or ask the sharer to adjust the limit."
     },
+    "accountPick": {
+      "title": "Account choice for remote & sharing",
+      "description": "New sessions from people you share with or from your other computers pick an account this way. Sessions on the provider’s computer that don’t use smart routing do too.",
+      "weightedHint": "Set each account’s ratio in the account list on the provider’s computer.",
+      "saveFailed": "Could not save this choice. Try again.",
+      "unsupported": "The provider’s computer doesn’t support changing this here yet."
+    },
     "modelAccess": {
       "title": "Models allowed for remote use",
       "description": "Only limits remote use. Local use is unchanged. Saved changes apply when creating a session, switching models, or sending the next message.",

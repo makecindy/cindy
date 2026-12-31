@@ -3,14 +3,15 @@ import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Select } from '@/components/ui/select';
-import { sameSourceStrategySelectGroups } from '@/features/model-groups/routeStrategyOptions';
+import { routeStrategySelectGroups } from '@/features/model-groups/routeStrategyOptions';
 
-import type { RouteStrategy } from '../../../shared/routeStrategy';
+import { SAME_SOURCE_ROUTE_STRATEGIES, type RouteStrategy } from '../../../shared/routeStrategy';
 
 export const OpenSmartRoutingContext = createContext<((providerId?: string) => void) | null>(null);
 
-export function RouteStrategyControl({ strategy, onChange, disabled, className, providerId, routedBy }: {
+export function RouteStrategyControl({ strategy, strategies = SAME_SOURCE_ROUTE_STRATEGIES, onChange, disabled, className, providerId, routedBy }: {
   strategy: RouteStrategy;
+  strategies?: readonly RouteStrategy[];
   onChange(strategy: RouteStrategy): void;
   disabled?: boolean;
   className?: string;
@@ -51,7 +52,7 @@ export function RouteStrategyControl({ strategy, onChange, disabled, className, 
           value={strategy}
           disabled={disabled}
           width="sm"
-          groups={sameSourceStrategySelectGroups(strategy, t)}
+          groups={routeStrategySelectGroups(strategies, t, strategy)}
           onValueChange={(value) => { if (value !== strategy) onChange(value as RouteStrategy); }}
         />
       </span>

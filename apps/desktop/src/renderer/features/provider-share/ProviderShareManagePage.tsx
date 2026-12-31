@@ -3,6 +3,7 @@ import { ProviderShareCustodySection } from './ProviderShareCustodySection';
 import { ProviderShareVisibilitySection } from './ProviderShareVisibilitySection';
 import { SubscriptionFastSetting } from './SubscriptionFastSetting';
 import { RemoteModelAccessSection, RemoteModelAccessDialog } from './RemoteModelAccessSection';
+import { ShareAccountStrategySection } from './ShareAccountStrategySection';
 import { RemoteAgentLimitsSection, type RemoteAgentLimitsDraftsState } from './RemoteAgentLimitsSection';
 import { ProviderSharePaneHeader } from './ProviderSharePaneHeader';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -17,6 +18,7 @@ import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { usePluginEngines, useRemotePluginEngines } from '@/hooks/usePluginEngines';
 import { useProviders } from '@/hooks/useProviders';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
+import { isSubscriptionProvider } from '../../../shared/subscriptionAccounts';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { ProviderGroupSection } from '@/features/provider-group/ProviderGroupSection';
@@ -392,6 +394,8 @@ export function ProviderShareManagePage({
     ? undefined
     : (deviceId ? remoteCatalog.providers : providers).find((provider) => provider.id === providerId);
   const sharesClaudeEmail = !isPluginEngine && sharesClaudeLoginEmail(providerForApproval);
+  const hasAccountPool = isPluginEngine || (!providerForApproval?.subscriptionPoolAlias
+    && (isSubscriptionProvider(providerId) || Boolean(providerForApproval?.subscriptionPool)));
   const providerClassificationReady = isPluginEngine
     ? (deviceId
         ? remotePluginEngines.engines !== null && remotePluginEngines.engines.some((engine) => engine.providerId === providerId)
@@ -664,6 +668,9 @@ export function ProviderShareManagePage({
       <RemoteModelAccessSection key={`models:${deviceId ?? 'local'}:${providerId}`} providerId={providerId} deviceId={deviceId}
         {...(providerForApproval?.subscriptionPoolAlias ? { poolName: (deviceId ? remoteCatalog.providers : providers)
           .find(entry => entry.id === (providerForApproval.subscriptionPoolTarget ?? 'openai'))?.name ?? 'OpenAI' } : {})} />
+      {hasAccountPool && (
+        <ShareAccountStrategySection key={`accounts:${deviceId ?? 'local'}:${providerId}`} providerId={providerId} deviceId={deviceId} />
+      )}
 
       {!isPluginEngine && (
         <ProviderGroupSection
