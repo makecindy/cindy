@@ -67,7 +67,7 @@ export async function acquireDesktopStartupBarrier(profile: string, launch: (dir
   };
   let mutexReleased = false;
   const controller = new AbortController();
-  const deadline = setTimeout(() => controller.abort(), 10_000);
+  const deadline = setTimeout(() => controller.abort(), 60_000);
   try {
     const result = await Promise.race([
       once(child, 'message', { signal: controller.signal }).then(([message]) => message),

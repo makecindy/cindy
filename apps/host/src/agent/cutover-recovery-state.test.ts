@@ -23,7 +23,7 @@ import { managedCutoverExitCode, spawnNotStartedError } from '../../../desktop/s
 import { finishHostShutdown } from '../finish-host-shutdown.ts';
 import { admitHostProfile } from './handover-admission.js';
 import { createOwnerBoundaryStop } from './owner-boundary.ts';
-import { captureCutoverStartup, openProductionCutover, startHostProfileCutover } from './production-cutover.js';
+import { captureCutoverStartup, monitorOriginalRegistration, openProductionCutover, startHostProfileCutover } from './production-cutover.js';
 import { localWriterBoot } from './retirement-coordinator.js';
 import type { WindowsCutoverPorts } from './windows-production-cutover.js';
 import { createWindowsShutdownLifecycle } from './windowsShutdownLifecycleCore.js';
@@ -581,11 +581,16 @@ test('H6: macOS clean_exit invalidates on post-clean in-profile write, blocks sa
     } finally { db.close(); }
   })();
   const initialBoot = await localWriterBoot();
+  const monitorRegistration = () => {
+    const registration = monitorOriginalRegistration(profile);
+    try { return registration.initial; } finally { registration.close(); }
+  };
   const makeSnapshot = (bootId: string) => ({
     scope: cutoverScope(profile),
     before: new Map(),
     boot: { machine: initialBoot.machine, boot: bootId },
     retired,
+    registered: monitorRegistration(),
     quietSinceBoot: true,
     revision: String(lstatSync(profile, { bigint: true }).ctimeNs),
   });

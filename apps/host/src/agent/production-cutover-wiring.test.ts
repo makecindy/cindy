@@ -489,7 +489,7 @@ test('first admission consumes a scoped Desktop close receipt and a clean shutdo
   } finally { await next.release(); }
 });
 
-test('a surviving reparented child prevents the first lease until the child has really exited', {
+test('a surviving reparented child of Cindy prevents the first lease until the child has really exited', {
   skip: process.platform !== 'darwin', timeout: 20_000,
 }, async t => {
   const profile = realpathSync(mkdtempSync(join(tmpdir(), 'cutover-orphan-')));
@@ -509,7 +509,8 @@ test('a surviving reparented child prevents the first lease until the child has 
   const connected = once(server, 'connection');
   const code = `const s = require('node:net').connect(${address.port}, '127.0.0.1', () => s.write(String(process.pid)))`;
   const parent = spawn(process.execPath, ['-e',
-    "const c=require('node:child_process').spawn(process.execPath,['-e',process.argv[1]],{stdio:'ignore'});c.unref()", code]);
+    "const c=require('node:child_process').spawn(process.execPath,['-e',process.argv[1]],{stdio:'ignore',argv0:process.argv[2]});c.unref()", code,
+    '/Applications/Cindy.app/Contents/Resources/tools/node']);
   const exit = once(parent, 'exit');
   const [socket] = await connected;
   try {
