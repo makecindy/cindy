@@ -354,6 +354,11 @@ describe('LoginCaptchaOverlay 失败时的本地日志', () => {
       }));
     });
   };
+  const navigateInPage = (webview: Element, fragment: string) => {
+    webview.dispatchEvent(Object.assign(new Event('did-navigate-in-page'), {
+      url: `${CHALLENGE_BASE}#${fragment}`,
+    }));
+  };
 
   afterEach(() => vi.useRealTimers());
 
@@ -387,6 +392,77 @@ describe('LoginCaptchaOverlay 失败时的本地日志', () => {
     expect(screen.getByTestId('login-captcha-retry')).toBeTruthy();
     expect(logToMain.mock.calls).toEqual([
       ['warn', 'LoginCaptchaOverlay', 'captcha challenge failed {"reason":"timeout"}'],
+    ]);
+  });
+
+  it('验证已通过或已取消时，后续超时和加载失败不再记日志', () => {
+    vi.useFakeTimers();
+    const webview = openChallenge();
+    act(() => {
+      navigateInPage(webview, 'cindy-captcha=ok.solved-token');
+      vi.advanceTimersByTime(120_000);
+      webview.dispatchEvent(Object.assign(new Event('did-fail-load'), {
+        errorCode: -105,
+        isMainFrame: true,
+        errorDescription: 'ERR_NAME_NOT_RESOLVED',
+        validatedURL: `${CHALLENGE_BASE}?theme=light`,
+      }));
+    });
+    expect(screen.queryByTestId('login-captcha-retry')).toBeNull();
+    expect(logToMain).not.toHaveBeenCalled();
+
+    cleanup();
+    openChallenge();
+    fireEvent.click(screen.getByTestId('login-captcha-cancel'));
+    act(() => { vi.advanceTimersByTime(120_000); });
+    expect(screen.queryByTestId('login-captcha-retry')).toBeNull();
+    expect(logToMain).not.toHaveBeenCalled();
+  });
+
+  it('单次尝试多个失败事件只记一行，重试后新尝试仍能独立记录', () => {
+    vi.useFakeTimers();
+    const webview = openChallenge();
+    act(() => {
+      webview.dispatchEvent(Object.assign(new Event('did-fail-load'), {
+        errorCode: -105,
+        isMainFrame: true,
+        errorDescription: 'ERR_NAME_NOT_RESOLVED',
+        validatedURL: `${CHALLENGE_BASE}?theme=light`,
+      }));
+      webview.dispatchEvent(Object.assign(new Event('did-fail-load'), {
+        errorCode: -105,
+        isMainFrame: true,
+        errorDescription: 'ERR_NAME_NOT_RESOLVED',
+        validatedURL: `${CHALLENGE_BASE}?theme=light`,
+      }));
+      vi.advanceTimersByTime(120_000);
+    });
+    expect(logToMain.mock.calls).toEqual([
+      ['warn', 'LoginCaptchaOverlay', 'captcha challenge failed {"reason":"load-failed"}'],
+    ]);
+
+    logToMain.mockClear();
+    fireEvent.click(screen.getByTestId('login-captcha-retry'));
+    act(() => { vi.advanceTimersByTime(120_000); });
+    expect(logToMain.mock.calls).toEqual([
+      ['warn', 'LoginCaptchaOverlay', 'captcha challenge failed {"reason":"timeout"}'],
+    ]);
+
+    cleanup();
+    logToMain.mockClear();
+    const nextWebview = openChallenge();
+    act(() => {
+      navigateInPage(nextWebview, 'cindy-captcha=err.expired');
+      nextWebview.dispatchEvent(Object.assign(new Event('did-fail-load'), {
+        errorCode: -105,
+        isMainFrame: true,
+        errorDescription: 'ERR_NAME_NOT_RESOLVED',
+        validatedURL: `${CHALLENGE_BASE}?theme=light`,
+      }));
+      vi.advanceTimersByTime(120_000);
+    });
+    expect(logToMain.mock.calls).toEqual([
+      ['warn', 'LoginCaptchaOverlay', 'captcha challenge reported failure {"code":"expired"}'],
     ]);
   });
 });
