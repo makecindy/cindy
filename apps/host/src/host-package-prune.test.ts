@@ -398,6 +398,119 @@ test('pruneNodeModulesRuntimeJunk removes maps, declarations, tests, and docs wh
   }
 });
 
+const MIT_TEXT = `# demo
+
+## License
+
+Copyright (c) 2013 Example Author
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software.
+`;
+const THIRD_PARTY_TEXT = `# demo
+
+## Licensing
+
+This software contains third-party libraries
+used under the terms of the following licences:
+
+| Library | Used under the terms of |
+`;
+
+test('a package README is kept whenever it carries license, copyright or third-party attribution text', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'host-package-prune-readme-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const write = (relative: string, content: string) => {
+    fs.mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
+    fs.writeFileSync(path.join(root, relative), content);
+  };
+  const kept: Record<string, string> = {
+    'only-readme/README.md': MIT_TEXT,
+    'lowercase/readme.markdown': MIT_TEXT,
+    'copyright-line/README': 'Example, (c) 2014 Example Author. MIT.',
+    'copyright-entity/README.md': 'Copyright &copy; Example Author',
+    '@img/sharp-libvips-linux-x64/README.md': THIRD_PARTY_TEXT,
+    '@img/sharp-win32-x64/LICENSE': 'Apache License 2.0',
+    '@img/sharp-win32-x64/README.md': THIRD_PARTY_TEXT,
+    'outer/node_modules/inner/README.md': MIT_TEXT,
+    'tslib/docs/CopyrightNotice.txt': 'notice',
+    'copyright-file/docs/COPYRIGHT': 'notice',
+  };
+  const removed: Record<string, string> = {
+    'plain/README.md': '# demo\n\nUsage and API.\n\n## License\n\nMIT\n',
+    'debugger/README.md': 'Sources that are third-party code can be skipped.',
+    'outer/README.md': '# outer',
+    'only-readme/CHANGELOG.md': MIT_TEXT,
+  };
+  for (const [relative, content] of Object.entries({ ...kept, ...removed })) write(relative, content);
+
+  pruneNodeModulesRuntimeJunk(root);
+
+  for (const relative of Object.keys(kept)) assert.equal(fs.existsSync(path.join(root, relative)), true, `kept: ${relative}`);
+  for (const relative of Object.keys(removed)) assert.equal(fs.existsSync(path.join(root, relative)), false, `removed: ${relative}`);
+});
+
+test('document names are pruned only at the package root', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'host-package-prune-docs-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const skill = ['playwright-core', 'lib', 'tools', 'skills', 'playwright-component-testing'];
+  const kept = [
+    [...skill, 'SKILL.md'],
+    [...skill, 'references', 'migration.md'],
+    ['playwright-core', 'lib', 'README.md'],
+    ['playwright-core', 'templates', 'security.md'],
+  ];
+  const removed = [['playwright-core', 'migration.md'], ['playwright-core', 'SECURITY.md'], ['playwright-core', 'lib', 'index.d.ts']];
+  writeFixtureFiles(root, [...kept, ...removed]);
+
+  pruneNodeModulesRuntimeJunk(root);
+
+  for (const parts of kept) assert.equal(fs.existsSync(path.join(root, ...parts)), true, `kept: ${parts.join('/')}`);
+  for (const parts of removed) assert.equal(fs.existsSync(path.join(root, ...parts)), false, `removed: ${parts.join('/')}`);
+});
+
+test('packaging stops when pruning fails halfway', async t => {
+  const failure = (code: string) => Object.assign(new Error(code), { code });
+  const modules = async () => {
+    const staging = await createStagingFixture(t);
+    writeFixtureFiles(staging, [
+      ['node_modules', 'demo', 'a.js.map'],
+      ['node_modules', 'demo', 'b.js.map'],
+      ['node_modules', 'demo', 'types', 'only.d.ts'],
+      ['node_modules', 'demo', 'README.md'],
+    ]);
+    return { staging, demo: path.join(staging, 'node_modules', 'demo') };
+  };
+  const prune = (staging: string) => pruneHostPackagedRuntime(staging, { platform: 'darwin', arch: 'arm64' });
+  type Operation = 'rmSync' | 'rmdirSync' | 'readdirSync' | 'readFileSync';
+  const failAt = (operation: Operation, target: string, code: string) => {
+    const original = fs[operation] as (...args: unknown[]) => unknown;
+    return t.mock.method(fs, operation, ((...args: unknown[]) => {
+      if (args[0] === target) throw failure(code);
+      return original(...args);
+    }) as never);
+  };
+
+  const cases: [Operation, string[], string][] = [
+    ['rmSync', ['b.js.map'], 'EACCES'],
+    ['rmdirSync', ['types'], 'EBUSY'],
+    ['readdirSync', ['types'], 'EACCES'],
+    ['readdirSync', ['..'], 'EACCES'],
+    ['readFileSync', ['README.md'], 'EIO'],
+  ];
+  for (const [operation, parts, code] of cases) {
+    const { staging, demo } = await modules();
+    const mocked = failAt(operation, path.join(demo, ...parts), code);
+    assert.throws(() => prune(staging), { code }, `${operation} ${parts.join('/')}`);
+    mocked.mock.restore();
+    if (operation === 'rmSync') {
+      assert.equal(fs.existsSync(path.join(demo, 'a.js.map')), false);
+      assert.equal(fs.existsSync(path.join(demo, 'b.js.map')), true);
+    }
+  }
+  const { staging } = await modules();
+  assert.doesNotThrow(() => prune(staging));
+});
+
 test('pruneNodeModulesRuntimeJunk ignores missing node_modules directory and does not follow symlinks', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'host-package-prune-links-'));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -7,12 +7,23 @@ const CLAUDE_AGENT_SDK_BINARY_PACKAGE_RE =
   /^@anthropic-ai\/claude-agent-sdk-(?:darwin|linux|win32)-[a-z0-9-]+$/;
 
 const LICENSE_FILE_RE =
-  /(?:^|[-_.])(?:licen[cs]e|copying|notice|notices|patents|authors|unlicense)(?:$|[-_.])/i;
+  /(?:^|[-_.])(?:licen[cs]e|copying|copyright(?:notice)?|notice|notices|patents|authors|unlicense)(?:$|[-_.])/i;
 const SOURCE_MAP_FILE_RE = /\.(?:[cm]?js|css|d\.[cm]?ts|min)\.map$/i;
 const TYPE_DECLARATION_FILE_RE = /\.(?:d\.[cm]?ts|tsbuildinfo)$/i;
 const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 const DOC_FILE_RE =
   /^(?:readme|changelog|history|changes|contributing|code_of_conduct|security|migration|upgrading|governance|news|todo|roadmap|release[-_ ]?notes|releases|sponsors|pull_request_template|issue_template|funding)(?:[-_][a-z0-9_-]+)?(?:\.(?:md|markdown|txt|rst))?$/i;
+const README_FILE_RE = /^readme/i;
+const LICENSE_TEXT_RE = new RegExp([
+  String.raw`permission\s+is\s+hereby\s+granted`,
+  String.raw`permission\s+to\s+use,\s+copy`,
+  String.raw`redistribution\s+and\s+use\s+in\s+source`,
+  String.raw`the\s+software\s+is\s+provided`,
+  String.raw`copyright\s*(?:\(c\)|©|&copy;|\d{4})`,
+  String.raw`(?:\(c\)|©|&copy;)\s*\d{4}`,
+  String.raw`contains\s+third[-\s]party\s+(?:libraries|software|components|code)`,
+  String.raw`under\s+the\s+terms\s+of\s+the\s+following\s+licen[cs]es`,
+].join('|'), 'i');
 
 const PACKAGE_ROOT_PRUNE_DIRS = new Set<string>([
   '__tests__',
@@ -54,14 +65,25 @@ function isLicenseFile(fileName: string): boolean {
   return LICENSE_FILE_RE.test(fileName);
 }
 
-function isPrunableDependencyFile(fileName: string): boolean {
+function isPrunableDependencyFile(filePath: string, atPackageRoot: boolean): boolean {
+  const fileName = path.basename(filePath);
   if (isLicenseFile(fileName)) return false;
-  return (
+  if (
     SOURCE_MAP_FILE_RE.test(fileName) ||
     TYPE_DECLARATION_FILE_RE.test(fileName) ||
-    TEST_FILE_RE.test(fileName) ||
-    DOC_FILE_RE.test(fileName)
-  );
+    TEST_FILE_RE.test(fileName)
+  ) return true;
+  if (!atPackageRoot || !DOC_FILE_RE.test(fileName)) return false;
+  return !README_FILE_RE.test(fileName) || !LICENSE_TEXT_RE.test(fs.readFileSync(filePath, 'utf8'));
+}
+
+function readDirIfPresent(dirPath: string): fs.Dirent[] | undefined {
+  try {
+    return fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
 }
 
 function pruneDirectoryPreservingLicenses(dirPath: string): boolean {
@@ -100,7 +122,7 @@ function prunePackageTree(dirPath: string, packageRoot: string): boolean {
         removeIfEmptyDir(fullPath);
         removedAny = true;
       }
-    } else if (entry.isFile() && isPrunableDependencyFile(entry.name)) {
+    } else if (entry.isFile() && isPrunableDependencyFile(fullPath, dirPath === packageRoot)) {
       fs.rmSync(fullPath, { force: true });
       removedAny = true;
     }
@@ -109,8 +131,7 @@ function prunePackageTree(dirPath: string, packageRoot: string): boolean {
 }
 
 export function pruneNodeModulesRuntimeJunk(modulesDir: string): void {
-  if (!fs.existsSync(modulesDir)) return;
-  for (const entry of fs.readdirSync(modulesDir, { withFileTypes: true })) {
+  for (const entry of readDirIfPresent(modulesDir) ?? []) {
     if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
     if (entry.name.startsWith('.')) continue;
     const fullPath = path.join(modulesDir, entry.name);
@@ -148,12 +169,7 @@ function pruneDebugSymbols(dirPath: string): void {
 }
 
 function removeIfEmptyDir(dirPath: string): void {
-  try {
-    if (fs.statSync(dirPath).isDirectory() && fs.readdirSync(dirPath).length === 0) {
-      fs.rmdirSync(dirPath);
-    }
-  } catch {
-  }
+  if (readDirIfPresent(dirPath)?.length === 0) fs.rmdirSync(dirPath);
 }
 
 function prepareLinuxNodePtyPrebuild(nodePtyDir: string, arch: string): string {
