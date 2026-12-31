@@ -21,6 +21,8 @@ export interface ManagedCodexLinks {
   verify(path: string, stat: BigIntStats, ioPath?: string): Promise<string | null>;
 }
 
+export type ManagedCodexLinkKind = 'auth' | 'skill' | 'plugin';
+
 export interface ManagedCodexLinksFs {
   lstat(path: string, options: { bigint: true }): Promise<BigIntStats>;
   readlink(path: string): Promise<string>;
@@ -198,6 +200,41 @@ function locateManagedCodexEntry(
         rest: segments.slice(3),
       };
     }
+  }
+  return null;
+}
+
+export function classifyManagedCodexLinkPath(
+  profileRoot: string,
+  entryPath: string,
+  platform: NodeJS.Platform = process.platform,
+): ManagedCodexLinkKind | null {
+  const located = locateManagedCodexEntry(entryPath, [profileRoot], platform);
+  if (!located) return null;
+  const { isPrimary, rest } = located;
+  if (isPrimary && rest.length === 1 && rest[0] === 'auth.json') return 'auth';
+  if (rest.length === 2 && rest[0] === 'skills') {
+    const name = rest[1]!;
+    if (
+      name === CODEX_LEGACY_CODEX_SKILLS_LINK_NAME ||
+      name === CODEX_SHARED_AGENTS_SKILLS_LINK_NAME ||
+      (name.startsWith('cindy-') && name.length > 'cindy-'.length)
+    ) {
+      return 'skill';
+    }
+    return null;
+  }
+  if (rest.length === 3 && rest[0] === 'plugins' && rest[1] === 'cache') {
+    const marketplace = rest[2]!;
+    return marketplace && !marketplace.startsWith('.') ? 'plugin' : null;
+  }
+  if (rest.length === 4 && rest[0] === 'plugins' && rest[1] === 'cache') {
+    const marketplace = rest[2]!;
+    const pluginName = rest[3]!;
+    if (!marketplace || marketplace.startsWith('.') || !pluginName || pluginName === CODEX_PLUGIN_OVERLAY_MARKER) {
+      return null;
+    }
+    return 'plugin';
   }
   return null;
 }

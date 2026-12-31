@@ -4,11 +4,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { constants } from 'node:fs';
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { linuxCutoverPaths, publishLinuxRetirement } from '../../../desktop/src/main/linuxCutoverBinding.js';
 import { prepareBuiltInSkills } from '../../../desktop/src/main/maker-host/built-in-skills.js';
+import { prepareCodexGlobalPluginsBridge } from '../../../desktop/src/main/maker-host/codex-global-plugins.js';
+import { prepareCodexGlobalSkillsLinks } from '../../../desktop/src/main/maker-host/codex-global-skills.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { admitHostProfile } from './handover-admission.js';
 import { openLinuxCutover } from './linux-production-cutover.js';
@@ -289,7 +291,7 @@ for (const region of ['cn', 'global'] as const) {
 
 const supportsPosixDirFd = Boolean(constants.O_DIRECTORY && constants.O_NOFOLLOW);
 
-test('snapshotLinuxImportEntry copies allowed user links as symlinks, skips managed plugin/codex links, and rejects protected paths', {
+test('snapshotLinuxImportEntry copies allowed user, plugin-skill, and codex skill/plugin links, rewrites targets safely, skips auth, and rejects tampering', {
   skip: !supportsPosixDirFd,
 }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'linux-import-profile-links-')));
@@ -297,19 +299,12 @@ test('snapshotLinuxImportEntry copies allowed user links as symlinks, skips mana
   const home = join(root, 'home');
   const appData = join(root, 'app-data');
   const source = join(appData, 'CindyGlobal');
-  const stage = join(root, 'stage');
   const targetProfile = join(appData, 'CindyHost', 'global');
   const outside = join(root, 'outside-workspace');
+  const localLib = join(root, 'lib', 'pkg');
+  const aliasToSource = join(root, 'my-cindy');
   const owner = join(source, 'owners', 'owner-a');
   const anchorDirectory = (_fd: number, directory: string) => directory;
-
-  await mkdir(join(home, '.codex', 'skills'), { recursive: true });
-  await mkdir(join(home, '.agents', 'skills'), { recursive: true });
-  await mkdir(join(appData, 'Cindy', 'shared-system-skills', '.versions', 'v108-abc', 'learn'), { recursive: true });
-  await mkdir(outside, { recursive: true });
-  await mkdir(stage, { recursive: true });
-  await writeFile(join(outside, 'README.md'), 'external workspace file');
-  await writeFile(join(home, '.codex', 'auth.json'), '{"token":"ok"}');
 
   const writeAt = async (file: string, content = 'content') => {
     await mkdir(dirname(file), { recursive: true });
@@ -320,29 +315,82 @@ test('snapshotLinuxImportEntry copies allowed user links as symlinks, skips mana
     await symlink(target, file);
   };
 
-  await writeAt(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'tool', 'cli.js'), 'cli');
-  await linkAt(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', '.bin', 'tool'), join('..', 'tool', 'cli.js'));
-  await linkAt(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'removed'), join(outside, 'gone', 'pkg'));
-  await linkAt(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'internal-gone'), join(source, 'owners', 'owner-a', 'dialogues', 'gone', 'pkg'));
-  await linkAt(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'sibling-prefix'), source + '-other/pkg');
-  await linkAt(join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules', 'dotdot-escape'), join(source, 'owners', '..', '..', 'outside-workspace', 'README.md'));
+  await writeAt(join(home, '.codex', 'auth.json'), '{"token":"ok"}');
+  await writeAt(join(home, '.codex', 'skills', 'user-codex', 'SKILL.md'), '# user codex skill\n');
+  await writeAt(join(home, '.agents', 'skills', 'user-agent', 'SKILL.md'), '# user agent skill\n');
+  await writeAt(join(home, '.codex', 'plugins', 'cache', 'direct-market', 'demo-plugin', '.codex-plugin', 'plugin.json'), '{"name":"demo-plugin"}');
+  await writeAt(join(home, '.codex', 'plugins', 'cache', 'overlay-market', 'routed-plugin', '.codex-plugin', 'plugin.json'), '{"name":"routed-plugin"}');
+  await writeAt(join(home, '.codex', 'plugins', 'cache', 'overlay-market', 'routed-plugin', 'skills', 'routed-skill', 'SKILL.md'), '---\nname: routed-skill\ndescription: demo\n---\nbody\n');
+  await writeAt(join(home, '.codex', 'plugins', 'cache', 'overlay-market', 'sibling-plugin', '.codex-plugin', 'plugin.json'), '{"name":"sibling-plugin"}');
+  const sharedLearnSkill = join(appData, 'Cindy', 'shared-system-skills', '.versions', 'v108-abc', 'learn', 'SKILL.md');
+  await writeAt(sharedLearnSkill, '# builtin learn skill\n');
+  await writeAt(join(outside, 'README.md'), 'external workspace file');
+  await writeAt(join(outside, 'data.txt'), 'external-data');
+  await mkdir(join(outside, 'sub'), { recursive: true });
+  await writeAt(join(localLib, 'index.js'), 'module.exports = "local-pkg";\n');
+  await mkdir(targetProfile, { recursive: true });
+  await symlink(source, aliasToSource);
+
+  const nodeModulesDir = join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules');
+  await writeAt(join(nodeModulesDir, 'tool', 'cli.js'), 'cli');
+  await linkAt(join(nodeModulesDir, '.bin', 'tool'), join('..', 'tool', 'cli.js'));
+  await linkAt(join(nodeModulesDir, 'local-pkg'), relative(nodeModulesDir, localLib));
+  await linkAt(join(nodeModulesDir, 'removed'), join(outside, 'gone', 'pkg'));
+  await linkAt(join(nodeModulesDir, 'internal-gone'), join(source, 'owners', 'owner-a', 'dialogues', 'gone', 'pkg'));
+  await linkAt(join(nodeModulesDir, 'sibling-prefix'), source + '-other/pkg');
+  await linkAt(join(nodeModulesDir, 'dotdot-escape'), `${join(source, 'owners')}/../../outside-workspace/README.md`);
   await linkAt(join(owner, 'bots', 'bot-a', 'workspace'), outside);
   await writeAt(join(owner, 'bots', 'bot-b', 'workspace', 'app.py'), 'print(1)');
+  await writeAt(join(owner, 'bots', 'bot-b', 'workspace', 'data.txt'), 'internal-wrong-data');
+  await linkAt(join(owner, 'bots', 'bot-b', 'workspace', 'through'), join(outside, 'sub'));
   await linkAt(join(owner, 'bots', 'bot-b', 'workspace', '.venv', 'bin', 'python3'), '/usr/bin/python3');
   await linkAt(join(owner, 'bots', 'bot-b', 'workspace', '.venv', 'bin', 'python'), 'python3');
   await linkAt(join(owner, 'bots', 'bot-c', 'workspace'), join(source, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'));
-  await linkAt(join(owner, 'bots', 'bot-c', 'skills', 's1', 'app.py'), join(source, 'owners', 'owner-a', 'bots', 'bot-a', '..', 'bot-b', 'workspace', 'app.py'));
+  await linkAt(join(owner, 'bots', 'bot-c', 'skills', 's1', 'through-data.txt'), `${join(source, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace', 'through')}/../data.txt`);
+  await linkAt(join(owner, 'bots', 'bot-c', 'skills', 's1', 'via-alias.py'), join(aliasToSource, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace', 'app.py'));
+  await linkAt(join(owner, 'bots', 'bot-c', 'skills', 's1', 'rel-loopback.py'), '../../../../../../../CindyGlobal/owners/owner-a/bots/bot-b/workspace/app.py');
 
   const approvedSkillDir = join(owner, 'ghost-install-state', 'skill-snapshots', 'helper', 'rev-1', 'skills', 'guide');
-  await writeAt(join(approvedSkillDir, 'SKILL.md'), '# guide\n');
+  const approvedSkillMd = join(approvedSkillDir, 'SKILL.md');
+  await writeAt(approvedSkillMd, '# plugin guide skill\n');
   await linkAt(join(owner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide'), approvedSkillDir);
 
-  await linkAt(join(source, 'codex-home', 'auth.json'), join(home, '.codex', 'auth.json'));
-  await linkAt(join(source, 'codex-home', 'skills', 'xdt-codex'), join(home, '.codex', 'skills'));
-  await linkAt(join(source, 'codex-home', 'skills', 'cindy-learn'), join(appData, 'Cindy', 'shared-system-skills', '.versions', 'v108-abc', 'learn'));
-  await linkAt(join(source, 'codex-home', 'tmp', 'ephemeral-link'), '../missing');
-  await linkAt(join(source, 'codex-home', 'tmp', 'internal-root'), source);
-  await linkAt(join(source, 'codex-home', 'tmp', 'internal-ws'), join(source, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'));
+  const codexHome = join(source, 'codex-home');
+  await linkAt(join(codexHome, 'auth.json'), join(home, '.codex', 'auth.json'));
+  const skillsPrepared = await prepareCodexGlobalSkillsLinks(codexHome, {
+    homeDir: home,
+    appDataDir: appData,
+    managedSkills: [
+      { claudeCommandName: 'learn', path: sharedLearnSkill },
+      { claudeCommandName: 'helper--guide', path: approvedSkillMd },
+    ],
+  });
+  assert.ok(skillsPrepared.sources.length >= 4);
+  const pluginsPrepared = await prepareCodexGlobalPluginsBridge(codexHome, {
+    homeDir: home,
+    capabilityRouting: {
+      overrides: [
+        {
+          capabilityId: 'routed-skill',
+          source: {
+            kind: 'harness-plugin',
+            harness: 'codex',
+            surface: 'skill',
+            id: 'routed-skill',
+            containerId: 'routed-plugin@overlay-market',
+            artifactId: 'routed-skill',
+          },
+          invocation: 'explicit-only',
+        },
+      ],
+    },
+  });
+  assert.equal(pluginsPrepared.routingFailures.length, 0);
+  await writeAt(join(source, 'cindy-versions', 'selected.json'), '{"id":"v1"}');
+  await linkAt(join(codexHome, 'tmp', 'ephemeral-link'), '../missing');
+  await linkAt(join(codexHome, 'tmp', 'internal-root'), source);
+  await linkAt(join(codexHome, 'tmp', 'internal-ws'), join(source, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'));
+  await linkAt(join(codexHome, 'tmp', 'versions-ref'), join(source, 'cindy-versions', 'selected.json'));
 
   await writeAt(join(source, 'logs', 'main-2026-12-31.log'), 'log line');
   await linkAt(join(source, 'logs', 'current.log'), 'main-2026-12-31.log');
@@ -353,72 +401,98 @@ test('snapshotLinuxImportEntry copies allowed user links as symlinks, skips mana
 
   for (const dirName of ['owners', 'codex-home', 'logs'] as const) {
     const srcEntry = join(source, dirName);
-    const dstEntry = join(stage, dirName);
+    const dstEntry = join(targetProfile, dirName);
     const copyDigest = await snapshotLinuxImportEntry(srcEntry, dstEntry, () => {}, {
       sourceLogRoot: dirName === 'logs',
       profileRoot: source,
       logicalPath: srcEntry,
-      rewriteLinkTargets: { from: [source], to: targetProfile },
+      rewriteLinkTargets: { from: [source], to: targetProfile, canonicalFrom: source },
       managedCodexLinks: dirName === 'logs' ? undefined : managedCodexLinks,
-      skipPluginSkillLinks: dirName !== 'logs',
       anchorDirectory,
     });
     assert.equal(typeof copyDigest, 'string');
     const verifyDigest = await snapshotLinuxImportEntry(dstEntry, undefined, () => {}, {
-      profileRoot: stage,
+      profileRoot: targetProfile,
       logicalPath: dstEntry,
+      allowPreservedLinks: true,
       anchorDirectory,
     });
     assert.equal(verifyDigest, copyDigest);
   }
 
-  const copiedBin = join(stage, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'site', 'node_modules', '.bin', 'tool');
-  const copiedGone = join(stage, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'site', 'node_modules', 'removed');
-  const copiedWorkspace = join(stage, 'owners', 'owner-a', 'bots', 'bot-a', 'workspace');
-  const copiedVenv = join(stage, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace', '.venv', 'bin', 'python3');
+  const targetOwner = join(targetProfile, 'owners', 'owner-a');
+  const copiedNodeModules = join(targetOwner, 'dialogues', '2026-12-01', 'site', 'node_modules');
+  const copiedBin = join(copiedNodeModules, '.bin', 'tool');
+  const copiedLocalPkg = join(copiedNodeModules, 'local-pkg');
+  const copiedGone = join(copiedNodeModules, 'removed');
+  const copiedWorkspace = join(targetOwner, 'bots', 'bot-a', 'workspace');
+  const copiedVenv = join(targetOwner, 'bots', 'bot-b', 'workspace', '.venv', 'bin', 'python3');
   assert.ok((await lstat(copiedBin)).isSymbolicLink());
   assert.equal(await readlink(copiedBin), join('..', 'tool', 'cli.js'));
+  assert.equal(await readlink(copiedLocalPkg), relative(copiedNodeModules, localLib));
+  assert.equal(await readFile(join(copiedLocalPkg, 'index.js'), 'utf8'), 'module.exports = "local-pkg";\n');
   assert.ok((await lstat(copiedGone)).isSymbolicLink());
   assert.equal(await readlink(copiedGone), join(outside, 'gone', 'pkg'));
-  assert.equal(await readlink(join(stage, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'site', 'node_modules', 'internal-gone')), join(targetProfile, 'owners', 'owner-a', 'dialogues', 'gone', 'pkg'));
-  assert.equal(await readlink(join(stage, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'site', 'node_modules', 'sibling-prefix')), source + '-other/pkg');
-  assert.equal(await readlink(join(stage, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'site', 'node_modules', 'dotdot-escape')), join(source, 'owners', '..', '..', 'outside-workspace', 'README.md'));
+  assert.equal(await readlink(join(copiedNodeModules, 'internal-gone')), join(targetOwner, 'dialogues', 'gone', 'pkg'));
+  assert.equal(await readlink(join(copiedNodeModules, 'sibling-prefix')), source + '-other/pkg');
+  assert.equal(await readlink(join(copiedNodeModules, 'dotdot-escape')), `${join(source, 'owners')}/../../outside-workspace/README.md`);
   assert.ok((await lstat(copiedWorkspace)).isSymbolicLink());
   assert.equal(await readlink(copiedWorkspace), outside);
   assert.equal(await readlink(copiedVenv), '/usr/bin/python3');
-  assert.equal(await readlink(join(stage, 'owners', 'owner-a', 'bots', 'bot-c', 'workspace')), join(targetProfile, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'));
-  assert.equal(await readlink(join(stage, 'owners', 'owner-a', 'bots', 'bot-c', 'skills', 's1', 'app.py')), join(targetProfile, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace', 'app.py'));
-  assert.equal(await readlink(join(stage, 'codex-home', 'tmp', 'ephemeral-link')), '../missing');
-  assert.equal(await readlink(join(stage, 'codex-home', 'tmp', 'internal-root')), targetProfile);
-  assert.equal(await readlink(join(stage, 'codex-home', 'tmp', 'internal-ws')), join(targetProfile, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'));
-  assert.equal(await readlink(join(stage, 'logs', 'latest')), 'main-2026-12-31.log');
-  assert.equal(await readlink(join(stage, 'logs', 'sessions', 'task-1', 'latest')), 'run.log');
+  assert.equal(await readlink(join(targetOwner, 'bots', 'bot-c', 'workspace')), join(targetOwner, 'bots', 'bot-b', 'workspace'));
+  assert.equal(
+    await readlink(join(targetOwner, 'bots', 'bot-c', 'skills', 's1', 'through-data.txt')),
+    `${join(targetOwner, 'bots', 'bot-b', 'workspace', 'through')}/../data.txt`,
+  );
+  assert.equal(await readFile(join(targetOwner, 'bots', 'bot-c', 'skills', 's1', 'through-data.txt'), 'utf8'), 'external-data');
+  assert.equal(
+    await readlink(join(targetOwner, 'bots', 'bot-c', 'skills', 's1', 'via-alias.py')),
+    join(targetOwner, 'bots', 'bot-b', 'workspace', 'app.py'),
+  );
+  assert.equal(await readlink(join(targetProfile, 'codex-home', 'tmp', 'ephemeral-link')), '../missing');
+  assert.equal(await readlink(join(targetProfile, 'codex-home', 'tmp', 'internal-root')), targetProfile);
+  assert.equal(await readlink(join(targetProfile, 'codex-home', 'tmp', 'internal-ws')), join(targetOwner, 'bots', 'bot-b', 'workspace'));
+  assert.equal(await readlink(join(targetProfile, 'codex-home', 'tmp', 'versions-ref')), join(source, 'cindy-versions', 'selected.json'));
+  assert.equal(await readlink(join(targetProfile, 'logs', 'latest')), 'main-2026-12-31.log');
+  assert.equal(await readlink(join(targetProfile, 'logs', 'sessions', 'task-1', 'latest')), 'run.log');
 
-  await assert.rejects(lstat(join(stage, 'owners', 'owner-a', 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide')), { code: 'ENOENT' });
-  await assert.rejects(lstat(join(stage, 'codex-home', 'auth.json')), { code: 'ENOENT' });
-  await assert.rejects(lstat(join(stage, 'codex-home', 'skills', 'xdt-codex')), { code: 'ENOENT' });
-  await assert.rejects(lstat(join(stage, 'logs', 'current.log')), { code: 'ENOENT' });
+  await assert.rejects(lstat(join(targetProfile, 'codex-home', 'auth.json')), { code: 'ENOENT' });
+  await assert.rejects(lstat(join(targetProfile, 'logs', 'current.log')), { code: 'ENOENT' });
+
+  await rm(source, { recursive: true, force: true });
+  assert.equal(await readFile(join(targetOwner, 'bots', 'bot-c', 'skills', 's1', 'via-alias.py'), 'utf8'), 'print(1)');
+  assert.equal(await readFile(join(targetOwner, 'bots', 'bot-c', 'skills', 's1', 'rel-loopback.py'), 'utf8'), 'print(1)');
+  assert.equal(await readFile(join(targetOwner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide', 'SKILL.md'), 'utf8'), '# plugin guide skill\n');
+  assert.equal(await readFile(join(targetProfile, 'codex-home', 'skills', 'xdt-codex', 'user-codex', 'SKILL.md'), 'utf8'), '# user codex skill\n');
+  assert.equal(await readFile(join(targetProfile, 'codex-home', 'skills', 'xdt-agents', 'user-agent', 'SKILL.md'), 'utf8'), '# user agent skill\n');
+  assert.equal(await readFile(join(targetProfile, 'codex-home', 'skills', 'cindy-learn', 'SKILL.md'), 'utf8'), '# builtin learn skill\n');
+  assert.equal(await readFile(join(targetProfile, 'codex-home', 'skills', 'cindy-helper--guide', 'SKILL.md'), 'utf8'), '# plugin guide skill\n');
+  assert.equal(await readFile(join(targetProfile, 'codex-home', 'plugins', 'cache', 'direct-market', 'demo-plugin', '.codex-plugin', 'plugin.json'), 'utf8'), '{"name":"demo-plugin"}');
+  assert.equal(await readFile(join(targetProfile, 'codex-home', 'plugins', 'cache', 'overlay-market', 'sibling-plugin', '.codex-plugin', 'plugin.json'), 'utf8'), '{"name":"sibling-plugin"}');
 
   await writeFile(join(outside, 'README.md'), 'mutated external workspace file');
-  const ownersVerifyBeforeTamper = await snapshotLinuxImportEntry(join(stage, 'owners'), undefined, () => {}, {
-    profileRoot: stage,
-    logicalPath: join(stage, 'owners'),
+  const ownersVerifyBeforeTamper = await snapshotLinuxImportEntry(join(targetProfile, 'owners'), undefined, () => {}, {
+    profileRoot: targetProfile,
+    logicalPath: join(targetProfile, 'owners'),
+    allowPreservedLinks: true,
     anchorDirectory,
   });
   await rm(copiedBin);
   await symlink('../tool/tampered.js', copiedBin);
-  const ownersVerifyAfterTamper = await snapshotLinuxImportEntry(join(stage, 'owners'), undefined, () => {}, {
-    profileRoot: stage,
-    logicalPath: join(stage, 'owners'),
+  const ownersVerifyAfterTamper = await snapshotLinuxImportEntry(join(targetProfile, 'owners'), undefined, () => {}, {
+    profileRoot: targetProfile,
+    logicalPath: join(targetProfile, 'owners'),
+    allowPreservedLinks: true,
     anchorDirectory,
   });
   assert.notEqual(ownersVerifyAfterTamper, ownersVerifyBeforeTamper);
 
-  await linkAt(join(stage, 'owners', 'owner-a', 'ghost-install-state', 'agent-skills', 'skills', 'forged--guide'), approvedSkillDir);
+  await linkAt(join(targetProfile, 'codex-home', 'auth.json'), join(home, '.codex', 'auth.json'));
   await assert.rejects(
-    snapshotLinuxImportEntry(join(stage, 'owners'), undefined, () => {}, {
-      profileRoot: stage,
-      logicalPath: join(stage, 'owners'),
+    snapshotLinuxImportEntry(join(targetProfile, 'codex-home'), undefined, () => {}, {
+      profileRoot: targetProfile,
+      logicalPath: join(targetProfile, 'codex-home'),
+      allowPreservedLinks: true,
       anchorDirectory,
     }),
     { code: 'HANDOVER_UNVERIFIED' },
@@ -435,6 +509,7 @@ test('snapshotLinuxImportEntry copies allowed user links as symlinks, skips mana
     ['llamacpp-runtime/models/m/model.json', join(outside, 'README.md')],
     ['managed-tools/tools/gh/current.json', join(outside, 'README.md')],
     ['codex-home/auth.json', join(outside, 'README.md')],
+    ['codex-home/skills/cindy-escaped', outside],
   ];
   for (const [relLink, linkTarget] of rejectedLinks) {
     const badProfile = join(root, 'bad-' + relLink.replace(/[^a-z0-9]/gi, '_'));
@@ -446,7 +521,6 @@ test('snapshotLinuxImportEntry copies allowed user links as symlinks, skips mana
         profileRoot: badProfile,
         logicalPath: join(badProfile, topDir),
         managedCodexLinks: badCodex,
-        skipPluginSkillLinks: true,
         anchorDirectory,
       }),
       { code: 'HANDOVER_UNVERIFIED' },
