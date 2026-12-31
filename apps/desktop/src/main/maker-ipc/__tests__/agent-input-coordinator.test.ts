@@ -19496,7 +19496,7 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
     const item = makeItem('queued-text', '继续', { hostAcceptedAtMs: now - 60_000, model: 'pi-model' });
     item.createOpts = { ...item.createOpts, agentKind: 'pi', model: item.model };
     const sqlite = new Database(':memory:');
-    sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER)');
+    sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT)');
     setCurrentDbClient({ drizzle: drizzle(sqlite) } as unknown as DbClient, 'startup-send');
     try {
       await saveAgentInputQueueSnapshot(sid, [item]);
