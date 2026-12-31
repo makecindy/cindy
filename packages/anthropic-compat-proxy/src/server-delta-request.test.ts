@@ -607,18 +607,22 @@ describe('managed delta HTTP forwarding', () => {
   });
 
   it('negotiates without retaining or comparing request bodies when the gateway issues no ticket', async () => {
-    const bodies = ['seed', 'turn', 'following'].map(marker => body(marker));
+    const bodies = Array.from({ length: 6 }, (_, index) => body('turn', 'fixture-model-' + index));
     const { post, calls, executed } = await setup(bodies.map(() => ({ omitVersion: true })));
-    const storage = requestDeltas as unknown as { bytes: number; acquireComparison(): boolean };
+    const storage = requestDeltas as unknown as { bytes: number; scopes: Map<string, unknown>; acquireComparison(): boolean };
     const compare = vi.spyOn(storage, 'acquireComparison');
+    const cooldown = vi.spyOn(requestDeltas, 'cooldown');
     try {
       for (const request of bodies) {
         const response = await post(request);
         expect(response.status).toBe(200);
         await response.text();
         expect(storage.bytes).toBe(0);
+        await vi.waitFor(() => expect(storage.scopes.size).toBe(0), { interval: 10, timeout: 500 });
       }
       expect(compare).not.toHaveBeenCalled();
+      expect(cooldown).not.toHaveBeenCalled();
+      expect(new Set(calls.map(call => call.headers['x-delta-session'])).size).toBe(bodies.length);
       expect(calls.map(call => deltaHeaders(call.headers))).toEqual(
         bodies.map(() => ['x-delta-accept', 'x-delta-session']),
       );
@@ -626,8 +630,9 @@ describe('managed delta HTTP forwarding', () => {
       expect(executed).toEqual(bodies);
     } finally {
       compare.mockRestore();
+      cooldown.mockRestore();
     }
-  });
+  }, 15_000);
 
   it('preserves model and credential boundaries when history is trimmed', async () => {
     const { post, calls, rotate } = await setup();
