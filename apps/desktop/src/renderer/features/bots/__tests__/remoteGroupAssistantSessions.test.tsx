@@ -62,6 +62,7 @@ vi.mock('@/lib/remoteDataOwnerPushFence', () => ({
 }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => state.devices,
+  useDeviceLinkDeviceListAuthoritative: () => true,
 }));
 vi.mock('@/features/device-link/revokedDevicesStore', () => ({
   revokedDevicesStore: {

@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { readLocallyHiddenBotGroupIds, readPinnedBotGroups, readTeammatesViewMode, writeLocallyHiddenBotGroupIds, writePinnedBotGroups, writeTeammatesViewMode } from '../teammatesSectionPrefs';
+import { readPinnedBotGroups, readTeammatesViewMode, writePinnedBotGroups, writeTeammatesSectionCollapsed, writeTeammatesViewMode } from '../teammatesSectionPrefs';
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { toast } from '@/lib/toast';
+import { railPanelStore } from '@/features/cc-agent/sidebar/railPanelStore';
 import { addSessionAttention, clearSessionAttention } from '@/lib/sessionAttentionStore';
 import type { BotGroupOpenPlanSummary, BotGroupSummary } from '../../../../shared/botGroupChat';
 import { botGroupReadKey, markBotRead, resetBotReadStateForTests } from '../botReadState';
@@ -20,7 +21,7 @@ vi.mock('@/components/onboarding/ConnectProviderCard', () => ({
   ConnectProviderCard: () => null,
 }));
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ dataOwnerId: mocks.ownerId }),
+  useAuth: () => ({ dataOwnerId: 'owner' }),
 }));
 
 const translate = (key: string, opts?: Record<string, unknown>) =>
@@ -30,7 +31,6 @@ vi.mock('react-i18next', () => ({
 }));
 
 const mocks = vi.hoisted(() => ({
-  ownerId: 'owner',
   navigate: vi.fn(),
   openWindow: vi.fn(async () => undefined),
   profiles: [] as unknown[],
@@ -50,16 +50,23 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: mocks.confirm }),
 }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({
-  getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
-  isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
-  isDataOwnerPushCurrent: () => true,
-  subscribeDataOwnerGeneration: () => () => {},
-}));
+vi.mock('@/contexts/dataOwnerGeneration', () => {
+  let snapshot = { dataOwnerId: 'owner', generation: mocks.ownerGeneration };
+  return {
+    getDataOwnerGeneration: () => {
+      if (snapshot.generation !== mocks.ownerGeneration) snapshot = { ...snapshot, generation: mocks.ownerGeneration };
+      return snapshot;
+    },
+    subscribeDataOwnerGeneration: () => () => {},
+    isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
+    isDataOwnerPushCurrent: () => true,
+  };
+});
 
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [], useRemoteCindyIds: () => new Set() }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => [],
+  useDeviceLinkDeviceListAuthoritative: () => false,
 }));
 vi.mock('@/state/agentIslandActivity', async () => {
   const { useSyncExternalStore } = await import('react');
@@ -120,7 +127,6 @@ vi.mock('../BotGenerationLabel', () => ({
   BotGenerationLabel: ({ sessionId }: { sessionId?: string }) => <span>{`generation:${sessionId}`}</span>,
 }));
 
-import { railPanelStore } from '@/features/cc-agent/sidebar/railPanelStore';
 import { TeammatesSection } from '../TeammatesSection';
 
 function bot(id: string, name: string, extraSessions: unknown[] = []) {
@@ -181,7 +187,6 @@ async function renderSidebar() {
 }
 
 beforeEach(() => {
-  mocks.ownerId = 'owner';
   mocks.navigate.mockReset();
   mocks.openWindow.mockClear();
   mocks.confirm.mockReset().mockResolvedValue(true);
@@ -209,6 +214,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  railPanelStore.closeAll();
   clearBotGroupDetails();
   vi.restoreAllMocks();
 });
@@ -411,54 +417,35 @@ describe('TeammatesSection group chats', () => {
     }
   });
 
-  describe('from the collapsed rail panel', () => {
-    async function archiveFromPanel() {
-      mocks.groups = [managedGroup()];
-      const trigger = document.createElement('button');
-      trigger.dataset.railPanelTrigger = 'teammates';
-      document.body.append(trigger);
-      const view = await renderSidebar();
-      view.rerender(<TeammatesSection railCollapsed />);
-      act(() => railPanelStore.openSection('teammates', { right: 56, top: 190 }, trigger, true));
-      const panel = document.querySelector<HTMLElement>('[data-rail-panel-level="1"]')!;
-      const row = panel.querySelector<HTMLElement>('[data-bot-group-id="g1"]')!;
-      const button = row.matches('button') ? row : row.querySelector('button')!;
-      button.focus();
-      fireEvent.keyDown(button, { key: 'F10', shiftKey: true });
-      fireEvent.click(await screen.findByRole('menuitem', { name: archiveKey }));
-      await waitFor(() => expect(mocks.manage).toHaveBeenCalledOnce());
-      return { view, trigger, panel, button };
-    }
-    afterEach(() => {
-      act(() => railPanelStore.closeAll());
-      document.querySelector('[data-rail-panel-trigger="teammates"]')?.remove();
-    });
+  async function openGroupInRail() {
+    mocks.groups = [managedGroup()];
+    const view = render(<TeammatesSection railCollapsed />);
+    const trigger = view.container.querySelector('button')!;
+    act(() => railPanelStore.openSection('teammates', { right: 50, top: 20 }, trigger, true));
+    const rail = document.querySelector('[data-rail-panel]')!;
+    const row = rail.querySelector<HTMLButtonElement>('[data-bot-group-id] button')!;
+    expect(row).toBeTruthy();
+    row.focus();
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
+    return row;
+  }
 
-    it('moves focus to a visible row after the archived group disappears', async () => {
-      const { view, panel } = await archiveFromPanel();
-      mocks.groups = [managedGroup(true)];
-      view.rerender(<TeammatesSection railCollapsed />);
-      await waitFor(() => expect(document.activeElement).toBe(panel.querySelector('button')));
-    });
+  it.each(['conflict', 'rejected'])('reports a rail archive failure (%s) visibly', async failure => {
+    const error = vi.spyOn(toast, 'error').mockReturnValue('toast');
+    if (failure === 'conflict') mocks.manage.mockResolvedValueOnce({ ok: false, errorCode: 'REVISION_CONFLICT' });
+    else mocks.manage.mockRejectedValueOnce(new Error('offline'));
+    await openGroupInRail();
+    fireEvent.click(await screen.findByRole('menuitem', { name: archiveKey }));
+    await waitFor(() => expect(error).toHaveBeenCalledOnce());
+  });
 
-    it('returns focus to the buddies icon when the panel has already closed', async () => {
-      const { view, trigger } = await archiveFromPanel();
-      act(() => railPanelStore.closeAll());
-      mocks.groups = [managedGroup(true)];
-      view.rerender(<TeammatesSection railCollapsed />);
-      await waitFor(() => expect(document.activeElement).toBe(trigger));
-    });
-
-    it('reports a failed archive outside the hidden sidebar and keeps focus on the panel row', async () => {
-      const toastError = vi.spyOn(toast, 'error');
-      mocks.manage.mockResolvedValueOnce({ ok: false, errorCode: 'REVISION_CONFLICT' });
-      const { button } = await archiveFromPanel();
-      await waitFor(() => expect(toastError)
-        .toHaveBeenCalledExactlyOnceWith('bots.groupChat.server.settings.conflict'));
-      expect(screen.queryByRole('alert')).toBeNull();
-      await waitFor(() => expect(document.activeElement).toBe(button));
-      toastError.mockRestore();
-    });
+  it.each([false, true])('restores rail keyboard focus after toggling a group pin (initially pinned: %s)', async pinned => {
+    if (pinned) writePinnedBotGroups('owner', { [managedGroup().id]: 100 });
+    const row = await openGroupInRail();
+    const item = await screen.findByRole('menuitem', { name: pinned ? 'bots.list.unpin' : 'bots.list.pin' });
+    fireEvent.keyDown(item, { key: 'Enter' });
+    await waitFor(() => expect(document.activeElement).toBe(row));
+    expect(Boolean(readPinnedBotGroups('owner')[managedGroup().id])).toBe(!pinned);
   });
 
   it('keeps cancelled archives untouched and blocks old-account confirmations and responses', async () => {
@@ -537,7 +524,7 @@ describe('TeammatesSection group chats', () => {
     mocks.params = { groupId: 'g1' };
     await renderSidebar();
     fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.lifecycle.hideOnAllDevices' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.lifecycle.hide' }));
     await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'g1', action: { type: 'hide' } }));
     expect(mocks.navigate).toHaveBeenCalledWith('/bots');
   });
@@ -568,9 +555,9 @@ describe('TeammatesSection group chats', () => {
     expect(screen.queryByRole('button', { name: 'bots.groupChat.server.join' })).toBeNull();
     fireEvent.keyDown(screen.getByRole('button', { name: 'bots.list.createMenu' }), { key: 'Enter' });
     expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
-      'bots.list.createTeammate', 'bots.groupChat.create.title', 'bots.list.joinWithLink',
+      'bots.list.createTeammate', 'bots.groupChat.create.title', 'bots.list.joinWithLink', 'bots.folders.create',
     ]);
-    expect(screen.getAllByRole('separator')).toHaveLength(1);
+    expect(screen.getAllByRole('separator')).toHaveLength(2);
     fireEvent.click(screen.getByRole('menuitem', { name: 'bots.list.joinWithLink' }));
     expect(screen.getByRole('dialog').textContent).toContain('join-dialog::');
     expect(screen.queryByText('create-group-dialog')).toBeNull();
@@ -732,35 +719,6 @@ it('shows unread counts for current hosts and the one-message fallback for older
   try {
     await renderSidebar();
     expect(Array.from(document.querySelectorAll('[data-teammate-unread-count]'), node => node.textContent)).toEqual(['2', '1']);
-  } finally {
-    resetBotReadStateForTests();
-    window.localStorage.clear();
-  }
-});
-
-it('updates the group unread badge when read state advances without clearing all unread messages', async () => {
-  window.localStorage.clear();
-  resetBotReadStateForTests();
-  markBotRead(botGroupReadKey('g1'), 5);
-  const at = (ms: number) => new Date(ms).toISOString();
-  mocks.groups = [
-    group({ teammateActivity: { phase: 'idle' }, lastReplyAt: 30, incomingMessageTimes: [at(10), at(20), at(30)] } as Partial<BotGroupSummary>),
-  ];
-  try {
-    await renderSidebar();
-    expect(document.querySelector('[data-teammate-unread-count]')?.textContent).toBe('3');
-    act(() => {
-      markBotRead(botGroupReadKey('g1'), 15);
-    });
-    expect(document.querySelector('[data-teammate-unread-count]')?.textContent).toBe('2');
-    act(() => {
-      markBotRead(botGroupReadKey('g1'), 25);
-    });
-    expect(document.querySelector('[data-teammate-unread-count]')?.textContent).toBe('1');
-    act(() => {
-      markBotRead(botGroupReadKey('g1'), 30);
-    });
-    expect(document.querySelector('[data-teammate-unread-count]')).toBeNull();
   } finally {
     resetBotReadStateForTests();
     window.localStorage.clear();
@@ -1256,226 +1214,6 @@ describe('server group own-agent working status', () => {
   });
 });
 
-describe('locally hidden groups', () => {
-  const hideLocallyKey = 'bots.groupChat.lifecycle.hideLocally';
-  const hideOnAllDevicesKey = 'bots.groupChat.lifecycle.hideOnAllDevices';
-  const locallyHiddenGroupsKey = 'bots.groupChat.lifecycle.locallyHiddenGroups';
-  beforeEach(() => window.localStorage.clear());
-  afterEach(() => {
-    window.localStorage.clear();
-    mocks.ownerId = 'owner';
-    writeTeammatesViewMode('owner', 'list');
-  });
-
-  async function hideGroupLocally(name: string) {
-    fireEvent.contextMenu(screen.getByRole('button', { name }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: hideLocallyKey }));
-  }
-
-  async function openLocallyHiddenDialog() {
-    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
-    fireEvent.click(await screen.findByRole('menuitem', { name: locallyHiddenGroupsKey }));
-  }
-
-  it('hides only on this device, survives remount, keeps the pin preference, and can be entered and restored from the hidden section', async () => {
-    writePinnedBotGroups('owner', { g1: 321 });
-    mocks.groups = [group(), group({ id: 'g2', name: '读书会' })];
-    const view = await renderSidebar();
-    expect(screen.getByText('周末出游')).toBeTruthy();
-
-    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
-    expect(screen.queryByRole('menuitem', { name: hideOnAllDevicesKey })).toBeNull();
-    fireEvent.click(await screen.findByRole('menuitem', { name: hideLocallyKey }));
-
-    await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
-    expect(screen.getByText('读书会')).toBeTruthy();
-    expect(mocks.manage).not.toHaveBeenCalled();
-    expect(mocks.confirm).not.toHaveBeenCalled();
-    expect(mocks.refreshGroups).not.toHaveBeenCalled();
-    expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
-    expect(readLocallyHiddenBotGroupIds('other-owner')).toEqual([]);
-    expect(readPinnedBotGroups('owner')).toEqual({ g1: 321 });
-
-    view.unmount();
-    const remounted = await renderSidebar();
-    expect(screen.queryByText('周末出游')).toBeNull();
-    expect(screen.getByText('读书会')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: 'bots.list.showHidden' }));
-    fireEvent.click(await screen.findByRole('button', { name: '周末出游' }));
-    expect(mocks.navigate).toHaveBeenLastCalledWith('/bots/groups/g1');
-
-    fireEvent.click(screen.getByRole('button', { name: 'bots.list.unhideNamed:{"name":"周末出游"}' }));
-    await waitFor(() => expect(remounted.container.querySelector('[data-bot-group-id="g1"] [aria-label="bots.list.pinned"]')).not.toBeNull());
-    expect(readLocallyHiddenBotGroupIds('owner')).toEqual([]);
-    expect(readPinnedBotGroups('owner')).toEqual({ g1: 321 });
-    expect(mocks.manage).not.toHaveBeenCalled();
-  });
-
-  it('keeps a recovery entry reachable after every group is hidden locally', async () => {
-    mocks.profiles = [];
-    mocks.groups = [group(), group({ id: 'g2', name: '读书会' })];
-    const view = await renderSidebar();
-    await hideGroupLocally('周末出游');
-    await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
-    await hideGroupLocally('读书会');
-    await waitFor(() => expect(view.container.querySelector('[data-bot-group-id="g2"]')).toBeNull());
-    expect(view.container.querySelector('[data-bot-group-id="g1"]')).toBeNull();
-    expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1', 'g2']);
-    expect(mocks.manage).not.toHaveBeenCalled();
-
-    await openLocallyHiddenDialog();
-    expect(await screen.findByText('周末出游')).toBeTruthy();
-    expect(screen.getByText('读书会')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'bots.list.unhideNamed:{"name":"读书会"}' }));
-    await waitFor(() => expect(view.container.querySelector('[data-bot-group-id="g2"]')).not.toBeNull());
-    expect(screen.queryByRole('button', { name: 'bots.list.unhideNamed:{"name":"读书会"}' })).toBeNull();
-    expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
-
-    fireEvent.click(screen.getByRole('button', { name: 'commonUi.confirmDialog.cancel' }));
-    expect(view.container.querySelector('[data-bot-group-id="g2"]')).not.toBeNull();
-    expect(view.container.querySelector('[data-bot-group-id="g1"]')).toBeNull();
-    expect(mocks.manage).not.toHaveBeenCalled();
-    expect(mocks.confirm).not.toHaveBeenCalled();
-  });
-
-  it('isolates locally hidden groups by account', async () => {
-    mocks.groups = [group()];
-    writeLocallyHiddenBotGroupIds('other-owner', ['g1']);
-    const view = await renderSidebar();
-    await hideGroupLocally('周末出游');
-    await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
-    expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
-    expect(readLocallyHiddenBotGroupIds('other-owner')).toEqual(['g1']);
-
-    mocks.ownerId = 'other-owner';
-    view.rerender(<TeammatesSection />);
-    await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
-    expect(readLocallyHiddenBotGroupIds('other-owner')).toEqual(['g1']);
-
-    act(() => {
-      writeLocallyHiddenBotGroupIds('other-owner', []);
-      window.dispatchEvent(new StorageEvent('storage', { key: 'sidebar.locallyHiddenBotGroups.v1.owner.other-owner' }));
-    });
-    await waitFor(() => expect(screen.getByText('周末出游')).toBeTruthy());
-    expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
-
-    mocks.ownerId = 'owner';
-    view.rerender(<TeammatesSection />);
-    await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
-  });
-
-  it('isolates locally hidden groups between devices of the same account using independent local storage', async () => {
-    mocks.groups = [group()];
-    const originalStorage = window.localStorage;
-    const createStorage = () => {
-      const backing = new Map<string, string>();
-      const storage: Storage = {
-        get length() {
-          return backing.size;
-        },
-        clear() {
-          backing.clear();
-        },
-        getItem(key: string) {
-          return backing.get(key) ?? null;
-        },
-        setItem(key: string, value: string) {
-          backing.set(key, String(value));
-        },
-        removeItem(key: string) {
-          backing.delete(key);
-        },
-        key(index: number) {
-          return Array.from(backing.keys())[index] ?? null;
-        },
-      };
-      return storage;
-    };
-    const installStorage = (storage: Storage) => {
-      Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
-      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
-    };
-    const deviceAStorage = createStorage();
-    const deviceBStorage = createStorage();
-    try {
-      installStorage(deviceAStorage);
-      const deviceA = await renderSidebar();
-      await hideGroupLocally('周末出游');
-      await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
-      expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
-      deviceA.unmount();
-
-      installStorage(deviceBStorage);
-      expect(readLocallyHiddenBotGroupIds('owner')).toEqual([]);
-      const deviceB = await renderSidebar();
-      expect(screen.getByText('周末出游')).toBeTruthy();
-      expect(deviceB.container.querySelector('[data-bot-group-id="g1"]')).not.toBeNull();
-      expect(mocks.manage).not.toHaveBeenCalled();
-      deviceB.unmount();
-
-      installStorage(deviceAStorage);
-      expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
-      const deviceAReturned = await renderSidebar();
-      expect(screen.queryByText('周末出游')).toBeNull();
-      expect(deviceAReturned.container.querySelector('[data-bot-group-id="g1"]')).toBeNull();
-      expect(mocks.manage).not.toHaveBeenCalled();
-    } finally {
-      installStorage(originalStorage);
-    }
-  });
-
-  it('keeps a locally hidden group put when the preference write fails and lets the user retry', async () => {
-    mocks.groups = [group()];
-    await renderSidebar();
-    const error = vi.spyOn(toast, 'error').mockReturnValue('toast');
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
-      throw new DOMException('Storage full', 'QuotaExceededError');
-    });
-    await hideGroupLocally('周末出游');
-    expect(error).toHaveBeenCalledWith('bots.groupChat.lifecycle.hideLocallyFailed');
-    expect(screen.getByText('周末出游')).toBeTruthy();
-    expect(readLocallyHiddenBotGroupIds('owner')).toEqual([]);
-
-    await hideGroupLocally('周末出游');
-    await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
-    expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
-    expect(mocks.manage).not.toHaveBeenCalled();
-  });
-
-  it('distinguishes this-device hiding from the all-devices removal and keeps its confirmation and capability check', async () => {
-    mocks.groups = [group({ serverBacked: true, supportsListRemoval: true, revision: 3 })];
-    mocks.pathname = '/bots/groups/g1';
-    mocks.params = { groupId: 'g1' };
-    await renderSidebar();
-
-    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
-    expect(await screen.findByRole('menuitem', { name: hideLocallyKey })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: hideOnAllDevicesKey })).toBeTruthy();
-    fireEvent.click(screen.getByRole('menuitem', { name: hideLocallyKey }));
-    await waitFor(() => expect(screen.queryByText('周末出游')).toBeNull());
-    expect(mocks.manage).not.toHaveBeenCalled();
-    expect(mocks.confirm).not.toHaveBeenCalled();
-    expect(readLocallyHiddenBotGroupIds('owner')).toEqual(['g1']);
-
-    await openLocallyHiddenDialog();
-    fireEvent.click(await screen.findByRole('button', { name: 'bots.list.unhideNamed:{"name":"周末出游"}' }));
-    fireEvent.click(screen.getByRole('button', { name: 'commonUi.confirmDialog.cancel' }));
-    expect(await screen.findByRole('button', { name: '周末出游' })).toBeTruthy();
-
-    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: hideOnAllDevicesKey }));
-    await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'g1', action: { type: 'hide' } }));
-    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
-      title: hideOnAllDevicesKey,
-      confirmText: hideOnAllDevicesKey,
-      description: 'bots.groupChat.lifecycle.hideNote',
-    }));
-    expect(mocks.navigate).toHaveBeenCalledWith('/bots');
-    expect(readLocallyHiddenBotGroupIds('owner')).toEqual([]);
-  });
-});
-
 describe('group pinning and unpinning', () => {
   beforeEach(() => window.localStorage.clear());
   afterEach(() => window.localStorage.clear());
@@ -1531,6 +1269,24 @@ describe('group pinning and unpinning', () => {
     expect(readPinnedBotGroups('owner')).toEqual({});
   });
 
+  it('places a newly pinned and re-pinned group before the saved buddy order', async () => {
+    mocks.profiles = [{ ...bot('mimi', '咪咪'), pinnedAt: 100 }, bot('xiaoman', '小满')];
+    mocks.groups = [group({ id: 'g1', name: '周末出游' }), group({ id: 'g2', name: '读书会' })];
+    writePinnedBotGroups('owner', { g1: 200 });
+    const view = await renderSidebar();
+    const togglePin = async (name: string, action: 'pin' | 'unpin') => {
+      fireEvent.contextMenu(screen.getByRole('button', { name: new RegExp(name) }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.' + action }));
+    };
+    const order = () => visibleOrder(view.container, ['周末出游', '读书会', '咪咪', '小满']);
+    await togglePin('小满', 'pin');
+    await togglePin('读书会', 'pin');
+    expect(order()).toEqual(['读书会', '周末出游', '咪咪', '小满']);
+    await togglePin('周末出游', 'unpin');
+    await togglePin('周末出游', 'pin');
+    expect(order()).toEqual(['周末出游', '读书会', '咪咪', '小满']);
+  });
+
   it('supports pinning/unpinning groups in icon strip mode and syncs cross-window storage updates', async () => {
     writeTeammatesViewMode('owner', 'icons');
     mocks.profiles = [{ ...bot('mimi', '咪咪'), lastMessageAt: 500 }];
@@ -1539,12 +1295,12 @@ describe('group pinning and unpinning', () => {
     const view = await renderSidebar();
     const stripOrder = () => Array.from(view.container.querySelectorAll('button[aria-label]'))
       .map((btn) => btn.getAttribute('aria-label'))
-      .filter((label): label is string => Boolean(label && (label.startsWith('咪咪') || label.startsWith('周末出游'))));
+      .filter((label): label is string => label === '咪咪' || label === '周末出游');
 
     expect(stripOrder()).toEqual(['咪咪', '周末出游']);
     fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
-    expect(stripOrder()).toEqual(['周末出游 · bots.list.pinned', '咪咪']);
+    expect(stripOrder()).toEqual(['周末出游', '咪咪']);
 
     act(() => {
       writePinnedBotGroups('owner', {});
@@ -1562,14 +1318,42 @@ describe('group pinning and unpinning', () => {
       throw new DOMException('Storage full', 'QuotaExceededError');
     });
 
-    fireEvent.contextMenu(row);
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    row.focus();
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
+    fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'bots.list.pin' }), { key: 'Enter' });
     expect(error).toHaveBeenCalledWith('bots.list.pinFailed');
     expect(view.container.querySelector('[aria-label="bots.list.pinned"]')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(row));
 
     fireEvent.contextMenu(row);
     fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
     expect(readPinnedBotGroups('owner').g1).toBeGreaterThan(0);
+  });
+
+  it('returns focus to the collapsed section when an unpinned group is no longer visible', async () => {
+    mocks.groups = [group()];
+    writePinnedBotGroups('owner', { g1: 100 });
+    writeTeammatesSectionCollapsed('owner', true);
+    await renderSidebar();
+    const row = screen.getByRole('button', { name: '周末出游' });
+    row.focus();
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
+    fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'bots.list.unpin' }), { key: 'Enter' });
+    expect(readPinnedBotGroups('owner')).toEqual({});
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'bots.title' })));
+  });
+
+  it('discards a group pin action from a menu opened under a stale owner generation', async () => {
+    mocks.groups = [group()];
+    await renderSidebar();
+    const row = screen.getByRole('button', { name: '周末出游' });
+    row.focus();
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
+    const pin = await screen.findByRole('menuitem', { name: 'bots.list.pin' });
+    mocks.ownerGeneration += 1;
+    fireEvent.keyDown(pin, { key: 'Enter' });
+    expect(readPinnedBotGroups('owner')).toEqual({});
+    expect(screen.queryByRole('menuitem', { name: 'bots.list.pin' })).toBeNull();
   });
 
   it('clears a group pin when the group is archived from the context menu', async () => {

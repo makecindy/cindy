@@ -1,7 +1,7 @@
 import { Button } from '@/components/ui/button';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { Bot, Link2, Plus, Users } from 'lucide-react';
+import { Bot, FolderPlus, Link2, Plus, Users } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BotRosterView } from './BotRosterView';
@@ -9,13 +9,15 @@ import { BotGroupCreateDialog } from './BotGroupCreateDialog';
 import { ChatInviteDialog } from './ChatInviteDialog';
 import { useTranslation } from 'react-i18next';
 
-export function BotCreateMenu({ variant, label }: {
+export function BotCreateMenu({ variant, label, onCreateFolder }: {
   variant?: 'header';
   label?: string;
+  onCreateFolder?: (origin: HTMLButtonElement | null) => void;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [dialog, setDialog] = useState<'bot' | 'group' | 'join' | null>(null);
+  const openingFolder = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
 
   return (
@@ -47,7 +49,8 @@ export function BotCreateMenu({ variant, label }: {
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" onCloseAutoFocus={event => {
-            if (dialog) event.preventDefault();
+            if (dialog || openingFolder.current) event.preventDefault();
+            openingFolder.current = false;
           }}>
             <DropdownMenuItem onSelect={() => setDialog('bot')}>
               <Bot size={14} className="mr-2" />
@@ -62,6 +65,12 @@ export function BotCreateMenu({ variant, label }: {
               <Link2 size={14} className="mr-2" />
               {t('bots.list.joinWithLink')}
             </DropdownMenuItem>
+            {onCreateFolder && <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => { openingFolder.current = true; onCreateFolder(trigger.current); }}>
+                <FolderPlus size={14} className="mr-2" />{t('bots.folders.create')}
+              </DropdownMenuItem>
+            </>}
           </DropdownMenuContent>
         </DropdownMenu>
       )}

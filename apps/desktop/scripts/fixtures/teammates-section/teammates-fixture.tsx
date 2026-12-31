@@ -1,6 +1,8 @@
 import { AppFrame, ctx, mountPage } from '../../ui-page/harness';
 import { useState } from 'react';
 import { TeammatesSection } from '../../../src/renderer/features/bots/TeammatesSection';
+import { railPanelStore } from '../../../src/renderer/features/cc-agent/sidebar/railPanelStore';
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { sortPinnedSidebarEntries } from '../../../src/renderer/features/cc-agent/lib/pinnedSidebarOrder';
 import { loadPinnedSortBy, persistPinnedSortBy, type PinnedSortBy } from '../../../src/renderer/features/cc-agent/hooks/helpers/sidebarFilterCore';
 
@@ -15,11 +17,21 @@ const pinned = ['版本发布', '周报整理', '方案确认'].map((title, i) =
 import { addSessionAttention } from '../../../src/renderer/lib/sessionAttentionStore';
 if (ctx.data.showPinned) addSessionAttention('pinned-2', 'awaiting');
 const noop = () => {};
+setDataOwnerGeneration('ui-fixture', 1);
 function Sections() {
   const [sortBy, setSortBy] = useState(loadPinnedSortBy);
   const [manualPins, setManualPins] = useState(pinned);
   const [reorderCount, setReorderCount] = useState(0);
   const changeSort = (next: PinnedSortBy) => { setSortBy(next); persistPinnedSortBy(next); };
+  if (ctx.data.rail === true) return <>
+    <button type="button" onKeyDown={event => {
+      if (event.key !== 'ArrowRight') return;
+      const trigger = event.currentTarget;
+      const { right, top } = trigger.getBoundingClientRect();
+      railPanelStore.openSection('teammates', { right, top }, trigger, true);
+    }}>Open teammate rail</button>
+    <div className="opacity-0"><TeammatesSection railCollapsed /></div>
+  </>;
   return <><TeammatesSection />{ctx.data.showPinned === true && <div data-pinned-reorder-count={reorderCount}><PinnedSection
     sortBy={sortBy} onSortByChange={changeSort}
     entries={sortPinnedSidebarEntries(manualPins.map(session => ({ kind: 'session', id: session.id, session })), sortBy)}

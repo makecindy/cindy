@@ -28,6 +28,21 @@ export default {
     'src/renderer/features/bots/BotDeleteDialog': 'export const BotDeleteDialog=()=>null;',
   },
   cases: {
+    'rail-keyboard-pin': {
+      about: 'Keyboard pinning keeps focus in the visible teammate rail',
+      data: { rail: true, profiles: [], remoteBots: [], route: '/bots', groups: [{
+        id: 'review', name: '设计评审', replyMode: 'all', speakingMode: 'auto', members: [],
+        speakingBotIds: [], planningBotId: null, openPlan: null, createdAt: 1, updatedAt: 1,
+      }] },
+    },
+    ...Object.fromEntries(['pin', 'unpin'].map(action => [`group-keyboard-${action}`, {
+      about: 'A keyboard pin action restores focus to the group row after moving it',
+      storage: action === 'unpin' ? { 'sidebar.pinnedBotGroups.v1.owner.ui-fixture': JSON.stringify({ review: 100 }) } : {},
+      data: { profiles: [], remoteBots: [], route: '/bots', groups: [{
+        id: 'review', name: '设计评审', replyMode: 'all', speakingMode: 'auto', members: [],
+        speakingBotIds: [], planningBotId: null, openPlan: null, createdAt: 1, updatedAt: 1,
+      }] },
+    }])),
     'startup-read-pending': {
       about: '#9706: initial read is pending; show loading instead of implying no buddies',
       data: { profiles: [], remoteBots: [], route: '/bots', loadState: 'pending' },
@@ -46,9 +61,10 @@ export default {
       data: { showPinned: true, profiles: [], remoteBots: [], route: '/bots' },
     },
     'pinned-collapsed-avatars': {
-      about: 'Minimal Dock-style pinned divider, auto-enabled collapsed avatars, clean avatars without pin stickers, overflow fit, and local avatar context menu',
+      about: 'Collapsed avatars keep pinned entries first and offer the pin menu',
       storage: {
         'sidebar.teammatesSection.v1.owner.ui-fixture': 'collapsed',
+        'sidebar.teammatesCollapsedAvatars.v1.owner.ui-fixture': 'true',
         'sidebar.pinnedBotGroups.v1.owner.ui-fixture': JSON.stringify({ 'group-trip': 200 }),
       },
       data: {
@@ -468,6 +484,33 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'rail-keyboard-pin') {
+      await page.getByRole('button', { name: 'Open teammate rail' }).press('ArrowRight');
+      const row = page.locator('[data-rail-panel]').getByRole('button', { name: '设计评审', exact: true });
+      await row.press('Shift+F10');
+      await page.getByRole('menuitem', { name: await ui.t('bots.list.pin'), exact: true }).press('Enter');
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '设计评审'
+        && !!document.activeElement.closest('[data-rail-panel]'));
+      assert.ok(await row.evaluate(button => button.matches(':focus-visible')));
+      await ui.capture('rail-focus-restored');
+      return;
+    }
+    if (ui.case === 'group-keyboard-pin' || ui.case === 'group-keyboard-unpin') {
+      const pin = ui.case === 'group-keyboard-pin';
+      const roster = page.locator('[data-sidebar-section=teammates]');
+      const row = roster.getByRole('button', { name: '设计评审', exact: true });
+      const pinned = roster.getByRole('region', { name: await ui.t('bots.folders.pinned'), exact: true });
+      assert.equal(await pinned.count(), pin ? 0 : 1);
+      const original = await row.elementHandle();
+      await row.press('Shift+F10');
+      await page.getByRole('menuitem', { name: await ui.t(pin ? 'bots.list.pin' : 'bots.list.unpin'), exact: true }).press('Enter');
+      assert.equal(await pinned.count(), pin ? 1 : 0);
+      assert.equal(await original.evaluate(button => button.isConnected), false);
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '设计评审', null, { timeout: 2000 });
+      assert.ok(await row.evaluate(button => button.matches(':focus-visible')));
+      await ui.capture('focus-restored');
+      return;
+    }
     if (ui.case === 'compact-list') {
       const section = page.locator('[data-sidebar-section="teammates"]');
       await section.getByTestId('bot-nested-toggle').waitFor();
@@ -491,7 +534,8 @@ export default {
         assert.equal(await picker.count(), 1);
         const [content, height] = await picker.evaluate(node => [node.scrollHeight, node.clientHeight]);
         assert.ok(content <= height, `device picker content ${content}px exceeds ${height}px at ${size}px`);
-        assert.equal(await section.locator('[data-teammate-status="unread"]').count(), 1);
+        const unreadRow = rows.filter({ hasText: '草稿已完成' });
+        assert.equal((await unreadRow.locator('[data-teammate-unread-count]').innerText()).trim(), '1');
         for (const preview of ['日程已更新', '草稿已完成', '已校对', '周五发布']) assert.ok((await section.innerText()).includes(preview));
         for (const row of await rows.all()) {
           const box = await row.boundingBox();
@@ -625,17 +669,15 @@ export default {
     };
     if (ui.case === 'pinned-collapsed-avatars') {
       const section = page.locator('[data-sidebar-section="teammates"]');
-      const divider = section.locator('[data-teammate-pin-divider]');
-      await divider.waitFor({ state: 'visible' });
-      assert.equal(await divider.count(), 1);
-      assert.equal(await section.locator('button[data-teammate-pinned]').count(), 3);
-      assert.equal(await section.locator('button[data-teammate-pinned] svg.lucide-pin').count(), 0);
-      assert.equal(await page.evaluate(() => localStorage.getItem('sidebar.teammatesCollapsedAvatars.v1.owner.ui-fixture')), 'true');
       const overflowButton = section.getByRole('button', { name: /\+\d+/ });
       await overflowButton.waitFor({ state: 'visible' });
-      const fit = await section.evaluate((root) => {
-        const dividerNode = root.querySelector('[data-teammate-pin-divider]');
-        const strip = dividerNode?.parentElement;
+      const avatars = section.locator('button[data-teammate-organization-key]');
+      assert.deepEqual(await avatars.evaluateAll(buttons => buttons.slice(0, 3).map(button => button.dataset.teammateOrganizationKey)), [
+        JSON.stringify([null, 'mate-1']), JSON.stringify(['chat-group', 'group-trip']), JSON.stringify([null, 'mate-2']),
+      ]);
+      assert.equal(await avatars.locator('svg.lucide-pin').count(), 0);
+      const fit = await overflowButton.evaluate((button) => {
+        const strip = button.parentElement;
         if (!strip) return null;
         const stripRect = strip.getBoundingClientRect();
         const items = [...strip.querySelectorAll('button')].map((button) => {
@@ -651,7 +693,7 @@ export default {
       }
       await ui.capture('pinned-collapsed-strip', { locator: section });
       await ui.capture('pinned-collapsed-sidebar');
-      const localAvatar = section.getByRole('button', { name: `Cindy · ${await ui.t('bots.list.pinned')}`, exact: true });
+      const localAvatar = avatars.first();
       await localAvatar.click({ button: 'right' });
       const unpinItem = page.getByRole('menuitem', { name: await ui.t('bots.list.unpin'), exact: true });
       await unpinItem.waitFor({ state: 'visible' });
@@ -964,7 +1006,8 @@ export default {
       const expandedTypeMarks = await section.locator('[data-bot-group-id] svg.lucide-users').count();
       await ui.capture('expanded-group-private');
       await showIcons();
-      await section.locator('[data-bot-group-id]').first().waitFor({ state: 'hidden' });
+      await section.locator('div[data-bot-group-id]').first().waitFor({ state: 'hidden' });
+      assert.equal(await section.locator('div[data-bot-group-id]:visible').count(), 0);
       assert.equal(await section.locator('[data-teammate-mention]:visible').count(), 2);
       await ui.capture('collapsed-group-private');
       assert.equal(expandedTypeMarks, 0, 'expanded groups keep main without extra type icons');

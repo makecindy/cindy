@@ -25,6 +25,18 @@ const actionFields = {
   profileRepairError: { ...text, enum: ['changed', 'invalid', 'backup'], optional: true },
 } as const;
 const actionResult = object({ ok: bool, ...actionFields });
+const cloudState = {
+  enabled: bool, selfDeviceId: nullableText, humanActorId: nullableText, demotedBotIds: array(text),
+  actors: array(object({
+    id, externalId: id, name: text, avatar: nullableText, homeDeviceId: nullableText,
+    homeDevice: { ...object({ deviceId: id, name: text, online: bool,
+      remoteControlEnabled: { ...bool, optional: true }, isSelf: bool }), optional: true, nullable: true },
+    arrivalNotices: { ...array(text), optional: true },
+    profileFailure: { type: 'json', optional: true },
+    needsModelSetup: { ...bool, optional: true },
+  })),
+} as const;
+const optionalTrue = { ...bool, literal: true, optional: true } as const;
 
 export const COMPANION_CLOUD_IPC = [
   { ...entry, channel: 'maker:companion-cloud:attachment', params: [id, { ...id, maxLength: 64 }], result: object({
@@ -63,16 +75,11 @@ export const COMPANION_CLOUD_IPC = [
     result: object({ ok: bool, ...actionFields,
       draft: { ...object({ token: id, fields: array(object({ field: text, maxLength: number, source: text })) }), optional: true },
     }) },
-  { ...entry, channel: 'maker:companion-cloud:state', params: [], result: object({
-    enabled: bool, selfDeviceId: nullableText, humanActorId: nullableText, demotedBotIds: array(text),
-    actors: array(object({
-      id, externalId: id, name: text, avatar: nullableText, homeDeviceId: nullableText,
-      homeDevice: { ...object({ deviceId: id, name: text, online: bool,
-        remoteControlEnabled: { ...bool, optional: true }, isSelf: bool }), optional: true, nullable: true },
-      arrivalNotices: { ...array(text), optional: true },
-      profileFailure: { type: 'json', optional: true },
-      needsModelSetup: { ...bool, optional: true },
-    })),
+  { ...entry, channel: 'maker:companion-cloud:state', params: [], result: object(cloudState) },
+  { ...entry, channel: 'maker:companion-cloud:state:v2', params: [], result: object({
+    ...cloudState,
+    localOnly: { ...array(object({ botId: id, clearing: optionalTrue, cleared: optionalTrue })), optional: true },
+    disabledRemoteHomes: { ...array(object({ actorId: id, botId: id, deviceId: id })), optional: true },
   }) },
   { ...write, channel: 'maker:companion-cloud:switch-home', timeoutMs: actionTimeoutMs,
     params: [id, id, { ...object({

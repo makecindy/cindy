@@ -858,7 +858,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     });
     const piPreRunHook = entry.channel === 'maker:schedule:generate-pre-run-hook' &&
       args[0] != null && typeof args[0] === 'object' && 'agentKind' in args[0] && args[0].agentKind === 'pi';
-    if (piPreRunHook || draftBotCreate || SCHEDULE_V2_CHANNELS.has(entry.channel)) {
+    if (piPreRunHook || draftBotCreate || SCHEDULE_V2_CHANNELS.has(entry.channel) || entry.channel === 'maker:companion-cloud:state') {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
@@ -1164,6 +1164,9 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       caller?.signal.throwIfAborted();
       try {
         const result = interpret(entry, reply, instance, acceptedWork);
+        if (entry.channel === 'maker:companion-cloud:state' || entry.channel === 'maker:companion-cloud:state:v2') {
+          return { ...(result as Record<string, unknown>), __companionCloudStateVersion: entry.channel.endsWith(':v2') ? 2 : 1 };
+        }
         if (entry.channel.startsWith('plugin-market:')) {
           const items = marketUpdateCandidates(entry.channel, result);
           const pending = findHostIpcEntry('plugin-market:pending-updates')!;

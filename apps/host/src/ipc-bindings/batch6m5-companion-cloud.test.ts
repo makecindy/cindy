@@ -51,7 +51,14 @@ function latch(t: TestContext) {
   return { entered: entered.promise, release: release.resolve, async wait() { entered.resolve(); await release.promise; } };
 }
 
-async function fixture(context: TestContext, options: { empty?: boolean; directory?: boolean; extraRooms?: number; messageCount?: number; laterMessage?: boolean } = {}, writes?: 'take-over' | 'repair' | 'remote') {
+async function fixture(context: TestContext, options: {
+  empty?: boolean;
+  directory?: boolean;
+  extraRooms?: number;
+  legacyStateOnly?: boolean;
+  messageCount?: number;
+  laterMessage?: boolean;
+} = {}, writes?: 'take-over' | 'repair' | 'remote') {
   const t = lifoCleanup(context);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-read-test-'));
   const stateFile = path.join(profile, 'state.json');
@@ -272,8 +279,10 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
   const assembly = testAssemblyContext({ profileDir: profile, assertWritable, companionCloudReads: () => port });
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, assembly)['companion-cloud'];
   assert.ok(bindings);
+  const entries = HOST_IPC_FAMILIES['companion-cloud'].filter(entry =>
+    !options.legacyStateOnly || entry.channel !== 'maker:companion-cloud:state:v2');
   const route = createSkillhubHostIpcRoute({
-    instanceId, entries: HOST_IPC_FAMILIES['companion-cloud'], bindings,
+    instanceId, entries, bindings: Object.fromEntries(entries.map(({ channel }) => [channel, bindings[channel]])),
     readOwnerStamp: () => activeOwner, captureReplyScope: createHostReplyScopes(assembly), assertWritable,
   });
   const auth = () => ({ ...activeOwner, canEnterApp: true });
@@ -312,6 +321,7 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
       }
     },
     request: (suffix: string, ...args: unknown[]) => proxy.invoke(findHostIpcEntry('maker:companion-cloud:' + suffix)!, args),
+    publishLocalOnly() { homes.update({ ...homes.snapshot(), localOnly: [{ botId: 'local-buddy', cleared: true }] }); },
     bytes: () => fs.readFileSync(stateFile, 'utf8'),
     fingerprint: () => fs.readdirSync(profile, { recursive: true, encoding: 'utf8' }).sort().map(file =>
       [file, fs.readFileSync(path.join(profile, file)).toString('base64')]),
@@ -359,6 +369,18 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
     beforeMessageReply() { const gate = latch(t); pauseMessageReply = gate.wait; return gate; },
     beforeFinalReply() { const gate = latch(t); pauseFinalReply = gate.wait; return gate; },
   };
+}
+
+for (const legacyStateOnly of [false, true]) {
+  test('Desktop companion state negotiates local-only metadata (legacy Host: ' + legacyStateOnly + ')', async t => {
+    const f = await fixture(t, { legacyStateOnly });
+    f.publishLocalOnly();
+    const snapshot = await f.request('state') as { localOnly?: unknown; actors: unknown[] };
+    assert.ok(snapshot.actors.length > 0);
+    assert.deepEqual(snapshot.localOnly, legacyStateOnly ? undefined : [{ botId: 'local-buddy', cleared: true }]);
+    f.changeOwnerGeneration();
+    await assert.rejects(f.request('state'), /OWNER_CHANGED/);
+  });
 }
 
 test('state and home choices read Host actors, notices and the actual remote home targets', async t => {
