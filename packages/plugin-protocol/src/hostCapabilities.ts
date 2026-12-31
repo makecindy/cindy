@@ -220,6 +220,7 @@ export interface GhostHostFeatureFlags {
   'card.liveSlots': boolean;
   'card.taskArchive': boolean;
   'card.copyLink': boolean;
+  'card.taskPr'?: boolean;
 }
 
 export interface GhostHostCatalogServiceEntry {
@@ -299,6 +300,7 @@ export function buildGhostHostCapabilities(
       'card.liveSlots': input.features['card.liveSlots'] === true,
       'card.taskArchive': input.features['card.taskArchive'] === true,
       'card.copyLink': input.features['card.copyLink'] === true,
+      'card.taskPr': input.hostKind === 'desktop' && input.surfaces.card === true && input.features['card.taskPr'] === true,
     },
     hostTools,
   };

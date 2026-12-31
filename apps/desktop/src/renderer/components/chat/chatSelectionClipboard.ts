@@ -23,7 +23,7 @@ function isEditable(node: Node): boolean {
   return Boolean(element?.closest(EDITABLE_SELECTOR));
 }
 
-export function copyChatSelection(event: ClipboardEvent<HTMLElement>): void {
+export function copyChatSelection(event: ClipboardEvent<HTMLElement>, options?: { stopBefore?: Element }): void {
   if (event.defaultPrevented || !event.clipboardData) return;
 
   const container = event.currentTarget;
@@ -398,7 +398,7 @@ export function copyChatSelection(event: ClipboardEvent<HTMLElement>): void {
     ? range.commonAncestorContainer as Element
     : range.commonAncestorContainer.parentElement;
   if (commonIsAtomic) ancestor = common.parentElement;
-  while (ancestor && ancestor !== container) {
+  while (ancestor && ancestor !== container && ancestor !== options?.stopBefore) {
     if (ancestor.matches(SEMANTIC_CONTAINER_SELECTOR) || preservesWhitespace(whitespaceOf(ancestor))) {
       const wrapper = shell(ancestor);
       wrapper.appendChild(fragment);

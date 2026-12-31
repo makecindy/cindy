@@ -1,7 +1,7 @@
 import { chatMessageMentions } from '../session/botGroupMentions';
 import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
 import { BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS, BOT_GROUP_JOIN_REQUEST_REASON_MAX_CHARS, BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupMessageHeadline, botGroupOwnWords, canDeleteBotGroupMessage, canLockBotGroupTopic, canRenameBotGroupTopic, chatGroupNotificationPreference, botGroupStopRunEpoch, botGroupExecutionThreadScope, canStopBotGroupWork, canStopBotGroupPlan, isBotGroupThreadShareAllowed, normalizeBotGroupJoinNote, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupBotInvitePermission, resolveBotGroupMemberInvitePermission, type BotGroupChatMode, type BotGroupInvitePermission, type BotGroupJoinScope, type BotGroupJoinVerification, type BotGroupOrgPolicyLocks, type BotGroupTopicPostPermission, type ChatJoinRequestDecision, type ChatJoinRequestItem, type ChatJoinRequestPage, type ChatJoinRequestPendingSummary } from '@cindy/maker-shared/botGroupChat';
-import { botGroupPictureAvatar, botGroupPictureUrl, readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
+import { readBotGroupPluginCard, type BotGroupPluginCard, botGroupPictureAvatar, botGroupPictureUrl, readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
 import type { ChatMaskAction, ChatMaskState, ChatMaskMention, ChatGroupNotificationMode } from '@cindy/maker-shared/botGroupChat';
 import { isRelevantBotGroupInteraction, isUnreadGroupMentionForSelf, teammateChatActivity, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { inferBotTemplatePresetId } from '@cindy/maker-shared/bot-template-preset';
@@ -228,6 +228,7 @@ function chatPlanView(plan: ChatPlan, snapshot: ChatSnapshot, self: string): Bot
 }
 
 export interface ChatSendInput {
+  pluginCard?: BotGroupPluginCard;
   conversationKind?: 'direct';
   clientId: string; text: string; title?: string | null; mentions: BotGroupMention;
   quote?: { messageId: string }; threadRootId?: string;
@@ -662,7 +663,7 @@ export function chatGroupView(
       authorKind: message.origin === 'system' ? 'system' : message.author.kind === 'human' ? 'user' : 'bot',
       authorBotId: message.authorId, authorName: requester ? memberName(requester, ownerMembers, selfId) : joinedName !== undefined ? joinedName
         : member ? memberName(member, ownerMembers, selfId) : message.author.name,
-      isSelf: message.authorId === selfId, content: contentText(message), mentions: chatMessageMentions(message),
+      isSelf: message.authorId === selfId, content: contentText(message), pluginCard: readBotGroupPluginCard(message), mentions: chatMessageMentions(message),
       ...(quote ? { quote: deletedIds.has(quote.messageId) ? { ...quote, originalDeleted: true } : quote } : {}),
       noticeCode: joinedName !== undefined ? 'member-joined' : null, planId: messagePlanId(message), files: [],
       attachments: chatMessageAttachments(message), createdAt: Date.parse(message.createdAt) };
@@ -859,7 +860,7 @@ export function chatGroupView(
         authorKind: available && source.author.kind !== 'human' ? 'bot' : 'user', authorBotId: available ? source.authorId : null,
         authorName: available ? authorName(source) : '', sharedByAuthor: !!available && source.authorId === message.authorId,
         ...(available ? { mentions: chatMessageMentions(source) } : {}),
-        content: available ? contentText(source) : '', attachments: available ? chatMessageAttachments(source) : [],
+        content: available ? contentText(source) : '', pluginCard: available ? readBotGroupPluginCard(source) : undefined, attachments: available ? chatMessageAttachments(source) : [],
         createdAt: available ? Date.parse(source.createdAt) : null, edited: !!available && (source.revision ?? 1) > 1,
         ...(replyCount !== undefined ? { replyCount } : {}), ...(threadPreview ? { threadPreview } : {}),
         ...(threadUnreadFor(card.threadRootId) ? { threadUnread: threadUnreadFor(card.threadRootId) } : {}) } satisfies BotGroupThreadShareView;
@@ -2724,10 +2725,11 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       }
       const self = input.mentions.all || input.mentions.allBots ? await identity({ allowStale: true, signal: durable?.signal }) : undefined;
       if (input.mentions.allBots && (!supportsMentionAudiences || input.conversationKind === 'direct')) throw new Error('ALL_BOTS_MENTION_DISABLED');
-      const key = JSON.stringify([roomId, input.clientId, input.text, input.mentions, input.quote?.messageId, input.threadRootId, input.attachments]);
+      const key = JSON.stringify([roomId, input.clientId, input.text, input.mentions, input.quote?.messageId, input.threadRootId, input.attachments, input.pluginCard]);
       const known = input.quote ? postedQuotes.get(key) : undefined;
       const content: ChatMessage['content'] = known?.content ?? [
         ...(input.text ? [{ type: 'text', text: input.text }] : []),
+        ...(input.pluginCard ? [input.pluginCard] : []),
         ...(input.attachments ?? []).map(attachment => ({ type: 'media', mediaId: chatId(attachment.id), caption: attachment.name })),
       ];
       const mentions = new Set(known?.mentions ?? input.mentions.botIds.map(chatId));

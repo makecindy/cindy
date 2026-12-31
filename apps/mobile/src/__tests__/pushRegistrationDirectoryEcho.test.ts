@@ -13,22 +13,27 @@ import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { installMobileAgentNetPush } from '@/device-link/agentNetPushRegistry';
 import { mobileRelayAuthCrypto as crypto } from '@/device-link/relayAuthCrypto';
 import { PushNotificationsBridge } from '@/notifications/PushNotificationsBridge';
-import { enablePushNotifications, syncPushRegistration, unregisterPushTokenBestEffort, writePushEnabled } from '@/notifications/pushNotifications';
+import { enablePushNotifications, noteAutomaticPushRegistrationFailure, shouldDeferAutomaticPushRegistration, syncPushRegistration,
+  unregisterPushTokenBestEffort, writePushEnabled } from '@/notifications/pushNotifications';
 
 const state = vi.hoisted(() => ({
   platform: 'android',
   storage: new Map<string, string>(),
   token: 'first-token',
   reportedToken: null as null | string,
+  readsNotify: 'after' as 'after' | 'before' | 'never',
+  reads: 0,
+  statusWrites: 0,
   readFails: false,
   readGate: null as null | Promise<void>,
   permissionGate: null as null | Promise<void>,
+  chatGate: null as null | Promise<void>,
   reached: [] as string[],
   appStateListeners: new Set<(next: string) => void>(),
   tokenListener: null as null | ((token: { type: string; data: string }) => void),
   chatRequests: [] as string[],
   auth: { initialized: true, isAuthenticated: true, accountGeneration: 1, user: { id: 'fixture-user' },
-    apiFetch: async (path: string) => { state.chatRequests.push(path); return { deliveryConfigured: true }; } },
+    apiFetch: async (path: string) => { state.chatRequests.push(path); await state.chatGate; return { deliveryConfigured: true }; } },
 }));
 vi.mock('react-native', () => ({
   Platform: { get OS() { return state.platform; } },
@@ -38,7 +43,10 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: async (key: string) => state.storage.get(key) ?? null,
-  setItem: async (key: string, value: string) => { state.storage.set(key, value); },
+  setItem: async (key: string, value: string) => {
+    if (key === 'cindy.push.lastRegistration') state.statusWrites += 1;
+    state.storage.set(key, value);
+  },
   removeItem: async (key: string) => { state.storage.delete(key); },
 } }));
 vi.mock('../../modules/cindy-agent-net/src', () => ({ agentNetNative: {
@@ -72,10 +80,14 @@ vi.mock('@/notifications/nativeNotifications', () => ({ default: {
     return { status: 'granted', canAskAgain: true };
   },
   getDevicePushTokenAsync: async () => {
+    state.reads += 1;
     if (state.readFails) throw new Error('opaque-native-failure-detail');
     const data = state.token;
-    state.tokenListener?.({ type: state.platform, data: state.reportedToken ?? data });
+    const notify = () => state.tokenListener?.({ type: state.platform, data: state.reportedToken ?? data });
+    if (state.readsNotify === 'before') notify();
     if (state.readGate) { state.reached.push('read'); await state.readGate; }
+    // real-wait: beforeEach installs fake timers, and the native module notifies listeners only after resolving the read.
+    if (state.readsNotify === 'after') setTimeout(notify, 0);
     return { type: state.platform, data };
   },
   addPushTokenListener: (listener: typeof state.tokenListener) => { state.tokenListener = listener; return { remove() { state.tokenListener = null; } }; },
@@ -121,7 +133,7 @@ function relay(base: string) {
   } as unknown as PreparedMobileAgentNetIdentity;
   return value;
 }
-function gate(name: 'readGate' | 'permissionGate') {
+function gate(name: 'readGate' | 'permissionGate' | 'chatGate') {
   let release!: () => void;
   state[name] = new Promise<void>(resolve => { release = () => { state[name] = null; resolve(); }; });
   return release;
@@ -141,7 +153,8 @@ beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers({ now: 1_800_000_000_000 });
   state.platform = 'android'; state.token = 'first-token'; state.storage.clear(); state.chatRequests = [];
-  Object.assign(state, { reportedToken: null, readFails: false, readGate: null, permissionGate: null, reached: [] });
+  Object.assign(state, { reportedToken: null, readsNotify: 'after', reads: 0, statusWrites: 0, readFails: false,
+    readGate: null, permissionGate: null, chatGate: null, reached: [] });
   setMobileAuthOwner('fixture-user', 'global');
   await unregisterPushTokenBestEffort(null, 'global');
   await writePushEnabled(true);
@@ -227,6 +240,61 @@ it('registers a token that rotated while the relay was disconnected', async () =
   await pass(MINUTE);
   expect(value.registrations).toEqual(['first-token', 'second-token']);
 });
+
+for (const platform of ['android', 'ios']) {
+  it.each(['after', 'before', 'never'])(`uploads a rotated ${platform} token after a reconnect when the previous token was registered (reads notify listeners: %s)`, async readsNotify => {
+    Object.assign(state, { platform, readsNotify });
+    const value = relay('https://relay-a.example.test');
+    value.deliveryConfigured = true;
+    await open(value);
+    await pass(MINUTE);
+    expect(value.registrations).toEqual(['first-token']);
+    await tick(value.disconnect);
+    await rotate('second-token');
+    await pass(MINUTE);
+    expect(value.registrations).toEqual(['first-token']);
+    await tick(value.connect);
+    await pass(MINUTE);
+    expect(value.registrations).toEqual(['first-token', 'second-token']);
+    timers.push(setInterval(value.announce, MINUTE));
+    await pass(60 * MINUTE);
+    expect(value.registrations).toEqual(['first-token', 'second-token']);
+  });
+
+  it(`uploads the ${platform} token that rotates offline while the previous registration is still finishing`, async () => {
+    Object.assign(state, { platform, readsNotify: 'never' });
+    const release = gate('chatGate');
+    const value = relay('https://relay-a.example.test');
+    value.deliveryConfigured = true;
+    await open(value);
+    await pass(MINUTE);
+    expect(value.registrations).toEqual(['first-token']);
+    expect(state.chatRequests).toEqual(['/v1/push-token']);
+    await tick(value.disconnect);
+    await rotate('second-token');
+    await tick(release);
+    await tick(value.connect);
+    await pass(MINUTE);
+    expect(value.registrations).toEqual(['first-token', 'second-token']);
+  });
+
+  it(`does not add ${platform} registrations when a registered token is reported again on every disconnect`, async () => {
+    state.platform = platform;
+    const value = relay('https://relay-a.example.test');
+    value.deliveryConfigured = true;
+    await open(value);
+    await pass(MINUTE);
+    const reads = state.reads;
+    for (let round = 0; round < 60; round++) {
+      await tick(value.disconnect);
+      await rotate('first-token');
+      await tick(value.connect);
+      await pass(MINUTE);
+    }
+    expect(value.registrations).toEqual(['first-token']);
+    expect(state.reads).toBe(reads);
+  });
+}
 
 it('registers a token that rotated between reading and sending the previous one', async () => {
   const release = gate('readGate');
@@ -378,6 +446,100 @@ it.each(['relay', 'account'])('does not carry the cooldown over to another %s', 
   await tick(next.connect);
   await pass(MINUTE);
   expect(next.registrations).toEqual(['first-token']);
+});
+
+it.each(['android', 'ios'])('keeps the %s cooldown of one relay after registering with another', async platform => {
+  state.platform = platform;
+  const first = relay('https://relay-a.example.test'), second = relay('https://relay-b.example.test');
+  second.deliveryConfigured = true;
+  await open(first);
+  await pass(MINUTE);
+  expect(first.registrations).toEqual(['first-token']);
+  await tick(first.disconnect);
+  await tick(second.connect);
+  await pass(MINUTE);
+  expect(second.registrations).toEqual(['first-token']);
+  await tick(second.disconnect);
+  await tick(first.connect);
+  await tick(first.announce);
+  await pass(MINUTE);
+  expect(first.registrations).toEqual(['first-token']);
+  await pass(15 * MINUTE);
+  await tick(first.announce);
+  await pass(MINUTE);
+  expect(first.registrations).toEqual(['first-token', 'first-token']);
+});
+
+const refuse = (token: string) => noteAutomaticPushRegistrationFailure(
+  new Error('NOTIFICATION_PROVIDER_NOT_CONFIGURED'), token, mobileAgentNetNotificationScope());
+
+it('drops a queued automatic registration of the previous account before reading the token or saving status', async () => {
+  const value = relay('https://relay-a.example.test');
+  value.deliveryConfigured = true;
+  await open(value);
+  await pass(MINUTE);
+  const release = gate('permissionGate');
+  await tick(() => { void syncPushRegistration({ enabled: true, apiFetch: state.auth.apiFetch as never }); });
+  expect(state.reached).toEqual(['permission']);
+  const queued = syncPushRegistration({ enabled: true, apiFetch: state.auth.apiFetch as never, skipConfirmed: true });
+  setMobileAuthOwner('other-user', 'global');
+  refuse('first-token');
+  const { reads, statusWrites } = state;
+  await tick(release);
+  await expect(queued).resolves.toBe('skipped');
+  expect(state.reads).toBe(reads);
+  expect(state.statusWrites).toBe(statusWrites + 1);
+});
+
+it('saves no status when the account changes while an automatic registration reads the token', async () => {
+  const value = relay('https://relay-a.example.test');
+  await open(value);
+  await pass(MINUTE);
+  const release = gate('readGate');
+  Object.assign(state, { token: 'second-token', readsNotify: 'never' });
+  const queued = syncPushRegistration({ enabled: true, apiFetch: state.auth.apiFetch as never, skipConfirmed: true });
+  await pass(0);
+  expect(state.reached).toEqual(['read']);
+  const { statusWrites } = state;
+  setMobileAuthOwner('other-user', 'global');
+  await tick(release);
+  await expect(queued).resolves.toBe('skipped');
+  expect(state.statusWrites).toBe(statusWrites);
+});
+
+it('defers a blank token during the cooldown', async () => {
+  const value = relay('https://relay-a.example.test');
+  await open(value);
+  await pass(MINUTE);
+  const { statusWrites } = state;
+  state.token = '   ';
+  await expect(shouldDeferAutomaticPushRegistration()).resolves.toBe(true);
+  await expect(syncPushRegistration({ enabled: true, apiFetch: state.auth.apiFetch as never, skipConfirmed: true })).resolves.toBe('skipped');
+  expect(state.statusWrites).toBe(statusWrites);
+  expect(value.attempts).toEqual(['first-token']);
+});
+
+it.each(['signing out', 'turning notifications off', 'signing out during the read'])('reports a failing token read again after %s', async change => {
+  const logs: unknown[][] = [];
+  setMobileDebugSink((_level, _scope, args) => logs.push(args));
+  const deferred = () => logs.filter(args => (args[1] as { stage?: string } | undefined)?.stage === 'deferred').length;
+  try {
+    refuse('first-token');
+    state.readFails = true;
+    await shouldDeferAutomaticPushRegistration();
+    await shouldDeferAutomaticPushRegistration();
+    expect(deferred()).toBe(1);
+    if (change === 'turning notifications off') {
+      await syncPushRegistration({ enabled: false, apiFetch: state.auth.apiFetch as never });
+    } else {
+      const reading = change === 'signing out during the read' ? shouldDeferAutomaticPushRegistration() : undefined;
+      await unregisterPushTokenBestEffort(null, 'global');
+      await reading;
+    }
+    refuse('first-token');
+    await shouldDeferAutomaticPushRegistration();
+    expect(deferred()).toBe(2);
+  } finally { setMobileDebugSink(undefined); }
 });
 
 it('registers Device Link and chat at once after Agent-Net is turned off during the cooldown', async () => {
