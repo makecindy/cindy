@@ -50,11 +50,12 @@ function restore(
     initialAnchorDoneRef: { current: false },
     listData, listDataRef: { current: listData },
     initialRevealProgress: { setValue: vi.fn() },
+    setSilentTurnsRevealedAtRef: { current: vi.fn() },
     setListRevealed: vi.fn(),
     initialRevealGenerationRef: { current: 0 },
     initialRevealAnimationRef: { current: null },
     Animated: { timing: () => ({ start: vi.fn() }) },
-    MOBILE_INITIAL_REVEAL_MAX_MS: 300,
+    MOBILE_INITIAL_REVEAL_MAX_MS: 300, SILENT_TURN_FOLD_RENDER_MS: 100,
     Easing: { step1: vi.fn() },
     focusedItemKeyRef: { current: focused },
     readingPosition: { isHydrating: () => false, read: () => ({
@@ -131,7 +132,7 @@ describe('reading position after real row measurements', () => {
       resolveMobileMessageHistoryAnchorOffset: vi.fn(() => 830),
       getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 32),
       MOBILE_ANCHOR_VERIFY_TOLERANCE: 2,
-      markProgrammaticScroll: vi.fn(),
+      markProgrammaticScroll: vi.fn(), releaseYieldingHome: vi.fn(),
     };
     const compiled = ts.transpileModule(`const run = ${correction};`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
@@ -147,6 +148,17 @@ describe('reading position after real row measurements', () => {
     expect(r.scrollToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 830, animated: false });
     r.list.scroll = 830;
     r.run(); r.flush(); expect(r.scrollToOffset).toHaveBeenCalledTimes(1);
+  });
+  it('lets the sidebar go once the phone itself is at the saved place, even when it never had to scroll', () => {
+    const r = setup(); r.list.sizeAtIndex.mockReturnValue(1000);
+    r.list.scroll = 830;
+    r.run(); r.flush();
+    expect(r.releaseYieldingHome).not.toHaveBeenCalled();
+    r.scrollMetricsRef.current.offsetY = 830;
+    r.run();
+    for (let frame = 0; frame < 40; frame++) r.flush();
+    expect(r.releaseYieldingHome).toHaveBeenCalledOnce();
+    expect(r.scrollToOffset).not.toHaveBeenCalled();
   });
   it('does not fight a user gesture or keep correcting later dynamic content', () => {
     const r = setup(); r.list.sizeAtIndex.mockReturnValue(1000);
@@ -189,8 +201,10 @@ describe('reading position after real row measurements', () => {
       r.scrollMetricsRef.current.offsetY = target;
     }
     expect(r.reopeningAnchorRef.current).not.toBeNull();
+    expect(r.releaseYieldingHome).not.toHaveBeenCalled();
     for (let frame = 0; frame < 40; frame++) r.flush();
     expect(r.reopeningAnchorRef.current).toBeNull();
+    expect(r.releaseYieldingHome).toHaveBeenCalledOnce();
     expect(r.scrollToOffset).toHaveBeenCalledTimes(30);
   });
   it('trusts the native offset when the list has only updated its own scroll position', () => {

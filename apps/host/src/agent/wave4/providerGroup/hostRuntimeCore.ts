@@ -275,7 +275,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
             holdGeneration: () => scope.profileHoldGeneration(),
             live,
             assertExclusiveWriter: () => scope.assertWritable(),
-            storage: { groups: storage.groups, bindings: storage.bindings },
+            storage: { groups: storage.groups, bindings: storage.bindings, withWriter: storage.withWriter },
             locator,
             runtime,
             scheduling,

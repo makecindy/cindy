@@ -23,9 +23,10 @@ export type ExternalIngressSurface =
   | 'peer-inbox'
   | 'plugin-im'
   | 'shared-task'
+  | 'device-share-guest'
   | 'provider-share-guest';
 
-export type ExternalCapabilityTier = 'chat-only' | 'read-only' | 'ask-owner' | 'trusted';
+export type ExternalCapabilityTier = 'chat-only' | 'read-only' | 'ask-owner' | 'ask-guest' | 'trusted';
 
 export type CapabilityVerdict = 'allow' | 'ask' | 'deny';
 
@@ -747,6 +748,41 @@ export function adaptSharedTaskToExecutionSubject(input: SharedTaskAdapterInput)
   );
 }
 
+export interface DeviceShareAdapterInput {
+  readonly mode: 'plan' | 'ask' | 'bypassPermissions';
+  readonly maximum: 'plan' | 'ask' | 'bypassPermissions';
+}
+
+export function adaptDeviceShareToExecutionSubject(input: DeviceShareAdapterInput): ExecutionSubject {
+  const trusted = input.mode === 'bypassPermissions' && input.maximum === 'bypassPermissions';
+  const ask = input.mode === 'ask' && (input.maximum === 'ask' || input.maximum === 'bypassPermissions');
+  return sealExternalSubject(
+    {
+      surface: 'device-share-guest',
+      tier: trusted ? 'trusted' : ask ? 'ask-guest' : 'read-only',
+      admission: 'now',
+      maxPermissionMode: trusted ? 'bypassPermissions' : 'ask',
+      forceConfirmProfile: trusted ? 'none' : 'guest-mutating',
+      hardDenyDestructive: !trusted && !ask,
+      skipTurnPolicyInBypass: false,
+      confirmationSurface: 'desktop',
+      sourceKind: 'direct',
+      requesterAuthority: 'guest',
+      capabilities: {
+        workspaceWrite: trusted ? 'allow' : ask ? 'ask' : 'deny',
+        memory: 'deny',
+        taskActions: 'deny',
+        crossSession: 'deny',
+        outboundIm: 'deny',
+        discordPersonal: 'deny',
+        imessageDirect: 'deny',
+        teammateManagement: 'deny',
+        plugins: 'deny',
+      },
+    },
+  );
+}
+
 export interface ProviderShareAdapterInput {
   readonly isGuest: boolean;
   readonly sessionId?: string;
@@ -1089,4 +1125,45 @@ export function evaluateCredentialBoundary(
     return { confirmCredentials: false, reason: 'trusted-share' };
   }
   return { confirmCredentials: true, reason: 'untrusted-third-party-provider' };
+}
+
+export type ExecutionActorKind = 'owner' | 'automation' | 'guest' | 'unknown';
+
+export interface ExecutionActor {
+  readonly version: 1;
+  readonly kind: ExecutionActorKind;
+  readonly surface?: string;
+}
+
+export const UNKNOWN_EXECUTION_ACTOR: ExecutionActor = Object.freeze({
+  version: 1,
+  kind: 'unknown',
+});
+
+const AUTOMATION_SELF_OUTLETS: ReadonlySet<SelfZoneOutlet> = new Set([
+  'scheduler',
+  'session-handoff',
+  'plugin-task',
+]);
+
+export function deriveExecutionActor(subject: ExecutionSubject): ExecutionActor {
+  assertSealedExecutionSubject(subject);
+  if (subject.zone === 'self') {
+    const kind: ExecutionActorKind = AUTOMATION_SELF_OUTLETS.has(subject.outlet)
+      ? 'automation'
+      : 'owner';
+    return Object.freeze({
+      version: 1,
+      kind,
+      surface: subject.outlet,
+    });
+  }
+  const kind: ExecutionActorKind = subject.policy.requesterAuthority === 'guest'
+    ? 'guest'
+    : 'unknown';
+  return Object.freeze({
+    version: 1,
+    kind,
+    surface: subject.surface,
+  });
 }

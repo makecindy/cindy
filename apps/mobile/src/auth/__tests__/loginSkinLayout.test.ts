@@ -7,8 +7,11 @@ vi.mock("expo-localization", () => ({
 import {
   createResendDeadline,
   formatResendCountdown,
+  LOGIN_ACCOUNT_LIST,
   LOGIN_CONTROL,
   LOGIN_DELETION_BUBBLE,
+  LOGIN_ERROR_TEXT,
+  LOGIN_METHOD_ROW,
   LOGIN_PAD_LANDSCAPE_STAGE,
   LOGIN_PAD_PORTRAIT_STAGE,
   LOGIN_STAGE_LONG,
@@ -19,6 +22,7 @@ import {
   resendCountdownRemaining,
   resolveDeletionBubbleFrame,
   resolveDeletionBubbleLinkHitSlop,
+  resolveLoginAccountListLayout,
   resolveLoginStage,
   resolveLoginSurface,
   resolveLoginSurfaceMode,
@@ -35,6 +39,46 @@ function expectBox(actual: LoginStageBox, expected: LoginStageBox) {
 }
 
 describe("loginSkin 750 stage 布局引擎", () => {
+  it("多身份使用独立滚动视口：两项内不滚动，超过两项无报错时露出第三项顶部，报错时避让错误槽", () => {
+    const idleViewportHeight =
+      LOGIN_ERROR_TEXT.y +
+      LOGIN_ERROR_TEXT.height -
+      LOGIN_ACCOUNT_LIST.bottomInset -
+      LOGIN_METHOD_ROW.firstRowTopSsoOrg;
+    const errorViewportHeight =
+      LOGIN_ERROR_TEXT.y - LOGIN_METHOD_ROW.firstRowTopSsoOrg;
+
+    for (const count of [0, 1, 2]) {
+      const compact = resolveLoginAccountListLayout(count);
+      expect(compact.viewportHeight).toBe(idleViewportHeight);
+      expect(compact.contentHeight).toBe(idleViewportHeight);
+      expect(compact.maxScrollOffset).toBe(0);
+    }
+
+    for (const count of [4, 5]) {
+      const layout = resolveLoginAccountListLayout(count);
+      expect(LOGIN_ACCOUNT_LIST.viewportTop).toBe(
+        LOGIN_METHOD_ROW.firstRowTopSsoOrg,
+      );
+      expect(layout.rowTops.slice(0, 2)).toEqual([0, LOGIN_METHOD_ROW.rowStep]);
+      expect(layout.viewportHeight).toBe(idleViewportHeight);
+      expect(layout.viewportHeight).toBeGreaterThan(layout.rowTops[2]!);
+      expect(layout.contentHeight).toBe(
+        LOGIN_METHOD_ROW.height + (count - 1) * LOGIN_METHOD_ROW.rowStep,
+      );
+      expect(layout.maxScrollOffset).toBeGreaterThan(0);
+      expect(layout.lastRowTopAtMaxScroll + LOGIN_METHOD_ROW.height).toBe(
+        layout.viewportHeight,
+      );
+
+      const withError = resolveLoginAccountListLayout(count, true);
+      expect(withError.viewportHeight).toBe(errorViewportHeight);
+      expect(withError.lastRowTopAtMaxScroll + LOGIN_METHOD_ROW.height).toBe(
+        errorViewportHeight,
+      );
+    }
+  });
+
   it('keeps the full login flow inside medium landscape windows', () => {
     for (const [width, height] of [[800, 600], [900, 680], [760, 480]]) {
       const surface = resolveLoginSurface(width!, height!);

@@ -59,6 +59,80 @@ describe('instructions injection transform', () => {
       .toBeLessThan((result as { instructions: string }).instructions.indexOf('PRODUCT_PROMPT'));
   });
 
+  it('extends the Lite base message after tool declarations once across streaming retries', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const transform = createInstructionsInjectionTransform({ registry });
+    const request = ctx({ 'thread-id': 'thread-1', 'X-OpenAI-Internal-Codex-Responses-Lite': 'true' });
+    const tools = { type: 'additional_tools', role: 'developer', id: 'tools_1', tools: [] };
+    const base = {
+      type: 'message', id: 'msg_base', role: 'developer',
+      content: [{ type: 'input_text', text: 'BASE' }],
+    };
+    const permissions = { type: 'message', role: 'developer', content: 'PERMISSIONS' };
+    const user = { role: 'user', content: 'hello' };
+    const body = { stream: true, input: [tools, base, permissions, user] };
+
+    const result = transform(body, request);
+
+    expect(result).toEqual({
+      stream: true,
+      input: [
+        tools,
+        { ...base, content: [{ type: 'input_text', text: 'BASE\n\nPRODUCT_PROMPT' }] },
+        permissions,
+        user,
+      ],
+    });
+    expect(base.content[0].text).toBe('BASE');
+    expect(transform(result, request)).toBeNull();
+  });
+
+  it('adds Lite rules before user input without promoting user text or relying on a prior response', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const transform = createInstructionsInjectionTransform({ registry });
+    const request = ctx({ 'thread-id': 'thread-1', 'x-openai-internal-codex-responses-lite': 'true' });
+    const user = { role: 'user', content: 'PRODUCT_PROMPT' };
+    const body = { previous_response_id: 'resp_1', input: [user] };
+
+    expect(transform(body, request)).toEqual({
+      ...body,
+      input: [
+        { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'PRODUCT_PROMPT' }] },
+        user,
+      ],
+    });
+  });
+
+  it('moves existing Lite instructions into input without duplicating a registered prompt', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const transform = createInstructionsInjectionTransform({ registry });
+    const body = { instructions: 'BASE\n\nPRODUCT_PROMPT', input: 'hello' };
+    const headers = { 'thread-id': 'thread-1', 'x-openai-internal-codex-responses-lite': 'true' };
+
+    expect(transform(body, ctx(headers))).toEqual({
+      input: [
+        { type: 'message', role: 'developer', content: [{ type: 'input_text', text: body.instructions }] },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
+      ],
+    });
+    expect(transform({ input: 'hello' }, ctx({ ...headers, 'x-openai-internal-codex-responses-lite': 'false' })))
+      .toEqual({ input: 'hello', instructions: 'PRODUCT_PROMPT' });
+  });
+
+  it('keeps Lite developer rules on replay and leaves malformed input untouched', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const logger = makeLogger();
+    const transform = createInstructionsInjectionTransform({ registry, logger });
+    const request = ctx({ 'thread-id': 'thread-1', 'x-openai-internal-codex-responses-lite': 'true' });
+    const base = { role: 'developer', content: 'BASE' };
+    const replay = { input: [{ ...base, content: 'BASE\n\nPRODUCT_PROMPT' }] };
+
+    expect(transform({ instructions: 'BASE', input: [base] }, request)).toEqual(replay);
+    expect(transform({ ...replay, instructions: 'PRODUCT_PROMPT' }, request)).toEqual(replay);
+    expect(transform({ input: { text: 'hello' } }, request)).toBeNull();
+    expect(logger.errorEntries).toHaveLength(1);
+  });
+
   it('uses header priority and supports case-insensitive header lookup', () => {
     const registry = makeRegistry([
       ['thread-primary', 'PRIMARY_PROMPT'],

@@ -287,6 +287,132 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(estimatedSessionValue).toHaveBeenCalledTimes(2);
   });
 
+  it('portals the usage card to document.body while keeping Tab traversal anchored to the trigger', async () => {
+    const now = Date.now();
+    setDataOwnerGeneration('plugin-usage-portal-tab');
+    vi.stubGlobal('electronAPI', {
+      maker: { getPluginEngineUsage: vi.fn(async () => ({
+        updatedAt: now,
+        windows: [{ label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 }],
+      })) },
+      localDb: { messages: { estimatedSessionValue: vi.fn(async () => ({ entries: [], costBreakdown: [] })) }, sessions: { get: async () => null } },
+      onUsageSessionSpendChanged: () => () => {},
+    });
+    const i18n = await makeI18n('en');
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <div className="wallpaper-composer-zone">
+          <PluginEngineUsageChip engineKey="portal-tab:agy" name="Antigravity" deviceId={null}
+            modelId="gemini-4-neon" running={false} />
+          <button type="button">Next status control</button>
+        </div>
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    const nextControl = screen.getByRole('button', { name: 'Next status control' });
+    await act(async () => { trigger.focus(); });
+
+    const card = screen.getByTestId('quota-hover-card');
+    const wrapper = card.closest('[data-radix-popper-content-wrapper]');
+    expect(wrapper?.parentElement).toBe(document.body);
+    expect(trigger.closest('.wallpaper-composer-zone')?.contains(wrapper)).toBe(false);
+
+    const region = within(card).getByRole('region');
+    expect(document.activeElement).toBe(region);
+
+    fireEvent.keyDown(region, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.keyDown(trigger, { key: 'Tab' });
+    expect(document.activeElement).toBe(region);
+
+    fireEvent.keyDown(region, { key: 'Tab' });
+    expect(document.activeElement).toBe(nextControl);
+  });
+
+  it('closes the body-portaled usage card when visible becomes false', async () => {
+    const now = Date.now();
+    setDataOwnerGeneration('plugin-usage-hide-close');
+    vi.stubGlobal('electronAPI', {
+      maker: { getPluginEngineUsage: vi.fn(async () => ({
+        updatedAt: now,
+        windows: [{ label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 }],
+      })) },
+      localDb: { messages: { estimatedSessionValue: vi.fn(async () => ({ entries: [], costBreakdown: [] })) }, sessions: { get: async () => null } },
+      onUsageSessionSpendChanged: () => () => {},
+    });
+    const i18n = await makeI18n('en');
+
+    const view = render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip visible engineKey="hide-close:agy" name="Antigravity" deviceId={null}
+          modelId="gemini-4-neon" running={false} />
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+
+    await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
+    expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
+
+    view.rerender(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip visible={false} engineKey="hide-close:agy" name="Antigravity" deviceId={null}
+          modelId="gemini-4-neon" running={false} />
+      </I18nextProvider>,
+    );
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+
+    view.rerender(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip visible engineKey="hide-close:agy" name="Antigravity" deviceId={null}
+          modelId="gemini-4-neon" running={false} />
+      </I18nextProvider>,
+    );
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+  });
+
+  it('preserves data-rsb-territory on the body-portaled card only when hosted in the right sidebar', async () => {
+    const now = Date.now();
+    setDataOwnerGeneration('plugin-usage-rsb-territory');
+    vi.stubGlobal('electronAPI', {
+      maker: { getPluginEngineUsage: vi.fn(async () => ({
+        updatedAt: now,
+        windows: [{ label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 }],
+      })) },
+      localDb: { messages: { estimatedSessionValue: vi.fn(async () => ({ entries: [], costBreakdown: [] })) }, sessions: { get: async () => null } },
+      onUsageSessionSpendChanged: () => () => {},
+    });
+    const i18n = await makeI18n('en');
+
+    const mainView = render(
+      <I18nextProvider i18n={i18n}>
+        <main data-panel-drag-root="chat-main">
+          <PluginEngineUsageChip engineKey="rsb-territory:agy" name="Antigravity" deviceId={null}
+            modelId="gemini-4-neon" running={false} />
+        </main>
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+    await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
+    expect(screen.getByTestId('quota-hover-card').closest('[data-rsb-territory]')).toBeNull();
+    mainView.unmount();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <aside data-panel-drag-root="right-tabs">
+          <PluginEngineUsageChip engineKey="rsb-territory:agy" name="Antigravity" deviceId={null}
+            modelId="gemini-4-neon" running={false} />
+        </aside>
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+    await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
+    expect(screen.getByTestId('quota-hover-card').closest('[data-rsb-territory]')).not.toBeNull();
+  });
+
   it.each([
     {
       label: 'subscription estimate',

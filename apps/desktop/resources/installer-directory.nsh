@@ -49,6 +49,13 @@ Var cindyDirectoryMessage
   ; Silent installs skip page callbacks. Check before uninstalling an old
   ; version, and preserve their /D directory verbatim as the stock installer does.
   ${If} ${Silent}
+    !ifmacrodef setInstallModePerAllUsers
+      ${If} ${UAC_IsInnerInstance}
+      ${AndIf} $cindyDirectoryElevation != "1"
+      ${AndIf} $hasPerMachineInstallation == "1"
+        !insertmacro setInstallModePerAllUsers
+      ${EndIf}
+    !endif
     Call CindyEnsureDirectoryWritable
     ${If} ${Errors}
       SetErrorLevel 5
@@ -248,6 +255,9 @@ Var cindyDirectoryMessage
       MessageBox MB_OK|MB_ICONEXCLAMATION "$cindyDirectoryMessage$\r$\n$\r$\n$INSTDIR$\r$\n($cindyDirectoryError)" /SD IDOK
       SetErrors
     FunctionEnd
+    !ifmacrodef cindyHostStopFunctions
+      !insertmacro cindyHostStopFunctions ""
+    !endif
   !endif
 !macroend
 

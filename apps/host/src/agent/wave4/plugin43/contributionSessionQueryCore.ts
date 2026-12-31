@@ -1,4 +1,6 @@
+import { delistRequest } from '../../../../../desktop/src/shared/pluginContributionContract.js';
 import { z } from 'zod';
+import type { AuthorReply, AuthorReplyApproval, ReviewMarkReadInput, ReviewReadQuery } from '../../../../../desktop/src/main/plugin-contributions/apiCore.js';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostPluginContribRuntime } from '../pluginContribRuntime.js';
 import type { ContributionSessionCaller, ContributionSessionConfirmation } from './contributionSessionOriginCore.js';
@@ -46,9 +48,28 @@ export function createContributionSessionQueries(scoped: ContributionSessionScop
       const input = parse(submission, { pluginId, submissionId });
       return scoped(session, (runtime, scope) => runtime.contributions.myPluginSubmission(input.pluginId, input.submissionId, scope));
     },
+    readReviews(session: ContributionSessionCaller, query: ReviewReadQuery) {
+      return scoped(session, (runtime, scope) => runtime.contributions.readReviews(query, () => session.assert(), scope));
+    },
+    markReviewRead(session: ContributionSessionCaller, input: ReviewMarkReadInput) {
+      return scoped(session, (runtime, scope) => runtime.contributions.markReviewRead(input, () => session.assert(), scope), true);
+    },
+    replyToReview(session: ContributionSessionCaller, input: AuthorReply, approve: AuthorReplyApproval) {
+      return scoped(session, (runtime, scope) =>
+        runtime.contributions.replyToReview(input, approve, () => session.assert(), scope), true);
+    },
     reviewTarget(session: ContributionSessionCaller, pluginId: unknown, releaseId: unknown) {
       const input = parse(target, { pluginId, releaseId });
       return scoped(session, (runtime, scope) => runtime.contributions.myPluginReviewTarget(input.pluginId, input.releaseId, scope));
+    },
+    async delist(session: ContributionSessionCaller, raw: unknown) {
+      const input = parse(delistRequest, raw);
+      await session.assert();
+      return scoped(session, (runtime, scope) => runtime.contributions.delistPlugin(input, async () => {
+        scope.assertCurrent();
+        await session.assert();
+        scope.assertCurrent();
+      }, scope), true);
     },
     async cancelReview(session: ContributionSessionCaller, pluginId: unknown, release: unknown, confirmed: ContributionSessionConfirmation) {
       const input = parse(cancel, { pluginId, release });

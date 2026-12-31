@@ -3,7 +3,7 @@ import { act, createElement, useLayoutEffect, useRef, type ReactNode, type Ref }
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-type NativeEvents = Partial<Record<'onTouchStart' | 'onTouchEnd' | 'onTouchCancel' | 'onFocus' | 'onBlur',
+type NativeEvents = Partial<Record<'onTouchStart' | 'onTouchEnd' | 'onTouchCancel' | 'onFocusCapture' | 'onFocus' | 'onBlur',
   (event: { nativeEvent: { touches: readonly unknown[] } }) => void>>;
 const native = vi.hoisted(() => ({ events: new Map<string, unknown>() }));
 
@@ -317,6 +317,16 @@ describe('Android text selection while blocks wait for colour', () => {
 
   it('stops watching touches once a block has its colours', async () => {
     await colourAll();
-    expect(texts.map((text) => Object.keys(native.events.get(text) as NativeEvents))).toEqual([[], [], [], []]);
+    for (const text of texts) {
+      expect(native.events.get(text)).toEqual({ onFocusCapture: expect.any(Function) });
+    }
+    const before = [...container.querySelectorAll('pre')];
+    await fire('onFocusCapture');
+    await show(false, true);
+    const after = [...container.querySelectorAll('pre')];
+    for (const index of [0, 1, 2]) expect(after[index]).toBe(before[index]);
+    expect(after[3]).not.toBe(before[3]);
+    expect(spanCounts()).toEqual(full);
+    for (const text of texts) expect(native.events.get(text)).toEqual({});
   });
 });

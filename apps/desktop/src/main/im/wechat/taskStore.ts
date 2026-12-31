@@ -469,6 +469,13 @@ export class WechatTaskStore {
        INNER JOIN wechat_inbox i
          ON i.binding_epoch = o.binding_epoch AND i.id = o.task_id
        WHERE o.binding_epoch = ? AND o.status = 'pending' AND o.next_retry_at <= ?
+         AND NOT EXISTS (
+           SELECT 1 FROM wechat_outbox prev
+           WHERE prev.binding_epoch = o.binding_epoch
+             AND prev.task_id = o.task_id
+             AND prev.chunk_index < o.chunk_index
+             AND prev.status != 'delivered'
+         )
        ORDER BY o.created_at ASC, o.chunk_index ASC
        LIMIT ?`,
       [bindingEpoch, now, Math.max(1, Math.min(100, Math.floor(limit)))],
@@ -489,7 +496,14 @@ export class WechatTaskStore {
     const result = await this.#db.exec(
       `UPDATE wechat_outbox
        SET status = 'sending', attempts = attempts + 1
-       WHERE binding_epoch = ? AND id = ? AND status = 'pending' AND attempts = ?`,
+       WHERE binding_epoch = ? AND id = ? AND status = 'pending' AND attempts = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM wechat_outbox prev
+           WHERE prev.binding_epoch = wechat_outbox.binding_epoch
+             AND prev.task_id = wechat_outbox.task_id
+             AND prev.chunk_index < wechat_outbox.chunk_index
+             AND prev.status != 'delivered'
+         )`,
       [bindingEpoch, outboxId, expectedAttempts], bindingEpoch,
     );
     return result.changes === 1;

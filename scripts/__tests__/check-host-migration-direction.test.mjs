@@ -426,6 +426,24 @@ test('only a verified checker change blocks a failed self-test; a bad diff is re
   }
 });
 
+test('the report step gives the coverage run an 8 GB heap, and an unfinished analysis is flagged instead of passing silently', { skip: !bash }, () => {
+  const heap = Number(step('analyze').env?.NODE_OPTIONS?.match(/--max-old-space-size=(\d+)/)?.[1]);
+  assert.ok(heap >= 8192, `NODE_OPTIONS heap ${heap}`);
+  const r = repo();
+  fs.writeFileSync(path.join(r.dir, 'summary'), '');
+  fs.writeFileSync(path.join(r.dir, 'host-migration-direction.txt'), '⚠ 分析未完成，下面的结果不完整，不能据此放行：\n  - 覆盖清单脚本被信号 SIGABRT 终止\n');
+  const unfinished = runStep('Write summary', r.dir, { COMPARE_BASE: r.base, SELFTEST: 'success', OUTCOMES: '方向分析=success' });
+  assert.equal(unfinished.status, 0, unfinished.stderr);
+  assert.match(fs.readFileSync(path.join(r.dir, 'summary'), 'utf8'), /未完成的步骤：方向分析（分析未完成，结论不能算数）[\s\S]*SIGABRT/);
+  assert.match(unfinished.stdout, /::warning title=Host 迁移方向::没跑完：方向分析（分析未完成，结论不能算数）/);
+  fs.writeFileSync(path.join(r.dir, 'summary'), '');
+  fs.writeFileSync(path.join(r.dir, 'host-migration-direction.txt'), '✓ 方向正确：没有在桌面专属文件里加 Host 待迁实现或新写入方。\n');
+  const finished = runStep('Write summary', r.dir, { COMPARE_BASE: r.base, SELFTEST: 'success', OUTCOMES: '方向分析=success' });
+  assert.equal(finished.status, 0, finished.stderr);
+  assert.doesNotMatch(finished.stdout, /::warning/);
+  assert.doesNotMatch(fs.readFileSync(path.join(r.dir, 'summary'), 'utf8'), /未完成的步骤/);
+});
+
 test('the production baseline exempts only the SQLite probe, leaving the outbox writer visible', () => {
   const r = repo(JSON.parse(fs.readFileSync(new URL('../../' + CONFIG_REL_PATH, import.meta.url), 'utf8')));
   const probe = 'apps/desktop/src/main/localDb/nativeAbiProbe.ts';

@@ -1,3 +1,4 @@
+import { DEVICE_INPUT_ORIGIN as REVIEW_DEVICE_INPUT_ORIGIN } from '../mobileClientPromptNote.js';
 import { DeviceLinkError } from '@cindy/device-link';
 import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight';
 import { PluginEngineAccountModelUnavailableError } from '../../plugin-engine-accounts/accountSelectionFailure.js';
@@ -16,6 +17,7 @@ import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agen
 import type { InteractionDecision } from '../../../../../../packages/maker-core/src/types/events.js';
 import { createLiziMcpProviders, type XdtHelperMcpDeps } from '@cindy/mcps';
 import { readAcpSendToSessionHint } from '../../maker-host/acpSendToSessionHint.js';
+import { routinePermissionSnapshot, settledRoutinePermissionMismatch } from '../../maker-host/routinePermission.js';
 import { QUEUED_MESSAGE_PROJECTION } from '../queuedMessageProjection.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
@@ -2464,6 +2466,44 @@ describe('maker SEND transaction', () => {
     expect(pluginContinue.autoReviewUserText).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
   });
 
+  it('gives a queued Worker the latest Lead authorization instead of the one it kept in memory', async () => {
+    const limit = 'Run node --test once.';
+    const grant = 'That limit covered the last round only; run node --check once.';
+    const queuedHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [
+        {
+          clientId: 'lead-1',
+          role: 'user',
+          createdAt: 1,
+          content: limit,
+          agentMeta: { delivery: 'turn', autoReviewUserText: limit },
+        },
+        {
+          clientId: 'lead-2',
+          role: 'user',
+          createdAt: 2,
+          content: grant,
+          agentMeta: { delivery: 'turn', autoReviewUserText: grant },
+        },
+      ]),
+    });
+    await createMakerSendTransaction(queuedHarness.deps).sendToAgentAccepted(
+      'session-1',
+      'Check the syntax now.',
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    const sendOpts = vi.mocked(queuedHarness.session.send).mock.calls[0]?.[1];
+    expect(sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
+    expect(appendAutoReviewUserIntent(limit, 'Check the syntax now.', sendOpts)).toEqual({
+      earlierUserMessages: [limit],
+      currentUserMessage: grant,
+    });
+  });
+
   it('preserves prior verified owner intent across startupContinueQueuedItem and subsequent scheduled follow-ups', async () => {
     const initialHistory: AutoReviewHistoryMessage[] = [
       {
@@ -3961,6 +4001,101 @@ describe('maker SEND transaction', () => {
       .toBeUndefined();
   });
 
+  it('independent review forwards the actual local renderer Codex follow-up', async () => {
+    const { deps, session } = createDeps();
+    session.agentKind = 'codex';
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content: 'Use only the text summary.' }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+        persistUserMessage: {
+          clientId: 'local-renderer',
+          content: JSON.stringify({ text: 'Use only the text summary.', images: [], files: [], slashCommandRanges: [] }),
+        },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'local-renderer', false, 'follow-up', true);
+  });
+
+  it.each(['unknown', 'local'] as const)('independent review does not treat a plugin queued input as owner follow-up (%s)', async origin => {
+    const { deps, session } = createDeps();
+    session.agentKind = 'codex';
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content: 'Synthetic plugin input.' }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: origin,
+        persistUserMessage: { clientId: 'plugin-queue', content: 'Synthetic plugin input.', sourcePlugin: { pluginId: 'fixture-plugin' } },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'plugin-queue', false);
+  });
+
+  it('passes the short Codex follow-up evidence only for a new local text message', async () => {
+    const { deps } = createDeps();
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    const transaction = createMakerSendTransaction(deps);
+    const text = { type: 'user' as const, content: 'Continue' };
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      persistUserMessage: { clientId: 'plain', content: 'Continue' },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'plain', false);
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+      persistUserMessage: { clientId: 'with-file', content: JSON.stringify({ text: 'Continue', files: [{ name: 'fixture.mp3' }] }) },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'with-file', false, 'follow-up');
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+      persistUserMessage: {
+        clientId: 'command-range',
+        content: JSON.stringify({ text: 'Continue', images: [], files: [], slashCommandRanges: [{ start: 0, end: 8 }] }),
+      },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'command-range', false, 'follow-up');
+    await transaction.sendToAgentAccepted('session-1', text, undefined, {
+      [REVIEW_DEVICE_INPUT_ORIGIN]: 'remote',
+      persistUserMessage: { clientId: 'remote', content: 'Continue' },
+    });
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'remote', false);
+  });
+
+  it.each(['{"answer":"continue"}', '[1,2,3]', '{"text":"continue","lang":"en"}', '{"text":""}'])('treats JSON-looking local text %s as a short Codex follow-up', async content => {
+    const { deps } = createDeps();
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+        persistUserMessage: {
+          clientId: 'json-text',
+          content: JSON.stringify({ text: content, images: [], files: [], slashCommandRanges: [] }),
+        },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'json-text', false, 'follow-up', true);
+  });
+
+  it('treats pasted clipboard JSON text as a short Codex follow-up', async () => {
+    const text = JSON.stringify({ notes: Array.from({ length: 24 }, (_, index) => index) }, null, 2);
+    const content = JSON.stringify({
+      text, images: [], files: [],
+      pastedTextRanges: [{ start: 0, end: text.length, display: 'Pasted text (26 lines)' }],
+    });
+    const { deps } = createDeps();
+    const prepare = vi.fn(async () => false);
+    deps.prepareUnhealthySession = prepare;
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', { type: 'user', content: text }, undefined, {
+        [REVIEW_DEVICE_INPUT_ORIGIN]: 'local',
+        persistUserMessage: { clientId: 'pasted-json', content },
+      },
+    );
+    expect(prepare).toHaveBeenLastCalledWith('session-1', undefined, 'pasted-json', false, 'follow-up', true);
+  });
+
   it('links both attachment and text inputs to accepted Pi entries for exact retries', async () => {
     const { deps, session } = createDeps();
     session.agentKind = 'pi';
@@ -4947,6 +5082,48 @@ describe('maker SEND transaction', () => {
       accepted: false,
     });
     expect(cleanupBeforeAcceptance).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts and cleans direct OSS materializations when signal aborts during materialization before persistence', async () => {
+    const controller = new AbortController();
+    const cleanupBeforeAcceptance = vi.fn(async () => {});
+    const materializeDirectSendOssAttachments = vi.fn(async () => {
+      controller.abort();
+      return {
+        message: { type: 'user', content: 'materialized' },
+        sendOpts: undefined,
+        cleanupBeforeAcceptance,
+      };
+    });
+    const session = createSession();
+    const { deps } = createDeps({
+      getSession: vi.fn(() => session),
+      materializeDirectSendOssAttachments,
+    });
+    const transaction = createMakerSendTransaction(deps);
+
+    await expect(
+      transaction.sendToAgentAccepted(
+        'session-1',
+        { type: 'user', content: 'hello' },
+        undefined,
+        {
+          signal: controller.signal,
+          persistUserMessage: {
+            clientId: 'client-oss-abort',
+            content: 'hello',
+          },
+        },
+      ),
+    ).resolves.toMatchObject({
+      accepted: false,
+      reason: 'cancelled-before-dispatch',
+    });
+
+    expect(cleanupBeforeAcceptance).toHaveBeenCalledTimes(1);
+    expect(deps.prepareSendUserMessage).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+    expect(session.send).not.toHaveBeenCalled();
   });
 
   it('preserves local media when onAccepted persisted the row before a late abort returns accepted=false', async () => {
@@ -9055,6 +9232,98 @@ describe('session-agent-switch handoff injection', () => {
       expect(vendor).not.toHaveBeenCalled();
     },
   );
+
+  it('allows scheduled vendor dispatch on an idle Codex session with Plan armed while execution plan mode is false', async () => {
+    const { deps, session } = createDeps();
+    let turnRunning = false;
+    Object.assign(session, {
+      stablePermissionModeState: { mode: 'ask', generation: 0 },
+      stablePlanModeState: { enabled: false, generation: 0 },
+      getPlanMode: () => true,
+      isTurnRunning: () => turnRunning,
+    });
+    const stored = { permissionMode: 'ask', planModeEnabled: true };
+    expect(routinePermissionSnapshot(session, stored)).toEqual({ permissionMode: 'ask', planMode: true });
+    expect(settledRoutinePermissionMismatch(session, stored)).toBeNull();
+    expect(routinePermissionSnapshot(session, { permissionMode: 'ask', planModeEnabled: false })).toBeNull();
+
+    turnRunning = true;
+    expect(routinePermissionSnapshot(session, stored)).toBeNull();
+    turnRunning = false;
+
+    vi.mocked(deps.readScheduledPermissions!).mockResolvedValue(stored);
+    const vendor = vi.fn();
+    deps.readAutoReviewHistory = vi.fn(async () => []);
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      await opts?.resolveAutoReviewUserIntent?.();
+      opts?.onDispatching?.();
+      vendor();
+      return { accepted: true };
+    });
+
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Follow up', undefined, {
+      origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'Follow up', runId: 'r' },
+    })).resolves.toMatchObject({ accepted: true });
+    expect(vendor).toHaveBeenCalledOnce();
+  });
+
+  it('allows scheduled vendor dispatch on a real Codex Session with Plan armed during send reservation and onDispatching', async () => {
+    const id = 'scheduled-codex-real-session-plan-armed';
+    const logger = createConsoleLogger('scheduled-codex-plan-armed');
+    const agent = new CodexAgent({
+      binaryPath: process.execPath, runtimeConfig: {}, logger,
+      auth: { getState: vi.fn(), triggerLogin: vi.fn(), logout: vi.fn(), getAuthEnv: vi.fn() },
+    });
+    const stopped = Promise.withResolvers<void>();
+    let handleTurnRunning = false;
+    const send = vi.fn(async () => {
+      handleTurnRunning = true;
+    });
+    const session = new Session({
+      id,
+      agentKind: 'codex',
+      workDir: process.cwd(),
+      permissionMode: 'ask',
+      turnStallMs: 0,
+      logger,
+      capabilities: agent.capabilities,
+      handle: {
+        id,
+        agentKind: 'codex',
+        model: 'test-model',
+        send,
+        steer: vi.fn(),
+        abort: vi.fn(),
+        getUsageSnapshot: vi.fn(),
+        setInteractionResolver: vi.fn(),
+        getPlanMode: () => true,
+        getExecutionPlanMode: () => false,
+        isTurnRunning: () => handleTurnRunning,
+        events: async function* () {
+          await stopped.promise;
+        },
+        close: async () => stopped.resolve(),
+      },
+    });
+    const stored = { permissionMode: 'ask', planModeEnabled: true };
+    const { deps } = createDeps({
+      getSession: () => session,
+      readScheduledPermissions: vi.fn(async () => stored),
+      readAutoReviewHistory: vi.fn(async () => []),
+    });
+    try {
+      await expect(
+        createMakerSendTransaction(deps).sendToAgentAccepted(id, 'Follow up', undefined, {
+          origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'Follow up', runId: 'r' },
+        }),
+      ).resolves.toMatchObject({ accepted: true });
+      expect(send).toHaveBeenCalledOnce();
+      expect(routinePermissionSnapshot(session, stored)).toBeNull();
+    } finally {
+      await session.close();
+    }
+  });
 
   it.each([false, true])('restores owner intent independently of a handoff (pending=%s)', async (handoff) => {
     const { deps, session } = createDeps({
