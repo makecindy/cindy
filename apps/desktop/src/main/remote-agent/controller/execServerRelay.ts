@@ -1,4 +1,4 @@
-import type { AdmitCommand } from '../../maker-host/command-admission.js';
+import { COMMAND_PERMISSION_CHANGED_MESSAGE, type AdmitCommand } from '../../maker-host/command-admission.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
@@ -50,6 +50,7 @@ export interface ExecServerRelayDeps {
   workspace: ExecutorWorkspace;
   httpServers?: readonly ConfiguredHttpServer[];
   authorize(action: ExecutorAction): ExecutorGateDecision;
+  permissionVersion?(): number;
   confirm?(action: ExecutorAction, signal: AbortSignal, onPrompt?: () => void): Promise<boolean>;
   push(frames: RemoteAgentPushFrame[], timing: PushTiming): Promise<void>;
   env?: NodeJS.ProcessEnv;
@@ -720,7 +721,7 @@ export class ExecServerRelay {
     };
     const start = message.method === 'process/start' ? actions.find((action) => action.kind === 'exec') : undefined;
     const write = start?.kind === 'exec' && this.deps.admitCommand
-      ? () => { void this.startWhenAdmitted(connId, connection, id, start.command, send); }
+      ? () => { void this.startWhenAdmitted(connId, connection, id, start, send); }
       : send;
     if (connection.queue) {
       this.enqueue(connection, () => this.deliver(connId, connection, id, write, actions));
@@ -883,22 +884,26 @@ export class ExecServerRelay {
     connId: string,
     connection: Connection,
     id: unknown,
-    command: string,
+    action: Extract<ExecutorAction, { kind: 'exec' }>,
     send: () => void,
   ): Promise<void> {
     const key = JSON.stringify(id);
+    const permissionVersion = this.deps.permissionVersion?.();
     const permit = await this.deps.admitCommand!({
-      command, background: true, signal: AbortSignal.any([connection.abort.signal, this.queuedStarts.signal]),
+      command: action.command, background: true, signal: AbortSignal.any([connection.abort.signal, this.queuedStarts.signal]),
     });
     const processId = connection.starting.get(key);
     if (connection.closed) {
       permit.release();
       return;
     }
-    if (permit.status !== 'admitted') {
+    const cancelled = permit.status !== 'admitted';
+    if (cancelled || (permissionVersion !== this.deps.permissionVersion?.() && !this.deps.authorize(action).ok)) {
       permit.release();
       const hadWork = this.hasWork();
-      this.reject(connId, id, { ok: false, reason: 'This command was cancelled before it started.' });
+      this.reject(connId, id, {
+        ok: false, reason: cancelled ? 'This command was cancelled before it started.' : COMMAND_PERMISSION_CHANGED_MESSAGE,
+      });
       this.settleWork(hadWork);
       return;
     }

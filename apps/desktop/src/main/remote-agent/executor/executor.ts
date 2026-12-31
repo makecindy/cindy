@@ -1,4 +1,6 @@
-import { COMMAND_NOT_STARTED_MESSAGE, type AdmitCommand, type CommandPermit } from '../../maker-host/command-admission.js';
+import {
+  COMMAND_NOT_STARTED_MESSAGE, COMMAND_PERMISSION_CHANGED_MESSAGE, type AdmitCommand, type CommandPermit,
+} from '../../maker-host/command-admission.js';
 import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
 
@@ -214,6 +216,10 @@ export class RemoteExecutor {
     const previous = this.confirmationAbort;
     this.confirmationAbort = new AbortController();
     previous.abort();
+  }
+
+  permissionVersion(): number {
+    return this.permissionGeneration;
   }
 
   recordApproval(action: ExecutorAction): void {
@@ -522,7 +528,9 @@ export class RemoteExecutor {
           this.workspace.virtualizeDirs([this.shell.getTempDir()]);
           const command = this.workspace.mapCommand(str(body, 'command'), resolveExecutorShell().dialect);
           const cwd = this.resolvePath(optionalString(body, 'cwd') ?? this.workspace.workingDir);
-          await this.authorize({ kind: 'exec', command, cwd }, signal);
+          const action: ExecutorAction = { kind: 'exec', command, cwd };
+          const permissionVersion = this.permissionVersion();
+          await this.authorize(action, signal);
           const timeoutSeconds = optionalNumber(body, 'timeout');
           const timeoutMs = timeoutSeconds && timeoutSeconds > 0
             ? Math.min(timeoutSeconds, PI_BASH_MAX_TIMEOUT_SECONDS) * 1000
@@ -530,6 +538,10 @@ export class RemoteExecutor {
           const permit = await this.admitCommand(command, false, signal);
           if (permit.status === 'refused') throw new ExecutorRequestError('BUSY', COMMAND_NOT_STARTED_MESSAGE);
           if (permit.status === 'aborted') return { output: '', exitCode: null, aborted: true };
+          if (!this.stillAllowed(action, permissionVersion)) {
+            permit.release();
+            throw new ExecutorRequestError('EACCES', COMMAND_PERMISSION_CHANGED_MESSAGE);
+          }
           let result: Awaited<ReturnType<ShellSession['runForeground']>>;
           try {
             result = await this.shell.runForeground(command, { cwd, timeoutMs, signal, env: this.guardedCommandEnv() });
@@ -760,6 +772,10 @@ export class RemoteExecutor {
     return env;
   }
 
+  private stillAllowed(action: ExecutorAction, permissionVersion: number): boolean {
+    return permissionVersion === this.permissionVersion() || this.check(action).ok;
+  }
+
   private async admitCommand(command: string, background: boolean, signal?: AbortSignal): Promise<CommandPermit> {
     if (!this.opts.admitCommand) return { status: 'admitted', release: () => {} };
     return this.opts.admitCommand({
@@ -775,7 +791,9 @@ export class RemoteExecutor {
     if (typeof rawCommand !== 'string' || !rawCommand.trim()) return textResult('command is required.', true);
     const command = this.workspace.mapCommand(rawCommand, resolveExecutorShell().dialect);
     const cwd = await this.shell.resolveCwd();
-    await this.authorizeTool({ kind: 'exec', command, cwd }, signal);
+    const action: ExecutorAction = { kind: 'exec', command, cwd };
+    const permissionVersion = this.permissionVersion();
+    await this.authorizeTool(action, signal);
     const timeout = optionalNumber(args, 'timeout');
     const label = typeof args.description === 'string' && args.description.trim()
       ? args.description.trim()
@@ -784,6 +802,10 @@ export class RemoteExecutor {
     const permit = await this.admitCommand(command, background, signal);
     if (permit.status === 'refused') return textResult(COMMAND_NOT_STARTED_MESSAGE, true);
     if (permit.status === 'aborted') return textResult('[Command was interrupted]', true);
+    if (!this.stillAllowed(action, permissionVersion)) {
+      permit.release();
+      return textResult(COMMAND_PERMISSION_CHANGED_MESSAGE, true);
+    }
     let result: Awaited<ReturnType<ShellSession['run']>>;
     let keepsRunning = false;
     try {

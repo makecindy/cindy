@@ -887,6 +887,7 @@ async function prepareAndStartRemoteAgentSession(
         admitCommand,
         httpServers,
         authorize: (action) => executor.check(action),
+        permissionVersion: () => executor.permissionVersion(),
         confirm: (...args) => executor.confirm(...args),
         push: async (frames, timing) => {
           await active?.push(frames, timing);

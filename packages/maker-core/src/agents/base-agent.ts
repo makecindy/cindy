@@ -1096,6 +1096,7 @@ export interface CodexCommandGateBinding {
   commandStarted(itemId: string): void;
   commandEnded(itemId: string): void;
   releaseAll(reason: string): void;
+  dispose(): void;
 }
 
 export interface CodexCommandGateAdapter {

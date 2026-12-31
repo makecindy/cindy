@@ -22,6 +22,9 @@ const NOTHING_TO_RELEASE = (): void => {};
 export const COMMAND_NOT_STARTED_MESSAGE = 'This command was not started: this computer is already running as many heavy commands as its resource limit allows. '
   + 'Run the same command again to keep its place in the queue, or continue with other work first.';
 
+export const COMMAND_PERMISSION_CHANGED_MESSAGE = 'This command was not started: permissions changed while it was waiting. '
+  + 'Run it again if it is still needed.';
+
 export function createCommandAdmission(
   gate: CommandConcurrencyGate,
   scopeId: string,

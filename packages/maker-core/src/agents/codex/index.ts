@@ -3771,7 +3771,10 @@ assertRouteCurrent();
         this.deps.getCodexSubagentIdentity?.({ childThreadId }),
       codexOpenAiWebSocketsEnabled,
       codexSubagentRoutingProfile,
-      onRetired: hostRetirementCleanup,
+      onRetired: async () => {
+        commandGate?.dispose();
+        await hostRetirementCleanup?.();
+      },
       onProcessExitConfirmed: () => {
         this.exitConfirmedHosts.add(host);
         this.settleLateConfirmedHostExit(key, host);

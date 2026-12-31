@@ -65,6 +65,15 @@ describe('codex command gate endpoint', () => {
     expect(gate.snapshot().running).toBe(0);
   });
 
+  it('forgets an app-server that is retired', async () => {
+    const { gate, binding, post } = await setup();
+    await post('a', 'cargo test');
+    binding.dispose();
+    expect(gate.snapshot().running).toBe(0);
+    expect((await post('b', 'cargo test')).status).toBe(403);
+    expect(gate.snapshot().running).toBe(0);
+  });
+
   it('is left out on Windows', async () => {
     const adapter = createCodexCommandGate({ gate: () => { throw new Error('unused'); }, log, platform: 'win32' });
     await expect(adapter.bindAppServer()).resolves.toBeUndefined();

@@ -141,6 +141,11 @@ export function createCodexCommandGate(deps: CodexCommandGateDeps): CodexCommand
       scopes.set(scope.id, scope);
       const command = `curl -q -sS --noproxy '*' -m ${HOOK_TIMEOUT_SEC} -H "Authorization: Bearer $${TOKEN_VARIABLE}" `
         + `--data-binary @- http://127.0.0.1:${port}/command 2>/dev/null || true`;
+      const releaseAll = (reason: string): void => {
+        for (const timer of scope.unconfirmed.values()) clearTimeout(timer);
+        scope.unconfirmed.clear();
+        deps.gate().releaseSession(scope.id, reason);
+      };
       return {
         extraArgs: codexCommandHookArgs(command),
         env: { [TOKEN_VARIABLE]: secret },
@@ -149,10 +154,10 @@ export function createCodexCommandGate(deps: CodexCommandGateDeps): CodexCommand
           confirmStart(scope, itemId);
           deps.gate().release(itemId, 'command-ended', scope.id);
         },
-        releaseAll: (reason) => {
-          for (const timer of scope.unconfirmed.values()) clearTimeout(timer);
-          scope.unconfirmed.clear();
-          deps.gate().releaseSession(scope.id, reason);
+        releaseAll,
+        dispose: () => {
+          scopes.delete(scope.id);
+          releaseAll('app-server-retired');
         },
       };
     },

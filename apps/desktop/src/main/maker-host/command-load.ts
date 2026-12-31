@@ -14,8 +14,12 @@ const INTERPRETERS = /^(?:node|tsx|ts-node|deno|python(?:\d(?:\.\d+)?)?|ruby|per
 const INTERPRETER_VALUE_OPTIONS = new Set(['-r', '--require', '--import', '--loader', '--env-file', '--conditions', '-W', '-X', '-I']);
 const INLINE_OR_INFO_OPTIONS = new Set(['-e', '--eval', '-p', '--print', '-c', '--check', '-v', '-V', '--version', '-h', '--help', '-']);
 const HEAVY_PYTHON_MODULES = new Set(['pytest', 'unittest', 'build', 'compileall', 'tox', 'nox']);
-const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
-const PACKAGE_MANAGER_VALUE_OPTIONS = new Set(['--filter', '-F', '--dir', '-C', '--prefix', '--cwd', '--workspace', '-w']);
+const PACKAGE_MANAGER_VALUE_OPTIONS = new Map<string, ReadonlySet<string>>([
+  ['npm', new Set(['--workspace', '-w', '--prefix', '-C'])],
+  ['pnpm', new Set(['--filter', '-F', '--filter-prod', '--dir', '-C', '--prefix', '--workspace-concurrency'])],
+  ['yarn', new Set(['--cwd'])],
+  ['bun', new Set(['--filter', '-F', '--cwd'])],
+]);
 const PACKAGE_MANAGER_BUILTINS = new Set([
   'install', 'i', 'ci', 'add', 'remove', 'rm', 'uninstall', 'update', 'up', 'upgrade', 'link', 'unlink', 'publish', 'pack',
   'init', 'create', 'audit', 'outdated', 'list', 'ls', 'why', 'config', 'cache', 'store', 'prune', 'dedupe', 'rebuild',
@@ -77,7 +81,8 @@ function isHeavyWords(input: string[], depth: number): boolean {
   if (!program) return false;
   if (SHELLS.has(program)) return isHeavyShell(words, depth);
   if (INTERPRETERS.test(program)) return isHeavyInterpreter(program, words.slice(1));
-  if (PACKAGE_MANAGERS.has(program)) return isHeavyPackageCommand(program, words.slice(1), depth);
+  const valueOptions = PACKAGE_MANAGER_VALUE_OPTIONS.get(program);
+  if (valueOptions) return isHeavyPackageCommand(program, valueOptions, words.slice(1), depth);
   if (HEAVY_PROGRAMS.has(program)) return !words.slice(1).some((word) => word === '--version' || word === '--help');
   if ((program === 'uv' || program === 'poetry') && words[1] === 'run') return isHeavyWords(words.slice(2), depth);
   const subcommands = HEAVY_SUBCOMMANDS[program];
@@ -111,10 +116,10 @@ function isHeavyInterpreter(program: string, args: string[]): boolean {
   return false;
 }
 
-function isHeavyPackageCommand(program: string, args: string[], depth: number): boolean {
+function isHeavyPackageCommand(program: string, valueOptions: ReadonlySet<string>, args: string[], depth: number): boolean {
   let i = 0;
   const skipOptions = (): void => {
-    while (args[i]?.startsWith('-')) i += PACKAGE_MANAGER_VALUE_OPTIONS.has(args[i]!) ? 2 : 1;
+    while (args[i]?.startsWith('-')) i += valueOptions.has(args[i]!) ? 2 : 1;
   };
   skipOptions();
   const subcommand = args[i];
