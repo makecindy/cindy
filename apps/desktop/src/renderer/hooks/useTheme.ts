@@ -151,6 +151,18 @@ export function followLocalThemeChanges(): () => void {
   return onLocalThemesChange(() => applyThemeClass(getStoredTheme(), true));
 }
 
+export function followSystemThemeChanges(): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {};
+  const mediaQuery = window.matchMedia(PREFERS_DARK_QUERY);
+  const onChange = () => {
+    if (getStoredTheme() === 'system' && !loginFirstLaunchLightActive()) {
+      applyThemeClass('system');
+    }
+  };
+  mediaQuery.addEventListener('change', onChange);
+  return () => mediaQuery.removeEventListener('change', onChange);
+}
+
 export function followThemeSelectionChanges(onChange?: (choice: ThemeChoice) => void): () => void {
   const disposeUserBubble = mountDesktopUserBubbleAppearance({ listenStorage: false });
   const onStorage = (e: StorageEvent) => {

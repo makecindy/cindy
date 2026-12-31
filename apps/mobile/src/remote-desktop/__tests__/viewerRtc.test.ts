@@ -128,6 +128,7 @@ function viewer(
     ({start:connect,answer:receiveAnswer,ice:receiveIce,config:receiveIceConfig,fail:failRtc,
       hidden:(value)=>{statsHidden=value;updateFirstFrameDeadline();},
       protect:()=>{protectedSession=true;epoch='lease';},
+      resume:()=>{epoch='lease';},
       stop:()=>{epoch=null;closeRtc();}})
   `,
     context,
@@ -396,7 +397,7 @@ it("accepts a cold-host answer after readiness, Windows probe, sources and offer
   expect(vi.getTimerCount()).toBe(0);
 });
 
-function routedViewer(preference: "preferDirect" | "direct", firstFailure?: "host" | "answer-timeout", delaySecondConfig = false) {
+function routedViewer(preference: "auto" | "preferDirect" | "direct", firstFailure?: "host" | "answer-timeout", delaySecondConfig = false, linkDirect: (attempt: number) => boolean = () => preference === "auto") {
   const route = new MobileVideoRoute();
   const offers: string[] = [];
   const caps = {
@@ -407,6 +408,8 @@ function routedViewer(preference: "preferDirect" | "direct", firstFailure?: "hos
     const event = { ...message, epoch: "lease" };
     if (message.type === "fallback") {
       if (media.fallback(event)) route.attemptEnded(message.reason);
+    } else if (message.type === "streaming") {
+      if (media.streaming(message.attemptId)) route.pictureShown();
     } else if (message.type === "iceConfig" || message.type === "offer") {
       void media.handle(event);
     }
@@ -414,7 +417,7 @@ function routedViewer(preference: "preferDirect" | "direct", firstFailure?: "hos
   const media = new RemoteDesktopViewerMedia({
     request: (async (request: Record<string, any>) => {
       if (request.retire) return { attemptId: request.attemptId, complete: true, next: 0, candidates: [] };
-      offers.push(request.iceRoute + (request.iceRegion ? "-" + request.iceRegion : ""));
+      offers.push((request.iceRoute ?? "auto") + (request.iceRegion ? "-" + request.iceRegion : ""));
       if (offers.length === 1 && firstFailure === "host") throw new Error("DESKTOP_VIDEO_TIMEOUT");
       return { sdp: "answer" };
     }) as DesktopViewerRequest,
@@ -433,7 +436,7 @@ function routedViewer(preference: "preferDirect" | "direct", firstFailure?: "hos
       lease: { lease: "lease", controlling: true, display: { id: "screen", name: "Screen", width: 800, height: 600 } },
       caps,
       settings: { fps: 30, quality: "auto", audio: false },
-      route: route.route(preference, () => false, caps),
+      route: route.route(preference, () => linkDirect(offers.length), caps),
     }),
     preferUdpRelay: () => route.preferUdpRelay,
     loadIce: async () => ({
@@ -445,7 +448,15 @@ function routedViewer(preference: "preferDirect" | "direct", firstFailure?: "hos
       })),
     }),
   });
-  return { ...h, offers };
+  const reconnect = async () => {
+    h.api.stop();
+    media.reset();
+    route.rebuild();
+    h.api.resume();
+    await h.api.start();
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  return { ...h, offers, reconnect };
 }
 
 it.each(["host", "answer-timeout"] as const)("reserves a relay after %s consumed the first retry", async (reason) => {
@@ -529,6 +540,181 @@ it("does not mark a working automatic direct route as failed on a missing first 
   expect(choose()).toBe("direct");
   expect(route.attemptEnded("first-frame-timeout")).toBe(false);
   expect(choose()).toBe("direct");
+});
+
+it.each(["auto", "preferDirect"] as const)("moves %s to the relay after two direct connections in a row show no picture", async (preference) => {
+  const h = routedViewer(preference);
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(0);
+  for (const delay of net.retryMs.slice(0, 2)) {
+    h.change("connected");
+    await vi.advanceTimersByTimeAsync(5000 + delay);
+  }
+  expect(h.offers).toEqual(["direct", "direct", "relay-east"]);
+  expect(h.peers[2].configuration.iceTransportPolicy).toBe("relay");
+  h.change("connected");
+  presentFrame(h);
+  await vi.advanceTimersByTimeAsync(net.stableMs);
+  expect(h.peers[2].close).not.toHaveBeenCalled();
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("keeps a direct-only choice direct when no picture arrives", async () => {
+  const h = routedViewer("direct");
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(0);
+  for (const delay of net.retryMs) {
+    h.change("connected");
+    await vi.advanceTimersByTimeAsync(5000 + delay);
+  }
+  expect(h.offers).toEqual(["direct", "direct", "direct", "direct"]);
+  h.api.stop();
+});
+
+it.each([
+  ["reconnecting", (route: MobileVideoRoute): void => { route.rebuild(); }],
+  ["another failure", (route: MobileVideoRoute): void => { route.attemptEnded("capture-pending"); }],
+  ["a manual retry", (route: MobileVideoRoute): void => { route.restart(); }],
+] as const)("starts counting missing pictures again after %s", (_name, interrupt) => {
+  const route = new MobileVideoRoute();
+  const choose = () => route.route("auto", () => true, { iceTransportPolicy: true });
+  const missing = () => route.attemptEnded("first-frame-timeout");
+  choose();
+  expect(missing()).toBe(false);
+  choose();
+  interrupt(route);
+  choose();
+  expect(missing()).toBe(false);
+  expect(choose()).toBe("direct");
+  expect(missing()).toBe(true);
+  expect(choose()).toBe("relay");
+});
+
+async function missPictures(h: ReturnType<typeof routedViewer>, delays: readonly number[]) {
+  for (const delay of delays) {
+    h.change("connected");
+    await vi.advanceTimersByTimeAsync(5000 + delay);
+  }
+}
+
+const relayUrls = ["udp", "tcp"].map((protocol) => "turn:east.example.test:3478?transport=" + protocol);
+
+it.each([
+  ["auto", "auto-east"],
+  ["preferDirect", "relay-west"],
+] as const)("offers every relay transport at once when %s sees no picture, then continues over %s", async (preference, next) => {
+  const h = routedViewer(preference);
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(0);
+  await missPictures(h, net.retryMs.slice(0, 2));
+  expect(h.offers).toEqual(["direct", "direct", "relay-east"]);
+  expect(h.peers[2].configuration.iceServers[0].urls).toEqual(relayUrls);
+  await vi.advanceTimersByTimeAsync(net.connectMs + net.retryMs[2]);
+  expect(h.offers).toEqual(["direct", "direct", "relay-east", next]);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(h.peers).toHaveLength(4);
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("uses every relay transport for the last retry after a refused offer and two missing pictures", async () => {
+  const h = routedViewer("preferDirect", "host");
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(net.retryMs[0]);
+  await missPictures(h, net.retryMs.slice(1));
+  expect(h.offers).toEqual(["direct", "direct", "direct", "relay-east"]);
+  expect(h.peers[3].configuration.iceServers[0].urls).toEqual(relayUrls);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(h.peers).toHaveLength(4);
+  h.api.stop();
+});
+
+it("stops forcing Auto onto a relay that could not connect, even after reconnecting", async () => {
+  const h = routedViewer("auto");
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(0);
+  await missPictures(h, net.retryMs.slice(0, 2));
+  await vi.advanceTimersByTimeAsync(net.connectMs);
+  expect(h.latest("fallback")).toMatchObject({ reason: "connect-timeout" });
+  await h.reconnect();
+  expect(h.offers).toEqual(["direct", "direct", "relay-east", "auto-east"]);
+  expect(h.peers[3].configuration.iceTransportPolicy).toBeUndefined();
+  h.api.stop();
+});
+
+it("keeps Auto on a relay that showed a picture after reconnecting", async () => {
+  const h = routedViewer("auto");
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(0);
+  await missPictures(h, net.retryMs.slice(0, 2));
+  h.change("connected");
+  presentFrame(h);
+  await vi.advanceTimersByTimeAsync(net.stableMs);
+  await h.reconnect();
+  expect(h.offers).toEqual(["direct", "direct", "relay-east", "relay-east"]);
+  h.api.stop();
+});
+
+it.each(["disconnected", "failed"])("retries the relay after a shown picture is %s, and frees Auto only when that retry cannot connect", async (state) => {
+  const h = routedViewer("auto");
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(0);
+  await missPictures(h, net.retryMs.slice(0, 2));
+  h.change("connected");
+  presentFrame(h);
+  await vi.advanceTimersByTimeAsync(net.stableMs);
+  h.change(state);
+  await vi.advanceTimersByTimeAsync((state === "disconnected" ? net.disconnectedMs : 0) + net.retryMs[0]);
+  expect(h.latest("fallback")).toMatchObject({ reason: state === "failed" ? "transport" : "disconnected" });
+  expect(h.offers).toEqual(["direct", "direct", "relay-east", "relay-east"]);
+  await vi.advanceTimersByTimeAsync(net.connectMs + net.retryMs[1]);
+  expect(h.latest("fallback")).toMatchObject({ reason: "connect-timeout" });
+  expect(h.offers).toEqual(["direct", "direct", "relay-east", "relay-east", "auto-east"]);
+  h.api.stop();
+});
+
+it("starts counting again when a missing picture on another route comes in between", async () => {
+  const h = routedViewer("auto", undefined, false, (attempt) => attempt !== 1);
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(0);
+  await missPictures(h, net.retryMs);
+  expect(h.offers).toEqual(["direct", "auto-east", "direct", "direct"]);
+  h.api.stop();
+});
+
+it.each([
+  ["connect-timeout", "auto"],
+  ["transport", "auto"],
+  ["failed", "auto"],
+  ["disconnected", "auto"],
+  ["candidates", "auto"],
+  ["first-frame-timeout", "relay"],
+  ["host", "relay"],
+  ["answer-timeout", "relay"],
+] as const)("chooses the next Auto route after a relay that never showed a picture ends with %s: %s", (reason, next) => {
+  const route = new MobileVideoRoute();
+  const choose = () => route.route("auto", () => true, { iceTransportPolicy: true });
+  for (let i = 0; i < 2; i++) {
+    choose();
+    route.attemptEnded("first-frame-timeout");
+  }
+  expect(choose()).toBe("relay");
+  expect(route.attemptEnded(reason)).toBe(false);
+  expect(choose()).toBe(next);
+  route.rebuild();
+  expect(choose()).toBe(next);
+  route.restart();
+  expect(choose()).toBe("direct");
+});
+
+it("leaves the automatic route alone when no direct route was chosen", () => {
+  const route = new MobileVideoRoute();
+  const choose = () => route.route("auto", () => false, { iceTransportPolicy: true });
+  for (let i = 0; i < 3; i++) {
+    expect(choose()).toBe("auto");
+    expect(route.attemptEnded("first-frame-timeout")).toBe(false);
+  }
 });
 
 it("bounds Android retries when every peer connects but no video is displayed", async () => {

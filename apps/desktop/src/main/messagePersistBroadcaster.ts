@@ -1,4 +1,5 @@
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON } from '@cindy/maker-shared/context-overflow-error';
 import {
   persistAnnotationMarks,
   readPersistedAnnotationMarks,
@@ -142,7 +143,7 @@ export interface MessagePersistencePorts {
 }
 
 type TurnErrorData = Partial<Record<
-  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId' | 'providerId' | 'usageResetAt' | 'actionRequired'
+  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId' | 'providerId' | 'usageResetAt' | 'actionRequired' | 'codexBodyLimitInputClientId'
   | keyof TurnStallDiagnostics,
   unknown
 >>;
@@ -723,6 +724,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return markAssistantTurnBoundary(sessionId, clientId, false);
   }
 
+  function markSilentHandoffCompleted(sessionId: string, clientId: string, completedAt: number): void {
+    enqueueWrite(sessionId, `silent-handoff-completed:${sessionId}:${clientId}`, async () => {
+      await patchMessageAgentMetaWithResult(sessionId, clientId, { silentHandoffCompletedAt: completedAt });
+    });
+  }
+
   function isSuccessfulCodexDoneEventData(data: unknown): boolean {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
     const done = data as { cancelled?: unknown; raw?: unknown };
@@ -749,6 +756,20 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         return broadcastMessageAgentMetaUpdate(sessionId, clientId, ownerScope);
       },
     );
+  }
+
+  async function markTurnTriggersSilenced(
+    sessionId: string,
+    clientIds: readonly string[],
+  ): Promise<void> {
+    await Promise.all([...new Set(clientIds)].map(clientId => queueDurableWrite(
+      sessionId,
+      `turn-silenced:${sessionId}:${clientId}`,
+      async (ownerScope) => {
+        const patched = await patchMessageAgentMetaWithResult(sessionId, clientId, { turnSilenced: true });
+        return patched ? broadcastMessageAgentMetaUpdate(sessionId, clientId, ownerScope) : false;
+      },
+    ).catch(() => false)));
   }
 
   let writeChain: Promise<unknown> = Promise.resolve();
@@ -3486,6 +3507,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): Record<string, unknown> {
     const content: Record<string, unknown> = { message };
     if (typeof data?.reason === 'string' && data.reason) content.reason = data.reason;
+    if (data?.reason === CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON && typeof data.codexBodyLimitInputClientId === 'string') {
+      content.codexBodyLimitInputClientId = data.codexBodyLimitInputClientId;
+    }
     if (data?.reason === ACP_ACTION_REQUIRED_REASON) {
       content.actionRequired = readAcpActionRequiredDetails(data.actionRequired);
     }
@@ -3662,8 +3686,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     consumeLastTopLevelAssistantPersistId,
     markAssistantTurnCompleted,
     markAssistantTurnFailed,
+    markSilentHandoffCompleted,
     isSuccessfulCodexDoneEventData,
     markAutoResumeOutcome,
+    markTurnTriggersSilenced,
     enqueueDurableWrite,
     drainPersistQueue,
     getHistoryToolName,

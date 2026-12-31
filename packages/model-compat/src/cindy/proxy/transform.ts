@@ -1423,7 +1423,7 @@ export function createActiveStripTransform(opts: {
 }
 
 const INVALID_ENCRYPTED_CONTENT_RE =
-  /invalid_encrypted_content|invalid-argument[\s\S]{0,160}encrypted_content|could not decrypt(?: the provided)? encrypted_content|encrypted content could not be (?:decrypted|verified|parsed)/i;
+  /invalid_encrypted_content|invalid-argument[\s\S]{0,160}encrypted_content|could not decrypt(?: the provided)? encrypted_content|encrypted content(?: for item [^\r\n]{1,128})? could not be (?:decrypted|verified|parsed)/i;
 
 const EMPTY_THINKING_RE = /each thinking block must contain (?:non-whitespace )?thinking\b/i;
 
@@ -1578,7 +1578,7 @@ function isUnsupportedResponsesAudioInput(text: string): boolean {
   const details = text.trim().replace(/^Bad request\r?\n/i, '');
   const unsupported = /^Audio input is not supported for this request\.$/i;
   if (!details.startsWith('{')) {
-    return unsupported.test(details.replace(/^(?:unsupported_parameter\r?\n)?(?:invalid_request_error\r?\n)?/, ''));
+    return unsupported.test(details.replace(/^(?:(?:unsupported_parameter|codex_unsupported_capability)\r?\n)?(?:invalid_request_error\r?\n)?/, ''));
   }
   let frame: unknown;
   try { frame = JSON.parse(details); } catch { return false; }
@@ -1587,7 +1587,7 @@ function isUnsupportedResponsesAudioInput(text: string): boolean {
   return isPlainObject(error)
     && (error.type == null || error.type === 'invalid_request_error')
     && (error.param == null || error.param === 'input')
-    && (error.code == null || error.code === 'unsupported_parameter')
+    && (error.code == null || error.code === 'unsupported_parameter' || error.code === 'codex_unsupported_capability')
     && typeof error.message === 'string' && unsupported.test(error.message);
 }
 

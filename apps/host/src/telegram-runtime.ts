@@ -31,6 +31,7 @@ import { TELEGRAM_ORCHESTRATOR_CONFIG, wireTelegramOrchestrator } from '../../de
 import { readTelegramBehavior } from '../../desktop/src/main/im/telegram/behaviorStore.js';
 import { wireFeishuOrchestrator } from '../../desktop/src/main/im/feishu/index.js';
 import { FEISHU_ORCHESTRATOR_CONFIG } from '../../desktop/src/main/im/shared/feishuOrchestratorConfig.js';
+import { feishuToolsHint } from '../../desktop/src/main/im/feishu/adapterCore.js';
 import { createFeishuUiText } from '../../desktop/src/main/im/feishu/uiTextCore.js';
 import { feishuWorkingDirectory } from '../../desktop/src/main/im/feishu/workingDirectory.js';
 import { DISCORD_ORCHESTRATOR_CONFIG, wireDiscordOrchestrator } from '../../desktop/src/main/im/discord/index.js';
@@ -455,7 +456,11 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       media: imMedia,
       files: imFiles,
       attach(transport) {
-        const orchestrator = wireTelegramOrchestrator(transport, TELEGRAM_ORCHESTRATOR_CONFIG, { ambientReplyJudge: judge, supportsChannelTools: false });
+        const orchestrator = wireTelegramOrchestrator(transport, TELEGRAM_ORCHESTRATOR_CONFIG, {
+          ambientReplyJudge: judge,
+          supportsChannelTools: true,
+          historyMediaToolsAvailable: true,
+        });
         return {
           async drain() {
             if (closingGeneration !== null) await waitForImAccountGenerationIdle(closingGeneration);
@@ -498,7 +503,8 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
                   agentMeta: { imDelivery: { state: 'unconfirmed', channel: 'feishu' } },
                 }, { beforePublish: async () => assertCurrent(), shouldBroadcast: ports.isCurrent });
               }),
-              historyMediaToolsAvailable: false,
+              historyMediaToolsAvailable: true,
+              channelToolsHint: feishuToolsHint,
             },
             companionBotId: () => readPersonalChannelChoice('feishu', ports.ownerRoot).companionBotId,
           });
@@ -528,7 +534,8 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
             },
             ui: createDiscordUiText(imText).ui,
             log,
-            supportsChannelTools: false,
+            supportsChannelTools: true,
+            historyMediaToolsAvailable: false,
           },
           companionBotId: () => readPersonalChannelChoice('discord', ports.ownerRoot).companionBotId,
         })),
@@ -625,6 +632,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
         };
       },
       feishuNotifications: (check: () => void) => feishu?.notifications(() => { personalCurrent(); check(); }) ?? null,
+      personalDiscordIm: (check: () => void) => discord?.personalDiscordIm(() => { personalCurrent(); check(); }) ?? null,
       captureOfficialConnection: officialProjection.connection,
       bindingWrites,
       hasFeishuConnection: () => ports.isCurrent() && (feishu?.isConnected() === true || official?.hasFeishuConnection() === true),
