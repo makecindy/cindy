@@ -1805,6 +1805,41 @@ it('settles an omitted source unavailable instead of dropping its pending reread
   }
 });
 
+it('does not let an older locations omission override a newer source read', async () => {
+  setMobileAuthOwner('stale-locations-owner');
+  try {
+    const host = 'stale-locations-host';
+    const source = 'studio';
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    await loadControlledPluginEngines(host, source, vi.fn(async () => offered) as unknown as RemoteInvoke, { force: true });
+
+    let resolveLocations!: (value: unknown) => void;
+    const oldLocations = loadControlledPluginEngineLocations(
+      host,
+      vi.fn(() => new Promise<unknown>((resolve) => { resolveLocations = resolve; })) as unknown as RemoteInvoke,
+      true,
+    );
+    invalidateControlledPluginEnginesCache(host, source);
+    let resolveFresh!: (value: unknown) => void;
+    const freshRead = loadControlledPluginEngines(
+      host,
+      source,
+      vi.fn(() => new Promise<unknown>((resolve) => { resolveFresh = resolve; })) as unknown as RemoteInvoke,
+      { force: true, isActive: () => true },
+    );
+
+    resolveLocations({ locations: [{ agentDeviceId: 'other', name: 'Other' }] });
+    await oldLocations;
+    resolveFresh([{ ...desktopView, name: 'Recovered Engine', remoteUse: { supported: true, enabled: true } }]);
+    await freshRead;
+
+    expect(getCachedControlledPluginEngines(host, source)).toMatchObject([{ name: 'Recovered Engine' }]);
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(true);
+  } finally {
+    setMobileAuthOwner(null);
+  }
+});
+
 it('settles a source catalogue only after a successful read', async () => {
   setMobileAuthOwner('settled-owner');
   try {

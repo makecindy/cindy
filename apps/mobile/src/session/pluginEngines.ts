@@ -1636,9 +1636,29 @@ function shouldEvictControlledCatalogError(error: unknown): boolean {
   return false;
 }
 
+function snapshotControlledSourceReadGens(controlledDeviceId: string): Map<string, number> {
+  const snapshot = new Map<string, number>();
+  const keys = new Set([
+    ...controlledCache.keys(),
+    ...controlledInFlight.keys(),
+    ...controlledFailureBackoff.keys(),
+  ]);
+  for (const key of keys) {
+    try {
+      const pair = JSON.parse(key);
+      if (Array.isArray(pair) && pair.length === 2 && pair[0] === controlledDeviceId && typeof pair[1] === 'string') {
+        snapshot.set(key, controlledReadGen(controlledDeviceId, pair[1]));
+      }
+    } catch {
+    }
+  }
+  return snapshot;
+}
+
 function evictMissingControlledCatalogs(
   controlledDeviceId: string,
   allowedAgentDeviceIds: ReadonlySet<string>,
+  sourceReadGens: ReadonlyMap<string, number>,
 ): boolean {
   let evicted = false;
   const keys = new Set([
@@ -1656,6 +1676,7 @@ function evictMissingControlledCatalogs(
     if (!Array.isArray(pair) || pair.length !== 2 || pair[0] !== controlledDeviceId) continue;
     const agentDeviceId = typeof pair[1] === 'string' ? pair[1] : '';
     if (allowedAgentDeviceIds.has(agentDeviceId)) continue;
+    if (sourceReadGens.get(key) !== controlledReadGen(controlledDeviceId, agentDeviceId)) continue;
     const entry = controlledCache.get(key);
     if (entry && (entry.settledUnavailable === true || (entry.supported === true && entry.engines.length === 0))) continue;
     if (agentDeviceId) {
@@ -1873,6 +1894,7 @@ export function loadControlledPluginEngineLocations(
   }
   const startGen = controlledLocationsReadGen(controlledDeviceId);
   const startBackoffEpoch = controlledLocationsBackoffEpochOf(controlledDeviceId);
+  const startSourceReadGens = snapshotControlledSourceReadGens(controlledDeviceId);
   const run = invoke<unknown>(controlledDeviceId, 'maker:model-catalog:read', [{ op: 'locations' }])
     .then((raw) => {
       if (!isOwnerAndRelayCurrent()) return [];
@@ -1894,7 +1916,11 @@ export function loadControlledPluginEngineLocations(
         putColdStartValue('controlledPluginLocations', controlledDeviceId, parsed);
       }
       const evicted = complete
-        ? evictMissingControlledCatalogs(controlledDeviceId, new Set(parsed.map((loc) => loc.agentDeviceId)))
+        ? evictMissingControlledCatalogs(
+            controlledDeviceId,
+            new Set(parsed.map((loc) => loc.agentDeviceId)),
+            startSourceReadGens,
+          )
         : false;
       if (changed || evicted) publish();
       return parsed;
@@ -1914,7 +1940,7 @@ export function loadControlledPluginEngineLocations(
         if (canUseColdStartPluginEngines()) {
           putColdStartValue('controlledPluginLocations', controlledDeviceId, []);
         }
-        const evicted = evictMissingControlledCatalogs(controlledDeviceId, new Set());
+        const evicted = evictMissingControlledCatalogs(controlledDeviceId, new Set(), startSourceReadGens);
         if (changed || evicted) publish();
         return [];
       }
