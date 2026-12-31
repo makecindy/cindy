@@ -127,12 +127,13 @@ function escapeMarkdownLinkMatch(match: string): string {
   return `\\${match}`;
 }
 
-function escapeImageMarkerBeforeLink(parts: string[]): void {
+function escapeMarkdownLinkBoundary(parts: string[]): void {
   const lastIndex = parts.findLastIndex((part) => part.length > 0);
   const lastPart = parts[lastIndex];
-  if (!lastPart?.endsWith('!')) return;
+  const lastChar = lastPart?.at(-1);
+  if (lastChar !== '!' && lastChar !== '\\') return;
 
-  let offset = lastPart.length - 2;
+  let offset = lastPart.length - (lastChar === '!' ? 2 : 1);
   let backslashes = 0;
   for (let index = lastIndex; index >= 0; index -= 1) {
     while (parts[index][offset] === '\\') {
@@ -142,7 +143,11 @@ function escapeImageMarkerBeforeLink(parts: string[]): void {
     if (offset >= 0) break;
     offset = (parts[index - 1]?.length ?? 0) - 1;
   }
-  if (backslashes % 2 === 0) parts[lastIndex] = `${lastPart.slice(0, -1)}\\!`;
+  if (lastChar === '\\') {
+    parts.push('\\'.repeat(backslashes));
+  } else if (backslashes % 2 === 0) {
+    parts[lastIndex] = `${lastPart.slice(0, -1)}\\!`;
+  }
 }
 
 function collectCellParts(node: Node, parts: string[]): void {
@@ -202,7 +207,7 @@ function collectCellParts(node: Node, parts: string[]): void {
         const escapedLabel = label.replace(/\\+\|?|[[\]`*_~<>&]/g, escapeMarkdownLinkMatch);
         const before = /^\s/.test(rawLabel) ? ' ' : '';
         const after = /\s$/.test(rawLabel) ? ' ' : '';
-        if (!before) escapeImageMarkerBeforeLink(parts);
+        if (!before) escapeMarkdownLinkBoundary(parts);
         parts.push(`${before}[${escapedLabel}](${destination})${after}`);
         return;
       }

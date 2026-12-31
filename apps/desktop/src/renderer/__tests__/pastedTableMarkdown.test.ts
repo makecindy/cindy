@@ -356,6 +356,28 @@ describe('pastedTableToMarkdown', () => {
     ]);
   });
 
+  it('preserves literal backslashes immediately before a web link across inline nodes', () => {
+    const href = 'https://example.com/report';
+    const html =
+      '<table><tr><th>Name</th><th>Link</th></tr>' +
+      '<tr><td>Single</td><td>path\\<a href="' + href + '">Read</a></td></tr>' +
+      '<tr><td>Split</td><td>path\\<span>\\</span><span>\\</span><a href="' + href + '">Read</a></td></tr>' +
+      '<tr><td>Double</td><td>path\\\\<a href="' + href + '">Read</a></td></tr></table>';
+    const link = { type: 'link', url: href, children: [{ type: 'text', value: 'Read' }] };
+
+    expect(parseGfmTable(pastedTableToMarkdown(html)!)).toMatchObject([
+      {
+        type: 'table',
+        children: [
+          expect.anything(),
+          { children: [expect.anything(), { children: [{ type: 'text', value: 'path\\' }, link] }] },
+          { children: [expect.anything(), { children: [{ type: 'text', value: 'path\\\\\\' }, link] }] },
+          { children: [expect.anything(), { children: [{ type: 'text', value: 'path\\\\' }, link] }] },
+        ],
+      },
+    ]);
+  });
+
   it('round-trips a web link with a long backslash run in the query', () => {
     const href = 'https://example.com/report?filter=' + '\\'.repeat(20_000) + 'end';
     const html = '<table><tr><th>Name</th><th>Link</th></tr>' +
