@@ -764,6 +764,7 @@ test('the account list shows each ChatGPT account\'s real sign-in and quota', un
 });
 
 const BELOW_RESERVE = /MODEL_SELECTION_UNAVAILABLE.*belowReserve/;
+const QUOTA_UNREADABLE = /MODEL_SELECTION_UNAVAILABLE.*quotaUnreadable/;
 const RESERVE = 10;
 const visitors = ['another computer of yours', 'a share guest'] as const;
 const accountsInUse = [
@@ -851,16 +852,22 @@ for (const used of accountsInUse) {
     assert.deepEqual(f.launchedAs(), [label]);
   });
 
-  test(`another computer may use ${name} while its quota cannot be read, unless the last saved reading is below the reserve`, unix, async t => {
+  test(`another computer cannot use ${name} while its quota cannot be read, until a saved reading shows it above the reserve`, unix, async t => {
     const f = await hostedFixture(t, 'another computer of yours', used, 'unreadable');
+    const save = (usedPercent: number) => writeStoredAccountUsage('openai', account, {
+      primary: { usedPercent, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, secondary: null,
+      accountFingerprint: codexAccountDisplayKey(`${account}@example.com`, `workspace-${account}`), updatedAt: Date.now() } as never);
+
+    await assert.rejects(f.start(), QUOTA_UNREADABLE);
+    if (!separate) assert.equal(await f.beforeSend(), 'below-reserve');
+    assert.deepEqual(f.launchedAs(), []);
+
+    await save(50);
     const session = await f.start();
     t.after(() => session.close());
-
     assert.equal(await f.beforeSend(), 'ok');
     assert.deepEqual(f.launchedAs(), [label]);
-    const resetsAt = Math.floor(Date.now() / 1000) + 3600;
-    await writeStoredAccountUsage('openai', account, { primary: { usedPercent: 95, windowDurationMins: 300, resetsAt }, secondary: null,
-      accountFingerprint: codexAccountDisplayKey(`${account}@example.com`, `workspace-${account}`), updatedAt: Date.now() } as never);
+    await save(95);
     assert.equal(await f.beforeSend(), 'below-reserve');
   });
 }
