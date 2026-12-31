@@ -2491,8 +2491,13 @@ function responseStructure(wire: ProviderWire, raw: string): unknown {
   return terminal;
 }
 
+function isSseResponse(raw: string): boolean {
+  const trimmed = raw.trimStart();
+  return trimmed.startsWith('data:') || trimmed.startsWith('event:') || trimmed.startsWith(':');
+}
+
 function wireResponseText(wire: ProviderWire, raw: string): string {
-  if (raw.trimStart().startsWith('data:') || raw.trimStart().startsWith('event:')) {
+  if (isSseResponse(raw)) {
     const streamed = streamTextResult(raw);
     if (streamed) return streamed.trim();
   }
@@ -2738,7 +2743,7 @@ function parseCodexResponseText(raw: string): string {
 }
 
 function parseAnthropicResponseText(raw: string): string {
-  if (raw.trimStart().startsWith('data:') || raw.includes('\nevent:')) return streamTextResult(raw).trim();
+  if (isSseResponse(raw) || raw.includes('\nevent:')) return streamTextResult(raw).trim();
   try {
     const json = JSON.parse(raw) as { content?: Array<{ type?: string; text?: unknown }> };
     return (json.content ?? [])

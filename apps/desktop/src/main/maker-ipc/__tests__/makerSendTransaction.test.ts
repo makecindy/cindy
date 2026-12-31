@@ -169,6 +169,8 @@ import * as sessionBindings from '../../model-groups/sessionBindings';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import { IpcHarness } from './helpers/ipcHarness';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator';
+import { clearSessionRuntimeControlState, recordSessionRuntimeRouteChange } from '../sessionRuntimeControl';
+import { CodexAccountReadDeferred, currentCodexAccountReadRetryIdentity } from '../../subscription-accounts/accountServiceError';
 import { MAKER_INVOKE } from '../channels';
 import { createSilentGatewaySwitchForSend } from '../silentGatewaySwitch';
 import {
@@ -4338,6 +4340,69 @@ describe('maker SEND transaction', () => {
       | { agentMeta?: Record<string, unknown> }
       | undefined;
     expect(persisted?.agentMeta).not.toHaveProperty('autoResume');
+  });
+
+  it.each([
+    ['user switches engine', true], ['user switches computer', true], ['user switches provider', true],
+    ['automatic fallback', false], ['same account model change', false], ['previous selection', false],
+    ['another task input', false],
+  ] as const)('keeps a queued Codex retry scoped to the intended source: %s', async (scenario, released) => {
+    vi.useFakeTimers();
+    const sessionId = 'session-1', clientId = 'continue-input';
+    const identity = { owner: 'fixture', providerId: 'openai', accountId: 'first', nativeKey: 'native:thread', accountKey: 'first' };
+    const from = { agentKind: 'codex', providerId: 'openai', model: 'old', agentDeviceId: null } as const;
+    const to = scenario === 'user switches computer' ? { ...from, agentDeviceId: 'remote' }
+      : scenario === 'user switches provider' ? { ...from, providerId: 'alternative' }
+      : scenario === 'same account model change' ? { ...from, model: 'new' }
+      : { ...from, agentKind: 'claude-code' as const, providerId: 'anthropic', model: 'opus' };
+    const commit = () => recordSessionRuntimeRouteChange(sessionId, {
+      from, to, by: scenario === 'automatic fallback' ? 'model-group' : 'user', reason: 'explicit',
+    });
+    const session = createSession({ agentKind: to.agentKind, agentDeviceId: to.agentDeviceId });
+    const recover = vi.fn(() => true);
+    const bootstrapIdentity = vi.fn();
+    let attempts = 0;
+    const { deps } = createDeps({
+      getSession: () => attempts >= 2 ? session : undefined,
+      applyPendingAgentSwitch: async () => {
+        if (++attempts !== 2) return;
+        if (scenario !== 'previous selection') commit();
+        bootstrapIdentity(currentCodexAccountReadRetryIdentity());
+      },
+      bootstrapSession: async () => { throw new AgentStartupStoppedError(new CodexAccountReadDeferred(Date.now() + 100, identity)); },
+    });
+    const transaction = createMakerSendTransaction(deps);
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {}, isResumableTurnErrorCandidate: recover,
+      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    try {
+      if (scenario === 'previous selection') commit();
+      coordinator.enqueue(sessionId, {
+        clientId, text: 'continue', persistedContent: 'continue', model: from.model,
+        ...(scenario === 'another task input' ? { origin: { kind: 'session' as const, senderSessionId: 'other', displayText: 'continue' } } : {}),
+        effort: 'medium', permissionMode: 'default', workingDir: session.workDir,
+        chatMessage: { clientId, content: 'continue', role: 'user', createdAt: new Date().toISOString() },
+        createOpts: { agentKind: 'codex', providerId: from.providerId, model: from.model, workingDir: session.workDir },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(coordinator.getProjection(sessionId).error).toContain('CODEX_ACCOUNT_READ_RETRY');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attempts).toBe(2);
+      expect(bootstrapIdentity).toHaveBeenCalledExactlyOnceWith(released ? undefined : identity);
+      expect(session.send).toHaveBeenCalledTimes(released ? 1 : 0);
+      expect(deps.createDbMessage).toHaveBeenCalledTimes(released ? 1 : 0);
+      expect(coordinator.getProjection(sessionId).pendingQueue.map(row => row.clientId)).toEqual(released ? [] : [clientId]);
+      if (!released) expect(coordinator.getProjection(sessionId).error).toContain('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+      expect(recover).not.toHaveBeenCalled();
+    } finally {
+      coordinator.clearSession(sessionId);
+      clearSessionRuntimeControlState(sessionId);
+      vi.useRealTimers();
+    }
   });
 
   it('reports a blocked session input and applies the pending Codex model once on retry', async ({ onTestFinished }) => {
