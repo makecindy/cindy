@@ -1482,4 +1482,136 @@ describe('ReviewTabBody multi-repository selection', () => {
     expect(defaultPrompt).not.toContain('agentPromptRepo');
     clearDraft(sessionId);
   });
+
+  it('keeps selected repo without truncated banner when discovery is incomplete due to an unreadable subdirectory', async () => {
+    stubResizeObserver();
+    const sessionId = 's-unreadable-subdir';
+    setSelectedReviewRepo(sessionId, '/workspace', 'group/alpha');
+    const repos = vi.fn(async (): Promise<ReviewReposResult> => ({
+      eligible: true,
+      repos: [{ relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 1 }],
+      defaultRepoPath: 'beta',
+      activeAutoRepo: null,
+      truncated: true,
+      truncatedReason: null,
+    }));
+    const alphaData = makeReviewData(sessionId, 'group/alpha', 'main', 'alpha.ts');
+    const betaData = makeReviewData(sessionId, 'beta', 'dev', 'beta.ts');
+    const get = vi.fn(async (params: { repoPath?: string | null }) =>
+      params.repoPath === 'group/alpha' ? alphaData : betaData,
+    );
+    const commits = vi.fn(async (params: { repoPath?: string | null }) =>
+      makeCommitsData(sessionId, `/workspace/${params.repoPath ?? 'beta'}`, 'main'),
+    );
+    const stageFile = vi.fn(
+      async (_payload: Record<string, unknown>): Promise<ReviewStageOperationResult> => ({
+        data: alphaData,
+        operation: { action: 'stage', succeeded: ['alpha.ts'], failed: [], partial: false },
+      }),
+    );
+
+    vi.stubGlobal('electronAPI', {
+      maker: makeMakerStub(),
+      gitReview: { repos, get, commits, stageFile },
+    });
+
+    render(
+      <ConfirmDialogProvider>
+        <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId })} />
+      </ConfirmDialogProvider>,
+    );
+
+    expect((await screen.findAllByText('alpha.ts')).length).toBeGreaterThan(0);
+    const selectorBtn = screen.getByRole('button', {
+      name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"group/alpha"}',
+    });
+    fireEvent.click(selectorBtn);
+    await screen.findByRole('option', { name: /beta/ });
+    expect(screen.queryByText(/rightSidebar\.review\.repoSelector\.truncatedNotice/)).toBeNull();
+    fireEvent.click(selectorBtn);
+
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.stageAll' }));
+    await waitFor(() => expect(stageFile).toHaveBeenCalledTimes(1));
+    expect(stageFile.mock.calls[0]?.[0]).toMatchObject({
+      sessionId,
+      repoPath: 'group/alpha',
+    });
+  });
+
+  it('retries repository discovery when clicking Refresh from the disabled non-git state after initial discovery timeout', async () => {
+    stubResizeObserver();
+    const sessionId = 's-refresh-disabled-recovery';
+    let timedOut = true;
+    const repos = vi.fn(async (): Promise<ReviewReposResult> => {
+      if (timedOut) {
+        throw new Error('[INTERNAL] Timed out while inspecting working directory');
+      }
+      return {
+        eligible: true,
+        repos: [
+          { relativePath: 'alpha', branch: 'main', isDetached: false, changedFiles: 1 },
+          { relativePath: 'beta', branch: 'dev', isDetached: false, changedFiles: 0 },
+        ],
+        defaultRepoPath: 'alpha',
+        activeAutoRepo: null,
+        truncated: false,
+        truncatedReason: null,
+      };
+    });
+    const nonGitData: ReviewData = {
+      scope: {
+        ...makeScope(sessionId, '', ''),
+        repoRoot: null,
+        branch: null,
+        headOid: null,
+        disabledReason: 'non-git',
+        disabledMessage: 'Not a git repository',
+      },
+      status: null,
+      diffs: { staged: [], unstaged: [] },
+      summary: {
+        sessionId,
+        disabledReason: 'non-git',
+        disabledMessage: 'Not a git repository',
+        totalFiles: 0,
+        stagedFiles: 0,
+        unstagedFiles: 0,
+        untrackedFiles: 0,
+        unmergedFiles: 0,
+        dirty: false,
+      },
+    };
+    const alphaData = makeReviewData(sessionId, 'alpha', 'main', 'recovered.ts');
+    const get = vi.fn(async (params: { repoPath?: string | null }) =>
+      params.repoPath === 'alpha' ? alphaData : nonGitData,
+    );
+    const commits = vi.fn(async (params: { repoPath?: string | null }) =>
+      makeCommitsData(sessionId, `/workspace/${params.repoPath ?? 'alpha'}`, 'main'),
+    );
+
+    vi.stubGlobal('electronAPI', {
+      maker: makeMakerStub(),
+      gitReview: { repos, get, commits },
+    });
+
+    render(
+      <ConfirmDialogProvider>
+        <ReviewTabBody state={baseReviewState()} ctx={baseCtx({ sessionId })} />
+      </ConfirmDialogProvider>,
+    );
+
+    const refreshBtn = await screen.findByRole('button', { name: 'rightSidebar.review.refresh' });
+    expect(repos).toHaveBeenCalledTimes(1);
+
+    timedOut = false;
+    fireEvent.click(refreshBtn);
+
+    await waitFor(() => expect(repos).toHaveBeenCalledTimes(2));
+    expect((await screen.findAllByText('recovered.ts')).length).toBeGreaterThan(0);
+    expect(
+      screen.getByRole('button', {
+        name: 'rightSidebar.review.repoSelector.ariaLabel:{"path":"alpha"}',
+      }),
+    ).toBeTruthy();
+  });
 });

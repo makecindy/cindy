@@ -31,7 +31,7 @@ import { createMainI18n } from './i18n.js';
 import {
   hasSelectedRepoPath,
   INELIGIBLE_REVIEW_REPOS_RESULT,
-} from './git-review/multiRepoCore.js';
+} from './git-review/multiRepoPath.js';
 import { createRegionalPushDelivery, type RegionalPushDocumentTarget } from './im/regionalPushDelivery.js';
 import type { RegionalClientGate } from './im/regionalClientHandoff.js';
 import type { RegionalControl, RegionalIdentity, RegionalReceipt } from './im/regionalOwnershipCore.js';

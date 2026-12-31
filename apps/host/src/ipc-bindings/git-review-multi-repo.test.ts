@@ -139,6 +139,7 @@ async function createMultiRepoFixture(context: TestContext) {
     () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
     onAppSessionInvalidated,
   );
+  assert.ok(control);
   t.after(() => control.dispose());
 
   const getWorktree = () => ({ getForSession: async () => null });
@@ -211,7 +212,7 @@ async function createMultiRepoFixture(context: TestContext) {
     assert.ok(handler, `missing binding for ${channel}`);
     try {
       const result = await handler([payload], {
-        caller: 'local-api:host-mr',
+        caller: 'local',
         owner: owner(),
         signal: new AbortController().signal,
         assertCallerAuthorized() {},
@@ -314,6 +315,7 @@ test('Host v2 reads target only the selected repo while v1 stays unchanged and r
 
   const v1WithRepo = await f.call('git-review:get', { sessionId: 'multi', repoPath: 'beta' });
   assert.equal(v1WithRepo.ok, false);
+  assert.equal(v1WithRepo.error?.code, 'INVALID_PARAMS');
 
   for (const badRepo of ['../outside-repo', '/tmp', 'plain-dir', 'deep/l2/l3', '.hidden-repo', ...(f.symlinkPath ? ['escape-link'] : [])]) {
     const res = await f.call('git-review:get:v2', { sessionId: 'multi', repoPath: badRepo });
@@ -470,6 +472,7 @@ test('Host refuses v1 repoPath, traversal, symlinks, SSH, and running-turn write
   ] as const) {
     const res = await f.call(channel, payload);
     assert.equal(res.ok, false, `v1/legacy channel ${channel} must reject repoPath`);
+    assert.equal(res.error?.code, 'INVALID_PARAMS', `v1/legacy channel ${channel} must return INVALID_PARAMS`);
   }
   for (const [channel, payload] of [
     ['git-review:discard-all', { sessionId: 'multi', targets: [{ path: 'beta.txt', oldPath: null, source: 'unstaged' }], repoPath: 'beta' }],
@@ -478,6 +481,7 @@ test('Host refuses v1 repoPath, traversal, symlinks, SSH, and running-turn write
   ] as const) {
     const res = await f.callWriteSource(channel, payload);
     assert.equal(res.ok, false, `v1/legacy channel ${channel} must reject repoPath`);
+    assert.equal(res.error?.code, 'INVALID_PARAMS', `v1/legacy channel ${channel} must return INVALID_PARAMS`);
   }
 
   for (const badRepo of ['../outside-repo', 'plain-dir', ...(f.symlinkPath ? ['escape-link'] : [])]) {

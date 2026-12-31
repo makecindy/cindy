@@ -8,7 +8,7 @@ import { RepoContainedPathError, resolveRepoContainedRealPath } from './fsPathGu
 import { isSafeGitObjectOid, isSafeGitPath, normalizeGitDiffIndexOid } from './gitPath.js';
 import { readImagePreview } from './imageReader.js';
 import { readMarkdownPreview } from './markdownReader.js';
-import { parseOptionalRepoPath } from './multiRepoCore.js';
+import { parseOptionalRepoPath } from './multiRepoPath.js';
 import type { SshPreviewReaderDeps } from './sshReviewBackendCore.js';
 import { readFileStatus } from './statusReader.js';
 import { readSvnFileDiff } from './svnReader.js';

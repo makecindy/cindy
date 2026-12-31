@@ -1988,7 +1988,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         repos={selectorRepos}
         activeAutoRepo={activeAutoRepo}
         selectedRepoPath={effectiveRepoPath}
-        truncated={reposState.data.truncated}
+        truncated={reposState.data.truncated && reposState.data.truncatedReason !== null}
         compact={headerWidth > 0 && headerWidth < 310}
         disabled={Boolean(pendingKey)}
         disabledReason={
@@ -2057,7 +2057,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         title={t('rightSidebar.review.errorTitle')}
         desc={reviewGitErrorText(t, errorCode, sourceState.gitError)}
         actionLabel={t('rightSidebar.review.refresh')}
-        onAction={refresh}
+        onAction={refreshAll}
       />,
     );
   }
@@ -2075,7 +2075,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         title={disabledTitle}
         desc={disabledDesc}
         actionLabel={t('rightSidebar.review.refresh')}
-        onAction={refresh}
+        onAction={refreshAll}
       />,
     );
   }

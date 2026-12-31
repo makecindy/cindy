@@ -27,7 +27,7 @@ import {
   type GitReviewRemoteOpArgs,
 } from '../../../desktop/src/main/git-review/reviewWriteCommandsCore.js';
 import { parseSessionId, parseHunkPayload } from '../../../desktop/src/main/git-review/readCore.js';
-import { assertNoSelectedRepoPath } from '../../../desktop/src/main/git-review/multiRepoCore.js';
+import { assertNoSelectedRepoPath } from '../../../desktop/src/main/git-review/multiRepoPath.js';
 import {
   GitRunError,
   gitChildEnv,

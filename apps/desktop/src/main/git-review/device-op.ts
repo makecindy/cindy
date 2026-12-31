@@ -34,7 +34,7 @@ import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { matchInsidePaths, resolveRealTarget } from '../device-link/deviceProfileBoundary.js';
 import { openSharedTaskPathScope } from '../device-link/sharedTaskPathScope.js';
 import { createGuestReview } from './guestReviewCore.js';
-import { assertNoSelectedRepoPath } from './multiRepoCore.js';
+import { assertNoSelectedRepoPath } from './multiRepoPath.js';
 
 const guestReview = createGuestReview({
   openPlaces: async ({ repoRoot, workingDir }) => {

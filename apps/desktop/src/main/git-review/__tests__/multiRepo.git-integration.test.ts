@@ -1042,4 +1042,46 @@ describe('multi-repo IPC read and write isolation', () => {
     expect(normalRes.operation.succeeded).toEqual(['README.md']);
     expect(await gitIn(alphaDir, ['diff', '--cached', '--name-only'])).toBe('README.md');
   });
+
+  it('marks discovery incomplete without truncatedReason on non-ENOENT subdirectory readdir errors while treating ENOENT as complete', async () => {
+    const root = await makeTempDir('cindy-mr-readdir-err-');
+    const groupDir = path.join(root, 'group');
+    await initTempRepo(path.join(groupDir, 'alpha'), { branch: 'main' });
+    await initTempRepo(path.join(root, 'beta'), { branch: 'main' });
+    const gitWithEnv = (args: readonly string[], opts?: Parameters<typeof runGit>[1]) =>
+      runGit(args, { ...opts, extraEnv: { ...ISOLATED_GIT_ENV, ...opts?.extraEnv } });
+
+    const originalReaddir = fs.readdir.bind(fs);
+    const ioSpy = vi.spyOn(fs, 'readdir').mockImplementation(((dir: Parameters<typeof fs.readdir>[0], opts?: unknown) => {
+      if (path.resolve(String(dir)) === groupDir) {
+        const err = Object.assign(new Error('transient I/O error'), { code: 'EIO' });
+        return Promise.reject(err);
+      }
+      return originalReaddir(dir, opts as Parameters<typeof fs.readdir>[1]);
+    }) as typeof fs.readdir);
+    try {
+      const ioRes = await discoverReviewReposInDir(root, { git: gitWithEnv });
+      expect(ioRes.repos.map((r) => r.relativePath)).toEqual(['beta']);
+      expect(ioRes.truncated).toBe(true);
+      expect(ioRes.truncatedReason).toBeNull();
+    } finally {
+      ioSpy.mockRestore();
+    }
+
+    const enoentSpy = vi.spyOn(fs, 'readdir').mockImplementation(((dir: Parameters<typeof fs.readdir>[0], opts?: unknown) => {
+      if (path.resolve(String(dir)) === groupDir) {
+        const err = Object.assign(new Error('no such directory'), { code: 'ENOENT' });
+        return Promise.reject(err);
+      }
+      return originalReaddir(dir, opts as Parameters<typeof fs.readdir>[1]);
+    }) as typeof fs.readdir);
+    try {
+      const enoentRes = await discoverReviewReposInDir(root, { git: gitWithEnv });
+      expect(enoentRes.repos.map((r) => r.relativePath)).toEqual(['beta']);
+      expect(enoentRes.truncated).toBe(false);
+      expect(enoentRes.truncatedReason).toBeNull();
+    } finally {
+      enoentSpy.mockRestore();
+    }
+  });
 });

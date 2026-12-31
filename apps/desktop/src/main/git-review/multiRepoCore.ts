@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { promises as fs, type BigIntStats, type Dirent } from 'node:fs';
 import path from 'node:path';
 
 import {
@@ -11,6 +11,15 @@ import {
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isPathInside } from './fsPathGuard.js';
 import { gitChildEnv, GitRunError, type GitRunOptions, type GitRunResult, type runGit } from './gitRunner.js';
+import {
+  assertNoSelectedRepoPath,
+  hasSelectedRepoPath,
+  INELIGIBLE_REVIEW_REPOS_RESULT,
+  isSafeReviewRepoPath,
+  parseOptionalRepoPath,
+  REVIEW_REPO_MAX_DEPTH,
+  REVIEW_REPO_SKIPPED_DIR_NAMES,
+} from './multiRepoPath.js';
 import {
   withSessionReviewWorkspace,
   type ScopeResolverDeps,
@@ -24,32 +33,27 @@ import type {
   ReviewReposTruncatedReason,
 } from './types.js';
 
-export const REVIEW_REPO_MAX_DEPTH = 2;
+export {
+  assertNoSelectedRepoPath,
+  hasSelectedRepoPath,
+  INELIGIBLE_REVIEW_REPOS_RESULT,
+  isSafeReviewRepoPath,
+  parseOptionalRepoPath,
+  REVIEW_REPO_MAX_DEPTH,
+};
+
 export const REVIEW_REPO_MAX_COUNT = 40;
 export const REVIEW_REPO_MAX_VISITED_DIRS = 400;
 export const REVIEW_REPO_SCAN_TIMEOUT_MS = 2_000;
 export const REVIEW_REPO_PROBE_CONCURRENCY = 4;
 
-const REVIEW_REPO_SKIPPED_DIR_NAMES = new Set([
-  'node_modules',
-  'dist',
-  'build',
-  'vendor',
-  '.venv',
-]);
-
-const MAX_REPO_PATH_LENGTH = 1024;
 const PER_REPO_GIT_TIMEOUT_MS = 500;
 const VALIDATE_GIT_TIMEOUT_MS = 5_000;
 
-export const INELIGIBLE_REVIEW_REPOS_RESULT: ReviewReposResult = {
-  eligible: false,
-  repos: [],
-  defaultRepoPath: null,
-  activeAutoRepo: null,
-  truncated: false,
-  truncatedReason: null,
-};
+function isMissingPathError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
 
 function isGitUnavailable(err: unknown): boolean {
   return err instanceof GitRunError && (
@@ -72,54 +76,6 @@ function isNotGitRepoError(err: unknown): boolean {
     err.exitCode === 128 &&
     /(?:not a git repository|invalid gitfile format|must be run in a work tree)/i.test(err.stderr)
   );
-}
-
-export function isSafeReviewRepoPath(repoPath: string): boolean {
-  if (
-    !repoPath ||
-    repoPath.length > MAX_REPO_PATH_LENGTH ||
-    repoPath.includes('\0') ||
-    repoPath.startsWith('/') ||
-    repoPath.includes('\\') ||
-    /^[a-zA-Z]:/.test(repoPath)
-  ) {
-    return false;
-  }
-  const segments = repoPath.split('/');
-  if (segments.length === 0 || segments.length > REVIEW_REPO_MAX_DEPTH) return false;
-  for (const segment of segments) {
-    if (!segment || segment === '.' || segment === '..' || segment.startsWith('.')) return false;
-    const lower = segment.toLowerCase();
-    if (REVIEW_REPO_SKIPPED_DIR_NAMES.has(lower)) return false;
-    const windowsNormalized = segment.replace(/[. ]+$/g, '').toLowerCase();
-    if (windowsNormalized === '.git' || /^git~\d+$/i.test(segment)) return false;
-  }
-  return !isReviewSensitiveCredentialPath(`/${repoPath}`);
-}
-
-export function parseOptionalRepoPath(obj: Record<string, unknown>): string | null {
-  const value = obj.repoPath;
-  if (value === undefined || value === null) return null;
-  if (typeof value !== 'string' || !isSafeReviewRepoPath(value)) {
-    throwIpcError('INVALID_PARAMS', 'repoPath is invalid');
-  }
-  return value;
-}
-
-export function hasSelectedRepoPath(payload: unknown): boolean {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
-  const value = (payload as Record<string, unknown>).repoPath;
-  return value !== undefined && value !== null;
-}
-
-export function assertNoSelectedRepoPath(
-  payload: unknown,
-  code: 'PRECONDITION_FAILED' | 'UNSUPPORTED_CAPABILITY',
-  message: string,
-): void {
-  if (hasSelectedRepoPath(payload)) {
-    throwIpcError(code, message);
-  }
 }
 
 async function probeRepoRoot(
@@ -415,10 +371,15 @@ export async function discoverReviewReposInDir(
     queueIndex += 1;
     visitedDirs += 1;
 
-    const entries = await fs.readdir(current.dir, { withFileTypes: true }).catch(() => null);
-    if (!entries) {
+    let entries: Dirent[];
+    try {
+      entries = await fs.readdir(current.dir, { withFileTypes: true });
+    } catch (err) {
       if (current.depth === 0) {
         throwIpcError('INTERNAL', 'Failed to read working directory while listing repositories');
+      }
+      if (!isMissingPathError(err)) {
+        truncated = true;
       }
       continue;
     }
@@ -445,14 +406,34 @@ export async function discoverReviewReposInDir(
         continue;
       }
 
-      const dotGitStat = await fs.lstat(path.join(childPath, '.git'), { bigint: true }).catch(() => null);
+      let dotGitStat: BigIntStats | null = null;
+      try {
+        dotGitStat = await fs.lstat(path.join(childPath, '.git'), { bigint: true });
+      } catch (err) {
+        if (!isMissingPathError(err)) {
+          truncated = true;
+          continue;
+        }
+      }
       if (dotGitStat) {
         if (dotGitStat.isSymbolicLink()) continue;
         if (!dotGitStat.isDirectory() && !dotGitStat.isFile()) continue;
-        const childStat = await fs.lstat(childPath, { bigint: true }).catch(() => null);
-        if (!childStat || childStat.isSymbolicLink() || !childStat.isDirectory()) continue;
-        const childReal = await fs.realpath(childPath).catch(() => null);
-        if (!childReal || childReal === workingDirReal || !isPathInside(workingDirReal, childReal)) {
+        let childStat: BigIntStats;
+        try {
+          childStat = await fs.lstat(childPath, { bigint: true });
+        } catch (err) {
+          if (!isMissingPathError(err)) truncated = true;
+          continue;
+        }
+        if (childStat.isSymbolicLink() || !childStat.isDirectory()) continue;
+        let childReal: string;
+        try {
+          childReal = await fs.realpath(childPath);
+        } catch (err) {
+          if (!isMissingPathError(err)) truncated = true;
+          continue;
+        }
+        if (childReal === workingDirReal || !isPathInside(workingDirReal, childReal)) {
           continue;
         }
         if (options.authorizeDir && !(await options.authorizeDir(childReal))) {
