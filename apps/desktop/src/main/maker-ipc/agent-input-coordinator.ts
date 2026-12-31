@@ -8237,7 +8237,6 @@ export class AgentInputCoordinator {
         !active.batchItems && active.item && !active.item.origin && !active.item.autoResume &&
         !active.item.originalSyntheticTrigger && !active.item.botTaskCoordination && !active.item.deliveryUncertain
       ) {
-        state.generation += 1;
         active.cancelInitialBeforeDispatchHook();
         this.handleActiveTurnClosedBeforeDispatch(sessionId, state, active);
       } else if (active.sendStarted) {

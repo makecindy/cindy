@@ -5,6 +5,11 @@ import { createOrcaTeamRosterNotes, type OrcaRosterMember } from '../orcaTeamRos
 import { RESTRICTED_DIRECTORY_REFRESH } from '../../__tests__/fixtures/acpDirectoryGrants';
 import Database from 'better-sqlite3';
 import { createDbClient } from '../../localDb/client/DbClient.js';
+import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
+import { createMessageClearRecovery } from '../../localDb/messageClearRecovery.js';
+import { removeRefs, removeSessionAttachmentRefIfUnreferencedByLiveMessage } from '../../cindy-media/ledger.js';
+import { collectCindyMediaHashes } from '../../cindy-media/chatAttachments.js';
+import * as sqliteSchema from '../../localDb/schema.js';
 import { writeMessageRow } from '../../localDb/messageWrite.js';
 import { botProfiles, botRuntimeSnapshots, botSessionLinks } from '../../localDb/schema.js';
 import { hydrateQueuedAgentReferences } from '../agentInputReferences.js';
@@ -5070,6 +5075,171 @@ describe('maker SEND transaction', () => {
     expect(cleanupBeforeAcceptance).not.toHaveBeenCalled();
     expect(cleanupAfterAcceptance).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['late success', 'late rejection', 'clear'] as const)(
+    'keeps the real send cleanup scoped to the clear boundary during a pending first hook (%s)',
+    async (outcome) => {
+      const sqlite = new Database(':memory:');
+      const layout = drizzle(sqlite, { schema: sqliteSchema });
+      const db = createDbClientForHandle({ db: sqlite, drizzle: layout });
+      for (const table of [sessions, messages, sqliteSchema.mediaRefs]) {
+        const { name, columns } = getTableConfig(table);
+        sqlite.exec(`CREATE TABLE "${name}" (${columns.map(column => `"${column.name}" ${column.getSQLType()}`).join(', ')})`);
+      }
+      sqlite.exec('CREATE UNIQUE INDEX fixture_message_client ON messages(session_id, client_id)');
+      const sessionId = 'persisted-buddy-message';
+      const clientId = 'first-user-row';
+      await db.drizzle.insert(sessions).values({
+        id: sessionId, title: 'Synthetic buddy', status: 'active', workingDir: '/fixture',
+        model: 'fixture', createdAt: 1, updatedAt: 1,
+      });
+      const hash = 'a'.repeat(64);
+      const text = `Synthetic attachment ![fixture](cindy-media://blobs/${hash}.png)`;
+      const input = {
+        clientId, text, persistedContent: text, workingDir: '/fixture', model: 'fixture',
+        effort: 'medium', permissionMode: 'default',
+        chatMessage: { clientId, content: text, role: 'user', createdAt: new Date(0).toISOString() },
+        createOpts: { agentKind: 'codex', model: 'fixture', workingDir: '/fixture' },
+      } satisfies AgentInputQueuedMessage;
+      const hookStarted = vi.fn<(signal?: AbortSignal) => void>();
+      const releaseHook = Promise.withResolvers<void>();
+      const releaseRetry = Promise.withResolvers<void>();
+      const accepted = vi.fn();
+      const dispatch = vi.fn();
+      const settledSend = vi.fn();
+      const broadcastMessageDeleted = vi.fn();
+      let vendorGeneration = 0;
+      const session = createSession({
+        id: sessionId,
+        send: vi.fn(async (message, opts) => {
+          opts?.onTurnReserved?.(++vendorGeneration);
+          await opts?.beforeProviderStart?.();
+          await opts?.onAccepted?.();
+          opts?.onDispatching?.();
+          dispatch(message);
+          await releaseRetry.promise;
+          return { accepted: true } satisfies SessionSendResult;
+        }),
+      });
+      const { deps } = createDeps({
+        createDbMessage: async (id, body, opts) => {
+          const { row } = await writeMessageRow(db, id, body, { expectedClearBoundaryMs: opts?.expectedClearBoundaryMs });
+          if (body.clientId !== clientId) return;
+          await db.drizzle.insert(sqliteSchema.mediaRefs).values([
+            { id: 'row-ref', refKind: 'message', refId: row.id, hash, createdAt: 1 },
+            { id: 'client-ref', refKind: 'message', refId: clientId, hash, createdAt: 1 },
+            { id: 'session-ref', refKind: 'session-attachment', refId: sessionId, hash, createdAt: 1 },
+          ]);
+        },
+        isClearBoundaryCurrent: (id, expected, generation) =>
+          (generation === undefined || queue.isGenerationCurrent(id, generation)) &&
+          queue.getClearBoundaryMs(id) === expected,
+        rewindPersistedUserMessageAfterClear: createMessageClearRecovery({
+          captureOwnerBroadcastScope: () => undefined,
+          isOwnerBroadcastScopeCurrent: () => true,
+          getDbClient: () => db,
+          removeMediaRefs: params => removeRefs(params, db.drizzle),
+          collectCindyMediaHashes,
+          removeSessionAttachmentRefIfUnreferencedByLiveMessage: params =>
+            removeSessionAttachmentRefIfUnreferencedByLiveMessage(params, db.drizzle),
+          broadcastMessageDeleted,
+          recomputePrRefsForSession: async () => {},
+          log: { warn: vi.fn() },
+        }),
+      }, session);
+      const transaction = createMakerSendTransaction(deps);
+      const beforeDispatchUserTurn = vi.fn<NonNullable<AgentInputCoordinatorDeps['beforeDispatchUserTurn']>>()
+        .mockImplementationOnce(async (_id, _input, signal) => {
+          hookStarted(signal);
+          await releaseHook.promise;
+        });
+      const sends: ReturnType<AgentInputCoordinatorDeps['sendToAgent']>[] = [];
+      const queue = new AgentInputCoordinator({
+        sendToAgent: (id, message, opts, sendOpts) => {
+          const send = sendToSessionLock.withSendToSessionLock(id, async () =>
+            (await transaction.sendToAgentAccepted(id, message, opts, sendOpts)).outcome,
+          undefined, sendOpts.signal).finally(() => settledSend(id));
+          sends.push(send);
+          return send;
+        },
+        beforeDispatchUserTurn, onAcceptedQueuedMessage: accepted,
+        isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+        getSdkSessionId: async () => undefined, hasAssistantProgressAfter: async () => false,
+        emitProjection: vi.fn(), touchUserSend: async () => {}, steerToAgent: vi.fn(),
+        abortSession: vi.fn(), createUserMessage: vi.fn(), closeSessionForRebuild: vi.fn(),
+      });
+      const firstRow = () => db.queryOne('SELECT rewind_at AS rewindAt FROM messages WHERE client_id = ?', [clientId]);
+      const refs = () => db.query('SELECT id FROM media_refs ORDER BY id');
+      const intactRefs = [{ id: 'client-ref' }, { id: 'row-ref' }, { id: 'session-ref' }];
+      let retry: ReturnType<typeof queue.retryLastError> | undefined;
+      try {
+        queue.enqueue(sessionId, input);
+        await vi.waitFor(() => expect(hookStarted).toHaveBeenCalledOnce());
+        const signal = hookStarted.mock.calls[0]![0]!;
+        expect(signal.aborted).toBe(false);
+        expect(sendToSessionLock.hasSendToSessionLock(sessionId)).toBe(true);
+        expect(await firstRow()).toEqual({ rewindAt: null });
+        expect(await refs()).toEqual(intactRefs);
+        expect(dispatch).not.toHaveBeenCalled();
+        const generation = queue.getGeneration(sessionId);
+
+        if (outcome === 'clear') {
+          queue.clearSession(sessionId);
+          await db.exec('UPDATE sessions SET cleared_at = ? WHERE id = ?', [queue.getClearBoundaryMs(sessionId), sessionId]);
+          releaseHook.resolve();
+        } else {
+          queue.onSessionClosed(sessionId);
+        }
+        expect(signal.aborted).toBe(true);
+        await vi.waitFor(() => expect(settledSend).toHaveBeenCalledOnce());
+        expect(sendToSessionLock.hasSendToSessionLock(sessionId)).toBe(false);
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(accepted).not.toHaveBeenCalled();
+
+        if (outcome === 'clear') {
+          expect(queue.isGenerationCurrent(sessionId, generation)).toBe(false);
+          expect(await firstRow()).toEqual({ rewindAt: expect.any(Number) });
+          expect(await refs()).toEqual([]);
+          expect(broadcastMessageDeleted).toHaveBeenCalledExactlyOnceWith({ sessionId, clientId, clientIds: [clientId] }, undefined);
+          expect(queue.getProjection(sessionId).recovery).toBeNull();
+        } else {
+          expect.soft(await firstRow()).toEqual({ rewindAt: null });
+          expect.soft(await refs()).toEqual(intactRefs);
+          expect.soft(broadcastMessageDeleted).not.toHaveBeenCalled();
+          expect.soft(queue.isGenerationCurrent(sessionId, generation)).toBe(true);
+          expect(queue.getProjection(sessionId).recovery).toMatchObject({ kind: 'active-turn', item: { clientId } });
+
+          retry = queue.retryLastError(sessionId);
+          await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
+          const retrySignal = beforeDispatchUserTurn.mock.calls[1]![2];
+          expect(retrySignal).toBeDefined();
+          expect(retrySignal).not.toBe(signal);
+          expect(retrySignal?.aborted).toBe(false);
+          const retryId = queue.getActiveInputClientId(sessionId);
+          expect(retryId).toBeTruthy();
+          expect(retryId).not.toBe(clientId);
+          expect(accepted).toHaveBeenCalledExactlyOnceWith(sessionId, expect.objectContaining({ clientId: retryId }));
+          if (outcome === 'late rejection') releaseHook.reject(new Error('Fixture hook rejected after close'));
+          else releaseHook.resolve();
+          await new Promise<void>(resolve => setImmediate(resolve));
+
+          expect(queue.getActiveInputClientId(sessionId)).toBe(retryId);
+          expect(queue.getProjection(sessionId).error).toBeNull();
+          expect(sendToSessionLock.hasSendToSessionLock(sessionId)).toBe(true);
+          expect(dispatch).toHaveBeenCalledOnce();
+          expect(accepted).toHaveBeenCalledOnce();
+          expect.soft(broadcastMessageDeleted).not.toHaveBeenCalled();
+        }
+      } finally {
+        releaseHook.resolve();
+        releaseRetry.resolve();
+        await retry;
+        await Promise.allSettled(sends);
+        await db.dispose();
+        sqlite.close();
+      }
+    },
+  );
 
   it('rewinds a persisted user row when clear wins during onPersisted before dispatch', async () => {
     let clearBoundaryCurrent = true;
