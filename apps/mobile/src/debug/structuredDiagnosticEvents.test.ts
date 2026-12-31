@@ -317,6 +317,20 @@ describe('structured diagnostic events', () => {
     });
   });
 
+  it('says which path was used and how far the picture got when no first frame arrived', () => {
+    expect(sanitized(buildRemoteDesktopMediaFallbackDiagnostic('first-frame-timeout', {
+      path: 'direct', media: 'receiving',
+    })!)?.meta).toEqual({
+      service: 'remote-desktop', stage: 'media', reason: 'first-frame-timeout', channel: 'direct', phase: 'receiving',
+    });
+    for (const evidence of [undefined, { path: '192.0.2.1', media: '/Users/alice/secret' }, { path: ['direct'] }]) {
+      expect(sanitized(buildRemoteDesktopMediaFallbackDiagnostic('first-frame-timeout', evidence)!)?.meta)
+        .toMatchObject({ channel: 'unknown', phase: 'unknown' });
+    }
+    expect(sanitized(buildRemoteDesktopMediaFallbackDiagnostic('transport', { path: 'direct', media: 'receiving' })!)?.meta)
+      .toEqual({ service: 'remote-desktop', stage: 'media', reason: 'transport' });
+  });
+
   it('skips fallbacks the user or host caused on purpose', () => {
     for (const reason of ['background', 'host', 'closed']) {
       expect(buildRemoteDesktopMediaFallbackDiagnostic(reason)).toBeNull();

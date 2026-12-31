@@ -1,5 +1,4 @@
 import { isAsyncQuestionReplyClientId } from '@cindy/maker-shared/interaction';
-import { buildQueueRowPresentation } from '@cindy/maker-shared/queue';
 import { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, CircleAlert, ListEnd, Merge, Pause, Pencil, Play, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -11,11 +10,15 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
-import { getPendingQueueRowPresentation } from '../new-chat/pendingQueueRowPresentation';
+import {
+  getPendingQueueRowPresentation,
+  resolvePendingQueueRowAvailability,
+} from '../new-chat/pendingQueueRowPresentation';
 import { resolveQueueHoldRow } from '../new-chat/pendingQueueHold';
 import { UserMessage } from './UserMessage';
 
@@ -42,6 +45,7 @@ export interface PendingQueueBubbleProps {
   localSend?: boolean;
   missingWorkdirClientId?: string;
   simplifiedBotConversation?: boolean;
+  editShortcut?: string;
   onEdit(entry: QueuedMessage): void;
   onSteer?(clientId: string): Promise<boolean>;
   onRemove(clientId: string): void;
@@ -122,6 +126,7 @@ export function PendingQueueBubble({
   localSend,
   missingWorkdirClientId,
   simplifiedBotConversation = false,
+  editShortcut,
   onEdit,
   onSteer,
   onRemove,
@@ -148,25 +153,21 @@ export function PendingQueueBubble({
     : entry.waitingForRemoteAccount
       ? 'newChat.pendingQueue.waitingForDevice'
       : workdirMissing ? 'newChat.pendingQueue.workdirMissing' : 'newChat.pendingQueue.queued');
-  const sending = entry.isPendingEnqueue || steeringClientIds.includes(entry.clientId);
-  const availability = buildQueueRowPresentation({
-    item: entry,
-    originalIndex: index,
-    queueLength: count,
-    busy: Boolean(sending),
+  const { sending, availability, canEdit } = resolvePendingQueueRowAvailability({
+    entry,
+    index,
+    count,
+    steeringClientIds,
+    editLocks,
+    interactionLocks,
+    readOnly,
     readOnlyReason: readOnly ? t('newChat.pendingQueue.regionAria') : null,
-    projection: {
-      steeringQueueClientIds: steeringClientIds,
-      queueEditLocks: editLocks,
-      queueInteractionLocks: interactionLocks,
-    },
   });
   const busy = Object.values(availability.actions).every((action) => action.disabled);
   const holdAvailable = Boolean(onHold) && !readOnly && holdRow.canHold && !busy;
   const releaseAvailable = Boolean(onReleaseHold) && !readOnly && holdRow.canRelease && !busy;
   const movableRow = holdRow.movable;
   const canSteer = Boolean(onSteer) && !availability.actions.steer.disabled && holdRow.canSteer;
-  const canEdit = !availability.actions.edit.disabled;
   const canMoveUp = !availability.actions.moveUp.disabled && movableRow;
   const canMoveDown = !availability.actions.moveDown.disabled && movableRow;
   const canRemove = !availability.actions.remove.disabled;
@@ -282,12 +283,14 @@ export function PendingQueueBubble({
             {canEdit && (
               <DropdownMenuItem
                 className="gap-2"
+                aria-keyshortcuts={editShortcut === '↑' ? 'ArrowUp' : undefined}
                 onSelect={() => {
                   if (!menuDisabled) onEdit(entry);
                 }}
               >
                 <Pencil size={16} className="shrink-0" />
                 {t('newChat.pendingQueue.editAction')}
+                {editShortcut && <DropdownMenuShortcut aria-hidden>{editShortcut}</DropdownMenuShortcut>}
               </DropdownMenuItem>
             )}
             {canMoveUp && (

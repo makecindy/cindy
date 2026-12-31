@@ -905,6 +905,56 @@ describe('markImSessionManualRouteOverride', () => {
     expect((await rowOf('desktop')).imDefaultRoute).toBeNull();
     expect((await rowOf('remote')).imDefaultRoute).toBe(buildImDefaultRouteRecord('fp-old', OLD));
   });
+
+  it('preserves workspaceOrigin across default route sync, manual route override, and followImDefaultsForTasks', async () => {
+    const { followImDefaultsForTasks } = await import('../existingTasksCore');
+
+    await insertTask('manual-sync', OLD, {
+      record: buildImDefaultRouteRecord('fp-old', OLD, undefined, { workspaceOrigin: 'manual' }),
+    });
+    const follower = sync();
+    await follower.syncUnderLock('manual-sync');
+    expect(parseImDefaultRouteRecord((await rowOf('manual-sync')).imDefaultRoute)).toEqual({
+      v: 1,
+      fp: 'fp-new',
+      route: NEW,
+      workspaceOrigin: 'manual',
+    });
+
+    await markImSessionManualRouteOverride('manual-sync');
+    expect(parseImDefaultRouteRecord((await rowOf('manual-sync')).imDefaultRoute)).toEqual({
+      v: 1,
+      fp: '',
+      route: NEW,
+      manual: true,
+      workspaceOrigin: 'manual',
+    });
+
+    await followImDefaultsForTasks(['manual-sync'], () => {});
+    expect(parseImDefaultRouteRecord((await rowOf('manual-sync')).imDefaultRoute)).toMatchObject({
+      v: 1,
+      route: NEW,
+      workspaceOrigin: 'manual',
+    });
+
+    await insertTask('legacy-manual-only', OLD, {
+      record: '{"workspaceOrigin":"manual"}',
+    });
+    await markImSessionManualRouteOverride('legacy-manual-only');
+    expect(parseImDefaultRouteRecord((await rowOf('legacy-manual-only')).imDefaultRoute)).toEqual({
+      v: 1,
+      fp: '',
+      route: OLD,
+      manual: true,
+      workspaceOrigin: 'manual',
+    });
+
+    await insertTask('settings-sync', OLD, {
+      record: buildImDefaultRouteRecord('fp-old', OLD, undefined, { workspaceOrigin: 'settings' }),
+    });
+    await follower.syncUnderLock('settings-sync');
+    expect(parseImDefaultRouteRecord((await rowOf('settings-sync')).imDefaultRoute)?.workspaceOrigin).toBe('settings');
+  });
 });
 
 describe('resetImSessionToChannelDefaults', () => {

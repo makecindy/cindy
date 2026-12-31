@@ -17,7 +17,9 @@ node --import tsx --input-type=module -e "import {digest} from './scripts/window
 
 ## macOS
 
-由签名任务注入 APPLE_ID、APPLE_TEAM_ID、APPLE_SIGN_IDENTITY 和 APPLE_APP_PASSWORD。使用有时间戳的 Developer ID Application 签名。Desktop 为同批已公证并贴票的独立应用。desktop.sha256 是从可信 Desktop 原件得到的目录摘要。可在打包机用下面的命令计算，两端不得从 QA 待验目录自行选定信任身份。
+由签名任务注入 APPLE_ID、APPLE_TEAM_ID、APPLE_SIGN_IDENTITY 和 APPLE_APP_PASSWORD。使用有时间戳的 Developer ID Application 签名。Host 随 Desktop 一起分发时，先按[内嵌进 Desktop](#内嵌进-desktop只供隔离验收)签 Host。下面是独立分发 Host 的做法。
+
+Desktop 为同批已公证并贴票的独立应用。desktop.sha256 是从可信 Desktop 原件得到的目录摘要。可在打包机用下面的命令计算，两端不得从 QA 待验目录自行选定信任身份。
 
 ```sh
 node --import tsx --input-type=module -e "import {inventory} from './scripts/macos-qualification/verify-candidate.mts'; console.log((await inventory(process.argv[1])).digest)" "$APP"
@@ -34,7 +36,67 @@ node --import tsx scripts/host-signing/release.mts mac "$CONFIG"
 }
 ```
 
-qa 可省略，默认使用签名机绝对路径。脚本按内容识别 Mach-O，在嵌套 bundle 之前签署各文件。当前 cindy-host 是 shell 启动器，受目录摘要保护。独立 Host ZIP 走 Apple 日志逐切片核对，保留实际提交的 host.zip、notary-submission.json、notary-log.json 和 releasePolicy.json。交付这四件及摘要、匹配的 Desktop 原件。QA 用 ditto -x -k 还原 host/，保留执行位和相对链接。将 releasePolicy.json 的 SHA-256 从独立受信发布记录提供给 [macOS 验收](../macos-qualification/README.md)，Aqua 配置中 original 指向还原的 host/。
+qa 可省略，默认使用签名机绝对路径。脚本按内容识别 Mach-O，在嵌套 bundle 之前签署各文件。
+
+重签会清掉程序原有的系统权限，所以脚本按下面的规则补回，签完逐个读回核对，多一项或少一项都停，不提交公证：
+
+- bin/node：即时编译、允许加载第三方模块，与 Desktop 运行插件时一致。
+- Claude Code 和 Codex 目录里的程序：照厂商原有的权限重签，只认即时编译、未签名可执行内存、允许加载第三方模块、自动化和麦克风。厂商新增了别的权限，或主程序没有即时编译，都在签名前停下，先确认用途再改脚本。
+- pi 和各 .app 的主程序：即时编译。
+- 其他程序：没有额外权限。
+
+当前 cindy-host 是 shell 启动器，受目录摘要保护。独立 Host ZIP 走 Apple 日志逐切片核对，保留实际提交的 host.zip、notary-submission.json、notary-log.json 和 releasePolicy.json。交付这四件及摘要、匹配的 Desktop 原件。QA 用 ditto -x -k 还原 host/，保留执行位和相对链接。将 releasePolicy.json 的 SHA-256 从独立受信发布记录提供给 [macOS 验收](../macos-qualification/README.md)，Aqua 配置中 original 指向还原的 host/。
+
+### 内嵌进 Desktop（只供隔离验收）
+
+Desktop 要把签好的 Host 装进去，所以先签 Host，这时还没有 Cindy.app。仍用 mac 动作，配置只留下面这些字段。去掉 desktop 和 qa，多出任何字段都会拒绝，避免漏写或写错 desktop 时误走这条流程。
+
+```json
+{
+  "release":{"commit":"<sourceSha>","runId":"<pipelineId>","region":"global","version":"1.2.3","arch":"arm64"},
+  "root":"/build/unsigned","inventorySha256":"<unsigned inventory SHA-256>","out":"/build/signed-host",
+  "team":"<Apple Team ID>"
+}
+```
+
+```sh
+node --import tsx scripts/host-signing/release.mts mac "$CONFIG"
+```
+
+签名前先按 Desktop 打包时的规则检查 Host，区域、架构、版本、Node ABI 或进程树观测程序不符就停，不提交公证。运行脚本的 Node 须与构建 Host 的 Node ABI 相同，都用仓库指定版本即可。签名、公证和 verifyHost 核对通过后，脚本用 Desktop 打包时的同一段校验再查一遍，确认内容没有变，然后在内存里生成一次性 Ed25519 密钥，对清单摘要签名并验签。私钥不写文件、不进日志，用完即弃。
+
+| 输出 | 用途 |
+| --- | --- |
+| host/、host.sig | 签好的 Host 和它的 64 字节签名。两者须放在同一目录，改名时一起改，签名文件名始终是「目录名.sig」 |
+| acceptance-only.pem | 验证 host.sig 的公钥，须放在 host/ 之外 |
+| host.zip、notary-submission.json、notary-log.json | 实际提交公证的原件和 Apple 的结果 |
+| acceptance-only.json | 交付单，含签后清单摘要 inventorySha256、公钥摘要和版本信息，标明只供隔离验收 |
+
+每个文件另有同名的 .sha256。目录里还有签名用的 jit.plist 和 node.plist，不必交付。
+
+**这套输出只供隔离验收，不得用于正式发布，不得放进任何更新渠道。** 一次性密钥只证明打包时用的是刚签好的这份 Host。正式发布用哪把密钥、由谁保管另行决定。
+
+打包机先用独立的构建记录核对 acceptance-only.json 的 SHA-256，再核对公钥文件的 SHA-256 等于其中的 publicKeySha256。预检输出的 sha256 须等于其中的 inventorySha256，三项都一致才能打包。只看预检通过，不能证明拿到的是同一次签出的 Host。预检不需要 Cindy.app。
+
+```sh
+node --import tsx apps/desktop/scripts/check-managed-host.mts --host "$SIGNED/host" --key "$SIGNED/acceptance-only.pem" --commit "$SOURCE_SHA" --platform darwin --arch arm64 --version 1.2.3 --region global
+node apps/desktop/scripts/package-desktop.mjs --version 1.2.3 --region global --arch arm64 --managed-host "$SIGNED/host" --managed-host-key "$SIGNED/acceptance-only.pem"
+```
+
+Desktop 完成外层签名、公证和贴票后，需要 releasePolicy.json 时用 mac-policy 单独生成。它只核对，不重签 Host，不需要 Apple 账号。signed 是上一步的整个输出目录，receiptSha256 是独立记录的 acceptance-only.json 摘要，desktop 与 qa 的填法同前。Host 签后有改动时会拒绝。内嵌的 Host 先过 Desktop 启动时的同一段校验，再与签好的逐项比对文件、目录、链接和执行权限，有改动、多出或缺少都会拒绝。输出目录里有 releasePolicy.json 和同一份 acceptance-only.json，两者一起交付，同样只供隔离验收。
+
+```json
+{
+  "release":{"commit":"<sourceSha>","runId":"<pipelineId>","region":"global","version":"1.2.3","arch":"arm64"},
+  "signed":"/build/signed-host","receiptSha256":"<acceptance-only.json SHA-256>","out":"/build/policy",
+  "team":"<Apple Team ID>",
+  "desktop":{"app":"/build/Cindy.app","sha256":"<Desktop inventory digest>","main":"Contents/MacOS/Cindy","identifier":"<Desktop bundle ID>"}
+}
+```
+
+```sh
+node --import tsx scripts/host-signing/release.mts mac-policy "$POLICY_CONFIG"
+```
 
 ## Windows x64
 

@@ -5,6 +5,11 @@ import path from 'node:path';
 const MAX_FILES = 2048;
 const MAX_DEPTH = 8;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+const IGNORED_SKILL_SCAN_ENTRIES = new Set(['.git', 'node_modules', '__pycache__', '.DS_Store', '.trash']);
+
+export function isIgnoredSkillScanEntry(name: string): boolean {
+  return IGNORED_SKILL_SCAN_ENTRIES.has(name);
+}
 
 export interface ManagedSkillFile {
   relative: string;
@@ -22,7 +27,7 @@ export async function listManagedSkillFiles(dir: string): Promise<ManagedSkillFi
     if (ancestors.has(real)) return true;
     const inside = new Set(ancestors).add(real);
     for (const entry of await fs.readdir(current, { withFileTypes: true })) {
-      if (entry.name === '.git' || entry.name === 'node_modules') continue;
+      if (isIgnoredSkillScanEntry(entry.name)) continue;
       const local = path.join(current, entry.name);
       const relative = within ? `${within}/${entry.name}` : entry.name;
       let stat: import('node:fs').Stats;

@@ -114,12 +114,14 @@ function SettingsGroupFooter({
 }
 
 export function ChoicePickerRow({
+  disabled = false,
   expanded,
   label,
   onPress,
   testID,
   value,
 }: {
+  disabled?: boolean;
   expanded: boolean;
   label: string;
   onPress(): void;
@@ -133,9 +135,10 @@ export function ChoicePickerRow({
     <Pressable
       accessibilityLabel={`${label}: ${value}`}
       accessibilityRole="button"
-      accessibilityState={{ expanded }}
+      accessibilityState={disabled ? { disabled, expanded } : { expanded }}
+      disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.row, (pressed || disabled) && styles.pressed]}
       testID={testID}
     >
       <View style={styles.rowLine}>
