@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, createReadStream, lstatSync, readdirSync } from 'node:fs';
 import { copyFile, readdir, readFile, readlink, realpath, writeFile } from 'node:fs/promises';
@@ -68,6 +69,11 @@ export function openToOtherUsers(root: string) {
 export function assertOpenToOtherUsers(root: string) {
   const blocked = Array.from(closedToOtherUsers(root), ({ file, mode }) => `${path.relative(root, file) || '.'} (${mode.toString(8)})`);
   if (blocked.length) throw new Error(`Other users cannot open ${blocked.length} entries in ${root}: ${blocked.sort().slice(0, 20).join(', ')}`);
+}
+
+export function runBehindHostUntilItStops(app: string) {
+  for (const key of ['LSUIElement', 'LSExcludeFromLogoutTermination'])
+    execFileSync('/usr/bin/plutil', ['-replace', key, '-bool', 'YES', path.join(app, 'Contents/Info.plist')]);
 }
 
 export async function stageSqliteVec(source: string, target: string, override?: string) {

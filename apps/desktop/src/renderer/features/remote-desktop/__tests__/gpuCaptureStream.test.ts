@@ -208,3 +208,21 @@ it('cancels obsolete GPU waits without consuming the next display frame', async 
   await expect(stopped).resolves.toBe(false);
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it('reports a failed display swap when only the previous GPU frame is available', async () => {
+  vi.useFakeTimers();
+  stubCanvasCapture();
+  const stream = await gpuCaptureStream(async () => {
+    canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+    return true;
+  }, () => true);
+  stream.hold();
+  const stalled = stream.resume(120);
+  await vi.advanceTimersByTimeAsync(120);
+  await expect(stalled).resolves.toBe(false);
+
+  stream.hold();
+  canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+  await expect(stream.resume(120)).resolves.toBe(true);
+  stream.stop();
+});

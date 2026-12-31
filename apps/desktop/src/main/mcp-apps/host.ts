@@ -1831,16 +1831,25 @@ export class McpAppsHost {
     await this.sendResult(id, view);
   }
 
-  async dispatch(caller: string, sessionId: string | null, id: string, input: unknown): Promise<void> {
+  async dispatch(caller: string, sessionId: string | null, id: string, input: unknown): Promise<void>;
+  async dispatch(
+    caller: string, sessionId: string | null, id: string, input: unknown, retainedTeardownId: string | number | null,
+  ): Promise<{ retainedSaveDeferred: true } | void>;
+  async dispatch(
+    caller: string, sessionId: string | null, id: string, input: unknown, retainedTeardownId?: string | number | null,
+  ): Promise<{ retainedSaveDeferred: true } | void> {
     if (JSON.stringify(input).length > MCP_APPS_MAX_BYTES)
       throw new Error('MCP_APP_MESSAGE_TOO_LARGE');
     const view = this.ownedView(caller, sessionId, id);
     const message = JSONRPCMessageSchema.parse(input);
     const closing = view.retainedClose;
     if (closing) {
-      if (closing.teardownId === undefined || !('id' in message)) return;
+      if (!('id' in message)) return;
       if ('method' in message) {
         if (!isViewStateSave(message) || closing.saveId !== undefined) return;
+        if (retainedTeardownId === null) return { retainedSaveDeferred: true };
+        if (closing.teardownId === undefined ||
+            retainedTeardownId !== undefined && closing.teardownId !== retainedTeardownId) return;
         closing.saveId = message.id;
       } else {
         if (message.id !== closing.teardownId) return;
