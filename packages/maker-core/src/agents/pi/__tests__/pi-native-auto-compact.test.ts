@@ -946,6 +946,103 @@ describe("PiAgent native auto-compaction ownership", () => {
     }
   });
 
+  it("reports a route listener failure without exposing messages or skipping later listeners", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      const warn = vi.spyOn(noopLogger, "warn");
+      const next = vi.fn();
+      handle.onModelRouteReconciled!(() => {
+        const cause = Object.assign(new Error("private cause"), { code: "EIO", errno: -5 });
+        const branch = Object.assign(new Error("private branch"), { code: "invalid code" });
+        throw new AggregateError([branch], "private message", { cause });
+      });
+      handle.onModelRouteReconciled!(next);
+      knobs.onEvent?.({ type: "message_start", message: { role: "assistant", provider: "cindy", model: "m" } });
+
+      expect(next).toHaveBeenCalledWith(expect.objectContaining({ model: "m" }));
+      expect(warn.mock.calls.filter(([message]) => message === "pi: model route reconciliation listener failed"))
+        .toEqual([["pi: model route reconciliation listener failed", {
+          errorName: "AggregateError",
+          causeChain: [{ name: "Error", code: "EIO", errno: -5 }],
+          aggregateErrors: [{ name: "Error", code: "UNKNOWN" }],
+        }]]);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("atomically reconciles model and providerId across providers without leaking stale BYOM providerId", async () => {
+    const deps = buildDeps();
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [
+        {
+          id: "pi-native-a",
+          sourceProviderId: "account-a",
+          name: "Native A",
+          baseUrl: "http://a.test",
+          api: "openai-responses",
+          models: [{ id: "model-a", wireId: "wire-a", contextWindow: 200_000, api: "openai-responses" }],
+        },
+        {
+          id: "pi-native-b",
+          sourceProviderId: "account-b",
+          name: "Native B",
+          baseUrl: "http://b.test",
+          api: "openai-responses",
+          models: [{ id: "model-b", wireId: "wire-b", contextWindow: 200_000, api: "openai-responses" }],
+        },
+      ],
+      env: {},
+    });
+    knobs.runtimeProvider = "pi-native-b";
+    knobs.runtimeModel = "wire-b";
+    knobs.runtimeContextWindow = 200_000;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "cross-provider-reconcile",
+      workingDir: cwd,
+      model: "model-b",
+      providerId: "account-b",
+    });
+    try {
+      const updates: Array<{ model: string; providerId: string | null }> = [];
+      const dispose = handle.onModelRouteReconciled?.((route) => {
+        updates.push(route);
+      });
+      expect(dispose).toBeTypeOf("function");
+      expect(handle.getProviderId?.()).toBe("account-b");
+
+      knobs.onEvent?.({
+        type: "message_start",
+        message: { role: "assistant", provider: "pi-native-a", model: "wire-a" },
+      });
+      expect(handle.model).toBe("model-a");
+      expect(handle.getProviderId?.()).toBe("account-a");
+      expect(updates).toEqual([{ model: "model-a", providerId: "account-a" }]);
+
+      knobs.onEvent?.({
+        type: "message_start",
+        message: { role: "assistant", provider: "cindy", model: "m" },
+      });
+      expect(handle.model).toBe("m");
+      expect(handle.getProviderId?.()).toBeNull();
+      expect(updates.at(-1)).toEqual({ model: "m", providerId: null });
+
+      knobs.runtimeProvider = "pi-native-b";
+      knobs.runtimeModel = "wire-b";
+      await handle.setModel!("model-b", { providerId: "account-b" });
+      knobs.runtimeProvider = "pi-native-a";
+      knobs.runtimeModel = "wire-a";
+      await handle.setModel!("model-b", { providerId: "account-b" });
+      expect(handle.model).toBe("model-b");
+      expect(handle.getProviderId?.()).toBe("account-b");
+      expect(updates.at(-1)).toEqual({ model: "model-b", providerId: "account-b" });
+      dispose?.();
+    } finally {
+      await handle.close();
+    }
+  });
+
   it("refreshes model limits on message-only reconciliation instead of reusing the prior 32k context window", async () => {
     const collectTurnError = async (
       handle: AgentSessionHandle,
@@ -1807,6 +1904,61 @@ describe("PiAgent native auto-compaction ownership", () => {
       const settled = await done;
       expect(settled?.data).toMatchObject({ status: 'cancelled' });
       expect(JSON.stringify(knobs.sentMessages)).not.toContain('blocked after stop');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('classifies a payload block as failed when a cache-recovery resend made the pending identity ambiguous', async () => {
+    const handle = await start();
+    const events: Array<{ type: string; data?: Record<string, unknown> }> = [];
+    const draining = (async () => {
+      for await (const event of handle.events()) {
+        events.push(event as { type: string; data?: Record<string, unknown> });
+        if (event.type === 'done') break;
+      }
+    })();
+    try {
+      let payloadControls = 0;
+      await handle.send(
+        { type: 'user', content: 'Resend' },
+        {
+          [MODEL_REQUEST_CONTROL]: async ({ phase, request }) => {
+            if (phase === 'select') return {};
+            payloadControls += 1;
+            if (payloadControls === 1) return { request };
+            throw Object.assign(new Error('blocked after resend'), { action: 'block' });
+          },
+        },
+      );
+      knobs.onEvent?.({ type: 'agent_start' });
+      const payloadControl = (id: string) => ({
+        type: 'extension_ui_request',
+        method: 'input',
+        id,
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({ phase: 'payload', provider: 'cindy', model: 'm', request: { max_tokens: 1_000 } }),
+      });
+      knobs.onEvent?.(payloadControl('mrc-resent-first'));
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-resent-first')).toBe(true);
+      });
+      knobs.onEvent?.(payloadControl('mrc-resent-second'));
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-resent-second')).toBe(true);
+      });
+      const blockedResponse = knobs.sentMessages.find((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-resent-second');
+      expect(JSON.parse(String(blockedResponse?.value))).toEqual({
+        blocked: true,
+        error: 'Model request blocked by task plugin',
+      });
+      knobs.onEvent?.({ type: 'agent_settled' });
+      await draining;
+      expect(events.find((event) => event.type === 'done')?.data).toMatchObject({ status: 'failed' });
+      expect(events.find((event) => event.type === 'error')?.data).toMatchObject({
+        message: 'Model request blocked by task plugin',
+      });
+      expect(JSON.stringify(knobs.sentMessages)).not.toContain('blocked after resend');
     } finally {
       await handle.close();
     }
