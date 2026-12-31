@@ -7870,11 +7870,11 @@ export const remoteSessionStore = {
   },
 
   captureSideChatCountGuard(parentId: string): (() => boolean) & { order?: number } {
-    const deviceId = sessionDeviceIndex.get(parentId);
+    const ownerId = sessionById(parentId)?.canonicalDeviceId ?? sessionDeviceIndex.get(parentId);
     const order = ++nextSideChatCountOrder;
     const guard: (() => boolean) & { order?: number } = () => {
       const currentDeviceId = sessionDeviceIndex.get(parentId);
-      if (deviceId && currentDeviceId !== deviceId) return false;
+      if (ownerId && (!currentDeviceId || !linkedSessionRow(parentId, ownerId))) return false;
       return order > appliedSideChatCountOrder(currentDeviceId, parentId);
     };
     guard.order = order;
