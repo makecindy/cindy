@@ -135,6 +135,30 @@ test('a KDE wallet that locks or changes later never costs a saved sign-in', pos
   assert.equal(store.read('session'), SAVED);
 });
 
+test('a temporary folder that cannot be deleted changes neither what KDE answers nor why it did not', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, async t => {
+  t.after(() => {
+    for (const launch of desktop.launches()) {
+      fs.chmodSync(path.join(launch.profile, 'kept'), 0o700);
+      fs.rmSync(launch.profile, { recursive: true });
+    }
+  });
+  const desktop = createFakeLinuxDesktop(t, { leavesFiles: true, state: 'locked' });
+  const place = profile(t, { session: sealed(SAVED), channel: sealed('test-only-channel') });
+  const before = place.files();
+  const open = () => createPreparedLinuxCredentialStore({ ...place, env: KDE, desktop: linuxDesktopProcess(desktop.binary) });
+  await assert.rejects(open(), unavailable('kwallet'));
+  desktop.change({ state: 'open' });
+  const store = await open();
+  assert.equal(store.read('session'), SAVED);
+  assert.equal(await store.readSnapshot('session'), SAVED);
+  desktop.change({ state: 'locked' });
+  assert.equal(store.readDetailed('channel').status, 'io-error');
+  assert.deepEqual(place.files(), before);
+  assert.deepEqual(desktop.launches().map(launch => fs.existsSync(launch.profile)), [true, true, true, true, true]);
+});
+
 test('a wallet with a different key replaces nothing until the user signs in again, and then keeps what it replaces', posix, async t => {
   const desktop = createFakeLinuxDesktop(t, { secret: 'test-only-new-wallet' });
   const place = profile(t, { [AUTH_SESSION_KEY]: sealed(SAVED), [AUTH_ACCOUNT_VAULT_KEY]: sealed('test-only-vault'), channel: sealed('test-only-channel') });

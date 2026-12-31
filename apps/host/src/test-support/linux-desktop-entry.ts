@@ -8,6 +8,7 @@ export interface FakeWallet {
   readonly backend: LinuxCredentialWallet | 'basic_text';
   readonly state: 'open' | 'locked' | 'hang' | 'silent' | 'endless';
   readonly secret: string;
+  readonly leavesFiles?: boolean;
 }
 
 function seal(secret: string) {
@@ -29,6 +30,11 @@ const [walletFile, launchFile, ...args] = process.argv.slice(2);
 const wallet = JSON.parse(fs.readFileSync(walletFile, 'utf8')) as FakeWallet;
 const profile = args.find(arg => arg.startsWith('--user-data-dir='))?.slice('--user-data-dir='.length) ?? '';
 fs.writeFileSync(profile + '/used', '');
+if (wallet.leavesFiles) {
+  fs.mkdirSync(profile + '/kept');
+  fs.writeFileSync(profile + '/kept/file', '');
+  fs.chmodSync(profile + '/kept', 0o500);
+}
 fs.appendFileSync(launchFile, JSON.stringify({ args, env: process.env, profile, pid: process.pid }) + '\n');
 const input = fs.readFileSync(0, 'utf8');
 if (wallet.state === 'hang') setInterval(() => {}, 1000);

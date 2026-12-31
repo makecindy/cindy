@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const electron = vi.hoisted(() => ({
   app: {
@@ -126,7 +126,12 @@ describe('Linux credential helper', () => {
   });
 
   it('refuses to run on a real profile', async () => {
-    for (const directory of [path.join(tmpdir(), 'Cindy'), path.join(profile, 'cindy-credential-nested'), 'cindy-credential-relative']) {
+    const nested = path.join(profile, 'cindy-credential-nested');
+    const linked = profile + '-linked';
+    mkdirSync(nested);
+    symlinkSync(profile, linked, 'junction');
+    onTestFinished(() => { rmSync(linked); });
+    for (const directory of [path.join(tmpdir(), 'Cindy'), nested, linked, 'cindy-credential-relative']) {
       electron.app.getPath.mockReturnValue(directory);
       expect(await ask({ operation: 'open' })).toEqual({ error: 'unavailable' });
     }

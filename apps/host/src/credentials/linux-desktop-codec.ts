@@ -75,7 +75,9 @@ export async function openLinuxDesktopCodec(options: LinuxDesktopCodecOptions) {
         ...linuxPasswordStoreRelaunchArgs(env[LINUX_PASSWORD_STORE_ENV] ?? '')],
       env: helperEnv, input: JSON.stringify(input), limitMs, maxAnswer,
     };
-    return { request, clean: () => { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } };
+    return { request, clean: () => {
+      try { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
+    } };
   }
 
   function parse(text: string, wallet?: LinuxCredentialWallet) {

@@ -1,5 +1,5 @@
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { realpathSync } from 'node:fs';
 import { app, safeStorage } from 'electron';
 import {
@@ -18,7 +18,7 @@ export function isLinuxCredentialHelper(): boolean {
 function requireOwnDirectory() {
   const directory = app.getPath('userData');
   if (!isAbsolute(directory) || !basename(directory).startsWith(LINUX_CREDENTIAL_HELPER_DIRECTORY) ||
-      realpathSync(dirname(directory)) !== realpathSync(tmpdir())) throw new Error('Unexpected credential helper directory');
+      realpathSync(directory) !== join(realpathSync(tmpdir()), basename(directory))) throw new Error('Unexpected credential helper directory');
 }
 
 async function readRequest(): Promise<string> {
