@@ -9,6 +9,7 @@ import {
   createProviderShareCustodyService,
   CUSTODY_QUOTA_MAX_BYTES,
   CUSTODY_QUOTA_MAX_WINDOWS,
+  CUSTODY_REFRESH_MAX_ATTEMPTS,
   CUSTODY_STARTUP_RETRY_BASE_MS,
   CUSTODY_STARTUP_RETRY_MAX_ATTEMPTS,
   CUSTODY_STARTUP_RETRY_MAX_DELAY_MS,
@@ -403,6 +404,325 @@ describe('providerShareCustodyCore', () => {
     expect(fetchCount).toBe(2);
     expect(afterRace.item?.status).toBe('active');
     expect(svcRace.isEverHosted('anthropic')).toBe(true);
+  });
+
+  it('keeps concurrent shouldForceV1 and getCustody waiters attached across write-invalidated refetches and 404 degradation', async () => {
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    };
+
+    const fetch1 = Promise.withResolvers<unknown>();
+    const fetch2 = Promise.withResolvers<unknown>();
+    const putEntered = Promise.withResolvers<void>();
+    const putDeferred = Promise.withResolvers<unknown>();
+    let fetchCalls = 0;
+    const { ports } = makeCustodyPorts({
+      readiness: makeReadinessPorts({
+        listProviders: async () => [
+          {
+            id: 'anthropic',
+            name: 'Claude · alice@example.com',
+            connected: true,
+            agents: ['claude-code'],
+          } as unknown as ProviderView,
+          {
+            id: 'openai',
+            name: 'OpenAI · alice@example.com',
+            connected: true,
+            agents: ['codex'],
+          } as unknown as ProviderView,
+        ],
+      }),
+      fetchCustodyList: vi.fn(() => {
+        fetchCalls += 1;
+        return fetchCalls === 1 ? fetch1.promise : fetch2.promise;
+      }),
+      putCustody: vi.fn(() => {
+        putEntered.resolve();
+        return putDeferred.promise;
+      }),
+    });
+    const service = createProviderShareCustodyService(ports);
+
+    let b1Settled = false;
+    let b2Settled = false;
+    const callerA = service.getCustody('anthropic');
+    const callerB1 = service.shouldForceV1('anthropic').finally(() => { b1Settled = true; });
+    const callerB2 = service.getCustody('anthropic').finally(() => { b2Settled = true; });
+    const callerC = service.setCustody('openai', true);
+
+    await putEntered.promise;
+    fetch1.resolve({
+      enabled: true,
+      consoleUrlPath: '/personal/provider-shares',
+      items: [makeItem({ providerId: 'anthropic', status: 'active' })],
+    });
+    await flushMicrotasks();
+
+    expect(fetchCalls).toBe(2);
+    expect(b1Settled).toBe(false);
+    expect(b2Settled).toBe(false);
+
+    const openaiItem = makeItem({
+      custodyId: 'custody-2',
+      providerId: 'openai',
+      providerLabel: 'OpenAI',
+      deviceLinkShareId: 'share-2',
+      status: 'active',
+    });
+    fetch2.resolve({
+      enabled: true,
+      consoleUrlPath: '/personal/provider-shares',
+      items: [makeItem({ providerId: 'anthropic', status: 'active' }), openaiItem],
+    });
+    putDeferred.resolve({ item: openaiItem });
+
+    const [aView, b1ForceV1, b2View] = await Promise.all([callerA, callerB1, callerB2, callerC]);
+    expect(b1ForceV1).toBe(true);
+    expect(aView.enabled).toBe(true);
+    expect(aView.item?.status).toBe('active');
+    expect(b2View.enabled).toBe(true);
+    expect(b2View.item?.status).toBe('active');
+    expect(fetchCalls).toBe(2);
+
+    const fetch404First = Promise.withResolvers<unknown>();
+    const fetch404Second = Promise.withResolvers<unknown>();
+    const put404Deferred = Promise.withResolvers<unknown>();
+    let fetch404Calls = 0;
+    const notFoundPorts = makeCustodyPorts({
+      fetchCustodyList: vi.fn(() => {
+        fetch404Calls += 1;
+        return fetch404Calls === 1 ? fetch404First.promise : fetch404Second.promise;
+      }),
+      putCustody: vi.fn(() => put404Deferred.promise),
+    });
+    const notFoundService = createProviderShareCustodyService(notFoundPorts.ports);
+
+    let b1NotFoundSettled = false;
+    let b2NotFoundSettled = false;
+    const a404 = notFoundService.getCustody('anthropic');
+    const b1404 = notFoundService.shouldForceV1('anthropic').finally(() => { b1NotFoundSettled = true; });
+    const b2404 = notFoundService.getCustody('anthropic').finally(() => { b2NotFoundSettled = true; });
+    const c404 = notFoundService.setCustody('openai', false).catch(() => undefined);
+
+    fetch404First.reject(new ServerApiError('HTTP_404', 404, 'Not Found'));
+    await flushMicrotasks();
+
+    expect(fetch404Calls).toBe(2);
+    expect(b1NotFoundSettled).toBe(false);
+    expect(b2NotFoundSettled).toBe(false);
+
+    fetch404Second.reject(new ServerApiError('HTTP_404', 404, 'Not Found'));
+
+    const [a404View, b1404ForceV1, b2404View] = await Promise.all([a404, b1404, b2404]);
+    put404Deferred.reject(new ServerApiError('HTTP_404', 404, 'Not Found'));
+    await c404;
+    expect(b1404ForceV1).toBe(false);
+    expect(a404View).toEqual({
+      enabled: false,
+      legacyAllowed: true,
+      consoleUrl: null,
+      consoleUrlPath: '/personal/provider-shares',
+      item: null,
+    });
+    expect(b2404View).toEqual(a404View);
+    expect(fetch404Calls).toBe(2);
+  });
+
+  it('aborts stale refresh without refetching or clearing a new scope loadFlight on account switch, stop, or boundary', async () => {
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    };
+
+    let currentScope = 'org:user-a:dev-1';
+    const fetchA1 = Promise.withResolvers<unknown>();
+    const fetchB1 = Promise.withResolvers<unknown>();
+    const putA = Promise.withResolvers<unknown>();
+    let fetchCalls = 0;
+    const { ports } = makeCustodyPorts({
+      scopeKey: () => currentScope,
+      fetchCustodyList: vi.fn(() => {
+        fetchCalls += 1;
+        return fetchCalls === 1 ? fetchA1.promise : fetchB1.promise;
+      }),
+      putCustody: vi.fn(() => putA.promise),
+    });
+    const service = createProviderShareCustodyService(ports);
+
+    const aGet = service.getCustody('anthropic');
+    const aForce = service.shouldForceV1('anthropic');
+    const aWrite = service.setCustody('openai', false);
+
+    currentScope = 'org:user-b:dev-1';
+    const bGet1 = service.getCustody('anthropic');
+    const bForce = service.shouldForceV1('anthropic');
+    expect(fetchCalls).toBe(2);
+
+    fetchA1.resolve({
+      enabled: true,
+      consoleUrlPath: '/personal/provider-shares',
+      items: [makeItem({ custodyId: 'custody-a', providerId: 'anthropic', status: 'active' })],
+    });
+    putA.resolve({ item: makeItem({ custodyId: 'custody-a-2', providerId: 'openai', status: 'stopped' }) });
+    await flushMicrotasks();
+
+    await expect(aForce).rejects.toMatchObject({ code: 'SHARE_READ_FAILED' });
+    await expect(aWrite).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await aGet;
+
+    const bGet2 = service.getCustody('anthropic');
+    expect(fetchCalls).toBe(2);
+
+    fetchB1.resolve({
+      enabled: true,
+      consoleUrlPath: '/personal/provider-shares',
+      items: [makeItem({ custodyId: 'custody-b', providerId: 'anthropic', status: 'active' })],
+    });
+    const [bView1, bForceResult, bView2] = await Promise.all([bGet1, bForce, bGet2]);
+    expect(bForceResult).toBe(true);
+    expect(bView1.item?.custodyId).toBe('custody-b');
+    expect(bView2.item?.custodyId).toBe('custody-b');
+    expect(fetchCalls).toBe(2);
+
+    let boundary = false;
+    const stopFetch = Promise.withResolvers<unknown>();
+    const stopPut = Promise.withResolvers<unknown>();
+    let stopFetchCalls = 0;
+    const boundaryCase = makeCustodyPorts({
+      isBoundaryPending: () => boundary,
+      fetchCustodyList: vi.fn(() => {
+        stopFetchCalls += 1;
+        return stopFetch.promise;
+      }),
+      putCustody: vi.fn(() => stopPut.promise),
+    });
+    const boundarySvc = createProviderShareCustodyService(boundaryCase.ports);
+    const pendingGet = boundarySvc.getCustody('anthropic');
+    const pendingWrite = boundarySvc.setCustody('openai', false).catch(() => undefined);
+    boundary = true;
+    stopFetch.resolve({
+      enabled: true,
+      consoleUrlPath: '/personal/provider-shares',
+      items: [makeItem({ providerId: 'anthropic', status: 'active' })],
+    });
+    stopPut.reject(new ServerApiError('HTTP_500', 500, 'err'));
+    await Promise.all([pendingGet, pendingWrite]);
+    expect(stopFetchCalls).toBe(1);
+  });
+
+  it('propagates the same refetch error to all concurrent waiters and clears loadFlight for the next call', async () => {
+    const fetch1 = Promise.withResolvers<unknown>();
+    const fetch2 = Promise.withResolvers<unknown>();
+    const fetch3 = Promise.withResolvers<unknown>();
+    const putDeferred = Promise.withResolvers<unknown>();
+    let fetchCalls = 0;
+    const { ports } = makeCustodyPorts({
+      fetchCustodyList: vi.fn(() => {
+        fetchCalls += 1;
+        if (fetchCalls === 1) return fetch1.promise;
+        if (fetchCalls === 2) return fetch2.promise;
+        return fetch3.promise;
+      }),
+      putCustody: vi.fn(() => putDeferred.promise),
+    });
+    const service = createProviderShareCustodyService(ports);
+
+    const captureError = async (promise: Promise<unknown>): Promise<unknown> => {
+      try {
+        await promise;
+        return null;
+      } catch (error) {
+        return error;
+      }
+    };
+
+    const errA = captureError(service.getCustody('anthropic'));
+    const errB1 = captureError(service.shouldForceV1('anthropic'));
+    const errB2 = captureError(service.getCustody('anthropic'));
+    const writePromise = service.setCustody('openai', false).catch(() => undefined);
+
+    fetch1.resolve({
+      enabled: true,
+      consoleUrlPath: '/personal/provider-shares',
+      items: [makeItem({ providerId: 'anthropic', status: 'active' })],
+    });
+    fetch2.reject(new ServerApiError('HTTP_503', 503, 'unavailable'));
+
+    const [aError, b1Error, b2Error] = await Promise.all([errA, errB1, errB2]);
+    expect(aError).toMatchObject({
+      code: 'SHARE_READ_FAILED',
+      message: expect.stringContaining('CUSTODY_UNAVAILABLE'),
+    });
+    expect(b1Error).toBe(aError);
+    expect(b2Error).toBe(aError);
+    expect(fetchCalls).toBe(2);
+
+    putDeferred.reject(new ServerApiError('HTTP_503', 503, 'unavailable'));
+    await writePromise;
+
+    const retryForce = service.shouldForceV1('anthropic');
+    const retryGet = service.getCustody('anthropic');
+    fetch3.resolve({
+      enabled: true,
+      consoleUrlPath: '/personal/provider-shares',
+      items: [makeItem({ providerId: 'anthropic', status: 'active' })],
+    });
+    const [forceResult, viewResult] = await Promise.all([retryForce, retryGet]);
+    expect(fetchCalls).toBe(3);
+    expect(forceResult).toBe(true);
+    expect(viewResult.enabled).toBe(true);
+    expect(viewResult.item?.status).toBe('active');
+  });
+
+  it('bounds refetches under continuous concurrent writes and allows subsequent refresh once writes stop', async () => {
+    let continuousWrites = true;
+    let fetchCalls = 0;
+    const pendingWrites: Array<Promise<unknown>> = [];
+    let serviceRef: ReturnType<typeof createProviderShareCustodyService> | null = null;
+    const { ports } = makeCustodyPorts({
+      fetchCustodyList: vi.fn(async () => {
+        fetchCalls += 1;
+        if (continuousWrites && serviceRef) {
+          pendingWrites.push(serviceRef.setCustody('openai', false).catch(() => undefined));
+        }
+        return {
+          enabled: true,
+          consoleUrlPath: '/personal/provider-shares',
+          items: [makeItem({ providerId: 'anthropic', status: 'active' })],
+        };
+      }),
+      putCustody: vi.fn(async () => {
+        throw new ServerApiError('HTTP_500', 500, 'err');
+      }),
+    });
+    const service = createProviderShareCustodyService(ports);
+    serviceRef = service;
+
+    const captureError = async (promise: Promise<unknown>): Promise<unknown> => {
+      try {
+        await promise;
+        return null;
+      } catch (error) {
+        return error;
+      }
+    };
+
+    const [getErr, forceErr] = await Promise.all([
+      captureError(service.getCustody('anthropic')),
+      captureError(service.shouldForceV1('anthropic')),
+    ]);
+    expect(fetchCalls).toBe(CUSTODY_REFRESH_MAX_ATTEMPTS);
+    expect(getErr).toMatchObject({
+      code: 'SHARE_READ_FAILED',
+      message: expect.stringContaining('CUSTODY_UNAVAILABLE'),
+    });
+    expect(forceErr).toBe(getErr);
+
+    continuousWrites = false;
+    await Promise.all(pendingWrites);
+
+    expect(await service.shouldForceV1('anthropic')).toBe(true);
+    expect(fetchCalls).toBe(CUSTODY_REFRESH_MAX_ATTEMPTS + 1);
   });
 
   it('blocks enabling custody when legacyAllowed is false while still allowing disable', async () => {
