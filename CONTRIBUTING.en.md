@@ -11,9 +11,10 @@ is outside the scope of this repository.
 
 ## Before you start
 
-- Read the installation section in [`README.md`](README.md) and the
-  applicable [engineering rules](AGENTS.md). `AGENTS.md` lists core verification
-  commands and guardrails; it is not a replacement for this contribution guide.
+- Read the installation section in [`README.md`](README.md), the applicable
+  [engineering rules](AGENTS.md), and the "Change admission and PR rejection
+  criteria" section below. `AGENTS.md` lists core verification commands and
+  guardrails; it is not a replacement for this contribution guide.
 - Follow [`CODE_OF_CONDUCT.en.md`](CODE_OF_CONDUCT.en.md) when participating in
   the community. For ordinary usage questions, see [`SUPPORT.en.md`](SUPPORT.en.md).
 - Do not commit credentials, tokens, authorization files, personal data, or
@@ -60,10 +61,21 @@ and each workspace's `package.json`, with the core verification commands summari
 in [AGENTS.md](AGENTS.md). Every pull request must state the commands that were run
 and their results; explain why any highly relevant check was not run.
 
+## Change admission and PR rejection criteria
+
+Before writing code or opening a pull request, review these admission criteria (full workflow details are in [`docs/dev-rules/development-workflow.md`](docs/dev-rules/development-workflow.md)):
+
+- **Evaluate necessity before coding**: Ask whether the goal can be met without a code change and whether a niche or low-frequency need is being imposed on every user. Green CI, extensive unit tests, or multiple rounds of iteration do not justify merging.
+- **Keep scope, maintenance cost, and value proportional**: Prefer reusing existing primitives over bespoke customization and cross-module coupling. File count, diff size, and any new IPC channels, settings, dependencies, or always-on resource overhead must match real user value. Anything that can live in a plugin or theme belongs in a plugin or theme, not in core (see [`docs/product-rules/core-product-principles.md`](docs/product-rules/core-product-principles.md)).
+- **Reject scope creep and bloated mixes**: If an edge or heavy feature requires piling on new channels, multi-platform glue, or complex state machines just to feel "complete", cut scope or drop it rather than making it heavier. Pull requests with the wrong direction, a severe size-to-value mismatch, or a small useful core bundled with large redundant changes will be rejected directly; external pull requests will be closed with an explanation instead of iterating indefinitely. If a high-value minimal sub-problem exists, open a separate minimal pull request.
+- **Shared UX and historical consistency**: Keep the main UI focused on helping users get work done and reducing noise—pure decoration, easter eggs, and gratuitous micro-animations belong in themes or plugins. UI changes must include real before/after screenshots in both light and dark modes. Check git history and related pull requests before changing prior decisions; **never edit [`DESIGN.md`](docs/design-rules/DESIGN.md) or [product rule docs](docs/product-rules/core-product-principles.md) inside a pull request to justify that pull request**.
+- **External contributions and CI gating**: To keep repository CI compute sustainable, first-time external contributors' pull requests have full CI approved only after review confirms the direction and code meet repository standards—we do not run full CI prematurely on unreviewed pull requests. After pushing updates, contributors do not need to wait on `action_required`; run local verification and request re-review directly.
+
 ## Opening a pull request
 
-1. Create a short-lived branch from the latest `main` and keep each pull
-   request focused on one clear problem.
+1. Create a short-lived branch from the latest `main`, check git history and
+   related pull requests first, and keep each pull request focused on one clear,
+   necessary problem.
 2. Use `<type>(<scope>): <short description>` for the pull request title, for
    example `docs(readme): clarify local mode`. See the
    [pull request template](.github/PULL_REQUEST_TEMPLATE.md) for available
@@ -80,7 +92,10 @@ and their results; explain why any highly relevant check was not run.
    upstream maintainers edit workflows in the fork, which can potentially
    reveal Actions secrets or grant access to other branches. Only enable it if
    you accept that permission scope.
-6. Wait for CI and review; do not push directly to `main`.
+6. Wait for review and CI (for first-time external contributors, full CI is
+   approved after review confirms the direction and code quality; once local
+   verification passes, request re-review without waiting on `action_required`);
+   do not push directly to `main`.
 
 Encode recurring invariants, troubleshooting conclusions, and regression boundaries
 directly as executable tests, types, or static guards (such as

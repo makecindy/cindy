@@ -10,7 +10,7 @@ desktop、mobile 及共享 packages；服务端位于独立仓库，不在本仓
 ## 开始之前
 
 - 先阅读 [README.zh-CN.md](README.zh-CN.md) 的安装说明，以及适用的
-  [工程规则](AGENTS.md)。`AGENTS.md` 是工程命令与基线约束入口，不是本指南的替代品。
+  [工程规则](AGENTS.md)与下方「改动准入与 PR 拒绝原则」。`AGENTS.md` 是工程命令与基线约束入口，不是本指南的替代品。
 - 参与社区时请遵守 [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)；普通使用问题见
   [`SUPPORT.md`](SUPPORT.md)。
 - 不要提交凭证、令牌、授权文件、个人数据或生成的本地数据库。
@@ -52,9 +52,19 @@ Git LFS 和依赖安装。
 
 Desktop、Mobile 和共享包的标准开发、校验与测试脚本定义在根 `package.json` 及各工作区 `package.json` 中，核心检查命令摘要见 [AGENTS.md](AGENTS.md)。PR 中必须写明实际执行的命令和结果；未执行的高相关验证必须说明原因。
 
+## 改动准入与 PR 拒绝原则
+
+动手改代码和提交 PR 之前，请先对照以下准入标准（完整工程细则见 [开发工作流与文档治理](docs/dev-rules/development-workflow.md)）：
+
+- **先判必要性，再写代码**：先评估「不做会怎样」，避免把低频或小众需求强加给全体用户。CI 绿灯、单测写得多或已经投入多轮迭代，都不构成合入理由。
+- **体量、维护债与收益成比例**：优先复用现有能力，避免重度定制与跨模块耦合；改动文件数、代码行数及新增 IPC 通道、设置项、依赖与常驻资源开销必须与真实用户价值匹配。能做成插件或主题的能力一律放插件或主题，不塞进本体（参见 [核心产品原则](docs/product-rules/core-product-principles.md)）。
+- **宁缺毋滥，拒绝「越改越重」与夹带冗余**：边缘或偏重功能如果为了「完整」必须不断追加大量通道、多端适配或重型状态机，应收缩范围或直接放弃，而不是越补越重。方向不对、体量与收益严重失衡，或呈「少量有意义改动夹带大量冗余/大改」的 PR 会被直接拒绝；外部 PR 将说明理由后直接关闭，不再反复返工拉扯。如确有高价值的最小子问题，请另开最小 PR。
+- **公共体验与历史一致性**：主界面只留帮用户干活和减噪的元素，纯装饰、彩蛋或无意义微动效请放入主题或插件；涉及界面改动须附改前/改后的浅色与深色真实截图。动手前先查 git 历史与同类 PR，无充足理由不反复推翻既有裁决；**严禁在 PR 里自行修改 [`DESIGN.md`](docs/design-rules/DESIGN.md) 或[产品规则文档](docs/product-rules/core-product-principles.md)来为本 PR 背书**。
+- **外部贡献与 CI 边界**：为控制仓库 CI 算力负担，首次外部贡献者的 PR 仅在审查确认方向与代码达标后统一放行 CI，不提前为未过审 PR 跑全量 CI。外部作者修改完成后无需干等 `action_required`，完成本地验证即可直接请求复审。
+
 ## 提交 Pull Request
 
-1. 从最新的 `main` 创建短生命周期分支，保持一个 PR 只解决一个清晰的问题。
+1. 从最新的 `main` 创建短生命周期分支，先查 git 历史与同类 PR，保持一个 PR 只解决一个清晰且必要的问题。
 2. PR 标题使用 `<type>(<scope>): <简短描述>`，例如
    `docs(readme): clarify local mode`。可用 type 见
    [PR 模板](.github/PULL_REQUEST_TEMPLATE.md)。
@@ -65,7 +75,7 @@ Desktop、Mobile 和共享包的标准开发、校验与测试脚本定义在根
    `Allow edits and access to secrets by maintainers`；开启后，拥有上游仓库 push 权限的维护者
    也能编辑 Fork 中的 workflow，可能暴露 Actions secrets 或取得其他分支的访问权限。
    请仅在接受这一权限范围时开启。
-6. 等待 CI 和 review；不要直接向 `main` 推送。
+6. 等待 review 与 CI（首次外部贡献者的 PR 会在审查确认方向与代码达标后统一放行 CI；改完并完成本地验证即可请求复审，无需干等 `action_required`）；不要直接向 `main` 推送。
 
 改动附带的排错结论、不变量或回归边界，优先固化为自动化测试、类型约束或静态检查（例如 `scripts/check-engineering-guards.mjs`），而不只留在 PR 讨论或散落文档里。
 

@@ -10,7 +10,7 @@ type：feat / fix / refactor / perf / chore / docs / test / revert / build / ci
 
 ### 摘要
 
-<!-- 用大白话说明改了什么，以及为什么改。保持单一目标。 -->
+<!-- 用大白话说明改了什么、为什么必须做（不做会怎样、为何不能复用现有能力或放进插件/主题），保持单一目标与最小改动。改动准入与拒审原则见 CONTRIBUTING.md 与 docs/dev-rules/development-workflow.md。 -->
 
 ### 变更类型
 
@@ -31,7 +31,7 @@ type：feat / fix / refactor / perf / chore / docs / test / revert / build / ci
 
 ### UI 变化
 
-<!-- 涉及 UI 时附截图或录屏，并注明平台；不涉及则写“不涉及”。
+<!-- 涉及 UI 时须附改前/改后的浅色与深色真实截图（或录屏）并注明平台；主界面只留帮用户干活和减噪的元素（纯装饰、彩蛋、无意义微动效请放主题或插件）；严禁在本 PR 中自行修改 DESIGN.md 或产品规则文档为本 PR 背书。不涉及则写“不涉及”。
 普通 Desktop 界面改动用单页验证截图即可：`pnpm ui:check --changed --theme all`（修旧问题加
 `--compare` 出改前／改后对照，改动集中在一个元素时加 `--focus`），再运行 `pnpm ui:check:publish`，
 它把截图发到作者 fork 的 `pr-assets/<分支>`，输出本段内容，原样贴到这里：正文只放与改动
@@ -111,6 +111,7 @@ docs/dev-rules/mobile-development.md 的「冷更边界」。 -->
 ### 提交前检查
 
 - [ ] 已 review 完整 diff
+- [ ] 已确认改动必要性、体量/维护债与收益匹配，已查 git 历史与同类 PR；未把应归插件/主题的能力塞进本体，也未自改 `DESIGN.md` 或产品规则文档为本 PR 背书
 - [ ] 每个 commit 都带 DCO 签名（`git commit -s`，见 [DCO](../DCO)）
 - [ ] UI 改动已在「UI 变化」注明引用的设计规范章节（不涉及 UI 则跳过）
 - [ ] 未提交凭证、令牌或授权文件
