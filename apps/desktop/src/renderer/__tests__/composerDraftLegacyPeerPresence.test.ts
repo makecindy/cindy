@@ -246,7 +246,7 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
       await settle();
     }
 
-    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
   });
 
   it.each(['link reopens first', 'own relay was down'])(
@@ -558,6 +558,208 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
 
     remoteInvoke.mockClear();
     saveDraft(sessionKey(1), { text: plainTextToComposerDocument('still syncing'), attachments: [] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(mutateCalls().length).toBeGreaterThan(0);
+  });
+
+  it('clears a concurrent capability refusal when an accepted draft call settles after a reconnect', async () => {
+    peerVersion = UPGRADED_VERSION;
+    let accept!: (value: unknown) => void;
+    remoteInvoke.mockImplementationOnce(() => new Promise((resolve) => { accept = resolve; }));
+    await startWithDirtyDrafts();
+    await emitPresence({ appVersion: UPGRADED_VERSION });
+
+    remoteInvoke.mockRejectedValueOnce(
+      new Error(`Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${COMPOSER_DRAFT_MUTATE_CHANNEL}' not allowed remotely`),
+    );
+    saveDraft(sessionKey(1), { text: plainTextToComposerDocument('triggers concurrent refusal'), attachments: [] });
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+    accept({
+      applied: true,
+      revision: 1,
+      draft: {
+        sessionKey: sessionKey(0),
+        text: draftText(0),
+        attachments: [],
+        revision: 1,
+        updatedAt: Date.now(),
+      },
+    });
+    await settle();
+
+    remoteInvoke.mockClear();
+    saveDraft(sessionKey(1), { text: plainTextToComposerDocument('syncs after late accept'), attachments: [] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(mutateCalls().length).toBeGreaterThan(0);
+  });
+
+  it('does not let a late accepted call from an older link clear a link-scoped refusal on the new link', async () => {
+    peerVersion = UPGRADED_VERSION;
+    let acceptOldLink!: (value: unknown) => void;
+    remoteInvoke.mockImplementationOnce(() => new Promise((resolve) => { acceptOldLink = resolve; }));
+    await startWithDirtyDrafts();
+    await emitPresence({ appVersion: UPGRADED_VERSION });
+
+    remoteInvoke.mockRejectedValueOnce(
+      new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required"),
+    );
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+
+    acceptOldLink({
+      applied: true,
+      revision: 1,
+      draft: {
+        sessionKey: sessionKey(0),
+        text: draftText(0),
+        attachments: [],
+        revision: 1,
+        updatedAt: Date.now(),
+      },
+    });
+    await settle();
+
+    remoteInvoke.mockClear();
+    saveDraft(sessionKey(1), { text: plainTextToComposerDocument('blocked on untrusted link'), attachments: [] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(remoteInvoke).not.toHaveBeenCalled();
+
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+    expect(mutateCalls().length).toBeGreaterThan(0);
+  });
+
+  it('records an annotation verdict when an annotated upload finishes after a reconnect', async () => {
+    const adds: Array<Extract<ComposerDraftMutation, { op: 'addAttachment' }>> = [];
+    let record: ComposerDraftRecord | null = null;
+    let finishFirstAdd!: () => void;
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey: args[0], draft: record, revision: record?.revision ?? 0 };
+      }
+      const mutation = args[0] as ComposerDraftMutation;
+      if (mutation.op !== 'addAttachment') return { applied: true, revision: record?.revision ?? 0, draft: record };
+      adds.push(mutation);
+      const { id, name, mimeType, size, ext, category } = mutation.attachment;
+      const attachment: ComposerDraftAttachment = {
+        id,
+        name,
+        mimeType,
+        size,
+        ext,
+        category,
+        mediaUrl: `cindy-media://blobs/${'c'.repeat(64)}.png`,
+        addedAt: 1000,
+      };
+      if (adds.length === 1) {
+        await new Promise<void>((resolve) => { finishFirstAdd = resolve; });
+      }
+      record = {
+        sessionKey: mutation.sessionKey,
+        text: '',
+        attachments: [...(record?.attachments ?? []).filter((item) => item.id !== id), attachment],
+        revision: adds.length,
+        updatedAt: 1000,
+      };
+      return { applied: true, revision: adds.length, attachment, draft: record };
+    });
+    ownerSeq += 1;
+    setComposerDraftOwner(`legacy-peer-owner-${ownerSeq}`);
+    renderHook(() => useComposerDraftHost());
+    await waitForComposerDraftHydration();
+    await emitPresence({ appVersion: '0.1.200' });
+
+    const remoteKey = remoteNewMakerDraftKey(LEGACY_PEER);
+    const strokes = [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.3, y: 0.3 }] }];
+    saveDraft(remoteKey, {
+      text: null,
+      attachments: [{
+        id: 'first',
+        name: 'first.png',
+        path: 'clipboard://first.png',
+        ext: '.png',
+        size: 1024,
+        category: 'image',
+        mimeType: 'image/png',
+        url: `cindy-media://blobs/${'1'.repeat(64)}.png`,
+        annotationStrokes: strokes,
+      }],
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(adds).toHaveLength(1);
+
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+    finishFirstAdd();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    for (let reconnect = 0; reconnect < 5; reconnect += 1) {
+      reopenListener?.({ deviceId: LEGACY_PEER });
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+
+    expect(adds).toHaveLength(1);
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toEqual(strokes);
+  });
+
+  it('records a late capability refusal that arrives after a reconnect of the same legacy peer', async () => {
+    ownerSeq += 1;
+    const ownerId = `legacy-peer-owner-${ownerSeq}`;
+    writePersistedRemoteComposerDraft(`${ownerPrefix(ownerId)}${sessionKey(0)}`, {
+      v: 1,
+      deviceId: LEGACY_PEER,
+      sessionKey: sessionKey(0),
+      text: plainTextToComposerDocument(draftText(0)),
+      updatedAt: Date.now(),
+      revision: 0,
+      dirtyText: true,
+    });
+    let refuseOldLink!: (error: Error) => void;
+    remoteInvoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuseOldLink = reject; }));
+    setComposerDraftOwner(ownerId);
+    renderHook(() => useComposerDraftHost());
+    await settle();
+    await emitPresence();
+
+    remoteInvoke.mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] peer did not answer in time'));
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+
+    refuseOldLink(
+      new Error(`Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${COMPOSER_DRAFT_MUTATE_CHANNEL}' not allowed remotely`),
+    );
+    await settle();
+
+    remoteInvoke.mockClear();
+    for (let reconnect = 0; reconnect < 3; reconnect += 1) {
+      reopenListener?.({ deviceId: LEGACY_PEER });
+      await settle();
+    }
+    expect(remoteInvoke).not.toHaveBeenCalled();
+  });
+
+  it('does not let a late link-scoped refusal from an older link block the new link', async () => {
+    peerVersion = UPGRADED_VERSION;
+    let refuseOldLink!: (error: Error) => void;
+    remoteInvoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuseOldLink = reject; }));
+    await startWithDirtyDrafts();
+    await emitPresence({ appVersion: UPGRADED_VERSION });
+
+    transientFailure = true;
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+    transientFailure = false;
+
+    refuseOldLink(
+      new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required"),
+    );
+    await settle();
+
+    remoteInvoke.mockClear();
+    saveDraft(sessionKey(1), { text: plainTextToComposerDocument('allowed on new link'), attachments: [] });
     await vi.advanceTimersByTimeAsync(1_000);
     expect(mutateCalls().length).toBeGreaterThan(0);
   });
