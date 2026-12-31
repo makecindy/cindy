@@ -1269,6 +1269,12 @@ export function resetControlledPluginEnginesBackoff(deviceId?: string): void {
       } catch {
       }
     }
+    for (const hostId of unsettledControlledLocations) affectedDeviceIds.add(hostId);
+    for (const hostId of controlledLocationsCache.keys()) {
+      if (isControlledLocationsCacheStale(hostId) || unsettledControlledLocations.has(hostId)) {
+        affectedDeviceIds.add(hostId);
+      }
+    }
     addControlledRetryDeviceIds(controlledRetryTimers.keys(), affectedDeviceIds);
     addControlledRetryDeviceIds(controlledRetryAttempts.keys(), affectedDeviceIds);
     controlledFailureBackoff.clear();
@@ -1711,6 +1717,32 @@ function evictMissingControlledCatalogs(
   return evicted;
 }
 
+function refreshReappearedControlledCatalogs(
+  controlledDeviceId: string,
+  presentAgentDeviceIds: ReadonlySet<string>,
+  previousAgentDeviceIds: ReadonlySet<string>,
+): boolean {
+  let changed = false;
+  for (const [key, entry] of controlledCache) {
+    if (entry.settledUnavailable !== true) continue;
+    try {
+      const pair = JSON.parse(key) as unknown;
+      if (!Array.isArray(pair) || pair.length !== 2 || pair[0] !== controlledDeviceId || typeof pair[1] !== 'string') continue;
+      const agentDeviceId = pair[1];
+      if (!presentAgentDeviceIds.has(agentDeviceId) || previousAgentDeviceIds.has(agentDeviceId)) continue;
+      controlledSourceInvalidationGen.set(key, (controlledSourceInvalidationGen.get(key) ?? 0) + 1);
+      controlledCatalogFreshUntil.delete(key);
+      controlledFailureBackoff.delete(key);
+      clearControlledRetry(`catalog:${key}`);
+      bumpEpochMap(controlledSourceBackoffEpoch, key, candidate => controlledInFlight.has(candidate));
+      if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
+      changed = true;
+    } catch {
+    }
+  }
+  return changed;
+}
+
 export function loadControlledPluginEngines(
   controlledDeviceId: string,
   agentDeviceId: string,
@@ -1925,14 +1957,15 @@ export function loadControlledPluginEngineLocations(
       if (canUseColdStartPluginEngines()) {
         putColdStartValue('controlledPluginLocations', controlledDeviceId, parsed);
       }
-      const evicted = complete
-        ? evictMissingControlledCatalogs(
-            controlledDeviceId,
-            new Set(parsed.map((loc) => loc.agentDeviceId)),
-            startSourceReadGens,
-          )
+      const presentIds = new Set(parsed.map((loc) => loc.agentDeviceId));
+      const previousIds = new Set((previous ?? []).map((loc) => loc.agentDeviceId));
+      const refreshed = complete && previous
+        ? refreshReappearedControlledCatalogs(controlledDeviceId, presentIds, previousIds)
         : false;
-      if (changed || evicted) publish();
+      const evicted = complete
+        ? evictMissingControlledCatalogs(controlledDeviceId, presentIds, startSourceReadGens)
+        : false;
+      if (changed || evicted || refreshed) publish();
       return parsed;
     })
     .catch((error: unknown) => {

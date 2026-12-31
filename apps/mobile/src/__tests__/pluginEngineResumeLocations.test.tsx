@@ -462,6 +462,48 @@ describe('relay reconnect while a backoff retry is pending', () => {
     version.unmount();
   });
 
+  it('invalidates a reappeared source that was settled absent', async () => {
+    const host = 'reappeared-host';
+    const source = 'studio';
+    const other = [{ agentDeviceId: 'other', name: 'Other' }];
+    await loadControlledPluginEngineLocations(host, vi.fn(async () => ({ locations: other })) as unknown as RemoteInvoke, true);
+    const failing = vi.fn(async () => {
+      throw Object.assign(new Error('[PRECONDITION_FAILED] source removed'), { code: 'PRECONDITION_FAILED' });
+    }) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines(host, source, failing, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(true);
+
+    await loadControlledPluginEngineLocations(
+      host,
+      vi.fn(async () => ({ locations: [...other, { agentDeviceId: source, name: 'Studio' }] })) as unknown as RemoteInvoke,
+      true,
+    );
+    expect(hasSettledControlledPluginEngineCatalogue(host, source)).toBe(false);
+  });
+
+  it('wakes a locations-only host after its retry bookkeeping is evicted', async () => {
+    vi.useFakeTimers();
+    try {
+      const host = 'locations-only-host';
+      const failing = vi.fn(async () => {
+        throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+      }) as unknown as RemoteInvoke;
+      const version = renderHook(() => useControlledPluginEngineInvalidationVersion(host));
+      await loadControlledPluginEngineLocations(host, failing, true);
+      for (let index = 0; index < 260; index += 1) {
+        await loadControlledPluginEngineLocations(`locations-evict-${index}`, failing, true);
+      }
+      const before = version.result.current;
+      await act(async () => {
+        resetControlledPluginEnginesBackoff();
+      });
+      expect(version.result.current).toBeGreaterThan(before);
+      version.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('wakes the affected readers when a reconnect reset clears their retry', async () => {
     const failing = vi.fn(async () => {
       throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
