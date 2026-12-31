@@ -132,6 +132,7 @@ async function setupHostFixture(context: TestContext) {
     config,
     modelContext,
     pushes,
+    after: t.after,
     setHeld(next: boolean) {
       if (held !== next) {
         held = next;
@@ -337,7 +338,7 @@ test('extra Claude subscription accounts merge with Desktop pool rules across ma
     isHeld: () => false,
     holdGeneration: () => 0,
   });
-  t.after(() => discovery.close());
+  f.after(async () => { discovery.close(); await discovery.waitForIdleForTest(); });
   discovery.attachRuntime({
     maker: {
       refreshAgentLocalModels: async (kind, options) => {
@@ -637,7 +638,7 @@ test('Host auth service forwards Claude and Codex login/logout transitions to na
       logoutAgent: async () => {},
     } as unknown as Maker,
   });
-  t.after(() => service.close());
+  f.after(() => service.close());
 
   loginEntered = Promise.withResolvers<void>();
   const claudeLogin = service.invoke('maker:auth:trigger-login', ['claude-code'], 'win:1');
@@ -704,7 +705,7 @@ test('signing-in account skips model probes and keeps its previous list intact u
     isHeld: () => false,
     holdGeneration: () => 0,
   });
-  t.after(() => discovery.close());
+  f.after(async () => { discovery.close(); await discovery.waitForIdleForTest(); });
   discovery.attachRuntime({
     maker: {
       refreshAgentLocalModels: async (kind, options) => {
@@ -784,7 +785,7 @@ test('pool account login and removal flow from changed notification to window pr
     holdGeneration: () => f.holdGen(),
     onModelsChanged: () => changedGate.resolve(),
   });
-  t.after(() => discovery.close());
+  f.after(async () => { discovery.close(); await discovery.waitForIdleForTest(); });
   discovery.attachRuntime({
     maker: {
       refreshAgentLocalModels: async (kind, options) => {

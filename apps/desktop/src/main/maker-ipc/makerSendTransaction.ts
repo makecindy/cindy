@@ -9,7 +9,7 @@ import { getSessionRuntimeGeneration, sessionRuntimeGenerationMatches } from './
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import {
-  CodexAccountReadDeferred, codexAccountReadRetryAttempt, codexAccountReadRetryIdentities,
+  CodexAccountReadDeferred, currentCodexAccountReadRetryIdentity, codexAccountReadRetryIdentities,
   codexAccountReadRetryIdentityChanged,
 } from '../subscription-accounts/accountServiceError.js';
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
@@ -90,6 +90,7 @@ import {
 import { isCredentialModeSwitchBusyError } from '../maker-host/codex-credential-switch.js';
 import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { isUndeliveredResumeRefusal, withUndispatchedInput } from './sharedSessionResumeRecovery.js';
 import type { SharedReconnectSendEvidence } from '../remote-agent/controller/proxyHandle.js';
 import { isUndispatchedRemoteInput, RemoteAgentRemoteError } from '../remote-agent/controller/runClient.js';
 import { effectiveRoutineLivePlanMode, routinePermissionSnapshot } from '../maker-host/routinePermission.js';
@@ -1878,7 +1879,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         recovery?.onReplacementSession(sess);
       }
 
-      const identity = codexAccountReadRetryAttempt.getStore()?.identity;
+      const identity = currentCodexAccountReadRetryIdentity();
       let assertCodexReadRetryDispatchable: (() => void) | undefined;
       if (identity) {
         const current = sess;
@@ -2989,7 +2990,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ) };
       } catch (error) {
         const failure = sendEvidence?.failure;
-        const uncertain = failure ? failure.kind === 'unconfirmed' : awaitingSendAck &&
+        const resumeRefused = isUndeliveredResumeRefusal(error);
+        const uncertain = failure ? failure.kind === 'unconfirmed' : awaitingSendAck && !resumeRefused &&
           !(error instanceof TurnDispatchRejectedError) && !isUndispatchedRemoteInput(error);
         if (uncertain) {
           wireNotePlan?.markDeviceUncertain();
@@ -3030,6 +3032,54 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           isSubscriptionAccountUnavailableError(err) &&
           latestSession === sess &&
           !sess.isTurnRunning();
+        const resumeRetryCurrent = () => !requestedSendOpts.signal?.aborted && !reconnectInput?.signal.aborted &&
+          !reconnectInput?.schedulerRunSignal?.aborted && !reconnectInput?.wasStopped?.() &&
+          reconnectInput?.isCurrent() !== false;
+        if (resumeRefused && !recovery && !closingRetry && createOpts && !sendAccepted &&
+          isProviderShareAgentDeviceId(sess.agentDeviceId) && !sess.remoteHostId && sess.agentKind !== 'acp' &&
+          !sendEvidence?.handedToTransport && latestSession === sess && !sess.isTurnRunning() && resumeRetryCurrent()) {
+          await deps.closeSessionIfCurrent(sessionId).catch(() => undefined);
+          if (deps.getSession(sessionId) !== sess && resumeRetryCurrent()) {
+            deps.log.info('send: shared resume refused before dispatch; recovering once', { sessionId });
+            for (const clientId of userPromptPreviewClientIds) {
+              deps.rollbackUserPromptPreview?.(userPromptPreviewSessionId!, clientId, 'maker_send:failed-before-dispatch');
+            }
+            if (directPreDispatchHookStarted) deps.onUndispatchedDirectUserTurn?.(sessionId);
+            undoSchedulerRetryDispatch?.();
+            cancelCardReply?.();
+            cancelQuestionReply?.();
+            undoSchedulerRetryDispatch = cancelCardReply = cancelQuestionReply = undefined;
+            requestedSendOpts.onUndispatchedRetry?.();
+            disposeReconnect();
+            const inputClientIds = [
+              ...(persistUserMessage ? [persistUserMessage.clientId] : []),
+              ...persistedBatchRows,
+            ];
+            const rebuilt = await withUndispatchedInput(inputClientIds, () => rebuildClosingOrErrorSession(
+              sessionId,
+              createOpts,
+              requestedSendOpts.signal,
+              'shared-resume-retry',
+              rewindPersistedUserMessageAfterClearIfStale,
+              scheduledDispatch,
+            ));
+            if (rebuilt.kind === 'failure') return rebuilt.result;
+            const retried = await dispatch(
+              rebuilt.session,
+              outgoingMessage,
+              so,
+              sessionId,
+              createOpts,
+              dispatchProductTurn,
+              undefined,
+              retryHandoff,
+              true,
+              userMessagePersisted,
+            );
+            if (retried.accepted && userMessagePersisted) cleanupAfterAcceptance?.();
+            return retried;
+          }
+        }
         if (canRebuildClosedSession || canRebuildUnavailableRemoteWithoutNative) {
           deps.log.info(
             canRebuildUnavailableRemoteWithoutNative

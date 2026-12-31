@@ -9,6 +9,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { refreshProviderShareFavoriteMembership, refreshProviderShareReceived, resetProviderShareStoreForTests, useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { invalidateRemoteCatalogSnapshots, refreshRemoteCatalogSnapshot } from '@/lib/remoteCatalogSnapshot';
+import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
 import * as providers from '@/hooks/useDeviceProviders';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import {
@@ -1840,6 +1841,117 @@ describe('received-share model catalog freshness', () => {
     await flushMounted();
     expect(providers.getCachedDeviceProviders(target)).toBeNull();
     expect(f.providerReads()).toBe(reads + 1);
+  });
+
+  describe('while nobody can see the window', () => {
+    let uninstallGate: (() => void) | undefined;
+    afterEach(() => {
+      uninstallGate?.();
+      uninstallGate = undefined;
+      delete (window as { __xdtHiddenAnimationGateLastHidden?: boolean }).__xdtHiddenAnimationGateLastHidden;
+      vi.useRealTimers();
+    });
+
+    async function mountRoutedShare() {
+      vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+      const f = await mountSharePicker();
+      const original = f.invoke.getMockImplementation()!;
+      const routed: string[] = [];
+      f.invoke.mockImplementation(async (device, channel, ...args: unknown[]) => {
+        if (channel !== CONTROLLED_MODEL_CATALOG_CHANNEL) return original(device, channel);
+        const request = (args[0] as { channel: string }[])[0];
+        routed.push(request.channel);
+        return original(device, request.channel);
+      });
+      let hiddenChanged: (hidden: boolean, physicalHidden?: boolean) => void = () => undefined;
+      Object.assign(window.electronAPI, {
+        onWindowHiddenChange: (listener: typeof hiddenChanged) => {
+          hiddenChanged = listener;
+          return () => undefined;
+        },
+      });
+      uninstallGate = installHiddenAnimationGate();
+      const target = modelCatalogKey('share:a', 'task-host')!;
+      const hook = await renderHookFixture(() => providers.useDeviceProviders(target));
+      await flushMounted();
+      return {
+        f, hook, routed,
+        reads: () => f.invoke.mock.calls.length,
+        lock: async () => { await act(async () => { hiddenChanged(true, false); }); await flushMounted(); },
+        unlock: async () => { await act(async () => { hiddenChanged(false); }); await flushMounted(); },
+        pollFor: async (minutes: number, next: () => ProviderShareReceived[] = () => [receivedShare()]) => {
+          for (let minute = 0; minute < minutes; minute += 1) {
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); f.push(next()); });
+            await flushMounted();
+          }
+        },
+      };
+    }
+
+    it('stops rereading an unchanged share every minute while locked and catches up once on unlock', async () => {
+      const r = await mountRoutedShare();
+      await r.pollFor(1);
+      expect(r.routed.slice(-4).sort()).toEqual([
+        'maker:get-capabilities', 'maker:get-capabilities', 'maker:get-capabilities', 'maker:provider:list',
+      ]);
+
+      await r.lock();
+      const lockedFrom = r.routed.length;
+      await r.pollFor(20);
+      expect(r.routed.length).toBe(lockedFrom);
+
+      r.f.setProviders([provider('after-unlock')]);
+      await r.unlock();
+      expect(r.routed.length).toBe(lockedFrom + 4);
+      expect(r.hook.result.current.providers[0]?.id).toBe('after-unlock');
+
+      await r.lock();
+      await r.unlock();
+      expect(r.routed.length).toBe(lockedFrom + 4);
+    });
+
+    it('keeps the visible cadence for an hour and only renews expiring snapshots over a locked hour', async () => {
+      const r = await mountRoutedShare();
+      const trusted = { stale: false, remainingMs: PROVIDER_METADATA_TRUST_MS };
+      r.f.setContinuity({ provider: trusted, capabilities: trusted });
+      const start = r.routed.length;
+      await r.pollFor(60);
+      const visible = r.routed.length - start;
+      await r.lock();
+      const lockedFrom = r.routed.length;
+      await r.pollFor(60);
+      const locked = r.routed.length - lockedFrom;
+      expect(visible).toBe(240);
+      expect(locked).toBeGreaterThan(0);
+      expect(locked).toBeLessThanOrEqual(8);
+      expect(r.hook.result.current.providers[0]?.id).toBe('shared-model-provider');
+    });
+
+    it('still applies a pause immediately and does not reread it on unlock', async () => {
+      const r = await mountRoutedShare();
+      await r.lock();
+      await r.pollFor(1);
+      const beforePause = r.routed.length;
+      r.f.setProviders([]);
+      r.f.setSnapshot(receivedSnapshot([receivedShare({ status: 'paused' })]));
+      await r.pollFor(1, () => [receivedShare({ status: 'paused' })]);
+      expect(r.routed.length).toBeGreaterThan(beforePause);
+      expect(r.hook.result.current.providers).toEqual([]);
+      const reads = r.reads();
+      await r.unlock();
+      expect(r.reads()).toBe(reads);
+    });
+
+    it('drops the owed reread when the account changes before unlock', async () => {
+      const r = await mountRoutedShare();
+      await r.lock();
+      await r.pollFor(1);
+      await act(async () => { setDataOwnerGeneration('next-owner', 9); });
+      await flushMounted();
+      const reads = r.reads();
+      await r.unlock();
+      expect(r.reads()).toBe(reads);
+    });
   });
 
   it('refreshes the model capability consumer after the settings catalog unmounts', async () => {

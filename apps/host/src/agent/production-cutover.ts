@@ -13,7 +13,7 @@ import { localWriterBoot, prepareRetirementCutover } from './retirement-coordina
 import { createDesktopScanner } from './profile-coexistence.js';
 import { admitHostProfile } from './handover-admission.js';
 import { once } from 'node:events';
-import { chmodSync, existsSync, lstatSync, realpathSync, unlinkSync, watch } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, realpathSync, unlinkSync, watch, type BigIntStats } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
@@ -332,6 +332,21 @@ export async function captureCutoverStartup(profile: string, requested = false, 
   return captureDefaultStartup(profile, requested);
 }
 
+const macBoot = {
+  startupDisk: () => lstatSync('/System/Volumes/Data', { bigint: true }).dev,
+  launchdStarted: async () => (await execFile('/bin/ps', ['-p', '1', '-o', 'lstart='],
+    { timeout: 4000, env: { LC_ALL: 'C', TZ: 'UTC0' } })).stdout,
+};
+
+export async function quietProfileBootTime(profile: Pick<BigIntStats, 'dev' | 'ctimeNs'>, kernelStarted: bigint, mac = macBoot) {
+  try {
+    if (mac.startupDisk() !== profile.dev) return;
+    const launchdStarted = BigInt(Date.parse((await mac.launchdStarted()).trim() + ' GMT')) * 1_000_000n;
+    const started = launchdStarted < kernelStarted ? launchdStarted : kernelStarted;
+    return profile.ctimeNs < started ? started : undefined;
+  } catch { return; }
+}
+
 async function captureDefaultStartup(profile: string, requested: boolean) {
   if (process.platform === 'linux') {
     const linux = discoverLinuxCutover(profile, requested);
@@ -352,8 +367,11 @@ async function captureDefaultStartup(profile: string, requested: boolean) {
   const started = await execFile('/usr/sbin/sysctl', ['-n', 'kern.boottime'], { timeout: 4000, env: { LC_ALL: 'C' } });
   const match = /\bsec\s*=\s*(\d+)\s*,/.exec(started.stdout);
   if (!match || !stamp.isDirectory()) throw new AdmissionError('HANDOVER_UNVERIFIED');
-  const quietSinceBoot = stamp.ctimeNs < BigInt(match[1]) * 1_000_000_000n;
-  return { scope, before, boot, retired, registered, quietSinceBoot, revision: String(stamp.ctimeNs) };
+  const kernelStarted = BigInt(match[1]) * 1_000_000_000n;
+  const quietSinceBoot = stamp.ctimeNs < kernelStarted;
+  const bootStartedAt = await quietProfileBootTime(stamp, kernelStarted);
+  return { scope, before, boot, retired, registered, quietSinceBoot, revision: String(stamp.ctimeNs),
+    ...(bootStartedAt === undefined ? {} : { bootStartedAt }) };
 }
 
 export async function openProductionCutover(profile: string, snapshot: Awaited<ReturnType<typeof captureCutoverStartup>>,
@@ -471,7 +489,9 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       return true;
     };
     const scan = createDesktopScanner(profile, undefined, undefined, { requireAdmissionClient: true });
+    const { bootStartedAt } = snapshot;
     const proof = await prepareRetirementCutover({ target: profile, witness, cleanRestart, readBoot: async () => snapshot.boot,
+      ...(bootStartedAt === undefined ? {} : { bootStartedAt }),
       barrier: {
         assertCurrent, observedTreeExited: async () => false,
         writers: async () => ({ complete: true, pids: await scan() }),

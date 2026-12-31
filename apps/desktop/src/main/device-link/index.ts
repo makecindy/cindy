@@ -2153,7 +2153,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
           isCurrent: () => { assertCurrent(); return true; },
           get: (sharedTaskId) => sharedTaskApi.get(sharedTaskId),
           openLink: () => probeClient.isLinkReady(deviceId) ? Promise.resolve() : openRemoteLink(deviceId, { observed: false }),
-          invoke: (probeChannel, probeArgs) => probeClient.invoke(deviceId, { channel: probeChannel, args: probeArgs }),
+          invoke: (probeChannel, probeArgs) => probeClient.invoke(deviceId, { channel: probeChannel, args: probeArgs }, undefined, { preSend: assertCurrent }),
         });
       }
       await ensureInvokeLinkReady(
@@ -2163,7 +2163,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         assertCurrent,
       );
       return probeClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-        { preSend: assertCurrent });
+        { preSend: assertCurrent, noResultCache: true });
     },
     onUnresponsiveChanged: (deviceId, unresponsive, recovered) => {
       broadcast(DEVICE_LINK_PUSH.RESPONSIVENESS_CHANGED, { deviceId, unresponsive, recovered });

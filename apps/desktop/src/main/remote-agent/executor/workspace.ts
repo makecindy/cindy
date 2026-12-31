@@ -660,8 +660,13 @@ const PATH_SUFFIX = /[/\\][^\s\x60'";:|&)<>}\]*?$%]*/y;
 
 export type SeparatorStyle = 'target' | 'source';
 
+function mappedBase(to: string, hasSuffix: boolean): string {
+  if (!hasSuffix && /^(?:[A-Za-z]:)?[\\/]$/.test(to)) return to;
+  return to.replace(/[\\/]+$/, '');
+}
+
 function joinMapped(to: string, matched: string, suffix: string, style: SeparatorStyle, escapedSeparators = false): string {
-  const base = to.replace(/[\\/]+$/, '');
+  const base = mappedBase(to, suffix.length > 0);
   const escaped = escapedSeparators && separatorToken(matched.replace(/^[\\/]{2}(?=[^\\/])/, '')) === '\\\\';
   const suffixSeparators = escaped ? /\\\\|[\\/]/g : /[\\/]/g;
   if (style === 'source' && WINDOWS_PATH.test(base)) {
@@ -678,6 +683,10 @@ export interface PathSpellingHooks {
   record?(level: SpellingLevel, output: string, input: string): void;
   restore?(level: SpellingLevel, input: string): string | undefined;
 }
+
+export const agentContentPathOptions = {
+  separators: 'source', wholeSeparators: 'source', escapedSeparators: true,
+} as const;
 
 export interface ProjectPathTextOptions {
   separators?: SeparatorStyle;
@@ -1356,8 +1365,7 @@ export class ExecutorWorkspace {
 
   private contentFromAgent(text: string, spellings?: PathSpellings, options: ProjectPathTextOptions = {}, pass?: 'A' | 'B' | 'unique'): string {
     return projectPathText(text, this.agentPathsToLocal(), 'text', (mapped) => fs.existsSync(mapped), {
-      ...options, separators: 'source', wholeSeparators: 'source', spellings: spellings?.restorer(pass), continuesName: this.localContinuesName,
-      escapedSeparators: true,
+      ...options, ...agentContentPathOptions, spellings: spellings?.restorer(pass), continuesName: this.localContinuesName,
     });
   }
 
@@ -1398,8 +1406,12 @@ export class ExecutorWorkspace {
   }
 
   mapCommand(command: string, dialect: 'bash' | 'cmd' = 'bash'): string {
+    return ExecutorWorkspace.projectCommand(command, this.aliases, dialect, process.platform);
+  }
+
+  static projectCommand(command: string, mappings: readonly ExecutorPathAlias[], dialect: 'bash' | 'cmd', platform: NodeJS.Platform) {
     let upperCommand: string | undefined;
-    const candidate = this.aliases.findLast(({ from }) => {
+    const candidate = mappings.findLast(({ from }) => {
       const prefix = from.endsWith('/') || from.endsWith('\\') ? from.replace(/[\\/]+$/, '') : from;
       if (prefix.length <= 2 || prefix.length > command.length) return false;
       if (!WINDOWS_PATH.test(from)) return command.includes(prefix.replaceAll('\\', '/'));
@@ -1407,9 +1419,9 @@ export class ExecutorWorkspace {
       return !/^[ -~]+$/.test(tail) || (upperCommand ??= command.toUpperCase()).includes(tail.toUpperCase());
     });
     if (!candidate) return command;
-    const aliases = this.aliases.map((alias) => ({
+    const aliases = mappings.map((alias) => ({
       from: alias.from,
-      to: process.platform === 'win32' ? alias.to.replace(/\\/g, '/') : alias.to,
+      to: platform === 'win32' ? alias.to.replace(/\\/g, '/') : alias.to,
     })).filter((alias) => alias.from.replace(/[\\/]+$/, '').length > 2)
       .sort((a, b) => b.from.length - a.from.length);
     if (!aliases.length) return command;
@@ -1884,7 +1896,8 @@ export class ExecutorWorkspace {
         }
       }
       const suffixSeparators = windowsPath && dialect === 'bash' ? /\\\\|[\\/]/g : /[\\/]/g;
-      result += command.slice(end, start) + quote(alias.to.replace(/[\\/]+$/, ''), context)
+      const base = mappedBase(alias.to, /[\\/]/.test(command[suffixStart] ?? ''));
+      result += command.slice(end, start) + quote(base, context)
         + command.slice(suffixStart, suffixEnd).replace(suffixSeparators, separator);
       end = suffixEnd;
     }

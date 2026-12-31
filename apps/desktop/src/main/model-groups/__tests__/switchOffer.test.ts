@@ -1419,6 +1419,59 @@ describe('model group session bindings', () => {
     expect(readModelGroupSessionBinding('new')).toEqual({ selection: { type: 'route', id: 'r2' }, pickedKey: CURRENT, at: 10_000 });
   });
 
+  it.each([
+    ['bind', 'EBUSY'], ['bind', 'EIO'], ['detach', 'EIO'],
+  ])('preserves other tasks when %s cannot read the file (%s)', async (action, code) => {
+    const selection = { type: 'route', id: 'r1' } as const;
+    expect(bindModelGroupSession('a', selection, CURRENT, 1, { taskEffort: true, taskEffortLevel: 'high' })).toBe(true);
+    expect(bindModelGroupSession('b', selection, CURRENT, 2)).toBe(true);
+    unbindModelGroupSession('detached', 3);
+    const original = fs.readFileSync(paths.file, 'utf8');
+    const changed = vi.fn();
+    const unsubscribe = subscribeModelGroupSessionBindings(changed);
+    const read = vi.spyOn(atomicFiles, 'readAtomicFileSync').mockImplementation(() => {
+      throw Object.assign(new Error('read failed'), { code });
+    });
+    try {
+      if (action === 'bind') {
+        expect.soft(bindModelGroupSession('c', selection, CURRENT, 4)).toBe(false);
+      } else {
+        expect.soft(() => unbindModelGroupSession('b', 5, { throwOnFailure: true }))
+          .toThrow(expect.objectContaining({ code: 'PRECONDITION_FAILED' }));
+      }
+      expect(fs.readFileSync(paths.file, 'utf8')).toBe(original);
+      expect(changed).not.toHaveBeenCalled();
+      expect(await readModelGroupBindingForDispatch('a')).toMatchObject({ taskEffortLevel: 'high' });
+      expect(await readModelGroupBindingForDispatch('c')).toBeNull();
+    } finally {
+      read.mockRestore();
+      unsubscribe();
+    }
+    expect(bindModelGroupSession('c', selection, CURRENT, 6)).toBe(true);
+    expect(readModelGroupSessionBinding('a')).toMatchObject({ taskEffortLevel: 'high' });
+    expect(readModelGroupSessionBinding('b')).toMatchObject({ at: 2 });
+    expect(readModelGroupSessionBinding('c')).toMatchObject({ at: 6 });
+    expect(isModelGroupSessionDetached('detached')).toBe(true);
+  });
+
+  it('retries a failed cold read and preserves recovered backup entries on the next save', () => {
+    const selection = { type: 'route', id: 'r1' } as const;
+    const entry = { selection, pickedKey: CURRENT, at: 1 };
+    fs.writeFileSync(paths.file + '.bak', JSON.stringify({ bindings: { a: entry }, detached: { b: 2 } }));
+    const read = vi.spyOn(atomicFiles, 'readAtomicFileSync').mockImplementationOnce(() => {
+      throw new atomicFiles.AtomicBackupUnrecoverableError(paths.file);
+    });
+    try {
+      expect(isModelGroupSessionDetached('b')).toBe(false);
+      expect(isModelGroupSessionDetached('b')).toBe(true);
+    } finally {
+      read.mockRestore();
+    }
+    expect(bindModelGroupSession('c', selection, CURRENT, 3)).toBe(true);
+    expect(readModelGroupSessionBinding('a')).toEqual(entry);
+    expect(isModelGroupSessionDetached('b')).toBe(true);
+  });
+
   it('reads a damaged file or a record left by an old mode as no record, and overwrites it on the next write', () => {
     fs.writeFileSync(paths.file, JSON.stringify({ bindings: { s1: { selection: { type: 'mode', id: 'm1' }, pickedKey: CURRENT, at: 1 } } }));
     expect(readModelGroupSessionBinding('s1')).toBeNull();
