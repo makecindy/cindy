@@ -326,6 +326,14 @@ test('page tools accept a null task without changing task-bound context', async 
     },
     getCurrentDbClientSnapshot: () => undefined,
     createCustomMcpStore: () => ({}), createCustomMcpRegistry: () => ({}),
+    appServerRevision: () => 'rev',
+    createHostCustomMcpOAuth: () => ({
+      oauthFor: () => undefined,
+      oauthState: () => undefined,
+      authorizeMcp: async () => {},
+      forgetMcpOAuth() {},
+      close() {},
+    }),
     createAppServerProxyFactory: () => () => undefined,
     createPluginAppRegistry: () => ({ setPluginPageToolRunner(runner) { runPageTool = runner; } }),
     dataOwnerStorageKey: value => value,
@@ -338,6 +346,7 @@ test('page tools accept a null task without changing task-bound context', async 
     createPluginAppPublisher: () => () => undefined,
     createGhostAttachmentResolver: () => () => undefined,
     createImageCacheStore: () => ({}), hostChatAttachments: {},
+    createHostImageImport: () => async () => ({ ok: false }), hostBlobStore: {}, hostMediaIngest: {}, hostMediaJournal: {},
     createGhostGateway: () => ({ setPageControlGhostProvider() {}, getCindyGhostsMcpDeps(context, hostDeps) {
       grantDeps.push(hostDeps);
       contexts.push(context);

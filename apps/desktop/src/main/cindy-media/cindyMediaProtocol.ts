@@ -2,9 +2,11 @@ import { protocol, type CustomScheme } from 'electron';
 import { planUploadImageResize } from '@cindy/maker-shared/upload-image-resize';
 import { USER_IMAGE_TILE_HEIGHTS, USER_IMAGE_TILE_MIN_RATIO } from '@cindy/maker-shared/user-image-strip';
 
-import { COMPOSER_IMAGE_PREVIEW_LONG_EDGE, composerImagePreviewSource, LONG_IMAGE_RATIO } from '../../shared/composerImagePreview';
+import { COMPOSER_IMAGE_PREVIEW_LONG_EDGE, isLargeImage, parseComposerImagePreview, LONG_IMAGE_RATIO, type PreviewKind } from '../../shared/composerImagePreview';
+import { stripMediaReloadMark } from '../../shared/mediaReload';
 import { probeImageSize } from '../cindy-brain/imageProbe';
 import { createImagePreviewCache, THUMB_INPUT_MAX_BYTES, type ChatThumbnailRenderer } from '../device-link/chatThumbnail';
+import { createLargeImagePreviews, type LargeImageRenderer } from './largeImagePreview';
 import { createComposerPreviewRenderer } from './composerPreviewClient';
 import { hdrTransferOf, readPngHdrChunks } from '../hdrAvatarToSdr';
 import * as blobStore from './blobStore.desktop';
@@ -24,8 +26,11 @@ async function readComposerPreview(
   render: ChatThumbnailRenderer<Buffer>,
   cache: ReturnType<typeof createImagePreviewCache>,
   cacheKey: string,
+  large: ReturnType<typeof createLargeImagePreviews>,
+  kind: PreviewKind,
+  signal: AbortSignal,
 ) {
-  const cached = cache.get(cacheKey);
+  const cached = large.get(cacheKey, kind) ?? (kind === 'fit' ? undefined : cache.get(cacheKey));
   if (cached) {
     const { file } = await blobStore.openBlobFile(source);
     await file.close();
@@ -34,9 +39,12 @@ async function readComposerPreview(
   const original = await blobStore.readFile(source);
   if (stale()) return null;
   const { buffer, mimeType } = original;
-  if (buffer.length > THUMB_INPUT_MAX_BYTES) return original;
   const size = probeImageSize(buffer);
-  if (!size) return original;
+  if (size && isLargeImage(size)) {
+    return { mimeType, deferred: large.request(cacheKey, kind, buffer, size.width * size.height, stale, signal) };
+  }
+  if (!size || typeof kind !== 'string') return null;
+  if (kind === 'fit' || buffer.length > THUMB_INPUT_MAX_BYTES) return original;
   const target = planUploadImageResize(size.width, size.height, {
     maxLongEdge: COMPOSER_IMAGE_PREVIEW_LONG_EDGE,
     minShortEdge: USER_IMAGE_TILE_HEIGHTS.one * 2,
@@ -79,38 +87,50 @@ export const cindyMediaSchemePrivilege: CustomScheme = {
   },
 };
 
-export function registerCindyMediaProtocolHandler(render = createComposerPreviewRenderer()): void {
+export function registerCindyMediaProtocolHandler(
+  render = createComposerPreviewRenderer(),
+  renderLarge?: LargeImageRenderer,
+): void {
+  const large = createLargeImagePreviews(renderLarge);
   const cache = createImagePreviewCache();
   let activePreviews = 0;
   const waiting: Array<() => void> = [];
   protocol.handle(SCHEME, async (request) => {
+    const url = stripMediaReloadMark(request.url);
     try {
-      const source = composerImagePreviewSource(request.url);
-      if (source) {
+      const previewRequest = parseComposerImagePreview(url);
+      if (previewRequest) {
+        const { source, kind } = previewRequest;
         const blob = blobStore.parseBlobUrl(source);
         if (!blob) return new Response(null, { status: 403 });
         const root = blobStore.getBlobsRoot();
         if (activePreviews < MAX_ACTIVE_PREVIEWS) activePreviews++;
         else await new Promise<void>((resolve) => waiting.push(resolve));
+        const stale = () => request.signal.aborted || blobStore.getBlobsRoot() !== root;
+        let result;
         try {
-          const stale = () => request.signal.aborted || blobStore.getBlobsRoot() !== root;
           if (stale()) return new Response(null, { status: 403 });
-          const preview = await readComposerPreview(source, stale, render, cache, root + '\0' + source);
-          if (!preview || stale()) return new Response(null, { status: 403 });
-          void ledger.touchBlob(blob.hash);
-          return buildRangedMediaResponse({
-            ...preview,
-            rangeHeader: request.headers.get('range'),
-            cacheControl: 'public, max-age=31536000, immutable',
-          });
+          const key = root + '\0' + (typeof kind === 'string' ? source : url);
+          result = await readComposerPreview(source, stale, render, cache, key, large, kind, request.signal);
         } finally {
           const next = waiting.shift();
           if (next) next();
           else activePreviews--;
         }
+        if (!result || stale()) return new Response(null, { status: 403 });
+        const data = 'deferred' in result ? await result.deferred : result.buffer;
+        if (stale()) return new Response(null, { status: 403 });
+        if (!data) return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store' } });
+        void ledger.touchBlob(blob.hash);
+        return buildRangedMediaResponse({
+          buffer: Buffer.isBuffer(data) ? data : data.original,
+          mimeType: 'deferred' in result && Buffer.isBuffer(data) ? 'image/webp' : result.mimeType,
+          rangeHeader: request.headers.get('range'),
+          cacheControl: typeof kind === 'string' ? 'public, max-age=31536000, immutable' : 'no-store',
+        });
       }
-      if (blobStore.parseOrgSplashUrl(request.url)) {
-        const { buffer, mimeType } = await blobStore.readOrgSplashFile(request.url);
+      if (blobStore.parseOrgSplashUrl(url)) {
+        const { buffer, mimeType } = await blobStore.readOrgSplashFile(url);
         return buildRangedMediaResponse({
           buffer,
           mimeType,
@@ -118,13 +138,13 @@ export function registerCindyMediaProtocolHandler(render = createComposerPreview
           cacheControl: 'public, max-age=31536000, immutable',
         });
       }
-      const wallpaper = blobStore.parseClientWallpaperUrl(request.url);
-      const parsed = blobStore.parseBlobUrl(request.url);
+      const wallpaper = blobStore.parseClientWallpaperUrl(url);
+      const parsed = blobStore.parseBlobUrl(url);
       const blobMime = parsed && blobStore.mimeForExt(parsed.ext);
       if (wallpaper?.ext === '.mp4' || blobMime?.startsWith('video/') || blobMime?.startsWith('audio/')) {
         const opened = parsed
-          ? await blobStore.openBlobFile(request.url)
-          : await blobStore.openClientWallpaperVideo(request.url);
+          ? await blobStore.openBlobFile(url)
+          : await blobStore.openClientWallpaperVideo(url);
         if (parsed) void ledger.touchBlob(parsed.hash);
         return await buildRangedFileResponse({
           ...opened,
@@ -134,8 +154,8 @@ export function registerCindyMediaProtocolHandler(render = createComposerPreview
         });
       }
       const { buffer, mimeType } = wallpaper
-        ? await blobStore.readClientWallpaperFile(request.url)
-        : await blobStore.readFile(request.url);
+        ? await blobStore.readClientWallpaperFile(url)
+        : await blobStore.readFile(url);
       if (parsed) void ledger.touchBlob(parsed.hash);
       return restrictSvg(buildRangedMediaResponse({
         buffer,

@@ -339,13 +339,16 @@ describe('TeamPluginDetail', () => {
   });
 
   it('does not save an audience over the per-kind limit', async () => {
-    const emails = Array.from({ length: 502 }, (_, index) => `u${index}@acme.com`);
+    const emails = Array.from({ length: 5002 }, (_, index) => `u${index}@acme.com`);
     mount(plugin({ visibilityAudience: { type: 'matchAny', emails } }));
     fireEvent.click(await screen.findByRole('button', { name: `${team}.edit` }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'settings.ghosts.audience.picker.remove u0@acme.com' }));
     expect(within(dialog).getByText('settings.ghosts.audience.tooMany')).toBeTruthy();
-    expect(within(dialog).getByRole('button', { name: `${team}.save` })).toHaveProperty('disabled', true);
+    const save = within(dialog).getByRole('button', { name: `${team}.save` });
+    expect(save).toHaveProperty('disabled', true);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.ghosts.audience.picker.remove u1@acme.com' }));
+    expect(save).toHaveProperty('disabled', false);
   });
 
   it('renders the detail when the server sends malformed counters', async () => {
