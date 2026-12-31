@@ -7,7 +7,10 @@ import {
   ReviewRepoSelector,
   setSelectedReviewRepo,
 } from './ReviewRepoSelector';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { Badge } from '@/components/ui/badge';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { SearchInput } from '@/components/ui/search-input';
@@ -989,6 +992,8 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     repoRoot: data?.scope.repoRoot ?? null,
     workdir: ctx.workdir,
   };
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
 
   const isWriteScopeStillCurrent = useCallback(
     (
@@ -1207,11 +1212,12 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         ) {
           if (
             latestWriteScopeRef.current.sessionId === capturedSessionId &&
+            latestWriteScopeRef.current.repoPath === capturedRepoPath &&
             getDataOwnerGeneration().generation === capturedOwner.generation
           ) {
             setOperationError(t('rightSidebar.review.staleDiff'));
             setOperationSummary(null);
-            refresh();
+            refreshRef.current();
           }
           return;
         }
@@ -1266,11 +1272,12 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         ) {
           if (
             latestWriteScopeRef.current.sessionId === capturedSessionId &&
+            latestWriteScopeRef.current.repoPath === capturedRepoPath &&
             getDataOwnerGeneration().generation === capturedOwner.generation
           ) {
             setOperationError(t('rightSidebar.review.staleDiff'));
             setOperationSummary(null);
-            refresh();
+            refreshRef.current();
           }
           return;
         }
@@ -1326,11 +1333,12 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         ) {
           if (
             latestWriteScopeRef.current.sessionId === capturedSessionId &&
+            latestWriteScopeRef.current.repoPath === capturedRepoPath &&
             getDataOwnerGeneration().generation === capturedOwner.generation
           ) {
             setOperationError(t('rightSidebar.review.staleDiff'));
             setOperationSummary(null);
-            refresh();
+            refreshRef.current();
           }
           return;
         }
@@ -1901,8 +1909,10 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       <ReviewComments
         sessionId={crossSession ? '' : sessionId}
         deviceId={deviceLinkDeviceId}
-        repoPath={effectiveRepoPath}
-        draftScopeKey={effectiveRepoPath ?? data?.scope.repoRoot ?? null}
+        repoPath={source === 'turn' ? null : effectiveRepoPath}
+        draftScopeKey={
+          source === 'turn' ? 'turn' : (effectiveRepoPath ?? data?.scope.repoRoot ?? null)
+        }
       >
       <header
         ref={setHeaderEl}
@@ -2013,6 +2023,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
             )}
             {!svn && <CommitOrPushDropdown
               key={`${sessionId ?? ''}\0${effectiveRepoPath ?? ''}\0${data?.scope.repoRoot ?? ''}`}
+              draftKey={`${sessionId ?? ''}\0${effectiveRepoPath ?? ''}\0${data?.scope.repoRoot ?? ''}`}
               branchLabel={branchLabel}
               totalAdd={totalAdd}
               totalDel={totalDel}
@@ -2446,7 +2457,29 @@ function getPushControlState({
   };
 }
 
+const MAX_RETAINED_COMMIT_DRAFTS = 64;
+const commitDraftByScope = new Map<string, { message: string; includeUnstaged: boolean }>();
+
+subscribeDataOwnerGeneration(() => {
+  commitDraftByScope.clear();
+});
+
+function saveCommitDraft(key: string, message: string, includeUnstaged: boolean): void {
+  if (!message && !includeUnstaged) {
+    commitDraftByScope.delete(key);
+    return;
+  }
+  commitDraftByScope.delete(key);
+  commitDraftByScope.set(key, { message, includeUnstaged });
+  while (commitDraftByScope.size > MAX_RETAINED_COMMIT_DRAFTS) {
+    const oldest = commitDraftByScope.keys().next().value;
+    if (oldest === undefined) break;
+    commitDraftByScope.delete(oldest);
+  }
+}
+
 function CommitOrPushDropdown({
+  draftKey,
   branchLabel,
   totalAdd,
   totalDel,
@@ -2460,6 +2493,7 @@ function CommitOrPushDropdown({
   platform,
   onCommit,
 }: {
+  draftKey: string;
   branchLabel: string;
   totalAdd: number;
   totalDel: number;
@@ -2479,8 +2513,27 @@ function CommitOrPushDropdown({
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [message, setMessage] = useState('');
-  const [includeUnstaged, setIncludeUnstaged] = useState(false);
+  const [message, setMessageState] = useState(() => commitDraftByScope.get(draftKey)?.message ?? '');
+  const [includeUnstaged, setIncludeUnstagedState] = useState(
+    () => commitDraftByScope.get(draftKey)?.includeUnstaged ?? false,
+  );
+  const setMessage = useCallback(
+    (next: string) => {
+      setMessageState(next);
+      saveCommitDraft(draftKey, next, includeUnstaged);
+    },
+    [draftKey, includeUnstaged],
+  );
+  const setIncludeUnstaged = useCallback(
+    (updater: (current: boolean) => boolean) => {
+      setIncludeUnstagedState((current) => {
+        const next = updater(current);
+        saveCommitDraft(draftKey, message, next);
+        return next;
+      });
+    },
+    [draftKey, message],
+  );
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const writeDisabledTooltip = writeDisabledText
     ? t('rightSidebar.review.topAction.disabledWriteGateWithReasons', {

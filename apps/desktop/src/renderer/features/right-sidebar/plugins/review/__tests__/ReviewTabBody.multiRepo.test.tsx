@@ -340,10 +340,14 @@ describe('ReviewTabBody multi-repository selection', () => {
       expect(screen.getAllByText('beta.ts').length).toBeGreaterThan(0);
     });
 
+    const getCallsBeforeConfirm = get.mock.calls.length;
     fireEvent.click(confirmBtn);
     await waitFor(() => {
       expect(discardAll).not.toHaveBeenCalled();
     });
+    expect(get.mock.calls.length).toBe(getCallsBeforeConfirm);
+    expect(screen.getAllByText('beta.ts').length).toBeGreaterThan(0);
+    expect(screen.queryAllByText('alpha.ts')).toHaveLength(0);
   });
 
   it('disables repo switching while a git write operation is in progress', async () => {

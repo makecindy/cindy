@@ -30237,18 +30237,8 @@
       "refused": "모델이 요청을 거부했습니다",
       "location": "이 작업에서는 이 위치를 사용할 수 없습니다"
     },
-    "cooldownKind": {
-      "connection": "연결 실패",
-      "billing": "결제 실패",
-      "model": "모델 실패",
-      "device": "기기 실패"
-    },
-    "cooldownScope": {
-      "device": "기기 범위",
-      "provider": "제공자 범위",
-      "account": "계정 범위",
-      "model": "모델 범위"
-    },
+    "cooldownKind": {"connection": "연결 실패", "billing": "결제 실패", "model": "모델 실패", "device": "기기 실패"},
+    "cooldownScope": {"device": "기기 범위", "provider": "제공자 범위", "account": "계정 범위", "model": "모델 범위"},
     "why": {
       "cooldownUntil": "최근 실패로 일시적으로 건너뛰었습니다. 대기 시간은 작업 간 공유되며 선택 시 다시 시도까지 약 {{seconds}}초 남았습니다.",
       "expiringQuota": "할당량이 {{left}}% 남았고 {{reset}}에 초기화되어 먼저 사용",

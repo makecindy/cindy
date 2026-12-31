@@ -30448,18 +30448,8 @@
       "refused": "The model declined the request",
       "location": "This session can’t use this location"
     },
-    "cooldownKind": {
-      "connection": "Connection failure",
-      "billing": "Billing failure",
-      "model": "Model failure",
-      "device": "Device failure"
-    },
-    "cooldownScope": {
-      "device": "Device",
-      "provider": "Provider",
-      "account": "Account",
-      "model": "Model"
-    },
+    "cooldownKind": {"connection": "Connection failure", "billing": "Billing failure", "model": "Model failure", "device": "Device failure"},
+    "cooldownScope": {"device": "Device", "provider": "Provider", "account": "Account", "model": "Model"},
     "why": {
       "cooldownUntil": "Temporarily skipped after a recent failure; shared across sessions. At selection, about {{seconds}} seconds remained before retry.",
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",
