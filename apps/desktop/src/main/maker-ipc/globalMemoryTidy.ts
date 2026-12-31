@@ -16,6 +16,7 @@ import {
   writeTidyRunChangeDetail,
   type CaptureSnapshotResult,
   type TidyChangeStatus,
+  type TidyDetailReadFailure,
   type TidyRunChangeDetailView,
   type TidyRunUndoResult,
 } from './memoryTidyChangesCore.js';
@@ -1031,12 +1032,25 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
     }
   }
 
+  function warnDetailReadFailure(op: 'detail' | 'undo', failure: TidyDetailReadFailure): void {
+    deps.log?.warn('global memory tidy change detail read failed', {
+      op,
+      stage: failure.stage,
+      code: failure.code,
+    });
+  }
+
   async function getRunChangeDetail(runId: string): Promise<TidyRunChangeDetailView | null> {
     if (!isValidTidyRunId(runId)) return null;
     const ownerRoot = deps.readOwnerRoot();
     if (!ownerRoot) throw new Error('Account not ready');
     deps.assertCurrent(ownerRoot);
-    const detail = await readTidyRunChangeDetailView(ownerRoot, runId, () => deps.assertCurrent(ownerRoot));
+    const detail = await readTidyRunChangeDetailView(
+      ownerRoot,
+      runId,
+      () => deps.assertCurrent(ownerRoot),
+      (failure) => warnDetailReadFailure('detail', failure),
+    );
     deps.assertCurrent(ownerRoot);
     return detail;
   }
@@ -1060,7 +1074,12 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
       deps.assertCurrent(ownerRoot);
       const runEntry = state.recentRuns.find((entry) => entry.id === runId);
       if (runEntry?.undoneAt !== undefined) {
-        const detail = await readTidyRunChangeDetailView(ownerRoot, runId, () => deps.assertCurrent(ownerRoot));
+        const detail = await readTidyRunChangeDetailView(
+          ownerRoot,
+          runId,
+          () => deps.assertCurrent(ownerRoot),
+          (failure) => warnDetailReadFailure('undo', failure),
+        );
         return {
           runId,
           status: 'already-undone',
@@ -1078,6 +1097,7 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
         liveTeammates,
         assertCurrent: () => deps.assertCurrent(ownerRoot),
         now,
+        onDetailReadFailure: (failure) => warnDetailReadFailure('undo', failure),
       });
       if (result.status === 'undone' && result.undoneAt !== null) {
         const undoneAt = result.undoneAt;

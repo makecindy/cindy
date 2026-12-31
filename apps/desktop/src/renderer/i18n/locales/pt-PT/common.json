@@ -971,7 +971,8 @@
         "label": "Confiar em {{name}}",
         "description": "Quando ativado, as tarefas que utilizam esta partilha deixam de pedir autorização antes de ler chaves ou outras informações sensíveis, e os projetos normais podem usar a memória local do projeto (sem memórias pessoais nem de outros projetos). Aplica-se apenas a este computador.",
         "ariaLabel": "Confiar em {{name}} ({{provider}})",
-        "writeFailed": "Não foi possível guardar a definição de confiança"
+        "writeFailed": "Não foi possível guardar a definição de confiança",
+        "rollbackPreserved": "Ficheiro restaurado mantido após falha na reversão"
       },
       "modelsTitle": "Modelos disponíveis",
       "modelsLoading": "A carregar os modelos partilhados…",

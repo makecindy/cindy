@@ -957,7 +957,8 @@
         "label": "信 {{name}}",
         "description": "启之，则用此分享之差事读密钥等敏感信息时，不再弹出确认，且许常项用本机项目记忆（不含个人及他项记忆）。仅及此机。",
         "ariaLabel": "信 {{name}}（{{provider}}）",
-        "writeFailed": "信任之设未能存"
+        "writeFailed": "信任之设未能存",
+        "rollbackPreserved": "回退未竟，已留所复之卷"
       },
       "modelsTitle": "可用之模型",
       "modelsLoading": "方读彼所开之模型…",

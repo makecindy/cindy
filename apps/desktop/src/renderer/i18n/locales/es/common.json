@@ -971,7 +971,8 @@
         "label": "Confiar en {{name}}",
         "description": "Cuando está activado, las tareas que usan este recurso compartido ya no preguntan antes de leer claves u otra información confidencial, y los proyectos normales pueden usar la memoria local del proyecto (sin recuerdos personales ni de otros proyectos). Se aplica únicamente a esta computadora.",
         "ariaLabel": "Confiar en {{name}} ({{provider}})",
-        "writeFailed": "No se pudo guardar la configuración de confianza"
+        "writeFailed": "No se pudo guardar la configuración de confianza",
+        "rollbackPreserved": "Se conservó el archivo restaurado tras fallar la reversión"
       },
       "modelsTitle": "Modelos disponibles",
       "modelsLoading": "Cargando los modelos que compartieron…",

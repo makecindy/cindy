@@ -46,6 +46,7 @@ const tidyStatusWithChanges = { type: 'object', properties: {
 const tidySkipReason = { ...text, enum: [
   'modified-after-tidy', 'missing-after-tidy', 'exists-after-delete', 'symlink', 'invalid-path',
   'too-large', 'unrecorded', 'concurrent-activity', 'bot-missing', 'workspace-missing', 'write-failed',
+  'rollback-preserved',
 ] } as const;
 const tidySkippedFile = { type: 'object', properties: {
   botId: text, displayName: text, relativePath: text, reason: tidySkipReason,

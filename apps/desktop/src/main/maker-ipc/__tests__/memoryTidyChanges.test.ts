@@ -9,9 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBotMemoryService } from '../botMemoryService.js';
 import { saveBotSkill, setBotProjectSkillsDir } from '../botSkillStore.js';
 import { teammateProjectMemoryDir } from '../botProjectMemory.js';
+import { runLocalFileOp } from '../../file-browser/deviceOpLocalCore.js';
 import {
   beginManualTeammateWrite,
   clearManualTeammateWriteActivityForTests,
+  hasManualTeammateWriteOverlap,
 } from '../memoryTidyWriteActivityCore.js';
 import {
   createGlobalMemoryTidyCoordinator,
@@ -1609,5 +1611,398 @@ describe('memoryTidyChanges', () => {
     } finally {
       for (const done of cleanups) done();
     }
+  });
+
+  it('tracks file browser saves during tidy per buddy workspace without false-triggering before or after', async () => {
+    const botA = await makeBot('bot-fb-a', 'FileBrowserA');
+    const botB = await makeBot('bot-fb-b', 'FileBrowserB');
+    const outsideDir = path.join(root, 'unrelated-project');
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.writeFile(path.join(outsideDir, 'scratch.md'), 'outside v0\n', 'utf8');
+
+    const memA = teammateProjectMemoryDir(botA.workspace);
+    const memB = teammateProjectMemoryDir(botB.workspace);
+    await fs.writeFile(path.join(memA, 'note.md'), 'a v0\n', 'utf8');
+    await fs.writeFile(path.join(memB, 'note.md'), 'b v0\n', 'utf8');
+
+    const fileOpPorts = {
+      rgPath: () => '/nonexistent/rg',
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    };
+
+    const beforeSave = await runLocalFileOp(
+      botA.workspace,
+      { op: 'writeFile', workdir: botA.workspace, relPath: '.cindy/memory/note.md' },
+      'a saved before tidy\n',
+      fileOpPorts,
+    );
+    expect(beforeSave).toMatchObject({ ok: true });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    const { coordinator: coordClean, tick: tickClean } = makeCoordinator(
+      () => [botA, botB],
+      async () => {
+        tickClean(1000);
+        await runLocalFileOp(
+          outsideDir,
+          { op: 'writeFile', workdir: outsideDir, relPath: 'scratch.md' },
+          'outside edited during tidy\n',
+          fileOpPorts,
+        );
+        await fs.writeFile(path.join(memA, 'note.md'), 'a tidied clean\n', 'utf8');
+        await fs.writeFile(path.join(memB, 'note.md'), 'b tidied clean\n', 'utf8');
+        return { ok: true, output: 'Clean tidy.' };
+      },
+    );
+    await coordClean.run({ manual: true });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    const afterSave = await runLocalFileOp(
+      botA.workspace,
+      { op: 'writeFile', workdir: botA.workspace, relPath: '.cindy/memory/note.md' },
+      'a saved after tidy\n',
+      fileOpPorts,
+    );
+    expect(afterSave).toMatchObject({ ok: true });
+
+    const cleanRun = (await coordClean.getStatus()).recentRuns?.[0];
+    if (!cleanRun?.id) throw new Error('expected clean run id');
+    const cleanDetail = await coordClean.getRunChangeDetail(cleanRun.id);
+    expect(cleanDetail?.bots.find((b) => b.botId === botA.botId)?.concurrentActivity).toBe(false);
+    expect(cleanDetail?.bots.find((b) => b.botId === botB.botId)?.concurrentActivity).toBe(false);
+    expect(cleanRun.undoableFileCount).toBe(2);
+
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    const { coordinator: coordDuring, tick: tickDuring } = makeCoordinator(
+      () => [botA, botB],
+      async () => {
+        tickDuring(1000);
+        const res = await runLocalFileOp(
+          botA.workspace,
+          { op: 'writeFile', workdir: botA.workspace, relPath: '.cindy/memory/note.md' },
+          'a saved via file browser during tidy\n',
+          fileOpPorts,
+        );
+        expect(res).toMatchObject({ ok: true });
+        await fs.writeFile(path.join(memB, 'note.md'), 'b tidied second\n', 'utf8');
+        return { ok: true, output: 'Concurrent tidy.' };
+      },
+    );
+    await coordDuring.run({ manual: true });
+    const duringRun = (await coordDuring.getStatus()).recentRuns?.[0];
+    if (!duringRun?.id) throw new Error('expected concurrent run id');
+    const duringDetail = await coordDuring.getRunChangeDetail(duringRun.id);
+    expect(duringDetail?.bots.find((b) => b.botId === botA.botId)?.concurrentActivity).toBe(true);
+    expect(duringDetail?.bots.find((b) => b.botId === botA.botId)?.files.every((f) => !f.undoable)).toBe(true);
+    expect(duringDetail?.bots.find((b) => b.botId === botB.botId)?.concurrentActivity).toBe(false);
+    expect(duringDetail?.bots.find((b) => b.botId === botB.botId)?.files.every((f) => f.undoable)).toBe(true);
+    expect(duringRun.undoableFileCount).toBe(1);
+  });
+
+  it('preserves recreated source files when rolling back an earlier reverted file also fails', async () => {
+    const bot = await makeBot('bot-rb-keep', 'RollbackKeep');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    const sourceFile = path.join(memDir, 'source.md');
+    const targetFile = path.join(memDir, 'a.md');
+    const thirdFile = path.join(memDir, 'z.md');
+    await fs.writeFile(sourceFile, 'only copy of moved fact\n', 'utf8');
+    await fs.writeFile(targetFile, 'a original\n', 'utf8');
+    await fs.writeFile(thirdFile, 'z original\n', 'utf8');
+
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.unlink(sourceFile);
+        await fs.writeFile(targetFile, 'a original\nonly copy of moved fact\n', 'utf8');
+        await fs.writeFile(thirdFile, 'z tidied\n', 'utf8');
+        return { ok: true, output: 'Merged source into a and updated z.' };
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const runId = (await coordinator.getStatus()).recentRuns?.[0]?.id;
+    if (!runId) throw new Error('expected run id');
+
+    const realRename = fs.rename.bind(fs);
+    let targetReverted = false;
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      const dest = String(newPath);
+      if (dest === thirdFile) {
+        throw Object.assign(new Error('simulated apply failure on z.md'), { code: 'EIO' });
+      }
+      if (dest === targetFile) {
+        if (!targetReverted) {
+          targetReverted = true;
+          return realRename(oldPath, newPath);
+        }
+        throw Object.assign(new Error('simulated rollback failure on a.md'), { code: 'EIO' });
+      }
+      return realRename(oldPath, newPath);
+    });
+
+    try {
+      const undo = await coordinator.undoRun(runId);
+      expect(undo.status).toBe('none-restored');
+      expect(undo.restoredCount).toBe(0);
+      expect(existsSync(sourceFile)).toBe(true);
+      expect(await fs.readFile(sourceFile, 'utf8')).toBe('only copy of moved fact\n');
+      expect(await fs.readFile(targetFile, 'utf8')).toBe('a original\n');
+      expect(undo.skippedFiles.some((f) => f.relativePath === '.cindy/memory/a.md' && f.reason === 'write-failed')).toBe(true);
+      expect(undo.skippedFiles.some((f) => f.relativePath === '.cindy/memory/source.md' && f.reason === 'rollback-preserved')).toBe(true);
+      expect((await coordinator.getStatus()).recentRuns?.[0]?.undoneAt).toBeUndefined();
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
+
+  it('still cleans up recreated source files when rollback of earlier steps succeeds and allows retry', async () => {
+    const bot = await makeBot('bot-rb-clean', 'RollbackClean');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    const sourceFile = path.join(memDir, 'source.md');
+    const targetFile = path.join(memDir, 'a.md');
+    const thirdFile = path.join(memDir, 'z.md');
+    await fs.writeFile(sourceFile, 'moved fact\n', 'utf8');
+    await fs.writeFile(targetFile, 'a original\n', 'utf8');
+    await fs.writeFile(thirdFile, 'z original\n', 'utf8');
+
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.unlink(sourceFile);
+        await fs.writeFile(targetFile, 'a original\nmoved fact\n', 'utf8');
+        await fs.writeFile(thirdFile, 'z tidied\n', 'utf8');
+        return { ok: true, output: 'Merged source into a and updated z.' };
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const runId = (await coordinator.getStatus()).recentRuns?.[0]?.id;
+    if (!runId) throw new Error('expected run id');
+
+    const realRename = fs.rename.bind(fs);
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      if (String(newPath) === thirdFile) {
+        throw Object.assign(new Error('simulated apply failure on z.md'), { code: 'EIO' });
+      }
+      return realRename(oldPath, newPath);
+    });
+
+    try {
+      const failedUndo = await coordinator.undoRun(runId);
+      expect(failedUndo.status).toBe('none-restored');
+      expect(existsSync(sourceFile)).toBe(false);
+      expect(await fs.readFile(targetFile, 'utf8')).toBe('a original\nmoved fact\n');
+    } finally {
+      renameSpy.mockRestore();
+    }
+
+    const retried = await coordinator.undoRun(runId);
+    expect(retried.status).toBe('undone');
+    expect(retried.restoredCount).toBe(3);
+    expect(await fs.readFile(sourceFile, 'utf8')).toBe('moved fact\n');
+    expect(await fs.readFile(targetFile, 'utf8')).toBe('a original\n');
+    expect(await fs.readFile(thirdFile, 'utf8')).toBe('z original\n');
+  });
+
+  it('logs a controlled diagnostic warning without leaking content when reading a corrupt detail file fails', async () => {
+    const bot = await makeBot('bot-corrupt-detail', 'CorruptDetail');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'before\n', 'utf8');
+
+    const warn = vi.fn();
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.writeFile(path.join(memDir, 'MEMORY.md'), 'after\n', 'utf8');
+        return { ok: true, output: 'Updated.' };
+      },
+      { log: { info: vi.fn(), warn } },
+    );
+
+    await coordinator.run({ manual: true });
+    const runId = (await coordinator.getStatus()).recentRuns?.[0]?.id;
+    if (!runId) throw new Error('expected run id');
+
+    await fs.writeFile(tidyChangeDetailPath(ownerRoot, runId), '{ "broken": "sensitive-detail-canary-body"', 'utf8');
+
+    expect(await coordinator.getRunChangeDetail(runId)).toBeNull();
+    const undo = await coordinator.undoRun(runId);
+    expect(undo.status).toBe('not-found');
+
+    const detailWarnCalls = warn.mock.calls.filter(([msg]) => msg === 'global memory tidy change detail read failed');
+    expect(detailWarnCalls).toEqual([
+      ['global memory tidy change detail read failed', { op: 'detail', stage: 'parse', code: 'INVALID_JSON' }],
+      ['global memory tidy change detail read failed', { op: 'undo', stage: 'parse', code: 'INVALID_JSON' }],
+    ]);
+    const serialized = JSON.stringify(warn.mock.calls);
+    expect(serialized).not.toContain(ownerRoot);
+    expect(serialized).not.toContain(bot.workspace);
+    expect(serialized).not.toContain('sensitive-detail-canary-body');
+  });
+
+  it('preserves reverted files when rolling back a removed added file fails', async () => {
+    const bot = await makeBot('bot-rb-reverted-keep', 'RollbackRevertedKeep');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    const sourceFile = path.join(memDir, 'a.md');
+    const addedB = path.join(memDir, 'b.md');
+    const addedC = path.join(memDir, 'c.md');
+    await fs.writeFile(sourceFile, 'kept\nmoved to b\n', 'utf8');
+
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.writeFile(sourceFile, 'kept\n', 'utf8');
+        await fs.writeFile(addedB, 'moved to b\n', 'utf8');
+        await fs.writeFile(addedC, 'extra\n', 'utf8');
+        return { ok: true, output: 'Split a into b and added c.' };
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const runId = (await coordinator.getStatus()).recentRuns?.[0]?.id;
+    if (!runId) throw new Error('expected run id');
+
+    const realUnlink = fs.unlink.bind(fs);
+    const realOpen = fs.open.bind(fs);
+    let bUnlinked = false;
+    const unlinkSpy = vi.spyOn(fs, 'unlink').mockImplementation(async (target) => {
+      if (String(target) === addedB) {
+        bUnlinked = true;
+      }
+      if (String(target) === addedC) {
+        throw Object.assign(new Error('simulated apply unlink failure on c.md'), { code: 'EIO' });
+      }
+      return realUnlink(target);
+    });
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+      if (bUnlinked && String(args[0]) === addedB) {
+        throw Object.assign(new Error('simulated rollback recreate failure on b.md'), { code: 'EIO' });
+      }
+      return realOpen(...args);
+    });
+
+    try {
+      const undo = await coordinator.undoRun(runId);
+      expect(undo.status).toBe('none-restored');
+      expect(undo.restoredCount).toBe(0);
+      expect(await fs.readFile(sourceFile, 'utf8')).toBe('kept\nmoved to b\n');
+      expect(undo.skippedFiles.some((f) => f.relativePath === '.cindy/memory/b.md' && f.reason === 'write-failed')).toBe(true);
+      expect(undo.skippedFiles.some((f) => f.relativePath === '.cindy/memory/a.md' && f.reason === 'rollback-preserved')).toBe(true);
+    } finally {
+      unlinkSpy.mockRestore();
+      openSpy.mockRestore();
+    }
+  });
+
+  it('preserves recreated source files when rollback also fails during account-switch abort', async () => {
+    const bot = await makeBot('bot-rb-abort-keep', 'RollbackAbortKeep');
+    const memDir = teammateProjectMemoryDir(bot.workspace);
+    const sourceFile = path.join(memDir, 'source.md');
+    const targetFile = path.join(memDir, 'a.md');
+    const thirdFile = path.join(memDir, 'z.md');
+    await fs.writeFile(sourceFile, 'abort only copy\n', 'utf8');
+    await fs.writeFile(targetFile, 'a original\n', 'utf8');
+    await fs.writeFile(thirdFile, 'z original\n', 'utf8');
+
+    let abortOnThird = false;
+    const { coordinator, tick } = makeCoordinator(
+      () => [bot],
+      async () => {
+        tick(1000);
+        await fs.unlink(sourceFile);
+        await fs.writeFile(targetFile, 'a original\nabort only copy\n', 'utf8');
+        await fs.writeFile(thirdFile, 'z tidied\n', 'utf8');
+        return { ok: true, output: 'Merged source into a.' };
+      },
+      {
+        assertCurrent() {
+          if (abortOnThird && existsSync(sourceFile) && readFileSync(targetFile, 'utf8') === 'a original\n') {
+            throw new Error('OWNER_CHANGED');
+          }
+        },
+      },
+    );
+
+    await coordinator.run({ manual: true });
+    const runId = (await coordinator.getStatus()).recentRuns?.[0]?.id;
+    if (!runId) throw new Error('expected run id');
+
+    const realRename = fs.rename.bind(fs);
+    let targetReverted = false;
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      if (String(newPath) === targetFile) {
+        if (!targetReverted) {
+          targetReverted = true;
+          return realRename(oldPath, newPath);
+        }
+        throw Object.assign(new Error('simulated rollback failure on abort'), { code: 'EIO' });
+      }
+      return realRename(oldPath, newPath);
+    });
+
+    abortOnThird = true;
+    try {
+      await expect(coordinator.undoRun(runId)).rejects.toThrow('OWNER_CHANGED');
+      expect(existsSync(sourceFile)).toBe(true);
+      expect(await fs.readFile(sourceFile, 'utf8')).toBe('abort only copy\n');
+    } finally {
+      abortOnThird = false;
+      renameSpy.mockRestore();
+    }
+  });
+
+  it('tracks file browser create, rename/move, delete, and cross-process host-client writes', async () => {
+    const botA = await makeBot('bot-fb-ops-a', 'FileBrowserOpsA');
+    const botB = await makeBot('bot-fb-ops-b', 'FileBrowserOpsB');
+    const memA = teammateProjectMemoryDir(botA.workspace);
+    const sharedProfile = path.join(root, 'shared-profile');
+    await fs.mkdir(sharedProfile, { recursive: true });
+    const fileOpPorts = {
+      rgPath: () => '/nonexistent/rg',
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    };
+
+    const t0 = Date.now();
+    await runLocalFileOp(botA.workspace, { op: 'createFile', workdir: botA.workspace, relPath: '.cindy/memory/created.md' }, undefined, fileOpPorts);
+    const t1 = Date.now();
+    expect(hasManualTeammateWriteOverlap(botA.botId, botA.workspace, t0, t1)).toBe(true);
+    expect(hasManualTeammateWriteOverlap(botB.botId, botB.workspace, t0, t1)).toBe(false);
+
+    clearManualTeammateWriteActivityForTests();
+    const t2 = Date.now();
+    await runLocalFileOp(
+      botA.workspace,
+      { op: 'renameEntry', workdir: botA.workspace, fromRel: '.cindy/memory/created.md', toRel: '.cindy/memory/moved.md' },
+      undefined,
+      fileOpPorts,
+    );
+    const t3 = Date.now();
+    expect(hasManualTeammateWriteOverlap(botA.botId, botA.workspace, t2, t3)).toBe(true);
+    expect(hasManualTeammateWriteOverlap(botB.botId, botB.workspace, t2, t3)).toBe(false);
+
+    clearManualTeammateWriteActivityForTests();
+    const t4 = Date.now();
+    await runLocalFileOp(botA.workspace, { op: 'deleteEntry', workdir: botA.workspace, relPath: '.cindy/memory/moved.md' }, undefined, fileOpPorts);
+    const t5 = Date.now();
+    expect(hasManualTeammateWriteOverlap(botA.botId, botA.workspace, t4, t5)).toBe(true);
+    expect(hasManualTeammateWriteOverlap(botB.botId, botB.workspace, t4, t5)).toBe(false);
+
+    clearManualTeammateWriteActivityForTests();
+    const finishCross = beginManualTeammateWrite({
+      path: path.join(memA, 'cross.md'),
+      crossProcessDir: sharedProfile,
+    }, 5000);
+    clearManualTeammateWriteActivityForTests();
+    expect(hasManualTeammateWriteOverlap(botA.botId, botA.workspace, 4500, 5500, { crossProcessDir: sharedProfile })).toBe(true);
+    expect(hasManualTeammateWriteOverlap(botB.botId, botB.workspace, 4500, 5500, { crossProcessDir: sharedProfile })).toBe(false);
+    finishCross();
+    clearManualTeammateWriteActivityForTests();
+    expect(hasManualTeammateWriteOverlap(botA.botId, botA.workspace, 4000, 4900, { crossProcessDir: sharedProfile })).toBe(false);
+    const journalRaw = await fs.readFile(path.join(sharedProfile, 'global-memory-tidy-write-activity.jsonl'), 'utf8');
+    expect(journalRaw).not.toContain(botA.workspace);
+    expect(journalRaw).not.toContain('cross.md');
   });
 });

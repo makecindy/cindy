@@ -971,7 +971,8 @@
         "label": "Confiar em {{name}}",
         "description": "Quando ativado, as tarefas que usam este compartilhamento não pedem mais confirmação antes de ler chaves ou outras informações confidenciais, e projetos comuns podem usar a memória local do projeto (sem memórias pessoais ou de outros projetos). Aplica-se apenas a este computador.",
         "ariaLabel": "Confiar em {{name}} ({{provider}})",
-        "writeFailed": "Não foi possível salvar a configuração de confiança"
+        "writeFailed": "Não foi possível salvar a configuração de confiança",
+        "rollbackPreserved": "Arquivo restaurado mantido após falha na reversão"
       },
       "modelsTitle": "Modelos disponíveis",
       "modelsLoading": "Carregando os modelos compartilhados…",

@@ -8185,7 +8185,8 @@ interface ElectronAPI {
             | 'concurrent-activity'
             | 'bot-missing'
             | 'workspace-missing'
-            | 'write-failed';
+            | 'write-failed'
+            | 'rollback-preserved';
         }>;
       };
     } | null>;
@@ -8210,7 +8211,8 @@ interface ElectronAPI {
           | 'concurrent-activity'
           | 'bot-missing'
           | 'workspace-missing'
-          | 'write-failed';
+          | 'write-failed'
+          | 'rollback-preserved';
       }>;
       blockedReason?:
         | 'bot-missing'

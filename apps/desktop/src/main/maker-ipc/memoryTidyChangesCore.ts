@@ -43,7 +43,8 @@ export type TidyUndoSkipReason =
   | 'concurrent-activity'
   | 'bot-missing'
   | 'workspace-missing'
-  | 'write-failed';
+  | 'write-failed'
+  | 'rollback-preserved';
 
 export type TidyUndoBlockedReason =
   | 'bot-missing'
@@ -167,6 +168,13 @@ export type CaptureSnapshotResult =
   | { ok: true; bots: TeammateSnapshotMap }
   | { ok: false; stage: TidySnapshotFailureStage; code: string };
 
+export type TidyDetailReadFailureStage = 'open' | 'stat' | 'read' | 'parse' | 'validate';
+
+export interface TidyDetailReadFailure {
+  stage: TidyDetailReadFailureStage;
+  code: string;
+}
+
 const CONTROLLED_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{1,31}$/;
 
 export function controlledSnapshotErrorCode(error: unknown): string {
@@ -194,6 +202,7 @@ const VALID_SKIP_REASONS: ReadonlySet<string> = new Set<TidyUndoSkipReason>([
   'bot-missing',
   'workspace-missing',
   'write-failed',
+  'rollback-preserved',
 ]);
 
 export function createTidyRunId(startedAt: number): string {
@@ -871,6 +880,7 @@ async function readDetailFile(
   runId: string,
   requireAllowedPath: boolean,
   assertCurrent?: () => void,
+  onFailure?: (failure: TidyDetailReadFailure) => void,
 ): Promise<TidyRunChangeDetail | null> {
   if (!isValidTidyRunId(runId)) return null;
   assertCurrent?.();
@@ -879,18 +889,37 @@ async function readDetailFile(
   try {
     handle = await fs.open(file, constants.O_RDONLY | NOFOLLOW_FLAG);
   } catch (error) {
-    if (isMissingError(error) || isSymlinkError(error)) return null;
+    if (isMissingError(error)) return null;
+    if (isSymlinkError(error)) {
+      onFailure?.({ stage: 'open', code: controlledSnapshotErrorCode(error) });
+      return null;
+    }
     throw error;
   }
+  let stage: TidyDetailReadFailureStage = 'stat';
   try {
     const stat = await handle.stat({ bigint: true });
-    if (!stat.isFile()) return null;
+    if (!stat.isFile()) {
+      onFailure?.({ stage: 'stat', code: 'NOT_REGULAR_FILE' });
+      return null;
+    }
+    stage = 'read';
     const raw = await handle.readFile({ encoding: 'utf8' });
     assertCurrent?.();
+    stage = 'parse';
     const parsed: unknown = JSON.parse(raw);
-    return parseDetailPayload(parsed, runId, requireAllowedPath);
+    stage = 'validate';
+    const detail = parseDetailPayload(parsed, runId, requireAllowedPath);
+    if (!detail) {
+      onFailure?.({ stage: 'validate', code: 'INVALID_PAYLOAD' });
+    }
+    return detail;
   } catch (error) {
     if (isAbortError(error)) throw error;
+    onFailure?.({
+      stage,
+      code: stage === 'parse' ? 'INVALID_JSON' : controlledSnapshotErrorCode(error),
+    });
     return null;
   } finally {
     await handle.close();
@@ -916,8 +945,9 @@ export async function readTidyRunChangeDetailView(
   ownerRoot: string,
   runId: string,
   assertCurrent?: () => void,
+  onFailure?: (failure: TidyDetailReadFailure) => void,
 ): Promise<TidyRunChangeDetailView | null> {
-  const detail = await readDetailFile(ownerRoot, runId, true, assertCurrent);
+  const detail = await readDetailFile(ownerRoot, runId, true, assertCurrent, onFailure);
   return detail ? toTidyRunChangeDetailView(detail) : null;
 }
 
@@ -1165,6 +1195,15 @@ async function rollbackAppliedSteps(
   for (let i = completed.length - 1; i >= 0; i -= 1) {
     const step = completed[i]!;
     if (step.kind === 'recreated') {
+      if (failed.length > 0) {
+        failed.push({
+          botId: bot.botId,
+          displayName: bot.displayName,
+          relativePath: step.file.relativePath,
+          reason: 'rollback-preserved',
+        });
+        continue;
+      }
       const parentCheck = await inspectSafeTargetParentReadOnly(workspace, workspaceReal, step.file.relativePath, false);
       if (!parentCheck.ok) {
         failed.push({
@@ -1226,6 +1265,15 @@ async function rollbackAppliedSteps(
     }
 
     if (step.kind === 'reverted') {
+      if (failed.length > 0) {
+        failed.push({
+          botId: bot.botId,
+          displayName: bot.displayName,
+          relativePath: step.file.relativePath,
+          reason: 'rollback-preserved',
+        });
+        continue;
+      }
       const parentCheck = await inspectSafeTargetParentReadOnly(workspace, workspaceReal, step.file.relativePath, false);
       if (!parentCheck.ok) {
         failed.push({
@@ -1339,9 +1387,10 @@ export async function undoTidyRunChanges(input: {
   liveTeammates: readonly TidySnapshotCandidate[];
   assertCurrent: () => void;
   now: () => number;
+  onDetailReadFailure?: (failure: TidyDetailReadFailure) => void;
 }): Promise<TidyRunUndoResult> {
-  const { ownerRoot, runId, liveTeammates, assertCurrent, now } = input;
-  const detail = await readDetailFile(ownerRoot, runId, false, assertCurrent);
+  const { ownerRoot, runId, liveTeammates, assertCurrent, now, onDetailReadFailure } = input;
+  const detail = await readDetailFile(ownerRoot, runId, false, assertCurrent, onDetailReadFailure);
   if (!detail) {
     return {
       runId,

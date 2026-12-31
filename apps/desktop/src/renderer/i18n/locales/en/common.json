@@ -961,7 +961,8 @@
         "label": "Trust {{name}}",
         "description": "When on, sessions using this share no longer ask before reading keys or other sensitive information, and regular projects can use local project memory (excluding personal and cross-project memories). Applies to this computer only.",
         "ariaLabel": "Trust {{name}} ({{provider}})",
-        "writeFailed": "Could not save the trust setting"
+        "writeFailed": "Could not save the trust setting",
+        "rollbackPreserved": "Kept restored file after rollback failed"
       },
       "modelsTitle": "Available Models",
       "modelsLoading": "Loading the models they shared…",

@@ -971,7 +971,8 @@
         "label": "Faire confiance à {{name}}",
         "description": "Lorsque cette option est activée, les tâches qui utilisent ce partage ne demandent plus de confirmation avant de lire des clés ou d'autres informations sensibles, et les projets ordinaires peuvent utiliser la mémoire locale du projet (sans mémoire personnelle ni d'autres projets). S'applique uniquement à cet ordinateur.",
         "ariaLabel": "Faire confiance à {{name}} ({{provider}})",
-        "writeFailed": "Impossible d'enregistrer le paramètre de confiance"
+        "writeFailed": "Impossible d'enregistrer le paramètre de confiance",
+        "rollbackPreserved": "Fichier restauré conservé après l’échec de l’annulation"
       },
       "modelsTitle": "Modèles disponibles",
       "modelsLoading": "Chargement des modèles partagés…",

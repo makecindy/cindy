@@ -961,7 +961,8 @@
         "label": "{{name}} vertrauen",
         "description": "Wenn aktiviert, fragen Aufgaben, die diese Freigabe nutzen, nicht mehr nach, bevor sie Schlüssel oder andere sensible Informationen lesen, und normale Projekte dürfen den lokalen Projektspeicher nutzen (ohne persönliche oder projektübergreifende Erinnerungen). Gilt nur für diesen Computer.",
         "ariaLabel": "{{name}} ({{provider}}) vertrauen",
-        "writeFailed": "Vertrauenseinstellung konnte nicht gespeichert werden"
+        "writeFailed": "Vertrauenseinstellung konnte nicht gespeichert werden",
+        "rollbackPreserved": "Wiederhergestellte Datei nach fehlgeschlagenem Rollback behalten"
       },
       "modelsTitle": "Verfügbare Modelle",
       "modelsLoading": "Geteilte Modelle werden geladen…",

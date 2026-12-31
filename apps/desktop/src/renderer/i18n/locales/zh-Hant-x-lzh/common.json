@@ -957,7 +957,8 @@
         "label": "信 {{name}}",
         "description": "啟之，則用此分享之差事讀金鑰等敏感資訊時，不再彈出確認，且許常項用本機專案記憶（不含個人及他項記憶）。僅及此機。",
         "ariaLabel": "信 {{name}}（{{provider}}）",
-        "writeFailed": "信任之設未能存"
+        "writeFailed": "信任之設未能存",
+        "rollbackPreserved": "回退未竟，已留所復之卷"
       },
       "modelsTitle": "可用之模型",
       "modelsLoading": "方讀彼所開之模型…",

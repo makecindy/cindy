@@ -32,6 +32,7 @@ const SKIP_REASON_KEYS: Record<MemoryTidySkippedFile['reason'], string> = {
   'bot-missing': 'settings.memory.tidy.history.skipReasons.botMissing',
   'workspace-missing': 'settings.memory.tidy.history.skipReasons.workspaceMissing',
   'write-failed': 'settings.memory.tidy.history.skipReasons.writeFailed',
+  'rollback-preserved': 'settings.memory.tidy.history.skipReasons.rollbackPreserved',
 };
 
 const FILE_STATUS_KEYS: Record<MemoryTidyFileChange['status'], string> = {
