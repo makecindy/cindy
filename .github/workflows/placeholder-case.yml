@@ -22,8 +22,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: node --import tsx --test scripts/__tests__/profile-singleton-electron.test.mts
-      - if: always()
-        run: node logout-types.mjs "$(cd apps/desktop && node -p "require('node:path').resolve(require('electron'), '../../..')")"
       - name: The same case with the code before the change
         if: always()
         run: |

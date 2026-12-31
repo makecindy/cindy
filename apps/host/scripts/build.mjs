@@ -18,7 +18,7 @@ import { redundantCopies } from '../src/release-dependency-copies.mjs';
 import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
 import { runtimeDependencyPlugin } from './runtime-dependency-plugin.mjs';
 
-const { openToOtherUsers, releaseIdentity, renderHostLauncher, stageSqliteVec, surviveLogoutUntilHostStops, writeChecksums } = await tsImport('./host-package-release.ts', import.meta.url);
+const { openToOtherUsers, releaseIdentity, renderHostLauncher, stageSqliteVec, runBehindHostUntilItStops, writeChecksums } = await tsImport('./host-package-release.ts', import.meta.url);
 const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_NODE_WORKERS, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
 
 const { asciiHostEntry, hostAsciiOptions } = tsxRequire('./host-package-ascii.ts', import.meta.url);
@@ -260,7 +260,7 @@ try {
     const electronRoot = process.platform === 'darwin' ? path.resolve(executable, '../../../..') : path.dirname(executable);
     await fs.cp(electronRoot, path.join(resources, 'credential-runtime'), runtimeCopy);
     metadata.electronBinary = path.join('resources', 'credential-runtime', path.relative(electronRoot, executable));
-    if (process.platform === 'darwin') surviveLogoutUntilHostStops(path.join(resources, 'credential-runtime', 'Electron.app'));
+    if (process.platform === 'darwin') runBehindHostUntilItStops(path.join(resources, 'credential-runtime', 'Electron.app'));
     await fs.copyFile(path.join(host, 'src/credentials/electron-codec.cjs'), path.join(bin, 'electron-codec.cjs'));
     await fs.copyFile(path.join(host, 'src/chromium-proxy-worker.cjs'), path.join(bin, 'chromium-proxy-worker.cjs'));
     await build({ absWorkingDir: repo, entryPoints: ['apps/host/scripts/profile-singleton.cts'],
