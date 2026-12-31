@@ -87,7 +87,7 @@ export function RemoteQueueStatus({ entry, readOnly, hideRetryDelivery, onRetryD
     })) onDiscardDelivery(entry.clientId, delivery);
   };
   return (
-    <div className="flex flex-col items-end gap-1" data-remote-delivery={delivery.state}>
+    <div className="flex min-w-0 max-w-full flex-col items-end gap-1" data-remote-delivery={delivery.state}>
       <div className="flex flex-wrap items-center justify-end gap-1">
         <span>{t(unconfirmed ? 'newChat.remoteOutbox.deliveryUnconfirmed' : 'newChat.remoteOutbox.notSent')}</span>
         {!hideRetryDelivery && (
@@ -100,7 +100,7 @@ export function RemoteQueueStatus({ entry, readOnly, hideRetryDelivery, onRetryD
           {t('newChat.remoteOutbox.delete')}
         </Button>
       </div>
-      {reason && <span className="text-right">{reason}</span>}
+      {reason && <span className="max-w-full break-words text-right [overflow-wrap:anywhere]">{reason}</span>}
     </div>
   );
 }
@@ -215,7 +215,7 @@ export function PendingQueueBubble({
       ? (presentation.rangedSourceText ?? presentation.displayText)
       : entry.chatMessage.content;
   const status = (
-    <div className={`flex items-center justify-end gap-1 text-12 text-[var(--text-secondary)] ${simplifiedBotConversation ? "min-h-8" : "min-h-6"}`}>
+    <div className={`flex max-w-full items-center justify-end gap-1 text-12 text-[var(--text-secondary)] ${simplifiedBotConversation ? "min-h-8" : "min-h-6"}`}>
       {entry.remoteDelivery ? <RemoteQueueStatus entry={entry} readOnly={readOnly} hideRetryDelivery={hideRetryDelivery}
         onRetryDelivery={onRetryDelivery} onDiscardDelivery={onDiscardDelivery} /> : editing ? (
         <>
