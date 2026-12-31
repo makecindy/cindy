@@ -90,7 +90,8 @@
     "WINDOW_DATA_COPY_FAILED": "未能帶入原來的視窗資料（內嵌瀏覽器登入、介面設定、草稿與視窗位置等）。原目錄裡的資料完好無損。可以重試，或先不帶過去直接開啟 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重試",
     "WINDOW_DATA_COPY_SKIP": "先不帶過去",
-    "WINDOW_DATA_COPY_CANCEL": "結束"
+    "WINDOW_DATA_COPY_CANCEL": "結束",
+    "MAC_LOGIN_SESSION_BUSY": "你在登出 macOS 後重新開啟了 Cindy，但舊背景服務仍有任務在執行，暫未重啟背景服務。目前任務中可能暫時無法開啟網頁、檔案或系統提示窗；等任務結束後退出並重開 Cindy 即可恢復。"
   },
   "antigravityVerification": {
     "title": "驗證 Google 帳戶",
@@ -19787,6 +19788,9 @@
       "inputNotSupported": "這部電腦暫不支援向這個任務傳送這類訊息。",
       "taskClearedBeforeSend": "任務已清空或正在清空，訊息仍儲存在這部裝置上。",
       "pluginEngineLeadOnly": "那部電腦只接收 Lead 所在電腦傳給這個插件引擎任務的訊息。",
+      "attachmentMissingNamed": "找不到附件「{{name}}」的檔案，可能已被移動或刪除。放回原處後可以重試。",
+      "attachmentMissingList": "找不到這些附件的檔案：{{names}}。可能已被移動或刪除，放回原處後可以重試。",
+      "attachmentMissingUnnamed": "找不到附件的檔案，可能已被移動或刪除。放回原處後可以重試。",
       "invalidInput": "這則訊息包含無效內容，電腦未接收。",
       "maintenanceRetry": "Cindy 背景服務正在準備維護。草稿已保留，請稍後再試。",
       "profileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
@@ -20106,7 +20110,17 @@
       "ruleSeparator": "、",
       "submitting": "正在送出確認…",
       "submissionFailed": "未收到確認結果。請檢查連線，若確認框仍在，可重新點擊。",
-      "requestEnded": "這則權限請求已結束或已被處理，請以最新狀態為準。"
+      "requestEnded": "這則權限請求已結束或已被處理，請以最新狀態為準。",
+      "attachmentTargetLabel": "發往",
+      "attachmentExternalBadge": "外部群",
+      "attachmentExternalHint": "跨組織群組，送出後無法撤回，請核對目標與附件。",
+      "attachmentTopicLabel": "話題：",
+      "attachmentFilesHeaderOne": "附件 · 共 1 份",
+      "attachmentFilesHeader": "附件 · 共 {{count}} 份",
+      "attachmentTotalSize": "合計 {{size}}",
+      "attachmentMoreFilesOne": "還有 1 份",
+      "attachmentMoreFiles": "還有 {{count}} 份",
+      "attachmentMessageNote": "附言：{{text}}"
     },
     "deviceSwitcher": {
       "label": "裝置",
@@ -21097,8 +21111,8 @@
       "piContextWindowBudget": "本機預估，縮短工具結果後，本次輸入仍需約 {{estimatedInput, number}} tokens，可用輸入上限為 {{availableInput, number}} tokens（總視窗 {{contextWindow, number}}，為輸出保留 {{outputReserve, number}}）。這次請求未向模型傳送。可以先壓縮上下文再試，或建立新任務並精簡輸入。",
       "piOllamaContextNearLimit": "上下文可能接近上限，本機模型回傳了範本錯誤。可以先壓縮上下文再試，或縮小單次工具輸出，必要時建立新任務並寫明繼續所需的資訊。",
       "attachmentAccessDeniedTitle": "Cindy 無法讀取來源附件，訊息未傳送。",
-      "attachmentSourceUnavailableNamed": "附件「{{name}}」已無法使用",
-      "attachmentSourceUnavailable": "有附件已無法使用",
+      "attachmentSourceUnavailableNamed": "找不到附件「{{name}}」的檔案",
+      "attachmentSourceUnavailable": "有附件的檔案找不到了",
       "attachmentSourceUnavailableRecovery": "請移除或重新加入該附件後再傳送。",
       "workdirMissing": "該任務的工作目錄已不存在，這則訊息未送出。",
       "checkoutMissingObject": "Git 無法讀取簽出所需的物件，請先補全本機儲存庫再重試",

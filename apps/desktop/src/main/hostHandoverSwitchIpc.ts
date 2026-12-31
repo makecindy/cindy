@@ -1,9 +1,9 @@
 import { app, ipcMain } from 'electron';
 
 import type { HostSwitchState } from '../shared/windowSlashCommands.js';
-import { installedHandoverSwitch, type HandoverSwitch } from './hostHandoverSwitchCore.js';
+import { HANDOVER_SWITCH_REQUIRES_BETA, installedHandoverSwitch, type HandoverSwitch } from './hostHandoverSwitchCore.js';
 import { createLogger } from './logger.js';
-import { managedSwitchPostponed } from './profileHandoverLauncher.js';
+import { hasManagedRetirement, managedSwitchPostponed } from './profileHandoverLauncher.js';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 
@@ -19,9 +19,15 @@ export function reopenAfterFailedSwitch(): void {
   app.relaunch({ args: process.argv.slice(1) });
 }
 
+function betaGateOpen(choice: HandoverSwitch): boolean {
+  if (!HANDOVER_SWITCH_REQUIRES_BETA) return true;
+  return choice.beta() || choice.chosen() || choice.started() || choice.failed()
+    || hasManagedRetirement() || managedSwitchPostponed();
+}
+
 export function registerHandoverSwitchIpc(embedded: boolean): boolean {
   const current = embedded && app.isPackaged ? installedHandoverSwitch() : undefined;
-  if (!current?.offered) return false;
+  if (!current?.offered || !betaGateOpen(current)) return false;
   const handle = (channel: string, action: (choice: HandoverSwitch, value: unknown) => HostSwitchState | true) =>
     ipcMain.handle(channel, (event, value: unknown) => {
       assertTrustedAppRendererEvent(event);

@@ -90,7 +90,8 @@
     "WINDOW_DATA_COPY_FAILED": "元のウィンドウデータ（内蔵ブラウザのログイン、画面設定、下書き、ウィンドウ位置など）をコピーできませんでした。元のフォルダのデータはそのまま残っています。再試行するか、コピーせずに Cindy を開くことができます。",
     "WINDOW_DATA_COPY_RETRY": "再試行",
     "WINDOW_DATA_COPY_SKIP": "コピーせずに続行",
-    "WINDOW_DATA_COPY_CANCEL": "終了"
+    "WINDOW_DATA_COPY_CANCEL": "終了",
+    "MAC_LOGIN_SESSION_BUSY": "macOS からログアウトして再ログインした際に実行中のタスクがあったため、以前のバックグラウンドサービスを維持しています。リンク・ファイル・システムダイアログが開けない場合があります。タスク完了後に Cindy を終了して開き直すと回復します。"
   },
   "antigravityVerification": {
     "title": "Google アカウントの確認",
@@ -19787,6 +19788,9 @@
       "inputNotSupported": "このコンピューターでは、このタスクにこの種類のメッセージを送信できません。",
       "taskClearedBeforeSend": "タスクはクリア済みか、クリア中です。メッセージはこの端末に保存されています。",
       "pluginEngineLeadOnly": "相手のコンピューターは、このプラグインエンジンのタスクへのメッセージを Lead の端末からのみ受け付けます。",
+      "attachmentMissingNamed": "添付ファイル「{{name}}」が見つかりません。移動または削除された可能性があります。元の場所に戻してから再試行してください。",
+      "attachmentMissingList": "次の添付ファイルが見つかりません：{{names}}。移動または削除された可能性があります。元の場所に戻してから再試行してください。",
+      "attachmentMissingUnnamed": "添付ファイルが見つかりません。移動または削除された可能性があります。元の場所に戻してから再試行してください。",
       "invalidInput": "内容が無効なため、コンピューターはメッセージを受け付けませんでした。",
       "maintenanceRetry": "ホストはメンテナンスの準備中です。下書きは保持されています。しばらくしてから再試行してください。",
       "profileInUseByDesktop": "このデータは単独で起動している Cindy デスクトップアプリが使用中です。アプリを終了してから、もう一度送信してください。",
@@ -20106,7 +20110,17 @@
       "ruleSeparator": "、",
       "submitting": "確認を送信中…",
       "submissionFailed": "確認結果を受信できませんでした。接続を確認し、確認画面がまだ表示されている場合はもう一度クリックしてください。",
-      "requestEnded": "この権限リクエストは終了したか、すでに処理されています。最新の状態をご確認ください。"
+      "requestEnded": "この権限リクエストは終了したか、すでに処理されています。最新の状態をご確認ください。",
+      "attachmentTargetLabel": "送信先",
+      "attachmentExternalBadge": "外部グループ",
+      "attachmentExternalHint": "外部グループチャットです。送信後のファイルは取り消せないため、送信先と添付ファイルを確認してください。",
+      "attachmentTopicLabel": "スレッド：",
+      "attachmentFilesHeaderOne": "添付ファイル · 計 1 件",
+      "attachmentFilesHeader": "添付ファイル · 計 {{count}} 件",
+      "attachmentTotalSize": "合計 {{size}}",
+      "attachmentMoreFilesOne": "他 1 件",
+      "attachmentMoreFiles": "他 {{count}} 件",
+      "attachmentMessageNote": "本文：{{text}}"
     },
     "deviceSwitcher": {
       "label": "デバイス",
@@ -21098,8 +21112,8 @@
       "piContextWindowBudget": "ツールの結果を短くした後の入力は、ローカルでの見積もりで約 {{estimatedInput, number}} トークンです。入力の上限は {{availableInput, number}} トークンです（全体で {{contextWindow, number}} トークン、うち {{outputReserve, number}} トークンは出力用）。今回のリクエストはモデルに送信されませんでした。コンテキストを圧縮して再試行するか、入力を短くして新しいタスクを開始してください。",
       "piOllamaContextNearLimit": "コンテキストが上限に近づいている可能性があり、ローカルモデルがテンプレートエラーを返しました。コンテキストを圧縮して再試行するか、1 回のツール出力を小さくし、必要なら新しいタスクを作成して続行に必要な情報を入力してください。",
       "attachmentAccessDeniedTitle": "Cindy が元の添付ファイルを読み取れないため、メッセージは送信されていません。",
-      "attachmentSourceUnavailableNamed": "添付ファイル「{{name}}」は利用できなくなりました",
-      "attachmentSourceUnavailable": "利用できなくなった添付ファイルがあります",
+      "attachmentSourceUnavailableNamed": "添付ファイル「{{name}}」が見つかりません",
+      "attachmentSourceUnavailable": "見つからない添付ファイルがあります",
       "attachmentSourceUnavailableRecovery": "添付ファイルを削除するか追加し直してから、メッセージを送信してください。",
       "workdirMissing": "このタスクの作業ディレクトリは存在しないため、メッセージは送信されませんでした。",
       "checkoutMissingObject": "Git がチェックアウトに必要なオブジェクトを読み取れません。不足しているオブジェクトをローカルリポジトリに取得してから再試行してください。",

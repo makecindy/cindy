@@ -90,7 +90,8 @@
     "WINDOW_DATA_COPY_FAILED": "Tidak dapat menyalin data jendela sebelumnya (login peramban bawaan, pengaturan tampilan, draf, dan posisi jendela). Berkas asli tetap utuh. Anda dapat mencoba lagi atau membuka Cindy tanpa menyalinnya.",
     "WINDOW_DATA_COPY_RETRY": "Coba lagi",
     "WINDOW_DATA_COPY_SKIP": "Lanjut tanpa menyalin",
-    "WINDOW_DATA_COPY_CANCEL": "Keluar"
+    "WINDOW_DATA_COPY_CANCEL": "Keluar",
+    "MAC_LOGIN_SESSION_BUSY": "Anda keluar lalu masuk lagi ke macOS saat tugas Cindy masih berjalan, sehingga layanan latar belakang sebelumnya tetap dipertahankan. Membuka tautan, file, atau dialog sistem mungkin belum berfungsi sampai tugas selesai lalu Anda keluar dan membuka ulang Cindy."
   },
   "antigravityVerification": {
     "title": "Verifikasi akun Google-mu",
@@ -19857,6 +19858,9 @@
       "inputNotSupported": "Komputer ini tidak mendukung pengiriman jenis pesan ini ke tugas.",
       "taskClearedBeforeSend": "Tugas dibersihkan atau sedang dibersihkan. Pesan tetap tersimpan di perangkat ini.",
       "pluginEngineLeadOnly": "Komputer tersebut hanya menerima pesan untuk tugas mesin plugin ini dari komputer Lead.",
+      "attachmentMissingNamed": "Berkas lampiran “{{name}}” tidak ditemukan. Berkas mungkin telah dipindahkan atau dihapus. Kembalikan ke tempat semula, lalu coba lagi.",
+      "attachmentMissingList": "Berkas lampiran berikut tidak ditemukan: {{names}}. Berkas mungkin telah dipindahkan atau dihapus. Kembalikan ke tempat semula, lalu coba lagi.",
+      "attachmentMissingUnnamed": "Berkas lampiran tidak ditemukan. Berkas mungkin telah dipindahkan atau dihapus. Kembalikan ke tempat semula, lalu coba lagi.",
       "invalidInput": "Komputer menolak pesan karena isinya tidak valid.",
       "maintenanceRetry": "Layanan latar belakang Cindy sedang bersiap untuk pemeliharaan. Draf Anda tetap tersimpan. Coba lagi nanti.",
       "profileInUseByDesktop": "Data ini sedang dipakai aplikasi Cindy desktop yang berjalan sendiri. Tutup aplikasi itu, lalu kirim lagi.",
@@ -20176,7 +20180,17 @@
       "ruleSeparator": ", ",
       "submitting": "Mengirim keputusanmu…",
       "submissionFailed": "Hasil konfirmasi tidak diterima. Periksa koneksi; jika dialog konfirmasi masih terbuka, klik lagi.",
-      "requestEnded": "Permintaan izin ini sudah berakhir atau sudah ditangani. Ikuti status terbaru."
+      "requestEnded": "Permintaan izin ini sudah berakhir atau sudah ditangani. Ikuti status terbaru.",
+      "attachmentTargetLabel": "Kirim ke",
+      "attachmentExternalBadge": "Grup eksternal",
+      "attachmentExternalHint": "Grup eksternal. File yang dikirim tidak dapat ditarik kembali — periksa tujuan dan lampiran.",
+      "attachmentTopicLabel": "Topik:",
+      "attachmentFilesHeaderOne": "Lampiran · 1 file",
+      "attachmentFilesHeader": "Lampiran · {{count}} file",
+      "attachmentTotalSize": "Total {{size}}",
+      "attachmentMoreFilesOne": "1 file lainnya",
+      "attachmentMoreFiles": "{{count}} file lainnya",
+      "attachmentMessageNote": "Pesan: {{text}}"
     },
     "deviceSwitcher": {
       "label": "Perangkat",
@@ -21185,8 +21199,8 @@
       "piContextWindowBudget": "Setelah hasil alat dipersingkat, pemeriksaan lokal memperkirakan permintaan ini memerlukan {{estimatedInput, number}} token. Masukan hanya dapat memakai {{availableInput, number}} token (total {{contextWindow, number}}, dengan {{outputReserve, number}} dicadangkan untuk keluaran). Permintaan ini tidak dikirim ke model. Ringkas konteks lalu coba lagi, atau mulai tugas baru dengan masukan yang lebih singkat.",
       "piOllamaContextNearLimit": "Konteks mungkin mendekati batas berjalan model dan model lokal mengembalikan kesalahan templat. Ringkas konteks lalu coba lagi, kurangi ukuran hasil satu alat, atau mulai tugas baru dengan informasi yang diperlukan untuk melanjutkan.",
       "attachmentAccessDeniedTitle": "Cindy tidak bisa membaca lampiran sumber, pesan tidak terkirim.",
-      "attachmentSourceUnavailableNamed": "“{{name}}” tidak lagi tersedia",
-      "attachmentSourceUnavailable": "Ada lampiran yang tidak lagi tersedia",
+      "attachmentSourceUnavailableNamed": "Berkas lampiran “{{name}}” tidak ditemukan",
+      "attachmentSourceUnavailable": "Ada berkas lampiran yang tidak ditemukan",
       "attachmentSourceUnavailableRecovery": "Hapus atau tambahkan kembali lampiran tersebut, lalu kirim pesan.",
       "workdirMissing": "Direktori kerja tugas ini sudah tidak ada, sehingga pesanmu tidak terkirim.",
       "checkoutMissingObject": "Git tidak dapat membaca objek yang diperlukan untuk checkout. Unduh objek yang hilang ke repositori lokal lalu coba lagi.",

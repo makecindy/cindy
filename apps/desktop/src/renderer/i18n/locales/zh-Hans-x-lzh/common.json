@@ -90,7 +90,8 @@
     "WINDOW_DATA_COPY_FAILED": "未能携入旧窗资料（内嵌浏览器登录、界面设置、草稿与窗位等）。原处资料无损。可重试，或暂不携入而径启 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重试",
     "WINDOW_DATA_COPY_SKIP": "暂不携入",
-    "WINDOW_DATA_COPY_CANCEL": "退"
+    "WINDOW_DATA_COPY_CANCEL": "退",
+    "MAC_LOGIN_SESSION_BUSY": "既出 macOS 登录而复启 Cindy，旧后台尚有任事未毕，暂不重启。今任中或暂不能启网页、文件或系统弹窗，俟任毕退而重开 Cindy 即复。"
   },
   "antigravityVerification": {
     "title": "验 Google 账户",
@@ -19787,6 +19788,9 @@
       "inputNotSupported": "此机尚不能向此差事传此类之讯。",
       "taskClearedBeforeSend": "差事已清或方清，讯犹存于此机。",
       "pluginEngineLeadOnly": "彼机唯受 Lead 所在之机传于此法器引擎差事之讯。",
+      "attachmentMissingNamed": "附件「{{name}}」之卷未见，或已移去，或已删除。归于原处，可再试之。",
+      "attachmentMissingList": "此诸附件之卷未见：{{names}}。或已移去，或已删除，归于原处，可再试之。",
+      "attachmentMissingUnnamed": "附件之卷未见，或已移去，或已删除。归于原处，可再试之。",
       "invalidInput": "此讯有误，此机未收。",
       "maintenanceRetry": "Cindy 后台服务将修，稿已留存，请稍后再试。",
       "profileInUseByDesktop": "此资料为独行之 Cindy 电脑端所用。先退其程，再传讯。",
@@ -20106,7 +20110,17 @@
       "ruleSeparator": "、",
       "submitting": "方呈确认…",
       "submissionFailed": "未收确认之果。请查连接，若确认框仍在，可再点之。",
-      "requestEnded": "此权柄请求已终或已处理，请以最新之状为准。"
+      "requestEnded": "此权柄请求已终或已处理，请以最新之状为准。",
+      "attachmentTargetLabel": "致",
+      "attachmentExternalBadge": "外群",
+      "attachmentExternalHint": "此乃外邦群议，发则不可追，审核所往与附件。",
+      "attachmentTopicLabel": "话题：",
+      "attachmentFilesHeaderOne": "附件 · 凡 1 册",
+      "attachmentFilesHeader": "附件 · 凡 {{count}} 册",
+      "attachmentTotalSize": "共计 {{size}}",
+      "attachmentMoreFilesOne": "余 1 册",
+      "attachmentMoreFiles": "余 {{count}} 册",
+      "attachmentMessageNote": "附言：{{text}}"
     },
     "deviceSwitcher": {
       "label": "机",
@@ -21089,8 +21103,8 @@
       "piContextWindowBudget": "本机估之，虽节工具所得，此请尚需约 {{estimatedInput, number}} tokens，可纳输入至多 {{availableInput, number}} tokens（上下文容 {{contextWindow, number}}，留 {{outputReserve, number}} 以供输出）。故此请未发。可先压缩上下文再试，或另立任务，略述其要。",
       "piOllamaContextNearLimit": "上下文恐近其限，本机模型报模板之误。可先压缩上下文再试，或缩小单次工具所出，必要时另立任务，述继续所需。",
       "attachmentAccessDeniedTitle": "Cindy 不能读来源附件，讯未遣出。",
-      "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
-      "attachmentSourceUnavailable": "有附件已不可用",
+      "attachmentSourceUnavailableNamed": "附件「{{name}}」之卷未见",
+      "attachmentSourceUnavailable": "有附件之卷未见",
       "attachmentSourceUnavailableRecovery": "移除此件或重加，而后遣讯。",
       "workdirMissing": "此差事之工作目录已亡，此信未发。",
       "checkoutMissingObject": "Git 未能读取检出所需之对象，请补全本地仓库后再试",

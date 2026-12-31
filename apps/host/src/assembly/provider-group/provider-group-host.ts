@@ -19,7 +19,7 @@ export const HOST_PROVIDER_GROUP_HOST_NOTES = {
   gate: '执行门由调用方经 executionGate 交进来，不传时执行核心按 executionGateCore 的默认关处理；账号事实、池子调度、分组存储与命令读取照常供给。',
   admission: 'isProviderGroupTask 与 assertProviderExecutionSupported 统一读取生产 store.storage（不依赖无写者的只读分组存储）；只有当 store.execution.send.claim 命中活属主执行者时才放行分组任务；任务在其他电脑或分享上时只看它自己的分组绑定，对方的供应商名可能和本机分组重名。未接线、门关着、hold 或失权时一律按 UNSUPPORTED_CAPABILITY 失败关闭。',
   bindingClear: 'runtimeSelectionPorts 把生产 store.storage 的读口和受写权/hold/属主代次保护的 clearProviderGroupBinding 一并交给 runtime-selection；空属主、退役、hold 或失权时拒绝且零写盘。',
-  services: 'agentGraph、providerConfig、inputQueue、currentGateway 与 hostLog 从 Host 服务对象按需读，读到的是当时的值；deviceLink、codexRuntime、远端访问、远端模型访问、用量服务和 runtimeSelection 经 deps 的闭包现读；可用性策略改写也经 deps 取 main.ts 那份接受未指定提供方的实现，因为 Host 服务对象的类型只声明了指定提供方的版本。',
+  services: 'agentGraph、providerConfig、inputQueue、currentGateway 与 hostLog 从 Host 服务对象按需读，读到的是当时的值；deviceLink、codexRuntime、Fast 设置的通知、远端访问、远端模型访问、用量服务和 runtimeSelection 经 deps 的闭包现读；可用性策略改写也经 deps 取 main.ts 那份接受未指定提供方的实现，因为 Host 服务对象的类型只声明了指定提供方的版本。',
   lifecycle: 'wire 只能调一次。会话切换供给的关闭和分组属主的退役、关闭都登记进 owner-lifecycle，main.ts 仍只在属主退役和 Host 停止两处调通用入口；切换供给先于属主登记，关闭时先同步收掉切换口再关属主，和原先 main.ts 里的先后一致。',
 } as const;
 
@@ -29,6 +29,7 @@ export type HostProviderGroupAccountPorts = Pick<OwnerSources, 'pool' | 'account
 export interface HostProviderGroupHostDeps {
   deviceLink(): ReturnType<OwnerSources['deviceLink']> & ReturnType<OwnerSources['nativeHistoryLink']>;
   codexRuntime: OwnerSources['codexRuntime'];
+  fastPolicies: OwnerSources['fastPolicies'];
   remoteProviderAccess(): ReturnType<NonNullable<OwnerSources['remoteProviderAccess']>>;
   remoteModelAccess(): unknown;
   createAccountPorts?(services: HostProviderGroupHostServices): HostProviderGroupAccountPorts;
@@ -108,6 +109,7 @@ export function hostProviderGroupOwnerSources(services: HostProviderGroupHostSer
     nativeHistoryLink: () => deps.deviceLink(),
     isProfileHeld: () => services.inputQueue.isHeldForDesktop(),
     codexRuntime: () => deps.codexRuntime(),
+    fastPolicies: () => deps.fastPolicies(),
     isMakerTurnRunning: id => services.agentGraph?.maker.getSession(id)?.isTurnRunning() === true,
     isRemoteProviderInvocationAllowed: id => deps.remoteProviderAccess()?.isRemoteProviderInvocationAllowed(id) === true,
     remoteProviderAccess: () => deps.remoteProviderAccess(),
