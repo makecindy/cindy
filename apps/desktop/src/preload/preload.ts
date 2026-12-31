@@ -8492,25 +8492,32 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:im-default-settings:reset', channel),
     imChatSettingsList: (
       channel: ImChatSettingsChannel,
-      options?: { refresh?: boolean; summary?: boolean },
+      options?: { refresh?: boolean; summary?: boolean; connectionId?: string | null },
     ): Promise<ImChatSettingsList> =>
       ipcRenderer.invoke('maker:im-chat-settings:list', channel, {
         refresh: options?.refresh === true,
         summary: options?.summary === true,
+        ...(options?.connectionId ? { connectionId: options.connectionId } : {}),
       }),
     imChatSettingsSet: (
       channel: ImChatSettingsChannel,
       chatId: string,
       patch: ImChatSettingsPatch,
       name: string | null,
+      connectionId?: string | null,
     ): Promise<ImChatSettingsView> =>
-      ipcRenderer.invoke('maker:im-chat-settings:set', channel, chatId, patch, name),
+      connectionId
+        ? ipcRenderer.invoke('maker:im-chat-settings:set', channel, chatId, patch, name, connectionId)
+        : ipcRenderer.invoke('maker:im-chat-settings:set', channel, chatId, patch, name),
     imChatSettingsResumeMembers: (
       channel: ImChatSettingsChannel,
       chatId: string,
       name: string | null,
+      connectionId?: string | null,
     ): Promise<ImChatSettingsView> =>
-      ipcRenderer.invoke('maker:im-chat-settings:resume-members', channel, chatId, name),
+      connectionId
+        ? ipcRenderer.invoke('maker:im-chat-settings:resume-members', channel, chatId, name, connectionId)
+        : ipcRenderer.invoke('maker:im-chat-settings:resume-members', channel, chatId, name),
     imExistingTasksList: (): Promise<ImExistingTasksView> =>
       ipcRenderer.invoke('maker:im-existing-tasks:list'),
     imExistingTasksFollowDefault: (sessionIds: string[]): Promise<ImExistingTasksFollowResult> =>
