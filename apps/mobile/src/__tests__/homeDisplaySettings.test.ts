@@ -595,6 +595,17 @@ function surfaceValue(name: string, scope: Record<string, unknown>): any {
 const useMemo = (build: () => unknown) => build();
 
 describe('task info and retained Home behavior', () => {
+  it.each([
+    ['active', 1, true, false],
+    ['active', 0, true, true],
+    ['archived', 0, false, false],
+  ])('keeps companion access independent from search filters (%s, %i)', (displayedStatus, activeFilterCount, visible, nested) => {
+    const indexedSearch = { activeFilterCount };
+    const teammatesSectionVisible = surfaceValue('teammatesSectionVisible', { displayedStatus, indexedSearch });
+    expect(teammatesSectionVisible).toBe(visible);
+    expect(surfaceValue('showTeammateTasks', { teammatesSectionVisible, indexedSearch })).toBe(nested);
+  });
+
   it('keeps worktree off the mobile task info (desktop-only per sidebar plan 3.4)', async () => {
     const { normalizeTaskInfoFields } = await import('@/session/homeDisplaySettings');
     expect(normalizeTaskInfoFields(['worktree', 'pr'])).toEqual(['pr']);

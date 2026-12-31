@@ -3446,9 +3446,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     () => applyHomeContentFilters(sharedGroup.home, contentFilters, filterTick || Date.now()),
     [contentFilters, filterTick, sharedGroup.home],
   );
-  const teammatesSectionVisible = indexedSearch.activeFilterCount === 0 && displayedStatus !== 'archived';
+  const teammatesSectionVisible = displayedStatus !== 'archived';
+  const showTeammateTasks = teammatesSectionVisible && indexedSearch.activeFilterCount === 0;
   const hideTeammatesEmptyState =
-    teammatesSectionVisible &&
+    showTeammateTasks &&
     !searchQuery.trim() &&
     contentFilterCount === 0 &&
     effectiveTeammateFilter === 'all' &&
@@ -4852,8 +4853,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         showFooter={teammatesShowFooter}
         runDisclosure={runDisclosure}
         prepareDisclosure={prepareListDisclosure}
-        activeTasksByTeammate={teammateTaskGrouping.byTeammateKey}
-        activeTasksByGroup={teammateTaskGrouping.byGroupId}
+        activeTasksByTeammate={showTeammateTasks ? teammateTaskGrouping.byTeammateKey : undefined}
+        activeTasksByGroup={showTeammateTasks ? teammateTaskGrouping.byGroupId : undefined}
         cloudTeammateIds={cloudTeammateIds}
         cindyTeammateIds={cindyTeammateIds}
         onOpenTask={openTeammateTask}
@@ -4891,6 +4892,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       guardedPush,
       swipeRegistry,
       teammatesSectionVisible,
+      showTeammateTasks,
       searchQuery,
       teammatesShowFooter,
       runDisclosure,
