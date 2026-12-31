@@ -14,6 +14,10 @@ import {
   type TabGroupId,
 } from '../tabGroups';
 import type { TabKindId, TabState } from '../types';
+import {
+  _resetExternalFileTabsForTests,
+  getTabExternalFilePath,
+} from './externalFileTabs';
 import { findNativePopupSurfaceForTab } from './nativePopupTabs';
 import { isPopupSpawnedTab } from './popupTabs';
 
@@ -203,7 +207,25 @@ export function captureClosedTabRecord(
       return null;
     }
   }
-  const sanitized = sanitizeClosedTabState(tab.kind, tab.state);
+  let rawState = tab.state;
+  if (tab.kind === 'file-browser') {
+    const liveExternalFilePath = getTabExternalFilePath(tab.id);
+    if (liveExternalFilePath) {
+      const base =
+        rawState && typeof rawState === 'object' && !Array.isArray(rawState)
+          ? (rawState as Record<string, unknown>)
+          : {};
+      if (typeof base.selectedFilePath !== 'string' && !base.externalFilePath) {
+        rawState = {
+          ...base,
+          selectedFilePath: null,
+          externalFilePath: liveExternalFilePath,
+          externalFileNonce: 1,
+        };
+      }
+    }
+  }
+  const sanitized = sanitizeClosedTabState(tab.kind, rawState);
   if (!sanitized.ok) return null;
   const groupId = getTabGroup(tab.id);
   const assignments = getTabGroupAssignments();
@@ -330,4 +352,5 @@ export function _resetClosedTabsForTests(): void {
   trackedOwner = getDataOwnerGeneration();
   nextClosedTabSeq = 1;
   clearAllClosedTabs();
+  _resetExternalFileTabsForTests();
 }
