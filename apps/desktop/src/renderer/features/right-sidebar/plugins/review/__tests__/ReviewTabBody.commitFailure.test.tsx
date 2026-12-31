@@ -21,16 +21,31 @@ import {
   saveDraft,
 } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
-import type { ReviewCommitListData, ReviewData, ReviewScope, ReviewStatus } from '@/lib/gitReview.types';
+import type {
+  ReviewCommitListData,
+  ReviewCommitResult,
+  ReviewData,
+  ReviewPushPushedResult,
+  ReviewPushResult,
+  ReviewScope,
+  ReviewStatus,
+} from '@/lib/gitReview.types';
+import { toast } from '@/lib/toast';
 import { parseGitDiffs } from '../../../../../../main/git-review/diffParser';
 import type { ReviewState } from '..';
 import { ReviewTabBody } from '../ReviewTabBody';
 
-function buildReviewData(sessionId: string): ReviewData {
+function buildReviewData(
+  sessionId: string,
+  options: { branch?: string; filePath?: string; ahead?: number } = {},
+): ReviewData {
+  const filePath = options.filePath ?? `src/${sessionId}.ts`;
+  const branch = options.branch ?? `branch-${sessionId}`;
+  const ahead = options.ahead ?? 0;
   const patch = [
-    'diff --git a/src/cart.ts b/src/cart.ts',
-    '--- a/src/cart.ts',
-    '+++ b/src/cart.ts',
+    `diff --git a/${filePath} b/${filePath}`,
+    `--- a/${filePath}`,
+    `+++ b/${filePath}`,
     '@@ -1 +1 @@',
     '-export const total = 0;',
     '+export const total = sum(items);',
@@ -44,12 +59,12 @@ function buildReviewData(sessionId: string): ReviewData {
     worktreePath: null,
     workingDir: '/fixture',
     repoRoot: '/fixture',
-    branch: 'main',
+    branch,
     headOid: '1111111111111111111111111111111111111111',
     isDetached: false,
     isUnborn: false,
     source: 'workingDir',
-    aheadBehind: { ahead: 0, behind: 0, upstream: null, stale: false },
+    aheadBehind: { ahead, behind: 0, upstream: `origin/${branch}`, stale: false },
     disabledReason: null,
     disabledMessage: null,
     resolutionChain: [],
@@ -128,22 +143,51 @@ function renderReview(sessionId: string) {
   );
 }
 
-async function triggerCommit() {
+async function triggerCommit(pushAfterCommit = false) {
   const trigger = await screen.findByRole('button', { name: 'rightSidebar.review.topAction.label' });
   await waitFor(() => expect(trigger.getAttribute('aria-disabled')).toBe('false'));
   fireEvent.click(trigger);
   const textarea = await screen.findByPlaceholderText('rightSidebar.review.commit.placeholder');
   fireEvent.change(textarea, { target: { value: 'feat: update cart' } });
   const submitItems = await screen.findAllByRole('menuitem', { name: /rightSidebar\.review\.commit\.submit/ });
-  fireEvent.click(submitItems[0]!);
+  fireEvent.click(pushAfterCommit ? submitItems[1]! : submitItems[0]!);
 }
 
-function stubElectronApi(commit: () => Promise<unknown>) {
+async function triggerPushOnly() {
+  const trigger = await screen.findByRole('button', { name: 'rightSidebar.review.topAction.label' });
+  await waitFor(() => expect(trigger.getAttribute('aria-disabled')).toBe('false'));
+  fireEvent.click(trigger);
+  const pushItem = await screen.findByRole('menuitem', { name: /rightSidebar\.review\.push\.submit/ });
+  fireEvent.click(pushItem);
+}
+
+function buildPushedResult(sessionId: string, branch: string, filePath: string): ReviewPushPushedResult {
+  const data = buildReviewData(sessionId, { branch, filePath, ahead: 0 });
+  return {
+    kind: 'pushed',
+    data,
+    remote: 'origin',
+    remoteRef: `refs/heads/${branch}`,
+    stdout: '',
+    stderr: '',
+    aheadBehind: data.scope.aheadBehind,
+  };
+}
+
+function stubElectronApi(
+  commit: () => Promise<ReviewCommitResult>,
+  options: {
+    push?: (req: { sessionId: string }) => Promise<ReviewPushResult>;
+    get?: (req: { sessionId: string }) => Promise<ReviewData>;
+    commits?: (req: { sessionId: string }) => Promise<ReviewCommitListData>;
+  } = {},
+) {
   vi.stubGlobal('electronAPI', {
     gitReview: {
-      get: async ({ sessionId }: { sessionId: string }) => buildReviewData(sessionId),
-      commits: async ({ sessionId }: { sessionId: string }) => buildCommitsData(sessionId),
+      get: options.get ?? (async ({ sessionId }: { sessionId: string }) => buildReviewData(sessionId)),
+      commits: options.commits ?? (async ({ sessionId }: { sessionId: string }) => buildCommitsData(sessionId)),
       commit,
+      push: options.push ?? (async ({ sessionId }: { sessionId: string }) => buildPushedResult(sessionId, `branch-${sessionId}`, `src/${sessionId}.ts`)),
     },
     maker: {
       onTurnChangeSetUpdated: () => () => {},
@@ -335,5 +379,198 @@ describe('ReviewTabBody commit failure handoff isolation', () => {
     expect(screen.queryByRole('button', { name: 'rightSidebar.review.commit.askAgentFix' })).toBeNull();
     expect(screen.queryByText('rightSidebar.review.commit.failedTitle')).toBeNull();
     expect(getDraft('session-a')).toBeUndefined();
+  });
+
+  it('continues pushing the original session when switching sessions during commit-and-push without overwriting the new session view', async () => {
+    const toastSuccess = vi.spyOn(toast, 'success').mockImplementation(() => '');
+    let resolveCommit!: (result: ReviewCommitResult) => void;
+    const commit = vi.fn(
+      () =>
+        new Promise<ReviewCommitResult>((resolve) => {
+          resolveCommit = resolve;
+        }),
+    );
+    const push = vi.fn(async ({ sessionId }: { sessionId: string }) =>
+      buildPushedResult(sessionId, 'feat/session-a-pushed', 'src/session-a-pushed.ts'),
+    );
+    stubElectronApi(commit, {
+      push,
+      get: async ({ sessionId }) =>
+        sessionId === 'session-a'
+          ? buildReviewData('session-a', { branch: 'feat/session-a', filePath: 'src/session-a.ts' })
+          : buildReviewData('session-b', { branch: 'feat/session-b', filePath: 'src/session-b.ts' }),
+    });
+
+    const view = renderReview('session-a');
+    await screen.findByText('feat/session-a');
+    await triggerCommit(true);
+    await waitFor(() => expect(commit).toHaveBeenCalledOnce());
+
+    view.rerender(
+      <ConfirmDialogProvider>
+        <ReviewTabBody
+          state={REVIEW_STATE}
+          ctx={{
+            tabId: 'review',
+            sessionId: 'session-b',
+            workdir: '/fixture',
+            remoteHostId: null,
+            deviceLinkDeviceId: null,
+            patchState: vi.fn(),
+            onVisibilityChange: vi.fn(),
+            setCloseInterceptor: () => vi.fn(),
+          }}
+        />
+      </ConfirmDialogProvider>,
+    );
+    await screen.findByText('feat/session-b');
+
+    await act(async () => {
+      resolveCommit({
+        data: buildReviewData('session-a', { branch: 'feat/session-a-committed', filePath: 'src/session-a-committed.ts' }),
+        commitOid: '2222222222222222222222222222222222222222',
+        stdout: '',
+        stderr: '',
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(push).toHaveBeenCalledOnce());
+    expect(push).toHaveBeenCalledWith({ sessionId: 'session-a' });
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith('rightSidebar.review.push.successToast'));
+    expect(screen.getByText('feat/session-b')).toBeTruthy();
+    expect(screen.queryByText('feat/session-a-committed')).toBeNull();
+    expect(screen.queryByText('feat/session-a-pushed')).toBeNull();
+    toastSuccess.mockRestore();
+  });
+
+  it('continues pushing the original session when unmounting the review panel during commit-and-push', async () => {
+    const toastSuccess = vi.spyOn(toast, 'success').mockImplementation(() => '');
+    let resolveCommit!: (result: ReviewCommitResult) => void;
+    const commit = vi.fn(
+      () =>
+        new Promise<ReviewCommitResult>((resolve) => {
+          resolveCommit = resolve;
+        }),
+    );
+    const push = vi.fn(async ({ sessionId }: { sessionId: string }) =>
+      buildPushedResult(sessionId, 'feat/session-a-pushed', 'src/session-a-pushed.ts'),
+    );
+    stubElectronApi(commit, { push });
+
+    const view = renderReview('session-a');
+    await triggerCommit(true);
+    await waitFor(() => expect(commit).toHaveBeenCalledOnce());
+
+    view.unmount();
+
+    await act(async () => {
+      resolveCommit({
+        data: buildReviewData('session-a', { branch: 'feat/session-a-committed' }),
+        commitOid: '2222222222222222222222222222222222222222',
+        stdout: '',
+        stderr: '',
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(push).toHaveBeenCalledOnce());
+    expect(push).toHaveBeenCalledWith({ sessionId: 'session-a' });
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith('rightSidebar.review.push.successToast'));
+    toastSuccess.mockRestore();
+  });
+
+  it('stops pushing after commit when switching accounts during commit-and-push', async () => {
+    let resolveCommit!: (result: ReviewCommitResult) => void;
+    const commit = vi.fn(
+      () =>
+        new Promise<ReviewCommitResult>((resolve) => {
+          resolveCommit = resolve;
+        }),
+    );
+    const push = vi.fn(async ({ sessionId }: { sessionId: string }) =>
+      buildPushedResult(sessionId, 'feat/session-a-pushed', 'src/session-a-pushed.ts'),
+    );
+    stubElectronApi(commit, { push });
+
+    renderReview('session-a');
+    await triggerCommit(true);
+    await waitFor(() => expect(commit).toHaveBeenCalledOnce());
+
+    act(() => {
+      setDataOwnerGeneration('owner-b', 2);
+    });
+
+    await act(async () => {
+      resolveCommit({
+        data: buildReviewData('session-a', { branch: 'feat/session-a-committed' }),
+        commitOid: '2222222222222222222222222222222222222222',
+        stdout: '',
+        stderr: '',
+      });
+      await Promise.resolve();
+    });
+
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('keeps the new session view intact when a standalone push finishes after switching sessions', async () => {
+    const toastSuccess = vi.spyOn(toast, 'success').mockImplementation(() => '');
+    let resolvePush!: (result: ReviewPushResult) => void;
+    const push = vi.fn(
+      () =>
+        new Promise<ReviewPushResult>((resolve) => {
+          resolvePush = resolve;
+        }),
+    );
+    stubElectronApi(
+      async () => ({
+        data: buildReviewData('session-a'),
+        commitOid: '2222222222222222222222222222222222222222',
+        stdout: '',
+        stderr: '',
+      }),
+      {
+        push,
+        get: async ({ sessionId }) =>
+          sessionId === 'session-a'
+            ? buildReviewData('session-a', { branch: 'feat/session-a', filePath: 'src/session-a.ts', ahead: 1 })
+            : buildReviewData('session-b', { branch: 'feat/session-b', filePath: 'src/session-b.ts', ahead: 0 }),
+      },
+    );
+
+    const view = renderReview('session-a');
+    await screen.findByText('feat/session-a');
+    await triggerPushOnly();
+    await waitFor(() => expect(push).toHaveBeenCalledOnce());
+
+    view.rerender(
+      <ConfirmDialogProvider>
+        <ReviewTabBody
+          state={REVIEW_STATE}
+          ctx={{
+            tabId: 'review',
+            sessionId: 'session-b',
+            workdir: '/fixture',
+            remoteHostId: null,
+            deviceLinkDeviceId: null,
+            patchState: vi.fn(),
+            onVisibilityChange: vi.fn(),
+            setCloseInterceptor: () => vi.fn(),
+          }}
+        />
+      </ConfirmDialogProvider>,
+    );
+    await screen.findByText('feat/session-b');
+
+    await act(async () => {
+      resolvePush(buildPushedResult('session-a', 'feat/session-a-pushed', 'src/session-a-pushed.ts'));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith('rightSidebar.review.push.successToast'));
+    expect(screen.getByText('feat/session-b')).toBeTruthy();
+    expect(screen.queryByText('feat/session-a-pushed')).toBeNull();
+    toastSuccess.mockRestore();
   });
 });
