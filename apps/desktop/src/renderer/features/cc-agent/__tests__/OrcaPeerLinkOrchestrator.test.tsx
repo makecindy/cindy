@@ -3928,4 +3928,152 @@ describe('WorkerTeamView peer orchestration gate (6.01)', () => {
     fireEvent.click(screen.getByTestId('peer-link-undo'));
     expect(screen.queryByTestId('peer-link-draft-summary')).toBeNull();
   });
+
+  it('places Manage Worker communication entry inside the Team Members section header row, stays clickable when team is at hard limit, hides when unavailable, and aligns localized titles/subtitles', async () => {
+    const api = installPeerCollabApi({
+      settings: {
+        envMode: 'on',
+        enabled: true,
+        effectiveEnabled: true,
+        isCustomized: true,
+        defaults: { enabled: false },
+      },
+      links: [],
+    });
+    const fullTeamMembers: WorkerTeamExistingMember[] = [
+      { id: 'w1', sessionId: 'session-w1', name: 'Frontend', projectPath: '/repo/web', executionDeviceId: null, isRemoteExecution: false },
+      { id: 'w2', sessionId: 'session-w2', name: 'Backend', projectPath: '/repo/api', executionDeviceId: null, isRemoteExecution: false },
+      { id: 'w3', sessionId: 'session-w3', name: 'QA', projectPath: '/repo/qa', executionDeviceId: null, isRemoteExecution: false },
+    ];
+    const view = render(
+      <Tooltip.Provider>
+        <WorkerTeamView
+          open
+          onClose={vi.fn()}
+          lead={{ name: 'Lead', modelLabel: 'GPT-5.5', computer: { name: 'Studio Mac', isCurrent: true, platform: 'darwin' } }}
+          draft={{ members: [], pinnedDevices: [], customRoles: [] }}
+          existingMembers={fullTeamMembers}
+          existingTeamId="team-1"
+          existingLeadSessionId="lead-1"
+          onDraftChange={vi.fn()}
+          devices={[]}
+          devicesReady
+          roles={[]}
+          companions={[]}
+          limits={{ activeCount: 3, softLimit: 3, hardLimit: 3 }}
+          restoreMember={vi.fn()}
+          changeRole={vi.fn()}
+          validateMember={() => true}
+          modelLabel={() => 'GPT-5.5'}
+          projectName={() => 'Repo'}
+          engineName={() => 'codex'}
+          memberPermission={() => undefined}
+          Editor={() => null}
+          onSubmit={vi.fn()}
+        />
+      </Tooltip.Provider>,
+    );
+
+    const entryButton = await screen.findByTestId('worker-team-peer-orchestration-button');
+    const membersSection = document.querySelector('section[aria-label="orca.teamView.members"]');
+    const topHeader = document.querySelector('[role="dialog"] > header');
+    expect(membersSection?.contains(entryButton)).toBe(true);
+    expect(topHeader?.contains(entryButton)).toBe(false);
+    expect((entryButton as HTMLButtonElement).disabled).toBe(false);
+    expect(entryButton.textContent).toContain('orca.peerLink.entryButton');
+    const addButtons = screen.getAllByRole('button', { name: 'orca.teamView.addMember' });
+    expect(addButtons.every((btn) => (btn as HTMLButtonElement).disabled)).toBe(true);
+    expect(api.getBoardSnapshot).not.toHaveBeenCalled();
+
+    fireEvent.click(entryButton);
+    const orchestrator = await screen.findByTestId('orca-peer-link-orchestrator');
+    expect(orchestrator.querySelector('header h2')?.textContent).toBe('orca.peerLink.title');
+    expect(orchestrator.textContent).toContain('orca.peerLink.semanticNote');
+    fireEvent.click(screen.getByTestId('peer-link-port-w1'));
+    fireEvent.click(screen.getByTestId('peer-link-member-w2'));
+    fireEvent.click(screen.getByTestId('peer-link-back-button'));
+    expect(await screen.findByText('orca.peerLink.unsavedTitle')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.peerLink.discardDraft' }));
+    await waitFor(() => expect(screen.queryByTestId('orca-peer-link-orchestrator')).toBeNull());
+    expect(screen.getByTestId('worker-team-peer-orchestration-button')).toBeTruthy();
+
+    view.rerender(
+      <Tooltip.Provider>
+        <WorkerTeamView
+          open
+          onClose={vi.fn()}
+          lead={{ name: 'Lead', modelLabel: 'GPT-5.5', computer: { name: 'Studio Mac', isCurrent: true, platform: 'darwin' } }}
+          draft={{ members: [], pinnedDevices: [], customRoles: [] }}
+          existingMembers={fullTeamMembers}
+          existingTeamId="team-1"
+          existingLeadSessionId="lead-1"
+          sshRemote
+          onDraftChange={vi.fn()}
+          devices={[]}
+          devicesReady
+          roles={[]}
+          companions={[]}
+          limits={{ activeCount: 3, softLimit: 3, hardLimit: 3 }}
+          restoreMember={vi.fn()}
+          changeRole={vi.fn()}
+          validateMember={() => true}
+          modelLabel={() => 'GPT-5.5'}
+          projectName={() => 'Repo'}
+          engineName={() => 'codex'}
+          memberPermission={() => undefined}
+          Editor={() => null}
+          onSubmit={vi.fn()}
+        />
+      </Tooltip.Provider>,
+    );
+    const sshHint = await screen.findByTestId('worker-team-peer-orchestration-ssh-hint');
+    expect(document.querySelector('section[aria-label="orca.teamView.members"]')?.contains(sshHint)).toBe(true);
+    expect(document.querySelector('[role="dialog"] > header')?.contains(sshHint)).toBe(false);
+
+    view.rerender(
+      <Tooltip.Provider>
+        <WorkerTeamView
+          open
+          onClose={vi.fn()}
+          lead={{ name: 'Lead', modelLabel: 'GPT-5.5', computer: { name: 'Studio Mac', isCurrent: true, platform: 'darwin' } }}
+          draft={{ members: [], pinnedDevices: [], customRoles: [] }}
+          onDraftChange={vi.fn()}
+          devices={[]}
+          devicesReady
+          roles={[]}
+          companions={[]}
+          limits={{ activeCount: 0, softLimit: 3, hardLimit: 3 }}
+          restoreMember={vi.fn()}
+          changeRole={vi.fn()}
+          validateMember={() => true}
+          modelLabel={() => 'GPT-5.5'}
+          projectName={() => 'Repo'}
+          engineName={() => 'codex'}
+          memberPermission={() => undefined}
+          Editor={() => null}
+          onSubmit={vi.fn()}
+        />
+      </Tooltip.Provider>,
+    );
+    expect(screen.queryByTestId('worker-team-peer-orchestration-button')).toBeNull();
+    expect(screen.queryByTestId('worker-team-peer-orchestration-ssh-hint')).toBeNull();
+
+    const zhCn = (await import('@/i18n/locales/zh-CN/common.json')).default;
+    const zhTw = (await import('@/i18n/locales/zh-TW/common.json')).default;
+    const en = (await import('@/i18n/locales/en/common.json')).default;
+    expect(zhCn.orca.peerLink.entryButton).toBe('管理 Worker 通信');
+    expect(zhCn.orca.peerLink.title).toBe('管理 Worker 通信');
+    expect(zhCn.orca.peerLink.semanticNote).toBe('设置哪些 Worker 可以互发消息。');
+    expect(JSON.stringify(zhCn.orca.peerLink)).not.toContain('编排');
+    expect(zhCn.settings.collaboration.peerCollabHint).not.toContain('编排');
+    expect(zhCn.settings.collaboration.peerCollabHint).toContain('管理 Worker 通信');
+    expect(zhTw.orca.peerLink.entryButton).toBe('管理 Worker 通訊');
+    expect(zhTw.orca.peerLink.title).toBe('管理 Worker 通訊');
+    expect(zhTw.orca.peerLink.semanticNote).toBe('設定哪些 Worker 可以互傳訊息。');
+    expect(JSON.stringify(zhTw.orca.peerLink)).not.toContain('編排');
+    expect(zhTw.settings.collaboration.peerCollabHint).not.toContain('編排');
+    expect(en.orca.peerLink.entryButton).toBe('Manage Worker communication');
+    expect(en.orca.peerLink.title).toBe('Manage Worker communication');
+    expect(en.orca.peerLink.semanticNote).toBe('Choose which Workers can message each other.');
+  });
 });

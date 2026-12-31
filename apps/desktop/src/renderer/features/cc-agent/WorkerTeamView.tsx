@@ -296,7 +296,7 @@ export function WorkerTeamView({
     && openedPeerTeamIdentityRef.current === currentPeerTeamIdentity
     && (peerOrchestrationEntry.status === 'allowed' || peerOrchestrationEntry.status === 'resolving'),
   );
-  const showPeerOrchestrationHeaderSlot =
+  const showPeerOrchestrationMemberSlot =
     peerOrchestrationEntry.status === 'allowed'
     || peerOrchestrationEntry.status === 'remote_lead'
     || peerOrchestrationEntry.status === 'unsupported_ssh';
@@ -1433,56 +1433,8 @@ export function WorkerTeamView({
                   </p>
                 )}
               </div>
-              {canOpenPeerOrchestration && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  className="shrink-0 gap-1.5"
-                  data-testid="worker-team-peer-orchestration-button"
-                  disabled={savingExisting || archivingExistingMember}
-                  onClick={() => requestLeaveExisting(() => {
-                    savedTeamScrollTopRef.current = teamScrollRef.current?.scrollTop ?? 0;
-                    openedPeerTeamIdentityRef.current = currentPeerTeamIdentity;
-                    setPeerOrchestrationOpen(true);
-                  })}
-                >
-                  <Waypoints size={14} aria-hidden />
-                  {t('orca.peerLink.entryButton')}
-                </Button>
-              )}
-              {peerOrchestrationEntry.status === 'remote_lead' && (
-                <Tip
-                  text={t('orca.peerLink.remoteLeadEntryHint', { device: peerOrchestrationEntry.leadComputerName })}
-                  side="bottom"
-                >
-                  <span
-                    tabIndex={0}
-                    data-testid="worker-team-peer-orchestration-remote-hint"
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-12 text-[var(--text-secondary)]"
-                  >
-                    <Waypoints size={13} aria-hidden />
-                    {t('orca.peerLink.remoteLeadEntryBadge')}
-                  </span>
-                </Tip>
-              )}
-              {peerOrchestrationEntry.status === 'unsupported_ssh' && (
-                <Tip
-                  text={t('orca.peerLink.sshProjectEntryHint')}
-                  side="bottom"
-                >
-                  <span
-                    tabIndex={0}
-                    data-testid="worker-team-peer-orchestration-ssh-hint"
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-12 text-[var(--text-secondary)]"
-                  >
-                    <Waypoints size={13} aria-hidden />
-                    {t('orca.peerLink.sshProjectEntryBadge')}
-                  </span>
-                </Tip>
-              )}
               {headerControls && (
-                <div className={cn('flex shrink-0 items-center', !showPeerOrchestrationHeaderSlot && 'ml-auto')}>
+                <div className="ml-auto flex shrink-0 items-center">
                   {headerControls(action => void afterVoiceSettles(() => action()))}
                 </div>
               )}
@@ -1591,7 +1543,7 @@ export function WorkerTeamView({
                       data-local-columns={computerCount === 1 && !showDevicePicker ? memberColumns(memberCount) : undefined}
                       className="worker-team-members w-full min-w-0 rounded-xl border border-dashed border-[var(--text-tertiary)] px-4 py-4"
                     >
-                      <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-12">
+                      <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-2 text-12">
                         <h2 className="font-semibold">{t('orca.teamView.members')}</h2>
                         <span className="text-[var(--text-secondary)]">
                           <span>{t('orca.teamView.computerCount', { count: computerCount })}</span> ·{' '}
@@ -1601,6 +1553,58 @@ export function WorkerTeamView({
                           <span className="ml-auto flex items-center gap-1 text-[var(--status-info)]">
                             <TeamCreationSpinner size={10} />{t('orca.teamProgress.creatingTeam')}
                           </span>
+                        )}
+                        {!creatingTeam && showPeerOrchestrationMemberSlot && (
+                          <div className="ml-auto flex shrink-0 items-center" data-team-action>
+                            {canOpenPeerOrchestration && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                className="shrink-0 gap-1.5"
+                                data-testid="worker-team-peer-orchestration-button"
+                                disabled={savingExisting || archivingExistingMember}
+                                onClick={() => requestLeaveExisting(() => {
+                                  savedTeamScrollTopRef.current = teamScrollRef.current?.scrollTop ?? 0;
+                                  openedPeerTeamIdentityRef.current = currentPeerTeamIdentity;
+                                  setPeerOrchestrationOpen(true);
+                                })}
+                              >
+                                <Waypoints size={14} aria-hidden />
+                                {t('orca.peerLink.entryButton')}
+                              </Button>
+                            )}
+                            {peerOrchestrationEntry.status === 'remote_lead' && (
+                              <Tip
+                                text={t('orca.peerLink.remoteLeadEntryHint', { device: peerOrchestrationEntry.leadComputerName })}
+                                side="bottom"
+                              >
+                                <span
+                                  tabIndex={0}
+                                  data-testid="worker-team-peer-orchestration-remote-hint"
+                                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-12 text-[var(--text-secondary)]"
+                                >
+                                  <Waypoints size={13} aria-hidden />
+                                  {t('orca.peerLink.remoteLeadEntryBadge')}
+                                </span>
+                              </Tip>
+                            )}
+                            {peerOrchestrationEntry.status === 'unsupported_ssh' && (
+                              <Tip
+                                text={t('orca.peerLink.sshProjectEntryHint')}
+                                side="bottom"
+                              >
+                                <span
+                                  tabIndex={0}
+                                  data-testid="worker-team-peer-orchestration-ssh-hint"
+                                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-12 text-[var(--text-secondary)]"
+                                >
+                                  <Waypoints size={13} aria-hidden />
+                                  {t('orca.peerLink.sshProjectEntryBadge')}
+                                </span>
+                              </Tip>
+                            )}
+                          </div>
                         )}
                       </div>
                       <div className="worker-team-device-grid" ref={deviceGrid} aria-busy={loadingDevices}>

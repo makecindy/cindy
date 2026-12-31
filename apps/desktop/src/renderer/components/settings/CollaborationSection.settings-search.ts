@@ -65,7 +65,7 @@ export const collaborationSettings = defineSettings({
     titleKey: 'settings.collaboration.peerCollab',
     sectionKey: 'settings.sections.collaboration',
     descriptionKey: 'settings.collaboration.peerCollabHint',
-    aliases: ['peer collab', '通信编排', '成员互发', '横向协同', '团队连线'],
+    aliases: ['peer collab', '管理 Worker 通信', 'Worker 通信', '成员互发', '横向协同', '团队连线'],
   },
 });
 
