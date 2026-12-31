@@ -755,20 +755,24 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const localClearBatchByKey = new Map<string, {
     unconfirmed: boolean;
     clearRevision: number | undefined;
+    requestedAt: number;
     clearRevisionAtStart: number;
     rejected: boolean;
     count: number;
     carriedUnconfirmed: boolean;
     waitedLocalText: boolean;
   }>();
-  const pendingLocalClearRecoveriesByKey = new Map<string, {
+  interface LocalClearRecovery {
     localKey: string;
     ownerAtStart: string;
     generation: number;
+    awaitingRefresh?: boolean;
+    requestedAt: number;
     clearRevisionAtStart: number;
     count: number;
     carriedUnconfirmed: boolean;
-  }>();
+  }
+  const pendingLocalClearRecoveriesByKey = new Map<string, LocalClearRecovery>();
   let localClearRecoveryRunToken: object | null = null;
   const localClearRevisionByKey = new Map<string, number>();
   const inFlightTextByKey = new Map<string, DraftTextWrite>();
@@ -2516,7 +2520,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         event.op === 'clear' &&
         !shouldClearHostProjection(localKey, event.clearedAt, Boolean(preservedComments?.length))
       ) {
-        retainLocalDraftOverClear(event.sessionKey, event.revision, event.clearedAt, event.sourceDeviceId);
+        retainLocalDraftOverClear(event.sessionKey, event.revision, event.clearedAt, !event.sourceDeviceId);
         return;
       }
     }
@@ -2547,8 +2551,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   function retainLocalDraftOverClear(
     sessionKey: string,
     revision: number,
-    clearedAt?: number,
-    sourceDeviceId?: string,
+    clearedAt: number | undefined,
+    localClear: boolean,
   ): void {
     const localKey = fromHostDraftSessionKey(sessionKey);
     const key = scopedKey(localKey);
@@ -2562,7 +2566,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
     if (clearedAt !== undefined) recordRecoveryClear(key, clearedAt);
     const pending = localClearBatchByKey.get(revKey) ?? pendingLocalClearRecoveriesByKey.get(revKey);
-    const firstLocalClear = pending && !sourceDeviceId &&
+    const firstLocalClear = pending && localClear &&
       (localClearRevisionByKey.get(revKey) ?? 0) === pending.clearRevisionAtStart;
     lastRevisionByKey.set(revKey, revision);
     localClearRevisionByKey.set(
@@ -4704,6 +4708,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
     const request = ++listRequest;
     const revisions = new Map(lastRevisionByKey);
+    const deferredClears = [...pendingLocalClearRecoveriesByKey].filter(([, entry]) => entry.awaitingRefresh);
     const isCurrent = () => request === listRequest && isRequestOwnerCurrent(ownerId, generation, localOwner);
     const remainingReconciliations = new Set(pendingReconciliations);
     const staleRevisionReconciliations: PendingImportReconciliation[] = [];
@@ -5249,11 +5254,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           recordConsumedHostClear(revisionKey, reconciledListed.revision, clearedAt);
           continue;
         }
-        if (seen !== undefined && seen === lastRevisionByKey.get(revisionKey) && seen <= reconciledListed.revision
-          && local(sessionKey)) {
+        const pending = localClearBatchByKey.get(revisionKey) ?? pendingLocalClearRecoveriesByKey.get(revisionKey);
+        const queuedClear = pending && queuedLocalTextByKey.has(prefix + key);
+        if (seen === lastRevisionByKey.get(revisionKey) && local(sessionKey) &&
+            (seen === undefined ? queuedClear : seen <= reconciledListed.revision)) {
           recordConsumedHostClear(revisionKey, reconciledListed.revision, clearedAt);
-          if (shouldClearHostProjection(key, clearedAt)) applyClearEvent(sessionKey, reconciledListed.revision, undefined, undefined, clearedAt);
-          else retainLocalDraftOverClear(sessionKey, reconciledListed.revision, clearedAt);
+          if (shouldClearHostProjection(key, clearedAt)) {
+            applyClearEvent(sessionKey, reconciledListed.revision, undefined, undefined, clearedAt);
+          } else {
+            const ownClear = pending !== undefined && listed.clearedBySessionKey?.[sessionKey] === clearedAt &&
+              listed.localClearRequestedAtBySessionKey?.[sessionKey] === pending.requestedAt;
+            retainLocalDraftOverClear(sessionKey, reconciledListed.revision, clearedAt, ownClear);
+          }
         } else if (seen === undefined && !lastRevisionByKey.has(revisionKey) && local(sessionKey)) {
           if (restoredHostFallbacks.has(prefix + key)) shouldClearHostProjection(key, clearedAt);
           recordConsumedHostClear(revisionKey, reconciledListed.revision, clearedAt);
@@ -5262,6 +5274,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             Math.max(localClearRevisionByKey.get(revisionKey) ?? 0, reconciledListed.revision),
           );
         }
+      }
+      for (const [revKey, entry] of deferredClears) {
+        if (pendingLocalClearRecoveriesByKey.get(revKey) === entry) settleLocalClearRecovery(revKey, entry, 'ok');
       }
       return 'ok';
     } catch (err) {
@@ -5710,6 +5725,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           clearEpoch: clearEpochByKey.get(key) ?? 0,
           ...(localOwner ? { localOwner } : {}),
         });
+        const recovery = pendingLocalClearRecoveriesByKey.get(revKey);
+        if (recovery?.awaitingRefresh) {
+          recovery.awaitingRefresh = false;
+          startLocalClearRecovery();
+        }
         return;
       }
       if (
@@ -6761,6 +6781,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       batch = {
         unconfirmed: false,
         clearRevision: undefined,
+        requestedAt: clearedAt,
         clearRevisionAtStart: localClearRevisionByKey.get(revKey) ?? 0,
         rejected: false,
         count: 1,
@@ -6845,6 +6866,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       revKey,
       ownerAtStart,
       generation,
+      batch?.requestedAt ?? -1,
       batch?.clearRevisionAtStart ?? 0,
       batch?.count ?? 1,
       batch?.carriedUnconfirmed ?? false,
@@ -6872,6 +6894,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     revKey: string,
     ownerAtStart: string,
     generation: number,
+    requestedAt: number,
     clearRevisionAtStart: number,
     count: number,
     carriedUnconfirmed: boolean,
@@ -6880,10 +6903,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       localKey,
       ownerAtStart,
       generation,
+      requestedAt,
       clearRevisionAtStart,
       count,
       carriedUnconfirmed,
     });
+    startLocalClearRecovery();
+  }
+
+  function startLocalClearRecovery(): void {
     if (localClearRecoveryRunToken) return;
     const runToken = {};
     localClearRecoveryRunToken = runToken;
@@ -6892,14 +6920,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function settleLocalClearRecovery(
     revKey: string,
-    entry: {
-      localKey: string;
-      ownerAtStart: string;
-      generation: number;
-      clearRevisionAtStart: number;
-      count: number;
-      carriedUnconfirmed: boolean;
-    },
+    entry: LocalClearRecovery,
     outcome: 'ok' | 'failed',
   ): void {
     if (!isOwnerGenerationCurrent(entry.ownerAtStart, entry.generation)) return;
@@ -6907,8 +6928,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const floor = localClearRevisionByKey.get(revKey) ?? -1;
     const canReplay = outcome === 'ok'
       || (entry.count === 1 && !entry.carriedUnconfirmed && floor > entry.clearRevisionAtStart);
-    replayLocalClearUpdates(revKey, canReplay ? floor : undefined);
     const key = scopedKey(entry.localKey);
+    if (!canReplay && queuedLocalTextByKey.has(key)) {
+      entry.awaitingRefresh = true;
+      return;
+    }
+    pendingLocalClearRecoveriesByKey.delete(revKey);
+    replayLocalClearUpdates(revKey, canReplay ? floor : undefined);
     if (canReplay && floor > entry.clearRevisionAtStart) advanceQueuedLocalBaseline(key, floor);
     drainQueuedLocalText(entry.localKey, key, entry.ownerAtStart, entry.generation);
   }
@@ -6917,7 +6943,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     try {
       for (;;) {
         if (localClearRecoveryRunToken !== runToken) return;
-        const entries = [...pendingLocalClearRecoveriesByKey.entries()];
+        const entries = [...pendingLocalClearRecoveriesByKey].filter(([, entry]) => !entry.awaitingRefresh);
         if (entries.length === 0) return;
         const first = entries[0][1];
         const outcome = await refreshLocalProjection(
@@ -6932,7 +6958,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         }
         for (const [revKey, entry] of entries) {
           if (pendingLocalClearRecoveriesByKey.get(revKey) !== entry) continue;
-          pendingLocalClearRecoveriesByKey.delete(revKey);
+          if (!isOwnerGenerationCurrent(entry.ownerAtStart, entry.generation)) {
+            pendingLocalClearRecoveriesByKey.delete(revKey);
+            continue;
+          }
           settleLocalClearRecovery(revKey, entry, outcome);
         }
       }

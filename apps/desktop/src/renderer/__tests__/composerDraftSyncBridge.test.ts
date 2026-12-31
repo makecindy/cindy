@@ -1471,14 +1471,14 @@ describe('composerDraftSyncBridge', () => {
     }
   });
 
-  it.each(['ack', 'lost-reply', 'lost-both', 'new-session', 'peer-clear'] as const)(
+  it.each(['ack', 'lost-reply', 'lost-both', 'new-session', 'peer-clear', 'list-peer', 'failed-list', 'failed-list-edit', 'new-session-peer'] as const)(
     'keeps a queued local successor behind its clear until confirmed: %s', async mode => {
       setDataOwnerGeneration(ownerId, 1);
       Object.assign(window.electronAPI!, { hostClientMode: true });
       const bridge = createBridge();
       const sessionKey = 'local-successor';
       const stamp = { dataOwnerId: ownerId, ownerGeneration: 1 };
-      if (mode !== 'new-session') {
+      if (!mode.startsWith('new-session')) {
         localList.mockResolvedValueOnce({ revision: 1, drafts: [
           { sessionKey, text: 'sent', attachments: [], updatedAt: Date.now(), revision: 1 },
         ] });
@@ -1497,7 +1497,7 @@ describe('composerDraftSyncBridge', () => {
       const push = (revision: number) => localPushCb?.({
         sessionKey, op: 'clear', revision, draft: null, clearedAt: clearedAt + revision, updatedAt: clearedAt + revision,
       }, stamp);
-      if (mode !== 'lost-both' && mode !== 'new-session') push(2);
+      if (mode === 'ack' || mode === 'lost-reply' || mode === 'peer-clear') push(2);
       if (mode === 'peer-clear') push(3);
       if (mode === 'ack' || mode === 'peer-clear') clear.resolve({ applied: true, draft: null, revision: 2, clearedAt: clearedAt + 2 });
       else clear.reject(new Error('timeout'));
@@ -1508,11 +1508,37 @@ describe('composerDraftSyncBridge', () => {
       }
       if (mode !== 'ack') {
         expect(localMutate).toHaveBeenCalledOnce();
-        list.resolve({ drafts: [], revision: 2, clearedBySessionKey: { [sessionKey]: clearedAt + 2 } });
+        const peer = mode === 'list-peer' || mode === 'new-session-peer';
+        const result = {
+          drafts: [], revision: peer ? 3 : 2, clearedBySessionKey: { [sessionKey]: clearedAt + 2 },
+          ...(!peer ? { localClearRequestedAtBySessionKey: { [sessionKey]: localMutate.mock.calls[0][0].updatedAt } } : {}),
+        };
+        if (mode.startsWith('failed-list')) {
+          list.reject(new Error('list unavailable'));
+          await new Promise(resolve => setTimeout(resolve, 0));
+          expect(localMutate).toHaveBeenCalledOnce();
+          expect(localList).toHaveBeenCalledTimes(2);
+          localList.mockResolvedValueOnce(result);
+          if (mode === 'failed-list-edit') {
+            const newer = plainTextToComposerDocument('newer');
+            activeText.set(sessionKey, newer);
+            bridge.stageLocalTextEdit(sessionKey, newer);
+            await bridge.pushText(sessionKey, newer);
+          } else {
+            await bridge.hydrateOwner(ownerId, ownerPrefix);
+          }
+        } else {
+          list.resolve(result);
+        }
+        if (peer) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          expect(localMutate).toHaveBeenCalledOnce();
+          return;
+        }
       }
       await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
       expect(localMutate).toHaveBeenLastCalledWith(
-        expect.objectContaining({ op: 'setText', text: 'next', baseRevision: 2 }), stamp,
+        expect.objectContaining({ op: 'setText', text: mode === 'failed-list-edit' ? 'newer' : 'next', baseRevision: 2 }), stamp,
       );
     },
   );

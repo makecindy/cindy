@@ -1909,6 +1909,32 @@ describe('composerDraftsCore', () => {
     },
   );
 
+  it('orders queued text after an erase by the same client across Host restart', async () => {
+    const sessionKey = 'delayed-erase';
+    const client = { caller: 'remote', sourceDeviceId: 'peer-a' } as const;
+    const store = makeStore();
+    clock = 1000;
+    const created = await store.mutate({ op: 'setText', sessionKey, text: 'old', updatedAt: clock }, client);
+    clock = 4000;
+    const write = (text: string, updatedAt: number) =>
+      ({ op: 'setText', sessionKey, text, updatedAt, baseRevision: created.revision } as const);
+    expect((await store.mutate(write('', 2000), client)).applied).toBe(true);
+    const restarted = makeStore();
+    expect((await restarted.mutate(write('equal', 2000), client)).applied).toBe(false);
+    expect((await restarted.mutate(write('peer', 3000), { ...client, sourceDeviceId: 'peer-b' })).applied).toBe(false);
+    expect((await restarted.mutate(write('next', 3000), client)).draft?.text).toBe('next');
+  });
+
+  it('only identifies the current local clear across Host restart', async () => {
+    clock = 4000;
+    const clear = { op: 'clear', sessionKey: 'sent', updatedAt: 2000 } as const;
+    await makeStore().mutate(clear, { caller: 'local' });
+    const restarted = makeStore();
+    expect((await restarted.listSnapshot()).localClearRequestedAtBySessionKey?.sent).toBe(2000);
+    await restarted.mutate(clear, { caller: 'remote', sourceDeviceId: 'peer' });
+    expect((await makeStore().list()).localClearRequestedAtBySessionKey?.sent).toBeUndefined();
+  });
+
   it('includes accepted client updatedAt in no-attachment text deletion watermark across Host restart', async () => {
     const sessionKey = 'clock-skew-empty-delete';
     const local = { caller: 'local' } as const;

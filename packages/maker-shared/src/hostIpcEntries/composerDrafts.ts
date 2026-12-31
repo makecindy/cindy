@@ -73,6 +73,7 @@ const draft = { type: 'object', properties: {
 } } as const;
 const listResult: HostIpcSchema = { type: 'object', properties: {
   drafts: { type: 'array', items: draft }, revision: number, clearedBySessionKey: { type: 'record', values: number, optional: true },
+  localClearRequestedAtBySessionKey: { type: 'record', values: number, optional: true },
 } };
 const mutationResult: HostIpcSchema = { type: 'object', properties: {
   applied: { type: 'boolean' }, draft: { ...draft, nullable: true }, revision: number,
