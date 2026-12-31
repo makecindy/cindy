@@ -311,11 +311,13 @@ test('pruneNodeModulesRuntimeJunk removes maps, declarations, tests, and docs wh
     ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'README.md'],
     ['node_modules', 'sample-pkg', 'node_modules', 'nested-pkg', 'LICENSE.md'],
     ['node_modules', 'exceljs', 'package.json'],
+    ['node_modules', 'exceljs', 'LICENSE'],
     ['node_modules', 'exceljs', 'lib', 'doc', 'workbook.js'],
     ['node_modules', 'exceljs', 'README_zh.md'],
     ['node_modules', '@standard-schema', 'spec', 'package.json'],
     ['node_modules', '@standard-schema', 'spec', 'dist', 'index.js'],
     ['node_modules', '@standard-schema', 'spec', 'dist', 'index.d.ts'],
+    ['node_modules', '@standard-schema', 'spec', 'LICENSE'],
     ['node_modules', '@standard-schema', 'spec', 'README.md'],
     ['node_modules', 'playwright-core', 'package.json'],
     ['node_modules', 'playwright-core', 'lib', 'tools', 'skills', 'playwright-cli', 'SKILL.md'],
@@ -416,7 +418,7 @@ used under the terms of the following licences:
 | Library | Used under the terms of |
 `;
 
-test('a package README is kept whenever it carries license, copyright or third-party attribution text', async t => {
+test('a package README is kept without a license file, or when it carries license or attribution text', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'host-package-prune-readme-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const write = (relative: string, content: string) => {
@@ -424,24 +426,38 @@ test('a package README is kept whenever it carries license, copyright or third-p
     fs.writeFileSync(path.join(root, relative), content);
   };
   const kept: Record<string, string> = {
-    'only-readme/README.md': MIT_TEXT,
-    'lowercase/readme.markdown': MIT_TEXT,
+    'no-license-file/README.md': '# demo\n\nUsage and API.\n\n## License\n\nMIT\n',
+    'apache-only/README.md': 'This library is licensed under Apache 2.0.',
+    'says-nothing/readme.markdown': '# demo',
+    'says-nothing/README_zh.md': '# demo',
+    'authors-only/AUTHORS': 'Example Author',
+    'authors-only/README.md': '# demo',
+    'license-elsewhere/docs/LICENSE': 'MIT',
+    'license-elsewhere/README.md': '# demo',
+    'license-folder/LICENSE/index.js': '',
+    'license-folder/README.md': '# demo',
+    'outer/node_modules/no-license-file/README.md': '# demo',
+    'full-text/LICENSE': 'MIT',
+    'full-text/README.md': MIT_TEXT,
+    'full-text/README-LICENSE.md': 'terms',
+    'copyright-line/license.md': 'MIT',
     'copyright-line/README': 'Example, (c) 2014 Example Author. MIT.',
+    'copyright-entity/COPYING': 'MIT',
     'copyright-entity/README.md': 'Copyright &copy; Example Author',
-    '@img/sharp-libvips-linux-x64/README.md': THIRD_PARTY_TEXT,
     '@img/sharp-win32-x64/LICENSE': 'Apache License 2.0',
     '@img/sharp-win32-x64/README.md': THIRD_PARTY_TEXT,
-    'outer/node_modules/inner/README.md': MIT_TEXT,
     'tslib/docs/CopyrightNotice.txt': 'notice',
     'copyright-file/docs/COPYRIGHT': 'notice',
   };
   const removed: Record<string, string> = {
-    'plain/README.md': '# demo\n\nUsage and API.\n\n## License\n\nMIT\n',
-    'debugger/README.md': 'Sources that are third-party code can be skipped.',
-    'outer/README.md': '# outer',
-    'only-readme/CHANGELOG.md': MIT_TEXT,
+    'outer/README.md': '# demo\n\nUsage and API.\n\n## License\n\nMIT\n',
+    'copying/README.md': 'Sources that are third-party code can be skipped.',
+    'full-text/CHANGELOG.md': MIT_TEXT,
+    'no-license-file/CHANGELOG.md': MIT_TEXT,
   };
   for (const [relative, content] of Object.entries({ ...kept, ...removed })) write(relative, content);
+  write('outer/License.txt', 'MIT');
+  write('copying/COPYING', 'MIT');
 
   pruneNodeModulesRuntimeJunk(root);
 
@@ -476,6 +492,7 @@ test('packaging stops when pruning fails halfway', async t => {
       ['node_modules', 'demo', 'a.js.map'],
       ['node_modules', 'demo', 'b.js.map'],
       ['node_modules', 'demo', 'types', 'only.d.ts'],
+      ['node_modules', 'demo', 'LICENSE'],
       ['node_modules', 'demo', 'README.md'],
     ]);
     return { staging, demo: path.join(staging, 'node_modules', 'demo') };

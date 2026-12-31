@@ -8,6 +8,7 @@ const CLAUDE_AGENT_SDK_BINARY_PACKAGE_RE =
 
 const LICENSE_FILE_RE =
   /(?:^|[-_.])(?:licen[cs]e|copying|copyright(?:notice)?|notice|notices|patents|authors|unlicense)(?:$|[-_.])/i;
+const PACKAGE_LICENSE_FILE_RE = /^(?:licen[cs]e|copying|unlicense)(?:$|[-_.])/i;
 const SOURCE_MAP_FILE_RE = /\.(?:[cm]?js|css|d\.[cm]?ts|min)\.map$/i;
 const TYPE_DECLARATION_FILE_RE = /\.(?:d\.[cm]?ts|tsbuildinfo)$/i;
 const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/i;
@@ -65,16 +66,19 @@ function isLicenseFile(fileName: string): boolean {
   return LICENSE_FILE_RE.test(fileName);
 }
 
-function isPrunableDependencyFile(filePath: string, atPackageRoot: boolean): boolean {
+function isPrunableRootDocument(filePath: string, hasLicenseFile: boolean): boolean {
   const fileName = path.basename(filePath);
-  if (isLicenseFile(fileName)) return false;
-  if (
+  if (!DOC_FILE_RE.test(fileName)) return false;
+  if (!README_FILE_RE.test(fileName)) return true;
+  return hasLicenseFile && !LICENSE_TEXT_RE.test(fs.readFileSync(filePath, 'utf8'));
+}
+
+function isPrunableDependencyFile(fileName: string): boolean {
+  return (
     SOURCE_MAP_FILE_RE.test(fileName) ||
     TYPE_DECLARATION_FILE_RE.test(fileName) ||
     TEST_FILE_RE.test(fileName)
-  ) return true;
-  if (!atPackageRoot || !DOC_FILE_RE.test(fileName)) return false;
-  return !README_FILE_RE.test(fileName) || !LICENSE_TEXT_RE.test(fs.readFileSync(filePath, 'utf8'));
+  );
 }
 
 function readDirIfPresent(dirPath: string): fs.Dirent[] | undefined {
@@ -103,8 +107,11 @@ function pruneDirectoryPreservingLicenses(dirPath: string): boolean {
 }
 
 function prunePackageTree(dirPath: string, packageRoot: string): boolean {
+  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  const atPackageRoot = dirPath === packageRoot;
+  const hasLicenseFile = entries.some(entry => entry.isFile() && PACKAGE_LICENSE_FILE_RE.test(entry.name));
   let removedAny = false;
-  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+  for (const entry of entries) {
     if (entry.isSymbolicLink()) continue;
     const fullPath = path.join(dirPath, entry.name);
     if (entry.isDirectory()) {
@@ -113,7 +120,7 @@ function prunePackageTree(dirPath: string, packageRoot: string): boolean {
         continue;
       }
       const lower = entry.name.toLowerCase();
-      const shouldPruneDir = dirPath === packageRoot
+      const shouldPruneDir = atPackageRoot
         ? PACKAGE_ROOT_PRUNE_DIRS.has(lower)
         : NESTED_PACKAGE_PRUNE_DIRS.has(lower);
       if (shouldPruneDir) {
@@ -122,7 +129,9 @@ function prunePackageTree(dirPath: string, packageRoot: string): boolean {
         removeIfEmptyDir(fullPath);
         removedAny = true;
       }
-    } else if (entry.isFile() && isPrunableDependencyFile(fullPath, dirPath === packageRoot)) {
+    } else if (entry.isFile() && !isLicenseFile(entry.name) && (
+      isPrunableDependencyFile(entry.name) || (atPackageRoot && isPrunableRootDocument(fullPath, hasLicenseFile))
+    )) {
       fs.rmSync(fullPath, { force: true });
       removedAny = true;
     }
