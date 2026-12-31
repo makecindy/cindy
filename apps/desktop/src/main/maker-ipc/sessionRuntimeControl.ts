@@ -240,13 +240,15 @@ export function recordSessionRuntimeRouteChange(
   return recorded;
 }
 
-const codexSourceDepartures = new Map<string, Map<string, CodexSourceDeparture>>();
+const codexSourceDepartures = new Map<string, Map<string, { leftByUser: boolean; count: number }>>();
 
-export function trackCodexSourceDeparture(sessionId: string, providerId: string): Readonly<CodexSourceDeparture> {
-  const departures = codexSourceDepartures.get(sessionId) ?? new Map<string, CodexSourceDeparture>();
-  const departure = Object.assign(departures.get(providerId) ?? {}, { leftByUser: false, everLeft: false });
-  codexSourceDepartures.set(sessionId, departures.set(providerId, departure));
-  return departure;
+export function trackCodexSourceDeparture(sessionId: string, providerId: string): CodexSourceDeparture {
+  const departures = codexSourceDepartures.get(sessionId) ?? new Map<string, { leftByUser: boolean; count: number }>();
+  const current = departures.get(providerId) ?? { leftByUser: false, count: 0 };
+  current.leftByUser = false;
+  codexSourceDepartures.set(sessionId, departures.set(providerId, current));
+  const since = current.count;
+  return { get leftByUser() { return current.leftByUser; }, get everLeft() { return current.count > since; } };
 }
 
 function settleCodexSourceDepartures(sessionId: string, { by, reason, from, to }: SessionRuntimeRouteChange): void {
@@ -254,7 +256,10 @@ function settleCodexSourceDepartures(sessionId: string, { by, reason, from, to }
     || from.providerId !== to.providerId || from.agentDeviceId !== to.agentDeviceId);
   for (const [providerId, departure] of codexSourceDepartures.get(sessionId) ?? []) {
     if (isLocalCodexSource(to, providerId)) departure.leftByUser = false;
-    else if (userSwitched) departure.leftByUser = departure.everLeft = true;
+    else if (userSwitched) {
+      departure.leftByUser = true;
+      departure.count += 1;
+    }
     else if (isLocalCodexSource(from, providerId)) departure.leftByUser = false;
   }
 }

@@ -459,7 +459,7 @@ import {
   refreshCodexSubscriptionAccountAfterReset,
   hasRestoredPooledCodexQuota,
 } from '../runtime.js';
-import { AccountServiceUnreachableError, CodexAccountReadClosedError, runCodexAccountReadRetry } from '../accountServiceError.js';
+import { AccountServiceUnreachableError, CodexAccountReadClosedError, currentCodexAccountReadRetryIdentity, runCodexAccountReadRetry } from '../accountServiceError.js';
 import { installSleepAware } from '../../sleepAware.js';
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity.js';
 import { createCodexRateLimitResetService } from '../../usage/codexRateLimitReset.js';
@@ -12456,7 +12456,7 @@ describe('unreachable account service', () => {
     onNativeStart?: (opts: StartSessionOptions) => void,
     nativeSessionId?: (opts: StartSessionOptions) => string,
     options: {
-      beforeSend?: (id: string) => Promise<unknown>; newTask?: boolean;
+      beforeSend?: (id: string) => Promise<unknown>; nativeId?: () => string | undefined;
       wire?: (agent: BaseAgent, sessions: Map<string, Session>, logger: Logger) => Partial<Parameters<typeof sharedAccountSendTransaction>[0]>;
     } = {},
   ) {
@@ -12504,7 +12504,7 @@ describe('unreachable account service', () => {
       bootstrapSession: async opts => {
         const id = opts.id!;
         const handle = await agent.startSession({ ...opts, sessionId: id, providerId: 'openai',
-          ...(options.newTask ? {} : { resumeSessionId: 'native-' + id }) } as StartSessionOptions);
+          resumeSessionId: options.nativeId ? options.nativeId() : 'native-' + id } as StartSessionOptions);
         const session = new Session({ id, agentKind: 'codex', workDir: opts.workingDir,
           permissionMode: 'default', capabilities: { switchModel: { supported: true } } as never, handle, logger });
         sessions.set(id, session);
@@ -12645,7 +12645,7 @@ describe('unreachable account service', () => {
       performCrossSwitch,
     }, taskId);
     const { coordinator, nativeStart, persisted, sent, sessions, sendToAgent } = createCodexAccountRetryHarness(
-      undefined, undefined, undefined, undefined, { beforeSend, newTask: scenario === 'new task' });
+      undefined, undefined, undefined, undefined, { beforeSend, ...(scenario === 'new task' ? { nativeId: () => undefined } : {}) });
     h.pools.openai = { strategy: 'order', accounts: [account('second')] };
     h.read.mockImplementation(async () => {
       if (offline) throw unreachable();
@@ -12880,6 +12880,103 @@ describe('unreachable account service', () => {
       expect(coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual(refused ? [clientId] : []);
       if (refused) expect(coordinator.getProjection(id).error).toContain('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
       else expect(coordinator.getProjection(id).error).toBeNull();
+    } finally {
+      coordinator.clearSession(id);
+      clearSessionRuntimeControlState(id);
+      await Promise.all([...sessions.values()].map(session => session.close()));
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['merged into the previous message', 'same'], ['merged into the previous message', 'changed'],
+    ['added to a running turn', 'same'], ['added to a running turn', 'changed'],
+    ['followed by another waiting message', 'same'], ['followed by another waiting message', 'changed'],
+  ] as const)('keeps a waiting input tied to its account after the user leaves and returns: %s, %s account', async (action, login) => {
+    vi.useFakeTimers();
+    const id = 'returned-waiting-input';
+    const clientId = 'waiting-input';
+    const nextId = 'next-input';
+    let agentDeviceId: string | null = null;
+    let nativeId = 'native-' + id;
+    let offline = true;
+    let identity = 'first@example.test';
+    const move = (target: string | null) => {
+      const from = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6', agentDeviceId };
+      recordSessionRuntimeRouteChange(id, { from, to: { ...from, agentDeviceId: target }, by: 'user', reason: 'explicit' });
+      agentDeviceId = target;
+    };
+    const { coordinator, persisted, sent, sessions, steerToAgent, isTurnRunning, completeNativeTurn } = createCodexAccountRetryHarness(
+      undefined, undefined, undefined, undefined, {
+        beforeSend: async () => { currentCodexAccountReadRetryIdentity({ agentKind: 'codex', providerId: 'openai', agentDeviceId }); },
+        nativeId: () => {
+          if (agentDeviceId) throw new Error('[REMOTE_AGENT_UNAVAILABLE] failed to start');
+          return nativeId;
+        },
+      });
+    const reconnect = async () => {
+      offline = false;
+      if (login === 'changed') identity = 'other@example.test';
+      await refreshSubscriptionPool('openai', true);
+    };
+    const finishTurn = async () => {
+      isTurnRunning.mockReturnValue(false);
+      completeNativeTurn.get(id)!();
+      await vi.advanceTimersByTimeAsync(180_000);
+    };
+    const queued = () => coordinator.getProjection(id).pendingQueue.map(item => item.clientId);
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.read.mockImplementation(async () => {
+      if (offline) throw unreachable();
+      return { authenticated: true, identity };
+    });
+    h.tokens.mockImplementation(async () => ({ identity, chatgptAccountId: identity, canDispatch: () => true }));
+    try {
+      offline = false;
+      await refreshSubscriptionPool('openai', true);
+      await vi.advanceTimersByTimeAsync(30_001);
+      h.bindings.set('task:' + id, { providerId: 'openai', accountId: 'second' });
+      offline = true;
+      const waitingItem = enqueueCodexRetryInput(coordinator, id, clientId);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(coordinator.getProjection(id).error).toContain('CODEX_ACCOUNT_READ_RETRY');
+      enqueueCodexRetryInput(coordinator, id, nextId);
+      move('mini');
+      await coordinator.retryLastError(id, clientId);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(coordinator.getProjection(id).error).toContain('REMOTE_AGENT_UNAVAILABLE');
+      expect(queued()).toEqual([clientId, nextId]);
+      move(null);
+      nativeId = 'native-returned';
+      const pair = action === 'followed by another waiting message';
+      if (!pair) await reconnect();
+      coordinator.move(id, nextId, 0);
+      let merge: unknown;
+      if (action === 'merged into the previous message') {
+        try { merge = coordinator.mergeManualQueue(id, [nextId, clientId]); } catch (error) { merge = error; }
+      }
+      await coordinator.retryLastError(id);
+      await vi.advanceTimersByTimeAsync(1);
+      if (pair) {
+        expect(coordinator.getProjection(id).error).toContain('CODEX_ACCOUNT_READ_RETRY');
+        expect(sent).toEqual([]);
+        await reconnect();
+        await vi.advanceTimersByTimeAsync(180_000);
+      } else expect(sent).toHaveLength(1);
+      if (action === 'added to a running turn') {
+        isTurnRunning.mockReturnValue(true);
+        const steered = await coordinator.steer(id, waitingItem, { removeFromQueue: true });
+        expect(steerToAgent).not.toHaveBeenCalled();
+        expect(steered).toBe(false);
+        expect(queued()).toEqual([clientId]);
+      }
+      if (sent.length) await finishTurn();
+      const dispatched = login === 'same' ? [nextId, clientId] : pair ? [] : [nextId];
+      expect(sent.map(([, message]) => message)).toEqual(dispatched.map(content => ({ type: 'user', content })));
+      expect(persisted.mock.calls.map(([, message]) => message.clientId)).toEqual(dispatched);
+      expect(queued()).toEqual([nextId, clientId].filter(entry => !dispatched.includes(entry)));
+      if (login === 'changed') expect(coordinator.getProjection(id).error).toContain('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+      if (action === 'merged into the previous message') expect(merge).toEqual(new Error('Queue items cannot be merged'));
     } finally {
       coordinator.clearSession(id);
       clearSessionRuntimeControlState(id);
@@ -13277,7 +13374,7 @@ describe('unreachable account service', () => {
       live?.release();
     }
 
-    await expect(runCodexAccountReadRetry(identity, acquire)).rejects.toThrow(publicError);
+    await expect(runCodexAccountReadRetry([{ identity }], acquire)).rejects.toThrow(publicError);
     expect(h.tokens).toHaveBeenCalledTimes(2);
     expect(h.accountWarn.mock.calls).toEqual(code ? [['Codex retry credential check failed', { code }]] : []);
   });

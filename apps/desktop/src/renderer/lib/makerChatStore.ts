@@ -18737,6 +18737,9 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
           } else {
             clearSteerPlanModeIntent(sessionId, clientId);
             unmarkLocalSentUserMessage(sessionId, clientId);
+            if (getOrCreateState(sessionId).pendingQueue.some((item) => item.clientId === clientId)) {
+              toast.info(i18n.t('newChat.pendingQueue.steerQueued'));
+            }
           }
           requestInputProjection(sessionId);
           return ok;

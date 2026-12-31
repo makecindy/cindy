@@ -4,25 +4,26 @@ export type { CodexAccountReadRetryIdentity } from '@cindy/maker-core';
 
 export const codexAccountReadRetryIdentities = new WeakMap<object, CodexAccountReadRetryIdentity>();
 export interface CodexSourceDeparture {
-  leftByUser: boolean;
-  everLeft: boolean;
+  readonly leftByUser: boolean;
+  readonly everLeft: boolean;
+}
+
+export interface CodexAccountReadRetry {
+  readonly identity: CodexAccountReadRetryIdentity;
+  readonly departure?: CodexSourceDeparture;
 }
 
 interface CodexAccountReadRetryAttempt {
-  identity?: CodexAccountReadRetryIdentity;
-  departure?: Readonly<CodexSourceDeparture>;
-  released?: boolean;
+  retries: readonly CodexAccountReadRetry[];
 }
 
 const codexAccountReadRetryAttempt = new AsyncLocalStorage<CodexAccountReadRetryAttempt | undefined>();
 
 export function currentCodexAccountReadRetryIdentity(source: CodexAccountSource): CodexAccountReadRetryIdentity | undefined {
-  const attempt = codexAccountReadRetryAttempt.getStore();
-  if (!attempt?.identity) return undefined;
-  const { identity, departure } = attempt;
-  attempt.released = departure?.leftByUser === true && !isLocalCodexSource(source, identity.providerId);
-  if (attempt.released) return undefined;
-  return departure?.everLeft ? { ...identity, nativeKey: undefined } : identity;
+  const retries = codexAccountReadRetryAttempt.getStore()?.retries ?? [];
+  const retry = retries.find(({ identity }) => isLocalCodexSource(source, identity.providerId))
+    ?? retries.find(({ departure }) => !departure?.leftByUser);
+  return retry?.departure?.everLeft ? { ...retry.identity, nativeKey: undefined } : retry?.identity;
 }
 
 export interface CodexAccountSource {
@@ -41,19 +42,16 @@ export function isLocalCodexSource(source: CodexAccountSource, providerId: strin
 }
 
 export function runCodexAccountReadRetry<T>(
-  identity: CodexAccountReadRetryIdentity | undefined,
+  retries: readonly CodexAccountReadRetry[],
   send: () => Promise<T>,
-  departure?: Readonly<CodexSourceDeparture>,
-  onSettled?: (released: boolean) => void,
 ): Promise<T> {
-  if (!identity) return codexAccountReadRetryAttempt.run(undefined, send);
-  const attempt: CodexAccountReadRetryAttempt = { identity, departure };
+  if (!retries.length) return codexAccountReadRetryAttempt.run(undefined, send);
+  const attempt: CodexAccountReadRetryAttempt = { retries };
   return codexAccountReadRetryAttempt.run(attempt, async () => {
     try {
       return await send();
     } finally {
-      attempt.identity = undefined;
-      if (attempt.released !== undefined) onSettled?.(attempt.released);
+      attempt.retries = [];
     }
   });
 }
