@@ -157,9 +157,13 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     const previous = id === 'xai' ? readXaiIdentity() : undefined;
     write();
     if (id === 'openai-images') mediaModelDiscovery.credentialChanged();
-    if (id !== 'xai' || previous === undefined || previous === xaiLoginIdentity(value)) return;
-    xaiModelDiscovery.accountChanged();
-    mediaModelDiscovery.xaiAccountChanged();
+    if (id !== 'xai') return;
+    const next = xaiLoginIdentity(value);
+    const sameKnownAccount = previous !== undefined && previous !== null && previous !== '' && previous === next;
+    if (sameKnownAccount) return;
+    const otherAccount = previous === null || next === null || (previous !== undefined && previous !== '' && next !== '' && previous !== next);
+    xaiModelDiscovery.accountChanged({ clear: otherAccount });
+    mediaModelDiscovery.xaiAccountChanged({ clear: otherAccount });
   };
   const heldLogins = { isProfileHeld: () => options.isProfileHeld?.() === true, holdGeneration: () => options.profileHoldGeneration?.() ?? 0,
     outboundFetch: hostOutbound.outboundFetch, openExternal: options.openExternal };

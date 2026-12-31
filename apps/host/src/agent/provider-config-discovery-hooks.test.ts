@@ -27,12 +27,9 @@ async function world(t: TestContext) {
   const credentials = await createCredentialStore({ userDataDir: root, codec });
   const config = createHostProviderConfig({ profileDir: root, ownerId: OWNER, openExternal: async () => { throw new Error('unexpected browser'); }, credentials });
   const calls: string[] = [];
-  for (const name of ['credentialChanged', 'xaiAccountChanged'] as const) {
-    t.mock.method(config.mediaModelDiscovery, name, () => { calls.push('media.' + name); });
-  }
-  for (const name of ['accountChanged'] as const) {
-    t.mock.method(config.xaiModelDiscovery, name, () => { calls.push('xai.' + name); });
-  }
+  t.mock.method(config.mediaModelDiscovery, 'credentialChanged', () => { calls.push('media.credentialChanged'); });
+  t.mock.method(config.mediaModelDiscovery, 'xaiAccountChanged', (options: { clear: boolean }) => { calls.push(`media.xaiAccountChanged(${options.clear})`); });
+  t.mock.method(config.xaiModelDiscovery, 'accountChanged', (options: { clear: boolean }) => { calls.push(`xai.accountChanged(${options.clear})`); });
   t.after(async () => {
     await config.close();
     clearCurrentDbClient(client);
@@ -50,20 +47,32 @@ test('saving or removing the images API key tells the Host media discovery to re
   assert.deepEqual(calls, ['media.credentialChanged', 'media.credentialChanged']);
 });
 
-const login = (identity: string, token: string) => JSON.stringify({ identity, access_token: token, refresh_token: 'rt-' + token, expires_at: Date.now() + 3_600_000, obtained_at: Date.now() });
+const login = (identity: string | null, token: string) => JSON.stringify({ ...(identity === null ? {} : { identity }), access_token: token, refresh_token: 'rt-' + token, expires_at: Date.now() + 3_600_000, obtained_at: Date.now() });
+const changed = (clear: boolean) => [`xai.accountChanged(${clear})`, `media.xaiAccountChanged(${clear})`];
 
-test('a different Grok account or a sign-out clears the Host lists, a token renewal for the same account does not', async t => {
+test('a different Grok account or a sign-out clears and refreshes, a renewal of the same known account does nothing', async t => {
   const { config, calls } = await world(t);
   config.builtinStore.set('xai', login('a@example.invalid', 'one'));
-  assert.deepEqual(calls, ['xai.accountChanged', 'media.xaiAccountChanged']);
+  assert.deepEqual(calls, changed(true));
   calls.length = 0;
   config.builtinStore.set('xai', login('a@example.invalid', 'two'));
   assert.deepEqual(calls, []);
   config.builtinStore.set('xai', login('b@example.invalid', 'three'));
-  assert.deepEqual(calls, ['xai.accountChanged', 'media.xaiAccountChanged']);
+  assert.deepEqual(calls, changed(true));
   calls.length = 0;
   config.builtinStore.remove('xai');
-  assert.deepEqual(calls, ['xai.accountChanged', 'media.xaiAccountChanged']);
+  assert.deepEqual(calls, changed(true));
+});
+
+test('a Grok login without an account identity refreshes on every write but never clears the lists', async t => {
+  const { config, calls } = await world(t);
+  config.builtinStore.set('xai', login('a@example.invalid', 'one'));
+  calls.length = 0;
+  config.builtinStore.set('xai', login(null, 'two'));
+  assert.deepEqual(calls, changed(false));
+  calls.length = 0;
+  config.builtinStore.set('xai', login(null, 'three'));
+  assert.deepEqual(calls, changed(false));
 });
 
 test('approving the native Grok sign-in or sign-out does not touch the Host lists before the credential is stored', async t => {

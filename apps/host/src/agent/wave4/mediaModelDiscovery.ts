@@ -29,6 +29,7 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
   const setImagesKeyConfigured = ports.setImagesKeyConfigured ?? ((configured: boolean) => setOpenAiImagesApiKeyConfigured(configured));
   const activeScopes = { xai: new Set<CredentialsRotationScope>(), openai: new Set<CredentialsRotationScope>() };
   let closed = false;
+  let xaiStarted = false;
   let openAiCredentialGeneration = 0;
   let openAiCredentialSeen = '';
   const assertSomeOperationCurrent = (scopes: ReadonlySet<CredentialsRotationScope>) => {
@@ -87,7 +88,10 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
   }
 
   return {
-    discoverXaiMediaScoped: (scope: CredentialsRotationScope) => scoped('xai', scope, () => xai.refresh()),
+    discoverXaiMediaScoped: (scope: CredentialsRotationScope) => {
+      xaiStarted = true;
+      return scoped('xai', scope, () => xai.refresh());
+    },
     discoverOpenAiMediaScoped: (scope: CredentialsRotationScope) => scoped('openai', scope, () => {
       if (!closed && ports.isCurrent()) setImagesKeyConfigured(Boolean(imagesApiKey()));
       return openai.refresh();
@@ -98,9 +102,10 @@ export function createHostMediaModelDiscovery(ports: HostMediaModelDiscoveryPort
       openai.clear();
       if (imagesApiKey()) void scoped('openai', unscopedOperation(), () => openai.refresh()).catch(() => undefined);
     },
-    xaiAccountChanged() {
-      if (closed) return;
-      applyMedia('xai', null);
+    xaiAccountChanged(options: { clear: boolean }) {
+      if (closed || !xaiStarted) return;
+      if (options.clear) applyMedia('xai', null);
+      void scoped('xai', unscopedOperation(), () => xai.refresh()).catch(() => undefined);
     },
     close() {
       if (closed) return;

@@ -205,12 +205,34 @@ test('restoring the saved list at start-up is not blocked by a refresh that alre
   assert.equal(await refresh, 'rejected');
 });
 
-test('a change of the default Grok account clears its published list and its saved list on disk', async () => {
+test('before any discovery ran, an account change does nothing', async () => {
+  const f = fixture();
+  f.discovery.accountChanged({ clear: true });
+  await waitForXaiDiscoveryIdleForTest();
+  assert.deepEqual(f.cleared, []);
+  assert.deepEqual(f.calls, []);
+});
+
+test('a change to another default Grok account drops the old list and the saved list, then fetches the new one', async () => {
   const f = fixture();
   fs.mkdirSync(path.dirname(cacheFile('xai')), { recursive: true });
-  fs.writeFileSync(cacheFile('xai'), JSON.stringify({ fetchedAt: new Date().toISOString(), models: [{ id: 'grok-4.5' }] }));
-  f.discovery.accountChanged();
+  fs.writeFileSync(cacheFile('xai'), JSON.stringify({ fetchedAt: new Date().toISOString(), models: [{ id: 'grok-old' }] }));
+  await f.discovery.hydrateFromCache();
+  f.applied.length = 0;
+  f.discovery.accountChanged({ clear: true });
+  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'xai'); turn += 1) await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(f.cleared, ['xai']);
+  assert.deepEqual(f.applied.filter(entry => entry.providerId === 'xai'), [{ providerId: 'xai', ids: ['xai/grok-4.5'] }]);
   await waitForXaiDiscoveryIdleForTest();
-  assert.equal(fs.existsSync(cacheFile('xai')), false);
+  assert.ok(!fs.readFileSync(cacheFile('xai'), 'utf8').includes('grok-old'));
+});
+
+test('an account change without a certain new identity refreshes but keeps the published list until the new one arrives', async () => {
+  const f = fixture();
+  await f.discovery.refreshAccount('xai');
+  f.applied.length = 0;
+  f.discovery.accountChanged({ clear: false });
+  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'xai'); turn += 1) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.cleared, []);
+  assert.ok(f.applied.some(entry => entry.providerId === 'xai'));
 });

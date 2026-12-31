@@ -30,6 +30,7 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
   const clear = ports.clear ?? ((providerId: string) => setXaiDiscoveredModels(null, providerId));
   const touched = new Set<string>();
   let closed = false;
+  let started = false;
 
   const guardsByAccount = new Map<string, Set<() => void>>();
   const assertSomeCallerCurrent = (providerId: string) => {
@@ -77,19 +78,25 @@ export function createHostXaiModelDiscovery(ports: HostXaiModelDiscoveryPorts) {
   const ids = () => ['xai', ...ports.accountIds().filter(id => id !== 'xai')];
 
   return {
-    refreshAccount: async (providerId: string, assertCurrent?: () => void) =>
-      await guarded(providerId, assertCurrent, () => refreshXaiModelsFromHttp(deps(providerId))) && !closed,
+    refreshAccount: async (providerId: string, assertCurrent?: () => void) => {
+      started = true;
+      return await guarded(providerId, assertCurrent, () => refreshXaiModelsFromHttp(deps(providerId))) && !closed;
+    },
     async hydrateFromCache() {
+      started = true;
       for (const id of ids()) await loadXaiModelsFromDiskCache(deps(id, false)).catch(() => false);
     },
     async discoverScoped(scope: CredentialsRotationScope): Promise<() => boolean> {
+      started = true;
       const applied = await guarded('xai', () => scope.assertBeforeCommit(), () => refreshXaiModelsFromHttp(deps('xai')));
       return () => applied && !closed;
     },
-    accountChanged() {
-      if (closed) return;
-      clear('xai');
-      void discardXaiModelsDiskCache(deps('xai', false)).catch(() => undefined);
+    accountChanged(options: { clear: boolean }) {
+      if (closed || !started) return;
+      const dropped = options.clear
+        ? (clear('xai'), discardXaiModelsDiskCache(deps('xai', false)).catch(() => undefined))
+        : Promise.resolve();
+      void dropped.then(() => guarded('xai', undefined, () => refreshXaiModelsFromHttp(deps('xai')))).catch(() => false);
     },
     close() {
       if (closed) return;

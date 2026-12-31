@@ -170,10 +170,29 @@ test('a new images key is refreshed and published even when an ended ChatGPT ref
   assert.ok(f.applied.some(entry => entry.providerId === 'openai' && entry.snapshot !== null));
 });
 
-test('a change of the Grok account clears its media list', async () => {
+test('before any Grok media discovery ran, an account change does nothing', async () => {
+  const f = fixture();
+  f.discovery.xaiAccountChanged({ clear: true });
+  assert.deepEqual(f.applied, []);
+  assert.deepEqual(f.urls, []);
+});
+
+test('a change of the Grok account clears its media list and fetches it again for the new account', async () => {
   const f = fixture();
   await f.discovery.discoverXaiMediaScoped(scope());
   f.applied.length = 0;
-  f.discovery.xaiAccountChanged();
+  f.discovery.xaiAccountChanged({ clear: true });
   assert.deepEqual(f.applied, [{ providerId: 'xai', snapshot: null }]);
+  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null); turn += 1) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
+});
+
+test('an account change without a certain new identity refreshes the Grok media list without clearing it first', async () => {
+  const f = fixture();
+  await f.discovery.discoverXaiMediaScoped(scope());
+  f.applied.length = 0;
+  f.discovery.xaiAccountChanged({ clear: false });
+  for (let turn = 0; turn < 500 && !f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null); turn += 1) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(!f.applied.some(entry => entry.snapshot === null));
+  assert.ok(f.applied.some(entry => entry.providerId === 'xai' && entry.snapshot !== null));
 });
