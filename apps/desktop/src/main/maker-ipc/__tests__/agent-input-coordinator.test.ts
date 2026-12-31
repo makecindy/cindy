@@ -99,6 +99,7 @@ import { applyPendingAgentSwitchIfIdle, capturePendingAgentSwitchForClear, clear
 import * as delegationHistory from '../botDelegationHistory.js';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../shared/modelGroups.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
+import { userTokenRequests } from '../../maker-host/tokenRefreshBackoff.js';
 import { createQueueReorderAdapter, createSessionQueueControlService } from '../sessionQueueControl.js';
 import { sendToSessionLocks as queuedSteerLocks, withSendToSessionLock as withQueuedSteerLock } from '../sendToSessionLock.js';
 import { createSessionContextWindowBudgetReconcile } from '../sessionContextWindowBudgetReconcile.js';
@@ -9570,11 +9571,30 @@ describe('AgentInputCoordinator send transaction', () => {
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
     await flush();
+    const renewalsAllowed = userTokenRequests();
     await h.coordinator.retryLastError(sid);
+    expect(userTokenRequests() - renewalsAllowed).toBe(1);
     await flush();
 
     expect(h.onUiRetry).toHaveBeenCalledWith(sid, expect.any(String), 'manual', undefined);
     expect(h.onUserEnqueue).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a message the user sends', 1, makeItem('q-user', 'hello')],
+    ['a continue click', 1, makeItem('q-continue', CONTINUE_AFTER_APP_EXIT_PROMPT)],
+    ['an automatic input', 0, {
+      ...makeItem('q-session', 'follow-up from another task'),
+      origin: { kind: 'session' as const, senderSessionId: 'caller', displayText: 'follow-up from another task' },
+    }],
+  ])('lets a waiting sign-in renewal go out before dispatching %s: %i', async (_name, expected, item) => {
+    const h = createHarness();
+    const before = userTokenRequests();
+    h.coordinator.enqueue(`renewal-${item.clientId}`, item);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(userTokenRequests() - before).toBe(expected);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
   });
 
   it('reports tool-sent session inputs as automatic, not as user intervention', async () => {

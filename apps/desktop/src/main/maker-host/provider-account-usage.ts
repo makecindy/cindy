@@ -53,6 +53,7 @@ import {
   writePersistedUsageSnapshot,
 } from '../usage/usageSnapshotPersistenceCore.js';
 import { createMakerLogger } from './logger-adapter.js';
+import { noteUserTokenRequest } from './tokenRefreshBackoff.js';
 
 const log = createMakerLogger('provider-account-usage');
 
@@ -930,6 +931,7 @@ export async function readProviderAccountUsage(
     && JSON.stringify(providerReader(request.providerId)) === config;
   if (hasKimiRoute && provider?.auth.method === 'oauth') {
     if (!allowLocalOnly) return { status: 'unsupported' };
+    if (request.forceRefresh) noteUserTokenRequest();
     try { await prepareOAuth(request.providerId); }
     catch {
       kimiIdentities.delete(scope);

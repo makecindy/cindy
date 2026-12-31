@@ -26,6 +26,7 @@ import {
 } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { dispatchReplyTargetOf } from './dispatchReceipt.js';
+import { noteUserTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import { FORWARDED_REQUEST_RECEIPT, type ForwardedRequestSource, verifiedOwnerRequestText } from '../../shared/forwardedRequest.js';
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import { HOST_WAKE_ROUTE, hostWakeRouteOf, inheritHostWakeRetry, stampHostWakeInput, type HostWakeRoute } from './channelTurnSignal.js';
@@ -13033,6 +13034,7 @@ export class AgentInputCoordinator {
     state.lastUserActionAt = Date.now();
     if (!preserveReconnect) state.activeTurn?.reconnectRecovery?.abort();
     state.providerContinuationCandidate = undefined;
+    noteUserTokenRequest();
     this.deps.onUserAction?.(sessionId);
   }
 

@@ -19,7 +19,9 @@ import {
   renderOAuthResultPage,
   type OAuthResultPageLang,
 } from '../oauthResultPage.js';
+import { retryAfterDelayMs } from '../host-settings/retryAfter.js';
 import { desktopMakerLogger } from './logger-adapter.js';
+import { createTokenRefreshBackoff, userTokenRequests } from './tokenRefreshBackoff.js';
 
 
 export interface GenericOAuthStorage {
@@ -103,7 +105,7 @@ export interface GenericOAuthLoginOptions {
 
 export { parseModelsListResponse } from "@cindy/model-providers";
 
-export function createGenericOAuthService(ports: { fetchImpl: typeof fetch }) {
+export function createGenericOAuthService(ports: { fetchImpl: typeof fetch; refreshAllowed?(): boolean }) {
 
 
 const log = desktopMakerLogger.child('generic-oauth');
@@ -211,6 +213,7 @@ function logoutGenericOAuth(providerId: string, guard?: () => void): boolean {
   blobCache.set(providerId, null);
   loginGenerations.set(providerId, ++nextLoginGeneration);
   refreshInFlight.delete(providerId);
+  refreshBackoffs.delete(providerId);
   return true;
 }
 
@@ -243,11 +246,13 @@ function removeGenericOAuthCredentialsReversibly(
 function resetGenericOAuthMemoryCache(providerId?: string): void {
   if (providerId !== undefined) {
     blobCache.delete(providerId);
+    refreshBackoffs.delete(providerId);
     loginGenerations.set(providerId, ++nextLoginGeneration);
     return;
   }
   blobCache.clear();
   refreshInFlight.clear();
+  refreshBackoffs.clear();
   cacheGeneration = ++nextLoginGeneration;
   loginGenerations.clear();
 }
@@ -257,7 +262,8 @@ function isExpiringSoon(b: OAuthTokenBlob): boolean {
   return io.now() >= b.expires_at - REFRESH_MARGIN_MS;
 }
 
-const refreshInFlight = new Map<string, { blob: OAuthTokenBlob | null; promise: Promise<void> }>();
+const refreshInFlight = new Map<string, { blob: OAuthTokenBlob | null; userRequests: number; promise: Promise<void> }>();
+const refreshBackoffs = new Map<string, ReturnType<typeof createTokenRefreshBackoff>>();
 
 function miniMaxExpiresAt(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value);
@@ -299,6 +305,15 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
   const fresh = readBlob(providerId);
   if (fresh === null || !isExpiringSoon(fresh) || !fresh.refresh_token) return;
   const refreshToken = fresh.refresh_token;
+  if (refreshBackoffs.get(providerId)?.blocks(refreshToken, 'request') || ports.refreshAllowed?.() === false) return;
+  const generation = getGenericOAuthLoginGeneration(providerId);
+  const userRequests = userTokenRequests();
+  const recordFailure = (response?: Response, rejected = false): void => {
+    if (getGenericOAuthLoginGeneration(providerId) !== generation || readBlob(providerId) !== fresh) return;
+    const backoff = refreshBackoffs.get(providerId) ?? createTokenRefreshBackoff(() => io.now());
+    refreshBackoffs.set(providerId, backoff);
+    backoff.recordFailure(refreshToken, response ? retryAfterDelayMs(response) : null, { userRequests, rejected });
+  };
   let res: Response;
   try {
     if (providerOAuthContract(oauth) === 'copilot') {
@@ -306,6 +321,7 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
       if (readBlob(providerId) === fresh) {
         const updated = blobFromTokenResponse(tok, fresh);
         writeBlob(providerId, updated);
+        refreshBackoffs.delete(providerId);
         log.info('generic oauth token 刷新成功', { ...credentialTiming(providerId, updated), placeholder: false });
       }
       return;
@@ -326,9 +342,13 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
       providerId,
       err: err instanceof Error ? err.message : String(err),
     });
+    recordFailure();
     return;
   }
   if (!res.ok) {
+    const rejected = res.status >= 400 && res.status < 500 && res.status !== 429
+      && (await readJsonObject(res))?.error === 'invalid_grant';
+    recordFailure(res, rejected);
     log.warn('generic oauth token 刷新失败', { providerId, status: res.status });
     return;
   }
@@ -336,14 +356,19 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
   try {
     tok = normalizeProviderToken((await res.json()) as TokenResponse, oauth);
   } catch {
+    recordFailure(res);
     return;
   }
-  if (!tok.access_token) return;
+  if (!tok.access_token) {
+    recordFailure(res);
+    return;
+  }
   if (readBlob(providerId) !== fresh) return;
   const updated = blobFromTokenResponse(tok, fresh);
   if (!writeBlob(providerId, updated)) {
     log.warn('generic oauth 刷新凭证落盘失败,仅内存态生效', { providerId });
   }
+  refreshBackoffs.delete(providerId);
   log.info('generic oauth token 刷新成功', { ...credentialTiming(providerId, updated), placeholder: false });
 }
 
@@ -353,11 +378,16 @@ function refreshGenericOAuthIfNeeded(
 ): Promise<void> {
   const blob = readBlob(providerId);
   const inFlight = refreshInFlight.get(providerId);
-  if (inFlight?.blob === blob) return inFlight.promise;
+  const userRequests = userTokenRequests();
+  if (inFlight?.blob === blob) {
+    return inFlight.userRequests === userRequests
+      ? inFlight.promise
+      : inFlight.promise.then(() => refreshGenericOAuthIfNeeded(providerId, oauth));
+  }
   const promise = doRefresh(providerId, oauth).catch(() => {
     log.warn('generic oauth 刷新异常', { providerId });
   });
-  const flight = { blob, promise };
+  const flight = { blob, userRequests, promise };
   refreshInFlight.set(providerId, flight);
   void promise.then(() => {
     if (refreshInFlight.get(providerId) === flight) refreshInFlight.delete(providerId);
@@ -802,6 +832,7 @@ async function runGenericOAuthLogin(
     options?.assertCurrent?.();
     const persistedBlob = blobFromTokenResponse(tok);
     loginGenerations.set(provider.id, ++nextLoginGeneration);
+    refreshBackoffs.delete(provider.id);
     if (!writeBlob(provider.id, persistedBlob, options?.window?.check)) {
       blobCache.set(provider.id, null);
       throw new Error('凭证写入本机安全存储失败,请检查系统钥匙串/加密服务后重试');

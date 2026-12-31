@@ -584,6 +584,7 @@ describe('临期刷新（单飞）', () => {
     expect(results.every(result => result.status === 'rejected')).toBe(true);
     expect(fetchCalls).toHaveLength(1);
     fetchResponder = () => new Response(JSON.stringify({ access_token: 'fake-recovered', expires_in: 3600 }));
+    nowMs += 5_000;
     await expect(readGenericOAuthAccessToken('acme', OAUTH)).resolves.toBe('fake-recovered');
     expect(fetchCalls).toHaveLength(2);
   });

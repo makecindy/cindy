@@ -750,6 +750,18 @@ for (const id of XAI_LOGINS) {
   });
 }
 
+test('a renewal not sent while the desktop app is open does not delay the next one', async t => {
+  const w = await world(t, 'cprov-fixture');
+  w.state.reply = async () => renewed('b');
+  w.desktopWrites(login('a', EXPIRING));
+  w.hold();
+  await settled(w.token());
+  assert.equal(w.sent.length, 0);
+  w.release();
+  assert.equal(await w.token(), 'at-b');
+  assert.equal(w.sent.length, 1);
+});
+
 test('a refused renewal leaves the default login alone once its authorization was withdrawn', async t => {
   const w = await world(t, 'xai');
   const pending = reply();

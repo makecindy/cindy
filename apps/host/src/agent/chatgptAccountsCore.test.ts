@@ -8,6 +8,7 @@ import test, { type TestContext } from 'node:test';
 import { createHostChatgptAccounts, type HostChatgptAccountsPorts } from './chatgptAccountsCore.js';
 import { configureHostOwner } from './claude-auth.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { noteUserTokenRequest } from '../../../desktop/src/main/maker-host/tokenRefreshBackoff.js';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { getActiveCatalog, setDiscoveredCodexModels } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
@@ -107,6 +108,7 @@ for (const released of [false, true]) {
     const reads = Promise.allSettled([read(true), read(true)]);
     await sent.promise;
 
+    noteUserTokenRequest();
     f.takeOver(released);
     first.reject(new Error('offline'));
 

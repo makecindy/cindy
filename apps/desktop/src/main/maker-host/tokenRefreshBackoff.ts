@@ -7,15 +7,31 @@ const JITTER_MIN_RATIO = 0.8;
 
 export type TokenRefreshTrigger = 'background' | 'request' | 'recovery' | 'user';
 
+export interface TokenRefreshAttempt {
+  userRequests: number;
+  rejected?: boolean;
+}
+
 interface DeferredRefresh {
   refreshToken: string;
   failedAt: number;
   localUntil: number;
   serverUntil: number;
   failures: number;
+  attempt?: TokenRefreshAttempt;
 }
 
-export function createTokenRefreshBackoff() {
+let userRequests = 0;
+
+export function noteUserTokenRequest(): void {
+  userRequests += 1;
+}
+
+export function userTokenRequests(): number {
+  return userRequests;
+}
+
+export function createTokenRefreshBackoff(clock: () => number = () => Date.now()) {
   let deferred: DeferredRefresh | null = null;
   let revision = 0;
 
@@ -24,9 +40,11 @@ export function createTokenRefreshBackoff() {
 
     blocks(refreshToken: string, trigger: TokenRefreshTrigger, seenRevision = revision): boolean {
       if (deferred?.refreshToken !== refreshToken) return false;
+      if (deferred.attempt && deferred.attempt.userRequests !== userRequests) return false;
       if (seenRevision !== revision) return true;
       if (trigger === 'user') return false;
-      const now = Date.now();
+      if (deferred.attempt?.rejected) return true;
+      const now = clock();
       if (now < deferred.failedAt) return false;
       if (trigger === 'background') return now < Math.max(deferred.localUntil, deferred.serverUntil);
       const serverUntil = Math.min(deferred.serverUntil, deferred.failedAt + REQUEST_SERVER_WAIT_MAX_MS);
@@ -35,8 +53,8 @@ export function createTokenRefreshBackoff() {
       return now < Math.max(localUntil, serverUntil);
     },
 
-    recordFailure(refreshToken: string, serverWaitMs: number | null): void {
-      const failedAt = Date.now();
+    recordFailure(refreshToken: string, serverWaitMs: number | null, attempt?: TokenRefreshAttempt): void {
+      const failedAt = clock();
       const previous = deferred?.refreshToken === refreshToken && failedAt >= deferred.failedAt ? deferred : null;
       const failures = (previous?.failures ?? 0) + 1;
       const ceiling = Math.min(LOCAL_BACKOFF_INITIAL_MS * 2 ** (failures - 1), LOCAL_BACKOFF_MAX_MS);
@@ -50,6 +68,7 @@ export function createTokenRefreshBackoff() {
           failedAt + Math.min(serverWaitMs ?? 0, SERVER_WAIT_MAX_MS),
         ),
         failures,
+        attempt,
       };
       revision += 1;
     },
