@@ -1,5 +1,9 @@
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { LocalHistoryPageRead } from './localHistoryPageRead';
+import {
+  parsePermissionAttachmentSummary,
+  type PermissionAttachmentSummary,
+} from './permissionAttachmentSummary';
 import type { PlanAnnotation } from '@/components/new-chat/planAnnotations';
 import { omittedImageName } from './omittedImageName';
 import { isCompactingWorkingStatus } from '../../shared/workingStatus';
@@ -786,6 +790,8 @@ export interface AgentStatus {
   sideTaskRunning?: boolean;
 }
 
+export type { PermissionAttachmentSummary };
+
 export interface PendingPermission {
   sourceDescription?: string;
   requestId: string;
@@ -796,6 +802,7 @@ export interface PendingPermission {
   description?: string;
   suggestions?: unknown[];
   sharedProviderTrust?: SharedProviderCredentialTrustInfo;
+  attachmentSummary?: PermissionAttachmentSummary;
   autoReviewUnavailable?: boolean;
   autoReviewQuotaExhausted?: boolean;
   autoReviewReason?: string;
@@ -8341,6 +8348,7 @@ export function handleStreamEvent(
         description?: string;
         suggestions?: unknown[];
         sharedProviderTrust?: SharedProviderCredentialTrustInfo;
+        attachmentSummary?: PermissionAttachmentSummary;
         autoReviewUnavailable?: boolean;
         autoReviewQuotaExhausted?: boolean;
         autoReviewReason?: string;
@@ -8348,6 +8356,7 @@ export function handleStreamEvent(
       const permissions = allPendingPermissions(state);
       const index = permissions.findIndex(p => p.requestId === data.requestId);
       const previous = permissions[index];
+      const attachmentSummary = parsePermissionAttachmentSummary(data.attachmentSummary);
       const permission: PendingPermission = {
         requestId: data.requestId,
         toolName: data.toolName,
@@ -8358,6 +8367,7 @@ export function handleStreamEvent(
         sourceDescription: data.sourceDescription,
         suggestions: data.suggestions,
         ...(data.sharedProviderTrust ? { sharedProviderTrust: data.sharedProviderTrust } : {}),
+        ...(attachmentSummary ? { attachmentSummary } : {}),
         autoReviewUnavailable: data.autoReviewUnavailable === true,
         ...(data.autoReviewUnavailable === true && data.autoReviewQuotaExhausted === true ? { autoReviewQuotaExhausted: true } : {}),
         autoReviewReason: data.autoReviewReason,
@@ -10659,6 +10669,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         return;
       }
       const sharedProviderTrust = sharedProviderCredentialTrustInfo(request);
+      const attachmentSummary = metadata?.hostOwnedConfirmation === 'task_action'
+        ? parsePermissionAttachmentSummary(metadata.attachmentSummary)
+        : undefined;
       const data: CCAgentPermissionRequestPayload = {
         sessionId,
         requestId: request.requestId,
@@ -10669,6 +10682,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         description: typeof request.description === 'string' ? request.description : undefined,
         suggestions: Array.isArray(request.suggestions) ? request.suggestions : undefined,
         ...(sharedProviderTrust ? { sharedProviderTrust } : {}),
+        ...(attachmentSummary ? { attachmentSummary } : {}),
         autoReviewUnavailable: metadata?.autoReviewUnavailable === true,
         ...(metadata?.autoReviewUnavailable === true && metadata?.autoReviewUnavailableReason === 'quota_exhausted' ? { autoReviewQuotaExhausted: true } : {}),
         autoReviewReason: typeof metadata?.autoReviewReason === 'string' && metadata.autoReviewReason.trim()
