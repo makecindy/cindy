@@ -24,6 +24,18 @@ function fakeProcess(alive = true): FakeChild {
   return proc;
 }
 
+type FakeKiller = EventEmitter & {
+  kill: ReturnType<typeof vi.fn>;
+  unref: ReturnType<typeof vi.fn>;
+};
+
+function fakeKiller(): FakeKiller {
+  const killer = new EventEmitter() as FakeKiller;
+  killer.kill = vi.fn();
+  killer.unref = vi.fn();
+  return killer;
+}
+
 describe('killProcessTree win32 PID identity safety', () => {
   const originalPlatform = process.platform;
 
@@ -182,5 +194,119 @@ describe('killProcessTree win32 PID identity safety', () => {
     expect(spawnMock).not.toHaveBeenCalled();
     expect(child.kill).not.toHaveBeenCalled();
     expect(onSettled).not.toHaveBeenCalled();
+  });
+
+  it('spawns taskkill with stdio ignored and windowsHide enabled', () => {
+    const killer = fakeKiller();
+    spawnMock
+      .mockImplementationOnce(() => killer)
+      .mockImplementation(() => {
+        throw new Error('unexpected taskkill spawn');
+      });
+    const child = fakeProcess();
+    const onSettled = vi.fn();
+
+    killProcessTree(123, child as unknown as ChildProcess, onSettled);
+
+    expect(spawnMock).toHaveBeenCalledWith(
+      'taskkill',
+      ['/pid', '123', '/T', '/F'],
+      expect.objectContaining({ windowsHide: true, stdio: 'ignore' }),
+    );
+    expect(killer.unref).toHaveBeenCalledOnce();
+    killer.emit('exit', 0);
+    expect(onSettled).toHaveBeenCalledExactlyOnceWith(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('terminates a hung taskkill attempt after timeout, falls back to direct kill, and settles once', async () => {
+    const killer = fakeKiller();
+    spawnMock
+      .mockImplementationOnce(() => killer)
+      .mockImplementation(() => {
+        throw new Error('unexpected taskkill retry after timeout');
+      });
+    const child = fakeProcess();
+    const onSettled = vi.fn();
+
+    killProcessTree(123, child as unknown as ChildProcess, onSettled);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(killer.kill).not.toHaveBeenCalled();
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(onSettled).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(killer.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+    expect(onSettled).toHaveBeenCalledExactlyOnceWith(false);
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+
+    killer.emit('error', new Error('terminated'));
+    killer.emit('exit', null);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not kill direct child when child exited before hung taskkill times out', async () => {
+    const killer = fakeKiller();
+    spawnMock
+      .mockImplementationOnce(() => killer)
+      .mockImplementation(() => {
+        throw new Error('unexpected taskkill retry after timeout');
+      });
+    const child = fakeProcess();
+    const onSettled = vi.fn();
+
+    killProcessTree(123, child as unknown as ChildProcess, onSettled);
+    child.exitCode = 0;
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(killer.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(onSettled).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it('aborts retries when a subsequent taskkill attempt hangs past timeout', async () => {
+    const first = fakeKiller();
+    const second = fakeKiller();
+    spawnMock
+      .mockImplementationOnce(() => first)
+      .mockImplementationOnce(() => second)
+      .mockImplementation(() => {
+        throw new Error('unexpected third taskkill after retry timeout');
+      });
+    const child = fakeProcess();
+    const onSettled = vi.fn();
+
+    killProcessTree(123, child as unknown as ChildProcess, onSettled);
+    first.emit('exit', 1);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(second.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+    expect(onSettled).toHaveBeenCalledExactlyOnceWith(false);
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears the attempt timeout once taskkill exits successfully', async () => {
+    const killer = fakeKiller();
+    spawnMock
+      .mockImplementationOnce(() => killer)
+      .mockImplementation(() => {
+        throw new Error('unexpected taskkill spawn');
+      });
+    const child = fakeProcess();
+    const onSettled = vi.fn();
+
+    killProcessTree(123, child as unknown as ChildProcess, onSettled);
+    killer.emit('exit', 0);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(killer.kill).not.toHaveBeenCalled();
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(onSettled).toHaveBeenCalledExactlyOnceWith(true);
   });
 });

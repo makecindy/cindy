@@ -240,7 +240,8 @@ export function createMobileHybridHoldToTalkDriver(
         }
         void hydrateMobileVoiceDictionary(deviceId).catch(() => undefined);
         void hydrateMobileSpokenLocale();
-        void hydrateMobileVoiceInteractionSounds().catch(() => undefined);
+        await hydrateMobileVoiceInteractionSounds().catch(() => undefined);
+        if (runSeq !== seq || abortSignal.aborted) return null;
 
         const prewarmedVoice = await (takePrewarmedMobileVoiceAsr(deviceId) ?? Promise.resolve(null));
         if (runSeq !== seq || abortSignal.aborted) {

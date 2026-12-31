@@ -187,6 +187,7 @@ export async function recycleAppearanceWallpapers(): Promise<void> {
 
 export async function changeWallpaperPlaylist(action: PlaylistAction, parent?: BrowserWindow): Promise<WallpaperPlaylist> {
   if (action.type === 'get') return wallpaperPlaylist.readStrict();
+  if (isHostClientMode()) throwIpcError('PRECONDITION_FAILED', 'Host owns wallpaper playlist storage');
   let files: string[] = [];
   if (action.type === 'import') {
     if (!parent) throwIpcError('INVALID_PARAMS', 'Wallpaper picker requires a window');

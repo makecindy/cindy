@@ -7,9 +7,17 @@ import {
   type ProviderShareMemberTokenLimit,
 } from '../../shared/providerShareBudget.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
-import { isRemoteModelSelection, type RemoteModelAccessView, type RemoteModelSelection } from '../../shared/remoteModelAccess.js';
+import {
+  DEFAULT_SHARE_RESERVE_ACTION,
+  DEFAULT_SHARE_RESERVE_PERCENT,
+  isRemoteModelSelection,
+  isShareReservePercent,
+  type RemoteModelAccessView,
+  type RemoteModelSelection,
+} from '../../shared/remoteModelAccess.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isShareableProviderId, requiredText } from './providerShareManagementRuntimeCore.js';
+import { supportsShareReservePercent } from './providerShareReserveCore.js';
 
 export const PROVIDER_SHARE_MODEL_ACCESS_ACTIONS = ['get-model-access', 'set-model-access'] as const;
 
@@ -29,8 +37,12 @@ export function parseProviderShareModelAccessCommand(value: Readonly<Record<stri
   if (!isRemoteModelSelection(value.models)) throwIpcError('INVALID_PARAMS', 'Invalid remote model selection');
   if (value.memberBudget !== undefined && (!memberId || (value.memberBudget !== null && !isProviderShareMemberBudget(value.memberBudget))))
     throwIpcError('INVALID_PARAMS', 'Invalid member budget');
+  if (value.shareReservePercent !== undefined && (memberId !== undefined
+    || (value.shareReservePercent !== null && !isShareReservePercent(value.shareReservePercent))))
+    throwIpcError('INVALID_PARAMS', 'Invalid share quota reserve');
   return { action: value.action, ...scope, models: value.models === null ? null : [...value.models],
-    ...(value.memberBudget !== undefined ? { memberBudget: value.memberBudget as ProviderShareMemberBudget | null } : {}) };
+    ...(value.memberBudget !== undefined ? { memberBudget: value.memberBudget as ProviderShareMemberBudget | null } : {}),
+    ...(value.shareReservePercent !== undefined ? { shareReservePercent: value.shareReservePercent as number | null } : {}) };
 }
 
 export function supportsMemberBudget(_provider: ProviderView): boolean { return true; }
@@ -40,6 +52,8 @@ export interface ProviderShareModelAccessRecord {
   providerModels: RemoteModelSelection;
   memberBudget: ProviderShareMemberBudget | null;
   memberTokenLimit: ProviderShareMemberTokenLimit | null;
+  shareReservePercent?: number | null;
+  shareReservePercentUnreadable?: true;
 }
 
 export interface ProviderShareModelAccessMemberPorts {
@@ -50,15 +64,22 @@ export interface ProviderShareModelAccessMemberPorts {
   budgetStatus(providerId: string, memberId: string): ProviderShareBudgetStatus | null;
 }
 
+type PluginEngineCatalog = { name: string; ghostId?: string; models: ReadonlyArray<{ id: string; displayName?: string }> };
+
 export interface ProviderShareModelAccessPorts {
   captureOwner(): () => void;
   member?: ProviderShareModelAccessMemberPorts;
-  pluginEngine(providerId: string): { name: string; models: ReadonlyArray<{ id: string; displayName?: string }> } | undefined;
+  pluginEngine(providerId: string): PluginEngineCatalog | undefined | Promise<PluginEngineCatalog | undefined>;
   shareLabel(providerId: string): string | undefined;
   listProviders(): Promise<readonly ProviderView[]>;
   read(providerId: string, memberId?: string): ProviderShareModelAccessRecord;
+  readInheritedReserve(providerId: string, context?: {
+    provider?: ProviderView;
+    pluginEngine?: { providerId: string; ghostId?: string; name: string };
+  }): number;
   save(providerId: string, models: RemoteModelSelection, memberId: string | undefined, assertScope: () => void,
-    memberBudget: ProviderShareMemberBudget | null | undefined, assertOwner: () => void): Promise<unknown>;
+    memberBudget: ProviderShareMemberBudget | null | undefined, assertOwner: () => void,
+    shareReservePercent?: number | null): Promise<unknown>;
   afterSaved(change: { providerId: string; pluginEngine: boolean }, assertOwner: () => void): Promise<void>;
 }
 
@@ -85,28 +106,49 @@ export async function executeProviderShareModelAccessCommand(
     }
   }
   if (pluginEngineKeyFromProviderId(command.providerId)) {
-    const engine = ports.pluginEngine(command.providerId);
+    const engine = await ports.pluginEngine(command.providerId);
+    assertScope();
+    if (command.memberId && !memberPorts(ports).memberExists(command.providerId, command.memberId)) {
+      throwIpcError('NOT_FOUND', 'This shared provider member is no longer available');
+    }
     const fallbackLabel = ports.shareLabel(command.providerId);
     if (!engine && !fallbackLabel) throwIpcError('NOT_FOUND', 'This provider is no longer available');
     if (command.action === 'set-model-access') {
       if (command.memberBudget?.rules.length) {
         throwIpcError('PRECONDITION_FAILED', 'Member model limits are not available for plugin engines');
       }
-      await ports.save(command.providerId, command.models, command.memberId, assertScope, command.memberBudget, assertOwner);
+      if (command.shareReservePercent !== undefined) {
+        await ports.save(command.providerId, command.models, command.memberId, assertScope, command.memberBudget, assertOwner, command.shareReservePercent);
+      } else {
+        await ports.save(command.providerId, command.models, command.memberId, assertScope, command.memberBudget, assertOwner);
+      }
       assertOwner();
       await ports.afterSaved({ providerId: command.providerId, pluginEngine: true }, assertOwner);
     }
     const availableModels = (engine?.models ?? []).map(model => ({ id: model.id, name: model.displayName || model.id }));
     const recommendationModelIds = availableModels.map(model => model.id);
     assertScope();
+    const record = ports.read(command.providerId, command.memberId);
+    const shareReserveSupported = !command.memberId;
+    const inheritedReservePercent = shareReserveSupported
+      ? ports.readInheritedReserve(command.providerId, engine
+        ? { pluginEngine: { providerId: command.providerId, ghostId: engine.ghostId, name: engine.name } }
+        : undefined)
+      : undefined;
     return {
       version: 1,
-      ...ports.read(command.providerId, command.memberId),
+      ...record,
       providerName: engine?.name ?? fallbackLabel ?? command.providerId,
       budgetSupported: false,
       budgetAvailable: false,
       budgetModelIds: [],
       recommendationModelIds,
+      ...(shareReserveSupported ? {
+        shareReserveSupported: true,
+        shareReservePercent: record.shareReservePercent ?? DEFAULT_SHARE_RESERVE_PERCENT,
+        shareReserveAction: DEFAULT_SHARE_RESERVE_ACTION,
+        inheritedReservePercent,
+      } : {}),
       availableModels,
     } satisfies RemoteModelAccessView;
   }
@@ -115,6 +157,7 @@ export async function executeProviderShareModelAccessCommand(
   const provider = providers.find(entry => entry.id === command.providerId);
   if (!provider) throwIpcError('NOT_FOUND', 'This provider is no longer available');
   const budgetAvailable = supportsMemberBudget(provider);
+  const shareReserveSupported = !command.memberId && supportsShareReservePercent(command.providerId, provider);
   const recommendationModelIds = [...new Set(Object.values(provider.models).flatMap(models =>
     (models ?? []).filter(model => !model.disabled).map(model => model.id)))];
   const budgetModelIds = recommendationModelIds.filter(id => id === unifiedModelKeyId(id)
@@ -122,6 +165,8 @@ export async function executeProviderShareModelAccessCommand(
   if (command.action === 'set-model-access') {
     if (command.memberId === undefined && provider.subscriptionPoolAlias)
       throwIpcError('PRECONDITION_FAILED', 'This provider follows its account pool; change the range there');
+    if (command.shareReservePercent !== undefined && !shareReserveSupported)
+      throwIpcError('PRECONDITION_FAILED', 'Share quota reserve is not available for this provider');
     if (command.memberBudget?.rules.length && !budgetAvailable)
       throwIpcError('PRECONDITION_FAILED', 'Member model limits are not available for this provider group');
     if (command.memberBudget) {
@@ -133,7 +178,11 @@ export async function executeProviderShareModelAccessCommand(
       if (recommended && !recommendationModelIds.includes(recommended) && recommended !== previous?.recommendedModel)
         throwIpcError('INVALID_PARAMS', 'The recommended model is unavailable');
     }
-    await ports.save(command.providerId, command.models, command.memberId, assertScope, command.memberBudget, assertOwner);
+    if (command.shareReservePercent !== undefined) {
+      await ports.save(command.providerId, command.models, command.memberId, assertScope, command.memberBudget, assertOwner, command.shareReservePercent);
+    } else {
+      await ports.save(command.providerId, command.models, command.memberId, assertScope, command.memberBudget, assertOwner);
+    }
     assertOwner();
     await ports.afterSaved({ providerId: command.providerId, pluginEngine: false }, assertOwner);
   }
@@ -142,9 +191,19 @@ export async function executeProviderShareModelAccessCommand(
     if (!model.disabled) availableModels.set(model.id, { id: model.id, name: model.name || model.id });
   }
   assertScope();
-  return { version: 1, ...ports.read(command.providerId, command.memberId),
+  const record = ports.read(command.providerId, command.memberId);
+  const inheritedReservePercent = shareReserveSupported
+    ? ports.readInheritedReserve(command.providerId, { provider })
+    : undefined;
+  return { version: 1, ...record,
     providerName: provider.name,
     budgetSupported: true, budgetAvailable, budgetModelIds, recommendationModelIds,
+    ...(shareReserveSupported ? {
+      shareReserveSupported: true,
+      shareReservePercent: record.shareReservePercent ?? DEFAULT_SHARE_RESERVE_PERCENT,
+      shareReserveAction: DEFAULT_SHARE_RESERVE_ACTION,
+      inheritedReservePercent,
+    } : {}),
     ...(command.memberId ? { budgetStatus: memberPorts(ports).budgetStatus(command.providerId, command.memberId) ?? undefined } : {}),
     availableModels: [...availableModels.values()] } satisfies RemoteModelAccessView;
 }

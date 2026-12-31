@@ -42,6 +42,32 @@ import recordedAnswer from './fixtures/recorded-stream-answer.json';
 import recordedToolLoop from './fixtures/recorded-stream-tool-loop.json';
 import recordedToolCallsTimed from './fixtures/recorded-stream-tool-calls-timed.json';
 import recordedHeldAnswerTimed from './fixtures/recorded-stream-held-answer-timed.json';
+import { codexLocalRequestBodyLimitReceipt } from '@cindy/maker-shared/context-overflow-error';
+
+it('requires confirmation for a regular Codex 413 and distinguishes measured bytes', () => {
+  const receipt = 'cindy-body-limit-128d17d8-92f0-4d5d-8304-87b949815473';
+  const json = JSON.stringify({ error: {
+    type: 'proxy_error', reason: 'request_body_too_large', cindy_request_receipt: receipt,
+  } });
+  const status = 'unexpected status 413 Payload Too Large';
+  const error = { message: status + ': Request body too large, url: http://127.0.0.1:12345/v1/responses, request id: ' + receipt };
+  expect(codexLocalRequestBodyLimitReceipt(error.message)).toBe(receipt);
+  expect(codexLocalRequestBodyLimitReceipt(status + ': ' + json)).toBeUndefined();
+  expect(codexLocalRequestBodyLimitReceipt(status + ': ' + JSON.stringify({ error: { message: ', request id: ' + receipt } }))).toBeUndefined();
+  expect(codexLocalRequestBodyLimitReceipt(status + ': Payload Too Large')).toBeUndefined();
+  expect(codexLocalRequestBodyLimitReceipt(error.message.replace('413', '507'))).toBeUndefined();
+  expect(codexLocalRequestBodyLimitReceipt('Error running remote compact task: ' + error.message)).toBeUndefined();
+  expect(classifyCodexError(error, undefined, false, false, true).reason).toBeUndefined();
+  for (const measurement of ['exact', 'lower-bound'] as const) {
+    const limit = { observedBytes: 48_000_000, limitBytes: 44_040_192, measurement };
+    expect(classifyCodexError(error, undefined, false, false, true, false, limit).data).toMatchObject({
+      reason: 'codex-local-request-body-limit', errorStatus: 413, willRetry: false,
+      message: `request body too large: ${measurement === 'lower-bound' ? '≥' : ''}48000000 bytes exceeds proxy limit of 44040192 bytes`,
+    });
+    expect(classifyCodexError(error, undefined, false, false, false, false, limit).reason).toBeUndefined();
+    expect(classifyCodexError(error, undefined, false, false, true, true, limit).reason).toBeUndefined();
+  }
+});
 
 function noopLog(): {
   info: () => void;
@@ -1071,6 +1097,8 @@ describe('translateErrorNotification', () => {
     { message: 'HTTP 401: user not allowed to access model' },
     { message: 'HTTP 429: user not allowed to access model' },
     { message: 'HTTP 503: user not allowed to access model' },
+    { message: 'HTTP 503: Access to Anthropic models is not allowed for this account.' },
+    { message: 'HTTP 400: {"error":{"type":"invalid_request_error","message":"max_tokens is too large"}}' },
     { message: 'HTTP 403: authentication_failed user not allowed to access model' },
     { message: 'Reconnecting... 1/5', additionalDetails: '{"error":{"code":"user_model_access_denied"}}', codexErrorInfo: 'unauthorized' },
     { message: 'Reconnecting... 1/5', additionalDetails: 'HTTP 403: user not allowed to access model',
@@ -1126,6 +1154,7 @@ describe('translateErrorNotification', () => {
     { message: 'Error running remote compact task', additionalDetails: '{"error":{"type":"user_model_access_denied"}}' },
     { message: '{"code":"user_model_access_denied"}' },
     { message: '{"error":{"code":"user_model_access_denied"}}', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 400 } } },
+    { message: 'unexpected status 400 Bad Request: {"type":"error","error":{"type":"invalid_request_error","message":"Access to Anthropic models is not allowed for this account."}}' },
   ])('shows access denied for an explicit model denial without a 403 status: %j', async error => {
     const q = createAsyncQueue<AgentEvent>();
     translateErrorNotification(
@@ -1273,6 +1302,22 @@ describe('translateErrorNotification', () => {
       expect(JSON.stringify(events)).not.toMatch(/private|secret|PRIVATE_RESPONSE|EOF/);
     },
   );
+
+  it('preserves a structured payment-required status without forwarding upstream details', async () => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification({
+      threadId: 'thread-1', turnId: 'turn-1', willRetry: false,
+      error: { message: '{"code":"400"}',
+        codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 402 } } as never,
+        additionalDetails: 'https://private.invalid/?token=secret PRIVATE_RESPONSE' },
+    }, q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({ type: 'error', data: {
+      message: '{"code":"400"} (HTTP 402)', errorStatus: 402,
+      codexErrorInfo: 'responseTooManyFailedAttempts', isTerminal: true, willRetry: false,
+    } })]);
+    expect(JSON.stringify(events)).not.toMatch(/private|secret|PRIVATE_RESPONSE/);
+  });
 
   it.each([undefined, null, 200, 401, 403, 429, 529, 502.5, '502', NaN])(
     'does not invent gateway diagnostics for an absent or other status: %s', status => {

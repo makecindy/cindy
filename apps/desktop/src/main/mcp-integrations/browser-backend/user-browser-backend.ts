@@ -165,6 +165,21 @@ function uploadTooLarge(action: BackendRequest['action'], scope: 'file' | 'batch
   return actionFailed(action, message, 'BROWSER_RUNTIME_INVALID_REQUEST');
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function resolveUploadInputTarget(
+  req: Pick<BackendRequest, 'inputRef' | 'ref' | 'selector' | 'element'>,
+): { ref: string } | { selector: string } {
+  const ref = nonEmptyString(req.inputRef) ?? nonEmptyString(req.ref);
+  if (ref) return { ref };
+  const selector = nonEmptyString(req.selector) ?? nonEmptyString(req.element);
+  return { selector: selector ?? 'input[type=file]' };
+}
+
 const UPLOAD_MIME: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -222,6 +237,7 @@ function clientConnectionState(clients: BrowserExtensionClientInfo[]):
 
 const DEFAULT_RECONNECT_WAIT_MS = 8_000;
 const DEFAULT_LAUNCH_COOLDOWN_MS = 60_000;
+const AUTOMATIC_HANDSHAKE_WAIT_MS = 5_000;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -934,9 +950,13 @@ export class UserBrowserBackend implements BrowserBackend {
     }
     let status = await control.bridge.status();
     const now = this.opts.now ?? Date.now;
-    const deadline = now() + Math.min(this.opts.reconnectWaitMs ?? 2_000, 2_000);
-    while (status.ok && !this.disposed && now() < deadline) {
+    const statusWaitMs = Math.min(this.opts.reconnectWaitMs ?? 2_000, 2_000);
+    const preparingDeadline = now() + statusWaitMs;
+    const authDeadline = now() + Math.min(this.opts.reconnectWaitMs ?? AUTOMATIC_HANDSHAKE_WAIT_MS, AUTOMATIC_HANDSHAKE_WAIT_MS);
+    while (status.ok && !this.disposed) {
       const connection = clientConnectionState(status.clients);
+      const deadline = connection === 'authenticating' ? authDeadline : preparingDeadline;
+      if (now() >= deadline) break;
       if (connection !== 'authenticating' && !(connection === 'disconnected' && this.preparing)) break;
       await sleep(Math.min(250, deadline - now()));
       status = await control.bridge.status();
@@ -964,7 +984,9 @@ export class UserBrowserBackend implements BrowserBackend {
         fullFeatures: extensionSupportsParity(c.version),
       }));
     const outdatedClients = clients.filter((c) => !c.fullFeatures);
-    const unpaired = clientConnectionState(status.clients) === 'pairing-required';
+    const connection = clientConnectionState(status.clients);
+    const unpaired = connection === 'pairing-required';
+    const authenticating = connection === 'authenticating';
     const deviceName = this.hostDeviceName();
     return actionOk(req.action, {
       ready: clients.length > 0,
@@ -977,7 +999,15 @@ export class UserBrowserBackend implements BrowserBackend {
       ...(deviceName ? { deviceName } : {}),
       clients,
       ...(clients.length === 0
-        ? { message: this.withHostContext(unpaired ? UNPAIRED_MESSAGE : DISCONNECTED_MESSAGE) }
+        ? {
+            message: this.withHostContext(
+              unpaired
+                ? UNPAIRED_MESSAGE
+                : authenticating
+                  ? AUTHENTICATION_TIMEOUT_MESSAGE
+                  : DISCONNECTED_MESSAGE,
+            ),
+          }
         : {}),
       ...(unpaired ? { reason: 'pairing-required' } : {}),
       ...(outdatedClients.length
@@ -1770,8 +1800,7 @@ export class UserBrowserBackend implements BrowserBackend {
       this.connectedClients(gate.control).find((c) => c.id === record.clientId)?.version,
       USER_BROWSER_CHUNKED_UPLOAD_VERSION,
     );
-    const ref = req.inputRef ?? req.ref;
-    const inputTarget = ref ? { ref } : req.selector ? { selector: req.selector } : { selector: 'input[type=file]' };
+    const inputTarget = resolveUploadInputTarget(req);
     if (total > UPLOAD_BATCH_BYTES_MAX) {
       if (!chunked) {
         return actionFailed(

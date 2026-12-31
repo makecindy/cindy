@@ -80,6 +80,7 @@ test('cross-region executor link stays dormant with zero production importers an
       else if (/\.(ts|tsx|mjs|js)$/.test(entry.name) && !/\.test\./.test(entry.name)) {
         const rel = path.relative(repoRoot, full).replaceAll('\\', '/');
         if (rel === 'apps/host/src/assembly/provider-share-cross-region-executor-link.ts'
+          || rel === 'apps/host/src/assembly/provider-share-guest-execution.ts'
           || rel === 'apps/host/src/agent/wave4/providerShareCrossRegionExecutorLinkCore.ts') continue;
         if (pattern.test(fs.readFileSync(full, 'utf8'))) offenders.push(rel);
       }

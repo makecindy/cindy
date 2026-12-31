@@ -402,9 +402,17 @@ export function useAskUserDictation(
         reportError(kept ? t('voiceInputOverlay.transcriptKept', { message }) : message);
         setVoiceState('error');
         setLiveText(null);
+        const failedRunId = runIdRef.current;
         runIdRef.current = null;
         void stopEngine();
         void restoreMute();
+        if (failedRunId) {
+          void window.electronAPI.voiceInput.cancel({ runId: failedRunId }).catch((error) => {
+            log.warn('ask-user dictation cancel failed after error', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+        }
       }
     }
     return () => {
@@ -526,9 +534,12 @@ export function useAskUserDictation(
       }
       if (attemptRef.current !== attempt) return;
       if (!guards.ok) {
-        const message = guards.permission.ok
+        const rawMessage = guards.permission.ok
           ? (guards.readiness.error ?? t('settings.voiceInput.serviceSource.credentialError.customAsrConfigMissing'))
           : guards.permission.error;
+        const message = guards.permission.ok && guards.readiness.failureReason === 'local-asr-model-unavailable'
+          ? formatError(rawMessage)
+          : rawMessage;
         setVoiceState('error');
         anchorRef.current = null;
         await stopEngine();
@@ -716,12 +727,22 @@ export function useAskUserDictation(
     const stopping = (async () => {
       try {
         const completion = completionRef.current;
+        const stopSettled = async (): Promise<boolean | null> => {
+          if (attemptRef.current !== attempt) return false;
+          const currentState = stateRef.current;
+          if (currentState === 'done') return completion ? await completion.promise : true;
+          if (currentState === 'error' || currentState === 'idle') return false;
+          return null;
+        };
         await stopEngine();
         await (completion ? Promise.race([startReadyRef.current, completion.promise]) : startReadyRef.current);
-        if (attemptRef.current !== attempt) return false;
+        const settledAfterStart = await stopSettled();
+        if (settledAfterStart !== null) return settledAfterStart;
         const settings = getVoiceInputSettings();
         if (settings.playInteractionSound) playVoiceInputEndCue();
         await stopEngine();
+        const settledAfterDrain = await stopSettled();
+        if (settledAfterDrain !== null) return settledAfterDrain;
         if (runIdRef.current) {
           const silentAudioMs = silentAudioMsRef.current;
           const shouldPromptLongSilence = !hasRecordingContentRef.current

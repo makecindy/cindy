@@ -30,5 +30,6 @@ export function formatContextWindow(tokens?: number): string;
 export function agentDisplayLabel(agent: string): string;
 export function agentShortBadge(agent: string): string;
 export function effortDisplayLabel(effort: string, locale: string, customNames?: Record<string, string>): string;
+export function codexEffortDescription(agent: string | undefined, efforts: string[] | undefined, effort: string | undefined, locale: string): string;
 export function speedDisplayLabel(fast: boolean | 'ultrafast', locale: string): string;
 export function filterUnifiedOptions(options: PreferenceOption[], query: UnifiedFilterQuery): PreferenceOption[];

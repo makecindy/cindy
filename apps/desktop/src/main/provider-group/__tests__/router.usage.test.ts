@@ -5,8 +5,8 @@ import type { ClaudeSubscriptionUsageSnapshot } from '../../../shared/claudeSubs
 import { normalizeProviderGroupConfig, type ProviderGroupMember } from '../../../shared/providerGroup';
 import { ROUTE_STRATEGIES } from '../../../shared/routeStrategy';
 import { createProviderGroupDirectory } from '../directory';
-import { createProviderGroupRouter, type ProviderGroupRouterDeps } from '../router';
-import { providerGroupCodexUsageSnapshot, providerGroupShareQuotaFromInsights } from '../usage';
+import { createProviderGroupRouter, PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, type ProviderGroupPersistedCooling, type ProviderGroupRouterDeps } from '../router';
+import { createProviderGroupUsageReader, providerGroupCodexUsageSnapshot, providerGroupShareQuotaFromInsights, providerGroupShareQuotaSnapshot } from '../usage';
 
 const NOW = 1_000_000;
 const OPUS = 'claude-opus-5-5';
@@ -221,7 +221,7 @@ describe('provider-group quota routing', () => {
     expect(h.router.coolingUntil('anthropic', 'local', OPUS)).toBe(NOW + 300_000);
     expect(h.writeCooling).toHaveBeenLastCalledWith({ anthropic: { local: {
       'claude:opus': NOW + 300_000, 'claude:sonnet': NOW + 200_000,
-    } } });
+    } } }, undefined);
     read.mockImplementation(async () => true);
     h.router.markCooling('anthropic', 'local', NOW + 120_000);
     expect((await h.pick(OPUS)).kind).toBe('unavailable');
@@ -504,7 +504,8 @@ describe('received share computers in a provider group', () => {
     ] }] },
     usage: null,
   });
-  function shareHarness(strategy: 'expiring' | 'order') {
+  function shareHarness(strategy: 'expiring' | 'order', readShare = async () => [view('anthropic')], options: { restored?: boolean; cached?: boolean } = {}) {
+    let now = NOW;
     const config = normalizeProviderGroupConfig({ strategy, members: [
       { kind: 'local' },
       { kind: 'device', agentDeviceId: 'mini', providerId: 'anthropic' },
@@ -513,28 +514,417 @@ describe('received share computers in a provider group', () => {
     const [local, mini, shared] = config.members.map((member) => member.key);
     const usage = new Map<string, ClaudeSubscriptionUsageSnapshot>([[local, snapshot(10, 50)], [mini, snapshot(10, 50)]]);
     let shareInsights: unknown = null;
-    const readShareQuota = vi.fn(async () => providerGroupShareQuotaFromInsights(shareInsights, NOW));
+    const readShareQuota = vi.fn(async () => providerGroupShareQuotaSnapshot(
+      providerGroupShareQuotaFromInsights(shareInsights, now, { providerKind: 'claude' }), now));
+    const reader = createProviderGroupUsageReader({ readShares: true, readLocal: async () => null, readRemote: readShareQuota,
+      parseSnapshot: providerGroupShareQuotaSnapshot, now: () => now, isCurrent: () => true });
+    const invalidateUsage = vi.fn(reader.invalidate);
     const directory = createProviderGroupDirectory({
       listLocalProviders: async () => [view('anthropic')], localDeviceName: () => 'local',
       listDevices: async () => [{ deviceId: 'mini', name: 'mini', online: true, remoteControlEnabled: true, controlEnabled: true,
         isSelf: false, platform: 'darwin', appVersion: null, lastSeenAt: null, busy: false }],
-      readDeviceProviders: async () => [view('anthropic')],
+      readDeviceProviders: async (id) => id === 'share:s1' ? readShare() : [view('anthropic')],
       listReceivedShares: () => [{ shareId: 's1', memberId: 'm-s1', providerId: 'anthropic', providerLabel: 'Anthropic',
         hostDeviceId: 'host-s1', deviceName: 'David PC', owner: { displayName: 'David', avatarUrl: null, region: 'cn' },
         status: 'active', hostOnline: true, hostCapable: true } as ProviderShareReceived],
-      isMobilePlatform: () => false, now: () => NOW,
+      isMobilePlatform: () => false, now: () => now,
       readClaudeUsage: async (member) => usage.get(member.key) ?? null,
-      readShareQuota,
+      readShareQuota: options.cached ? reader.read : readShareQuota, invalidateUsage,
     });
     const bindings = Object.fromEntries([...Array(3)].map((_, i) => [`dp${i}`, { providerId: 'anthropic', memberKey: local }])
       .concat([...Array(2)].map((_, i) => [`dhl${i}`, { providerId: 'anthropic', memberKey: mini }])));
+    const writeCooling = vi.fn();
     const router = createProviderGroupRouter({ directory, readGroup: () => config,
       listBindings: () => bindings as unknown as ReturnType<ProviderGroupRouterDeps['listBindings']>,
-      isTurnRunning: () => true, now: () => NOW,
-      coolingStore: { read: () => ({}), write: vi.fn() } });
+      isTurnRunning: () => true, now: () => now,
+      coolingStore: { read: (): ProviderGroupPersistedCooling => options.restored ? { anthropic: { [shared]: { 'claude:opus': NOW + 83 * HOUR } } } : {}, write: writeCooling } });
     const pick = () => router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: OPUS });
-    return { router, pick, local, shared, readShareQuota, setShare: (raw: unknown) => { shareInsights = raw; } };
+    return { router, pick, config, local, mini, usage, shared, readShareQuota, invalidateUsage, writeCooling, advance: (ms: number) => { now += ms; },
+      setShare: (raw: unknown) => { shareInsights = raw; } };
   }
+
+  it.each(['new', 'resume'])('rechecks a temporarily unreachable share before reporting group exhaustion on %s', async mode => {
+    const readShare = vi.fn(async () => [view('anthropic')]).mockRejectedValueOnce(new Error('offline'));
+    const h = shareHarness('expiring', readShare);
+    h.usage.set(h.local, snapshot(0, 100));
+    h.usage.set(h.mini, snapshot(0, 100));
+    h.setShare(insights(19, NOW + 65 * HOUR));
+    const onPicked = vi.fn();
+    const pick = await h.router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: OPUS,
+      ownComputer: true, onPicked, ...(mode === 'resume' ? { fresh: true, exclude: new Set([h.local]) } : {}) });
+    expect(pick).toMatchObject({ kind: 'member', member: { key: h.shared } });
+    expect(onPicked).toHaveBeenCalledExactlyOnceWith(h.shared);
+    expect(readShare).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses a restored model catalog without substituting the requested model', async () => {
+    const read = vi.fn(async () => [view('anthropic')])
+      .mockResolvedValueOnce([{ ...view('anthropic'), models: { 'claude-code': [] } }]);
+    const h = shareHarness('expiring', read);
+    h.usage.set(h.local, snapshot(0, 100));
+    h.usage.set(h.mini, snapshot(0, 100));
+    expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: h.shared } });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['excluded', 'paused', 'exhausted', 'reserve', 'offline', 'missing-model', 'preview'])(
+    'does not force a shared route when it is blocked (%s)', async reason => {
+      const read = vi.fn(async () => {
+        if (reason === 'offline') throw new Error('offline');
+        return [view('anthropic')];
+      }).mockRejectedValueOnce(new Error('offline'));
+      const h = shareHarness('expiring', read);
+      h.usage.set(h.local, snapshot(0, 100));
+      h.usage.set(h.mini, snapshot(0, 100));
+      h.setShare(insights(reason === 'exhausted' ? 0 : 19, NOW + 65 * HOUR));
+      if (reason === 'paused') h.config.members[2].paused = true;
+      const pick = await h.router.pick({ providerId: 'anthropic', agentKind: 'claude-code',
+        model: reason === 'missing-model' ? 'missing' : OPUS,
+        ...(reason === 'excluded' ? { exclude: new Set([h.shared]) } : {}),
+        ...(reason === 'reserve' ? { reservePercent: 20 } : {}),
+        ...(reason === 'preview' ? { preview: true as const } : {}) });
+      expect(pick.kind).toBe('unavailable');
+      expect(read).toHaveBeenCalledTimes(reason === 'excluded' ? 0 : ['paused', 'preview'].includes(reason) ? 1 : 2);
+    });
+
+  it.each(['weekly', 'five-hour', 'scoped', 'reserve'])('uses the second Claude account when the first cannot serve the model (%s)', async reason => {
+    const h = shareHarness('expiring');
+    h.usage.set(h.local, snapshot(0, 100));
+    h.usage.set(h.mini, snapshot(0, 100));
+    const quota = insights(19, NOW + 65 * HOUR);
+    const first = insights(reason === 'weekly' ? 0 : 90, NOW + 70 * HOUR).quota.accounts[0];
+    if (reason === 'five-hour' || reason === 'reserve') first.windows[0].remainingPercent = reason === 'reserve' ? 2 : 0;
+    h.setShare({ ...quota, quota: { ...quota.quota, accounts: [
+      reason === 'scoped' ? { ...first, windows: [...first.windows, { kind: 'scoped', label: 'Opus',
+        remainingPercent: 0, resetsAt: NOW + 70 * HOUR, windowMinutes: 10_080 }] } : first,
+      ...quota.quota.accounts,
+    ] } });
+    const pick = await h.router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: OPUS,
+      ownComputer: true, reservePercent: 10 });
+    expect(pick).toMatchObject({ kind: 'member', member: { key: h.shared } });
+  });
+
+  it.each(['replacement', 'old', 'other-reset', 'global', 'all-limited', 'single'])(
+    'uses any fresh account with quota without matching the old reset (%s)', async reason => {
+      const h = shareHarness('expiring');
+      h.usage.set(h.local, snapshot(0, 100));
+      h.usage.set(h.mini, snapshot(0, 100));
+      const until = NOW + 60 * HOUR;
+      h.router.markCooling('anthropic', h.shared, until, reason === 'global' ? undefined : OPUS);
+      h.advance(180_000);
+      const used = insights(0, reason === 'other-reset' ? until + HOUR : until);
+      const other = insights(reason === 'all-limited' ? 0 : 19, NOW + 65 * HOUR);
+      const accounts = [...(reason === 'single' ? [] : used.quota.accounts), ...other.quota.accounts]
+        .map(account => ({ ...account, updatedAt: reason === 'old' ? NOW : NOW + 180_000 }));
+      h.setShare({ ...other, quota: { ...other.quota, accounts } });
+      const preview = await h.router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: OPUS, preview: true });
+      const available = ['replacement', 'other-reset', 'single'].includes(reason);
+      expect(preview.kind).toBe(available ? 'member' : 'unavailable');
+      expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBe(until);
+      const pick = await h.pick();
+      if (available) {
+        expect(pick).toMatchObject({ kind: 'member', member: { key: h.shared } });
+        expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBeNull();
+      } else {
+        expect(pick.kind).toBe('unavailable');
+        expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBe(until);
+      }
+    });
+
+  it.each(['fresh', 'restored'])('reuses a single Claude share after its quota cycle changes (%s)', async mode => {
+    const h = shareHarness('expiring', undefined, { restored: mode === 'restored' });
+    h.usage.set(h.local, snapshot(0, 100));
+    h.usage.set(h.mini, snapshot(0, 100));
+    const until = NOW + 83 * HOUR;
+    if (mode === 'fresh') h.router.markCooling('anthropic', h.shared, until, OPUS);
+    h.router.markCooling('anthropic', h.shared, until, SONNET);
+    h.advance(180_000);
+    const quota = insights(74, NOW + 156 * HOUR);
+    const first = quota.quota.accounts[0];
+    first.updatedAt = NOW + 180_000;
+    first.windows[0].remainingPercent = 97;
+    const fable = { kind: 'scoped', label: 'Fable', remainingPercent: 98, resetsAt: NOW + 156 * HOUR, windowMinutes: 10_080 };
+    h.setShare({ ...quota, quota: { ...quota.quota, accounts: [{ ...first, windows: [...first.windows, fable] }] } });
+    const selected = { kind: 'member', member: { key: h.shared } };
+    const status = await h.router.view('anthropic', OPUS);
+    expect(status.members.find(row => row.key === h.shared)?.state).toBe('available');
+    expect(await h.router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: OPUS, preview: true }))
+      .toMatchObject(selected);
+    expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBe(until);
+    expect(await h.pick()).toMatchObject(selected);
+    expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBeNull();
+    expect(h.router.coolingUntil('anthropic', h.shared, SONNET)).toBe(until);
+    h.router.markCooling('anthropic', h.shared, until, OPUS);
+    expect(await h.pick()).toMatchObject({ kind: 'unavailable' });
+  });
+
+  it.each(['partial', 'group', 'offline-peer', 'same-reset', 'idle-session', 'unknown-reset', 'retry', 'other-model'])(
+    'recovers a single usable shared account during the default quota cooldown (%s)', async reason => {
+      const h = shareHarness('expiring');
+      h.usage.set(h.local, snapshot(0, 100));
+      h.usage.set(h.mini, snapshot(0, 100));
+      const until = NOW + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS;
+      h.router.markCooling('anthropic', h.shared, until, OPUS);
+      h.advance(60_000);
+      const quota = insights(71, reason === 'same-reset' ? until : NOW + 129 * HOUR);
+      const first = quota.quota.accounts[0];
+      const session = { ...first.windows[0], remainingPercent: reason === 'idle-session' ? 100 : 97,
+        resetsAt: reason === 'idle-session' || reason === 'unknown-reset' ? null : NOW + 4 * HOUR };
+      const account = { ...first, updatedAt: NOW + 60_000, windows: [session, first.windows[1]] };
+      const others = reason === 'offline-peer' ? [{ ...account, state: 'offline' }] : [];
+      h.setShare({ ...quota, quota: { group: reason === 'group', partial: reason === 'partial', accounts: [account, ...others] } });
+      if (reason === 'other-model') {
+        h.advance(1_000);
+        h.router.markCooling('anthropic', h.shared, until, SONNET);
+      }
+      if (reason === 'retry') h.readShareQuota.mockResolvedValueOnce(null);
+      const input = { providerId: 'anthropic', agentKind: 'claude-code' as const, model: OPUS, ownComputer: true as const };
+      const selected = { kind: 'member', member: { key: h.shared } };
+      if (reason !== 'retry') {
+        expect((await h.router.view('anthropic', OPUS)).members.find(m => m.key === h.shared)?.state).toBe('available');
+        expect(await h.router.pick({ ...input, preview: true })).toMatchObject(selected);
+        expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBe(until);
+      }
+      expect(await h.router.pick(input)).toMatchObject(selected);
+      if (reason === 'retry') expect(h.readShareQuota).toHaveBeenCalledTimes(2);
+      expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBeNull();
+      expect(h.writeCooling).toHaveBeenLastCalledWith(
+        reason === 'other-model' ? { anthropic: { [h.shared]: { 'claude:sonnet': until } } } : {},
+        { providerId: 'anthropic', memberKey: h.shared, scope: 'claude:opus', until },
+      );
+      if (reason === 'other-model') expect(h.router.coolingUntil('anthropic', h.shared, SONNET)).toBe(until);
+      h.router.markCooling('anthropic', h.shared, until, OPUS);
+      expect(await h.router.pick(input)).toMatchObject({ kind: 'unavailable', cooling: { resetAtMs: until } });
+    });
+
+  it.each(['usage-limit', 'overload'] as const)('distinguishes short %s cooldowns with the same deadline', async cause => {
+    const h = shareHarness('expiring');
+    h.usage.set(h.local, snapshot(0, 100));
+    h.usage.set(h.mini, snapshot(0, 100));
+    const until = NOW + 90_000;
+    h.router.markCooling('anthropic', h.shared, until, OPUS, cause);
+    h.advance(60_000);
+    const quota = insights(71, NOW + 129 * HOUR);
+    quota.quota.accounts[0].updatedAt = NOW + 60_000;
+    h.setShare(quota);
+    expect(await h.pick()).toMatchObject(cause === 'usage-limit'
+      ? { kind: 'member', member: { key: h.shared } }
+      : { kind: 'unavailable', cooling: { resetAtMs: until } });
+    expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBe(cause === 'usage-limit' ? null : until);
+  });
+
+  it('does not combine the available windows of two individually exhausted accounts', async () => {
+    const h = shareHarness('expiring');
+    h.usage.set(h.local, snapshot(0, 100));
+    h.usage.set(h.mini, snapshot(0, 100));
+    const until = NOW + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS;
+    h.router.markCooling('anthropic', h.shared, until, OPUS);
+    h.advance(60_000);
+    const quota = insights(71, NOW + 129 * HOUR);
+    quota.quota.accounts[0].windows[0].remainingPercent = 0;
+    quota.quota.accounts.push(insights(0, NOW + 90 * HOUR).quota.accounts[0]);
+    for (const account of quota.quota.accounts) account.updatedAt = NOW + 60_000;
+    h.setShare(quota);
+    expect(await h.pick()).toMatchObject({ kind: 'unavailable' });
+    expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBe(until);
+  });
+
+  it.each(['older', 'missing', 'incomplete'])('keeps exhausted share evidence across repeated picks after an %s refresh', async reason => {
+    const h = shareHarness('expiring', undefined, { cached: true });
+    h.usage.set(h.local, snapshot(0, 100));
+    h.usage.set(h.mini, snapshot(0, 100));
+    h.advance(60_000);
+    h.readShareQuota.mockResolvedValueOnce(providerGroupShareQuotaFromInsights(
+      insights(0, NOW + 129 * HOUR), NOW, { providerKind: 'claude' }));
+    const quota = insights(72, NOW + 129 * HOUR);
+    quota.quota.accounts[0].updatedAt = reason === 'older' ? NOW - 1 : NOW + 60_000;
+    if (reason === 'incomplete') quota.quota.accounts[0].windows.pop();
+    h.setShare(reason === 'missing' ? null : quota);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await h.pick()).toMatchObject({ kind: 'unavailable', usageLimit: expect.any(Object) });
+    }
+    const recovered = insights(70, NOW + 129 * HOUR);
+    recovered.quota.accounts[0].updatedAt = NOW + 60_000;
+    h.setShare(recovered);
+    expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: h.shared } });
+    expect(h.readShareQuota).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(['recovered', 'older', 'missing', 'exhausted'])(
+    'rechecks cached exhaustion before giving up even without a recorded cooldown (%s)', async reason => {
+      const h = shareHarness('expiring');
+      h.usage.set(h.local, snapshot(0, 100));
+      h.usage.set(h.mini, snapshot(0, 100));
+      h.advance(60_000);
+      h.readShareQuota.mockResolvedValueOnce(providerGroupShareQuotaFromInsights(
+        insights(0, NOW + 129 * HOUR), NOW, { providerKind: 'claude' }));
+      const quota = insights(reason === 'exhausted' ? 0 : 71, NOW + 129 * HOUR);
+      quota.quota.accounts[0].updatedAt = reason === 'older' ? NOW - 1 : NOW + 60_000;
+      h.setShare(reason === 'missing' ? null : quota);
+      expect(await h.pick()).toMatchObject(reason === 'recovered'
+        ? { kind: 'member', member: { key: h.shared } }
+        : { kind: 'unavailable', usageLimit: expect.any(Object) });
+      expect(h.readShareQuota).toHaveBeenCalledTimes(2);
+      expect(h.writeCooling).not.toHaveBeenCalled();
+    });
+
+  it('requires a new quota reading after each failure of the same model family', async () => {
+    const h = shareHarness('expiring');
+    h.usage.set(h.local, snapshot(0, 100));
+    h.usage.set(h.mini, snapshot(0, 100));
+    const until = NOW + 3 * HOUR;
+    h.router.markCooling('anthropic', h.shared, until, OPUS);
+    h.advance(180_000);
+    h.router.markCooling('anthropic', h.shared, NOW + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, 'claude-opus-5-6');
+    h.advance(1_000);
+    const quota = insights(74, NOW + 156 * HOUR);
+    quota.quota.accounts[0].updatedAt = NOW + 179_999;
+    h.setShare(quota);
+    expect(await h.pick()).toMatchObject({ kind: 'unavailable', cooling: { resetAtMs: until } });
+    expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBe(until);
+    quota.quota.accounts[0].updatedAt = NOW + 181_000;
+    expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: h.shared } });
+    expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBeNull();
+  });
+
+  it.each(['old', 'future', 'missing-week', 'expired-session', 'session-limit',
+    'week-limit', 'opus-limit', 'global', 'overload'])(
+    'keeps a single shared account cooling without reliable recovery evidence (%s)', async reason => {
+      const h = shareHarness('expiring');
+      h.usage.set(h.local, snapshot(0, 100));
+      h.usage.set(h.mini, snapshot(0, 100));
+      const until = NOW + 83 * HOUR;
+      h.router.markCooling('anthropic', h.shared, until, reason === 'global' ? undefined : OPUS);
+      h.advance(180_000);
+      if (reason === 'overload') h.router.markCooling('anthropic', h.shared, NOW + 300_000, OPUS);
+      h.advance(1_000);
+      const quota = insights(reason === 'week-limit' ? 0 : 74, NOW + 156 * HOUR);
+      const account = quota.quota.accounts[0];
+      account.updatedAt = NOW + (reason === 'old' ? 0 : reason === 'future' ? 182_000 : 181_000);
+      if (reason === 'missing-week') account.windows.pop();
+      if (reason === 'expired-session') account.windows[0].resetsAt = NOW;
+      if (reason === 'session-limit') account.windows[0].remainingPercent = 0;
+      const opus = { kind: 'scoped', label: 'Opus', remainingPercent: 0, resetsAt: until, windowMinutes: 10_080 };
+      const windows = reason === 'opus-limit' ? [...account.windows, opus] : account.windows;
+      h.setShare({ ...quota, quota: { ...quota.quota, accounts: [{ ...account, windows }] } });
+      expect(await h.pick()).toMatchObject({ kind: 'unavailable' });
+      expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBe(until);
+    });
+
+  it('refreshes a restored share cooldown after an empty first quota read', async () => {
+    const h = shareHarness('order', undefined, { restored: true });
+    h.usage.set(h.local, snapshot(0, 100));
+    h.usage.set(h.mini, snapshot(0, 100));
+    h.advance(2000);
+    const quota = insights(13, NOW + 57 * HOUR);
+    const accounts = [13, 86].map(left => ({ ...insights(left, NOW + 57 * HOUR).quota.accounts[0], updatedAt: NOW + 1000 }));
+    h.setShare({ ...quota, quota: { ...quota.quota, accounts } });
+    h.readShareQuota.mockResolvedValueOnce(null);
+    expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: h.shared } });
+    expect(h.invalidateUsage).toHaveBeenCalledWith({ agentDeviceId: 'share:s1', providerIds: ['anthropic'], preservePending: true });
+    expect(h.readShareQuota).toHaveBeenCalledTimes(2);
+    expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBeNull();
+  });
+
+  it.each(['new', 'failover'])('reuses a cooled Claude share with two fresh usable accounts on %s', async mode => {
+    const h = shareHarness('expiring');
+    h.usage.set(h.local, snapshot(0, 100));
+    h.router.markCooling('anthropic', h.mini, NOW + 41 * HOUR, OPUS);
+    const until = NOW + 83 * HOUR;
+    h.router.markCooling('anthropic', h.shared, until, SONNET);
+    h.router.markCooling('anthropic', h.shared, until, OPUS);
+    h.advance(60_000);
+    const quota = insights(13, NOW + 57 * HOUR);
+    quota.quota.accounts[0].windows[0].resetsAt = NOW + HOUR / 2;
+    const accounts = [...quota.quota.accounts, ...insights(86, NOW + 156 * HOUR).quota.accounts]
+      .map(account => ({ ...account, updatedAt: NOW + 60_000 }));
+    h.setShare({ ...quota, quota: { ...quota.quota, accounts } });
+    const input = { providerId: 'anthropic', agentKind: 'claude-code' as const, model: OPUS, ownComputer: true as const,
+      ...(mode === 'failover' ? { fresh: true, exclude: new Set([h.local]) } : {}) };
+    const selected = { kind: 'member', member: { key: h.shared } };
+    expect(await h.router.pick({ ...input, preview: true })).toMatchObject(selected);
+    const view = await h.router.view('anthropic', OPUS);
+    expect(view.members.find(row => row.key === h.shared)).toMatchObject({ state: 'available' });
+    expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBe(until);
+    expect(await h.router.pick(input)).toMatchObject(selected);
+    expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBeNull();
+    expect(h.router.coolingUntil('anthropic', h.shared, SONNET)).toBe(until);
+  });
+
+  it.each(['healthy', 'matching-reset'])('honors a newer overload on top of a shared quota cooldown (%s)', async evidence => {
+    const h = shareHarness('expiring');
+    h.usage.set(h.local, snapshot(0, 100));
+    h.usage.set(h.mini, snapshot(0, 100));
+    const until = NOW + 83 * HOUR;
+    h.router.markCooling('anthropic', h.shared, until, OPUS);
+    h.advance(60_000);
+    h.router.markCooling('anthropic', h.shared, NOW + 180_000, OPUS);
+    h.router.markCooling('anthropic', h.shared, NOW + 90 * HOUR, SONNET);
+    h.advance(119_999);
+    const quota = insights(86, NOW + 156 * HOUR);
+    const other = evidence === 'healthy' ? insights(13, NOW + 57 * HOUR) : insights(0, until);
+    const accounts = [...quota.quota.accounts, ...other.quota.accounts]
+      .map(account => ({ ...account, updatedAt: NOW + 120_000 }));
+    h.setShare({ ...quota, quota: { ...quota.quota, accounts } });
+    const status = async () => (await h.router.view('anthropic', OPUS)).members.find(row => row.key === h.shared)?.state;
+    expect(await status()).toBe('cooling');
+    expect(await h.router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: OPUS, preview: true }))
+      .toMatchObject({ kind: 'unavailable' });
+    expect(await h.pick()).toMatchObject({ kind: 'unavailable' });
+    expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBe(until);
+    h.advance(1);
+    expect(await status()).toBe('available');
+    expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: h.shared } });
+  });
+
+  it.each(['Opus', 'Sonnet'])('accepts available quota even when only %s has a separate window', async label => {
+    const h = shareHarness('expiring');
+    h.usage.set(h.local, snapshot(0, 100));
+    h.usage.set(h.mini, snapshot(0, 100));
+    h.router.markCooling('anthropic', h.shared, NOW + 83 * HOUR, OPUS);
+    h.advance(60_000);
+    const quota = insights(13, NOW + 57 * HOUR);
+    const first = quota.quota.accounts[0];
+    const scoped = { kind: 'scoped', label, remainingPercent: 10, resetsAt: NOW + 57 * HOUR, windowMinutes: 10_080 };
+    h.setShare({ ...quota, quota: { ...quota.quota, accounts: [
+      { ...first, windows: [...first.windows, scoped], updatedAt: NOW + 60_000 },
+      { ...insights(0, NOW + 156 * HOUR).quota.accounts[0], updatedAt: NOW + 60_000 },
+    ] } });
+    expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: h.shared } });
+  });
+
+  it.each(['old', 'future', 'missing-week', 'expired-session', 'opus-limit', 'overload', 'global'])(
+    'uses a healthy second account unless the computer is backing off (%s)', async reason => {
+      const h = shareHarness('expiring');
+      h.usage.set(h.local, snapshot(0, 100));
+      h.usage.set(h.mini, snapshot(0, 100));
+      const until = NOW + (reason === 'overload' ? 120_000 : 83 * HOUR);
+      h.router.markCooling('anthropic', h.shared, until, reason === 'global' ? undefined : OPUS);
+      h.advance(60_000);
+      const quota = insights(13, NOW + 57 * HOUR);
+      const first = quota.quota.accounts[0];
+      first.updatedAt = NOW + (reason === 'old' ? 0 : reason === 'future' ? 61_000 : 60_000);
+      if (reason === 'missing-week') first.windows.pop();
+      if (reason === 'expired-session') first.windows[0].resetsAt = NOW;
+      const windows = reason === 'opus-limit' ? [...first.windows, { kind: 'scoped', label: 'Opus',
+        remainingPercent: 0, resetsAt: NOW + 57 * HOUR, windowMinutes: 10_080 }] : first.windows;
+      const second = { ...insights(86, NOW + 156 * HOUR).quota.accounts[0], updatedAt: NOW + 60_000 };
+      h.setShare({ ...quota, quota: { ...quota.quota, accounts: [{ ...first, windows }, second] } });
+      const blocked = reason === 'global' || reason === 'overload';
+      expect(await h.pick()).toMatchObject(blocked ? { kind: 'unavailable' } : { kind: 'member', member: { key: h.shared } });
+      expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBe(blocked ? until : null);
+    });
+
+  it('reports an earlier shared model cooldown instead of waiting for another computer’s weekly reset', async () => {
+    const h = shareHarness('expiring');
+    h.usage.set(h.local, snapshot(0, 100));
+    h.usage.set(h.mini, snapshot(0, 100));
+    h.setShare(insights(19, NOW + 65 * HOUR));
+    h.router.markCooling('anthropic', h.shared, NOW + 120_000, OPUS);
+    const pick = await h.pick();
+    expect(pick).toMatchObject({ kind: 'unavailable', cooling: { model: OPUS, resetAtMs: NOW + 120_000 } });
+    expect(pick).not.toHaveProperty('usageLimit');
+  });
 
   it('assigns an idle share computer whose quota is not shared even when the group’s own computers report quota', async () => {
     const h = shareHarness('expiring');

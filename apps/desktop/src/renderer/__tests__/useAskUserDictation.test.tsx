@@ -10,6 +10,7 @@ import { startVoiceInputCaptureSession } from '@/voice-input/captureSession';
 import { playVoiceInputStartCue } from '@/voice-input/startCue';
 import type { PcmChunk } from '@/voice-input/WebMicAudioEngine';
 import { toast } from '@/lib/toast';
+import { VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE } from '../../shared/voiceInputErrors';
 
 vi.mock('@/voice-input/startGuards', () => ({
   resolveVoiceInputStartGuards: vi.fn(async () => ({
@@ -119,6 +120,39 @@ describe('useAskUserDictation', () => {
   afterEach(() => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('explains a missing local model without starting recognition', async () => {
+    const readiness = { ok: false, auth: 'local', failureReason: 'local-asr-model-unavailable', error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE };
+    vi.mocked(resolveVoiceInputStartGuards).mockResolvedValueOnce({
+      ok: false, failed: 'readiness', permission: { ok: true, status: 'granted' }, readiness,
+    } as unknown as Awaited<ReturnType<typeof resolveVoiceInputStartGuards>>);
+    const start = vi.fn();
+    installVoiceInputApi({ start });
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => 'toast');
+    const { result } = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: vi.fn(), getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    await act(async () => { result.current.start(); });
+    await waitFor(() => expect(toastError).toHaveBeenCalledExactlyOnceWith('voiceInputOverlay.localModelUnavailable'));
+    toastError.mockRestore();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original custom service setup error', async () => {
+    const rawMessage = '请配置 WebSocket URL、模型、协议和 API key';
+    vi.mocked(resolveVoiceInputStartGuards).mockResolvedValueOnce({
+      ok: false, failed: 'readiness', permission: { ok: true, status: 'granted' },
+      readiness: { ok: false, auth: 'api-key', failureReason: 'custom-asr-config-missing', error: rawMessage },
+    } as unknown as Awaited<ReturnType<typeof resolveVoiceInputStartGuards>>);
+    installVoiceInputApi({ start: vi.fn() });
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => 'toast');
+    const { result } = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: vi.fn(), getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    await act(async () => { result.current.start(); });
+    await waitFor(() => expect(toastError).toHaveBeenCalledExactlyOnceWith(rawMessage));
+    toastError.mockRestore();
   });
 
   it.each(['cancel', 'unmount'] as const)('captures before readiness and ignores a late service start after %s', async (action) => {
@@ -462,6 +496,66 @@ describe('useAskUserDictation', () => {
       expect(hook.result.current.lastError).toBe('voiceInputOverlay.noSoundDetectedCheckMicrophone');
       expect(toastError).toHaveBeenCalledWith('voiceInputOverlay.noSoundDetectedCheckMicrophone');
       expect(stopped).toBe(false);
+    } finally {
+      toastError.mockRestore();
+      hook.unmount();
+    }
+  });
+
+  it('keeps a real ASR failure that arrives while stopping a long silent dictation', async () => {
+    let onEvent: ((event: VoiceInputRendererEvent) => void) | undefined;
+    let captureOptions: CaptureSessionOptionsStub | undefined;
+    let releaseDrain!: () => void;
+    const drain = new Promise<void>((resolve) => { releaseDrain = resolve; });
+    vi.mocked(startVoiceInputCaptureSession).mockImplementationOnce(async (options) => {
+      captureOptions = options as unknown as CaptureSessionOptionsStub;
+      options.setEngine({
+        drainBufferedAudio: () => drain,
+        stop: async () => undefined,
+      } as never);
+      return { ok: true, drainPendingChunks: () => undefined };
+    });
+    const logToMain = vi.fn();
+    const start = vi.fn(async () => ({ ok: true, runId: 'ask-error-run' }));
+    const stop = vi.fn(async () => ({ ok: true }));
+    const cancel = vi.fn(async () => ({ ok: true }));
+    installVoiceInputApi({
+      start,
+      stop,
+      cancel,
+      logToMain,
+      onEvent: (callback) => { onEvent = callback; return () => { onEvent = undefined; }; },
+    });
+    const toastError = vi.spyOn(toast, 'error');
+    const hook = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: () => undefined,
+      getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    try {
+      await act(async () => { expect(hook.result.current.start()).toBe(true); });
+      await waitFor(() => expect(start).toHaveBeenCalledOnce());
+      expect(captureOptions).toBeDefined();
+      act(() => { appendSilentChunks(captureOptions!, 75); });
+      let stopping!: Promise<boolean>;
+      act(() => { stopping = hook.result.current.stop(); });
+      act(() => {
+        onEvent?.({ type: 'state', runId: 'ask-error-run', state: 'error' } as VoiceInputRendererEvent);
+      });
+      await act(async () => {
+        releaseDrain();
+        expect(await stopping).toBe(false);
+      });
+      expect(toastError).not.toHaveBeenCalled();
+      expect(cancel).not.toHaveBeenCalled();
+      expect(stop).not.toHaveBeenCalled();
+      expect(JSON.stringify(logToMain.mock.calls)).not.toContain('long_silent_recording');
+      act(() => {
+        onEvent?.({ type: 'error', runId: 'ask-error-run', message: 'ASR failed during drain' } as VoiceInputRendererEvent);
+      });
+      expect(hook.result.current.state).toBe('error');
+      expect(hook.result.current.lastError).toBe('ASR failed during drain');
+      expect(toastError).toHaveBeenCalledExactlyOnceWith('ASR failed during drain');
+      expect(cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'ask-error-run' });
     } finally {
       toastError.mockRestore();
       hook.unmount();

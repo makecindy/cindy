@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, isNull, lt, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 
 import type { DbClient } from './client/DbClient.js';
 import { clampAroundRadius } from './ipc/history.js';
@@ -33,9 +33,9 @@ export async function readMessagesAround(
   const anchor = await selectAnchor(client, sid, mid, visible);
   if (!anchor) throwIpcError('NOT_FOUND', 'Message 不存在');
   const side = (older: boolean) => db.select(fields()).from(messages)
-    .where(and(eq(messages.sessionId, sid), isNull(messages.rewindAt), ...visible, older
-      ? or(lt(messages.createdAt, anchor.createdAt), and(eq(messages.createdAt, anchor.createdAt), lt(messageRowid, anchor.rowid)))
-      : or(gt(messages.createdAt, anchor.createdAt), and(eq(messages.createdAt, anchor.createdAt), gt(messageRowid, anchor.rowid)))))
+    .where(and(eq(messages.sessionId, sid), isNull(messages.rewindAt), older
+      ? sql`(${messages.createdAt}, ${messageRowid}) < (${anchor.createdAt}, ${anchor.rowid})`
+      : sql`(${messages.createdAt}, ${messageRowid}) > (${anchor.createdAt}, ${anchor.rowid})`, ...visible))
     .orderBy(...(older ? [desc(messages.createdAt), desc(messageRowid)] : [asc(messages.createdAt), asc(messageRowid)]))
     .limit(radius);
   const before = await side(true);

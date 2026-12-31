@@ -8,7 +8,7 @@ public final class CindyBackgroundWorkModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyBackgroundWork")
 
-    Events("onUploadProgress", "onUploadComplete", "onTaskExpiring")
+    Events("onUploadProgress", "onUploadComplete", "onTaskExpiring", "onContinuedExpired")
 
     OnCreate {
       CindyBackgroundUploadManager.shared.setObservers(
@@ -48,6 +48,37 @@ public final class CindyBackgroundWorkModule: Module {
 
     AsyncFunction("end") { (id: Int) in
       self.end(id)
+    }.runOnQueue(.main)
+
+    Function("supportsContinued") { () -> Bool in
+      if #available(iOS 26.0, *) { return CindyContinuedWork.identifierPrefix != nil }
+      return false
+    }
+
+    AsyncFunction("beginContinued") { (title: String, subtitle: String, promise: Promise) in
+      guard #available(iOS 26.0, *) else {
+        promise.resolve(0)
+        return
+      }
+      self.lastId += 1
+      let id = self.lastId
+      CindyContinuedWork.shared.begin(id: id, title: title, subtitle: subtitle, onExpired: { [weak self] in
+        self?.sendEvent("onContinuedExpired", ["id": id])
+      }, started: { granted in
+        promise.resolve(granted ? id : 0)
+      })
+    }.runOnQueue(.main)
+
+    AsyncFunction("updateContinued") { (id: Int, title: String, subtitle: String, completed: Double, total: Double) in
+      if #available(iOS 26.0, *) {
+        CindyContinuedWork.shared.update(id: id, title: title, subtitle: subtitle, completed: Int64(completed), total: Int64(total))
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("endContinued") { (id: Int, success: Bool) in
+      if #available(iOS 26.0, *) {
+        CindyContinuedWork.shared.end(id: id, success: success)
+      }
     }.runOnQueue(.main)
 
     AsyncFunction("getForegroundState") { () -> [String: Any] in
@@ -209,6 +240,7 @@ public final class CindyBackgroundWorkModule: Module {
   }
 
   private func endAllTasks() {
+    if #available(iOS 26.0, *) { CindyContinuedWork.shared.endAll() }
     let activeTasks = Array(tasks.values)
     tasks.removeAll()
     for task in activeTasks {

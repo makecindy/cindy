@@ -307,3 +307,12 @@ it('counts a restored async question once beside an unread result, a startup que
     interrupted: [startupActivity('asked').tasks[0]], awaitingAnswer: [awaiting('asked'), restored],
   })).toMatchObject({ waitingCount: 1, unreadCount: 0 });
 });
+
+it('counts a running task that also waits on a startup question or interruption only as waiting', () => {
+  expect(projectHostTaskActivity([row('lead', 'running')], { awaitingAnswer: [awaiting('lead')] }))
+    .toMatchObject({ waitingCount: 1, runningCount: 0, selected: { sessionId: 'lead', status: 'attention' } });
+  expect(projectHostTaskActivity([row('lead', 'running')], { interrupted: [startupActivity('lead').tasks[0]] }))
+    .toMatchObject({ waitingCount: 1, runningCount: 0 });
+  expect(projectHostTaskActivity([row('lead', 'running'), row('other', 'running')], { awaitingAnswer: [awaiting('lead', 'worker')] }))
+    .toMatchObject({ waitingCount: 1, runningCount: 1 });
+});

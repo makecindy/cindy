@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "file-browser:remote-op",
+  "row": "| `file-browser:remote-op` | invoke | C-设备互联（两半已接通）（受控设备按原连接、会话可见性和停写状态读写本机工作区文件，访客只到被共享的工作区（apps/host/src/assembly/device-file-browser.ts:30）） | — | 0 | `file-browser/device-op.ts` |",
+  "retiredDebt": true
+}

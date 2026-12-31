@@ -17,7 +17,21 @@ describe('ghostSetupInteractionSessionId', () => {
     ).toBe('desktop-session');
   });
 
-  it.each(['feishu', 'feishu-hook', 'discord', 'slack-hook', 'telegram', 'wecom', 'imessage'])(
+  it.each([
+    'feishu',
+    'feishu-hook',
+    'discord',
+    'discord-hook',
+    'slack-hook',
+    'telegram',
+    'x',
+    'wechat',
+    'wecom',
+    'wecom-hook',
+    'dingtalk',
+    'dingtalk-hook',
+    'imessage',
+  ])(
     'treats %s turns as non-interactive even when they have a business session id',
     (source) => {
       expect(

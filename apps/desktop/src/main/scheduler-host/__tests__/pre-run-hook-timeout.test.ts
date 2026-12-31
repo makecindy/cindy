@@ -79,3 +79,100 @@ it.each(['resume', 'unlock-screen'] as const)('preserves the remaining timeout a
     expect(await result).toMatchObject({ status: 'timed_out', durationMs: 370_000, error: 'pre-run hook timed out after 10000ms' });
   } finally { dispose(); }
 });
+
+it('deduplicates tree termination across timeout and abort and clears force-settle timer once closed', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const events = new EventEmitter();
+  const dispose = installSleepAware({
+    platform: 'win32', mode: 'off', now: Date.now, getSystemIdleTime: () => Infinity, log: vi.fn(),
+    subscribe(event, listener) {
+      events.on(event, listener);
+      return () => { events.off(event, listener); };
+    },
+    startSampling: () => () => {},
+  });
+  const child = Object.assign(new EventEmitter(), {
+    pid: 4321,
+    stdin: Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn() }),
+    stdout: new EventEmitter(),
+    stderr: new EventEmitter(),
+  });
+  let onKillSettled: ((confirmed: boolean) => void) | undefined;
+  let empty = false;
+  const terminate = vi.fn((settled: (confirmed: boolean) => void) => {
+    onKillSettled = settled;
+  });
+  spawnScoped.mockReturnValue({ child, scopeEmpty: () => empty, terminate });
+  const controller = new AbortController();
+  const result = executePreRunHook({
+    command: 'cindy-node-script "fixture.cjs"',
+    timeoutMs: 1_000,
+    signal: controller.signal,
+    stdinPayload: { event: 'schedule-pre-run', scheduleId: 'schedule', scheduleName: 'test', runId: 'run', firedAt: Date.now() },
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(terminate).toHaveBeenCalledOnce();
+
+    controller.abort();
+    expect(terminate).toHaveBeenCalledOnce();
+
+    empty = true;
+    child.emit('exit', null, 'SIGKILL');
+    child.emit('close', null, 'SIGKILL');
+    onKillSettled?.(true);
+    await expect(result).resolves.toMatchObject({ status: 'aborted', aborted: true });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    empty = true;
+    child.emit('exit', null, 'SIGKILL');
+    child.emit('close', null, 'SIGKILL');
+    onKillSettled?.(true);
+    dispose();
+  }
+});
+
+it('clears an armed force-settle timer when child closes before the grace deadline', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const events = new EventEmitter();
+  const dispose = installSleepAware({
+    platform: 'win32', mode: 'off', now: Date.now, getSystemIdleTime: () => Infinity, log: vi.fn(),
+    subscribe(event, listener) {
+      events.on(event, listener);
+      return () => { events.off(event, listener); };
+    },
+    startSampling: () => () => {},
+  });
+  const child = Object.assign(new EventEmitter(), {
+    pid: 4322,
+    stdin: Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn() }),
+    stdout: new EventEmitter(),
+    stderr: new EventEmitter(),
+  });
+  let empty = false;
+  const terminate = vi.fn((settled: (confirmed: boolean) => void) => {
+    settled(false);
+  });
+  spawnScoped.mockReturnValue({ child, scopeEmpty: () => empty, terminate });
+  const result = executePreRunHook({
+    command: 'cindy-node-script "fixture.cjs"',
+    timeoutMs: 1_000,
+    stdinPayload: { event: 'schedule-pre-run', scheduleId: 'schedule', scheduleName: 'test', runId: 'run', firedAt: Date.now() },
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(terminate).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBeGreaterThanOrEqual(1);
+
+    empty = true;
+    child.emit('exit', null, 'SIGKILL');
+    child.emit('close', null, 'SIGKILL');
+    await expect(result).resolves.toMatchObject({ status: 'timed_out', timedOut: true });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    empty = true;
+    child.emit('exit', null, 'SIGKILL');
+    child.emit('close', null, 'SIGKILL');
+    dispose();
+  }
+});

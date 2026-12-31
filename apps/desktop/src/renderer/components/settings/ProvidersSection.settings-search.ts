@@ -11,6 +11,8 @@ export const providersSettings = defineSettings({
     keywordKeys: [
       'settings.providers.custom.fields.apiKey',
       'settings.providers.custom.keySync.title',
+      'settings.providers.custom.imageGenerationReload.title',
+      'settings.providers.custom.imageGenerationReload.description',
     ],
     sectionKey: 'settings.tabs.providers',
   },

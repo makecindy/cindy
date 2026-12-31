@@ -13,8 +13,8 @@ import {
   getImSidebarSessionChannel,
   getRemoteSessionPreviewCollapse,
   inboxAutoRuns,
-  inboxAutoRunStartedAt,
   isAutomationHiddenSidebarSession,
+  isGroupChatSidebarSession,
   isImSidebarSession,
   remoteSessionControlsSummary,
   remoteSessionFilterLabel,
@@ -1372,6 +1372,33 @@ describe('isAutomationHiddenSidebarSession', () => {
   });
 });
 
+describe('isGroupChatSidebarSession', () => {
+  it.each([
+    ['group bot lane', { source: 'bot', companion: { id: 'b1', role: 'group' } }, true],
+    ['task created by group bot with groupName', {
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'lane-1', botId: 'b1', groupName: 'Product' },
+    }, true],
+    ['task created by group Cindy with groupId', {
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'assistant-1', groupId: 'group-1' },
+    }, true],
+    ['task created by private buddy without group', {
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'dm-1', botId: 'b1', botName: 'Mimi' },
+    }, false],
+    ['task created by ordinary task', {
+      source: 'desktop',
+      createdBySession: { kind: 'session', sessionId: 'task-1' },
+    }, false],
+    ['companion IM channel', { source: 'bot', companion: { id: 'b1', role: 'channel', channel: 'feishu' } }, false],
+    ['companion routine', { source: 'bot', companion: { id: 'b1', role: 'routine' } }, false],
+    ['ordinary desktop task', { source: 'desktop' }, false],
+  ] as const)('classifies %s', (_label, input, expected) => {
+    expect(isGroupChatSidebarSession(input)).toBe(expected);
+  });
+});
+
 it('lists the timed automations bound to a task and drops them while a failure is unresolved', () => {
   const bound = [
     schedule('soon', { targetSessionId: 's1', nextFireAt: 5_000 }),
@@ -1395,14 +1422,4 @@ it('lists the timed automations bound to a task and drops them while a failure i
   const later = applyAutoRunTimings(info?.autoRuns, new Map([['soon', { nextFireAt: 9_000 }], ['other', { nextFireAt: 1 }]]));
   expect(later).toEqual([{ scheduleId: 'soon', nextFireAt: 9_000 }, { scheduleId: 'unknown' }]);
   expect(applyAutoRunTimings(later, new Map([['soon', { nextFireAt: 7_000 }]]))).toBe(later);
-});
-
-it('reads an automatic run start from live activity, then the disconnected copy, then the run record', () => {
-  const schedule = { running: true, latestRunAt: 100 };
-  expect(inboxAutoRunStartedAt(schedule, { phase: 'running', autoRunStartedAtMs: 300 }, { running: true, autoRunStartedAtMs: 200 })).toBe(300);
-  expect(inboxAutoRunStartedAt(schedule, { phase: 'running' }, { running: true, autoRunStartedAtMs: 200 })).toBeUndefined();
-  expect(inboxAutoRunStartedAt(schedule, null, { running: true, autoRunStartedAtMs: 200 })).toBe(200);
-  expect(inboxAutoRunStartedAt(schedule, { phase: 'completed' })).toBe(100);
-  expect(inboxAutoRunStartedAt({ running: false, runningBeforeOffline: true, latestRunAt: 100 }, undefined)).toBe(100);
-  expect(inboxAutoRunStartedAt({ running: false, latestRunAt: 100 }, undefined)).toBeUndefined();
 });

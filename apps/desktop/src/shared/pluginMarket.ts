@@ -58,6 +58,7 @@ export interface PluginMarketItem {
   installedOperationAttribution?: PluginMarketInstalledOperationAttribution;
   updateRequiresConsent?: true;
   updateScheduled?: true;
+  pendingUpdateVersion?: string;
 }
 export interface PluginMarketSnapshot {
   items: PluginMarketItem[];

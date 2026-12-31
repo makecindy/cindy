@@ -115,6 +115,8 @@ import {
   type GalleryOccurrence,
 } from './ImageGalleryContext';
 import { containImageSize } from './imageDisplaySize';
+import { LargeImageDetail, orientedSize, usePreviewDimensions } from './LargeImageDetail';
+import { composerImagePreviewUrl, isLargeImage, LARGE_IMAGE_THUMB_EDGE } from '../../../shared/composerImagePreview';
 import { useWorkspaceMediaPath } from './useWorkspaceMediaPath';
 import {
   ActivePreviewCollection,
@@ -197,6 +199,8 @@ function isMacPlatform(): boolean {
 
 interface ImageLightboxProps {
   trackPresence?: boolean;
+  openingId?: string;
+  composerThumbnailSize?: ImageSize;
   src: string;
   resolveOpeningSource?: () => Promise<string>;
   filename?: string;
@@ -305,7 +309,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
       }),
     onOpened: props.onClose,
   });
-  const items = useOpeningCollection(props.annotationFallbackSrc ?? props.src);
+  const items = useOpeningCollection(props.annotationFallbackSrc ?? props.src, props.openingId);
   const sessionImages = useContext(ImageGalleryContext);
   const scope = useContext(ImageGalleryScopeContext);
   const [browsesSession] = useState(
@@ -334,6 +338,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
 
 function ImageLightboxContent({
   src,
+  composerThumbnailSize,
   resolveOpeningSource,
   filename,
   caption,
@@ -364,7 +369,7 @@ function ImageLightboxContent({
     const single: GalleryImage =
       annotationFallbackSrc && !annotationEdit && initialStrokes?.length
         ? { src: annotationFallbackSrc, annotationSourceUrl: src, annotationStrokes: initialStrokes }
-        : { src, caption: galleryScope ? caption : undefined };
+        : { src, caption };
     if (!enableGallery) return { items: [single], start: 0 };
     const opening = {
       src: single.src,
@@ -435,13 +440,19 @@ function ImageLightboxContent({
       ? recoveredImage.src
       : baseSrc;
   const currentLoad = `${itemImage.revision}:${currentSrc}`;
-  const previewImgSrc =
-    manualRetry?.load === currentLoad && isRemoteMediaUrl(currentSrc)
-      ? toRemoteMediaManualRetryUrl(currentSrc, manualRetry.token)
-      : currentSrc;
+  const ordinaryThumbnail = currentSrc === src && composerThumbnailSize && !isLargeImage(composerThumbnailSize) &&
+    Math.max(composerThumbnailSize.width, composerThumbnailSize.height) !== LARGE_IMAGE_THUMB_EDGE;
+  const dimensions = usePreviewDimensions(ordinaryThumbnail ? undefined : currentSrc, retryVersion);
+  const largeSize = dimensions && dimensions !== 'failed' && isLargeImage(dimensions) ? dimensions : null;
+  const displaySrc = largeSize || dimensions === 'failed' ? composerImagePreviewUrl(currentSrc, 'fit') : currentSrc;
+  const previewImgSrc = manualRetry?.load === currentLoad && isRemoteMediaUrl(currentSrc)
+    ? toRemoteMediaManualRetryUrl(currentSrc, manualRetry.token)
+    : dimensions === undefined ? undefined : displaySrc;
   const previewRetryRef = useRef<symbol | null>(null);
   useLayoutEffect(() => () => { previewRetryRef.current = null; }, [index, baseLoad]);
   const isClosingRef = useRef(false);
+  const isSendingToChatRef = useRef(false);
+  const [isSendingToChat, setIsSendingToChat] = useState(false);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const lastMenuCloseAt = useRef(0);
 
@@ -837,6 +848,7 @@ function ImageLightboxContent({
     try {
       e.currentTarget.setPointerCapture?.(e.pointerId);
     } catch {
+      return;
     }
   }
 
@@ -1157,7 +1169,8 @@ function ImageLightboxContent({
 
   const canAnnotate =
     (annotationEdit ? true : canSendToChat) &&
-    naturalSize !== null &&
+    currentNaturalSize !== null &&
+    dimensions !== 'failed' &&
     isImageBytesReachable(currentSrc);
 
   async function handleRevealInFolder(): Promise<void> {
@@ -1225,8 +1238,12 @@ function ImageLightboxContent({
 
   async function handleSendToChat(afterSave = handleClose): Promise<void> {
     if (!chatSessionId) return;
+    if (isSendingToChatRef.current || isClosingRef.current) return;
     const composerDraftKey = composerDraftKeyForRightSidebarSession(chatSessionId);
     const pending = trackPendingDraftAttachment(composerDraftKey);
+    isSendingToChatRef.current = true;
+    setIsSendingToChat(true);
+    let sent = false;
     setMenuPos(null);
     try {
       const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
@@ -1320,9 +1337,14 @@ function ImageLightboxContent({
       );
       toast.success(t('chat.media.sentToChat'));
       afterSave();
+      sent = true;
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.sendToChatFailed'));
     } finally {
+      if (!sent) {
+        isSendingToChatRef.current = false;
+        setIsSendingToChat(false);
+      }
       pending.release();
     }
   }
@@ -1452,7 +1474,8 @@ function ImageLightboxContent({
             className="absolute z-[2] flex flex-col items-center gap-3 rounded-xl bg-[var(--surface)] p-6 text-[var(--text-secondary)]"
             role="status"
           >
-            <p>{t('chat.media.imageMissing')}</p>
+            <p>{largeSize || dimensions === 'failed'
+              ? t('ccAgent.workdirBrowse.imagePreview.loadFailed') : t('chat.media.imageMissing')}</p>
             <button
               type="button"
               className="rounded-full border border-[var(--border-default)] px-4 py-2 text-sm"
@@ -1492,10 +1515,16 @@ function ImageLightboxContent({
         onPointerCancel={isAnnotating ? handleAnnotatePointerCancel : undefined}
         onLostPointerCapture={isAnnotating ? handleAnnotatePointerUp : undefined}
         onDoubleClick={isAnnotating ? handleAnnotateDoubleClick : handleImageDoubleClick}
+        onContextMenu={(e) => {
+          if (!hasAnyAction || isAnnotating) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setMenuPos({ x: e.clientX, y: e.clientY });
+        }}
       >
         <img
-            key={`${retryVersion}:${itemImage.revision}`}
-            ref={imgRef}
+          key={`${retryVersion}:${itemImage.revision}:${previewImgSrc === undefined}`}
+          ref={imgRef}
           src={previewImgSrc}
           alt=""
           draggable={false}
@@ -1509,18 +1538,10 @@ function ImageLightboxContent({
             userSelect: 'none',
           }}
           onLoad={(e) => {
-              setLoadFailed(null);
-              setNaturalSize({
-              src: currentSrc,
-              w: e.currentTarget.naturalWidth,
-              h: e.currentTarget.naturalHeight,
-            });
-          }}
-          onContextMenu={(e) => {
-            if (!hasAnyAction || isAnnotating) return;
-            e.preventDefault();
-            e.stopPropagation();
-            setMenuPos({ x: e.clientX, y: e.clientY });
+            const natural = { width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight };
+            const size = largeSize ? orientedSize(largeSize, natural) : natural;
+            setLoadFailed(null);
+            setNaturalSize({ src: currentSrc, w: size.width, h: size.height });
           }}
           onError={() => {
             const sourceUrl = currentItem.annotationSourceUrl;
@@ -1534,6 +1555,19 @@ function ImageLightboxContent({
               setLoadFailed(currentLoad);
           }}
         />
+        {largeSize && imageSize && fittedImageSize ? (
+          <LargeImageDetail
+            key={currentSrc}
+            source={currentSrc}
+            size={imageSize}
+            image={imgRef}
+            overlay={overlayRef}
+            scale={scale}
+            translate={translate}
+            viewport={viewportSize}
+            dragging={isDragging}
+          />
+        ) : null}
         {imageSize && fittedImageSize && (hasMarks || isAnnotating) ? (
           <AnnotationLayer
             editor={editor}
@@ -1728,6 +1762,7 @@ function ImageLightboxContent({
                   size="md"
                   compact
                   className="ml-1"
+                  disabled={isSendingToChat}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={completeAnnotation}
                 >
@@ -1750,6 +1785,7 @@ function ImageLightboxContent({
                 <LightboxToolbarButton
                   onClick={() => void handleSendToChat()}
                   label={t('chat.media.sendToChat')}
+                  disabled={isSendingToChat}
                 >
                   <MessageSquarePlus className="h-4 w-4" />
                 </LightboxToolbarButton>

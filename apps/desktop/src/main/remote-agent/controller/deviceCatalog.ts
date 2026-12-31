@@ -4,7 +4,7 @@ import { effectiveSourceIdForModel, getModel, isModelSelectableForNewRoute, isMo
 import { remoteProviderDisableKey, isProviderDisabled, type ModelDisableOverrides } from '@cindy/model-providers';
 import { readModelDisableOverrides } from '../../maker-host/model-disable-store.js';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare.js';
-import { resolveVerifiedContextWindow } from '../../../shared/sessionContextWindow.js';
+import { resolveRemoteContextWindow } from '../../../shared/sessionContextWindow.js';
 
 import type { ProviderMetadataReadOptions } from '../../device-link/providerMetadataContinuity.js';
 
@@ -122,7 +122,14 @@ export function resolveDeviceHandoffWindow(
   const selected = providerId ?? effectiveSourceIdForModel(providers, null, model, agentKind);
   const provider = providers.find(view => view.id === selected);
   if (!provider || (isProviderShareAgentDeviceId(deviceId) && readProviderShareGroupSize(provider) !== null)) return null;
-  return resolveVerifiedContextWindow({ providers }, agentKind, provider.id, model, workingBudget);
+  return resolveRemoteContextWindow({
+    catalog: { providers },
+    agent: agentKind,
+    providerId: provider.id,
+    modelId: model,
+    workingBudget,
+    isProviderShare: isProviderShareAgentDeviceId(deviceId),
+  });
 }
 
 interface RemoteProviderRoute {

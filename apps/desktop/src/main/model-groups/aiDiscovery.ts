@@ -199,6 +199,25 @@ function summarizeCustomRoute(
   };
 }
 
+export function localPluginModelTargets(
+  config: ModelGroupsConfig,
+  routes: readonly ModelGroupRoute[] = config.routes.filter((route) => !route.hidden),
+): Array<{ providerId: string; model: string; requireEfforts: false }> {
+  const targets = new Map<string, { providerId: string; model: string; requireEfforts: false }>();
+  for (const route of routes) {
+    const candidates = route.parent ? route.candidates : expandMergedSources(route, config).candidates;
+    for (const candidate of candidates) {
+      if (candidate.off || candidate.agentKind !== 'acp' || candidate.agentDeviceId) continue;
+      if (pluginEngineHostProviderIdFromProviderId(candidate.providerId)) continue;
+      const key = `${candidate.providerId}\u0000${candidate.model}`;
+      if (!targets.has(key)) {
+        targets.set(key, { providerId: candidate.providerId, model: candidate.model, requireEfforts: false });
+      }
+    }
+  }
+  return [...targets.values()];
+}
+
 export function buildAiModelGroupDiscovery(
   config: ModelGroupsConfig,
   options?: AiModelGroupDiscoveryOptions,

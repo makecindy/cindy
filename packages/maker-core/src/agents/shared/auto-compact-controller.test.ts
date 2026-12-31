@@ -287,6 +287,8 @@ describe('isDeterministicHostCompactFailure', () => {
 
   it('does not treat network, auth, or ordinary empty responses as compact failure', () => {
     expect(isDeterministicHostCompactFailure('The model returned an empty response')).toBe(false);
+    expect(isDeterministicHostCompactFailure('no assistant message in summarization response')).toBe(false);
+    expect(isDeterministicHostCompactFailure('Error during compaction: API Error: 400 Bad Request')).toBe(false);
     expect(isDeterministicHostCompactFailure('Error during compaction: 401 unauthorized')).toBe(false);
     expect(isDeterministicHostCompactFailure('Error during compaction: Rate limit exceeded')).toBe(false);
     expect(isDeterministicHostCompactFailure('API Error: 400 invalid_request_error')).toBe(false);

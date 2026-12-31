@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { hostWallpaperProgressHeaders } from '@cindy/maker-shared/host-event-stream';
+import { installCardMailAttachmentPickerWindow } from '../host-window-adapters/cardMailAttachmentWindowCore.js';
 import { installQuotaProxy } from '../host-window-adapters/providerQuotaProxyCore.js';
 import {
   captureTrafficOpenSigningMessage,
@@ -20,9 +21,11 @@ import { CLOUD_LOGIN_WINDOW, type CloudLoginWindowState } from '../../shared/clo
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { createHostCloudLoginWindowCoordinator, type HostCloudLoginDocument } from '../host-window-adapters/hostCloudLoginWindowCore.js';
 import type { ModelPageConnection } from '../../shared/officialModelPaging.js';
-import { DOCUMENT_LIFETIME_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
+import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
 import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxyDeps } from '../host-ipc-proxy.js';
+import { createRelayAttachLoop, createSelfHostedRelayHostRoute, type RelayHostHandoverReply } from '../device-link/selfHostedRelayHostRouteCore.js';
+import type { DesktopRelayHandoverStatus } from '../device-link/selfHostedRelayHandoverCore.js';
 import type { ControlCommit } from '../device-link/controlCommitCore.js';
 import { deviceLinkSettingsObservation } from '../device-link/settingsObservationClientCore.js';
 import { startHostEventBridge } from '../host-delegation.js';
@@ -51,6 +54,14 @@ const loginReplies = new Map<string, unknown>([
 ]);
 entries.push(...[...loginReplies.keys()].map(channel => findHostIpcEntry(channel)!));
 entries.push(deviceLinkSettingsObservation);
+const card = 'ghosts:card:action';
+const relayCalls = [
+  ['local-agent:confirmation:answer', { wait: true }],
+  ['local-agent:confirmation:answer:v2', { wait: true }],
+  ['self-hosted-relay:command', { type: 'state' }],
+  ['self-hosted-relay:handover', { action: 'hand-back', handoverId: 'previous' }],
+] as const;
+entries.push(findHostIpcEntry(card)!, ...relayCalls.map(([channel]) => findHostIpcEntry(channel)!));
 const progress = { kind: 'image', wallpaperId: 'cindy-neon', loaded: 33, total: 100 };
 
 async function fixture(negotiate = true, challenge = randomBytes(32).toString('base64url'), extra: Partial<HostIpcProxyDeps> = {}) {
@@ -121,6 +132,15 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
       calls.push(call);
       if (call.operation === 'open') await opening();
       if (call.args) beforeWrite();
+      if (decodeURIComponent(String(url)).endsWith('self-hosted-relay:handover')) {
+        const request = call.args?.[0] as { action: string; proof?: { handoverId: string } };
+        return Response.json({ ok: true, result: request.action === 'take-over'
+          ? { status: 'running', handoverId: request.proof?.handoverId } : { status: 'returned' } });
+      }
+      if (decodeURIComponent(String(url)).endsWith(card)) {
+        const phase = (call.args?.[0] as { phase: string }).phase;
+        return Response.json({ ok: true, result: phase === 'begin-mail-pick' ? { ticket: 'pick', inline: false } : { ok: true } });
+      }
       const login = [...loginReplies].find(([channel]) => decodeURIComponent(String(url)).endsWith(channel));
       if (call.args && login) return Response.json({ ok: true, result: login[1] });
       if (call.args && decodeURIComponent(String(url)).endsWith(deviceLinkSettingsObservation.channel)) {
@@ -175,7 +195,8 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
     const connect = (...args: unknown[]) => handlers.get(quota)!(event, ...args);
     const quotaCall = (channel: string) => handlers.get(channel)!(event, channel.endsWith('usage')
       ? { providerId: 'q' } : { providerId: 'q', action: 'connect' });
-    return { sender, frame, event, invoke, download, destroy, connect, quotaCall };
+    const attach = () => handlers.get(card)!(event, 'draft', 'mail:attach:key');
+    return { sender, frame, event, win, attach, invoke, download, destroy, connect, quotaCall };
   }
   return { calls, open, roles, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge, reconnect, track: track! };
 }
@@ -645,6 +666,90 @@ it('a cloud login step after the event stream reconnects rebuilds the opener lea
   expect(f.calls.filter(item => item.documentId !== openerDoc.id)).toEqual([]);
 });
 
+it.each(relayCalls)('keeps the main mail picker bound when %s runs before renderer IPC', async (channel, request) => {
+  const f = await fixture();
+  const page = f.page();
+  const document = f.track(page.win.webContents);
+  const entry = findHostIpcEntry(channel)!;
+  const early = await f.proxy.invoke(entry, [request], document).catch(error => error);
+  const dialog = vi.fn(async () => ({ canceled: true, filePaths: [] }));
+  installCardMailAttachmentPickerWindow({ window: () => page.win, owner: () => f.owner.dataOwnerId, dialog: { showOpenDialog: dialog } });
+  onTestFinished(() => installCardMailAttachmentPickerWindow(undefined));
+  await expect(page.attach()).resolves.toEqual({ ok: true });
+  expect(f.calls.filter(call => call.operation === 'open' && call.documentId === document.id)).toEqual([expect.objectContaining({
+    documentId: document.id, windowBinding: expect.objectContaining({ windowRole: 'main' }),
+  })]);
+  const relay = channel.startsWith('self-hosted-relay:');
+  if (relay) {
+    expect(early).toEqual(channel === 'self-hosted-relay:command' ? true : { status: 'returned' });
+    expect(f.calls[0].documentId).not.toBe(document.id);
+    expect(f.calls[1]).toMatchObject({ documentId: f.calls[0].documentId, args: [request] });
+  } else {
+    expect(early).toMatchObject({ code: 'PERMISSION_DENIED' });
+  }
+  expect(dialog).toHaveBeenCalledWith(page.win, { properties: ['openFile'] });
+  expect(f.calls.slice(relay ? 3 : 1).map(call => call.args?.[0])).toMatchObject([
+    { phase: 'begin-mail-pick' }, { phase: 'cancel-mail-pick' },
+  ]);
+  await f.proxy.invoke(entry, [request], document);
+  expect(f.calls.at(-1)).toMatchObject({ documentId: f.calls[0].documentId, args: [request] });
+  expect(f.calls.filter(call => call.operation === 'open')).toHaveLength(relay ? 2 : 1);
+  page.destroy();
+  expect(f.calls.filter(call => call.operation === 'retire')).toHaveLength(relay ? 2 : 1);
+});
+
+it('hands the relay to Host before renderer IPC and returns it on the same document after mail selection', async () => {
+  const f = await fixture();
+  const page = f.page();
+  const document = f.track(page.win.webContents);
+  const handoverId = 'handover';
+  let record: DesktopRelayHandoverStatus = { status: 'none' };
+  const state = Promise.withResolvers<unknown>();
+  const route = createSelfHostedRelayHostRoute({
+    owner: () => f.owner.dataOwnerId, scope: () => 'scope', handoverPort: () => 12345,
+    idle: () => true, supported: async () => true, currentDocument: () => document,
+    handoverStatus: () => record, lockFree: () => true, reclaim: async () => 'resumed',
+    changed: vi.fn(), later(run) { queueMicrotask(run); return vi.fn(); },
+    async handOver(owner) {
+      record = { status: 'record', handoverId, phase: 'released' };
+      return { status: 'released', handoverId, owner, lockFile: 'lock', releasedAt: 1 };
+    },
+    async hostHandover(request, doc) {
+      const reply = await f.proxy.invoke(findHostIpcEntry('self-hosted-relay:handover')!, [request], doc) as RelayHostHandoverReply;
+      record = { status: 'record', handoverId, phase: reply.status === 'running' ? 'host-running' : 'returned' };
+      return reply;
+    },
+    hostCommand(raw, doc) {
+      const result = f.proxy.invoke(findHostIpcEntry('self-hosted-relay:command')!, [raw], doc);
+      state.resolve(result);
+      return result;
+    },
+  });
+  const attached = vi.fn(route.attach);
+  const loop = createRelayAttachLoop({ attach: attached, document: () => document, schedule: vi.fn(), warn: vi.fn() });
+  loop.kick();
+  await expect(attached.mock.results[0].value).resolves.toBe('held');
+  await state.promise;
+  loop.stop();
+  const dialog = vi.fn(async () => ({ canceled: true, filePaths: [] }));
+  installCardMailAttachmentPickerWindow({ window: () => page.win, owner: () => f.owner.dataOwnerId, dialog: { showOpenDialog: dialog } });
+  onTestFinished(() => installCardMailAttachmentPickerWindow(undefined));
+  await expect(page.attach()).resolves.toEqual({ ok: true });
+  expect(dialog).toHaveBeenCalledWith(page.win, { properties: ['openFile'] });
+  expect(f.calls.find(call => call.documentId === document.id)).toMatchObject({ operation: 'open', windowBinding: { windowRole: 'main' } });
+  expect(route.view()?.running).toBe(true);
+  await route.quit();
+  const relayId = f.calls[0].documentId;
+  expect(relayId).not.toBe(document.id);
+  expect(f.calls.filter(call => call.documentId === relayId).map(call => call.args?.[0])).toMatchObject([
+    undefined, { action: 'take-over' }, { type: 'state' }, { action: 'hand-back' },
+  ]);
+  const streamId = await f.reconnect();
+  await f.proxy.invoke(findHostIpcEntry('self-hosted-relay:command')!, [{ type: 'state' }], document);
+  expect(f.calls.at(-2)).toMatchObject({ operation: 'open', documentId: document.id, windowBinding: { streamId, windowRole: 'main' } });
+  expect(f.calls.at(-1)).toMatchObject({ documentId: document.id, args: [{ type: 'state' }] });
+});
+
 it('refuses to open a regional push document before its window is attested, then reuses the attested lease', async () => {
   const f = await fixture();
   const page = f.page('main');
@@ -716,4 +821,166 @@ it('a stream reconnect ends the previous settings observation without sending it
   await vi.waitFor(() => expect(observed().map(item => item.operation)).toEqual(['open', 'attest', 'open', 'attest', 'commit']));
   expect(observed().slice(2).every(item => item.operation === 'open' || item.epoch === second)).toBe(true);
   expect(observed().filter(item => item.epoch === first).map(item => item.operation)).toEqual(['attest']);
+});
+
+function createConnectedLeaseProxyHarness(initialNow = 1_700_000_000_000) {
+  vi.useFakeTimers({ now: initialNow });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const owner = { dataOwnerId: 'account', ownerGeneration: 1 };
+  const boundEntry: HostIpcEntry = {
+    channel: 'maker:input:update-text',
+    contractVersion: 1,
+    access: 'write',
+    documentScope: 'connection',
+    nativeOnly: true,
+    audience: ['local'],
+    sender: 'trusted-app-renderer',
+    params: [],
+    result: { type: 'boolean' },
+  };
+  let streamSeq = 0;
+  let ticketSeq = 0;
+  let reconnects = 0;
+  let forceRenew403 = false;
+  const active = new Map<string, { streamId: string; ticket: string; expiresAt: number }>();
+  const explicitlyRetired = new Set<string>();
+  const expiredOnStream = new Map<string, string>();
+  let stream!: ModelPageConnection & { abort: AbortController };
+  const connect = () => {
+    const previous = stream;
+    if (previous) {
+      for (const [docId, entry] of active) {
+        if (entry.streamId === previous.id) {
+          active.delete(docId);
+          expiredOnStream.set(docId, previous.id);
+        }
+      }
+      previous.abort.abort();
+    }
+    const abort = new AbortController();
+    const generation = ++streamSeq;
+    stream = {
+      id: `stream-${generation}`,
+      instance: 'host',
+      owner: { ...owner },
+      abort,
+      signal: abort.signal,
+    };
+  };
+  connect();
+  const proxy = createHostIpcProxy({
+    instanceId: 'host',
+    token: 'fixture',
+    baseUrl: 'http://127.0.0.1',
+    modelConnection: () => stream,
+    reconnectModelStream: () => {
+      reconnects += 1;
+      connect();
+    },
+    documentPolicy: createHostIpcDocumentPolicy([boundEntry]),
+    readOwner: () => ({ ...owner, canEnterApp: true }),
+    applyAuthState() {},
+    async fetch(url, init) {
+      const pathname = decodeURIComponent(new URL(String(url)).pathname);
+      if (pathname.endsWith('ipc-manifest')) {
+        return Response.json({
+          protocol: 1,
+          instanceId: 'host',
+          entries: [{ channel: boundEntry.channel, fingerprint: hostIpcFingerprint(boundEntry) }],
+        });
+      }
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      const documentId = new Headers(init?.headers).get(HOST_IPC_CALLER_DOCUMENT_HEADER)!;
+      const deny = (message = 'Denied') =>
+        Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message } }, { status: 403 });
+      const live = active.get(documentId);
+      if (live && live.expiresAt <= Date.now()) {
+        active.delete(documentId);
+        expiredOnStream.set(documentId, live.streamId);
+      }
+      const current = active.get(documentId);
+      if (pathname.endsWith(DOCUMENT_LIFETIME_CONTROL)) {
+        if (body.operation === 'retire' || body.operation === 'release') {
+          if (!current || current.streamId !== stream.id || current.ticket !== body.ticket) return deny();
+          active.delete(documentId);
+          expiredOnStream.delete(documentId);
+          explicitlyRetired.add(documentId);
+          return Response.json({ ok: true, result: true });
+        }
+        if (body.operation === 'renew') {
+          if (forceRenew403 || !current || current.streamId !== stream.id || current.ticket !== body.ticket) return deny('Expired');
+          current.expiresAt = Math.max(current.expiresAt, Number(body.sent) + DOCUMENT_LIFETIME_MS);
+          return Response.json({ ok: true, result: true });
+        }
+        if (body.operation === 'open') {
+          if (explicitlyRetired.has(documentId) || current || expiredOnStream.get(documentId) === stream.id) return deny();
+          expiredOnStream.delete(documentId);
+          const ticket = `ticket-${++ticketSeq}`;
+          active.set(documentId, { streamId: stream.id, ticket, expiresAt: Number(body.born) + DOCUMENT_LIFETIME_MS });
+          return Response.json({ ok: true, result: ticket });
+        }
+        return deny();
+      }
+      if (!current || current.streamId !== stream.id || current.ticket !== body.documentTicket) return deny();
+      return Response.json({ ok: true, result: true });
+    },
+  });
+  const newUuidV7 = () => {
+    const time = Date.now().toString(16).padStart(12, '0');
+    return `${time.slice(0, 8)}-${time.slice(8)}-7000-8000-${String(streamSeq).padStart(12, '0')}`;
+  };
+  return {
+    owner,
+    boundEntry,
+    proxy,
+    connect,
+    newUuidV7,
+    reconnectCount: () => reconnects,
+    streamId: () => stream.id,
+    setForceRenew403(next: boolean) { forceRenew403 = next; },
+  };
+}
+
+it('reconnects and recovers a connected window lease after clock jump past DOCUMENT_LIFETIME_MS, while explicit retire stays blocked', async () => {
+  const h = createConnectedLeaseProxyHarness();
+  const doc = { id: h.newUuidV7(), signal: new AbortController().signal };
+  await expect(h.proxy.invoke(h.boundEntry, [], doc)).resolves.toBe(true);
+  const beforeStream = h.streamId();
+
+  vi.setSystemTime(Date.now() + 10 * 60_000);
+  await expect(h.proxy.invoke(h.boundEntry, [], doc)).rejects.toMatchObject({ code: 'CONNECTION_CANCELLED' });
+  expect(h.reconnectCount()).toBe(1);
+  expect(h.streamId()).not.toBe(beforeStream);
+
+  await expect(h.proxy.invoke(h.boundEntry, [], doc)).resolves.toBe(true);
+
+  h.proxy.retireDocument!(doc.id);
+  await Promise.resolve();
+  h.connect();
+  await expect(h.proxy.invoke(h.boundEntry, [], doc)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+});
+
+it('proactively reconnects when renewal wakes up after sleep expiry or receives a 403 rejection', async () => {
+  const sleepHarness = createConnectedLeaseProxyHarness();
+  const sleepDoc = { id: sleepHarness.newUuidV7(), signal: new AbortController().signal };
+  await expect(sleepHarness.proxy.invoke(sleepHarness.boundEntry, [], sleepDoc)).resolves.toBe(true);
+  const firstStream = sleepHarness.streamId();
+
+  vi.setSystemTime(Date.now() + 10 * 60_000);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(sleepHarness.reconnectCount()).toBe(1);
+  expect(sleepHarness.streamId()).not.toBe(firstStream);
+  await expect(sleepHarness.proxy.invoke(sleepHarness.boundEntry, [], sleepDoc)).resolves.toBe(true);
+
+  const rejectHarness = createConnectedLeaseProxyHarness(1_700_100_000_000);
+  const rejectDoc = { id: rejectHarness.newUuidV7(), signal: new AbortController().signal };
+  await expect(rejectHarness.proxy.invoke(rejectHarness.boundEntry, [], rejectDoc)).resolves.toBe(true);
+  const initialStream = rejectHarness.streamId();
+
+  rejectHarness.setForceRenew403(true);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(rejectHarness.reconnectCount()).toBe(1);
+  expect(rejectHarness.streamId()).not.toBe(initialStream);
+  rejectHarness.setForceRenew403(false);
+  await expect(rejectHarness.proxy.invoke(rejectHarness.boundEntry, [], rejectDoc)).resolves.toBe(true);
 });

@@ -5,7 +5,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { AgentInputCoordinator } from '../../../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { createUsageLimitRecoveryStore } from '../../../../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.ts';
-import { USAGE_LIMIT_RESUME_BUFFER_MS } from '../../../../../desktop/src/main/maker-ipc/usageLimitAutoResume.ts';
+import { USAGE_LIMIT_ACCOUNT_SWITCH_DELAY_MS, USAGE_LIMIT_RESUME_BUFFER_MS } from '../../../../../desktop/src/main/maker-ipc/usageLimitAutoResume.ts';
 import type { AgentInputQueuedMessage } from '../../../../../desktop/src/shared/agentInputQueue.ts';
 import { createHostSchedulerRecoveryRegistry } from './schedulerRecoveryRegistryCore.ts';
 import { createHostUsageWait, type HostUsageWait, type HostUsageWaitPorts } from './usageLimitWaitCore.ts';
@@ -25,7 +25,7 @@ const queued = (): AgentInputQueuedMessage => ({
   createOpts: { agentKind: 'codex', workingDir: '/project', model: 'fixture' },
 }) as AgentInputQueuedMessage;
 
-interface Options { gateFirstRead?: boolean; reconcile?: boolean; eligible?: boolean; registry?: boolean; row?: Record<string, unknown>; owner?: string; file: string; snapshot?: AgentInputQueuedMessage[]; network?: HostUsageWaitPorts['network']; resetAt?: number | null }
+interface Options { gateFirstRead?: boolean; reconcile?: boolean; eligible?: boolean; canSwitchAccount?: boolean; registry?: boolean; row?: Record<string, unknown>; owner?: string; file: string; snapshot?: AgentInputQueuedMessage[]; network?: HostUsageWaitPorts['network']; resetAt?: number | null }
 
 const openStores = new Set<{ flush(): Promise<void> }>();
 
@@ -46,7 +46,7 @@ function build(options: Options) {
   const store = createUsageLimitRecoveryStore({ filePath: () => `${options.file}.${owner}`, scopeKey: () => owner,
     log: { info() {}, warn() {} } });
   openStores.add(store);
-  const hooks: { read?: () => void; eligible?: () => Promise<void>; snapshot?: () => Promise<void> } = {};
+  const hooks: { read?: () => void; eligible?: (options?: { accountSwitch?: boolean }) => Promise<void>; snapshot?: () => Promise<void> } = {};
   const make = () => new AgentInputCoordinator({
     emitProjection(projection) { if (options.reconcile !== false) wait?.reconcile(projection.sessionId); },
     isTurnRunning: () => false, hasPendingInteraction: () => false, hasAssistantProgressAfter: async () => false,
@@ -72,8 +72,9 @@ function build(options: Options) {
     now: () => clock.now, random: () => 0,
     setTimer: (fn, ms) => { const timer = { fn, ms, cleared: false }; timers.push(timer); return timer; },
     clearTimer: handle => { (handle as { cleared: boolean }).cleared = true; },
-    isEligible: async () => { await hooks.eligible?.(); return options.eligible !== false; },
+    isEligible: async (_id, opts) => { await hooks.eligible?.(opts); return options.eligible !== false; },
     resolveResetAt: async () => { resets++; return options.resetAt === undefined ? clock.now + 10_000 : options.resetAt; },
+    ...(options.canSwitchAccount ? { canSwitchAccount: async () => true } : {}),
     readRow: async () => {
       hooks.read?.();
       if (options.gateFirstRead && reads++ === 0) await gate.promise;
@@ -379,6 +380,51 @@ test('a restore that wakes after a hold and rebuild leaves the new wait and its 
   h.wait.dispose();
 });
 
+test('a newer restoreAll across suspend clears isSuspended and reconciles stale scheduler waits even while an older restoreAll is still awaiting', async (t) => {
+  const { file, record } = await savedWait(t);
+  const h = build({ file, snapshot: [record.item], registry: true });
+  const stalePending = h.registry!.openUsageLimit('stale-session', 'run-stale', 99, LIMIT_MESSAGE);
+  stalePending.providerGroupPending = false;
+  const staleFailures: Array<string | undefined> = [];
+  h.registry!.onAutoResumeFailed('stale-session', 'run-stale', err => { staleFailures.push(err); });
+  const eligible = once();
+  h.hooks.eligible = eligible.hook;
+  const old = h.wait.restoreAll();
+  await until(() => eligible.calls() === 1, 'old restore waiting for eligibility');
+  assert.equal(h.wait.isSuspended(), true);
+  h.wait.suspend();
+  h.rebuild();
+  await h.wait.restoreAll();
+  assert.equal(h.wait.isSuspended(), false);
+  assert.deepEqual(staleFailures, [LIMIT_MESSAGE]);
+  assert.equal(h.registry!.get('stale-session'), undefined);
+  eligible.open();
+  await old;
+  assert.equal(h.wait.isSuspended(), false);
+  h.wait.dispose();
+});
+
+test('a throwing isEligible during restoreOne cancels the unarmed coordinator wait and settles its scheduler wait', async (t) => {
+  const { file, record } = await savedWait(t);
+  const h = build({ file, snapshot: [record.item], registry: true });
+  const schedRecord = {
+    ...record,
+    item: { ...record.item, origin: { kind: 'scheduler', scheduleId: 's1', scheduleName: 'S1', runId: 'run-boom' } },
+  };
+  await h.store.save(schedRecord as never, () => true);
+  const pending = h.registry!.openUsageLimit(SESSION, 'run-boom', 5, LIMIT_MESSAGE);
+  pending.providerGroupPending = false;
+  const failures: Array<string | undefined> = [];
+  h.registry!.onAutoResumeFailed(SESSION, 'run-boom', err => { failures.push(err); });
+  h.hooks.eligible = () => Promise.reject(new Error('eligibility boom'));
+  await assert.rejects(() => h.wait.restoreAll(), /eligibility boom/);
+  assert.equal(h.wait.isSuspended(), false);
+  assert.equal(h.coordinator.hasUsageLimitRecovery(SESSION), false);
+  assert.deepEqual(failures, [LIMIT_MESSAGE]);
+  assert.equal(h.registry!.get(SESSION), undefined);
+  h.wait.dispose();
+});
+
 test('a restore pass from before a hold does not restore a wait before the rebuilt coordinator has its queue', async (t) => {
   const { file, record } = await savedWait(t);
   const h = build({ file, snapshot: [record.item] });
@@ -410,4 +456,27 @@ test('a restore pass from before a hold does not restore a wait before the rebui
   await flush();
   assert.equal(h.sends.length, 1);
   h.wait.dispose();
+});
+
+test('account-switch waits preserve accountSwitch across save and restore with eligibility options and short delay', async (t) => {
+  const file = tmp(t);
+  const first = build({ file, canSwitchAccount: true });
+  const firstEligibleCalls: Array<{ accountSwitch?: boolean } | undefined> = [];
+  first.hooks.eligible = async opts => { firstEligibleCalls.push(opts); };
+  await failWithLimit(first);
+  const saved = first.store.readAll()[0];
+  assert.equal(saved?.accountSwitch, true);
+  assert.equal(first.timers[0]!.ms, USAGE_LIMIT_ACCOUNT_SWITCH_DELAY_MS);
+  assert.deepEqual(firstEligibleCalls, [{ accountSwitch: true }]);
+  first.wait.suspend();
+
+  const second = build({ file, snapshot: [saved!.item], canSwitchAccount: true });
+  const restoreEligibleCalls: Array<{ accountSwitch?: boolean } | undefined> = [];
+  second.hooks.eligible = async opts => { restoreEligibleCalls.push(opts); };
+  second.clock.now = saved!.resumeAt + 5_000;
+  await second.wait.restoreAll();
+  assert.deepEqual(restoreEligibleCalls, [{ accountSwitch: true }]);
+  assert.equal(second.timers.length, 1);
+  assert.equal(second.timers[0]!.ms, USAGE_LIMIT_ACCOUNT_SWITCH_DELAY_MS);
+  second.wait.dispose();
 });

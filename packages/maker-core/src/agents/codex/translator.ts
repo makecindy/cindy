@@ -9,6 +9,7 @@ import {
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import {
   stableInternalWebCitationBoundary,
   stableStandaloneModelStopTokenBoundary,
@@ -43,6 +44,10 @@ import {
   UPSTREAM_STREAM_INTERRUPTED_REASON,
   isStreamInterruptedErrorMessage,
 } from '../shared/stream-interrupt-error.js';
+import { isUpstreamAccountModelDenial } from '../shared/upstream-account-model-denial.js';
+import {
+  CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON, codexCompactProxyLimit, type LocalRequestBodyLimit,
+} from '@cindy/maker-shared/context-overflow-error';
 import { isRemoteCompactEncryptedContentError, REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON } from '../shared/remote-compact-encrypted-error.js';
 import { commandExecutionDisplayInput, type CommandExecutionDisplayInput } from './command-display.js';
 import { annotateSandboxInitFailure } from './sandbox-init-failure.js';
@@ -425,8 +430,10 @@ export interface CodexTranslateContext {
   log: TranslatorLog;
   background?: boolean;
   approvalDenialReason?: string;
+  compacting?: boolean;
   observedUpstreamServerError?: boolean;
   observedRequestBudgetExceeded?: boolean;
+  observedLocalRequestBodyLimit?: LocalRequestBodyLimit;
   previousCompactionModelRejection?: CodexDownshiftModelRejection;
   onSamplingAttemptFailed?: () => void;
   onCapacityRetry?: (info: { errorStatus?: number; turnId?: string }) => void;
@@ -702,8 +709,7 @@ export const CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON = 'codex_compaction_model
 export const CODEX_MODEL_UNAVAILABLE_REASON = 'model_unavailable';
 export const CODEX_MODEL_UNAVAILABLE_MESSAGE =
   '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection. Choose another available model and retry.';
-export const CODEX_MODEL_ACCESS_DENIED_MESSAGE =
-  '[MODEL_SELECTION_UNAVAILABLE] Access denied: this connection cannot access the selected model. Choose another available model and retry.';
+export { CODEX_MODEL_ACCESS_DENIED_MESSAGE };
 
 export const CODEX_ACCOUNT_ACCESS_DENIED_REASON = 'account_access_denied';
 
@@ -754,6 +760,7 @@ export function isCodexAccessRejectedError(
 
 function hasModelRejection(text: string, status: number | undefined): boolean {
   if (status === 403 && /\buser not allowed to access model\b/i.test(text)) return true;
+  if ((status === 400 || status === 403) && isUpstreamAccountModelDenial(text)) return true;
   if (status !== 403 && /\bThe '[^'\r\n]{1,128}' model is not supported when using Codex with a ChatGPT account\b/i.test(text)) return true;
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
@@ -821,7 +828,7 @@ function codexModelUnavailableHttpStatus(
 }
 
 function hasExplicitModelAccessDenial(text: string): boolean {
-  if (/\buser not allowed to access model\b/i.test(text)) return true;
+  if (/\buser not allowed to access model\b/i.test(text) || isUpstreamAccountModelDenial(text)) return true;
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start < 0 || end < start) return false;
@@ -848,6 +855,8 @@ export function classifyCodexError(
   observedUpstreamServerError = false,
   observedRequestBudgetExceeded = false,
   terminal = false,
+  compacting = false,
+  observedLocalRequestBodyLimit?: LocalRequestBodyLimit,
 ): ClassifiedCodexError {
   if (observedRequestBudgetExceeded) {
     const message = 'This request exceeds the available budget.';
@@ -909,7 +918,7 @@ export function classifyCodexError(
       rawMessage,
     );
   const gatewayStatus = codexErrorHttpStatus(error?.codexErrorInfo);
-  const upstreamStatus = gatewayStatus === 502 || gatewayStatus === 503 || gatewayStatus === 504
+  const upstreamStatus = gatewayStatus === 402 || gatewayStatus === 502 || gatewayStatus === 503 || gatewayStatus === 504
     ? gatewayStatus : undefined;
   const safeMessage = redactSensitiveText(rawMessage);
   const message = upstreamStatus !== undefined && !new RegExp(`\\b${upstreamStatus}\\b`).test(safeMessage)
@@ -954,15 +963,29 @@ export function classifyCodexError(
             && errorStatus === undefined && !usageLimit && !hasMissingBearer && !hasAuthErrorMarker
             ? UPSTREAM_STREAM_INTERRUPTED_REASON
             : undefined;
+  const canClassifyProxyLimit = terminal && !reason && !usageLimit && (gatewayStatus == null || gatewayStatus === 413)
+    && (!errorInfoTag || errorInfoTag === 'other' || errorInfoTag === 'httpConnectionFailed');
+  const proxyLimit = canClassifyProxyLimit ? codexCompactProxyLimit(compactClassifyText, compacting) : undefined;
+  if (canClassifyProxyLimit && !compacting && !proxyLimit && (errorStatus == null || errorStatus === 413) && observedLocalRequestBodyLimit) {
+    const { observedBytes, limitBytes, measurement } = observedLocalRequestBodyLimit;
+    const observed = measurement === 'lower-bound' ? `≥${observedBytes}` : String(observedBytes);
+    const message = `request body too large: ${observed} bytes exceeds proxy limit of ${limitBytes} bytes`;
+    const reason = CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON;
+    return { message, errorStatus: 413, reason, usageLimit: false, isCapacityError: false,
+      data: { message, reason, errorStatus: 413, willRetry: false } };
+  }
+  const terminalMessage = proxyLimit
+    ? `Error running remote compact task: unexpected status 413 Payload Too Large: request body too large: ${proxyLimit.observed} bytes exceeds proxy limit of ${proxyLimit.limit} bytes`
+    : message;
   return {
-    message,
+    message: terminalMessage,
     ...(errorStatus !== undefined ? { errorStatus } : {}),
     ...(errorInfoTag !== undefined ? { errorInfoTag } : {}),
     usageLimit,
     isCapacityError,
     ...(reason ? { reason } : {}),
     data: {
-      message,
+      message: terminalMessage,
       ...(errorStatus !== undefined ? { errorStatus } : {}),
       ...(usageLimit ? { usageLimit: true } : {}),
       ...(errorInfoTag !== undefined ? { codexErrorInfo: errorInfoTag } : {}),
@@ -978,7 +1001,7 @@ export function translateErrorNotification(
   ctx: CodexTranslateContext,
 ): void {
   const classified = classifyCodexError(params.error, ctx.previousCompactionModelRejection, !params.willRetry && ctx.observedUpstreamServerError,
-    !params.willRetry && ctx.observedRequestBudgetExceeded, params.willRetry === false);
+    !params.willRetry && ctx.observedRequestBudgetExceeded, params.willRetry === false, ctx.compacting, ctx.observedLocalRequestBodyLimit);
   const safeMessage = classified.message;
   const errorStatus = classified.errorStatus;
   const isCapacityError = classified.isCapacityError;

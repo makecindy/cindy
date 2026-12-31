@@ -5,6 +5,20 @@ const storage = new Map<string, string>();
 const soundStoragePrefix = 'xdt.mobileVoiceInteractionSound.v1';
 const soundScopeIndex = `${soundStoragePrefix}.scopes`;
 let beforeStorageWrite: ((key: string) => Promise<void>) | undefined;
+let beforeStorageRead: ((key: string) => Promise<void>) | undefined;
+
+function delayStorageRead(key: string) {
+  let markStarted!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  beforeStorageRead = async (readingKey) => {
+    if (readingKey !== key) return;
+    markStarted();
+    await pending;
+  };
+  return { started, release };
+}
 
 function delayStorageWrite(key: string) {
   let markStarted!: () => void;
@@ -22,10 +36,14 @@ function delayStorageWrite(key: string) {
 const mockCreateController = vi.fn();
 const mockPlayEndCue = vi.fn();
 const mockCreateAsrProvider = vi.fn();
+const mockHydrateSpokenLocale = vi.fn(async () => undefined);
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
-    getItem: async (key: string) => storage.get(key) ?? null,
+    getItem: async (key: string) => {
+      await beforeStorageRead?.(key);
+      return storage.get(key) ?? null;
+    },
     setItem: async (key: string, value: string) => {
       await beforeStorageWrite?.(key);
       storage.set(key, value);
@@ -92,7 +110,7 @@ vi.mock('@/session/mobileVoiceDictionaryCache', () => ({
   hydrateMobileVoiceDictionary: async () => undefined,
 }));
 vi.mock('@/session/mobileSpokenLocaleStore', () => ({
-  hydrateMobileSpokenLocale: async () => undefined,
+  hydrateMobileSpokenLocale: () => mockHydrateSpokenLocale(),
   recordObservedSpokenText: vi.fn(),
   resolveMobileOnDeviceSpeechLocale: () => 'en-US',
 }));
@@ -121,9 +139,12 @@ function makeFakeAsr(): AsrProvider {
 beforeEach(() => {
   storage.clear();
   beforeStorageWrite = undefined;
+  beforeStorageRead = undefined;
   mockCreateController.mockReset();
   mockPlayEndCue.mockReset();
   mockCreateAsrProvider.mockReset();
+  mockHydrateSpokenLocale.mockReset();
+  mockHydrateSpokenLocale.mockImplementation(async () => undefined);
   mockCreateAsrProvider.mockImplementation(() => makeFakeAsr());
   mockCreateController.mockImplementation((options: { onReadyForEndCue?: () => void }) => ({
     start: async () => undefined,
@@ -463,5 +484,111 @@ describe('mobileVoiceInteractionSound', () => {
     await Promise.resolve();
     expect(store.resolveMobileVoiceInteractionSound('quiet-host')).toBe(true);
     await driver.cancel();
+  });
+
+  it('waits for in-flight hydration before starting hybrid hold-to-talk on cold start', async () => {
+    const store = await import('@/session/mobileVoiceInteractionSoundStore');
+    const prewarm = await import('@/session/mobileVoicePrewarm');
+    const { createMobileHybridHoldToTalkDriver } = await import('@/session/mobileHybridHoldToTalk');
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    prewarm.__testing.reset();
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    await store.setMobileVoiceInteractionSound('quiet-host', false);
+    const savedKey = `${soundStoragePrefix}.scope.user-a`;
+    expect(storage.get(savedKey)).toBe(JSON.stringify({ 'quiet-host': false }));
+
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    const delayedRead = delayStorageRead(savedKey);
+    const hydrating = store.hydrateMobileVoiceInteractionSounds();
+    await delayedRead.started;
+
+    const auth = {
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: async () => { throw new Error('unexpected'); },
+    };
+    const driver = createMobileHybridHoldToTalkDriver({
+      getDeviceId: () => 'quiet-host',
+      ...auth,
+    });
+
+    const starting = driver.start({ update: vi.fn(), dismiss: vi.fn() }, () => new Promise(() => undefined));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockCreateController).not.toHaveBeenCalled();
+
+    delayedRead.release();
+    await hydrating;
+    expect(await starting).toBeNull();
+    expect(mockCreateController.mock.calls[0]?.[0].credential.settings.playInteractionSound).toBe(false);
+    await driver.finish('edit');
+    expect(mockPlayEndCue).not.toHaveBeenCalled();
+
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    prewarm.__testing.reset();
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    const cancelledRead = delayStorageRead(savedKey);
+    const hydratingCancelled = store.hydrateMobileVoiceInteractionSounds();
+    await cancelledRead.started;
+    const asr = makeFakeAsr();
+    const start = vi.spyOn(asr, 'start');
+    const stop = vi.spyOn(asr, 'stop');
+    mockCreateAsrProvider.mockReturnValueOnce(asr);
+    const cancelledStart = driver.start({ update: vi.fn(), dismiss: vi.fn() }, () => new Promise(() => undefined));
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    expect(await driver.finish('cancel')).toEqual({ kind: 'cancelled' });
+    expect(stop).toHaveBeenCalledOnce();
+    cancelledRead.release();
+    await hydratingCancelled;
+    expect(await cancelledStart).toBeNull();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(mockCreateController).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for in-flight hydration before starting ask-card dictation on cold start', async () => {
+    const store = await import('@/session/mobileVoiceInteractionSoundStore');
+    const askCard = await import('@/session/askCardVoiceStart');
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    await store.setMobileVoiceInteractionSound('quiet-host', false);
+    const savedKey = `${soundStoragePrefix}.scope.user-a`;
+
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    const delayedRead = delayStorageRead(savedKey);
+    const hydrating = store.hydrateMobileVoiceInteractionSounds();
+    await delayedRead.started;
+
+    let markSpokenLocaleHydrateStarted!: () => void;
+    const spokenLocaleHydrateStarted = new Promise<void>((resolve) => {
+      markSpokenLocaleHydrateStarted = resolve;
+    });
+    mockHydrateSpokenLocale.mockImplementationOnce(async () => {
+      markSpokenLocaleHydrateStarted();
+    });
+
+    const starting = askCard.startAskCardDictation({
+      deviceId: 'quiet-host',
+      signal: new AbortController().signal,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: async () => { throw new Error('unexpected'); },
+      getText: () => '',
+      setText: vi.fn(),
+      getSelection: () => ({ start: 0, end: 0 }),
+      onListening: vi.fn(),
+      onError: vi.fn(),
+    });
+    await spokenLocaleHydrateStarted;
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(mockCreateController).not.toHaveBeenCalled();
+
+    delayedRead.release();
+    await hydrating;
+    await starting;
+    const options = mockCreateController.mock.calls[0]?.[0];
+    expect(options.credential.settings.playInteractionSound).toBe(false);
+    expect(options.onReadyForEndCue).toBeUndefined();
   });
 });
