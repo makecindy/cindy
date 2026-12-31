@@ -49,6 +49,7 @@ vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
 
 import { i18n } from '@/i18n';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { projectRemoteUsers } from '@/lib/remoteUserHandoff';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 
 const OWNER = { dataOwnerId: 'owner-remote-clear', ownerGeneration: 1 };
@@ -449,7 +450,7 @@ describe('remote /clear retry timeout', () => {
     expect(toastWarning).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps a newly queued message typed during the 30s window when remote /clear expires and restores history', async () => {
+  it('displays restored history before a message sent during the remote /clear retry window', async () => {
     setOnline(false);
     await vi.advanceTimersByTimeAsync(50);
 
@@ -467,12 +468,10 @@ describe('remote /clear retry timeout', () => {
     await vi.advanceTimersByTimeAsync(26_000);
 
     const state = makerChatStore.getSnapshot(sessionId);
-    expect(state.messages.map((m) => m.clientId)).toContain('m-1');
-    expect(state.messages.map((m) => m.clientId)).toContain('m-2');
-    const hasFollowUp =
-      state.messages.some((m) => m.content === 'follow-up while offline') ||
-      state.pendingQueue.some((item) => item.text === 'follow-up while offline');
-    expect(hasFollowUp).toBe(true);
+    const displayed = projectRemoteUsers(state.messages);
+    expect(displayed.slice(0, -1).map((m) => m.clientId)).toEqual(['m-1', 'm-2']);
+    expect(displayed.at(-1)?.content).toBe('follow-up while offline');
+    expect(makerChatStore.hasClearedHistory(sessionId)).toBe(false);
     expect(toastWarning).toHaveBeenCalledTimes(1);
   });
 

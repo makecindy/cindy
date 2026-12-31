@@ -1311,10 +1311,18 @@ function abandonExpiredRemoteClearFence(
   if (fence.rollbackSnapshot && sessions.has(sessionId)) {
     const snapshot = fence.rollbackSnapshot;
     setState(sessionId, (s) => {
-      const messages =
-        snapshot.messages.length > 0
-          ? mergeMessages(snapshot.messages, s.messages, { addOnly: true })
-          : s.messages;
+      let messages = s.messages;
+      if (snapshot.messages.length > 0) {
+        const currentIds = new Set(messages.map((message) => message.clientId));
+        const restoredIds = snapshot.messages.map((message) => message.clientId)
+          .filter((id) => !currentIds.has(id));
+        if (restoredIds.length > 0) {
+          messages = messages.map((message) => message.localSendPrecedingClientIds
+            ? { ...message, localSendPrecedingClientIds: [...restoredIds, ...message.localSendPrecedingClientIds] }
+            : message);
+        }
+        messages = mergeMessages(snapshot.messages, messages, { addOnly: true });
+      }
       const existingQueueIds = new Set(s.pendingQueue.map((item) => item.clientId));
       const restoredQueue = snapshot.pendingQueue.filter(
         (item) => !existingQueueIds.has(item.clientId),
