@@ -310,11 +310,11 @@ test('enforces saved share reserve and controller reserve through checkHostedRes
     readInheritedReserve: () => 5,
     readBoundSubscriptionBelowReserve: async (_p, _s, _m, reserve) => {
       seen.push({ kind: 'sub', reserve });
-      return reserve >= 15;
+      return reserve >= 15 ? 'belowReserve' : false;
     },
     readBoundPluginEngineBelowReserve: async (_p, _s, _m, reserve) => {
       seen.push({ kind: 'plugin', reserve });
-      return reserve >= 5;
+      return reserve >= 5 ? 'belowReserve' : false;
     },
   });
 
@@ -363,6 +363,15 @@ function reserveCheck(target: typeof RESERVE_TARGETS[number], overrides: Partial
 }
 
 for (const target of RESERVE_TARGETS) {
+  test(`says whether a ${target.kind} account is below the reserve or its quota could not be read`, async () => {
+    const check = (hold: 'quotaUnreadable' | 'belowReserve' | false) =>
+      reserveCheck(target, { readInheritedReserve: () => 10, [target.reader]: async () => hold });
+
+    assert.equal(await check('quotaUnreadable'), 'quota-unreadable');
+    assert.equal(await check('belowReserve'), 'below-reserve');
+    assert.equal(await check(false), 'ok');
+  });
+
   test(`does not clear a ${target.kind} message to send when its account cannot be read`, async () => {
     await assert.rejects(reserveCheck(target, {
       readInheritedReserve: () => 10,
@@ -378,7 +387,7 @@ for (const target of RESERVE_TARGETS) {
     test(`does not clear a ${target.kind} message to send when the ${name} cannot be read`, async () => {
       const readingWith = (percentLeft: number | undefined) => ({ ...failure,
         [target.reader]: async (_p: string, _s: string, _m: string, reserve: number) =>
-          percentLeft === undefined ? undefined : percentLeft <= reserve });
+          percentLeft === undefined ? undefined : percentLeft <= reserve && 'belowReserve' });
 
       await assert.rejects(reserveCheck(target, readingWith(90)), /SETTING_UNREADABLE/);
       assert.equal(await reserveCheck(target, readingWith(undefined)), 'ok');
@@ -390,7 +399,7 @@ test('uses a saved share reserve without reading the smart routing settings', as
   const check = (shareReservePercent: number) => reserveCheck(RESERVE_TARGETS[0], {
     modelAccess: () => modelAccess({ read: () => ({ ...OPEN_RULE, shareReservePercent }) }),
     readInheritedReserve: () => { throw new Error('unreadable'); },
-    readBoundSubscriptionBelowReserve: async (_p, _s, _m, reserve) => reserve >= 15,
+    readBoundSubscriptionBelowReserve: async (_p, _s, _m, reserve) => reserve >= 15 && 'belowReserve',
   });
   assert.equal(await check(0), 'ok');
   assert.equal(await check(10), 'ok');
@@ -426,7 +435,7 @@ for (const method of ['send', 'steer'] as const) {
     let reserve = async () => 20;
     let percentLeft = 50;
     const task = await remoteChat({ requireInheritedReserve: () => reserve(), readInheritedReserve: () => 0,
-      readBoundSubscriptionBelowReserve: async (_p, _s, _m, minimum) => percentLeft <= minimum });
+      readBoundSubscriptionBelowReserve: async (_p, _s, _m, minimum) => percentLeft <= minimum && 'belowReserve' });
     t.after(() => task.close());
     await task.call(method);
     assert.deepEqual(task.reached, [method]);
@@ -441,5 +450,41 @@ for (const method of ['send', 'steer'] as const) {
     reserve = async () => 20;
     await task.call(method);
     assert.deepEqual(task.reached, [method, method]);
+  });
+}
+
+for (const method of ['send', 'steer'] as const) {
+  test(`another computer's ${method} is told about the 30-day cap first and about the reserve once the cap allows it`, async t => {
+    let usedTokens: number | null = 0;
+    type Hold = 'belowReserve' | 'quotaUnreadable' | false;
+    let hold: Hold = false;
+    let reserveReads = 0;
+    const task = await remoteChat({
+      modelAccess: () => modelAccess({ read: () => ({ ...OPEN_RULE, ownerTokenLimit: CAP }) }),
+      partyUsage: { recordDevice() {}, tokenSnapshot() {
+        if (usedTokens === null) throw new Error('EIO');
+        return { available: true, windowStart: '2026-12-02', windowEnd: '2026-12-31', nextWindowAt: 1, models: [{ model: 'model-a', tokens: usedTokens }] };
+      } },
+      readInheritedReserve: () => 20,
+      readBoundSubscriptionBelowReserve: async () => { reserveReads += 1; return hold; },
+    });
+    t.after(() => task.close());
+    const refusals: Array<[used: number | null, hold: Hold, reason: RegExp, reserveReads: number]> = [
+      [100, 'belowReserve', /REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED/, 0],
+      [100, 'quotaUnreadable', /REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED/, 0],
+      [null, 'belowReserve', /Provider usage could not be read/, 0],
+      [99, 'belowReserve', /MODEL_SELECTION_UNAVAILABLE.*belowReserve/, 1],
+      [99, 'quotaUnreadable', /MODEL_SELECTION_UNAVAILABLE.*quotaUnreadable/, 1],
+      [100, false, /REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED/, 0],
+    ];
+    for (const [used, held, reason, reads] of refusals) {
+      [usedTokens, hold, reserveReads] = [used, held, 0];
+      await assert.rejects(task.call(method), reason);
+      assert.equal(reserveReads, reads, `${used} ${held}`);
+    }
+    assert.deepEqual(task.reached, []);
+    [usedTokens, hold] = [99, false];
+    await task.call(method);
+    assert.deepEqual(task.reached, [method]);
   });
 }

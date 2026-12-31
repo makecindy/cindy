@@ -206,7 +206,7 @@ import {
   readDefaultSubscriptionPoolView,
   readDefaultSubscriptionSessionAccount,
   readDefaultSubscriptionUsage,
-  readHostBoundSubscriptionBelowReserve,
+  readHostBoundSubscriptionReserveHold,
   resolveHostPooledCodexResetAccount,
 } from './device-link-usage-plugins.js';
 import { createHostUsageService, type HostUsageService } from './agent/usage-service.js';
@@ -383,7 +383,7 @@ import { createHostRemoteCompanionCreator } from './assembly/companion-profile.j
 import { createBotProfilesDeviceLinkBindings, createBotProfilesWebReads, createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import {
-  readBoundPluginEngineBelowReserve,
+  readBoundPluginEngineReserveHold,
   readPluginEnginePoolSnapshot,
   readPluginEngineSessionAccountSnapshot,
 } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -7426,8 +7426,8 @@ function startDeviceLink(): void {
     partyUsage,
     readInheritedReserve: readInheritedAutoReservePercent,
     requireInheritedReserve: id => requireInheritedAutoReservePercent(id, () => hostModelGroups.refresh()),
-    readBoundSubscriptionBelowReserve: readHostBoundSubscriptionBelowReserve,
-    readBoundPluginEngineBelowReserve,
+    readBoundSubscriptionBelowReserve: readHostBoundSubscriptionReserveHold,
+    readBoundPluginEngineBelowReserve: readBoundPluginEngineReserveHold,
     piAgentHome: () => path.join(resolveHostDataDir(), 'pi-agent-home'),
     settleContextWindowBudget: (kind, providerId, model, budget, settleOptions) =>
       agentGraph?.modelWindow.resolveConfiguredContextWindow(
