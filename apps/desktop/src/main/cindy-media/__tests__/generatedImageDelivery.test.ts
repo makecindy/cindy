@@ -1097,4 +1097,66 @@ describe('native image delivery', () => {
     const afterLateRecord = await storage.journal.read('remote:host-task', idRemote);
     expect(afterLateRecord).toEqual(beforeLateRecord);
   });
+
+  it('reconcile waits for local upstreamReleased journal write to finish when abort fires after upstream invoke succeeds', async () => {
+    const storage = captureGeneratedImageStorage();
+    const imgLocalCommit = { ...image, blockId: 'image-upstream-local-commit' };
+    const idLocalCommit = generatedImageId(imgLocalCommit);
+    await storage.journal.update('remote:host-commit', idLocalCommit, () => ({
+      ...initialGeneratedImageRecord('remote:host-commit', imgLocalCommit),
+      state: 'released',
+      upstream: { agentDeviceId: 'source', sessionId: 'sess-commit', relay: 'relay-1' },
+    }));
+
+    let invokeCompleted = false;
+    let journalWriteEntered!: () => void;
+    const writeStarted = new Promise<void>((resolve) => {
+      journalWriteEntered = resolve;
+    });
+    let releaseJournalWrite!: () => void;
+    const originalRename = fs.rename;
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (...args) => {
+      const target = String(args[1]);
+      if (invokeCompleted && target.endsWith(`${idLocalCommit}.json`)) {
+        journalWriteEntered();
+        await new Promise<void>((resolve) => {
+          releaseJournalWrite = resolve;
+        });
+      }
+      return originalRename.apply(fs, args);
+    });
+
+    try {
+      const host = createGeneratedImageDelivery({
+        invoke: async (_device, _channel, args) => {
+          const request = args[0] as { op?: string };
+          if (request?.op === 'caps') return { ok: true, result: { imageRecoveryRelay: true } };
+          invokeCompleted = true;
+          return { ok: true, result: { ok: true } };
+        },
+        publish: vi.fn(),
+      });
+      const abortController = new AbortController();
+      const reconciling = host.reconcile(abortController.signal);
+      await writeStarted;
+
+      abortController.abort();
+      let drained = false;
+      const draining = host.drainRecoveries({ abortNetwork: true }).then(() => {
+        drained = true;
+      });
+      await Promise.resolve();
+      expect(drained).toBe(false);
+
+      releaseJournalWrite();
+      await draining;
+      await reconciling;
+      expect(drained).toBe(true);
+      expect((await storage.journal.read('remote:host-commit', idLocalCommit))?.upstreamReleased).toBe(
+        true,
+      );
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
 });

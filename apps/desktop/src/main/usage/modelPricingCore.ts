@@ -347,7 +347,9 @@ async function hydrateFromDisk(scope: string): Promise<ModelPricingCatalog | nul
       }
       return null;
     } finally {
-      hydratedScopes.add(scope);
+      if (!closed) {
+        hydratedScopes.add(scope);
+      }
       hydrateInflightByScope.delete(scope);
     }
   })();

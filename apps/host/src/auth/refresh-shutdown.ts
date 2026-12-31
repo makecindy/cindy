@@ -1,8 +1,38 @@
 import type { HostStopOwner } from '../agent/hostStopCore.js';
+import { HostRefreshCommitError, HostRefreshDeferredError } from './refresh.mjs';
 
 export const MAC_SIGTERM_REFRESH_GRACE_MS = 800;
 export const WINDOWS_SHUTDOWN_REFRESH_GRACE_MS = 1_000;
-export const CONTROL_STOP_REFRESH_GRACE_MS = 3_000;
+export const CONTROL_STOP_REFRESH_GRACE_MS = 8_000;
+export const ACCOUNT_BOUNDARY_REFRESH_GRACE_MS = 10_000;
+
+export function isBoundarySafeAuthRefreshError(error: unknown): boolean {
+  if (error instanceof HostRefreshCommitError) return false;
+  if (error instanceof HostRefreshDeferredError) return true;
+  if (error instanceof Error) {
+    if (error.name === 'AbortError') return true;
+    const code = (error as { code?: unknown }).code;
+    if (code === 'PRECONDITION_FAILED' || code === 'USER_CANCELLED') return true;
+    if (error.message.includes('[PRECONDITION_FAILED]')) return true;
+  }
+  return false;
+}
+
+export async function settleAuthRefreshFlightForBoundary(
+  flight: Promise<unknown> | null | undefined,
+  onIgnoredError?: (error: unknown) => void,
+): Promise<void> {
+  if (!flight) return;
+  try {
+    await flight;
+  } catch (error) {
+    if (isBoundarySafeAuthRefreshError(error)) {
+      onIgnoredError?.(error);
+      return;
+    }
+    throw error;
+  }
+}
 
 export function authRefreshGraceMsForStop(
   owner: Pick<HostStopOwner, 'source'>,
@@ -66,9 +96,12 @@ export function createAuthRefreshAbortControl(options?: {
         return await fn(signals);
       } finally {
         activeCount = Math.max(0, activeCount - 1);
-        if (activeCount === 0 && closed && activeGrace) {
-          clearTimer(activeGrace.timer);
-          activeGrace = null;
+        if (activeCount === 0 && closed) {
+          if (activeGrace) {
+            clearTimer(activeGrace.timer);
+            activeGrace = null;
+          }
+          if (!inFlight.signal.aborted) inFlight.abort();
         }
       }
     },
@@ -98,6 +131,7 @@ export function createAuthRefreshAbortControl(options?: {
         if (activeGrace?.timer === timer) activeGrace = null;
         if (!targetInFlight.signal.aborted) targetInFlight.abort();
       }, graceMs);
+      timer.unref?.();
       pendingTimers.add(timer);
       activeGrace = { target: targetInFlight, timer, deadline };
     },

@@ -169,6 +169,8 @@ function contactChangeTargetBody(
   return target.type === "phone" ? { phone: target.phone } : { email: target.email };
 }
 
+const RESPONSE_BODY_TIMEOUT_MS = 5_000;
+
 export class CindyAuthClient {
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
@@ -712,7 +714,28 @@ export class CindyAuthClient {
       const requestId = authRequestId(response);
       let data: unknown;
       try {
-        data = await response.json();
+        if (requestOptions.preserveResponseOnAbort && response.ok) {
+          let bodyTimer: ReturnType<typeof setTimeout> | undefined;
+          const bodyTimeout = new Promise<never>((_, reject) => {
+            bodyTimer = setTimeout(() => {
+              controller.abort();
+              reject(
+                Object.assign(new Error("Authentication response body timed out"), {
+                  name: "AbortError",
+                }),
+              );
+            }, RESPONSE_BODY_TIMEOUT_MS);
+          });
+          const bodyPromise = response.json();
+          void bodyPromise.catch(() => undefined);
+          try {
+            data = await Promise.race([bodyPromise, bodyTimeout]);
+          } finally {
+            if (bodyTimer !== undefined) clearTimeout(bodyTimer);
+          }
+        } else {
+          data = await response.json();
+        }
       } catch (error) {
         this.logRequestError(path, response.status, error);
         if (error instanceof Error && error.name === "AbortError") {

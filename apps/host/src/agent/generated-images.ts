@@ -95,7 +95,10 @@ export function createHostGeneratedImages(deps: {
     }
   }
   async function drainAll(options?: { abortNetwork?: boolean }) {
-    if (options?.abortNetwork) deferred = undefined;
+    if (options?.abortNetwork) {
+      deferred = undefined;
+      delivery.abortNetwork();
+    }
     while (activeProfileReleases.size > 0) {
       await Promise.allSettled([...activeProfileReleases]);
     }

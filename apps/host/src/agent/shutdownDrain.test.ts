@@ -6,7 +6,23 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { reconcileSavepointRefsForDeletedSessions } from '../../../desktop/src/main/git-snapshot/savepointCleanup.js';
-import { listSavepointRefs, savepointRefForSession } from '../../../desktop/src/main/git-snapshot/savepointRefs.js';
+import {
+  deleteSavepointRef,
+  listSavepointRefs,
+  savepointRefForSession,
+} from '../../../desktop/src/main/git-snapshot/savepointRefs.js';
+import {
+  beginAppSessionBoundary,
+  commitVolatileAppSession,
+  getActiveDataOwnerPushStamp,
+} from '../../../desktop/src/main/appSessionState.js';
+import {
+  emptyAuthAccountVault,
+  writeAuthAccountVaultToStore,
+  writePassportSessionToVaultCore,
+} from '../../../desktop/src/main/authAccountVaultCore.js';
+import { writeResourceSessionToVault } from '../../../desktop/src/main/authRefreshCommit.js';
+import { createOwnerBoundaryStop } from './owner-boundary.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
@@ -14,15 +30,20 @@ import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sql
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { serializeAuthSessionRecord } from '@cindy/auth-client';
 import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.js';
-import { HostRefreshDeferredError } from '../auth/refresh.mjs';
+import { HostRefreshCommitError, HostRefreshDeferredError } from '../auth/refresh.mjs';
 import {
+  ACCOUNT_BOUNDARY_REFRESH_GRACE_MS,
   authRefreshGraceMsForStop,
   CONTROL_STOP_REFRESH_GRACE_MS,
   createAuthRefreshAbortControl,
   MAC_SIGTERM_REFRESH_GRACE_MS,
+  settleAuthRefreshFlightForBoundary,
   WINDOWS_SHUTDOWN_REFRESH_GRACE_MS,
 } from '../auth/refresh-shutdown.js';
 import { resolveAccountUser } from '../auth/resolve-account-user.js';
+import { finishHostShutdown } from '../finish-host-shutdown.js';
+import { settleHostStop } from './hostStopCore.js';
+import { createAccountMarketOwnerBridge } from './wave4/accountMarketOwnerBridge.js';
 import { createHostUsagePricing } from './usage-pricing.js';
 import {
   drainGeneratedImageRecovery,
@@ -401,6 +422,10 @@ test('expired session image transfer cleanup stops when shutdown drain fires mid
 });
 
 test('authRefreshAbortControl waits briefly for an already-sent rotated refresh, aborts blackholes at grace cap, and cancels getMe immediately', async t => {
+  assert.equal(MAC_SIGTERM_REFRESH_GRACE_MS, 800);
+  assert.equal(WINDOWS_SHUTDOWN_REFRESH_GRACE_MS, 1_000);
+  assert.equal(CONTROL_STOP_REFRESH_GRACE_MS, 8_000);
+  assert.equal(ACCOUNT_BOUNDARY_REFRESH_GRACE_MS, 10_000);
   assert.equal(authRefreshGraceMsForStop({ source: 'sigterm' }, 'darwin'), MAC_SIGTERM_REFRESH_GRACE_MS);
   assert.equal(authRefreshGraceMsForStop({ source: 'windows-shutdown' }, 'win32'), WINDOWS_SHUTDOWN_REFRESH_GRACE_MS);
   assert.equal(authRefreshGraceMsForStop({ source: 'control' }, 'darwin'), CONTROL_STOP_REFRESH_GRACE_MS);
@@ -526,11 +551,16 @@ test('authRefreshAbortControl waits briefly for an already-sent rotated refresh,
     }) as never,
   }, runtime);
   await hungEntered;
-  const abortStart = Date.now();
-  control2.abort(80);
-  await assert.rejects(hungRefresh, HostRefreshDeferredError);
-  const elapsed = Date.now() - abortStart;
-  assert.ok(elapsed >= 50 && elapsed < 1_000, `expected bounded grace abort, got ${elapsed}ms`);
+  const keepSocketAlive = setInterval(() => {}, 10_000);
+  try {
+    const abortStart = Date.now();
+    control2.abort(80);
+    await assert.rejects(hungRefresh, HostRefreshDeferredError);
+    const elapsed = Date.now() - abortStart;
+    assert.ok(elapsed >= 50 && elapsed < 1_000, `expected bounded grace abort, got ${elapsed}ms`);
+  } finally {
+    clearInterval(keepSocketAlive);
+  }
   assert.equal(JSON.parse(records.get(AUTH_SESSION_KEY)!).refreshToken, 'rt-rotated-in-transit');
 
   const control3 = createAuthRefreshAbortControl();
@@ -625,6 +655,424 @@ test('authRefreshAbortControl waits briefly for an already-sent rotated refresh,
   releaseRetry();
   assert.equal(await trackedRetry, 'rotated-on-retry');
   assert.equal(retryControl.hasActive(), false);
+  assert.equal(retrySignals.inFlightSignal.aborted, true);
+});
+
+test('control stop keeps an in-flight refresh open at second 5 and persists the rotated token', async t => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-refresh-5s-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { CindyAuthClient } = await import('@cindy/auth-client');
+  const { refreshHostSession } = await import('../auth/refresh.mjs');
+  const records = new Map<string, string>([
+    [AUTH_SESSION_KEY, serializeAuthSessionRecord('global', 'rt-before-5s')],
+  ]);
+  const store = {
+    read: (key: string) => records.get(key) ?? null,
+    write: (key: string, value: string) => { records.set(key, value); },
+  };
+  const runtime = {
+    createCredentialStore: async () => store as never,
+    CindyAuthClient,
+    refreshHostSession,
+    hostAccountVaultLock: () => async <T>(task: () => T | Promise<T>) => task(),
+    machineId: () => () => 'machine-5s',
+  };
+
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  t.after(() => t.mock.timers.reset());
+  const control = createAuthRefreshAbortControl();
+  t.after(() => control.dispose());
+  let refreshEntered!: () => void;
+  const entered = new Promise<void>(resolve => { refreshEntered = resolve; });
+  let releaseAtSecondFive!: () => void;
+  let stale = false;
+  let trackedSignals!: { signal: AbortSignal; inFlightSignal: AbortSignal };
+
+  const pending = control.track(signals => {
+    trackedSignals = signals;
+    return resolveAccountUser({
+      realm: 'global',
+      epoch: 1,
+      baseUrl: 'https://auth.example.test',
+      expectedOwner: 'member-a',
+      profile: () => root,
+      packageRegion: () => 'global',
+      stale: () => stale,
+      dispatchProfile: () => 1,
+      clearAccount: () => {},
+      mismatch: () => new Error('mismatch'),
+      setToken: () => {},
+      setDevice: () => {},
+      signal: signals.signal,
+      inFlightSignal: signals.inFlightSignal,
+      fetch: (async (_input: unknown, init?: { signal?: AbortSignal }) => {
+        refreshEntered();
+        await new Promise<void>((resolve, reject) => {
+          releaseAtSecondFive = resolve;
+          init?.signal?.addEventListener('abort', () => {
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          }, { once: true });
+        });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          async json() {
+            return {
+              accessToken: 'at-second-five',
+              refreshToken: 'rt-rotated-at-5s',
+              expiresIn: 3600,
+              membership: {
+                id: 'member-a',
+                passportId: 'passport-a',
+                kind: 'personal',
+                role: 'owner',
+                displayName: 'Fixture',
+                email: null,
+                orgId: null,
+                orgName: null,
+              },
+            };
+          },
+        };
+      }) as never,
+    }, runtime);
+  });
+
+  await entered;
+  stale = true;
+  control.abort(authRefreshGraceMsForStop({ source: 'control' }, 'darwin'));
+  t.mock.timers.tick(5_000);
+  assert.equal(trackedSignals.signal.aborted, true);
+  assert.equal(trackedSignals.inFlightSignal.aborted, false);
+
+  releaseAtSecondFive();
+  assert.equal(await pending, null);
+  assert.equal(JSON.parse(records.get(AUTH_SESSION_KEY)!).refreshToken, 'rt-rotated-at-5s');
+});
+
+test('real shutdown with in-flight wave4 refresh writes clean_exit and persists rotated token, while token write failure blocks clean_exit', async t => {
+  const runScenario = async (mode: 'late-commit' | 'abort-blackhole' | 'commit-write-error') => {
+    const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `cindy-wave4-stop-${mode}-`)));
+    t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+    configureUserDataDir(profile);
+    const membership = {
+      id: 'member-a',
+      passportId: 'passport-a',
+      kind: 'personal' as const,
+      role: 'owner' as const,
+      displayName: 'Fixture',
+      email: null,
+      orgId: null,
+      orgName: null,
+    };
+    const records = new Map<string, string>();
+    let failWrites = false;
+    const store = {
+      read: (key: string) => records.get(key) ?? null,
+      write: (key: string, value: string) => {
+        if (failWrites) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+        records.set(key, value);
+      },
+      remove: (key: string) => { records.delete(key); },
+    };
+    const vault = emptyAuthAccountVault();
+    writePassportSessionToVaultCore(vault, {
+      realm: 'global',
+      passportId: 'passport-a',
+      accountRefreshToken: 'acct-rt-0',
+      memberships: [membership],
+    });
+    writeResourceSessionToVault(
+      vault,
+      { membership, accessToken: 'at-0', refreshToken: 'rt-0' },
+      'global',
+      'passport-a',
+      { markActive: true },
+    );
+    writeAuthAccountVaultToStore(store, vault);
+    store.write(AUTH_SESSION_KEY, serializeAuthSessionRecord('global', 'rt-0'));
+    commitVolatileAppSession('cloud', 'member-a', true);
+    const stamp = getActiveDataOwnerPushStamp();
+    const lease = { profile, assertCurrent() {}, assertDeliveryCurrent() {} };
+    const docController = new AbortController();
+    const doc = {
+      id: 'doc-1',
+      connection: 'conn-1',
+      generation: 1,
+      currentGeneration: () => 1,
+      signal: docController.signal,
+      owner: { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration },
+    };
+    let refreshEntered!: () => void;
+    const entered = new Promise<void>(resolve => { refreshEntered = resolve; });
+    let releaseServer!: () => void;
+    let shuttingDown = false;
+    let authRefreshFlight: Promise<boolean> | null = null;
+    const authRefreshControl = createAuthRefreshAbortControl({ isClosed: () => shuttingDown });
+    t.after(() => authRefreshControl.dispose());
+    const bridge = createAccountMarketOwnerBridge({
+      profileDir: profile,
+      store: store as never,
+      buildRegion: 'global',
+      owner: () => ({ id: 'member-a', epoch: stamp.ownerGeneration, realm: 'global', passportId: 'passport-a' }),
+      admission: () => lease,
+      profileHoldGeneration: () => 0,
+      assertWritable: () => {},
+      document: () => doc as never,
+      accessToken: () => 'at-0',
+      publishAccessToken: () => {},
+      logWarn: () => {},
+      withRefreshFlight: (_account, renew) => {
+        if (!authRefreshFlight) {
+          authRefreshFlight = authRefreshControl.track(signals => renew(signals))
+            .finally(() => { authRefreshFlight = null; });
+        }
+        return authRefreshFlight;
+      },
+      clientOptions: () => ({
+        baseUrl: 'https://auth.example.test',
+        region: 'global',
+        deviceId: 'dev-1',
+        clientType: 'desktop',
+        fetch: (async (_url: unknown, init?: { signal?: AbortSignal }) => {
+          refreshEntered();
+          await new Promise<void>((resolve, reject) => {
+            releaseServer = resolve;
+            init?.signal?.addEventListener('abort', () => {
+              reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+            }, { once: true });
+          });
+          if (mode === 'commit-write-error') failWrites = true;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            async json() {
+              return {
+                accessToken: 'at-rotated',
+                refreshToken: 'rt-rotated-wave4',
+                expiresIn: 3600,
+                membership,
+              };
+            },
+          };
+        }) as never,
+      }),
+    });
+    t.after(() => bridge.close());
+
+    const reqSignal = new AbortController().signal;
+    const callerRefresh = bridge.refreshAuthSession({
+      caller: 'local',
+      nativeHostInstance: 'host-1',
+      callerDocument: 'doc-1',
+      assertCallerAuthorized: () => {},
+      signal: reqSignal,
+      owner: { dataOwnerId: 'member-a', ownerGeneration: stamp.ownerGeneration },
+    } as never);
+    let callerError: unknown = null;
+    let enteredFlag = false;
+    const callerDone = callerRefresh.catch((error: unknown) => {
+      callerError = error;
+      if (!enteredFlag) throw error;
+    });
+    await Promise.race([entered.then(() => { enteredFlag = true; }), callerDone]);
+
+    shuttingDown = true;
+    const pendingAuthRefresh = authRefreshFlight as Promise<boolean> | null;
+    pendingAuthRefresh?.catch(() => undefined);
+    const keepSocketAlive = mode === 'abort-blackhole' ? setInterval(() => {}, 10_000) : null;
+    let releaseBoundary = () => {};
+    let cleanExitWritten = false;
+    const ignoredErrors: unknown[] = [];
+    const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {} });
+    const server = {
+      stopAccepting: async (handoff: Promise<void>) => {
+        await handoff;
+        return { drained: true };
+      },
+      closeAllConnections: () => {},
+    };
+    const owner = { source: 'control' as const, intent: 'user' as const, handoff: false };
+    try {
+      authRefreshControl.abort(mode === 'abort-blackhole' ? 40 : CONTROL_STOP_REFRESH_GRACE_MS);
+      const stopPromise = settleHostStop(owner, {
+        shutdown: () => finishHostShutdown(ownerBoundary, server, {
+          handoff: async () => { releaseBoundary = beginAppSessionBoundary(); },
+          prepare: async errors => {
+            const settled = await Promise.allSettled([
+              settleAuthRefreshFlightForBoundary(pendingAuthRefresh ?? authRefreshFlight, error => {
+                ignoredErrors.push(error);
+              }),
+            ]);
+            errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
+          },
+          dispose: async () => { bridge.close(); },
+          stopProxy: async () => {},
+          closeResources: () => {
+            commitVolatileAppSession('signed-out', null, true);
+            releaseBoundary();
+          },
+          releaseService: () => {},
+        }),
+        finishClean: async () => { cleanExitWritten = true; },
+        closeAfter: async () => {},
+        ownershipLost: () => false,
+      });
+
+      if (mode !== 'abort-blackhole') {
+        await new Promise(resolve => setImmediate(resolve));
+        releaseServer();
+      }
+      const outcome = await stopPromise;
+      await callerDone;
+      return { outcome, cleanExitWritten, callerError, ignoredErrors, storedSession: JSON.parse(records.get(AUTH_SESSION_KEY)!) };
+    } finally {
+      if (keepSocketAlive) clearInterval(keepSocketAlive);
+      releaseBoundary();
+    }
+  };
+
+  const lateCommit = await runScenario('late-commit');
+  assert.equal(lateCommit.outcome.status, 'completed');
+  assert.equal(lateCommit.cleanExitWritten, true);
+  assert.equal(lateCommit.storedSession.refreshToken, 'rt-rotated-wave4');
+  assert.equal(lateCommit.ignoredErrors.length, 1);
+  assert.match(String(lateCommit.callerError), /PRECONDITION_FAILED/);
+
+  const aborted = await runScenario('abort-blackhole');
+  assert.equal(aborted.outcome.status, 'completed');
+  assert.equal(aborted.cleanExitWritten, true);
+  assert.equal(aborted.storedSession.refreshToken, 'rt-0');
+  assert.equal(aborted.ignoredErrors.length, 1);
+
+  const commitFailed = await runScenario('commit-write-error');
+  assert.equal(commitFailed.outcome.status, 'failed');
+  assert.equal(commitFailed.cleanExitWritten, false);
+  const flatErrors = commitFailed.outcome.errors.flatMap(error =>
+    error instanceof AggregateError ? error.errors : [error],
+  );
+  assert.ok(flatErrors.some(error => error instanceof HostRefreshCommitError));
+});
+
+test('deleteSavepointRef and listSavepointRefs abort a SIGTERM-ignoring git process promptly with 200ms kill grace', { skip: process.platform === 'win32' }, async t => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-savepoint-abort-git-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const fakeBin = path.join(root, 'bin');
+  const repoDir = path.join(root, 'repo');
+  fs.mkdirSync(fakeBin, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  const markerFile = path.join(root, 'started');
+  const fakeGit = path.join(fakeBin, 'git');
+  fs.writeFileSync(
+    fakeGit,
+    `#!/bin/sh
+trap '' TERM
+echo started > "${markerFile}"
+exec sleep 30
+`,
+    { mode: 0o755 },
+  );
+
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${fakeBin}:${originalPath ?? ''}`;
+  t.after(() => {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  });
+
+  const waitForMarker = async (unexpectedEarly?: Promise<unknown>) => {
+    let earlyDone = false;
+    unexpectedEarly?.then(() => { earlyDone = true; }, () => { earlyDone = true; });
+    const deadline = Date.now() + 5_000;
+    while (!fs.existsSync(markerFile) && !earlyDone && Date.now() < deadline) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(earlyDone, false, 'git helper should not exit before fake git starts');
+    assert.equal(fs.existsSync(markerFile), true, 'fake git should have started');
+  };
+
+  const deleteController = new AbortController();
+  const deleting = deleteSavepointRef(repoDir, 'sess-hang', {
+    signal: deleteController.signal,
+    timeoutMs: 5_000,
+    abortKillGraceMs: 200,
+  });
+  await waitForMarker(deleting);
+  const deleteStart = Date.now();
+  deleteController.abort();
+  await deleting;
+  const deleteElapsed = Date.now() - deleteStart;
+  assert.ok(deleteElapsed < 1_000, `expected deleteSavepointRef to abort within ~200ms kill grace, got ${deleteElapsed}ms`);
+
+  fs.rmSync(markerFile, { force: true });
+  const listController = new AbortController();
+  const listing = listSavepointRefs(repoDir, {
+    signal: listController.signal,
+    timeoutMs: 5_000,
+    abortKillGraceMs: 200,
+  });
+  await waitForMarker(listing);
+  const listStart = Date.now();
+  listController.abort();
+  await assert.rejects(listing);
+  const listElapsed = Date.now() - listStart;
+  assert.ok(listElapsed < 1_000, `expected listSavepointRefs to abort within ~200ms kill grace, got ${listElapsed}ms`);
+});
+
+test('usagePricing interrupted hydrateFromDisk does not prevent re-hydrating after reopen', async t => {
+  const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pricing-rehydrate-')));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const writerPricing = createHostUsagePricing({
+    profileDir: profile,
+    modelAccessApiBaseUrl: () => 'https://model-access.example.test',
+    onLedgerCurrencyChanged: () => {},
+  });
+  let cacheWritten!: () => void;
+  const written = new Promise<void>(resolve => { cacheWritten = resolve; });
+  const originalWriteFile = fs.promises.writeFile;
+  const writeMock = t.mock.method(fs.promises, 'writeFile', (async (...args: Parameters<typeof fs.promises.writeFile>) => {
+    const result = await originalWriteFile.apply(fs.promises, args);
+    if (String(args[0]).endsWith('model-pricing.json')) cacheWritten();
+    return result;
+  }) as typeof fs.promises.writeFile);
+  writerPricing.replaceGatewayModelPricing([
+    { id: 'claude-sonnet-4', currency: 'USD', inputCostPerToken: 0.000003, outputCostPerToken: 0.000015 },
+  ]);
+  await written;
+  writeMock.mock.restore();
+  await writerPricing.drain();
+
+  const usagePricing = createHostUsagePricing({
+    profileDir: profile,
+    modelAccessApiBaseUrl: () => 'https://model-access.example.test',
+    onLedgerCurrencyChanged: () => {},
+  });
+
+  const originalReadFile = fs.promises.readFile;
+  let readStarted!: () => void;
+  const entered = new Promise<void>(resolve => { readStarted = resolve; });
+  let releaseRead!: () => void;
+  let intercepted = false;
+  t.mock.method(fs.promises, 'readFile', (async (...args: Parameters<typeof fs.promises.readFile>) => {
+    if (!intercepted && String(args[0]).endsWith('model-pricing.json')) {
+      intercepted = true;
+      readStarted();
+      await new Promise<void>(resolve => { releaseRead = resolve; });
+    }
+    return originalReadFile.apply(fs.promises, args);
+  }) as typeof fs.promises.readFile);
+
+  const prewarming = usagePricing.prewarmModelPricing();
+  await entered;
+  const draining = usagePricing.drain();
+  releaseRead();
+  await Promise.all([draining, prewarming]);
+
+  usagePricing.open();
+  const hydrated = await usagePricing.getGatewayModelPricing();
+  assert.equal(hydrated?.xd?.['claude-sonnet-4']?.inputPerMtok, 3);
 });
 
 test('usagePricing drain does not wait on a never-resolving model sync and skips retryPending after abort', async t => {

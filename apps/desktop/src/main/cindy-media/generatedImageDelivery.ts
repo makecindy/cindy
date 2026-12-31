@@ -871,9 +871,14 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
       networkAbort = new AbortController();
     }
   }
-  async function drainRecoveries(options?: { abortNetwork?: boolean }) {
-    if (options?.abortNetwork && !networkAbort.signal.aborted) {
+  function abortNetwork() {
+    if (!networkAbort.signal.aborted) {
       networkAbort.abort();
+    }
+  }
+  async function drainRecoveries(options?: { abortNetwork?: boolean }) {
+    if (options?.abortNetwork) {
+      abortNetwork();
     }
     while (recoveries.size > 0 || activeReconciles.size > 0 || inFlight.size > 0) {
       await Promise.allSettled([
@@ -912,10 +917,15 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
         else {
           if (record.state === 'released') await storage.release(record.scope, record.id);
           if (isAborted(signal)) return;
-          await withNetworkAbort(
-            () => releaseGeneratedImageUpstream(storage, record, deps.invoke),
-            signal,
-          ).catch(() => undefined);
+          const abortableInvoke: GeneratedImageInvoke = (
+            deviceId,
+            channel,
+            args,
+            invokeOptions,
+          ) => withNetworkAbort(() => deps.invoke(deviceId, channel, args, invokeOptions), signal);
+          await releaseGeneratedImageUpstream(storage, record, abortableInvoke).catch(
+            () => undefined,
+          );
         }
       }
       for (const sessionId of tasks) {
@@ -931,5 +941,5 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
       activeReconciles.delete(run);
     }
   }
-  return { start, deliver, recover, cleanup, reconcile, open, drainRecoveries };
+  return { start, deliver, recover, cleanup, reconcile, open, abortNetwork, drainRecoveries };
 }

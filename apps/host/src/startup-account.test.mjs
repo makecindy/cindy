@@ -1,5 +1,6 @@
 import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.ts';
-import { CONTROL_STOP_REFRESH_GRACE_MS, createAuthRefreshAbortControl } from './auth/refresh-shutdown.ts';
+import { ACCOUNT_BOUNDARY_REFRESH_GRACE_MS, createAuthRefreshAbortControl, settleAuthRefreshFlightForBoundary } from './auth/refresh-shutdown.ts';
+import { HostRefreshCommitError } from './auth/refresh.mjs';
 import { createShutdownDrainRegistry } from './agent/shutdownDrainCore.ts';
 import { createHostProfile } from './ipc-bindings/profile.ts';
 import test from 'node:test';
@@ -499,7 +500,9 @@ function renewalHarness(t, server) {
   const deps = {
     waitForRetainedDbClient,
     shuttingDown: false,
-    CONTROL_STOP_REFRESH_GRACE_MS,
+    ACCOUNT_BOUNDARY_REFRESH_GRACE_MS,
+    settleAuthRefreshFlightForBoundary,
+    HostRefreshCommitError,
     authRefreshControl: createAuthRefreshAbortControl({ isClosed: () => false }),
     syncHostRemoteDaemonEdgeConfig: async () => {},
     refreshByokOwner: () => {},

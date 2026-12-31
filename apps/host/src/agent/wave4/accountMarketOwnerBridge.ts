@@ -10,7 +10,7 @@ import { AUTH_SESSION_KEY } from '../../../../desktop/src/main/authCredentialKey
 import { runMarketOperation } from '../../../../desktop/src/main/plugin-market/stage5MarketCatalogCore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { assembleMarketSharing } from '../../assembly/market-sharing-stage5.js';
-import { hostAccountVaultLock, refreshHostSession } from '../../auth/refresh.mjs';
+import { hostAccountVaultLock, HostRefreshCommitError, refreshHostSession } from '../../auth/refresh.mjs';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { bindMarketReadSources } from '../m7/marketReadSources.js';
 import { registerMarketShareOwner } from '../m7/marketShareOwner.js';
@@ -203,7 +203,11 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
           return pair;
         },
         withVaultLock: async commit => commit(),
-      }).catch((error: unknown) => { write(); throw error; });
+      }).catch((error: unknown) => {
+        if (error instanceof HostRefreshCommitError) throw error;
+        write();
+        throw error;
+      });
       write();
       if (result.realm !== realm || saved(account) !== expected) changed();
       write();

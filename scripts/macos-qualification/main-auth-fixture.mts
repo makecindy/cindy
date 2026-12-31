@@ -5,10 +5,11 @@ import { accessTokenRefreshDelayMs } from '../../apps/desktop/src/main/authToken
 import { getActiveAppSession, commitVolatileAppSession } from '../../apps/desktop/src/main/appSessionState.ts';
 import { configureUserDataDir } from '../../apps/desktop/src/main/userDataPath.ts';
 import { projectHostAuthState } from '../../apps/host/src/auth-state.ts';
-import { HostSessionMissingError, HostRefreshDeferredError } from '../../apps/host/src/auth/refresh.mjs';
+import { HostSessionMissingError, HostRefreshCommitError, HostRefreshDeferredError } from '../../apps/host/src/auth/refresh.mjs';
 import {
-  CONTROL_STOP_REFRESH_GRACE_MS,
+  ACCOUNT_BOUNDARY_REFRESH_GRACE_MS,
   createAuthRefreshAbortControl,
+  settleAuthRefreshFlightForBoundary,
 } from '../../apps/host/src/auth/refresh-shutdown.ts';
 import { HostCrossRegionPersonalAccountError } from '../../apps/host/src/auth/region-policy.ts';
 import { createHostServerApi } from '../../apps/host/src/server-api.ts';

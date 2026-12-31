@@ -37,6 +37,14 @@ export class HostRefreshDeferredError extends Error {
   }
 }
 
+export class HostRefreshCommitError extends Error {
+  /** @param {string} message @param {unknown} [cause] */
+  constructor(message, cause) {
+    super(message, cause !== undefined ? { cause } : undefined);
+    this.name = 'HostRefreshCommitError';
+  }
+}
+
 /**
  * The account-vault lock of a profile, as the desktop's transactAuthAccountVault takes it. The
  * server has already rotated the token when the result is written, so a busy lock is waited out
@@ -246,13 +254,22 @@ export async function refreshHostSession(deps) {
   if (!pair?.accessToken) throw new Error('refresh response contained no access token');
   const rotated = Boolean(pair.refreshToken && pair.refreshToken !== requestedToken);
   if (rotated || requestedToken !== record.refreshToken) {
-    const { owned } = await deps.withVaultLock(() => commitRenewal(deps.store, {
-      pair: { ...pair, refreshToken: pair.refreshToken || requestedToken },
-      realm,
-      requestedToken,
-      buildRegion: deps.buildRegion,
-      deviceId,
-    }));
+    const { owned } = await deps.withVaultLock(() => {
+      try {
+        return commitRenewal(deps.store, {
+          pair: { ...pair, refreshToken: pair.refreshToken || requestedToken },
+          realm,
+          requestedToken,
+          buildRegion: deps.buildRegion,
+          deviceId,
+        });
+      } catch (error) {
+        throw new HostRefreshCommitError(
+          `failed to persist refreshed session credentials: ${error instanceof Error ? error.message : String(error)}`,
+          error,
+        );
+      }
+    });
     if (!owned) throw new HostRefreshDeferredError('another process holds the stored session now');
   }
   deps.assertWritable?.();

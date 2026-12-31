@@ -11,7 +11,11 @@ import { createGitUnavailableCheck } from '../worktree/gitAvailability';
 import { gitExec } from '../worktree/gitExec';
 import { createConsecutiveTimeoutBreaker, isGitTimeoutError } from '../worktree/gitProbeBreaker';
 import { gitPathOutput } from '../worktree/gitPathOutput';
-import { deleteSavepointRef, listSavepointRefs } from './savepointRefs';
+import {
+  deleteSavepointRef,
+  listSavepointRefs,
+  SAVEPOINT_ABORT_KILL_GRACE_MS,
+} from './savepointRefs';
 
 const log = createLogger('git-snapshot');
 
@@ -41,7 +45,9 @@ async function resolveSavepointRepoRoot(
   signal?: AbortSignal,
 ): Promise<ResolveRepoRootResult> {
   if (signal?.aborted) return { kind: 'skip' };
-  const probeOpts = signal ? { ...RECONCILE_GIT_OPTS, signal } : RECONCILE_GIT_OPTS;
+  const probeOpts = signal
+    ? { ...RECONCILE_GIT_OPTS, signal, abortKillGraceMs: SAVEPOINT_ABORT_KILL_GRACE_MS }
+    : RECONCILE_GIT_OPTS;
   try {
     let repoRoot = '';
     let gitDirRaw = '';
@@ -112,8 +118,17 @@ export async function reconcileSavepointRefsForDeletedSessions(
   const seenRepoRoots = new Set<string>();
   const isGitUnavailable = createGitUnavailableCheck(
     gitExec,
-    signal ? { ...RECONCILE_GIT_OPTS, signal } : RECONCILE_GIT_OPTS,
+    signal
+      ? { ...RECONCILE_GIT_OPTS, signal, abortKillGraceMs: SAVEPOINT_ABORT_KILL_GRACE_MS }
+      : RECONCILE_GIT_OPTS,
   );
+  const refOpts = signal
+    ? {
+        signal,
+        timeoutMs: RECONCILE_GIT_OPTS.timeoutMs,
+        abortKillGraceMs: SAVEPOINT_ABORT_KILL_GRACE_MS,
+      }
+    : { timeoutMs: RECONCILE_GIT_OPTS.timeoutMs };
   const probes = createConsecutiveTimeoutBreaker();
   let probedExistingDirs = 0;
   let checkedDirs = 0;
@@ -139,7 +154,7 @@ export async function reconcileSavepointRefsForDeletedSessions(
       if (seenRepoRoots.has(repoRoot)) continue;
       seenRepoRoots.add(repoRoot);
 
-      const refs = signal ? await listSavepointRefs(repoRoot, { signal }) : await listSavepointRefs(repoRoot);
+      const refs = await listSavepointRefs(repoRoot, refOpts);
       if (signal?.aborted) break;
       if (refs.length === 0) continue;
 
@@ -156,7 +171,7 @@ export async function reconcileSavepointRefsForDeletedSessions(
       for (const ref of refs) {
         if (signal?.aborted) break;
         if (!deletableIds.has(ref.sessionId)) continue;
-        await deleteSavepointRef(repoRoot, ref.sessionId);
+        await deleteSavepointRef(repoRoot, ref.sessionId, refOpts);
         log.info('[savepoint-cleanup] orphan savepoint chain removed', {
           sessionId: ref.sessionId,
           repoRoot,

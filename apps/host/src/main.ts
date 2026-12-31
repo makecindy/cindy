@@ -69,9 +69,10 @@ import { workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-hos
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
 import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.js';
 import {
+  ACCOUNT_BOUNDARY_REFRESH_GRACE_MS,
   authRefreshGraceMsForStop,
-  CONTROL_STOP_REFRESH_GRACE_MS,
   createAuthRefreshAbortControl,
+  settleAuthRefreshFlightForBoundary,
 } from './auth/refresh-shutdown.js';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostEdgeRetirement } from './agent/remote-daemon-revocation.js';
@@ -313,7 +314,7 @@ import { captureCutoverStartup, startHostProfileCutover } from './agent/producti
 import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease } from './runtime-lock.js';
 import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHostRemote } from './control.mjs';
 import { readAdoptedSessionState } from './credentials/session.mjs';
-import { hostAccountVaultLock, HostRefreshDeferredError, HostSessionMissingError } from './auth/refresh.mjs';
+import { hostAccountVaultLock, HostRefreshCommitError, HostRefreshDeferredError, HostSessionMissingError } from './auth/refresh.mjs';
 import { createAccountDeletionRetirement } from './agent/wave4/accountDeletionRetirementCore.js';
 import { configureHostOwner, readClaudeSubscriptionState } from './agent/claude-auth.mjs';
 import { attachAgentsToMakerMemory, refreshHostMakerMemorySettings, type createHostMemoryManager } from './agent/memory.js';
@@ -1363,6 +1364,10 @@ async function performAuthRefresh(): Promise<boolean> {
     deferAuthRefresh(epoch, null);
     return false;
   } catch (error) {
+    if (error instanceof HostRefreshCommitError) {
+      console.warn('[host] auth refresh token write failed:', error.message);
+      if (shuttingDown) throw error;
+    }
     if (authClosed || epoch !== authRefreshEpoch || getActiveAppSession().mode === 'local') return false;
     if (isDefinitiveRefreshError(error) || error instanceof HostSessionMissingError || error instanceof HostCrossRegionPersonalAccountError) {
       void invalidateHostSession('account-unavailable').catch(error => {
@@ -1517,7 +1522,7 @@ function startCloudGuestCommands(): void {
   cloudGuestCommands.start();
 }
 
-function endAuthRefreshes(graceMs = CONTROL_STOP_REFRESH_GRACE_MS): void {
+function endAuthRefreshes(graceMs = ACCOUNT_BOUNDARY_REFRESH_GRACE_MS): void {
   authRefreshEpoch += 1;
   authRefreshControl.abort(authRefreshFlight || authRefreshControl.hasActive() ? graceMs : 0);
   if (!shuttingDown && !authClosed) {
@@ -1525,6 +1530,17 @@ function endAuthRefreshes(graceMs = CONTROL_STOP_REFRESH_GRACE_MS): void {
   }
   clearAuthRefreshTimer();
   authRefreshBackoff.clear();
+}
+function waitAuthRefreshFlightForBoundary(
+  context: string,
+  flight: Promise<boolean> | null = authRefreshFlight,
+): Promise<void> {
+  return settleAuthRefreshFlightForBoundary(flight, error => {
+    hostLog.warn('[host] auth refresh settled after boundary change', {
+      context,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 }
 let claudeState: Record<string, unknown> | null = null;
 let claudeStartupProbe: { owner: string; done: Promise<void> } | undefined;
@@ -5453,7 +5469,7 @@ const serverDeps = {
         beforeDispose: async () => {
           const receipt = await retireRemoteDaemon('logout');
           await deviceLink?.sshAccessSignedOut().catch(() => undefined);
-          await authRefreshFlight;
+          await waitAuthRefreshFlightForBoundary('logout');
           if (receipt?.status === 'failed') throw new Error('Remote daemon revocation failed');
         },
         dispose: disposeOwnerRuntime,
@@ -6084,7 +6100,7 @@ const hostGuestAdoption = assembleHostGuestAdoption({
     fileConfirmation.cleanupAll('session_closed');
     plugins?.authorization.bridge.cleanupAll('session_closed');
   },
-  waitAuthRefreshFlight: () => authRefreshFlight ?? Promise.resolve(),
+  waitAuthRefreshFlight: () => waitAuthRefreshFlightForBoundary('guest-adoption'),
   recoverSkills: () => {
     hostLearn.recover();
     recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
@@ -6204,7 +6220,7 @@ const accountSwitcher = createHostAccountSwitcher({
     interactionBroker.dispose();
     await pluginGateway?.host.reset();
     await requestsDrained;
-    await authRefreshFlight;
+    await waitAuthRefreshFlightForBoundary('account-switch');
     if (invalidation) await invalidation.catch(() => undefined);
   },
   disposeRuntime: disposeOwnerRuntime,
@@ -6212,7 +6228,7 @@ const accountSwitcher = createHostAccountSwitcher({
     authClosed = true;
     cloudGuestCommands.stop();
     endAuthRefreshes();
-    await authRefreshFlight;
+    await waitAuthRefreshFlightForBoundary('account-activate');
     if (invalidation) await invalidation.catch(() => undefined);
     authClosed = false;
     currentSessionToken = pair.accessToken;
@@ -6329,7 +6345,7 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
     loginFlow.cancel();
     await retireRemoteDaemon('account-switch');
     await deviceLink?.sshAccessSignedOut().catch(() => undefined);
-    await authRefreshFlight;
+    await waitAuthRefreshFlightForBoundary('local-mode-close');
     await disposeOwnerRuntime();
   },
   async prepare(target, _directory, check) {
@@ -6349,7 +6365,7 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
         if (shuttingDown) return null;
         authClosed = true;
         endAuthRefreshes();
-        await authRefreshFlight;
+        await waitAuthRefreshFlightForBoundary('local-mode-verify');
         if (shuttingDown) return null;
         authClosed = false;
         account = { authenticated: false, realm };
@@ -7789,6 +7805,8 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
   authClosed = true;
   loginFlow.dispose();
   hostAssemblyContext.accountRestoredNotice.dispose();
+  const pendingAuthRefresh = authRefreshFlight;
+  pendingAuthRefresh?.catch(() => undefined);
   endAuthRefreshes(authRefreshGraceMsForStop(owner));
   ownerBackgroundDrain.beginDrain();
   let releaseOwnerBoundary = () => {};
@@ -7803,7 +7821,12 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
       } else if ((await retireRemoteDaemon('user'))?.status === 'failed') {
         errors.push(new Error('Remote daemon revocation failed'));
       }
-      const settled = await Promise.allSettled([startup, authRefreshFlight, hostReviewPdf.dispose(), builtinDocsProvider?.close()]);
+      const settled = await Promise.allSettled([
+        startup,
+        waitAuthRefreshFlightForBoundary('shutdown', pendingAuthRefresh ?? authRefreshFlight),
+        hostReviewPdf.dispose(),
+        builtinDocsProvider?.close(),
+      ]);
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
     },
     dispose: async () => {
