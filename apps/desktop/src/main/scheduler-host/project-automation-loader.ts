@@ -380,20 +380,35 @@ export class ProjectAutomationLoader {
     }
   }
 
-  async deleteProjectSchedules(workingDir: string, cleanup?: {
-    assertCurrent(): void;
-    finish(): Promise<void>;
-  }): Promise<number> {
+  async deleteProjectSchedules(
+    workingDir: string,
+    cleanup?: {
+      assertCurrent(): void;
+      finish(): Promise<void>;
+    },
+    options?: {
+      includeUserSchedules?: boolean;
+    },
+  ): Promise<number> {
     return this.serializeProjectMutation(workingDir, async () => {
       cleanup?.assertCurrent();
-      const existing = await this.projectSchedulesIn(workingDir);
+      const existing = options?.includeUserSchedules
+        ? await this.workspaceSchedulesIn(workingDir)
+        : await this.projectSchedulesIn(workingDir);
       for (const schedule of existing) {
         cleanup?.assertCurrent();
         await this.deps.scheduler.delete(schedule.id);
       }
+      if (options?.includeUserSchedules) {
+        cleanup?.assertCurrent();
+        const db = this.deps.getDb();
+        if (typeof db?.delete === 'function') {
+          await db.delete(projectAutomationConsents).where(eq(projectAutomationConsents.workingDir, workingDirStoragePath(workingDir)));
+        }
+      }
       cleanup?.assertCurrent();
       await cleanup?.finish();
-      if (cleanup) this.invalidateCache(workingDir);
+      if (cleanup || options?.includeUserSchedules) this.invalidateCache(workingDir);
       return existing.length;
     });
   }
@@ -665,6 +680,38 @@ export class ProjectAutomationLoader {
     return matches;
   }
 
+  private async workspaceSchedulesIn(workingDir: string): Promise<Schedule[]> {
+    const logicalTarget = normalizedWorkingDirKey(workingDir);
+    const physicalTarget = await physicalWorkingDir(workingDir);
+    const linkedTarget = await symlinkWorkingDir(workingDir);
+    const matchesTarget = (candidate: string | null): boolean => {
+      if (!candidate) return false;
+      return isSameOrChildWorkingDir(candidate, physicalTarget)
+        || isSameOrChildWorkingDir(candidate, logicalTarget)
+        || (linkedTarget !== null && isSameOrChildWorkingDir(candidate, linkedTarget));
+    };
+    const bySpelling = new Map<string, string>();
+    const matches: Schedule[] = [];
+    for (const schedule of await this.deps.storage.list()) {
+      if (schedule.source === 'bot' || !schedule.workingDir) continue;
+      const logical = normalizedWorkingDirKey(schedule.workingDir);
+      let physical = bySpelling.get(schedule.workingDir);
+      if (physical === undefined) {
+        physical = await physicalWorkingDir(schedule.workingDir);
+        bySpelling.set(schedule.workingDir, physical);
+      }
+      if (
+        matchesTarget(logical)
+        || matchesTarget(physical)
+        || matchesTarget(getManagedWorktreeBasePath(logical))
+        || matchesTarget(getManagedWorktreeBasePath(physical))
+      ) {
+        matches.push(schedule);
+      }
+    }
+    return matches;
+  }
+
   private async listKnownWorkingDirs(): Promise<string[]> {
     const found = new Map<string, string>();
     const seenSpellings = new Set<string>();
@@ -850,6 +897,28 @@ async function physicalWorkingDir(workingDir: string, preserveCase = false): Pro
   }
   const normalized = normalizeWorkingDirForStorage(physical) ?? physical;
   return process.platform === 'win32' && !preserveCase ? normalized.toLowerCase() : normalized;
+}
+
+function normalizedWorkingDirKey(workingDir: string): string {
+  const resolved = path.resolve(workingDir);
+  const normalized = normalizeWorkingDirForStorage(resolved) ?? resolved;
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+async function symlinkWorkingDir(workingDir: string): Promise<string | null> {
+  const resolved = path.resolve(workingDir);
+  try {
+    const target = await fs.readlink(resolved);
+    return normalizedWorkingDirKey(path.resolve(path.dirname(resolved), target));
+  } catch {
+    return null;
+  }
+}
+
+function isSameOrChildWorkingDir(candidate: string, root: string): boolean {
+  if (candidate === root) return true;
+  const prefix = root.endsWith('/') ? root : `${root}/`;
+  return candidate.startsWith(prefix);
 }
 
 function workingDirStoragePath(workingDir: string): string {

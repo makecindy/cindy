@@ -858,9 +858,16 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     supportsProjectAutomation(): boolean {
       return !!projects && !stopping && !ports.profileHold() && host.getSchedulerIfInitialized() !== null;
     },
-    deleteCompanionProjectSchedules(...args: Parameters<ReturnType<typeof host.getProjectAutomationLoader>['deleteProjectSchedules']>) {
+    deleteCompanionProjectSchedules(
+      workingDir: string,
+      cleanup?: Parameters<ReturnType<typeof host.getProjectAutomationLoader>['deleteProjectSchedules']>[1],
+      options?: Parameters<ReturnType<typeof host.getProjectAutomationLoader>['deleteProjectSchedules']>[2],
+    ) {
       assertActive();
-      return host.getProjectAutomationLoader().deleteProjectSchedules(...args);
+      return host.getProjectAutomationLoader().deleteProjectSchedules(workingDir, cleanup, {
+        ...options,
+        includeUserSchedules: options?.includeUserSchedules ?? true,
+      });
     },
     migrateCompanionProjectSchedules(...args: Parameters<ReturnType<typeof host.getProjectAutomationLoader>['migrateProjectSchedules']>) {
       assertActive();

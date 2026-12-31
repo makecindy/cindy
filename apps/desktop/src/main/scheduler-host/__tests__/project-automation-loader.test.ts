@@ -529,6 +529,32 @@ describe('project automation concurrent mutations', () => {
       expect(await loader.reconcile(target)).toMatchObject({ inserted: 0, updated: 0, deleted: 0 });
     });
   });
+
+  it('deletes user and project schedules inside a removed workspace while preserving sibling directories and internal bot routines', async () => {
+    await withConcurrentProject(async ({ dir, loader, stored }) => {
+      const workspace = path.join(dir, 'buddy-workspace');
+      const subdir = path.join(workspace, 'packages', 'app');
+      const worktree = path.join(workspace, '.cindy-worktrees', 'wt-1');
+      const siblingPrefix = `${workspace}-other`;
+      const unrelated = path.join(dir, 'other-project');
+      const workspaceAlias = process.platform === 'win32'
+        ? workspace.toUpperCase().replace(/\\/g, '/') + '/'
+        : `${workspace}/`;
+
+      stored.set('proj-main', { ...projectSchedule({ desktop: false, feishu: false }), id: 'proj-main', workingDir: workspace, source: 'project', status: 'active' });
+      stored.set('user-paused', { ...projectSchedule({ desktop: false, feishu: false }), id: 'user-paused', workingDir: workspaceAlias, source: 'user', status: 'paused' });
+      stored.set('user-sub', { ...projectSchedule({ desktop: false, feishu: false }), id: 'user-sub', workingDir: subdir, source: 'user', status: 'active' });
+      stored.set('user-wt', { ...projectSchedule({ desktop: false, feishu: false }), id: 'user-wt', workingDir: worktree, source: 'user', status: 'paused' });
+      stored.set('bot-routine', { ...projectSchedule({ desktop: false, feishu: false }), id: 'bot-routine', workingDir: workspace, source: 'bot', status: 'active' });
+      stored.set('user-sibling', { ...projectSchedule({ desktop: false, feishu: false }), id: 'user-sibling', workingDir: siblingPrefix, source: 'user', status: 'paused' });
+      stored.set('proj-other', { ...projectSchedule({ desktop: false, feishu: false }), id: 'proj-other', workingDir: unrelated, source: 'project', status: 'active' });
+
+      const deleted = await loader.deleteProjectSchedules(workspace, undefined, { includeUserSchedules: true });
+
+      expect(deleted).toBe(4);
+      expect([...stored.keys()].sort()).toEqual(['bot-routine', 'proj-other', 'user-sibling']);
+    });
+  });
 });
 
 describe('project automation import approval', () => {
