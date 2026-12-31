@@ -93,6 +93,7 @@ type PendingRefresh = {
 type DocxRenderState = {
   key: string;
   relPath: string;
+  attempt: number;
   status: 'pending' | 'rendered' | 'error';
 };
 
@@ -419,27 +420,43 @@ export function FileLightbox({
           bodyContent.stat.mtimeMs,
         ])
       : null;
-  if (docxRenderKey && bodyLocation) {
-    const current = docxRenderRef.current;
-    if (!current || current.key !== docxRenderKey) {
-      docxRenderRef.current = {
-        key: docxRenderKey,
-        relPath: bodyLocation.relPath,
-        status: 'pending',
-      };
+  useLayoutEffect(() => {
+    if (docxRenderKey && bodyLocation) {
+      const current = docxRenderRef.current;
+      if (
+        !current ||
+        current.key !== docxRenderKey ||
+        current.relPath !== bodyLocation.relPath ||
+        current.attempt !== docxRetryKey
+      ) {
+        docxRenderRef.current = {
+          key: docxRenderKey,
+          relPath: bodyLocation.relPath,
+          attempt: docxRetryKey,
+          status: 'pending',
+        };
+      }
+    } else {
+      docxRenderRef.current = null;
     }
-  } else {
-    docxRenderRef.current = null;
-  }
+  }, [docxRenderKey, bodyLocation?.relPath, docxRetryKey]);
   const handlePreviewRenderStateChange = useCallback(
     (failed: boolean, target: { relPath: string; cachePath?: string }) => {
-      setPreviewFailed(failed, target);
       const renderState = docxRenderRef.current;
-      if (!renderState || renderState.relPath !== target.relPath) return;
+      if (
+        !docxRenderKey ||
+        !renderState ||
+        renderState.key !== docxRenderKey ||
+        renderState.relPath !== target.relPath ||
+        renderState.attempt !== docxRetryKey
+      ) {
+        return;
+      }
+      setPreviewFailed(failed, target);
       renderState.status = failed ? 'error' : 'rendered';
       settlePendingDocxRefresh();
     },
-    [setPreviewFailed, settlePendingDocxRefresh],
+    [docxRenderKey, docxRetryKey, setPreviewFailed, settlePendingDocxRefresh],
   );
   if (pendingRefresh.current?.docxRetry && bodyContent.kind === 'loading') {
     pendingRefresh.current.docxRetry = undefined;
