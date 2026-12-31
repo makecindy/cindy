@@ -639,6 +639,13 @@ export function createMobileVoiceControllerSession(
           ? mobileVoiceTranscriptKeptError(cause)
           : cause;
         controllerError = new Error(localizedMessage);
+        if (runPhase === 'running') {
+          runPhase = 'failed';
+          if (!stopAudio) captureAbort?.abort();
+          void stopNativeCapture();
+          publishPendingDraftNow();
+          void controller.cancel().catch(() => undefined);
+        }
         emitRetainedFailedAudioIfEligible();
         if (code || asrReady) reportFailure('recognition', code ?? classifyMobileVoiceFailure(message));
         options.onError?.(localizedMessage);
@@ -680,6 +687,9 @@ export function createMobileVoiceControllerSession(
         logMobileVoice('debug', 'asr ready', { runId: runTag(), elapsedMs: Date.now() - runStartedAt });
       }, (error: unknown) => {
         if (!startSignal.aborted) asrStartError = error;
+        else if (currentRunPhase() === 'failed' && controllerError) {
+          reportFailure('asr', classifyMobileVoiceFailure(error));
+        }
       });
       logMobileVoice('info', 'start', {
         runId: runTag(),
@@ -754,6 +764,7 @@ export function createMobileVoiceControllerSession(
         });
         await audioOpening;
       } catch (error) {
+        if (currentRunPhase() === 'failed' && controllerError) throw controllerError;
         if (currentRunPhase() === 'cancelled' || startSignal.aborted) return;
         runPhase = 'failed';
         await controller.cancel().catch(() => undefined);
@@ -761,6 +772,7 @@ export function createMobileVoiceControllerSession(
         reportFailure('microphone', classifyMobileVoiceFailure(error));
         throw redactMobileVoiceError(error, options.credential);
       }
+      if (startSignal.aborted && currentRunPhase() === 'failed' && controllerError) throw controllerError;
       if (startSignal.aborted) return;
       if (captureTornDown() && stopAudio) {
         await stopNativeCapture();
@@ -786,7 +798,7 @@ export function createMobileVoiceControllerSession(
       }
       if (currentRunPhase() === 'failed') {
         throw redactMobileVoiceError(
-          audioFailureError ?? new Error('Realtime voice capture was interrupted during startup.'),
+          audioFailureError ?? controllerError ?? new Error('Realtime voice capture was interrupted during startup.'),
           options.credential,
         );
       }
@@ -794,6 +806,10 @@ export function createMobileVoiceControllerSession(
       maybeWarmManagedRefinerPromptCache();
     },
     async stop(stopOptions?: MobileVoiceStopOptions) {
+      if (stopOptions?.interrupted && runPhase === 'failed' && controllerError) {
+        await audioStopping;
+        return latestDraft;
+      }
       if (runPhase === 'running') runPhase = 'stopping';
       if (stopOptions?.interrupted && runPhase === 'stopping') {
         captureStopRequestedAt = Date.now();

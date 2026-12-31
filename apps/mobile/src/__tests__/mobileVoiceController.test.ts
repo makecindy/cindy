@@ -202,6 +202,138 @@ describe('mobileVoiceController', () => {
     expect(result).toBe('refined raw final');
   });
 
+  it.each(['recognition error', 'failed reconnect', 'both providers failed'] as const)(
+    'releases capture without a tap after %s and preserves transcribed text', async failure => {
+      const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+      const stopCapture = vi.fn(async () => undefined);
+      const asr = new FinalOnlyAsrProvider();
+      if (failure !== 'recognition error') {
+        Object.assign(asr, { recover: async () => { throw new Error('offline'); } });
+      }
+      const local = failure === 'both providers failed' ? new FinalOnlyAsrProvider() : null;
+      const onError = vi.fn();
+      const onStateChanged = vi.fn();
+      const onAudioLevel = vi.fn();
+      let frame!: () => void;
+      keepAwakeNative.deactivate.mockClear();
+      vi.mocked(startMobileRealtimeAudio).mockImplementationOnce(async ({ onChunk }) => {
+        frame = () => onChunk({
+          pcm16: new Int16Array(480).fill(2000).buffer,
+          trace: { capturedAt: Date.now(), convertedAt: Date.now(), chunkIndex: 1, sampleRate: 24000, durationMs: 20 },
+        });
+        return stopCapture;
+      });
+      const session = createMobileVoiceControllerSession({
+        credential: credential(), initialDraft: '', asr, onDeviceAsr: local, refiner: null,
+        onDraftChanged: vi.fn(), onStateChanged, onAudioLevel, onError,
+      });
+      vi.useFakeTimers();
+      try {
+        await session.start();
+        await vi.dynamicImportSettled();
+        frame();
+        asr.emit({ type: 'stable', text: 'already dictated', at: Date.now() });
+        local?.emit({ type: 'error', message: 'local speech unavailable', at: Date.now() });
+        expect(stopCapture).not.toHaveBeenCalled();
+        expect(onError).not.toHaveBeenCalled();
+        asr.emit(failure === 'recognition error'
+          ? { type: 'error', message: 'recognition failed', at: Date.now() }
+          : { type: 'disconnected', at: Date.now() });
+        await vi.advanceTimersByTimeAsync(100);
+        expect(onError).toHaveBeenCalledOnce();
+        expect(onStateChanged).toHaveBeenLastCalledWith('error');
+        expect(session.currentDraft()).toBe('already dictated');
+        expect(stopCapture).toHaveBeenCalledOnce();
+        expect(keepAwakeNative.deactivate).toHaveBeenCalledOnce();
+        frame();
+        expect(onAudioLevel).toHaveBeenCalledOnce();
+        await session.cancel();
+        expect(stopCapture).toHaveBeenCalledOnce();
+        expect(keepAwakeNative.deactivate).toHaveBeenCalledOnce();
+      } finally {
+        await session.cancel();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('does not reopen a queued microphone after recognition has already failed', async () => {
+    const pending = Promise.withResolvers<void>();
+    const asr = new FinalOnlyAsrProvider();
+    const open = vi.fn();
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), initialDraft: '', asr, refiner: null, onDraftChanged: vi.fn(),
+      startAudio: async ({ signal }) => {
+        await pending.promise;
+        if (signal?.aborted) throw new Error('cancelled');
+        open();
+        return async () => undefined;
+      },
+    });
+    const starting = session.start();
+    await vi.dynamicImportSettled();
+    asr.emit({ type: 'error', message: 'terminal', at: Date.now() });
+    pending.resolve();
+    await expect(starting).rejects.toThrow('terminal');
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each(['reconnect', 'local fallback'])('continues capturing after %s', async path => {
+    const recover = vi.fn(async () => {
+      if (path === 'local fallback') throw new Error('offline');
+    });
+    const cloud = Object.assign(new FinalOnlyAsrProvider(), { recover });
+    const local = path === 'local fallback' ? new FinalOnlyAsrProvider() : null;
+    const stopCapture = vi.fn(async () => undefined);
+    const onError = vi.fn();
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), initialDraft: '', asr: cloud, onDeviceAsr: local, refiner: null,
+      onDraftChanged: vi.fn(), onError, startAudio: async input => {
+        await startAudibleAudio(input);
+        return stopCapture;
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      await session.start();
+      cloud.emit({ type: 'disconnected', at: Date.now() });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(recover).toHaveBeenCalledOnce();
+      (local ?? cloud).emit({ type: 'stable', text: 'still listening', at: Date.now() });
+      expect(session.currentDraft()).toBe('still listening');
+      expect(onError).not.toHaveBeenCalled();
+      expect(stopCapture).not.toHaveBeenCalled();
+    } finally {
+      await session.cancel();
+      vi.useRealTimers();
+    }
+    expect(stopCapture).toHaveBeenCalledOnce();
+  });
+
+  it('stops capture once when recognition fails while a manual stop is draining', async () => {
+    const drain = Promise.withResolvers<void>();
+    const stopCapture = vi.fn(() => drain.promise);
+    const asr = new FinalOnlyAsrProvider();
+    const onError = vi.fn();
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), asr, refiner: null, initialDraft: '', onDraftChanged: vi.fn(), onError,
+      startAudio: async input => {
+        await startAudibleAudio(input);
+        return stopCapture;
+      },
+    });
+    await session.start();
+    asr.emit({ type: 'stable', text: 'keep this', at: Date.now() });
+    const stopping = session.stop();
+    expect(stopCapture).toHaveBeenCalledOnce();
+    asr.emit({ type: 'error', message: 'recognition failed', at: Date.now() });
+    drain.resolve();
+    await expect(stopping).rejects.toThrow();
+    expect(session.currentDraft()).toBe('keep this');
+    expect(onError).toHaveBeenCalledOnce();
+    expect(stopCapture).toHaveBeenCalledOnce();
+  });
+
   it.each(['stop', 'cancel', 'capture failure', 'failed start'] as const)(
     'keeps the screen awake while capturing and lets it sleep after %s',
     async (ending) => {

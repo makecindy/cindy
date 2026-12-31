@@ -43,6 +43,17 @@ afterEach(async () => {
   __testing.resetNativeBindingForTests();
 });
 
+function dictationCredential(): Parameters<typeof createMobileVoiceControllerSession>[0]['credential'] {
+  return {
+    temporary: true, credentialVersion: 1, issuedAt: '', syncedAt: '', storageVersion: 1,
+    hostDeviceId: 'host', proxyBaseUrl: 'https://voice.example.test', proxyApiKey: '',
+    asr: { provider: 'litellm-volcengine-sauc-asr', model: 'test', auth: 'api-key',
+      mode: 'provider-native-websocket', pcmSampleRate: 16_000, protocolProfile: 'volcengine-sauc-duration' },
+    refiner: { provider: 'managed', model: 'test', auth: 'api-key', transport: 'litellm-chat-completions',
+      endpointPath: '/v1/chat/completions' },
+  };
+}
+
 describe('mobileRealtimeAudio', () => {
   it('replays a packet rejected after stop even when its event beat the native start receipt', async () => {
     let listener!: (event: unknown) => void;
@@ -234,14 +245,7 @@ describe('mobileRealtimeAudio', () => {
     let emit!: Parameters<import('@cindy/voice-input-core').AsrProvider['onEvent']>[0];
     const appendAudio = vi.fn();
     const session = createMobileVoiceControllerSession({
-      credential: {
-        temporary: true, credentialVersion: 1, issuedAt: '', syncedAt: '', storageVersion: 1,
-        hostDeviceId: 'host', proxyBaseUrl: 'https://voice.example.test', proxyApiKey: '',
-        asr: { provider: 'litellm-volcengine-sauc-asr', model: 'test', auth: 'api-key',
-          mode: 'provider-native-websocket', pcmSampleRate: 16_000, protocolProfile: 'volcengine-sauc-duration' },
-        refiner: { provider: 'managed', model: 'test', auth: 'api-key', transport: 'litellm-chat-completions',
-          endpointPath: '/v1/chat/completions' },
-      },
+      credential: dictationCredential(),
       asr: {
         onEvent(listener) { emit = listener; },
         async start() { emit({ type: 'connected', at: Date.now() }); },
@@ -431,6 +435,47 @@ describe('mobileRealtimeAudio', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('releases the recorder for an immediate retry and ignores late cleanup of the failed run', async () => {
+    const draining = Promise.withResolvers<void>();
+    const native = {
+      addListener: vi.fn(() => ({ remove: vi.fn() })),
+      start: vi.fn(async () => undefined),
+      stop: vi.fn<() => Promise<void>>().mockReturnValueOnce(draining.promise).mockResolvedValue(undefined),
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    let emit!: Parameters<import('@cindy/voice-input-core').AsrProvider['onEvent']>[0];
+    const first = createMobileVoiceControllerSession({
+      credential: dictationCredential(),
+      asr: {
+        onEvent(listener) { emit = listener; },
+        async start() { emit({ type: 'connected', at: Date.now() }); },
+        appendAudio: vi.fn(), flushAudio: vi.fn(async () => {}), stop: vi.fn(async () => {}),
+      },
+      refiner: null, initialDraft: '', onDraftChanged: vi.fn(),
+    });
+    vi.useFakeTimers();
+    let retry: ReturnType<typeof startMobileRealtimeAudio> | undefined;
+    try {
+      await first.start();
+      emit({ type: 'error', message: 'failed', at: Date.now() });
+      retry = startMobileRealtimeAudio({ onChunk: vi.fn() });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(native.start).toHaveBeenCalledOnce();
+      draining.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(native.start).toHaveBeenCalledTimes(2);
+      emit({ type: 'disconnected', at: Date.now() });
+      await first.cancel();
+      expect(native.stop).toHaveBeenCalledOnce();
+    } finally {
+      draining.resolve();
+      await first.cancel();
+      if (retry) await (await retry)();
+      vi.useRealTimers();
+    }
+    expect(native.stop).toHaveBeenCalledTimes(2);
   });
 
   it('waits for the previous singleton recorder to finish starting and stopping before reuse', async () => {
