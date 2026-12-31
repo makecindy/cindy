@@ -367,6 +367,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     billingCurrency: async () => 'CNY',
     assertProfileWritable: writable,
     holdGeneration: () => hold.generation,
+    enqueueSessionWrite: async (_sessionId, _label, write) => write(),
   });
   const rejectedKeys: string[] = [];
   const access = signedIn

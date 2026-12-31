@@ -754,3 +754,43 @@ it('fences an owner switch during media retention without committing into either
   expect((await command(storage, sender, { action: 'snapshot' })).entries).toEqual([]);
   await expect(storage.command(sender, { action: 'snapshot', owner: oldOwner })).rejects.toThrow('OWNER_CHANGED');
 });
+
+it.each(['adopt', 'preserve'] as const)('%s keeps proof of non-submission only until delivery is attempted', async (policy) => {
+  const storage = make(undefined, policy); const sender = windowSender().sender; const row = draft('proof');
+  const saved = () => JSON.parse(readFileSync(file(row), 'utf8')) as BotGroupOutboxStoredEntry;
+  await enqueue(storage, sender, { ...row, unsubmitted: undefined });
+  expect(saved().unsubmitted).toBe(true);
+  const execution = await claim(storage, sender, row);
+  let duringDelivery: BotGroupOutboxStoredEntry | undefined;
+  await storage.send(sender, row.input as unknown as BotGroupSendInput, execution, async () => {
+    duringDelivery = saved();
+    return { ok: false, errorCode: 'INTERNAL', message: '' };
+  });
+  expect(duringDelivery).not.toHaveProperty('unsubmitted');
+  expect(saved()).not.toHaveProperty('unsubmitted');
+  const retried = await command(storage, sender, { action: 'retry', groupId: 'room', clientId: 'proof', entryRevision: saved().entryRevision });
+  expect(retried.entries[0]).not.toHaveProperty('unsubmitted');
+});
+
+it('restores proof of non-submission only after an explicit rate-limit refusal', async () => {
+  const storage = make(); const sender = windowSender().sender; const row = draft('limited');
+  await enqueue(storage, sender, row);
+  const execution = await claim(storage, sender, row);
+  await storage.send(sender, row.input as unknown as BotGroupSendInput, execution,
+    async () => ({ ok: false, errorCode: 'SERVICE_ERROR', retryAt: Date.now() + 60_000, message: '' }));
+  const restarted = await command(make(), windowSender().sender, { action: 'snapshot' });
+  expect(restarted.entries[0]).toMatchObject({ status: 'sending', unsubmitted: true });
+});
+
+it('does not invent proof for older rows, including resubmission of the same content', async () => {
+  const older = { ...draft('older'), coordinated: true, entryRevision: 1, queueOrdinal: 1, enqueueOperationId: 'enqueue-older' };
+  mkdirSync(path.join(root, owner.dataOwnerId), { recursive: true });
+  writeFileSync(file(older), JSON.stringify(older));
+  const storage = make(); const sender = windowSender().sender;
+  const snapshot = await command(storage, sender, { action: 'snapshot' });
+  expect(snapshot.entries[0]).not.toHaveProperty('unsubmitted');
+  await command(storage, sender, { action: 'edit', groupId: 'room', clientId: 'older', entryRevision: 1, operationId: 'edit-older' });
+  const again = await enqueue(storage, sender, { ...draft('older'), unsubmitted: true }, 'enqueue-older-again',
+    { groupId: 'room', clientId: 'older', revision: 2 });
+  expect(again.entries[0]).not.toHaveProperty('unsubmitted');
+});

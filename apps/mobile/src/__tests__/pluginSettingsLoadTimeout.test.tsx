@@ -52,6 +52,7 @@ vi.mock("@/auth/authOwnerGeneration", () => ({
   isMobileAuthOwnerCurrent: () => true,
 }));
 vi.mock("@/device-link/DeviceLinkContext", () => ({ useDeviceLink: () => link }));
+vi.mock("@/notifications/backgroundWork", () => ({ beginBackgroundWork: vi.fn() }));
 vi.mock("../plugins/PluginDirectoryPicker", () => ({ PluginDirectoryPicker: () => null }));
 vi.mock("../plugins/PluginNotice", async () => {
   const React = await import("react");

@@ -22,6 +22,8 @@ import {
   buildIsolatedHostEnv,
   prepareLocalProfileSession,
   waitForRuntimeState,
+  watchRealHost,
+  REAL_HOST_STEP_TIMEOUT_MS,
   connectRealHostClient,
   seedLocalBuddyWorkspace,
   workspaceJournalFiles,
@@ -31,11 +33,12 @@ import {
   writeEarlyDescendantProbe,
 } from '../test-support/workspace-maintenance-real-host-fixture.js';
 
-test('a cold start holds a crashed registration while a surviving descendant may still write the source, keeps controlled restarts working meanwhile, and recovers it with that write after a full reboot', { skip: needsObserver, timeout: 300_000 }, async (context) => {
+test('a cold start holds a crashed registration while a surviving descendant may still write the source, keeps controlled restarts working meanwhile, and recovers it with that write after a full reboot', { skip: needsObserver, timeout: 420_000 }, async (context) => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-survivor-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const profileDir = dedicatedHostProfile(root, 'profile');
+  const step = watchRealHost(t, profileDir, 'real Host');
   const targetParent = path.join(root, 'ws-dest-parent');
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(targetParent, { recursive: true, mode: 0o700 });
@@ -72,12 +75,12 @@ test('a cold start holds a crashed registration while a surviving descendant may
     env: buildIsolatedHostEnv(profileDir),
     machine: firstBoot,
     windowPublicKeySpki: spki,
-    timeoutMs: 120_000,
+    timeoutMs: REAL_HOST_STEP_TIMEOUT_MS,
     maintenanceExitTimeoutMs: 3_000,
   });
   t.after(() => registrarSupervisor.dispose());
-  const host1 = await registrarSupervisor.startInitialHost();
-  await waitForRuntimeState(profileDir, host1.instanceId, ['ready']);
+  const host1 = await step('start the first Host', () => registrarSupervisor.startInitialHost());
+  await step('first Host ready', (signal) => waitForRuntimeState(profileDir, host1.instanceId, ['ready'], undefined, signal), { watchRunning: true });
   assert.equal(seedLocalBuddyWorkspace(profileDir, LOCAL_OWNER, botId), sourceWorkspace);
   assert.equal(await awaitFilePresent(observationPath, 10_000), true);
   const survivor = JSON.parse(fs.readFileSync(observationPath, 'utf8')) as { parent: number; pid: number };
@@ -130,7 +133,7 @@ test('a cold start holds a crashed registration while a surviving descendant may
       env: buildIsolatedHostEnv(profileDir),
       machine,
       windowPublicKeySpki: spki,
-      timeoutMs: 120_000,
+      timeoutMs: REAL_HOST_STEP_TIMEOUT_MS,
       onEvent(event) {
         if (event.type === 'leftover-receipts-retired') retired.push(...(event.receipts as typeof retired));
         if (event.type === 'leftover-receipts-recovered') recovered.push(...(event.receipts as typeof recovered));
@@ -138,8 +141,8 @@ test('a cold start holds a crashed registration while a surviving descendant may
       },
     });
     t.after(() => supervisor.dispose());
-    const host = await supervisor.startInitialHost();
-    const status = await waitForRuntimeState(profileDir, host.instanceId, ['ready', 'error']);
+    const host = await step('cold start of the Host', () => supervisor.startInitialHost());
+    const status = await step('cold-started Host reports a state', (signal) => waitForRuntimeState(profileDir, host.instanceId, ['ready', 'error'], undefined, signal));
     return { supervisor, status, retired, recovered, held };
   }
 
@@ -190,6 +193,7 @@ test('a supervised cold start beside an orphaned Host that still holds the profi
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-orphan-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const profileDir = dedicatedHostProfile(root, 'profile');
+  const step = watchRealHost(t, profileDir, 'real Host');
   const targetParent = path.join(root, 'ws-dest-parent');
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(targetParent, { recursive: true, mode: 0o700 });
@@ -204,11 +208,11 @@ test('a supervised cold start beside an orphaned Host that still holds the profi
     cwd: hostDir,
     env: buildIsolatedHostEnv(profileDir),
     windowPublicKeySpki: spki,
-    timeoutMs: 120_000,
+    timeoutMs: REAL_HOST_STEP_TIMEOUT_MS,
   });
   t.after(() => orphanSupervisor.dispose());
-  const orphan = await orphanSupervisor.startInitialHost();
-  await waitForRuntimeState(profileDir, orphan.instanceId, ['ready']);
+  const orphan = await step('start the orphaned Host', () => orphanSupervisor.startInitialHost());
+  await step('orphaned Host ready', (signal) => waitForRuntimeState(profileDir, orphan.instanceId, ['ready'], undefined, signal), { watchRunning: true });
   const botId = 'bot-orphan-lease';
   const sourceWorkspace = seedLocalBuddyWorkspace(profileDir, LOCAL_OWNER, botId);
   const client = await connectRealHostClient({

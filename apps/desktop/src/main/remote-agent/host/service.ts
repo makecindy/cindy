@@ -66,8 +66,10 @@ import { groupFastPolicyStore } from '../../provider-group/fastPolicyStore.js';
 import { captureProviderManagementScope } from '../../provider-group/managementScope.js';
 import { createSubscriptionFastPolicy } from '../../maker-host/subscription-fast-policy.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL, isPluginEngineProviderIdShape, parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
-import { canSwitchHostedPluginEngineAccount, readBoundPluginEngineBelowReserve } from '../../plugin-engine-accounts/runtime.js';
-import { canSwitchHostedSubscriptionAccount, readBoundSubscriptionBelowReserve } from '../../subscription-accounts/runtime.js';
+import { canSwitchHostedPluginEngineAccount, readBoundPluginEngineReserveHold } from '../../plugin-engine-accounts/runtime.js';
+import { canSwitchHostedSubscriptionAccount, readBoundSubscriptionReserveHold } from '../../subscription-accounts/runtime.js';
+import { resolveSubscriptionPoolProvider } from '../../subscription-accounts/placement.js';
+import { readStandaloneCodexReserveHold } from '../../subscription-accounts/standaloneCodexReserve.js';
 import { readHostProviderShareReserve, resolveDesktopHostedReservePercent } from '../../device-link/providerShareReserveRuntime.js';
 import { hostSessionIdFor } from './sessionIdentity.js';
 import { canSwitchRelayMemberAccount } from './relayMemberAccountProbe.js';
@@ -83,7 +85,7 @@ import { bindHostedSessionProvider, hasHostedSessionModelAccess } from '../../ma
 import { hostedProviderOffersModel } from '../../maker-host/guest-provider-route-store.js';
 import { isRemoteProviderInvocationAllowed } from '../../maker-host/remote-provider-access-store.js';
 import { createGuestProviderRouteBinder, guestProviderModelIds, resolveGuestProviderId, resolveSharedProviderId } from './providerAccess';
-import { createRemoteAgentHost, type GroupRelayLoad, type HostedStartInput, type RemoteAgentHost, type RunUsageRecord } from './runHost';
+import { createRemoteAgentHost, type GroupRelayLoad, type HostedStartInput, type RemoteAgentHost, type RemoteAgentHostDeps, type RunUsageRecord } from './runHost';
 import { relayKeyFor, reshareKeyForGuest } from './groupRelay.js';
 import { purgeClaudeHostedSessionArtifacts, purgeClaudeHostedTranscripts, purgePiHostedSubagentRuns } from './transcripts';
 import { captureGeneratedImageStorage, generatedImageErrorCode, handleGeneratedImageArtifacts, prepareGeneratedImageTransport } from '../../cindy-media/generatedImageStorage';
@@ -138,6 +140,7 @@ function shareTaskModelAllowed(controller: string, model: string, sessionId?: st
 }
 
 export function installRemoteAgentHost(options: {
+  getTextGenerator?: RemoteAgentHostDeps['getTextGenerator'];
   getMaker: () => Maker;
   userDataDir: string;
   managedSkills?: () => Promise<Array<{ command: string; dir: string }>>;
@@ -964,6 +967,8 @@ export function installRemoteAgentHost(options: {
   };
 
   host = createRemoteAgentHost({
+    getTextGenerator: options.getTextGenerator,
+    textReservePercent: providerId => resolveDesktopHostedReservePercent({ providerId, guest: false }),
     runtimeSelectionDeviceId: getSelfDeviceId,
     nativeHistory: createNativeHistoryTransfer(path.join(options.userDataDir, 'native-history-transfers'), nativeHistoryStorage(options.userDataDir)),
     fastPolicy: receiveGroupFastPolicy,
@@ -1073,12 +1078,15 @@ export function installRemoteAgentHost(options: {
           assertQuota: assertOwnerTokenLimit,
         });
       },
-      isAllowed: (providerId, controller, model, sessionId) => {
+      isAllowed: (providerId, controller, model, sessionId, purpose) => {
         const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;
-        return (isProviderSharePeer(controller) ? guestAllows(controller, providerId, sessionId) : isRemoteProviderInvocationAllowed(providerId))
-          && shareTaskModelAllowed(controller, model ?? '', sessionId)
-          && remoteModelAccess.allows(providerId, model ?? '', access?.memberId)
-          && (isProviderSharePeer(controller) ? assertMemberBudget(providerId, model ?? '', access?.memberId) : assertOwnerTokenLimit(providerId), true);
+        const guest = isProviderSharePeer(controller);
+        if (!(guest ? guestAllows(controller, providerId, sessionId) : isRemoteProviderInvocationAllowed(providerId))
+          || !shareTaskModelAllowed(controller, model ?? '', sessionId)
+          || !remoteModelAccess.allows(providerId, model ?? '', access?.memberId)) return false;
+        if (guest) assertMemberBudget(providerId, model ?? '', access?.memberId);
+        else if (purpose !== 'text-result') assertOwnerTokenLimit(providerId);
+        return true;
       },
     },
     bindGuestProviderRoute: createGuestProviderRouteBinder({
@@ -1233,15 +1241,27 @@ export function installRemoteAgentHost(options: {
       });
       if (!effectiveReserve) return 'ok';
       if (isPluginEngineProviderIdShape(providerId)) {
-        const below = await readBoundPluginEngineBelowReserve(
+        const pluginHold = await readBoundPluginEngineReserveHold(
           providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
         ).catch(() => undefined);
-        return below === true ? 'below-reserve' : 'ok';
+        if (pluginHold === 'quotaUnreadable') return 'quota-unreadable';
+        return pluginHold ? 'below-reserve' : 'ok';
       }
-      const below = await readBoundSubscriptionBelowReserve(
-        providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
-      ).catch(() => undefined);
-      return below === true ? 'below-reserve' : 'ok';
+      const reportFailure = (stage: string, code: string) =>
+        warnCapacity(`hosted_reserve:${stage}:${code}`, 'hosted reserve check could not read the quota', { stage, code });
+      let stage = 'account-pool-lookup';
+      try {
+        const pooled = resolveSubscriptionPoolProvider(providerId);
+        stage = pooled ? 'pool-account' : 'separate-login';
+        const hold = await (pooled
+          ? readBoundSubscriptionReserveHold(providerId, hostSessionId, model, effectiveReserve, nativeSessionId)
+          : readStandaloneCodexReserveHold(providerId, model, effectiveReserve, reportFailure));
+        if (hold === 'quotaUnreadable') return 'quota-unreadable';
+        return hold ? 'below-reserve' : 'ok';
+      } catch {
+        reportFailure(stage, 'FAILED');
+        return 'quota-unreadable';
+      }
     },
     groupContinuity: hasProviderGroupContinuityHandler,
     directGuestExecution: {
@@ -1301,7 +1321,7 @@ export function installRemoteAgentHost(options: {
           finish();
         }
       },
-      async allocate(controller, request) {
+      async allocate(controller, request, onPolicy) {
         await usage.preload?.();
         const preparing = request.op === 'standby-prepare';
         const requestedExecutor = request.op === 'allocate' ? request.preferredExecutorDeviceId : undefined;
@@ -1378,8 +1398,11 @@ export function installRemoteAgentHost(options: {
         const access = ownedProviderShareGuestAccess(controller);
         if (peer?.role !== 'guest' || !access || !isRemoteProviderInvocationAllowed(access.providerId)) return unavailable('denied');
         if (!remoteModelAccess.allowsDelegatedExecution(access.providerId, request.model, access.memberId)) {
-          return unavailable(remoteModelAccess.allows(access.providerId, request.model, access.memberId) ? 'policy' : 'model');
+          if (!remoteModelAccess.allows(access.providerId, request.model, access.memberId)) return unavailable('model');
+          onPolicy?.(false);
+          return unavailable('policy');
         }
+        onPolicy?.(true);
         if (!directRoutes.has(routeKey)) {
           if (directRoutes.size + reservedDirectRoutes.size >= maxDirectRoutes) {
             const now = Date.now();

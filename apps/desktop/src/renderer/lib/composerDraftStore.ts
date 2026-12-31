@@ -375,6 +375,8 @@ export function mergeIncomingAttachments(
   spills?: ReadonlyMap<string, DraftImageGeneration>,
   order?: LocalAttachmentOrder,
   unconfirmedLocalAttachmentIds?: ReadonlySet<string>,
+  preserveLocalAnnotationIds?: ReadonlySet<string>,
+  hostAuthoritativeAnnotationIds?: ReadonlySet<string>,
 ): AttachedFile[] {
   const existingById = new Map(existing.map((item) => [item.id, item]));
   const mergedIncoming = incoming.map((item) => {
@@ -412,11 +414,33 @@ export function mergeIncomingAttachments(
     ) {
       return prev;
     }
-    if (
-      !prev.annotated &&
-      (prev.annotationStrokes?.length ?? 0) > 0 &&
-      (sameUnderlying || (!prev.remoteMediaUrl && prev.size === item.size))
-    ) {
+    const hasLocalUnburnedStrokes = !prev.annotated && (prev.annotationStrokes?.length ?? 0) > 0;
+    const incomingHasStrokes = (item.annotationStrokes?.length ?? 0) > 0;
+    const sameImageForAnnotations =
+      sameUnderlying || (!prev.remoteMediaUrl && prev.size === item.size);
+    if (!prev.annotated && sameImageForAnnotations && preserveLocalAnnotationIds?.has(item.id)) {
+      if (hasLocalUnburnedStrokes) {
+        return {
+          ...merged,
+          annotationStrokes: prev.annotationStrokes,
+          ...(prev.annotationImageSize ? { annotationImageSize: prev.annotationImageSize } : {}),
+          ...(prev.annotationSourceUrl ? { annotationSourceUrl: prev.annotationSourceUrl } : {}),
+          ...(prev.annotationRegions ? { annotationRegions: prev.annotationRegions } : {}),
+          ...(prev.annotationCrop ? { annotationCrop: prev.annotationCrop } : {}),
+          ...(prev.baseAnnotated ? { baseAnnotated: prev.baseAnnotated } : {}),
+        };
+      }
+      const cleared = { ...merged };
+      delete cleared.annotationStrokes;
+      delete cleared.annotationImageSize;
+      return cleared;
+    }
+    const shouldPreserveLocalAnnotations =
+      hasLocalUnburnedStrokes &&
+      sameImageForAnnotations &&
+      !incomingHasStrokes &&
+      !hostAuthoritativeAnnotationIds?.has(item.id);
+    if (shouldPreserveLocalAnnotations) {
       return {
         ...merged,
         annotationStrokes: prev.annotationStrokes,
@@ -425,6 +449,17 @@ export function mergeIncomingAttachments(
         ...(prev.annotationRegions ? { annotationRegions: prev.annotationRegions } : {}),
         ...(prev.annotationCrop ? { annotationCrop: prev.annotationCrop } : {}),
         ...(prev.baseAnnotated ? { baseAnnotated: prev.baseAnnotated } : {}),
+      };
+    }
+    if (
+      incomingHasStrokes &&
+      !merged.annotationImageSize &&
+      prev.annotationImageSize &&
+      JSON.stringify(prev.annotationStrokes ?? null) === JSON.stringify(item.annotationStrokes ?? null)
+    ) {
+      return {
+        ...merged,
+        annotationImageSize: prev.annotationImageSize,
       };
     }
     return merged;
@@ -543,6 +578,7 @@ const syncBridge = createComposerDraftSyncBridge({
     return {
       text: existing?.text ?? null,
       attachments: existing?.attachments ?? [],
+      browserComments: existing?.browserComments ?? [],
       hasPendingLocalTextTimer: persistTimers.has(key),
     };
   },
@@ -555,14 +591,22 @@ const syncBridge = createComposerDraftSyncBridge({
     if (update.op === 'clear') {
       cancelPendingDraftAttachments(localKey);
       cancelPersistDraft(key);
+      const nextBrowserComments =
+        update.browserComments !== undefined
+          ? update.browserComments
+          : (existing?.browserComments ?? []);
+      const browserCommentsChanged =
+        JSON.stringify(existing?.browserComments ?? []) !== JSON.stringify(nextBrowserComments);
       const hadContent = Boolean(
         (existing?.text && tiptapDocHasContent(existing.text)) ||
-        (existing?.attachments.length ?? 0) > 0,
+        (existing?.attachments.length ?? 0) > 0 ||
+        browserCommentsChanged,
       );
       const next: ComposerDraft = {
         ...(existing ?? { text: null, attachments: [] }),
         text: null,
         attachments: [],
+        browserComments: nextBrowserComments,
       };
       if (draftHasContent(next)) {
         storeDraft(key, next);
@@ -591,6 +635,8 @@ const syncBridge = createComposerDraftSyncBridge({
               update.targetDeviceId ? undefined : draftImageGenerations.get(key),
               order,
               update.unconfirmedLocalAttachmentIds,
+              update.preserveLocalAnnotationIds,
+              update.hostAuthoritativeAnnotationIds,
             )
           : update.attachments
         : existingAttachments;
@@ -601,10 +647,19 @@ const syncBridge = createComposerDraftSyncBridge({
       existing !== undefined &&
       areSyncedAttachmentListsEqual(existingAttachments, candidateAttachments);
     const nextAttachments = attachmentsUnchanged ? existingAttachments : candidateAttachments;
+    const existingBrowserComments = existing?.browserComments ?? [];
+    const candidateBrowserComments =
+      update.browserComments !== undefined ? update.browserComments : existingBrowserComments;
+    const browserCommentsUnchanged =
+      existing !== undefined &&
+      JSON.stringify(existingBrowserComments) === JSON.stringify(candidateBrowserComments);
+    const nextBrowserComments = browserCommentsUnchanged
+      ? existingBrowserComments
+      : candidateBrowserComments;
     const existingText = existing?.text ?? null;
     const nextText = update.text !== undefined ? update.text : existingText;
     if (update.text !== undefined) cancelPersistDraft(key);
-    if (existing && attachmentsUnchanged) {
+    if (existing && attachmentsUnchanged && browserCommentsUnchanged) {
       if (existingText === nextText || JSON.stringify(existingText) === JSON.stringify(nextText)) return;
       if (!tiptapDocHasContent(existingText) && !tiptapDocHasContent(nextText)) {
         storeDraft(key, { ...existing, text: nextText });
@@ -615,6 +670,7 @@ const syncBridge = createComposerDraftSyncBridge({
       ...(existing ?? { text: null, attachments: [] }),
       text: nextText,
       attachments: nextAttachments,
+      browserComments: nextBrowserComments,
     };
     if (draftHasContent(nextDraft)) {
       storeDraft(key, nextDraft);
@@ -812,6 +868,7 @@ function schedulePersistDraft(sessionId: string, key: string): void {
   if (!isPersistableDraftKey(sessionId, key)) return;
   if (isHostComposerDraftBridgeAvailable()) {
     void syncBridge.syncAttachmentDiff(sessionId, drafts.get(key)?.attachments ?? []);
+    void syncBridge.syncBrowserCommentsDiff(sessionId, drafts.get(key)?.browserComments ?? []);
   }
   cancelPersistDraft(key);
   persistTimers.set(
@@ -1561,8 +1618,8 @@ export function getAllDraftAttachmentUrls(): string[] {
       if (att.annotationSourceUrl) urls.add(att.annotationSourceUrl);
     }
     for (const comment of draft.browserComments ?? []) {
-      if (comment.screenshot.url) urls.add(comment.screenshot.url);
-      if (comment.screenshot.annotationSourceUrl) {
+      if (comment.screenshot?.url) urls.add(comment.screenshot.url);
+      if (comment.screenshot?.annotationSourceUrl) {
         urls.add(comment.screenshot.annotationSourceUrl);
       }
     }

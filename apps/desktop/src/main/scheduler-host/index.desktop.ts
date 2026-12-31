@@ -6,7 +6,7 @@ import {
   resolveDesktopBoundScheduleModelGroup,
 } from '../model-groups/sessionStart.desktop.js';
 import { hasModelGroup } from '../model-groups/store.js';
-import { app } from 'electron';
+import { app, net } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
 import type { BrowserWindow } from 'electron';
@@ -272,6 +272,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
   canTick: createSleepSchedulerGate({
     probeConnectivity: () => checkHostOutboundConnectivity(),
+    isSystemReportedOffline: () => !net.isOnline(),
     log: (message, fields) => sleepAwareLog.info(message, fields),
   }),
   didSystemSuspendSince: (sinceMs) => didSystemSuspendSince(sinceMs),

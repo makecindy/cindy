@@ -1154,17 +1154,6 @@ it('rechecks a partial ACP catalog before evaluating model group candidates and 
   host.route = { ...host.route, candidates: [{ ...target, agentDeviceId }] };
   expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'routed', route: { ...target, agentDeviceId } });
   expect(readRemotePluginEngines).toHaveBeenCalledWith(agentDeviceId, { catalog: true, forAdmission: true });
-
-  vi.mocked(readRemotePluginEngines).mockClear();
-  desktopModelGroupRuntime.invalidateRemoteCatalogs();
-  await desktopModelGroupRuntime.refreshAutoModelGroupRoutes({ waitRemote: false });
-  await Promise.resolve();
-  await Promise.resolve();
-  expect(readRemotePluginEngines).toHaveBeenCalledWith(agentDeviceId, {
-    catalog: true,
-    live: true,
-    captureSourceStatus: expect.any(Function),
-  });
 });
 
 it('does not let a slow tail cold ACP candidate block a ready primary, while still waiting when only slow cold ACP candidates can serve the route', async () => {
@@ -1991,4 +1980,26 @@ it('preserves short session classification when windowMinutes is 0 while keeping
     ['Gemini Models · weekly', 0],
     ['monthly', 0],
   ]);
+});
+
+it('reads remote plugin engines for admission unless the read is a background refresh', async () => {
+  const { readRemotePluginEngines } = await import('../../remote-agent/controller/deviceCatalog.desktop.js');
+  const { desktopModelGroupRuntime } = await import('../desktopResolver.js');
+  const agentDeviceId = 'background-peer';
+  host.locations = [{ agentDeviceId }];
+  const read = vi.mocked(readRemotePluginEngines);
+  const optionsFor = () => read.mock.calls.filter(([id]) => id === agentDeviceId).map(([, options]) => options);
+  let clock = Date.now() + 10 * 60_000;
+  const now = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+  try {
+    desktopModelGroupRuntime.invalidateRemoteCatalogs();
+    await desktopModelGroupRuntime.refreshAutoModelGroupRoutes({ waitRemote: true });
+    expect(optionsFor()).toEqual([expect.objectContaining({ catalog: true, forAdmission: true, live: true })]);
+    clock += 61_000;
+    await desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
+    await vi.waitFor(() => expect(optionsFor()).toHaveLength(2));
+    expect(optionsFor()[1]).toEqual({ catalog: true });
+  } finally {
+    now.mockRestore();
+  }
 });

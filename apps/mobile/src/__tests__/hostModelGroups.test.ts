@@ -45,7 +45,7 @@ import {
   resolveHostModelGroup,
 } from '@/session/hostModelGroups';
 import {
-  implicitMobileSourceRouteSelection,
+  mobileSourceRouteForModel,
   isMobileSourceRouteProviderId,
   parseHostModelGroupsPayload,
   resolveMobileSourceRouteStoredIdentity,
@@ -719,7 +719,7 @@ describe('host model group strategies', () => {
       expect(merged.shownAs('p1')).toBeNull();
       expect(merged.shownAs('p1', 'sr1:claude-opus')).toBe('sroute:sr1');
       expect(merged.hit('sroute:sr1', 'claude-opus')?.route.id).toBe('sr1:claude-opus');
-      expect(implicitMobileSourceRouteSelection(payload, { providerId: 'p1', model: 'claude-opus' })).toEqual({ type: 'route', id: 'sr1:claude-opus' });
+      expect(mobileSourceRouteForModel(payload, { agent: 'claude-code', providerId: 'p1', agentDeviceId: null, modelId: 'claude-opus' })).toBe(payload?.expandedRoutes[0]);
     } finally {
       resetHostModelGroupsCacheForTests();
       authOwnerTesting.reset();
@@ -791,6 +791,29 @@ describe('host model group strategies', () => {
     }]);
   });
 
+  it('keeps a matching attached route and rejects a restored route for a different model', () => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    const payload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [],
+      expandedRoutes: [
+        ['src:helium', 'gemini-helium'],
+        ['src:neon', 'gemini-4-neon'],
+      ].map(([id, model]) => ({
+        id,
+        name: model,
+        parent: { id: 'auto:agy', name: 'Antigravity' },
+        candidates: [{ agentKind: 'acp', providerId, model }],
+      })),
+    });
+    const selected = { agent: 'acp' as const, providerId, modelId: 'gemini-4-neon', agentDeviceId: null };
+
+    expect(mobileSourceRouteForModel(payload, selected, 'src:helium')?.id).toBe('src:neon');
+    expect(mobileSourceRouteForModel(payload, selected, 'src:neon')?.id).toBe('src:neon');
+    expect(mobileSourceRouteForModel(payload, { ...selected, modelId: 'gemini-other' }, 'src:helium')).toBeNull();
+    expect(mobileSourceRouteForModel(payload, { ...selected, agentDeviceId: 'share:other' }, 'src:neon')).toBeNull();
+  });
+
   it('leaves turned-off source route members listed independently on mobile', () => {
     const provider = (id: string) => ({
       id, name: id, source: 'builtin', agents: ['codex'], auth: { method: 'api-key' }, connected: true, routing: { codex: {} },
@@ -822,8 +845,23 @@ describe('host model group strategies', () => {
     expect(listed.mergedOf('own-gpt', 'gpt-6')).toBeNull();
     expect(listed.mergedOf('openai', 'gpt-6', 'share:s1')).toBeNull();
     expect(listed.mergedOf('openai', 'gpt-6')).toEqual({ providerId: 'sroute:auto:openai', modelId: 'gpt-6' });
-    expect(implicitMobileSourceRouteSelection(payload, { providerId: 'own-gpt', model: 'gpt-6' })).toBeNull();
-    expect(implicitMobileSourceRouteSelection(payload, { providerId: 'openai', model: 'gpt-6', agentDeviceId: 'share:s1' })).toBeNull();
+    expect(mobileSourceRouteForModel(payload, { agent: 'codex', providerId: 'own-gpt', agentDeviceId: null, modelId: 'gpt-6' })).toBeNull();
+    expect(mobileSourceRouteForModel(payload, { agent: 'codex', providerId: 'openai', modelId: 'gpt-6', agentDeviceId: 'share:s1' })).toBeNull();
+  });
+
+  it('honors an attached member before implicit routes and rejects stale or disabled sources', () => {
+    const candidate = { agentKind: 'pi', providerId: 'p', model: 'm' } as const;
+    const parent = { id: 'pool', name: 'Pool' };
+    const first = { id: 'src:first', name: 'First', parent, candidates: [candidate] };
+    const saved = { ...first, id: 'src:saved' };
+    const current = { agent: 'pi', providerId: 'p', modelId: 'm', agentDeviceId: null } as const;
+    const payload = { groups: [], sourceRoutes: [], expandedRoutes: [first, saved] };
+    expect(mobileSourceRouteForModel(payload, current, saved.id)).toBe(saved);
+    expect(mobileSourceRouteForModel(payload, current, 'src:removed')).toBe(first);
+    const disabled = { ...saved, candidates: [{ ...candidate, off: true }] };
+    expect(mobileSourceRouteForModel({ ...payload, expandedRoutes: [disabled, first] }, current, saved.id)).toBe(first);
+    expect(mobileSourceRouteForModel({ ...payload, expandedRoutes: [disabled] }, current, saved.id)).toBeNull();
+    expect(mobileSourceRouteForModel(payload, { ...current, providerId: 'other' }, saved.id)).toBeNull();
   });
 
   it('keeps detached current member visible and maps cross-prefix member wire id on mobile', () => {
@@ -857,6 +895,10 @@ describe('host model group strategies', () => {
       payload,
       remote,
     );
+    const byok = { agent: 'codex', providerId: 'byok-1', agentDeviceId: null, modelId: 'byok/gpt-6' } as const;
+    expect(mobileSourceRouteForModel(payload, byok, 'src:gpt-6')?.id).toBe('src:gpt-6');
+    expect(mobileSourceRouteForModel(payload, { ...byok, agent: 'pi' }, 'src:gpt-6')).toBeNull();
+    expect(mobileSourceRouteForModel(payload, { ...byok, agentDeviceId: 'share:s1' }, 'src:gpt-6')).toBeNull();
     expect(listed.shownAs('openai', null, 'share:s1')).toBeNull();
     expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'openai', 'byok-1']);
     expect(listed.shownModelId('byok-1', 'byok/gpt-6', 'src:gpt-6')).toBe('gpt-6');
@@ -1273,17 +1315,17 @@ describe('host model group strategies', () => {
       modelId: 'gemini-4-neon',
     });
 
-    expect(implicitMobileSourceRouteSelection(payload, {
-      providerId: 'acp-plugin:antigravity:agy',
-      model: 'gemini-4-neon',
-    })).toEqual({ type: 'route', id: 'auto:agy:gemini-4-neon' });
-    expect(implicitMobileSourceRouteSelection(payload, {
-      providerId: 'acp-plugin:antigravity:agy',
-      model: 'claude-opus',
+    expect(mobileSourceRouteForModel(payload, {
+      agent: 'acp', providerId: 'acp-plugin:antigravity:agy',
+      agentDeviceId: null, modelId: 'gemini-4-neon',
+    })).toMatchObject({ id: 'auto:agy:gemini-4-neon' });
+    expect(mobileSourceRouteForModel(payload, {
+      agent: 'acp', providerId: 'acp-plugin:antigravity:agy',
+      agentDeviceId: null, modelId: 'claude-opus',
     })).toBeNull();
-    expect(implicitMobileSourceRouteSelection(payload, {
-      providerId: 'acp-plugin:other:eng',
-      model: 'm1',
+    expect(mobileSourceRouteForModel(payload, {
+      agent: 'acp', providerId: 'acp-plugin:other:eng',
+      agentDeviceId: null, modelId: 'm1',
     })).toBeNull();
 
     const anthropic = {

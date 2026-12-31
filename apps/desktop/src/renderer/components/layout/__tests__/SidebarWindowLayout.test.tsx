@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   selection: undefined as ((id: string | null) => void) | undefined,
   visibility: undefined as ((value: { visible: boolean }) => void) | undefined,
   onShellUnmount: undefined as (() => void) | undefined,
+  syncActiveTurnsFromMain: vi.fn(),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/features/right-sidebar/RightSidebarShell', () => ({ RightSidebarShell: (props: { onActiveTabChange?: typeof h.selection; onTabCreated?: typeof h.created }) => {
@@ -32,7 +33,12 @@ vi.mock('@/features/right-sidebar/globalTabs', () => ({
 }));
 vi.mock('@/features/device-link/useDeviceLinkRemoteProjects', () => ({ useDeviceLinkRemoteProjects() {} }));
 vi.mock('@/cindy-brain/ghostPanels', () => ({ ensureGhostPanelsRegistered() {}, useGhostPanelsSync() {} }));
-vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { initGlobalListeners() {} } }));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    initGlobalListeners() {},
+    syncActiveTurnsFromMain: h.syncActiveTurnsFromMain,
+  },
+}));
 vi.mock('@/hooks/useAppShortcut', () => ({ useAppShortcut() {} }));
 vi.mock('@/hooks/useCloseWindowShortcut', () => ({ useCloseShortcutShellOwner() {} }));
 vi.mock('@/hooks/useLocale', () => ({ useLocale: () => ({ setDisplayLocale() {} }) }));
@@ -452,6 +458,182 @@ it('applies a forwarded preview after the moved-in tab has read its newer saved 
     expect(getBucket(sessionId).tabs.find((tab) => tab.id === tabId)?.state).toMatchObject({ url: cached });
   } finally {
     clearAllBrowserTabNavigations();
+    setDataOwnerGeneration(null, 0);
+  }
+});
+
+it('syncs active turns on mount and hide-to-show transitions in SidebarWindowLayout without double-syncing initial show', async () => {
+  h.syncActiveTurnsFromMain.mockClear();
+  let onVisibility: ((payload: { visible: boolean }) => void) | undefined;
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    rightSidebarWindow: {
+      getContext: async () => null,
+      onContextChanged: subscribe,
+      onTabHandoff: subscribe,
+      rendererReady: async () => {},
+      presentationReady: async () => {},
+      onCommand: subscribe,
+      onVisibilityChanged: (listener: typeof onVisibility) => {
+        onVisibility = listener;
+        return () => {};
+      },
+    },
+  } as unknown as Window['electronAPI'];
+
+  await act(async () => { render(<SidebarWindowLayout />); });
+  expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+  await act(async () => { onVisibility?.({ visible: true }); });
+  expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+  await act(async () => { onVisibility?.({ visible: false }); });
+  expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+  await act(async () => { onVisibility?.({ visible: true }); });
+  expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+});
+
+it('syncs active turns when SidebarTabWindowLayout receives an assignment or returns from hidden, not while idle as a spare', async () => {
+  h.syncActiveTurnsFromMain.mockClear();
+  let assign: ((payload: SidebarTabWindowAssignmentPayload) => void) | undefined;
+  let onVisibility: ((payload: { visible: boolean }) => void) | undefined;
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    sidebarTabWindow: {
+      getState: async () => ({}),
+      onStateChanged: subscribe,
+      focus: async () => {},
+      closeForTab: async () => {},
+      getAssignment: async () => null,
+      onAssigned: (listener: typeof assign) => {
+        assign = listener;
+        return () => {};
+      },
+      onVisibilityChanged: (listener: typeof onVisibility) => {
+        onVisibility = listener;
+        return () => {};
+      },
+      onLocaleChanged: subscribe,
+      onCloseRequested: subscribe,
+      onTeardown: subscribe,
+      rendererReady: async () => {},
+      presentationReady: async () => {},
+    },
+  } as unknown as Window['electronAPI'];
+
+  await act(async () => { render(<SidebarTabWindowLayout />); });
+  expect(h.syncActiveTurnsFromMain).not.toHaveBeenCalled();
+
+  await act(async () => {
+    assign?.({
+      windowId: 'w-spare',
+      sessionId: null,
+      tabs: [{ tabId: 'legacy-panel', sessionId: null }],
+      context: { workdir: null, remoteHostId: null },
+      handoff: null,
+    });
+  });
+  expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+  await act(async () => { onVisibility?.({ visible: true }); });
+  expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+  await act(async () => { onVisibility?.({ visible: false }); });
+  await act(async () => { onVisibility?.({ visible: true }); });
+  expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+});
+
+it('re-syncs active turns after initial data owner hydration in SidebarWindowLayout', async () => {
+  setDataOwnerGeneration(null, 0);
+  h.syncActiveTurnsFromMain.mockClear();
+  let onVisibility: ((payload: { visible: boolean }) => void) | undefined;
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    rightSidebarWindow: {
+      getContext: async () => null,
+      onContextChanged: subscribe,
+      onTabHandoff: subscribe,
+      rendererReady: async () => {},
+      presentationReady: async () => {},
+      onCommand: subscribe,
+      onVisibilityChanged: (listener: typeof onVisibility) => {
+        onVisibility = listener;
+        return () => {};
+      },
+    },
+  } as unknown as Window['electronAPI'];
+
+  try {
+    await act(async () => { render(<SidebarWindowLayout />); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+    await act(async () => { setDataOwnerGeneration('acct-1', 1); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+
+    await act(async () => { onVisibility?.({ visible: true }); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+
+    await act(async () => { onVisibility?.({ visible: false }); });
+    await act(async () => { setDataOwnerGeneration('acct-2', 2); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+
+    await act(async () => { onVisibility?.({ visible: true }); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(3);
+  } finally {
+    setDataOwnerGeneration(null, 0);
+  }
+});
+
+it('re-syncs active turns on data owner hydration only after SidebarTabWindowLayout is assigned', async () => {
+  setDataOwnerGeneration(null, 0);
+  h.syncActiveTurnsFromMain.mockClear();
+  let assign: ((payload: SidebarTabWindowAssignmentPayload) => void) | undefined;
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    sidebarTabWindow: {
+      getState: async () => ({}),
+      onStateChanged: subscribe,
+      focus: async () => {},
+      closeForTab: async () => {},
+      getAssignment: async () => null,
+      onAssigned: (listener: typeof assign) => {
+        assign = listener;
+        return () => {};
+      },
+      onVisibilityChanged: subscribe,
+      onLocaleChanged: subscribe,
+      onCloseRequested: subscribe,
+      onTeardown: subscribe,
+      rendererReady: async () => {},
+      presentationReady: async () => {},
+    },
+  } as unknown as Window['electronAPI'];
+
+  try {
+    await act(async () => { render(<SidebarTabWindowLayout />); });
+    await act(async () => { setDataOwnerGeneration('acct-spare', 1); });
+    expect(h.syncActiveTurnsFromMain).not.toHaveBeenCalled();
+
+    setDataOwnerGeneration(null, 0);
+    await act(async () => {
+      assign?.({
+        windowId: 'w-assigned',
+        sessionId: null,
+        tabs: [{ tabId: 'legacy-panel', sessionId: null }],
+        context: { workdir: null, remoteHostId: null },
+        handoff: null,
+      });
+    });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(1);
+
+    await act(async () => { setDataOwnerGeneration('acct-hydrated', 2); });
+    expect(h.syncActiveTurnsFromMain).toHaveBeenCalledTimes(2);
+  } finally {
     setDataOwnerGeneration(null, 0);
   }
 });

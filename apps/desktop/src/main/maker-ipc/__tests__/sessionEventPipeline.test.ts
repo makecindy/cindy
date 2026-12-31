@@ -210,6 +210,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   flushOrphanToolResults: effects.fn('flushOrphanToolResults'),
   isSuccessfulCodexDoneEventData: effects.fn('isSuccessfulCodexDoneEventData'),
   markAssistantTurnCompleted: effects.fn('markAssistantTurnCompleted'),
+  markSilentHandoffCompleted: effects.fn('markSilentHandoffCompleted'),
   markAssistantTurnFailed: effects.fn('markAssistantTurnFailed'),
   markTurnTriggersSilenced: effects.fn('markTurnTriggersSilenced'),
   clearCodexPlanRowsForSession: effects.fn('clearCodexPlanRowsForSession'),
@@ -463,6 +464,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     handleSilentStopTurnEnd: vi.fn(async () => {}),
     isRemoteAuthRetryErrorEvent: vi.fn(() => false),
     isGatewayProxyTokenRecoveryErrorEvent: vi.fn<(sessionId: string, event: AgentEvent) => boolean>(() => false),
+    isCodexLocalRequestBodyLimitRecoveryEligible: vi.fn<(sessionId: string) => boolean>(() => true),
     reportAgentCindyGatewayKeyRejected: vi.mocked(reportCindyGatewayKeyRejectedForCurrentKey),
     overflowSuppressedBroadcasts: new Map(),
     handleAgentIslandEventAfterBroadcast: effects.fn('island'),
@@ -1038,6 +1040,39 @@ describe('production Session event pipeline', () => {
       await current.dispose();
     }
   });
+  it.each(['success', 'error', 'temporary', 'notify'] as const)('records idle activity only for successful silent handoffs to existing tasks (%s)', async scenario => {
+    const current = harness();
+    const registry = createTurnNotificationRegistry();
+    Object.assign(current.deps, { turnNotificationRegistry: registry });
+    Object.assign(current.deps.agentInputCoordinatorHolder, {
+      getActiveTurnDeliveredInputs: () => ({ inputs: [{ clientId: 'handoff', delivery: 'turn', sourceKind: 'session' }] }),
+    });
+    current.deps.redactEventForRenderer.mockImplementation(value => value);
+    const silent = scenario !== 'notify';
+    registry.beginTurn('task', {
+      mode: silent ? 'silent' : 'notify',
+      presetSilent: silent,
+      ...(scenario === 'temporary' ? { quietArchive: { startedAtMs: 5_000, createdForSilentDispatch: true } } : {}),
+    });
+    try {
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 1 }));
+      vi.setSystemTime(10_000);
+      current.emit(scenario === 'error'
+        ? event('error', { message: 'failed', isTerminal: true }, { sessionTurnGeneration: 1 })
+        : event('done', { result: 'finished' }, { sessionTurnGeneration: 1 }));
+      const mark = effects.fn('markSilentHandoffCompleted');
+      if (scenario === 'success') {
+        expect(mark).toHaveBeenCalledExactlyOnceWith('task', 'handoff', 10_000);
+        ordered('markSilentHandoffCompleted', 'turn-drain');
+        expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
+      } else {
+        expect(mark).not.toHaveBeenCalled();
+      }
+    } finally {
+      await current.dispose();
+    }
+  });
+
   it('delivers coordination progress and final text through the ordinary message pipeline', async () => {
     const h = harness();
     h.deps.redactEventForRenderer.mockImplementation(value => value);
@@ -2001,6 +2036,57 @@ describe('production Session event pipeline', () => {
     expect(h.deps.gitSnapshotCoordinator.onTurnAbort).not.toHaveBeenCalled();
     expect(effects.fn('broadcast')).toHaveBeenCalledOnce();
     await h.dispose();
+  });
+
+  it.each(['matched', 'unmatched', 'stopped'])('passes only coordinator-bound Codex body-limit input to persistence (%s)', async status => {
+    const h = harness();
+    const readBound = vi.fn(() => status === 'unmatched' ? undefined : 'failed-input');
+    Object.assign(h.deps.agentInputCoordinatorHolder, {
+      getLocalCodexBodyLimitInput: readBound,
+      isSettledStoppedTurn: () => status === 'stopped',
+    });
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('unverified-active');
+    const stamp = { sessionInstanceId: h.session.instanceId, sessionTurnGeneration: h.session.getTurnGeneration() };
+    try {
+      h.emit(event('error', {
+        message: 'request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes',
+        reason: 'codex-local-request-body-limit',
+        codexBodyLimitInputClientId: 'unverified-event',
+      }, stamp));
+      if (status === 'stopped') expect(readBound).not.toHaveBeenCalled();
+      else expect(readBound).toHaveBeenCalledWith('task', stamp.sessionTurnGeneration, stamp.sessionInstanceId);
+      const call = vi.mocked(effects.fn('onTurnErrorEvent')).mock.calls.at(-1);
+      expect(call?.[0]).toBe('task');
+      const persistedData = call?.[1] as Record<string, unknown>;
+      expect(persistedData.message).toBe('request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes');
+      expect(persistedData.codexBodyLimitInputClientId).toBe(status === 'matched' ? 'failed-input' : undefined);
+      expect('codexBodyLimitInputClientId' in persistedData).toBe(status === 'matched');
+      expect(persistedData.reason).toBe(status === 'matched' ? 'codex-local-request-body-limit' : undefined);
+      expect('reason' in persistedData).toBe(status === 'matched');
+      if (status !== 'stopped') expect(call?.[2]).toEqual(expect.objectContaining({ replyToClientId: 'unverified-active' }));
+      expect(call?.[3]).toBe('error-row');
+    } finally { await h.dispose(); }
+  });
+
+  it('withholds Codex body-limit recovery guidance when the session cannot rebuild', async () => {
+    const h = harness();
+    Object.assign(h.deps.agentInputCoordinatorHolder, {
+      getLocalCodexBodyLimitInput: vi.fn(() => 'failed-input'),
+    });
+    h.deps.isCodexLocalRequestBodyLimitRecoveryEligible.mockReturnValue(false);
+    const stamp = { sessionInstanceId: h.session.instanceId, sessionTurnGeneration: h.session.getTurnGeneration() };
+    try {
+      h.emit(event('error', {
+        message: 'request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes',
+        reason: 'codex-local-request-body-limit',
+        codexBodyLimitInputClientId: 'unverified-event',
+      }, stamp));
+      const call = vi.mocked(effects.fn('onTurnErrorEvent')).mock.calls.at(-1);
+      const persistedData = call?.[1] as Record<string, unknown>;
+      expect(persistedData.message).toBe('request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes');
+      expect('codexBodyLimitInputClientId' in persistedData).toBe(false);
+      expect('reason' in persistedData).toBe(false);
+    } finally { await h.dispose(); }
   });
 
   it('reserves the live error identity before delivery, then seals and persists before drain/reset', async () => {

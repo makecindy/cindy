@@ -1,4 +1,4 @@
-import { DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
+import { DeviceLinkError, DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, isPeerOfflineUnconfirmedError, providerShareHostPeer, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { afterEach, expect, it, vi } from 'vitest';
 import { EXPIRED_BEFORE_DELIVERY, SessionPeer, type SessionHandle, type SessionResult } from '../session/peer.js';
 import { AgentNetSessionLinks } from '../session/sessionLinks.js';
@@ -94,6 +94,49 @@ it('shares only identical resource reads before invalidation and preserves calle
   calls.forEach((c, i) => c.respond(String(i)));
   expect((await Promise.all([first, second, other, latest])).map(x => x.ok && x.result)).toEqual(['0', '0', '1', '2']);
   links.stop();
+});
+
+it('keeps the first write unsent when only a disconnected relay session remains', async () => {
+  const { session, links, calls } = setup();
+  const sent = vi.fn();
+  const payload = { channel: 'maker:input:enqueue', args: ['task', { clientId: 'one' }] };
+  const invoke = () => links.invoke('peer', payload, 5000, { requireConnected: true, onRequestWritten: sent });
+  try {
+    await links.openLink('peer', {});
+    let connected = false;
+    Object.assign(session, { canStartRequest: () => connected });
+    const blocked = invoke();
+    if (calls.length) calls[0]!.timeout();
+    await expect(blocked).rejects.toMatchObject({ code: 'NOT_CONNECTED', inFlight: false });
+    expect(calls).toHaveLength(0);
+    expect(sent).not.toHaveBeenCalled();
+    connected = true;
+    const pending = invoke();
+    expect(calls).toHaveLength(1);
+    connected = false;
+    calls[0]!.timeout();
+    await expect(pending).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
+    expect(sent).toHaveBeenCalledOnce();
+    expect(calls).toHaveLength(1);
+  } finally { links.stop(); }
+});
+
+it.each([
+  ['maker:input:stop', ['task']],
+  ['maker:resolve-interaction', ['task', 'approve']],
+  ['maker:input:enqueue', ['task', { clientId: 'direct' }]],
+  ['maker:input:get-projection', ['task', {}]],
+  ['device-link:file-peer', [{ action: 'stream-read', connection: 'c', ticket: 't', offset: 0, maxBytes: 1 }]],
+])('still hands %s to the live session while its relay reconnects', async (channel, args) => {
+  const { session, links, calls } = setup();
+  try {
+    await links.openLink('peer', {});
+    Object.assign(session, { canStartRequest: () => false });
+    const pending = links.invoke('peer', { channel, args }, 5000);
+    expect(calls).toHaveLength(1);
+    calls[0]!.respond('done');
+    await expect(pending).resolves.toMatchObject({ ok: true, result: 'done' });
+  } finally { links.stop(); }
 });
 
 it('reads resources again after an action settles even when the change push is late', async () => {
@@ -296,7 +339,7 @@ it.each([[15_700, 360], [19_300, 630]])('recovers a fresh probe after a delayed 
     role: 'call', laneFor: () => 'normal',
     wire: { onData: fn => { down = fn; }, write: (lane, bytes) => up(lane, bytes), bufferedAmount: 0 },
   });
-  const host = new SessionPeer({
+  const host: SessionPeer = new SessionPeer({
     role: 'serve', laneFor: () => 'normal',
     wire: { onData: fn => { up = fn; }, bufferedAmount: 0,
       write: (lane, bytes) => { setTimeout(() => down(lane, bytes), delay); } },
@@ -348,6 +391,18 @@ it.each(['local-db:sessions:list', 'local-db:sessions:get', 'local-db:messages:v
     links.stop();
   },
 );
+
+it('does not retry an expired one-shot history recovery inside the session', async () => {
+  const { links, calls } = setup();
+  const pending = links.invoke('peer', { channel: 'local-db:messages:view', args: ['current', {}] }, 12_000,
+    { noResultCache: true, singleHistoryRead: true }).catch(error => error);
+  await vi.advanceTimersByTimeAsync(250);
+  calls[0]!.expired();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls).toHaveLength(1);
+  await expect(pending).resolves.toMatchObject({ code: 'INVOKE_TIMEOUT', expiredBeforeDelivery: true });
+  links.stop();
+});
 
 it.each(['write', 'late', 'session', 'twice', 'local-timeout', 'cancelled'] as const)(
   'never loops on expiry or confuses a reply with missing traffic (%s)', async mode => {
@@ -557,4 +612,90 @@ it.each(['relay', 'replace', 'stop', 'outbound'] as const)('forgets a pending pa
     links.stop();
   }
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('marks Agent-Net NOT_SENT and pre-send LINK_NOT_OPEN failures as inFlight=false, while preserving inFlight=true after a prior sent attempt', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
+  const results: SessionResult[] = [];
+  const makeSession = (): SessionHandle => ({
+    bufferedAmount: 0, closedReason: null,
+    open: async () => ({ agentNetResumeOnly: true, agentNetInvokeEpoch: 'epoch-1' }),
+    accept: vi.fn(), reject: vi.fn(), close: vi.fn(), presence: vi.fn(), respond: vi.fn(),
+    push: vi.fn(), dispose: vi.fn(), cancelRequest: vi.fn(),
+    request: async () => results.shift() ?? { ok: false, error: { code: 'NOT_SENT', message: 'not sent' } },
+  });
+  let live: SessionHandle | null = makeSession();
+  const links = new AgentNetSessionLinks({
+    session: () => live, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    path: () => 'relay', rttMs: () => 100,
+    log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  try {
+    await links.openLink('peer', {});
+
+    results.push({ ok: false, error: { code: 'NOT_SENT', message: 'session closed before write' } });
+    const notSent = await links.invoke('peer', { channel: 'maker:worker:create', args: [] }).catch(err => err);
+    expect(notSent).toBeInstanceOf(DeviceLinkError);
+    expect(notSent).toMatchObject({ code: 'LINK_NOT_OPEN', inFlight: false });
+
+    results.push({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'lost after send' } });
+    const offlinePending = links.invoke('peer', { channel: 'maker:worker:create', args: [] }, 1_000).catch(err => err);
+    await vi.advanceTimersByTimeAsync(1_500);
+    const offline = await offlinePending;
+    expect(offline).toBeInstanceOf(DeviceLinkError);
+    expect(offline).toMatchObject({ code: 'DEVICE_OFFLINE', inFlight: true });
+
+    results.push(
+      { ok: false, error: { code: 'SESSION_REPLACED', message: 'replaced after write' } },
+      { ok: false, error: { code: 'NOT_SENT', message: 'resume failed before write' } },
+    );
+    const resumable = links.invoke('peer', { channel: 'maker:worker:create', args: [] }, 5_000).catch(err => err);
+    await vi.advanceTimersByTimeAsync(0);
+    live = makeSession();
+    await links.openLink('peer', {});
+    const afterResumeNotSent = await resumable;
+    expect(afterResumeNotSent).toBeInstanceOf(DeviceLinkError);
+    expect(afterResumeNotSent).toMatchObject({ code: 'LINK_NOT_OPEN', inFlight: true });
+
+    links.closeLink('peer', 'user', 'outbound');
+    const closedLocally = await links.invoke('peer', { channel: 'maker:worker:create', args: [] }).catch(err => err);
+    expect(closedLocally).toBeInstanceOf(DeviceLinkError);
+    expect(closedLocally).toMatchObject({ code: 'LINK_NOT_OPEN', inFlight: false });
+
+    live = null;
+    const noSession = await links.invoke('peer', { channel: 'maker:worker:create', args: [] }).catch(err => err);
+    expect(noSession).toBeInstanceOf(DeviceLinkError);
+    expect(noSession).toMatchObject({ code: 'LINK_NOT_OPEN', inFlight: false });
+  } finally {
+    links.stop();
+  }
+});
+
+it.each([
+  ['a message a shared task host may have received', 'shared', ['DEVICE_OFFLINE'], 'NOT_CONNECTED', true, true],
+  ['a message that never left for a shared task host', 'shared', ['NOT_SENT'], 'LINK_NOT_OPEN', false, false],
+  ['a message an own computer may have received', 'own', ['DEVICE_OFFLINE'], 'DEVICE_OFFLINE', true, false],
+] as const)('classifies %s when its session is lost', async (_name, kind, codes, code, inFlight, unconfirmed) => {
+  const outcomes: string[] = [...codes];
+  const session: SessionHandle = {
+    bufferedAmount: 0, closedReason: null,
+    open: async () => ({ agentNetResumeOnly: true, agentNetInvokeEpoch: 'epoch-1' }),
+    accept: vi.fn(), reject: vi.fn(), close: vi.fn(), presence: vi.fn(), respond: vi.fn(),
+    push: vi.fn(), dispose: vi.fn(), cancelRequest: vi.fn(),
+    request: async () => ({ ok: false, error: { code: outcomes.shift()!, message: 'session lost' } }),
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
+  const links = new AgentNetSessionLinks({
+    session: () => session, connectionEpoch: () => 1, selfDeviceId: () => 'self', path: () => 'relay', rttMs: () => 100,
+    log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  const peer = kind === 'shared' ? sharedTaskHostPeer('task', 'peer') : 'peer';
+  try {
+    await links.openLink(peer, {});
+    const pending = links.invoke(peer, { channel: 'maker:input:enqueue', args: [] }, 1_000).catch(err => err);
+    await vi.advanceTimersByTimeAsync(1_500);
+    const error = await pending;
+    expect(error).toMatchObject({ code, inFlight });
+    expect(isPeerOfflineUnconfirmedError(error)).toBe(unconfirmed);
+  } finally { links.stop(); }
 });

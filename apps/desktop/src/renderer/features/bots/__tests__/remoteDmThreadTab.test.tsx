@@ -12,6 +12,8 @@ const h = vi.hoisted(() => ({
   localGet: vi.fn(),
   localAround: vi.fn(),
   view: vi.fn(),
+  sidebarWindow: false,
+  readThrough: undefined as ((at: number, savedAt: number, finishedAt: number) => void) | undefined,
 }));
 
 vi.mock('react-i18next', () => {
@@ -48,12 +50,13 @@ vi.mock('@/lib/makerChatStore', () => ({
   },
 }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: ({ sessionIdProp, messageStreamHeader, onBotReadThrough }: { onBotReadThrough?: (at: number) => void; sessionIdProp: string; messageStreamHeader?: React.ReactNode }) => {
+  CCAgentSessionView: ({ sessionIdProp, messageStreamHeader, onBotReadThrough }: { onBotReadThrough?: (at: number, savedAt: number, finishedAt: number) => void; sessionIdProp: string; messageStreamHeader?: React.ReactNode }) => {
     h.view(sessionIdProp);
+    h.readThrough = onBotReadThrough;
     return <div data-thread-session={sessionIdProp} data-local-read={!!onBotReadThrough}>{messageStreamHeader}</div>;
   },
 }));
-vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => false }));
+vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => h.sidebarWindow }));
 
 import { DmThreadTabBody } from '@/features/right-sidebar/plugins/dm-thread/DmThreadTabBody';
 import type { DmThreadTabState } from '@/features/bots/botGroupSidebarSession';
@@ -97,6 +100,8 @@ beforeEach(() => {
   remoteProjectsStore.clear();
   h.patchState.mockReset();
   h.view.mockReset();
+  h.sidebarWindow = false;
+  h.readThrough = undefined;
   h.localList.mockReset();
   h.localEnsure.mockReset();
   h.localGet.mockReset();
@@ -171,6 +176,20 @@ describe('remote companion topic tab', () => {
     expect(h.localEnsure).not.toHaveBeenCalled();
     expect(h.localGet).not.toHaveBeenCalled();
     expect(h.localAround).not.toHaveBeenCalled();
+  });
+
+  it('passes a topic read in a popped-out window on to the main window without sending it itself', async () => {
+    h.sidebarWindow = true;
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const setItem = vi.spyOn(Storage.prototype, 'setItem');
+    render(<DmThreadTabBody state={{ ...restoredState, threadSessionId: 'remote-topic' }} ctx={ctx()} />);
+    await waitFor(() => expect(h.readThrough).toBeTypeOf('function'), { timeout: 5000 });
+    act(() => h.readThrough!(400, 300, 200));
+    const passed = setItem.mock.calls.map(([, value]) => value).filter(value => value.includes('remote-topic'));
+    expect(passed.map(value => JSON.parse(value))).toEqual([
+      expect.objectContaining({ ownerId: 'remote-tab-owner', deviceId: 'home', botId: 'writer', threadSessionId: 'remote-topic', at: 300, finishedAt: 200 }),
+    ]);
+    expect(invokeCalls('maker:remote-resources:invoke')).toHaveLength(0);
   });
 
   it('reopens an existing remote topic without calling ensure', async () => {

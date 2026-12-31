@@ -8,18 +8,20 @@ import { explicitPorts } from './agent/explicit-ports.ts';
 import { createChromiumProxyHelper, type ChromiumProxyHelper, type ChromiumProxyHelperState } from './chromium-proxy.ts';
 import {
   createMacSystemProxySession,
+  macSystemProxyFailureDetail,
   readScutilProxyOutput,
   type ReadSystemProxySettings,
   type SystemProxySession,
 } from './macos-system-proxy.ts';
 import { resolveHostDataDir } from './profile-path.mjs';
 
-let systemProxySession: SystemProxySession | null = null;
+let systemProxySession: SystemProxySession | 'unsupported-platform' | null = null;
 let chromiumHelper: ChromiumProxyHelper | null = null;
 
 const hostOutboundProxyResolver = createOutboundProxyResolver(explicitPorts<OutboundProxyResolverPorts>({
   isAppReady: () => true,
   getProxySession: () => systemProxySession,
+  systemProxyFailureDetail: macSystemProxyFailureDetail,
 }));
 
 export const resolveHostOutboundProxy = hostOutboundProxyResolver.resolveDesktopOutboundProxy;
@@ -27,6 +29,10 @@ export const getHostOutboundPathSnapshotFor = hostOutboundProxyResolver.getOutbo
 
 export function useHostSystemProxySettings(readSettings: ReadSystemProxySettings | null, chromium: SystemProxySession | null = null): void {
   systemProxySession = readSettings ? createMacSystemProxySession(readSettings, chromium) : null;
+}
+
+export function useHostManualProxySettings(platform: NodeJS.Platform = process.platform, readSettings = readScutilProxyOutput): void {
+  if (platform === 'darwin') useHostSystemProxySettings(readSettings);
 }
 
 export function useHostChromiumProxySession(chromium: SystemProxySession | null): void {
@@ -42,7 +48,11 @@ export async function startHostSystemProxySettings({
   readSettings?: ReadSystemProxySettings;
   makeHelper?: () => ChromiumProxyHelper;
 } = {}): Promise<void> {
-  if (platform !== 'darwin' && platform !== 'win32') return;
+  if (platform !== 'darwin' && platform !== 'win32') {
+    systemProxySession = 'unsupported-platform';
+    return;
+  }
+  if (systemProxySession === 'unsupported-platform') systemProxySession = null;
   let helper: ChromiumProxyHelper;
   try {
     helper = chromiumHelper = makeHelper();
