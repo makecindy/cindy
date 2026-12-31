@@ -10,7 +10,8 @@ import { syncProviderShareReshare, decideProviderShareReshare } from '../provide
 import { reshareKeyFor } from '../../remote-agent/host/groupRelay.js';
 const f = vi.hoisted(() => ({
   received: null as { shareId: string; hostDeviceId: string; providerId: string; memberId: string; status: string } | null,
-  ownerQuota: true,
+  ownerQuota: true as boolean | ((providerId: string) => boolean),
+  extraProviderIds: [] as string[],
   root: '', endpoint: 'https://fake.invalid', usage: null as any, connected: true, scope: 'owner', epoch: 0, self: 'owner-pc', remote: true, budget: false,
   invoke: vi.fn(), netFetch: vi.fn(), log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }, request: vi.fn(), remember: vi.fn(), reconcile: vi.fn(), apply: vi.fn(), invalidate: vi.fn(),
   members: [] as any[], leases: [] as any[], group: { allowFast: false } as { allowFast: boolean } | undefined,
@@ -45,7 +46,7 @@ vi.mock('../../provider-group/fastPolicyStore.js', () => ({ groupFastPolicyStore
 vi.mock('../../provider-group/runtime.js', () => ({ getProviderGroupDirectory: () => ({ resolveMembers: async () => f.members }) }));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true,
   isProviderShareInvocationAllowed: () => true }));
-vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopProviderService: () => ({ listProviders: async () => [{ id: 'group', auth: { method: f.subscription ? 'oauth' : 'api-key', native: 'codex' }, connected: f.connected, models: { codex: [{ id: 'allowed' }] } }] }) }));
+vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopProviderService: () => ({ listProviders: async () => ['group', ...f.extraProviderIds].map(id => ({ id, auth: { method: f.subscription ? 'oauth' : 'api-key', native: 'codex' }, connected: f.connected, models: { codex: [{ id: 'allowed' }] } })) }) }));
 vi.mock('../remoteModelAccess.js', () => ({ remoteModelAccess: { allowsDelegatedExecution: (_p: string, model: string) => !f.budget && model === 'allowed' } }));
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ remoteControlEnabled: f.remote, disabledControlDeviceIds: [], revokedControllers: [] }) }));
 vi.mock('../providerShareCrossRegion.js', () => ({
@@ -53,7 +54,7 @@ vi.mock('../providerShareCrossRegion.js', () => ({
   crossRegionAvailabilityRequest: (...args: any[]) => f.crossRegionRequest(...args),
 }));
 vi.mock('../providerShareGuest.js', () => ({ findReceivedShare: () => f.received ?? { standbyOnline: true }, providerShareAccessEpoch: () => f.epoch }));
-vi.mock('../providerShareBudgetRuntime.js', () => ({ ownerTokenLimitAllows: () => f.ownerQuota }));
+vi.mock('../providerShareBudgetRuntime.js', () => ({ ownerTokenLimitAllows: (providerId: string) => (typeof f.ownerQuota === 'function' ? f.ownerQuota(providerId) : f.ownerQuota) }));
 vi.mock('../providerShareDelegatedAccess.js', () => ({ applyProviderShareDelegation: (...args: any[]) => f.apply(...args), delegatedProviderShareLeases: () => f.leases,
   invalidateProviderShareDelegation: (...args: any[]) => f.invalidate(...args) }));
 vi.mock('../../maker-host/subscription-fast-policy.js', () => ({ notifySubscriptionFastPolicyChanged: async () => {} }));
@@ -82,6 +83,7 @@ const owned = { shareId: 'share', hostDeviceId: 'owner-pc', providerId: 'group',
   vi.clearAllMocks();
   f.received = null;
   f.ownerQuota = true;
+  f.extraProviderIds = [];
   resetAllStandbySyncBackoff();
   f.group = { allowFast: false }; f.fast = { revision: 7, allowFast: false }; f.subscription = false; f.agentNetShares.clear(); f.crossRegionShares.clear(); f.crossRegionRequest.mockReset(); f.legacyAllowed = true;
   realDelegation.clearProviderShareDelegations(); f.apply.mockReset(); f.reconcile.mockReset(); f.invalidate.mockReset();
@@ -168,6 +170,121 @@ describe('standby client production entry points (all identities/providers are l
       ? { revision: 0, reshareSupported: true, hasReshareGrants: true, executors: [] } : {});
     expect(await actions()).toEqual(['policy', 'disable']);
     expect(await actions()).toEqual([]);
+  });
+  it('clears reshareGrants and keeps syncing healthy shares when one provider owner quota is unreadable', async () => {
+    const joinedAt = Date.parse('2026-11-08T00:00:00Z');
+    const brokenShare = {
+      shareId: 'share-broken',
+      hostDeviceId: 'owner-pc',
+      providerId: 'group-broken',
+      members: [{ memberId: 'member-1', status: 'active', joinedAt: '2026-11-08T00:00:00Z' }],
+    } as ProviderShareOwned;
+    const healthyShare = {
+      shareId: 'share-healthy',
+      hostDeviceId: 'owner-pc',
+      providerId: 'group',
+      members: [{ memberId: 'member-2', status: 'active', joinedAt: '2026-11-08T00:00:00Z' }],
+    } as ProviderShareOwned;
+    f.extraProviderIds = ['group-broken'];
+    await f.usage.reconcileMemberGenerations('owner', 'owner-pc', [brokenShare, healthyShare]);
+    const brokenKey = reshareKeyFor('downstream-broken', 'guest-1');
+    const healthyKey = reshareKeyFor('downstream-healthy', 'guest-2');
+    const brokenSynced = await syncProviderShareReshare(
+      { shareId: 'share-broken', memberId: 'member-1', deviceId: 'pool-host-1' },
+      [{ key: brokenKey, name: 'Guest 1' }],
+      joinedAt + 1,
+    );
+    await decideProviderShareReshare(brokenSynced.added[0].id, 'approve', joinedAt + 2);
+    const healthySynced = await syncProviderShareReshare(
+      { shareId: 'share-healthy', memberId: 'member-2', deviceId: 'pool-host-2' },
+      [{ key: healthyKey, name: 'Guest 2' }],
+      joinedAt + 1,
+    );
+    await decideProviderShareReshare(healthySynced.added[0].id, 'approve', joinedAt + 2);
+    f.ownerQuota = (providerId: string) => {
+      if (providerId === 'group-broken') {
+        throw Object.assign(new Error('[PRECONDITION_FAILED] Owner token limit could not be read'), {
+          code: 'PRECONDITION_FAILED',
+        });
+      }
+      return true;
+    };
+    f.request.mockImplementation(async (url: string) => url.endsWith('/policy')
+      ? { revision: 5, reshareSupported: true, hasReshareGrants: true, executors: [] } : { revision: 6 });
+
+    await expect(publishShareAvailability([brokenShare, healthyShare])).resolves.toBeUndefined();
+
+    expect(f.request.mock.calls.map(([url]) => url)).toEqual([
+      '/api/device-link/provider-shares/availability/share-broken/policy',
+      '/api/device-link/provider-shares/availability/share-broken/publish',
+      '/api/device-link/provider-shares/availability/share-healthy/policy',
+      '/api/device-link/provider-shares/availability/share-healthy/publish',
+    ]);
+    const brokenPublish = f.request.mock.calls.find(([url]) => url.endsWith('/share-broken/publish'))![1].body.policy;
+    const healthyPublish = f.request.mock.calls.find(([url]) => url.endsWith('/share-healthy/publish'))![1].body.policy;
+    expect(brokenPublish.reshareGrants).toEqual([]);
+    expect(healthyPublish.reshareGrants).toEqual([
+      { memberId: 'member-2', joinedAt, deviceId: 'pool-host-2', key: healthyKey, models: ['allowed'] },
+    ]);
+  });
+  it('still aborts availability sync when the account or endpoint scope changes mid-batch', async () => {
+    const joinedAt = Date.parse('2026-11-08T00:00:00Z');
+    const brokenShare = {
+      shareId: 'share-broken',
+      hostDeviceId: 'owner-pc',
+      providerId: 'group-broken',
+      members: [{ memberId: 'member-1', status: 'active', joinedAt: '2026-11-08T00:00:00Z' }],
+    } as ProviderShareOwned;
+    const healthyShare = {
+      shareId: 'share-healthy',
+      hostDeviceId: 'owner-pc',
+      providerId: 'group',
+      members: [{ memberId: 'member-2', status: 'active', joinedAt: '2026-11-08T00:00:00Z' }],
+    } as ProviderShareOwned;
+    f.extraProviderIds = ['group-broken'];
+    await f.usage.reconcileMemberGenerations('owner', 'owner-pc', [brokenShare, healthyShare]);
+    const brokenKey = reshareKeyFor('downstream-broken', 'guest-1');
+    const brokenSynced = await syncProviderShareReshare(
+      { shareId: 'share-broken', memberId: 'member-1', deviceId: 'pool-host-1' },
+      [{ key: brokenKey, name: 'Guest 1' }],
+      joinedAt + 1,
+    );
+    await decideProviderShareReshare(brokenSynced.added[0].id, 'approve', joinedAt + 2);
+    f.ownerQuota = (providerId: string) => {
+      if (providerId === 'group-broken') {
+        throw Object.assign(new Error('[PRECONDITION_FAILED] Owner token limit could not be read'), {
+          code: 'PRECONDITION_FAILED',
+        });
+      }
+      return true;
+    };
+    f.request.mockImplementation(async (url: string) => {
+      if (url.endsWith('/share-broken/policy')) {
+        return { revision: 5, reshareSupported: true, hasReshareGrants: true, executors: [] };
+      }
+      if (url.endsWith('/share-broken/publish')) {
+        f.scope = 'other-owner';
+        return { revision: 6 };
+      }
+      return { revision: 6 };
+    });
+
+    await expect(publishShareAvailability([brokenShare, healthyShare])).rejects.toThrow('account changed');
+    expect(f.request.mock.calls.some(([url]) => url.includes('/share-healthy/'))).toBe(false);
+
+    f.scope = 'owner';
+    resetAllStandbySyncBackoff();
+    f.request.mockClear();
+    f.request.mockImplementation(async (url: string) => {
+      if (url.endsWith('/share-broken/policy')) {
+        f.endpoint = 'https://other-endpoint.invalid';
+        return { revision: 5, reshareSupported: true, hasReshareGrants: true, executors: [] };
+      }
+      return { revision: 6 };
+    });
+
+    await expect(publishShareAvailability([brokenShare, healthyShare])).rejects.toBeInstanceOf(ProviderShareScopeChangedError);
+    expect(f.request.mock.calls.some(([url]) => url.includes('/share-healthy/'))).toBe(false);
   });
   it.each(['mixed', 'pure image', 'explicit image', 'other provider'] as const)(
     'preserves only locally confirmed chat eligibility for an authorized %s standby model', async variant => {

@@ -85,9 +85,18 @@ export function createShareAvailabilityPublisher(ports: ShareAvailabilityPublish
     return ports.reshares().filter(record => record.shareId === share.shareId && record.state === 'approved');
   }
 
+  function ownerQuotaAllows(providerId: string): boolean {
+    try {
+      return ports.ownerQuotaAllows(providerId);
+    } catch (error) {
+      if (error instanceof ProviderShareScopeChangedError) throw error;
+      return false;
+    }
+  }
+
   function grantsFor(share: ProviderShareOwned, source: ProviderView) {
     const approved = approvals(share);
-    if (!approved.length || !source.connected || !ports.ownerQuotaAllows(share.providerId)) return [];
+    if (!approved.length || !source.connected || !ownerQuotaAllows(share.providerId)) return [];
     const models = remoteInvocationModels(source).models;
     const ids = [...new Set((['claude-code', 'codex', 'pi'] as const).flatMap(kind =>
       (models[kind] ?? []).filter(model => !model.disabled && model.availability !== 'requires_payment').map(model => model.id)))];
