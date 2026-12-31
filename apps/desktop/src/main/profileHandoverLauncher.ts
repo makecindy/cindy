@@ -542,9 +542,13 @@ export function managedBinding(input: Installation) {
 }
 
 function phaseBinding(input: Installation, phase: Phase) {
-  return phase === 'check'
-    ? digest(['check', input.platform, input.version, input.region, physical(input.source, input.platform), physical(locations(input).target)])
-    : managedBinding(input);
+  if (phase !== 'check') return managedBinding(input);
+  const source = physical(input.source, input.platform);
+  const rawTarget = locations(input).target;
+  const target = input.platform === 'linux'
+    ? (present(rawTarget) ? physical(rawTarget) : rawTarget)
+    : source;
+  return digest(['check', input.platform, input.version, input.region, source, target]);
 }
 
 function verifyLinuxTarget(paths: LinuxPaths, allowPending: boolean): 'sealed' | 'pending' {
@@ -695,7 +699,7 @@ export function postponeManagedSwitch() {
 }
 export async function checkManagedRetirement(limitMs = SWITCH_CHECK_LIMIT_MS): Promise<ProfileCheck | undefined> {
   const current = retirement;
-  if (!current || current.owner || current.keyRefused || current.input.platform === 'linux') return;
+  if (!current || current.owner || current.keyRefused) return;
   current.checking ??= Promise.resolve().then(() => {
     current.check();
     return runProfileCheck(current.input, current.resources, limitMs);
@@ -771,10 +775,12 @@ export async function enterManagedDesktop(
       ? { ...input, commit: check.release.commit }
       : input;
     const route = await managedRoute(verifiedInput, result, diagnostic).catch(async (error: unknown) => {
-      if ((result === 'VERIFY' || result === 'OFFLINE') && input.platform !== 'linux') {
+      if (result === 'VERIFY' || result === 'OFFLINE') {
         const found = await runProfileCheck(input, resources, GUIDANCE_CHECK_LIMIT_MS);
         if (!found.ok) process.stderr.write(`[cindy] profile-check ${describeProfileCheck(found)}\n`);
-        explainRefusedEntry(error, input.source, found);
+        const target = locations(input).target;
+        const checkedProfile = input.platform === 'linux' && isHostProfileAdopted(target) ? target : input.source;
+        explainRefusedEntry(error, checkedProfile, found);
       }
       throw error;
     });
@@ -807,7 +813,7 @@ export function validateManagedServe(input: Installation, target: string, packag
   argv: string[], env: NodeJS.ProcessEnv) {
   const [command, handover, mode, binding, retiring] = argv;
   const phase = (['coordinate', 'preflight', 'start', 'check'] as const).find(value => mode === '--managed-handover=' + value);
-  requireMatch(phase && argv.length === (phase === 'coordinate' ? 5 : 4) && (phase !== 'check' || input.platform !== 'linux'));
+  requireMatch(phase && argv.length === (phase === 'coordinate' ? 5 : 4));
   requireMatch(packaged && env.CINDY_MANAGED_HANDOVER === '1' && env.CINDY_HOST_REGION === input.region &&
     env.CINDY_HOST_APP_DATA_DIR === input.appData && env.CINDY_HOST_DATA_DIR === target && locations(input).target === target &&
     command === 'serve' && handover === '--handover-to-host' && binding === '--profile-binding=' + phaseBinding(input, phase));
@@ -1104,8 +1110,10 @@ export async function managedServe(layout: { packaged: boolean; version: string;
   assertSamePhysicalFile(process.execPath, install.node, input.platform);
   assertSamePhysicalFile(process.argv[1], install.main, input.platform);
   if (phase === 'check') {
-    const hostOwned = isHostProfileAdopted(target) && recoveryStage(unavailableHost(target)) !== 'PENDING';
-    const answer = formatProfileCheck(await checkProfile(target, hostOwned));
+    const adopted = isHostProfileAdopted(target);
+    const hostOwned = adopted && recoveryStage(unavailableHost(target)) !== 'PENDING';
+    const checkRoot = input.platform === 'linux' && !adopted ? input.source : target;
+    const answer = formatProfileCheck(await checkProfile(checkRoot, hostOwned));
     await new Promise<void>(done => { process.stdout.write(answer, () => { done(); }); });
     process.exit(0);
   }

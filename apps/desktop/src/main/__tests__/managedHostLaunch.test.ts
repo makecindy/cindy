@@ -43,11 +43,15 @@ afterEach(async () => {
   await rm(appData, { recursive: true, force: true });
 });
 
-function installed(host: string) {
-  const platform = windows ? 'win32' as const : 'darwin' as const;
+function installed(host: string, platformOverride?: 'darwin' | 'linux' | 'win32') {
+  const platform = platformOverride ?? (windows ? 'win32' as const : 'darwin' as const);
   const resources = path.join(appData, 'app', 'Resources');
   const bin = path.join(resources, 'cindy-host', 'bin');
-  const desktop = windows ? path.join(appData, 'app', 'Cindy.exe') : path.join(appData, 'app', 'MacOS', 'Cindy');
+  const desktop = platform === 'win32'
+    ? path.join(appData, 'app', 'Cindy.exe')
+    : platform === 'darwin'
+      ? path.join(appData, 'app', 'MacOS', 'Cindy')
+      : path.join(appData, 'app', 'Cindy');
   mkdirSync(bin, { recursive: true });
   mkdirSync(path.dirname(desktop), { recursive: true });
   writeFileSync(desktop, 'desktop fixture');
@@ -322,6 +326,28 @@ it.each(['VERIFY', 'OFFLINE'])('a switch stopped as %s by an unknown entry names
   expect(message(await stopped() as never)).toEqual([
     stage === 'VERIFY' ? 'profileHandover.HANDOVER_UNVERIFIED' : 'profileHandover.HOST_OFFLINE', `[PH-${stage}]`]);
   expect(written).not.toHaveBeenCalled();
+});
+
+posix('Linux runs the pre-reboot check before target exists and names refused entries on VERIFY', async () => {
+  const { source, target, receipt } = linuxCutoverPaths(appData, 'global');
+  const linked = path.join(source, 'owners', 'a', 'settings.json');
+  const refused: ProfileCheck = {
+    ok: false, operation: 'scan-profile', stage: 'entry', code: 'UNKNOWN', kind: 'hard-link', path: linked,
+  };
+  const host = answering(formatProfileCheck(refused), formatProfileCheck(refused));
+  const f = installed(host.host, 'linux');
+  expect(existsSync(target)).toBe(false);
+  expect(await launcher.enterManagedDesktop(f.input, f.resources, verify)).toBe('retire');
+  expect(await launcher.checkManagedRetirement()).toEqual(refused);
+  expect(host.checks()).toHaveLength(1);
+  expect(host.checks()[0].args).toContain('--managed-handover=check');
+  expect(existsSync(receipt)).toBe(false);
+  expect(existsSync(target)).toBe(false);
+
+  const err = await launcher.enterManagedDesktop(f.input, f.resources, verify, 'VERIFY').catch(error => error);
+  expect(recoveryMessage(err as never, name => name).split('\n\n')).toEqual([
+    'profileHandover.ENTRY_LINKED', linked, 'profileHandover.ENTRY_LINKED_HELP', '[PH-VERIFY]',
+  ]);
 });
 
 inPlace('the real Host refuses a profile without touching it and the desktop log says why', async () => {

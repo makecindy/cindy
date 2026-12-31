@@ -5,7 +5,7 @@ import type { Routine, RoutineState } from '@cindy/maker-scheduler';
 
 import { todoCheckRoutineId } from '../bot-autonomy/todoCheckRoutine.js';
 import { createLogger } from '../logger.js';
-import { describeProfileCheck, type ProfileCheck } from '../managedProfileCheckCore.js';
+import { describeProfileCheck, type ProfileCheck, type ProfileRefusal } from '../managedProfileCheckCore.js';
 import { TEAMMATE_V2_RECEIPT_FILE } from './botProjectMemory.js';
 import { botProfileDir } from './botProfileFolder.js';
 
@@ -65,7 +65,7 @@ export function createRoutineHandoverGate(ports: {
   check(): Promise<ProfileCheck | undefined>;
   retire(): void;
   postpone(): void;
-  hint(): boolean;
+  hint(refusal?: ProfileRefusal): boolean;
   show(names: string[]): boolean;
   notify(names: string[]): boolean;
   onShowable(watcher: () => void): () => void;
@@ -80,12 +80,12 @@ export function createRoutineHandoverGate(ports: {
     const stop = ports.onShowable(() => { if (ports.ownerRoot() !== root || ports.show(names)) stop(); });
   };
   let postponed = false;
-  const postpone = () => {
+  const postpone = (refusal?: ProfileRefusal) => {
     if (postponed) return;
     postponed = true;
     ports.postpone();
-    if (ports.hint()) return;
-    const stop = ports.onShowable(() => { if (ports.hint()) stop(); });
+    if (ports.hint(refusal)) return;
+    const stop = ports.onShowable(() => { if (ports.hint(refusal)) stop(); });
   };
   const handOver = async (root: string) => {
     if (postponed) return;
@@ -95,7 +95,7 @@ export function createRoutineHandoverGate(ports: {
     if (postponed) return;
     if (result?.ok === false) {
       log.warn(`handover postponed to the next start: the profile check did not pass ${describeProfileCheck(result)}`);
-      postpone();
+      postpone(result);
     } else if (ports.ownerRoot() === root && (!result || ports.handingOver())) {
       if (!working.length) ports.retire();
       else {

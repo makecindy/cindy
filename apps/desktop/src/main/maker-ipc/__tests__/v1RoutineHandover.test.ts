@@ -65,6 +65,17 @@ it.each([[false, 1], [true, 0]] as const)('a check that did not pass is told onl
   expect(mocks.retire).not.toHaveBeenCalled();
 });
 
+it('includes the refused path in the notice when the profile check names a blocking entry', async () => {
+  const blocked = '/profile/owners/a/settings.json';
+  mocks.check.mockResolvedValueOnce({
+    ok: false, operation: 'scan-profile', stage: 'entry', code: 'UNKNOWN', kind: 'hard-link', path: blocked,
+  });
+  await createDesktopRoutineHandover(() => null, () => idle).signedIn();
+  expect(mocks.postpone).toHaveBeenCalledOnce();
+  expect(mocks.notice).toHaveBeenCalledExactlyOnceWith(null, `profileHandover.SWITCH_POSTPONED (${blocked})`);
+  expect(mocks.retire).not.toHaveBeenCalled();
+});
+
 it.each<[string, Partial<RelaunchBusyActivitySources>]>([
   ['a task', { anySessionInTurn: () => true }],
   ['background work of a task', { listClaudeBackgroundSessions: () => ['task'] }],
