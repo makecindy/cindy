@@ -128,6 +128,9 @@ import { buildUnionRows } from '../UnifiedModelList';
 import { setModelVisibility } from '@/state/modelVisibilityPrefs';
 import { setProviderModelEffort, getProviderModelEffort, clearProviderModelEffort } from '@/state/providerModelMemory';
 import { modelPricePresentation } from '@/lib/modelPriceFormat';
+import { ModelSettingsSourceContext, type ModelSettingsSource } from '../modelSettingsSource';
+import enCommon from '@/i18n/locales/en/common.json';
+import zhCommon from '@/i18n/locales/zh-CN/common.json';
 
 const model: CatalogModel = {
   id: 'gpt-6',
@@ -2388,5 +2391,118 @@ describe('enterprise BYOK engine support', () => {
       Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
       __resetInstalledGhostsStoreForTest();
     }
+  });
+});
+
+describe('Ollama server window guidance', () => {
+  const key = 'settings.providers.models.advanced.contextLimitOllamaNote';
+  const local: CatalogModel = {
+    id: 'qwen3-vl:8b-instruct-q4_K_M',
+    name: 'Qwen3 VL',
+    contextWindow: 16_384,
+    contextWindowMax: 131_072,
+    efforts: [],
+    defaultEffort: null,
+    modalities: { input: ['text'], output: ['text'] },
+  };
+  const source = (id: string, upstreams: Partial<Record<'pi' | 'codex', string>>) => ({
+    id,
+    name: 'Ollama',
+    source: 'user',
+    connected: true,
+    agents: Object.keys(upstreams),
+    models: {},
+    routing: Object.fromEntries(Object.entries(upstreams).map(([agent, upstream]) => [agent, { upstream }])),
+  }) as unknown as ProviderView;
+  const panel = (provider: ProviderView, primary: CatalogModel = local) => {
+    const byAgent = Object.fromEntries(provider.agents.map((agent) => [agent, primary]));
+    return (
+      <ModelAdvancedDrawer
+        provider={provider}
+        row={{ id: primary.id, name: primary.name, avail: [...provider.agents], byAgent }}
+        open
+        onOpenChange={vi.fn()}
+        pricePresentationOf={() => null}
+        onDisable={vi.fn()}
+        disabled={false}
+        paymentRequired={false}
+      />
+    );
+  };
+  const managed = source('cindy-local-ollama', { pi: 'http://127.0.0.1:11434/v1' });
+  const input = () => screen.getByRole('textbox', { name: 'settings.providers.models.advanced.contextLimitAria' });
+
+  const override = () => {
+    fireEvent.change(input(), { target: { value: '32768' } });
+    fireEvent.blur(input());
+  };
+
+  it.each([
+    ['managed Ollama', managed],
+    ['custom 127.0.0.1 endpoint', source('my-local', { pi: 'http://127.0.0.1:11434/v1' })],
+    ['custom localhost endpoint', source('my-local', { pi: 'http://localhost:11434/v1' })],
+  ])('explains the server window while and after overriding for %s', (_label, provider) => {
+    const view = render(panel(provider));
+    expect(screen.queryByText(key)).toBeNull();
+    fireEvent.change(input(), { target: { value: '32768' } });
+    expect(screen.getByText(key)).toBeTruthy();
+    fireEvent.blur(input());
+    expect(mocks.setLimit).toHaveBeenCalledExactlyOnceWith(32_768);
+    mocks.limit = 32_768;
+    view.unmount();
+    render(panel(provider));
+    expect(screen.getByText(key)).toBeTruthy();
+  });
+
+  it.each([
+    ['another loopback port', source('ollama', { pi: 'http://127.0.0.1:8000/v1' })],
+    ['a remote host on the same port', source('ollama', { pi: 'http://192.168.1.5:11434/v1' })],
+    ['a hosted endpoint', source('custom', { pi: 'https://api.example.com/v1' })],
+    ['mixed engine endpoints', source('custom', { pi: 'http://127.0.0.1:11434/v1', codex: 'https://api.example.com/v1' })],
+    ['a builtin provider', { ...source('openai', { codex: 'http://127.0.0.1:11434/v1' }), source: 'builtin' } as ProviderView],
+  ])('adds nothing for %s', (_label, provider) => {
+    mocks.limit = 32_768;
+    render(panel(provider));
+    override();
+    expect(screen.queryByText(key)).toBeNull();
+  });
+
+  it('follows a model route that leaves the local endpoint', () => {
+    mocks.limit = 32_768;
+    render(panel(source('custom', { pi: 'http://127.0.0.1:11434/v1' }), {
+      ...local,
+      route: { baseUrl: 'https://api.example.com/v1' },
+    } as CatalogModel));
+    expect(screen.queryByText(key)).toBeNull();
+  });
+
+  it('leaves settings belonging to another device unchanged', () => {
+    mocks.limit = 32_768;
+    const remote = {
+      visibilityVersion: 0,
+      isModelEnabled: () => true,
+      isModelVisibilityCustomized: () => false,
+      getEffort: () => undefined,
+    } as unknown as ModelSettingsSource;
+    render(<ModelSettingsSourceContext.Provider value={remote}>{panel(managed)}</ModelSettingsSourceContext.Provider>);
+    expect(screen.queryByText(key)).toBeNull();
+  });
+
+  it('follows provider switches and keeps the over-window warning', () => {
+    mocks.limit = 32_768;
+    const view = render(panel(managed));
+    fireEvent.change(input(), { target: { value: '200K' } });
+    expect(screen.getByText('settings.providers.models.advanced.contextLimitOverWindow')).toBeTruthy();
+    expect(screen.getByText(key)).toBeTruthy();
+    view.rerender(panel(source('custom', { pi: 'https://api.example.com/v1' })));
+    expect(screen.queryByText(key)).toBeNull();
+    view.rerender(panel(managed));
+    expect(screen.getByText(key)).toBeTruthy();
+  });
+
+  it.each([['en', enCommon], ['zh-CN', zhCommon]])('names the server setting in %s', (_locale, common) => {
+    const hints = common.settings.providers.models.advanced as Record<string, unknown>;
+    expect(hints.contextLimitOllamaNote).toContain('OLLAMA_CONTEXT_LENGTH');
+    expect(hints.contextLimitOllamaNote).toContain('Ollama');
   });
 });

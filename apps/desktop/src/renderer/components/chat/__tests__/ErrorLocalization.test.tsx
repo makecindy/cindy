@@ -214,6 +214,22 @@ const raw = JSON.stringify({ error: {
 } });
 afterEach(cleanup);
 
+it.each(['live', 'tail', 'history'] as const)('shows the measured lower bound and limit without a replay button in %s', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const reason = 'codex-local-request-body-limit';
+  const message = 'request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes';
+  const retry = vi.fn();
+  render(<I18nextProvider i18n={i18n}>{surface === 'live'
+    ? <ErrorBanner error={message} errorReason={reason} agentKind="codex" retryText="original" onRetry={retry} />
+    : surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={message} errorReason={reason} onContinue={retry} onDismiss={vi.fn()} />
+      : <ErrorMessageCard message={message} reason={reason} onRetry={retry} />}</I18nextProvider>);
+  expect(screen.getByText(/≥48000000 字节.*上限 44040192 字节/)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  expect(retry).not.toHaveBeenCalled();
+});
+
 it.each(['live', 'tail', 'history'] as const)('preserves explicit Codex model access denial in the %s translation', async surface => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });

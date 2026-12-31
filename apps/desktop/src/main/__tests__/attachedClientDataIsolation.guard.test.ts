@@ -12,7 +12,7 @@ describe('attached client data isolation source contracts', () => {
   it('binds pre-ready attached isolation before await, exits window 1 on coordinate, and guards post-ready relaunch before bootstrap', () => {
     const preReadyBindIdx = indexSrc.indexOf('const earlyBound = bindPreReadyAttachedClient({');
     const enterManagedIdx = indexSrc.indexOf('await enterManagedDesktop(');
-    const coordIdx = indexSrc.indexOf("if (route === 'coordinate') exit(0);");
+    const coordIdx = indexSrc.indexOf("if (route === 'coordinate') abort(0);");
     const attachIdx = indexSrc.indexOf('await attachAdoptedDesktop(');
     const verifyPrepareIdx = indexSrc.indexOf('const verifiedLayout = prepareAttachedClientDataDir(attachedInput);');
     const relaunchGuardIdx = indexSrc.indexOf('if (preReadyRelaunch.relaunched)');
@@ -33,6 +33,19 @@ describe('attached client data isolation source contracts', () => {
     expect(compileIdx).toBeGreaterThan(applyFallbackIdx);
     expect(indexSrc).toContain("const businessUserDataDir = attachedClientData ? businessProfileDir : app.getPath('userData');");
     expect(indexSrc).toContain('forbiddenProfileDir: attachedClientData.profileDir');
+  });
+
+  it('renames unattended window data only in the start-up gate, after the verified service lock is held', () => {
+    expect(indexSrc).not.toContain('renameClientDataAfterLock');
+    expect(bootstrapSrc).toContain('const serviceLockScopeDir = authenticatedClientSingleton(realUserDataDirForLock, process.env);\nconst lockScopeDirForLock = serviceLockScopeDir ?? (');
+    expect(bootstrapSrc).toContain([
+      '  restartAfterLock: () => {',
+      '    if (!renameClientDataAfterLock(getActiveAttachedClientData(), serviceLockScopeDir !== undefined)) return false;',
+      '    app.relaunch({ args: buildPreReadyRelaunchArgs(process.argv.slice(1)) });',
+      '    app.exit(0);',
+      '    return true;',
+      '  },',
+    ].join('\n'));
   });
 
   it('wires scoped single-instance lock, business profile reads, and hostClientMode subagent quit guards', () => {

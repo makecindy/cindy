@@ -730,4 +730,73 @@ describe('right-sidebar-window IPC', () => {
       ),
     ).rejects.toThrow(/request.allowOpen/);
   });
+
+  it('preserves, clips, and validates background task focus hints', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+
+    const legacy = { type: 'open-background-tasks-tab', sessionId: 's1', focusTaskId: 'wf-1' };
+    await handler({ sender: mainWebContents }, { command: legacy, allowOpen: true });
+    expect(controller.routeCommand).toHaveBeenCalledWith({ command: legacy, allowOpen: true });
+
+    const bashCommand = {
+      type: 'open-background-tasks-tab',
+      sessionId: 's1',
+      focusTaskId: 'bash-1',
+      focusTaskKind: 'bash',
+      focusTaskTitle: '运行单测',
+      focusTaskCommand: 'pnpm test:unit',
+    };
+    await handler({ sender: mainWebContents }, { command: bashCommand, allowOpen: true });
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({
+      command: bashCommand,
+      allowOpen: true,
+    });
+
+    const longTitle = '标'.repeat(400);
+    const longCmd = 'x'.repeat(6000);
+    await handler(
+      { sender: mainWebContents },
+      {
+        command: {
+          type: 'open-background-tasks-tab',
+          sessionId: 's1',
+          focusTaskId: 'bash-long',
+          focusTaskKind: 'bash',
+          focusTaskTitle: longTitle,
+          focusTaskCommand: longCmd,
+        },
+        allowOpen: true,
+      },
+    );
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({
+      command: {
+        type: 'open-background-tasks-tab',
+        sessionId: 's1',
+        focusTaskId: 'bash-long',
+        focusTaskKind: 'bash',
+        focusTaskTitle: longTitle.slice(0, 256),
+        focusTaskCommand: longCmd.slice(0, 4096),
+      },
+      allowOpen: true,
+    });
+
+    for (const bad of [
+      { focusTaskId: 'a'.repeat(300) },
+      { focusTaskKind: 'workflow' },
+      { focusTaskKind: 123 },
+      { focusTaskTitle: 123 },
+      { focusTaskCommand: { cmd: 'ls' } },
+    ]) {
+      await expect(
+        handler(
+          { sender: mainWebContents },
+          {
+            command: { type: 'open-background-tasks-tab', sessionId: 's1', focusTaskId: 'b-1', ...bad },
+            allowOpen: true,
+          },
+        ),
+      ).rejects.toThrow();
+    }
+  });
 });
