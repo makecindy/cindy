@@ -16725,6 +16725,167 @@ describe('composerDraftSyncBridge', () => {
   );
 
   it.each([
+    'echo-before-ack',
+    'echo-after-ack',
+    'peer-newer-write',
+  ] as const)(
+    'uses effective local edit time instead of Host receipt time when retiring recoveries: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `local-echo-receipt-time-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const baseTime = Date.now() - 10_000;
+      const tOlderLegacy = baseTime + 20;
+      const tReplayA = baseTime + 40;
+      const tReplayB = baseTime + 70;
+      const tHostReceipt = baseTime + 100;
+      const docOlderLegacy = plainTextToComposerDocument('older legacy draft');
+      const docA = plainTextToComposerDocument('replay draft A');
+      const docB = plainTextToComposerDocument('newer peer replay B');
+      const docC = plainTextToComposerDocument('genuinely newer host text C');
+
+      expect(writePersistedComposerDraft(key, docOlderLegacy, tOlderLegacy)).toBe(true);
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1,
+        text: docA,
+        updatedAt: tReplayA,
+        missingHostHandler: true,
+      })).toBe(true);
+
+      const attachment: ComposerDraftAttachment = {
+        id: 'att-reconcile-1',
+        name: 'shot.png',
+        mimeType: 'image/png',
+        size: 512,
+        ext: '.png',
+        category: 'image',
+        mediaUrl: `cindy-media://blobs/${'b'.repeat(64)}.png`,
+        addedAt: baseTime + 30,
+      };
+      let hostDraft: ComposerDraftRecord = {
+        sessionKey,
+        text: '',
+        attachments: [attachment],
+        revision: 1,
+        updatedAt: baseTime + 30,
+      };
+
+      localList.mockRejectedValueOnce(new Error("No handler registered for 'composerDraft:list'"));
+      const bridge = createBridge({
+        isKnownLocalSession: (sid: string) => sid === sessionKey,
+        resolveRemoteSessionDeviceId: () => null,
+      });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('replay draft A');
+
+      const pendingSetText = Promise.withResolvers<ComposerDraftMutateResult>();
+      const startedSetText = Promise.withResolvers<void>();
+      localList.mockImplementation(async () => ({
+        revision: hostDraft.revision,
+        drafts: [hostDraft],
+      }));
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'setText') {
+          startedSetText.resolve();
+          return await pendingSetText.promise;
+        }
+        return { applied: true, draft: hostDraft, revision: hostDraft.revision };
+      });
+
+      const reconcilePromise = bridge.hydrateOwner(ownerId, ownerPrefix);
+      await startedSetText.promise;
+
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1,
+        text: docB,
+        updatedAt: tReplayB,
+        missingHostHandler: true,
+      })).toBe(true);
+
+      const pushedText = mode === 'peer-newer-write' ? 'genuinely newer host text C' : 'replay draft A';
+      const pushedDoc = mode === 'peer-newer-write' ? docC : docA;
+      const echoedDraft: ComposerDraftRecord = {
+        ...hostDraft,
+        text: pushedText,
+        richDoc: pushedDoc as Record<string, unknown>,
+        richDocText: pushedText,
+        revision: 2,
+        updatedAt: tHostReceipt,
+      };
+      hostDraft = echoedDraft;
+
+      const emitEcho = () => {
+        localPushCb?.(
+          {
+            sessionKey,
+            op: 'setText',
+            revision: echoedDraft.revision,
+            updatedAt: tHostReceipt,
+            draft: echoedDraft,
+          },
+          { dataOwnerId: ownerId, ownerGeneration: 1 },
+        );
+      };
+
+      if (mode === 'echo-before-ack' || mode === 'peer-newer-write') {
+        emitEcho();
+        pendingSetText.resolve({
+          applied: mode === 'echo-before-ack',
+          draft: echoedDraft,
+          revision: echoedDraft.revision,
+        });
+        await reconcilePromise;
+      } else {
+        pendingSetText.resolve({
+          applied: true,
+          draft: echoedDraft,
+          revision: echoedDraft.revision,
+        });
+        await reconcilePromise;
+        emitEcho();
+      }
+
+      expect(
+        readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey),
+      ).toEqual([]);
+
+      if (mode === 'peer-newer-write') {
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('genuinely newer host text C');
+        expect(
+          readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey),
+        ).toEqual([]);
+      } else {
+        const surviving = readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey);
+        expect(surviving).toHaveLength(1);
+        expect(composerDocumentToPlainText(surviving[0]!.text)).toBe('newer peer replay B');
+        expect(surviving[0]!.updatedAt).toBe(tReplayB);
+
+        if (mode === 'echo-after-ack') {
+          await bridge.hydrateOwner(ownerId, ownerPrefix);
+          const afterHydrate = readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey);
+          expect(afterHydrate).toHaveLength(1);
+          expect(composerDocumentToPlainText(afterHydrate[0]!.text)).toBe('newer peer replay B');
+        }
+
+        bridge.resetForTest();
+        activeText.clear();
+        localList.mockRejectedValueOnce(new Error("No handler registered for 'composerDraft:list'"));
+        const restartedBridge = createBridge({
+          isKnownLocalSession: (sid: string) => sid === sessionKey,
+          resolveRemoteSessionDeviceId: () => null,
+        });
+        await restartedBridge.hydrateOwner(ownerId, ownerPrefix);
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('newer peer replay B');
+        restartedBridge.resetForTest();
+        return;
+      }
+
+      bridge.resetForTest();
+    },
+  );
+
+  it.each([
     ['rejection', 10, false],
     ['rejection', 30, true],
     ['addAttachment', 10, false],

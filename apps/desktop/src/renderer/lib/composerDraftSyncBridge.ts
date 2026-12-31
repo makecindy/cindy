@@ -703,6 +703,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     fromHost?: boolean;
     retained?: { richKey: string; edit: number };
   }>();
+  const confirmedLocalWriteByRevKey = new Map<string, {
+    revision: number;
+    plain: string;
+    richKey: string;
+    effectiveAt: number;
+  }>();
   const observedLocalSpills = new Map<string, Map<string, () => void>>();
   const localRemovalsByKey = new Map<string, { revision: number; ids: Set<string> }>();
   const syncedAttachmentIdsByKey = new Map<string, Map<string, string>>();
@@ -1106,6 +1112,23 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   function hasConflictingTextWrite(key: string, text: DraftTextIdentity): boolean {
     const writing = inFlightTextByKey.get(key);
     return Boolean(writing && !matchesDraftText(writing, text));
+  }
+
+  function effectiveLocalRecordTime(
+    key: string,
+    revKey: string,
+    record: ComposerDraftRecord,
+    confirmedText: DraftTextIdentity,
+  ): number {
+    const inFlight = inFlightTextByKey.get(key);
+    if (inFlight && matchesDraftText(inFlight, confirmedText)) {
+      return effectiveDraftTime(inFlight);
+    }
+    const confirmed = confirmedLocalWriteByRevKey.get(revKey);
+    if (confirmed && confirmed.revision === record.revision && matchesDraftText(confirmed, confirmedText)) {
+      return confirmed.effectiveAt;
+    }
+    return record.updatedAt;
   }
 
   function retireConfirmedRemoteText(key: string, text: DraftTextIdentity, supersedesPending = false): boolean {
@@ -1759,6 +1782,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (inFlightLocalTextDoneByKey.get(key)?.write === write) inFlightLocalTextDoneByKey.delete(key);
       resolveDone();
     };
+    confirmedLocalWriteByRevKey.delete(hostRevisionKey(key));
     inFlightTextByKey.set(key, write);
     inFlightLocalTextDoneByKey.set(key, { write, done, finish });
     return finish;
@@ -2120,10 +2144,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const effectiveStaged = Boolean(staged) && !stagedIsRestoredRecovery;
       const attachmentOnlyHydrate = op === 'hydrate' && isNonTextOnlyHostDraft(record);
       const textFreshnessConfirmed = op === 'setText' || !recordHasNonTextContent(record);
+      if (!remoteDeviceId) {
+        const confirmed = confirmedLocalWriteByRevKey.get(revKey);
+        if (confirmed && record.revision > confirmed.revision) {
+          confirmedLocalWriteByRevKey.delete(revKey);
+        }
+      }
+      const localRecordTime = remoteDeviceId
+        ? record.updatedAt
+        : effectiveLocalRecordTime(key, revKey, record, confirmedText);
       const restoredSuperseded = Boolean(
         restored &&
         !pendingOwnership &&
-        record.updatedAt >= effectiveDraftTime(restored) &&
+        localRecordTime >= effectiveDraftTime(restored) &&
         ((!effectiveStaged && !attachmentOnlyHydrate && textFreshnessConfirmed) || confirmsLocalText),
       );
       protectedFallback = restoredMatchesLocal && !restoredSuperseded;
@@ -2131,7 +2164,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         update.text = nextDoc;
         if (restored && restoredMatchesLocal && restoredSuperseded) {
           restoredHostFallbacks.delete(key);
-          retireSupersededRecovery(key, localKey, restored, record.updatedAt);
+          retireSupersededRecovery(key, localKey, restored, localRecordTime);
         }
         if (remoteDeviceId && confirmsLocalText) {
           retiredRemoteText = retireConfirmedRemoteText(
@@ -2155,7 +2188,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const remoteTextTime = retiredRemoteText && dirtyBefore ? effectiveDraftTime(dirtyBefore) : record.updatedAt;
       const localTextFreshnessAt =
         !remoteDeviceId && !attachmentOnlyHydrate && textFreshnessConfirmed
-          ? record.updatedAt
+          ? localRecordTime
           : undefined;
       const repeatedRevision = syncedTextByHostKey.get(revKey)?.revision === record.revision;
       rememberSyncedText(
@@ -2166,7 +2199,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         undefined,
         remoteDeviceId
           ? undefined
-          : { updatedAt: record.updatedAt, applied: appliedFromHost, attachmentOnly: attachmentOnlyHydrate },
+          : { updatedAt: localRecordTime, applied: appliedFromHost, attachmentOnly: attachmentOnlyHydrate },
         remoteDeviceId ? remoteTextTime : localTextFreshnessAt,
         Boolean(
           remoteDeviceId
@@ -2289,7 +2322,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     bumpClearEpoch(key);
     if (!remoteDeviceId) recordRecoveryClear(key, clearedAt);
     if (remoteDeviceId) rememberSyncedText(revKey, revision, '', 'null');
-    else syncedTextByHostKey.delete(revKey);
+    else {
+      syncedTextByHostKey.delete(revKey);
+      confirmedLocalWriteByRevKey.delete(revKey);
+    }
     observedLocalSpills.delete(key);
     syncedAttachmentIdsByKey.delete(key);
     inFlightBrowserCommentsByKey.delete(key);
@@ -2496,6 +2532,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       revKey,
       Math.max(localClearRevisionByKey.get(revKey) ?? 0, revision),
     );
+    confirmedLocalWriteByRevKey.delete(revKey);
     rememberSyncedText(revKey, revision, '', 'null', {
       richKey: JSON.stringify(adapter.getDraftSnapshot(localKey).text ?? null),
       edit: localEdits.get(key) ?? 0,
@@ -4504,9 +4541,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       );
       const syncedHasText = Boolean(synced && synced.plain.trim().length > 0);
       const syncedTextAt = synced?.textUpdatedAt;
+      const recordTime = record
+        ? effectiveLocalRecordTime(key, revKey, record, {
+            plain: record.text,
+            richKey: JSON.stringify(docFromDraftRecord(record) ?? null),
+          })
+        : undefined;
       const supersededByRecord = Boolean(
         record &&
-        record.updatedAt >= itemTime &&
+        recordTime !== undefined &&
+        recordTime >= itemTime &&
         ((legacyOnly && recordHasText && recordTextFresh) || recordMatchesText(record, { plain, richKey })),
       );
       const supersededBySynced = Boolean(
@@ -4531,7 +4575,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         } else {
           const coveredAt = Math.max(
             clearedAt !== undefined && clearedAt >= itemTime ? clearedAt : 0,
-            supersededByRecord && record ? record.updatedAt : 0,
+            supersededByRecord && recordTime !== undefined ? recordTime : 0,
             supersededBySynced
               ? (synced?.plain === plain && synced?.richKey === richKey
                   ? (synced.updatedAt ?? 0)
@@ -4994,6 +5038,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               listedDrafts.set(entry.sessionKey, mergedDraft);
               maxRevision = Math.max(maxRevision, mergedDraft.revision);
               lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, mergedDraft.revision));
+              confirmedLocalWriteByRevKey.set(revKey, {
+                revision: mergedDraft.revision,
+                plain,
+                richKey: reconciliationWrite.richKey,
+                effectiveAt: effectiveDraftTime(reconciliationWrite),
+              });
               if (!isLocalClearPending(revKey)) observeLiveHostDraft(revKey, mergedDraft.revision);
               entry.retire();
               remainingReconciliations.delete(entry);
@@ -5773,6 +5823,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         confirmedEdits.set(key, editAtDispatch);
       }
       if (res.applied || confirmedEmpty) {
+        if (res.applied) {
+          confirmedLocalWriteByRevKey.set(revKey, {
+            revision: res.revision,
+            plain,
+            richKey,
+            effectiveAt: hostUpdatedAt,
+          });
+        }
         rememberSyncedText(revKey, res.revision, plain, richKey);
       } else if (res.draft) {
         applyRecord(res.draft, 'setText');
@@ -6580,6 +6638,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     bumpClearEpoch(key);
     recordRecoveryClear(key);
     syncedTextByHostKey.delete(revKey);
+    if (target.kind === 'local') confirmedLocalWriteByRevKey.delete(revKey);
     observedLocalSpills.delete(key);
     syncedAttachmentIdsByKey.delete(key);
     syncedBrowserCommentsSigByKey.delete(key);
@@ -7168,6 +7227,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     localProjectionConnection = undefined;
     lastRevisionByKey.clear();
     syncedTextByHostKey.clear();
+    confirmedLocalWriteByRevKey.clear();
     observedLocalSpills.clear();
     pendingRemoteClearsByKey.clear();
     dirtyRemoteTextByKey.clear();
