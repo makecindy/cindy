@@ -45999,13 +45999,56 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
       await handle.close();
       const events = [];
       for await (const event of handle.events()) events.push(event);
-      const notices = events.filter(event => event.type === 'error' || event.standaloneText);
-      const unavailable = { code: 'CINDY_EXPECTED_HELPER_UNAVAILABLE' };
-      expect(notices).toMatchObject(state === 'failed' && serverName === 'cindy_helper' ? [
-        { type: 'error', data: unavailable },
-        { type: 'text', standaloneText: true, data: unavailable },
-      ] : []);
+      expect(events.filter(event => event.type === 'error' || event.standaloneText)).toEqual([]);
     } finally { await agent.dispose(); }
+  });
+
+  const helperNotices = async (handle: { events(): AsyncIterable<{ type: string; standaloneText?: boolean; data: unknown }> }) => {
+    const notices = [];
+    for await (const event of handle.events()) {
+      if (event.standaloneText && (event.data as { code?: string }).code === 'CINDY_EXPECTED_HELPER_UNAVAILABLE') notices.push(event);
+    }
+    return notices;
+  };
+  const helperCount = serverName === 'cindy_helper' ? 1 : 0;
+
+  it('stays silent on resume until an input reaches the adapter', async () => {
+    const { agent, host, handle } = await setup('failed');
+    await handle.close();
+    expect(await helperNotices(handle)).toEqual([]);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(1);
+    expect(host.request.mock.calls.some(([method]) => method === Method.ThreadBackgroundTerminalsList)).toBe(false);
+    expect(host.request.mock.calls.some(([method]) => method === Method.TurnStart)).toBe(false);
+    await agent.dispose();
+  });
+  it.each([
+    ['recovers', true, async () => ({ data: [] }), 0, 2],
+    ['stays failed', false, async () => ({ data: [] }), helperCount, 2],
+    ['is busy', true, async () => ({ data: [{}] }), helperCount, 1],
+  ] as const)('warns after the recovery decision when the gateway %s', async (_, recover, background, notices, resumes) => {
+    const { agent, host, handle } = await setup('failed', background, recover);
+    await handle.send({ type: 'user', content: 'first input' });
+    host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'helper-turn', status: 'completed' } });
+    await handle.send({ type: 'user', content: 'second input' });
+    expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(resumes);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(2);
+    await handle.close();
+    expect(await helperNotices(handle)).toHaveLength(notices);
+    await agent.dispose();
+  });
+  it('keeps the confirmed failure visible when Stop interrupts the recovery decision', async () => {
+    let release!: (value: unknown) => void;
+    const background = new Promise<unknown>(resolve => { release = resolve; });
+    const { agent, host, handle } = await setup('failed', () => background);
+    const send = handle.send({ type: 'user', content: 'not dispatched' }, { throwOnStartFailure: true });
+    const rejected = expect(send).rejects.toThrow();
+    await waitForExpectation(() => expect(host.request.mock.calls.some(([m]) => m === Method.ThreadBackgroundTerminalsList)).toBe(true));
+    await handle.abort();
+    release({ data: [] });
+    await rejected;
+    await handle.close();
+    expect(await helperNotices(handle)).toHaveLength(helperCount);
+    await agent.dispose();
   });
 
   it('cold-resumes the intact thread once before dispatching the pending input', async () => {
