@@ -78,6 +78,7 @@
     "WRITER_STILL_RUNNING": "Eine ältere oder weitere Instanz von Cindy nutzt dieses Profil noch. Beende sie vollständig, auch im Infobereich, und versuche es erneut.",
     "HANDOVER_UNVERIFIED": "Cindy konnte den Profilordner oder den Hintergrunddienst nicht verifizieren. Behalte die Dateien, prüfe den Profilpfad und sende den Code unten an den Support.",
     "HOST_OFFLINE": "Der Cindy-Hintergrunddienst ist nicht erreichbar. Starte ihn auf diesem Computer und öffne dann Cindy.",
+    "HOST_NOT_INCLUDED": "Dieser Cindy-Version fehlt der Hintergrunddienst, der deine Daten auf diesem Computer öffnet. Deine Daten sind weiterhin vorhanden und unverändert. Installiere wieder die Version, die du vorher verwendet hast, und öffne Cindy erneut. Falls du das Installationsprogramm nicht mehr hast, sende den Code unten an den Support.",
     "HOST_BUSY": "Der Cindy-Hintergrunddienst startet gerade oder ist beschäftigt. Versuche es später erneut. Bleibt die Antwort aus, sende den Code unten an den Support.",
     "KEYCHAIN_UNREADABLE": "Cindy konnte deine Anmeldung auf diesem Mac nicht lesen und wurde deshalb nicht geöffnet. Anmeldung und Daten sind unverändert. Entsperre den Mac und öffne Cindy erneut. Fragt macOS, ob Cindy den Schlüsselbund verwenden darf, wähle „Erlauben“. Erscheint die Meldung wieder, sende den Code unten an den Support.",
     "HANDOVER_PENDING": "Die Profilübergabe ist unvollständig. Starte dieselbe oder eine neuere Version des Cindy-Hintergrunddienstes, um fortzufahren. Verwende keine ältere Version und lösche keine Dateien manuell.",

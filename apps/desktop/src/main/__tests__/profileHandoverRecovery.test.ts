@@ -11,7 +11,7 @@ import { attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope, cutov
 import { linuxCutoverPaths, linuxDesktopLaunchPaths, linuxDesktopTarget, publishLinuxRetirement } from '../linuxCutoverBinding';
 import * as bootIdentity from '../localDb/schemaMigrationBootIdentity';
 import { showStartupErrorBox } from '../desktopStartupLifecycle';
-import { explainRefusedEntry } from '../handoverFailureCore';
+import { explainMissingHost, explainRefusedEntry } from '../handoverFailureCore';
 import type { ProfileEntryKind } from '../managedProfileCheckCore';
 import { recoveryFailure, recoveryMessage, resolveRestart } from '../profileHandoverRecovery';
 
@@ -112,6 +112,17 @@ it.each(['darwin', 'win32'] as const)('shows the recovery dialog immediately on 
   expect(showErrorBox).toHaveBeenCalledWith('Cindy', expected('WRITER_RESTART_REQUIRED', 'REBOOT'));
   expect(whenReady).not.toHaveBeenCalled();
   await shown;
+});
+
+it('names the package only where another package is the way forward, and only on a computer it switched', () => {
+  const shown = (error: AdmissionError, switched = true) => render(explainMissingHost(error, () => switched));
+  for (const stage of ['UPDATE', 'CLIENT', 'REBOOT', 'OFFLINE', 'PENDING'] as const) {
+    expect(shown(recoveryFailure(stage))).toBe(expected('HOST_NOT_INCLUDED', 'PACKAGE'));
+    expect(shown(recoveryFailure(stage), false)).toBe(render(recoveryFailure(stage)));
+  }
+  expect(shown(new AdmissionError('HOST_PROFILE_ADOPTED'))).toBe(expected('HOST_NOT_INCLUDED', 'PACKAGE'));
+  for (const stage of ['WRITER', 'BUSY', 'VERIFY', 'DIRECTORY', 'LEDGER', 'ENDPOINT', 'INSTANCE', 'PROOF', 'KEYCHAIN'] as const)
+    expect(shown(recoveryFailure(stage))).toBe(render(recoveryFailure(stage)));
 });
 
 it('asks for a restart in other words once this computer has switched', () => {

@@ -863,6 +863,11 @@ function checkpointPath(input: Installation) {
   return join(managedAppData(input), '.cindy-handover-' + input.region + '-' + digest([id]) + '.json');
 }
 
+export function switchedByPackagedHost(input: Installation): boolean {
+  try { return present(checkpointPath(input)); }
+  catch { return false; }
+}
+
 function loadCheckpoint(input: Installation): Checkpoint | null {
   const path = checkpointPath(input);
   if (!present(path)) return null;

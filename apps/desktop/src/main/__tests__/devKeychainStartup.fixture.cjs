@@ -8,6 +8,7 @@ const exitReturns = process.env.STARTUP_EXIT_RETURNS === '1';
 const realApp = process.versions.electron ? require('electron').app : null;
 const markOnly = exitReturns || !!realApp;
 const [entry, defaultDir, receipt, scenario] = process.argv.slice(2);
+const computer = process.platform;
 process.argv = scenario ? [process.execPath, entry] : [process.execPath, entry, '--isolated'];
 if (scenario && !realApp) Object.defineProperty(process, 'platform', {
   value: typeof scenario === 'string' && scenario.startsWith('gpu-linux-') ? 'linux' : 'darwin',
@@ -395,11 +396,8 @@ if (scenario) {
       };
     }
     if (scenario !== 'gpu-unmanaged') {
-      if (scenario === 'gpu-switch-off') {
-        globalThis.__CINDY_PACKAGED_HANDOVER__ = 'off';
-      } else if (scenario === 'gpu-switch-on-not-cutover' || scenario === 'gpu-managed-none' || scenario === 'gpu-managed-corrupt' || scenario === 'gpu-managed-verify-failed') {
-        globalThis.__CINDY_PACKAGED_HANDOVER__ = 'on';
-      }
+      globalThis.__CINDY_PACKAGED_HANDOVER__ = scenario === 'gpu-switch-on-not-cutover' || scenario === 'gpu-managed-none' ||
+        scenario === 'gpu-managed-corrupt' || scenario === 'gpu-managed-verify-failed' ? 'on' : 'off';
       boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => async () => {
         if (scenario === 'gpu-managed-verify-failed') throw new Error('profile check refused');
         await new Promise(resolve => setImmediate(resolve));
@@ -549,14 +547,24 @@ if (scenario === 'open-url') {
   };
 }
 if (scenario === 'handover-switch') {
-  const { packaged, argv = [], unused = false, broken = false } = JSON.parse(process.env.HANDOVER_SWITCH);
+  const { packaged, argv = [], unused = false, broken = false, service = false } = JSON.parse(process.env.HANDOVER_SWITCH);
   process.argv.push(...argv);
-  if (packaged) globalThis.__CINDY_PACKAGED_HANDOVER__ = packaged;
+  if (packaged) Object.assign(globalThis, { __CINDY_PACKAGED_HANDOVER__: packaged, __CINDY_MANAGED_RELEASE__: { commit: 'a'.repeat(40) } });
   const launcher = require(path.join(path.dirname(entry), 'profileHandoverLauncher.ts'));
   const { recoveryFailure, recoveryMessage } = require(path.join(path.dirname(entry), 'handoverFailureCore.ts'));
   boundaries['./profileHandoverRecovery.js'].recoveryMessage = recoveryMessage;
   const steps = [];
-  boundaries['./host-cutover-launch.js'] = { attachAdoptedDesktop: () => { steps.push('attached'); }, cutoverScope: noop };
+  boundaries['./host-cutover-launch.js'] = {
+    attachAdoptedDesktop() {
+      if (!packaged && broken) throw recoveryFailure(broken);
+      steps.push('attached');
+    },
+    cutoverScope: noop,
+  };
+  if (service) Object.assign(boundaries['./unattendedDesktop.js'], {
+    installedService: () => ({ profile: defaultDir, region: 'global' }),
+    attachUnattendedDesktop() { throw recoveryFailure(broken); },
+  });
   boundaries['./attachedClientDataCore.js'] = {
     prepareAttachedClientDataDir: () => null,
     resolveAttachedClientDataPlan: () => null,
@@ -569,12 +577,13 @@ if (scenario === 'handover-switch') {
     withFirstServiceConnection: layout => layout,
     buildPreReadyRelaunchArgs: argv => argv,
   };
-  boundaries['./releaseHandoverCore.js'].coldStartVerifier = () => unused ? undefined : async () => {
+  boundaries['./releaseHandoverCore.js'].coldStartVerifier = (_io, pin) => unused || !pin ? undefined : async () => {
     steps.push('checked');
     return noop;
   };
   boundaries['./profileHandoverLauncher.js'] = {
     managedHandoverStarted: launcher.managedHandoverStarted,
+    switchedByPackagedHost: input => launcher.switchedByPackagedHost({ ...input, platform: computer }),
     async enterManagedDesktop(_input, _resources, verify, result) {
       await verify();
       if (broken) {

@@ -6,10 +6,12 @@ const guidance = {
   CLIENT: 'HOST_PROFILE_ADOPTED', OFFLINE: 'HOST_OFFLINE', BUSY: 'HOST_BUSY', PENDING: 'HANDOVER_PENDING',
   VERIFY: 'HANDOVER_UNVERIFIED', DIRECTORY: 'HANDOVER_UNVERIFIED', LEDGER: 'HANDOVER_UNVERIFIED',
   ENDPOINT: 'HANDOVER_UNVERIFIED', INSTANCE: 'HANDOVER_UNVERIFIED', PROOF: 'HANDOVER_UNVERIFIED', KEYCHAIN: 'KEYCHAIN_UNREADABLE',
+  PACKAGE: 'HOST_NOT_INCLUDED',
 } as const;
 type Stage = keyof typeof guidance;
 const stages = new WeakMap<AdmissionError, Stage>();
 const refusedEntries = new WeakMap<AdmissionError, { path: string; remedy?: ProfileEntryRemedy }>();
+const needsPackagedHost: ReadonlySet<Stage> = new Set(['UPDATE', 'CLIENT', 'REBOOT', 'OFFLINE', 'PENDING']);
 const remedies = { move: 'ENTRY_REFUSED', copy: 'ENTRY_LINKED' } as const;
 
 export function recoveryFailure(stage: Stage): AdmissionError {
@@ -28,11 +30,19 @@ export function explainRefusedEntry(error: unknown, profile: string, check: Prof
     refusedEntries.set(error, { path: check.path, remedy: entryRemedy(profile, check.path, check.kind) });
 }
 
-export function recoveryMessage(error: AdmissionError, t: (key: string) => string, switched = false): string {
-  const stage = stages.get(error) ?? (error.code === 'WRITER_STILL_RUNNING' ? 'WRITER'
+function stageOf(error: AdmissionError): Stage {
+  return stages.get(error) ?? (error.code === 'WRITER_STILL_RUNNING' ? 'WRITER'
     : error.code === 'WRITER_RESTART_REQUIRED' ? 'REBOOT'
     : error.code === 'WRITER_UPGRADE_REQUIRED' ? 'UPDATE'
     : error.code === 'HOST_PROFILE_ADOPTED' ? 'CLIENT' : 'VERIFY');
+}
+
+export function explainMissingHost(error: AdmissionError, switchedByPackagedHost: () => boolean): AdmissionError {
+  return needsPackagedHost.has(stageOf(error)) && switchedByPackagedHost() ? recoveryFailure('PACKAGE') : error;
+}
+
+export function recoveryMessage(error: AdmissionError, t: (key: string) => string, switched = false): string {
+  const stage = stageOf(error);
   const refused = refusedEntries.get(error);
   const text = !refused ? [t('profileHandover.' + (stage === 'REBOOT' && switched ? 'HOST_RESTART_REQUIRED' : guidance[stage]))]
     : refused.remedy ? [t('profileHandover.' + remedies[refused.remedy]), refused.path, t('profileHandover.' + remedies[refused.remedy] + '_HELP')]
