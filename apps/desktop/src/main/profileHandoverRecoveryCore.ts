@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
+import { restartStableLocation } from './restartStableIdentityCore.js';
 import { resolveVerifiedWindowsPhysicalPath } from './windowsPhysicalPathCore.js';
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -73,7 +74,7 @@ export function profileWitnessScope(raw: string, platform: NodeJS.Platform = pro
     ? resolveVerifiedWindowsPhysicalPath({ lstatSync, realpathSync }, raw, { platform, kind: 'directory' })
     : { canonical: raw, stat: lstatSync(raw, { bigint: true }) };
   return createHash('sha256')
-    .update(JSON.stringify([[directory, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)], null]))
+    .update(JSON.stringify([restartStableLocation(directory, stat), null]))
     .digest('hex');
 }
 

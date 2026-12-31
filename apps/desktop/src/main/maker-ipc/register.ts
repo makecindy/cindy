@@ -7566,8 +7566,9 @@ export async function prepareUnhealthySessionForSend(
   freshInputClientId?: string,
   userInitiatedRecovery = false,
   acpMediaRecovery?: AcpMediaRecovery,
+  codexPlainTextFollowup?: true,
 ): Promise<boolean> {
-  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery, acpMediaRecovery));
+  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery, acpMediaRecovery, codexPlainTextFollowup));
 }
 
 async function prepareSessionAccountsAndHistory(
@@ -7576,6 +7577,7 @@ async function prepareSessionAccountsAndHistory(
   freshInputClientId?: string,
   userInitiatedRecovery = false,
   acpMediaRecovery?: AcpMediaRecovery,
+  codexPlainTextFollowup?: true,
 ): Promise<boolean> {
   const accountRecovery = retry ? {
     ...subscriptionAccountRecoveryDeps,
@@ -7602,7 +7604,8 @@ async function prepareSessionAccountsAndHistory(
   if (switched) return true;
   const managed = hasLocalAgentVisibleRuntime(sessionId);
   return await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, managed ? undefined : freshInputClientId,
-    userInitiatedRecovery || !!freshInputClientId, undefined, managed ? undefined : acpMediaRecovery) ?? false;
+    userInitiatedRecovery || !!freshInputClientId, undefined, managed ? undefined : acpMediaRecovery,
+    !managed && codexPlainTextFollowup ? { codexPlainTextFollowup } : undefined) ?? false;
 }
 
 let runtimePluginBudgetClearer: ((sessionId: string) => void) | undefined;
@@ -8771,6 +8774,9 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
   },
   get isGatewayProxyTokenRecoveryErrorEvent() {
     return isGatewayProxyTokenRecoveryErrorEvent;
+  },
+  get isCodexLocalRequestBodyLimitRecoveryEligible() {
+    return (sessionId: string) => contextOverflowRolloverHolder?.isLocalCodexBodyLimitRecoveryEligible(sessionId) ?? false;
   },
   get overflowSuppressedBroadcasts() {
     return overflowSuppressedBroadcasts;
@@ -22583,6 +22589,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       || hasPendingAgentInteractionForSession(id)
       || hasIdleReleaseQueuedWork(inputCoordinator, id)
       || pendingCredentialSwitchHolder?.has(id) === true,
+    hasPendingInteraction: (id) => getPendingInteractionsForSession(id).length > 0,
     withLock: withSendToSessionLock,
     close: createIdleReleaseRuntimeClose(maker, withRehydrateCloseSuppressed),
     now: Date.now,

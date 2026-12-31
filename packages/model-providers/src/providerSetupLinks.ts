@@ -25,6 +25,7 @@ const links: Record<string, ProviderSetupLink> = {
   trustedrouter: key('https://trustedrouter.com/console/api-keys'),
   voight: key('https://dashboard.voight.xyz/keys'),
   martllm: key('https://martllm.com/dashboard/keys'),
+  modelscope: key('https://modelscope.cn/my/myaccesstoken'),
   deepseek: key('https://platform.deepseek.com/api_keys'),
   stepfun: key('https://platform.stepfun.com/interface-key'),
   'stepfun-plan-cn': key('https://platform.stepfun.com/interface-key'),

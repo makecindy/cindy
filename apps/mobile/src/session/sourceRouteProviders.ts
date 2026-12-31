@@ -2,8 +2,8 @@ import { scrubProviderShareLabel } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import type { AgentKind, CatalogModel } from '@cindy/model-providers/types';
 import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
-import { routeContainsModel, type ModelSource } from './mergedModelMemory';
 import { parseCompanionModelGroups, type CompanionModelGroup } from './companionProfileData';
+import { routeContainsModel, type ModelSource } from './mergedModelMemory';
 import {
   isPluginEngineProviderId,
   isPluginEngineSelectable,

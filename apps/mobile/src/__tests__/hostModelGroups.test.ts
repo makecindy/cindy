@@ -791,6 +791,29 @@ describe('host model group strategies', () => {
     }]);
   });
 
+  it('keeps a matching attached route and rejects a restored route for a different model', () => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    const payload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [],
+      expandedRoutes: [
+        ['src:helium', 'gemini-helium'],
+        ['src:neon', 'gemini-4-neon'],
+      ].map(([id, model]) => ({
+        id,
+        name: model,
+        parent: { id: 'auto:agy', name: 'Antigravity' },
+        candidates: [{ agentKind: 'acp', providerId, model }],
+      })),
+    });
+    const selected = { agent: 'acp' as const, providerId, modelId: 'gemini-4-neon', agentDeviceId: null };
+
+    expect(mobileSourceRouteForModel(payload, selected, 'src:helium')?.id).toBe('src:neon');
+    expect(mobileSourceRouteForModel(payload, selected, 'src:neon')?.id).toBe('src:neon');
+    expect(mobileSourceRouteForModel(payload, { ...selected, modelId: 'gemini-other' }, 'src:helium')).toBeNull();
+    expect(mobileSourceRouteForModel(payload, { ...selected, agentDeviceId: 'share:other' }, 'src:neon')).toBeNull();
+  });
+
   it('leaves turned-off source route members listed independently on mobile', () => {
     const provider = (id: string) => ({
       id, name: id, source: 'builtin', agents: ['codex'], auth: { method: 'api-key' }, connected: true, routing: { codex: {} },

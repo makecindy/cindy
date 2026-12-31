@@ -1001,6 +1001,9 @@ export interface AgentDeps {
   }) => void;
 
   getCodexBudgetResponse?: (sessionId: string, threadId: string, turnId: string) => { requestId?: string | null; normalized?: true } | undefined;
+  getCodexLocalRequestBodyLimit?: (
+    sessionId: string, threadId: string, turnId: string, receipt: string,
+  ) => import('@cindy/maker-shared/context-overflow-error').LocalRequestBodyLimit | undefined;
   hasCodexUpstreamServerError?: (sessionId: string, threadId: string, turnId: string) => boolean;
   getRejectedCodexDownshiftModel?: (sessionId: string, threadId: string, turnId: string) => CodexDownshiftModelRejection | undefined;
 
@@ -1096,7 +1099,10 @@ export interface OneShotUsage {
   cacheCreateTokens?: number;
 }
 
+export type OneShotPart = { type: 'text'; text: string } | { type: 'image'; url: string };
+
 export interface OneShotOptions {
+  parts?: OneShotPart[];
   source?: string;
   sessionId?: string;
   providerId?: string;
@@ -1710,6 +1716,10 @@ export interface AgentSessionHandle {
   hasActiveBackgroundWork?(): boolean;
 
   canResumeAfterClose?(): boolean;
+
+  isRuntimeRefreshRequested?(): boolean;
+
+  onRuntimeRefreshRequest?(listener: () => void): () => void;
 
   beginTurnContinuationWait?(continuationId?: number): TurnContinuationState | null;
 
