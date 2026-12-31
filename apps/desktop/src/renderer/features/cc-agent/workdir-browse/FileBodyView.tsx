@@ -52,6 +52,7 @@ import { ImagePreview } from './ImagePreview';
 import { UnrenderablePlaceholder } from './UnrenderablePlaceholder';
 import { DocSearchBar } from './DocSearchBar';
 import { getActiveFileBodyHandle, setActiveFileBodyHandle } from './lib/activeFileBodyHandle';
+import { fileContentScope, invalidateCachedFile } from './lib/fileContentCache';
 import { loadFileScroll, saveFileScroll } from './lib/fileScrollStore';
 import { isVideoPath } from './lib/videoExt';
 import { basename, formatBytes, formatMtime, toOsAbsolutePath } from './lib/fileMeta';
@@ -560,6 +561,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         }
         if (res?.ok && res.data.relPath === relPath && !res.data.truncated && !res.data.notUtf8) {
           latestDiskRef.current = { ...res.data, kind: 'text' };
+          invalidateCachedFile(fileContentScope(workdir, remoteHostId, deviceId), relPath);
         }
         const writePromise = writeToDiskRef.current?.({ ...opts, skipHiddenRead: true }) ?? Promise.resolve(false);
         clear();

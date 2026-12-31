@@ -7,6 +7,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { useSyncExternalStore } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { hasFileTreeWatcher } from '@/features/cc-agent/workdir-browse/hooks/useFileTree';
+import { setCachedFileContent } from '@/features/cc-agent/workdir-browse/lib/fileContentCache';
 import { getAppShortcutPlatform } from '@/lib/appShortcutStore';
 import { i18n } from '@/i18n';
 import { TabStrip } from '../../../TabBar';
@@ -220,6 +222,18 @@ const bodyText = () => document.body.textContent ?? '';
 const tabStillOpen = (tabId: string) => getBucket(sessionId).tabs.some((tab) => tab.id === tabId);
 const manualBlocked = () => i18n.t('ccAgent.workdirBrowse.fileBody.externalChangeManualBlocked');
 
+async function retainOriginalInWatchedCache() {
+  await waitFor(() => expect(hasFileTreeWatcher(workdir, null, null)).toBe(true));
+  setCachedFileContent(workdir, {
+    relPath: 'notes.txt',
+    content: 'original',
+    size: 'original'.length,
+    mtimeMs: 1,
+    truncated: false,
+    resolvedPath: 'notes.txt',
+  });
+}
+
 beforeEach(async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   await i18n.changeLanguage('en');
@@ -323,13 +337,21 @@ describe('995 hidden file tab external-change save', () => {
     expect(tabStillOpen(tab.id)).toBe(false);
   });
 
-  it.each([1, 2])('keeps the confirmation on activation after %i hidden save conflicts', async (conflictCount) => {
+  it.each([
+    { conflictCount: 1, notifyWatcher: false },
+    { conflictCount: 2, notifyWatcher: true },
+  ])('keeps the confirmation after $conflictCount hidden save conflicts (watcher event: $notifyWatcher)', async ({
+    conflictCount,
+    notifyWatcher,
+  }) => {
     const { tab, editor } = await openDraft('notes.txt');
     await hideTab();
+    await retainOriginalInWatchedCache();
 
     for (let version = 1; version <= conflictCount; version++) {
       const external = `external change ${version}`;
       await writeDisk('notes.txt', external);
+      if (notifyWatcher) await act(async () => { emitFileChange('notes.txt'); });
       await closeAndChoose(tab.id);
       expect(writeFile).not.toHaveBeenCalled();
       expect(await readDisk('notes.txt')).toBe(external);
@@ -338,9 +360,45 @@ describe('995 hidden file tab external-change save', () => {
       expect(toastError).toHaveBeenLastCalledWith(expect.stringContaining(manualBlocked()));
     }
 
+    const readsBeforeActivation = readCallsFor('notes.txt');
     await act(async () => { await setActiveTab(sessionId, tab.id); });
     expect(getBucket(sessionId).activeTabId).toBe(tab.id);
     expect(editor.state.doc.toString()).toBe('original my edit');
+    await waitFor(() => expect(readCallsFor('notes.txt')).toBe(readsBeforeActivation + 1));
+    expect(screen.getByRole('alert').textContent).toContain(manualBlocked());
+
+    await closeAndChoose(tab.id);
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(await readDisk('notes.txt')).toBe('original my edit');
+    expect(tabStillOpen(tab.id)).toBe(false);
+  });
+
+  it.each(['before', 'after'])('blocks another external change %s reactivating the warned tab', async (timing) => {
+    const { tab, editor } = await openDraft('notes.txt');
+    await hideTab();
+    await retainOriginalInWatchedCache();
+    await writeDisk('notes.txt', 'first external change');
+    await closeAndChoose(tab.id);
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledTimes(1);
+
+    if (timing === 'before') await writeDisk('notes.txt', 'second external change');
+    const readsBeforeActivation = readCallsFor('notes.txt');
+    await act(async () => { await setActiveTab(sessionId, tab.id); });
+    await waitFor(() => expect(readCallsFor('notes.txt')).toBe(readsBeforeActivation + 1));
+    if (timing === 'after') {
+      await writeDisk('notes.txt', 'second external change');
+      await act(async () => { emitFileChange('notes.txt'); });
+      await waitFor(() => expect(readCallsFor('notes.txt')).toBe(readsBeforeActivation + 2));
+    }
+    expect(editor.state.doc.toString()).toBe('original my edit');
+    expect(screen.getByRole('alert').textContent).toContain(manualBlocked());
+
+    await closeAndChoose(tab.id);
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledTimes(2);
+    expect(await readDisk('notes.txt')).toBe('second external change');
+    expect(tabStillOpen(tab.id)).toBe(true);
 
     await closeAndChoose(tab.id);
     expect(writeFile).toHaveBeenCalledTimes(1);
