@@ -17,8 +17,12 @@ describe('create_task_worktree MCP', () => {
       sourceBranch: 'refs/remotes/origin/main',
       created: true,
     }));
+    const listWorktreeSparseProfiles = vi.fn(async () => ({
+      ok: true as const, defaultProfile: 'docs',
+      profiles: [{ id: 'docs', label: 'Docs', summary: 'Manual', pathCount: 1, sparsePaths: ['docs'], skipLfsSmudge: true }],
+    }));
     const server = createXdtHelperMcpServer(
-      { createTaskWorktree, resolveSurface: async () => 'default' },
+      { listWorktreeSparseProfiles, createTaskWorktree, resolveSurface: async () => 'default' },
       {
         agentKind: 'claude-code',
         workingDir: '/repo',
@@ -33,6 +37,29 @@ describe('create_task_worktree MCP', () => {
     try {
       const discovery = parse(await client.callTool({ name: 'list_tools', arguments: { category: 'control' } }));
       expect(discovery.tools.map((tool: { name: string }) => tool.name)).toContain('create_task_worktree');
+
+      expect(discovery.tools.map((tool: { name: string }) => tool.name)).toContain('list_worktree_sparse_profiles');
+      const found = parse(await client.callTool({ name: 'list_tools', arguments: { query: '查询仓库的稀疏检出档位' } }));
+      expect(found.items[0]).toMatchObject({ key: 'native.list_worktree_sparse_profiles', availability: 'available' });
+      const list = async (args: object) => parse(await client.callTool({
+        name: 'call_tool', arguments: { name: 'list_worktree_sparse_profiles', args },
+      }));
+      expect(await list({})).toEqual({
+        ok: true, defaultProfile: 'docs',
+        profiles: [{ id: 'docs', label: 'Docs', summary: 'Manual', pathCount: 1, sparse_paths: ['docs'], skip_lfs_smudge: true }],
+      });
+      expect(listWorktreeSparseProfiles).toHaveBeenCalledWith({ callerSessionId: 'caller', workingDir: '/repo' });
+      await list({ device: 'peer', repo_dir: '/remote' });
+      expect(listWorktreeSparseProfiles).toHaveBeenLastCalledWith({ callerSessionId: 'caller', workingDir: '/repo', repoDir: '/remote', device: 'peer' });
+      for (const sparse_profile of ['', ' docs ', '../docs', 'x'.repeat(65)]) {
+        expect(await call({ sparse_profile })).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+      }
+      expect(createTaskWorktree).not.toHaveBeenCalled();
+      createTaskWorktree.mockResolvedValueOnce({
+        ok: true, created: true, worktreePath: '/wt', baseRepo: '/repo', branch: 'task', sourceBranch: 'main', sparseProfile: 'docs',
+      } as never);
+      expect(await call({ sparse_profile: 'docs' })).toMatchObject({ ok: true, sparse_profile: 'docs' });
+      expect(createTaskWorktree).toHaveBeenLastCalledWith({ callerSessionId: 'caller', sparseProfile: 'docs' });
 
       expect(await call({ repo_dir: '/repo' })).toMatchObject({
         ok: true,

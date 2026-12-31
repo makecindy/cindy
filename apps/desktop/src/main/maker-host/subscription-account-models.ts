@@ -16,7 +16,7 @@ import { invalidateXaiBridgeAuth } from './xai-auth-invalidation-host.js';
 
 function xaiAccountDiscovery(providerId: string) {
   return {
-    getAccessToken: () => getGrokAccessToken(providerId),
+    getAccessToken: () => getGrokAccessToken(providerId, { trigger: 'background' }),
     peekAccessToken: () => peekGrokAccessToken(providerId),
     hasLogin: () => subscriptionAccountKind(providerId) === 'xai' && hasGrokOAuthLogin(providerId),
     getConnectionSource: () => 'explicit-provider-oauth',

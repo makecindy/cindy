@@ -9,6 +9,9 @@ import {
   COMPOSER_DRAFT_LIST_CHANNEL,
   COMPOSER_DRAFT_MUTATE_CHANNEL,
   isScopedPeer,
+  projectComposerDraftGetResultForRemote,
+  projectComposerDraftListResultForRemote,
+  projectComposerDraftMutateResultForRemote,
   type ComposerDraftChangedEvent,
   type ComposerDraftMutateResult,
 } from '@cindy/device-link';
@@ -217,19 +220,25 @@ export function registerComposerDraftIpc(deps: {
   };
   setDesktopComposerDraftLifecycleClearer(clearDesktopComposerDraftForLifecycle);
 
-  ipcMain.handle(COMPOSER_DRAFT_GET_CHANNEL, (event, sessionKey: unknown) => {
-    assertDraftCallerAuthorized(event);
-    return getComposerDraftStore().get(sessionKey);
-  });
-
-  ipcMain.handle(COMPOSER_DRAFT_LIST_CHANNEL, (event) => {
-    assertDraftCallerAuthorized(event);
-    return getComposerDraftStore().list();
-  });
-
-  ipcMain.handle(COMPOSER_DRAFT_MUTATE_CHANNEL, (event, mutation: unknown, owner: unknown) => {
+  ipcMain.handle(COMPOSER_DRAFT_GET_CHANNEL, async (event, sessionKey: unknown) => {
     const context = assertDraftCallerAuthorized(event);
-    if (context.caller === 'remote') return getComposerDraftStore().mutate(mutation, context);
+    const result = await getComposerDraftStore().get(sessionKey);
+    return context.caller === 'remote' ? projectComposerDraftGetResultForRemote(result) : result;
+  });
+
+  ipcMain.handle(COMPOSER_DRAFT_LIST_CHANNEL, async (event) => {
+    const context = assertDraftCallerAuthorized(event);
+    const result = await getComposerDraftStore().list();
+    return context.caller === 'remote' ? projectComposerDraftListResultForRemote(result) : result;
+  });
+
+  ipcMain.handle(COMPOSER_DRAFT_MUTATE_CHANNEL, async (event, mutation: unknown, owner: unknown) => {
+    const context = assertDraftCallerAuthorized(event);
+    if (context.caller === 'remote') {
+      return projectComposerDraftMutateResultForRemote(
+        await getComposerDraftStore().mutate(mutation, context),
+      );
+    }
     const assertCurrent = () => {
       const current = getActiveDataOwnerPushStamp();
       if (isAppSessionBoundaryPending() || !current.dataOwnerId || !matchesHostIpcOwnerStamp(owner, current)) {

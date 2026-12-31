@@ -187,6 +187,46 @@ describe('LocalAsrModelStore', () => {
     expect(store.getModelSpec()).toBeNull();
   });
 
+  it('reuses complete verified models from a read-only fallback directory without copying and writes new downloads to primary dir', async () => {
+    const legacyDir = path.join(dir, 'legacy-asr');
+    const clientDir = path.join(dir, 'client-asr');
+    const seedStore = new LocalAsrModelStore({
+      dir: () => legacyDir,
+      cdnBaseUrl: () => 'https://cdn.example.com/',
+      download: fakeDownload([]) as never,
+    });
+    await seedStore.ensureDownloaded();
+
+    const calls: DownloadCall[] = [];
+    const attachedStore = new LocalAsrModelStore({
+      dir: () => clientDir,
+      fallbackDirs: () => [legacyDir],
+      cdnBaseUrl: () => 'https://cdn.example.com/',
+      download: fakeDownload(calls) as never,
+    });
+    expect(attachedStore.getState().modelState).toBe('ready');
+    expect(attachedStore.getModelSpec()).toEqual({
+      model: path.join(legacyDir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[0])),
+      tokens: path.join(legacyDir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[1])),
+    });
+    await attachedStore.ensureDownloaded();
+    expect(calls).toEqual([]);
+    expect(fs.existsSync(clientDir)).toBe(false);
+
+    fs.rmSync(path.join(legacyDir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[0])));
+    const legacyStale = path.join(legacyDir, '0123456789abcdef-old.onnx');
+    fs.writeFileSync(legacyStale, 'keep-legacy');
+    expect(attachedStore.getState().modelState).toBe('missing');
+    await attachedStore.ensureDownloaded();
+    expect(calls.length).toBe(1);
+    expect(attachedStore.getState().modelState).toBe('ready');
+    expect(attachedStore.getModelSpec()).toEqual({
+      model: path.join(clientDir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[0])),
+      tokens: path.join(legacyDir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[1])),
+    });
+    expect(fs.existsSync(legacyStale)).toBe(true);
+  });
+
   it.each([
     ['a CDN that is not https', 'http://cdn.example.com', undefined, 'unavailable'],
     ['a checksum mismatch', 'https://cdn.example.com', new DownloadError('CHECKSUM', 'bad hash'), 'checksum'],

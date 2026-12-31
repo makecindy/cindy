@@ -32,6 +32,7 @@ import type { FileDiff } from '../../shared/gitReviewWire.js';
 import { parseGitDiffs } from '../git-review/diffParser.js';
 import { GitRunError, runGit, withGitReviewDispatchCheck, checkGitReviewDispatch } from '../git-review/gitRunner.js';
 import { getDbClient } from '../localDb/client/current.js';
+import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
 import { userDataPath } from '../userDataPath.js';
 import { createLogger } from '../logger.js';
 import { detectSensitivePath } from '../security/sensitivePath.js';
@@ -479,22 +480,45 @@ async function pruneActionState(
   writeActionStateFile(sessionId, { version: 1, states });
 }
 
-async function readIndexState(sessionId: string): Promise<TurnChangeIndexV3> {
+async function readIndexState(
+  sessionId: string,
+  options?: { strict?: boolean },
+): Promise<TurnChangeIndexV3> {
+  const strict = options?.strict === true;
   try {
     const raw = await fs.readFile(path.join(sessionDir(sessionId), INDEX_FILE), 'utf8');
-    const parsed = JSON.parse(raw) as Partial<Omit<TurnChangeIndexV3, 'version'>> & {
-      version?: unknown;
-    };
+    const parsed = JSON.parse(raw) as unknown;
+    const record = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Partial<Omit<TurnChangeIndexV3, 'version'>> & { version?: unknown })
+      : null;
     if (
-      (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3)
-      || !Array.isArray(parsed.entries)
+      !record
+      || (record.version !== 1 && record.version !== 2 && record.version !== 3)
+      || !Array.isArray(record.entries)
     ) {
+      if (strict) throw new Error('Invalid turn change-set index');
       return { version: 3, entries: [], detailBytes: {} };
     }
-    const sourceVersion = parsed.version;
+    const validEntries = record.entries.filter((entry) => isSummary(entry, sessionId));
+    if (
+      strict
+      && (
+        validEntries.length !== record.entries.length
+        || (
+          record.detailBytes !== undefined
+          && (!record.detailBytes || typeof record.detailBytes !== 'object' || Array.isArray(record.detailBytes))
+        )
+        || (
+          record.cwdPathBaseIds !== undefined
+          && (!Array.isArray(record.cwdPathBaseIds) || !record.cwdPathBaseIds.every((id) => typeof id === 'string'))
+        )
+      )
+    ) {
+      throw new Error('Invalid turn change-set index');
+    }
+    const sourceVersion = record.version;
     const reversibleIndex = sourceVersion >= 2;
-    let entries = parsed.entries
-      .filter((entry) => isSummary(entry, sessionId))
+    let entries = validEntries
       .map((entry) => ({
         ...entry,
         workspaceState: WORKSPACE_STATES.has(entry.workspaceState)
@@ -505,8 +529,8 @@ async function readIndexState(sessionId: string): Promise<TurnChangeIndexV3> {
           : false,
       }))
       .slice(-MAX_LIST_ROWS);
-    const rawDetailBytes = parsed.detailBytes && typeof parsed.detailBytes === 'object'
-      ? parsed.detailBytes
+    const rawDetailBytes = record.detailBytes && typeof record.detailBytes === 'object'
+      ? record.detailBytes
       : {};
     const detailBytes: Record<string, number> = {};
     for (const entry of entries) {
@@ -520,8 +544,8 @@ async function readIndexState(sessionId: string): Promise<TurnChangeIndexV3> {
     }
 
     const cwdPathBaseIds = new Set(
-      Array.isArray(parsed.cwdPathBaseIds)
-        ? parsed.cwdPathBaseIds.filter((id): id is string => typeof id === 'string')
+      Array.isArray(record.cwdPathBaseIds)
+        ? record.cwdPathBaseIds.filter((id): id is string => typeof id === 'string')
         : [],
     );
 
@@ -559,10 +583,18 @@ async function readIndexState(sessionId: string): Promise<TurnChangeIndexV3> {
       ...(retainedCwdPathBaseIds.length > 0 ? { cwdPathBaseIds: retainedCwdPathBaseIds } : {}),
     };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      log.warn('turn change-set index read failed', { sessionId, error });
-    }
+    if (isMissingIndexError(error)) return { version: 3, entries: [], detailBytes: {} };
+    if (strict) throw error;
+    log.warn('turn change-set index read failed', { sessionId, error });
     return { version: 3, entries: [], detailBytes: {} };
+  }
+}
+
+function isMissingIndexError(error: unknown): boolean {
+  try {
+    return (error as NodeJS.ErrnoException | null | undefined)?.code === 'ENOENT';
+  } catch {
+    return false;
   }
 }
 
@@ -760,7 +792,7 @@ async function persistValue(value: PersistedTurnChangeSetV1): Promise<void> {
     records.publishText(currentDetail, detailContents, () => {});
     let indexPublished = false;
     try {
-      const previous = await readIndexState(value.sessionId);
+      const previous = await readIndexState(value.sessionId, { strict: true });
       const combined = [
         ...previous.entries.filter((entry) => entry.id !== value.id),
         toSummary(value),
@@ -1434,14 +1466,21 @@ async function applyRecordedPatch(
 ): Promise<void> {
   const directed = directionalPatch(value, revert);
   const extraEnv = gitApplyExtraEnv(value.cwd);
+  const targetPaths = value.files.flatMap((file) => [
+    path.resolve(value.cwd, ...file.path.split('/')),
+    ...(file.oldPath ? [path.resolve(value.cwd, ...file.oldPath.split('/'))] : []),
+  ]);
   try {
-    await runGit(patchApplyArgs(directed.useReverseFlag, false), {
-      cwd: value.cwd,
-      stdin: directed.patch,
-      timeoutMs: 30_000,
-      extraEnv,
-      settleAfterExit: true,
-    });
+    await trackManualTeammateWrite(
+      { paths: targetPaths.length > 0 ? targetPaths : [value.cwd] },
+      () => runGit(patchApplyArgs(directed.useReverseFlag, false), {
+        cwd: value.cwd,
+        stdin: directed.patch,
+        timeoutMs: 30_000,
+        extraEnv,
+        settleAfterExit: true,
+      }),
+    );
   } catch (error) {
     if (isGitMissingError(error)) {
       throw new TurnChangeSetActionError(

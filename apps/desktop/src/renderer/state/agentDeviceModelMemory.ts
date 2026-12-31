@@ -1,4 +1,8 @@
 import { useSyncExternalStore } from 'react';
+import {
+  recordHostDefaultsImportAction,
+  runAsStorageEventSync,
+} from './hostDefaultsImportReplay';
 
 import type { ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
@@ -207,7 +211,7 @@ const removeStorageListener = (() => {
     if (event.storageArea && event.storageArea !== window.localStorage) return;
     if (event.key !== null && event.key !== storageKey()) return;
     cache = replayPendingOps(storageKey(), loadFromStorage());
-    emit();
+    runAsStorageEventSync(emit);
   };
   window.addEventListener('storage', onStorage);
   return () => window.removeEventListener('storage', onStorage);
@@ -243,6 +247,7 @@ function writeValue<F extends SlotField>(
   const next = applyMutation(map, op);
   if (next === map && !pendingOpsByStorageKey.has(storageKey())) return;
   persist(next, op);
+  recordHostDefaultsImportAction(() => writeValue(deviceId, agent, providerId, model, field, value));
 }
 
 export function getAgentDeviceModelEffort(
@@ -394,6 +399,27 @@ export function setAgentDeviceModelMemoryOwner(ownerId: string | null): void {
   if (activeDataOwnerId === normalized) return;
   activeDataOwnerId = normalized;
   cache = null;
+  emit();
+}
+
+export function applyHostAgentDeviceModelMemory(ownerId: string | null, raw: unknown): void {
+  const normalized = typeof ownerId === 'string' && ownerId.trim().length > 0 ? ownerId : null;
+  if (activeDataOwnerId !== normalized) return;
+  if (raw === undefined) return;
+  if (raw !== null && (typeof raw !== 'object' || Array.isArray(raw))) return;
+  const next = sanitize(raw ?? {});
+  const current = load();
+  if (JSON.stringify(current) === JSON.stringify(next)) return;
+  const key = storageKey();
+  if (typeof window !== 'undefined') {
+    try {
+      if (Object.keys(next).length === 0) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, JSON.stringify(next));
+    } catch {
+    }
+  }
+  pendingOpsByStorageKey.delete(key);
+  cache = next;
   emit();
 }
 

@@ -112,11 +112,15 @@ async function sessionFolders(files: string[]) {
   };
 }
 
-export async function sensitivePaths() {
+async function sensitivePaths() {
   const sensitive = getSensitiveMediaBlocklist();
   const homes = [homedir(), await resolveRealTarget(homedir())].map(fold);
   const real = await Promise.all(sensitive.map(entry => resolveRealTarget(entry).catch(() => entry)));
   return [...new Set([...sensitive, ...real])].filter(entry => !homes.includes(fold(entry))).concat(SYSTEM_ALIASES);
+}
+
+export async function isSensitiveFile(file: string) {
+  return OWN_SHARE?.test(file) === true || (await sensitivePaths()).some(entry => inside(entry, file));
 }
 
 async function hiddenFolders() {

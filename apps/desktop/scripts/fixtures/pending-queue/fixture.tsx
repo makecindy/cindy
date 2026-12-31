@@ -149,8 +149,28 @@ function UnsentFixture({ unconfirmed }: { unconfirmed: boolean }) {
   </main>;
 }
 
+const missingAttachmentNames: Record<string, string[]> = {
+  'attachment-missing': ['季度汇总.xlsx'],
+  'attachments-missing': ['季度汇总.xlsx', '界面参考.png', '会议纪要.docx'],
+  'attachment-missing-narrow': [`${'quarterly_report_'.repeat(8).slice(0, 115)}.xlsx`],
+  'attachments-missing-narrow': ['a', 'b', 'c'].map((name) => `${name}_${'quarterly_report_'.repeat(6)}.xlsx`),
+};
+
+function MissingAttachmentFixture({ names }: { names: string[] }) {
+  return <main className="mx-auto flex max-w-[880px] flex-col gap-6 p-6">
+    <PendingQueueBubble pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+      entry={{ ...entry('missing', '请根据附件整理一份要点。'), isPendingEnqueue: true,
+        remoteDelivery: { state: 'failed', refusal: 'attachmentMissing', missingAttachments: names } }}
+      index={0} count={1} editingClientId={null}
+      steeringClientIds={[]} editLocks={[]} interactionLocks={[]}
+      onEdit={() => {}} onRemove={() => {}} onMove={() => {}}
+      onRetryDelivery={() => {}} onDiscardDelivery={() => {}} />
+  </main>;
+}
+
 void mountPage({
   route: '/sessions/queue-fixture',
-  render: (ctx) => ctx.case === 'unsent' || ctx.case === 'unconfirmed' ? <UnsentFixture unconfirmed={ctx.case === 'unconfirmed'} />
+  render: (ctx) => missingAttachmentNames[ctx.case ?? ''] ? <MissingAttachmentFixture names={missingAttachmentNames[ctx.case!]!} />
+    : ctx.case === 'unsent' || ctx.case === 'unconfirmed' ? <UnsentFixture unconfirmed={ctx.case === 'unconfirmed'} />
     : (ctx.case ?? '').startsWith('hold') ? <HoldFixture /> : <Fixture letters={ctx.case === 'letters'} />,
 });

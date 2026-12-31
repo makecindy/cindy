@@ -109,6 +109,7 @@ function fixture(namespace: string | null = null,
     ) => {
       if (!current()) throw new Error('CLOSED');
       if (method === 'PUT') stored.set(path, body!);
+      if (method === 'DELETE') stored.delete(path);
       const data =
         path === '/oauth/login/connect'
           ? { ok: true, account: { label: 'Existing account' } }
@@ -579,6 +580,56 @@ describe('original remote plugin settings', () => {
     resume();
     expect((await writing).status).toBe(503);
     expect(f.stored.size).toBe(0);
+  });
+  it('rejects a delayed PUT from a closed settings page after the reopened page deletes the secret', async () => {
+    const f = fixture(),
+      original = await f.open();
+    expect(
+      (await original.fetch('/secrets/key', { method: 'PUT', body: '{"value":"fixture-initial"}' }))
+        .status,
+    ).toBe(200);
+    expect(f.stored.get('/secrets/key')).toBe('{"value":"fixture-initial"}');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let originalCurrent!: () => boolean;
+    f.settingsFetch.mockImplementationOnce(async (_ghost, path, _method, body, current) => {
+      originalCurrent = current;
+      await gate;
+      if (!current()) throw new Error('CLOSED');
+      f.stored.set(path, body!);
+      return { status: 200, mime: 'application/json', base64: '' };
+    });
+    const delayed = original.fetch('/secrets/key', {
+      method: 'PUT',
+      body: '{"value":"fixture-delayed"}',
+    });
+    await vi.waitFor(() => expect(f.settingsFetch).toHaveBeenCalledTimes(2));
+    closeRemotePluginSettings(f.host, original.view.id);
+    await vi.waitFor(() => expect(originalCurrent()).toBe(false));
+    const reopened = await f.open();
+    expect((await reopened.fetch('/secrets/key', { method: 'DELETE' })).status).toBe(200);
+    expect(f.stored.has('/secrets/key')).toBe(false);
+    const deleted = await reopened.fetch('/secrets');
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toEqual({ configured: false });
+    release();
+    expect((await delayed).status).toBe(503);
+    expect(f.stored.has('/secrets/key')).toBe(false);
+    expect([...f.stored.values()]).not.toContain('{"value":"fixture-delayed"}');
+    const stillDeleted = await reopened.fetch('/secrets');
+    expect(stillDeleted.status).toBe(200);
+    expect(await stillDeleted.json()).toEqual({ configured: false });
+    expect(
+      (
+        await reopened.fetch('/secrets/key', {
+          method: 'PUT',
+          body: '{"value":"fixture-replacement"}',
+        })
+      ).status,
+    ).toBe(200);
+    expect(f.stored.get('/secrets/key')).toBe('{"value":"fixture-replacement"}');
   });
   it.each([undefined, 'share:fixture'])('returns model configuration (source=%s) only from its remote settings view and hides native requests from author polling', async (agentDeviceId) => {
     let picker!: GhostModelPicker;

@@ -1,3 +1,6 @@
 {
-  "maker:get-new-maker-worktree-branch-pref": "5b8757593df5b22b"
+  "maker:get-new-maker-worktree-branch-pref": "5b8757593df5b22b",
+  "maker:new-maker-defaults:get-snapshot": "2eca21fc17c0f171",
+  "maker:new-maker-defaults:import-window": "f173dd4b5e2128a6",
+  "maker:sync-new-maker-draft": "920491d8bd28c7af"
 }

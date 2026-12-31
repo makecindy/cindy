@@ -25,9 +25,11 @@ export const TELEGRAM_ORCHESTRATOR_CONFIG: ImOrchestratorConfig = {
 export interface WireTelegramOrchestratorOptions {
   instanceKey?: string;
   companionBotId?: string | (() => string | null);
+  guestFallbackAllowed?: (botContextId: string, chatId: string) => boolean;
   registerSessionAuth?(config: ImOrchestratorConfig): void;
   ambientReplyJudge?: TelegramAdapterOptions['ambientReplyJudge'];
   supportsChannelTools?: TelegramAdapterOptions['supportsChannelTools'];
+  historyMediaToolsAvailable?: TelegramAdapterOptions['historyMediaToolsAvailable'];
   describeSelfForAmbientJudge?: TelegramAdapterOptions['describeSelfForAmbientJudge'];
 }
 
@@ -46,10 +48,12 @@ export function wireTelegramOrchestrator(
         : {}),
       ambientReplyJudge: options.ambientReplyJudge,
       supportsChannelTools: options.supportsChannelTools,
+      historyMediaToolsAvailable: options.historyMediaToolsAvailable,
     }),
     {
       ...(options.instanceKey ? { instanceKey: options.instanceKey } : {}),
       ...(options.companionBotId ? { companionBotId: options.companionBotId } : {}),
+      ...(options.guestFallbackAllowed ? { guestFallbackAllowed: options.guestFallbackAllowed } : {}),
     },
   );
   options.registerSessionAuth?.(config);

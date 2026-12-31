@@ -22,6 +22,7 @@ import {
   translateMemoryStoreError,
   type MemoryEntryTarget,
 } from './memoryEntries.js';
+import { trackManualTeammateWrite } from './memoryTidyWriteActivityCore.js';
 
 const SSH_SCOPE_KEY_RE = /^ssh:([^:]*):(.*)$/s;
 const SCOPE_KEY_MAX = 4096;
@@ -139,7 +140,10 @@ export function createMakerMemoryEntriesService(deps: MakerMemoryEntriesDeps) {
         body: body.body,
         expectedUpdatedAt: body.expectedUpdatedAt,
       });
-      return bound(async () => access.update(await open(body.scopeKey), update));
+      return bound(async () => {
+        const target = await open(body.scopeKey);
+        return trackManualTeammateWrite({ workspace: target.lockKey }, () => access.update(target, update));
+      });
     },
 
     async delete(raw: unknown): Promise<void> {
@@ -148,7 +152,10 @@ export function createMakerMemoryEntriesService(deps: MakerMemoryEntriesDeps) {
         filename: body.filename,
         expectedUpdatedAt: body.expectedUpdatedAt,
       });
-      return bound(async () => access.delete(await open(body.scopeKey), target));
+      return bound(async () => {
+        const opened = await open(body.scopeKey);
+        return trackManualTeammateWrite({ workspace: opened.lockKey }, () => access.delete(opened, target));
+      });
     },
   };
 }

@@ -510,6 +510,7 @@ import { MessageRenderer } from '@/session/MessageRenderer';
 import { SettledPaneEdgeProvider } from '@/session/sessionPaneMotion';
 import { clearMessageReadingPositions, messageReadingPosition } from '@/session/messageReadingPosition';
 import { i18n } from '@/i18n';
+import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 
 function makeItems(startIndex: number, count: number, reply?: string): MobileMessageRenderItem[] {
   const messages: RemoteMessage[] = [];
@@ -820,6 +821,24 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
       expect(merge(props.style).overflow).toBe('visible');
       expect(merge(props.contentContainerStyle).justifyContent).toBe('flex-start');
       expect(merge(props.ListHeaderComponentStyle).marginTop).toBe('auto');
+    } finally {
+      view.unmount();
+      onRender.mockRestore();
+    }
+  });
+
+  it.each([
+    ['below an original message', 'original message', { position: 'absolute', width: '100%', minHeight: '100%' }],
+    ['in an ordinary chat', undefined, { position: undefined, width: undefined, minHeight: 0 }],
+  ])('measures the unclipped Android list by its own height %s', async (_name, conversationHeader, measured) => {
+    const onRender = vi.spyOn(listHarness, 'onRender');
+    const view = await mountRenderer(MessageRenderer, { items: makeItems(0, 6), scrollResetKey: 'session-1', conversationHeader });
+    try {
+      const props = onRender.mock.calls.at(-1)?.[0] as any;
+      const merge = (value: any): any => Array.isArray(value) ? Object.assign({}, ...value.map(merge)) : value || {};
+      const { position, width, minHeight } = merge(props.contentContainerStyle);
+      expect(merge(props.style).overflow).toBe('visible');
+      expect({ position, width, minHeight }).toEqual(measured);
     } finally {
       view.unmount();
       onRender.mockRestore();
@@ -1765,6 +1784,53 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
       expect(listHarness.scrollToOffsetCalls.length).toBe(callsBefore);
     } finally {
       onRender.mockRestore();
+      view.unmount();
+    }
+  });
+});
+
+describe('memory held by a message list that stays open', () => {
+  beforeEach(() => {
+    platformState.os = 'ios';
+    listHarness.reset();
+    vi.useFakeTimers();
+    listHarness.setTimerScheduler((fn, ms) => setTimeout(fn, ms));
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 16));
+    vi.stubGlobal('cancelAnimationFrame', (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('lets go of earlier renders while replies stream and older history loads', async () => {
+    const renders = 40;
+    const view = await mountRenderer(MessageRenderer, { items: makeItems(0, 6), scrollResetKey: 'session-1' });
+    const refs: WeakRef<object>[] = [];
+    const renderOnce = (round: number) => {
+      const page = { messages: new Array(1_000).fill('message') };
+      refs.push(new WeakRef(page));
+      const historyRound = Math.floor(round / 2);
+      view.render({
+        ...(round % 2 === 0 ? {
+          canLoadEarlier: historyRound % 2 === 0,
+          loadEarlierProgressKey: `cursor-${historyRound}`,
+          onLoadEarlier: () => { page.messages.push('earlier'); },
+        } : {
+          bottomOverlayHeight: 80 + round,
+          isSessionStreaming: historyRound % 2 === 0,
+          items: makeItems(0, 6 + historyRound),
+          onFollowUpAskUser: () => { page.messages.push('answer'); },
+        }),
+      });
+    };
+    try {
+      for (let round = 0; round < renders; round += 1) renderOnce(round);
+      act(() => { vi.runOnlyPendingTimers(); });
+      await act(collectGarbage);
+      expect(countAlive(refs)).toBeLessThanOrEqual(8);
+    } finally {
       view.unmount();
     }
   });

@@ -249,9 +249,9 @@ test('same-owner upgrade preserves the edge, account changes require a receipt',
 const mainSource = ts.createSourceFile('main.ts', fs.readFileSync(new URL('../main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const extractedMainWiring = (() => {
   const variableNames = new Set([
-    'remoteDaemonBridge', 'edgeRetirement', 'daemonEpoch', 'daemonOwner', 'attachingDaemon', 'retiringDaemon', 'accountSwitcher',
+    'ensureRuntimeInFlight', 'remoteDaemonBridge', 'edgeRetirement', 'daemonEpoch', 'daemonOwner', 'attachingDaemon', 'retiringDaemon', 'accountSwitcher',
   ]);
-  const functionNames = new Set(['retireRemoteDaemon', 'syncHostRemoteDaemonEdgeConfig', 'maybeAttachHostRemoteDaemon']);
+  const functionNames = new Set(['runEnsureRuntime', 'retireRemoteDaemon', 'syncHostRemoteDaemonEdgeConfig', 'maybeAttachHostRemoteDaemon']);
   const snippets: string[] = [];
   function visit(node: ts.Node) {
     if (ts.isVariableStatement(node)) {
@@ -425,6 +425,19 @@ async function createAccountSwitchDaemonHarness(
     resolveHostDataDir: () => f.dir,
     hostPackageRegion: () => 'global',
     getOrCreateHostDeviceId: () => 'same-device',
+    hostDeviceIdentity: {
+      isAdoptedDesktopProfile: false,
+      isAdoptedDesktopIdentityCurrent: () => false,
+      assertAdoptedWritable() {},
+      setResolvedDevice(canRegister: () => boolean) { remoteIdentityReady = canRegister(); },
+      clearRemoteIdentity() { remoteIdentityReady = false; },
+      isRemoteIdentityReady: () => remoteIdentityReady,
+      syncIfAdopted() {},
+      resolveProfileDeviceId: () => 'same-device',
+      resolveSessionDeviceId: () => 'same-device',
+      activateAccountDevice: () => { remoteIdentityReady = true; return 'same-device'; },
+      isAuthHeldByAdoptionLoss: () => false,
+    },
     createCredentialStore: async () => store,
     process,
     hostAccountVaultLock: () => async <T>(task: () => Promise<T>) => task(),
@@ -440,7 +453,7 @@ async function createAccountSwitchDaemonHarness(
     checkHostProfileHeldForAuth: () => false,
     logoutInFlight: false,
     loginFlow: { isCommitSealed: () => false },
-    inputQueue: { hasRunningTurns: () => false },
+    inputQueue: { hasRunningTurns: () => false, isHeldForDesktop: () => false },
     configureUserDataDir,
     readGhostSkillProjectionBoundaryState,
     server: { freezeOwnerRequests: () => {}, pauseOwnerRequests: async () => {}, resumeOwnerRequests: () => {} },
@@ -488,6 +501,10 @@ async function createAccountSwitchDaemonHarness(
     console,
     scheduleAuthRefresh: () => {},
     commitVolatileAppSession: () => {},
+    persistHostSessionMode: () => {},
+    localAdmission: null,
+    assertHostIpcWritable: () => {},
+    HostProfileInUseError: Error,
     eventHub: { clear: () => {}, publish: () => {} },
     projectAuthState: () => ({}),
     hostBotGroupOutbox: { recoverReceipts: async () => {} },

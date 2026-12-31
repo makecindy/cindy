@@ -7,6 +7,7 @@ import { BOT_SKILL_MAX_BODY_BYTES, parseBotSkillFile, withBotSkillWrite } from '
 import { PROJECT_SETTINGS_GUIDE, PROJECT_SETTINGS_PATH, isStandardProjectSkill } from './botProjectSettingsGuide.js';
 import { GROUP_REQUEST_GUIDANCE, GROUP_TEAMMATE_PROJECT_GUIDANCE } from './groupCollaborationSkillContent.js';
 import { readWorkspaceText } from './workspaceTextFile.js';
+import { trackManualTeammateWrite } from './memoryTidyWriteActivityCore.js';
 
 export const TEAMMATE_TEMPLATE_VERSION = 15;
 export const TEAMMATE_TEMPLATE_RECORD = path.join('.cindy', 'template.json');
@@ -348,7 +349,8 @@ export async function applyTeammateTemplate(workspace: string, displayName: stri
 async function applyTemplateFiles(workspace: string, version: number, files: Record<string, string>,
   readPrevious?: ReadPreviousTemplate, assertWritable?: () => void): Promise<boolean> {
   assertWritable?.();
-  const writeTemplate = (file: string, content: string) => write(file, content, assertWritable);
+  const writeTemplate = (file: string, content: string) =>
+    trackManualTeammateWrite({ workspace }, () => write(file, content, assertWritable));
   if (await throughLink(workspace, TEAMMATE_TEMPLATE_RECORD)) return false;
   const recordPath = path.join(workspace, TEAMMATE_TEMPLATE_RECORD);
   const recordText = await readText(recordPath);
