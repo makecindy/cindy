@@ -1200,7 +1200,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       quoteMessageId: MSG_MAIN_USER,
       idempotencyKey: idemKey,
     });
-    expect(conflictAttempt).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    expect(conflictAttempt).toMatchObject({ ok: false, errorCode: 'QUOTE_UNAVAILABLE' });
   });
 
   it.each(['main', 'thread'])('sends a public plugin as the teammate and retries the same %s payload', async lane => {
@@ -1947,6 +1947,12 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       expect(refAlt).toMatchObject({ ok: true, name: 'alt.pdf', size: pdfAlt.length, group_id: ROOM_ALPHA });
 
       const mainRefs = [String(ref1.attachment_ref), String(ref2.attachment_ref), String(ref3.attachment_ref)];
+      const mixedArgs = { group_id: ROOM_ALPHA, attachment_refs: mainRefs, attachments: ['first.pdf'], as_teammate: true };
+      expect(await call('send_group_message', mixedArgs)).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+      expect(await call('reply_group_thread', { ...mixedArgs, target_message_id: MSG_MAIN_USER }))
+        .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+      expect(confirmSummaries).toHaveLength(0);
+      expect(preparedNames).toHaveLength(0);
       const direct = { groupId: ROOM_ALPHA, asBotId: 'bot-nova', callerSessionId: 'bot-private', text: '', attachments: ['first.pdf'] };
       const mixed = { ...direct, attachmentRefs: mainRefs };
       expect(await h.service.sendMessage(mixed)).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
@@ -2275,6 +2281,18 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         thread_root_id: MSG_MAIN_USER,
         attachments: [{ media_id: 'media-4', name: 'preview.png' }],
       });
+      expect(uploadMedia).toHaveBeenCalledTimes(2);
+
+      const withShare = await h.callbacks.replyThread({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        targetMessageId: MSG_MAIN_USER,
+        text: '补充图纸',
+        attachments: ['preview.png'],
+        idempotencyKey: 'idem-thread-att-1',
+        alsoShareToMain: true,
+      });
+      expect(withShare).toMatchObject({ ok: true, shared_to_main: true });
       expect(uploadMedia).toHaveBeenCalledTimes(2);
 
       const conflicted = await h.callbacks.replyThread({

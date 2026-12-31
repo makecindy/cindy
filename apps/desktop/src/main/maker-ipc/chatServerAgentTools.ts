@@ -411,6 +411,7 @@ type SavedSend = {
   quotedMessageId: string | null;
   body?: GroupPostBody;
   pluginScope?: 'public' | 'organization';
+  hasAttachments?: boolean;
   uploadedBlocks?: Map<string, ChatContentBlock>;
   receipt?: Record<string, unknown>;
   inFlight?: Promise<Record<string, unknown>>;
@@ -610,6 +611,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
                   ...(existing ?? { signature: params.signature!, quotedMessageId: params.quotedMessageId }),
                   signature: params.signature!,
                   quotedMessageId: existing?.quotedMessageId ?? params.quotedMessageId,
+                  hasAttachments: true,
                   uploadedBlocks: merged,
                 });
               },
@@ -1762,9 +1764,11 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
               referencedFiles: resolvedFiles ? resolvedFiles.map(file => ({ name: file.name, size: file.size, sha256: file.sha256 })) : null,
             })
           : null;
-        const cached = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
+        const hasAttachments = Boolean(refs || input.attachments?.length);
+        const saved = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
+        const cached = saved?.signature === signature ? saved : undefined;
         const guard = interactiveWriteGuard(s, input, postActorId);
-        if (cached && cached.signature !== signature) {
+        if (saved && !cached && (saved.hasAttachments || hasAttachments || saved.pluginScope || input.pluginId)) {
           throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
         }
         const resolvedPlugin = input.pluginId ? await resolvePluginCard(input, guard) : null;
@@ -1787,7 +1791,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         const executeSend = async (): Promise<Record<string, unknown>> => {
           let postBody: GroupPostBody;
           let quotedMessageId: string | null;
-          if (cached && cached.body && cached.signature === signature) {
+          if (cached?.body) {
             postBody = cached.body;
             quotedMessageId = cached.quotedMessageId;
           } else {
@@ -1838,8 +1842,9 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
                 if (!insertedCacheEntry && cacheKey && signature && !cached?.body) {
                   const current = idempotentSendCache.get(cacheKey);
                   rememberIdempotentSend(cacheKey, {
-                    ...(resolvedPlugin ? { pluginScope: resolvedPlugin.scope } : {}),
                     ...(current ?? { signature, quotedMessageId }),
+                    ...(resolvedPlugin ? { pluginScope: resolvedPlugin.scope } : {}),
+                    hasAttachments,
                     signature,
                     quotedMessageId,
                     body: postBody,
@@ -1880,6 +1885,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
               signature,
               quotedMessageId,
               body: postBody,
+              hasAttachments,
               receipt,
               inFlight: undefined,
             });
@@ -1892,6 +1898,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             ...(cached ?? { signature, quotedMessageId: quotedId }),
             signature,
             quotedMessageId: cached?.quotedMessageId ?? quotedId,
+            hasAttachments,
             inFlight: pending,
           });
           try {
@@ -1996,14 +2003,16 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
               rootId,
               pluginId: input.pluginId ?? null,
               mentionActorIds: input.mentionActorIds ?? [],
-              alsoShareToMain: input.alsoShareToMain === true,
+              alsoShareToMain: input.attachments?.length ? undefined : input.alsoShareToMain === true,
               asBotId: input.asBotId ?? null,
               attachments: input.attachments ?? [],
               referencedFiles: resolvedFiles ? resolvedFiles.map(file => ({ name: file.name, size: file.size, sha256: file.sha256 })) : null,
             })
           : null;
-        const cached = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
-        if (cached && cached.signature !== signature) {
+        const hasAttachments = Boolean(refs || input.attachments?.length);
+        const saved = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
+        const cached = saved?.signature === signature ? saved : undefined;
+        if (saved && !cached && (saved.hasAttachments || hasAttachments || saved.pluginScope || input.pluginId)) {
           throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
         }
         const resolvedPlugin = input.pluginId ? await resolvePluginCard(input, guard) : null;
@@ -2025,7 +2034,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         }
         const executeReply = async (): Promise<Record<string, unknown>> => {
           let body: GroupPostBody;
-          if (cached && cached.body && cached.signature === signature) {
+          if (cached?.body) {
             body = cached.body;
           } else {
             const mediaBlocks = resolvedFiles
@@ -2064,8 +2073,9 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
                 if (!insertedCacheEntry && cacheKey && signature && !cached?.body) {
                   const current = idempotentSendCache.get(cacheKey);
                   rememberIdempotentSend(cacheKey, {
-                    ...(resolvedPlugin ? { pluginScope: resolvedPlugin.scope } : {}),
                     ...(current ?? { signature, quotedMessageId: null }),
+                    ...(resolvedPlugin ? { pluginScope: resolvedPlugin.scope } : {}),
+                    hasAttachments,
                     signature,
                     quotedMessageId: null,
                     body,
@@ -2168,6 +2178,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
               signature,
               quotedMessageId: null,
               body,
+              hasAttachments,
               receipt,
               inFlight: undefined,
             });
@@ -2180,6 +2191,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             ...(cached ?? { signature, quotedMessageId: null }),
             signature,
             quotedMessageId: null,
+            hasAttachments,
             inFlight: pending,
           });
           try {

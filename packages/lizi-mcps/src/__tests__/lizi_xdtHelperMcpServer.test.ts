@@ -2696,6 +2696,31 @@ describe('cindy_helper groups progressive tools', () => {
     };
   }
 
+  it.each(['send_group_message', 'reply_group_thread'])('rejects mixed attachment inputs before authorization for %s', async name => {
+    const confirm = vi.fn(async () => ({ ok: true as const }));
+    const authorizeCall = vi.fn(async () => confirm());
+    const groupChat = makeGroupCallbacks();
+    const server = createXdtHelperMcpServer(
+      { groupChat, authorizeCall, resolveSurface: async () => 'default' },
+      { agentKind: 'codex', workingDir: '/workspace', getSessionContext: () => ({
+        agentKind: 'codex', workingDir: '/workspace', sessionId: 'session-alpha',
+      }) },
+    );
+    try {
+      const args = {
+        group_id: SAMPLE_GROUP_ID, as_teammate: true, attachments: ['report.pdf'], attachment_refs: ['ref-1'],
+        ...(name === 'reply_group_thread' ? { target_message_id: SAMPLE_MSG_ID } : {}),
+      };
+      expect(parsePayload(await server.hostTools.call(name, args))).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+      expect(authorizeCall).not.toHaveBeenCalled();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(groupChat.sendMessage).not.toHaveBeenCalled();
+      expect(groupChat.replyThread).not.toHaveBeenCalled();
+    } finally {
+      await server.close();
+    }
+  });
+
   it('discovers groups tools lazily without inline schemas, preserves remote companion access, and routes all 9 operations', async () => {
     const groupChat = makeGroupCallbacks();
     const ctx: LiziMcpSessionContext = {

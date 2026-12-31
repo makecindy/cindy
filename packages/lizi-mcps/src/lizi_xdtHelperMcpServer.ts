@@ -469,6 +469,11 @@ function createXdtHelperCallHandler(
         '这个工具不属于当前任务的能力面；请重新调用 list_tools。',
       );
     }
+    if (definition && (name === 'send_group_message' || name === 'reply_group_thread')
+      && Array.isArray(args?.attachments) && args.attachments.length > 0
+      && Array.isArray(args.attachment_refs) && args.attachment_refs.length > 0) {
+      return errorPayload('INVALID_PARAMS', 'attachments 与 attachment_refs 不能同时使用。');
+    }
     const result = definition
       ? await withToolCallAuthority(
         telemetry.authorizeCall,

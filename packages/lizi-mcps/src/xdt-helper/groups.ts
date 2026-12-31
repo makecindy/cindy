@@ -382,7 +382,7 @@ export function registerGroupChatTools(
       plugin_id: pluginId,
       attachment_refs: attachmentRefs,
       mention_actor_ids: z.array(z.string().uuid()).max(100).optional().describe('要显式 @ 的群成员 actor_id 列表。'),
-      also_share_to_main: z.boolean().optional().describe('是否同时将该话题回复转发到主群时间线，默认 false；带 PDF 附件时不可开启。'),
+      also_share_to_main: z.boolean().optional().describe('是否同时将该话题回复转发到主群时间线，默认 false；使用 attachment_refs 时不可开启。'),
       as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份回复（须已加入目标群且本机为其宿主）；默认 false。'),
       idempotency_key: idempotencyKey,
     },
