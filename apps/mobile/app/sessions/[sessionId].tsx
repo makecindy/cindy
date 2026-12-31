@@ -387,7 +387,11 @@ import {
   buildConversationShareMarkdownFilename,
   formatConversationShareMarkdown,
 } from '@/session/conversationShareMarkdown';
-import { runConversationMarkdownShare } from '@/session/conversationShareMarkdownFile';
+import {
+  classifyConversationShareMarkdownErrorCode,
+  ConversationShareMarkdownWriteError,
+  runConversationMarkdownShare,
+} from '@/session/conversationShareMarkdownFile';
 import { useConversationShareImages } from '@/session/useConversationShareImages';
 import {
   isFoldableBlockExpanded,
@@ -8241,7 +8245,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         else if (shareOperationSeqRef.current === operationSeq) setConversationShareBusyTarget(null);
       },
       onError: (error) => {
-        console.warn('[conversation-share] failed to generate or open share markdown', error);
+        if (error instanceof ConversationShareMarkdownWriteError) {
+          console.warn('[conversation-share] failed to prepare share markdown', {
+            stage: error.stage,
+            code: error.code,
+          });
+        } else {
+          console.warn('[conversation-share] failed to open share markdown', {
+            code: classifyConversationShareMarkdownErrorCode(error),
+          });
+        }
         Alert.alert(t('session.screen.shareFailedTitle'), t('session.screen.shareMarkdownFailed'));
       },
     });

@@ -343,4 +343,90 @@ describe("conversationShareMarkdownFile", () => {
     expect(shareSelectionStore.isActive("session-1")).toBe(false);
     expect(onError).not.toHaveBeenCalled();
   });
+
+  it("preserves controlled stage and error code without leaking raw paths or content on write failures", async () => {
+    shareSelectionStore.enter("session-1", "m-1");
+    const legacyFs = await import("expo-file-system/legacy");
+    const writeSpy = vi.mocked(legacyFs.writeAsStringAsync);
+    writeSpy.mockRejectedValueOnce(
+      Object.assign(
+        new Error("EACCES: permission denied, open '/private/Secret Title.md'"),
+        { code: "EACCES" },
+      ),
+    );
+
+    const errors: unknown[] = [];
+    const ok = await runConversationMarkdownShare({
+      content: "# Secret Content\n",
+      filename: "Secret Title.md",
+      isOperationActive: () => shareSelectionStore.isActive("session-1"),
+      isContextCurrent: () => true,
+      exitForShare: () => shareSelectionStore.exitForShare(),
+      onBusyChange: () => {},
+      onError: (err) => errors.push(err),
+      cleanupTemps: async () => {},
+      shareFile: vi.fn(async () => {}),
+    });
+
+    expect(ok).toBe(false);
+    expect(errors).toHaveLength(1);
+    const err = errors[0] as { stage?: string; code?: string; message?: string };
+    expect(err.stage).toBe("write_file");
+    expect(err.code).toBe("EACCES");
+    expect(err.message).not.toContain("Secret Title");
+    expect(err.message).not.toContain("Secret Content");
+    expect(err.message).not.toContain("/private/");
+    expect(fsState.deleteCalls.some((uri) => uri.includes("/md-"))).toBe(true);
+
+    const deletesBeforeEmpty = fsState.deleteCalls.length;
+    writeSpy.mockImplementationOnce(async () => {});
+    const emptyErrors: unknown[] = [];
+    const emptyOk = await runConversationMarkdownShare({
+      content: "# Secret Content\n",
+      filename: "Secret Title.md",
+      isOperationActive: () => shareSelectionStore.isActive("session-1"),
+      isContextCurrent: () => true,
+      exitForShare: () => shareSelectionStore.exitForShare(),
+      onBusyChange: () => {},
+      onError: (err) => emptyErrors.push(err),
+      cleanupTemps: async () => {},
+      shareFile: vi.fn(async () => {}),
+    });
+
+    expect(emptyOk).toBe(false);
+    expect(emptyErrors).toHaveLength(1);
+    const emptyErr = emptyErrors[0] as { stage?: string; code?: string };
+    expect(emptyErr.stage).toBe("empty_file");
+    expect(emptyErr.code).toBe("EMPTY_FILE");
+    expect(fsState.deleteCalls.length).toBe(deletesBeforeEmpty + 1);
+
+    const createSpy = vi
+      .spyOn(fsState.MockDirectory.prototype, "create")
+      .mockImplementationOnce(() => {
+        throw Object.assign(
+          new Error("ENOSPC: no space left on device, mkdir '/private/cache'"),
+          { code: "ENOSPC" },
+        );
+      });
+    const dirErrors: unknown[] = [];
+    const dirOk = await runConversationMarkdownShare({
+      content: "# Secret Content\n",
+      filename: "Secret Title.md",
+      isOperationActive: () => shareSelectionStore.isActive("session-1"),
+      isContextCurrent: () => true,
+      exitForShare: () => shareSelectionStore.exitForShare(),
+      onBusyChange: () => {},
+      onError: (err) => dirErrors.push(err),
+      cleanupTemps: async () => {},
+      shareFile: vi.fn(async () => {}),
+    });
+    createSpy.mockRestore();
+
+    expect(dirOk).toBe(false);
+    expect(dirErrors).toHaveLength(1);
+    const dirErr = dirErrors[0] as { stage?: string; code?: string; message?: string };
+    expect(dirErr.stage).toBe("create_dir");
+    expect(dirErr.code).toBe("ENOSPC");
+    expect(dirErr.message).not.toContain("/private/cache");
+  });
 });

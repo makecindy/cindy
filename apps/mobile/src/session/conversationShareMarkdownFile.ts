@@ -5,6 +5,76 @@ const SHARE_MARKDOWN_RETAIN_COUNT = 3;
 const SHARE_MARKDOWN_CLEANUP_BATCH = 8;
 const SHARE_MARKDOWN_MIME_TYPE = "text/markdown";
 
+export type ConversationShareMarkdownWriteStage =
+  | "create_dir"
+  | "write_file"
+  | "empty_file";
+
+export type ConversationShareMarkdownErrorCode =
+  | "ENOSPC"
+  | "EACCES"
+  | "EPERM"
+  | "EROFS"
+  | "ENOENT"
+  | "ENAMETOOLONG"
+  | "EIO"
+  | "EMPTY_FILE"
+  | "UNKNOWN";
+
+export class ConversationShareMarkdownWriteError extends Error {
+  readonly stage: ConversationShareMarkdownWriteStage;
+  readonly code: ConversationShareMarkdownErrorCode;
+
+  constructor(
+    stage: ConversationShareMarkdownWriteStage,
+    code: ConversationShareMarkdownErrorCode,
+  ) {
+    super(`conversation share markdown ${stage} failed (${code})`);
+    this.name = "ConversationShareMarkdownWriteError";
+    this.stage = stage;
+    this.code = code;
+  }
+}
+
+export function classifyConversationShareMarkdownErrorCode(
+  error: unknown,
+): ConversationShareMarkdownErrorCode {
+  const rawCode =
+    error && typeof error === "object" && "code" in error && typeof error.code === "string"
+      ? error.code.trim().toUpperCase()
+      : "";
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : error && typeof error === "object" && "message" in error && typeof error.message === "string"
+        ? error.message
+        : "";
+  const combined = `${rawCode} ${rawMessage}`.toLowerCase();
+
+  if (rawCode === "ENOSPC" || /enospc|no space|disk full|storage full/.test(combined)) {
+    return "ENOSPC";
+  }
+  if (rawCode === "EACCES" || /eacces|permission denied/.test(combined)) {
+    return "EACCES";
+  }
+  if (rawCode === "EPERM" || /eperm|operation not permitted/.test(combined)) {
+    return "EPERM";
+  }
+  if (rawCode === "EROFS" || /erofs|read-only/.test(combined)) {
+    return "EROFS";
+  }
+  if (rawCode === "ENOENT" || /enoent|no such file/.test(combined)) {
+    return "ENOENT";
+  }
+  if (rawCode === "ENAMETOOLONG" || /enametoolong|name too long/.test(combined)) {
+    return "ENAMETOOLONG";
+  }
+  if (rawCode === "EIO" || /\beio\b|i\/o error/.test(combined)) {
+    return "EIO";
+  }
+  return "UNKNOWN";
+}
+
 export interface ConversationShareMarkdownTemp {
   uri: string;
   cleanupUri: string;
@@ -13,8 +83,9 @@ export interface ConversationShareMarkdownTemp {
 export async function writeConversationShareMarkdownTemp(
   content: string,
   filename: string,
-): Promise<ConversationShareMarkdownTemp | null> {
+): Promise<ConversationShareMarkdownTemp> {
   let cleanupUri: string | null = null;
+  let stage: ConversationShareMarkdownWriteStage = "create_dir";
   try {
     const root = new Directory(Paths.cache, MARKDOWN_EXPORT_DIR_NAME);
     root.create({ intermediates: true, idempotent: true });
@@ -22,6 +93,7 @@ export async function writeConversationShareMarkdownTemp(
     const entryDirectory = new Directory(root, `md-${unique}`);
     entryDirectory.create({ intermediates: true, idempotent: true });
     cleanupUri = entryDirectory.uri;
+    stage = "write_file";
     const file = new File(entryDirectory, filename);
     const FileSystem = await import("expo-file-system/legacy");
     await FileSystem.writeAsStringAsync(file.uri, content, {
@@ -30,11 +102,17 @@ export async function writeConversationShareMarkdownTemp(
     if ((file.size ?? 0) > 0) {
       return { uri: file.uri, cleanupUri: entryDirectory.uri };
     }
+    stage = "empty_file";
     await deleteConversationShareMarkdownTemp(entryDirectory.uri);
-    return null;
-  } catch {
+    cleanupUri = null;
+    throw new ConversationShareMarkdownWriteError("empty_file", "EMPTY_FILE");
+  } catch (error) {
     if (cleanupUri) await deleteConversationShareMarkdownTemp(cleanupUri);
-    return null;
+    if (error instanceof ConversationShareMarkdownWriteError) throw error;
+    throw new ConversationShareMarkdownWriteError(
+      stage,
+      classifyConversationShareMarkdownErrorCode(error),
+    );
   }
 }
 
@@ -124,7 +202,9 @@ export async function runConversationMarkdownShare(
     if (!params.isOperationActive()) return false;
     temp = await writeTemp(params.content, params.filename);
     if (!params.isOperationActive()) return false;
-    if (!temp) throw new Error("conversation share markdown write failed");
+    if (!temp) {
+      throw new ConversationShareMarkdownWriteError("write_file", "UNKNOWN");
+    }
     const sharingModule = params.shareFile ? null : await import("expo-sharing");
     if (!params.isOperationActive()) return false;
     restoreShareSelection = params.exitForShare();

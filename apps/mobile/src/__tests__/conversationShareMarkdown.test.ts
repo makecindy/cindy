@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { marked, type Token, type Tokens } from "marked";
 import { expandGhostCommand } from "@cindy/maker-shared/ghost-command";
 import { formatQuoteForSend } from "@cindy/maker-shared/chat-quotes";
 
@@ -523,8 +524,18 @@ describe("formatConversationShareMarkdown", () => {
 
     expect(markdown).toContain("Ref managed: [ref-diag] and [ref-img] and [ref-short]");
     expect(markdown).toContain("Ref signed: [ref-sig]");
-    expect(markdown).toContain("Ref public: ![ref-pub][r3]");
-    expect(markdown).toContain("[r3]: https://example.com/ref-ok.png");
+    expect(markdown).toContain("https://example.com/ref-ok.png");
+    const parsedImages: Array<{ text: string; href: string }> = [];
+    marked.walkTokens(marked.lexer(markdown), (token: Token) => {
+      if (token.type === "image") {
+        const img = token as Tokens.Image;
+        parsedImages.push({ text: img.text, href: img.href });
+      }
+    });
+    expect(parsedImages).toContainEqual({
+      text: "ref-pub",
+      href: "https://example.com/ref-ok.png",
+    });
     expect(markdown).not.toContain("cindy-media://blobs/ref-1.png");
     expect(markdown).not.toContain("xdt-image://ref-2.png");
     expect(markdown).not.toContain("cindy-media://blobs/ref-3.png");
@@ -541,5 +552,173 @@ describe("formatConversationShareMarkdown", () => {
     expect(markdown).toContain("`![keep](cindy-media://blobs/in-inline-code.png)`");
     expect(markdown).toContain('`<img src="xdt-image://in-inline-code.png">`');
     expect(markdown).toContain('<img src="cindy-media://blobs/in-fence.png" alt="Fence">');
+  });
+
+  it("injects layout width before resolving indirect rich-answer expressions and respects explicit width", () => {
+    const richBody = [
+      "```cindy-ui",
+      JSON.stringify({ seq: 1, version: 1, op: "create", id: "root", kind: "stack" }),
+      JSON.stringify({
+        seq: 2,
+        op: "create",
+        id: "wStat",
+        kind: "stat",
+        parent: "root",
+        props: { label: "Width", value: { ref: "$width" } },
+      }),
+      JSON.stringify({
+        seq: 3,
+        op: "create",
+        id: "derived",
+        kind: "text",
+        parent: "root",
+        props: { value: { op: "concat", args: ["Derived=", { ref: "wStat" }] } },
+      }),
+      "```",
+    ].join("\n");
+
+    const defaultMd = formatConversationShareMarkdown(
+      [{ clientId: "w-default", kind: "assistant", body: richBody }],
+      { title: "Layout", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(defaultMd).toContain("Width: 720");
+    expect(defaultMd).toContain("Derived=720");
+    expect(defaultMd).not.toContain("Derived=—");
+
+    const customMd = formatConversationShareMarkdown(
+      [
+        {
+          clientId: "w-custom",
+          kind: "assistant",
+          body: richBody,
+          richValues: { 0: { $width: 480 } },
+        },
+      ],
+      { title: "Layout", userLabel: "You", assistantLabel: "Cindy" },
+    );
+    expect(customMd).toContain("Width: 480");
+    expect(customMd).toContain("Derived=480");
+  });
+
+  it("isolates duplicate reference labels across messages, secondary bodies, and quote segments", () => {
+    const messages: ConversationShareMessage[] = [
+      {
+        clientId: "m-ref-1",
+        kind: "user",
+        body: "",
+        bodyParts: [
+          {
+            kind: "quote",
+            label: "Quoted [Report][1]\n\n[1]: https://quote.example/report",
+          },
+          {
+            kind: "text",
+            text: "First [Report][1] [`api`][1] [Docs][] [Guide] ![Pic][IMG] [![Pic][IMG]](https://wrap.example) [missing] [^fn1] `[Report][1]`\n```md\n[Report][1]\n[1]: https://code.example/keep\n```\n\n[1]: https://first.example/report\n[docs]: https://first.example/docs\n[GUIDE]: https://first.example/guide\n[img]: https://first.example/pic.png\n[only-in-msg1]: https://first.example/only\n[^fn1]: First footnote",
+          },
+        ],
+        secondaryBody: "Secondary [Report][1]\n\n[1]: https://secondary.example/report",
+      },
+      {
+        clientId: "m-ref-2",
+        kind: "assistant",
+        body: "Second [Report][1] [Docs][] [Guide] ![Pic][img] ![Pic2][] ![Pic3] [only-in-msg1]\n\n[1]: https://second.example/report\n[DOCS]: https://second.example/docs\n[guide]: https://second.example/guide\n[IMG]: https://second.example/pic.png\n[pic2]: https://second.example/pic2.png\n[pic3]: https://second.example/pic3.png",
+      },
+    ];
+
+    const markdown = formatConversationShareMarkdown(messages, {
+      title: "Refs",
+      userLabel: "You",
+      assistantLabel: "Cindy",
+    });
+
+    const tokens = marked.lexer(markdown);
+    const links: Array<{ text: string; href: string }> = [];
+    const images: Array<{ text: string; href: string }> = [];
+    marked.walkTokens(tokens, (token: Token) => {
+      if (token.type === "link") {
+        const link = token as Tokens.Link;
+        links.push({ text: link.text, href: link.href });
+      } else if (token.type === "image") {
+        const img = token as Tokens.Image;
+        images.push({ text: img.text, href: img.href });
+      }
+    });
+
+    expect(links).toEqual([
+      { text: "Report", href: "https://quote.example/report" },
+      { text: "Report", href: "https://first.example/report" },
+      { text: "`api`", href: "https://first.example/report" },
+      { text: "Docs", href: "https://first.example/docs" },
+      { text: "Guide", href: "https://first.example/guide" },
+      { text: "![Pic][cindy-ref-2-4]", href: "https://wrap.example" },
+      { text: "Report", href: "https://secondary.example/report" },
+      { text: "Report", href: "https://second.example/report" },
+      { text: "Docs", href: "https://second.example/docs" },
+      { text: "Guide", href: "https://second.example/guide" },
+    ]);
+    expect(images).toEqual([
+      { text: "Pic", href: "https://first.example/pic.png" },
+      { text: "Pic", href: "https://first.example/pic.png" },
+      { text: "Pic", href: "https://second.example/pic.png" },
+      { text: "Pic2", href: "https://second.example/pic2.png" },
+      { text: "Pic3", href: "https://second.example/pic3.png" },
+    ]);
+    expect(markdown).toContain("[missing]");
+    expect(markdown).toContain("[only-in-msg1]");
+    expect(links.some((link) => link.href === "https://first.example/only")).toBe(false);
+    expect(markdown).toContain("[^fn1]");
+    expect(markdown).toContain("[^fn1]: First footnote");
+    expect(markdown).toContain("`[Report][1]`");
+    expect(markdown).toContain("[1]: https://code.example/keep");
+  });
+
+  it("closes unclosed code fences inside lists and blockquotes with matching container indentation", () => {
+    const cases: Array<{ name: string; body: string }> = [
+      {
+        name: "unordered list next-line fence",
+        body: "- Example:\n  ```ts\n  const x = 1;",
+      },
+      {
+        name: "unordered list same-line fence",
+        body: "- ```ts\n  const x = 1;",
+      },
+      {
+        name: "ordered list fence",
+        body: "10. Example:\n    ```js\n    const y = 2;",
+      },
+      {
+        name: "nested list fence",
+        body: "- outer\n  1. inner\n     ```py\n     pass",
+      },
+      {
+        name: "blockquote fence",
+        body: "> ```ts\n> const z = 3;",
+      },
+    ];
+
+    for (const testCase of cases) {
+      const markdown = formatConversationShareMarkdown(
+        [
+          { clientId: "m-1", kind: "assistant", body: testCase.body },
+          { clientId: "m-2", kind: "user", body: "Follow up question" },
+        ],
+        { title: "Fences", userLabel: "You", assistantLabel: "Cindy" },
+      );
+      const tokens = marked.lexer(markdown);
+      const h2Texts = tokens
+        .filter((token): token is Tokens.Heading => token.type === "heading" && token.depth === 2)
+        .map((heading) => heading.text);
+      expect(h2Texts, testCase.name).toEqual(["Cindy", "You"]);
+      const paragraphs = tokens
+        .filter((token): token is Tokens.Paragraph => token.type === "paragraph")
+        .map((paragraph) => paragraph.text);
+      expect(paragraphs, testCase.name).toContain("Follow up question");
+    }
+
+    const endedList = "- Example:\n  ```ts\n  const x = 1;\n\nOutside paragraph";
+    expect(closeUnclosedCodeFences(endedList)).toBe(endedList);
+
+    const endedQuote = "> ```ts\n> const x = 1;\n\nOutside quote";
+    expect(closeUnclosedCodeFences(endedQuote)).toBe(endedQuote);
   });
 });

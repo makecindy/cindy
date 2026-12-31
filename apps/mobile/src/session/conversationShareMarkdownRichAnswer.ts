@@ -77,11 +77,12 @@ export function conversationShareMarkdownRichBody(
     .map((part) => {
       if (part.kind !== "rich") return part.source;
       const doc = new RichAnswerStream().update(part.source, true);
-      const baseValues = richResolvedValues(doc, message.richValues?.[part.key]);
-      const rootValues =
-        baseValues[RICH_WIDTH] === undefined
-          ? richWithWidth(baseValues, RICH_TEXT_WIDTH)
-          : baseValues;
+      const edited = message.richValues?.[part.key];
+      const initialValues =
+        edited?.[RICH_WIDTH] === undefined
+          ? richWithWidth(edited ?? {}, RICH_TEXT_WIDTH)
+          : edited;
+      const rootValues = richResolvedValues(doc, initialValues);
       const awaited = richAwaitedResults(doc, rootValues);
       const visit = (id: string, values: RichValues = rootValues): string => {
         const found = doc.nodes.get(id);
