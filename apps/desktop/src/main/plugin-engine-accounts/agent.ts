@@ -65,7 +65,7 @@ function startedWithoutRequestedModel(engineKey: string, options: StartSessionOp
   const model = options.model;
   if (options.resumeSessionId || !model || handle.model === model || !pluginEnginePublishesModel(engineKey, model)) return false;
   const offered = handle.negotiatedCapabilities?.availableModels;
-  return !!offered?.length && !offered.some(entry => entry.id === model);
+  return offered?.length ? !offered.some(entry => entry.id === model) : !!handle.model;
 }
 
 interface LocalReserveGuard {

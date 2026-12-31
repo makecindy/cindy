@@ -148,6 +148,7 @@ interface QuotaDispatch {
 }
 
 interface StatusSnapshot {
+  catalogKey?: string;
   status: GhostHarnessAccountStatus | null;
   failed: boolean;
   lastKnownSignedOut?: boolean;
@@ -358,6 +359,8 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
     const fresh = isStatusFresh(snapshot, now);
     const report = fresh && snapshot?.status?.state === 'signed-in' ? snapshot.status : undefined;
     const models = reportedModelSet(report);
+    const inherited = !models && declaredModelIds && report
+      ? new Set([...declaredModelIds, ...sessionModels(snapshot).map(entry => entry.id)]) : declaredModelIds;
     const loggingIn = [...state.logins.values()].some((login) => login.engineKey === ref.engineKey && login.accountId === account.id);
     const admissible = !account.paused && !loggingIn && admissibleFor(snapshot, account)
       && offersModel(snapshot, model, requireReport, now);
@@ -374,7 +377,7 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
       running: state.running.get(key)?.size ?? 0,
       ...(models ? { supportedModelIds: models } : {}),
       ...(declaredModelIds && !fresh ? { needsModelRefresh: true as const } : {}),
-      ...(!models && declaredModelIds ? { declaredModelIds } : {}),
+      ...(!models && inherited ? { declaredModelIds: inherited } : {}),
       ...(report && report.models === undefined ? { inheritsEngineModels: true as const } : {}),
       ...(coolingScopes ? { coolingScopes } : {}),
       ...(usage ? { usage } : {}),
@@ -421,7 +424,7 @@ export function readPluginEnginePoolModels(
     }
     if (!admissibleFor(snapshot, account) || snapshot.lastKnownSignedOut) continue;
     const supported = reportedModelSet(snapshot.status);
-    const cached = catalog?.key && !snapshot.failed ? getCachedPluginHarnessModels(catalog.key) : [];
+    const cached = sessionModels(snapshot);
     for (const model of cached.length ? cached : legacy) {
       if (supported && !supported.has(model.id)) continue;
       if (!models.has(model.id)) models.set(model.id, model);
@@ -740,6 +743,7 @@ async function readStatus(
       const identity = reportedIdentity ?? displayIdentity(status)?.trim().toLowerCase();
       const digest = createHash('sha256').update(JSON.stringify([accountId, identity])).digest('hex');
       const catalogKey = `${key}|${digest}`;
+      snapshot.catalogKey = catalogKey;
       if (catalog && !previousKey && !needsVerification(snapshot) && !hasActiveLogin(state, ref.engineKey, accountId)) {
         catalog.key = catalogKey;
       } else if (previousKey !== catalogKey) {
@@ -1236,8 +1240,8 @@ export function accountOffersSwitchModel(
   const source = pluginAccountModelSource(ref.engineKey, model);
   const account = listPluginEnginePoolSources(providerId, model)?.find(entry => entry.id === accountId);
   if (!source || !account?.admissible) return false;
-  if (source === 'declared' && role === 'bound') return true;
-  return !!account.supportedModelIds?.has(model) || (source === 'declared' && !!account.inheritsEngineModels);
+  if (source === 'reported' || role === 'bound') return true;
+  return !!account.supportedModelIds?.has(model) || !!account.inheritsEngineModels;
 }
 
 export async function needsPluginAccountModelHandoff(providerId: string, accountId: string, model: string): Promise<boolean> {
@@ -1252,9 +1256,15 @@ export async function needsPluginAccountModelHandoff(providerId: string, account
   return !accountOffersSwitchModel(providerId, accountId, model, 'bound');
 }
 
+function sessionModels(snapshot: StatusSnapshot | undefined): CachedPluginEngineModel[] {
+  return snapshot?.catalogKey && !snapshot.failed && snapshot.status?.state === 'signed-in'
+    ? getCachedPluginHarnessModels(snapshot.catalogKey) : [];
+}
+
 function offersModel(snapshot: StatusSnapshot | undefined, model: string | undefined, requireReport = false, now?: number): boolean {
   const models = snapshot?.status?.models;
-  if (requireReport) return isStatusFresh(snapshot, now ?? Date.now()) && !!model && !!models?.includes(model);
+  if (requireReport) return isStatusFresh(snapshot, now ?? Date.now()) && !!model
+    && (models?.includes(model) ?? sessionModels(snapshot).some(entry => entry.id === model));
   return !model || model === PLUGIN_ENGINE_DEFAULT_MODEL || !models || models.includes(model);
 }
 

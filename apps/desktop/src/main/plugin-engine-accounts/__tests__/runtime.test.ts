@@ -101,6 +101,7 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
 
 const {
   acquirePluginEngineAccount,
+  accountOffersSwitchModel,
   readPluginEngineAccountBlocked,
   canSwitchHostedPluginEngineAccount,
   checkBoundPluginAccountForNetworkRecovery,
@@ -2819,7 +2820,7 @@ describe('plugin engine account pool', () => {
     await retired.close();
   });
 
-  it('validates account-reported supplemented models against the opened native session before binding', async () => {
+  it.each(['missing', 'empty', 'absent'])('validates supplemented models against a %s native catalog before binding', async catalog => {
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
     h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
     h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['hydrogen', 'neon'] });
@@ -2833,8 +2834,10 @@ describe('plugin engine account pool', () => {
         const models = offered[id]!;
         return {
           id: `native-${id}`,
-          model: models.includes(options.model ?? '') ? options.model : models[0],
-          negotiatedCapabilities: { availableModels: models.map(model => ({ id: model, displayName: model })) },
+          model: models.includes(options.model ?? '') ? options.model : 'hydrogen',
+          negotiatedCapabilities: catalog === 'absent' ? undefined : {
+            availableModels: (catalog === 'empty' ? [] : models).map(model => ({ id: model, displayName: model })),
+          },
           events: async function* () {},
           close: async () => { closed.push(id); },
         } as unknown as AgentSessionHandle;
@@ -3506,6 +3509,33 @@ describe('plugin engine account pool', () => {
       await move?.catch(() => undefined);
       vi.useRealTimers();
     }
+  });
+
+  it('uses only the current login session catalog for omitted model reports and respects explicit withdrawal', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    const initial = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: B });
+    initial!.observeModels([{ id: 'neon', displayName: 'Neon' }]);
+    initial!.release();
+    expect(readPluginEnginePoolModels(PROVIDER).map(entry => entry.id)).toContain('neon');
+    expect(await checkLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', A)).toBe(false);
+    expect(await checkLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', B)).toBe(true);
+    expect(listPluginEnginePoolSources(PROVIDER)?.find(entry => entry.id === B)?.declaredModelIds).toContain('neon');
+    expect(accountOffersSwitchModel(PROVIDER, B, 'neon')).toBe(true);
+    const selected = await acquirePluginEngineAccount(PROVIDER, 'neon', [], { modelSwitch: true });
+    try {
+      expect(selected!.accountId).toBe(B);
+      selected!.assertDispatchable('neon');
+      h.status.set(B, { ...h.status.get(B)!, models: [] });
+      await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: B });
+      expect(await checkLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', B)).toBe(false);
+      expect(accountOffersSwitchModel(PROVIDER, B, 'neon')).toBe(false);
+      expect(() => selected!.assertDispatchable('neon')).toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    } finally {
+      selected!.release();
+    }
+    h.status.set(B, { state: 'signed-in', identity: { email: 'other@example.com' } });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: B });
+    expect(await checkLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', B)).toBe(false);
   });
 
   it('limits inherited model group candidates to the declared catalog', async () => {
