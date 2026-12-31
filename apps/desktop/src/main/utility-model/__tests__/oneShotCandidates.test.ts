@@ -165,7 +165,7 @@ import upstreamProfiles from '../../../../../../packages/model-compat/src/upstre
 import { BUNDLED_CATALOG, buildUserProvider, type PiModelApi } from '@cindy/model-providers';
 import { DictationDictionaryAdvisor } from '@cindy/voice-input-core';
 import { DictionaryLearningTextModelClient } from '../../voice-input/DictionaryLearningTextModelClient.js';
-import { Agent, type Dispatcher, fetch as undiciFetch } from 'undici';
+import { Agent, type Dispatcher, fetch as undiciFetch, Response as UndiciResponse } from 'undici';
 
 import { getAppCapabilities } from '../../appCapabilities.js';
 import { readClaudeApiKey } from '../../maker-host/auth-adapters.js';
@@ -6440,6 +6440,32 @@ describe('utility one-shot candidates', () => {
       expect(bodyOf(1)).toMatchObject({ reasoning_effort: 'low' });
       expect(bodyOf(2)).toEqual({ model: 'tencent/hy3', max_tokens: 32, messages: [{ role: 'user', content: 'hello' }] });
     });
+
+    it.each(['openai-chat', 'openai-responses'] as const)(
+      'sends the explicit voice effort over %s and never retries without it', async wireProtocol => {
+        const provider = buildUserProvider({ id: 'voice-fast', name: 'Voice', auth: { method: 'none' }, runtimes: {
+          codex: { baseUrl: 'http://127.0.0.1:8000/v1', wireProtocol, models: [{ id: 'fast', name: 'Fast' }] },
+        } });
+        provider.models.codex![0]!.efforts = ['low', 'medium'];
+        activeCatalog.mockReturnValue({ version: '1', providers: [provider] });
+        const beforeDispatch = vi.fn(async () => true);
+        const opts = {
+          source: 'voice-dialogue', providerId: provider.id, model: 'fast', agentKind: 'codex', beforeDispatch,
+        } as const;
+        fetchMock.mockResolvedValueOnce(new UndiciResponse(null, { status: 400 }));
+        expect((await requestExplicitUtilityText('hello', { ...opts, reasoningEffort: 'medium' })).ok).toBe(false);
+        expect(fetchMock).toHaveBeenCalledOnce();
+        expect(beforeDispatch).toHaveBeenCalledWith({ providerId: provider.id, agentKind: 'codex', model: 'fast' });
+        expect(bodyOf(0)).toMatchObject(wireProtocol === 'openai-chat'
+          ? { model: 'fast', reasoning_effort: 'medium' } : { model: 'fast', reasoning: { effort: 'medium' } });
+        fetchMock.mockResolvedValueOnce(new UndiciResponse(
+          wireProtocol === 'openai-chat' ? await chatOk('ok').text() : await responsesOk('ok').text(),
+        ));
+        expect((await requestExplicitUtilityText('hello', { ...opts, disableReasoning: true })).ok).toBe(true);
+        expect(bodyOf(1)).toMatchObject(wireProtocol === 'openai-chat'
+          ? { thinking: { type: 'disabled' } } : { reasoning: { effort: 'low' } });
+      },
+    );
 
     describe('custom-route minimal-body fallback', () => {
       type Rule = 'rejectsMaxTokens' | 'rejectsAnyReasoning' | 'rejectsOffButAcceptsLow';

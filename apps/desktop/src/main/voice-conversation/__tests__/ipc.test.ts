@@ -55,7 +55,14 @@ vi.mock('../../model-access/index.js', () => ({
   loadGatewayRealtimeGuide: async () => undefined,
   peekGatewayRealtimeGuide: () => undefined,
 }));
+vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
+  getDesktopAuxiliaryRoutingCatalog: () => h.catalog ?? { providers: [] },
+}));
+vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => undefined }));
+vi.mock('../../maker-host/provider-route.js', () => ({ isProviderRouteMutationInProgress: () => false }));
+vi.mock('../../utility-model/oneshotProviderUsability.js', () => ({ hasOneshotProviderCredential: () => true }));
 vi.mock('../../maker-host/active-catalog.js', () => ({
+  isXdGatewayPaymentRequiredRoute: () => false,
   getXdGatewayModels: () => h.gatewayModels,
   getXdRealtimeVoiceDefaults: () => h.realtimeVoiceDefaults,
   getActiveCatalog: () => h.catalog ?? ({
@@ -97,6 +104,7 @@ vi.mock('../../localDb/ipc/bots.js', () => ({
 }));
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({
   isProviderModelRouteDisabled: () => false,
+  captureAuxiliaryRoutes: () => () => true,
 }));
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: h.warn, error: vi.fn() }),
@@ -577,6 +585,45 @@ it('maps gateway 429 quota refusals on realtime start and preview to VOICE_QUOTA
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+it('validates reply pins on desktop writes and keeps the device protocol and legacy audio independent', async () => {
+  const provider = buildUserProvider({ id: 'reply', name: 'Fast', runtimes: { codex: {
+    baseUrl: 'https://local.invalid/v1', wireProtocol: 'openai-chat', models: [{ id: 'fast', name: 'Fast' }],
+  } } });
+  h.catalog = { ...BUNDLED_CATALOG, providers: [provider] };
+  const reply = { pin: `cat:${encodeURIComponent(provider.id)}:codex:fast` };
+  const voice = { modelId: 'voice-test', voice: 'alloy' };
+  await call('set-preference', 'bot', voice, false);
+  const host = getVoiceSettingsHostApi()!;
+  const before = await host.selfPreference('bot');
+  const global = await call('set-global-speech', undefined, undefined, reply);
+  expect(global).toMatchObject({ replyModel: { selection: reply } });
+  expect(JSON.stringify(global)).not.toContain('local.invalid');
+  await call('set-companion-override', 'bot', undefined, reply);
+  expect(await call('preference', 'bot', true)).toMatchObject({
+    selection: voice, sentencePlayback: false, replyModel: { selection: reply, global: reply },
+  });
+  expect(await host.selfPreference('bot')).toEqual(before);
+  expect(await host.preference('bot')).not.toHaveProperty('replyModel');
+  for (const invalid of [{ pin: 'cat:other:codex:fast' }, { ...reply, reasoningEffort: 'none' }, { ...reply, upstream: 'invalid' }]) {
+    await expect(call('set-companion-override', 'bot', null, invalid)).rejects.toThrow();
+    await expect(call('set-global-speech', null, null, invalid)).rejects.toThrow();
+  }
+  expect(await call('preference', 'bot', true)).toMatchObject({ selection: voice, replyModel: { selection: reply, global: reply } });
+  h.catalog = undefined;
+  const actual = await vi.importActual<typeof import('../dialogue.js')>('../dialogue.js');
+  vi.mocked(CompanionCallDialogue).mockImplementationOnce(input => new actual.CompanionCallDialogue(input));
+  h.queryOne.mockResolvedValueOnce({
+    role: 'canonical', source: 'bot', hiddenAt: null, archivedAt: null, botStatus: 'active',
+    agentKind: 'codex', providerId: 'other', model: 'fast',
+  });
+  await expect(start()).rejects.toThrow('[VOICE_MODEL_UNAVAILABLE] call_reply_model_unavailable');
+  expect(hasVoiceConversationLease()).toBe(false);
+  await call('set-companion-override', 'bot', undefined, null);
+  expect(await host.selfPreference('bot')).toEqual(before);
+  await call('set-global-speech', undefined, undefined, null);
+  expect(await call('preference', 'bot', true)).toMatchObject({ replyModel: { selection: undefined, global: undefined } });
 });
 
 it('patches playback without replacing the saved route and validates boolean overrides', async () => {

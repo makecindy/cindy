@@ -1,6 +1,7 @@
 import type { VoiceCallRecord } from '@cindy/maker-core';
 export { readVoiceCallRecord } from '@cindy/maker-shared/voice-call-record';
 export type { VoiceCallRecord } from '@cindy/maker-core';
+import type { VoiceReplyPreference, VoiceReplySelection } from './voiceReplyModel.js';
 import type { AudioTrace, ConversationInputEvent } from '@cindy/voice-input-core';
 import type { AgentKind } from '@cindy/model-providers';
 import type { AgentRequestReceipt } from './forwardedRequest.js';
@@ -31,6 +32,7 @@ export type CompanionVoiceOverride = {
 };
 
 export type GlobalVoiceConversationPreference = {
+  replyModel?: VoiceReplyPreference;
   mode: VoiceCallMode;
   modeCustomized: boolean;
   realtimeTier?: RealtimeVoiceTier;
@@ -102,6 +104,7 @@ export type VoiceCallSnapshot = {
     | 'speechTimeout'
     | 'guideOutdated'
     | 'companionSpeechUnsupported'
+    | 'replyModelUnavailable'
     | 'modelUnavailable'
     | 'unsupportedHost'
     | 'hostOffline'
@@ -197,6 +200,7 @@ export type VoiceConversationModel = {
   defaultVoice?: string;
 };
 export type VoiceConversationPreference = {
+  replyModel?: VoiceReplyPreference;
   selection: VoiceConversationSelection | null;
   customized: boolean;
   sentencePlayback?: boolean;
@@ -217,7 +221,7 @@ export type VoiceConversationEvent = {
     | ConversationInputEvent
     | RealtimeVoiceEvent
     | { type: 'ended' }
-    | { type: 'call-record'; record: VoiceCallRecord }
+    | { type: 'call-record'; record: VoiceCallRecord; replyModelUnavailable?: boolean }
     | { type: 'speaker-filtered' }
     | { type: 'dictation-suspended'; suspended: boolean };
 };
@@ -263,12 +267,14 @@ export interface VoiceConversationApi {
   setGlobalSpeechPreference?(
     selection: VoiceConversationSelection | null | undefined,
     sentencePlayback?: boolean | null,
+    replyModel?: VoiceReplySelection | null,
   ): Promise<GlobalVoiceConversationPreference>;
   setGlobalOpeningGreeting?(enabled: boolean | null): Promise<GlobalVoiceConversationPreference>;
   playOpeningGreeting?(callId: string): Promise<VoiceOpeningGreetingResult>;
   setCompanionOverride?(
     botId: string,
-    override: CompanionVoiceOverride | null,
+    override: CompanionVoiceOverride | null | undefined,
+    replyModel?: VoiceReplySelection | null,
   ): Promise<VoiceConversationPreference>;
   effectiveConfig?(botId?: string): Promise<EffectiveVoiceCallConfig>;
   setRealtimePreference?(botId: string, selection: RealtimeVoiceSelection | null): Promise<VoiceConversationPreference>;
@@ -278,7 +284,7 @@ export interface VoiceConversationApi {
   preview(input: SpeechPreviewStart): Promise<SpeechAudioResult>;
   readPreview(previewId: string): Promise<{ pcm: ArrayBuffer; done: boolean }>;
   stopPreview(previewId: string): Promise<void>;
-  preference(botId: string): Promise<VoiceConversationPreference>;
+  preference(botId: string, includeReply?: boolean): Promise<VoiceConversationPreference>;
   setPreference(
     botId: string,
     selection: VoiceConversationSelection | null | undefined,

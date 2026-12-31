@@ -1,3 +1,4 @@
+import { normalizeVoiceReplySettings, type VoiceReplySelection } from './voiceReplyModel.js';
 import {
   normalizeRealtimeTierVoicePreferences,
   normalizeRealtimeVoicePreferences,
@@ -112,6 +113,8 @@ export interface VoiceInputSettings {
   defaultSentencePlaybackOverride?: boolean | null;
   defaultOpeningGreetingOverride?: boolean | null;
   companionVoiceOverrides?: Record<string, CompanionVoiceOverride>;
+  voiceReplyModel?: VoiceReplySelection | null;
+  companionReplyModels?: Record<string, VoiceReplySelection>;
   conversationSelection?: VoiceConversationSelection | null;
   conversationSelections?: Record<string, VoiceConversationSelection | null>;
   realtimeSelections?: Record<string, RealtimeVoiceSelection>;
@@ -158,7 +161,7 @@ export interface VoiceInputDataSnapshot {
 }
 
 export type VoiceInputSettingsPatch = Partial<
-  Omit<VoiceInputSettings, 'dictionarySyncEnabled' | 'composerLongPressEnabled' | 'speakerFilterStrictness'>
+  Omit<VoiceInputSettings, 'voiceReplyModel' | 'companionReplyModels' | 'dictionarySyncEnabled' | 'composerLongPressEnabled' | 'speakerFilterStrictness'>
 > & {
   dictionarySyncEnabled?: boolean | null;
   composerLongPressEnabled?: boolean | null;
@@ -697,6 +700,7 @@ export function normalizeVoiceInputSettings(
     ...(defaultSentencePlaybackOverride !== undefined ? { defaultSentencePlaybackOverride } : {}),
     ...(defaultOpeningGreetingOverride !== undefined ? { defaultOpeningGreetingOverride } : {}),
     ...(Object.keys(companionVoiceOverrides).length ? { companionVoiceOverrides } : {}),
+    ...normalizeVoiceReplySettings(candidate),
     ...(conversationSelection ? { conversationSelection } : {}),
     ...(Object.keys(conversationSelections).length ? { conversationSelections } : {}),
     ...(Object.keys(realtimeSelections).length ? { realtimeSelections } : {}),

@@ -4444,7 +4444,7 @@
         "caption": "Berlaku untuk percakapan suara dan pembacaan pesan di semua tugas. Rekan mengikuti pengaturan ini secara default dan dapat memilih mode atau suara sendiri.",
         "mode": {
           "label": "Mode percakapan default",
-          "hint": "Suara waktu nyata menggunakan audio dua arah dengan latensi rendah. Sintesis suara menggunakan model percakapan tugas dan membacakan jawabannya.",
+          "hint": "Suara waktu nyata menggunakan audio dua arah dengan latensi rendah. Sintesis suara membacakan jawaban dari model teks.",
           "realtime": "Suara waktu nyata",
           "speech": "Sintesis suara"
         },
@@ -17840,6 +17840,7 @@
         "speech": "Gagal membacakan balasan. Balasan teks tetap ada di obrolan.",
         "guideOutdated": "Setelan suara model telah berubah. Buka setelan suara dan coba lagi.",
         "speechTimeout": "Respons suara kehabisan waktu",
+        "replyModelUnavailable": "Model balasan atau tingkat penalaran berubah atau tidak tersedia. Periksa pengaturan suara dan telepon kembali.",
         "companionSpeechUnsupported": "Mesin rekan saat ini tidak mendukung panggilan dengan sintesis suara. Pilih Audio Real-time di pengaturan suara atau ganti mesin rekan, lalu coba lagi.",
         "modelUnavailable": "Belum ada model suara yang diatur di komputer jarak jauh. Periksa Pengaturan → Suara di komputer tersebut.",
         "unsupportedHost": "Komputer jarak jauh belum mendukung panggilan suara jarak jauh. Perbarui aplikasi di komputer tersebut lalu coba lagi.",
@@ -17879,6 +17880,16 @@
       "viewTaskProgress": "Lihat kemajuan",
       "liveDraft": "Sedang mengenali",
       "questionDraft": "Menunggu konfirmasi",
+      "replyModel": {
+        "label": "Model balasan panggilan",
+        "primary": "Gunakan model utama rekan",
+        "hint": "Hanya untuk panggilan saat model utama ada di komputer ini. Telepon kembali setelah perubahan.",
+        "effort": "Tingkat penalaran",
+        "automatic": "Otomatis",
+        "empty": "Tidak ada model teks yang tersedia.",
+        "loadError": "Gagal memuat model balasan.",
+        "unavailable": "Tidak tersedia"
+      },
       "companionOverride": {
         "globalSummaryTitle": "Pengaturan suara global saat ini",
         "globalUnconfigured": "Belum ada model suara yang dikonfigurasi",
@@ -17891,7 +17902,7 @@
         "voiceFallbackNotice": "Suara tersimpan tidak kompatibel dengan model global saat ini. Suara global digunakan. Pilih suara baru di bawah.",
         "modeModelUnavailable": "Belum ada model untuk mode ini. Pilih model di pengaturan Suara global.",
         "resetToGlobal": "Kembali ikuti pengaturan global",
-        "footerHint": "Pengaturan khusus rekan hanya mencakup mode dan suara. Atur model, kecepatan, dan pembacaan per kalimat di Pengaturan → Suara."
+        "footerHint": "Kelola model sintesis suara, kecepatan, dan pembacaan per kalimat di Pengaturan → Suara."
       },
       "refreshModels": "Segarkan model suara",
       "protocols": {

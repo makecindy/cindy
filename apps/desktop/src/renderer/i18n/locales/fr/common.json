@@ -4495,7 +4495,7 @@
         "caption": "S’applique au mode vocal et à la lecture des messages pour toutes les tâches. Les amis héritent de ces réglages et peuvent remplacer le mode ou la voix.",
         "mode": {
           "label": "Mode de conversation par défaut",
-          "hint": "La voix temps réel offre un audio bidirectionnel à faible latence ; la synthèse vocale associe le modèle de chat et TTS.",
+          "hint": "La voix en temps réel offre un son bidirectionnel à faible latence. La synthèse vocale lit les réponses d’un modèle de texte.",
           "realtime": "Voix temps réel",
           "speech": "Synthèse vocale"
         },
@@ -18079,6 +18079,7 @@
         "speech": "Impossible de lire la réponse à voix haute. La réponse écrite reste dans la conversation.",
         "guideOutdated": "Les paramètres vocaux du modèle ont changé. Ouvrez les paramètres vocaux et réessayez.",
         "speechTimeout": "Délai de réponse vocale dépassé",
+        "replyModelUnavailable": "Le modèle de réponse ou l’effort de raisonnement a changé ou est indisponible. Vérifiez les paramètres vocaux et rappelez.",
         "companionSpeechUnsupported": "Le moteur actuel de votre ami ne prend pas en charge les appels avec synthèse vocale. Choisissez Audio en temps réel dans les réglages vocaux ou changez de moteur et réessayez.",
         "modelUnavailable": "Aucun modèle vocal n’est configuré sur l’ordinateur distant. Vérifiez Paramètres → Voix sur cet ordinateur.",
         "unsupportedHost": "L’ordinateur distant ne prend pas en charge les appels vocaux à distance. Mettez l’application à jour puis réessayez.",
@@ -18105,6 +18106,16 @@
       "callHistoryTitle": "Appel vocal",
       "you": "Vous",
       "companion": "Ami",
+      "replyModel": {
+        "label": "Modèle de réponse aux appels",
+        "primary": "Utiliser le modèle principal de l’ami",
+        "hint": "Pour les appels si le modèle principal est sur cet ordinateur. Rappelez après modification.",
+        "effort": "Effort de raisonnement",
+        "automatic": "Automatique",
+        "empty": "Aucun modèle de texte disponible.",
+        "loadError": "Impossible de charger les modèles de réponse.",
+        "unavailable": "Indisponible"
+      },
       "companionOverride": {
         "globalSummaryTitle": "Réglages vocaux globaux actuels",
         "globalUnconfigured": "Aucun modèle vocal configuré",
@@ -18117,7 +18128,7 @@
         "voiceFallbackNotice": "La voix personnalisée enregistrée est incompatible avec le modèle global actuel et a basculé sur la voix globale.",
         "modeModelUnavailable": "Aucun modèle n’est configuré pour ce mode. Configurez-le dans Réglages → Voix.",
         "resetToGlobal": "Revenir aux réglages globaux",
-        "footerHint": "Seuls le mode et la voix sont enregistrés ici. Modèles, vitesse et lecture phrase par phrase se règlent dans Réglages → Voix."
+        "footerHint": "Gérez le modèle de synthèse vocale, la vitesse et la lecture par phrase dans Paramètres → Voix."
       },
       "callInProgress": "En appel",
       "callSendFailed": "Envoi impossible. Vos paroles ont été conservées.",

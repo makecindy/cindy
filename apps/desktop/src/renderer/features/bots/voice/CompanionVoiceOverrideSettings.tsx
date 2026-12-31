@@ -21,6 +21,8 @@ import {
 } from '@/../shared/realtimeVoice';
 import type { VoicePreviewController } from './VoicePreviewController';
 import { RealtimeVoicePicker } from './RealtimeVoicePicker';
+import { VoiceReplyModelSettings } from './VoiceReplyModelSettings';
+import type { VoiceReplySelection } from '@/../shared/voiceReplyModel';
 import { SpeechVoicePicker } from './SpeechVoicePicker';
 
 type ModeChoice = 'inherit' | VoiceCallMode;
@@ -69,7 +71,8 @@ export function CompanionVoiceOverrideSettings({
   const pendingWrite = useRef<Promise<boolean> | null>(null);
   const manualRealtimeInputRef = useRef<HTMLInputElement>(null);
 
-  const load = useCallback(async () => {
+  const draftOwner = useRef(getDataOwnerGeneration());
+  const load = useCallback(async (preserveDraft = false) => {
     if (!api?.globalPreference || !api?.effectiveConfig) return;
     const epoch = ++loadEpoch.current;
     const owner = getDataOwnerGeneration();
@@ -78,7 +81,7 @@ export function CompanionVoiceOverrideSettings({
     try {
       const [gp, bp, eff, globEff, rtList, spList] = await Promise.all([
         api.globalPreference(),
-        api.preference(botId),
+        api.preference(botId, true),
         api.effectiveConfig(botId),
         api.effectiveConfig(),
         api.realtimeModels?.() ?? Promise.resolve([]),
@@ -91,7 +94,8 @@ export function CompanionVoiceOverrideSettings({
       setGlobalEffective(globEff);
       setRealtimeModels(rtList);
       setSpeechModels(spList);
-      setSpeechManualDraft(undefined);
+      if (!preserveDraft || owner !== draftOwner.current) setSpeechManualDraft(undefined);
+      draftOwner.current = owner;
     } catch {
       if (epoch === loadEpoch.current) setError(true);
     } finally {
@@ -103,7 +107,7 @@ export function CompanionVoiceOverrideSettings({
     void load();
     const removeAuth = window.electronAPI?.onAuthStateChange?.(() => void load());
     const removeProviders = window.electronAPI?.maker?.onProvidersChanged?.(() => void load());
-    const removeVoiceData = window.electronAPI?.voiceInput?.onDataChanged?.(() => void load());
+    const removeVoiceData = window.electronAPI?.voiceInput?.onDataChanged?.(() => void load(true));
     return () => {
       ++loadEpoch.current;
       removeAuth?.();
@@ -131,7 +135,7 @@ export function CompanionVoiceOverrideSettings({
   const hasLegacyOverride = Boolean(
     !override && (botPref?.realtimeSelection || (botPref?.customized && botPref?.selection)),
   );
-  const hasAnyOverride = Boolean(override || hasLegacyOverride);
+  const hasAnyOverride = Boolean(override || hasLegacyOverride || botPref?.replyModel?.selection);
 
   const hasRealtime = realtimeModels.length > 0;
   const modeChoice: ModeChoice = !hasRealtime && override?.mode === 'realtime' ? 'inherit' : override?.mode ?? 'inherit';
@@ -139,24 +143,31 @@ export function CompanionVoiceOverrideSettings({
     !hasRealtime ? 'speech' : effective?.mode ?? override?.mode ?? globalEffective?.mode ?? globalPref.mode;
 
   const persistOverride = useCallback(
-    (next: CompanionVoiceOverride | null) => {
+    (next: CompanionVoiceOverride | null | undefined, replyModel?: VoiceReplySelection | null) => {
       if (!api?.setCompanionOverride || saving || disabled) return;
       void preview.stop();
       const cleaned =
         next && (next.mode || next.realtimeVoice || next.speechVoice) ? next : null;
       setSaving(true);
       setError(false);
-      const write = api
-        .setCompanionOverride(botId, cleaned)
+      const epoch = loadEpoch.current;
+      const owner = getDataOwnerGeneration();
+      const current = () => epoch === loadEpoch.current && owner === getDataOwnerGeneration();
+      const save = replyModel === undefined ? api.setCompanionOverride(botId, cleaned)
+        : api.setCompanionOverride(botId, next, replyModel);
+      const write = save
         .then(async (updatedPref) => {
-          setBotPref(updatedPref);
-          const nextEffective = await api.effectiveConfig?.(botId);
-          if (nextEffective) setEffective(nextEffective);
+          if (owner !== getDataOwnerGeneration()) return false;
+          if (current()) setBotPref(updatedPref);
+          if (next === undefined) return true;
           setSpeechManualDraft(undefined);
+          if (!current()) return true;
+          const nextEffective = await api.effectiveConfig?.(botId);
+          if (nextEffective && current()) setEffective(nextEffective);
           return true;
         })
         .catch(() => {
-          setError(true);
+          if (current()) setError(true);
           return false;
         })
         .finally(() => {
@@ -280,6 +291,14 @@ export function CompanionVoiceOverrideSettings({
         )}
       </FormField>
 
+      {effectiveMode === 'speech' && botPref?.replyModel ? (
+        <VoiceReplyModelSettings
+          companion
+          preference={botPref.replyModel}
+          disabled={disabled || loading || saving}
+          onChange={selection => persistOverride(undefined, selection)}
+        />
+      ) : null}
       {effectiveMode === 'realtime' ? (
         realtimeSelection ? (
           <RealtimeVoicePicker
@@ -415,7 +434,7 @@ export function CompanionVoiceOverrideSettings({
             compact
             type="button"
             disabled={disabled || loading || saving}
-            onClick={() => persistOverride(null)}
+            onClick={() => persistOverride(null, null)}
           >
             <RotateCcw size={13} aria-hidden="true" />
             {t('bots.voiceMode.companionOverride.resetToGlobal')}

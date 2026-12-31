@@ -340,6 +340,36 @@ describe('independent call transcript and task acceptance', () => {
     f.controller.end();
   });
 
+  it('distinguishes a missing reply model from unsupported engines before capture', async () => {
+    const f = fixture();
+    f.api.start.mockRejectedValueOnce(new Error('[VOICE_MODEL_UNAVAILABLE] call_reply_model_unavailable'));
+    await f.controller.start(selection);
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'replyModelUnavailable' });
+    expect(f.microphone.start).not.toHaveBeenCalled();
+    f.controller.end();
+  });
+
+  it('retains the exact voice input after a reply selection changes and does not resend it', async () => {
+    const f = fixture();
+    const submit = vi.fn<NonNullable<VoiceConversationApi['submitTurn']>>(async () => true);
+    Object.assign(f.api, { submitTurn: submit });
+    await f.controller.start(selection);
+    f.utterance('Keep my words.');
+    await vi.advanceTimersByTimeAsync(0);
+    const [, id, text] = submit.mock.calls[0]!;
+    f.emit({ type: 'call-record', replyModelUnavailable: true, record: {
+      version: 1, callId: 'call-1', startedAt: 0, handoffs: [],
+      turns: [
+        { id, role: 'user', text, createdAt: 1, complete: true },
+        { id: `${id}:reply`, role: 'assistant', text: '', createdAt: 2, complete: true, failed: true },
+      ],
+    } });
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'replyModelUnavailable', unsent: text });
+    expect(f.send).not.toHaveBeenCalled();
+    expect(submit).toHaveBeenCalledOnce();
+    f.controller.end();
+  });
+
   it('keeps a failed call input for retry without dispatching it into the main task', async () => {
     const f = fixture();
     const submit = vi.fn<NonNullable<VoiceConversationApi['submitTurn']>>(async () => true);

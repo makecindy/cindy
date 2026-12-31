@@ -2116,14 +2116,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setGlobalRealtimeTier: (tier, voicePref) =>
       ipcRenderer.invoke('voice-conversation:set-global-realtime-tier', tier, voicePref),
     setGlobalRealtimePreference: (selection) => ipcRenderer.invoke('voice-conversation:set-global-realtime', selection),
-    setGlobalSpeechPreference: (selection, sentencePlayback) =>
-      ipcRenderer.invoke('voice-conversation:set-global-speech', selection, sentencePlayback),
+    setGlobalSpeechPreference: (selection, sentencePlayback, replyModel) =>
+      ipcRenderer.invoke('voice-conversation:set-global-speech', selection, sentencePlayback, replyModel),
     setGlobalOpeningGreeting: (enabled) =>
       ipcRenderer.invoke('voice-conversation:set-global-opening-greeting', enabled),
     playOpeningGreeting: (callId) =>
       ipcRenderer.invoke('voice-conversation:play-opening-greeting', callId),
-    setCompanionOverride: (botId, override) =>
-      ipcRenderer.invoke('voice-conversation:set-companion-override', botId, override),
+    setCompanionOverride: (botId, override, replyModel) =>
+      ipcRenderer.invoke('voice-conversation:set-companion-override', botId, override, replyModel),
     effectiveConfig: (botId) => ipcRenderer.invoke('voice-conversation:effective-config', botId),
     setRealtimePreference: (botId, selection) => ipcRenderer.invoke('voice-conversation:set-realtime-preference', botId, selection),
     setRealtimeQuestion: (callId, pending) => ipcRenderer.invoke('voice-conversation:realtime-question', callId, pending),
@@ -2134,7 +2134,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     preview: (input) => ipcRenderer.invoke('voice-conversation:preview', input),
     readPreview: (previewId) => ipcRenderer.invoke('voice-conversation:read-preview', previewId),
     stopPreview: (previewId) => ipcRenderer.invoke('voice-conversation:stop-preview', previewId),
-    preference: (botId) => ipcRenderer.invoke('voice-conversation:preference', botId),
+    preference: (botId, includeReply) => ipcRenderer.invoke('voice-conversation:preference', botId, includeReply),
     setPreference: (botId, selection, sentencePlayback) => ipcRenderer.invoke('voice-conversation:set-preference', botId, selection, sentencePlayback),
     start: (input) => ipcRenderer.invoke('voice-conversation:start', input),
     startPlayback: (input) => ipcRenderer.invoke('voice-conversation:start-playback', input),

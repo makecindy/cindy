@@ -156,7 +156,7 @@ export class VoiceInputDataStore {
   }
 
   getSettings(): VoiceInputSettings {
-    return this.getSnapshot().settings;
+    return cloneSettings(this.load().settings);
   }
 
   getLoadedShortcut(): VoiceInputSettings['shortcut'] {
@@ -691,6 +691,7 @@ export class VoiceInputDataStore {
         ),
         history: [],
       };
+      if (!missing) this.state.settings.voiceReplyModel = { pin: '' };
       this.state = this.hasSyncedDictionary()
         ? this.projectDictionaryWithoutReconcile(this.state)
         : this.hydrateDictionaryFromSyncState(this.state);
@@ -931,6 +932,8 @@ export function registerVoiceInputDataStoreIpc(isOverlaySender: (sender: WebCont
 
   ipcMain.handle('voice-input:settings:update', (_event, patch: unknown): VoiceInputSettings => {
     try {
+      if (isRecord(patch) && (Object.hasOwn(patch, 'voiceReplyModel') || Object.hasOwn(patch, 'companionReplyModels')))
+        throw new Error('invalid_voice_settings_patch');
       return voiceInputDataStore.updateSettings(patch);
     } catch (error) {
       throwVoiceInputDataStoreIpcError(error);

@@ -46,7 +46,13 @@ void mountPage({
   route: `/settings?tab=${ctx.data.routeTab ?? ctx.data.tab}`,
   host: {
     ...(ctx.data.tab === 'voice-input' ? { voiceConversation: {
-      globalPreference: read({ mode: ctx.data.voiceMode ? 'realtime' : 'speech', modeCustomized: true, realtimeTier: 'standard', speechSelection: { modelId: 'fixture-tts', voice: 'alloy' }, realtimeSelection: ctx.data.voiceMode === 'custom' ? { mode: 'realtime', modelId: 'fixture-realtime', providerId: 'xd', protocol: 'openai-realtime', voice: 'alloy' } : null, sentencePlayback: true, sentencePlaybackCustomized: false, customized: true }),
+      setGlobalSpeechPreference: forbid('voiceConversation.setGlobalSpeechPreference'),
+      globalPreference: read({
+        replyModel: {
+          selection: { pin: 'cat:example:codex:fast', reasoningEffort: 'low' },
+          options: [{ pin: 'cat:example:codex:fast', label: 'Codex · Fast conversation model · Example connection', efforts: ['low', 'medium'] }],
+        },
+        mode: ctx.data.voiceMode ? 'realtime' : 'speech', modeCustomized: true, realtimeTier: 'standard', speechSelection: { modelId: 'fixture-tts', voice: 'alloy' }, realtimeSelection: ctx.data.voiceMode === 'custom' ? { mode: 'realtime', modelId: 'fixture-realtime', providerId: 'xd', protocol: 'openai-realtime', voice: 'alloy' } : null, sentencePlayback: true, sentencePlaybackCustomized: false, customized: true }),
       setGlobalMode: forbid('voiceConversation.setGlobalMode'),
       models: read([{ id: 'fixture-tts', name: 'Example speech model with a long name', providerId: 'xd', providerName: 'Cindy AI', protocol: 'openai', protocolLocked: true, defaultVoice: 'alloy' }]),
       realtimeModels: read(ctx.data.voiceMode ? [{ id: 'fixture-realtime', name: 'Example realtime model', providerId: 'xd', providerName: 'Cindy AI', protocol: 'openai-realtime', protocolLocked: true, ...(ctx.data.voiceMode === 'recommended' ? { recommendedTier: 'standard' } : {}) }] : []),

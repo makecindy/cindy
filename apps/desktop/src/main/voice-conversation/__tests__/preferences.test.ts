@@ -1,3 +1,5 @@
+import { buildUserProvider } from '@cindy/model-providers';
+import { voiceReplyOptions, voiceReplyPatch, resolveVoiceReply } from '../replyModelCore.js';
 import { voiceModelKey } from '../../../shared/voiceConversation.js';
 import { expect, it } from 'vitest';
 import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
@@ -19,6 +21,74 @@ import type { RealtimeVoiceModel } from '../../../shared/realtimeVoice.js';
 import type { VoiceConversationModel } from '../../../shared/voiceConversation.js';
 const a = { providerId: 'a', agent: 'codex' as const, modelId: 'tts', voice: 'alloy', speed: 1.15 };
 const b = { ...a, providerId: 'b', voice: 'nova', speed: 0.8 };
+function replyCatalog() {
+  const provider = buildUserProvider({ id: 'fast', name: 'Fast', runtimes: {
+    codex: { baseUrl: 'https://example.invalid', wireProtocol: 'openai-chat', models: [
+      { id: 'fast', name: 'Fast' }, { id: 'plain', name: 'Plain' }, { id: 'unknown', name: 'Unknown' },
+    ] },
+    'claude-code': { baseUrl: 'https://example.invalid', wireProtocol: 'anthropic-messages', models: [
+      { id: 'messages', name: 'Messages' },
+    ] },
+  } });
+  for (const model of [...provider.models.codex!, ...provider.models['claude-code']!]) {
+    model.efforts = model.id === 'unknown' ? [] : ['medium', 'low', 'low', 'xhigh'];
+    model.reasoning = model.id !== 'plain';
+  }
+  return {
+    catalog: { version: '1', providers: [provider] }, visibility: () => true,
+    hasCredential: () => true, changing: () => false, gatewayBase: () => '', paymentRequired: () => false,
+  };
+}
+
+it('only offers declared, dispatchable reply efforts and omits hidden or unusable connections', () => {
+  const source = replyCatalog();
+  const choices = voiceReplyOptions(source).map(item => item.option);
+  expect(choices).toHaveLength(4);
+  for (const choice of choices) {
+    expect(choice.efforts).toEqual(choice.pin.endsWith(':fast') ? ['low', 'medium'] : []);
+    expect(Object.keys(choice).sort()).toEqual(['efforts', 'label', 'pin']);
+  }
+  expect(voiceReplyOptions({ ...source, visibility: () => false })).toEqual([]);
+  expect(voiceReplyOptions({ ...source, hasCredential: () => false })).toEqual([]);
+  expect(voiceReplyOptions({ ...source, changing: () => true })).toEqual([]);
+});
+
+it('preserves legacy audio, per-sentence playback and independent choices on reply-only writes', () => {
+  const catalog = replyCatalog();
+  const pin = voiceReplyOptions(catalog).find(item => item.option.pin.endsWith(':fast'))!.option.pin;
+  let settings = normalizeVoiceInputSettings({
+    conversationSelection: a, conversationSelections: { bot: b }, conversationSentencePlayback: { bot: false },
+  });
+  const config = () => resolveEffectiveVoiceCallConfig({ settings, botId: 'bot', realtimeModels: [], speechModels:
+    [a, b].map(choice => ({ ...choice, id: choice.modelId, name: 'TTS', protocol: 'openai' as const })) });
+  const original = config();
+  const patch = (raw: unknown, id?: string) => {
+    settings = normalizeVoiceInputSettings({ ...settings, ...voiceReplyPatch(settings, raw, () => catalog, id) });
+  };
+  const resolve = (id: string) => resolveVoiceReply(settings, id, () => catalog, () => () => true);
+  patch({ pin }, 'bot');
+  expect(config()).toEqual(original);
+  expect(settings.conversationSelections?.bot).toEqual(b);
+  expect(settings.conversationSentencePlayback?.bot).toBe(false);
+  expect(resolve('other')).toBeNull();
+  patch({ pin, reasoningEffort: 'low' });
+  expect(resolve('other')).toMatchObject({ layer: 'global', reasoningEffort: 'low' });
+  expect(resolve('bot')?.reasoningEffort).toBeUndefined();
+  for (const raw of [false, [], { pin: 'remote-cat:other:' + pin }, { pin: 'x'.repeat(2049) },
+    { pin, reasoningEffort: 'high' }, { pin, reasoningEffort: 'off' }, Object.create({ pin })]) {
+    expect(() => patch(raw, 'bot')).toThrow();
+    expect(resolve('bot')).toMatchObject({ pin, layer: 'companion' });
+  }
+  expect(() => patch({ pin }, '__proto__')).toThrow();
+  settings = normalizeVoiceInputSettings({ ...settings, companionReplyModels: { bot: { invalid: true } } });
+  expect(() => resolve('bot')).toThrow();
+  patch(null, 'bot');
+  expect(resolve('bot')).toMatchObject({ layer: 'global' });
+  patch(null);
+  expect(resolve('bot')).toBeNull();
+  expect(config()).toEqual(original);
+});
+
 it('persists each companion independently, preserves legacy inheritance, and deletes only a reset override', () => {
   let settings = normalizeVoiceInputSettings({
     conversationSelection: { modelId: 'old', voice: 'alloy' },

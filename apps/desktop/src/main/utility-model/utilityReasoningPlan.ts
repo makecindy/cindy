@@ -30,6 +30,11 @@ const UNKNOWN_MODEL_EFFORT = 'low';
 
 export const MAX_REASONING_REQUESTS = 4;
 
+export function supportsXaiReasoning(model: string): boolean {
+  const normalized = model.replace(/^xai\//, '');
+  return !(normalized.startsWith('grok-code') || normalized.startsWith('grok-build'));
+}
+
 export function utilityReasoningDeclaration(
   model: Pick<CatalogModel, 'efforts' | 'reasoning' | 'userModelConfig'> | undefined,
 ): UtilityReasoningDeclaration {

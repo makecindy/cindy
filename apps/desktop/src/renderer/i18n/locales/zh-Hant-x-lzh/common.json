@@ -4409,7 +4409,7 @@
         "caption": "通用於諸般常事之語音模式與訊息朗讀；同伴常隨此處，亦得別定對談之法或音色。",
         "mode": {
           "label": "常例對談之法",
-          "hint": "即時語音雙工低延直通；語音合成則承本事之模型配 TTS 朗讀。",
+          "hint": "即時語音雙工低延直通。語音合成則以文字模型作答，而後誦之。",
           "realtime": "即時語音",
           "speech": "語音合成"
         },
@@ -17786,6 +17786,7 @@
         "speech": "回覆朗讀未成，文字回覆仍留言談中。",
         "guideOutdated": "模型之語音設定已變，請開啟語音設定再試。",
         "speechTimeout": "聲應逾時",
+        "replyModelUnavailable": "應答模型或思之深淺已更或不可用。請核聲語設定而重撥。",
         "companionSpeechUnsupported": "此同伴之引擎不支援語音合成通話。請於聲語設定選即時聲，或更換同伴引擎再試。",
         "modelUnavailable": "彼機尚未設可用語音模型，請赴彼機「設定 → 聲語」查之。",
         "unsupportedHost": "彼機暫不支遠程聲談，請升級彼機應用後再試。",
@@ -17812,6 +17813,16 @@
       "callHistoryTitle": "聲通",
       "you": "君",
       "companion": "同伴",
+      "replyModel": {
+        "label": "通話應答模型",
+        "primary": "從同伴主模型",
+        "hint": "惟同伴主模型在本機時用之。更易後須重撥。",
+        "effort": "思之深淺",
+        "automatic": "自動",
+        "empty": "暫無文字模型可選。",
+        "loadError": "未能讀取應答模型表。",
+        "unavailable": "不可用"
+      },
       "companionOverride": {
         "globalSummaryTitle": "今全域語音之設",
         "globalUnconfigured": "未設可用語音模型",
@@ -17824,7 +17835,7 @@
         "voiceFallbackNotice": "前所存自訂音色與今全域模型不合，已復歸全域音色，君可另擇之。",
         "modeModelUnavailable": "此對談之法未設可用模型，請先赴全域語音設之。",
         "resetToGlobal": "復歸隨全域",
-        "footerHint": "此處唯存此同伴之對談法與音色別定；模型、語速與逐句朗讀皆統於「設定 → 聲語」。"
+        "footerHint": "合聲模型、語速及逐句朗讀，皆於「設定 → 聲語」中調之。"
       },
       "callInProgress": "方通話",
       "callSendFailed": "遣送未成，原話已留。",

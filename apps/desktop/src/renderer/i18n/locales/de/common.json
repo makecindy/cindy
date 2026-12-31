@@ -4447,7 +4447,7 @@
         "caption": "Gilt für Sprachmodus und Vorlesen in allen Aufgaben. Freunde übernehmen diese Einstellungen standardmäßig und können Modus oder Stimme überschreiben.",
         "mode": {
           "label": "Standard-Gesprächsmodus",
-          "hint": "Echtzeit-Sprache nutzt Vollduplex-Audio mit geringer Latenz; Sprachsynthese kombiniert das Chatmodell mit TTS.",
+          "hint": "Echtzeit-Sprache ermöglicht Gespräche mit geringer Latenz in beide Richtungen. Die Sprachsynthese liest die Antworten eines Textmodells vor.",
           "realtime": "Echtzeit-Sprache",
           "speech": "Sprachsynthese"
         },
@@ -17896,6 +17896,7 @@
         "speech": "Die Antwort konnte nicht vorgelesen werden. Die Textantwort bleibt im Gespräch.",
         "guideOutdated": "Die Spracheinstellungen des Modells wurden geändert. Öffne die Spracheinstellungen und versuche es erneut.",
         "speechTimeout": "Zeitüberschreitung bei der Sprachantwort",
+        "replyModelUnavailable": "Das Antwortmodell oder die Denkintensität wurde geändert oder ist nicht verfügbar. Prüfe die Spracheinstellungen und rufe erneut an.",
         "companionSpeechUnsupported": "Die aktuelle Engine deines Freundes unterstützt keine Anrufe mit Sprachsynthese. Wähle in den Spracheinstellungen Echtzeit-Audio oder wechsle die Engine und versuche es erneut.",
         "modelUnavailable": "Auf dem entfernten Computer ist kein Sprachmodell eingerichtet. Prüfe dort Einstellungen → Sprache.",
         "unsupportedHost": "Der entfernte Computer unterstützt keine entfernten Sprachanrufe. Aktualisiere dort die App und versuche es erneut.",
@@ -17922,6 +17923,16 @@
       "callHistoryTitle": "Sprachanruf",
       "you": "Du",
       "companion": "Freund",
+      "replyModel": {
+        "label": "Antwortmodell für Anrufe",
+        "primary": "Hauptmodell des Freundes verwenden",
+        "hint": "Gilt für Anrufe, wenn das Hauptmodell auf diesem Computer ist. Nach Änderungen erneut anrufen.",
+        "effort": "Denkintensität",
+        "automatic": "Automatisch",
+        "empty": "Keine Textmodelle verfügbar.",
+        "loadError": "Antwortmodelle konnten nicht geladen werden.",
+        "unavailable": "Nicht verfügbar"
+      },
       "companionOverride": {
         "globalSummaryTitle": "Aktuelle globale Spracheinstellungen",
         "globalUnconfigured": "Kein Sprachmodell konfiguriert",
@@ -17934,7 +17945,7 @@
         "voiceFallbackNotice": "Die gespeicherte Stimme passt nicht zum aktuellen globalen Modell und nutzt vorübergehend die globale Stimme.",
         "modeModelUnavailable": "Für diesen Modus ist kein Modell konfiguriert. Richte es in Einstellungen → Sprache ein.",
         "resetToGlobal": "Global folgen wiederherstellen",
-        "footerHint": "Hier werden nur Modus- und Stimm-Überschreibungen gespeichert. Modelle, Tempo und satzweise Wiedergabe liegen unter Einstellungen → Sprache."
+        "footerHint": "Sprachsynthesemodell, Tempo und satzweises Vorlesen unter Einstellungen → Sprache verwalten."
       },
       "callInProgress": "Im Anruf",
       "callSendFailed": "Senden fehlgeschlagen. Dein Gesprochenes wurde beibehalten.",

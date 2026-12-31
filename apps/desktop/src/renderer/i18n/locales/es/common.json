@@ -4495,7 +4495,7 @@
         "caption": "Se aplica al modo voz y la lectura en voz alta en todas las tareas. Los amigos heredan esta configuración y pueden anular modo o voz.",
         "mode": {
           "label": "Modo de conversación predeterminado",
-          "hint": "Voz en tiempo real usa audio bidireccional de baja latencia; síntesis de voz usa el modelo de chat con TTS.",
+          "hint": "La voz en tiempo real usa audio bidireccional de baja latencia. La síntesis de voz lee las respuestas de un modelo de texto.",
           "realtime": "Voz en tiempo real",
           "speech": "Síntesis de voz"
         },
@@ -18079,6 +18079,7 @@
         "speech": "No se pudo leer la respuesta en voz alta. La respuesta de texto permanece en la conversación.",
         "guideOutdated": "La configuración de voz del modelo cambió. Abre los ajustes de voz e inténtalo de nuevo.",
         "speechTimeout": "Se agotó el tiempo de espera de la respuesta de voz",
+        "replyModelUnavailable": "El modelo de respuesta o la intensidad de razonamiento ha cambiado o no está disponible. Revisa los ajustes de voz y vuelve a llamar.",
         "companionSpeechUnsupported": "El motor actual de tu amigo no admite llamadas con síntesis de voz. Elige Audio en tiempo real en los ajustes de voz o cambia de motor y vuelve a intentarlo.",
         "modelUnavailable": "No hay un modelo de voz configurado en el ordenador remoto. Revisa Ajustes → Voz en ese ordenador.",
         "unsupportedHost": "El ordenador remoto no admite llamadas de voz remotas. Actualiza la aplicación en ese ordenador e inténtalo de nuevo.",
@@ -18105,6 +18106,16 @@
       "callHistoryTitle": "Llamada de voz",
       "you": "Tú",
       "companion": "Amigo",
+      "replyModel": {
+        "label": "Modelo de respuesta de llamadas",
+        "primary": "Usar el modelo principal del amigo",
+        "hint": "Solo para llamadas si el modelo principal está en este equipo. Vuelve a llamar tras los cambios.",
+        "effort": "Intensidad de razonamiento",
+        "automatic": "Automático",
+        "empty": "No hay modelos de texto disponibles.",
+        "loadError": "No se pudieron cargar los modelos de respuesta.",
+        "unavailable": "No disponible"
+      },
       "companionOverride": {
         "globalSummaryTitle": "Configuración global de voz actual",
         "globalUnconfigured": "Sin modelo de voz configurado",
@@ -18117,7 +18128,7 @@
         "voiceFallbackNotice": "La voz personalizada guardada no es compatible con el modelo global actual y volvió a la voz global.",
         "modeModelUnavailable": "No hay modelo configurado para este modo. Configúralo en Ajustes → Voz.",
         "resetToGlobal": "Volver a seguir global",
-        "footerHint": "Aquí solo se guardan el modo y la voz del amigo. Modelos, velocidad y lectura por frases se gestionan en Ajustes → Voz."
+        "footerHint": "Gestiona el modelo de síntesis de voz, la velocidad y la lectura por frases en Ajustes → Voz."
       },
       "callInProgress": "En llamada",
       "callSendFailed": "No se pudo enviar. Se conservó lo que dijiste.",

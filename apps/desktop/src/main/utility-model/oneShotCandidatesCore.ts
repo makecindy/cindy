@@ -52,6 +52,7 @@ import {
   rememberedUtilityStepIndex,
   scopeUtilityMemoryKey,
   utilityReasoningDeclaration,
+  supportsXaiReasoning,
   utilityReasoningMemoryKey,
   utilityRequestStepKey,
   type UtilityReasoningDeclaration,
@@ -1342,6 +1343,7 @@ async function requestExplicitProviderText(
         requestOpts?.signal?.throwIfAborted();
       }
       return requestCustomProviderText({
+        requireEffort: opts.source === 'voice-dialogue' && !!opts.reasoningEffort && !opts.disableReasoning,
         providerId: provider.id,
         agentKind,
         catalogModel,
@@ -1402,11 +1404,6 @@ function isOllamaProviderRoute(providerId: string, upstream: string): boolean {
     || normalizedId === 'ollama'
     || normalizedId.includes('ollama')
     || /(?:127\.0\.0\.1|localhost):11434(?:\/|$)/i.test(upstream);
-}
-
-function supportsXaiReasoning(model: string): boolean {
-  const normalized = model.replace(/^xai\//, '');
-  return !(normalized.startsWith('grok-code') || normalized.startsWith('grok-build'));
 }
 
 function cancelledUtilityTextResult(profile: UtilityModelProfile): UtilityTextResult {
@@ -2587,6 +2584,7 @@ function ensureCommandCodeSession(endpoint: string, headers: Record<string, stri
 }
 
 async function requestCustomProviderText(input: {
+  requireEffort: boolean;
   providerId: string;
   agentKind: AgentKind;
   catalogModel: CatalogModel | undefined;
@@ -2681,7 +2679,7 @@ async function requestCustomProviderText(input: {
       catalogModel: input.catalogModel,
       wire,
       upstreamBase: baseUrl,
-      minimalBodyFallback: true,
+      minimalBodyFallback: !input.requireEffort,
       disableReasoning: input.disableReasoning,
       reasoningEffort: input.reasoningEffort,
     }),

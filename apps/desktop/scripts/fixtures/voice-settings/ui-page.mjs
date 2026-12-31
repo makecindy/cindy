@@ -12,6 +12,7 @@ export default {
       'const empty = {}; export const EMPTY_LIGHT_STATE = empty; export const makerChatStore = { subscribeLight: () => () => {}, getLightSnapshot: () => empty };',
   },
   cases: {
+    'reply-model': { about: 'Companion speech reply model and reasoning in a narrow drawer', data: { replyModel: true }, viewport: { width: 320, height: 760 } },
     'realtime-my-voices': { about: 'Model-specific presets and refreshed private voices survive a failed refresh', data: { realtime: true, qwenRealtime: true }, viewport: { width: 320, height: 900 } },
     'realtime-without-tts': { about: 'A realtime call needs no TTS model; its empty state belongs to message read-aloud', data: { realtime: true, empty: true, noPreference: true }, viewport: { width: 320, height: 740 } },
     realtime: { about: 'Choose native realtime, save its voice, then return to TTS without altering the TTS preference', data: { realtime: true }, viewport: { width: 320, height: 900 } },
@@ -190,6 +191,11 @@ export default {
     },
   },
   async ready(page) {
+    if (await page.evaluate(() => window.__uiPage.ctx.data.replyModel)) {
+      const label = await page.evaluate(() => window.__uiPage.t('bots.voiceMode.companionOverride.voiceLabel'));
+      await page.getByRole('button', { name: label, exact: true }).waitFor();
+      return;
+    }
     const empty = await page.evaluate(() => window.__uiPage.ctx.data.empty || window.__uiPage.ctx.data.noPreference);
     if (empty) await page.getByRole('button').first().waitFor();
     else if (await page.evaluate(() => window.__uiPage.ctx.data.manual)) {
@@ -210,6 +216,7 @@ export default {
     }
   },
   async check(page, ui) {
+    if (ui.data.replyModel) return ui.capture('reply-model');
     if (ui.data.qwenRealtime) {
       const callMode = page.getByRole('combobox', { name: await ui.t('bots.voiceMode.realtime.callMode') });
       await callMode.click();

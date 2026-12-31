@@ -493,7 +493,7 @@ export class VoiceConversationController {
       this.unsubscribe = this.deps.api.onEvent(({ callId, inputGeneration = 0, event }) => {
         if (!current() || callId !== this.callId) return;
         if (event.type === 'call-record') {
-          this.receiveCallRecord(event.record);
+          this.receiveCallRecord(event.record, event.replyModelUnavailable);
           return;
         }
         if (event.type === 'dictation-suspended') {
@@ -789,7 +789,8 @@ export class VoiceConversationController {
       if (current()) {
         const code = extractIpcError(error)?.code;
         if (code === 'VOICE_MODEL_UNAVAILABLE' && localCompanionSpeech) {
-          this.fail('companionSpeechUnsupported');
+          this.fail(extractIpcError(error)?.message.endsWith('call_reply_model_unavailable')
+            ? 'replyModelUnavailable' : 'companionSpeechUnsupported');
           return;
         }
         this.fail(
@@ -1383,10 +1384,16 @@ export class VoiceConversationController {
     );
   }
 
-  private receiveCallRecord(record: import('@cindy/maker-core').VoiceCallRecord): void {
+  private receiveCallRecord(record: import('@cindy/maker-core').VoiceCallRecord, replyModelUnavailable = false): void {
     const previous = this.state.callRecord;
     this.patch({ callRecord: record });
     if (this.streamManaged) return;
+    if (replyModelUnavailable) {
+      const reply = record.turns.at(-1);
+      const input = record.turns.find(turn => turn.role === 'user' && reply?.id === `${turn.id}:reply`);
+      this.fail('replyModelUnavailable', input?.text);
+      return;
+    }
     const failed = record.turns.filter(turn => turn.role === 'user' && turn.failed
       && !previous?.turns.some(old => old.id === turn.id && old.failed));
     if (failed.length) {
@@ -1759,14 +1766,15 @@ export class VoiceConversationController {
   }
 
   private fail(error: VoiceSnapshot['error'], text?: string): void {
-    const questionDraft = this.retainQuestionDraft(error === 'send' ? this.state.transcript : text || this.state.transcript);
+    const retainInput = error === 'send' || error === 'replyModelUnavailable';
+    const questionDraft = this.retainQuestionDraft(retainInput ? this.state.transcript : text || this.state.transcript);
     this.cancelCountdown('control', false);
     log.warn('voice mode failed', { callId: this.callId, phase: this.state.phase, reason: error });
     const unsent = [
       this.state.unsent,
-      error === 'send' ? text : '',
+      retainInput ? text : '',
       ...this.queued.map((item) => item.text),
-      questionDraft ? '' : error === 'send' ? this.state.transcript : text || this.state.transcript,
+      questionDraft ? '' : retainInput ? this.state.transcript : text || this.state.transcript,
     ]
       .filter(Boolean)
       .join(' ');

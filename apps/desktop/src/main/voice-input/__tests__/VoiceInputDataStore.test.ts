@@ -126,6 +126,30 @@ describe('VoiceInputDataStore persistence', () => {
     expect(companionVoicePreference(new VoiceInputDataStore().getSettings(), 'companion')).toEqual({ selection: null, customized: false, sentencePlayback: true });
   });
 
+  it('distinguishes a failed preferences read from a new account without a selection', () => {
+    expect(new VoiceInputDataStore().getSettings().voiceReplyModel).toBeUndefined();
+    fs.writeFileSync(path.join(dataDir, 'voice-input-data.v1.json'), '{', 'utf8');
+    expect(new VoiceInputDataStore().getSettings().voiceReplyModel).toEqual({ pin: '' });
+  });
+
+  it('reloads independent speech reply selections and keeps corrupt explicit pins blocked until cleared', () => {
+    const global = { pin: 'cat:global:codex:fast', reasoningEffort: 'low' };
+    const bot = { pin: 'cat:buddy:pi:fast' };
+    new VoiceInputDataStore().updateSettings({
+      voiceReplyModel: global, companionReplyModels: { bot, broken: { pin: 'bad' } },
+    });
+    const reopened = new VoiceInputDataStore();
+    expect(reopened.getSettings()).toMatchObject({
+      voiceReplyModel: global, companionReplyModels: { bot, broken: { pin: '' } },
+    });
+    reopened.updateSettings({ companionReplyModels: {} });
+    expect(new VoiceInputDataStore().getSettings().voiceReplyModel).toEqual(global);
+    reopened.updateSettings({ voiceReplyModel: null });
+    const cleared = new VoiceInputDataStore().getSettings();
+    expect(cleared.voiceReplyModel).toBeUndefined();
+    expect(cleared.companionReplyModels).toBeUndefined();
+  });
+
   it('persists explicit sentence playback choices independently and deletes only the reset override', () => {
     const store = new VoiceInputDataStore();
     store.updateSettings({ conversationSentencePlayback: { companion: false, other: false } });

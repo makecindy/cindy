@@ -791,6 +791,25 @@ it.each(['startPreview', 'start', 'startPlayback'] as const)(
   },
 );
 
+it('enables reply selection only for desktop companion calls and refuses capture after a failed dial check', async () => {
+  const { deps } = fixture();
+  const local: (boolean | undefined)[] = [];
+  const service = new VoiceConversationService({
+    ...deps,
+    createDialogue(input) {
+      local.push(input.localSpeech);
+      throw new Error('call_reply_model_unavailable');
+    },
+  });
+  active.push(service);
+  for (const sender of [1, 'remote-controller']) {
+    await expect(service.start(sender, selection)).rejects.toThrow('call_reply_model_unavailable');
+    expect(hasVoiceConversationLease()).toBe(false);
+  }
+  expect(local).toEqual([true, false]);
+  expect(deps.createProvider).not.toHaveBeenCalled();
+});
+
 it('asks the dialogue to report an unsupported engine only for turns from this computer', async () => {
   const { deps } = fixture();
   const submit = vi.fn(async () => true);

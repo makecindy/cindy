@@ -4409,7 +4409,7 @@
         "caption": "適用於所有一般任務對話的語音模式與訊息朗讀；夥伴預設繼承此處設定，並可單獨覆蓋對話方式或音色。",
         "mode": {
           "label": "預設對話方式",
-          "hint": "即時語音為全雙工低延遲直連；語音合成沿用目前任務的對話模型與 TTS 朗讀。",
+          "hint": "即時語音支援低延遲雙向通話。語音合成先由文字模型產生回覆，再朗讀出來。",
           "realtime": "即時語音",
           "speech": "語音合成"
         },
@@ -17786,6 +17786,7 @@
         "speech": "回覆朗讀失敗，文字回覆仍保留在對話中。",
         "guideOutdated": "模型的語音設定已變更，請開啟語音設定後再試一次。",
         "speechTimeout": "語音回應逾時",
+        "replyModelUnavailable": "通話回覆模型或推理強度已變更或無法使用。請檢查語音設定後重新撥號。",
         "companionSpeechUnsupported": "目前的夥伴引擎不支援語音合成通話。請在語音設定中選擇即時語音，或切換夥伴引擎後重試。",
         "modelUnavailable": "對方電腦尚未設定可用的語音模型，請在該電腦的「設定 → 語音」中檢查。",
         "unsupportedHost": "對方電腦暫不支援遠端語音對話，請升級對方電腦上的應用程式後重試。",
@@ -17812,6 +17813,16 @@
       "callHistoryTitle": "語音通話",
       "you": "你",
       "companion": "夥伴",
+      "replyModel": {
+        "label": "通話回覆模型",
+        "primary": "跟隨夥伴主模型",
+        "hint": "僅適用於主模型在本機的夥伴通話。變更後請重新撥號。",
+        "effort": "推理強度",
+        "automatic": "自動",
+        "empty": "目前沒有可選的文字模型。",
+        "loadError": "無法讀取回覆模型清單。",
+        "unavailable": "無法使用"
+      },
       "companionOverride": {
         "globalSummaryTitle": "目前全域語音設定",
         "globalUnconfigured": "尚未設定可用語音模型",
@@ -17824,7 +17835,7 @@
         "voiceFallbackNotice": "該夥伴先前儲存的自訂音色與目前全域模型不相容，已自動回退為全域音色，你可以重新選擇音色。",
         "modeModelUnavailable": "目前所選對話方式尚未設定可用模型，請先於全域語音設定中設定模型。",
         "resetToGlobal": "恢復跟隨全域",
-        "footerHint": "此處僅儲存該夥伴的對話方式與音色覆蓋；模型、語速與逐句朗讀統一於「設定 → 語音」管理。"
+        "footerHint": "語音合成模型、語速和逐句朗讀可在「設定 → 語音」中管理。"
       },
       "callInProgress": "通話中",
       "callSendFailed": "傳送失敗，原話已保留。",

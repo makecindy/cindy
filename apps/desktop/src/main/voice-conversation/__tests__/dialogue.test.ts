@@ -1,3 +1,7 @@
+import { buildUserProvider } from '@cindy/model-providers';
+import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
+import { encodeCatalogModelPin } from '../../../shared/catalogModelPin.js';
+import { resolveVoiceReply } from '../replyModelCore.js';
 import { REMOTE_TEXT_INPUT_CHARS } from '@cindy/device-link';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -286,8 +290,9 @@ it.each(['owner', 'database', 'boundary'] as const)(
     expect(h.emit).not.toHaveBeenCalled();
     expect(h.generate).not.toHaveBeenCalled();
   });
-async function start() {
+async function start(resolveReply?: (botId: string) => ReturnType<typeof resolveVoiceReply>) {
   const call = new CompanionCallDialogue({
+    resolveReply,
     callId: 'call',
     botId: 'bot',
     sessionId: 'main',
@@ -297,6 +302,116 @@ async function start() {
   await call.start();
   return call;
 }
+function replySetup() {
+  const providers = ['global', 'companion'].map(id => {
+    const provider = buildUserProvider({ id, name: id, runtimes: { codex: {
+      wireProtocol: 'openai-chat', baseUrl: `https://${id}.invalid/v1`, models: [{ id: 'quick', name: 'Quick' }],
+    } } });
+    provider.models.codex![0]!.efforts = ['low', 'medium'];
+    return provider;
+  });
+  const settings = normalizeVoiceInputSettings({});
+  const [global, companion] = providers.map(p => ({
+    pin: encodeCatalogModelPin({ providerId: p.id, agentKind: 'codex', model: 'quick' }),
+  }));
+  const catalog = {
+    catalog: { version: 'test', providers }, hasCredential: () => true,
+    visibility: () => true, paymentRequired: () => false, changing: () => false, gatewayBase: () => '',
+  };
+  let revision = 0;
+  const resolve = (botId: string) => resolveVoiceReply(settings, botId, () => catalog, () => {
+    const previous = revision;
+    return () => revision === previous;
+  });
+  return { settings, catalog, providers, global: global!, companion: companion!, resolve, rotate: () => ++revision };
+}
+
+it.each(['main', 'global', 'companion', 'clear companion', 'clear both'] as const)(
+  'uses the complete %s reply selection without changing the original session or its context',
+  async layer => {
+    const { settings, global, companion, resolve, providers } = replySetup();
+    settings.voiceReplyModel = { ...global, reasoningEffort: 'low' };
+    settings.companionReplyModels = { bot: companion };
+    if (layer !== 'companion') delete settings.companionReplyModels.bot;
+    if (layer === 'main' || layer === 'clear both') settings.voiceReplyModel = null;
+    const chosen = layer === 'companion' ? providers[1] : settings.voiceReplyModel ? providers[0] : null;
+    h.sqlite!.exec("INSERT INTO messages (session_id, client_id, role, content, created_at) VALUES ('main', 'marker', 'user', 'Earlier text marker', 1)");
+    const call = await start(resolve);
+    if (layer === 'companion') settings.voiceReplyModel = { pin: 'cat:gone:codex:quick' };
+    await call.submit('user', 'Hi', false);
+    await vi.waitFor(() => expect(h.generate).toHaveBeenCalledOnce());
+    const [prompt, options] = h.generate.mock.calls[0]!;
+    expect(options).toMatchObject({
+      providerId: chosen?.id ?? 'selected', model: chosen ? 'quick' : 'chosen', sessionId: 'main', source: 'voice-dialogue',
+    });
+    expect(await options.beforeDispatch(options)).toBe(true);
+    expect(options.reasoningEffort).toBe(chosen === providers[0] ? 'low' : undefined);
+    expect(options.disableReasoning).toBe(chosen === providers[0] ? undefined : true);
+    for (const marker of ['Earlier text marker', 'Read-only facts', 'Call user Dash']) expect(prompt).toContain(marker);
+    await call.submit('task', 'Write a report', true);
+    expect(h.dispatch).toHaveBeenCalledWith(expect.objectContaining({ targetSessionId: 'main', persistedContent: 'Write a report' }));
+    await call.end();
+    expect(h.sqlite!.prepare('SELECT provider_id, model FROM sessions WHERE id = ?').get('main')).toEqual({
+      provider_id: 'selected', model: 'chosen',
+    });
+    expect(await readVoiceCompanionRoute('bot', 'main')).toMatchObject({ providerId: 'selected', model: 'chosen' });
+  },
+);
+
+it.each(['effort', 'clear', 'disable', 'credential', 'endpoint', 'binding', 'device', 'owner', 'hangup', 'different route'] as const)(
+  'blocks a %s change between reply preparation and dispatch without switching sources',
+  async change => {
+    const { settings, global, companion, providers, resolve, rotate, catalog } = replySetup();
+    settings.voiceReplyModel = { ...global, reasoningEffort: 'low' };
+    settings.companionReplyModels = { bot: companion };
+    const call = await start(resolve);
+    h.generate.mockReturnValueOnce(new Promise(() => {}));
+    await call.submit('input', 'Question', false);
+    await vi.waitFor(() => expect(h.generate).toHaveBeenCalledOnce());
+    const options = h.generate.mock.calls[0]![1];
+    expect(await options.beforeDispatch(options)).toBe(true);
+    const actual = { ...options };
+    if (change === 'effort') settings.companionReplyModels.bot = { ...companion, reasoningEffort: 'medium' };
+    if (change === 'clear') delete settings.companionReplyModels.bot;
+    if (change === 'disable') catalog.hasCredential = () => false;
+    if (change === 'credential') rotate();
+    if (change === 'endpoint') providers[1]!.routing.codex!.upstream = 'https://replaced.invalid';
+    if (change === 'binding') h.sqlite!.exec('UPDATE bot_session_links SET archived_at = 1');
+    if (change === 'device') h.sqlite!.exec("UPDATE sessions SET agent_device_id = 'elsewhere'");
+    if (change === 'owner') h.boundaryPending = true;
+    if (change === 'hangup') await call.end();
+    if (change === 'different route') actual.providerId = providers[0]!.id;
+    expect(await options.beforeDispatch(actual)).toBe(false);
+    expect(h.remote).not.toHaveBeenCalled();
+    expect(h.generate).toHaveBeenCalledOnce();
+  },
+);
+
+it('rejects a missing companion reply at dial and a changed selection on the next turn', async () => {
+  const { settings, global, companion, resolve } = replySetup();
+  settings.voiceReplyModel = global;
+  settings.companionReplyModels = { bot: { pin: 'cat:missing:codex:quick' } };
+  await expect(start(resolve)).rejects.toThrow('call_reply_model_unavailable');
+  settings.companionReplyModels.bot = companion;
+  const call = await start(resolve);
+  delete settings.companionReplyModels.bot;
+  await call.submit('input', 'Keep my words', false);
+  await vi.waitFor(() => expect(h.emit.mock.lastCall?.[1]).toBe(true));
+  expect(h.generate).not.toHaveBeenCalled();
+  expect(h.remote).not.toHaveBeenCalled();
+});
+
+it('ignores local reply preferences when the main binding uses another computer', async () => {
+  h.sqlite!.exec("UPDATE sessions SET agent_device_id = 'elsewhere'");
+  const resolve = vi.fn(() => { throw new Error('unavailable'); });
+  h.remote.mockResolvedValueOnce('{"say":"Hello."}');
+  const call = await start(resolve);
+  await call.submit('remote', 'Hi', false);
+  await vi.waitFor(() => expect(h.remote).toHaveBeenCalledOnce());
+  expect(resolve).not.toHaveBeenCalled();
+  expect(h.generate).not.toHaveBeenCalled();
+});
+
 it('persists one UI-only record and uses the selected route with read-only context', async () => {
   const call = await start();
   expect(await call.submit('input', 'Hi', false)).toBe(true);

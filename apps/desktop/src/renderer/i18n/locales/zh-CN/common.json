@@ -4409,7 +4409,7 @@
         "caption": "适用于所有普通任务对话的语音模式与消息朗读；伙伴默认继承此处配置，并可单独覆盖对话方式或音色。",
         "mode": {
           "label": "默认对话方式",
-          "hint": "实时语音为全双工低延迟直连；语音合成复用当前任务的对话模型与 TTS 朗读。",
+          "hint": "实时语音支持低延迟双向通话。语音合成先由文字模型生成回复，再朗读出来。",
           "realtime": "实时语音",
           "speech": "语音合成"
         },
@@ -17786,6 +17786,7 @@
         "speech": "回复朗读失败，文字回复仍保留在对话中。",
         "guideOutdated": "模型的语音设置已变化，请打开语音设置后重试。",
         "speechTimeout": "语音响应超时",
+        "replyModelUnavailable": "通话回复模型或推理强度已更改或不可用。请检查语音设置后重新拨号。",
         "companionSpeechUnsupported": "当前伙伴引擎不支持语音合成通话。请在语音设置中选择实时语音，或切换伙伴引擎后重试。",
         "modelUnavailable": "对方电脑尚未配置可用的语音模型，请在该电脑的「设置 → 语音」中检查。",
         "unsupportedHost": "对方电脑暂不支持远程语音对话，请升级对方电脑上的应用后重试。",
@@ -17812,6 +17813,16 @@
       "callHistoryTitle": "语音通话",
       "you": "你",
       "companion": "伙伴",
+      "replyModel": {
+        "label": "通话回复模型",
+        "primary": "跟随伙伴主模型",
+        "hint": "仅用于主模型在本机的伙伴通话。更改后请重新拨号。",
+        "effort": "推理强度",
+        "automatic": "自动",
+        "empty": "暂无可选的文字模型。",
+        "loadError": "无法读取回复模型列表。",
+        "unavailable": "不可用"
+      },
       "companionOverride": {
         "globalSummaryTitle": "当前全局语音设置",
         "globalUnconfigured": "尚未配置可用语音模型",
@@ -17824,7 +17835,7 @@
         "voiceFallbackNotice": "该伙伴先前保存的自定义音色与当前全局模型不兼容，已自动回退为全局音色，你可以重新选择一个音色。",
         "modeModelUnavailable": "当前所选对话方式尚未配置可用模型，请先在全局语音设置中配置模型。",
         "resetToGlobal": "恢复跟随全局",
-        "footerHint": "此处仅保存该伙伴的对话方式与音色覆盖；模型、语速与按句朗读统一在「设置 → 语音」中管理。"
+        "footerHint": "语音合成模型、语速与按句朗读在「设置 → 语音」中管理。"
       },
       "callInProgress": "通话中",
       "callSendFailed": "发送失败，原话已保留。",

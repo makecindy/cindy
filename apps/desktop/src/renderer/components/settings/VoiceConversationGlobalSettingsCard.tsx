@@ -5,6 +5,7 @@ import { useSettingsSearchParams } from './settingsSearchContext';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Select } from '@/components/ui/select';
+import { VoiceReplyModelSettings } from '@/features/bots/voice/VoiceReplyModelSettings';
 import { VoiceSpeedSlider } from '@/features/bots/voice/VoiceSpeedSlider';
 import { Switch } from '@/components/ui/switch';
 import {
@@ -126,6 +127,7 @@ export function VoiceConversationGlobalSettingsCard() {
   const [speechAutoSelectVoice, setSpeechAutoSelectVoice] = useState(false);
 
   const loadEpoch = useRef(0);
+  const lastLoaded = useRef<{ owner: ReturnType<typeof getDataOwnerGeneration>; pref: GlobalVoiceConversationPreference } | null>(null);
   const preview = useMemo(
     () =>
       new VoicePreviewController({
@@ -142,7 +144,7 @@ export function VoiceConversationGlobalSettingsCard() {
   }, [searchParams, replaceSearchParams]);
 
   const loadAll = useCallback(
-    async (refreshCatalog = false) => {
+    async (refreshCatalog = false, preserveDraft = false) => {
       if (!api) return;
       const epoch = ++loadEpoch.current;
       const owner = getDataOwnerGeneration();
@@ -173,7 +175,11 @@ export function VoiceConversationGlobalSettingsCard() {
         if (epoch !== loadEpoch.current || owner !== getDataOwnerGeneration()) return;
         setRealtimeModels(rtList);
         setSpeechModels(spList);
+        const last = lastLoaded.current;
+        lastLoaded.current = { owner, pref: nextPref };
         setPref(nextPref);
+        if (preserveDraft && owner === last?.owner && JSON.stringify(last.pref.speechSelection) === JSON.stringify(nextPref.speechSelection) &&
+            JSON.stringify(last.pref.realtimeSelection) === JSON.stringify(nextPref.realtimeSelection)) return;
         setRtDraft(null);
         setCustomTierOpen(false);
         setRtSpeedDraft(undefined);
@@ -194,7 +200,7 @@ export function VoiceConversationGlobalSettingsCard() {
     void loadAll();
     const removeAuth = window.electronAPI?.onAuthStateChange?.(() => void loadAll());
     const removeProviders = window.electronAPI?.maker?.onProvidersChanged?.(() => void loadAll());
-    const removeVoiceData = window.electronAPI?.voiceInput?.onDataChanged?.(() => void loadAll());
+    const removeVoiceData = window.electronAPI?.voiceInput?.onDataChanged?.(() => void loadAll(false, true));
     const removePower = window.electronAPI?.voiceInput?.onPowerStateChange?.(() => {
       void preview.stop();
     });
@@ -388,14 +394,18 @@ export function VoiceConversationGlobalSettingsCard() {
   const runWrite = useCallback(
     async (
       action: () => Promise<GlobalVoiceConversationPreference>,
-      { clearSpeechDraft = false, showResetToast = false } = {},
+      { clearSpeechDraft = false, showResetToast = false, replyOnly = false } = {},
     ) => {
       if (saving || !api) return;
+      const epoch = loadEpoch.current;
+      const owner = getDataOwnerGeneration();
       setSaving(true);
       setError(false);
       try {
         const updated = await action();
-        setPref(updated);
+        if (owner !== getDataOwnerGeneration()) return;
+        if (epoch === loadEpoch.current) setPref(updated);
+        if (replyOnly) return;
         setRtDraft(null);
         setCustomTierOpen(false);
         setRtSpeedDraft(undefined);
@@ -407,7 +417,7 @@ export function VoiceConversationGlobalSettingsCard() {
         }
         if (showResetToast) toast.success(t('settings.defaults.restored'));
       } catch {
-        setError(true);
+        if (owner === getDataOwnerGeneration()) setError(true);
       } finally {
         setSaving(false);
       }
@@ -539,14 +549,21 @@ export function VoiceConversationGlobalSettingsCard() {
 
   const handleResetAll = useCallback(() => {
     void preview.stop();
+    const owner = getDataOwnerGeneration();
+    const assertOwner = () => {
+      if (owner !== getDataOwnerGeneration()) throw new Error('changing_account');
+    };
     void runWrite(async () => {
       await api.setGlobalMode!(null);
+      assertOwner();
       if (api.setGlobalRealtimeTier) {
         await api.setGlobalRealtimeTier(null);
       } else {
         await api.setGlobalRealtimePreference!(null);
       }
-      const updated = await api.setGlobalSpeechPreference!(null, null);
+      assertOwner();
+      const updated = await api.setGlobalSpeechPreference!(null, null, null);
+      assertOwner();
       if (api.setGlobalOpeningGreeting) {
         return api.setGlobalOpeningGreeting(null);
       }
@@ -874,6 +891,15 @@ export function VoiceConversationGlobalSettingsCard() {
 
   const renderSpeechConfig = () => (
     <>
+      {pref.replyModel && api.setGlobalSpeechPreference ? (
+        <VoiceReplyModelSettings
+          preference={pref.replyModel}
+          disabled={loading || saving}
+          onChange={next => void runWrite(
+            () => api.setGlobalSpeechPreference!(undefined, undefined, next), { replyOnly: true },
+          )}
+        />
+      ) : null}
       <SettingsRow
         id={voiceInputSettings.conversationSpeechModel.targetId}
         wrap
@@ -1041,7 +1067,8 @@ export function VoiceConversationGlobalSettingsCard() {
       caption={t('settings.voiceInput.conversation.caption')}
       action={
         <DefaultOverrideControls
-          isCustomized={pref.customized}
+          isCustomized={pref.customized || !!pref.replyModel?.selection}
+          disabled={loading || saving}
           onReset={handleResetAll}
         />
       }

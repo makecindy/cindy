@@ -30,6 +30,7 @@ import {
 import {
   getActiveCatalog,
   getXdGatewayModels,
+  isXdGatewayPaymentRequiredRoute,
   getXdRealtimeVoiceDefaults,
 } from '../maker-host/active-catalog.js';
 import { readCachedGenericOAuthAccessToken, readGenericOAuthAccessToken } from '../maker-host/generic-oauth.desktop.js';
@@ -46,7 +47,12 @@ import {
 } from '../appSessionState.js';
 import { hasCommittedOwner } from '../ownerContext.js';
 import { getBotRemoteResourceSource } from '../localDb/ipc/bots.js';
-import { isProviderModelRouteDisabled } from '../utility-model/oneShotCandidates.js';
+import { captureAuxiliaryRoutes, isProviderModelRouteDisabled } from '../utility-model/oneShotCandidates.js';
+import { hasOneshotProviderCredential } from '../utility-model/oneshotProviderUsability.js';
+import { getDesktopAuxiliaryRoutingCatalog } from '../maker-host/createDesktopProviderService.js';
+import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
+import { isProviderRouteMutationInProgress } from '../maker-host/provider-route.js';
+import { resolveVoiceReply, voiceReplyOptions, voiceReplyPatch, voiceReplyPreference } from './replyModelCore.js';
 import {
   assertTrustedAppRendererEvent,
   guardTrustedAppRendererIpcOnEvent,
@@ -96,7 +102,7 @@ import { runVoiceConductorBenchmark } from './benchmark/index.js';
 const log = createLogger('voice-conversation');
 const voiceIpcReasons = new Set([
   'busy', 'call_ended', 'call_binding_changed', 'call_context_unavailable', 'call_model_unavailable',
-  'call_owner_changed', 'call_profile_unavailable', 'call_record_unavailable', 'changing_account',
+  'call_owner_changed', 'call_reply_model_unavailable', 'call_profile_unavailable', 'call_record_unavailable', 'changing_account',
   'connection_changed', 'dev_only', 'input_ended', 'invalid_companion', 'invalid_handoff',
   'invalid_realtime_model', 'invalid_reply', 'invalid_session', 'model_unavailable', 'playback_only',
   'preview_ended', 'quota_exceeded', 'realtime_guide_outdated', 'realtime_unavailable',
@@ -281,6 +287,35 @@ export function registerVoiceConversationIpc(deps: {
       throw new Error('invalid_companion');
     return action(botId);
   };
+  const replyCatalog = () => ({
+    catalog: getDesktopAuxiliaryRoutingCatalog(),
+    overrides: readModelDisableOverrides(),
+    hasCredential: hasOneshotProviderCredential,
+    visibility: getModelVisibilityOverride,
+    paymentRequired: isXdGatewayPaymentRequiredRoute,
+    changing: isProviderRouteMutationInProgress,
+    gatewayBase: effectiveXdGatewayBaseUrl,
+  });
+  const prepareReplyOptions = async () => {
+    if (isAppSessionBoundaryPending()) throw new Error('changing_account');
+    const owner = activeOwnerScopeKey();
+    await waitForModelVisibilityMirror().catch(() => log.warn('voice reply visibility unavailable'));
+    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('changing_account');
+  };
+  const replyPreference = (settings: VoiceInputSettings, botId?: string) => {
+    try {
+      return voiceReplyPreference(settings, voiceReplyOptions(replyCatalog()).map(item => item.option), botId);
+    } catch {
+      log.warn('voice reply catalog unavailable');
+      return voiceReplyPreference(settings, null, botId);
+    }
+  };
+  const desktopGlobal = (settings: VoiceInputSettings) => ({
+    ...globalVoicePreference(settings), replyModel: replyPreference(settings),
+  });
+  const desktopCompanion = (settings: VoiceInputSettings, botId: string) => ({
+    ...companionVoicePreference(settings, botId), replyModel: replyPreference(settings, botId),
+  });
   let remoteBridge: RemoteVoiceCallBridge | null = null;
   const service = new VoiceConversationService({
     createDialogue: (selection, emit, nativeResult, nativeProgress, locale, nativeChatSync) =>
@@ -292,6 +327,9 @@ export function registerVoiceConversationIpc(deps: {
         nativeChatSync,
         getLocale: () => locale || getResolvedMainLocale(),
         getVoiceInputSettings: () => deps.getSettings(),
+        resolveReply: selection.localSpeech
+          ? botId => resolveVoiceReply(deps.getSettings(), botId, replyCatalog, captureAuxiliaryRoutes)
+          : undefined,
       }),
     realtimeConnection: selection => resolveRealtimeConnection(catalogDeps(), selection),
     realtimeGuide: loadGatewayRealtimeGuide,
@@ -492,6 +530,8 @@ export function registerVoiceConversationIpc(deps: {
           throwIpcError('VOICE_CONVERSATION_BUSY', 'Another voice session is using the microphone.');
         if (error instanceof CompanionSpeechUnsupportedError)
           throwIpcError('VOICE_MODEL_UNAVAILABLE', error.message);
+        if (error instanceof Error && error.message === 'call_reply_model_unavailable')
+          throwIpcError('VOICE_MODEL_UNAVAILABLE', 'call_reply_model_unavailable');
         if (error instanceof Error && error.message === 'remote_model_unavailable')
           throwIpcError('VOICE_MODEL_UNAVAILABLE', 'Voice conversation model is not configured on the host.');
         if (error instanceof Error && error.message === 'remote_unsupported_host')
@@ -600,16 +640,20 @@ export function registerVoiceConversationIpc(deps: {
       }
       return companionVoicePreference(deps.updateSettings(patch), botId);
     });
-  handle('preference', (_event, raw) => readPreference(raw));
-  handle('global-preference', () => {
-    if (isAppSessionBoundaryPending()) throw new Error('changing_account');
-    return globalVoicePreference(deps.getSettings());
+  handle('preference', async (_event, raw, includeReply) => {
+    if (includeReply !== true) return readPreference(raw);
+    await prepareReplyOptions();
+    return preferenceBot(raw, botId => desktopCompanion(deps.getSettings(), botId));
+  });
+  handle('global-preference', async () => {
+    await prepareReplyOptions();
+    return desktopGlobal(deps.getSettings());
   });
   handle('set-global-mode', (_event, rawMode) => {
     if (isAppSessionBoundaryPending()) throw new Error('changing_account');
     const mode = rawMode === null ? null : normalizeVoiceCallMode(rawMode);
     if (mode === undefined) throwIpcError('INVALID_PARAMS', 'Invalid voice call mode');
-    return globalVoicePreference(deps.updateSettings(updateGlobalVoiceMode(mode)));
+    return desktopGlobal(deps.updateSettings(updateGlobalVoiceMode(mode)));
   });
   handle('set-global-realtime-tier', (_event, rawTier, rawVoicePref) => {
     if (isAppSessionBoundaryPending()) throw new Error('changing_account');
@@ -627,7 +671,7 @@ export function registerVoiceConversationIpc(deps: {
       }
     }
     const settings = deps.getSettings();
-    return globalVoicePreference(
+    return desktopGlobal(
       deps.updateSettings(
         reconcileRealtimeTierVoicePreference(
           settings,
@@ -643,11 +687,11 @@ export function registerVoiceConversationIpc(deps: {
     const selection = value === null ? null : normalizeRealtimeVoiceSelection(value);
     if (selection === undefined) throwIpcError('INVALID_PARAMS', 'Invalid realtime selection');
     if (selection) resolveRealtimeConnection(catalogDeps(), selection);
-    return globalVoicePreference(
+    return desktopGlobal(
       deps.updateSettings(updateGlobalRealtimePreference(deps.getSettings(), selection)),
     );
   });
-  handle('set-global-speech', (_event, value, sentencePlayback) => {
+  handle('set-global-speech', (_event, value, sentencePlayback, replyModel) => {
     if (isAppSessionBoundaryPending()) throw new Error('changing_account');
     let selection: ReturnType<typeof normalizeVoiceConversationSelection> | null | undefined;
     if (value !== undefined) {
@@ -662,13 +706,11 @@ export function registerVoiceConversationIpc(deps: {
     ) {
       throwIpcError('INVALID_PARAMS', 'Invalid speech preference');
     }
-    return globalVoicePreference(
-      deps.updateSettings(
-        updateGlobalSpeechPreference(
-          selection,
-          sentencePlayback as boolean | null | undefined,
-        ),
-      ),
+    return desktopGlobal(
+      deps.updateSettings({
+        ...updateGlobalSpeechPreference(selection, sentencePlayback as boolean | null | undefined),
+        ...voiceReplyPatch(deps.getSettings(), replyModel, replyCatalog),
+      }),
     );
   });
   handle('set-global-opening-greeting', (_event, enabled) => {
@@ -676,7 +718,7 @@ export function registerVoiceConversationIpc(deps: {
     if (enabled !== null && typeof enabled !== 'boolean') {
       throwIpcError('INVALID_PARAMS', 'Invalid opening greeting preference');
     }
-    return globalVoicePreference(deps.updateSettings(updateGlobalOpeningGreeting(enabled)));
+    return desktopGlobal(deps.updateSettings(updateGlobalOpeningGreeting(enabled)));
   });
   handle('play-opening-greeting', (event, id) => {
     const callId = boundedString(id, 'callId', 64);
@@ -685,19 +727,19 @@ export function registerVoiceConversationIpc(deps: {
     }
     return service.playOpeningGreeting(event.sender.id, callId);
   });
-  handle('set-companion-override', (_event, rawBotId, rawOverride) =>
+  handle('set-companion-override', (_event, rawBotId, rawOverride, replyModel) =>
     preferenceBot(rawBotId, (botId) => {
       const override =
         rawOverride === null ? null : normalizeCompanionVoiceOverride(rawOverride);
       if (rawOverride !== null && rawOverride !== undefined && typeof rawOverride !== 'object') {
         throwIpcError('INVALID_PARAMS', 'Invalid companion voice override');
       }
-      return companionVoicePreference(
-        deps.updateSettings(
-          updateCompanionVoiceOverride(deps.getSettings(), botId, override ?? null),
-        ),
-        botId,
-      );
+      const settings = deps.getSettings();
+      return desktopCompanion(deps.updateSettings({
+        ...(rawOverride === undefined && replyModel !== undefined
+          ? {} : updateCompanionVoiceOverride(settings, botId, override ?? null)),
+        ...voiceReplyPatch(settings, replyModel, replyCatalog, botId),
+      }), botId);
     }),
   );
   handle('effective-config', async (_event, rawBotId) => {

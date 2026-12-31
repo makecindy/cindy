@@ -1,4 +1,5 @@
 import path from 'node:path';
+import type { ResolvedVoiceReply } from './replyModelCore.js';
 import { REMOTE_TEXT_INPUT_CHARS } from '@cindy/device-link';
 import {
   VoiceCallContext,
@@ -537,6 +538,9 @@ export class CompanionCallDialogue {
   private unsubscribeBroadcast: (() => void) | undefined;
   private unsubscribeActivity: (() => void) | undefined;
   private ended = false;
+  private dialedReply: ResolvedVoiceReply = null;
+  private dialedBinding?: VoiceRoute;
+  private failedReply?: AbortSignal;
   private clearBoundary: number | null = null;
   private polling = false;
   private knownInputs = new Map<string, string>();
@@ -561,7 +565,8 @@ export class CompanionCallDialogue {
       sessionId: string;
       mode?: 'speech' | 'realtime';
       allowProviderShare?: boolean;
-      emit(record: VoiceCallRecord): void;
+      emit(record: VoiceCallRecord, replyModelUnavailable?: boolean): void;
+      resolveReply?(botId: string): ResolvedVoiceReply;
       nativeResult?(taskId: string, text: string): void;
       nativeProgress?(taskId: string, progress: VoiceCallTaskProgress): boolean | void;
       nativeChatSync?(update: VoiceChatSyncUpdate): unknown;
@@ -579,6 +584,27 @@ export class CompanionCallDialogue {
       return readVoiceSessionRoute(this.input.sessionId);
     }
     return null;
+  }
+
+  private resolveReply(binding: VoiceRoute): ResolvedVoiceReply {
+    if (!this.input.botId || binding.agentDeviceId || this.input.mode === 'realtime') return null;
+    try {
+      return this.input.resolveReply?.(this.input.botId) ?? null;
+    } catch {
+      throw new Error('call_reply_model_unavailable');
+    }
+  }
+
+  private checkedReply(binding: VoiceRoute): ResolvedVoiceReply {
+    const reply = this.resolveReply(binding);
+    const initial = this.dialedReply;
+    if (initial || reply) {
+      if (!initial || !reply || !this.dialedBinding || !sameVoiceRoute(this.dialedBinding, binding) ||
+          initial.pin !== reply.pin || initial.layer !== reply.layer || initial.endpoint !== reply.endpoint ||
+          initial.reasoningEffort !== reply.reasoningEffort || !initial.current())
+        throw new Error('call_model_unavailable');
+    }
+    return reply;
   }
 
   private async hasValidTargetBinding(): Promise<boolean> {
@@ -816,6 +842,10 @@ export class CompanionCallDialogue {
       if (typeof binding === 'string' && this.input.mode !== 'realtime') {
         throw new CompanionSpeechUnsupportedError(binding);
       }
+      if (typeof binding !== 'string') {
+        this.dialedBinding = binding;
+        this.dialedReply = this.resolveReply(binding);
+      }
       if (typeof binding !== 'string' && binding.agentDeviceId) {
         try {
           await probeRemoteText(binding.agentDeviceId);
@@ -1040,36 +1070,49 @@ export class CompanionCallDialogue {
       }).slice(-40_000),
       generate: async (prompt, systemPrompt, signal, onText) => {
         this.assertActive();
-        const route = await this.readActiveRoute();
-        this.assertActive();
-        if (signal.aborted) throw new Error('call_response_failed');
-        if (route) {
-          const options = {
-            ...route,
-            systemPrompt,
-            signal,
-            maxTokens: 4_096,
-            timeoutMs: 60_000,
-            disableReasoning: true,
-            onText,
-            beforeDispatch: async () => {
-              if (signal.aborted || !this.current() || this.ended) return false;
-              const latest = await this.readActiveRoute();
-              return !signal.aborted && this.current() && !this.ended && sameVoiceRoute(route, latest);
-            },
-          };
-          if (route.agentDeviceId) {
-            return requestRemoteText(remoteSpeechPrompt(prompt), { ...options, agentDeviceId: route.agentDeviceId });
+        this.failedReply = undefined;
+        try {
+          const binding = await this.readActiveRoute();
+          this.assertActive();
+          if (signal.aborted) throw new Error('call_response_failed');
+          if (binding) {
+            const reply = this.checkedReply(binding);
+            const route = reply?.route ?? binding;
+            const active = () => !signal.aborted && this.current() && !this.ended;
+            const options = {
+              ...route, systemPrompt, signal, maxTokens: 4_096, timeoutMs: 60_000, onText,
+              ...(reply?.reasoningEffort ? { reasoningEffort: reply.reasoningEffort } : { disableReasoning: true }),
+              beforeDispatch: async (actual?: VoiceRoute) => {
+                if (!active() || (reply && !actual) || (actual && !sameVoiceRoute(route, actual))) return false;
+                const latest = await this.readActiveRoute();
+                if (!active() || !latest || !sameVoiceRoute(binding, latest)) return false;
+                try {
+                  this.checkedReply(latest);
+                  return active() && (!reply || reply.current());
+                } catch {
+                  return false;
+                }
+              },
+            };
+            if (route.agentDeviceId) {
+              return await requestRemoteText(remoteSpeechPrompt(prompt), { ...options, agentDeviceId: route.agentDeviceId });
+            }
+            const result = await requestExplicitUtilityText(prompt, {
+              source: 'voice-dialogue',
+              sessionId: this.input.sessionId,
+              ...options,
+            });
+            if (!result.ok) throw new Error('call_response_failed');
+            return result.text;
           }
-          const result = await requestExplicitUtilityText(prompt, {
-            source: 'voice-dialogue',
-            sessionId: this.input.sessionId,
-            ...options,
-          });
-          if (!result.ok) throw new Error('call_response_failed');
-          return result.text;
+          if (isCompanion) throw new Error('call_model_unavailable');
+        } catch (error) {
+          if (this.input.resolveReply && !this.dialedBinding?.agentDeviceId &&
+              !signal.aborted && this.current() && !this.ended)
+            this.failedReply = signal;
+          throw error;
         }
-        if (isCompanion || typeof requestUtilityText !== 'function') {
+        if (typeof requestUtilityText !== 'function') {
           throw new Error('call_model_unavailable');
         }
         const { getMaker } = await import('../maker-host/index.js');
@@ -1167,7 +1210,12 @@ export class CompanionCallDialogue {
         return accepted;
       },
       changed: (record, persist) => {
-        if (this.current()) this.input.emit(record);
+        if (this.current()) {
+          if (this.failedReply && !this.failedReply.aborted && record.turns.at(-1)?.failed) {
+            this.failedReply = undefined;
+            this.input.emit(record, true);
+          } else this.input.emit(record);
+        }
         if (persist) this.save(record);
       },
       result: this.input.nativeResult,

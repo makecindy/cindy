@@ -136,8 +136,8 @@ export class VoiceConversationService {
       assertSession?(sessionId: string, allowProviderShare?: boolean): Promise<void>;
       models(): VoiceConversationModel[];
       createDialogue?(
-        selection: VoiceConversationStart & { allowProviderShare?: boolean },
-        emit: (record: import('@cindy/maker-core').VoiceCallRecord) => void,
+        selection: VoiceConversationStart & { allowProviderShare?: boolean; localSpeech?: boolean },
+        emit: (record: import('@cindy/maker-core').VoiceCallRecord, replyModelUnavailable?: boolean) => void,
         nativeResult?: (taskId: string, text: string) => void,
         nativeProgress?: (
           taskId: string,
@@ -1395,10 +1395,13 @@ export class VoiceConversationService {
       if (kind === 'conversation') {
         stage = 'call_record';
         call.dialogue = this.deps.createDialogue?.(
-          selection,
-          (record) => {
-            if (call.owner === this.deps.owner())
-              this.deps.emit(sender, { callId: id, event: { type: 'call-record', record } });
+          { ...selection, localSpeech: typeof sender === 'number' && !!selection.botId },
+          (record, replyModelUnavailable) => {
+            if (this.call === call && call.owner === this.deps.owner())
+              this.deps.emit(sender, { callId: id, event: {
+                type: 'call-record', record,
+                ...(replyModelUnavailable && typeof sender === 'number' ? { replyModelUnavailable: true } : {}),
+              } });
           },
           undefined,
           undefined,

@@ -51,6 +51,13 @@ mountPage({
       customized: ctx.data.speed !== undefined || !!ctx.data.manual,
       sentencePlayback: true,
     };
+    if (ctx.data.replyModel) {
+      const pin = 'cat:example:codex:fast';
+      Object.assign(preference, { replyModel: {
+        selection: { pin, reasoningEffort: 'low' },
+        options: [{ pin, label: 'Codex · Fast conversation model · Example connection', efforts: ['low', 'medium'] }],
+      } });
+    }
     if (ctx.data.noPreference) preference.selection = null;
     return {
       ...(ctx.data.uiSize ? { appearanceSettings: { getSync: () => ({ uiSize: ctx.data.uiSize }) } } : {}),
@@ -58,6 +65,11 @@ mountPage({
       voiceInput: { onPowerStateChange: () => () => {} },
       maker: { refreshBuiltinProviderModels: async () => {} },
       voiceConversation: {
+        ...(ctx.data.replyModel ? {
+          globalPreference: async () => ({ mode: 'speech', speechSelection: preference.selection }),
+          effectiveConfig: async () => ({ mode: 'speech', selection: preference.selection, speechSelection: preference.selection }),
+          setCompanionOverride: forbid('voiceConversation.setCompanionOverride'),
+        } : {}),
         ...(ctx.data.realtime ? {
           realtimeModels: async () => ctx.data.qwenRealtime ? [{
             id: 'qwen-audio-3.1-realtime-plus', name: 'Qwen 3.1 Plus', providerId: 'bailian', providerName: 'Bailian',

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { VoiceConversationGlobalSettingsCard } from '@/components/settings/VoiceConversationGlobalSettingsCard';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { VoiceReplyPreference, VoiceReplySelection } from '@/../shared/voiceReplyModel';
 import type { SpeechPlayer } from '../PcmSpeechPlayer';
 
 vi.mock('@/components/ui/select', () => ({
@@ -45,8 +46,8 @@ vi.mock('@/components/ui/select', () => ({
 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { voice?: string; price?: string }) =>
-      key === 'settings.providers.xd.title'
+    t: (key: string, options?: { voice?: string; price?: string; mode?: string }) =>
+      options?.mode ? `${key}: ${options.mode}` : key === 'settings.providers.xd.title'
         ? 'Cindy AI'
         : options?.voice
           ? `${key}: ${options.voice}`
@@ -1942,6 +1943,102 @@ it('keeps the saved Codex Flash route selected and callable after Claude Code be
   expect(within(select).getAllByRole('option', { name: 'Flash · GLM' })).toHaveLength(1);
   const { readVoiceCallConfiguration } = await import('../voiceConfiguration');
   expect((await readVoiceCallConfiguration(api, 'bot')).selection).toEqual(saved);
+});
+
+const replyLabel = 'bots.voiceMode.replyModel.label';
+const effortLabel = 'bots.voiceMode.replyModel.effort';
+const bPin = 'cat:source-b:codex:fast';
+const cPin = 'cat:source-c:codex:fast';
+function replySettings(options: VoiceReplyPreference['options'] = [
+  { pin: bPin, label: 'B', efforts: ['low', 'medium'] },
+  { pin: cPin, label: 'C', efforts: ['high'] },
+]) {
+  const api = window.electronAPI.voiceConversation;
+  let global: VoiceReplySelection | undefined;
+  let local: VoiceReplySelection | undefined;
+  const pref = () => ({
+    mode: 'speech' as const, modeCustomized: false, realtimeSelection: null, speechSelection: null,
+    sentencePlayback: true, sentencePlaybackCustomized: false, openingGreeting: true,
+    openingGreetingCustomized: false, customized: false, replyModel: { selection: global, options },
+  });
+  const companion = () => ({ selection: null, customized: false, replyModel: { selection: local, global, options } });
+  api.globalPreference = async () => pref();
+  api.setGlobalMode = async () => pref();
+  api.setGlobalRealtimePreference = async () => pref();
+  api.preference = async () => companion();
+  api.effectiveConfig = async () => ({
+    mode: 'speech', modeExplicit: true, modeAutoFallback: false, selection: null,
+    speechSelection: null, realtimeSelection: null, voiceOverrideFallback: false, sentencePlayback: true, openingGreeting: true,
+  });
+  api.setGlobalSpeechPreference = vi.fn(async (_tts, _playback, reply) => {
+    if (reply !== undefined) global = reply ?? undefined;
+    return pref();
+  });
+  api.setCompanionOverride = vi.fn(async (_id, _override, reply) => {
+    if (reply !== undefined) local = reply ?? undefined;
+    return companion();
+  });
+  return api;
+}
+
+it('sets global B, reopens with C on automatic, rolls back a failed save and restores inheritance', async () => {
+  const api = replySettings();
+  const global = render(<MemoryRouter><VoiceConversationGlobalSettingsCard /></MemoryRouter>);
+  const picker = await screen.findByRole('combobox', { name: replyLabel });
+  fireEvent.change(picker, { target: { value: bPin } });
+  const effort = await screen.findByRole('combobox', { name: effortLabel });
+  fireEvent.change(effort, { target: { value: 'low' } });
+  await waitFor(() => expect((effort as HTMLSelectElement).value).toBe('low'));
+  expect(api.setGlobalSpeechPreference).toHaveBeenLastCalledWith(undefined, undefined, { pin: bPin, reasoningEffort: 'low' });
+  global.unmount();
+  const first = renderSettings();
+  const own = await screen.findByRole('combobox', { name: replyLabel });
+  expect(within(own).getByRole('option', { name: /B · effortLevels.low/ })).toBeTruthy();
+  fireEvent.change(own, { target: { value: cPin } });
+  const strength = await screen.findByRole('combobox', { name: effortLabel });
+  expect((strength as HTMLSelectElement).value).toBe('auto');
+  expect(within(strength).queryByRole('option', { name: 'effortLevels.low' })).toBeNull();
+  expect(api.setCompanionOverride).toHaveBeenCalledWith('bot', undefined, { pin: cPin });
+  vi.mocked(api.setCompanionOverride!).mockRejectedValueOnce(new Error('write failed'));
+  fireEvent.change(strength, { target: { value: 'high' } });
+  await screen.findByRole('alert');
+  expect((strength as HTMLSelectElement).value).toBe('auto');
+  first.unmount();
+  renderSettings();
+  expect((await screen.findByRole('combobox', { name: replyLabel }) as HTMLSelectElement).value).toBe(cPin);
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.companionOverride.resetToGlobal' }));
+  await waitFor(() => expect(screen.queryByRole('combobox', { name: effortLabel })).toBeNull());
+  expect(api.setCompanionOverride).toHaveBeenLastCalledWith('bot', null, null);
+  expect(api.setGlobalSpeechPreference).toHaveBeenCalledTimes(2);
+});
+
+it('clears an obsolete effort independently and includes the reply choice in the global reset', async () => {
+  const api = replySettings();
+  await api.setGlobalSpeechPreference!(undefined, undefined, { pin: bPin, reasoningEffort: 'high' });
+  render(<MemoryRouter><VoiceConversationGlobalSettingsCard /></MemoryRouter>);
+  const picker = await screen.findByRole('combobox', { name: effortLabel });
+  expect((picker as HTMLSelectElement).value).toBe('high');
+  expect(screen.getByText('bots.voiceMode.errors.replyModelUnavailable')).toBeTruthy();
+  fireEvent.change(picker, { target: { value: 'auto' } });
+  await waitFor(() => expect((picker as HTMLSelectElement).value).toBe('auto'));
+  expect(api.setGlobalSpeechPreference).toHaveBeenLastCalledWith(undefined, undefined, { pin: bPin });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.defaults.restore' }));
+  await waitFor(() => expect(api.setGlobalSpeechPreference).toHaveBeenLastCalledWith(null, null, null));
+  await waitFor(() => expect(screen.queryByRole('combobox', { name: effortLabel })).toBeNull());
+});
+
+it.each(['empty', 'loadError'] as const)('shows a distinct reply catalog state for %s and allows clearing a stale choice', async state => {
+  const api = replySettings(state === 'empty' ? [] : null);
+  const first = renderSettings();
+  await screen.findByText(`bots.voiceMode.replyModel.${state}`);
+  first.unmount();
+  await api.setCompanionOverride!('bot', undefined, { pin: cPin });
+  renderSettings();
+  const picker = await screen.findByRole('combobox', { name: replyLabel });
+  expect((picker as HTMLSelectElement).value).toBe('unavailable');
+  fireEvent.change(picker, { target: { value: 'inherit' } });
+  await waitFor(() => expect((picker as HTMLSelectElement).value).toBe('inherit'));
+  expect(api.setCompanionOverride).toHaveBeenLastCalledWith('bot', undefined, null);
 });
 
 it('loads and saves voices for a global speech model without a default voice', async () => {
