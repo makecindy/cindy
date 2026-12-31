@@ -9306,6 +9306,25 @@ describe('native account assignment on the executing computer', () => {
       await expect(readLegacySubscriptionBelowReserve('openai', model, 5)).resolves.toBeUndefined();
     });
 
+    it.each([
+      ['reached its reserve', 96, /belowReserve/], ['has an unreadable quota', null, /quotaUnreadable/],
+    ] as const)('restarts a task whose account %s on another subscription, never on the paid API key', async (_name, level, reason) => {
+      h.apiMembers = [{ ...account('key-fixture'), connectionId: 'openai-key-fixture', providerId: 'openai' }];
+      h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+      h.bindings.set('task:restart', { providerId: 'openai', accountId: 'default' });
+      const start = () => acquireSubscriptionAccount('openai', model, ['task:restart'], false, {
+        resuming: false, includeApiKeys: true, agent: 'codex', reservePercent: 5,
+      });
+      used = { default: level, second: 20 };
+      const lease = await start();
+      expect(lease?.accountId).toBe('second');
+      lease?.release();
+
+      used = { default: level, second: level };
+      now += 11 * 60_000;
+      await expect(start()).rejects.toThrow(reason);
+    });
+
     it('never holds a pay-as-you-go API-key member', async () => {
       h.apiMembers = [{ ...account('key-fixture'), connectionId: 'openai-key-fixture', providerId: 'openai' }];
       await expect(readSubscriptionAccountReserveHold('openai', 'key-fixture', model, 5)).resolves.toBeNull();

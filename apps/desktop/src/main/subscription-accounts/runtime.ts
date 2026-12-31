@@ -4054,6 +4054,12 @@ export async function acquireSubscriptionAccount(
   const pausedBinding = options.resuming === false && !options.accountId && !!binding
     && (!boundConfig || boundConfig.paused);
   if (pinnedTarget && !pausedBinding) await prepareAccount(pinnedTarget, 'known');
+  const holdsReserve = (accountId: string): boolean => {
+    if (provider === 'openai' && apiKeyPoolMember(accountId)) return false;
+    const info = snapshots.has(accountId) ? state.cache.get(keyOf(provider, accountId)) : undefined;
+    return !!info?.auth.authenticated && !info.unavailable
+      && poolReserveHold(provider, info.usage, model, options.reservePercent ?? 0, Date.now()) !== null;
+  };
   const boundFreshUnusable = (account: { id: string } | undefined): boolean => {
     if (!account || control || options.resuming !== false || options.accountId) return false;
     if (options.exclude?.has(account.id)) return true;
@@ -4068,7 +4074,7 @@ export async function acquireSubscriptionAccount(
     if (imported && legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : model, {
       remote: options.remote === true, ownComputer: options.ownComputer === true, newRoute: true,
     }) !== true) return true;
-    return poolReserveHold(provider, info.usage, model, options.reservePercent ?? 0, Date.now()) !== null;
+    return holdsReserve(account.id);
   };
   const currentBoundConfig = binding && accountsFor(readPool(provider)?.accounts ?? [], selectionProvider)
     .find(account => account.id === binding.accountId);
@@ -4113,7 +4119,8 @@ export async function acquireSubscriptionAccount(
       && !!boundAccount && !options.accountId && options.exclude?.has(boundAccount.id) === true;
     const freshBlockedBinding = !freshPausedBinding
       && (freshBlockReason !== null || freshExcludedBinding || boundFreshUnusable(boundAccount));
-    const planQuotaOnly = options.planQuotaOnly === true || freshBlockReason === 'plan-exhausted';
+    const planQuotaOnly = options.planQuotaOnly === true || freshBlockReason === 'plan-exhausted'
+      || (provider === 'openai' && freshBlockedBinding && !!boundAccount && holdsReserve(boundAccount.id));
     const buildMembers = (rebind: boolean, credits: boolean) => {
       const now = Date.now();
       return group.map((a) => {
