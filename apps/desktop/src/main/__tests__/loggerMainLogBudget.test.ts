@@ -112,12 +112,15 @@ it('带结构化上下文的重复告警每次都留痕,只有纯文本告警按
   const logger = createLogger('renewal');
   logger.warn('renewed login was not saved', { code: 'ENOSPC' });
   logger.warn('renewed login was not saved', { code: 'ENOSPC' });
+  logger.warn({ ghostId: 'g1', stage: 'read', code: 'EIO' }, 'read ghost secret failed');
+  logger.warn({ ghostId: 'g1', stage: 'read', code: 'EIO' }, 'read ghost secret failed');
   logger.warn('repeated plain warning');
   logger.warn('repeated plain warning');
   flushMainLogSync();
   const file = fs.readdirSync(dir).find((name) => name.startsWith('main-') && name.endsWith('.log'));
   const text = file ? fs.readFileSync(path.join(dir, file), 'utf8') : '';
   expect(text.split('renewed login was not saved').length - 1).toBe(2);
+  expect(text.split('read ghost secret failed').length - 1).toBe(2);
   expect(text.split('repeated plain warning').length - 1).toBe(1);
 });
 
@@ -241,6 +244,68 @@ it('时钟回拨到旧日期时保留在途写入的预留', async () => {
   }
 });
 
+it('时钟回拨后在途写入成功落盘时按文件实际大小重算当日预算', async () => {
+  // reset-modules: initLogger 每进程只初始化一次,当日预算与日志槽位需从全新模块状态开始
+  vi.resetModules();
+  vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  const dir = path.join(root, 'rollback-success');
+  let mainStreams = 0;
+  let dayOneDone: ((err?: Error | null) => void) | null = null;
+  let firstPayloadBytes = 0;
+  const open = vi.spyOn(fs, 'createWriteStream').mockImplementation((file) => {
+    const name = String(file);
+    const isMain = path.basename(name).startsWith('main-');
+    const holdFirstWrite = isMain && ++mainStreams === 1;
+    const stream = new Writable({
+      write(chunk, _encoding, done) {
+        if (isMain) { try { fs.appendFileSync(name, String(chunk)); } catch { } }
+        if (holdFirstWrite) { firstPayloadBytes = Buffer.byteLength(String(chunk)); dayOneDone = done; return; }
+        done();
+      },
+    });
+    process.nextTick(() => stream.emit('open'));
+    return stream as fs.WriteStream;
+  });
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(2026, 11, 30, 23, 59, 59));
+    const { createLogger, initLogger, __testing, flushMainLogSync } = await import('../logger.js');
+    initLogger({ isDev: false, level: 'trace', logDir: dir });
+    __testing.setMainLogDayByteLimit(4096);
+    const logger = createLogger('rollback');
+    logger.info(`day one line ${'x'.repeat(1200)}`);
+    await tick();
+    expect(dayOneDone).not.toBeNull();
+    expect(firstPayloadBytes).toBeGreaterThan(1100);
+
+    vi.setSystemTime(new Date(2026, 11, 31, 0, 0, 1));
+    logger.info(`day two line ${'y'.repeat(100)}`);
+    await tick();
+
+    vi.setSystemTime(new Date(2026, 11, 30, 23, 59, 58));
+    logger.info(`day one restore ${'z'.repeat(100)}`);
+    await tick();
+    dayOneDone!();
+    await tick();
+    logger.info(`day one after ${'w'.repeat(1100)}`);
+    await tick();
+    flushMainLogSync();
+    const dayOne = fs.readdirSync(dir)
+      .filter((name) => name.includes('2026-12-30'))
+      .map((name) => fs.readFileSync(path.join(dir, name), 'utf8'))
+      .join('');
+    expect(dayOne).toContain('day one after');
+    const notice = dayOne.match(/\[[^\]]+\] \[WARN\s*\] \[logger\] main log day size limit \(4096 bytes\) reached; dropping non-fatal records\n/);
+    expect(notice).toBeNull();
+    expect(Buffer.byteLength(dayOne)).toBeLessThanOrEqual(4096);
+  } finally {
+    vi.useRealTimers();
+    open.mockRestore();
+    vi.restoreAllMocks();
+  }
+});
+
 it('跨日后旧一天的失败写入不返还新一天的预算', async () => {
   // reset-modules: initLogger 每进程只初始化一次,当日预算与日志槽位需从全新模块状态开始
   vi.resetModules();
@@ -259,6 +324,7 @@ it('跨日后旧一天的失败写入不返还新一天的预算', async () => {
           return;
         }
         if (isMain) {
+          try { fs.appendFileSync(name, String(chunk)); } catch { }
           const list = chunksByFile.get(name) ?? [];
           list.push(String(chunk));
           chunksByFile.set(name, list);

@@ -688,8 +688,8 @@ function flushQueuedLinesForOldStream(oldStream: fs.WriteStream, oldDateKey: str
           const remaining = removeMainInFlightsForStream(oldStream);
           retainFailedRetiredFatals([flight, ...remaining]);
         }
-        recomputeMainLogDayBudget(oldDateKey);
       }
+      recomputeMainLogDayBudget(oldDateKey);
     });
   } catch {
     removeMainInFlight(flight);
@@ -775,6 +775,7 @@ function pumpMainQueue(): void {
         recomputeMainLogDayBudget(flight.dateKey);
         return;
       }
+      recomputeMainLogDayBudget(flight.dateKey);
       if (hasSentinel && mainSlot.dateKey === targetDateKey) {
         mainSlot.sentinelWritten = true;
       }
@@ -1073,8 +1074,7 @@ async function cleanupOldSessions(rootDir: string): Promise<void> {
 
 function hasStructuredContext(args: unknown[]): boolean {
   if (args.length < 2) return false;
-  const last = args[args.length - 1];
-  return typeof last === 'object' && last !== null;
+  return args.some((arg) => typeof arg === 'object' && arg !== null);
 }
 
 function foldRepeatedWarnLine(scope: string, msg: string, foldable: boolean): string | null {
