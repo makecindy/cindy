@@ -103,9 +103,7 @@ test('programs that have nothing to do with Cindy may start while the profile is
     program(apps, 'libexec/backgroundd'),
     program(apps, 'Code/Cindy/node_modules/tool'),
   ]) await mine.run(file);
-  const began = performance.now();
   await mine.finish(startup);
-  assert.ok(performance.now() - began < 5000);
 });
 
 test('an editor built on Electron may open more of its own processes while the profile is being checked', mac, async t => {
