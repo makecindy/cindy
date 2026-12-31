@@ -95,6 +95,7 @@ const names = new Set([
   'handleResume',
   'runLoginAction',
   'getLoginState',
+  'acceptsLoginDocument',
   'dispatchLoginAction',
   'enterLocalMode',
   'refreshSavedResourceSession',
@@ -108,6 +109,7 @@ const names = new Set([
 ]);
 const compiled = ts.transpileModule(
   `
+let loginLeave, loginPreviewRevision = 0;
 let authStateEpoch = 0, loginFlowEpoch = 0, accessToken = null, currentUser = null;
 let activeAuthRealm = 'global', pendingAuthRealm = null, loginFlowState = null, providerConfig = null;
 let pendingAccountToken = null, pendingAccountRefreshToken = null, pendingAccountMemberships = [];

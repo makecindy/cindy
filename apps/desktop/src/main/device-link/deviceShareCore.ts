@@ -71,6 +71,7 @@ function denied(): never { throw new Error('DEVICE_SHARE_DENIED'); }
 
 const draining = new Map<string, { remaining: number; done: PromiseWithResolvers<void> }>();
 const unsavedQuarantines = new Set<string>();
+const deferredRevocations = new Map<string, { root: string; shareId: string }>();
 const replayWindowMs = 600_000;
 const recentRequests = new Map<string, { pending: Set<string>; ids: Map<string, number>; expiry?: NodeJS.Timeout }>();
 
@@ -122,12 +123,33 @@ export class DeviceShareHost {
     this.blocked.add(shareId);
     try {
       atomicWriteFileSync(path.join(this.folder(shareId), 'policy.json'), JSON.stringify(next), { durable: true });
-      if (next) this.blocked.delete(shareId);
+      if (next) {
+        this.blocked.delete(shareId);
+        this.pendingCleanup.delete(shareId);
+        deferredRevocations.delete(this.folder(shareId));
+      }
     } finally {
       for (const job of this.active.values()) {
         if (job.shareId === shareId && (!next || this.blocked.has(shareId) || !permits(next, job.input))) job.abort.abort();
       }
     }
+  }
+
+  async resumeRevokedCleanup() {
+    if (this.closed || !this.current()) return;
+    const work: Promise<void>[] = [];
+    for (const [folder, pending] of deferredRevocations) {
+      if (pending.root !== this.root) continue;
+      if (file(path.join(folder, 'policy.json'), deviceSharePolicySchema.nullable()) !== null) {
+        deferredRevocations.delete(folder);
+        continue;
+      }
+      deferredRevocations.delete(folder);
+      this.blocked.add(pending.shareId);
+      this.pendingCleanup.add(pending.shareId);
+      work.push(this.cleanupRevoked(pending.shareId).finally(() => this.pendingCleanup.delete(pending.shareId)));
+    }
+    await Promise.all(work);
   }
 
   async cleanupRevoked(shareId: string) {
@@ -184,6 +206,11 @@ export class DeviceShareHost {
   close() {
     if (this.closed) return;
     this.closed = true;
+    for (const shareId of this.pendingCleanup) {
+      if (!this.blocked.has(shareId)) continue;
+      deferredRevocations.set(this.folder(shareId), { root: this.root, shareId });
+      if (deferredRevocations.size > 512) deferredRevocations.delete(deferredRevocations.keys().next().value!);
+    }
     for (const { target } of this.active.values()) {
       const drain = draining.get(target);
       if (drain) drain.remaining++;

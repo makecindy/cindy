@@ -1,3 +1,4 @@
+import { bindLoginLeave, type LeaveCheck } from './device-link/accountLeaveCore.js';
 import { delegatedHostAuth } from './delegatedHostAuth.js';
 import { getActiveAttachedClientData, resolveBusinessUserDataDir } from './attachedClientDataCore.js';
 import { createScopedTtlCache } from './authSnapshotCache.js';
@@ -383,7 +384,28 @@ let pendingSignupTicket: string | null = null;
 let loginActionPromise: Promise<DesktopLoginActionResult> | null = null;
 let loginActionPromiseEpoch: number | null = null;
 let loginFlowEpoch = 0;
-let loginLeave: { epoch: number; check: () => void; expires: number } | undefined;
+let loginLeave: ReturnType<typeof bindLoginLeave> | undefined;
+
+let loginPreviewRevision = 0;
+export function loginEpoch() { return loginFlowEpoch + loginPreviewRevision; }
+
+export function acceptsLoginDocument(source?: AbortSignal) {
+  return !loginLeave || loginLeave.epoch !== loginFlowEpoch || loginLeave.accepts(source);
+}
+
+export async function readLoginForDocument(source?: AbortSignal): Promise<DesktopLoginActionResult> {
+  const revision = loginEpoch();
+  const valid = () => revision === loginEpoch() && acceptsLoginDocument(source) && !source?.aborted;
+  const stale = { success: false as const, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+  if (!valid()) return stale;
+  try {
+    const result = await getLoginState();
+    return valid() ? result : stale;
+  } catch (error) {
+    if (!valid()) return stale;
+    throw error;
+  }
+}
 let sharedExecution: { running: () => boolean; hold: () => () => void } | undefined;
 
 export function configureSharedExecution(running: () => boolean, hold: () => () => void) {
@@ -392,9 +414,9 @@ export function configureSharedExecution(running: () => boolean, hold: () => () 
 
 function checkExplicitLoginImpact(epoch: number) {
   const leave = loginLeave;
-  loginLeave = undefined;
-  if (leave?.epoch === epoch && leave.expires > Date.now()) {
-    try { leave.check(); }
+  const check = leave?.epoch === epoch ? leave.check : undefined;
+  if (check) {
+    try { check(); }
     catch (error) {
       const code = (error as { code?: string }).code === 'RUNNING_TURNS_CONFIRMATION_REQUIRED'
         ? 'RUNNING_TURNS_CONFIRMATION_REQUIRED' : 'AUTH_FLOW_SUPERSEDED';
@@ -3974,7 +3996,7 @@ function resetLoginFlowState(): void {
 }
 
 function assertLoginFlowCurrent(expectedEpoch: number): void {
-  if (loginFlowEpoch === expectedEpoch) return;
+  if (loginFlowEpoch === expectedEpoch && (!loginLeave || loginLeave.epoch !== expectedEpoch || loginLeave.current())) return;
   throw new AuthApiError(
     'AUTH_FLOW_SUPERSEDED',
     409,
@@ -4467,9 +4489,11 @@ export async function switchSavedAccount(
   }
 }
 
-export async function beginAddAccountLogin(check?: () => void): Promise<DesktopLoginActionResult> {
+export async function beginAddAccountLogin(check?: LeaveCheck): Promise<DesktopLoginActionResult> {
   assertNotClientModeLocalAuthWrite('beginAddAccountLogin');
   assertInstanceAuthMutationAllowed();
+  if (isLoginFlowCommitSealed(loginFlowEpoch)) return { success: false, code: 'LOGIN_BUSY', state: null };
+  if (loginLeave?.current() && !acceptsLoginDocument(check?.source)) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
   if (isPassiveSharedUserDataInstance()) {
     throw new AuthApiError(
       'PASSIVE_AUTH_MUTATION_BLOCKED',
@@ -4482,8 +4506,10 @@ export async function beginAddAccountLogin(check?: () => void): Promise<DesktopL
   browserAuthorizationSlot.cancelActive();
   resetLoginFlowState();
   const epoch = loginFlowEpoch;
+  loginLeave = check && bindLoginLeave(epoch, check);
   const result = await getLoginState();
-  if (check && result.success && epoch === loginFlowEpoch) loginLeave = { epoch, check, expires: Date.now() + 5 * 60_000 };
+  if (epoch !== loginFlowEpoch || !acceptsLoginDocument(check?.source)) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+  if (!result.success) { loginPreviewRevision++; loginLeave?.invalidate(); }
   return result;
 }
 
@@ -6069,8 +6095,15 @@ async function completeLogin(
 ): Promise<AuthFlowState> {
   assertNotClientModeLocalAuthWrite('completeLogin');
   assertInstanceAuthMutationAllowed(outcome);
-  assertLoginFlowCurrent(expectedLoginFlowEpoch);
-  if (options.recoverInvalidForExplicitLogin) checkExplicitLoginImpact(expectedLoginFlowEpoch);
+  if (options.recoverInvalidForExplicitLogin) {
+    try {
+      assertLoginFlowCurrent(expectedLoginFlowEpoch);
+      checkExplicitLoginImpact(expectedLoginFlowEpoch);
+    } catch (error) {
+      await discardRefusedLogin(outcome, pendingAuthRealm ?? AUTH_REGION, expectedLoginFlowEpoch);
+      throw error;
+    }
+  } else assertLoginFlowCurrent(expectedLoginFlowEpoch);
   const loginEpoch = ++authStateEpoch;
   const deletionWasRestored =
     outcome.accountDeletionRestored === true || pendingAccountDeletionRestored;
@@ -6111,6 +6144,13 @@ async function completeLogin(
       {
         commit: async () => {
           assertTransitionCurrent();
+          if (options.recoverInvalidForExplicitLogin) {
+            try { checkExplicitLoginImpact(expectedLoginFlowEpoch); }
+            catch (error) {
+              await discardRefusedLogin(outcome, committedRealm, expectedLoginFlowEpoch);
+              throw error;
+            }
+          }
           options.validateBeforeCommit?.(loginEpoch);
           previousPersistedSession = readPersistedAuthSession();
           writePersistedAuthSessionOrThrow(outcome.refreshToken, committedRealm);
@@ -6203,19 +6243,32 @@ async function completeLogin(
     loginFlowState = reduceAuthFlow(loginFlowState, { type: 'outcome', outcome });
     notifyRenderer();
     notifyAuthListeners();
+    if (loginLeave?.epoch === expectedLoginFlowEpoch) loginLeave = undefined;
     settledLoginCommitCount += 1;
     return loginFlowState;
   } finally {
+    if (options.recoverInvalidForExplicitLogin && loginLeave?.epoch === expectedLoginFlowEpoch) loginLeave.invalidate();
     releaseExecution?.();
     releaseLoginFlowCommit();
   }
 }
 
+async function discardRefusedLogin(outcome: Extract<LoginOutcome, { status: 'ok' }>, realm: AuthRegion, epoch: number) {
+  if (epoch === loginFlowEpoch) resetLoginFlowState();
+  if (outcome.accessToken === accessToken) return;
+  try { await createAuthClient(realm).logout(outcome.accessToken); } catch { }
+}
+
 async function acceptLoginOutcome(
   outcome: LoginOutcome,
   expectedLoginFlowEpoch = loginFlowEpoch,
+  issuedRealm = pendingAuthRealm ?? AUTH_REGION,
 ): Promise<AuthFlowState> {
-  assertLoginFlowCurrent(expectedLoginFlowEpoch);
+  try { assertLoginFlowCurrent(expectedLoginFlowEpoch); }
+  catch (error) {
+    if (outcome.status === 'ok') await discardRefusedLogin(outcome, issuedRealm, expectedLoginFlowEpoch);
+    throw error;
+  }
   if (
     (outcome.status === 'ok' || outcome.status === 'select_account') &&
     outcome.accountDeletionRestored === true
@@ -6267,7 +6320,11 @@ async function finishFreshLogin(
     handledEmail: handledLoginEmail,
     discoverOrganization: (domain) => lookupOrganizationRealm(domain, expectedLoginFlowEpoch),
   });
-  assertLoginFlowCurrent(expectedLoginFlowEpoch);
+  try { assertLoginFlowCurrent(expectedLoginFlowEpoch); }
+  catch (error) {
+    await discardRefusedLogin(outcome, personalRealm, expectedLoginFlowEpoch);
+    throw error;
+  }
   if (discovery && providerConfig) {
     pendingPersonalLogin = { outcome, realm: personalRealm };
     discoveredMethods = [];
@@ -6313,7 +6370,8 @@ async function runLoginAction(
       throw new AuthApiError('INVALID_AUTH_ACTION', 400, 'Unexpected browser cancellation');
     }
     if (action.type === 'reset') {
-      loginLeave = undefined;
+      loginPreviewRevision++;
+      loginLeave?.invalidate();
       if (
         !accessToken &&
         (coldStartAuthInFlight ||
@@ -6511,7 +6569,7 @@ async function runLoginAction(
         success: true,
         state: await acceptLoginOutcome(
           await client.verifyCode(action.kind, action.identifier, action.code),
-          actionLoginFlowEpoch,
+          actionLoginFlowEpoch, loginRealm,
         ),
       };
     }
@@ -6564,7 +6622,7 @@ async function runLoginAction(
         }
         return {
           success: true,
-          state: await acceptLoginOutcome(exchange.value, actionLoginFlowEpoch),
+          state: await acceptLoginOutcome(exchange.value, actionLoginFlowEpoch, loginRealm),
         };
       } finally {
         deactivateCancellation();
@@ -6578,16 +6636,19 @@ async function runLoginAction(
         throw new AuthApiError('INVALID_SIGNUP_TICKET', 401, 'Missing signup ticket');
       }
       const outcome = await createAuthClient(AUTH_REGION).signup(signupTicket);
-      assertLoginFlowCurrent(actionLoginFlowEpoch);
-      pendingSignupTicket = null;
-      return { success: true, state: await acceptLoginOutcome(outcome, actionLoginFlowEpoch) };
+      if (actionLoginFlowEpoch === loginFlowEpoch) pendingSignupTicket = null;
+      return { success: true, state: await acceptLoginOutcome(outcome, actionLoginFlowEpoch, AUTH_REGION) };
     }
 
     if (action.type === 'select-account') {
       const accountToken = pendingAccountToken;
       if (accountToken) {
         const pair = await client.exchangeAccountMembership(accountToken, action.accountId);
-        assertLoginFlowCurrent(actionLoginFlowEpoch);
+        try { assertLoginFlowCurrent(actionLoginFlowEpoch); }
+        catch (error) {
+          await discardRefusedLogin({ status: 'ok', ...pair }, loginRealm, actionLoginFlowEpoch);
+          throw error;
+        }
         pendingAccountToken = null;
         return {
           success: true,
@@ -6601,7 +6662,7 @@ async function runLoginAction(
         success: true,
         state: await acceptLoginOutcome(
           await client.selectAccount(pendingLoginTicket, action.accountId),
-          actionLoginFlowEpoch,
+          actionLoginFlowEpoch, loginRealm,
         ),
       };
     }
@@ -6636,7 +6697,7 @@ async function runLoginAction(
         success: true,
         state: await acceptLoginOutcome(
           await client.verifySsoVerification(pendingSsoVerificationTicket, action.code),
-          actionLoginFlowEpoch,
+          actionLoginFlowEpoch, loginRealm,
         ),
       };
     }
@@ -6667,14 +6728,15 @@ async function runLoginAction(
           action.contact,
           action.code,
         ),
-        actionLoginFlowEpoch,
+        actionLoginFlowEpoch, loginRealm,
       ),
     };
   } catch (error) {
-    if (loginFlowEpoch !== actionLoginFlowEpoch) {
-      return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: loginFlowState };
+    if (loginFlowEpoch !== actionLoginFlowEpoch || (loginLeave && !loginLeave.current())) {
+      return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
     }
-    if (loginLeave?.epoch === actionLoginFlowEpoch) loginLeave = undefined;
+    loginPreviewRevision++;
+    if (loginLeave?.epoch === actionLoginFlowEpoch) loginLeave.invalidate();
     const isSubagentBoundaryBlocked =
       error instanceof Error &&
       (error.name === 'PiSubagentAccountBoundaryError' ||
@@ -6763,15 +6825,16 @@ async function runLoginAction(
   }
 }
 
-export async function dispatchLoginAction(action: unknown): Promise<DesktopLoginActionResult> {
+export async function dispatchLoginAction(action: unknown, source?: AbortSignal): Promise<DesktopLoginActionResult> {
   if (authRefreshOverride !== null) {
     return { success: false, code: 'CLIENT_MODE_AUTH_DELEGATED', state: null };
   }
   assertInstanceAuthMutationAllowed();
   const dispatchLoginFlowEpoch = loginFlowEpoch;
+  if (!acceptsLoginDocument(source)) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
   if (sessionInvalidationPromise) await sessionInvalidationPromise;
-  if (loginFlowEpoch !== dispatchLoginFlowEpoch) {
-    return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: loginFlowState };
+  if (loginFlowEpoch !== dispatchLoginFlowEpoch || !acceptsLoginDocument(source)) {
+    return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
   }
   const parsedAction = parseDesktopLoginAction(action);
   if (!parsedAction) {
@@ -6795,14 +6858,20 @@ export async function dispatchLoginAction(action: unknown): Promise<DesktopLogin
     return { success: true, state: { step: 'entry' } };
   }
   if (parsedAction.type === 'cancel-browser') {
-    loginLeave = undefined;
+    if (isLoginFlowCommitSealed(loginFlowEpoch)) return { success: false, code: 'LOGIN_BUSY', state: null };
+    if (loginLeave) {
+      cancelAddAccountLogin();
+      return { success: true, state: { step: 'entry' } };
+    }
     const pendingAction = loginActionPromiseEpoch === loginFlowEpoch ? loginActionPromise : null;
     const cancelled = browserAuthorizationSlot.cancelActive();
     if (!cancelled && !pendingAction) {
       return { success: false, code: 'NO_BROWSER_AUTH_IN_PROGRESS', state: loginFlowState };
     }
     const settled = pendingAction ? await pendingAction : null;
+    if (loginFlowEpoch !== dispatchLoginFlowEpoch) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
     const state = settled?.state ?? loginFlowState ?? (await loadLoginProviders());
+    if (loginFlowEpoch !== dispatchLoginFlowEpoch || source?.aborted) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
     return { success: true, state };
   }
   if (loginActionPromise && loginActionPromiseEpoch === loginFlowEpoch) {
@@ -6812,7 +6881,10 @@ export async function dispatchLoginAction(action: unknown): Promise<DesktopLogin
   loginActionPromise = run;
   loginActionPromiseEpoch = loginFlowEpoch;
   try {
-    return await run;
+    const result = await run;
+    if (loginFlowEpoch !== dispatchLoginFlowEpoch || !acceptsLoginDocument(source) || source?.aborted)
+      return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+    return result;
   } finally {
     if (loginActionPromise === run) {
       loginActionPromise = null;

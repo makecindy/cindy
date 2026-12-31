@@ -2,7 +2,30 @@ import { randomUUID } from 'node:crypto';
 import { parseDesktopAccountKey, type AccountLeavePreview, type DesktopAccountSwitcherSnapshot } from '../../shared/authIpc.js';
 
 type Action = AccountLeavePreview['leaveAction'];
-type Receipt = { token: string; owner: string; source: AbortSignal; target: string | null; expires: number };
+export type LeaveCheck = (() => void) & { source?: AbortSignal };
+
+export function bindLoginLeave(epoch: number, check: LeaveCheck) {
+  const expires = Date.now() + 300_000;
+  const source = check.source;
+  let approved = true;
+  function current(caller = source) {
+    if (!source) return true;
+    if (caller !== source || source.aborted || Date.now() >= expires) return false;
+    try { check(); return true; } catch { return false; }
+  }
+  return {
+    epoch,
+    accepts: (caller?: AbortSignal) => !source || (!!caller && current(caller)),
+    current,
+    invalidate() { approved = false; },
+    get check() {
+      if (!approved) return undefined;
+      return source ? () => { if (!approved || !current()) refuse(); } : check;
+    },
+  };
+}
+
+type Receipt = { loginEpoch?: number; token: string; owner: string; source: AbortSignal; target: string | null; expires: number };
 
 function refuse(code = 'AUTH_FLOW_SUPERSEDED'): never {
   throw Object.assign(new Error(code), { code, statusCode: 409 });
@@ -14,12 +37,12 @@ function targetFor(action: Action, key?: unknown) {
   return null;
 }
 
-export function createAccountLeaveGuard(scope: () => string, running: () => boolean) {
+export function createAccountLeaveGuard(scope: () => string, running: () => boolean, loginEpoch?: () => number) {
   const pending = new Map<Action, Receipt>();
   function current() {
     const owner = scope();
     for (const [action, ticket] of pending) {
-      if (ticket.owner !== owner || ticket.expires <= Date.now() || ticket.source.aborted) pending.delete(action);
+      if ((action === 'add-account' && ticket.loginEpoch !== loginEpoch?.()) || ticket.owner !== owner || ticket.expires <= Date.now() || ticket.source.aborted) pending.delete(action);
     }
     return owner;
   }
@@ -33,7 +56,10 @@ export function createAccountLeaveGuard(scope: () => string, running: () => bool
     const empty = { accounts: [], mutationAllowed: false };
     if (!running()) return empty;
     const token = randomUUID();
-    pending.set(action, { token, owner, source, target, expires: Date.now() + 120_000 });
+    pending.set(action, {
+      token, owner, source, target, expires: Date.now() + 120_000,
+      loginEpoch: action === 'add-account' ? loginEpoch?.() : undefined,
+    });
     return { ...empty, hasSharedExecution: true, sharedExecutionReceipt: token };
   }
 
@@ -53,7 +79,7 @@ export function createAccountLeaveGuard(scope: () => string, running: () => bool
     }
     check();
     pending.delete(action);
-    return check;
+    return Object.assign(check, { source: supplied ? source : undefined });
   }
 
   return { preview, start, cancelAdd: () => pending.delete('add-account') };

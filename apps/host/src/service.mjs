@@ -97,16 +97,16 @@ function createServiceInvoke(deps) {
           return { status: 200, body: await deps.authAccounts.beginAdd(body, context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/add/action') {
-          return { status: 200, body: await deps.authAccounts.dispatchLoginAction(body?.action) };
+          return { status: 200, body: await deps.authAccounts.dispatchLoginAction(body?.action, context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/add/state') {
-          return { status: 200, body: await deps.authAccounts.getLoginState() };
+          return { status: 200, body: await deps.authAccounts.getLoginState(context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/add/captcha-url') {
           return { status: 200, body: await deps.authAccounts.getCaptchaChallengeUrl() };
         }
         if (pathname === '/api/auth/accounts/add/cancel') {
-          return { status: 200, body: await deps.authAccounts.cancelAdd() };
+          return { status: 200, body: await deps.authAccounts.cancelAdd(context.accountWindow) };
         }
         return { status: 404, body: { error: 'not_found' } };
       } catch (error) {

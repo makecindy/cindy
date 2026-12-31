@@ -26638,6 +26638,7 @@
     },
     "confirm": {
       "logoutTitle": "로그아웃",
+      "logoutLocalInterruption": "로그아웃하면 이 기기에서 실행 중인 로컬 작업이 중단됩니다.",
       "logoutDescription": "현재 계정에서 로그아웃하시겠습니까?",
       "logoutScheduleDescription_one": "예약 작업 {{count}}개가 일시 중지되며, 다시 로그인하면 이어서 실행됩니다.",
       "logoutScheduleDescription_other": "예약 작업 {{count}}개가 일시 중지되며, 다시 로그인하면 이어서 실행됩니다.",

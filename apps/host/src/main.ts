@@ -1084,7 +1084,7 @@ let currentSessionToken: string | null = null;
 let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
 const hasSharedExecution = () => deviceLink?.hasSharedExecution() ?? false;
-const accountLeave = createAccountLeaveGuard(activeOwnerScopeKey, hasSharedExecution);
+const accountLeave = createAccountLeaveGuard(activeOwnerScopeKey, hasSharedExecution, () => loginFlow.epoch());
 
 function releaseSharedWorkspace(id: string) {
   if (isAppSessionBoundaryPending()) return;
@@ -5402,23 +5402,28 @@ const serverDeps = {
       }));
     },
     beginAdd: async (input?: unknown, source?: AbortSignal) => {
+      const epoch = loginFlow.epoch();
       const check = accountLeave.start('add-account', input, source);
       await startup.catch(() => undefined);
+      if (epoch !== loginFlow.epoch()) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
       return loginFlow.begin(check);
     },
-    dispatchLoginAction: async (action: unknown) => {
+    dispatchLoginAction: async (action: unknown, source?: AbortSignal) => {
+      const epoch = loginFlow.epoch();
+      if (!loginFlow.acceptsDocument(source)) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
       await startup.catch(() => undefined);
-      return loginFlow.dispatchAction(action);
+      if (epoch !== loginFlow.epoch()) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+      return loginFlow.dispatchAction(action, source);
     },
-    getLoginState: async () => {
+    getLoginState: async (source?: AbortSignal) => {
+      const epoch = loginFlow.epoch();
+      if (!loginFlow.acceptsDocument(source)) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
       await startup.catch(() => undefined);
-      return loginFlow.getState();
+      if (epoch !== loginFlow.epoch()) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+      return loginFlow.getState(source);
     },
     getCaptchaChallengeUrl: () => loginFlow.getCaptchaChallengeUrl(),
-    cancelAdd: () => {
-      accountLeave.cancelAdd();
-      return loginFlow.cancel();
-    },
+    cancelAdd: (source?: AbortSignal) => loginFlow.cancelForDocument(source, accountLeave.cancelAdd),
   },
   logout: async () => {
     await withStartupRetryHeld(async () => {

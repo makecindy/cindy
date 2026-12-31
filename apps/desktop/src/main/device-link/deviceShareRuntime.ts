@@ -151,6 +151,7 @@ function activeRuntime() {
   if (!runtime?.valid()) {
     runtime?.close();
     runtime = new DeviceShareRuntime();
+    void runtime.host.resumeRevokedCleanup().catch(() => undefined);
   }
   return runtime;
 }

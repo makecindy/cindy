@@ -8686,11 +8686,14 @@ const registerIpcHandlers = () => {
     }
   });
 
-  ipcMain.handle('auth:get-login-state', async () => authManager.getLoginState());
+  ipcMain.handle('auth:get-login-state', async event => {
+    assertTrustedAppRendererEvent(event);
+    return authManager.readLoginForDocument(embeddedDocument(event.sender));
+  });
 
   ipcMain.handle('auth:dispatch-login-action', async (event, action: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return authManager.dispatchLoginAction(action).finally(() => authCredentialRecovery.request());
+    return authManager.dispatchLoginAction(action, embeddedDocument(event.sender)).finally(() => authCredentialRecovery.request());
   });
 
   ipcMain.handle('auth:get-captcha-challenge-url', async (event) => {
@@ -8716,9 +8719,8 @@ const registerIpcHandlers = () => {
   });
 
   authManager.configureSharedExecution(hasSharedExecution, holdSharedExecution);
-  const accountLeave = createAccountLeaveGuard(activeOwnerScopeKey, hasSharedExecution);
+  const accountLeave = createAccountLeaveGuard(activeOwnerScopeKey, hasSharedExecution, authManager.loginEpoch);
   function accountDocument(event: Electron.IpcMainInvokeEvent, requireMain = false) {
-    assertTrustedAppRendererEvent(event);
     if ((requireMain && event.sender !== mainWindowRef?.webContents) || !event.senderFrame ||
         event.senderFrame !== event.sender.mainFrame || isAppSessionBoundaryPending())
       throwIpcError('AUTH_FLOW_SUPERSEDED', 'Account changed');
@@ -8726,6 +8728,7 @@ const registerIpcHandlers = () => {
   }
 
   ipcMain.handle('auth:logout', async (event, options) => {
+    assertTrustedAppRendererEvent(event);
     const source = accountDocument(event, options?.sharedExecutionReceipt !== undefined);
     try {
       accountLeave.start('logout', options, source);
@@ -8755,6 +8758,7 @@ const registerIpcHandlers = () => {
   });
 
   ipcMain.handle('auth:accounts:switch', async (event, accountKey: unknown, options) => {
+    assertTrustedAppRendererEvent(event);
     const source = accountDocument(event, options?.sharedExecutionReceipt !== undefined);
     try {
       const check = accountLeave.start('switch', options, source, accountKey);
@@ -8767,6 +8771,7 @@ const registerIpcHandlers = () => {
   });
 
   ipcMain.handle('auth:accounts:begin-add', async (event, options) => {
+    assertTrustedAppRendererEvent(event);
     const source = accountDocument(event, options?.sharedExecutionReceipt !== undefined);
     try {
       const check = accountLeave.start('add-account', options, source);
@@ -8778,6 +8783,7 @@ const registerIpcHandlers = () => {
 
   ipcMain.handle('auth:accounts:cancel-add', (event) => {
     assertTrustedAppRendererEvent(event);
+    if (!authManager.acceptsLoginDocument(embeddedDocument(event.sender))) throwIpcError('AUTH_FLOW_SUPERSEDED', 'Login changed');
     accountLeave.cancelAdd();
     authManager.cancelAddAccountLogin();
   });

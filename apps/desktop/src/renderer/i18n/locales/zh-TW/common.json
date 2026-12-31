@@ -26638,6 +26638,7 @@
     },
     "confirm": {
       "logoutTitle": "登出",
+      "logoutLocalInterruption": "登出會中斷這台裝置上正在執行的本機任務。",
       "logoutDescription": "確定要登出目前帳號嗎？",
       "logoutScheduleDescription_one": "{{count}} 個定時任務會暫停，重新登入後繼續。",
       "logoutScheduleDescription_other": "{{count}} 個定時任務會暫停，重新登入後繼續。",

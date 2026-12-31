@@ -91,6 +91,18 @@ describe('account leave warnings', () => {
     }
     expect(commit).not.toHaveBeenCalled();
   });
+  it.each([true, false])('warns about all three logout effects and leaves the account intact on cancel, fatal=%s', async onlyIfShared => {
+    local.running = true;
+    local.schedules = 2;
+    confirm.mockResolvedValueOnce(false);
+    await runAccountLeave({ action: { leaveAction: 'logout' }, t, confirm, commit, onlyIfShared });
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm.mock.calls[0]![0].description).toContain('logoutScheduleDescription');
+    expect(confirm.mock.calls[0]![0].description).toContain('logoutLocalInterruption');
+    expect(confirm.mock.calls[0]![0].description).toContain('sharedExecution');
+    expect(commit).not.toHaveBeenCalled();
+  });
+
   it('asks once more only for a new shared logout impact and never replays on cancellation', async () => {
     preview.mockResolvedValueOnce({});
     commit.mockRejectedValueOnce(busy);

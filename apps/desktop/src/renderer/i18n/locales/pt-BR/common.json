@@ -27150,6 +27150,7 @@
     },
     "confirm": {
       "logoutTitle": "Sair",
+      "logoutLocalInterruption": "Ao sair, as tarefas em andamento neste dispositivo serão interrompidas.",
       "logoutDescription": "Sair da conta atual?",
       "logoutScheduleDescription_one": "{{count}} tarefa agendada será pausada e continuará quando você entrar de novo.",
       "logoutScheduleDescription_other": "{{count}} tarefas agendadas serão pausadas e continuarão quando você entrar de novo.",

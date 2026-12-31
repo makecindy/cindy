@@ -27150,6 +27150,7 @@
     },
     "confirm": {
       "logoutTitle": "Cerrar sesión",
+      "logoutLocalInterruption": "Al salir de tu cuenta, se interrumpirán las tareas en curso en este dispositivo.",
       "logoutDescription": "¿Cerrar sesión en la cuenta actual?",
       "logoutScheduleDescription_one": "{{count}} tarea programada se pausará y seguirá cuando vuelvas a iniciar sesión.",
       "logoutScheduleDescription_other": "{{count}} tareas programadas se pausarán y seguirán cuando vuelvas a iniciar sesión.",

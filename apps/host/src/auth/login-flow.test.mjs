@@ -1099,3 +1099,111 @@ test('an add-account approval belongs to one login attempt, never a reopened or 
   flow.cancel();
   assert.equal((await lateBegin).code, 'AUTH_FLOW_SUPERSEDED');
 });
+
+test('confirmed login binds every operation to the original document and epoch before any wait', async () => {
+  const doc = new AbortController();
+  const other = new AbortController().signal;
+  let owner = 'D:1';
+  let hold;
+  let calls = 0;
+  let commits = 0;
+  let gate;
+  const revoked = [];
+  const flow = createHostLoginFlow({
+    buildRegion: 'global',
+    isProfileHeld: () => hold?.promise ?? false,
+    createAuthClient: () => ({
+      async getProviders() { return PROVIDERS; },
+      async verifyCode() {
+        calls++;
+        if (gate) await gate.promise;
+        return { status: 'ok', accessToken: 'issued', refreshToken: 'refresh', membership: makeMembership('new') };
+      },
+      async logout(token) { revoked.push(token); },
+    }),
+    getEndpoints: () => ({ authApiBaseUrl: 'https://auth.example.invalid' }),
+    completeLogin: async input => { input.checkSharedExecution(); commits++; },
+  });
+  const guard = createAccountLeaveGuard(() => owner, () => true, flow.epoch);
+  const proof = () => ({ sharedExecutionConfirmed: true,
+    sharedExecutionReceipt: guard.preview({ leaveAction: 'add-account' }, doc.signal).sharedExecutionReceipt });
+  const begin = () => flow.begin(guard.start('add-account', proof(), doc.signal));
+  const verify = { type: 'verify-code', kind: 'email', identifier: 'a@example.invalid', code: '123456' };
+  const stale = { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+  let cancelled = 0;
+  const invoke = createHostService({ authAccounts: {
+    dispatchLoginAction: flow.dispatchAction,
+    getLoginState: flow.getState,
+    cancelAdd: source => flow.cancelForDocument(source, () => { cancelled++; guard.cancelAdd(); }),
+  } });
+  const send = (route, accountWindow) => invoke('/api/auth/accounts/add/' + route, { action: verify },
+    { trustedNativeClient: true, accountWindow });
+  const beforeBack = proof();
+  await flow.dispatchAction({ type: 'back' });
+  assert.throws(() => guard.start('add-account', beforeBack, doc.signal), /AUTH_FLOW_SUPERSEDED/);
+  assert.equal((await begin()).success, true);
+  for (const source of [undefined, other]) {
+    assert.deepEqual(await flow.getState(source), stale);
+    for (const action of [verify, { type: 'back' }, { type: 'reset' }, { type: 'cancel-browser' }])
+      assert.deepEqual(await flow.dispatchAction(action, source), stale);
+    assert.equal(flow.acceptsDocument(source), false);
+    assert.deepEqual(await send('state', source), { status: 200, body: stale });
+    assert.deepEqual(await send('action', source), { status: 200, body: stale });
+    assert.deepEqual(await send('cancel', source), { status: 409, body: { error: 'AUTH_FLOW_SUPERSEDED' } });
+  }
+  assert.equal(calls, 0);
+  assert.equal((await flow.getState(doc.signal)).success, true);
+  assert.equal(cancelled, 0);
+  assert.equal((await send('state', doc.signal)).body.success, true);
+  assert.deepEqual(await send('cancel', doc.signal), { status: 200, body: { cancelled: true } });
+  assert.equal(cancelled, 1);
+  await begin();
+  const beforeReset = proof();
+  assert.equal((await flow.dispatchAction({ type: 'reset' }, doc.signal)).success, true);
+  assert.throws(() => guard.start('add-account', beforeReset, doc.signal), /AUTH_FLOW_SUPERSEDED/);
+  assert.deepEqual(await flow.getState(other), stale);
+  const beforeFailure = proof();
+  assert.equal((await flow.dispatchAction({ type: 'confirm-signup' }, doc.signal)).success, false);
+  assert.throws(() => guard.start('add-account', beforeFailure, doc.signal), /AUTH_FLOW_SUPERSEDED/);
+  assert.deepEqual(await flow.getState(other), stale);
+  await begin();
+  const failed = hold = Promise.withResolvers();
+  const failedRead = flow.getState(doc.signal);
+  owner = 'D:2';
+  failed.reject(new Error('hold failed'));
+  assert.deepEqual(await failedRead, stale);
+  hold = undefined;
+  await begin();
+  const waiting = hold = Promise.withResolvers();
+  const read = flow.getState(doc.signal);
+  const submit = flow.dispatchAction(verify, doc.signal);
+  flow.cancel();
+  hold = undefined;
+  await begin();
+  waiting.resolve(false);
+  assert.deepEqual(await read, stale);
+  assert.deepEqual(await submit, stale);
+  assert.equal(calls, 0);
+  assert.equal((await flow.dispatchAction(verify, doc.signal)).success, true);
+  assert.equal(commits, 1);
+  await begin();
+  gate = Promise.withResolvers();
+  const old = flow.dispatchAction(verify, doc.signal);
+  await new Promise(resolve => setImmediate(resolve));
+  owner = 'D:3';
+  gate.resolve();
+  assert.deepEqual(await old, stale);
+  assert.deepEqual(revoked, ['issued']);
+  assert.equal(commits, 1);
+  flow.cancel();
+  await begin();
+  doc.abort();
+  assert.deepEqual(await flow.getState(other), stale);
+  assert.equal((await send('cancel', doc.signal)).status, 409);
+  assert.equal((await send('cancel', other)).status, 409);
+  assert.equal(cancelled, 1);
+  assert.deepEqual(await flow.dispatchAction(verify, other), stale);
+  assert.equal(flow.cancel().cancelled, true);
+  assert.equal((await flow.begin()).success, true);
+  flow.dispose();
+});

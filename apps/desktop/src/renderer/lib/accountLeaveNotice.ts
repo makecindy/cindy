@@ -99,7 +99,7 @@ export async function runAccountLeave({ action, confirm, t, commit, onlyIfShared
   for (let attempt = 0; attempt < 3; attempt++) {
     const [shared, local, schedules] = await Promise.all([
       previewSharedExecution(action),
-      logout ? false : hasLocalRunningTask(),
+      logout ? hasLocalRunningTask().catch(() => false) : hasLocalRunningTask(),
       countSchedulesPausedOnLeave(),
     ]);
     if (!valid()) return false;
@@ -111,12 +111,14 @@ export async function runAccountLeave({ action, confirm, t, commit, onlyIfShared
     if (attempt && !shared && action.leaveAction !== 'switch') return false;
     if (logout && (shared || !onlyIfShared)) {
       if (!confirm) return false;
-      const message = schedules > 0
-        ? t('logic.confirm.logoutScheduleDescription', { count: schedules })
-        : t('logic.confirm.logoutDescription');
+      const message = [
+        schedules > 0 ? t('logic.confirm.logoutScheduleDescription', { count: schedules }) : t('logic.confirm.logoutDescription'),
+        local && t('logic.confirm.logoutLocalInterruption'),
+        shared && t('sidebar.accountSwitcher.sharedExecution'),
+      ].filter(Boolean).join('\n');
       if (!await confirm({
         title: t('logic.confirm.logoutTitle'),
-        description: shared ? [message, t('sidebar.accountSwitcher.sharedExecution')].join('\n') : message,
+        description: message,
         confirmText: t('logic.confirm.logoutConfirm'),
         cancelText: t('logic.confirm.cancel'),
         confirmVariant: 'destructive',

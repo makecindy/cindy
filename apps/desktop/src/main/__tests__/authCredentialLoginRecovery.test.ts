@@ -102,6 +102,7 @@ function setup({
   const compiled = transpileModule(
     `
     let loginFlowState = initialError ? { step: 'error', code: 'NETWORK_ERROR' } : previous;
+    let loginLeave, loginPreviewRevision = 0;
     let loginFlowEpoch = 1;
     const AUTH_REGION = 'global', activeAuthRealm = 'global';
     let pendingAuthRealm = null;

@@ -26820,6 +26820,7 @@
     },
     "confirm": {
       "logoutTitle": "Abmelden",
+      "logoutLocalInterruption": "Wenn du dich abmeldest, werden laufende Aufgaben auf diesem Gerät unterbrochen.",
       "logoutDescription": "Vom aktuellen Konto abmelden?",
       "logoutScheduleDescription_one": "{{count}} geplante Aufgabe wird pausiert und läuft nach der nächsten Anmeldung weiter.",
       "logoutScheduleDescription_other": "{{count}} geplante Aufgaben werden pausiert und laufen nach der nächsten Anmeldung weiter.",

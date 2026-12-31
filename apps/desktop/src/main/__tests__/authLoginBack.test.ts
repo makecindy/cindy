@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { AuthApiError, reduceAuthFlow, type ProviderConfig } from '@cindy/auth-client';
 import { describe, expect, it, vi } from 'vitest';
+import { bindLoginLeave, createAccountLeaveGuard } from '../device-link/accountLeaveCore';
 import { loginPreparingErrorState, parseDesktopLoginAction } from '../../shared/authIpc';
 
 const source = readFileSync(new URL('../authManager.ts', import.meta.url), 'utf8');
@@ -38,13 +39,16 @@ function deferred<T>() {
 function setup({ cached = false, sealed = false, credentialStoreUnavailable = false } = {}) {
   const getProviders = vi.fn<() => Promise<ProviderConfig>>();
   const cancelActive = vi.fn();
+  const logout = vi.fn();
   const deps = {
+    assertNotClientModeLocalAuthWrite: () => {},
+    bindLoginLeave,
     AuthApiError,
     reduceAuthFlow,
     parseDesktopLoginAction,
     loginPreparingErrorState,
     getInstanceConfig: () => null,
-    createAuthClient: () => ({ getProviders }),
+    createAuthClient: () => ({ getProviders, logout }),
     awaitLoginProvidersWithPreparingGate: (promise: Promise<ProviderConfig>) => promise,
     browserAuthorizationSlot: { cancelActive },
     isLoginFlowCommitSealed: () => sealed,
@@ -62,6 +66,7 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
   };
   const compiled = transpileModule(
     `
+    let loginLeave, loginPreviewRevision = 0;
     let loginFlowEpoch = 1, loginFlowState = { step: 'error', code: 'REQUEST_TIMEOUT', recoverTo: 'identifier' };
     let providerConfig = cachedProviders, sessionInvalidationPromise = null;
     let loginActionPromise = null, loginActionPromiseEpoch = null, accessToken = null;
@@ -72,20 +77,35 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
     const credentialStoreHealth = { unavailable: credentialStoreUnavailable };
     let handledLoginEmail = null, pendingPersonalLogin = null, discoveredMethods = [];
     let pendingAccountToken = null, pendingAccountRefreshToken = null, pendingAccountMemberships = [];
+    let pendingSignupTicket = null;
     let pendingLoginTicket = 'old-ticket', pendingBindTicket = null, pendingSsoVerificationTicket = null;
     let pendingAuthRealm = null, pendingAccountDeletionRestored = false;
+    ${functionSource('export function loginEpoch()', 'let sharedExecution:').replaceAll('export function', 'function')}
     ${functionSource('function resetLoginFlowState()', 'function sealLoginFlowCommit(')}
     ${functionSource('async function loadLoginProviders(', 'async function discoverOrganizationRealm(')}
     ${functionSource('export async function getLoginState()', 'async function completeLogin(')}
+    ${functionSource('async function completeLogin(', 'async function acceptLoginOutcome(')}
+    ${functionSource('function checkExplicitLoginImpact(', 'const sealedLoginFlowCommitDepths')}
+    ${functionSource('export function cancelAddAccountLogin(', 'export function getCurrentDataOwnerId(').replace('export function', 'function')}
     ${functionSource('async function runLoginAction(', 'export async function refresh(')}
     return {
+      cancel: cancelAddAccountLogin,
+      refuse: (token) => {
+        accessToken = 'active';
+        return completeLogin({ status: 'ok', accessToken: token }, loginFlowEpoch, { recoverInvalidForExplicitLogin: true });
+      },
       dispatch: dispatchLoginAction,
+      read: readLoginForDocument,
+      accepts: acceptsLoginDocument,
+      bind: check => { loginLeave = bindLoginLeave(loginFlowEpoch, check); },
+      reset: () => { loginFlowEpoch++; resetLoginFlowState(); },
       snapshot: () => ({ state: loginFlowState, ticket: pendingLoginTicket, epoch: loginFlowEpoch }),
     };
   `,
     { compilerOptions: { target: ScriptTarget.ES2022 } },
   ).outputText;
   return {
+    logout,
     ...new Function(...Object.keys(deps), compiled)(...Object.values(deps)),
     getProviders,
     cancelActive,
@@ -159,4 +179,68 @@ describe('login Back without an auth-server round trip', () => {
     expect(main.snapshot().epoch).toBe(1);
     expect(main.cancelActive).not.toHaveBeenCalled();
   });
+});
+
+it('binds embedded login actions, state reads and cancellation admission to the confirming document', async () => {
+  const main = setup({ cached: true });
+  const doc = new AbortController();
+  const other = new AbortController().signal;
+  let owner = 'D:1';
+  const guard = createAccountLeaveGuard(() => owner, () => true);
+  const bind = () => {
+    const preview = guard.preview({ leaveAction: 'add-account' }, doc.signal);
+    main.bind(guard.start('add-account', { sharedExecutionConfirmed: true,
+      sharedExecutionReceipt: preview.sharedExecutionReceipt }, doc.signal));
+  };
+  bind();
+  const stale = { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+  for (const source of [other, undefined]) {
+    expect(main.accepts(source)).toBe(false);
+    expect(await main.dispatch({ type: 'back' }, source)).toEqual(stale);
+    expect(await main.read(source)).toEqual(stale);
+  }
+  expect(main.cancelActive).not.toHaveBeenCalled();
+  expect(main.accepts(doc.signal)).toBe(true);
+  expect((await main.read(doc.signal)).success).toBe(true);
+  const bootstrap = readFileSync(new URL('../bootstrap-electron.ts', import.meta.url), 'utf8');
+  const start = bootstrap.indexOf("ipcMain.handle('auth:accounts:cancel-add'");
+  const cancel = new Function('authManager', 'embeddedDocument', 'assertTrustedAppRendererEvent', 'throwIpcError', 'accountLeave',
+    'let handler; const ipcMain = { handle: (_, fn) => { handler = fn; } };' +
+    bootstrap.slice(start, bootstrap.indexOf('\n  });', start) + 6) + ';return handler;');
+  const clear = vi.fn();
+  const invoke = cancel({ acceptsLoginDocument: main.accepts, cancelAddAccountLogin: main.cancel },
+    (source?: AbortSignal) => source, () => {}, (code: string) => { throw new Error(code); }, { cancelAdd: clear });
+  for (const sender of [other, undefined]) expect(() => invoke({ sender })).toThrow(/AUTH_FLOW_SUPERSEDED/);
+  expect(clear).not.toHaveBeenCalled();
+  expect(main.cancelActive).not.toHaveBeenCalled();
+  invoke({ sender: doc.signal });
+  expect(clear).toHaveBeenCalledTimes(1);
+  expect(main.cancelActive).toHaveBeenCalledTimes(1);
+  bind();
+  main.getProviders.mockResolvedValue(providers);
+  const read = main.read(doc.signal);
+  main.reset();
+  expect(await read).toEqual(stale);
+  bind();
+  owner = 'D:3';
+  expect(await main.dispatch({ type: 'back' }, doc.signal)).toEqual(stale);
+  bind();
+  doc.abort();
+  expect(main.accepts(other)).toBe(false);
+  expect(main.accepts(doc.signal)).toBe(false);
+  expect(() => invoke({ sender: other })).toThrow(/AUTH_FLOW_SUPERSEDED/);
+  expect(() => invoke({ sender: doc.signal })).toThrow(/AUTH_FLOW_SUPERSEDED/);
+  expect(clear).toHaveBeenCalledTimes(1);
+  main.cancel();
+  expect(main.cancelActive).toHaveBeenCalledTimes(2);
+  expect(main.accepts(undefined)).toBe(true);
+});
+
+it('ends only the newly issued session when the final shared execution check refuses login', async () => {
+  const main = setup();
+  for (const token of ['issued', 'active']) {
+    main.bind(() => { throw Object.assign(new Error('busy'), { code: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' }); });
+    await expect(main.refuse(token)).rejects.toMatchObject({ code: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' });
+  }
+  expect(main.logout.mock.calls).toEqual([['issued']]);
 });

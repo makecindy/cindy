@@ -528,12 +528,16 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
         if (!deps.assertTrusted) throw new Error('Trusted renderer admission is required');
         deps.assertTrusted(event);
       }
+      const login = ['auth:dispatch-login-action', 'auth:accounts:cancel-add', 'auth:get-login-state'].includes(entry.channel);
       const preview = entry.channel === 'auth:accounts:list' && args[0] !== undefined;
       const leave = ['auth:accounts:switch', 'auth:logout', 'auth:accounts:begin-add'].includes(entry.channel);
       const options = args[entry.channel === 'auth:accounts:switch' ? 1 : 0] ?? {};
-      if (preview || (leave && (Object.hasOwn(options, 'sharedExecutionConfirmed') || Object.hasOwn(options, 'sharedExecutionReceipt')))) {
+      if (login || preview || (leave && (Object.hasOwn(options, 'sharedExecutionConfirmed') || Object.hasOwn(options, 'sharedExecutionReceipt')))) {
         const owner = deps.readOwnerStamp?.();
+        if (login && (!owner?.dataOwnerId || !deps.openAccountWindow)) return requestHostDelegatedEntry(deps, entry, args);
         const document = await deps.openAccountWindow?.(event);
+        if (login && !document && matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), owner!))
+          return requestHostDelegatedEntry(deps, entry, args);
         if (!document || !owner?.dataOwnerId || document.signal.aborted || !matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), owner))
           throw createIpcError('OWNER_CHANGED', 'Active account changed');
         const result = await requestHostDelegatedEntry(deps, entry, args, {
@@ -542,7 +546,7 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
           'x-cindy-host-owner': owner.dataOwnerId,
           'x-cindy-host-owner-generation': String(owner.ownerGeneration),
         });
-        if (preview && (document.signal.aborted || !matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), owner)))
+        if ((preview || entry.channel === 'auth:get-login-state') && (document.signal.aborted || !matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), owner)))
           throw createIpcError('OWNER_CHANGED', 'Active account changed');
         return result;
       }

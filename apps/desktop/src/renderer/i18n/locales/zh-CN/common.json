@@ -26638,6 +26638,7 @@
     },
     "confirm": {
       "logoutTitle": "退出登录",
+      "logoutLocalInterruption": "退出登录会中断这台设备上正在运行的本地任务。",
       "logoutDescription": "确定要退出当前账号吗？",
       "logoutScheduleDescription_one": "{{count}} 个定时任务会暂停，重新登录后继续。",
       "logoutScheduleDescription_other": "{{count}} 个定时任务会暂停，重新登录后继续。",

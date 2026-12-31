@@ -79,6 +79,7 @@ export function createDeviceShareOwner(profile: string, node: Pick<AgentNetNode,
           && s.guestSubject === request.scope.guestSubject);
       }
       active = { host, key, check: live, verify };
+      void host.resumeRevokedCleanup().catch(() => undefined);
     }
     return active.host;
   }

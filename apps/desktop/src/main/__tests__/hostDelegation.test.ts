@@ -1668,6 +1668,15 @@ it('binds account previews and confirmations to a live trusted document and disc
     await handlers.get(channel)!(trusted, proof);
     expect(request.mock.calls.at(-1)?.[1]).toEqual(proof);
   }
+  for (const channel of ['auth:dispatch-login-action', 'auth:get-login-state', 'auth:accounts:cancel-add']) {
+    await handlers.get(channel)!(trusted, { type: 'back' });
+    expect(request.mock.calls.at(-1)?.[3]).toMatchObject({
+      'x-cindy-host-owner': 'alice', 'x-cindy-host-owner-generation': '1', 'x-cindy-ipc-document': 'main',
+    });
+    await expect(handlers.get(channel)!({} as IpcMainInvokeEvent)).rejects.toThrow(/UNTRUSTED/);
+  }
+  request.mockImplementationOnce(async () => { owner.ownerGeneration += 2; return proof; });
+  await expect(handlers.get('auth:get-login-state')!(trusted)).rejects.toThrow(/OWNER_CHANGED/);
   request.mockImplementationOnce(async () => { owner.ownerGeneration += 2; return proof; });
   await expect(handlers.get('auth:accounts:list')!(trusted, preview)).rejects.toThrow(/OWNER_CHANGED/);
   source.abort();

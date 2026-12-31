@@ -26638,6 +26638,7 @@
     },
     "confirm": {
       "logoutTitle": "辞出",
+      "logoutLocalInterruption": "退出后，本机所行差事将止。",
       "logoutDescription": "确欲辞出今之名籍乎？",
       "logoutScheduleDescription_one": "{{count}} 定时差事将暂止，复登门则续。",
       "logoutScheduleDescription_other": "{{count}} 定时差事将暂止，复登门则续。",

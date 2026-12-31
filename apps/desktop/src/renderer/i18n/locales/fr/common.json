@@ -27150,6 +27150,7 @@
     },
     "confirm": {
       "logoutTitle": "Se déconnecter",
+      "logoutLocalInterruption": "La déconnexion interrompra les tâches en cours sur cet appareil.",
       "logoutDescription": "Se déconnecter du compte actuel ?",
       "logoutScheduleDescription_one": "{{count}} tâche planifiée sera suspendue et reprendra à votre prochaine connexion.",
       "logoutScheduleDescription_other": "{{count}} tâches planifiées seront suspendues et reprendront à votre prochaine connexion.",

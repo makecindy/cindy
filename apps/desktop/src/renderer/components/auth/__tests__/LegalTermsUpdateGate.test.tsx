@@ -24,6 +24,10 @@ const auth = vi.hoisted(() => ({
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
 
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => new Map() },
+}));
+
 import { isAppInteractionLocked } from '@/lib/appInteractionLock';
 
 import { useLegalTermsGateBlocking } from '../legalTermsGateState';

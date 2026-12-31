@@ -26638,6 +26638,7 @@
     },
     "confirm": {
       "logoutTitle": "ログアウト",
+      "logoutLocalInterruption": "ログアウトすると、この端末で実行中のローカルタスクが中断されます。",
       "logoutDescription": "現在のアカウントからログアウトしますか？",
       "logoutScheduleDescription_one": "スケジュールタスク {{count}} 件が一時停止し、再ログインすると再開します。",
       "logoutScheduleDescription_other": "スケジュールタスク {{count}} 件が一時停止し、再ログインすると再開します。",

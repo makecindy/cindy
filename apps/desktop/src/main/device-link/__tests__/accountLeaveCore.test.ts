@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createAccountLeaveGuard } from '../accountLeaveCore.js';
+import { bindLoginLeave, createAccountLeaveGuard } from '../accountLeaveCore.js';
 
 function setup() {
   const state = { owner: 'D:1', running: true };
@@ -83,6 +83,21 @@ describe('shared execution confirmation', () => {
     state.running = false;
     guard.start('add-account', {});
     expect(() => guard.start('add-account', old, source)).toThrow();
+  });
+
+  it('expires the bound login even while its document remains active', () => {
+    vi.useFakeTimers();
+    const { guard, source } = setup();
+    const ticket = guard.preview({ leaveAction: 'add-account' }, source);
+    const login = bindLoginLeave(1, guard.start('add-account', {
+      sharedExecutionConfirmed: true, sharedExecutionReceipt: ticket.sharedExecutionReceipt,
+    }, source));
+    vi.advanceTimersByTime(299_999);
+    expect(login.accepts(source)).toBe(true);
+    login.check!();
+    vi.advanceTimersByTime(1);
+    expect(login.accepts(source)).toBe(false);
+    expect(() => login.check!()).toThrow(/AUTH_FLOW_SUPERSEDED/);
   });
 
   it('does not share confirmations between distinct provider instances', () => {

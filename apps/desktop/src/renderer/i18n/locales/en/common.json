@@ -26818,6 +26818,7 @@
     },
     "confirm": {
       "logoutTitle": "Sign out",
+      "logoutLocalInterruption": "Signing out will interrupt running sessions on this device.",
       "logoutDescription": "Sign out of the current account?",
       "logoutScheduleDescription_one": "{{count}} schedule will pause and resume when you sign in again.",
       "logoutScheduleDescription_other": "{{count}} schedules will pause and resume when you sign in again.",

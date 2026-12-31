@@ -101,6 +101,29 @@ describe('device sharing host', () => {
     expect(workspace.release).toHaveBeenCalledTimes(state === 'revoked' ? 1 : 0);
   });
 
+  it.each(['clean', 'reauthorized', 'quarantined', 'closed-again'])('resumes only confirmed revocation after return with %s work', async state => {
+    const { root, workspace, call, host, allocate } = setup();
+    const workspaceId = await allocate({ useWorktree: true, projectRoot: 'project' });
+    workspace.release = vi.fn(async () => undefined);
+    const action = Promise.withResolvers<{ text: string }>();
+    vi.mocked(workspace.run).mockReturnValueOnce(action.promise);
+    const pending = call(execute(workspaceId));
+    host.update('share', null);
+    await host.cleanupRevoked('share');
+    host.close();
+    const restored = new DeviceShareHost(root, workspace, () => true);
+    const cleanup = restored.resumeRevokedCleanup();
+    if (state === 'reauthorized') restored.update('share', policy);
+    if (state === 'closed-again') restored.close();
+    expect(workspace.release).not.toHaveBeenCalled();
+    if (state === 'quarantined') action.reject(new Error('DEVICE_SHARE_TERMINATION_UNCONFIRMED'));
+    else action.resolve({ text: 'late' });
+    await expect(pending).rejects.toThrow();
+    await cleanup;
+    await new DeviceShareHost(root, workspace, () => true).resumeRevokedCleanup();
+    expect(workspace.release).toHaveBeenCalledTimes(['clean', 'closed-again'].includes(state) ? 1 : 0);
+  });
+
   it('counts in-flight requests against the owner replay limit before dispatch', async () => {
     const { call, workspace, allocate } = setup();
     const workspaceId = await allocate();
