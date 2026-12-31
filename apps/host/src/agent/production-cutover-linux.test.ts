@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { constants, existsSync } from 'node:fs';
 import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -641,10 +641,11 @@ test('verifyStaleChromiumSingleton admits stale crashed singletons and rejects l
   const profile = join(root, 'CindyGlobal');
   await mkdir(profile, { recursive: true });
 
+  const localHost = hostname();
   const lockPath = join(profile, 'SingletonLock');
   const cookiePath = join(profile, 'SingletonCookie');
   const socketPath = join(profile, 'SingletonSocket');
-  await symlink('linux-box-424242', lockPath);
+  await symlink(`${localHost}-424242`, lockPath);
   await symlink('1234567890123456789', cookiePath);
   await symlink(join(root, 'gone-chrome', 'SingletonSocket'), socketPath);
 
@@ -681,6 +682,14 @@ test('verifyStaleChromiumSingleton admits stale crashed singletons and rejects l
       bootStartNs: lockStat.mtimeNs + 1_000_000_000n,
       readCmdline: async () => `/opt/cindy/Cindy --user-data-dir=${profile}`,
     }),
+    { code: 'HANDOVER_UNVERIFIED' },
+  );
+
+  const foreignLock = join(root, 'foreign-SingletonLock');
+  await symlink(`${localHost}-other-424242`, foreignLock);
+  const foreignLockStat = await lstat(foreignLock, { bigint: true });
+  await assert.rejects(
+    verifyStaleChromiumSingleton(foreignLock, 'SingletonLock', foreignLockStat, { isPidAlive: () => false }),
     { code: 'HANDOVER_UNVERIFIED' },
   );
 

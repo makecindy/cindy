@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fsyncSync, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, symlink, unlink } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
@@ -54,6 +55,7 @@ export async function verifyStaleChromiumSingleton(
     bootStartNs?: bigint | null;
     isPidAlive?: (pid: number) => boolean;
     readCmdline?: (pid: number) => Promise<string | null>;
+    hostname?: string;
   },
 ): Promise<void> {
   if (!beforeStat.isSymbolicLink()) return refuse();
@@ -62,9 +64,11 @@ export async function verifyStaleChromiumSingleton(
   const target = await readlink(entryPath);
   if (!target || target.includes('\0')) return refuse();
   if (name === 'SingletonLock') {
-    const match = /^[^/]+-([1-9]\d{0,9})$/.exec(target);
+    const match = /^([^/]+)-([1-9]\d{0,9})$/.exec(target);
     if (!match) return refuse();
-    const pid = Number(match[1]);
+    const expectedHostname = options?.hostname ?? hostname();
+    if (!expectedHostname || match[1] !== expectedHostname) return refuse();
+    const pid = Number(match[2]);
     if (!Number.isSafeInteger(pid) || pid < 1 || pid > 0x7fffffff) return refuse();
     const alive = (options?.isPidAlive ?? defaultIsPidAlive)(pid);
     if (alive) {

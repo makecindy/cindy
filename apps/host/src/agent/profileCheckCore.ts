@@ -28,8 +28,13 @@ const LINUX_SOURCE_TRANSIENT = new Set([
   'cindy-versions',
   'host-api-token',
 ]);
-const LINUX_ACCOUNT_COMPANION = /^(cindy-.+\.db)-(?:wal|shm|journal)$/;
+const LINUX_SOURCE_TRANSIENT_SQLITE = /^(?:writer-admission\.sqlite|handover-reboot\.sqlite|cindy-host-.*\.lock\.db)(?:-(?:shm|wal|journal))?$/;
+const LINUX_ACCOUNT_COMPANION = /^(cindy-.+\.db)-(?:wal|shm)$/;
 const LINUX_IMPORT_MARKER = '.host-profile-import';
+
+function isLinuxSourceTransient(name: string): boolean {
+  return LINUX_SOURCE_TRANSIENT.has(name) || LINUX_SOURCE_TRANSIENT_SQLITE.test(name);
+}
 
 function entryKind(path: string | undefined): ProfileEntryKind {
   if (path === undefined) return 'unknown';
@@ -60,7 +65,7 @@ async function scanLinuxImportConstraints(root: string): Promise<void> {
         if (name === WRITER_ADMISSION_MARKER_FILE || name === LINUX_IMPORT_MARKER || name.startsWith('.host-import-')) {
           throw new AdmissionError('HANDOVER_UNVERIFIED');
         }
-        if (LINUX_SOURCE_TRANSIENT.has(name)) {
+        if (isLinuxSourceTransient(name)) {
           if (name === 'cindy-versions' && stat.isDirectory()) continue;
           if ((name === 'SingletonLock' || name === 'SingletonCookie' || name === 'SingletonSocket') && stat.isSymbolicLink()) continue;
           if (stat.isDirectory()) {

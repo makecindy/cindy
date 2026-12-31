@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { existsSync, promises as fs, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
@@ -736,9 +736,10 @@ test('Linux import copies dialogue/workspace hard links as independent files and
   await fs.mkdir(join(source, 'owners', 'owner-a', 'dialogues', '2026-12-01', 'app', 'node_modules', 'dep'), { recursive: true });
   await fs.link(storeFile, dialogueDep);
 
+  const localHost = hostname();
   const deadChild = await promisify(execFile)(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']);
   const deadPid = Number(deadChild.stdout.trim());
-  await fs.symlink(`crashed-host-${deadPid}`, join(source, 'SingletonLock'));
+  await fs.symlink(`${localHost}-${deadPid}`, join(source, 'SingletonLock'));
   await fs.symlink('9876543210987654321', join(source, 'SingletonCookie'));
   await fs.symlink(join(root, 'gone-tmp', 'SingletonSocket'), join(source, 'SingletonSocket'));
   await fs.writeFile(join(source, 'settings.json'), '{"ok":true}\n');
@@ -760,7 +761,15 @@ test('Linux import copies dialogue/workspace hard links as independent files and
   const liveTarget = join(root, 'live-target');
   await fs.mkdir(liveSource, { recursive: true, mode: 0o700 });
   await fs.mkdir(liveTarget, { recursive: true, mode: 0o700 });
-  await fs.symlink(`live-host-${process.pid}`, join(liveSource, 'SingletonLock'));
+  await fs.symlink(`${localHost}-${process.pid}`, join(liveSource, 'SingletonLock'));
   await assert.rejects(importLinuxProfileOnce(liveSource, liveTarget, () => {}), { code: 'HANDOVER_UNVERIFIED' });
   assert.deepEqual(await fs.readdir(liveTarget), []);
+
+  const foreignSource = join(root, 'foreign-source');
+  const foreignTarget = join(root, 'foreign-target');
+  await fs.mkdir(foreignSource, { recursive: true, mode: 0o700 });
+  await fs.mkdir(foreignTarget, { recursive: true, mode: 0o700 });
+  await fs.symlink(`${localHost}-other-${deadPid}`, join(foreignSource, 'SingletonLock'));
+  await assert.rejects(importLinuxProfileOnce(foreignSource, foreignTarget, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  assert.deepEqual(await fs.readdir(foreignTarget), []);
 });

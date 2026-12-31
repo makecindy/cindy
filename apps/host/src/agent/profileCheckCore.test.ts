@@ -162,6 +162,26 @@ test('linux import pre-check allows user hard links and singletons while refusin
   });
   rmSync(orphanWal);
 
+  for (const transientSidecar of [
+    'writer-admission.sqlite-wal',
+    'writer-admission.sqlite-shm',
+    'handover-reboot.sqlite-wal',
+    'cindy-host-service.lock.db-wal',
+    'cindy-host-other.lock.db-shm',
+  ]) {
+    writeAt(join(profile, transientSidecar), 'sidecar');
+  }
+  assert.deepEqual(await checkSharedProfile(profile, false, { linuxImport: true }), { ok: true });
+  for (const transientSidecar of [
+    'writer-admission.sqlite-wal',
+    'writer-admission.sqlite-shm',
+    'handover-reboot.sqlite-wal',
+    'cindy-host-service.lock.db-wal',
+    'cindy-host-other.lock.db-shm',
+  ]) {
+    rmSync(join(profile, transientSidecar));
+  }
+
   if (process.getuid?.() !== 0) {
     const secret = join(profile, 'owners', 'a', 'dialogues', 'd', 'secret.txt');
     writeAt(secret, 'hidden');
