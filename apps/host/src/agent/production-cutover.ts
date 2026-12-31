@@ -439,8 +439,10 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       async checkpoint(assertCanPublish?: () => void) {
         verifyReceipt();
         assertCanPublish?.();
-        const cohort = await inventory();
-        const fingerprint = await proof.rememberShutdown();
+        const processes = inventory();
+        processes.catch(() => {});
+        const fingerprint = await proof.rememberShutdown(processes);
+        const cohort = await processes;
         verifyReceipt();
         assertCanPublish?.();
         const id = randomUUID();
