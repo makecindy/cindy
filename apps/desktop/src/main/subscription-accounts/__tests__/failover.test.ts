@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   usage: vi.fn(),
   read: vi.fn(),
   routedAccount: null as string | null,
+  reserve: undefined as number | undefined,
   routeAllowed: true,
   autoSwitch: true,
   mixed: false,
@@ -184,7 +185,7 @@ vi.mock('../store.js', () => ({
 
 vi.mock('../../model-groups/sessionBindings.js', () => ({
   readModelGroupRoutedAccount: async () => h.routedAccount,
-  readModelGroupReserveForDispatch: async () => undefined,
+  readModelGroupReserveForDispatch: async () => h.reserve,
 }));
 
 vi.mock('../runtime.js', async (importOriginal) => {
@@ -239,6 +240,7 @@ beforeEach(() => {
   h.cooling = {};
   h.storedUsage.clear();
   h.routedAccount = null;
+  h.reserve = undefined;
   h.routeAllowed = true;
   h.autoSwitch = true;
   h.mixed = false;
@@ -1398,4 +1400,46 @@ describe('pre-send failover for a Claude task bound to an account whose five-hou
       }
     },
   );
+});
+
+describe('Claude reserve before a local message', () => {
+  const row: AccountFailoverSession = {
+    status: 'active', agentKind: 'cc', providerId: 'anthropic', model: MODEL, sdkSessionId: 'sdk-reserve',
+  };
+  const usageOf = (levels: Record<string, number | null>) => h.usage.mockImplementation(async (_provider: string, dir: string) => {
+    const utilization = levels[dir.endsWith('second') ? 'second' : 'default']!;
+    if (utilization === null) throw new Error('usage endpoint unavailable');
+    return { claudeUsage: { updatedAt: Date.now(), fiveHour: null,
+      sevenDay: { utilization, resetsAt: Date.now() / 1000 + 86_400 }, scoped: [] } };
+  });
+  const prepare = async () => {
+    h.bindings.set('task:reserve-task', { providerId: 'anthropic', accountId: 'default' });
+    const rebuild = vi.fn(async () => {});
+    const moved = await prepareSubscriptionAccountFailover('reserve-task', {
+      readSession: async () => ({ ...row }), isRunning: () => false, rebuild,
+    });
+    return { moved, rebuild, accountId: h.bindings.get('task:reserve-task')?.accountId };
+  };
+
+  it.each([
+    ['a reached reserve', 96], ['an unreadable quota', null],
+  ] as const)('moves the task to an account above the reserve after %s', async (_name, level) => {
+    h.reserve = 5;
+    usageOf({ default: level, second: 20 });
+    const result = await prepare();
+    expect(result).toMatchObject({ moved: true, accountId: 'second' });
+    expect(result.rebuild).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['every other account is also below the reserve', 5, { default: 96, second: 97 }],
+    ['the bound account is still above the reserve', 5, { default: 80, second: 20 }],
+    ['no reserve is configured', undefined, { default: 96, second: 20 }],
+  ] as const)('keeps the task on its account when %s', async (_name, reserve, levels) => {
+    h.reserve = reserve;
+    usageOf(levels);
+    const result = await prepare();
+    expect(result).toMatchObject({ moved: false, accountId: 'default' });
+    expect(result.rebuild).not.toHaveBeenCalled();
+  });
 });
