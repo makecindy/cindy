@@ -274,9 +274,11 @@ import {
   saveDraft as saveComposerDraft,
   setDraftPermissionOverride,
   subscribeDraftContent,
+  tiptapDocHasContent,
   watchRemoteComposerDraft,
   clearComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
+import { normalizeComposerDocumentJSON } from '@/lib/composerListDocument';
 import { useProvisionalDraftEmptyCleanup } from './hooks/useProvisionalDraftEmptyCleanup';
 import {
   canOpenProvisionalDraftTask,
@@ -862,6 +864,22 @@ interface DraftTargetRequest {
     providers: ProviderView[];
   };
 }
+
+const insertedSuggestionPrompts = new Set<string>();
+const normSuggestionBlock = (n: JSONContent): JSONContent =>
+  n.type === 'orderedList' ? { ...n, attrs: { start: 1, marker: '.', separator: ' ', ...n.attrs } }
+  : n.type === 'bulletList' ? { ...n, attrs: { marker: '-', separator: ' ', ...n.attrs } } : n;
+const matchInsertedSuggestionPrefix = (blocks: readonly JSONContent[]): number => {
+  let matched = 0;
+  for (const prevPrompt of insertedSuggestionPrompts) {
+    const prev = normalizeComposerDocumentJSON(plainTextToTiptapDoc(prevPrompt)).content ?? [];
+    if (prev.length > matched && prev.length <= blocks.length &&
+      prev.every((n, i) => JSON.stringify(normSuggestionBlock(blocks[i])) === JSON.stringify(normSuggestionBlock(n)))) {
+      matched = prev.length;
+    }
+  }
+  return matched;
+};
 
 export function NewMakerDraftRoute() {
   const { state } = useLocation();
@@ -10176,15 +10194,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
   }, []);
   const fillComposerWithSuggestion = useCallback((prompt: string): boolean => {
     if (sendInFlightRef.current || composerMutationLockedRef.current) return false;
+    flushDraft(NEW_MAKER_DRAFT_KEY);
     const existing = getComposerDraft(NEW_MAKER_DRAFT_KEY);
-    clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
-    saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
-      ...existing,
-      text: plainTextToTiptapDoc(prompt),
-      attachments: existing?.attachments ?? [],
-    });
+    const nextDoc = normalizeComposerDocumentJSON(plainTextToTiptapDoc(prompt));
+    const existingBlocks = tiptapDocHasContent(existing?.text) ? normalizeComposerDocumentJSON(existing!.text!).content ?? [] : [];
+    const prevLen = matchInsertedSuggestionPrefix(existingBlocks);
+    const rest = prevLen > 0 ? existingBlocks.slice(prevLen) : existingBlocks;
+    const hasRest = rest.some(tiptapDocHasContent);
+    const text = hasRest ? { type: 'doc', content: [...(nextDoc.content ?? []), ...rest] } : nextDoc;
+    insertedSuggestionPrompts.add(prompt);
+    if (!hasRest) clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+    saveComposerDraft(NEW_MAKER_DRAFT_KEY, { ...existing, text, attachments: existing?.attachments ?? [] });
     return true;
-  }, []);
+  }, [NEW_MAKER_DRAFT_KEY]);
   const handleResolveBranchConflict = useCallback(
     (info: DivergedBranchResolveInfo) => {
       const prompt = buildBranchConflictResolvePrompt(t, {
