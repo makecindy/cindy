@@ -31,7 +31,7 @@ type CodexEngine = Pick<CodexAgent, 'refreshLocalModels' | 'disposeAccountHosts'
 const RESERVE_FAILURE_LOG_INTERVAL_MS = 60_000;
 const log = createLogger('host-subscription-accounts');
 
-function createReserveFailureLog(): ReportReserveFailure {
+export function createReserveFailureLog(): (stage: string, code: string) => void {
   const loggedAt = new Map<string, number>();
   return (stage, code) => {
     const key = `${stage}:${code}`;
