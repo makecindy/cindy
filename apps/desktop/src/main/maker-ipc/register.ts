@@ -30996,6 +30996,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertTrustedAppRendererEvent(event);
     return memoryMaintenance.run();
   });
+  ipcMain.handle(MAKER_INVOKE.MEMORY_TIDY_RUN_DETAIL, (event, runId: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return memoryMaintenance.runDetail(runId);
+  });
+  ipcMain.handle(MAKER_INVOKE.MEMORY_TIDY_RUN_UNDO, (event, runId: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return memoryMaintenance.undoRun(runId);
+  });
 
   const makerMemoryEntriesService = createMakerMemoryEntriesService({
     getManager: () => {
