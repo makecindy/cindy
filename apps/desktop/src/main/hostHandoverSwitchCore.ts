@@ -4,6 +4,8 @@ import { atomicWriteFileSync, readAtomicFileSync } from './utils/atomicWriteFile
 
 export type PackagedHandover = 'off' | 'on' | 'stop';
 
+export const HANDOVER_SWITCH_REQUIRES_BETA = true;
+
 const ARGUMENT = '--handover-to-host';
 
 function readSaved(file: string): { enabled?: boolean; failed: boolean } {
@@ -33,17 +35,25 @@ export function createHandoverSwitch(input: {
   region: string;
   argv: string[];
   started: () => boolean;
+  beta?: () => boolean;
 }) {
   const { packaged } = input;
   const file = join(input.appData, `.cindy-handover-switch-${input.region}.json`);
   const requested = packaged !== null && takeArgument(input.argv);
   let withdrawn = false;
   const save = (state: { enabled: boolean; failed?: true }) => atomicWriteFileSync(file, `${JSON.stringify(state)}\n`);
+  const defaultOpen = () => {
+    if (packaged !== 'on') return false;
+    if (!HANDOVER_SWITCH_REQUIRES_BETA) return true;
+    try { return input.beta ? input.beta() : true; } catch { return false; }
+  };
   const open = () => packaged !== null && !withdrawn &&
-    (requested || (packaged !== 'stop' && (readSaved(file).enabled ?? packaged === 'on')));
+    (requested || (packaged !== 'stop' && (readSaved(file).enabled ?? defaultOpen())));
   return {
     open,
     offered: packaged === 'off' || packaged === 'on',
+    chosen: () => readSaved(file).enabled === true,
+    started: () => input.started(),
     withdrawn: () => withdrawn,
     failed: () => readSaved(file).failed,
     choose(enabled: boolean) {
