@@ -4,6 +4,7 @@ import { Stack, useFocusEffect } from 'expo-router';
 import { stackGestureOptions } from '@/platform/stackScreenOptions';
 import { useIsFocused } from 'expo-router/react-navigation';
 import { AppState, BackHandler, Platform, StyleSheet, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
@@ -49,6 +50,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
   returnsToTaskList?: boolean;
 }) {
   const { colors } = useTheme();
+  const { top } = useSafeAreaInsets();
   const { t } = useTranslation();
   const focused = useIsFocused();
   const push = useGuardedPush();
@@ -173,7 +175,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
   const nativeHeader = usesNativeStackHeader();
   const optionsVisible = taskActions.actionSheetSession !== null;
   const renameVisible = taskActions.renameSessionTarget !== null;
-  return <View style={[styles.page, { backgroundColor: colors.surface }]}>
+  return <View style={[styles.page, { backgroundColor: colors.surface, paddingTop: Platform.OS === 'android' ? top : 0 }]}>
     {returnsToTaskList ? <Stack.Screen options={stackGestureOptions(nativeBackMatchesHome)} /> : null}
     <SimpleStackHeader title={session.title} onBack={back} rightToolbar={nativeHeader ? (
       <Stack.Toolbar placement="right"><Stack.Toolbar.Button icon="ellipsis"
