@@ -3436,6 +3436,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const versionChanged = Boolean(
       observedVersion && previous?.appVersion && observedVersion !== previous.appVersion,
     );
+    const versionLearned = Boolean(observedVersion && previous && !previous.appVersion);
+    const verdictReleased = versionLearned && isRemoteDeviceUnsupported(deviceId);
     const wentOffline = !presence.online && previous?.online === true;
     const cameOnline = presence.online && previous?.online !== true;
     const peer: RemoteDraftPeerState = {
@@ -3443,13 +3445,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       online: presence.online,
       appVersion: observedVersion ?? previous?.appVersion,
       epoch: !previous || versionChanged || wentOffline ? ++nextRemotePeerEpoch : previous.epoch,
-      capabilityEpoch: !previous || versionChanged ? ++nextRemotePeerEpoch
+      capabilityEpoch: !previous || versionChanged || versionLearned ? ++nextRemotePeerEpoch
         : wentOffline ? capabilityEpochAfterRelink(previous) : previous.capabilityEpoch,
       acceptedCalls: previous?.acceptedCalls ?? 0,
     };
     rememberRemotePeer(deviceId, peer);
     if (!presence.online) return;
-    if (cameOnline || versionChanged) {
+    if (cameOnline || versionChanged || verdictReleased) {
       void flushRemoteDevicePending(deviceId, 'refresh');
       return;
     }

@@ -5,13 +5,16 @@ import {
   COMPOSER_DRAFT_GET_CHANNEL,
   COMPOSER_DRAFT_MUTATE_CHANNEL,
   COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS,
+  type ComposerDraftAttachment,
   type ComposerDraftMutation,
+  type ComposerDraftRecord,
 } from '@cindy/device-link';
 import {
   clearDraft,
   getDraft,
   saveDraft,
   setComposerDraftOwner,
+  waitForComposerDraftHydration,
   watchRemoteComposerDraft,
 } from '@/lib/composerDraftStore';
 import {
@@ -22,6 +25,7 @@ import {
   composerDocumentToPlainText,
   plainTextToComposerDocument,
 } from '@/lib/composerListDocument';
+import { remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { useComposerDraftHost } from '@/state/useComposerDraftHost';
 
 const LEGACY_PEER = 'mac-studio';
@@ -362,6 +366,181 @@ describe('composer draft sync towards a peer that predates draft sync', () => {
     reopenListener?.({ deviceId: LEGACY_PEER });
     await settle();
     expect(mutateCalls()).toHaveLength(1 + DIRTY_DRAFTS);
+  });
+
+  it('retries once the version of a peer that refused while unversioned becomes known', async () => {
+    await startWithDirtyDrafts();
+    await emitPresence({ appVersion: undefined });
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    peerVersion = UPGRADED_VERSION;
+    await emitPresence({ appVersion: UPGRADED_VERSION });
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+    await emitPresence({ online: false, appVersion: UPGRADED_VERSION });
+    await emitPresence({ appVersion: UPGRADED_VERSION });
+
+    const pushedTexts = mutateCalls().slice(1)
+      .map(([, , args]) => (args as ComposerDraftMutation[])[0])
+      .map((mutation) => (mutation.op === 'setText' ? mutation.text : ''));
+    expect(pushedTexts.sort()).toEqual(
+      Array.from({ length: DIRTY_DRAFTS }, (_, index) => draftText(index)).sort(),
+    );
+  });
+
+  it('delivers a clear made after the first presence names the version of a peer that refused before it', async () => {
+    await startWithDirtyDrafts();
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    peerVersion = UPGRADED_VERSION;
+    presenceListener?.(presence({ appVersion: UPGRADED_VERSION }));
+    clearDraft(sessionKey(3));
+    await settle();
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+
+    const mutations = mutateCalls().slice(1)
+      .map(([, , args]) => (args as Array<Extract<ComposerDraftMutation, { sessionKey: string }>>)[0]);
+    expect(mutations.filter((mutation) => mutation.sessionKey === sessionKey(3)).map(({ op }) => op)).toEqual(['clear']);
+    expect(mutations.filter(({ op }) => op === 'setText')).toHaveLength(DIRTY_DRAFTS - 1);
+  });
+
+  it.each([
+    { outcome: 'refused', refused: true, clears: 2 },
+    { outcome: 'accepted', refused: false, clears: 1 },
+  ])('settles a clear that is in flight when the peer version becomes known and is then $outcome', async ({ refused, clears }) => {
+    ownerSeq += 1;
+    const ownerId = `legacy-peer-owner-${ownerSeq}`;
+    peerVersion = UPGRADED_VERSION;
+    writePersistedRemoteComposerDraft(`${ownerPrefix(ownerId)}${sessionKey(0)}`, {
+      v: 1,
+      deviceId: LEGACY_PEER,
+      sessionKey: sessionKey(0),
+      text: plainTextToComposerDocument(draftText(0)),
+      updatedAt: Date.now(),
+      revision: 0,
+      dirtyText: true,
+    });
+    transientFailure = true;
+    setComposerDraftOwner(ownerId);
+    renderHook(() => useComposerDraftHost());
+    await emitPresence({ appVersion: undefined });
+    transientFailure = false;
+    remoteInvoke.mockClear();
+
+    let answer!: () => void;
+    remoteInvoke.mockImplementationOnce((_deviceId: string, channel: string) => new Promise((resolve, reject) => {
+      answer = () => refused
+        ? reject(new Error(`Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${channel}' not allowed remotely`))
+        : resolve({ applied: true, revision: 1, draft: null });
+    }));
+    clearDraft(sessionKey(0));
+    await settle();
+    await emitPresence({ appVersion: UPGRADED_VERSION });
+    answer();
+    await settle();
+    vi.setSystemTime(Date.now() + 30_000);
+    await emitPresence({ appVersion: UPGRADED_VERSION, busy: true });
+    reopenListener?.({ deviceId: LEGACY_PEER });
+    await settle();
+
+    const ops = mutateCalls().map(([, , args]) => (args as ComposerDraftMutation[])[0].op);
+    expect(ops).toEqual(Array.from({ length: clears }, () => 'clear'));
+    expect(readPersistedRemoteComposerDrafts(ownerPrefix(ownerId))).toHaveLength(0);
+  });
+
+  it.each([
+    { order: 'after the refusal', refusedFirst: true },
+    { order: 'while the first request is in flight', refusedFirst: false },
+  ])('probes an unchanged legacy peer at most once more when its version becomes known $order', async ({ refusedFirst }) => {
+    let refuse!: (error: Error) => void;
+    if (!refusedFirst) remoteInvoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    await startWithDirtyDrafts();
+    await emitPresence({ appVersion: undefined });
+    await emitPresence();
+    if (!refusedFirst) {
+      refuse(new Error(`Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${COMPOSER_DRAFT_MUTATE_CHANNEL}' not allowed remotely`));
+      await settle();
+    }
+    const startedAt = Date.now();
+    for (let reconnect = 1; reconnect <= 5; reconnect += 1) {
+      vi.setSystemTime(startedAt + reconnect * 70_000);
+      reopenListener?.({ deviceId: LEGACY_PEER });
+      await settle();
+      await emitPresence({ appVersion: reconnect % 2 === 0 ? undefined : LEGACY_VERSION });
+    }
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+
+    for (let reconnect = 6; reconnect <= 50; reconnect += 1) {
+      vi.setSystemTime(startedAt + reconnect * 70_000);
+      if (reconnect % 2 === 0) await emitPresence({ online: false });
+      reopenListener?.({ deviceId: LEGACY_PEER });
+      await settle();
+      await emitPresence();
+    }
+    expect(remoteInvoke).toHaveBeenCalledTimes(5);
+  });
+
+  it.each([
+    { peer: 'upgraded', upgraded: true },
+    { peer: 'unchanged', upgraded: false },
+  ])('sends annotations again to an $peer peer whose version was unknown when it ignored them', async ({ upgraded }) => {
+    const adds: Array<Extract<ComposerDraftMutation, { op: 'addAttachment' }>> = [];
+    let keepsAnnotations = false;
+    let record: ComposerDraftRecord | null = null;
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey: args[0], draft: record, revision: record?.revision ?? 0 };
+      }
+      const mutation = args[0] as ComposerDraftMutation;
+      if (mutation.op !== 'addAttachment') return { applied: true, revision: record?.revision ?? 0, draft: record };
+      adds.push(mutation);
+      const { annotationStrokes, id, name, mimeType, size, ext, category } = mutation.attachment;
+      const attachment: ComposerDraftAttachment = {
+        id, name, mimeType, size, ext, category,
+        mediaUrl: `cindy-media://blobs/${(id === 'first' ? 'a' : 'b').repeat(64)}.png`,
+        addedAt: 1000,
+        ...(keepsAnnotations && annotationStrokes ? { annotationStrokes } : {}),
+      };
+      record = {
+        sessionKey: mutation.sessionKey,
+        text: '',
+        attachments: [...(record?.attachments ?? []).filter((item) => item.id !== id), attachment],
+        revision: adds.length,
+        updatedAt: 1000,
+      };
+      return { applied: true, revision: adds.length, attachment, draft: record };
+    });
+    ownerSeq += 1;
+    setComposerDraftOwner(`legacy-peer-owner-${ownerSeq}`);
+    renderHook(() => useComposerDraftHost());
+    await waitForComposerDraftHydration();
+    const remoteKey = remoteNewMakerDraftKey(LEGACY_PEER);
+    const strokes = [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.3, y: 0.3 }] }];
+    const image = (id: string, digit: string) => ({
+      id, name: `${id}.png`, path: `clipboard://${id}.png`, ext: '.png', size: 1024,
+      category: 'image' as const, mimeType: 'image/png', url: `cindy-media://blobs/${digit.repeat(64)}.png`,
+      annotationStrokes: strokes,
+    });
+    saveDraft(remoteKey, { text: null, attachments: [image('first', '1')] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(adds).toHaveLength(1);
+
+    keepsAnnotations = upgraded;
+    const appVersion = upgraded ? '0.1.250' : '0.1.200';
+    for (let reconnect = 0; reconnect < 3; reconnect += 1) {
+      await emitPresence({ appVersion });
+      reopenListener?.({ deviceId: LEGACY_PEER });
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(adds).toHaveLength(2);
+
+    if (!upgraded) return;
+    saveDraft(remoteKey, { text: null, attachments: [...(getDraft(remoteKey)?.attachments ?? []), image('second', '2')] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(adds.at(-1)?.attachment).toMatchObject({ id: 'second', annotationStrokes: strokes });
   });
 
   it('does not let a late refusal override a newer accepted draft call', async () => {
