@@ -445,29 +445,82 @@ export type ImBotAdapterChannel =
   | 'slack'
   | 'generic';
 
+export type ImBotMemberPermission = 'default' | 'all';
+
+export type ImBotConfiguredPermissionMode =
+  | 'ask'
+  | 'default'
+  | 'acceptEdits'
+  | 'plan'
+  | 'auto'
+  | 'bypassPermissions';
+
 export interface ImBotAdapterInput {
   readonly channel: ImBotAdapterChannel;
   readonly isOwner?: boolean;
   readonly chatKind: 'direct' | 'group';
   readonly companion?: boolean;
   readonly scope?: 'mutating' | 'destructive';
-  readonly configuredPermissionMode?: 'ask' | 'auto' | 'bypassPermissions';
+  readonly configuredPermissionMode?: ImBotConfiguredPermissionMode;
   readonly guestCapped?: boolean;
+  readonly memberPermission?: ImBotMemberPermission;
   readonly membersPaused?: boolean;
   readonly confirmationTimeoutMs?: number;
   readonly sessionId?: string;
   readonly botId?: string | null;
 }
 
+function configuredPermissionModeCap(
+  mode: ImBotConfiguredPermissionMode | undefined,
+): MaxPermissionModeCap | undefined {
+  if (mode === 'ask' || mode === 'default') return 'ask';
+  if (mode === 'auto' || mode === 'acceptEdits') return 'auto';
+  if (mode === 'bypassPermissions') return 'bypassPermissions';
+  return undefined;
+}
+
 export function adaptImBotToExecutionSubject(input: ImBotAdapterInput): ExecutionSubject {
+  const configuredCap = configuredPermissionModeCap(input.configuredPermissionMode);
   if (input.isOwner === true) {
     return sealSelfSubject('im-owner', {
       sessionId: input.sessionId,
       botId: input.botId,
-      ...(input.configuredPermissionMode && input.configuredPermissionMode !== 'bypassPermissions'
-        ? { lanePermissionModeCap: input.configuredPermissionMode }
+      ...(configuredCap && configuredCap !== 'bypassPermissions'
+        ? { lanePermissionModeCap: configuredCap }
         : {}),
     });
+  }
+  const confirmationSurface: 'desktop' | 'channel' =
+    input.channel === 'imessage' ? 'desktop' : 'channel';
+  if (input.memberPermission === 'all') {
+    const maxPermissionMode: MaxPermissionModeCap = configuredCap ?? 'bypassPermissions';
+    return sealExternalSubject(
+      {
+        surface: 'im-bot',
+        tier: 'trusted',
+        admission: input.membersPaused ? 'paused' : 'now',
+        maxPermissionMode,
+        forceConfirmProfile: 'guest-memory-only',
+        hardDenyDestructive: false,
+        skipTurnPolicyInBypass: true,
+        confirmationSurface,
+        confirmationTimeoutMs: input.confirmationTimeoutMs ?? 30 * 60_000,
+        sourceKind: input.chatKind,
+        requesterAuthority: input.isOwner === false ? 'guest' : 'unknown',
+        capabilities: {
+          workspaceWrite: 'allow',
+          memory: 'ask',
+          taskActions: 'deny',
+          crossSession: 'deny',
+          outboundIm: 'deny',
+          discordPersonal: 'deny',
+          imessageDirect: 'deny',
+          teammateManagement: 'deny',
+          plugins: 'allow',
+        },
+      },
+      { sessionId: input.sessionId },
+    );
   }
   const isCompanion = input.companion === true;
   const scope = input.scope ?? (input.channel === 'feishu' && !isCompanion ? 'mutating' : 'destructive');
@@ -480,13 +533,11 @@ export function adaptImBotToExecutionSubject(input: ImBotAdapterInput): Executio
       ? 'mutating'
       : 'destructive';
   const maxPermissionMode: MaxPermissionModeCap =
-    input.configuredPermissionMode === 'ask' || input.configuredPermissionMode === 'auto'
-      ? input.configuredPermissionMode
+    configuredCap === 'ask' || configuredCap === 'auto'
+      ? configuredCap
       : input.guestCapped
         ? 'auto'
         : 'bypassPermissions';
-  const confirmationSurface: 'desktop' | 'channel' =
-    input.channel === 'imessage' ? 'desktop' : 'channel';
   const skipTurnPolicyInBypass =
     isCompanion
     && input.guestCapped !== true
@@ -496,7 +547,7 @@ export function adaptImBotToExecutionSubject(input: ImBotAdapterInput): Executio
   return sealExternalSubject(
     {
       surface: 'im-bot',
-      tier: maxPermissionMode === 'ask' ? 'ask-owner' : 'ask-owner',
+      tier: 'ask-owner',
       admission: input.membersPaused ? 'paused' : 'now',
       maxPermissionMode,
       forceConfirmProfile,
@@ -507,7 +558,7 @@ export function adaptImBotToExecutionSubject(input: ImBotAdapterInput): Executio
       sourceKind: input.chatKind,
       requesterAuthority: input.isOwner === false ? 'guest' : 'unknown',
       capabilities: {
-        workspaceWrite: scope === 'mutating' ? 'ask' : 'ask',
+        workspaceWrite: 'ask',
         memory: 'ask',
         taskActions: 'deny',
         crossSession: 'deny',
@@ -860,14 +911,16 @@ export function evaluateTurnExecutionPolicy(
       confirmationSurface: 'desktop',
     };
   }
-  const cap: MaxPermissionModeCap = input.guestCapped
+  const trusted = subject.policy.tier === 'trusted';
+  const effectiveGuestCapped = input.guestCapped === true && !trusted;
+  const cap: MaxPermissionModeCap = effectiveGuestCapped
     ? PERMISSION_MODE_RANK[subject.policy.maxPermissionMode] < PERMISSION_MODE_RANK.auto
       ? subject.policy.maxPermissionMode
       : 'auto'
     : subject.policy.maxPermissionMode;
   const skipInBypass =
     input.taskPermissionMode === 'bypassPermissions'
-    && input.guestCapped !== true
+    && !effectiveGuestCapped
     && subject.policy.skipTurnPolicyInBypass;
   const attachTurnPolicy = subject.policy.forceConfirmProfile !== 'none' && !skipInBypass;
   return {
@@ -880,11 +933,48 @@ export function evaluateTurnExecutionPolicy(
     ...(subject.policy.confirmationTimeoutMs !== undefined
       ? { confirmationTimeoutMs: subject.policy.confirmationTimeoutMs }
       : {}),
-    autoReviewContext: {
-      requesterAuthority: subject.policy.requesterAuthority,
-      source: subject.policy.sourceKind,
-    },
+    ...(trusted
+      ? {}
+      : {
+          autoReviewContext: {
+            requesterAuthority: subject.policy.requesterAuthority,
+            source: subject.policy.sourceKind,
+          },
+        }),
   };
+}
+
+export interface ImTurnPermissionModeInput {
+  readonly basePermissionMode?: string | null;
+  readonly configuredPermissionMode?: string | null;
+  readonly guestCapped?: boolean;
+}
+
+export function resolveImTurnEffectivePermissionMode(
+  subject: ExecutionSubject,
+  input: ImTurnPermissionModeInput,
+): string | null {
+  assertSealedExecutionSubject(subject);
+  const desired = input.configuredPermissionMode ?? input.basePermissionMode ?? null;
+  if (!desired) return null;
+  const evaluation = evaluateTurnExecutionPolicy(subject, {
+    taskPermissionMode: desired,
+    guestCapped: input.guestCapped,
+  });
+  if (!evaluation.permissionModeCap) return desired;
+  return capPermissionMode(desired, evaluation.permissionModeCap) ?? desired;
+}
+
+export function requiresUnattachedExternalMemoryGuard(
+  subject: ExecutionSubject,
+  evaluation: Pick<TurnPolicyEvaluation, 'attachTurnPolicy'>,
+): boolean {
+  assertSealedExecutionSubject(subject);
+  return (
+    subject.zone === 'external'
+    && !evaluation.attachTurnPolicy
+    && evaluateCapabilityPolicy(subject, 'memory').verdict !== 'allow'
+  );
 }
 
 export interface TaskActionEvaluationInput {

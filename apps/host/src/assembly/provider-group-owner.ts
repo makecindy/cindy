@@ -106,8 +106,8 @@ export interface HostProviderGroupShareExecutionPort {
 }
 
 export interface HostProviderGroupOwnerSources extends Pick<ProviderGroupWiringSources,
-  'hostUsageService' | 'goal' | 'companionShadow' | 'withAvailabilityPolicyMutation'> {
-  codexRuntime(): (NonNullable<ReturnType<ProviderGroupWiringSources['codexRuntime']>> & HostCodexHistorySource) | null;
+  'hostUsageService' | 'fastPolicies' | 'goal' | 'companionShadow' | 'withAvailabilityPolicyMutation'> {
+  codexRuntime(): HostCodexHistorySource | null;
   nativeHistoryLink(): HostNativeHistoryLink | null;
   deviceLink(): Link | null;
   isProfileHeld(): boolean;
@@ -441,7 +441,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
         },
       }),
       hostUsageService: activeSources.hostUsageService,
-      codexRuntime: activeSources.codexRuntime,
+      fastPolicies: activeSources.fastPolicies,
       ...(activeSources.goal ? { goal: activeSources.goal } : {}),
       ...(activeSources.companionShadow ? { companionShadow: activeSources.companionShadow } : {}),
     });

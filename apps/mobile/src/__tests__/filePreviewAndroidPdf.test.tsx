@@ -165,11 +165,13 @@ vi.mock('@/session/MarkdownFileReader', () => ({}));
 vi.mock('@/session/mediaPlayerWebView', () => ({}));
 vi.mock('@/session/NativeVideoPlayer', () => ({}));
 vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => null }));
-vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: ({ onClose, onSaveFile, images, initialUrl }: {
+vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: ({ embedded, onClose, onSaveFile, images, initialUrl }: {
+  embedded?: { onDragAway(): void };
   onClose(): void; onSaveFile?: (...args: unknown[]) => unknown; images?: Array<{ payload?: { media?: Record<string, unknown> } }>; initialUrl?: string;
 }) => (
   <div>
     <button data-testid="lightbox.close" onClick={onClose} />
+    <button data-testid="lightbox.dragAway" onClick={embedded?.onDragAway} />
     {onSaveFile ? <button data-testid="lightbox.save" onClick={() => {
       const media = images?.[0]?.payload?.media ?? { kind: 'image', url: initialUrl, title: 'image', previewable: false };
       Promise.resolve(onSaveFile(media, initialUrl, media.mimeType, state.lightboxSignal)).then(
@@ -265,6 +267,24 @@ describe('Android file preview navigation', () => {
     expect(state.back).not.toHaveBeenCalled();
     act(() => lightbox()!.click());
     expect(state.back).toHaveBeenCalledOnce();
+  });
+
+  it.each([['dragAway', false], ['close', true]])('leaves with the image still on the page after %s: %s', async (action, stays) => {
+    state.params.relPath = 'docs/sample.png';
+    storeCachedListing(state.scope, '/repo', 'docs', [
+      { name: 'sample.png', relPath: state.params.relPath, type: 'file', size: 500, mtimeMs: 1 },
+    ]);
+    state.exportFile.mockResolvedValue('file:///sample.png');
+    await renderFocused(true);
+    const image = () => host.querySelector('[data-testid="filePreview.imagePage"]') !== null;
+    expect(image()).toBe(true);
+    act(() => host.querySelector<HTMLButtonElement>(`[data-testid="lightbox.${action}"]`)!.click());
+    expect(state.back).toHaveBeenCalledOnce();
+    expect(image()).toBe(stays);
+    await renderFocused(false);
+    expect(image()).toBe(stays);
+    await renderFocused(true);
+    expect(image()).toBe(true);
   });
 
   it('keeps Markdown image dismissal local and discards the overlay on blur', async () => {

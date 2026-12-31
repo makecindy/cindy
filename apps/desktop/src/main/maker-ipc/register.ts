@@ -355,6 +355,7 @@ import {
   listActivePluginImBindings, setPluginImPairingCandidates,
   readPluginImLaneModelOverride, reportPluginImStatus, resetPluginImLane, setPluginImLaneModel,
 } from '../im/shared/pluginImLaneRuntime.js';
+import { readCompanionImChatModelOverride } from '../im/shared/chatOverrides.js';
 import { noteSharedChannelSession } from '../im/shared/channelSessionLanes.js';
 import { hasPendingImSessionInput } from '../im/shared/orchestrator.js';
 import { isPluginImGuestRouteKey } from './pluginImTaskAdmissionCore.js';
@@ -1034,6 +1035,7 @@ import {
   writeAgentResourceSetting,
 } from '../maker-host/agent-resource-settings-store.js';
 import { createAgentResourceSettingsIpc } from './agent-resource-settings-ipc.js';
+import { resourceGovernor } from '../resource-governor/index.js';
 import {
   createBotDirectMessageService,
   type BotDirectMessageService,
@@ -4946,8 +4948,15 @@ const agentResourceSettingsIpc = createAgentResourceSettingsIpc({
   assertTrustedSender: (event) =>
     assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]),
   readState: readAgentResourceSettingsState,
-  write: writeAgentResourceSetting,
-  reset: resetAgentResourceSettings,
+  write: (key, value) => {
+    writeAgentResourceSetting(key, value);
+    resourceGovernor().refresh();
+  },
+  reset: () => {
+    const settings = resetAgentResourceSettings();
+    resourceGovernor().refresh();
+    return settings;
+  },
 });
 
 function memorySettingsWire() {
@@ -14956,6 +14965,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertModelCurrent?: () => void,
     applyOptions?: { restoring?: boolean },
   ) => applyScheduledModelSelection(await resolveScheduledExecutionSelection(sessionId, selection), {
+    restoring: applyOptions?.restoring,
     getTarget: async () => {
       const row = await agentSwitchDeps.getSessionRow(sessionId);
       const permanentBaseline = parseScheduledModelBaseline(row?.scheduledModelBaseline);
@@ -22881,6 +22891,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!row || (purpose === 'apply' && isShadowedCompanionSession(row, isCompanionShadowed))) return null;
       const groupRoute = groupModelOverrideForLane(row);
       const laneRoute = (options?.ignorePluginImOverride ? null : readPluginImLaneModelOverride(row.botId, sessionId, row.routeKey))
+        ?? readCompanionImChatModelOverride(row.botId, row.role, row.routeKey)
         ?? (groupRoute ? groupBotModelRoute(groupRoute) : null);
       const selection = laneRoute
         ? { chain: [laneRoute], followsCindyDefault: false }

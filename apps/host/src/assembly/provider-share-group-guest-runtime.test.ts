@@ -55,6 +55,7 @@ import {
 } from './provider-share-owner-inbound.js';
 import { createHostSubscriptionAccounts } from './subscription-accounts.js';
 import { createSessionControlAdmission } from './wiring/services.js';
+import { quietFastPolicies } from '../test-support/quiet-fast-policies.js';
 
 const CLAUDE_MODEL = 'claude-fable-5-2';
 const OPENAI_MODEL = 'gpt-5';
@@ -476,6 +477,7 @@ async function createJointFixture(t: TestContext, options: {
   const owner = wireHostProviderGroupOwner(services, store, {
     ...accountPorts,
     codexRuntime: () => null,
+    fastPolicies: () => quietFastPolicies,
     nativeHistoryLink: () => null,
     deviceLink: () => deviceLink as never,
     isProfileHeld: () => held,

@@ -2194,7 +2194,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           });
           await assertCurrent();
           group?.assertCurrent();
-          return current() ? result : denied;
+          if (!current()) return denied;
+          if (!result.ok) return result;
+          const callerPluginProviderId = isPluginEngineKind(row.agentKind) && row.providerId?.trim()
+            ? row.providerId.trim()
+            : undefined;
+          return callerPluginProviderId ? { ...result, callerPluginProviderId } : result;
         });
       },
       listAvailableModels: async params => {

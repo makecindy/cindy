@@ -2163,7 +2163,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         assertCurrent,
       );
       return probeClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-        { preSend: assertCurrent });
+        { preSend: assertCurrent, noResultCache: true });
     },
     onUnresponsiveChanged: (deviceId, unresponsive, recovered) => {
       broadcast(DEVICE_LINK_PUSH.RESPONSIVENESS_CHANGED, { deviceId, unresponsive, recovered });

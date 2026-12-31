@@ -46,6 +46,10 @@ export const OWNERSHIP_RULES = [
     reason: '信任其他系统账号的仓库须由本机窗口里的用户当面确认',
   },
   {
+    owner: 'B', reason: '本机供电不足时在桌面窗口提示 Agent 已放慢，并由窗口里的用户恢复原速', kind: 'invoke',
+    onlyModule: 'resource-governor/ipc.desktop.ts', channel: /^agent-power-notice:request$/,
+  },
+  {
     owner: 'B', reason: '可信桌面窗口撤销本机失败的待切换意图，不改生效路由或输入队列',
     kind: 'invoke', onlyModule: 'maker-ipc/register.ts',
     channel: /^maker:withdraw-failed-agent-switch$/,

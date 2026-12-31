@@ -15,6 +15,7 @@ import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/cod
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from '../../../desktop/src/main/provider-group/cooling.js';
 import { clearSubscriptionAccountCooling } from '../../../desktop/src/main/provider-group/coolingStore.js';
+import { freezeDesktopProviders } from '../../../desktop/src/main/provider-group/writeBarrierCore.js';
 import { saveCodexModelSnapshot } from '../../../desktop/src/main/subscription-accounts/codexModelSnapshot.js';
 import { poolBoundBelowReserve } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { accountDirectory, accountOwnerPrefix, defaultPool, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.js';
@@ -36,6 +37,16 @@ import { createHostProviderGroupAccountPorts, type HostProviderGroupAccountPorts
 import { createHostProviderGroupStore, hostProviderGroupOwnerAccountSources, hostProviderGroupOwnerExecution, hostProviderGroupOwnerPool } from './provider-group-owner.ts';
 import { createHostSubscriptionAccounts, type HostSubscriptionAccountsDeps } from './subscription-accounts.js';
 import type { HostSubscriptionAccountFactsDeps } from './subscription-account-facts.js';
+
+async function removeOnceSaved(folder: string) {
+  const writes = freezeDesktopProviders();
+  try {
+    await writes.drain(new AbortController().signal, () => {});
+  } finally {
+    writes.resume();
+  }
+  await fs.promises.rm(folder, { recursive: true, force: true });
+}
 
 const CLAUDE_MODEL = 'claude-fable-5-2';
 const CODEX_MODEL = 'gpt-5.4';
@@ -60,7 +71,7 @@ async function sharedFixture(
 ) {
   const cleanup = lifoCleanup(t);
   const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-shared-facts-')));
-  cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
+  cleanup.after(() => removeOnceSaved(tmp));
   const profile = path.join(tmp, 'CindyHost', resolveHostRegion());
   const codexHome = path.join(profile, 'codex-home');
   fs.mkdirSync(codexHome, { recursive: true });
@@ -452,7 +463,7 @@ test('groups see an account being signed in from the account settings, then read
 test('ports fail closed when activeHostSubscriptionAccounts is absent without creating a second source', async t => {
   const cleanup = lifoCleanup(t);
   const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-no-shared-')));
-  cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
+  cleanup.after(() => removeOnceSaved(tmp));
   const profile = path.join(tmp, 'CindyHost', resolveHostRegion());
   fs.mkdirSync(profile, { recursive: true });
   configureAppDataDir(tmp);
@@ -483,7 +494,7 @@ test('ports fail closed when activeHostSubscriptionAccounts is absent without cr
 test('the production ports read a legacy Codex account through the shared subscription accounts source', async t => {
   const cleanup = lifoCleanup(t);
   const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-account-ports-')));
-  cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
+  cleanup.after(() => removeOnceSaved(tmp));
   const profile = path.join(tmp, 'CindyHost', resolveHostRegion());
   const codexHome = path.join(profile, 'codex-home');
   fs.mkdirSync(codexHome, { recursive: true });
@@ -548,7 +559,7 @@ const authFailed = () => Object.assign(new Error('on hold'), { sdkError: 'accoun
 async function twoAccountRejectionFixture(t: TestContext, kind: SubscriptionProvider, model: string) {
   const cleanup = lifoCleanup(t);
   const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-shared-reject-')));
-  cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
+  cleanup.after(() => removeOnceSaved(tmp));
   const profile = path.join(tmp, 'CindyHost', resolveHostRegion());
   const codexHome = path.join(profile, 'codex-home');
   fs.mkdirSync(codexHome, { recursive: true });
@@ -817,7 +828,7 @@ for (const [name, kind, model] of KINDS) {
   test(`${name}: without activeHostSubscriptionAccounts, group refuses execution and never creates a second facts source`, async t => {
     const cleanup = lifoCleanup(t);
     const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-no-shared-exec-')));
-    cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
+    cleanup.after(() => removeOnceSaved(tmp));
     const profile = path.join(tmp, 'CindyHost', resolveHostRegion());
     fs.mkdirSync(profile, { recursive: true });
     configureAppDataDir(tmp);

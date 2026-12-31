@@ -33,7 +33,7 @@ import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionSt
 import { getActiveCatalog, setDiscoveredCodexModels } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { closeCliProxyBridge } from '../../../desktop/src/main/maker-host/cli-proxy-bridge.ts';
 import { createCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
-import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
+import { codexAccountDisplayKey, parseCodexAccountIdentity } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
 import { bindNativeProviderAuth, isNativeProviderAuthBound, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { bindModelGroupSession, readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
 import { createSubscriptionProvider, detachRemovedProviders, placeSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/placement.ts';
@@ -63,7 +63,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const home = process.env.CODEX_HOME ?? '';
 const catalog = ${JSON.stringify({ models: [{ slug: MODEL }] }, null, 2)};
-const record = (kind, extra = {}) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind, home, ...extra }) + '\\n');
+const record = (kind, extra = {}) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind, home, pid: process.pid, ...extra }) + '\\n');
 const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
 const args = process.argv.slice(2);
 const signedIn = () => { fs.copyFileSync(path.join(process.env.HOME, 'next-login.json'), path.join(home, 'auth.json')); const own = name => fs.existsSync(path.join(home, name)) ? fs.readFileSync(path.join(home, name), 'utf8') : ''; record('other', { settings: own('config.toml'), environment: own('.env') }); process.exit(0); };
@@ -75,6 +75,7 @@ if (args[0] === 'login' && fs.existsSync(path.join(process.env.HOME, 'wait-for-l
 } else {
 if (args[0] === 'login') signedIn();
 if (!args.includes('app-server')) { record('other', { args }); process.exit(0); }
+record('server');
 const ephemeral = args.some(arg => arg.includes('cli_auth_credentials_store="ephemeral"'));
 const onDisk = () => fs.existsSync(path.join(home, 'auth.json')) ? JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).tokens.access_token : null;
 let token = ephemeral ? null : onDisk();
@@ -275,12 +276,12 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
   t.after(() => claudeProxy.close());
   await claudeProxy.ready();
   graph = createHostAgentGraph({ userDataDir: profile, harnessRoot, gateway: null, getManagedSkills: () => [], binaryPath: () => claudeBinary, codexBinaryPath: () => codexBinary, piBinaryPath: piBinary,
-    codexRuntime, claudeProxy, mcpRuntime, mcpProviders: [], storage: new OwnerSessionStorage({ db: () => client }), isProfileHeld, profileHoldGeneration: () => holds, providerConfig: config, ...graphPorts } as never);
+    codexRuntime, fastPolicies: codexRuntime.fastPolicies, claudeProxy, mcpRuntime, mcpProviders: [], storage: new OwnerSessionStorage({ db: () => client }), isProfileHeld, profileHoldGeneration: () => holds, providerConfig: config, ...graphPorts } as never);
   t.after(() => graph.maker.shutdown?.());
   t.after(() => graph.piPackages.close());
   t.after(closeCliProxyBridge);
 
-  const calls = (kind: string): { kind: string; home: string; token: string | null; resumed: string | null }[] =>
+  const calls = (kind: string): { kind: string; home: string; pid: number; token: string | null; resumed: string | null }[] =>
     (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : []).filter(call => call.kind === kind);
   const accountOf = (token: string | null) => {
     const { id } = token ? JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString()).fake : { id: 'none' };
@@ -1452,4 +1453,116 @@ test('a connection that uses its own OpenAI key is left to the engine', unix, as
   await f.config.list();
 
   assert.equal(await f.beforeSend(RESERVE, 'own-key'), 'ok');
+});
+
+const handOver = (f: { hold(value: boolean): void }, change: () => void) => { f.hold(true); change(); f.hold(false); };
+const running = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+function putLogin(f: Awaited<ReturnType<typeof fixture>>, file: string, id: string, usedPercent: number, { serial = 1, identified = true, replace = false } = {}) {
+  f.nextLogin({ usedPercent }, serial, id);
+  const login = JSON.parse(fs.readFileSync(path.join(f.home, 'next-login.json'), 'utf8'));
+  if (!identified) delete login.tokens.id_token;
+  if (replace) fs.rmSync(file);
+  fs.writeFileSync(file, JSON.stringify(login), { mode: 0o600 });
+}
+
+for (const [name, account, options] of [
+  ['an extra ChatGPT account', SECOND, {}],
+  ['the main ChatGPT account', 'default', { replace: true }],
+  ['an extra ChatGPT account whose login does not say who it is', SECOND, { identified: false }],
+] as const) {
+  test(`once the desktop app signs ${name} in as someone else and hands the profile back, the account list shows the new login's quota`, unix, async t => {
+    const f = await fixture(t);
+    const file = path.join(f.directoryOf(account), 'auth.json');
+    const status = async () => (await readDefaultSubscriptionPoolView('openai')).accounts.find(item => item.id === account)?.status;
+    putLogin(f, file, account, 50, options);
+    assert.equal(await status(), 'ready');
+
+    handOver(f, () => putLogin(f, file, THIRD, 100, options));
+
+    assert.equal(await status(), 'limited');
+  });
+}
+
+test('once the desktop app signs a separate ChatGPT login in as someone else and hands the profile back, another computer is checked against the new login', unix, async t => {
+  const f = await ownLoginConnection(t, 50);
+  const signInOnDesktop = (id: string, usedPercent: number) => handOver(f, () => {
+    putLogin(f, f.authFile, id, usedPercent);
+    fs.writeFileSync(path.join(path.dirname(f.authFile), 'account.json'), JSON.stringify(parseCodexAccountIdentity(fs.readFileSync(f.authFile, 'utf8'))));
+  });
+  assert.equal(await f.beforeSend(), 'ok');
+
+  signInOnDesktop(THIRD, 95);
+  assert.equal(await f.beforeSend(), 'below-reserve');
+
+  signInOnDesktop(SECOND, 50);
+  assert.equal(await f.beforeSend(), 'ok');
+});
+
+test('reading the new login\'s quota after a handover leaves a running task alone', unix, async t => {
+  const f = await fixture(t);
+  const readQuota = () => f.graph.maker.readAgentAccountRateLimits('codex', `openai-account:${SECOND}`);
+  await writeAccountBindings(['task:task'], 'openai', SECOND);
+  await f.runTask('task', 'openai');
+  const task = f.calls('launch')[0]!.pid;
+  await readQuota();
+  const before = f.calls('server').at(-1)!.pid;
+  assert.notEqual(before, task);
+
+  handOver(f, () => putLogin(f, path.join(f.directoryOf(SECOND), 'auth.json'), THIRD, 95));
+
+  assert.equal((await readQuota()).rateLimits.primary?.usedPercent, 95);
+  assert.deepEqual([running(task), running(before)], [true, false]);
+});
+
+test('a handover that leaves the same ChatGPT account signed in keeps its quota process, even with a renewed token', unix, async t => {
+  const f = await fixture(t);
+  const readQuota = () => f.graph.maker.readAgentAccountRateLimits('codex', `openai-account:${SECOND}`);
+  await readQuota();
+  const started = f.calls('server').length;
+
+  handOver(f, () => putLogin(f, path.join(f.directoryOf(SECOND), 'auth.json'), SECOND, 10, { serial: 2 }));
+  await readQuota();
+
+  assert.equal(f.calls('server').length, started);
+});
+
+for (const [state, damage] of [
+  ['cannot be read', (file: string) => { fs.rmSync(file); fs.mkdirSync(file); }],
+  ['is empty', (file: string) => fs.writeFileSync(file, '')],
+  ['is only half written', (file: string) => fs.writeFileSync(file, fs.readFileSync(file, 'utf8').slice(0, 40))],
+] as const) {
+  test(`while a ChatGPT login file ${state}, its quota process keeps running, and a later account change is still noticed`, unix, async t => {
+    const f = await fixture(t);
+    const file = path.join(f.directoryOf(SECOND), 'auth.json');
+    const readQuota = async () => (await f.graph.maker.readAgentAccountRateLimits('codex', `openai-account:${SECOND}`)).rateLimits.primary?.usedPercent;
+    const saved = fs.readFileSync(file, 'utf8');
+    const restore = () => { fs.rmSync(file, { recursive: true }); fs.writeFileSync(file, saved, { mode: 0o600 }); };
+    assert.equal(await readQuota(), 10);
+    const started = f.calls('server').length;
+
+    damage(file);
+    assert.equal(await readQuota(), 10);
+    restore();
+    assert.equal(await readQuota(), 10);
+    assert.equal(f.calls('server').length, started);
+
+    putLogin(f, file, THIRD, 95);
+    assert.equal(await readQuota(), 95);
+    assert.equal(f.calls('server').length, started + 1);
+  });
+}
+
+test('the main ChatGPT account\'s quota follows a hard-linked Codex login file that was replaced during a handover', unix, async t => {
+  const f = await fixture(t, {}, false);
+  const readQuota = async () => (await f.graph.maker.readAgentAccountRateLimits('codex', 'openai')).rateLimits.primary?.usedPercent;
+  const shared = path.join(f.home, '.codex', 'auth.json');
+  const linked = path.join(f.profile, 'codex-home', 'auth.json');
+  assert.equal(await readQuota(), 10);
+  fs.rmSync(linked);
+  fs.linkSync(shared, linked);
+
+  handOver(f, () => putLogin(f, shared, THIRD, 95, { replace: true }));
+
+  assert.equal(await readQuota(), 95);
 });
