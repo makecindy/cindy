@@ -4578,6 +4578,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     let dispatchedCompanyTurn: Run['companyTurn'];
     let runtimeSelectionMutated = false;
     let reserveReplacementOffered = false;
+    let heldByFailedReserveCheck = false;
     try {
       if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'task has ended');
       if (!delegatedRunAllowed(run)) fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
@@ -4705,6 +4706,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'Account reached quota reserve');
             }
           }
+          heldByFailedReserveCheck = reserveStatus === 'check-failed';
           refuseForReserve(reserveStatus === 'below-reserve' ? 'belowReserve' : 'quotaUnreadable');
         }
         refuseForReserve('belowReserve');
@@ -4944,7 +4946,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const pluginSendFailure = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && run.localAccountSwitchOnly
           ? pluginAccountSendFailureOf(error, info) : null;
         const assignedQuota = run.kind === 'claude-code' && run.localAccountSwitchOnly && info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED';
-        const sendFailure = assignedQuota || isAccountSendFailure(info) ? info : pluginSendFailure;
+        const sendFailure = heldByFailedReserveCheck ? null
+          : assignedQuota || isAccountSendFailure(info) ? info : pluginSendFailure;
         const accountFailure = run.accountFailure !== undefined || sendFailure !== null;
         const previous = info.code === 'TURN_DISPATCH_REJECTED' && !accountFailure && !run.closing
           ? run.terminalOwnership?.rejectSend(callId) : undefined;
