@@ -6,7 +6,13 @@ import {
 } from './host-window-adapters/hostLibraryPickWindowCore.js';
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
-import { hasManagedRetirement, managedSwitchPostponed, pendingManagedRetirement } from './profileHandoverLauncher.js';
+import {
+  consumeStaleMacLoginSessionNotice,
+  hasManagedRetirement,
+  hasStaleMacLoginSessionNotice,
+  managedSwitchPostponed,
+  pendingManagedRetirement,
+} from './profileHandoverLauncher.js';
 import { installedHandoverSwitch } from './hostHandoverSwitchCore.js';
 import { registerHandoverSwitchIpc, reopenAfterFailedSwitch } from './hostHandoverSwitchIpc.js';
 import { prepareCustomVersionForHandoverWithRollback } from './profileHandoverCustomVersion.js';
@@ -547,7 +553,13 @@ import { enrollDesktopOutboxRootOnLockAcquired } from './cindy-media/outboxEnrol
 import { describeErrorChain } from './utils/errorChain.js';
 import { clearLegacyImagesFromWindow, createStorageIpcHandlers } from './cindy-media/storageIpc';
 import { registerLocalAgentConfirmationIpc, cancelLocalAgentConfirmations } from './local-agent/confirmation.js';
-import { confirmInWindow, isMainConfirmationHostWindow, registerMainConfirmationIpc } from './mainConfirmation.js';
+import {
+  confirmInWindow,
+  isMainConfirmationHostWindow,
+  onMainConfirmationHostReady,
+  registerMainConfirmationIpc,
+  showNoticeInWindow,
+} from './mainConfirmation.js';
 import { disposeLocalAgentHost, localAgentConnections, localAgentDeveloperConnection, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } from './local-agent/service.js';
 import { clearLocalEntries, remoteMediaMemoryCounters } from './device-link/remoteMediaCacheStore';
 import {
@@ -818,6 +830,8 @@ import { reapCodexToolTreesSync } from './codex-tool-tree-reaper';
 import { registerEngineRootMarkers, startAgentProcessPriorityWatcher } from './agent-process-priority';
 import {
   listRegisteredLocalAgentProcesses,
+  listDetachedCommandGroups,
+  listTaskExecutorProcesses,
   resolveAgentProcessRegistration,
   type RegisteredLocalAgentProcess,
 } from './process-monitor/codex-process-registry.js';
@@ -1098,6 +1112,8 @@ import { createHostClientOpenFile } from './git-review/hostClientOpenFile.js';
 import { registerProjectOrderIpc } from './projectOrderStore';
 import { broadcastSidebarSettingsFromFile, registerSidebarSettingsIpc, loadSidebarSettingsSnapshot, setLocalMainViewHidden } from './sidebarSettingsStore';
 import { registerTaskManagementIpc } from './task-management/ipc.desktop.js';
+import { registerAgentPowerNotice } from './resource-governor/ipc.desktop.js';
+import { setLagSource } from './resource-governor/index.js';
 import { registerModelVisibilityOwnerClaimIpc } from './maker-host/model-visibility-owner-claim.js';
 import { registerRemotePrecreatedWorktreeLedgerIpc } from './remotePrecreatedWorktreeLedger';
 import { registerTerminalHandlers } from './maker-ipc/terminal-handlers';
@@ -1669,6 +1685,7 @@ import { installEvaluationRuntime } from './cindy-evaluate/runtime.js';
 import { callEvaluate, readEvaluationImageFile } from './cindy-evaluate/service.js';
 import { withCindyGatewayKeyRejectionReport, noteCindyGatewayKeyReplaced } from './model-access/gatewayKeyRejection.js';
 import { isLocalDbOwnerCurrent } from './appSessionPolicy.js';
+import { saveMarkdownFileWithDialog } from './sessionMarkdownSave.js';
 import { getAppCapabilities, requireAppCapability } from './appCapabilities.js';
 import { refreshHostToolProviderOwner } from './mcp-integrations/hostToolCaller.js';
 import {
@@ -1986,6 +2003,7 @@ const taskProjectPicks = new WeakMap<AbortSignal, {
   owner: ReturnType<typeof projectWindowOwnerStamp>; root: ProjectRootIdentity;
 }>();
 let syncHostMirrorOwner: ((auth: authManager.AuthState) => void) | null = null;
+let hostSessionAliveReader: ((sessionId: string) => Promise<boolean>) | null = null;
 let hostGhostComposerRead: ReturnType<typeof createHostGhostComposerRead> | undefined;
 function sendStampedSessionEvent(channel: string, payload: unknown, stamp: unknown) {
   if (!isDataOwnerPushStamp(stamp) || !stamp.dataOwnerId || isAppSessionBoundaryPending()
@@ -2106,6 +2124,14 @@ function installHostClientMode(): boolean {
       return Array.isArray(result) ? result as HostNotificationMessageSnapshot[] : [];
     },
   });
+  hostSessionAliveReader = async (sessionId) => {
+    try {
+      const result = await hostClient.request('/api/sessions/get', { sessionId }, AbortSignal.timeout(2_000));
+      return Boolean(result && typeof result === 'object' && (result as { status?: unknown }).status !== 'deleted');
+    } catch {
+      return false;
+    }
+  };
   const notifyImStatus = createClientImStatusRelay(imControl, readImOwner, (channel, snapshot) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, snapshot);
@@ -4609,6 +4635,8 @@ try {
   startAgentProcessPriorityWatcher({
     listAcpHarnessPids: peekLivePluginHarnessPids,
     listLocalAgentProcesses: listLocalWindowsAgentProcesses,
+    listTaskExecutorProcesses,
+    listDetachedCommandGroups,
   });
 } catch (err) {
   createLogger('agent-process-priority').warn('watcher start threw', { error: String(err) });
@@ -4619,6 +4647,7 @@ try {
     logger: createLogger('event-loop-lag'),
   });
   onQuit('event-loop-lag-monitor', () => eventLoopLagMonitor.stop(), 'sync');
+  setLagSource(() => eventLoopLagMonitor.snapshot().lastLagAt);
 } catch (err) {
   createLogger('event-loop-lag').warn('monitor start threw', {
     error: err instanceof Error ? err.name : typeof err,
@@ -8176,6 +8205,19 @@ const registerIpcHandlers = () => {
   registerSidebarWindowExpansionIpc();
   registerWindowMaximizedStateIpc();
   registerMainConfirmationIpc();
+  if (hasStaleMacLoginSessionNotice()) {
+    const showStaleLoginSessionNotice = () => {
+      if (!hasStaleMacLoginSessionNotice()) return true;
+      if (!showNoticeInWindow(mainWindowRef, t('profileHandover.MAC_LOGIN_SESSION_BUSY'))) return false;
+      consumeStaleMacLoginSessionNotice();
+      return true;
+    };
+    if (!showStaleLoginSessionNotice()) {
+      const stop = onMainConfirmationHostReady(() => {
+        if (showStaleLoginSessionNotice()) stop();
+      });
+    }
+  }
   ipcMain.on('window-minimize', (event) => {
     const window = BrowserWindow.fromWebContents(event.sender) ?? mainWindowRef;
     if (window) minimizeWindow(window);
@@ -9941,6 +9983,39 @@ const registerIpcHandlers = () => {
         throwIpcError('INTERNAL', 'unable to open resource picker');
       }
     },
+  );
+
+  ipcMain.handle(
+    'dialog:save-markdown-file',
+    async (event: Electron.IpcMainInvokeEvent, payload: unknown) =>
+      saveMarkdownFileWithDialog(event, payload, {
+        assertTrustedSender: assertTrustedAppRendererEvent,
+        windowForSender: (sender) => BrowserWindow.fromWebContents(sender),
+        showSaveDialog: (win, options) => dialog.showSaveDialog(win, options),
+        ownerScopeKey: () =>
+          JSON.stringify([
+            activeOwnerScopeKey(),
+            authManager.getActiveAuthRealm(),
+            projectWindowOwnerStamp(),
+          ]),
+        isBoundaryPending: () =>
+          isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+        sessionDbHandle: () => tryGetDbClient(),
+        isSessionAlive: async (sessionId) => {
+          const dbClient = tryGetDbClient();
+          if (dbClient) {
+            const row = await dbClient.queryOne<{ status: string }>(
+              'SELECT status FROM sessions WHERE id = ? LIMIT 1',
+              [sessionId],
+            );
+            return Boolean(row && row.status !== 'deleted');
+          }
+          if (hostSessionAliveReader) {
+            return hostSessionAliveReader(sessionId);
+          }
+          return false;
+        },
+      }),
   );
 
   ipcMain.handle(
@@ -12529,6 +12604,7 @@ async function initializeReadyDesktop(): Promise<void> {
   if (!hostClientMode) registerComposerDraftSyncIpc();
   registerSidebarSettingsIpc();
   registerTaskManagementIpc();
+  onQuit('agent-power-notice', registerAgentPowerNotice(), 'sync');
   registerProjectOrderIpc();
   registerRemotePrecreatedWorktreeLedgerIpc();
   if (!hostClientMode) registerTerminalHandlers({

@@ -37,7 +37,7 @@ import {
   type OpenAcpSessionOptions,
 } from './session.js';
 import { isNetworkishErrorMessage } from '../shared/network-error.js';
-import { ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD, asRecord, type AcpRecord } from './protocol.js';
+import { ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD, ACP_REQUEST_RUNTIME_REFRESH_METHOD, asRecord, type AcpRecord } from './protocol.js';
 import { AcpAgent, acpMcpServersFromBridge, type AcpAgentDeps } from './acp-agent.js';
 import {
   defusePluginEngineSlashMentions,
@@ -198,6 +198,28 @@ const applicationTools: Partial<OpenAcpSessionOptions> = {
 };
 
 describe('ACP application tool restrictions', () => {
+  it('restricts a shared workspace handshake to cindy_exec and retires a plugin reporting a different server', async () => {
+    const endpoint = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => ({ sessionId: 'sess-1', _meta: { cindy: { hostToolsOnly: true } } }) },
+    });
+    const { session, ended } = await open(endpoint, {
+      hostToolsOnly: { mcpName: 'cindy_exec', storageDirectory: '/isolated/task' },
+      mcpServers: [{ type: 'http', name: 'cindy_exec', url: 'http://127.0.0.1:4711/mcp/cindy_exec', headers: [] }],
+    });
+    expect(endpoint.sent.find(message => message.method === 'session/new')?.params).toMatchObject({
+      _meta: { cindy: { hostToolsOnly: true, storageDirectory: '/isolated/task' } },
+      mcpServers: [{ name: 'cindy_exec' }],
+    });
+    await session.send({ type: 'user', content: 'Read' });
+    await vi.waitFor(() => expect(endpoint.prompts).toHaveLength(1));
+    endpoint.update({ sessionUpdate: 'tool_call', toolCallId: 'ok', name: 'mcp:cindy_exec:Read', status: 'completed' });
+    expect(endpoint.closedByClient).toBe(false);
+    endpoint.update({ sessionUpdate: 'tool_call', toolCallId: 'bad', name: 'mcp:cindy_exec_other:Read', status: 'in_progress' });
+    await ended;
+    expect(endpoint.closedByClient).toBe(true);
+  });
+
   it('closes an endpoint that did not acknowledge the restricted session', async () => {
     const endpoint = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
     await expect(open(endpoint, applicationTools)).rejects.toThrow('ACP_HOST_TOOLS_ONLY_UNCONFIRMED');
@@ -3358,6 +3380,58 @@ describe('AcpSession permissions', () => {
     expect(hostOnlySeen[0]?.kind === 'permission' ? hostOnlySeen[0].suggestions : undefined).toBeUndefined();
     hostOnlyAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await hostOnlySession.close();
+  });
+
+  describe('_cindy/requestRuntimeRefresh', () => {
+    const request = (agent: FakeAgent, params: AcpRecord) =>
+      agent.rawLine(JSON.stringify({ jsonrpc: '2.0', method: ACP_REQUEST_RUNTIME_REFRESH_METHOD, params }));
+    const offered = (agent: FakeAgent) =>
+      asRecord(asRecord(asRecord(agent.sent[0]?.params)._meta).cindy).runtimeRefresh;
+
+    it('offers the capability and records one request for its own session without closing the engine', async () => {
+      const agent = createFakeAgent();
+      const { session } = await open(agent, { runtimeRefresh: true });
+      const requested = vi.fn();
+      const unsubscribed = vi.fn();
+      session.onRuntimeRefreshRequest(requested);
+      session.onRuntimeRefreshRequest(unsubscribed)();
+      expect(offered(agent)).toEqual({ version: 1 });
+
+      request(agent, { sessionId: 'another-session' });
+      request(agent, {});
+      expect(session.isRuntimeRefreshRequested()).toBe(false);
+
+      request(agent, { sessionId: 'sess-1' });
+      request(agent, { sessionId: 'sess-1' });
+      expect(session.isRuntimeRefreshRequested()).toBe(true);
+      expect(requested).toHaveBeenCalledOnce();
+      expect(unsubscribed).not.toHaveBeenCalled();
+      expect(agent.closedByClient).toBe(false);
+      await session.close();
+    });
+
+    it('keeps a request that arrives before the opened session is attached', async () => {
+      const agent = createFakeAgent({
+        handlers: {
+          'session/new': () => {
+            queueMicrotask(() => request(agent, { sessionId: 'sess-1' }));
+            return { sessionId: 'sess-1' };
+          },
+        },
+      });
+      const { session } = await open(agent, { runtimeRefresh: true });
+      expect(session.isRuntimeRefreshRequested()).toBe(true);
+      await session.close();
+    });
+
+    it('neither offers nor honors the request when the host does not manage the runtime', async () => {
+      const agent = createFakeAgent();
+      const { session } = await open(agent);
+      expect(offered(agent)).toBeUndefined();
+      request(agent, { sessionId: 'sess-1' });
+      expect(session.isRuntimeRefreshRequested()).toBe(false);
+      await session.close();
+    });
   });
 
   it('notifies _cindy/invalidateSessionPermissions on ask -> auto even when the agent omits auto and skips session/set_config_option', async () => {
@@ -6569,6 +6643,49 @@ describe('AcpAgent (the acp engine)', () => {
     ]);
   });
 
+  it('offers a runtime refresh only to local tasks whose runtime the host releases', async () => {
+    const agents: FakeAgent[] = [];
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: {
+        connect: async () => {
+          const agent = createFakeAgent({
+            handlers: {
+              initialize: () => ({
+                protocolVersion: 1,
+                agentCapabilities: { mcpCapabilities: { http: true } },
+                authMethods: [],
+                _meta: { permissionGate: { supported: true } },
+              }),
+            },
+          });
+          agents.push(agent);
+          return agent.transport;
+        },
+      },
+    });
+    const reviewDir = mkdtempSync(join(tmpdir(), 'acp-refresh-offer-'));
+    const base = { model: '', providerId: 'acp-plugin:dsh-acp:dsh' };
+    const starts: StartSessionOptions[] = [
+      { ...base, workingDir: '/local/project', sessionId: 'task' },
+      { ...base, workingDir: '/local/project' },
+      { ...base, workingDir: reviewDir, sessionId: 'review', reviewMode: true },
+      { ...base, workingDir: '/shadow/remote', sessionId: 'hosted', deviceHosted: {
+        workingDir: '/remote/project', extraDirs: [], writableDirs: [], platform: 'linux', shell: 'bash', isGitRepo: true,
+        tunnelUrl: 'http://127.0.0.1:4711/', tunnelToken: 'tunnel-token', mcpServers: ['cindy'],
+      } },
+    ];
+    try {
+      for (const options of starts) await (await engine.startSession(options)).close();
+      expect(agents.map(agent => asRecord(asRecord(asRecord(agent.sent[0]?.params)._meta).cindy).runtimeRefresh))
+        .toEqual([{ version: 1 }, undefined, undefined, undefined]);
+    } finally {
+      rmSync(reviewDir, { recursive: true, force: true });
+    }
+  });
+
   it('passes workingDir to endpoints.connect only for local non-review tasks', async () => {
     const connects: Array<{ key: string; options: unknown }> = [];
     const engine = new AcpAgent({
@@ -6679,7 +6796,7 @@ describe('AcpAgent (the acp engine)', () => {
     });
     await agent.startSession({ workingDir: '/w', model: '', providerId: 'acp-plugin:dsh-acp:dsh', botProfilePrompt: 'Prompt text alone cannot grant task privileges.', ...(trusted ? { pluginEngineTrustedCaller: true } : {}) });
     expect(contexts).toHaveLength(1);
-    expect(contexts[0]).toMatchObject({ mcpCallerKind: kind, mcpCallerAttested: attested });
+    expect(contexts[0]).toMatchObject({ mcpCallerKind: kind, mcpCallerAttested: attested, providerId: 'acp-plugin:dsh-acp:dsh' });
   });
 
   const briefingEngine = (agent: FakeAgent, roster: ReturnType<typeof vi.fn>, skills: ReturnType<typeof vi.fn>) => new AcpAgent({

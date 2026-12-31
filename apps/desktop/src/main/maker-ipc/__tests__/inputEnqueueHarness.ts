@@ -119,7 +119,7 @@ export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?
 }
 
 export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unknown>) {
-  const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, ...bindings };
+  const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, net: { isOnline: () => true }, ...bindings };
   const fallback = new Function(...Object.keys(fallbackPorts), compiledGroupFallback)(...Object.values(fallbackPorts)) as UsageLimitAutoResume['onTurnError'];
   const ports = {
     mixedProviderCanRetryTurn: () => true,

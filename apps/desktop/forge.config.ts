@@ -2253,6 +2253,11 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          entry: 'src/main/doc-tools/readSheetUtilityProcess.ts',
+          config: 'vite.preload.config.ts',
+          target: 'preload',
+        },
+        {
           entry: 'src/main/skillhub/customizationScanProcess.ts',
           config: 'vite.node-worker.config.ts',
           target: 'preload',

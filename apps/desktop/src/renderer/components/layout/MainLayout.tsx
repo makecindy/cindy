@@ -79,6 +79,7 @@ import {
 import { useTaskLiveScreens } from '@/features/remote-desktop/useTaskLiveScreens';
 import { installLiveScreenRelay } from '@/features/remote-desktop/liveScreenRelay';
 import { AgentNetCredentialsBanner } from '@/components/layout/AgentNetCredentialsBanner';
+import { AgentPowerNoticeBanner } from '@/components/layout/AgentPowerNoticeBanner';
 import { CredentialStoreBanner } from '@/components/layout/CredentialStoreBanner';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { useAgentIslandRemoteSessionsSync } from '@/features/device-link/agentIslandRemoteSessions';
@@ -87,6 +88,7 @@ import { ScheduleSessionIndexOwner } from '@/features/scheduler/components/Sched
 import { usePendingAlertAttention } from '@/hooks/usePendingAlertAttention';
 import { SessionNotificationProvider } from '@/features/cc-agent/SessionNotificationProvider';
 import { OwnedSharedTasksProvider } from '@/features/device-link/OwnedSharedTasksProvider';
+import { useSharedTaskTasks } from '@/features/device-link/useSharedTaskTasks';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import {
@@ -496,9 +498,15 @@ function DeviceLinkRemoteProjectsOwner({
   return null;
 }
 
+function SharedTaskTasksOwner() {
+  useSharedTaskTasks();
+  return null;
+}
+
 export function MainLayout() {
   return (
     <OwnedSharedTasksProvider>
+      <SharedTaskTasksOwner />
       <SessionNotificationProvider>
         <MainLayoutContent />
       </SessionNotificationProvider>
@@ -2415,6 +2423,7 @@ function MainLayoutContent() {
                 >
                   <CredentialStoreBanner />
                   <AgentNetCredentialsBanner />
+                  <AgentPowerNoticeBanner />
                   {!isSecondaryWindow() && <div ref={setPerformanceTraceStatusHost} className="shrink-0" />}
                   <RightSidebarHostProvider value={rightSidebarHostBridge}>
                     <FadeSwitcher key={contentFeatureKey}>

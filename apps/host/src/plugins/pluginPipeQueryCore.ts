@@ -356,7 +356,8 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
   ): { ok: true; points: GhostControlPointInfo[] } | ReturnType<typeof readOrgImStatus> | { ok: false; errorCode: string }
     | Promise<GhostCindyPreferenceResult | GhostResourceUsageResult> {
     if (ctx.isBoundaryPending() || !ctx.isLive()) throw codedError('PLUGIN_PAGE_UNAVAILABLE');
-    const request = payload as { kind?: unknown; capability?: unknown } | null;
+    const request = payload as { kind?: unknown; capability?: unknown; mobilePageId?: unknown } | null;
+    if (request?.mobilePageId !== undefined) return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' };
     const kind = request?.kind;
     if (kind === 'control-points') {
       return { ok: true, points: getGhostControlPointInfo(ports.availableGhosts(), id) };

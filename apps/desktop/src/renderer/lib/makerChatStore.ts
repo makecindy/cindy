@@ -1,5 +1,9 @@
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { LocalHistoryPageRead } from './localHistoryPageRead';
+import {
+  parsePermissionAttachmentSummary,
+  type PermissionAttachmentSummary,
+} from './permissionAttachmentSummary';
 import type { PlanAnnotation } from '@/components/new-chat/planAnnotations';
 import { omittedImageName } from './omittedImageName';
 import { isCompactingWorkingStatus } from '../../shared/workingStatus';
@@ -262,6 +266,8 @@ import {
   type LoadedWindowIsland,
 } from '@/lib/searchJumpTargeting';
 import { extractIpcError, extractRemoteOptionalReadMiss, hostProfileHoldI18nKey } from '@/utils/ipcError';
+import { parseLocalSourceMissing, safeAttachmentDisplayName } from '../../shared/attachmentSafety';
+import { createIpcError } from '../../shared/ipc-errors';
 import { tryBeginAgentSendDispatch } from '@/lib/agentSwitchCoordinator';
 import { getUserPrompt } from '@/lib/userPromptStore';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
@@ -487,6 +493,14 @@ function remoteInputRefusalForError(error: unknown) {
     ? ipcError.message.startsWith(`[${ipcError.code}]`) ? ipcError.message : `[${ipcError.code}] ${ipcError.message}`
     : formatRemoteError(error).replace(/^Error invoking remote method .*?: Error: /, '');
   return remoteInputRefusal(message.replace(/^\[DEVICE_LINK_CHANNEL_NOT_ALLOWED\]/, '[CHANNEL_NOT_ALLOWED]'));
+}
+
+function missingAttachmentNames(error: unknown, queued: QueuedMessage): string[] | null {
+  const names = parseLocalSourceMissing(extractIpcError(error))
+    ?.map((index) => safeAttachmentDisplayName(queued.files?.[index]?.originalName ?? queued.files?.[index]?.name));
+  if (!names) return null;
+  const known = names.filter((name) => name !== undefined);
+  return known.length === names.length ? known : [];
 }
 
 function maintenanceInputRefused(error: unknown): boolean {
@@ -776,6 +790,8 @@ export interface AgentStatus {
   sideTaskRunning?: boolean;
 }
 
+export type { PermissionAttachmentSummary };
+
 export interface PendingPermission {
   sourceDescription?: string;
   requestId: string;
@@ -786,6 +802,7 @@ export interface PendingPermission {
   description?: string;
   suggestions?: unknown[];
   sharedProviderTrust?: SharedProviderCredentialTrustInfo;
+  attachmentSummary?: PermissionAttachmentSummary;
   autoReviewUnavailable?: boolean;
   autoReviewQuotaExhausted?: boolean;
   autoReviewReason?: string;
@@ -958,7 +975,8 @@ export interface QueuedMessage extends Omit<
 
 export type RemoteQueueDelivery = {
   state: 'failed' | 'unconfirmed';
-  refusal?: Exclude<ReturnType<typeof remoteInputRefusal>, undefined>;
+  refusal?: Exclude<ReturnType<typeof remoteInputRefusal>, undefined> | 'attachmentMissing';
+  missingAttachments?: string[];
   checking?: boolean;
 };
 
@@ -1135,7 +1153,9 @@ type RemoteClearRollbackSnapshot = Pick<
   | 'sdkSessionId'
   | 'agentStatus'
   | 'pendingQueue'
->;
+> & {
+  pendingUserPositions: ReadonlyMap<string, readonly string[] | undefined>;
+};
 
 interface RemoteClearFence {
   sessionId: string;
@@ -1236,9 +1256,20 @@ function isRemoteClearFenceExpired(fence: RemoteClearFence): boolean {
 
 function captureRemoteClearRollbackSnapshot(
   state: SessionChatState,
+  preClearState: SessionChatState | undefined,
 ): RemoteClearRollbackSnapshot {
+  const pendingUserPositions = new Map<string, ChatMessage['localSendPrecedingClientIds']>();
+  for (const item of preClearState?.pendingQueue ?? []) {
+    pendingUserPositions.set(item.clientId, undefined);
+  }
+  for (const message of preClearState?.messages ?? []) {
+    if (message.role === 'user' && message.isPendingPersist) {
+      pendingUserPositions.set(message.clientId, message.localSendPrecedingClientIds);
+    }
+  }
   return {
     messages: state.messages.filter((message) => !message.isPendingPersist),
+    pendingUserPositions,
     taskUpdates: new Map(state.taskUpdates),
     historyWindowIslands: state.historyWindowIslands,
     hasMoreMessages: state.hasMoreMessages,
@@ -1311,13 +1342,31 @@ function abandonExpiredRemoteClearFence(
   if (fence.rollbackSnapshot && sessions.has(sessionId)) {
     const snapshot = fence.rollbackSnapshot;
     setState(sessionId, (s) => {
-      const messages =
-        snapshot.messages.length > 0
-          ? mergeMessages(snapshot.messages, s.messages, { addOnly: true })
-          : s.messages;
+      let messages = s.messages;
+      if (snapshot.messages.length > 0) {
+        const beforeClear = new Map(snapshot.pendingUserPositions);
+        for (const message of snapshot.messages) {
+          beforeClear.set(message.clientId, message.localSendPrecedingClientIds);
+        }
+        messages = messages.map((message) => {
+          const preceding = message.localSendPrecedingClientIds;
+          if (!preceding) return message;
+          const restoredPreceding = beforeClear.has(message.clientId)
+            ? beforeClear.get(message.clientId)
+            : [...new Set([...beforeClear.keys(), ...preceding])];
+          return restoredPreceding === preceding
+            ? message
+            : { ...message, localSendPrecedingClientIds: restoredPreceding };
+        });
+        messages = mergeMessages(snapshot.messages, messages, { addOnly: true });
+      }
       const existingQueueIds = new Set(s.pendingQueue.map((item) => item.clientId));
+      const echoedUserIds = new Set(s.messages
+        .filter((message) => message.role === 'user' && !message.isPendingPersist)
+        .map((message) => message.clientId));
       const restoredQueue = snapshot.pendingQueue.filter(
-        (item) => !existingQueueIds.has(item.clientId),
+        (item) => !existingQueueIds.has(item.clientId)
+          && (item.pendingBatchDispatch || !echoedUserIds.has(item.clientId)),
       );
       const pendingQueue =
         restoredQueue.length > 0 ? [...restoredQueue, ...s.pendingQueue] : s.pendingQueue;
@@ -2850,6 +2899,7 @@ export interface SessionChatState {
   pendingTaskWakeDuringTurn: number;
   pendingTaskWakeStarted: boolean;
   awaitingContinuationStart?: boolean;
+  claudeContinuationActive?: boolean;
   pendingTaskWakeArmedAt: number | null;
   pendingTaskWakeGen: number;
   turnStoppedByUser: boolean;
@@ -7982,9 +8032,11 @@ export function handleStreamEvent(
       }
       if (isTurnContinuationBoundaryEvent(event)) {
         const finalized = finalizeStreamingInState(state);
+        const claudeContinuation = event.source === 'claude-code' && event.turnScope !== 'background';
         return {
           ...finalized,
-          awaitingContinuationStart: event.source === 'claude-code' && event.turnScope !== 'background',
+          awaitingContinuationStart: claudeContinuation,
+          claudeContinuationActive: claudeContinuation,
           streamingText: '',
           isStreaming: true,
           lastAgentMeta: incomingMeta ?? state.lastAgentMeta,
@@ -8061,10 +8113,19 @@ export function handleStreamEvent(
         }
       }
 
+      const settlesContinuation = state.claudeContinuationActive && state.pendingTaskWakeDuringTurn > 0 &&
+        event.source === 'claude-code' &&
+        event.turnScope !== 'background' && hasBackgroundAgentWork(event.sessionId, state);
       return {
         ...finalized,
         messages: [...doneMessages],
         awaitingContinuationStart: false,
+        claudeContinuationActive: false,
+        ...(settlesContinuation ? {
+          pendingTaskWake: Math.max(0, state.pendingTaskWake - state.pendingTaskWakeDuringTurn),
+          pendingTaskWakeDuringTurn: 0,
+          pendingTaskWakeStarted: false,
+        } : {}),
         lastGroupTaskReply: groupReply,
         streamingText: '',
         isStreaming: false,
@@ -8253,6 +8314,7 @@ export function handleStreamEvent(
         activeTurnRetryText: null,
         continuationTurnClientId: null,
         awaitingContinuationStart: false,
+        claudeContinuationActive: false,
         queueAbortPending: false,
         streamingText: '',
         ...permissionCards([]),
@@ -8286,6 +8348,7 @@ export function handleStreamEvent(
         description?: string;
         suggestions?: unknown[];
         sharedProviderTrust?: SharedProviderCredentialTrustInfo;
+        attachmentSummary?: PermissionAttachmentSummary;
         autoReviewUnavailable?: boolean;
         autoReviewQuotaExhausted?: boolean;
         autoReviewReason?: string;
@@ -8293,6 +8356,7 @@ export function handleStreamEvent(
       const permissions = allPendingPermissions(state);
       const index = permissions.findIndex(p => p.requestId === data.requestId);
       const previous = permissions[index];
+      const attachmentSummary = parsePermissionAttachmentSummary(data.attachmentSummary);
       const permission: PendingPermission = {
         requestId: data.requestId,
         toolName: data.toolName,
@@ -8303,6 +8367,7 @@ export function handleStreamEvent(
         sourceDescription: data.sourceDescription,
         suggestions: data.suggestions,
         ...(data.sharedProviderTrust ? { sharedProviderTrust: data.sharedProviderTrust } : {}),
+        ...(attachmentSummary ? { attachmentSummary } : {}),
         autoReviewUnavailable: data.autoReviewUnavailable === true,
         ...(data.autoReviewUnavailable === true && data.autoReviewQuotaExhausted === true ? { autoReviewQuotaExhausted: true } : {}),
         autoReviewReason: data.autoReviewReason,
@@ -8969,6 +9034,7 @@ function forceFinalizeOnSessionClosed(state: SessionChatState): SessionChatState
     continuationInFlightProjectionCapability: 'unknown',
     taskUpdates: stoppedTasks,
     awaitingContinuationStart: false,
+    claudeContinuationActive: false,
     pendingTaskWake: 0,
     pendingTaskWakeDuringTurn: 0,
     pendingTaskWakeStarted: false,
@@ -9156,13 +9222,17 @@ function handleStatusUpdate(
   const isTurnStart = update.isRunning && (!state.agentStatus.isRunning || opts?.forceTurnStart === true);
   const isContinuationStart =
     update.isRunning && state.awaitingContinuationStart === true && opts?.providerInitiatedTurn === true;
-  const startsWake = state.pendingTaskWake > 0 && (
-    isTurnStart ||
-    (isContinuationStart && !state.turnStoppedByUser && hasBackgroundAgentWork(update.sessionId, state))
-  );
+  const startsLocalContinuation = isContinuationStart && !state.turnStoppedByUser &&
+    hasBackgroundAgentWork(update.sessionId, state);
+  const startsWake = state.pendingTaskWake > 0 && (isTurnStart || startsLocalContinuation);
+  const settlesContinuation = isTurnComplete && state.claudeContinuationActive && state.pendingTaskWakeDuringTurn > 0 &&
+    hasBackgroundAgentWork(update.sessionId, state);
   const wakeFailedBeforeStart =
     isTurnComplete && state.pendingTaskWake > 0 && !state.agentStatus.isRunning &&
     state.pendingTaskWakeDuringTurn === 0 && !state.pendingTaskWakeStarted;
+  const consumedWakes = startsWake
+    ? (startsLocalContinuation ? Math.max(1, state.pendingTaskWakeDuringTurn) : 1)
+    : settlesContinuation ? state.pendingTaskWakeDuringTurn : wakeFailedBeforeStart ? 1 : 0;
 
   const tu = isTurnStart
     ? 0
@@ -9201,7 +9271,8 @@ function handleStatusUpdate(
     lastStopWasGroupLane: update.isRunning ? false : state.lastStopWasGroupLane,
     lastStopWasSilentCompletion: update.isRunning ? false : state.lastStopWasSilentCompletion,
     awaitingContinuationStart: update.isRunning && !isTurnStart && !isContinuationStart && state.awaitingContinuationStart,
-    pendingTaskWake: startsWake || wakeFailedBeforeStart ? state.pendingTaskWake - 1 : state.pendingTaskWake,
+    claudeContinuationActive: !isTurnComplete && (!isTurnStart || isContinuationStart) && state.claudeContinuationActive,
+    pendingTaskWake: Math.max(0, state.pendingTaskWake - consumedWakes),
     pendingTaskWakeDuringTurn: isTurnStart || startsWake || isTurnComplete ? 0 : state.pendingTaskWakeDuringTurn,
     pendingTaskWakeStarted: startsWake || (!isTurnComplete && state.pendingTaskWakeStarted),
     turnStoppedByUser: isTurnStart ? false : state.turnStoppedByUser,
@@ -10598,6 +10669,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         return;
       }
       const sharedProviderTrust = sharedProviderCredentialTrustInfo(request);
+      const attachmentSummary = metadata?.hostOwnedConfirmation === 'task_action'
+        ? parsePermissionAttachmentSummary(metadata.attachmentSummary)
+        : undefined;
       const data: CCAgentPermissionRequestPayload = {
         sessionId,
         requestId: request.requestId,
@@ -10608,6 +10682,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         description: typeof request.description === 'string' ? request.description : undefined,
         suggestions: Array.isArray(request.suggestions) ? request.suggestions : undefined,
         ...(sharedProviderTrust ? { sharedProviderTrust } : {}),
+        ...(attachmentSummary ? { attachmentSummary } : {}),
         autoReviewUnavailable: metadata?.autoReviewUnavailable === true,
         ...(metadata?.autoReviewUnavailable === true && metadata?.autoReviewUnavailableReason === 'quota_exhausted' ? { autoReviewQuotaExhausted: true } : {}),
         autoReviewReason: typeof metadata?.autoReviewReason === 'string' && metadata.autoReviewReason.trim()
@@ -14091,16 +14166,19 @@ async function dispatchRemoteOptimisticSend(
       if (extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED' && !record.needsDeliveryProof) {
         return { kind: 'failed', error };
       }
-      const refusal = remoteInputRefusalForError(error);
+      const missingAttachments = missingAttachmentNames(error, record.queued);
+      const refusal = missingAttachments ? 'attachmentMissing' : remoteInputRefusalForError(error);
       if (refusal === 'maintenanceRetry' && !record.needsDeliveryProof
           && record.composerResolvedOptimistically && record.onRemoteOptimisticFailure) return { kind: 'failed', error };
       if (refusal && !record.needsDeliveryProof) {
-        await persistRemoteDispatchState(
+        if (!missingAttachments) await persistRemoteDispatchState(
           sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'queued',
         );
         if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
         if (record.accepted) return { kind: 'accepted' };
-        showRemoteQueueDelivery(sessionId, record, { state: 'failed', refusal });
+        showRemoteQueueDelivery(sessionId, record, {
+          state: 'failed', refusal, ...(missingAttachments ? { missingAttachments } : {}),
+        });
         if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
         return { kind: 'deferred' };
       }
@@ -14209,6 +14287,7 @@ async function dispatchRemoteOptimisticSend(
 function settleRemoteOptimisticFailure(sessionId: string, clientId: string, error?: unknown): void {
   traceRemoteSendDropped(clientId);
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
+  const missingAttachments = record ? missingAttachmentNames(error, record.queued) : null;
   if (record?.onRemoteInputRejected && !record.accepted && !record.needsDeliveryProof
     && isDataOwnerGenerationCurrent(record.dataOwner)
     && (extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED'
@@ -14249,7 +14328,9 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
       (message) => !(message.clientId === clientId && message.isPendingPersist),
     ),
     ...(error !== undefined
-      ? transientBannerErrorPatch(remoteErrorMessageForBanner(error))
+      ? transientBannerErrorPatch(missingAttachments?.length === 1
+          ? createIpcError('ATTACHMENT_SOURCE_UNAVAILABLE', missingAttachments[0]!).message
+          : remoteErrorMessageForBanner(error))
       : {}),
   }));
 }
@@ -15649,6 +15730,7 @@ function reloadMessages(
       pendingTaskWakeDuringTurn: 0,
       pendingTaskWakeStarted: false,
       awaitingContinuationStart: false,
+      claudeContinuationActive: false,
       turnStoppedByUser: false,
       historyLoaded: false,
       hasMoreMessages: false,
@@ -18884,6 +18966,7 @@ function stopSession(
       pendingPlanReview: null,
       taskUpdates: stopRunningAgentTasks(s.taskUpdates, 'wake'),
       awaitingContinuationStart: false,
+      claudeContinuationActive: false,
       pendingTaskWake: 0,
       pendingTaskWakeDuringTurn: 0,
       pendingTaskWakeStarted: false,
@@ -19505,7 +19588,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
       if (remoteDeviceId) {
         const activeFence = remoteClearFences.get(sessionId);
         if (activeFence && activeFence.clearedAt === clearedAt && !activeFence.rollbackSnapshot) {
-          activeFence.rollbackSnapshot = captureRemoteClearRollbackSnapshot(s);
+          activeFence.rollbackSnapshot = captureRemoteClearRollbackSnapshot(s, preClearState);
         }
       }
       return {
@@ -19516,6 +19599,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
         ),
         taskUpdates: new Map(),
         awaitingContinuationStart: false,
+        claudeContinuationActive: false,
         pendingTaskWake: 0,
         pendingTaskWakeDuringTurn: 0,
         pendingTaskWakeStarted: false,

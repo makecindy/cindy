@@ -5,7 +5,9 @@ import { hostPackagedReleaseIdentity } from './runtime-layout.mjs';
 
 const ENDPOINT_FILE = 'host-endpoint.json';
 
-export function publishHostEndpoint(profile, baseUrl, instanceId, pid = process.pid, release = hostPackagedReleaseIdentity()) {
+export function publishHostEndpoint(
+  profile, baseUrl, instanceId, pid = process.pid, release = hostPackagedReleaseIdentity(), loginSession = '',
+) {
   const file = path.join(profile, ENDPOINT_FILE);
   const record = {
     pid,
@@ -14,6 +16,7 @@ export function publishHostEndpoint(profile, baseUrl, instanceId, pid = process.
     ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
     ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
     ...(release && typeof release.region === 'string' && release.region ? { region: release.region } : {}),
+    ...(typeof loginSession === 'string' && loginSession ? { loginSession } : {}),
   };
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
@@ -79,6 +82,7 @@ export async function readHostProcessStatus(profile) {
       ...(typeof health.version === 'string' ? { version: health.version } : {}),
       ...(typeof health.commit === 'string' ? { commit: health.commit } : {}),
       ...(typeof health.region === 'string' ? { region: health.region } : {}),
+      ...(typeof health.loginSession === 'string' ? { loginSession: health.loginSession } : {}),
       ...(health.outboundProxy && typeof health.outboundProxy === 'object' ? { outboundProxy: health.outboundProxy } : {}),
       ...(health.legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals: health.legacyPluginApprovals }),
       ...(health.pluginChromium === undefined ? {} : { pluginChromium: health.pluginChromium }),

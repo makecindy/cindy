@@ -137,7 +137,8 @@ test('an unknown route, an unbound task, a mismatched route or an unusable accou
   assert.equal(await read('anthropic'), undefined);
   state.authenticated = true;
   state.used.delete('a');
-  assert.equal(await read('openai', 'gpt-6'), undefined);
+  assert.equal(await read('openai', 'gpt-6'), true);
+  assert.equal(await read('openai', 'gpt-6', 0), undefined);
 });
 
 test('a disconnected route and an unbound default account are unknown before any read', async () => {
@@ -187,12 +188,14 @@ test('an account switch, a hold, a rebinding or a pool change during the read di
   assert.equal(await quiet.read(), true);
 });
 
-test('a failed OpenAI read is unknown instead of an error', async () => {
+test('a failed OpenAI read holds the task only while a reserve applies', async () => {
   const { state, read } = harness();
+  assert.equal(await read('openai', 'gpt-6', 5), false);
   state.failFacts = true;
-  assert.equal(await read('openai', 'gpt-6'), undefined);
+  assert.equal(await read('openai', 'gpt-6', 5), true);
+  assert.equal(await read('openai', 'gpt-6', 0), undefined);
   state.failFacts = false;
-  assert.equal(await read('openai', 'gpt-6'), true);
+  assert.equal(await read('openai', 'gpt-6', 5), false);
 });
 
 test('an unreadable Claude quota holds the task only while a reserve applies', async () => {

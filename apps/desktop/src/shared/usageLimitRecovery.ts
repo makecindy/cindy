@@ -313,6 +313,7 @@ function parseTimeOfDayResetAt(
 
   const current = partsInTimeZone(nowMs, timeZone);
   if (!current) return null;
+  if (match[5] !== undefined && hour === current.hour && minute === current.minute) return nowMs;
 
   for (let dayOffset = 0; dayOffset <= 1; dayOffset += 1) {
     const date = new Date(Date.UTC(current.year, current.month - 1, current.day + dayOffset));

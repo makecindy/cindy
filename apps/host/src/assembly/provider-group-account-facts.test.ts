@@ -257,7 +257,7 @@ async function sharedFixture(
     groupBelow: (pool = primary.pool) => pool.readBoundSubscriptionBelowReserve(kind, 's1', model, RESERVE),
     groupAdapterBelow,
     legacyHostBelow: () => readHostBoundSubscriptionBelowReserve(kind, 's1', model, RESERVE),
-    hostBelow: () => accounts.belowReserve(kind, accountId, model, RESERVE),
+    hostHold: () => accounts.boundReserveHold(kind, accountId, model, RESERVE),
     start: async () => {
       (await accounts.acquire(kind, model, ['task:s1'], false, { resuming: true, reservePercent: RESERVE }))!.release();
     },
@@ -282,7 +282,7 @@ for (const [name, kind, model] of KINDS) {
     assert.equal(await f.groupBelow(), false);
     assert.equal(f.state.usageCalls, 1);
 
-    assert.equal(await f.hostBelow(), false);
+    assert.equal(await f.hostHold(), false);
     await f.start();
     assert.equal(f.state.usageCalls, 1, 'Host reserve check and launch reuse the exact same shared facts cache');
     assert.equal(
@@ -309,7 +309,7 @@ for (const [name, kind, model] of KINDS) {
     const noPool = await sharedFixture(t, kind, model, { pooled: false });
     assert.equal(await noPool.groupAdapterBelow(), false);
     assert.equal(await noPool.legacyHostBelow(), false);
-    assert.equal(await noPool.hostBelow(), false);
+    assert.equal(await noPool.hostHold(), false);
     assert.equal(noPool.state.usageCalls, 1, 'no-pool group facts and Host reserve share a single live read');
 
     noPool.signIn('second@example.invalid', { main: 90 });
@@ -317,7 +317,7 @@ for (const [name, kind, model] of KINDS) {
 
     assert.equal(await noPool.groupAdapterBelow(), true, 'no-pool: group facts adapter sees new login quota immediately without stale TTL');
     assert.equal(await noPool.legacyHostBelow(), true);
-    assert.equal(await noPool.hostBelow(), true);
+    assert.equal(await noPool.hostHold(), 'belowReserve');
     assert.equal(noPool.pool.accountFacts.known(kind, 'default')?.identity, 'second@example.invalid');
     assert.ok(noPool.changes.includes('login'), 'no-pool: group receives upstream login change notice');
 
@@ -385,7 +385,7 @@ test('profile hold and group restart unsubscribe from shared facts without closi
   await assert.rejects(f.pool.accountFacts.facts('anthropic', f.accountId, ok), /PRECONDITION_FAILED/);
   assert.equal(await f.groupBelow(), undefined);
   assert.equal(f.state.usageCalls, readsBeforeHold, 'held group triggers zero shared reads');
-  assert.equal(await f.hostBelow(), false, 'shared subscription accounts stay alive during group hold');
+  assert.equal(await f.hostHold(), false, 'shared subscription accounts stay alive during group hold');
 
   assert.equal(f.profileWritableListeners.size, 1, 'adapter subscribes to profileWritableListeners');
 
@@ -396,7 +396,7 @@ test('profile hold and group restart unsubscribe from shared facts without closi
   f.signIn('after-hold@example.invalid', { main: 92 });
   f.accounts.loginChanged('anthropic', false);
   assert.ok(f.changes.includes('login'), 're-subscribed adapter receives login change emitted right after hold release before any group read');
-  assert.equal(await f.hostBelow(), true, 'ordinary Host read detects account-switch right after hold release');
+  assert.equal(await f.hostHold(), 'belowReserve', 'ordinary Host read detects account-switch right after hold release');
   assert.ok(f.changes.includes('account-switch'), 're-subscribed adapter receives upstream account-switch before any group read');
   assert.equal(await f.groupBelow(), true);
 
@@ -409,7 +409,7 @@ test('profile hold and group restart unsubscribe from shared facts without closi
   assert.equal(f.pool.accountFacts.known('anthropic', f.accountId), null);
   assert.equal(await f.groupBelow(), undefined);
 
-  assert.equal(await f.hostBelow(), true, 'closing group pool never closes the shared activeHostSubscriptionAccounts instance');
+  assert.equal(await f.hostHold(), 'belowReserve', 'closing group pool never closes the shared activeHostSubscriptionAccounts instance');
 
   const restarted = f.makeGroup();
   assert.equal(f.state.upstreamListeners, 1, 'restarted group attaches cleanly to the surviving shared instance');
