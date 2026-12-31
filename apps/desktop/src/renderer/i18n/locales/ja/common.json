@@ -23139,7 +23139,8 @@
         "unarchived_one": "{{count}} 件のタスクを復元しました",
         "unarchived_other": "{{count}} 件のタスクを復元しました",
         "partialFailure": "{{ok}} 件を復元、{{fail}} 件が失敗しました。再試行してください",
-        "empty": "このプロジェクトにはアーカイブを解除できるタスクがありません"
+        "empty": "このプロジェクトにはアーカイブを解除できるタスクがありません",
+        "nothingToRestore": "復元できるアーカイブ済みタスクがありません"
       },
       "bulkSelection": {
         "selected": "{{count}} 件選択中",

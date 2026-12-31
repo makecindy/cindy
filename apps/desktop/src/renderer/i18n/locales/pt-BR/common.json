@@ -23566,7 +23566,8 @@
         "unarchived_other": "{{count}} tarefas restauradas",
         "partialFailure": "{{ok}} restauradas, {{fail}} falharam. Tente novamente",
         "empty": "Nenhuma tarefa arquivada para restaurar neste projeto",
-        "unarchived_many": "{{count}} tarefas restauradas"
+        "unarchived_many": "{{count}} tarefas restauradas",
+        "nothingToRestore": "Nenhuma tarefa arquivada para restaurar"
       },
       "bulkSelection": {
         "selected": "{{count}} selecionadas",

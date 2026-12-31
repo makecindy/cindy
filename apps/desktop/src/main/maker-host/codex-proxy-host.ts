@@ -100,6 +100,7 @@ import {
 import { createResponsesAnthropicHandler } from '@cindy/responses-anthropic-bridge';
 import { createResponsesCallIdLimitObserver, isResponsesReplayPath, responsesCallIdLengthRule, shortenCodexCallIds, shortenOpenAiReplayCallIds } from './codex-call-id-length.js';
 import { randomUUID } from 'node:crypto';
+import type { LocalRequestBodyLimit } from '@cindy/maker-shared/context-overflow-error';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -438,7 +439,15 @@ const smartSubagentRoutesByThread = new Map<
 const observedSubagentIdentityByThread = new Map<string, CodexObservedSubagentIdentity>();
 type DownshiftRequest = { turnId: string; model: string; transport?: CodexDownshiftModelRejection['transport'] };
 type BudgetResponse = { requestId?: string | null; normalized?: true };
-type ResponsesAttempt = { sessionId: string; turnId: string | null; ambiguous: boolean; failedAt?: number; budgetResponse?: BudgetResponse };
+type ResponsesAttempt = {
+  sessionId: string;
+  turnId: string | null;
+  ambiguous: boolean;
+  precededBySameTurn: boolean;
+  failedAt?: number;
+  budgetResponse?: BudgetResponse;
+  bodyLimit?: { receipt: string; limit: LocalRequestBodyLimit };
+};
 const activeResponsesByThread = new Map<string, Set<ResponsesAttempt>>();
 const MAX_RECENT_RESPONSE_TURNS = 8;
 const responsesAttemptsByThread = new Map<string, Map<string, ResponsesAttempt>>();
@@ -466,7 +475,8 @@ function beginResponsesAttempt(threadId: string, headers: RequestTransformCtx['h
   if (!sessionId || sessionToThread.get(sessionId) !== threadId) return;
   const turnId = headerValue(headers, 'x-openai-subagent') ? null : codexRequestTurn(threadId, headers);
   const active = activeResponsesByThread.get(threadId) ?? new Set<ResponsesAttempt>();
-  const attempt: ResponsesAttempt = { sessionId, turnId, ambiguous: false };
+  const precededBySameTurn = !!turnId && responsesAttemptsByThread.get(threadId)?.has(turnId) === true;
+  const attempt: ResponsesAttempt = { sessionId, turnId, ambiguous: false, precededBySameTurn };
   for (const other of active) {
     if (other.sessionId === sessionId && (!turnId || !other.turnId || other.turnId === turnId)) {
       other.ambiguous = true;
@@ -504,6 +514,13 @@ function getCodexBudgetResponse(sessionId: string, threadId: string, turnId: str
   return getUnambiguousResponsesAttempt(sessionId, threadId, turnId)?.budgetResponse;
 }
 
+function getCodexLocalRequestBodyLimit(
+  sessionId: string, threadId: string, turnId: string, receipt: string,
+): LocalRequestBodyLimit | undefined {
+  const failure = getUnambiguousResponsesAttempt(sessionId, threadId, turnId)?.bodyLimit;
+  return failure?.receipt === receipt ? failure.limit : undefined;
+}
+
 function isExplicitGatewayBudgetError(error: Record<string, unknown> | null | undefined): boolean {
   if (error?.code === 'rate_limit_exceeded' || error?.type === 'rate_limit_exceeded' || error?.type === 'rate_limit_error') return false;
   return error?.type === 'budget_exceeded' || error?.code === 'budget_exceeded'
@@ -537,7 +554,7 @@ function rewriteCodexErrorResponse(
       let resetAtMs = extractUsageLimitRecoveryHint(hint, now, { localTimeZoneTrusted: true })?.resetAtMs;
       const minuteStart = Math.floor(now / 60_000) * 60_000;
       const resetBeforeMinute = extractUsageLimitRecoveryHint(hint, minuteStart - 1, { localTimeZoneTrusted: true })?.resetAtMs;
-      if (resetBeforeMinute === minuteStart && resetAtMs !== minuteStart) {
+      if (resetBeforeMinute === minuteStart) {
         const seconds = error.resets_in_seconds;
         resetAtMs = typeof seconds === 'number' && Number.isSafeInteger(seconds) && seconds > 0
           && now + seconds * 1000 < minuteStart + 60_000 ? now + seconds * 1000 : null;
@@ -5562,6 +5579,19 @@ async function createCodexProxyHandle(
     ),
     localResponseObserver: composeResponseObservers(observeGuestUsage, observeUsagePricing),
     maxRequestBodyBytes: CODEX_PROXY_MAX_REQUEST_BODY_BYTES,
+    attestLocalRequestBodyLimit: ({ method, url, headers }, limit) => {
+      if (guestProviderId || method !== 'POST' || !url.split('?', 1)[0]?.endsWith('/responses')
+        || headerValue(headers, 'x-openai-subagent')) return;
+      const threadId = selectedThreadIdFromHeaders(headers);
+      if (!codexRequestTurn(threadId, headers)) return;
+      const settle = responsesAttemptByHeaders.has(headers) ? undefined : beginResponsesAttempt(threadId, headers);
+      const attempt = responsesAttemptByHeaders.get(headers);
+      settle?.();
+      if (!attempt?.turnId || attempt.ambiguous || attempt.precededBySameTurn) return;
+      const receipt = `cindy-body-limit-${randomUUID()}`;
+      attempt.bodyLimit = { receipt, limit };
+      return receipt;
+    },
     oversizedRequestRecovery: attachmentRecovery,
     requestSizeController,
     debugDumpRequestBody: process.env.XDT_PROXY_DUMP_REQUEST_BODY === '1',
@@ -6089,5 +6119,5 @@ function clearSessionThreads(sessionId: string): string[] {
   }));
   clearCodexTextOnlyPolicies();
 }
-return { setCodexAppliedCustomProviderRoutes, getCodexBudgetResponse, hasCodexUpstreamServerError, getRejectedCodexDownshiftModel, getObservedCodexUpstreamCapacity, subscribeCodexUpstreamCapacity, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
+return { setCodexAppliedCustomProviderRoutes, getCodexBudgetResponse, getCodexLocalRequestBodyLimit, hasCodexUpstreamServerError, getRejectedCodexDownshiftModel, getObservedCodexUpstreamCapacity, subscribeCodexUpstreamCapacity, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
 }

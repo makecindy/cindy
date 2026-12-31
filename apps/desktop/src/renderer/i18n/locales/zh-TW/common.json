@@ -23139,7 +23139,8 @@
         "unarchived_one": "已恢復 {{count}} 個任務",
         "unarchived_other": "已恢復 {{count}} 個任務",
         "partialFailure": "已恢復 {{ok}} 個，{{fail}} 個失敗，請重試",
-        "empty": "該專案下沒有可取消歸檔的任務"
+        "empty": "該專案下沒有可取消歸檔的任務",
+        "nothingToRestore": "沒有可恢復的任務"
       },
       "bulkSelection": {
         "selected": "已選 {{count}} 個",

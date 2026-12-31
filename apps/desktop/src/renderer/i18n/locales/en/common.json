@@ -23290,7 +23290,8 @@
         "unarchived_one": "Restored {{count}} session",
         "unarchived_other": "Restored {{count}} sessions",
         "partialFailure": "Restored {{ok}}, {{fail}} failed. Try again.",
-        "empty": "No archived sessions to restore in this Project"
+        "empty": "No archived sessions to restore in this Project",
+        "nothingToRestore": "No archived sessions to restore"
       },
       "bulkSelection": {
         "selected": "{{count}} selected",

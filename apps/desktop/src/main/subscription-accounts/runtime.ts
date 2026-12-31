@@ -245,6 +245,7 @@ interface AccountSnapshot {
   lastConfirmed?: Pick<AccountSnapshot, 'auth' | 'accountKey'>;
   at: number;
   usageAt?: number;
+  codexUsageAttemptAt?: number;
   quotaPending?: true;
   stableLogin?: boolean;
 }
@@ -1245,6 +1246,14 @@ function selectionMayUseSnapshot(entry: AccountSnapshot, quota: CodexSelectionQu
   return quota === 'known' || (quota === 'recent' && !!entry.usage?.codexUsage
     && entry.usageAt !== undefined && now - entry.usageAt < CODEX_SELECTION_RECENT_QUOTA_MS);
 }
+function codexCoolingResetDue(state: OwnerRuntime, id: string, model: string): boolean {
+  const cached = state.cache.get(keyOf('openai', id));
+  if (!cached?.auth.authenticated || !cached.usage?.codexUsage || cached.unavailable) return false;
+  const checkedAt = cached.codexUsageAttemptAt ?? cached.usageAt ?? cached.at;
+  const { resetAtMs } = providerGroupMemberUsageState(cached.usage, model, checkedAt, 'codex');
+  return resetAtMs != null && resetAtMs <= Date.now()
+    && accountCooling(state, 'openai', id, model)?.modelLimited === true;
+}
 function claudeUsageResetTimesMs(snapshot: Usage['claudeUsage'] | null | undefined): number[] {
   if (!snapshot) return [];
   const out: number[] = [];
@@ -1687,6 +1696,9 @@ async function snapshot(
           ...(storedLoginResets ? { storedLoginResets } : {}),
           ...(storedLoginResetsSeq !== undefined ? { storedLoginResetsSeq } : {}),
           at: Date.now(),
+          ...(provider === 'openai' && usage?.codexUsage
+            ? { codexUsageAttemptAt: reuseUsage ? current?.codexUsageAttemptAt : usageReadStartedAt }
+            : {}),
           usageAt: usage?.claudeUsage === null ? undefined
             : reuseUsage || !readSucceeded ? current?.usageAt
             : eventDuringRead && usage === latest?.usage ? latest?.usageAt : Date.now(),
@@ -2679,10 +2691,10 @@ export async function readSubscriptionSessionUsage(provider: SubscriptionProvide
 
 async function reserveSnapshot(
   state: OwnerRuntime, provider: SubscriptionProvider, id: string, reservePercent: number,
-  fresh = false, verifyLogin = fresh, quota: CodexSelectionQuota = 'read',
+  forceUsage: ForceUsageMode = false, verifyLogin = forceUsage === true, quota: CodexSelectionQuota = 'read',
 ): Promise<AccountSnapshot> {
-  const info = await snapshot(state, provider, id, verifyLogin, fresh, quota, undefined, false, false, false, reservePercent);
-  if (provider !== 'anthropic' || reservePercent <= 0 || fresh || !info.auth.authenticated || info.unavailable
+  const info = await snapshot(state, provider, id, verifyLogin, forceUsage, quota, undefined, false, false, false, reservePercent);
+  if (provider !== 'anthropic' || reservePercent <= 0 || forceUsage || !info.auth.authenticated || info.unavailable
     || providerGroupUsageSnapshot(info.usage?.claudeUsage, Date.now())) return info;
   const throttle = state.claudeUsageThrottle.get(keyOf(provider, id));
   if (throttle && claudeUsageEffectiveFailedRetryAt(throttle) > Date.now()) return info;
@@ -3997,8 +4009,14 @@ export async function acquireSubscriptionAccount(
     if (apiKeyPoolMember(id)) return;
     const readStartedAt = performance.now();
     const verifyLinked = !options.dryRun && scoped.some(account => account.id === id && account.linkedLogin);
-    const info = await reserveSnapshot(state, provider, id, control ? 0 : options.reservePercent ?? 0, false, verifyLinked,
-      options.dryRun || options.planQuotaOnly ? 'read' : quota);
+    const recheckReset = needsModelMembership && agent === 'codex' && !!model && !pinnedTarget
+      && !options.dryRun && !options.planQuotaOnly && !options.exclude?.has(id)
+      && codexCoolingResetDue(state, id, model);
+    const refreshUsage = recheckReset && !state.cache.get(keyOf(provider, id))?.quotaPending;
+    const info = await reserveSnapshot(
+      state, provider, id, control ? 0 : options.reservePercent ?? 0, refreshUsage ? 'reset' : false, verifyLinked,
+      options.dryRun || options.planQuotaOnly || recheckReset ? 'read' : quota,
+    );
     if (retryIdentity && id === retryIdentity.accountId && info.auth.authenticated
       && !info.unavailable && info.accountKey === retryIdentity.accountKey) {
       retryCredentialCurrent = await readRetryCredentialGuard(id, retryIdentity.accountKey);

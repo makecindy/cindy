@@ -23292,7 +23292,8 @@
         "unarchived_one": "{{count}} Aufgabe wiederhergestellt",
         "unarchived_other": "{{count}} Aufgaben wiederhergestellt",
         "partialFailure": "{{ok}} wiederhergestellt, {{fail}} fehlgeschlagen. Bitte erneut versuchen.",
-        "empty": "Keine archivierten Aufgaben zum Wiederherstellen in diesem Projekt"
+        "empty": "Keine archivierten Aufgaben zum Wiederherstellen in diesem Projekt",
+        "nothingToRestore": "Keine archivierten Aufgaben zum Wiederherstellen"
       },
       "bulkSelection": {
         "selected": "{{count}} ausgewählt",
