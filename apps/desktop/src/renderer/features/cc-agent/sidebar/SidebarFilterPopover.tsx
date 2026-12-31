@@ -1,7 +1,7 @@
 import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { MountedMenuContent } from './MountedMenuContent';
 import { SectionCollapse } from './SectionCollapse';
-import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   AlignJustify,
   Archive,
@@ -15,6 +15,7 @@ import {
   List,
   ListChecks,
   ListOrdered,
+  ListTree,
   MessageCircle,
   MessageSquare,
   MessagesSquare,
@@ -69,6 +70,8 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -88,6 +91,11 @@ import {
 } from '../hooks/useRemoteHostProjectOrders';
 import type { ProjectNode as ProjectNodeData } from '../lib/projectGrouping';
 import { getRemoteProjectMachineIdentity } from '../lib/remoteProjectIdentity';
+import {
+  DEFAULT_PROJECT_SESSION_COLLAPSE_LIMIT,
+  setProjectSessionCollapseLimit,
+  useProjectSessionCollapseLimit,
+} from '../lib/sidebarCollapseConfig';
 import type {
   FilterLastActivity,
   FilterProjectOrder,
@@ -343,6 +351,45 @@ function SelectMenuItem({
   );
 }
 
+const PROJECT_SESSION_LIMIT_OPTIONS: readonly number[] = [
+  2,
+  DEFAULT_PROJECT_SESSION_COLLAPSE_LIMIT,
+  10,
+  20,
+];
+
+function ProjectSessionLimitMenu() {
+  const { t } = useTranslation();
+  const descriptionId = useId();
+  const limit = useProjectSessionCollapseLimit();
+  const label = t('ccAgent.sidebar.projectSessionLimitHeading');
+  const options = PROJECT_SESSION_LIMIT_OPTIONS.includes(limit)
+    ? PROJECT_SESSION_LIMIT_OPTIONS
+    : [...PROJECT_SESSION_LIMIT_OPTIONS, limit].sort((a, b) => a - b);
+
+  return (
+    <MenuSubRow label={label} value={String(limit)} Icon={ListTree}>
+      <DropdownMenuLabel id={descriptionId} className="whitespace-normal font-normal">
+        {t('ccAgent.sidebar.projectSessionLimitDescription')}
+      </DropdownMenuLabel>
+      <DropdownMenuRadioGroup aria-label={label} aria-describedby={descriptionId} value={String(limit)}>
+        {options.map((value) => (
+          <DropdownMenuRadioItem
+            key={value}
+            value={String(value)}
+            onSelect={(event) => {
+              event.preventDefault();
+              setProjectSessionCollapseLimit(value);
+            }}
+          >
+            {value}
+          </DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>
+    </MenuSubRow>
+  );
+}
+
 function CheckMenuItem({
   label,
   checked,
@@ -587,6 +634,7 @@ export function SidebarFilterPopover({
 
   const { mode: mainViewMode, setMode: setMainViewMode } = useSidebarMainViewMode();
 
+  const showProjectSessionLimit = !inboxMode && groupBy !== 'flat';
   const statusValue = optionLabel(STATUS_OPTIONS, status, t);
   const lastActivityValue = optionLabel(LAST_ACTIVITY_OPTIONS, lastActivity, t);
   const groupChoices = [
@@ -1178,6 +1226,7 @@ export function SidebarFilterPopover({
                 label={t('ccAgent.sidebar.displayHeading')}
                 value={optionLabel(MAIN_VIEW_OPTIONS, mainViewMode, t)}
                 Icon={MAIN_VIEW_OPTIONS.find((option) => option.value === mainViewMode)?.Icon}
+                contentClassName={showProjectSessionLimit ? 'w-max min-w-[220px] max-w-[340px]' : undefined}
               >
                 {MAIN_VIEW_OPTIONS.map((option) => (
                   <SelectMenuItem
@@ -1188,6 +1237,12 @@ export function SidebarFilterPopover({
                     onSelect={() => setMainViewMode(option.value)}
                   />
                 ))}
+                {showProjectSessionLimit && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <ProjectSessionLimitMenu />
+                  </>
+                )}
               </MenuSubRow>
               <MenuSubRow
                 label={t('ccAgent.sidebar.taskInfoHeading')}

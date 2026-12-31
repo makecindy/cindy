@@ -42,7 +42,6 @@ import type {
   AutomationScheduleSessionInfo,
   AutomationSessionGroup,
 } from '../../lib/automationSidebarGrouping';
-import { getProjectSessionCollapseLimit } from '../../lib/sidebarCollapseConfig';
 import type { SessionLampAggregate } from '../../lib/sessionLampAggregation';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import type { SessionMoveTarget } from '../sessionMoveTarget';
@@ -87,6 +86,7 @@ export interface ProjectNodeProps {
   scheduleSessionIndex: ReadonlyMap<string, AutomationScheduleSessionInfo>;
   selectedSessionIds?: ReadonlySet<string>;
   disableSessionCollapse: boolean;
+  collapseLimit?: number;
   hideRemoteMachineLabel?: boolean;
   lamp?: SessionLampAggregate;
   foldExemptSessionIds?: ReadonlySet<string>;
@@ -128,6 +128,7 @@ export const ProjectNode = memo(function ProjectNode({
   scheduleSessionIndex,
   selectedSessionIds,
   disableSessionCollapse,
+  collapseLimit,
   hideRemoteMachineLabel = false,
   lamp,
   foldExemptSessionIds,
@@ -185,7 +186,7 @@ export const ProjectNode = memo(function ProjectNode({
               scheduleSessionIndex={scheduleSessionIndex}
               selectedSessionIds={selectedSessionIds}
               collapsible
-              collapseLimit={getProjectSessionCollapseLimit()}
+              collapseLimit={collapseLimit}
               disableCollapse={disableSessionCollapse}
               foldExemptSessionIds={foldExemptSessionIds}
               sectionCollapsed={isCollapsed || parentSectionCollapsed}
@@ -216,6 +217,7 @@ export const ProjectNode = memo(function ProjectNode({
               scheduleSessionIndex={scheduleSessionIndex}
               selectedSessionIds={selectedSessionIds}
               disableSessionCollapse={disableSessionCollapse}
+              collapseLimit={collapseLimit}
               foldExemptSessionIds={foldExemptSessionIds}
               onSessionClick={onSessionClick}
               onAction={onAction}
@@ -248,6 +250,7 @@ function WorktreeGroupNode({
   scheduleSessionIndex,
   selectedSessionIds,
   disableSessionCollapse,
+  collapseLimit,
   foldExemptSessionIds,
   onSessionClick,
   onAction,
@@ -272,6 +275,7 @@ function WorktreeGroupNode({
   scheduleSessionIndex: ReadonlyMap<string, AutomationScheduleSessionInfo>;
   selectedSessionIds?: ReadonlySet<string>;
   disableSessionCollapse: boolean;
+  collapseLimit?: number;
   foldExemptSessionIds?: ReadonlySet<string>;
   onSessionClick: SessionClickHandler;
   onAction: ProjectNodeProps['onAction'];
@@ -338,7 +342,7 @@ function WorktreeGroupNode({
             scheduleSessionIndex={scheduleSessionIndex}
             selectedSessionIds={selectedSessionIds}
             collapsible
-            collapseLimit={getProjectSessionCollapseLimit()}
+            collapseLimit={collapseLimit}
             disableCollapse={disableSessionCollapse}
             foldExemptSessionIds={foldExemptSessionIds}
             sectionCollapsed={parentSectionCollapsed || collapsed}
