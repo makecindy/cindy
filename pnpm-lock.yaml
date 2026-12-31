@@ -54,8 +54,8 @@ overrides:
   katex@^0.16.0: ^0.18.2
   glob@^10.0.0: ^15.0.20
   glob@^13.0.0: ^15.0.20
-  minimatch@^9.0.0: ^11.0.13
-  minimatch@^10.0.0: ^11.0.13
+  minimatch@^9.0.0: ^11.0.31
+  minimatch@^10.0.0: ^11.0.31
   ua-parser-js@^1.0.0: ^1.0.42
   ws@^7.0.0: ^7.5.16
   ws@^8.0.0: ^8.23.4
@@ -9976,10 +9976,6 @@ packages:
   minimalistic-assert@1.0.1:
     resolution: {integrity: sha512-UtJcAD4yEaGtjPezWuO9wC4nwUnVH/8/Im3yEHQP4b67cXlD/Qr9hdITCU1xDbSEXg2XKNaP8jsReV7vQd00/A==}
 
-  minimatch@11.0.13:
-    resolution: {integrity: sha512-TWcAlkmh2ownNpGJH476QHAIPg4OOf/tp1RsGS6xsvdc9xmrhRvImOZamqTrcW6z22e/DAuMnGwGPS0loIE88w==}
-    engines: {node: 20 || >=22}
-
   minimatch@11.0.31:
     resolution: {integrity: sha512-0VVQGntbs5RFfnaw6ANgBB/l2Vxwxah4TK+yhXnTkpSpnQiBksd+msHqiZj3qhn3iTwZpFWTXZPfnOQCMTtcfA==}
     engines: {node: 20 || >=22}
@@ -14125,7 +14121,7 @@ snapshots:
       debug: 4.4.3(supports-color@8.1.1)
       dir-compare: 4.2.0
       fs-extra: 11.3.6
-      minimatch: 11.0.13
+      minimatch: 11.0.31
       plist: 5.0.1
     transitivePeerDependencies:
       - supports-color
@@ -14537,7 +14533,7 @@ snapshots:
       getenv: 2.0.0
       glob: 15.0.20
       ignore: 5.3.2
-      minimatch: 11.0.13
+      minimatch: 11.0.31
       resolve-from: 5.0.0
       semver: 7.8.5
     transitivePeerDependencies:
@@ -17275,7 +17271,7 @@ snapshots:
       '@typescript-eslint/types': 8.64.0
       '@typescript-eslint/visitor-keys': 8.64.0
       debug: 4.4.3(supports-color@8.1.1)
-      minimatch: 11.0.13
+      minimatch: 11.0.31
       semver: 7.8.5
       tinyglobby: 0.2.17
       ts-api-utils: 2.5.0(typescript@5.9.3)
@@ -22091,11 +22087,6 @@ snapshots:
   mimic-response@3.1.0: {}
 
   minimalistic-assert@1.0.1: {}
-
-  minimatch@11.0.13:
-    dependencies:
-      '@isaacs/nonrecursive-glob-match': 1.1.14
-      brace-expansion: 5.1.4
 
   minimatch@11.0.31:
     dependencies:
