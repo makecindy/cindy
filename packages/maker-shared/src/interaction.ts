@@ -287,6 +287,14 @@ export function formatAsyncQuestionReplyDisplay(
   return readableQuestionReplies(resolvedReplies);
 }
 
+export function clarifyAsyncQuestionReplyForModel(text: string): string {
+  if (!text.endsWith(LATE_ANSWER_CONTEXT)) return text;
+  return text.slice(0, -LATE_ANSWER_CONTEXT.length) + LATE_ANSWER_CONTEXT.replace(
+    'This is a delayed answer to an earlier question.',
+    'The user has now responded to an earlier question.',
+  );
+}
+
 export function parseAsyncQuestionReplyWireText(
   text: string,
 ): { displayText: string; hasAuthoredAnswer: boolean; isNativeFormat: boolean } | null {
