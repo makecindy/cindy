@@ -443,6 +443,35 @@ test('refresh failure marks needs_relogin, re-auth recovers end-to-end, and forg
   assert.equal(hostOAuth.oauthState(config), 'available');
 });
 
+test('forgetMcpOAuth and assertions use the committed token view', () => {
+  let committedToken: string | null = null;
+  const config: CustomMcpConfig = {
+    id: 'committed_token',
+    name: 'Committed Token',
+    transport: 'http',
+    url: 'https://committed.example.test/mcp',
+    headers: {},
+  };
+  const hostOAuth = createHostCustomMcpOAuth({
+    ownerId: OWNER_ID,
+    credentials: { read: () => null, write() {}, remove() {} },
+    readCustomMcpToken: () => null,
+    readCommittedToken: () => committedToken,
+    getCustomMcpServer: async () => config,
+    isCurrent: () => true,
+    assertCurrent: () => {},
+    isProfileHeld: () => false,
+    profileHoldGeneration: () => 0,
+    assertWritable: () => {},
+  });
+  const oauth = hostOAuth.oauthFor(config);
+  assert.ok(oauth);
+  committedToken = 'new-token';
+  hostOAuth.forgetMcpOAuth(config.id, config);
+  assert.throws(() => oauth.state(), /MCP_OAUTH_CHANGED/);
+  hostOAuth.close();
+});
+
 test('desktop profile hold and account switch immediately abort in-flight login and refresh with zero writes', async (context) => {
   const t = lifoCleanup(context);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-mcp-oauth-stop-'));

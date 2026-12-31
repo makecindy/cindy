@@ -35,15 +35,15 @@ test('restores raw ciphertext on rollback and skips writes while the profile is 
   assert.ok(rollback);
   assert.equal(files.get('key'), 'enc:new');
   writable = false;
-  rollback();
+  assert.equal(rollback(), false);
   assert.equal(files.get('key'), 'enc:new');
   assert.deepEqual(failures, ['write:rollback:rollback_failed']);
   writable = true;
   current = false;
-  rollback();
+  assert.equal(rollback(), false);
   assert.equal(files.get('key'), 'enc:new');
   current = true;
-  rollback();
+  assert.equal(rollback(), true);
   assert.equal(files.get('key'), 'old-cipher');
 });
 
@@ -86,7 +86,7 @@ test('clears an unreadable token without decrypting and gates rollback restorati
   const rollback2 = removeCustomMcpToken(deps, 'key');
   assert.ok(rollback2);
   writable = false;
-  rollback2();
+  assert.equal(rollback2(), false);
   assert.equal(files.has('key'), false);
   assert.deepEqual(failures, ['remove:store:remove_failed', 'remove:rollback:rollback_failed']);
 });

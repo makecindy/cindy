@@ -46,6 +46,8 @@ import { extractIpcError } from '../../desktop/src/shared/ipcError.ts';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
+import { customMcpSecretStorageKey } from '../../desktop/src/shared/providerSecrets.ts';
+import { removeCustomMcpToken, writeCustomMcpToken } from './plugins/customMcpTokenMutation.ts';
 import { listInstalledPlugins } from './plugins.mjs';
 import { Session } from '../../../packages/maker-core/src/session.ts';
 import { createTerminalToolExecutor } from '../../desktop/src/main/terminal/terminalToolAccess.ts';
@@ -468,6 +470,123 @@ test('page tools accept a null task without changing task-bound context', async 
     assert.deepEqual(checks, [[session.id, session.instanceId]]);
     assert.equal(hostDeps.getLiveSessionGrantState(session.id, 'other-instance'), null);
   });
+});
+
+test('Host gateway token overrides keep retry baselines and release committed removals', async () => {
+  const files = new Map();
+  const keys = [];
+  let failRestore = false;
+  let registryOptions;
+  const credentials = {
+    encrypt: value => value,
+    decrypt: value => value,
+    read: key => files.get(key) ?? null,
+    write: (key, value, assertCommit) => { keys.push(key); assertCommit?.(); files.set(key, value); },
+    remove: (key, assertCommit) => { keys.push(key); assertCommit?.(); files.delete(key); },
+    readCiphertext: key => files.get(key) ?? null,
+    writeCiphertext: (key, ciphertext, assertCommit) => {
+      keys.push(key);
+      assertCommit?.();
+      if (failRestore) throw new Error('restore failed');
+      files.set(key, ciphertext);
+    },
+  };
+  const boundaries = {
+    createMcpAppsRuntime: () => ({ setMcpAppsHost() {} }),
+    createNodeMcpAppInvoker,
+    readDeviceLinkModelSelectionOrigin: () => 'owner',
+    createHostPluginPageViews: () => ({ resolve() { throw new Error('MCP_APP_SOURCE_UNAVAILABLE'); }, bind: async () => { throw new Error('PAGE_BINDER_REACHED'); } }),
+    getCurrentDbClientSnapshot: () => undefined,
+    createCustomMcpStore: () => ({}),
+    createCustomMcpRegistry: opts => {
+      registryOptions = opts;
+      return {
+        refreshCustomMcpProviders: async () => { opts.onProvidersRefreshed?.(); },
+        registerCustomMcpArrays() {},
+        resetCustomMcpRegistry() {},
+      };
+    },
+    appServerRevision: () => 'rev',
+    createHostCustomMcpOAuth: () => ({
+      oauthFor: () => undefined,
+      oauthState: () => undefined,
+      authorizeMcp: async () => {},
+      forgetMcpOAuth() {},
+      close() {},
+    }),
+    createAppServerProxyFactory: () => () => undefined,
+    createPluginAppRegistry: () => ({ setPluginPageToolRunner() {} }),
+    dataOwnerStorageKey: value => value,
+    customMcpSecretStorageKey,
+    writeCustomMcpToken,
+    removeCustomMcpToken,
+    createMcpAppRevisionKeyStore: () => ({ get: () => 'revision' }),
+    createHostPluginWindowApps: () => ({ environment: () => undefined, downloadFile: async () => ({}), invoke: async () => ({}) }),
+    createMcpAppsService: () => ({ host: {}, assertSession: async () => {}, authorizeCall: async () => ({}) }),
+    createAnswerPluginCall: () => ({ call: async () => ({ ok: true }) }),
+    extractIpcError, throwIpcError,
+    createLogger: () => ({ debug() {}, info() {}, warn() {}, error() {} }),
+    createPluginAppPublisher: () => () => undefined,
+    createGhostAttachmentResolver: () => () => undefined,
+    createImageCacheStore: () => ({}), hostChatAttachments: {},
+    createHostImageImport: () => async () => ({ ok: false }), hostBlobStore: {}, hostMediaIngest: {}, hostMediaJournal: {},
+    createGhostGateway: () => ({ setPageControlGhostProvider() {}, getCindyGhostsMcpDeps() { return { callGhostTool: async () => ({ ok: true }) }; } }),
+    pluginAppResult: value => value,
+    createContributionSessionGatewayPorts, liveSessionContribution,
+    createHostEnterpriseMediaGate: () => async () => ({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' }),
+    createCindyGhostsMcpServer: () => ({}),
+    permissionModeOrAsk: mode => mode,
+    resolveGhostFsSessionSnapshot: () => null,
+  };
+  const built = await build({ entryPoints: [fileURLToPath(new URL('./plugins/gateway.ts', import.meta.url))],
+    bundle: false, write: false, platform: 'node', format: 'cjs', target: 'node22' });
+  const localRequire = createRequire(import.meta.url), gatewayModule = { exports: {} };
+  new Function('require', 'module', 'exports', built.outputFiles[0].text)(
+    name => name.startsWith('node:') ? localRequire(name) : boundaries, gatewayModule, gatewayModule.exports);
+  const gateway = gatewayModule.exports.createHostPluginGateway({
+    runtime: { current: () => true, assertCurrent() {}, assertPluginAvailable() {}, authorization: { i18n: {} },
+      root: () => '/unused', getGhost: () => null, bindPluginPageViews: () => () => {} },
+    profileDir: '/unused', ownerId: 'owner', version: 'test', credentials, cards: {},
+    restoreSession: async () => { throw new Error('unused'); },
+  });
+  const writeToken = gateway.customMcp.writeCustomMcpToken;
+  const removeToken = gateway.customMcp.removeCustomMcpToken;
+  const readToken = gateway.customMcp.readCustomMcpToken;
+  const refreshProviders = gateway.customMcp.refreshCustomMcpProviders;
+  const seed = async (id, token) => {
+    const tx = writeToken(id, token);
+    assert.ok(tx);
+    tx.commit();
+    await refreshProviders();
+  };
+
+  await seed('retry', 'old-token');
+  const first = writeToken('retry', 'tok1');
+  assert.ok(first);
+  first.commit();
+  const second = writeToken('retry', 'tok2');
+  assert.ok(second);
+  assert.equal(readToken('retry'), 'old-token');
+  second.rollback();
+  assert.equal(readToken('retry'), 'old-token');
+  assert.equal(registryOptions.onProvidersRefreshed instanceof Function, true);
+
+  await seed('remove', 'old-token');
+  const removal = removeToken('remove');
+  assert.ok(removal);
+  removal.commit();
+  files.set(keys.at(-1), 'recreated-token');
+  await refreshProviders();
+  assert.equal(readToken('remove'), 'recreated-token');
+
+  await seed('restore', 'old-token');
+  const third = writeToken('restore', 'tok3');
+  assert.ok(third);
+  failRestore = true;
+  third.rollback();
+  failRestore = false;
+  assert.equal(readToken('restore'), 'old-token');
+  assert.equal(files.get(keys.at(-1)), 'tok3');
 });
 
 test('maintenance rejects plugin workers and direct plugin child processes while draining', async t => {

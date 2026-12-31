@@ -68,7 +68,7 @@ export function writeCustomMcpToken(
   deps: CustomMcpTokenMutationDeps,
   key: string,
   token: string,
-): (() => void) | null {
+): (() => boolean) | null {
   if (!deps.credentials.write) {
     deps.onFailure('write', 'store', 'unavailable');
     return null;
@@ -96,8 +96,10 @@ export function writeCustomMcpToken(
       deps.assertCurrent();
       deps.assertWritable?.();
       restoreSnapshot(deps, key, snapshot);
+      return true;
     } catch {
       deps.onFailure('write', 'rollback', 'rollback_failed');
+      return false;
     }
   };
 }
@@ -105,7 +107,7 @@ export function writeCustomMcpToken(
 export function removeCustomMcpToken(
   deps: CustomMcpTokenMutationDeps,
   key: string,
-): (() => void) | null {
+): (() => boolean) | null {
   if (!deps.credentials.remove) {
     deps.onFailure('remove', 'store', 'unavailable');
     return null;
@@ -133,8 +135,10 @@ export function removeCustomMcpToken(
       deps.assertCurrent();
       deps.assertWritable?.();
       restoreSnapshot(deps, key, snapshot);
+      return true;
     } catch {
       deps.onFailure('remove', 'rollback', 'rollback_failed');
+      return false;
     }
   };
 }

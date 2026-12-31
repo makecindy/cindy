@@ -760,9 +760,9 @@ export function captureCustomMcpTokenMutation(mcpId: string): CustomMcpTokenMuta
       if (override?.committed) customMcpTokenReadOverrides.delete(scopedKey);
     },
     rollback() {
-      if (previousOverride) customMcpTokenReadOverrides.set(scopedKey, previousOverride);
-      else customMcpTokenReadOverrides.delete(scopedKey);
       if (!current()) {
+        if (previousOverride) customMcpTokenReadOverrides.set(scopedKey, previousOverride);
+        else customMcpTokenReadOverrides.delete(scopedKey);
         logCustomMcpTokenMutationFailure(operation, 'rollback', 'owner_changed');
         return;
       }
@@ -770,7 +770,10 @@ export function captureCustomMcpTokenMutation(mcpId: string): CustomMcpTokenMuta
         restoreScopedCustomMcpToken(scopedKey, previousRaw);
       } catch {
         logCustomMcpTokenMutationFailure(operation, 'rollback', 'rollback_failed');
+        return;
       }
+      if (previousOverride) customMcpTokenReadOverrides.set(scopedKey, previousOverride);
+      else customMcpTokenReadOverrides.delete(scopedKey);
     },
   });
   return {

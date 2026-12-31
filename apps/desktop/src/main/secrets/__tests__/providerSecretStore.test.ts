@@ -776,6 +776,37 @@ describe('custom MCP token replacement', () => {
     }
   });
 
+  it('keeps the guarded token visible when rollback restoration fails', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-rollback-restore-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(target, Buffer.from('old-token').toString('base64'));
+      const mutation = captureCustomMcpTokenMutation('test-mcp')!;
+      const writeTx = mutation.write('new-token')!;
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw new Error('restore failed');
+      });
+      writeTx.rollback();
+      renameSpy.mockRestore();
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      expect(readCustomMcpTokenCommitted('test-mcp')).toBe('old-token');
+    } finally {
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('skips token rollback when the owner changes before restoration', () => {
     const previousSession = { ...sessionState };
     const previousElectron = { ...electronState };

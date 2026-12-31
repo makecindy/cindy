@@ -7,7 +7,7 @@ import { getCustomMcpServer } from '../maker-host/custom-mcp-store.desktop.js';
 import { AppConnection } from '../mcp-apps/connection.js';
 import { authorizedFetch, login, type McpOAuth } from '../mcp-apps/oauth.js';
 import { oauthSecureStorageAvailable } from '../plugin-oauth/identityStore.js';
-import { customMcpOAuthStorage, readCustomMcpToken } from '../secrets/providerSecretStore.js';
+import { customMcpOAuthStorage, readCustomMcpToken, readCustomMcpTokenCommitted } from '../secrets/providerSecretStore.js';
 import { createLogger } from '../logger.js';
 
 type StoredOAuth = { binding?: string; value?: string; needsRelogin?: boolean };
@@ -41,7 +41,7 @@ export function forgetMcpOAuth(id: string, next?: CustomMcpConfig) {
       }
     }
     if (!previous || previous === JSON.stringify([next.url, next.transport])) {
-      if (next.headersUnreadable || hasAuthorizationHeader(next.headers) || readCustomMcpToken(id)) sessions.get(owner)?.delete(id);
+      if (next.headersUnreadable || hasAuthorizationHeader(next.headers) || readCustomMcpTokenCommitted(id)) sessions.get(owner)?.delete(id);
       return;
     }
   }

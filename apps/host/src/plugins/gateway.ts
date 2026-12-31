@@ -555,7 +555,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
         const key = customMcpTokenKey(id);
         let previousReadable: string | null = null;
         try {
-          previousReadable = options.credentials.read(key);
+          previousReadable = readCustomMcpToken(id);
         } catch {
           previousReadable = null;
         }
@@ -587,7 +587,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
             if (override?.committed) customMcpTokenReadOverrides.delete(key);
           },
           rollback: () => {
-            rollback();
+            if (!rollback()) return;
             if (previousOverride) customMcpTokenReadOverrides.set(key, previousOverride);
             else customMcpTokenReadOverrides.delete(key);
           },
@@ -609,10 +609,16 @@ export function createHostPluginGateway(options: GatewayOptions) {
           return null;
         }
         return {
-          commit: () => {},
-          release: () => {},
+          commit: () => {
+            const override = customMcpTokenReadOverrides.get(key);
+            if (override) override.committed = true;
+          },
+          release: () => {
+            const override = customMcpTokenReadOverrides.get(key);
+            if (override?.committed) customMcpTokenReadOverrides.delete(key);
+          },
           rollback: () => {
-            rollback();
+            if (!rollback()) return;
             if (previousOverride) customMcpTokenReadOverrides.set(key, previousOverride);
             else customMcpTokenReadOverrides.delete(key);
           },
