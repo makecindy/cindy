@@ -44,11 +44,13 @@ export interface LinuxDesktopCodecOptions {
   readonly binary: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly limitMs?: number;
+  readonly maxAnswer?: number;
 }
 
 export async function openLinuxDesktopCodec(options: LinuxDesktopCodecOptions) {
   const env = options.env ?? process.env;
   const limitMs = options.limitMs ?? HELPER_LIMIT_MS;
+  const maxAnswer = options.maxAnswer ?? MAX_LINUX_CREDENTIAL_REQUEST;
   const helperEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !PRIVATE_NAMES.test(name)));
   const locked = usesKWallet(env) ? 'kwallet' : 'keyring';
   if (!hasLinuxDesktopSession(env)) throw new LinuxCredentialError('no-session');
@@ -86,7 +88,13 @@ export async function openLinuxDesktopCodec(options: LinuxDesktopCodecOptions) {
         let text = '';
         child.once('error', reject);
         child.stdin.on('error', () => {});
-        child.stdout.setEncoding('utf8').on('data', (chunk: string) => { text += chunk; });
+        child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+          if (child.killed) return;
+          text += chunk;
+          if (text.length <= maxAnswer) return;
+          text = '';
+          child.kill('SIGKILL');
+        });
         child.once('close', () => { resolve(text); });
         child.stdin.end(JSON.stringify(request));
       }).catch(() => { throw new LinuxCredentialError(locked); });
@@ -100,7 +108,7 @@ export async function openLinuxDesktopCodec(options: LinuxDesktopCodecOptions) {
   function askNow(request: LinuxCredentialRequest, wallet: LinuxCredentialWallet) {
     const { result, clean } = inOwnDirectory(args => spawnSync(options.binary, args, {
       input: JSON.stringify(request), encoding: 'utf8', env: helperEnv, stdio: ['pipe', 'pipe', 'ignore'],
-      timeout: limitMs, killSignal: 'SIGKILL', maxBuffer: MAX_LINUX_CREDENTIAL_REQUEST,
+      timeout: limitMs, killSignal: 'SIGKILL', maxBuffer: maxAnswer,
     }));
     clean();
     if (result.error) throw new LinuxCredentialError(locked);

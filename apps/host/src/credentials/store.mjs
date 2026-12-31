@@ -137,6 +137,7 @@ async function captureRelayRecord(root, owner, relayId, codec, assertCurrent, ex
  * @property {(key: string, assertCommit?: () => void) => void} remove
  * @property {() => { ok: boolean }} probe
  * @property {(key: string) => { status: 'ok', value: string, rawCiphertext?: string } | { status: 'absent' } | { status: 'io-error', error: unknown } | { status: 'decrypt-failed', ciphertext: string, error: unknown }} readDetailed
+ * @property {(active: boolean) => void} setSigningInAgain
  * @property {(key: string, rawCiphertext: string) => string} writeRawBackup
  * @property {(backupPath: string) => void} removeRawBackup
  * @property {(key: string, keepPath?: string | null) => void} pruneRawBackups
@@ -295,16 +296,19 @@ export async function createCredentialStore(options) {
   }
 
   let sameKey = !codec.keepsUnreadable;
+  let signingInAgain = false;
   function assertSameKey() {
+    if (sameKey || signingInAgain) return;
     let unreadable;
-    for (const name of !sameKey && fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+    for (const name of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
       const recordKey = /^([a-zA-Z0-9_-]+)\.enc(?:\.bak)?$/.exec(name)?.[1];
       if (!recordKey) continue;
       const record = readDetailed(recordKey);
-      if (record.status === 'ok' || (record.status === 'decrypt-failed' && backedUp(recordKey, record.ciphertext))) {
+      if (record.status === 'ok') {
         sameKey = true;
         return;
       }
+      if (record.status === 'decrypt-failed' && backedUp(recordKey, record.ciphertext)) continue;
       unreadable ??= record.error;
     }
     if (unreadable) throw unreadable;
@@ -465,6 +469,9 @@ export async function createCredentialStore(options) {
       }
     },
     readDetailed,
+    setSigningInAgain(active) {
+      signingInAgain = active;
+    },
     writeRawBackup(recordKey, rawCiphertext) {
       recordPath(recordKey);
       return keepUnreadable(recordKey, rawCiphertext);

@@ -554,6 +554,51 @@ test('failed activation from active local runtime rolls back unreadable login re
   assert.deepEqual(listBackups(safeStorageDir, AUTH_ACCOUNT_VAULT_KEY), []);
 });
 
+for (const signedInBefore of [true, false]) {
+  test(`a new Linux keyring key never locks the user out ${signedInBefore ? 'when no saved record opens' : 'when only other records are left'}`, async (t) => {
+    const { dir, safeStorageDir } = makeTempProfile(t);
+    const oldKey = Buffer.alloc(16, 0x31);
+    const linuxCodec = () => ({ ...macCodec(Buffer.alloc(16, 0x32)), keepsUnreadable: true });
+    if (signedInBefore) await seedEncryptedLogin(dir, oldKey, ['owner-a', 'owner-b'], 'owner-a');
+    const oldStore = await createCredentialStore({ userDataDir: dir, codec: macCodec(oldKey) });
+    for (const name of ['a-channel', 'z-channel']) oldStore.write(name, name);
+    const records = () => Object.fromEntries(fs.readdirSync(safeStorageDir)
+      .map(name => [name, fs.readFileSync(path.join(safeStorageDir, name), 'utf8')]));
+    const before = records();
+    const refuses = async () => {
+      const store = await createCredentialStore({ userDataDir: dir, codec: linuxCodec() });
+      assert.throws(() => store.write('z-channel', 'new'));
+      assert.throws(() => store.encrypt('new'));
+      assert.deepEqual(records(), before);
+    };
+    let failing = signedInBefore;
+    const { switcher, getState } = createRecoverySwitcher(dir, linuxCodec, {
+      failActivate: () => (failing ? new Error('synthetic-runtime-open-failed') : null),
+    });
+    const membership = makeMembership('owner-a');
+    const signIn = () => switcher.adoptCompletedLogin({
+      outcome: { status: 'ok', accessToken: 'acc-new', refreshToken: 'ref-new', membership },
+      realm: 'global',
+      accountRefreshToken: 'pass-new',
+      memberships: [membership],
+    });
+    await refuses();
+    if (failing) {
+      await assert.rejects(signIn());
+      await refuses();
+      failing = false;
+    }
+    await signIn();
+    assert.equal(getState().activeOwner, 'owner-a');
+    const restarted = await createCredentialStore({ userDataDir: dir, codec: linuxCodec() });
+    assert.deepEqual(projectAdoptedSession(restarted, dir), { authenticated: true, realm: 'global' });
+    restarted.write('z-channel', 'connected-again');
+    assert.equal(restarted.read('z-channel'), 'connected-again');
+    const kept = Object.values(records());
+    for (const ciphertext of Object.values(before)) assert.ok(kept.includes(ciphertext));
+  });
+}
+
 test('unreadable vault with readable logout tombstones preserves tombstones and does not resurrect logged-out sibling', async (t) => {
   const { dir, safeStorageDir } = makeTempProfile(t);
   const key = Buffer.alloc(16, 0xcd);

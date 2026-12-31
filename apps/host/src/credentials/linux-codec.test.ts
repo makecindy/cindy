@@ -45,6 +45,24 @@ function toolPath(t: TestContext, script?: string) {
   });
 }
 
+test('a record kept from an earlier key change does not vouch for the sign-in next to it', posix, async t => {
+  const desktop = createFakeLinuxDesktop(t, { secret: 'test-only-new-wallet' });
+  const kept = sealed('test-only-channel');
+  const place = profile(t, { 'a-channel': kept });
+  fs.writeFileSync(path.join(place.dir, 'a-channel.enc.unreadable-20261201-fixture.bak'), kept);
+  const open = () => createPreparedLinuxCredentialStore({ ...place, env: KDE, desktopBinary: desktop.binary });
+  (await open()).write('b-new', 'x');
+  fs.unlinkSync(path.join(place.dir, 'b-new.enc'));
+  fs.writeFileSync(path.join(place.dir, AUTH_SESSION_KEY + '.enc'), sealed(SAVED));
+  const before = place.files();
+  const store = await open();
+  for (const attempt of [() => store.write(AUTH_SESSION_KEY, 'x'), () => store.write('a-channel', 'x'),
+    () => store.write('absent', 'x'), () => store.encrypt('x')]) {
+    assert.throws(attempt, { code: 'CREDENTIAL_STORE_UNDECRYPTABLE' });
+  }
+  assert.deepEqual(place.files(), before);
+});
+
 test('KDE sign-ins open through the desktop app, and what the Host saves opens in the desktop', posix, async t => {
   const desktop = createFakeLinuxDesktop(t);
   const place = profile(t, { session: sealed(SAVED) });
@@ -72,12 +90,13 @@ test('KDE sign-ins open through the desktop app, and what the Host saves opens i
 test('a locked, missing, silent or hanging KDE wallet is reported and leaves saved sign-ins alone', { ...posix, timeout: 60_000 }, async t => {
   const place = profile(t, { session: sealed(SAVED) });
   const before = place.files();
-  for (const [wallet, reason, helperLimitMs] of [
+  for (const [wallet, reason, helperLimitMs, helperMaxAnswer] of [
     [{ state: 'locked' }, 'kwallet'], [{ state: 'silent' }, 'kwallet'], [{ backend: 'basic_text' }, 'no-wallet'],
+    [{ state: 'endless' }, 'kwallet', undefined, 1024 * 1024],
     [{ state: 'hang' }, 'kwallet', 1000],
   ] as const) {
     const desktop = createFakeLinuxDesktop(t, wallet);
-    await assert.rejects(createPreparedLinuxCredentialStore({ ...place, env: KDE, desktopBinary: desktop.binary, helperLimitMs }),
+    await assert.rejects(createPreparedLinuxCredentialStore({ ...place, env: KDE, desktopBinary: desktop.binary, helperLimitMs, helperMaxAnswer }),
       unavailable(reason));
     for (const launch of desktop.launches()) {
       assert.throws(() => process.kill(launch.pid, 0), { code: 'ESRCH' });
@@ -122,6 +141,11 @@ test('a wallet with a different key replaces nothing until the user signs in aga
     assert.throws(attempt, { code: 'CREDENTIAL_STORE_UNDECRYPTABLE' });
   }
   assert.deepEqual(place.files(), before);
+  const abandoned = prepareExplicitLoginRecovery(store);
+  abandoned.replaceVaultAndTombstones(abandoned.baseVault);
+  abandoned.rollback();
+  assert.deepEqual(place.files(), before);
+  assert.throws(() => store.write('absent', 'x'), { code: 'CREDENTIAL_STORE_UNDECRYPTABLE' });
   const login = prepareExplicitLoginRecovery(store);
   assert.equal(login.recovered, true);
   login.replaceVaultAndTombstones(login.baseVault);

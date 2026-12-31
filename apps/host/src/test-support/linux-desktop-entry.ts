@@ -6,7 +6,7 @@ import {
 
 export interface FakeWallet {
   readonly backend: LinuxCredentialWallet | 'basic_text';
-  readonly state: 'open' | 'locked' | 'hang' | 'silent';
+  readonly state: 'open' | 'locked' | 'hang' | 'silent' | 'endless';
   readonly secret: string;
 }
 
@@ -32,7 +32,11 @@ fs.writeFileSync(profile + '/used', '');
 fs.appendFileSync(launchFile, JSON.stringify({ args, env: process.env, profile, pid: process.pid }) + '\n');
 const input = fs.readFileSync(0, 'utf8');
 if (wallet.state === 'hang') setInterval(() => {}, 1000);
-else if (wallet.state !== 'silent') {
+else if (wallet.state === 'endless') {
+  const more = () => { while (process.stdout.write('x'.repeat(1024 * 1024))); };
+  process.stdout.on('drain', more);
+  more();
+} else if (wallet.state !== 'silent') {
   const answer: LinuxCredentialAnswer = hasLinuxDesktopSession(process.env)
     ? answerLinuxCredentialRequest(input, {
       ...seal(wallet.secret),

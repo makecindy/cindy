@@ -17,6 +17,7 @@ export interface LinuxCodecOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly desktopBinary?: string | null;
   readonly helperLimitMs?: number;
+  readonly helperMaxAnswer?: number;
   readonly readKey?: typeof readLinuxKeyringSecret;
 }
 
@@ -26,11 +27,11 @@ export function linuxKeyCodec(key: Buffer): Codec {
   return { encrypt: value => encryptOsCryptPayload(value, key), decrypt: value => decryptOsCryptPayload(value, key) };
 }
 
-async function throughDesktop(binary: string, env: NodeJS.ProcessEnv, limitMs?: number): Promise<Codec> {
+async function throughDesktop(binary: string, env: NodeJS.ProcessEnv, options: LinuxCodecOptions): Promise<Codec> {
   const place = JSON.stringify([binary, linuxDesktopIdentity(env), env[LINUX_PASSWORD_STORE_ENV]]);
   const known = opened.get(place);
   if (known) return known;
-  const codec = await openLinuxDesktopCodec({ binary, env, limitMs });
+  const codec = await openLinuxDesktopCodec({ binary, env, limitMs: options.helperLimitMs, maxAnswer: options.helperMaxAnswer });
   opened.set(place, codec);
   return codec;
 }
@@ -39,12 +40,12 @@ export async function openLinuxCodec(options: LinuxCodecOptions = {}): Promise<C
   const env = options.env ?? process.env;
   const desktop = options.keyringApplication ? null
     : options.desktopBinary === undefined ? bundledLinuxDesktop() : options.desktopBinary;
-  if (desktop && usesKWallet(env)) return throughDesktop(desktop, env, options.helperLimitMs);
+  if (desktop && usesKWallet(env)) return throughDesktop(desktop, env, options);
   try {
     return linuxKeyCodec(deriveLinuxOsCryptKey(await (options.readKey ?? readLinuxKeyringSecret)(options.keyringApplication)));
   } catch (error) {
     const missingTool = (error as { missingTool?: boolean }).missingTool === true;
-    if (missingTool && desktop) return throughDesktop(desktop, env, options.helperLimitMs);
+    if (missingTool && desktop) return throughDesktop(desktop, env, options);
     throw new LinuxCredentialError(!hasLinuxDesktopSession(env) ? 'no-session' : usesKWallet(env) ? 'needs-desktop'
       : missingTool ? 'needs-secret-tool' : 'keyring');
   }

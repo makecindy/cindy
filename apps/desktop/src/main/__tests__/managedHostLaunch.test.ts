@@ -135,24 +135,60 @@ posix('hands the key to the coordinator without leaving it in arguments, setting
 });
 
 it.skipIf(windows || process.getuid?.() === 0).each([
-  [['--password-store=basic', '--password-store=gnome-libsecret'], 'gnome-libsecret'],
-  [['--password-store=somewhere-else'], null],
-  [[], null],
-])('tells the Linux Host which keyring the desktop was started with: %j', async (args, store) => {
-  const report = path.join(appData, 'keyring.json');
-  const f = installed(`import { writeFileSync, renameSync } from 'node:fs';
-writeFileSync(${JSON.stringify(report + '.tmp')}, JSON.stringify({ store: process.env.CINDY_HOST_PASSWORD_STORE ?? null }));
-renameSync(${JSON.stringify(report + '.tmp')}, ${JSON.stringify(report)});
-`, 'linux');
+  [['--password-store=basic', '--password-store=gnome-libsecret'], '--password-store=gnome-libsecret'],
+  [['--password-store=somewhere-else'], undefined],
+  [[], undefined],
+])('the Linux Host opens the keyring the desktop was started with, and so does the reopened desktop: %j', async (args, store) => {
+  const f = installed('', 'linux');
+  const paths = linuxCutoverPaths(appData, 'global');
+  const starts = path.join(appData, 'starts');
+  const program = path.join(f.bin, 'host.mjs');
+  writeFileSync(path.join(f.resources, 'app.asar'), '');
+  copyFileSync(execPath, path.join(f.bin, 'node'), constants.COPYFILE_FICLONE);
+  chmodSync(path.join(f.bin, 'node'), 0o755);
+  writeFileSync(f.desktop, `#!/bin/sh\necho "$@" >> '${starts}'\nprintf '{"error":"unavailable"}'\n`);
+  chmodSync(f.desktop, 0o755);
   mkdirSync(path.join(f.source, '.dev-instances'), { mode: 0o700 });
-  publishLinuxRetirement(linuxCutoverPaths(appData, 'global'), f.source, 'linux:' + randomUUID(), 'fixture', 1);
-  vi.stubEnv('CINDY_HOST_PASSWORD_STORE', 'inherited');
-  const argv = process.argv;
-  process.argv = [f.desktop, ...args];
-  try { expect(await launcher.enterManagedDesktop(f.input, f.resources, verify)).toBe('coordinate'); }
-  finally { process.argv = argv; }
-  expect(await vi.waitFor(() => JSON.parse(readFileSync(report, 'utf8')), { timeout: 15_000 })).toEqual({ store });
-});
+  const boot = path.join(appData, 'boot');
+  writeFileSync(boot, 'linux:' + randomUUID());
+  publishLinuxRetirement(paths, f.source, readFileSync(boot, 'utf8'), 'fixture', 1);
+  await build({ bundle: true, platform: 'node', target: 'node22', format: 'esm', outfile: program,
+    define: { __CINDY_HOST_RELEASE__: JSON.stringify({ version: '1.2.3', region: 'global' }) },
+    banner: { js: `import { createRequire as forBundle } from 'node:module'; const require = forBundle(import.meta.url);
+Object.defineProperty(process, 'platform', { value: 'linux' });` },
+    stdin: { resolveDir: import.meta.dirname, loader: 'ts', contents: `
+import { readFileSync } from 'node:fs';
+import { enterManagedDesktop, managedServe } from '../profileHandoverLauncher.ts';
+import { createCredentialStore } from '../../../../host/src/credentials/store.mjs';
+const unused = async () => { throw new Error('unused'); };
+if (process.argv[2] === 'serve') {
+  const target = process.env.CINDY_HOST_DATA_DIR;
+  await managedServe({ packaged: true, version: '1.2.3' }, process.env.CINDY_HOST_APP_DATA_DIR, 'global', target,
+    async () => ({ machine: 'c'.repeat(64), boot: readFileSync(${JSON.stringify(boot)}, 'utf8') }), unused, unused);
+  await createCredentialStore({ userDataDir: target }).catch(() => {});
+  process.exit(1);
+}
+process.execPath = ${JSON.stringify(f.desktop)};
+await enterManagedDesktop(${JSON.stringify(f.input)}, ${JSON.stringify(f.resources)}, async () => () => {});
+` } });
+  const open = async (expected: string[]) => {
+    writeFileSync(starts, '');
+    const desktop = spawn(execPath, [program, ...args], { stdio: 'inherit',
+      env: { HOME: appData, PATH: appData, XDG_CURRENT_DESKTOP: 'KDE', DISPLAY: ':0', NODE_NO_WARNINGS: '1',
+        CINDY_HOST_PASSWORD_STORE: 'kwallet5' } });
+    expect(await once(desktop, 'close')).toEqual([0, null]);
+    const started = await vi.waitFor(() => {
+      const lines = readFileSync(starts, 'utf8').split('\n').filter(Boolean).map(line => line.split(' '));
+      expect(lines).toHaveLength(expected.length);
+      return lines;
+    }, { timeout: 20_000 });
+    expect(started.map(([first]) => first)).toEqual(expected);
+    for (const start of started) expect(start.filter(arg => arg.startsWith('--password-store'))).toEqual(store ? [store] : []);
+  };
+  await open(['--profile-handover-result=REBOOT']);
+  writeFileSync(boot, 'linux:' + randomUUID());
+  await open(['--cindy-credential-helper', '--profile-handover-result=OFFLINE']);
+}, 60_000);
 
 posix('omits --use-system-ca and propagates NODE_USE_SYSTEM_CA=0 when explicitly disabled', async () => {
   const child = reporter();
