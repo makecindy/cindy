@@ -2820,7 +2820,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function onStandaloneTextEvent(
     sessionId: string,
     text: string,
-    agentMeta: Pick<AgentMeta, 'botPrivateReply'> | null = null,
+    agentMeta: Pick<AgentMeta, 'botPrivateReply' | 'runtimeNotice'> | null = null,
   ): string | undefined {
     if (!text.trim()) return undefined;
     const persistId = createId();

@@ -12,6 +12,7 @@
     "./orca-saved-teams": "./src/orcaSavedTeams.ts",
     "./plugin-market-categories": "./src/pluginMarketCategories.ts",
     "./model-route": "./src/modelRoute.ts",
+    "./runtime-notice": "./src/runtimeNotice.ts",
     "./model-access-error": "./src/modelAccessError.ts",
     "./model-name-cache": "./src/modelNameCache.ts",
     "./minute-clock": "./src/minuteClock.ts",

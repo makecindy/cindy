@@ -1,13 +1,13 @@
 import { useTranslation } from 'react-i18next';
 import { Pressable, StyleSheet, View } from 'react-native';
-import { ChevronDown, ChevronRight, Layers, MonitorUp, RefreshCw, Target } from 'lucide-react-native';
+import { ChevronDown, ChevronRight, Info, Layers, MonitorUp, RefreshCw, Target } from 'lucide-react-native';
 import { useRecyclingState } from '@legendapp/list/react-native';
 import { Text } from '@/components/AppText';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { formatMobileSystemCard } from '@/session/systemCard';
 
-export type MobileBoundaryNoticeType = 'compact' | 'goal-complete' | 'goal-resumed' | 'context-rebuild' | 'task-move';
+export type MobileBoundaryNoticeType = 'compact' | 'goal-complete' | 'goal-resumed' | 'context-rebuild' | 'task-move' | 'runtime-notice';
 
 export function MobileBoundaryNotice({ type, data }: {
   type: MobileBoundaryNoticeType;
@@ -19,14 +19,14 @@ export function MobileBoundaryNotice({ type, data }: {
   const [expanded, setExpanded] = useRecyclingState(false);
   const card = formatMobileSystemCard(type, data);
   const hasDetail = !!card.body?.trim();
-  const Icon = type === 'compact' ? Layers : type === 'context-rebuild' ? RefreshCw : type === 'task-move' ? MonitorUp : Target;
+  const Icon = type === 'compact' ? Layers : type === 'context-rebuild' ? RefreshCw : type === 'task-move' ? MonitorUp : type === 'runtime-notice' ? Info : Target;
   const label = type === 'compact'
     ? `${t('message.systemCard.compact.aria')} · ${card.title}`
     : card.title;
   const content = (
     <>
       <Icon color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-      <Text style={styles.label} numberOfLines={1}>{card.title}</Text>
+      <Text style={styles.label} numberOfLines={type === 'runtime-notice' ? undefined : 1}>{card.title}</Text>
       {hasDetail && (expanded
         ? <ChevronDown color={colors.textTertiary} size={iconSize.xs} />
         : <ChevronRight color={colors.textTertiary} size={iconSize.xs} />)}

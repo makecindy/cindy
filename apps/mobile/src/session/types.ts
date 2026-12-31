@@ -179,6 +179,7 @@ export interface RemoteMessage {
     | 'input-handoff'
     | 'plugin-model-route'
     | 'task-move'
+    | 'runtime-notice'
     | 'mcp-app';
 }
 

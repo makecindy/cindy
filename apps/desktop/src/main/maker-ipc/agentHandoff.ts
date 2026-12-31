@@ -1,3 +1,4 @@
+import { isRuntimeNoticeMeta } from '@cindy/maker-shared/runtime-notice';
 import { replaceInlineBase64DataUrls } from '@cindy/maker-shared';
 import { verifiedOwnerRequestText } from '@cindy/maker-shared/auto-review-intent';
 import { projectPersistedAgentFacingUserText, readAgentInputReferences, visibleAgentReferenceLabel } from '@cindy/maker-shared/agent-input-projection';
@@ -1164,6 +1165,7 @@ export function isHostInternalAssistantMeta(meta: Record<string, unknown> | null
     || meta.sessionImport
     || meta.systemCardType
     || meta.goalNotice
+    || isRuntimeNoticeMeta(meta)
     || meta.goalCompletion
     || meta.cindyMakeCompletion
     || meta.voiceCall

@@ -1,3 +1,4 @@
+import { isRuntimeNoticeMeta } from '@cindy/maker-shared/runtime-notice';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -161,6 +162,7 @@ function isHiddenAssistantMessage(message: Message): boolean {
   if (meta.cindyMakeCompletion) return true;
   if (meta.pluginModelRoute) return true;
   if (meta.goalNotice) return true;
+  if (isRuntimeNoticeMeta(meta)) return true;
   if (meta.failedSamplingAttempt) return true;
   const collaboration = readBotCollaborationMeta(meta.botCollaboration);
   if (

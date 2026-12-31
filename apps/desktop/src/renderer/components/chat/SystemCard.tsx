@@ -90,6 +90,7 @@ interface SystemCardProps {
     | 'cmd'
     | 'goal-complete'
     | 'goal-resumed'
+    | 'runtime-notice'
     | 'orca-team-enable'
     | 'cindy-make-complete'
     | 'learn'
@@ -924,6 +925,21 @@ function GoalResumedCard({ data }: { data?: { kind?: string } }) {
   );
 }
 
+function RuntimeNoticeCard({ data }: { data?: { text?: string } }) {
+  const text = data?.text?.trim();
+  if (!text) return null;
+  return (
+    <div className="flex w-full items-center gap-3 py-2" role="status">
+      <div className="h-px min-w-4 flex-1 bg-[var(--msg-tool-card-border)]" />
+      <div className="flex min-w-0 items-start gap-1.5 rounded-lg border border-[var(--msg-tool-card-border)] bg-background/50 px-2.5 py-1 text-11 text-muted-foreground">
+        <Info size={12} className="mt-0.5 shrink-0" />
+        <span className="min-w-0 select-text break-words">{text}</span>
+      </div>
+      <div className="h-px min-w-4 flex-1 bg-[var(--msg-tool-card-border)]" />
+    </div>
+  );
+}
+
 function summarizeInterruption(detail?: string): string | undefined {
   if (!detail) return undefined;
   const compact = detail
@@ -1617,6 +1633,8 @@ export function SystemCard({
       return <GoalCompleteCard data={data} />;
     case 'goal-resumed':
       return <GoalResumedCard data={data as { kind?: string } | undefined} />;
+    case 'runtime-notice':
+      return <RuntimeNoticeCard data={data as { text?: string } | undefined} />;
     case 'orca-team-enable':
       return <OrcaTeamEnableChatCard sessionId={sessionId} runId={data?.runId} />;
     case 'plugin-model-route':

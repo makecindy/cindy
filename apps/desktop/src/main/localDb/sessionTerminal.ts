@@ -1,3 +1,4 @@
+import { notRuntimeNoticeSql } from '@cindy/maker-shared/runtime-notice';
 import { sessionErrorAttentionCutoffMs } from '@cindy/maker-shared/session-activity';
 import { and, desc, eq, gt, isNull, sql, type SQL } from 'drizzle-orm';
 import type { DbClient } from './client/DbClient';
@@ -7,7 +8,7 @@ import { messages } from './schema';
 const messageRowid = sql<number>`"messages"."rowid"`;
 
 export function nonTerminalBoundaryMessageSql(alias: 'tail' | 'm'): string {
-  return `NOT (
+  return `${notRuntimeNoticeSql(alias)} AND NOT (
     ${alias}.role IN ('agent_switch', 'context_rebuild')
     OR CASE
       WHEN ${alias}.role = 'assistant' AND json_valid(${alias}.agent_meta) THEN
@@ -26,7 +27,7 @@ export function nonTerminalBoundaryMessage(alias?: 'tail') {
   if (alias === 'tail') {
     return sql.raw(nonTerminalBoundaryMessageSql('tail'));
   }
-  return sql`NOT (
+  return sql`${sql.raw(notRuntimeNoticeSql('"messages"'))} AND NOT (
     ${messages.role} IN ('agent_switch', 'context_rebuild')
     OR CASE
       WHEN ${messages.role} = 'assistant' AND json_valid(${messages.agentMeta}) THEN

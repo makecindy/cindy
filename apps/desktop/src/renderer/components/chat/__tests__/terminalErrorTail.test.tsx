@@ -265,3 +265,23 @@ it.each([
   expect(isLocalPiExecution({ agentKind: 'pi' }, null)
     && hasSavedPiInterruptedReply(messages, error ?? undefined)).toBe(expected);
 });
+
+describe('runtime notice after a failed turn', () => {
+  it('stays a system card, keeps the error tail and leaves identical prose as a reply', () => {
+    const content = 'cindy_helper is enabled but unavailable in this task.';
+    const row = (clientId: string, role: Message['role'], body: unknown, time: number, agentMeta?: Message['agentMeta']): Message => ({
+      id: clientId, clientId, sessionId: 'terminal-tail', role, content: body, agentMeta,
+      createdAt: new Date(time).toISOString(),
+    } as Message);
+    const rows = makerChatStore.__mapServerMessagesForTest([
+      row('request', 'user', 'Check the project', 1000),
+      row('failure', 'error', { message: raw }, 2000),
+      row('notice', 'assistant', content, 3000, { runtimeNotice: 'codex-helper-unavailable' }),
+    ]);
+    expect(rows.at(-1)).toMatchObject({ systemCardType: 'runtime-notice', systemCardData: { text: content }, content: '' });
+    expect(findErrorTailMessage(rows)?.clientId).toBe('failure');
+    const reply = makerChatStore.__mapServerMessagesForTest([row('reply', 'assistant', content, 4000)]);
+    expect(reply[0]).toMatchObject({ role: 'assistant', content });
+    expect(reply[0].systemCardType).toBeUndefined();
+  });
+});

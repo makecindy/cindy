@@ -1,3 +1,4 @@
+import { isRuntimeNoticeMeta } from '@cindy/maker-shared/runtime-notice';
 import { getUserDataDir } from '../userDataPath.js';
 import { bindHistoryDirectory, canRecoverAcpRewind, claimSideChat, forkError, type ForkErrorCode } from './sessionBranchCreationCore.js';
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
@@ -1003,6 +1004,7 @@ export function isSyntheticAssistantRow(
           Boolean(meta.systemCardType) ||
           Boolean(meta.goalCompletion) ||
           Boolean(meta.goalNotice) ||
+          isRuntimeNoticeMeta(meta) ||
           Boolean(meta.cindyMakeCompletion) ||
           Boolean(meta.reviewRun) ||
           Boolean(meta.scheduleSkip) ||

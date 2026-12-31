@@ -21,7 +21,8 @@ function setup() {
     },
   });
   const insert = db.prepare('INSERT INTO messages (session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, ?, ?)');
-  return { insert, responseBytes };
+  const insertMarked = db.prepare("INSERT INTO messages (session_id, role, content, agent_meta, created_at) VALUES (?, 'assistant', '\"notice\"', '{\"runtimeNotice\":\"codex-helper-unavailable\"}', ?)");
+  return { insert, insertMarked, responseBytes };
 }
 
 it.each(['assistant', 'tool_result', 'user'])('keeps a large %s body out of the terminal query result', async role => {
@@ -45,4 +46,13 @@ it('checks only the newest visible row and respects the clear boundary and dismi
   expect(await readLatestSessionTerminal('task', 11)).toEqual({ status: 'error', createdAt: 15 });
   insert.run('task', 'error', '{"dismissed":true}', 15, null);
   expect(await readLatestSessionTerminal('task', 11)).toBeUndefined();
+});
+
+it('keeps a failed tail visible behind a runtime notice but not behind a real reply', async () => {
+  const { insert, insertMarked } = setup();
+  insert.run('task', 'error', '{}', 10, null);
+  insertMarked.run('task', 11);
+  expect(await readLatestSessionTerminal('task', null)).toEqual({ status: 'error', createdAt: 10 });
+  insert.run('task', 'assistant', '"notice"', 12, null);
+  expect(await readLatestSessionTerminal('task', null)).toBeUndefined();
 });

@@ -1326,7 +1326,8 @@ describe('production Session event pipeline', () => {
       const noticeData = { code, text: 'technical fallback', isFinal: true };
       const notice = event('text', noticeData, { source: 'codex', standaloneText: true });
       h.emit(notice);
-      expect(effects.fn('onStandaloneTextEvent')).toHaveBeenCalledExactlyOnceWith('task', text, null);
+      expect(effects.fn('onStandaloneTextEvent')).toHaveBeenCalledExactlyOnceWith('task', text,
+        code === 'CINDY_EXPECTED_HELPER_UNAVAILABLE' ? { runtimeNotice: 'codex-helper-unavailable' } : null);
       expect(effects.fn('onAssistantTextEvent')).not.toHaveBeenCalled();
       expect(effects.fn('markAssistantTurnCompleted')).not.toHaveBeenCalled();
       expect(notice.data).toEqual(noticeData);

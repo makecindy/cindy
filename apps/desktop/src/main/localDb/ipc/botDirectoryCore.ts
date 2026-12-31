@@ -1,4 +1,5 @@
 import { botDmThreadActiveIdsSql } from '../botDmThreadAuthorityCore.js';
+import { notRuntimeNoticeSql } from '@cindy/maker-shared/runtime-notice';
 import { and, desc, eq, gt, inArray, isNull, lt, lte, ne, not, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
@@ -61,6 +62,7 @@ export function canonicalReplyCompleted() {
 
 export function canonicalReplyVisibility() {
   return [
+    sql.raw(notRuntimeNoticeSql('"messages"')),
     sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.failedSamplingAttempt') IS NULL)`,
     sql`(${messages.agentMeta} IS NULL OR COALESCE(json_extract(${messages.agentMeta}, '$.samplingAttemptPending'), 0) = 0)`,
     sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.assistantPhase') IS NOT 'commentary')`,

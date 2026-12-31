@@ -1,3 +1,4 @@
+import { isRuntimeNoticeMeta } from '@cindy/maker-shared/runtime-notice';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 
 export interface TitleMessageCandidate {
@@ -67,6 +68,7 @@ function isInternalTitleAssistant(meta: Record<string, unknown> | null): boolean
     meta.goalCompletion !== undefined ||
     meta.cindyMakeCompletion !== undefined ||
     meta.goalNotice !== undefined ||
+    isRuntimeNoticeMeta(meta) ||
     meta.reviewRun !== undefined ||
     meta.scheduleSkip !== undefined ||
     isBotCollaborationCardRow(meta)
