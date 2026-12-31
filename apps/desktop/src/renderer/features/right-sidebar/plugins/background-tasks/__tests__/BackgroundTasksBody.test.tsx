@@ -31,6 +31,7 @@ import { stopBackgroundTask } from '@/lib/backgroundTaskStop';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { listMessagesFor } from '@/lib/makerTransport';
 import { BackgroundTasksBody } from '../BackgroundTasksBody';
+import { canLocateBashTaskInSession } from '../selectedTask';
 
 h.text = (key, options) => {
   let node: unknown = zh;
@@ -448,4 +449,102 @@ describe('BackgroundTasksBody 通过 focusTaskId 定位后台命令', () => {
     await mount({ focusTaskId: 'job-dup' });
     expect(openedTask()).toBeUndefined();
   });
+
+  it.each([
+    [
+      '运行中任务更新',
+      async () => {
+        h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
+        await emit('b', 'completed');
+        await emit('a', 'running');
+      },
+      'job-a',
+    ],
+    [
+      '已完成任务更新',
+      async () => {
+        h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
+        await emit('b', 'completed');
+        await emit('a', 'completed');
+      },
+      'job-a',
+    ],
+    [
+      '失败任务更新',
+      async () => {
+        h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
+        await emit('b', 'completed');
+        await emit('a', 'failed');
+      },
+      'job-a',
+    ],
+    [
+      '已停止任务更新',
+      async () => {
+        h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
+        await emit('b', 'completed');
+        await emit('a', 'stopped');
+      },
+      'job-a',
+    ],
+    [
+      '无启动消息的已结束孤立任务更新',
+      async () => {
+        h.rows = [];
+        await emit('a', 'completed', {
+          parentToolUseId: undefined,
+          title: '构建',
+          description: 'run-a',
+        });
+      },
+      'job-a',
+    ],
+    [
+      '历史回放持久化 backgroundBashResult',
+      async () => {
+        h.rows = [
+          {
+            ...launch('a', '构建', 0),
+            agentMeta: {
+              agentTaskStatus: 'failed',
+              backgroundBashResult: { taskId: 'job-a', summary: 'exit code 2' },
+            },
+          },
+          result('a', 1),
+          launch('b', '测试', 2),
+          result('b', 3),
+        ];
+      },
+      'job-a',
+    ],
+    [
+      '仅聊天记录唯一启动回执',
+      async () => {
+        h.rows = [launch('a', '构建', 0), result('a', 1), launch('b', '测试', 2), result('b', 3)];
+      },
+      'tu-a',
+    ],
+  ] as const)(
+    '卡片判断能定位时右侧栏都能打开到同一条命令：%s',
+    async (_label, setup, expectedDetailId) => {
+      await setup();
+      makerChatStore.ensureInitialMessages(sid);
+      await flush();
+      const snapshot = makerChatStore.getSnapshot(sid);
+      expect(
+        canLocateBashTaskInSession({
+          taskId: 'job-a',
+          messages: snapshot.messages,
+          taskUpdates: snapshot.taskUpdates,
+          isSessionStreaming: snapshot.isStreaming,
+        }),
+      ).toBe(true);
+      await mount({ focusTaskId: 'job-a' });
+      expect(openedTask()).toBe(expectedDetailId);
+      expect(text()).toContain('构建');
+      expect(text()).toContain('run-a');
+      expect(text()).not.toContain('暂无进度');
+      expect(text()).not.toContain('run-b');
+    },
+  );
 });

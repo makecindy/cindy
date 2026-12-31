@@ -73,9 +73,9 @@ import { WorkflowProgressTree } from './WorkflowProgressTree';
 import { requestChatTaskFocus } from './chatTaskFocusIntent';
 import { BashCommandDetail } from './BashCommandDetail';
 import {
-  findUniqueReceiptBashItem,
   hasBashReceiptInMessages,
   resolveSelectedTaskItem,
+  resolveTaskFocusTarget,
 } from './selectedTask';
 import { findUnconfirmedCommands } from './unconfirmedCommands';
 
@@ -736,26 +736,16 @@ export function BackgroundTasksBody({
   const focusTaskId = state.focusTaskId ?? null;
   useEffect(() => {
     if (!focusTaskId) return;
-    const focusable = (it: SessionTaskItem) =>
-      (it.kind === 'workflow' || it.kind === 'bash') && it.taskId === focusTaskId;
-    const target = runningResolved.find(focusable) ?? completedResolved.find(focusable);
-    const focusUpdate = inputs.taskUpdates.get(focusTaskId);
-    const receiptTarget =
-      !target && focusUpdate?.taskType !== 'local_bash'
-        ? findUniqueReceiptBashItem(focusTaskId, inputs.messages, [
-            ...runningResolved,
-            ...completedResolved,
-          ])
-        : null;
-    if (target) {
+    const resolved = resolveTaskFocusTarget({
+      focusTaskId,
+      running: runningResolved,
+      completed: completedResolved,
+      taskUpdates: inputs.taskUpdates,
+      messages: inputs.messages,
+    });
+    if (resolved) {
       setSyntheticFocusItem(null);
-      setSelectedKey(target.key);
-    } else if (focusUpdate?.taskType === 'local_bash') {
-      setSyntheticFocusItem(null);
-      setSelectedKey(focusTaskId);
-    } else if (receiptTarget) {
-      setSyntheticFocusItem(null);
-      setSelectedKey(receiptTarget.key);
+      setSelectedKey(resolved.key);
     } else if (
       initialHistoryLoading ||
       (sessionId !== null &&

@@ -60,7 +60,10 @@ vi.mock('@/features/right-sidebar/lib/openBackgroundTasksTab', () => ({
   openBackgroundTasksTab: openBackgroundTasksTabMock,
 }));
 
-vi.mock('@/features/right-sidebar/plugins/background-tasks/listSessionTasks', () => ({
+vi.mock('@/features/right-sidebar/plugins/background-tasks/listSessionTasks', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@/features/right-sidebar/plugins/background-tasks/listSessionTasks')
+  >()),
   extractWorkflowTaskId: () => undefined,
 }));
 
