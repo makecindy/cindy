@@ -35,6 +35,21 @@ export interface HistoryViewSnapshot<T extends HistoryMessageSource> {
   stale?: boolean;
   readReceipt?: HistoryCacheReceipt;
   earlier?: HistoryEarlierWindows<T>;
+  retained?: HistoryRetainedContent<T>;
+}
+
+export type HistoryRetainedContent<T extends HistoryMessageSource> = Pick<
+  HistoryViewSnapshot<T>, 'items' | 'details' | 'expanded' | 'nextCursor' | 'hasMore' | 'earlier' | 'readReceipt'
+>;
+
+export function displayedHistorySnapshot<T extends HistoryMessageSource>(
+  snapshot: HistoryViewSnapshot<T>,
+): HistoryViewSnapshot<T> {
+  if (snapshot.ready || !snapshot.retained) return snapshot;
+  return {
+    ...snapshot, ...snapshot.retained, retained: undefined, ready: true, stale: true,
+    error: isHistoryViewUnavailable(snapshot.error) ? null : snapshot.error,
+  };
 }
 
 export function historyLoadedItems<T extends HistoryMessageSource>(
@@ -51,6 +66,7 @@ export interface HistoryViewTransport<T extends HistoryMessageSource> {
   maxCollapsedDetailChars?: number;
   publishLatestBeforeGap?: boolean;
   fallbackOnGapError?: boolean;
+  retainOnFallback?: boolean;
   page(before?: string): Promise<HistoryViewPage<T>>;
   details(ref: HistoryWorkReference, after?: string): Promise<HistoryDetailPage<T>>;
   expanded(refs: readonly HistoryWorkReference[]): Promise<void>;
@@ -368,7 +384,8 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     gap?: HistoryViewDiagnostic['gap'],
   ): void {
     const previousItemCount = this.state.items.length;
-    this.state = { ...this.state, ...patch, earlier: this.earlierWindows() };
+    const next = { ...this.state, ...patch, earlier: this.earlierWindows() };
+    this.state = next.ready && next.retained ? { ...next, retained: undefined } : next;
     if (source) this.emitDiagnostic(source, previousItemCount, failure, gap);
     for (const listener of this.listeners) listener();
   }
@@ -540,7 +557,20 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     }
   }
 
+  private fallbackContent(): HistoryRetainedContent<T> | undefined {
+    if (!this.transport.retainOnFallback) return undefined;
+    const { ready, items, details, expanded, nextCursor, hasMore, earlier, readReceipt, retained } = this.state;
+    return ready && items.length > 0
+      ? { items, details, expanded, nextCursor, hasMore, readReceipt, earlier: earlier && { ...earlier, loading: false } }
+      : retained;
+  }
+
+  releaseRetained(): void {
+    if (this.state.retained) this.publish({ retained: undefined });
+  }
+
   private downgradeUnavailable(error: unknown, read: HistoryViewFailure['read']): void {
+    const retained = this.fallbackContent();
     this.generation++;
     this.cacheGeneration++;
     this.pageFreshKey = null;
@@ -552,7 +582,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     this.refreshTimer = null;
     this.publish({ items: [], details: new Map(), expanded: new Set(), ready: false,
-      nextCursor: null, hasMore: false, loading: false, error }, 'fallback', historyViewFailure(read, error));
+      nextCursor: null, hasMore: false, loading: false, error, retained }, 'fallback', historyViewFailure(read, error));
   }
 
   private mergePriorDetails(
@@ -1298,7 +1328,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     this.sendIntent();
     if (active && this.transport.refreshOnResume !== false) void this.refresh();
   }
-  reset(): void {
+  reset(options?: { keepRetained: boolean }): void {
     this.generation++;
     this.cacheGeneration++;
     this.pageFreshKey = null;
@@ -1311,7 +1341,8 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     this.detailRuns.clear();
     this.loopPinned.clear();
     this.publish({ items: [], details: new Map(), expanded: new Set(), ready: false,
-      nextCursor: null, hasMore: false, loading: false, error: null, stale: false, readReceipt: undefined }, 'reset');
+      nextCursor: null, hasMore: false, loading: false, error: null, stale: false, readReceipt: undefined,
+      retained: options?.keepRetained ? this.state.retained : undefined }, 'reset');
     this.sendIntent();
     if (this.active) void this.refresh();
   }

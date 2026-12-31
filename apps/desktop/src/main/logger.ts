@@ -138,6 +138,9 @@ let mainSyncMode = false;
 const SESSIONS_DIR = 'sessions';
 const MAX_OPEN_SESSION_SLOTS = 32;
 const sessionSlots = new Map<string, DailySlot>();
+const sessionStreams = new Set<fs.WriteStream>();
+let logsSealed = false;
+let sessionCleanup: Promise<void> | undefined;
 let logRootDir = '';
 let userDataLogsPointerDir = '';
 const CURRENT_MAIN_LOG_POINTER = 'current.log';
@@ -386,7 +389,7 @@ export function initLogger(opts?: InitOptions): void {
     ensureDailySlot(mainSlot, bootNow);
     ensureDailySlot(agentSlot, bootNow);
     purgeLegacyAgentLogs(logDir);
-    void cleanupOldSessions(logDir);
+    sessionCleanup = cleanupOldSessions(logDir);
   } catch (err) {
     origStderr(`[logger init] failed to setup log dir: ${(err as Error).message}\n`);
   }
@@ -949,9 +952,13 @@ function markSlotHealthy(slot: DailySlot): void {
   slot.reportedFailure = '';
 }
 
+function slotDay(slot: DailySlot, now: Date): string {
+  return (logsSealed && slot.dateKey) || dateKeyLocal(now);
+}
+
 function ensureDailySlot(slot: DailySlot, now: Date): void {
   if (!slot.dir) return;
-  const key = dateKeyLocal(now);
+  const key = slotDay(slot, now);
   if (key === slot.dateKey) {
     if (slot.stream) return;
     if (Date.now() < slot.nextRetryAt) return;
@@ -973,6 +980,10 @@ function ensureDailySlot(slot: DailySlot, now: Date): void {
     const filePath = dailyLogPath(slot, key);
     const stream = fs.createWriteStream(filePath, { flags: 'a' });
     slot.stream = stream;
+    if (slot !== mainSlot && slot !== agentSlot) {
+      sessionStreams.add(stream);
+      stream.once('close', () => sessionStreams.delete(stream));
+    }
     if (slot === mainSlot) updateCurrentMainLogPointers(filePath);
     let opened = false;
     stream.on('open', () => {
@@ -1029,12 +1040,22 @@ function sessionAgentSlot(sessionId: string): DailySlot | null {
   return slot;
 }
 
+export async function sealLogsForExit(): Promise<void> {
+  logsSealed = true;
+  sessionSlots.clear();
+  await Promise.all([sessionCleanup, ...[...sessionStreams].map(stream => new Promise<void>(resolve => {
+    stream.once('close', resolve);
+    stream.end();
+  }))]);
+}
+
 async function cleanupOldSessions(rootDir: string): Promise<void> {
   const base = path.join(rootDir, SESSIONS_DIR);
   let dirs: fs.Dirent[];
   try { dirs = await fs.promises.readdir(base, { withFileTypes: true }); } catch { return; }
   const cutoff = Date.now() - LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000;
   for (const d of dirs) {
+    if (logsSealed) return;
     if (!d.isDirectory()) continue;
     const sdir = path.join(base, d.name);
     let newest = 0;
@@ -1116,7 +1137,7 @@ function releaseMainLogBytes(dateKey: string, bytes: number): void {
 }
 
 function admitMainLogLine(line: string, now: Date, isFatal: boolean): boolean {
-  const dateKey = dateKeyLocal(now);
+  const dateKey = slotDay(mainSlot, now);
   syncMainLogDayBudget(dateKey);
   const bytes = Buffer.byteLength(line);
   if (!isFatal && mainLogBudgetBytes + bytes > mainLogDayByteLimit) {
@@ -1135,7 +1156,7 @@ function writeMainLine(line: string, now: Date, isFatal = false): void {
   if (!admitMainLogLine(line, now, isFatal)) return;
   const bytes = Buffer.byteLength(line);
   if (mainSyncMode) {
-    const key = dateKeyLocal(now);
+    const key = slotDay(mainSlot, now);
     if (key !== mainSlot.dateKey) {
       mainSlot.dateKey = key;
       mainSlot.sentinelWritten = false;
@@ -1167,7 +1188,7 @@ function writeAgentRecord(rec: Omit<AgentLogRecord, 'seq'>, retryable = false): 
     return false;
   };
   if (!agentLogWriter.canAccept(line)) return rejected();
-  const slot = rec.sessionId ? sessionAgentSlot(rec.sessionId) : agentSlot;
+  const slot = rec.sessionId && !logsSealed ? sessionAgentSlot(rec.sessionId) : agentSlot;
   if (!slot) return rejected();
   ensureDailySlot(slot, new Date(rec.ts));
   const settled = (err?: Error | null): void => {

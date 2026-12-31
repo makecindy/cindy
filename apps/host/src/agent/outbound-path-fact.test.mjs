@@ -73,7 +73,7 @@ test('a Codex thread whose backend is unreachable reports the outbound path its 
   t.after(() => modelAccess.close());
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });
   t.after(() => mcp.close());
-  const runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
+  const runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: () => path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
     groupStorage: createHostGroupStorage(() => null), publish: () => {} });
   t.after(() => runtime.close());
   const harnessRoot = path.join(root, 'harnesses');
@@ -82,7 +82,7 @@ test('a Codex thread whose backend is unreachable reports the outbound path its 
   await fs.writeFile(path.join(ripgrepDir, process.platform === 'win32' ? 'rg.exe' : 'rg'), '');
   const graph = createHostAgentGraph({ userDataDir: profile, providerConfig: config, mcpRuntime: mcp, codexRuntime: runtime, storage: {},
     gateway: null, mcpProviders: [], harnessRoot,
-    binaryPath: path.join(root, 'claude'), codexBinaryPath: path.join(root, 'codex'), piBinaryPath: path.join(root, 'pi') });
+    binaryPath: () => path.join(root, 'claude'), codexBinaryPath: () => path.join(root, 'codex'), piBinaryPath: path.join(root, 'pi') });
   const getOutboundPathFact = graph.codex.deps.getOutboundPathFact;
 
   const spawn = await runtime.deps.prepareCodexExtraSpawnConfig([], { credentialMode: 'gateway-key', codexHome: path.join(profile, 'codex-home') });

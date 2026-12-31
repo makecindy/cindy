@@ -155,7 +155,7 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
     | { channel: 'imessage'; input: ImMessageSource; reply: NonNullable<ImMessageSource['imessageDirectReply']> }
     | null = null;
   if ((source === 'other-task' || source === 'scheduled-followup') && request?.sessionId === session.id) {
-    const input = await readChannelReplyInput(request.sessionId, request.clientId);
+    const input = await readChannelReplyInput(request.sessionId, request.clientId, { legacyVoiceProvenance: source === 'other-task' });
     if (!isImAccountGenerationCurrent(generation)) return;
     if (source === 'other-task' && input?.im === 'wecom' && input.wecomDirectReply) {
       directInput = { channel: 'wecom', input, reply: input.wecomDirectReply };
@@ -216,7 +216,7 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
           if (directInput && request) {
             let current: ImMessageSource | null;
             try {
-              current = await readChannelReplyInput(session.id, request.clientId);
+              current = await readChannelReplyInput(session.id, request.clientId, { legacyVoiceProvenance: true });
             } catch (error) {
               if (error instanceof ChannelReplyUnavailableError || !isImAccountGenerationCurrent(generation)) return false;
               throw error;
@@ -316,7 +316,7 @@ function withPersonalChannelProject(channel: PersonalChannel, ns: ImSessionNames
     const own = ownDir ? await ownDir(botContextId, userId) : undefined;
     if (typeof own === 'string') return own;
     const projectDir = await personalChannelProjectDir(channel);
-    return typeof projectDir === 'string' ? projectDir : own;
+    return projectDir !== undefined ? projectDir : own;
   };
   wrapped.laneProjectDefaultsFor = (botContextId, userId, workingDir) =>
     ownDefaults?.(botContextId, userId, workingDir) ?? personalChannelProjectDefaults(channel, workingDir);

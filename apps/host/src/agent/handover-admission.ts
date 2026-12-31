@@ -4,6 +4,9 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import Database from 'better-sqlite3';
 import { acquireHostAdmission, AdmissionError } from '@cindy/maker-core/handover-gate';
 import { prepareMigrationRuntimeManifest, readMigrationStartVersion } from '../../../desktop/src/main/localDb/migrationRunner.js';
+import { restartStableIdentity } from '../../../desktop/src/main/restartStableIdentityCore.js';
+import { linuxCutoverPaths, linuxDesktopTarget } from '../../../desktop/src/main/linuxCutoverBinding.js';
+import { disableHostlessCustomVersions } from '../../../desktop/src/main/profileHandoverCustomVersion.js';
 import { resolveHostAppDataDir, resolveHostRegion } from '../profile-path.mjs';
 import { isHostLeaseDatabaseName } from '../runtime-lock.js';
 import { createDesktopScanner } from './profile-coexistence.js';
@@ -26,16 +29,21 @@ export type LockedWalIndex = (database: string) => { before?: BigIntStats; after
 export interface ProfileCutover {
   target: string;
   importSource?: string;
-  verifyRetirement(profile: string, lockedWalIndex?: LockedWalIndex): Promise<RetirementEvidence>;
+  verifyRetirement(profile: string, lockedWalIndex?: LockedWalIndex, hostOwned?: boolean): Promise<RetirementEvidence>;
   assertCurrent(): void;
   prepareProfile?(profile: string): Promise<ImportedProfile>;
   sealRetirement?(): void;
 }
 
-function accountFileIdentity(path: string): string {
+function accountFile(path: string) {
   const stat = lstatSync(path, { bigint: true });
   if (!stat.isFile() || stat.nlink !== 1n || !stat.ino) throw new AdmissionError('HANDOVER_UNVERIFIED');
-  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+  const recorded = restartStableIdentity(stat);
+  return { recorded, identity: [stat.dev, recorded].join('/') };
+}
+
+function accountFileIdentity(path: string): string {
+  return accountFile(path).identity;
 }
 
 export async function admitHostProfile(profile: string, drizzleDir: string, cutover?: ProfileCutover, held?: () => boolean) {
@@ -52,7 +60,7 @@ export async function admitHostProfile(profile: string, drizzleDir: string, cuto
   };
   const occupancy = await acquireHostAdmission(profile, {
     assertWritable: () => cutover?.assertCurrent(),
-    async verifyRetirement(root) {
+    async verifyRetirement(root, hostOwned) {
       if (!cutover) throw new AdmissionError('HANDOVER_UNVERIFIED');
       cutover.assertCurrent();
       if (await realpath(cutover.target) !== root) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -67,7 +75,7 @@ export async function admitHostProfile(profile: string, drizzleDir: string, cuto
         }
         if ((await createDesktopScanner(source, undefined, undefined, { includeClients: true, readOnly: true })()).length) throw new AdmissionError('WRITER_STILL_RUNNING');
       }
-      const evidence = await cutover.verifyRetirement(root, lockedWalIndex);
+      const evidence = await cutover.verifyRetirement(root, lockedWalIndex, hostOwned);
       if (evidence.profile !== root || evidence.inventory !== 'complete') throw new AdmissionError('HANDOVER_UNVERIFIED');
       for (const pid of evidence.writerPids) {
         if (!Number.isSafeInteger(pid) || pid <= 0) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -106,8 +114,8 @@ export async function admitHostProfile(profile: string, drizzleDir: string, cuto
       for (const entry of files) {
         if (!entry.isFile()) throw new AdmissionError('HANDOVER_UNVERIFIED');
         const file = join(root, entry.name);
-        const identity = accountFileIdentity(file);
-        if (imported && imported.files.get(entry.name) !== identity) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        const { identity, recorded } = accountFile(file);
+        if (imported && imported.files.get(entry.name) !== recorded) throw new AdmissionError('HANDOVER_UNVERIFIED');
         const indexPath = file + '-shm';
         const before = lstatSync(indexPath, { bigint: true, throwIfNoEntry: false });
         if (before && (!before.isFile() || before.nlink !== 1n)) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -132,6 +140,34 @@ export async function admitHostProfile(profile: string, drizzleDir: string, cuto
   }, cutover !== undefined).finally(() => {
     try { for (const db of locks) db.close(); } finally { accountDatabases.clear(); indexes.clear(); }
   });
+  try {
+    if (occupancy.admission) {
+      let customVersionsRoot = cutover?.importSource ?? profile;
+      if (!cutover?.importSource && process.platform === 'linux') {
+        try {
+          const region = resolveHostRegion();
+          if (region === 'global' || region === 'cn') {
+            const paths = linuxCutoverPaths(resolveHostAppDataDir(), region);
+            if (
+              linuxDesktopTarget(paths, paths.source) === paths.target &&
+              realpathSync(paths.target) === realpathSync(profile)
+            ) {
+              customVersionsRoot = paths.source;
+            }
+          }
+        } catch {}
+      }
+      disableHostlessCustomVersions(customVersionsRoot, process.platform, {
+        onWarn: (message, meta) => {
+          process.stderr.write(`[host][handover-admission] ${message}${meta ? ` ${JSON.stringify(meta)}` : ''}\n`);
+        },
+      });
+    }
+  } catch (error) {
+    process.stderr.write(
+      `[host][handover-admission] hostless custom version disable failed: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+  }
   const lease = occupancy.admission;
   const attached = occupancy.attachedAdmission;
   return {

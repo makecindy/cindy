@@ -28,7 +28,8 @@ export const mcpAppOperationSchema = z.discriminatedUnion('op', [
     composerAction: z.object({ id: z.string().uuid(), contributionId: id }).strict().optional(),
   }), openId: id.optional(), deviceId: z.string().min(1).max(2048).optional(), context: McpUiHostContextSchema.default({}) }),
   z.object({ op: z.literal('cancel-open'), openId: id }),
-  z.object({ op: z.literal('message'), viewId: id, message: z.unknown() }),
+  z.object({ op: z.literal('message'), viewId: id, message: z.unknown(),
+    retainedTeardownId: z.union([z.string().max(128), z.number().int(), z.null()]).optional() }),
   z.object({ op: z.literal('poll'), viewId: id, after: z.number().int().nonnegative().default(0) }),
   z.object({ op: z.literal('context'), viewId: id, context: McpUiHostContextSchema }),
   z.object({ op: z.literal('teardown'), viewId: id, alreadyNotified: z.boolean().default(false), retentionRelease: z.literal(true).optional() }),
@@ -47,6 +48,7 @@ export const mcpAppOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('open-link'), viewId: id, url: z.string().max(8192) }),
 ]);
 interface LocalViewDeps {
+  trustedFrameMessages?: true;
   supply?(document: McpAppDocument, caller: string, hostContext: Record<string, unknown>): void;
   resource?(source: Extract<z.infer<typeof mcpAppOperationSchema>, { op: 'open-resource' }>['source'], openId?: string, deviceId?: string): Promise<McpAppResourceBinding>;
 }
@@ -72,7 +74,7 @@ export async function handleMcpAppFrameOperation(
     return {};
   }
   if (!['message', 'poll', 'link-result'].includes(String(input.op))) throw new Error('MCP_APP_INVALID_REQUEST');
-  return handleMcpAppOperation(host, caller, sessionId, { ...input, viewId });
+  return handleMcpAppOperation(host, caller, sessionId, { ...input, viewId }, { trustedFrameMessages: true });
 }
 export async function handleMcpAppOperation(
   host: McpAppsHost,
@@ -147,10 +149,14 @@ export async function handleMcpAppOperation(
     case 'cancel-open':
       await host.cancelOpen(caller, sessionId, input.openId);
       return {};
-    case 'message':
+    case 'message': {
       if (framed) throw new Error('MCP_APP_FRAME_REQUIRED');
+      const retainedTeardownId = local?.trustedFrameMessages ? input.retainedTeardownId : undefined;
+      if (retainedTeardownId !== undefined)
+        return await host.dispatch(caller, sessionId, input.viewId, input.message, retainedTeardownId) ?? {};
       await host.dispatch(caller, sessionId, input.viewId, input.message);
       return {};
+    }
     case 'poll':
       if (framed) throw new Error('MCP_APP_FRAME_REQUIRED');
       return await host.poll(caller, sessionId, input.viewId, input.after);
