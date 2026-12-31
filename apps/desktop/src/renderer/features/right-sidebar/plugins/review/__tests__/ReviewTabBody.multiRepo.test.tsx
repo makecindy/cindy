@@ -1200,6 +1200,7 @@ describe('ReviewTabBody multi-repository selection', () => {
           baseRef: params.baseRef ?? (isBeta ? 'beta-default' : 'alpha-default'),
           baseOid: '1111111111111111111111111111111111111111',
           headOid: '2222222222222222222222222222222222222222',
+          mergeBaseOid: '1111111111111111111111111111111111111111',
           candidates: [
             {
               refName: isBeta ? 'refs/heads/beta-default' : 'refs/heads/alpha-default',
@@ -1211,6 +1212,7 @@ describe('ReviewTabBody multi-repository selection', () => {
             },
           ],
           diffs: [makeDiff(isBeta ? 'b.ts' : 'a.ts', isBeta ? 'beta-branch' : 'alpha-branch')],
+          capped: null,
           warning: null,
         };
       },
@@ -1427,9 +1429,7 @@ describe('ReviewTabBody multi-repository selection', () => {
       dirty: false,
       conflictFiles: ['src/pay.ts'],
       data: billingData,
-      stdout: '',
       stderr: '',
-      aheadBehind: billingData.scope.aheadBehind,
     }));
 
     vi.stubGlobal('electronAPI', {
