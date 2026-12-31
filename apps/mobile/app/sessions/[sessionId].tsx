@@ -508,6 +508,7 @@ import { isModelCatalogPending, useModelDisplayName } from '@/session/modelDispl
 import {
   buildMobileModelSections,
   isSessionComposerSourceDisconnected,
+  unavailableSelectionMessageKey,
   resolveRowSelection,
   type ProviderModelRow,
 } from '@/session/providerModelSections';
@@ -13267,7 +13268,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const modelSheetWarningNotice = boundByokNeedsReselection
     ? t('session.common.boundByokReselect')
     : composerSelectedSourceDisconnected
-      ? t('models.unified.draftSourceUnavailable')
+      ? t(unavailableSelectionMessageKey({
+          providers: composerAgentCatalog.providers,
+          providerId: composerDisplaySession?.providerId,
+          modelId: composerDisplayModel,
+          agentKind: composerDisplayAgentKind,
+          visibility: composerAgentCatalog.modelVisibilityOverrides,
+        }))
       : null;
   const modelSheetUnified = useMemo(
     () => ({

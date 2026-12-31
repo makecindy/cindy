@@ -33,7 +33,6 @@ import {
   codexResetScope,
   isPluginEngineProviderIdShape,
   isSubscriptionProvider,
-  pluginLoginErrorKeys,
   SUBSCRIPTION_ACCOUNTS_CHANGED,
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
   type SubscriptionAccountUsage,
@@ -76,7 +75,6 @@ import {
   readPluginEngineSessionAccount,
   runPluginEngineAccountCommand,
 } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
-import { isAccountServiceUnreachable } from '../../desktop/src/main/subscription-accounts/accountServiceError.js';
 import { apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber, poolDispatchOrder } from '../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import {
@@ -136,6 +134,8 @@ import { createLogger } from '../../desktop/src/main/logger.js';
 import { requireString, throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { applyHostModelFavorite, getHostModelFavorites } from './agent/model-favorites.js';
 import { currentCodexUsageRecord } from './agent/codexAccountUsageCore.js';
+import { isHostSubscriptionAccountChange } from './agent/subscriptionAccountCommandsCore.js';
+import { throwSubscriptionAccountError } from './agent/subscriptionAccountErrorsCore.js';
 import { activeHostSubscriptionAccounts, subscriptionAccountStatus } from './agent/subscriptionAccountsCore.js';
 import type { HostSubscriptionAccountFacts } from './agent/wave4/providerGroup/subscriptionAccountFactsCore.js';
 import {
@@ -159,15 +159,6 @@ export {
 };
 
 const log = createLogger('host-device-link-usage-plugins');
-
-const KNOWN_SUBSCRIPTION_FAILURE_REASONS = new Set([
-  ...pluginLoginErrorKeys.keys(),
-  'login_cancelled', 'login_failed', 'login_in_progress', 'not_a_subscription',
-  'codex_provider_managed_auth', 'account_mismatch', 'account_identity_unknown', 'account_signed_in_elsewhere',
-  'timeout', 'local_unavailable', 'not_signed_in', 'token_not_permitted', 'token_unsupported',
-  'Account is in use', 'Account not found', 'Too many subscription accounts',
-  'Subscription accounts changed', 'Codex CLI unavailable',
-]);
 
 export interface HostSubscriptionAccountsPorts {
   isPluginEngineRemoteOffered?(providerId: string, model?: string): boolean;
@@ -353,59 +344,6 @@ function assertSameAccountOwner(message = 'An authorized same-account device lin
   return source;
 }
 
-function mapSubscriptionError(error: unknown, action: string, providerId: string): never {
-  const reason = error instanceof Error ? error.message : '';
-  const unreachable = isAccountServiceUnreachable(error);
-  if (reason !== 'login_cancelled') {
-    log.warn('subscription account command failed', {
-      action,
-      providerId,
-      reason: unreachable
-        ? 'account_service_unreachable'
-        : KNOWN_SUBSCRIPTION_FAILURE_REASONS.has(reason)
-          ? reason
-          : error instanceof Error ? error.name : typeof error,
-    });
-  }
-  if (reason === 'Account not found' || reason === 'Unknown subscription provider') {
-    throwIpcError('NOT_FOUND', 'Subscription account not found');
-  }
-  if (unreachable) {
-    throwIpcError(
-      'SUBSCRIPTION_ACCOUNT_UNREACHABLE',
-      'The account service could not be reached; the sign-in could not be confirmed',
-    );
-  }
-  if (reason === 'codex_provider_managed_auth') {
-    throwIpcError('SUBSCRIPTION_CODEX_PROVIDER_AUTH', 'The active Codex provider does not expose a ChatGPT account');
-  }
-  if (reason === 'account_mismatch') {
-    throwIpcError('SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH', 'Sign in again with the selected account');
-  }
-  if (reason === 'account_signed_in_elsewhere') {
-    throwIpcError(
-      'SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE',
-      'The CLI is still signed in as another account; sign it out before signing in again',
-    );
-  }
-  if (reason === 'account_identity_unknown') {
-    throwIpcError('SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN', 'The selected Claude account identity could not be confirmed');
-  }
-  if (reason === 'not_signed_in') {
-    throwIpcError('SUBSCRIPTION_CLAUDE_TOKEN_NEEDS_LOGIN', 'Sign in to the Claude account before creating its long-lived token');
-  }
-  if (reason === 'token_not_permitted') {
-    throwIpcError('SUBSCRIPTION_CLAUDE_TOKEN_NOT_PERMITTED', 'The organization does not permit long-lived Claude tokens');
-  }
-  if (reason === 'token_unsupported') {
-    throwIpcError('SUBSCRIPTION_CLAUDE_TOKEN_UNSUPPORTED', 'This account cannot use a long-lived Claude token here');
-  }
-  throwIpcError(
-    reason === 'login_cancelled' ? 'SUBSCRIPTION_LOGIN_CANCELLED' : 'SUBSCRIPTION_ACCOUNT_FAILED',
-    'Could not update the subscription account',
-  );
-}
-
 function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown): SubscriptionAccountUsage | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   if (provider === 'anthropic') {
@@ -536,7 +474,7 @@ export async function readDefaultSubscriptionPoolView(
       ...baseAccount
     } = account;
     const identity = preview && ref.kind === 'openai' && codexPreview?.authSource === 'oauth'
-      ? codexPreview.identity : storedSubscriptionDisplayIdentity(account, localView);
+      ? codexPreview.identity : storedSubscriptionDisplayIdentity(account, localView) ?? (localView ? info?.identity : undefined);
     return {
       ...baseAccount,
       ...(label ? { label } : {}),
@@ -1213,10 +1151,13 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
           command.action === 'read' ? { taskId: command.taskId } : undefined,
         ));
       }
-      throwIpcError(
-        'UNSUPPORTED_CAPABILITY',
-        'Subscription account pool changes are unavailable on Node Host',
-      );
+      const accounts = isHostSubscriptionAccountChange(command) ? activeHostSubscriptionAccounts() : null;
+      if (!accounts || !isHostSubscriptionAccountChange(command)) {
+        throwIpcError('UNSUPPORTED_CAPABILITY', 'This subscription account change is unavailable on Node Host');
+      }
+      const shown = await accounts.change(command);
+      assertCurrent();
+      return await readDefaultSubscriptionPoolView(shown);
     } catch (error) {
       if (readOnly && isIpcError(error) && error.code === 'PERMISSION_DENIED') throw error;
       if (error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'UNSUPPORTED_CAPABILITY') {
@@ -1225,7 +1166,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       if (error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'PRECONDITION_FAILED') {
         throw error;
       }
-      mapSubscriptionError(error, command.action, command.providerId);
+      throwSubscriptionAccountError(error, command.action, command.providerId);
     }
   });
 
