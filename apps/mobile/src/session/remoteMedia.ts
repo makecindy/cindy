@@ -81,6 +81,7 @@ export interface MobileRemoteMediaFetchOptions {
   playback?: boolean;
   adaptivePlayback?: boolean | 'stalled';
   originalImage?: boolean;
+  originalCacheMiss?: boolean;
   revalidate?: boolean;
   latest?: boolean;
   beforeFetch?: () => Promise<unknown>;

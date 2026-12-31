@@ -66,8 +66,10 @@ import { groupFastPolicyStore } from '../../provider-group/fastPolicyStore.js';
 import { captureProviderManagementScope } from '../../provider-group/managementScope.js';
 import { createSubscriptionFastPolicy } from '../../maker-host/subscription-fast-policy.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL, isPluginEngineProviderIdShape, parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
-import { canSwitchHostedPluginEngineAccount, readBoundPluginEngineBelowReserve } from '../../plugin-engine-accounts/runtime.js';
-import { canSwitchHostedSubscriptionAccount, readBoundSubscriptionBelowReserve } from '../../subscription-accounts/runtime.js';
+import { canSwitchHostedPluginEngineAccount, readBoundPluginEngineReserveHold } from '../../plugin-engine-accounts/runtime.js';
+import { canSwitchHostedSubscriptionAccount, readBoundSubscriptionReserveHold } from '../../subscription-accounts/runtime.js';
+import { resolveSubscriptionPoolProvider } from '../../subscription-accounts/placement.js';
+import { readStandaloneCodexReserveHold } from '../../subscription-accounts/standaloneCodexReserve.js';
 import { readHostProviderShareReserve, resolveDesktopHostedReservePercent } from '../../device-link/providerShareReserveRuntime.js';
 import { hostSessionIdFor } from './sessionIdentity.js';
 import { canSwitchRelayMemberAccount } from './relayMemberAccountProbe.js';
@@ -1239,15 +1241,27 @@ export function installRemoteAgentHost(options: {
       });
       if (!effectiveReserve) return 'ok';
       if (isPluginEngineProviderIdShape(providerId)) {
-        const below = await readBoundPluginEngineBelowReserve(
+        const pluginHold = await readBoundPluginEngineReserveHold(
           providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
         ).catch(() => undefined);
-        return below === true ? 'below-reserve' : 'ok';
+        if (pluginHold === 'quotaUnreadable') return 'quota-unreadable';
+        return pluginHold ? 'below-reserve' : 'ok';
       }
-      const below = await readBoundSubscriptionBelowReserve(
-        providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
-      ).catch(() => undefined);
-      return below === true ? 'below-reserve' : 'ok';
+      const reportFailure = (stage: string, code: string) =>
+        warnCapacity(`hosted_reserve:${stage}:${code}`, 'hosted reserve check could not read the quota', { stage, code });
+      let stage = 'account-pool-lookup';
+      try {
+        const pooled = resolveSubscriptionPoolProvider(providerId);
+        stage = pooled ? 'pool-account' : 'separate-login';
+        const hold = await (pooled
+          ? readBoundSubscriptionReserveHold(providerId, hostSessionId, model, effectiveReserve, nativeSessionId)
+          : readStandaloneCodexReserveHold(providerId, model, effectiveReserve, reportFailure));
+        if (hold === 'quotaUnreadable') return 'quota-unreadable';
+        return hold ? 'below-reserve' : 'ok';
+      } catch {
+        reportFailure(stage, 'FAILED');
+        return 'quota-unreadable';
+      }
     },
     groupContinuity: hasProviderGroupContinuityHandler,
     directGuestExecution: {

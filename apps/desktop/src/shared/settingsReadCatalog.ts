@@ -23,7 +23,7 @@ export const SETTINGS_READ_SHORTCUT_IDS = [
   'focus-composer', 'open-model-picker', 'toggle-plan-mode', 'toggle-fast-mode',
   'increase-reasoning-effort', 'decrease-reasoning-effort',
   'toggle-right-sidebar', 'toggle-review-tab', 'open-file-browser',
-  'switch-split-pane', 'open-browser-tab',
+  'switch-split-pane', 'open-browser-tab', 'reopen-closed-tab',
   'session-history-back', 'session-history-forward', 'show-main-window', 'region-screenshot',
   'toggle-sidebar', 'open-settings', 'new-maker', 'close-tab-or-window', 'right-tab-prev', 'right-tab-next',
   'find-in-page', 'search-in-project', 'save-file', 'open-terminal', 'zoom-in', 'zoom-out', 'zoom-reset',
