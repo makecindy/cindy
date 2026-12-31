@@ -713,6 +713,7 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
         '    ? safeStorage.encryptString(payload).toString("base64")',
         '    : safeStorage.decryptString(Buffer.from(payload, "base64"));',
         '  fs.writeFileSync(outFile, JSON.stringify({ value }));',
+        '  setTimeout(() => app.exit(0), 1500).unref();',
         '  app.quit();',
         '}).catch((err) => { console.error(err); app.exit(1); });',
       ].join('\n'));
@@ -725,7 +726,7 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
         'app.commandLine.appendSwitch("disable-background-networking");',
         'process.once("disconnect", () => app.exit(0));',
         'const acquired = app.requestSingleInstanceLock();',
-        'if (acquired && parkDir) app.setPath("userData", parkDir);',
+        'if (acquired && parkDir && parkDir !== "NONE") app.setPath("userData", parkDir);',
         'if (!acquired) {',
         '  process.send({ acquired: false }, () => app.exit(0));',
         '} else {',
@@ -740,27 +741,55 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
         const res = spawnSync(electronBinary, [codecScript, profile, mode, payload, outFile], {
           env: cleanEnv, windowsHide: true, timeout: 30_000, encoding: 'utf8',
         });
-        assert.equal(res.status, 0, `codec ${mode} failed: ${res.stderr}`);
+        assert.equal(res.status, 0, `codec ${mode} failed (status=${res.status}, signal=${res.signal}): ${res.stderr}`);
         return (JSON.parse(fs.readFileSync(outFile, 'utf8')) as { value: string }).value;
       };
 
       const runSingleton = async (profile: string, parkDir: string, whileHeld?: (pid: number) => Promise<void>) => {
-        const child = spawn(electronBinary, [singletonScript, profile, parkDir], {
-          stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true, env: cleanEnv,
+        const child = spawn(electronBinary, [singletonScript, profile, parkDir || 'NONE'], {
+          stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true, env: cleanEnv,
         });
+        let stdout = '';
         let stderr = '';
+        child.stdout?.setEncoding('utf8');
         child.stderr?.setEncoding('utf8');
+        child.stdout?.on('data', (chunk: string) => { stdout += chunk; });
         child.stderr?.on('data', (chunk: string) => { stderr += chunk; });
-        const exited = once(child, 'exit');
+        const exited = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
+          child.once('exit', (code, signal) => resolve([code, signal]));
+        });
         try {
-          const [msg] = await once(child, 'message') as [{ acquired: boolean; ready?: boolean; userData?: string }];
+          const msg = await new Promise<{ acquired: boolean; ready?: boolean; userData?: string }>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              reject(new Error(`singleton timed out waiting for IPC message (profile=${profile}, parkDir=${parkDir || 'NONE'})\nstdout=${stdout}\nstderr=${stderr}`));
+            }, 25_000);
+            child.once('message', (payload) => {
+              clearTimeout(timer);
+              resolve(payload as { acquired: boolean; ready?: boolean; userData?: string });
+            });
+            child.once('error', (err) => {
+              clearTimeout(timer);
+              reject(err);
+            });
+            child.once('exit', (code, signal) => {
+              clearTimeout(timer);
+              reject(new Error(`singleton exited before IPC message (code=${code}, signal=${signal})\nstdout=${stdout}\nstderr=${stderr}`));
+            });
+          });
           if (msg.acquired && whileHeld && child.pid) {
             await whileHeld(child.pid);
           }
           return { msg, stderr };
         } finally {
           if (child.connected) child.disconnect();
-          await exited;
+          const exitResult = await Promise.race([
+            exited.then(() => 'exited' as const),
+            new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 5000)),
+          ]);
+          if (exitResult === 'timeout') {
+            try { child.kill('SIGKILL'); } catch {}
+            await exited;
+          }
         }
       };
 
