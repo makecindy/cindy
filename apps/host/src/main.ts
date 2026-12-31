@@ -583,7 +583,7 @@ import {
 } from '../../desktop/src/shared/groupBotSettings.js';
 import { readModelGroupsConfig } from '../../desktop/src/main/model-groups/store.js';
 import { modelGroupsConfigForRemote } from '../../desktop/src/shared/modelGroups.js';
-import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
+import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings, useHostManualProxySettings } from './outbound-proxy.ts';
 import { warmHostSystemCaInBackground } from './tls-system-ca.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
@@ -663,11 +663,13 @@ async function readStatusSkillProjectionBoundary(processStatus: { running: boole
   return readSkillProjectionBoundaryStatus(owner);
 }
 
-const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'
-  ? startHostSystemProxySettings().catch((error: unknown) => {
-    console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
-  }) : undefined;
-if (proxyWarmup) {
+const serving = command === undefined || command === 'serve';
+const startProxy = () => startHostSystemProxySettings().catch((error: unknown) => {
+  console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
+});
+let proxyWarmup = command === 'login' || command === 'pi' ? startProxy() : undefined;
+if (serving) useHostManualProxySettings();
+if (serving || proxyWarmup) {
   void warmHostSystemCaInBackground().catch((error: unknown) => {
     console.warn('[host] system CA warmup failed:', error instanceof Error ? error.name : 'UnknownError');
   });
@@ -886,6 +888,7 @@ if (managedPhase === 'preflight') {
   process.exit(1);
 }
 cutoverSignal = profileOccupancy.signal;
+proxyWarmup = startProxy();
 const hostDeviceIdentity = createHostAdoptedDeviceIdentity({
   admission: profileOccupancy.admission,
   cutoverSignal,
