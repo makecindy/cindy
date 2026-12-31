@@ -9,6 +9,7 @@
     "directories": "工作目錄（以首項為常用）",
     "remove": "移除",
     "add": "添目錄",
+    "enterPath": "手書路徑",
     "permissions": "權限上限",
     "plan": "唯讀",
     "ask": "由受邀者確認寫入和命令",
