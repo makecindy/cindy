@@ -186,4 +186,34 @@ describe('model defaults profile creation provenance', () => {
       expect(readModelDefaultsProfileOrigin(database)).toBe('existing');
     },
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects adoption and provider-key batch after st_dev drift when the filesystem reports no creation time',
+    () => {
+      const batch = '22222222-2222-4222-8222-222222222222';
+      fs.writeFileSync(database, 'adopted-local-db');
+      const realDev = fs.statSync(database, { bigint: true }).dev;
+      let shift = 0n;
+      const realStat = fs.statSync.bind(fs);
+      vi.spyOn(fs, 'statSync').mockImplementation(((...args: Parameters<typeof fs.statSync>) => {
+        const result = realStat(...args);
+        if (result && typeof result === 'object' && 'dev' in result && 'birthtimeNs' in result) {
+          const entry = result as { dev: bigint | number; birthtimeNs: bigint };
+          entry.birthtimeNs = 0n;
+          if (shift !== 0n && BigInt(entry.dev) === realDev) {
+            entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
+          }
+        }
+        return result;
+      }) as typeof fs.statSync);
+
+      recordModelVisibilityAdoption(database, database, batch);
+      expect(readModelVisibilityAdoption(database)).toBe('adopted');
+      expect(readPublishedProviderKeyBatch(database)).toBe(batch);
+
+      shift = 4n;
+      expect(readModelVisibilityAdoption(database)).toBe('absent');
+      expect(readPublishedProviderKeyBatch(database)).toBeNull();
+    },
+  );
 });

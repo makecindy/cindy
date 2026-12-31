@@ -176,7 +176,7 @@ function blobIdentity(dir: string, file: string): BlobIdentity | undefined {
       .update([root.dev, root.ino, file, item.dev, item.ino, item.ctimeNs, item.size].join('/')).digest('hex');
     const legacyIdentity = createHash('sha256')
       .update([root.dev, root.ino, blobBaseName(file), item.dev, item.ino, item.birthtimeNs].join('/')).digest('hex');
-    const identity = process.platform === 'win32'
+    const identity = process.platform === 'win32' || item.birthtimeNs <= 0n
       ? legacyIdentity
       : createHash('sha256')
         .update([root.ino, blobBaseName(file), item.ino, item.birthtimeNs].join('/')).digest('hex');

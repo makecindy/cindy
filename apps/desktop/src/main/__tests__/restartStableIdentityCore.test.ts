@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  isVolumeRootDirectory,
   restartStableIdentity,
   restartStableLocation,
   restartStableScope,
@@ -90,39 +89,32 @@ describe('restartStableIdentityCore', () => {
     expect(samePersistedDigest('stable', 'legacy', null, { platform: 'darwin' })).toBe(false);
   });
 
-  it('detects volume roots fail-closed when path is root, crosses devices, or parent stat is missing', () => {
-    expect(isVolumeRootDirectory('/', { dev: 10n }, { dev: 10n })).toBe(true);
-    expect(isVolumeRootDirectory('/Volumes/DiskA', { dev: 20n }, { dev: 10n })).toBe(true);
-    expect(isVolumeRootDirectory('/Volumes/DiskA/sub', { dev: 20n }, null)).toBe(true);
-    expect(isVolumeRootDirectory('/Volumes/DiskA/sub', { dev: 20n }, { dev: 20n })).toBe(false);
-  });
-
-  it('enforces creation-time and volume-root guards for persisted directory authorizations', () => {
+  it('enforces creation-time guards and keeps legacy records strict for persisted directory authorizations', () => {
     const newRecord = { dev: '10', ino: '2', birthtimeNs: '5000' };
     expect(
       samePersistedDirectoryAuthorization(
-        { dev: 20n, ino: 2n, birthtimeNs: 5000n, isVolumeRoot: true },
+        { dev: 20n, ino: 2n, birthtimeNs: 5000n },
         newRecord,
         { platform: 'darwin' },
       ),
     ).toBe(true);
     expect(
       samePersistedDirectoryAuthorization(
-        { dev: 20n, ino: 2n, birthtimeNs: 6000n, isVolumeRoot: true },
+        { dev: 20n, ino: 2n, birthtimeNs: 6000n },
         newRecord,
         { platform: 'darwin' },
       ),
     ).toBe(false);
     expect(
       samePersistedDirectoryAuthorization(
-        { dev: 10n, ino: 2n, birthtimeNs: 6000n, isVolumeRoot: true },
+        { dev: 10n, ino: 2n, birthtimeNs: 6000n },
         newRecord,
         { platform: 'darwin' },
       ),
     ).toBe(false);
     expect(
       samePersistedDirectoryAuthorization(
-        { dev: 20n, ino: 2n, birthtimeNs: 5000n, isVolumeRoot: false },
+        { dev: 20n, ino: 2n, birthtimeNs: 5000n },
         newRecord,
         { platform: 'win32' },
       ),
@@ -131,56 +123,63 @@ describe('restartStableIdentityCore', () => {
     const legacyRecord = { dev: '10', ino: '2' };
     expect(
       samePersistedDirectoryAuthorization(
-        { dev: 20n, ino: 2n, birthtimeNs: 5000n, isVolumeRoot: true },
+        { dev: 20n, ino: 2n, birthtimeNs: 5000n },
         legacyRecord,
         { platform: 'darwin' },
       ),
     ).toBe(false);
     expect(
       samePersistedDirectoryAuthorization(
-        { dev: 20n, ino: 2n, birthtimeNs: 5000n, isVolumeRoot: false },
+        { dev: 20n, ino: 2n, birthtimeNs: 5000n },
+        legacyRecord,
+        { platform: 'darwin' },
+      ),
+    ).toBe(false);
+    expect(
+      samePersistedDirectoryAuthorization(
+        { dev: 10n, ino: 2n, birthtimeNs: 5000n },
         legacyRecord,
         { platform: 'darwin' },
       ),
     ).toBe(true);
     expect(
       samePersistedDirectoryAuthorization(
-        { dev: 20n, ino: 2n, birthtimeNs: 0n, isVolumeRoot: false },
+        { dev: 20n, ino: 2n, birthtimeNs: 0n },
         legacyRecord,
         { platform: 'linux' },
       ),
     ).toBe(false);
     expect(
       samePersistedDirectoryAuthorization(
-        { dev: 10n, ino: 2n, birthtimeNs: 0n, isVolumeRoot: false },
+        { dev: 10n, ino: 2n, birthtimeNs: 0n },
         { dev: '10', ino: '2', birthtimeNs: '0' },
         { platform: 'linux' },
       ),
     ).toBe(true);
     expect(
       samePersistedDirectoryAuthorization(
-        { dev: 20n, ino: 2n, birthtimeNs: 5000n, isVolumeRoot: false },
+        { dev: 20n, ino: 2n, birthtimeNs: 5000n },
         { dev: '10', ino: '2', birthtimeNs: '0' },
         { platform: 'linux' },
       ),
     ).toBe(false);
     expect(
       samePersistedDirectoryAuthorization(
-        { dev: 10n, ino: 2n, birthtimeNs: 5000n, isVolumeRoot: false },
+        { dev: 10n, ino: 2n, birthtimeNs: 5000n },
         { dev: '10', ino: '2', birthtimeNs: 'invalid' },
         { platform: 'darwin' },
       ),
     ).toBe(false);
     expect(
       samePersistedDirectoryAuthorization(
-        { dev: 10n, ino: 0n, birthtimeNs: 5000n, isVolumeRoot: false },
+        { dev: 10n, ino: 0n, birthtimeNs: 5000n },
         { dev: '10', ino: '0', birthtimeNs: '5000' },
         { platform: 'darwin' },
       ),
     ).toBe(false);
     expect(
       samePersistedDirectoryAuthorization(
-        { dev: 10n, ino: -42n, birthtimeNs: 5000n, isVolumeRoot: false },
+        { dev: 10n, ino: -42n, birthtimeNs: 5000n },
         { dev: '10', ino: '-42', birthtimeNs: '5000' },
         { platform: 'win32' },
       ),

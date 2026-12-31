@@ -26,10 +26,7 @@ import type { GhostGrantConfirmDecision, GhostGrantConfirmPayload } from './ghos
 import { installedGhostMutationTargetToken } from '../../shared/pluginIdentity.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
 import type { PickedDirectory } from './pickGrantsStore.js';
-import {
-  isVolumeRootDirectory,
-  samePersistedDirectoryAuthorization,
-} from '../restartStableIdentityCore.js';
+import { samePersistedDirectoryAuthorization } from '../restartStableIdentityCore.js';
 import { isSameOrInside } from '../git-snapshot/pathContainment.js';
 
 export interface FsSessionSnapshot {
@@ -455,17 +452,8 @@ export class GhostFsSlot {
           }
           return;
         }
-        const parentPath = path.dirname(directory.path);
-        const parentStat = parentPath === directory.path
-          ? null
-          : await fs.promises.lstat(parentPath, { bigint: true }).catch(() => null);
-        const isVolumeRoot = isVolumeRootDirectory(
-          directory.path,
-          stat,
-          parentStat && parentStat.isDirectory() && !parentStat.isSymbolicLink() ? parentStat : null,
-        );
         if (!samePersistedDirectoryAuthorization(
-          { dev: stat.dev, ino: stat.ino, birthtimeNs: stat.birthtimeNs, isVolumeRoot },
+          { dev: stat.dev, ino: stat.ino, birthtimeNs: stat.birthtimeNs },
           directory,
         ) || !current()) {
           throw new Error('DIRECTORY_IDENTITY_CHANGED');

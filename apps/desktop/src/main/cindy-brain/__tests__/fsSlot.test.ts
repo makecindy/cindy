@@ -331,12 +331,10 @@ describe('GhostFsSlot', () => {
       const ghost = makeGhost(false);
       ghost.manifest.agent = { hostTools: ['files'] };
       const realWorkdir = await fs.promises.realpath(workdir);
-      const realParent = path.dirname(realWorkdir);
       const baseStat = await fs.promises.lstat(realWorkdir, { bigint: true });
       await fs.promises.writeFile(path.join(realWorkdir, 'item.txt'), 'ok');
 
       let devShift = 0n;
-      let forceVolumeRoot = false;
       let overrideBirthtime: bigint | null = null;
       let overrideIno: bigint | null = null;
       const origLstat = fs.promises.lstat.bind(fs.promises);
@@ -351,11 +349,6 @@ describe('GhostFsSlot', () => {
           cloned.dev = st.dev + devShift;
           if (overrideIno !== null) cloned.ino = overrideIno;
           if (overrideBirthtime !== null) cloned.birthtimeNs = overrideBirthtime;
-          return cloned;
-        }
-        if (targetStr === realParent && typeof st.dev === 'bigint') {
-          const cloned = Object.assign(Object.create(Object.getPrototypeOf(st)), st);
-          cloned.dev = forceVolumeRoot ? st.dev + devShift + 999n : st.dev + devShift;
           return cloned;
         }
         return st;
@@ -402,18 +395,14 @@ describe('GhostFsSlot', () => {
 
         devShift = 5n;
         const afterRebootLegacy = makePickedSlot(legacyRecord);
-        expect(await afterRebootLegacy.list()).toMatchObject({ ok: true });
+        expect(await afterRebootLegacy.list()).toMatchObject({ ok: false });
         afterRebootLegacy.slot.disposeAll();
 
-        forceVolumeRoot = true;
+        devShift = 0n;
+        const sameBootLegacy = makePickedSlot(legacyRecord);
+        expect(await sameBootLegacy.list()).toMatchObject({ ok: true });
+        sameBootLegacy.slot.disposeAll();
         devShift = 5n;
-        const legacyVolumeRoot = makePickedSlot(legacyRecord);
-        expect(await legacyVolumeRoot.list()).toMatchObject({ ok: false });
-        legacyVolumeRoot.slot.disposeAll();
-
-        const sameVolumeRoot = makePickedSlot(newRecord);
-        expect(await sameVolumeRoot.list()).toMatchObject({ ok: true });
-        sameVolumeRoot.slot.disposeAll();
 
         overrideBirthtime = baseStat.birthtimeNs + 1000n;
         const swappedDriveDifferentDev = makePickedSlot(newRecord);
@@ -425,7 +414,6 @@ describe('GhostFsSlot', () => {
         expect(await swappedDriveReusedDev.list()).toMatchObject({ ok: false });
         swappedDriveReusedDev.slot.disposeAll();
 
-        forceVolumeRoot = false;
         devShift = 5n;
         overrideBirthtime = 0n;
         const zeroBirthNew = makePickedSlot(newRecord);

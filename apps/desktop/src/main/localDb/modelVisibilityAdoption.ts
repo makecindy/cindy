@@ -34,7 +34,7 @@ export function readModelVisibilityAdoption(target: string): 'adopted' | 'absent
     if (!bytes) return 'pending';
     const marker = JSON.parse(bytes.toString('utf8'));
     if (marker?.version !== 1 || typeof marker.identity !== 'string') return 'pending';
-    return samePersistedIdentity(identity(target), marker.identity, { expectedParts: 3 }) ? 'adopted' : 'absent';
+    return samePersistedIdentity(identity(target), marker.identity, { expectedParts: 3, requirePositiveBirthtimeIndex: 2 }) ? 'adopted' : 'absent';
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'pending';
     return fs.existsSync(`${target}${SUFFIX}.bak`) ? 'pending' : 'absent';
@@ -47,7 +47,7 @@ export function readPublishedProviderKeyBatch(target: string): string | null {
     const marker = bytes && JSON.parse(bytes.toString('utf8'));
     if (marker?.version === 1 && typeof marker.providerKeyBatch === 'string' &&
         /^[0-9a-f-]{36}$/.test(marker.providerKeyBatch) &&
-        samePersistedIdentity(identity(target), marker.identity, { expectedParts: 3 })) {
+        samePersistedIdentity(identity(target), marker.identity, { expectedParts: 3, requirePositiveBirthtimeIndex: 2 })) {
       return marker.providerKeyBatch;
     }
   } catch { }

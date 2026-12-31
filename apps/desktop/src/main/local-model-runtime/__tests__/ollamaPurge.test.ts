@@ -327,4 +327,60 @@ describe('ollama partial chunks', () => {
       }
     },
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps partial ownership strict across st_dev drift when the filesystem reports no creation time',
+    async () => {
+      const root = await makeTempRoot('ollama-purge-zero-birth-');
+      const blobs = path.join(root, 'blobs');
+      await mkdir(blobs, { recursive: true });
+      const digest = `sha256:${'b'.repeat(64)}`;
+      const partialName = `sha256-${'b'.repeat(64)}-partial`;
+      const partialPath = path.join(blobs, partialName);
+      const realDev = fs.lstatSync(blobs, { bigint: true }).dev;
+      let shift = 0n;
+      const origLstatSync = fs.lstatSync;
+      fs.lstatSync = ((...args: Parameters<typeof fs.lstatSync>) => {
+        const result = origLstatSync.apply(fs, args);
+        if (result && typeof result === 'object' && 'dev' in result) {
+          const entry = result as { dev: bigint | number; birthtimeNs?: bigint };
+          if (typeof entry.birthtimeNs === 'bigint') entry.birthtimeNs = 0n;
+          if (shift !== 0n && BigInt(entry.dev) === realDev) {
+            entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
+          }
+        }
+        return result;
+      }) as typeof fs.lstatSync;
+      syncBuiltinESMExports();
+
+      try {
+        const capture = trackPullPartials(root);
+        await writeFile(partialPath, 'chunk-1');
+        const tracked = capture([digest]);
+        expect(tracked).toHaveLength(1);
+
+        shift = 5n;
+        const afterReboot = await purgeCancelledOllamaPull({
+          modelsDir: root,
+          name: 'qwen3:8b',
+          digests: [digest],
+          partials: tracked,
+        });
+        expect(afterReboot.deleted).toEqual([]);
+        expect(fs.existsSync(partialPath)).toBe(true);
+
+        shift = 0n;
+        const sameBoot = await purgeCancelledOllamaPull({
+          modelsDir: root,
+          name: 'qwen3:8b',
+          digests: [digest],
+          partials: tracked,
+        });
+        expect(sameBoot.deleted).toEqual([partialName]);
+      } finally {
+        fs.lstatSync = origLstatSync;
+        syncBuiltinESMExports();
+      }
+    },
+  );
 });

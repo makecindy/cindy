@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
-import { dirname } from 'node:path';
 
 type Entry = Pick<BigIntStats, 'ino' | 'birthtimeNs'>;
 
@@ -68,17 +67,6 @@ export function samePersistedDigest(
   return recorded === liveStable || recorded === liveLegacy;
 }
 
-export function isVolumeRootDirectory(
-  dirPath: string,
-  stat: Pick<BigIntStats, 'dev'>,
-  parentStat: Pick<BigIntStats, 'dev'> | null | undefined,
-): boolean {
-  const parent = dirname(dirPath);
-  if (parent === dirPath) return true;
-  if (!parentStat) return true;
-  return parentStat.dev !== stat.dev;
-}
-
 export interface PersistedDirectoryAuthorization {
   readonly dev: string | number | bigint;
   readonly ino: string | number | bigint;
@@ -89,7 +77,6 @@ export interface LiveDirectoryAuthorization {
   readonly dev: bigint;
   readonly ino: bigint;
   readonly birthtimeNs: bigint;
-  readonly isVolumeRoot: boolean;
 }
 
 export interface PersistedDirectoryAuthorizationOptions {
@@ -132,8 +119,5 @@ export function samePersistedDirectoryAuthorization(
   }
   if ((options?.platform ?? process.platform) === 'win32') return false;
   if (live.birthtimeNs <= 0n) return false;
-  if (recBirth !== undefined) {
-    return recBirth > 0n && live.birthtimeNs === recBirth;
-  }
-  return !live.isVolumeRoot;
+  return recBirth !== undefined && recBirth > 0n && live.birthtimeNs === recBirth;
 }
