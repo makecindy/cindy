@@ -106,7 +106,10 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     }
   }, [tabId, patchState]);
 
-  useLayoutEffect(() => onXtermExit(tabId, setRuntimeExit), [tabId]);
+  useLayoutEffect(() => onXtermExit(tabId, (exit) => {
+    if (exit) slotRef.current?.removeAttribute('data-terminal-shortcut');
+    setRuntimeExit(exit);
+  }), [tabId]);
 
   useLayoutEffect(() => {
     aliveRef.current = true;
@@ -265,6 +268,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     if (!entry) return;
     const frame = requestAnimationFrame(() => {
       const slot = slotRef.current;
+      if (slot?.dataset.terminalShortcut !== tabId || getXtermExit(tabId)) return;
       if (!aliveRef.current || entryRef.current !== entry || !shellVisibleRef.current || activeRef.current === false || !slot || !hasSize(slot)) return;
       if (!fontControllerRef.current?.flush()) fitAndPushSize(entry, tabId, slot);
       entry.terminal.focus();
@@ -319,7 +323,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
 
   return (
     <div className="relative h-full w-full" style={{ backgroundColor: TERMINAL_CANVAS.background }}>
-      <div ref={slotRef} className="absolute top-2 bottom-0 left-2 right-2" />
+      <div ref={slotRef} data-terminal-shortcut={visible && exited === null ? tabId : undefined} className="absolute top-2 bottom-0 left-2 right-2" />
       {exited != null && !runtimeError && !awaitingExitConfirmation && (
         <ExitedOverlay
           exit={exited}
