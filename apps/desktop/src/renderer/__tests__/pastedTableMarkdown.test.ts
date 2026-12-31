@@ -203,6 +203,10 @@ describe('pastedTableToMarkdown', () => {
   it('preserves deep links, project paths, and chat KaTeX cell content cleanly', () => {
     const sessionHref = 'xdt-maker://session/ee59672a-5591-48a7-a44d-aa97e3808c64';
     const projectHref = 'xdt-maker://project/%2FUsers%2Fdemo%2Frepo';
+    const radicalHtml = katex.renderToString('\\sqrt{x^2 + 1}');
+    expect(radicalHtml).toContain('<svg');
+    const mathmlCopy =
+      '<math><semantics><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><annotation encoding="application/x-tex">a + b</annotation></semantics></math>';
     const html = [
       '<table>',
       '<tr><th>Kind</th><th>Value</th></tr>',
@@ -210,7 +214,8 @@ describe('pastedTableToMarkdown', () => {
       `<tr><td>Project</td><td><a href="${projectHref}">${projectHref}</a></td></tr>`,
       '<tr><td>Path</td><td>/Users/demo/repo/src/index.ts</td></tr>',
       `<tr><td>Formula</td><td>${katex.renderToString('E = mc^2')}<span data-cindy-message-addition="true">extra</span></td></tr>`,
-      '<tr><td>Override</td><td data-cindy-original-cell="raw | cell">rendered</td></tr>',
+      `<tr><td>Radical</td><td>${radicalHtml}</td></tr>`,
+      `<tr><td>MathML</td><td>${mathmlCopy}</td></tr>`,
       '</table>',
     ].join('');
 
@@ -222,8 +227,22 @@ describe('pastedTableToMarkdown', () => {
         `| Project | ${projectHref} |`,
         '| Path | /Users/demo/repo/src/index.ts |',
         '| Formula | E = mc^2 |',
-        '| Override | raw \\| cell |',
+        '| Radical | \\sqrt{x^2 + 1} |',
+        '| MathML | a + b |',
       ].join('\n'),
+    );
+  });
+
+  it('ignores data-cindy-original-cell attributes and extracts only visible cell text', () => {
+    const html = [
+      '<table>',
+      '<tr><th>Item</th><th>Count</th></tr>',
+      '<tr><td>Apples</td><td data-cindy-original-cell="substituted value">42</td></tr>',
+      '</table>',
+    ].join('');
+
+    expect(pastedTableToMarkdown(html)).toBe(
+      ['| Item | Count |', '| --- | --- |', '| Apples | 42 |'].join('\n'),
     );
   });
 
@@ -260,6 +279,13 @@ describe('pastedTableToMarkdown', () => {
     ['email presentation table', '<table role="presentation"><tr><td>Nav</td><td>Body</td></tr></table>', ''],
     ['email none-role table', '<table role="none"><tr><td>Left</td><td>Right</td></tr></table>', ''],
     ['table containing embedded image', '<table><tr><td><img src="https://example.com/banner.png"></td><td>Text</td></tr></table>', ''],
+    ['table containing standalone input', '<table><tr><th>Field</th><th>Value</th></tr><tr><td>Qty</td><td><input value="42"></td></tr></table>', ''],
+    ['table containing textarea', '<table><tr><th>Field</th><th>Value</th></tr><tr><td>Note</td><td><textarea>hello</textarea></td></tr></table>', ''],
+    ['table containing select', '<table><tr><th>Field</th><th>Value</th></tr><tr><td>Mode</td><td><select><option selected>A</option></select></td></tr></table>', ''],
+    ['table containing button', '<table><tr><th>Field</th><th>Action</th></tr><tr><td>Job</td><td><button>Run</button></td></tr></table>', ''],
+    ['table containing standalone svg', '<table><tr><th>Icon</th><th>Label</th></tr><tr><td><svg><rect width="8" height="8"></rect></svg></td><td>Done</td></tr></table>', ''],
+    ['table containing canvas', '<table><tr><th>Chart</th><th>Label</th></tr><tr><td><canvas></canvas></td><td>Trend</td></tr></table>', ''],
+    ['table containing preformatted code', '<table><tr><th>Lang</th><th>Snippet</th></tr><tr><td>Py</td><td><pre>print("a  b")</pre></td></tr></table>', ''],
     ['table with non-empty caption', '<table><caption>Title</caption><tr><td>A</td><td>B</td></tr></table>', ''],
     ['single cell 1x1', '<table><tr><td>Only</td></tr></table>', 'Only'],
     ['single merged cell', '<table><tr><td colspan="2">Only merged</td></tr></table>', 'Only merged'],

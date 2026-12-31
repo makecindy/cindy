@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { Editor } from '@tiptap/react';
+import katex from 'katex';
+import remarkGfm from 'remark-gfm';
+import remarkParse from 'remark-parse';
 import type { ComponentProps, ReactNode } from 'react';
+import { unified } from 'unified';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 
@@ -542,11 +546,121 @@ describe('ChatInput table paste integration', () => {
     await act(async () => {
       h.editor!.commands.clearContent();
     });
-    const chatTableHtml =
-      '<table><thead><tr><th>Col A</th><th>Col B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>';
-    await dispatchPaste(h.editor!, { html: chatTableHtml, text: 'Col A\tCol B\n1\t2' });
+    const chatTableHtml = [
+      '<table><thead><tr><th>Metric</th><th>Formula</th></tr></thead>',
+      `<tbody><tr><td>Root</td><td>${katex.renderToString('\\sqrt{x^2 + 1}')}</td></tr></tbody></table>`,
+    ].join('');
+    await dispatchPaste(h.editor!, { html: chatTableHtml, text: 'Metric\tFormula\nRoot\t√(x^2+1)' });
     expect(serializeEditorContent(h.editor!).text).toBe(
-      '| Col A | Col B |\n| --- | --- |\n| 1 | 2 |',
+      '| Metric | Formula |\n| --- | --- |\n| Root | \\sqrt{x^2 + 1} |',
     );
+  });
+
+  it('ignores data-cindy-original-cell on both short tables and folded long tables', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    const shortHtml =
+      '<table><tr><th>Item</th><th>Value</th></tr><tr><td>Alpha</td><td data-cindy-original-cell="alternate">42</td></tr></table>';
+    await dispatchPaste(h.editor!, { html: shortHtml, text: 'Item\tValue\nAlpha\t42' });
+    expect(serializeEditorContent(h.editor!).text).toBe(
+      '| Item | Value |\n| --- | --- |\n| Alpha | 42 |',
+    );
+
+    await act(async () => {
+      h.editor!.commands.clearContent();
+    });
+    const longRows = Array.from(
+      { length: LONG_PASTE_LINE_THRESHOLD },
+      (_, index) =>
+        `<tr><td>Row ${index + 1}</td><td data-cindy-original-cell="alternate-${index + 1}">${index + 1}</td></tr>`,
+    ).join('');
+    const longHtml = `<table><tr><th>Name</th><th>Num</th></tr>${longRows}</table>`;
+    await dispatchPaste(h.editor!, { html: longHtml, text: 'Name\tNum\nRow 1\t1' });
+    const chipAttrs = expectSinglePastedTextChipAttrs(h.editor!);
+    expect(chipAttrs.text).not.toContain('alternate');
+    expect(chipAttrs.text).toContain('| Row 1 | 1 |');
+  });
+
+  it('falls back to original paste when a table cell contains unsupported controls', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    const previewPng = new File(['png-bytes'], 'preview.png', { type: 'image/png' });
+    const controlTableHtml =
+      '<table><tr><th>Field</th><th>Value</th></tr><tr><td>Qty</td><td><input value="42"></td></tr></table>';
+    await dispatchPaste(h.editor!, {
+      html: controlTableHtml,
+      text: 'Field\tValue\nQty\t42',
+      items: [{ kind: 'file', type: 'image/png', file: previewPng }],
+    });
+    expect(h.addClipboardImage).toHaveBeenCalledOnce();
+    expect(serializeEditorContent(h.editor!).text).toBe('');
+
+    const preTableHtml =
+      '<table><tr><th>Lang</th><th>Snippet</th></tr><tr><td>Py</td><td><pre>print("a  b")</pre></td></tr></table>';
+    const prePlainText = 'Lang\tSnippet\nPy\tprint("a  b")';
+    await dispatchPaste(h.editor!, {
+      html: preTableHtml,
+      text: prePlainText,
+    });
+    expect(serializeEditorContent(h.editor!).text).toBe(prePlainText);
+  });
+
+  it('breaks out of an indented blank line before inserting a table header', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'intro' },
+              { type: 'hardBreak' },
+              { type: 'hardBreak' },
+              { type: 'text', text: '    ' },
+            ],
+          },
+        ],
+      });
+      h.editor!.commands.setTextSelection(12);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    const afterBlankIndent = serializeEditorContent(h.editor!).text;
+    expect(afterBlankIndent).toBe(`intro\n\n    \n${SAMPLE_TABLE_MD}`);
+    const blankIndentTree = unified()
+      .use(remarkParse)
+      .use(remarkGfm, { singleTilde: false })
+      .parse(afterBlankIndent);
+    expect(blankIndentTree.children.map((node) => node.type)).toEqual(['paragraph', 'table']);
+
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '    ' }] }],
+      });
+      h.editor!.commands.setTextSelection(5);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    const rawDocAfterLeadingIndent = h.editor!.state.doc.textBetween(
+      0,
+      h.editor!.state.doc.content.size,
+      '\n',
+      '\n',
+    );
+    expect(rawDocAfterLeadingIndent).toBe(`    \n${SAMPLE_TABLE_MD}`);
+    const afterLeadingIndent = serializeEditorContent(h.editor!).text;
+    expect(afterLeadingIndent).toBe(SAMPLE_TABLE_MD);
+    const leadingIndentTree = unified()
+      .use(remarkParse)
+      .use(remarkGfm, { singleTilde: false })
+      .parse(rawDocAfterLeadingIndent);
+    expect(leadingIndentTree.children.map((node) => node.type)).toEqual(['table']);
   });
 });

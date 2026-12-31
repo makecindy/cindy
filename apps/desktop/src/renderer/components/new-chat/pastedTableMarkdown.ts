@@ -38,7 +38,6 @@ const BLOCK_CELL_TAGS = new Set([
   'DIV',
   'LI',
   'BLOCKQUOTE',
-  'PRE',
   'H1',
   'H2',
   'H3',
@@ -53,7 +52,8 @@ const BLOCK_CELL_TAGS = new Set([
   'FOOTER',
 ]);
 
-const DISALLOWED_TABLE_DESCENDANT_SELECTOR = 'img, iframe, video, audio, form, object, embed';
+const DISALLOWED_TABLE_DESCENDANT_SELECTOR =
+  'img, iframe, video, audio, form, object, embed, input, textarea, select, button, canvas, pre';
 const MAX_COLSPAN = 200;
 const MAX_GRID_CELLS = 50_000;
 
@@ -94,7 +94,7 @@ function collectCellParts(node: Node, parts: string[]): void {
   if (element.hasAttribute('data-cindy-message-addition')) return;
   if (element.classList.contains('katex-mathml')) return;
 
-  if (element.classList.contains('katex')) {
+  if (tag === 'MATH' || element.classList.contains('katex')) {
     const tex = element.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim();
     if (tex) {
       parts.push(tex);
@@ -145,15 +145,23 @@ function collectCellParts(node: Node, parts: string[]): void {
 }
 
 function extractTableCellText(cell: Element): string {
-  const original = cell.getAttribute('data-cindy-original-cell');
-  if (original !== null) {
-    return escapeMarkdownTableCell(normalizeCellWhitespace(original));
-  }
   const parts: string[] = [];
   for (const child of Array.from(cell.childNodes)) {
     collectCellParts(child, parts);
   }
   return escapeMarkdownTableCell(normalizeCellWhitespace(parts.join('')));
+}
+
+function hasDisallowedTableDescendant(table: Element): boolean {
+  if (table.querySelector(DISALLOWED_TABLE_DESCENDANT_SELECTOR) !== null) return true;
+  for (const svg of Array.from(table.querySelectorAll('svg'))) {
+    const katexRoot = svg.closest('.katex');
+    const tex = katexRoot
+      ?.querySelector('annotation[encoding="application/x-tex"]')
+      ?.textContent?.trim();
+    if (!tex) return true;
+  }
+  return false;
 }
 
 function hasContentOutsideTable(node: Node, table: Element): boolean {
@@ -244,7 +252,7 @@ export function pastedTableToMarkdown(html: string, _plainText?: string): string
   const table = tables[0];
   const role = table.getAttribute('role')?.trim().toLowerCase();
   if (role === 'presentation' || role === 'none') return null;
-  if (table.querySelector(DISALLOWED_TABLE_DESCENDANT_SELECTOR) !== null) return null;
+  if (hasDisallowedTableDescendant(table)) return null;
 
   for (const caption of Array.from(table.querySelectorAll('caption'))) {
     if (normalizeCellWhitespace(caption.textContent ?? '').length > 0) return null;
@@ -378,11 +386,16 @@ export function getPastedTableSeparators(state: EditorState): PastedTableSeparat
   const before = textBeforePosition(state.doc, state.selection.from);
   const after = textAfterPosition(state.doc, state.selection.to);
 
+  const currentLineHasOnlySpaces = /(?:^|\n)[ \t]+$/.test(before);
   let leadingNewlines = 0;
-  if (before.trim().length > 0) {
-    if (/\n[ \t]*\n[ \t]*$/.test(before)) leadingNewlines = 0;
-    else if (/\n[ \t]*$/.test(before)) leadingNewlines = 1;
-    else leadingNewlines = 2;
+  if (before.trim().length === 0) {
+    leadingNewlines = currentLineHasOnlySpaces ? 1 : 0;
+  } else if (/\n[ \t]*\n$/.test(before)) {
+    leadingNewlines = 0;
+  } else if (/\n[ \t]*$/.test(before)) {
+    leadingNewlines = 1;
+  } else {
+    leadingNewlines = 2;
   }
 
   let trailingNewlines = 0;
