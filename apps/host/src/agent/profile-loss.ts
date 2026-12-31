@@ -1,7 +1,7 @@
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
 
 export type ProfileLossPlace =
-  | 'singleton-disconnect' | 'singleton-exit' | 'singleton-error' | 'singleton-lock' | 'singleton-watch'
+  | 'singleton-disconnect' | 'singleton-exit' | 'singleton-error' | 'singleton-lock'
   | 'registration-change' | 'registration-stamp' | 'registration-watch';
 
 interface ProfileLoss {

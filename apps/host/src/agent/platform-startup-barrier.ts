@@ -44,8 +44,7 @@ function launchSingleton(profile: string) {
   });
 }
 
-export async function acquireDesktopStartupBarrier(profile: string, launch: (directory: string) => ChildProcess = launchSingleton,
-  watchPath: typeof watch = watch): Promise<StartupBarrier> {
+export async function acquireDesktopStartupBarrier(profile: string, launch: (directory: string) => ChildProcess = launchSingleton): Promise<StartupBarrier> {
   if (process.platform !== 'darwin' && process.platform !== 'win32') throw new AdmissionError('HANDOVER_UNVERIFIED');
   const scope = cutoverScope(profile);
   const windowsScope = { userDataDir: realpathSync.native(profile), programName: BRAND_IDENTITY.executableName };
@@ -106,10 +105,10 @@ export async function acquireDesktopStartupBarrier(profile: string, launch: (dir
       if (!isHeldProfileSingleton(child.pid!, profile)) lost('singleton-lock');
     };
     if (process.platform === 'darwin') {
-      const monitor = watchPath(profile, { persistent: false, signal: lifetime.signal }, (event, name) => {
+      const monitor = watch(profile, { persistent: false, signal: lifetime.signal }, (event, name) => {
         if (name === null || name === 'SingletonLock' || event === 'rename') recheck();
       });
-      monitor.on('error', error => lost('singleton-watch', error));
+      monitor.on('error', recheck);
     }
     const physicalCheck = setInterval(recheck, 250).unref();
     lifetime.signal.addEventListener('abort', () => clearInterval(physicalCheck), { once: true });

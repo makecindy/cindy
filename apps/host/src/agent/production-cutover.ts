@@ -32,6 +32,7 @@ import { hostPackagedReleaseIdentity } from '../runtime-layout.mjs';
 import { knownHostLeaseFileState, type HostRuntimeLease } from '../runtime-lock.js';
 import { acquireDesktopStartupBarrier, type StartupBarrier } from './platform-startup-barrier.js';
 import { profileLoss, type ProfileLossPlace } from './profile-loss.js';
+import { keepWatching, type WatchRecovery } from './lasting-watch.js';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 
 async function acquireClientBarrier(profile: string): Promise<StartupBarrier | undefined> {
@@ -53,39 +54,45 @@ function registrationStamp(profile: string) {
   }).join('|');
 }
 
-export function monitorOriginalRegistration(profile: string, watchPath: typeof watch = watch) {
+export function monitorOriginalRegistration(profile: string, recovery?: WatchRecovery) {
   const names = registrationNames;
   const scope = cutoverScope(profile);
   const lifetime = new AbortController();
   const lose = (place: ProfileLossPlace, detail?: unknown) => lifetime.abort(profileLoss('WRITER_STILL_RUNNING', place, detail));
-  const watcher = watchPath(profile, { persistent: false }, (_, name) => {
-    if (name == null || names.includes(name.split(/[\\/]/, 1)[0])) lose('registration-change', name ?? 'unnamed');
-  });
-  watcher.on('error', error => lose('registration-watch', error));
-  const watches = [watcher];
   const stamp = () => registrationStamp(profile);
-  try {
-    const initial = stamp();
-    for (const name of names) {
-      const file = join(profile, name);
-      if (lstatSync(file, { bigint: true, throwIfNoEntry: false })) {
-        const tracked = watchPath(file, { persistent: false }, () => lose('registration-change', name));
-        tracked.on('error', error => lose('registration-watch', error));
-        watches.push(tracked);
+  const initial = stamp();
+  const intact = () => {
+    try { if (scope !== cutoverScope(profile) || initial !== stamp()) lose('registration-stamp'); }
+    catch (error) { lose('registration-stamp', error); }
+    return !lifetime.signal.aborted;
+  };
+  const watches = keepWatching({
+    open(track) {
+      track(watch(profile, { persistent: false }, (_, name) => {
+        if (name == null && watches.recovering()) intact();
+        else if (name == null || names.includes(name.split(/[\\/]/, 1)[0])) lose('registration-change', name ?? 'unnamed');
+      }));
+      for (const name of names) {
+        const file = join(profile, name);
+        if (lstatSync(file, { bigint: true, throwIfNoEntry: false }))
+          track(watch(file, { persistent: false }, () => lose('registration-change', name)));
       }
-    }
+    },
+    intact,
+    giveUp: error => lose('registration-watch', error),
+  }, recovery);
+  try {
     if (initial !== stamp()) throw new AdmissionError('WRITER_STILL_RUNNING');
     return {
       signal: lifetime.signal,
       initial,
       assertCurrent() {
-        try { if (scope !== cutoverScope(profile) || initial !== stamp()) lose('registration-stamp'); }
-        catch (error) { lose('registration-stamp', error); }
+        intact();
         lifetime.signal.throwIfAborted();
       },
-      close() { for (const tracked of watches) tracked.close(); },
+      close: watches.close,
     };
-  } catch (error) { for (const tracked of watches) tracked.close(); throw error; }
+  } catch (error) { watches.close(); throw error; }
 }
 
 export async function listenForCutoverClient(lease: AdmissionLease, endpoint: CutoverEndpoint, token: string,
