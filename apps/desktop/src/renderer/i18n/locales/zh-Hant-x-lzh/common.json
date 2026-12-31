@@ -957,8 +957,7 @@
         "label": "信 {{name}}",
         "description": "啟之，則用此分享之差事讀金鑰等敏感資訊時，不再彈出確認，且許常項用本機專案記憶（不含個人及他項記憶）。僅及此機。",
         "ariaLabel": "信 {{name}}（{{provider}}）",
-        "writeFailed": "信任之設未能存",
-        "rollbackPreserved": "回退未竟，已留所復之卷"
+        "writeFailed": "信任之設未能存"
       },
       "modelsTitle": "可用之模型",
       "modelsLoading": "方讀彼所開之模型…",
@@ -6834,7 +6833,8 @@
             "concurrentActivity": "理輯之際此伴另有動作",
             "botMissing": "伴已刪去",
             "workspaceMissing": "伴之目錄亡佚或已遷",
-            "writeFailed": "寫回未成"
+            "writeFailed": "寫回未成",
+            "rollbackPreserved": "回退未竟，已留所復之卷"
           }
         }
       }

@@ -20,7 +20,7 @@ export type MemoryTidyRunUndoData = Awaited<
 export type MemoryTidyFileChange = MemoryTidyRunDetailData['bots'][number]['files'][number];
 export type MemoryTidySkippedFile = MemoryTidyRunUndoData['skippedFiles'][number];
 
-const SKIP_REASON_KEYS: Record<MemoryTidySkippedFile['reason'], string> = {
+export const SKIP_REASON_KEYS: Record<MemoryTidySkippedFile['reason'], string> = {
   'modified-after-tidy': 'settings.memory.tidy.history.skipReasons.modifiedAfterTidy',
   'missing-after-tidy': 'settings.memory.tidy.history.skipReasons.missingAfterTidy',
   'exists-after-delete': 'settings.memory.tidy.history.skipReasons.existsAfterDelete',
@@ -35,7 +35,7 @@ const SKIP_REASON_KEYS: Record<MemoryTidySkippedFile['reason'], string> = {
   'rollback-preserved': 'settings.memory.tidy.history.skipReasons.rollbackPreserved',
 };
 
-const FILE_STATUS_KEYS: Record<MemoryTidyFileChange['status'], string> = {
+export const FILE_STATUS_KEYS: Record<MemoryTidyFileChange['status'], string> = {
   added: 'settings.memory.tidy.history.fileStatus.added',
   modified: 'settings.memory.tidy.history.fileStatus.modified',
   deleted: 'settings.memory.tidy.history.fileStatus.deleted',

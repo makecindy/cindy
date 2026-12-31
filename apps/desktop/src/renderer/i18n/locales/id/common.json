@@ -961,8 +961,7 @@
         "label": "Percayai {{name}}",
         "description": "Saat aktif, tugas yang memakai berbagi ini tidak lagi menampilkan konfirmasi sebelum membaca kunci atau informasi sensitif lain, dan proyek biasa dapat memakai memori proyek lokal (tanpa memori pribadi atau lintas proyek). Hanya berlaku di komputer ini.",
         "ariaLabel": "Percayai {{name}} ({{provider}})",
-        "writeFailed": "Gagal menyimpan pengaturan kepercayaan",
-        "rollbackPreserved": "File yang dipulihkan tetap disimpan setelah rollback gagal"
+        "writeFailed": "Gagal menyimpan pengaturan kepercayaan"
       },
       "modelsTitle": "Model yang tersedia",
       "modelsLoading": "Memuat model yang dibagikan…",
@@ -6881,7 +6880,8 @@
             "concurrentActivity": "Rekan aktif selama perapian",
             "botMissing": "Rekan telah dihapus",
             "workspaceMissing": "Folder proyek hilang atau dipindahkan",
-            "writeFailed": "Gagal menulis ulang file"
+            "writeFailed": "Gagal menulis ulang file",
+            "rollbackPreserved": "File yang dipulihkan tetap disimpan setelah rollback gagal"
           }
         }
       }

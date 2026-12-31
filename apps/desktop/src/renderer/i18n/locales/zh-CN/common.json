@@ -957,8 +957,7 @@
         "label": "信任 {{name}}",
         "description": "开启后，用这个分享的任务读取密钥等敏感信息时不再弹窗确认，并允许普通项目使用本机项目记忆（不含个人与其他项目记忆）。只对这台电脑生效。",
         "ariaLabel": "信任 {{name}}（{{provider}}）",
-        "writeFailed": "未能保存信任设置",
-        "rollbackPreserved": "回滚未完成，已保留已恢复的文件"
+        "writeFailed": "未能保存信任设置"
       },
       "modelsTitle": "可用的模型",
       "modelsLoading": "正在读取对方开放的模型…",
@@ -6834,7 +6833,8 @@
             "concurrentActivity": "整理期间该伙伴正在运行",
             "botMissing": "伙伴已删除",
             "workspaceMissing": "伙伴项目目录不存在或已移动",
-            "writeFailed": "写回失败"
+            "writeFailed": "写回失败",
+            "rollbackPreserved": "回滚未完成，已保留已恢复的文件"
           }
         }
       }
