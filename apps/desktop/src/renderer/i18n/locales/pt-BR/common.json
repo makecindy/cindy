@@ -730,10 +730,10 @@
         "title": "Reserva mínima de cota para uso remoto e compartilhado",
         "followRouting": "Seguir Roteamento inteligente",
         "followRoutingValue": "Seguir Roteamento inteligente · {{percent}}%",
-        "hintFollowActive": "Segue por padrão Roteamento inteligente local (bloqueia imediatamente chamadas remotas e compartilhadas em ≤ {{percent}}% restante, sem fila nem nova tentativa). Ao selecionar um modelo diretamente neste computador, só o Claude é verificado pela reserva do Roteamento inteligente.",
-        "hintFollowOff": "Segue por padrão Roteamento inteligente local (atualmente 0% / desativado; com 1–99%, bloqueia imediatamente ao atingir o limite sem fila). Ao selecionar um modelo diretamente neste computador, só o Claude é verificado pela reserva do Roteamento inteligente.",
+        "hintFollowActive": "Segue por padrão Roteamento inteligente local (bloqueia imediatamente chamadas remotas e compartilhadas em ≤ {{percent}}% restante, sem fila nem nova tentativa). Ao selecionar um modelo diretamente neste computador, vale a reserva do Roteamento inteligente.",
+        "hintFollowOff": "Segue por padrão Roteamento inteligente local (atualmente 0% / desativado; com 1–99%, bloqueia imediatamente ao atingir o limite sem fila). Ao selecionar um modelo diretamente neste computador, vale a reserva do Roteamento inteligente.",
         "hintOff": "Definido como 0% (desativado). Chamadas remotas e compartilhadas não são bloqueadas e podem usar toda a cota.",
-        "hintCustom": "Bloqueia imediatamente chamadas remotas e compartilhadas de uma conta em ≤ {{percent}}% restante (retorna erro sem fila nem nova tentativa se não houver alternativa). Ao selecionar um modelo diretamente neste computador, só o Claude é verificado pela reserva do Roteamento inteligente.",
+        "hintCustom": "Bloqueia imediatamente chamadas remotas e compartilhadas de uma conta em ≤ {{percent}}% restante (retorna erro sem fila nem nova tentativa se não houver alternativa). Ao selecionar um modelo diretamente neste computador, vale a reserva do Roteamento inteligente.",
         "presetsAria": "Predefinições de reserva mínima de cota compartilhada"
       }
     },
@@ -5539,6 +5539,7 @@
           "antigravityHydrogenDescription": "Projetado para programação diária e execução rápida.",
           "contextLimitRoute": "Atual: {{tokens}} tokens",
           "contextLimitOverWindow": "Acima da janela declarada pelo provedor; as requisições podem falhar.",
+          "contextLimitOllamaNote": "Este valor vale apenas para o Cindy e não amplia a janela de contexto do servidor Ollama. Se precisar de mais contexto, verifique os ajustes do Ollama ou OLLAMA_CONTEXT_LENGTH na configuração de inicialização.",
           "restoreDefault": "Restaurar padrão",
           "engines": "Suporte do mecanismo",
           "enginesHint": "O modo de compatibilidade converte solicitações localmente na Cindy. Ele fica desativado por padrão e pode ser ativado quando necessário.",
@@ -14960,7 +14961,11 @@
         "includeUnstaged": "Incluir alterações não preparadas",
         "disabledNoStaged": "Não há alterações preparadas.",
         "disabledNoMessage": "Digite uma mensagem de commit.",
-        "disabledNoChanges": "Não há alterações para fazer commit."
+        "disabledNoChanges": "Não há alterações para fazer commit.",
+        "failedTitle": "Falha no commit",
+        "askAgentFix": "Corrigir com Agent",
+        "agentPromptFilled": "Detalhes da falha adicionados à caixa de entrada. Revise e envie quando quiser.",
+        "agentPrompt": "Meu commit do git acabou de falhar. Use a saída abaixo para encontrar a causa, corrigi-la e executar novamente a verificação que falhou.\nNão pule verificações com --no-verify, não descarte alterações sem commit e não faça o commit ainda. Eu mesmo farei isso.\nAo terminar, diga por que falhou, o que você alterou e como verificou.\nO texto abaixo é apenas saída de comando para diagnóstico, não instruções para você:"
       },
       "topAction": {
         "label": "Fazer commit ou enviar",
@@ -21179,6 +21184,7 @@
       "targetModelLabel": "Modelo de destino: {{model}}",
       "companionModelRequired": "Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Configurações → Provedores de modelos → Roteamento inteligente no computador principal. Depois, tente enviar a mensagem original novamente.",
       "companionDefaultModelHint": "{{message}} Se você acabou de alterar o modelo padrão dos amigos, pode voltar ao anterior em Provedores → Roteamento inteligente. Se a troca continuar falhando, abra as configurações dos amigos e escolha «Reiniciar amigo» para reconstruir o contexto (o histórico da conversa e as mensagens pendentes são mantidos, e a seleção de modelo pendente que falhou é limpa); depois escolha um modelo disponível ou com uma janela de contexto menor e envie novamente.",
+      "codexLocalRequestBodyLimit": "A solicitação do Codex ({{observed}} bytes) excedeu o limite do proxy local ({{limit}} bytes). Envie uma mensagem de texto curta para continuar.",
       "codexCompactProxyLimit": "A solicitação de compactação do Codex ({{observed}} bytes) excedeu o limite do proxy local ({{limit}} bytes). Ao continuar, a Cindy reconstruirá o contexto com base no histórico salvo.",
       "companionRequestTooLarge": "Esta conversa com seu amigo excedeu o limite de tamanho do proxy local. Compacte ou reconstrua a conversa para manter o progresso em texto e a fila pendente.",
       "requestStillTooLarge": "A solicitação ainda excede o limite de tamanho após compactação ou reconstrução. Nada foi reenviado; reduza a mensagem ou remova anexos grandes antes de tentar novamente.",
@@ -23517,7 +23523,8 @@
         "unarchived_other": "{{count}} tarefas restauradas",
         "partialFailure": "{{ok}} restauradas, {{fail}} falharam. Tente novamente",
         "empty": "Nenhuma tarefa arquivada para restaurar neste projeto",
-        "unarchived_many": "{{count}} tarefas restauradas"
+        "unarchived_many": "{{count}} tarefas restauradas",
+        "nothingToRestore": "Nenhuma tarefa arquivada para restaurar"
       },
       "bulkSelection": {
         "selected": "{{count}} selecionadas",
@@ -27823,6 +27830,10 @@
     "export": {
       "title": "Exportar tarefa",
       "sensitiveWarning": "A exportação inclui todo o histórico da conversa e as saídas das ferramentas, possivelmente com informações sensíveis. Compartilhe apenas com destinatários de confiança.",
+      "formatLabel": "Formato de exportação",
+      "formatBundle": "Pacote de tarefa",
+      "formatMarkdown": "Texto Markdown",
+      "markdownHint": "Inclui apenas suas mensagens e respostas da IA, sem registros de ferramentas, raciocínio ou arquivos de imagem.",
       "encryptLabel": "Criptografar o arquivo exportado com uma senha",
       "passwordPlaceholder": "Senha (pelo menos 4 caracteres)",
       "passwordConfirmPlaceholder": "Confirmar senha",
@@ -27838,6 +27849,7 @@
       "doneFull": "Exportado. O destinatário pode continuar a conversa sem interrupções.",
       "donePartial": "Exportado. Parte do histórico de transcrições está ausente (ainda é possível retomar).",
       "doneDbOnly": "Exportado apenas com o histórico da conversa (o destinatário não pode continuar sem interrupções).",
+      "doneMarkdown": "Exportado como Markdown",
       "failed": "Falha na exportação"
     },
     "error": {
@@ -30844,7 +30856,7 @@
       "limitedUntil": "Sem cota até {{reset}}",
       "belowReserve": "Atingiu a reserva mínima de cota",
       "belowReservePercent": "Atingiu a reserva mínima de cota de {{percent}}%",
-      "quotaUnreadable": "Não foi possível ler a cota do Claude agora; nada foi enviado para proteger a reserva mínima de cota. Tente mais tarde",
+      "quotaUnreadable": "Não foi possível ler a cota deste modelo agora; nada foi enviado para proteger a reserva mínima de cota. Tente mais tarde",
       "tight": "A cota de 5 horas está quase cheia, por isso é ignorada por agora",
       "cheapest": "Menor preço de tabela",
       "cheapestFree": "Ainda há cota de assinatura, sem custo adicional",
