@@ -11,7 +11,11 @@ import { parseUserContent } from '@/lib/imageRef';
 import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { sessionMessageDisplayText } from '@/lib/sessionMessageText';
 import { get as getSession } from '@/lib/sessionService';
-import { forEachTaskMessagePageNewestFirst } from '@/lib/workLouderCodexTaskActions';
+import {
+  createGoalVerdictMarkdownTracker,
+  forEachTaskMessagePageNewestFirst,
+  type GoalVerdictMode,
+} from '@/lib/workLouderCodexTaskActions';
 import {
   answeredAsyncQuestionRequestId,
   askQuestionOptions,
@@ -448,9 +452,12 @@ function formatUserMarkdownBody(
   );
 }
 
-function formatAssistantMarkdownBody(message: Message): string | null {
+function formatAssistantMarkdownBody(
+  message: Message,
+  goalVerdicts: GoalVerdictMode = 'hide',
+): string | null {
   if (isHiddenAssistantMessage(message)) return null;
-  const base = sessionMessageDisplayText(message, 'markdown');
+  const base = sessionMessageDisplayText(message, 'markdown', goalVerdicts);
   if (!base) return null;
   const flattened = stripInternalWebCitations(richAnswerText(base));
   const starterOptions = readBotStarterOptions(message.agentMeta?.botStarterOptions);
@@ -462,6 +469,7 @@ function formatAssistantMarkdownBody(message: Message): string | null {
 export function formatExportableMarkdownSection(
   message: Message,
   t: (key: string) => string = defaultTranslate,
+  goalVerdicts: GoalVerdictMode = 'hide',
 ): string | null {
   if (isRewoundMessage(message) || isSubagentInternalMessage(message)) return null;
   if (message.role === 'user') {
@@ -469,7 +477,7 @@ export function formatExportableMarkdownSection(
     return body ? `## User\n\n${closeUnclosedCodeFences(body)}` : null;
   }
   if (message.role === 'assistant') {
-    const body = formatAssistantMarkdownBody(message);
+    const body = formatAssistantMarkdownBody(message, goalVerdicts);
     return body ? `## Cindy\n\n${closeUnclosedCodeFences(body)}` : null;
   }
   if (message.role === 'ask_user') {
@@ -524,19 +532,25 @@ export function buildExportableMarkdownSections(
     visibleMessages,
     classifyMessageForAsyncPlacement,
   );
-  const sections: string[] = [];
-  for (const message of orderedMessages) {
+  const tracker = createGoalVerdictMarkdownTracker();
+  for (let index = orderedMessages.length - 1; index >= 0; index -= 1) {
+    const message = orderedMessages[index];
+    const goalVerdicts = tracker.observe(message);
     if (message.role === 'user' && isAnsweredAsyncQuestionClientId(message.clientId)) {
       const requestId = answeredAsyncQuestionRequestId(message.clientId);
       if (requestId && coveredAskRequestIds.has(requestId)) continue;
       const body = formatUserMarkdownBody(message, true);
-      if (body) sections.push(`## User\n\n${closeUnclosedCodeFences(body)}`);
+      if (body) tracker.record(`## User\n\n${closeUnclosedCodeFences(body)}`);
       continue;
     }
-    const section = formatExportableMarkdownSection(message, t);
-    if (section) sections.push(section);
+    const section = formatExportableMarkdownSection(message, t, goalVerdicts);
+    const hiddenSection =
+      goalVerdicts === 'preserve' && message.role === 'assistant'
+        ? formatExportableMarkdownSection(message, t, 'hide')
+        : undefined;
+    tracker.record(section, hiddenSection);
   }
-  return sections;
+  return tracker.finish().reverse();
 }
 
 export function buildSessionMarkdownDocument(

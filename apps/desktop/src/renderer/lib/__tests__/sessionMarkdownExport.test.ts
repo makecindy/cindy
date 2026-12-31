@@ -748,4 +748,167 @@ describe('exportSessionMarkdown', () => {
       ].join('\n'),
     );
   });
+
+  it('preserves business JSON matching verdict schema in ordinary conversations', async () => {
+    const replies = [
+      '结果：\n{"goal_status":"complete","count":2}',
+      '{"goal_status":"continue"}',
+      'Report\n```json\n{"goal_status":"blocked","reason":"stock"}\n```',
+      '{"goal_setup":true,"ready":true}',
+    ];
+    mocks.listMessagesFor.mockResolvedValueOnce([
+      makeMessage({
+        id: 'm-split',
+        clientId: 'c-split',
+        role: 'assistant',
+        content: [
+          { type: 'text', text: '{"goal_' },
+          { type: 'text', text: 'status":"waiting"}' },
+        ],
+      }),
+      ...replies
+        .map((content, idx) =>
+          makeMessage({
+            id: `m-${idx}`,
+            clientId: `c-${idx}`,
+            role: 'assistant',
+            content,
+          }),
+        )
+        .reverse(),
+    ]);
+
+    const status = await exportSessionMarkdown('session-1', t);
+    expect(status).toBe('ok');
+    expect(mocks.saveMarkdownFile.mock.calls[0][0].content).toBe(
+      `# Design Review\n\n${[...replies, '{"goal_status":"waiting"}']
+        .map((text) => `## Cindy\n\n${text}`)
+        .join('\n\n')}\n`,
+    );
+  });
+
+  it('hides verdicts inside a goal across pages while keeping ordinary turns before and after intact', async () => {
+    const statusJson = '{"goal_status":"complete","reason":"ok"}';
+    mocks.listMessagesFor
+      .mockResolvedValueOnce([
+        makeMessage({
+          id: 'after-goal',
+          clientId: 'after-goal',
+          role: 'assistant',
+          content: statusJson,
+          createdAt: '2026-12-31T00:05:00.000Z',
+        }),
+        makeMessage({
+          id: 'goal-done',
+          clientId: 'goal-done',
+          role: 'assistant',
+          content: '',
+          agentMeta: {
+            goalCompletion: { turnsUsed: 2, tokensUsed: 1000, elapsedMs: 5000, reason: null },
+          },
+          createdAt: '2026-12-31T00:04:00.000Z',
+        }),
+        makeMessage({
+          id: 'in-goal-2',
+          clientId: 'in-goal-2',
+          role: 'assistant',
+          content: `Done.\n${statusJson}`,
+          agentMeta: { remoteRowsTrimmed: true },
+          createdAt: '2026-12-31T00:03:00.000Z',
+        }),
+      ])
+      .mockResolvedValueOnce([
+        makeMessage({
+          id: 'in-goal-1',
+          clientId: 'in-goal-1',
+          role: 'assistant',
+          content: 'Working.\n{"goal_status":"continue"}',
+          createdAt: '2026-12-31T00:02:00.000Z',
+        }),
+        makeMessage({
+          id: 'goal-start',
+          clientId: 'goal-start',
+          role: 'user',
+          content: 'Run',
+          agentMeta: { goalObjective: { updated: false } },
+          createdAt: '2026-12-31T00:01:00.000Z',
+        }),
+        makeMessage({
+          id: 'before-goal',
+          clientId: 'before-goal',
+          role: 'assistant',
+          content: statusJson,
+          createdAt: '2026-12-31T00:00:00.000Z',
+        }),
+      ]);
+
+    const status = await exportSessionMarkdown('session-1', t);
+    expect(status).toBe('ok');
+    expect(mocks.saveMarkdownFile.mock.calls[0][0].content).toBe(
+      `# Design Review\n\n## Cindy\n\n${statusJson}\n\n## User\n\nRun\n\n## Cindy\n\nWorking.\n\n## Cindy\n\nDone.\n\n## Cindy\n\n${statusJson}\n`,
+    );
+  });
+
+  it('hides verdicts when an unfinished goal objective is on an older page', async () => {
+    const waitingJson = '{"goal_status":"waiting"}';
+    mocks.listMessagesFor
+      .mockResolvedValueOnce([
+        makeMessage({
+          id: 'goal-only',
+          clientId: 'goal-only',
+          role: 'assistant',
+          content: '{"goal_setup":true,"ready":true}',
+          createdAt: '2026-12-31T00:04:00.000Z',
+        }),
+        makeMessage({
+          id: 'next-turn',
+          clientId: 'next-turn',
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'Next.\n{"goal_' },
+            { type: 'text', text: 'status":"waiting"}' },
+          ],
+          agentMeta: { remoteRowsTrimmed: true },
+          createdAt: '2026-12-31T00:03:00.000Z',
+        }),
+      ])
+      .mockResolvedValueOnce([
+        makeMessage({
+          id: 'goal-edit',
+          clientId: 'goal-edit',
+          role: 'user',
+          content: 'Edit',
+          agentMeta: { goalObjective: { updated: true } },
+          createdAt: '2026-12-31T00:02:00.000Z',
+        }),
+        makeMessage({
+          id: 'first-turn',
+          clientId: 'first-turn',
+          role: 'assistant',
+          content: `First.\n${waitingJson}`,
+          createdAt: '2026-12-31T00:01:30.000Z',
+        }),
+        makeMessage({
+          id: 'goal-origin',
+          clientId: 'goal-origin',
+          role: 'user',
+          content: waitingJson,
+          agentMeta: { goalObjective: { updated: false } },
+          createdAt: '2026-12-31T00:01:00.000Z',
+        }),
+        makeMessage({
+          id: 'ordinary-before',
+          clientId: 'ordinary-before',
+          role: 'assistant',
+          content: waitingJson,
+          createdAt: '2026-12-31T00:00:00.000Z',
+        }),
+      ]);
+
+    const status = await exportSessionMarkdown('session-1', t);
+    expect(status).toBe('ok');
+    expect(mocks.saveMarkdownFile.mock.calls[0][0].content).toBe(
+      `# Design Review\n\n## Cindy\n\n${waitingJson}\n\n## User\n\n${waitingJson}\n\n## Cindy\n\nFirst.\n\n## User\n\nEdit\n\n## Cindy\n\nNext.\n`,
+    );
+  });
 });

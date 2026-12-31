@@ -435,6 +435,10 @@ export function openMainWindowChatMessage(groupId: string, messageId: string, th
   dispatchDeepLink({ type: 'chat-message', groupId, messageId, ...(conversationKind ? { conversationKind } : {}), ...(threadRootId ? { threadRootId } : {}) }, true, captureDataOwnerBroadcastScope());
 }
 
+function isMainFrameLoading(webContents: BrowserWindow['webContents']): boolean {
+  return webContents.isLoadingMainFrame?.() ?? webContents.isLoading();
+}
+
 export function sendMainWindowMessage(channel: string, payload: unknown): boolean {
   const win = mainWindowRef;
   if (
@@ -442,7 +446,7 @@ export function sendMainWindowMessage(channel: string, payload: unknown): boolea
     win.isDestroyed() ||
     !win.webContents ||
     win.webContents.isDestroyed() ||
-    win.webContents.isLoading()
+    isMainFrameLoading(win.webContents)
   ) {
     return false;
   }
@@ -474,7 +478,7 @@ function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: 
   }
   const win = mainWindowRef;
   const windowReady = win && !win.isDestroyed() && win.webContents
-    && !(win.webContents.isLoadingMainFrame?.() ?? win.webContents.isLoading())
+    && !isMainFrameLoading(win.webContents)
     && !waitsForMainLayout(payload, owner);
   if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
     if (!pendingChatInvitations.some(invitation => invitation.type === payload.type
