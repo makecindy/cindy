@@ -2295,6 +2295,23 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       expect(withShare).toMatchObject({ ok: true, shared_to_main: true });
       expect(uploadMedia).toHaveBeenCalledTimes(2);
 
+      const retryInput = {
+        callerSessionId: 'bot-private', groupId: ROOM_ALPHA, targetMessageId: MSG_MAIN_USER,
+        text: '补充图纸', attachments: ['preview.png'], idempotencyKey: 'idem-thread-att-1',
+      };
+      for (const shareFirst of [false, true]) {
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const entered = vi.fn(() => gate);
+        const first = h.service.replyThread({ ...retryInput, alsoShareToMain: shareFirst, beforeWrite: entered });
+        await vi.waitFor(() => expect(entered).toHaveBeenCalled());
+        const second = h.service.replyThread({ ...retryInput, alsoShareToMain: !shareFirst, beforeWrite: release });
+        const results = await Promise.all([first, second]);
+        expect(results[shareFirst ? 0 : 1]).toMatchObject({ ok: true, shared_to_main: true });
+        expect(results[shareFirst ? 1 : 0]).not.toHaveProperty('shared_to_main');
+      }
+      expect(uploadMedia).toHaveBeenCalledTimes(2);
+
       const conflicted = await h.callbacks.replyThread({
         callerSessionId: 'bot-private',
         groupId: ROOM_ALPHA,

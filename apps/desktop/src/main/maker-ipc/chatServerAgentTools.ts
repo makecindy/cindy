@@ -2011,7 +2011,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           : null;
         const hasAttachments = Boolean(refs || input.attachments?.length);
         const saved = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
-        const cached = saved?.signature === signature ? saved : undefined;
+        let cached = saved?.signature === signature ? saved : undefined;
         if (saved && !cached && (saved.hasAttachments || hasAttachments || saved.pluginScope || input.pluginId)) {
           throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
         }
@@ -2030,7 +2030,14 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           guard.check?.();
           const settled = await pendingSend;
           guard.check?.();
-          return settled;
+          if (!input.attachments?.length || Boolean(input.alsoShareToMain) === ('shared_to_main' in settled)) {
+            return settled;
+          }
+          const completed = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
+          if (completed?.signature !== signature || !completed?.body) {
+            throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
+          }
+          cached = completed;
         }
         const executeReply = async (): Promise<Record<string, unknown>> => {
           let body: GroupPostBody;
