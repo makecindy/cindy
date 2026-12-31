@@ -4412,7 +4412,10 @@ async function sendInvoke<T>(
     settleDeviceSend(deviceId, slot, preSendFailed ? 'inconclusive' : classifyDeviceSendFailure(err), err);
     throw err;
   }
-  settleDeviceSend(deviceId, slot, classifyDeviceSendSuccess(channel, slot.decision === 'probe'));
+  settleDeviceSend(deviceId, slot, classifyDeviceSendSuccess(channel, slot.decision === 'probe', {
+    deviceId,
+    servedOnOpenLink: result.ok && !rehydrateSuppressedDeviceIds.has(deviceId),
+  }));
   if (isInvokeResultReachabilityEvidence(result)) {
     markRemoteResponseEvidence(deviceId);
   }
