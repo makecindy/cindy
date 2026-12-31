@@ -495,6 +495,10 @@ async function readDraftFile(target: DraftScope, nowMs: number) {
   return { ...normalizePersistedFile(raw, nowMs), file };
 }
 
+function hasSharedDraftContent(draft: PersistedDraft): boolean {
+  return draft.text.trim().length > 0 || draft.attachments.length > 0;
+}
+
 function textClearedAt(state: PersistedDraftFile, sessionKey: string): number | undefined {
   return state.clearedTextCursor[sessionKey]?.updatedAt ?? state.clearedAt[sessionKey];
 }
@@ -1202,15 +1206,25 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
 
       const sessionKey = parsed.sessionKey;
       const existing = state.drafts[sessionKey] ?? null;
-      const existingHasSharedContent = Boolean(
-        existing && (existing.text.trim().length > 0 || existing.attachments.length > 0),
-      );
+      const existingHasSharedContent = existing !== null && hasSharedDraftContent(existing);
       const existingClearedAt = state.clearedAt[sessionKey];
       const existingTextClearedAt = textClearedAt(state, sessionKey);
       const existingClearedRevision = state.clearedRevision[sessionKey];
       const opUpdatedAt = parsed.updatedAt ?? currentNow;
       const sourceKey = effectiveSourceDeviceId ?? '__local__';
       const scopeSessionKey = clearEpochKey(target.scope, sessionKey);
+
+      const storeNonTextEdit = (draft: PersistedDraft) => {
+        state.drafts[sessionKey] = draft;
+        const hasSharedContent = hasSharedDraftContent(draft);
+        if (state.localClearRequestedAt[sessionKey] !== undefined) {
+          if (existingTextClearedAt !== undefined) state.clearedAt[sessionKey] = existingTextClearedAt;
+        } else if (hasSharedContent) {
+          delete state.clearedAt[sessionKey];
+        }
+        delete state.clearedTextCursor[sessionKey];
+        if (hasSharedContent) delete state.clearedRevision[sessionKey];
+      };
 
       const removeLastNonTextContent = (draft: PersistedDraft) => {
         state.clearedTextCursor[sessionKey] = preserveTextWriteCursor(scopeSessionKey, draft);
@@ -1494,14 +1508,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           updatedAt: nextUpdatedAt,
           ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
         };
-        state.drafts[sessionKey] = nextRecord;
-        if (state.localClearRequestedAt[sessionKey] === undefined) {
-          delete state.clearedAt[sessionKey];
-        } else if (existingTextClearedAt !== undefined) {
-          state.clearedAt[sessionKey] = existingTextClearedAt;
-        }
-        delete state.clearedTextCursor[sessionKey];
-        delete state.clearedRevision[sessionKey];
+        storeNonTextEdit(nextRecord);
         recordWriteCursor(
           lastAnyWriteByScopeSession,
           scopeSessionKey,
@@ -1776,12 +1783,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
         };
         preserveAnyWriteCursor(scopeSessionKey, existing);
-        state.drafts[sessionKey] = nextRecord;
-        if (existingHasSharedContent && state.localClearRequestedAt[sessionKey] === undefined) {
-          delete state.clearedAt[sessionKey];
-          delete state.clearedTextCursor[sessionKey];
-          delete state.clearedRevision[sessionKey];
-        }
+        storeNonTextEdit(nextRecord);
         recordWriteCursor(
           lastBrowserCommentsWriteByScopeSession,
           scopeSessionKey,

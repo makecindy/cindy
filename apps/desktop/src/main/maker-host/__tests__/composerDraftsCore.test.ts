@@ -2712,18 +2712,20 @@ describe('composerDraftsCore', () => {
     },
   });
 
-  it('keeps local clear attribution after removing the last browser comment across Host restart', async () => {
+  it.each([false, true])('keeps local clear attribution across Host restart after comment removal (re-add: %s)', async (readd) => {
     const sessionKey = 'sent';
     const local = { caller: 'local' } as const;
     clock = 4000;
     const cleared = await makeStore().mutate({ op: 'clear', sessionKey, reason: 'sent', updatedAt: 2000 }, local);
-    for (const browserComments of [[makeComment('new', 'after clear')], []]) {
+    const comments = [makeComment('new', 'after clear')];
+    for (const browserComments of readd ? [comments, [], comments] : [comments, []]) {
       clock += 100;
       expect((await makeStore().mutate({ op: 'setBrowserComments', sessionKey, browserComments, updatedAt: clock }, local)).applied).toBe(true);
     }
     const restarted = makeStore();
     const listed = await restarted.listSnapshot();
-    expect(listed.drafts).toEqual([]);
+    if (readd) expect(listed.drafts[0]?.browserComments).toEqual(comments);
+    else expect(listed.drafts).toEqual([]);
     expect(listed.localClearRequestedAtBySessionKey?.sent).toBe(2000);
     expect(listed.clearedBySessionKey?.sent).toBe(cleared.clearedAt);
     const replay = await restarted.mutate({
