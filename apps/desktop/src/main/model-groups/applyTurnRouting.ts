@@ -757,7 +757,7 @@ export async function runModelGroupBeforeSend(
         && !currentDecision.crossAccount && currentDecision.target.providerId === row.providerId;
       if (!staysOnAccount && ports.isAwaitingCodexAccount?.(sessionId, row)) {
         if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
-        if (currentDecision.cause === 'source-disabled' && currentCodexAccountReadRetryIdentity()) {
+        if (currentDecision.cause === 'source-disabled' && currentCodexAccountReadRetryIdentity(row)) {
           throwReserveBlocked(currentDecision.groupName, ['off']);
         }
         return { switched: false };

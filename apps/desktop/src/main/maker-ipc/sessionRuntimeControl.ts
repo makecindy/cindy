@@ -5,7 +5,7 @@ import type { RecoveryCandidateReason } from '../../shared/modelGroupRecoverySto
 import { modelGroupCandidateKey } from '../../shared/modelGroups.js';
 import { clearAllSessionProviders } from '../maker-host/session-provider-store.js';
 import { clearAllSessionRuntimeAxes } from '../maker-host/session-effort-store.js';
-import { isLocalCodexSource } from '../subscription-accounts/accountServiceError.js';
+import { isLocalCodexSource, type CodexSourceDeparture } from '../subscription-accounts/accountServiceError.js';
 import {
   connectedProvidersForAgent,
   isModelSelectableForNewRoute,
@@ -236,31 +236,26 @@ export function recordSessionRuntimeRouteChange(
     to,
   };
   stateFor(sessionId).lastRouteChange = recorded;
-  settleCodexSourceHolds(sessionId, recorded);
+  settleCodexSourceDepartures(sessionId, recorded);
   return recorded;
 }
 
-export interface CodexSourceHold {
-  readonly providerId: string;
-  leftByUser: boolean;
+const codexSourceDepartures = new Map<string, Map<string, CodexSourceDeparture>>();
+
+export function trackCodexSourceDeparture(sessionId: string, providerId: string): Readonly<CodexSourceDeparture> {
+  const departures = codexSourceDepartures.get(sessionId) ?? new Map<string, CodexSourceDeparture>();
+  const departure = Object.assign(departures.get(providerId) ?? {}, { leftByUser: false, everLeft: false });
+  codexSourceDepartures.set(sessionId, departures.set(providerId, departure));
+  return departure;
 }
 
-const codexSourceHolds = new Map<string, Map<string, CodexSourceHold>>();
-
-export function holdCodexSource(sessionId: string, providerId: string): Readonly<CodexSourceHold> {
-  const holds = codexSourceHolds.get(sessionId) ?? new Map<string, CodexSourceHold>();
-  const hold = holds.get(providerId) ?? { providerId, leftByUser: false };
-  hold.leftByUser = false;
-  codexSourceHolds.set(sessionId, holds.set(providerId, hold));
-  return hold;
-}
-
-function settleCodexSourceHolds(sessionId: string, { by, reason, from, to }: SessionRuntimeRouteChange): void {
+function settleCodexSourceDepartures(sessionId: string, { by, reason, from, to }: SessionRuntimeRouteChange): void {
   const userSwitched = by === 'user' && reason === 'explicit' && (from.agentKind !== to.agentKind
     || from.providerId !== to.providerId || from.agentDeviceId !== to.agentDeviceId);
-  for (const hold of codexSourceHolds.get(sessionId)?.values() ?? []) {
-    if (isLocalCodexSource(to, hold.providerId)) hold.leftByUser = false;
-    else if (userSwitched) hold.leftByUser = true;
+  for (const [providerId, departure] of codexSourceDepartures.get(sessionId) ?? []) {
+    if (isLocalCodexSource(to, providerId)) departure.leftByUser = false;
+    else if (userSwitched) departure.leftByUser = departure.everLeft = true;
+    else if (isLocalCodexSource(from, providerId)) departure.leftByUser = false;
   }
 }
 
@@ -656,7 +651,7 @@ export function clearSessionRuntimeRouteChange(sessionId: string): void {
 export function clearAllSessionRuntimeControlStates(): void {
   ownerEpoch += 1;
   states.clear();
-  codexSourceHolds.clear();
+  codexSourceDepartures.clear();
 }
 
 export function clearOwnerScopedSessionRuntimeSelection(): void {

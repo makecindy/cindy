@@ -12455,7 +12455,10 @@ describe('unreachable account service', () => {
     prepareSendUserMessage?: Parameters<typeof sharedAccountSendTransaction>[0]['prepareSendUserMessage'],
     onNativeStart?: (opts: StartSessionOptions) => void,
     nativeSessionId?: (opts: StartSessionOptions) => string,
-    options: { beforeSend?: (id: string) => Promise<unknown>; newTask?: boolean } = {},
+    options: {
+      beforeSend?: (id: string) => Promise<unknown>; newTask?: boolean;
+      wire?: (agent: BaseAgent, sessions: Map<string, Session>, logger: Logger) => Partial<Parameters<typeof sharedAccountSendTransaction>[0]>;
+    } = {},
   ) {
     const sessions = new Map<string, Session>();
     const setModel = vi.fn<NonNullable<AgentSessionHandle['setModel']>>(async () => {});
@@ -12511,6 +12514,7 @@ describe('unreachable account service', () => {
         return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
       },
       createDbMessage: persisted,
+      ...options.wire?.(agent, sessions, logger),
     });
     const steerToAgent = vi.fn<AgentInputCoordinatorDeps['steerToAgent']>(async () => {});
     const createUserMessage = vi.fn<AgentInputCoordinatorDeps['createUserMessage']>();
@@ -12740,6 +12744,142 @@ describe('unreachable account service', () => {
         expect(coordinator.getProjection(id).pendingQueue).toEqual([]);
         expect(coordinator.isAwaitingCodexAccount(id, codex)).toBe(false);
       }
+    } finally {
+      coordinator.clearSession(id);
+      clearSessionRuntimeControlState(id);
+      await Promise.all([...sessions.values()].map(session => session.close()));
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['another computer, then back', 'same'], ['another computer, then back', 'changed'],
+    ['straight back', 'same'], ['straight back', 'changed'],
+    ['straight back', 'same after reconnecting'], ['straight back', 'changed after reconnecting'],
+    ['stays away', 'same'], ['stays away', 'changed'],
+  ] as const)('checks the waiting account whenever a failed computer start lands on its source: %s, %s account', async (path, login) => {
+    vi.useFakeTimers();
+    const id = 'start-fallback-source';
+    const clientId = 'waiting-input';
+    const group = normalizeProviderGroupConfig({ strategy: 'order', autoSwitch: true, members: [
+      { kind: 'device', agentDeviceId: 'mini', providerId: 'openai' },
+      ...(path === 'another computer, then back' ? [{ kind: 'device', agentDeviceId: 'studio', providerId: 'openai' }] : []),
+      { kind: 'local' },
+    ] }, 'openai')!;
+    const member = (device: string | null) => group.members.find(entry => (entry.agentDeviceId ?? null) === device)!;
+    const row: ProviderGroupSessionRow & { id: string; clearedAt: null } = { id, clearedAt: null, agentKind: 'codex', model: 'gpt-6',
+      providerId: 'openai', agentDeviceId: null, remoteHostId: null, sdkSessionId: 'native-' + id };
+    let binding: ProviderGroupBinding | null = null;
+    let offline = false;
+    let identity = 'first@example.test';
+    const down = new Set<string>();
+    const startedOn: Array<string | null> = [];
+    const remoteSent = vi.fn();
+    const move = (by: 'user' | 'provider-group', agentDeviceId: string) => {
+      const from = { agentKind: 'codex' as const, providerId: 'openai', model: row.model, agentDeviceId: row.agentDeviceId };
+      Object.assign(row, { agentDeviceId, sdkSessionId: null });
+      binding = { providerId: 'openai', memberKey: member(agentDeviceId).key, at: 1 };
+      recordSessionRuntimeRouteChange(id, { from, to: { ...from, agentDeviceId }, by, reason: 'explicit' });
+    };
+    const groups = createProviderGroupService({
+      router: {
+        markTried: (_id: string, key: string) => down.add(key), triedThisTurn: () => down, clearTried() {}, noteStart() {},
+        pick: async ({ exclude }: { exclude?: ReadonlySet<string> }) => {
+          const next = group.members.find(entry => !down.has(entry.key) && !exclude?.has(entry.key));
+          return next ? { kind: 'member', member: next, label: next.key, resolved: [] } : { kind: 'unavailable' };
+        },
+        markCooling() {}, coolingInfo: () => null, isCooling: () => false,
+      },
+      directory: { invalidate() {}, memberLabel: (entry: { key: string }) => entry.key },
+      isAwaitingCodexAccount: (task: string, source: Parameters<AgentInputCoordinator['isAwaitingCodexAccount']>[1]) =>
+        coordinator.isAwaitingCodexAccount(task, source),
+      readGroup: () => group, readBinding: () => binding, writeBinding: async (_id: string, next: ProviderGroupBinding | null) => { binding = next; },
+      isReleased: () => false, markReleased: async () => {}, readSessionRow: async () => row,
+      persistRoute: async (_id: string, route: { agentDeviceId: string | null; providerId: string | null }) => { Object.assign(row, route); },
+      hasAssistantHistory: async () => false, isFailoverEligible: async () => true, isTurnRunning: () => false, hasLiveSession: () => false,
+      readResetAt: () => null, now: () => Date.now(), log: { info() {}, warn() {}, error() {}, debug() {} },
+    } as unknown as Parameters<typeof createProviderGroupService>[0]);
+    const harness = createCodexAccountRetryHarness(undefined, undefined, undefined, undefined, {
+      beforeSend: async () => { if (path === 'another computer, then back' && row.agentDeviceId === 'mini') {
+        down.add(member('mini').key);
+        move('provider-group', 'studio');
+      } },
+      wire: (agent, sessions, logger) => ({
+        ...sharedAccountRegisterWiring({
+          getSessionRowSnapshotStrict: async () => row,
+          setSdkSessionId: nativeId => { row.sdkSessionId = nativeId; },
+          admitLocalSessionRoute: async () => {},
+          providerGroupService: groups,
+          applyProviderGroupAssignment: async (opts: { providerId?: string | null; agentDeviceId?: string }) => {
+            const context = binding ? await groups.assignBeforeStart({ sessionId: id, agentKind: 'codex', model: row.model! }) : null;
+            if (context?.overrideRoute) Object.assign(opts, { providerId: context.route.providerId, agentDeviceId: context.route.agentDeviceId ?? undefined });
+            return context;
+          },
+          createSessionWithRuntimePlugins: async (opts: StartSessionOptions & { agentDeviceId?: string }) => {
+            startedOn.push(opts.agentDeviceId ?? null);
+            if (opts.agentDeviceId && path !== 'stays away') throw new Error('[REMOTE_AGENT_UNAVAILABLE] failed to start');
+            if (opts.agentDeviceId) (await acquireSubscriptionAccount('openai', 'gpt-6', [], false, { agent: 'codex' }))!.release();
+            let finish!: () => void;
+            const closed = new Promise<void>(resolve => { finish = resolve; });
+            const handle = opts.agentDeviceId ? { id: 'remote-thread', agentKind: 'codex', model: row.model, send: async (message: unknown) => { remoteSent(message); },
+              close: async () => finish(), abort: async () => {}, events: async function* () { await closed; }, setInteractionResolver() {},
+            } as unknown as AgentSessionHandle : await agent.startSession({ ...opts, sessionId: id, resumeSessionId: row.sdkSessionId ?? undefined });
+            const session = new Session({ id, agentKind: 'codex', workDir: '/work', permissionMode: 'default', capabilities: {} as never, handle, logger,
+              ...(opts.agentDeviceId ? { agentDeviceId: opts.agentDeviceId } : {}) });
+            sessions.set(id, session);
+            return session;
+          },
+        }),
+        reconcileCreateOptsWithDb: async (_id, opts) => {
+          Object.assign(opts, { providerId: row.providerId, agentDeviceId: row.agentDeviceId ?? undefined });
+        },
+      }),
+    });
+    const { coordinator, nativeStart, persisted, sent, sessions } = harness;
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.read.mockImplementation(async () => {
+      if (offline) throw unreachable();
+      return { authenticated: true, identity };
+    });
+    h.tokens.mockImplementation(async () => ({ identity, chatgptAccountId: identity, canDispatch: () => true }));
+    try {
+      await refreshSubscriptionPool('openai', true);
+      await vi.advanceTimersByTimeAsync(30_001);
+      h.bindings.set('task:' + id, { providerId: 'openai', accountId: 'second' });
+      offline = true;
+      enqueueCodexRetryInput(coordinator, id, clientId);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(coordinator.getProjection(id).error).toContain('CODEX_ACCOUNT_READ_RETRY');
+      expect(startedOn).toEqual([null]);
+      const reconnectsLater = login.endsWith('after reconnecting');
+      const changed = login.startsWith('changed');
+      const reconnect = async () => {
+        offline = false;
+        if (changed) identity = 'other@example.test';
+        await refreshSubscriptionPool('openai', true);
+      };
+      if (!reconnectsLater) await reconnect();
+      move('user', 'mini');
+      if (path === 'straight back') h.bindings.delete('task:' + id);
+      await coordinator.retryLastError(id, clientId);
+      if (reconnectsLater) {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(coordinator.getProjection(id).error).toContain('CODEX_ACCOUNT_READ_RETRY');
+        expect([...sent, ...persisted.mock.calls]).toEqual([]);
+        await reconnect();
+      }
+      await vi.advanceTimersByTimeAsync(180_000);
+      if (reconnectsLater) expect(startedOn.slice(0, 3)).toEqual([null, 'mini', null]);
+      else expect(startedOn).toEqual([null, ...(path === 'stays away' ? ['mini'] : path === 'straight back' ? ['mini', null] : ['studio', null])]);
+      expect(row.agentDeviceId).toBe(path === 'stays away' ? 'mini' : null);
+      const refused = path !== 'stays away' && changed;
+      expect(nativeStart).toHaveBeenCalledTimes(path === 'stays away' || refused ? 0 : 1);
+      expect(sent).toHaveLength(path === 'stays away' || refused ? 0 : 1);
+      expect(remoteSent).toHaveBeenCalledTimes(path === 'stays away' ? 1 : 0);
+      expect(persisted.mock.calls.map(([, message]) => message.clientId)).toEqual(refused ? [] : [clientId]);
+      expect(coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual(refused ? [clientId] : []);
+      if (refused) expect(coordinator.getProjection(id).error).toContain('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+      else expect(coordinator.getProjection(id).error).toBeNull();
     } finally {
       coordinator.clearSession(id);
       clearSessionRuntimeControlState(id);

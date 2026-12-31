@@ -3,17 +3,26 @@ import type { CodexAccountReadRetryIdentity } from '@cindy/maker-core';
 export type { CodexAccountReadRetryIdentity } from '@cindy/maker-core';
 
 export const codexAccountReadRetryIdentities = new WeakMap<object, CodexAccountReadRetryIdentity>();
+export interface CodexSourceDeparture {
+  leftByUser: boolean;
+  everLeft: boolean;
+}
+
 interface CodexAccountReadRetryAttempt {
   identity?: CodexAccountReadRetryIdentity;
-  releaseForUserSwitch?: () => boolean;
+  departure?: Readonly<CodexSourceDeparture>;
+  released?: boolean;
 }
 
 const codexAccountReadRetryAttempt = new AsyncLocalStorage<CodexAccountReadRetryAttempt | undefined>();
 
-export function currentCodexAccountReadRetryIdentity(): CodexAccountReadRetryIdentity | undefined {
+export function currentCodexAccountReadRetryIdentity(source: CodexAccountSource): CodexAccountReadRetryIdentity | undefined {
   const attempt = codexAccountReadRetryAttempt.getStore();
-  if (attempt?.identity && attempt.releaseForUserSwitch?.()) attempt.identity = undefined;
-  return attempt?.identity;
+  if (!attempt?.identity) return undefined;
+  const { identity, departure } = attempt;
+  attempt.released = departure?.leftByUser === true && !isLocalCodexSource(source, identity.providerId);
+  if (attempt.released) return undefined;
+  return departure?.everLeft ? { ...identity, nativeKey: undefined } : identity;
 }
 
 export interface CodexAccountSource {
@@ -34,16 +43,17 @@ export function isLocalCodexSource(source: CodexAccountSource, providerId: strin
 export function runCodexAccountReadRetry<T>(
   identity: CodexAccountReadRetryIdentity | undefined,
   send: () => Promise<T>,
-  releaseForUserSwitch?: () => boolean,
+  departure?: Readonly<CodexSourceDeparture>,
+  onSettled?: (released: boolean) => void,
 ): Promise<T> {
   if (!identity) return codexAccountReadRetryAttempt.run(undefined, send);
-  const attempt: CodexAccountReadRetryAttempt = { identity, releaseForUserSwitch };
+  const attempt: CodexAccountReadRetryAttempt = { identity, departure };
   return codexAccountReadRetryAttempt.run(attempt, async () => {
     try {
       return await send();
     } finally {
       attempt.identity = undefined;
-      attempt.releaseForUserSwitch = undefined;
+      if (attempt.released !== undefined) onSettled?.(attempt.released);
     }
   });
 }

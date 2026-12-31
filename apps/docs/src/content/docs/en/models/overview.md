@@ -117,7 +117,7 @@ If the task is already waiting for the network to return, Cindy rechecks any unc
 
 ## How do I send a queued message after Codex disconnects?
 
-If the account service is only temporarily unreachable, an existing task stays on its original source, retries automatically, and sends the message once the connection returns. It does not switch to another source on its own.
+If the account service is only temporarily unreachable, a message in an existing task that is already waiting to retry stays on its original source and is sent automatically once the connection returns. It does not switch to another source on its own.
 
 If Cindy cannot verify the original Codex subscription account, your message stays in the queue. To keep using that account, open **Settings → Model Providers → OpenAI** on the computer running the task. Check that the original account is signed in, then return to the task and select **Retry**.
 

@@ -4367,6 +4367,8 @@ describe('maker SEND transaction', () => {
         from: to, to: next, by: scenario.startsWith('automatic') ? 'model-group' : 'user', reason: 'explicit',
       });
     };
+    const providers = await import('../../maker-host/session-provider-store');
+    const getLatestRoute = () => scenario === 'another task input' ? to : next ?? to;
     const session = createSession({ agentKind: to.agentKind, agentDeviceId: to.agentDeviceId });
     const recover = vi.fn(() => true);
     const bootstrapIdentity = vi.fn();
@@ -4376,7 +4378,8 @@ describe('maker SEND transaction', () => {
       applyPendingAgentSwitch: async () => {
         if (++attempts !== 2) return;
         if (scenario !== 'previous selection') commit();
-        bootstrapIdentity(currentCodexAccountReadRetryIdentity());
+        providers.setSessionProvider(sessionId, getLatestRoute().providerId);
+        bootstrapIdentity(currentCodexAccountReadRetryIdentity(scenario === 'previous selection' ? to : getLatestRoute()));
       },
       bootstrapSession: async () => { throw new AgentStartupStoppedError(new CodexAccountReadDeferred(Date.now() + 100, identity)); },
     });
@@ -4401,7 +4404,8 @@ describe('maker SEND transaction', () => {
       expect(coordinator.getProjection(sessionId).error).toContain('CODEX_ACCOUNT_READ_RETRY');
       await vi.advanceTimersByTimeAsync(1_000);
       expect(attempts).toBe(2);
-      expect(bootstrapIdentity).toHaveBeenCalledExactlyOnceWith(released ? undefined : identity);
+      expect(bootstrapIdentity).toHaveBeenCalledExactlyOnceWith(released ? undefined
+        : scenario.includes('back after user') || scenario === 'user switches back' ? { ...identity, nativeKey: undefined } : identity);
       expect(session.send).toHaveBeenCalledTimes(released ? 1 : 0);
       expect(deps.createDbMessage).toHaveBeenCalledTimes(released ? 1 : 0);
       expect(coordinator.getProjection(sessionId).pendingQueue.map(row => row.clientId)).toEqual(released ? [] : [clientId]);
@@ -4409,6 +4413,7 @@ describe('maker SEND transaction', () => {
       expect(recover).not.toHaveBeenCalled();
     } finally {
       coordinator.clearSession(sessionId);
+      providers.clearSessionProvider(sessionId);
       clearSessionRuntimeControlState(sessionId);
       vi.useRealTimers();
     }
