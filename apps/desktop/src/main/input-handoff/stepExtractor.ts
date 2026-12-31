@@ -573,7 +573,7 @@ function isInlineOtpSend(
     const candidate = controls[i];
     if (!sameWebArea(candidate, button, controlAreas)) continue;
     if (isOwnerField(candidate)) {
-      if (isOtpCodeField(candidate, true, otpFieldIds)) return !hasOtp;
+      if (isOtpCodeField(candidate, true, otpFieldIds)) return true;
       if ((isContactField(candidate) && candidate.contentType !== 'username') || candidate.multiline) return false;
       if (hasOtp && isPasswordField(candidate)) return true;
       sawField = true;
@@ -710,8 +710,9 @@ function capControls(
         : control.kind === 'choice' ? 1
         : control.kind === 'note' && control.tone !== 'info' ? 1
           : control.kind === 'toggle' ? 1
-            : control.kind === 'button' && !control.link ? 2
-              : 3;
+            : isSubmitAction(control) ? 1.5
+              : control.kind === 'button' && !control.link ? 2
+                : 3;
   const keep = new Set(
     controls
       .map((control, index) => ({ control, index }))

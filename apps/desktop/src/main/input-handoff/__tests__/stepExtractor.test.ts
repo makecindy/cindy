@@ -1202,13 +1202,15 @@ describe('logical field plans', () => {
         node('0.102', 'AXButton', { title: 'Send code', frame: [360, 300, 120, 30] }),
         node('0.103', 'AXButton', { title: 'Next', frame: [200, 360, 120, 36] }),
       ]));
-      expect(cappedOutPrimary.controls.some((c) => c.kind === 'button' && c.label === 'Next')).toBe(false);
+      expect(cappedOutPrimary.controls.some((c) => c.kind === 'button' && c.label === 'Next')).toBe(true);
       expect(applyFieldPlan(cappedOutPrimary, [{
         label: 'Code',
         contentType: 'one-time-code',
         targets: [{ label: 'Code 1', length: 3 }, { label: 'Code 2', length: 3 }],
       }])).toBe(true);
-      expect(cappedOutPrimary.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+      const nextPrimary = cappedOutPrimary.controls.find((c) => c.kind === 'button' && c.primary);
+      expect(nextPrimary?.kind === 'button' ? nextPrimary.label : undefined).toBe('Next');
+      expect(nextPrimary ? cappedOutPrimary.bindings.has(nextPrimary.id) : false).toBe(true);
     });
 
     it.each(['https://example.test/f', 'https://other.test/f'])(
@@ -2447,6 +2449,76 @@ describe('logical field plans', () => {
         node('0.3', 'AXButton', { title: 'Accept terms and continue', frame: [100, 200, 220, 36] }),
       ]));
       expect(otpSendCodeAcceptTerms.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Accept terms and continue']);
+    });
+
+    it('keeps additional offscreen OTP fields across inline Chinese 发送 while preserving non-OTP boundaries', () => {
+      const dualOtp = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '短信验证码', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: '发送', frame: [420, 100, 100, 30] }),
+        node('0.3', 'AXTextField', { title: '邮箱验证码', frame: [100, 2000, 300, 30] }),
+        node('0.4', 'AXButton', { title: 'Confirm', frame: [100, 2060, 140, 36] }),
+      ]));
+      expect(dualOtp.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['短信验证码', '邮箱验证码']);
+      expect(dualOtp.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Confirm']);
+      expect(applyFieldPlan(dualOtp, [
+        { label: '短信验证码', contentType: 'one-time-code', targets: [{ label: '短信验证码' }] },
+        { label: '邮箱验证码', contentType: 'one-time-code', targets: [{ label: '邮箱验证码' }] },
+      ])).toBe(true);
+      expect(dualOtp.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['短信验证码', '邮箱验证码']);
+      expect(dualOtp.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Confirm']);
+
+      const dualOtpWithSecondSend = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '短信验证码', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: '发送', frame: [420, 100, 100, 30] }),
+        node('0.3', 'AXTextField', { title: '邮箱验证码', frame: [100, 2000, 300, 30] }),
+        node('0.4', 'AXButton', { title: '发送', frame: [420, 2000, 100, 30] }),
+        node('0.5', 'AXButton', { title: 'Confirm', frame: [100, 2060, 140, 36] }),
+      ]));
+      expect(dualOtpWithSecondSend.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['短信验证码', '邮箱验证码']);
+      expect(dualOtpWithSecondSend.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Confirm']);
+
+      const otpBeforeOffscreenPhone = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '验证码', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: '发送', frame: [420, 100, 100, 30] }),
+        node('0.3', 'AXTextField', { title: '手机号', frame: [100, 2000, 300, 30] }),
+        node('0.4', 'AXButton', { title: '确认', frame: [100, 2060, 140, 36] }),
+      ]));
+      expect(otpBeforeOffscreenPhone.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['验证码']);
+
+      const otpBeforeNameSendForm = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '验证码', frame: [100, 100, 300, 30] }),
+        node('0.2', 'AXButton', { title: '发送', frame: [420, 100, 100, 30] }),
+        node('0.3', 'AXTextField', { title: '姓名', frame: [100, 2000, 300, 30] }),
+        node('0.4', 'AXButton', { title: '发送', frame: [420, 2000, 100, 30] }),
+      ]));
+      expect(otpBeforeNameSendForm.shown.flatMap((c) => (c.kind === 'text' ? [c.label] : []))).toEqual(['验证码']);
+    });
+
+    it('retains submit buttons and bindings when capping crowded pages so OTP field plans pick the real submit', () => {
+      const navButtons = Array.from({ length: 39 }, (_, i) =>
+        node(`0.n${i + 1}`, 'AXButton', { title: `Nav ${i + 1}`, frame: [10, 70 + i * 4, 80, 4] }));
+
+      for (const [sendLabel, submitLabel] of [['发送', 'Next'], ['Send', 'Verify']] as const) {
+        const step = extractStep(snapshot([
+          node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+          ...navButtons,
+          node('0.100', 'AXTextField', { title: 'Entry', frame: [200, 300, 300, 30] }),
+          node('0.101', 'AXButton', { title: sendLabel, frame: [200, 340, 120, 36] }),
+          node('0.102', 'AXButton', { title: submitLabel, frame: [200, 380, 120, 36] }),
+        ]));
+        expect(applyFieldPlan(step, [{
+          label: 'Code',
+          contentType: 'one-time-code',
+          targets: [{ label: 'Entry' }],
+        }])).toBe(true);
+        const primary = step.controls.find((c) => c.kind === 'button' && c.primary);
+        expect(primary?.kind === 'button' ? primary.label : undefined).toBe(submitLabel);
+        expect(primary ? step.bindings.has(primary.id) : false).toBe(true);
+      }
     });
 
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
