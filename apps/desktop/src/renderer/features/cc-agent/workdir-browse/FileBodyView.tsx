@@ -523,7 +523,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       const afterWrite = async () => {
         await pending.promise.catch(() => false);
         if (saveTargetRef.current !== target) return false;
-        return writeToDiskRef.current?.(opts) ?? false;
+        const retryOpts = opts?.skipHiddenRead ? { ...opts, skipHiddenRead: false } : opts;
+        return writeToDiskRef.current?.(retryOpts) ?? false;
       };
       if (opts?.silent) return afterWrite();
       pending.queuedManualSave ??= afterWrite();
@@ -540,20 +541,27 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       return !stillDirty;
     }
     if (!opts?.silent && !visible && !opts?.skipHiddenRead) {
-      if (hiddenReadRef.current?.target === target) return hiddenReadRef.current.promise;
-      const promise = (async () => {
+      let read = hiddenReadRef.current?.target === target ? hiddenReadRef.current.promise : null;
+      if (read === null) {
         const diskBeforeRead = latestDiskRef.current;
-        const res = await fileBrowserApiFor(deviceId).readFile({ workdir, relPath, remoteHostId }).catch(() => null);
-        if (saveTargetRef.current !== target || latestDiskRef.current !== diskBeforeRead) return false;
-        if (res?.ok && res.data.relPath === relPath && !res.data.truncated && !res.data.notUtf8) {
-          latestDiskRef.current = { ...res.data, kind: 'text' };
-        }
-        return await (writeToDiskRef.current?.({ ...opts, skipHiddenRead: true }) ?? false);
-      })();
-      hiddenReadRef.current = { target, promise };
-      return promise.finally(() => {
-        if (hiddenReadRef.current?.promise === promise) hiddenReadRef.current = null;
-      });
+        const promise = (async () => {
+          const res = await fileBrowserApiFor(deviceId).readFile({ workdir, relPath, remoteHostId }).catch(() => null);
+          if (saveTargetRef.current !== target || latestDiskRef.current !== diskBeforeRead) return false;
+          if (res?.ok && res.data.relPath === relPath && !res.data.truncated && !res.data.notUtf8) {
+            latestDiskRef.current = { ...res.data, kind: 'text' };
+          }
+          return true;
+        })();
+        const entry = { target, promise };
+        hiddenReadRef.current = entry;
+        const clear = () => {
+          if (hiddenReadRef.current === entry) hiddenReadRef.current = null;
+        };
+        void promise.then(clear, clear);
+        read = promise;
+      }
+      if (!(await read)) return false;
+      return await (writeToDiskRef.current?.({ ...opts, skipHiddenRead: true }) ?? false);
     }
     const diskAtStart = latestDiskRef.current;
     const targetChanged =

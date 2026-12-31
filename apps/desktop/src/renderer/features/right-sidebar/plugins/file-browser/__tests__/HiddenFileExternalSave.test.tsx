@@ -199,6 +199,20 @@ function deferNextRead() {
   return { release: (value: ReadResult) => release(value) };
 }
 
+function deferNextWrite(failureMessage?: string) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  writeFile.mockImplementationOnce(async ({ relPath, content }: { relPath: string; content: string }) => {
+    await gate;
+    if (failureMessage !== undefined) return { ok: false, message: failureMessage };
+    const stat = statSync(filePath(relPath));
+    if (!stat.isFile()) return { ok: false, message: `not a file: ${relPath}` };
+    writeFileSync(filePath(relPath), content, 'utf8');
+    return { ok: true, size: content.length, mtimeMs: Date.now(), resolvedPath: relPath };
+  });
+  return { release: () => release() };
+}
+
 const bodyText = () => document.body.textContent ?? '';
 const tabStillOpen = (tabId: string) => getBucket(sessionId).tabs.some((tab) => tab.id === tabId);
 const manualBlocked = () => i18n.t('ccAgent.workdirBrowse.fileBody.externalChangeManualBlocked');
@@ -707,6 +721,68 @@ describe('995 hidden file tab external-change save', () => {
     });
     expect(writeFile).toHaveBeenCalledTimes(1);
     expect(readFile).toHaveBeenCalledTimes(readsBefore + 1);
+    expect(await readDisk('notes.txt')).toBe('original my edit');
+    expect(tabStillOpen(tab.id)).toBe(false);
+  });
+
+  it('writes the latest draft when an earlier hidden save is still writing', async () => {
+    const { tab } = await openDraft('notes.txt');
+    await hideTab();
+    const slowWrite = deferNextWrite();
+    const { closing: firstClose } = await startCloseSave(tab.id);
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+    expect(writeFile.mock.calls[0][0]).toMatchObject({
+      relPath: 'notes.txt',
+      content: 'original my edit',
+    });
+
+    await act(async () => { await setActiveTab(sessionId, tab.id); });
+    const editor = await waitForEditorText('original my edit');
+    await act(async () => {
+      editor.dispatch({ changes: { from: editor.state.doc.length, insert: ' newer edit' } });
+    });
+    await waitFor(() => expect(editor.state.doc.toString()).toBe('original my edit newer edit'));
+    await hideTab();
+
+    const { closing: secondClose } = await startCloseSave(tab.id);
+    await act(async () => {
+      slowWrite.release();
+      await Promise.all([firstClose, secondClose]);
+    });
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(2));
+    expect(writeFile.mock.calls[1][0]).toMatchObject({
+      relPath: 'notes.txt',
+      content: 'original my edit newer edit',
+    });
+    expect(await readDisk('notes.txt')).toBe('original my edit newer edit');
+    expect(tabStillOpen(tab.id)).toBe(false);
+  });
+
+  it('keeps a queued second save working after the first write fails', async () => {
+    const { tab } = await openDraft('notes.txt');
+    await hideTab();
+    const firstWrite = deferNextWrite('disk full');
+    const secondWrite = deferNextWrite();
+    const { closing: firstClose } = await startCloseSave(tab.id);
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+
+    const { closing: secondClose } = await startCloseSave(tab.id);
+    let firstSettled = false;
+    firstClose.then(() => { firstSettled = true; });
+    await act(async () => {
+      firstWrite.release();
+    });
+    await waitFor(() => expect(firstSettled).toBe(true));
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(2));
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining('disk full'));
+    expect(tabStillOpen(tab.id)).toBe(true);
+
+    await act(async () => {
+      secondWrite.release();
+      await Promise.all([firstClose, secondClose]);
+    });
+    expect(writeFile).toHaveBeenCalledTimes(2);
     expect(await readDisk('notes.txt')).toBe('original my edit');
     expect(tabStillOpen(tab.id)).toBe(false);
   });
