@@ -1658,18 +1658,18 @@ function openHostOwnerDatabase(ownerId: string) {
   });
 }
 let ensureRuntimeInFlight = 0;
-async function ensureRuntime(
+async function runEnsureRuntime(
   ownerId: string,
   options?: { readonly skipGuestAdoptionPrepare?: boolean; readonly startup?: boolean },
 ): Promise<void> {
   ensureRuntimeInFlight += 1;
   try {
-    await ensureRuntimeInner(ownerId, options);
+    await ensureRuntime(ownerId, options);
   } finally {
     ensureRuntimeInFlight -= 1;
   }
 }
-async function ensureRuntimeInner(
+async function ensureRuntime(
   ownerId: string,
   options?: { readonly skipGuestAdoptionPrepare?: boolean; readonly startup?: boolean },
 ): Promise<void> {
@@ -6052,7 +6052,7 @@ const hostGuestAdoption = assembleHostGuestAdoption({
     accountUser = saved.user as typeof accountUser; currentSessionToken = saved.token;
     currentDeviceId = saved.deviceId; account = { authenticated: true, realm: saved.realm }; authClosed = false;
   },
-  ensureRuntimeForAdoption: (ownerId) => ensureRuntime(ownerId, { skipGuestAdoptionPrepare: true }),
+  ensureRuntimeForAdoption: (ownerId) => runEnsureRuntime(ownerId, { skipGuestAdoptionPrepare: true }),
   startDeviceLink, attachRemoteDaemon: () => { void maybeAttachHostRemoteDaemon(); },
   hasRemoteDaemon: () => Boolean(remoteDaemonBridge),
   startRemoteWorkers: () => orca?.startRemoteWorkers() ?? Promise.resolve(),
@@ -6199,7 +6199,7 @@ const accountSwitcher = createHostAccountSwitcher({
     currentDeviceId = hostDeviceIdentity.activateAccountDevice();
     const user = { ...mapMembershipToAuthUser(pair.membership), orgSlug: decodeAccessTokenOrgSlug(pair.accessToken) };
     adoptAuthenticatedAccount(user, hostProfile.dispatchProjection(), realm, 'session');
-    await ensureRuntime(ownerId);
+    await runEnsureRuntime(ownerId);
     if (runtime.state !== 'ready') return;
     startDeviceLink();
     void maybeAttachHostRemoteDaemon();
@@ -6213,7 +6213,7 @@ const accountSwitcher = createHostAccountSwitcher({
   reopenPreviousRuntime: async ({ ownerId, realm }) => {
     authClosed = false;
     account = { authenticated: false, realm };
-    await ensureRuntime(ownerId);
+    await runEnsureRuntime(ownerId);
     if (runtime.state !== 'ready') return;
     startDeviceLink();
     void maybeAttachHostRemoteDaemon();
@@ -6267,7 +6267,7 @@ let localRuntimePending = false;
 function startLocalRuntime(): void {
   startup = startup.catch(() => undefined).then(async () => {
     if (shuttingDown || getActiveAppSession().mode !== 'local') return;
-    try { await ensureRuntime(LOCAL_PROFILE_DATA_OWNER_ID); }
+    try { await runEnsureRuntime(LOCAL_PROFILE_DATA_OWNER_ID); }
     catch (error) {
       try { await disposeOwnerRuntime(); } catch { hostLog.warn('Local runtime cleanup deferred'); }
       runtime.state = 'error';
@@ -7701,7 +7701,7 @@ server.listen(PORT, '127.0.0.1', async () => {
     if (resolved.mode === 'session' && !adoptAccountRead(resolved.user, resolved.realm)) {
       throw new Error('Unable to adopt the signed-in Host account');
     }
-    await ensureRuntime(owner, { startup: true });
+    await runEnsureRuntime(owner, { startup: true });
     if (resolved.mode === 'local' || runtime.state !== 'ready') return;
     startDeviceLink();
     void maybeAttachHostRemoteDaemon();
