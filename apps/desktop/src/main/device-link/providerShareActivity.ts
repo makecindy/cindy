@@ -9,40 +9,31 @@ import { getBaseOfficialCatalog } from '../maker-host/active-catalog.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { listCustomProviders } from '../maker-host/custom-provider-store.js';
 import { remoteAccessProviderId } from '../maker-host/mergedProviderPool.js';
-import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { isProviderShareSourceBlocked } from '../maker-host/remote-provider-access-store.js';
 import { readCreatedSubscriptionProvidersIfReadable } from '../subscription-accounts/placement.js';
 import { ownedProviderShareSource } from './agentNetSharing.js';
-import { providerShareActivity, providerShareLinksOpenUntil, type ProviderShareActivity } from './providerShareActivityCore.js';
+import { providerShareActivity, type ProviderShareActivity } from './providerShareActivityCore.js';
 import { providerShareOwnerKey } from './providerShareApi.js';
 import {
   getProviderShareHostCompleteSnapshot, getProviderShareHostLoadedSnapshot, onProviderShareHostChanged, refreshProviderShareHost,
 } from './providerShareHost.js';
+import { createProviderShareOpenLinks } from './providerShareOpenLinksCore.js';
 import { getProviderShareUsageStore, installProviderShareUsageStore } from './providerShareUsageStore.js';
 
 const SNAPSHOT_WAIT_MS = 20_000;
 const log = createLogger('provider-share:activity');
 
-const links = createOverrideSettingsFile<{ openUntil: number }>({
+const links = createProviderShareOpenLinks({
   filePath: () => ownerScopedUserDataPath('provider-share-open-links.json'),
   scopeKey: activeOwnerScopeKey,
-  defaults: { openUntil: 0 },
-  normalize: raw => {
-    const openUntil = (raw as { openUntil?: unknown } | null)?.openUntil;
-    return { openUntil: typeof openUntil === 'number' && Number.isFinite(openUntil) ? openUntil : 0 };
-  },
   log,
-  label: 'provider-share-open-links',
-  maxBytes: 1024,
-  preserveUnreadableFile: 'until-write',
 });
 
 export function recordOpenProviderShareLinks(): void {
   const shares = getProviderShareHostCompleteSnapshot();
   if (!shares) return;
   try {
-    const openUntil = providerShareLinksOpenUntil(shares);
-    if (links.read().openUntil !== openUntil || links.isUnreadable()) links.writePatch({ openUntil });
+    links.record(shares);
   } catch (error) {
     log.warn('open share links could not be recorded', { error: String(error) });
   }
@@ -50,7 +41,7 @@ export function recordOpenProviderShareLinks(): void {
 
 async function hasLocalRecord(): Promise<boolean> {
   try {
-    if (links.read().openUntil > Date.now() || links.isUnreadable()) return true;
+    if (links.mayBeOpen()) return true;
     const store = getProviderShareUsageStore() ?? installProviderShareUsageStore(app.getPath('userData'));
     return await store.hasPresentMembers(providerShareOwnerKey(), getDeviceId());
   } catch (error) {

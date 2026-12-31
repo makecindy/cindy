@@ -19,8 +19,3 @@ export function providerShareActivity({ shares, complete, withdrawn, recorded, n
   }) && !withdrawn(share))) return 'sharing';
   return complete || !recorded ? 'none' : 'unknown';
 }
-
-export function providerShareLinksOpenUntil(shares: readonly ProviderShareOwned[]): number {
-  return Math.max(0, ...shares.flatMap(share => [...share.links ?? [], ...share.requests])
-    .map(item => Date.parse(item.expiresAt)).filter(Number.isFinite));
-}
