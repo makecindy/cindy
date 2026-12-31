@@ -4,7 +4,7 @@ import { configureDesktopDisplayLanguageContext, getDesktopDisplayLanguageContex
 import { createMainI18n, resolveDisplayLanguages } from './i18n.js';
 import { configureImText } from './im/shared/imText.js';
 configureDesktopDisplayLanguageContext({
-  app,
+  app: () => app,
   profileDirs: () => {
     try {
       return [resolveBusinessUserDataDir(app.getPath('userData'))];
