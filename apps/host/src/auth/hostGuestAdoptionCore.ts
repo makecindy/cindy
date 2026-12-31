@@ -254,6 +254,7 @@ async function settleLegacyAdoptedTarget(
 
 export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoordinatorPorts) {
   let tail: Promise<void> = Promise.resolve();
+  let activeOperations = 0;
   let clientCapability: 'unknown' | 'supported' | 'legacy' = 'unknown';
   let awaitingOwnerId: string | null = null;
   let recoveryPending = false;
@@ -263,10 +264,15 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
   let disposed = false;
 
   const serialize = <T>(run: () => Promise<T>): Promise<T> => {
+    activeOperations += 1;
     const operation = tail.then(run);
-    tail = operation.then(() => undefined, () => undefined);
+    tail = operation.then(
+      () => { activeOperations -= 1; },
+      () => { activeOperations -= 1; },
+    );
     return operation;
   };
+  const isBusy = () => activeOperations > 0;
   const cancelFallbackTimer = () => {
     cancelTimer?.();
     cancelTimer = null;
@@ -568,7 +574,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
     reset();
   };
 
-  return { prepareCloudOwner, ensureReadyForClient, onClientAttachment, onNativeClientChanged, shouldDeferDefaultBot, reset, dispose };
+  return { prepareCloudOwner, ensureReadyForClient, onClientAttachment, onNativeClientChanged, shouldDeferDefaultBot, isBusy, reset, dispose };
 }
 
 export async function runHostEmptyCloudAdoptionBoundary<T>(ports: {

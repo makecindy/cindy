@@ -11,6 +11,7 @@ import { formatPatchForSelection, PatchFormatError } from './patchFormatter.js';
 import { lstatReviewWorktreePath } from './reviewFileRunner.js';
 import { getPorcelainObjectOids, readStatus } from './statusReader.js';
 import { computeEmptyWorktreeDirOid, computeWorktreeContentOid, sameRepoRoot, worktreePathExists } from './worktreeFingerprint.js';
+import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
 import { sha256Hex } from '../../shared/gitReviewDiscardSnapshot.js';
 import type {
   DiffChangeKind,
@@ -610,16 +611,21 @@ async function validateDiscardTarget(
 }
 
 async function executeDiscardFile(repoRoot: string, file: FileStatus): Promise<void> {
-  if (file.isUntracked) {
-    await discardUntracked(repoRoot, file.path);
-    return;
-  }
-  await assertRestorePathUnoccupied(repoRoot, file.path);
-  await restoreOverWindowsLink(repoRoot, file.path, (parked) =>
-    runGit(['restore', '--', ...currentPathspecForTarget(targetFromStatus(file, 'unstaged'))], {
-      cwd: repoRoot,
-      settleAfterExit: !parked,
-    }));
+  const paths = [file.path, file.oldPath]
+    .filter((entry): entry is string => Boolean(entry))
+    .map((entry) => path.resolve(repoRoot, ...entry.split('/')));
+  await trackManualTeammateWrite({ paths }, async () => {
+    if (file.isUntracked) {
+      await discardUntracked(repoRoot, file.path);
+      return;
+    }
+    await assertRestorePathUnoccupied(repoRoot, file.path);
+    await restoreOverWindowsLink(repoRoot, file.path, (parked) =>
+      runGit(['restore', '--', ...currentPathspecForTarget(targetFromStatus(file, 'unstaged'))], {
+        cwd: repoRoot,
+        settleAfterExit: !parked,
+      }));
+  });
 }
 
 export async function discardFile(
@@ -925,7 +931,12 @@ export async function applyHunkSelection(
   if (reverse) args.push('-R');
   args.push('--unidiff-zero', '--whitespace=nowarn', '-');
   try {
-    await runGit(args, { cwd: repoRoot, stdin: raw !== null ? Buffer.from(patch, 'latin1') : patch, settleAfterExit: true });
+    const applyPatch = () => runGit(args, { cwd: repoRoot, stdin: raw !== null ? Buffer.from(patch, 'latin1') : patch, settleAfterExit: true });
+    if (action === 'discard') {
+      await trackManualTeammateWrite({ path: path.resolve(repoRoot, ...diff.path.split('/')) }, applyPatch);
+    } else {
+      await applyPatch();
+    }
   } catch (err) {
     if (err instanceof GitRunError) {
       throw new GitReviewStageError('diff is stale; refresh and retry', err.stderr || err.message, 'stale');

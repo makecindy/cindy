@@ -1513,4 +1513,69 @@ describe('screenshot window lifecycle', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('invokes onBeforeResultClose before hiding the overlay or editor window on export', async () => {
+    const order: string[] = [];
+    const overlay = pool.ensure(display)!;
+    const overlayContents = overlay.window.webContents;
+    pool.markShellReady(overlayContents, overlayContents.mainFrame);
+    const session = new RegionScreenshotSession({
+      pool,
+      captures: [{ display, image }],
+      helper: {} as SnapshotHelper,
+      windows: [],
+      lastRegions: new Map(),
+      onBeforeResultClose: (action) => {
+        order.push(`session:before:${action}:${overlay.window.isVisible()}`);
+      },
+      onClosed: () => {
+        order.push(`session:closed:${overlay.window.isVisible()}`);
+      },
+      onResult: ({ action }) => {
+        order.push(`session:result:${action}`);
+      },
+    });
+    await session.open();
+    session.painted(overlayContents, overlayContents.mainFrame, session.token);
+    expect(session.export(overlayContents, overlayContents.mainFrame, session.token, {
+      action: 'attach',
+      selection: { x: 1, y: 2, width: 2, height: 2 },
+      image: { width: 2, height: 2, data: new Uint8Array(16) },
+    })).toBe(true);
+    expect(order).toEqual([
+      'session:before:attach:true',
+      'session:closed:false',
+      'session:result:attach',
+    ]);
+
+    const editorOrder: string[] = [];
+    const editor = new ScreenshotEditor(
+      ({ action }) => {
+        editorOrder.push(`editor:result:${action}`);
+      },
+      (action, scope, target) => {
+        editorOrder.push(`editor:before:${action}:${scope}:${target?.draftKey ?? ''}:${editorWin.isVisible()}`);
+      },
+    );
+    editor.registerIpc();
+    editor.prewarm();
+    const editorWin = windows.at(-1)!;
+    const event = { sender: editorWin.webContents, senderFrame: editorWin.webContents.mainFrame };
+    const signal = (channel: string, ...args: unknown[]) => mocks.handlers.get(channel)!(event, ...args);
+    const bitmap = { width: 2, height: 2, data: new Uint8Array(16) };
+    try {
+      signal(E.READY);
+      expect(editor.open(bitmap, display, { x: 1, y: 2, width: 2, height: 2 }, 'owner-a:1', { draftKey: 'task-win' })).toBe(true);
+      const token = editorWin.webContents.send.mock.calls.find(([name]) => name === E.BEGIN)![1].token;
+      signal(E.PAINTED, token);
+      expect(await signal(E.EXPORT, token, { action: 'attach', image: bitmap })).toBe(true);
+      expect(editorWin.isVisible()).toBe(false);
+      expect(editorOrder).toEqual([
+        'editor:before:attach:owner-a:1:task-win:true',
+        'editor:result:attach',
+      ]);
+    } finally {
+      editor.dispose();
+    }
+  });
 });

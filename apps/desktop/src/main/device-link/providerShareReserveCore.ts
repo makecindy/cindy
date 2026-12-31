@@ -53,6 +53,17 @@ export function resolveEffectiveHostShareReserve(
   return sanitizeModelGroupReservePercent(inherited) ?? 0;
 }
 
+export const UNKNOWN_RESERVE_HOLD_PERCENT = 100;
+
+export async function requireHostShareReserve(
+  rule: { shareReservePercent?: number | null; shareReservePercentUnreadable?: true } | null | undefined,
+  requireInherited: () => number | Promise<number>,
+): Promise<number> {
+  if (rule?.shareReservePercentUnreadable) throw new Error('[RESERVE_SETTING_UNREADABLE] Saved share reserve is unreadable');
+  const explicit = rule?.shareReservePercent;
+  return isShareReservePercent(explicit) ? explicit : resolveEffectiveHostShareReserve(null, await requireInherited());
+}
+
 export function resolveEffectiveHostedReservePercent(input: {
   hostReserve: number | undefined;
   controllerReserve?: number;

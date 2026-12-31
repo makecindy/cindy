@@ -2837,6 +2837,46 @@ describe('cindy_helper groups progressive tools', () => {
       const pluginId = 'c' + 'a'.repeat(24);
       expect(await call('send_group_message', { group_id: SAMPLE_GROUP_ID, plugin_id: pluginId, as_teammate: true }))
         .toMatchObject({ ok: true, echoed: { groupId: SAMPLE_GROUP_ID, pluginId, text: '', asTeammate: true } });
+      expect(
+        await call('send_group_message', {
+          group_id: SAMPLE_GROUP_ID,
+          attachments: ['charts/report.png', 'cindy-media://blobs/' + 'a'.repeat(64) + '.png'],
+          as_teammate: true,
+        }),
+      ).toMatchObject({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          groupId: SAMPLE_GROUP_ID,
+          text: '',
+          attachments: ['charts/report.png', 'cindy-media://blobs/' + 'a'.repeat(64) + '.png'],
+          asTeammate: true,
+        },
+      });
+      expect(
+        await call('reply_group_thread', {
+          target_message_id: SAMPLE_MSG_ID,
+          attachments: ['summary.pdf'],
+          as_teammate: true,
+        }),
+      ).toMatchObject({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          targetMessageId: SAMPLE_MSG_ID,
+          text: '',
+          attachments: ['summary.pdf'],
+          asTeammate: true,
+        },
+      });
+      expect(await call('send_group_message', { group_id: SAMPLE_GROUP_ID })).toMatchObject({
+        ok: false,
+        errorCode: 'INVALID_PARAMS',
+      });
+      expect(await call('reply_group_thread', { target_message_id: SAMPLE_MSG_ID })).toMatchObject({
+        ok: false,
+        errorCode: 'INVALID_PARAMS',
+      });
       expect(await call('reply_group_thread', { target_message_id: SAMPLE_MSG_ID, plugin_id: pluginId, text: '试试这个', as_teammate: true }))
         .toMatchObject({ ok: true, echoed: { targetMessageId: SAMPLE_MSG_ID, pluginId, text: '试试这个', asTeammate: true } });
       expect(

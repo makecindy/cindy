@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { BrowserWindow, ipcMain, type IpcMainEvent, type WebContents } from 'electron';
 import {
@@ -107,6 +108,13 @@ export function isMainConfirmationHostReady(
   win: BrowserWindow | null | undefined,
 ): win is BrowserWindow {
   return isMainConfirmationHostWindow(win) && readyHostContents.has(win.webContents.id);
+}
+
+export function showNoticeInWindow(win: BrowserWindow | null | undefined, message: string): boolean {
+  if (!isMainConfirmationHostReady(win) || isAppSessionBoundaryPending()) return false;
+  const request: MainConfirmationRequest = { requestId: randomUUID(), title: message, notice: true };
+  win.webContents.send(MAIN_CONFIRMATION_REQUEST_CHANNEL, request);
+  return true;
 }
 
 export function onMainConfirmationHostReady(watcher: () => void): () => void {

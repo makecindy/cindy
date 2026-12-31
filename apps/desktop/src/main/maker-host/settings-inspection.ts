@@ -31,15 +31,17 @@ export function inspectSettingsFile<T extends object>(options: {
   validate: (raw: Record<string, unknown>) => void;
   maxBytes?: number;
   savedSource?: 'override' | 'unknown';
+  complete?: (raw: Record<string, unknown>) => Record<string, unknown>;
 }): SettingsFileInspection<T> {
   try {
     const result = inspectSettingsJson(options.filePath(), (raw) => raw, options.maxBytes ?? 64 * 1024);
     if (result.status !== 'ready') return { status: 'unreadable' };
     if (!result.missing) options.validate(result.raw);
-    const value = options.normalize({ ...options.defaults, ...result.raw });
+    const saved = options.complete?.(result.raw) ?? result.raw;
+    const value = options.normalize({ ...options.defaults, ...saved });
     const sources = {} as Record<keyof T, ReadonlySettingSource>;
     for (const key of Object.keys(options.defaults) as Array<keyof T>) {
-      sources[key] = Object.hasOwn(result.raw, key)
+      sources[key] = Object.hasOwn(saved, key)
         ? options.savedSource ?? 'override'
         : 'default';
     }

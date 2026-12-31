@@ -469,6 +469,19 @@ describe('remoteProjectsStore', () => {
     expect(a).toBe(b);
   });
 
+  it('tracks connection changes even when subscribers read the same online state before and after', () => {
+    const store = remoteProjectsStore;
+    store.setDeviceSessions('dev-B', 'B', []);
+    const connected = store.getDeviceConnectionGeneration('dev-B');
+    store.renameDevice('dev-B', 'Renamed B');
+    expect(store.getDeviceConnectionGeneration('dev-B')).toBe(connected);
+    store.markDeviceDisconnected('dev-B');
+    store.setDeviceSessions('dev-B', 'Renamed B', []);
+    expect(store.getDeviceConnectionGeneration('dev-B')).toBeGreaterThan(connected);
+    store.removeDevice('dev-B');
+    expect(store.getDeviceConnectionGeneration('dev-B')).toBe(0);
+  });
+
   describe('applyPatch(push 驱动镜像)', () => {
     it('publishes a single activity update atomically without projecting unrelated rows', () => {
       const store = remoteProjectsStore;

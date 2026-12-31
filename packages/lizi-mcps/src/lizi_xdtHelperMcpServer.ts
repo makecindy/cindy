@@ -597,7 +597,12 @@ export interface XdtHelperMcpDeps {
   sessionUrl?: (sessionId: string) => string;
   isLocalTaskDevice?: (device: string) => boolean;
   taskModelSnapshot?: (context: import('./types.js').LiziMcpSessionContext, device: string, provider: string) =>
-    ReturnType<ListAvailableModelsDeps['listAvailableModels']>;
+    Promise<ControlResult<
+      Extract<Awaited<ReturnType<ListAvailableModelsDeps['listAvailableModels']>>, { ok: true }> & {
+        callerPluginProviderId?: string | null;
+      },
+      string
+    >>;
   listAvailableModels?: ListAvailableModelsDeps['listAvailableModels'];
   sendToRemoteSession?: SendToRemoteSessionCallback;
   sendToSharedTask?: SendToSessionDeps['sendToSharedTask'];
@@ -654,6 +659,7 @@ export interface XdtHelperMcpDeps {
 export interface XdtHelperMcpSessionCtx {
   sessionInstanceId?: string;
   agentKind: 'claude-code' | 'codex' | 'pi';
+  providerId?: string;
   workingDir: string;
   remoteHostId?: string;
   getSessionContext?: () => import('./types.js').LiziMcpSessionContext | undefined;
@@ -731,11 +737,16 @@ function createXdtHelperCore(
     const visible = async () => {
       const allowed = await discoverySurface();
       const current = resolveLiziMcpSessionContext(sessionCtx);
-      return current.sessionId === sessionId && current.sessionInstanceId === context.sessionInstanceId && !current.hostCaller && !current.remoteHostId &&
+      return current.sessionId === sessionId && current.sessionInstanceId === context.sessionInstanceId && current.providerId === context.providerId && !current.hostCaller && !current.remoteHostId &&
         ['send_to_session', 'list_available_models'].every(name => {
           const tool = registry.get(name);
           return tool && !tool.hidden && toolAllowed(allowed, tool);
         });
+    };
+    const activePluginProviderId = (value: unknown) => {
+      if (typeof value !== 'string') return undefined;
+      const trimmed = value.trim();
+      return trimmed.startsWith('acp-plugin:') ? trimmed : undefined;
     };
     const timeout = new AbortController();
     try {
@@ -745,7 +756,11 @@ function createXdtHelperCore(
           () => read(context, device, provider)),
         delay(device === 'local' && provider === 'local' ? 800 : 3000, undefined, { signal: timeout.signal }),
       ]);
-      if (result && !('content' in result) && result.ok && await visible()) return taskModelOptions(result, device, provider);
+      if (result && !('content' in result) && result.ok && await visible()) {
+        const preferredPluginProviderId =
+          activePluginProviderId(context.providerId) ?? activePluginProviderId(result.callerPluginProviderId);
+        return taskModelOptions(result, device, provider, preferredPluginProviderId);
+      }
     } catch {
       return {};
     } finally {
@@ -1411,9 +1426,17 @@ export function createXdtHelperMcpServer(
       const entries = sendToSession && toolAllowed(allowed, sendToSession)
         ? [{ ...entryTools[0]!, description: listToolsWithSendDiscovery }, callListing(allowed)]
         : [...entryTools];
+      const questionTools = await asyncQuestionListing();
+      const context = resolveLiziMcpSessionContext(sessionCtx);
+      if (context.agentKind === 'codex' && !isOrcaWorkerVendorOptions(context.vendorOptions)
+        && questionTools.some(tool => tool.name === 'manage_user_questions')) {
+        const listing = entries[0]!;
+        entries[0] = { ...listing, description: listing.description
+          + ' After using native request_user_input_async, call manage_user_questions directly to review pending questions and withdraw obsolete ones, including questions clearly answered in ordinary chat.' };
+      }
       return { tools: [
         ...entries,
-        ...(await asyncQuestionListing()),
+        ...questionTools,
         ...(await ownerInteractionListing()),
         ...(await machineListing()),
         ...(allowed.categories?.has('bots')
