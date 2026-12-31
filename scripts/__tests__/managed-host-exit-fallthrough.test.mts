@@ -76,8 +76,13 @@ async function runStartup(
   fs.writeFileSync(path.join(profile, 'logs', 'previous.log'), 'previous run\n');
   fs.writeFileSync(path.join(profile, 'handover.json'), '{"started":false}\n');
   const wrapper = path.join(root, 'main.cjs');
+  const slowFs = process.env.CINDY_TEST_SLOW_FS === '1';
   fs.writeFileSync(wrapper, [
     `require(${JSON.stringify(localRequire.resolve('tsx/cjs'))});`,
+    ...(slowFs ? [
+      `require(${JSON.stringify(path.join(repoRoot, 'apps/host/src/loaders/test-slow-fs.ts'))});`,
+      `process.on('exit', () => { const state = globalThis[Symbol.for('cindy.testSlowFs')]; require('node:fs').appendFileSync(process.env.CINDY_TEST_SLOW_FS_REPORT || require('node:os').devNull, 'SLOWFS electron seed=' + state?.seed + ' draws=' + (state?.first.length ?? 0) + ' positive=' + (state?.first.filter(delay => delay > 0).length ?? 0) + '\\n'); });`,
+    ] : []),
     `require(${JSON.stringify(fixture)});`,
   ].join('\n'));
   const receiptFile = path.join(root, 'exit-receipt.json');
