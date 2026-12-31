@@ -4250,6 +4250,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   async function relayCall(run: Run, relay: RelayBackend, callId: string, method: RemoteAgentMethod, payload: RemoteAgentPayload): Promise<void> {
     let sendInvoked = false;
+    let steerHandedOff = false;
     try {
       const raw = await resolvePayload(run.controller, payload);
       const args = takeGroupNewRound(run, callId, method, Array.isArray(raw) ? raw : []);
@@ -4289,6 +4290,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         callArgs = [args[0], { ...rawOpts, cindy: { ...rawCindy, executionActor: guestActor } }, ...args.slice(2)];
       }
       if (method === 'send') sendInvoked = true;
+      steerHandedOff = method === 'steer';
       const value = await relay.client.callWithId(callId, method, callArgs);
       if (method === 'send') run.terminalOwnership?.acceptSend(callId);
       if (method === 'setModel' && typeof args[0] === 'string') run.authorizedModel = args[0];
@@ -4296,8 +4298,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       append(run, { t: 'result', callId, ok: true, ...(value !== undefined ? { value: JSON.parse(JSON.stringify(value)) } : {}) });
     } catch (error) {
       const info = relayErrorInfoFrom(error);
-      const dispatchRejected = error instanceof RemoteAgentRemoteError
-        ? error.info.code === 'TURN_DISPATCH_REJECTED' : info.code === 'TURN_DISPATCH_REJECTED';
+      const dispatchRejected = (method === 'steer' && !steerHandedOff) || (error instanceof RemoteAgentRemoteError
+        ? error.info.code === 'TURN_DISPATCH_REJECTED' : info.code === 'TURN_DISPATCH_REJECTED');
       if (dispatchRejected) info.code = 'TURN_DISPATCH_REJECTED';
       const unconfirmedAccountFailure = method === 'send' && sendInvoked && run.kind === 'claude-code'
         && info.code !== 'SUBSCRIPTION_ACCOUNT_LIMITED' && isKnownSubscriptionAccountError(info)
@@ -4573,6 +4575,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     let admission: Run['standbyAdmission'];
     let standbyTurn: Run['standbyTurn'];
     let sendInvoked = false;
+    let steerHandedOff = false;
     let previousCompanyTurn: Run['companyTurn'];
     let dispatchedCompanyTurn: Run['companyTurn'];
     let runtimeSelectionMutated = false;
@@ -4880,6 +4883,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         } else if (method === 'requiresModelSwitchRebuild' && windowRequiresRebuild) {
           value = true;
         } else {
+          steerHandedOff = method === 'steer';
           value = await (target as (...a: unknown[]) => unknown).apply(handle, callArgs);
         }
         if (method === 'send') run.terminalOwnership?.acceptSend(callId);
@@ -4931,6 +4935,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           info.dispatchDiagnostic = error.diagnostic;
         }
       }
+      if (method === 'steer' && !steerHandedOff) info.code = 'TURN_DISPATCH_REJECTED';
       if (method === 'send' && run.lastSendCallId === callId) {
         const pluginSendFailure = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && run.localAccountSwitchOnly
           ? pluginAccountSendFailureOf(error, info) : null;
