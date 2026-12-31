@@ -182,6 +182,7 @@ import {
 import { effectiveControllerRevocationVersion } from './settings-store';
 import { keepAwakeController } from './power-blocker';
 import { getKeepAwakeState, watchKeepAwakePowerSource } from './keepAwakePowerMonitor';
+import { isNetworkWakeDisabled } from './networkWake';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { createDnsFallbackLookup } from './dnsFallbackLookup';
 import {
@@ -3231,7 +3232,18 @@ export function handleDeviceLinkSystemSuspend(): void {
   if (arbiter && !arbiter.isOwner()) return;
   if (!authManager.getAuthState().isAuthenticated) return;
   log.info('system suspend: closing device-link connection until resume');
-  client.suspendConnectionsForSystemSleep('system-suspend', () => observeSleepDecision('would-keep-holding'));
+  client.suspendConnectionsForSystemSleep(
+    'system-suspend',
+    () => observeSleepDecision('would-keep-holding'),
+    process.platform === 'darwin' ? isNetworkWakeDisabled : undefined,
+  );
+}
+
+export function handleDeviceLinkUserActive(): void {
+  if (!client || linkTornDown) return;
+  if (arbiter && !arbiter.isOwner()) return;
+  if (!authManager.getAuthState().isAuthenticated) return;
+  client.endSystemSleepHold('user-active');
 }
 
 export function getDeviceLinkConnectionIssue(): RendererConnectionIssue | null {

@@ -127,6 +127,18 @@ describe('RoutedDeviceLinkClient', () => {
       h.client.stop();
     }
   });
+  it('ends the sleep hold on every active relay connection', async () => {
+    const h = await onlineSelfHosted();
+    try {
+      const connected = h.sockets.length;
+      h.client.suspendConnectionsForSystemSleep('system-suspend', undefined, async () => true);
+      h.client.endSystemSleepHold('user-active');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sockets.length).toBe(connected + 2);
+    } finally {
+      h.client.stop();
+    }
+  });
   it('forwards inbound releases from every connection and disposes late subscriptions', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
