@@ -448,6 +448,38 @@ describe('995 hidden file tab external-change save', () => {
     await act(async () => { resumeRead.release(okText('notes.txt', disk)); });
   });
 
+  it.each([false, true])('keeps an existing conflict blocked when the hidden save read fails (reactivated: %s)', async (reactivate) => {
+    const { tab, editor } = await openDraft('notes.txt');
+    await hideTab();
+    await writeDisk('notes.txt', 'first external change');
+    await closeAndChoose(tab.id);
+    expect(writeFile).not.toHaveBeenCalled();
+
+    await writeDisk('notes.txt', 'second external change');
+    const saveRead = deferNextRead();
+    const { closing } = await startCloseSave(tab.id);
+    const resumeRead = reactivate ? deferNextRead() : null;
+    if (resumeRead) {
+      const readsBeforeActivation = readCallsFor('notes.txt');
+      await act(async () => { await setActiveTab(sessionId, tab.id); });
+      expect(readCallsFor('notes.txt')).toBe(readsBeforeActivation + 1);
+    }
+
+    await act(async () => {
+      saveRead.release({ ok: false, code: 'READ_FAILED' });
+      await closing;
+    });
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(tabStillOpen(tab.id)).toBe(true);
+    expect(await readDisk('notes.txt')).toBe('second external change');
+    expect(editor.state.doc.toString()).toBe('original my edit');
+
+    if (resumeRead) await act(async () => { resumeRead.release(okText('notes.txt', 'second external change')); });
+    await closeAndChoose(tab.id);
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledTimes(2);
+  });
+
   it('clicks the real background tab close button without activating it before the dialog', async () => {
     const { tab } = await openDraft('notes.txt');
     const other = await hideTab();

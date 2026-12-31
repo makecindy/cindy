@@ -203,7 +203,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const initialResolvedPathRef = useRef<string | undefined>(undefined);
   const initialContentNormalizedRef = useRef('');
   const latestDiskRef = useRef<Extract<FileContent, { kind: 'text' }> | null>(null);
-  const confirmedExternalContentRef = useRef<string | null>(null);
+  const confirmedExternalContentRef = useRef<{ content: string; fromPreSaveRead: boolean } | null>(null);
   const externalWarningActiveRef = useRef(false);
   const inFlightWriteContentRef = useRef<string | null>(null);
 
@@ -477,7 +477,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     }
     if (
       confirmedExternalContentRef.current !== null &&
-      confirmedExternalContentRef.current !== diskNormalized
+      confirmedExternalContentRef.current.content !== diskNormalized
     ) {
       confirmedExternalContentRef.current = null;
     }
@@ -542,7 +542,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       setDirty(stillDirty);
       return !stillDirty;
     }
-    const needsFreshConfirmation = visible && !autosaveReady && confirmedExternalContentRef.current !== null;
+    const needsFreshConfirmation = visible && !autosaveReady && confirmedExternalContentRef.current?.fromPreSaveRead;
     if (!opts?.silent && !opts?.skipSaveRead && (!visible || needsFreshConfirmation)) {
       if (saveReadRef.current?.target === target) return saveReadRef.current.promise;
       const entry = { target } as { target: object; promise: Promise<boolean> };
@@ -563,7 +563,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         if (res?.ok && res.data.relPath === relPath && !res.data.truncated && !res.data.notUtf8) {
           latestDiskRef.current = { ...res.data, kind: 'text' };
           invalidateCachedFile(fileContentScope(workdir, remoteHostId, deviceId), relPath);
-        } else if (needsFreshConfirmation) {
+        } else if (confirmedExternalContentRef.current !== null) {
           clear();
           return false;
         }
@@ -602,9 +602,12 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       !opts?.guardExternalChange &&
       !targetChanged &&
       externalChanged &&
-      confirmedExternalContentRef.current !== externalDiskNormalized
+      confirmedExternalContentRef.current?.content !== externalDiskNormalized
     ) {
-      confirmedExternalContentRef.current = externalDiskNormalized;
+      confirmedExternalContentRef.current = {
+        content: externalDiskNormalized,
+        fromPreSaveRead: opts?.skipSaveRead === true,
+      };
       const msg = t('ccAgent.workdirBrowse.fileBody.externalChangeManualBlocked');
       externalWarningActiveRef.current = true;
       setSaveError(msg);
