@@ -10298,6 +10298,10 @@
           "label": "Pestaña siguiente de la barra lateral derecha",
           "description": "Cambiar a la pestaña siguiente de la barra lateral derecha"
         },
+        "reopen-closed-tab": {
+          "label": "Volver a abrir pestaña cerrada",
+          "description": "Volver a abrir la última pestaña cerrada de la barra lateral derecha"
+        },
         "find-in-page": {
           "label": "Buscar en la página",
           "description": "Buscar texto en la página actual o en el documento abierto"
@@ -13902,8 +13906,7 @@
           "action": "Si has usado hace poco una versión más reciente de Cindy, actualiza primero Cindy en este ordenador a la última versión, reinicia el servicio en segundo plano de Cindy y vuelve a abrir Cindy. Si no, ejecuta cindy-host status para ver el motivo."
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "El servicio en segundo plano de Cindy no pudo conectar con el servicio de inicio de sesión al iniciarse.",
-          "action": "Comprueba tu red, reinicia el servicio en segundo plano de Cindy y vuelve a abrir Cindy."
+          "body": "No se puede conectar con el servicio de inicio de sesión. Comprueba tu red."
         },
         "HOST_START_FAILED": {
           "body": "El servicio en segundo plano de Cindy encontró un error al iniciarse.",
@@ -29687,6 +29690,9 @@
     "playVideo": "Reproducir vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "No se puede calcular este valor.",
+    "viewSource": "Ver el código de este bloque",
+    "copySource": "Copiar código",
+    "copySourceFailed": "No se pudo copiar. Selecciona el texto y cópialo manualmente.",
     "incomplete": "Algunos contenidos no se pudieron mostrar.",
     "run": "Ejecutar",
     "callDone": "Enviado",

@@ -10298,6 +10298,10 @@
           "label": "Onglet suivant de la barre latérale droite",
           "description": "Passer à l'onglet suivant de la barre latérale droite"
         },
+        "reopen-closed-tab": {
+          "label": "Rouvrir l’onglet fermé",
+          "description": "Rouvrir le dernier onglet fermé de la barre latérale droite"
+        },
         "find-in-page": {
           "label": "Rechercher dans la page",
           "description": "Rechercher du texte dans la page actuelle ou dans le document ouvert"
@@ -13902,8 +13906,7 @@
           "action": "Si vous avez récemment utilisé une version plus récente, mettez Cindy à jour sur ce poste, redémarrez le service d’arrière-plan Cindy et rouvrez Cindy. Sinon, lancez cindy-host status pour voir la cause."
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "Au démarrage, le service d’arrière-plan Cindy n’a pas pu joindre le service de connexion.",
-          "action": "Vérifiez votre réseau, redémarrez le service d’arrière-plan Cindy, puis rouvrez Cindy."
+          "body": "Impossible de joindre le service de connexion. Vérifiez votre réseau."
         },
         "HOST_START_FAILED": {
           "body": "Le service d’arrière-plan Cindy a rencontré une erreur au démarrage.",
@@ -29687,6 +29690,9 @@
     "playVideo": "Lire la vidéo",
     "openVideoSource": "Ouvrir la vidéo d'origine",
     "calculationUnavailable": "Impossible de calculer cette valeur.",
+    "viewSource": "Afficher la source de ce bloc",
+    "copySource": "Copier la source",
+    "copySourceFailed": "Échec de la copie. Sélectionnez le texte et copiez-le manuellement.",
     "incomplete": "Une partie du contenu n'a pas pu être affichée.",
     "run": "Exécuter",
     "callDone": "Envoyé",

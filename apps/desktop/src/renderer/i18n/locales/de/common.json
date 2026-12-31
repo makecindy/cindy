@@ -10196,6 +10196,10 @@
           "label": "Nächster Tab in der rechten Seitenleiste",
           "description": "Zum nächsten Tab in der rechten Seitenleiste wechseln"
         },
+        "reopen-closed-tab": {
+          "label": "Geschlossenen Tab wieder öffnen",
+          "description": "Zuletzt geschlossenen Tab in der rechten Seitenleiste wieder öffnen"
+        },
         "find-in-page": {
           "label": "Auf Seite suchen",
           "description": "Text auf der aktuellen Seite oder im geöffneten Dokument suchen"
@@ -13761,8 +13765,7 @@
           "action": "Falls du zuletzt eine neuere Cindy-Version genutzt hast, aktualisiere Cindy auf diesem Computer, starte den Cindy-Hintergrunddienst neu und öffne Cindy erneut. Sonst zeigt cindy-host status den Grund."
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "Der Cindy-Hintergrunddienst konnte beim Start den Anmeldedienst nicht erreichen.",
-          "action": "Prüfe deine Netzwerkverbindung, starte dann den Cindy-Hintergrunddienst neu und öffne Cindy erneut."
+          "body": "Der Anmeldedienst ist nicht erreichbar. Prüfe deine Netzwerkverbindung."
         },
         "HOST_START_FAILED": {
           "body": "Beim Start des Cindy-Hintergrunddienstes ist ein Fehler aufgetreten.",
@@ -29334,6 +29337,9 @@
     "playVideo": "Video abspielen",
     "openVideoSource": "Originalvideo öffnen",
     "calculationUnavailable": "Dieser Wert kann nicht berechnet werden.",
+    "viewSource": "Quelltext dieses Blocks anzeigen",
+    "copySource": "Quelltext kopieren",
+    "copySourceFailed": "Bitte den Text auswählen und manuell kopieren.",
     "incomplete": "Einige Inhalte konnten nicht angezeigt werden.",
     "run": "Ausführen",
     "callDone": "Gesendet",

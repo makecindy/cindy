@@ -10133,6 +10133,10 @@
           "label": "右欄後一分頁",
           "description": "切至右側欄之後一分頁"
         },
+        "reopen-closed-tab": {
+          "label": "復啟已閉分頁",
+          "description": "復啟右側欄中甫閉之分頁"
+        },
         "find-in-page": {
           "label": "頁內尋",
           "description": "於當前頁面或所啟文件中尋字"
@@ -13665,8 +13669,7 @@
           "action": "如果最近用過較新版本的 Cindy，請先把這台電腦上的 Cindy 更新到最新版本，再重新啟動 Cindy 後臺服務，然後重新開啟 Cindy；否則執行 cindy-host status 查看原因。"
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "Cindy 後臺服務啟動時連不上登入服務。",
-          "action": "請檢查網路，再重新啟動 Cindy 後臺服務，然後重新開啟 Cindy。"
+          "body": "暫時連不上登入服務，請檢查網路。"
         },
         "HOST_START_FAILED": {
           "body": "Cindy 後臺服務啟動時出錯。",
@@ -29136,6 +29139,9 @@
     "playVideo": "播影",
     "openVideoSource": "啟原影",
     "calculationUnavailable": "此項暫不可計。",
+    "viewSource": "覽此段原文",
+    "copySource": "複製原文",
+    "copySourceFailed": "未能複製，請自選原文複製。",
     "incomplete": "部分內容，未能示之。",
     "run": "行之",
     "callDone": "已呈",

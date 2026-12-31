@@ -168,14 +168,22 @@ it.each([false, true])('deduplicates topic IDs with the list and recomputes part
 });
 
 it('keeps the DM topic row and parent count in sync', () => {
-  const view = render(<><Fixture /><BotDmThreadIndexRows topics={[{
+  const view = render(<><Fixture /><BotDmThreadIndexRows pins={new Map([['pinned', '2026-01-01T00:00:00Z']])} topics={[{
+    sessionId: 'recent', title: 'Recent', updatedAt: 2, unreadCount: 0,
+  }, {
+    sessionId: 'pinned', title: 'Pinned', updatedAt: 0, unreadCount: 0,
+  }, {
     sessionId: 'thread', title: 'Reply', updatedAt: 1, unreadCount: 1, unreadMessageIds: ['a'],
   }]} onOpen={vi.fn()} /></>);
+  const order = () => Array.from(view.container.querySelectorAll('[data-topic-session]'), row => row.getAttribute('data-topic-session'));
   expect(view.container.querySelector('[data-topic-unread]')).toBeTruthy();
+  expect(order()).toEqual(['pinned', 'thread', 'recent']);
   const batch = hide();
   expect(view.container.querySelector('[data-topic-unread]')).toBeNull();
+  expect(order()).toEqual(['pinned', 'thread', 'recent']);
   act(() => batch.undo());
   expect(view.container.querySelector('[data-topic-unread]')).toBeTruthy();
+  expect(order()).toEqual(['pinned', 'thread', 'recent']);
 });
 
 function TaskFixture({ failed }: { failed: boolean }) {

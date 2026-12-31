@@ -21,6 +21,10 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/renderer/features/right-sidebar/RightSidebarShell.tsx"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/closedTabs.ts"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/reopenClosedSidebarTab.ts"
+  - "apps/desktop/src/shared/appShortcuts.ts"
   - "apps/desktop/src/main/git-review/commitOpsCore.ts"
   - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
@@ -207,6 +211,10 @@ verifiedRevision: a808baec05f76c040c0b63b0d3f0dd5bb52ee736
 
 可以连续给多个文件添加批注，在差异下方编辑或删除。点击**发送批注**会把所有批注合成一条消息发给当前任务，原有输入草稿会保留。取消勾选**发送后清空**可保留已发批注。发送失败时，检查任务状态后重试。批注仅保存在当前窗口中，重新加载窗口后会消失。
 
+## 恢复右侧栏刚关闭的标签页
+
+在桌面端任务中，按 **⌘⇧T**（macOS）或 **Ctrl+Shift+T**（Windows / Linux），可按关闭先后倒序恢复当前任务右侧栏里刚关掉的网页、文件、媒体预览或代码审查标签页，每个任务最多记住最近 10 条。右侧栏处于收起状态且有可恢复记录时，会自动展开并恢复。在群聊中，这组快捷键仍用于开关话题列表。可在**设置 → 快捷键**中自定义该快捷键。
+
 ## 在飞书等聊天中继续项目任务
 
 在收件箱里对仍绑定聊天的任务点 **完成**，任务会移到 **已处理**。在原聊天中继续提问，Cindy 会沿用原任务和已有的工作区。也可以从 **已处理** 中点 **恢复任务**。如果要结束这段对话，请明确选择 **归档**。归档后再发消息会新建任务。
@@ -354,6 +362,8 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 ## 群聊消息一直灰显怎么办
 
 桌面端群聊中，如果灰色消息下方提示「尚未确认送达」，请保留这条消息，先别重复发送。你可以在手机上查看同一个群或话题，核对消息是否已经出现。暂时看不到消息也不能确定发送失败。如果看到「前面的消息未能发出」，先查看前一条失败消息的提示。
+
+如果前一条消息显示「没发出去」，可点 **重试**，或在决定放弃发送时点 **删除**。如果是提交前的本地写入失败，写入恢复后，Cindy 会自动继续按顺序发送。
 
 ## 从一条消息开始话题
 

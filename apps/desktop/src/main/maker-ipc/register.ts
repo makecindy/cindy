@@ -17316,10 +17316,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               targetLastUserSendAt: dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null };
           }
         }
-        if (sharedClaude) {
-          admissionLock = `queued-shared-input:${qClientId}`;
-          inputCoordinator.setInteractionLock(targetSessionId, admissionLock, true);
-        }
         await enqueueSendToSessionMessage({
           targetSessionId,
           message,
@@ -17342,6 +17338,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           authorizationGuard: params.authorizationGuard,
           assertDispatchCurrent: params.assertDispatchCurrent,
           readBackgroundWakeMessage: params.readBackgroundWakeMessage,
+          ...(sharedClaude ? { beforeEnqueue: () => {
+            admissionLock = `queued-shared-input:${qClientId}`;
+            inputCoordinator.setInteractionLock(targetSessionId, admissionLock, true);
+          } } : {}),
           files: params.files,
           contextFiles: params.contextFiles,
           pastedTextRanges: params.pastedTextRanges,
@@ -21106,6 +21106,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     authorizationGuard?: BotAuthorizationInputGuard;
     assertDispatchCurrent?: () => void;
     readBackgroundWakeMessage?: () => string;
+    beforeEnqueue?: () => void;
     silent?: boolean;
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   }): Promise<void> {
@@ -21121,6 +21122,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await assertTaskActionCurrent();
     const enqueue = () => {
       params.assertDispatchCurrent?.();
+      params.beforeEnqueue?.();
       params.onQueuedPermissions?.(enqueuedPermissions);
       if (params.onAccepted) {
         orcaInterAgentDispatcher.registerQueuedOrcaInterAgentAcceptedCallback(

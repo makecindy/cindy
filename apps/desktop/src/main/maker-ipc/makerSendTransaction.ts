@@ -14,7 +14,9 @@ import {
 } from '../subscription-accounts/accountServiceError.js';
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
-import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import {
+  acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY, type MaterializedAttachments, type OnInputPersisted,
+} from './attachmentReplay.js';
 import { readSharedTaskReplayAuthor, type SHARED_TASK_REPLAY_AUTHOR } from './sharedTaskReplay.js';
 import {
   isIndependentSchedulerOrigin,
@@ -476,6 +478,7 @@ export interface MakerSendTransactionDeps {
   ) => Promise<{
     message: unknown;
     sendOpts: unknown;
+    replayFiles?: MaterializedAttachments;
     cleanupAfterAcceptance?: () => void;
     cleanupBeforeAcceptance?: () => void | Promise<void>;
     cleanupLocalMaterialization?: () => void | Promise<void>;
@@ -677,7 +680,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
   origin?: Record<string, unknown>;
   shouldBroadcast?: () => boolean;
   onPersisting?: () => void;
-  onPersisted?: (signal?: AbortSignal) => void | Promise<void>;
+  onPersisted?: OnInputPersisted;
   onPersistFailed?: () => void;
   expectedClearBoundaryMs?: number | null;
   expectedInputGeneration?: number;
@@ -719,7 +722,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
       ? { onPersisting: persist.onPersisting as () => void }
       : {}),
     ...(typeof persist.onPersisted === 'function'
-      ? { onPersisted: persist.onPersisted as (signal?: AbortSignal) => void | Promise<void> }
+      ? { onPersisted: persist.onPersisted as OnInputPersisted }
       : {}),
     ...(typeof persist.onPersistFailed === 'function'
       ? { onPersistFailed: persist.onPersistFailed as () => void }
@@ -1942,6 +1945,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           } } : {}),
         };
       }
+      let replayFiles: MaterializedAttachments | undefined;
       let cleanupAfterAcceptance: (() => void) | undefined;
       let cleanupBeforeAcceptance: (() => void | Promise<void>) | undefined;
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
@@ -1964,6 +1968,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         );
         outgoingMessage = materialized.message;
         if (materialized.sendOpts !== undefined) outgoingSendOpts = materialized.sendOpts;
+        replayFiles = materialized.replayFiles;
         cleanupAfterAcceptance = materialized.cleanupAfterAcceptance;
         cleanupBeforeAcceptance = materialized.cleanupBeforeAcceptance;
         cleanupLocalMaterialization = materialized.cleanupLocalMaterialization;
@@ -2845,7 +2850,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 userMessagePersisted = true;
                 persistedBatchRows.add(persistUserMessage.clientId);
                 await rewindPersistedUserMessageAfterClearIfStale();
-                await persistUserMessage.onPersisted?.(signal);
+                const attachments = replayFiles && !additionalPersistRows.length && !recovery && !alreadyPersistedUserMessage &&
+                  typeof persistUserMessage.content === 'string'
+                  ? { sessionId, clientId: persistUserMessage.clientId, content: persistUserMessage.content, bySource: replayFiles }
+                  : undefined;
+                await persistUserMessage.onPersisted?.(signal, attachments);
               }
               }
             : directPreDispatchHook ? async (signal) => {

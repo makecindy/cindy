@@ -10180,6 +10180,10 @@
           "label": "Tab sidebar kanan berikutnya",
           "description": "Berpindah ke tab berikutnya di sidebar kanan"
         },
+        "reopen-closed-tab": {
+          "label": "Buka kembali tab yang ditutup",
+          "description": "Membuka kembali tab terakhir yang ditutup di sidebar kanan"
+        },
         "find-in-page": {
           "label": "Cari di halaman",
           "description": "Cari teks di halaman saat ini atau di dokumen yang terbuka"
@@ -13712,8 +13716,7 @@
           "action": "Jika kamu baru saja memakai versi Cindy yang lebih baru, perbarui Cindy di komputer ini ke versi terbaru, lalu mulai ulang layanan latar Cindy dan buka lagi Cindy. Jika tidak, jalankan cindy-host status untuk melihat penyebabnya."
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "Layanan latar Cindy tidak dapat menjangkau layanan masuk saat mulai.",
-          "action": "Periksa jaringan kamu, lalu mulai ulang layanan latar Cindy dan buka lagi Cindy."
+          "body": "Layanan masuk tidak dapat dijangkau. Periksa jaringan kamu."
         },
         "HOST_START_FAILED": {
           "body": "Layanan latar Cindy mengalami error saat mulai.",
@@ -29251,6 +29254,9 @@
     "playVideo": "Putar video",
     "openVideoSource": "Buka video asli",
     "calculationUnavailable": "Nilai ini tidak bisa dihitung.",
+    "viewSource": "Lihat sumber blok ini",
+    "copySource": "Salin sumber",
+    "copySourceFailed": "Gagal menyalin. Pilih teks dan salin secara manual.",
     "incomplete": "Sebagian konten tidak bisa ditampilkan.",
     "run": "Jalankan",
     "callDone": "Terkirim",

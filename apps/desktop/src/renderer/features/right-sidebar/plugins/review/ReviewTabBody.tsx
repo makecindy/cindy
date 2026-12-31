@@ -938,6 +938,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       key: string,
       exec: () => Promise<void>,
       decorateError?: (message: string, err: unknown) => string,
+      shouldToastBackgroundError?: () => boolean,
     ): Promise<boolean> => {
       const startedSessionId = sessionId;
       const startedOwner = getDataOwnerGeneration();
@@ -952,9 +953,11 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         return isTargetCurrent();
       } catch (err) {
         if (!isDataOwnerGenerationCurrent(startedOwner)) return false;
+        const targetCurrent = isTargetCurrent();
+        if (!targetCurrent && shouldToastBackgroundError?.() === false) return false;
         const message = messageFromOperationError(err);
         const decorated = decorateError ? decorateError(message, err) : message;
-        if (!isTargetCurrent()) {
+        if (!targetCurrent) {
           toast.error(decorated);
           return false;
         }
@@ -1410,6 +1413,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           }
           return `${t('rightSidebar.review.commit.failedTitle')}\n${messageText}`;
         },
+        () => committed,
       ).then((completed) => ({ committed, completed }));
     },
     [
