@@ -160,7 +160,7 @@ async function readBefore<T>(
   }
 }
 
-function createTerminalSseDetector(): { push(chunk: string): boolean } {
+function createTerminalSseDetector(): { push(chunk: string): number } {
   let pendingCR = false;
   let lineParts: string[] = [];
   let lineChars = 0;
@@ -205,38 +205,27 @@ function createTerminalSseDetector(): { push(chunk: string): boolean } {
   };
 
   return {
-    push(chunk: string): boolean {
-      if (found || chunk.length === 0) return found;
+    push(chunk: string): number {
+      if (found || chunk.length === 0) return -1;
       let pos = 0;
       if (pendingCR) {
         pendingCR = false;
         if (chunk.charCodeAt(0) === 0x0a) pos = 1;
       }
-      while (pos < chunk.length) {
-        const nl = chunk.indexOf('\n', pos);
-        const cr = chunk.indexOf('\r', pos);
-        if (nl < 0 && cr < 0) {
-          appendSegment(pos === 0 ? chunk : chunk.slice(pos));
-          break;
+      for (let i = pos; i < chunk.length; i += 1) {
+        const code = chunk.charCodeAt(i);
+        if (code !== 0x0a && code !== 0x0d) continue;
+        appendSegment(chunk.slice(pos, i));
+        finishLine();
+        if (found) return i + 1;
+        if (code === 0x0d) {
+          if (i + 1 === chunk.length) pendingCR = true;
+          else if (chunk.charCodeAt(i + 1) === 0x0a) i += 1;
         }
-        if (cr >= 0 && (nl < 0 || cr < nl)) {
-          appendSegment(chunk.slice(pos, cr));
-          finishLine();
-          if (found) return true;
-          if (cr + 1 < chunk.length) {
-            pos = chunk.charCodeAt(cr + 1) === 0x0a ? cr + 2 : cr + 1;
-          } else {
-            pendingCR = true;
-            pos = chunk.length;
-          }
-        } else {
-          appendSegment(chunk.slice(pos, nl));
-          finishLine();
-          if (found) return true;
-          pos = nl + 1;
-        }
+        pos = i + 1;
       }
-      return found;
+      if (pos < chunk.length) appendSegment(pos === 0 ? chunk : chunk.slice(pos));
+      return -1;
     },
   };
 }
@@ -260,27 +249,32 @@ async function readBodyWithLimit(
     for (;;) {
       const next: ReadableStreamReadResult<Uint8Array> | null = deadline === null
         ? await reader.read()
-        : await readBefore(reader.read(), deadline, signal).catch(() => null);
+        : Date.now() >= deadline
+          ? null
+          : await readBefore(reader.read(), deadline, signal).catch(() => null);
       if (next === null) {
         if (signal.aborted) {
           void reader.cancel().catch(() => undefined);
           throw new Error('aborted');
         }
         void reader.cancel().catch(() => undefined);
-        const tail = decoder.decode();
-        if (tail) chunks.push(tail);
         return chunks.join('');
       }
       const { done, value } = next;
       if (done) break;
       bytesRead += value.byteLength;
       if (bytesRead > limitBytes) {
+        if (deadline !== null) {
+          void reader.cancel().catch(() => undefined);
+          return chunks.join('');
+        }
         await reader.cancel();
         throw new Error(`upstream response exceeds ${limitBytes} bytes`);
       }
+      if (deadline !== null) continue;
       const chunkText = decoder.decode(value, { stream: true });
       chunks.push(chunkText);
-      if (deadline === null && detector && sseState !== 'none') {
+      if (detector && sseState !== 'none') {
         if (sseState === 'sniff') {
           if (sniffPrefix.length === 0) {
             const trimmed = chunkText.trimStart();
@@ -300,13 +294,17 @@ async function readBodyWithLimit(
             }
           }
         }
-        if (sseState !== 'none' && detector.push(chunkText) && sseState === 'sse') {
+        const terminalEnd = sseState === 'none' ? -1 : detector.push(chunkText);
+        if (terminalEnd >= 0 && sseState === 'sse') {
+          chunks[chunks.length - 1] = chunkText.slice(0, terminalEnd);
           deadline = Date.now() + TERMINAL_EOF_GRACE_MS;
         }
       }
     }
-    const tail = decoder.decode();
-    if (tail) chunks.push(tail);
+    if (deadline === null) {
+      const tail = decoder.decode();
+      if (tail) chunks.push(tail);
+    }
     return chunks.join('');
   } finally {
     reader.releaseLock();
@@ -722,7 +720,9 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
         for (;;) {
           const next: ReadableStreamReadResult<Uint8Array> | null = terminalAt === null
             ? await reader.read()
-            : await readBefore(reader.read(), terminalAt + TERMINAL_EOF_GRACE_MS, abort.signal).catch(() => null);
+            : Date.now() >= terminalAt + TERMINAL_EOF_GRACE_MS
+              ? null
+              : await readBefore(reader.read(), terminalAt + TERMINAL_EOF_GRACE_MS, abort.signal).catch(() => null);
           if (next === null) break;
           const { done, value } = next;
           if (done) {

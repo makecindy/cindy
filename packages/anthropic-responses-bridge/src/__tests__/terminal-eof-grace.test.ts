@@ -492,28 +492,10 @@ describe('terminal event EOF grace handling', () => {
     expect(res.body).toContain('invalid upstream response');
   });
 
-  it('returns 502 when malformed JSON appears after a terminal event before EOF', async () => {
-    const wire = [...BASE_EVENTS, COMPLETED_EVENT].map((e) => sseFrame(e)).join('');
-    const { stream: body } = hangingStream([wire, 'data: {bad\n\n'], true);
-    const handler = createResponsesHandler({
-      providers: [providerConfig()],
-      fetchImpl: (async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } })) as never,
-    });
-    const res = new MockResponse();
-    await handler.handle({
-      parsedBody: { model: 'chatgpt/gpt-5.5', messages: [{ role: 'user', content: 'hi' }], stream: false },
-      ctx: { method: 'POST', url: '/v1/messages', headers: {} },
-      res: res as never,
-    });
-
-    expect(res.status).toBe(502);
-    expect(res.body).toContain('invalid upstream response');
-  });
-
   it('preserves non-streaming size limit, empty body, truncated EOF, and incremental scanning on 15MB single event', async () => {
     const wire = [...BASE_EVENTS, COMPLETED_EVENT].map((e) => sseFrame(e)).join('');
 
-    const overLimit = hangingStream([wire, ': ' + 'x'.repeat(17 * 1024 * 1024)]);
+    const overLimit = hangingStream([': ' + 'x'.repeat(17 * 1024 * 1024), wire]);
     const h1 = createResponsesHandler({
       providers: [providerConfig()],
       fetchImpl: (async () => new Response(overLimit.stream, { headers: { 'content-type': 'text/event-stream' } })) as never,
@@ -572,5 +554,116 @@ describe('terminal event EOF grace handling', () => {
     });
     expect(r4.status).toBe(200);
     expect((JSON.parse(r4.body) as { stop_reason: string }).stop_reason).toBe('end_turn');
+  });
+});
+
+describe('bytes after a confirmed terminal event', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const WIRE = [...BASE_EVENTS, COMPLETED_EVENT].map((e) => sseFrame(e)).join('');
+
+  function start(chunks: Array<string | Uint8Array>, stream: boolean, closeOnStart = false) {
+    const upstream = hangingStream(chunks, closeOnStart);
+    let reads = 0;
+    const getReader = upstream.stream.getReader.bind(upstream.stream);
+    upstream.stream.getReader = (() => {
+      const reader = getReader();
+      const read = reader.read.bind(reader);
+      reader.read = () => {
+        reads += 1;
+        return read();
+      };
+      return reader;
+    }) as typeof upstream.stream.getReader;
+    const handler = createResponsesHandler({
+      providers: [providerConfig()],
+      fetchImpl: (async () => new Response(upstream.stream, { headers: { 'content-type': 'text/event-stream' } })) as never,
+    });
+    const res = new MockResponse();
+    let settled = false;
+    const run = handler.handle({
+      parsedBody: { model: 'chatgpt/gpt-5.5', messages: [{ role: 'user', content: 'hi' }], stream },
+      ctx: { method: 'POST', url: '/v1/messages', headers: {} },
+      res: res as never,
+    }).then(() => { settled = true; });
+    return { ...upstream, res, run, reads: () => reads, settled: () => settled };
+  }
+
+  function expectCompleted(res: MockResponse): void {
+    expect(res.status).toBe(200);
+    const parsed = JSON.parse(res.body) as { content: Array<{ text?: string }>; stop_reason: string };
+    expect(parsed.content[0]?.text).toBe('你好');
+    expect(parsed.stop_reason).toBe('end_turn');
+  }
+
+  it('scans a large LF-only chunk of comment padding in linear time', async () => {
+    const bestMs = async (kib: number): Promise<number> => {
+      const chunk = ': keepalive\n\n'.repeat(Math.ceil((kib * 1024) / 13)) + WIRE;
+      let best = Infinity;
+      for (let i = 0; i < 3; i += 1) {
+        const startedAt = performance.now();
+        const h = start([chunk], false, true);
+        await h.run;
+        best = Math.min(best, performance.now() - startedAt);
+        expectCompleted(h.res);
+      }
+      return best;
+    };
+    const small = await bestMs(128);
+    expect((await bestMs(1024)) / small).toBeLessThan(24);
+  }, 30_000);
+
+  it('ignores a malformed tail in the same chunk as the terminal event', async () => {
+    const h = start([`${WIRE}data: {bad\n\n`], false, true);
+    await h.run;
+    expectCompleted(h.res);
+  });
+
+  it.each([100, 1_100])('ignores a malformed tail that arrives %ims after the terminal event', async (delay) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const h = start([WIRE], false);
+    await vi.advanceTimersByTimeAsync(delay);
+    if (!h.wasCancelled()) {
+      h.controller.enqueue(enc.encode('data: {bad\n\n'));
+      h.controller.close();
+    }
+    await h.run;
+    expectCompleted(h.res);
+  });
+
+  it('cancels upstream and keeps the result when the tail exceeds the body limit', async () => {
+    const h = start([WIRE, `: ${'x'.repeat(17 * 1024 * 1024)}`], false);
+    await h.run;
+    expect(h.wasCancelled()).toBe(true);
+    expectCompleted(h.res);
+  });
+
+  it.each([true, false])('does not start another read once the grace has expired (stream=%s)', async (stream) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const h = start([WIRE], stream);
+    await vi.advanceTimersByTimeAsync(0);
+    const reads = h.reads();
+    vi.setSystemTime(Date.now() + 1_000);
+    h.controller.enqueue(enc.encode(': keepalive\n\n'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.reads()).toBe(reads);
+    expect(h.settled()).toBe(true);
+    expect(h.wasCancelled()).toBe(true);
+  });
+
+  it.each([
+    ['LF', '\n'],
+    ['CRLF', '\r\n'],
+    ['CR', '\r'],
+  ])('cuts at the end of the terminal event when %s framing arrives byte by byte or in one chunk', async (_label, nl) => {
+    const wire = [...BASE_EVENTS, COMPLETED_EVENT].map((e) => sseFrame(e, nl)).join('') + `data: {bad${nl}${nl}`;
+    const bytes = Array.from(enc.encode(wire), (b) => new Uint8Array([b]));
+    for (const chunks of [[wire], bytes]) {
+      const h = start(chunks, false, true);
+      await h.run;
+      expectCompleted(h.res);
+    }
   });
 });
