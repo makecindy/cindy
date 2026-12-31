@@ -29,7 +29,8 @@ function releasedSdk(): typeof createViewState {
   return exports.createViewState;
 }
 
-function wrapper() {
+function wrapper(viewId = 'view-view') {
+  const origin = `cindy-mcp-app://${viewId}`;
   const handlers = new Map<string, (event: unknown) => void>();
   const frame = { setAttribute: vi.fn(), style: {}, src: '', contentWindow: { postMessage: vi.fn() } };
   const parent = { postMessage: vi.fn() };
@@ -37,18 +38,31 @@ function wrapper() {
   const fetch = vi.fn<(url: string, input: { body: string }) => Promise<Response>>(() => new Promise(resolve => pending.push(resolve)));
   const window = { parent, addEventListener: (name: string, callback: (event: unknown) => void) => handlers.set(name, callback) };
   const document = { documentElement: { style: { colorScheme: 'light' } }, createElement: () => frame, body: { appendChild: vi.fn() } };
-  const html = mcpAppDirectSandboxDocument('cindy-mcp-app://view-view/resource', 'cindy-mcp-app://view/bridge');
+  const html = mcpAppDirectSandboxDocument(`${origin}/resource`, 'cindy-mcp-app://view/bridge');
   new Script(html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>')))
     .runInNewContext({ window, document, fetch, setTimeout, clearTimeout, performance, navigator: { userActivation: { isActive: false } } });
   const receive = handlers.get('message')!;
   const answered = new Set<number>();
   const requests = () => f.fetch.mock.calls.map(([, input], index) => ({ index, ...JSON.parse(input.body) }));
   const f = {
-    frame, parent, fetch,
+    frame, parent, fetch, origin,
     pause: (paused: boolean) => receive({ source: parent, data: { type: 'cindy:sandbox-window-paused', paused } }),
     closeRetained: () => receive({ source: parent, data: { type: 'cindy:sandbox-close-retained' } }),
-    fromPage: (data: object) => receive({ source: frame.contentWindow, origin: resourceOrigin, data }),
+    fromPage: (data: object) => receive({ source: frame.contentWindow, origin, data }),
     forwarded: () => requests().filter(input => input.op === 'message').map(input => input.message),
+    requests,
+    async respond(index: number, body: unknown = {}) {
+      if (answered.has(index)) throw new Error('Already answered');
+      answered.add(index);
+      pending[index](Response.json(body));
+      await vi.advanceTimersByTimeAsync(0);
+    },
+    async reject(index: number, response = new Response(null, { status: 500 })) {
+      if (answered.has(index)) throw new Error('Already answered');
+      answered.add(index);
+      pending[index](response);
+      await vi.advanceTimersByTimeAsync(0);
+    },
     async acknowledge(body: unknown = {}) {
       for (const request of requests()) if (request.op === 'message' && !answered.has(request.index)) {
         answered.add(request.index);
@@ -442,4 +456,211 @@ it.each(sdks)('holds a save queued behind the handshake receipt when the window 
   expect(f.forwarded()).toEqual([initialized]);
   f.pause(false);
   expect(f.forwarded()).toEqual([initialized, save]);
+});
+
+it.each(sdks)('keeps the reported 40ms hide edit across a 26.4s resume with the %s SDK', async (_, load) => {
+  const f = wrapper();
+  const state = load()(page(f), { version: 1, note: 'retention-before-hide' });
+  state.set({ version: 1, note: 'retention-latest-edit' });
+  await vi.advanceTimersByTimeAsync(40);
+  f.pause(true);
+  await vi.advanceTimersByTimeAsync(460);
+  const save = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 100, params: { state: { version: 1, note: 'retention-latest-edit' } } };
+  expect(f.forwarded()).toEqual([]);
+  expect(f.parent.postMessage).not.toHaveBeenCalledWith(hiddenActivity, '*');
+  expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalledWith(unavailable(100), resourceOrigin);
+  await vi.advanceTimersByTimeAsync(25_900);
+  expect(f.forwarded()).toEqual([]);
+  f.pause(false);
+  expect(f.forwarded()).toEqual([save]);
+  await f.acknowledge();
+  await f.poll([{ seq: 1, generation: 0, message: { jsonrpc: '2.0', id: 100, result: {} } }]);
+  await state.flush();
+  expect(f.forwarded()).toEqual([save]);
+  f.pause(true);
+  f.pause(false);
+  expect(f.forwarded()).toEqual([save]);
+  expect(f.parent.postMessage).not.toHaveBeenCalledWith(hiddenActivity, '*');
+});
+
+it.each(sdks)('writes the latest edit once when early eviction closes after 26.4s from the %s SDK', async (_, load) => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const f = wrapper();
+  const state = load()(page(f), { version: 1, note: 'retention-before-hide' });
+  state.set({ version: 1, note: 'retention-latest-edit' });
+  await vi.advanceTimersByTimeAsync(40);
+  f.pause(true);
+  await vi.advanceTimersByTimeAsync(26_360);
+  const save = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 100, params: { state: { version: 1, note: 'retention-latest-edit' } } };
+  expect(f.forwarded()).toEqual([]);
+  f.closeRetained();
+  const teardown = { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} };
+  await f.poll([{ seq: 1, generation: 0, message: teardown }]);
+  expect(f.forwarded()).toEqual([save]);
+  await f.acknowledge();
+  await f.poll([{ seq: 2, generation: 0, message: { jsonrpc: '2.0', id: 100, result: {} } }]);
+  expect(f.forwarded()).toEqual([save, { jsonrpc: '2.0', id: 41, result: {} }]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(f.forwarded()).toEqual([save, { jsonrpc: '2.0', id: 41, result: {} }]);
+});
+
+it.each(sdks)('holds teardown until a 200ms delayed save POST reaches the host from the %s SDK', async (_, load) => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const f = wrapper();
+  const state = load()(page(f), { version: 1, note: 'retention-before-hide' });
+  const host = { note: 'retention-before-hide', disposed: false, events: [] as string[] };
+  const teardownId = 41;
+  const deliver = async (request: { index: number; message?: { method?: string; id?: number | string; params?: { state?: { note?: string } } } }) => {
+    if (host.disposed) return;
+    if (request.message?.method === 'cindy/view-state/set') {
+      host.note = request.message.params?.state?.note ?? host.note;
+      host.events.push('save');
+    } else if (request.message?.id === teardownId && request.message.method === undefined) {
+      host.disposed = true;
+      host.events.push('teardown');
+    }
+    await f.respond(request.index, {});
+  };
+  state.set({ version: 1, note: 'retention-latest-edit' });
+  await vi.advanceTimersByTimeAsync(500);
+  const save = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 100, params: { state: { version: 1, note: 'retention-latest-edit' } } };
+  expect(f.forwarded()).toEqual([save]);
+  const saveRequest = f.requests().find(request => request.op === 'message' && request.message?.id === save.id)!;
+  f.pause(true);
+  f.closeRetained();
+  const teardown = { jsonrpc: '2.0', method: 'ui/resource-teardown', id: teardownId, params: {} };
+  await f.poll([{ seq: 1, generation: 0, message: teardown }]);
+  expect(f.forwarded()).toEqual([save]);
+  expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalledWith(unavailable(save.id), resourceOrigin);
+  await vi.advanceTimersByTimeAsync(199);
+  expect(f.forwarded()).toEqual([save]);
+  expect(host.events).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  await deliver(saveRequest);
+  expect(host.note).toBe('retention-latest-edit');
+  expect(host.events).toEqual(['save']);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(unavailable(save.id), resourceOrigin);
+  expect(f.forwarded()).toEqual([save, { jsonrpc: '2.0', id: teardownId, result: {} }]);
+  const teardownReply = f.requests().find(request => request.op === 'message' && request.message?.id === teardownId && request.message?.method === undefined)!;
+  await deliver(teardownReply);
+  expect(host.disposed).toBe(true);
+  expect(host.note).toBe('retention-latest-edit');
+  expect(host.events).toEqual(['save', 'teardown']);
+  expect(f.forwarded().filter(message => message.method === 'cindy/view-state/set')).toEqual([save]);
+});
+
+it('delivers an in-flight save before a newer paused save and its teardown reply', async () => {
+  const f = wrapper();
+  const first = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 100, params: { state: { note: 'first' } } };
+  const last = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 101, params: { state: { note: 'last' } } };
+  const teardown = { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} };
+  const reply = { jsonrpc: '2.0', id: 41, result: {} };
+  f.fromPage(first);
+  const firstRequest = f.requests().find(request => request.op === 'message' && request.message?.id === 100)!;
+  f.pause(true);
+  f.fromPage(last);
+  f.closeRetained();
+  await f.poll([{ seq: 1, generation: 0, message: teardown }]);
+  expect(f.forwarded()).toEqual([first]);
+  f.fromPage(reply);
+  expect(f.forwarded()).toEqual([first]);
+  await vi.advanceTimersByTimeAsync(899);
+  expect(f.forwarded()).toEqual([first]);
+  await f.respond(firstRequest.index, {});
+  expect(f.forwarded()).toEqual([first, last]);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(unavailable(100), resourceOrigin);
+  const lastRequest = f.requests().find(request => request.op === 'message' && request.message?.id === 101)!;
+  await f.respond(lastRequest.index, {});
+  await f.poll([{ seq: 2, generation: 0, message: { jsonrpc: '2.0', id: 101, result: {} } }]);
+  expect(f.forwarded()).toEqual([first, last, reply]);
+});
+
+it.each(sdks)('reports failure and drops the delayed save when its POST fails during retained close from the %s SDK', async (_, load) => {
+  const f = wrapper();
+  const state = load()(page(f), { version: 1, note: 'initial' });
+  state.set({ version: 1, note: 'retention-latest-edit' });
+  await vi.advanceTimersByTimeAsync(500);
+  const save = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 100, params: { state: { version: 1, note: 'retention-latest-edit' } } };
+  expect(f.forwarded()).toEqual([save]);
+  const saveRequest = f.requests().find(request => request.op === 'message' && request.message?.id === save.id)!;
+  f.pause(true);
+  f.closeRetained();
+  await f.poll([{ seq: 1, generation: 0, message: { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} } }]);
+  await f.reject(saveRequest.index);
+  expect(f.parent.postMessage).toHaveBeenCalledWith({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-failed' }, '*');
+  expect(f.forwarded()).toEqual([save]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(f.forwarded()).toEqual([save]);
+});
+
+it.each(sdks)('holds a timed-out teardown reply until the delayed save POST settles from the %s SDK', async (_, load) => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const f = wrapper();
+  const state = load()(page(f), { version: 1, note: 'initial' });
+  state.set({ version: 1, note: 'retention-latest-edit' });
+  await vi.advanceTimersByTimeAsync(500);
+  const save = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 100, params: { state: { version: 1, note: 'retention-latest-edit' } } };
+  const saveRequest = f.requests().find(request => request.op === 'message' && request.message?.id === save.id)!;
+  f.pause(true);
+  f.closeRetained();
+  await f.poll([{ seq: 1, generation: 0, message: { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} } }]);
+  await vi.advanceTimersByTimeAsync(900);
+  expect(f.forwarded()).toEqual([save]);
+  await vi.advanceTimersByTimeAsync(50);
+  await f.respond(saveRequest.index, {});
+  expect(f.forwarded()).toEqual([save, { jsonrpc: '2.0', id: 41, result: {} }]);
+});
+
+it.each(sdks)('ignores a delayed save POST that settles after the wrapper stopped from the %s SDK', async (_, load) => {
+  const f = wrapper();
+  const state = load()(page(f), { version: 1, note: 'initial' });
+  state.set({ version: 1, note: 'retention-latest-edit' });
+  await vi.advanceTimersByTimeAsync(500);
+  const save = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 100, params: { state: { version: 1, note: 'retention-latest-edit' } } };
+  const saveRequest = f.requests().find(request => request.op === 'message' && request.message?.id === save.id)!;
+  f.pause(true);
+  f.closeRetained();
+  await f.poll([{ seq: 1, generation: 0, message: { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} } }]);
+  await f.fail();
+  expect(f.parent.postMessage).toHaveBeenCalledWith({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-failed' }, '*');
+  const posted = f.frame.contentWindow.postMessage.mock.calls.length;
+  await f.respond(saveRequest.index, {});
+  expect(f.frame.contentWindow.postMessage.mock.calls.length).toBe(posted);
+  expect(f.forwarded()).toEqual([save]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(f.forwarded()).toEqual([save]);
+});
+
+it.each(sdks)('keeps two cards isolated when switching cards during retained saves with the %s SDK', async (_, load) => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const first = wrapper('view-a');
+  const second = wrapper('view-b');
+  const firstState = load()(page(first), { version: 1, note: 'a-before' });
+  const secondState = load()(page(second), { version: 1, note: 'b-before' });
+  const saveA = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 100, params: { state: { version: 1, note: 'a-latest' } } };
+  const saveB = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 100, params: { state: { version: 1, note: 'b-latest' } } };
+  firstState.set(saveA.params.state);
+  await vi.advanceTimersByTimeAsync(40);
+  first.pause(true);
+  await vi.advanceTimersByTimeAsync(460);
+  secondState.set(saveB.params.state);
+  await vi.advanceTimersByTimeAsync(40);
+  second.pause(true);
+  await vi.advanceTimersByTimeAsync(460);
+  expect(first.forwarded()).toEqual([]);
+  expect(second.forwarded()).toEqual([]);
+  second.pause(false);
+  expect(second.forwarded()).toEqual([saveB]);
+  await second.acknowledge();
+  await second.poll([{ seq: 1, generation: 0, message: { jsonrpc: '2.0', id: 100, result: {} } }]);
+  await secondState.flush();
+  first.closeRetained();
+  await first.poll([{ seq: 1, generation: 0, message: { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} } }]);
+  expect(first.forwarded()).toEqual([saveA]);
+  await first.acknowledge();
+  await first.poll([{ seq: 2, generation: 0, message: { jsonrpc: '2.0', id: 100, result: {} } }]);
+  expect(first.forwarded()).toEqual([saveA, { jsonrpc: '2.0', id: 41, result: {} }]);
+  expect(second.forwarded()).toEqual([saveB]);
+  expect(JSON.stringify(first.forwarded())).not.toContain('b-latest');
+  expect(JSON.stringify(second.forwarded())).not.toContain('a-latest');
 });

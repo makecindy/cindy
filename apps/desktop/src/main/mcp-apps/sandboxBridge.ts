@@ -26,15 +26,38 @@ const localNotice=method=>window.parent.postMessage({jsonrpc:'2.0',method},'*');
 let initialToolId,firstToolStartUntil,initialToolActive=false;
 let windowPaused=false,hiddenActivityReported=false,hiddenContextDelivered=false,resumePolling,pollBackoff,resumeVersion=0;
 let pendingVisibleContext,pendingTeardown;
-let closingRetained=false,teardownId,finalSaveId,pausedSave,inFlightSaveId;
-let teardownReply,pausedSaveTimer;
+let closingRetained=false,teardownId,finalSaveId,pausedSave,inFlightSave;
+let teardownReply,pausedSaveTimer,pendingFinalSave;
 let messageGrantUntil=-1;
 const viewStateSave=message=>['cindy/view-state/set','ui/set-view-state'].includes(message?.method)&&'id' in message;
 const rejectUnavailable=id=>frame.contentWindow.postMessage({jsonrpc:'2.0',id,error:{code:-32000,message:'MCP_APP_VIEW_UNAVAILABLE'}},resourceOrigin);
 const forwardMessage=message=>{
- if(!closingRetained&&viewStateSave(message)&&(Number.isSafeInteger(message.id)||typeof message.id==='string'))
-  inFlightSaveId=message.id;
- return invoke({op:'message',message});
+ let record;
+ if(!closingRetained&&viewStateSave(message)&&(Number.isSafeInteger(message.id)||typeof message.id==='string')){
+  record=inFlightSave={id:message.id,settled:false};
+ }
+ const request=invoke({op:'message',message});
+ if(record){
+  void request.then(()=>true,()=>true).then(()=>{
+   record.settled=true;
+   if(inFlightSave===record&&closingRetained&&!stopped){
+    rejectUnavailable(record.id);
+    inFlightSave=undefined;
+    advanceClosing();
+   }
+  });
+ }
+ return request;
+};
+const advanceClosing=()=>{
+ if(stopped||!closingRetained||inFlightSave&&!inFlightSave.settled)return;
+ if(pendingFinalSave){
+  const message=pendingFinalSave;
+  pendingFinalSave=undefined;
+  void forwardMessage(message).then(receipt=>finalSaveReply(receipt?.reply),fail);
+  return;
+ }
+ if(teardownReply)finishTeardown(teardownReply);
 };
 const toolActivity=active=>{
  if(initialToolActive===active)return;
@@ -55,16 +78,20 @@ const wakePolling=()=>{
 };
 const stop=()=>{
  stopped=true;
- pendingVisibleContext=pendingTeardown=pausedSave=inFlightSaveId=teardownReply=undefined;
+ pendingVisibleContext=pendingTeardown=pausedSave=inFlightSave=teardownReply=pendingFinalSave=undefined;
  clearTimeout(pausedSaveTimer);
  clearTimeout(initializationTimer);
  wakePolling();
 };
 const relay=reply=>{
- if(inFlightSaveId!==undefined&&reply.method===undefined&&reply.id===inFlightSaveId&&('result' in reply||'error' in reply))
-  inFlightSaveId=undefined;
+ let delivered=false;
+ if(inFlightSave&&reply.method===undefined&&reply.id===inFlightSave.id&&('result' in reply||'error' in reply)){
+  inFlightSave=undefined;
+  delivered=true;
+ }
  state(reply,true);
  frame.contentWindow.postMessage(reply,resourceOrigin);
+ if(delivered&&closingRetained)advanceClosing();
 };
 const finishTeardown=reply=>{
  stop();
@@ -72,13 +99,21 @@ const finishTeardown=reply=>{
 };
 const finalSaveReply=reply=>{
  if(stopped||finalSaveId===undefined||reply?.method!==undefined||reply?.id!==finalSaveId||!('result' in reply||'error' in reply))return;
- if(!pausedSave)return relay(reply);
+ if(!pausedSave){
+  relay(reply);
+  if(teardownReply)finishTeardown(teardownReply);
+  return;
+ }
  pausedSave=undefined;
  if(teardownReply)finishTeardown(teardownReply);
 };
 const sendFinalSave=message=>{
  clearTimeout(pausedSaveTimer);
  finalSaveId=message.id;
+ if(inFlightSave&&!inFlightSave.settled){
+  pendingFinalSave=message;
+  return;
+ }
  void forwardMessage(message).then(receipt=>finalSaveReply(receipt?.reply),fail);
 };
 const releaseSaves=()=>{
@@ -89,8 +124,11 @@ const releaseSaves=()=>{
   if(save){
    rejectUnavailable(save.message.id);
    pausedSaveTimer=setTimeout(()=>sendFinalSave(save.message),900);
-  }else if(inFlightSaveId!==undefined)rejectUnavailable(inFlightSaveId);
-  inFlightSaveId=undefined;
+  }
+  if(inFlightSave&&inFlightSave.settled){
+   if(inFlightSave.id!==save?.message.id)rejectUnavailable(inFlightSave.id);
+   inFlightSave=undefined;
+  }
   return;
  }
  if(!save)return;
@@ -189,9 +227,12 @@ window.addEventListener('message',event=>{
    sendFinalSave(message);
   }else{
    if(message.id!==teardownId||!('result' in message||'error' in message))return;
-   if(!pausedSave)return finishTeardown(message);
-   teardownReply=message;
-   if(finalSaveId===undefined)sendFinalSave(pausedSave.message);
+   if(pausedSave){
+    teardownReply=message;
+    if(finalSaveId===undefined)sendFinalSave(pausedSave.message);
+   }else if(inFlightSave&&!inFlightSave.settled){
+    teardownReply=message;
+   }else return finishTeardown(message);
   }
   return;
  }
@@ -212,7 +253,7 @@ window.addEventListener('message',event=>{
   messageGrantUntil=-1;
  }
  if(message.method==='ui/initialize'&&initialized){
-  generation++;pendingVisibleContext=pendingTeardown=inFlightSaveId=undefined;initialized=false;initialToolId=undefined;firstToolStartUntil=undefined;toolActivity(false);
+  generation++;pendingVisibleContext=pendingTeardown=inFlightSave=undefined;initialized=false;initialToolId=undefined;firstToolStartUntil=undefined;toolActivity(false);
   const current=generation;
   clearTimeout(initializationTimer);
   initializationTimer=setTimeout(()=>{if(generation===current&&!initialized)fail();},45000);
