@@ -107,8 +107,10 @@ vi.mock('@/device-link/rnWebSocket', () => ({ createRnWebSocket: () => wire.open
 import { getMobileAuthOwner, invalidateMobileAuthOwnerForSwitch, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import * as responsiveness from '../device-link/unresponsiveDevicesStore';
 import { setMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from '../device-link/agentNetPreferences';
+import { MobileAgentNetEngine } from '../device-link/agentNetNative';
 import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
 import { markDeviceAccessRevoked } from '../device-link/accessRevoked';
+import { isSharedTaskHostSessionLost, onSharedTaskHostSessionReady } from '../device-link/sharedTaskHostSession';
 import { withTransientRemoteRetry } from '../device-link/remoteRetry';
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { presignMobileAttachmentUpload } from '../session/mobileAttachmentUpload';
@@ -183,6 +185,52 @@ afterEach(async () => {
   resetDeviceResponsivenessTracking();
   await setMobileAgentNetPreferences({ enabled: false });
   vi.useRealTimers();
+});
+
+describe('a shared task host session becoming ready', () => {
+  beforeEach(mount);
+  const ready = vi.fn();
+  const session = () => ({ closedReason: null, open: vi.fn(async () => accept), request: vi.fn(), close: vi.fn() });
+  let off: () => void;
+  beforeEach(() => {
+    vi.spyOn(MobileAgentNetEngine, 'available').mockReturnValue(true);
+    ready.mockClear(); off = onSharedTaskHostSessionReady(ready);
+  });
+  afterEach(() => { off(); vi.mocked(MobileAgentNetEngine.available).mockRestore(); });
+
+  it('is announced only for shared task hosts, and is known to be lost once it ends', async () => {
+    const peer = sharedTaskHostPeer('announced', 'host');
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+    net.session = session();
+    await act(async () => { net.handlers!('host'); net.handlers!(peer); });
+    expect(ready).toHaveBeenCalledExactlyOnceWith(peer);
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+    net.session = null;
+    expect(isSharedTaskHostSessionLost(peer)).toBe(true);
+  });
+
+  it('is no longer remembered once encrypted connections are turned off, even after turning them on again', async () => {
+    const peer = sharedTaskHostPeer('switched-off', 'host');
+    net.session = session();
+    await act(async () => { net.handlers!(peer); });
+    net.session = null;
+    expect(isSharedTaskHostSessionLost(peer)).toBe(true);
+    await act(async () => { await setMobileAgentNetPreferences({ enabled: false }); });
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+    await act(async () => { await setMobileAgentNetPreferences({ enabled: true }); });
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+  });
+
+  it.each([
+    ['the session is already gone', () => { net.session = null; }],
+    ['the account changed', () => { setMobileAuthOwner('owner-b'); }],
+  ] as const)('is not announced when %s', async (_name, change) => {
+    const peer = sharedTaskHostPeer('silent', 'host');
+    net.session = session();
+    await act(async () => { net.handlers!(peer); change(); });
+    expect(ready).not.toHaveBeenCalled();
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+  });
 });
 
 describe('opening a control link while the computer is still being dialed', () => {

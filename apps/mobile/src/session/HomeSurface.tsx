@@ -240,6 +240,7 @@ import {
   useDeviceLinkPresenceBatchEffect,
 } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
+import { refreshSharedTaskList } from '@/device-link/sharedTaskMembershipSignal';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import {
   hasActiveControlledReader,
@@ -2068,6 +2069,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const scope = displayOrderScopeRef.current;
     validatedHomeCollectionsRef.current = { key: '', at: new Map() };
     setHomeCollectionsRefreshNonce((nonce) => nonce + 1);
+    refreshSharedTaskList();
     const completion = loadHome({ visible: true }).then(async () => {
       while (syncInFlightRef.current) await syncInFlightRef.current;
       if (homeAccountGenerationRef.current !== owner || displayOrderScopeRef.current !== scope) return;
