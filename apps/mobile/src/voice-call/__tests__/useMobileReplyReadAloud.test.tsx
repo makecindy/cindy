@@ -86,6 +86,19 @@ it('ends the previous reply before switching and stops the new one for recording
   expect(invoke.mock.calls.at(-1)?.[2][0].op).toBe('end');
 });
 
+it('ends active playback when the session loses focus and stays idle on return', async () => {
+  h.subscribe.mockReturnValue(() => {});
+  const { current, invoke, render } = await mount(true);
+  await act(async () => { void current()?.start('playing'); });
+  expect(current()?.messageId).toBe('playing');
+  await render(false, 'task');
+  expect(current()).toBeNull();
+  expect(invoke.mock.calls.at(-1)?.[2][0].op).toBe('end');
+  await render(true, 'task');
+  expect(current()?.messageId).toBeNull();
+  expect(invoke.mock.calls.filter(call => call[2][0].op === 'open-reply')).toHaveLength(1);
+});
+
 it('ignores a read request when microphone acquisition starts', async () => {
   const { current, invoke } = await mount(true, () => true);
   await act(async () => { await current()?.start('earlier'); });

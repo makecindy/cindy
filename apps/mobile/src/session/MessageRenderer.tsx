@@ -6506,24 +6506,15 @@ function MessageBubble({
       {dispatchRoute.switchError ? <AgentErrorDetails message={dispatchRoute.switchError} /> : null}
     </ErrorNotice>
   ) : null;
-  const ReadIcon = isReadingThisMessage ? Square : Volume2;
   const readButton = readAction && readAloud ? (
-    <Pressable
-      accessibilityLabel={t(`message.voiceCall.${readAction}`)}
-      accessibilityRole="button"
-      accessibilityState={{ disabled }}
-      disabled={disabled}
+    <MessageReadAloudButton
+      action={readAction}
+      buttonSize={actions.companion ? MESSAGE_CONTROL_TOUCH_SIZE : actionBar.buttonSize}
+      disabled={disabled && !(forkBusy && isReadingThisMessage)}
+      hitSlop={actions.companion ? undefined : MESSAGE_CONTROL_HIT_SLOP}
+      iconSize={actions.companion ? iconSize.sm : actionBar.iconSize}
       onPress={isReadingThisMessage ? readAloud.stop : () => readAloud.start(clientId)}
-      style={({ pressed }) => [
-        styles.messageIconAction,
-        styles.messageIconActionTouchTarget,
-        pressed && styles.pressed,
-        disabled && styles.disabled,
-      ]}
-      testID="message.readAloudButton"
-    >
-      <ReadIcon color={colors.textSecondary} size={actionBar.iconSize} strokeWidth={iconStroke.regular} />
-    </Pressable>
+    />
   ) : null;
   const companionActionsNode = hasActions && actions.companion ? (
     <CompanionMessageActions user={isUser && !isBotLetter && !isCollapsedAutomation} copied={copyState === 'copied'} copying={copyState === 'copying'} disabled={disabled}
@@ -11938,6 +11929,47 @@ function MessageControlButton({
       testID={messageControlActionTestID(id)}
     >
       {messageControlActionIcon(id, copyState, iconSize, colors, busy)}
+    </Pressable>
+  );
+}
+
+function MessageReadAloudButton({
+  action,
+  buttonSize,
+  disabled,
+  hitSlop,
+  iconSize: size,
+  onPress,
+}: {
+  action: 'readAloud' | 'stopReadAloud';
+  buttonSize: number;
+  disabled: boolean;
+  hitSlop?: typeof MESSAGE_CONTROL_HIT_SLOP;
+  iconSize: number;
+  onPress(): void;
+}) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const Icon = action === 'stopReadAloud' ? Square : Volume2;
+  return (
+    <Pressable
+      accessibilityLabel={t(`message.voiceCall.${action}`)}
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      hitSlop={hitSlop}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.messageIconAction,
+        { height: buttonSize, width: buttonSize },
+        styles.messageIconActionTouchTarget,
+        pressed && styles.pressed,
+        disabled && styles.disabled,
+      ]}
+      testID="message.readAloudButton"
+    >
+      <Icon color={colors.textSecondary} size={size} strokeWidth={iconStroke.regular} />
     </Pressable>
   );
 }

@@ -84,7 +84,7 @@ const viewportHarness = vi.hoisted(() => ({
 vi.mock("react-native", async () => {
   const React = await import("react");
   const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText,
-    collapsable, importantForAccessibility }: any) => {
+    collapsable, importantForAccessibility, hitSlop }: any) => {
     if (testID === 'message.markdownBody') viewportHarness.markdownBodyLayout = onLayout;
     const layoutStyle = Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean));
     return React.createElement(
@@ -100,6 +100,7 @@ vi.mock("react-native", async () => {
         "data-reading-ink": wall.mode ? layoutStyle.color : undefined,
         "data-min-height": layoutStyle.minHeight,
         "data-frame-height": layoutStyle.height,
+        "data-hit-slop": JSON.stringify(hitSlop),
         "data-padding-left": layoutStyle.paddingLeft,
         "data-margin-horizontal": layoutStyle.marginHorizontal,
         "data-margin-bottom": layoutStyle.marginBottom,
@@ -3516,7 +3517,9 @@ it.each([
   const items = buildMobileMessageRenderItems([
     msg('u1', 'question', null), reply('first', 'First reply'),
     msg('u2', 'next', null), reply('second', 'Second reply'),
-    reply('empty', '   '), reply('pending', 'Pending', false),
+    msg('u3', 'code only', null), reply('code', '```ts\nconst a = 1;\n```'),
+    msg('u4', 'empty', null), reply('empty', '   '),
+    msg('u5', 'pending', null), reply('pending', 'Pending', false),
   ], { isSessionStreaming: false }).filter(item => item.type === 'message');
   const host = document.createElement('div');
   const root = createRoot(host);
@@ -3541,7 +3544,17 @@ it.each([
     expect(start).toHaveBeenCalledWith('first');
     show('first');
     expect(labels()).toEqual([halt, read]);
-    expect(buttons()[0].dataset.minHeight).toBe('44');
+    const button = buttons()[0];
+    expect(button.dataset.minHeight).toBe('44');
+    if (companion) {
+      expect(button.dataset.frameHeight).toBe('44');
+      expect(button.dataset.hitSlop).toBeUndefined();
+    } else {
+      const copy = button.parentElement!.querySelector<HTMLElement>('[data-testid="message.copyButton"]')!;
+      expect(button.dataset.frameHeight).toBe(copy.dataset.frameHeight);
+      expect(button.dataset.hitSlop).toBeDefined();
+      expect(button.dataset.hitSlop).toBe(copy.dataset.hitSlop);
+    }
     expect(buttons()[0].querySelector('span')?.dataset.stopColor).toBe(palettes[mode].textSecondary);
     expect(buttons()[1].querySelector('span')?.dataset.readColor).toBe(palettes[mode].textSecondary);
     expect(host.querySelector('[data-menu-items*="read-aloud"], [data-actions*="read-aloud"]')).toBeNull();
@@ -3555,6 +3568,45 @@ it.each([
     expect(labels()).toEqual([read, read]);
   } finally {
     wall.mode = null;
+    act(() => root.unmount());
+  }
+});
+
+it('keeps Stop available while forking the playing reply without enabling other read actions', () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const items = buildMobileMessageRenderItems([
+    { ...msg('playing', 'First reply', { turnCompleted: true }), role: 'assistant' },
+    msg('question', 'Next question', null),
+    { ...msg('next', 'Second reply', { turnCompleted: true }), role: 'assistant' },
+  ], { isSessionStreaming: false }).filter(item => item.type === 'message');
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const start = vi.fn();
+  const stop = vi.fn();
+  const onForkMessage = vi.fn();
+  const show = (busyAction: 'fork' | 'delete' | null) => act(() => root.render(
+    <ReplyReadAloudContext.Provider value={{ messageId: 'playing', start, stop }}>
+      <MessageRenderer items={items} onForkMessage={onForkMessage}
+        busyClientId={busyAction ? 'playing' : null} busyAction={busyAction} />
+    </ReplyReadAloudContext.Provider>,
+  ));
+  const buttons = () => host.querySelectorAll<HTMLElement>('[data-testid="message.readAloudButton"]');
+  try {
+    show(null);
+    act(() => host.querySelector<HTMLElement>('[data-testid="message.forkButton"]')!.click());
+    expect(onForkMessage).toHaveBeenCalledExactlyOnceWith('playing', undefined);
+    show('fork');
+    const [playing, next] = Array.from(buttons());
+    expect(playing.getAttribute('aria-label')).toBe(i18n.t('message.voiceCall.stopReadAloud'));
+    expect(playing.hasAttribute('aria-disabled')).toBe(false);
+    expect(next.getAttribute('aria-disabled')).toBe('true');
+    act(() => next.click());
+    expect(start).not.toHaveBeenCalled();
+    act(() => playing.click());
+    expect(stop).toHaveBeenCalledOnce();
+    show('delete');
+    expect(buttons()[0].getAttribute('aria-disabled')).toBe('true');
+  } finally {
     act(() => root.unmount());
   }
 });
