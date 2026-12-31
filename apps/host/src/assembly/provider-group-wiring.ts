@@ -28,7 +28,7 @@ export interface ProviderGroupWiringSources extends ProviderGroupOwnerHostServic
 export type ProviderGroupWiringServices = Pick<SharedWiringServices,
   'profileDir' | 'sessionControlAdmission' | 'taskWriteAdmission' | 'profileHolds' | 'hostLog'> & ProviderGroupInputServices;
 
-export function wireProviderGroup(services: ProviderGroupWiringServices, group: ProviderGroupWiringSources) {
+export function wireProviderGroupServices(services: ProviderGroupWiringServices, group: ProviderGroupWiringSources) {
   const admission = services.taskWriteAdmission;
   let accounts: HostOpenAiAccountSources | null = null;
   const baseInputs = hostProviderGroupInputs(services, group, group.storage.bindings);

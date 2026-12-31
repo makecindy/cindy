@@ -20,6 +20,7 @@ import {
   type ModelGroupRouteNote,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
+import { withSendToSessionLock } from '../maker-ipc/sendToSessionLock.js';
 import { ScheduledModelSelectionBusyError } from '../maker-ipc/modelSelectionBusyError.js';
 import { createLogger } from '../logger.js';
 import { readModelGroupsConfigForSelected } from './store.js';
@@ -32,6 +33,7 @@ import type {
   ModelGroupTurnDecision,
   ModelGroupTurnDecisionSwitch,
   ModelGroupTurnSwitchNoteDetail,
+  ScheduledOfflineRecovery,
 } from './turnRouting.js';
 
 const log = createLogger('model-groups:turn-routing');
@@ -290,6 +292,30 @@ function configuredBaselineKey(
   });
 }
 
+export type ScheduledGroupRecovery = string | ScheduledOfflineRecovery;
+
+export async function recoverScheduledGroupBeforeSend(
+  sessionId: string,
+  recovery: ScheduledGroupRecovery,
+  signal: AbortSignal | undefined,
+  run: (options: Parameters<typeof runModelGroupBeforeSend>[2]) => Promise<{ switched: boolean }>,
+): Promise<boolean> {
+  const recover = async () => {
+    signal?.throwIfAborted();
+    const result = await run({
+      scheduled: true,
+      bootstrapAfterSwitch: false,
+      forceCurrentUnavailable: true,
+      signal,
+      ...(typeof recovery === 'string'
+        ? { fallbackSelection: { type: 'route' as const, id: recovery } }
+        : { scheduledOffline: recovery }),
+    });
+    return result.switched;
+  };
+  return typeof recovery === 'string' ? withSendToSessionLock(sessionId, recover) : recover();
+}
+
 export async function runModelGroupBeforeSend(
   ports: RunModelGroupBeforeSendPorts,
   sessionId: string,
@@ -299,6 +325,7 @@ export async function runModelGroupBeforeSend(
     bootstrapAfterSwitch?: boolean;
     scheduled?: boolean;
     fallbackSelection?: ModelGroupSelection;
+    scheduledOffline?: ScheduledOfflineRecovery;
     forceCurrentUnavailable?: boolean;
     hardDisabledOnly?: boolean;
     expectedScheduledBaseline?: string;
@@ -314,6 +341,10 @@ export async function runModelGroupBeforeSend(
   let retainAlignment = false;
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
     const row = await ports.readSession(sessionId);
+    const offline = options.scheduledOffline;
+    if (offline && (row?.agentDeviceId !== offline.failedDeviceId || row.remoteHostId || row.scheduledModelBaseline)) {
+      return { switched: false };
+    }
     const expectedBaseline = options.expectedScheduledBaseline;
     const restoringDisabledBaseline = options.hardDisabledOnly === true && expectedBaseline !== undefined;
     const scheduledBaselineHold = !!(row?.scheduledModelBaseline && options.scheduled && !options.forceCurrentUnavailable && !restoringDisabledBaseline);
@@ -322,7 +353,7 @@ export async function runModelGroupBeforeSend(
     const binding = await readModelGroupBindingForDispatch(sessionId);
     const stored = (ports.resolveDeferredSelection || restoringDisabledBaseline) ? await ports.readDeferredChoice?.(sessionId) : null;
     if (restoringDisabledBaseline && stored) throw baselineConflict();
-    if (options.hardDisabledOnly && stored) return { switched: false };
+    if ((options.hardDisabledOnly || offline) && stored) return { switched: false };
     const readRestorationState = async () => {
       try {
         const current = await ports.readSession(sessionId);
@@ -400,6 +431,9 @@ export async function runModelGroupBeforeSend(
       && (row.fastMode ?? false) === (savedScheduledBaseline.fastMode ?? false)
       && (savedScheduledBaseline.permissionMode === undefined
         || savedScheduledBaseline.permissionMode === row.permissionMode);
+
+    const detached = await isModelGroupSessionDetachedForDispatch(sessionId);
+    if (offline && detached) return { switched: false };
     const current: ModelGroupTurnCurrentRoute = {
       source: row.source,
       agentKind,
@@ -625,7 +659,6 @@ export async function runModelGroupBeforeSend(
       }
     }
 
-    const detached = await isModelGroupSessionDetachedForDispatch(sessionId);
     const baselineSelection = options.forceCurrentUnavailable && savedScheduledBaseline && binding
       && targetMatchesPickedKey(binding.pickedKey, {
         ...savedScheduledBaseline,
@@ -732,6 +765,7 @@ export async function runModelGroupBeforeSend(
         scheduled: options.scheduled === true,
         overrideSelection,
         ...(excludedCandidateKeys.size > 0 ? { excludedCandidateKeys } : {}),
+        ...(offline ? { scheduledOffline: offline } : {}),
         ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
         ...(scheduledBaselineHold ? { alignmentOnly: true } : {}),
         ...(scheduledBaselineHold || binding?.alignment ? { useBindingAccount: true } : {}),
@@ -1106,6 +1140,7 @@ export async function runModelGroupBeforeSend(
               scheduled: options.scheduled === true,
               overrideSelection,
               excludedCandidateKeys,
+              ...(offline ? { scheduledOffline: offline } : {}),
               ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
               ...(scheduledBaselineHold ? { alignmentOnly: true } : {}),
               ...(scheduledBaselineHold || binding?.alignment ? { useBindingAccount: true } : {}),
@@ -1115,6 +1150,15 @@ export async function runModelGroupBeforeSend(
       } catch (error) {
         if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
         throw error;
+      }
+      if (offline) {
+        offline.assertCurrent();
+        log.info('scheduled offline route evaluated', {
+          sessionId,
+          action: currentDecision.action,
+          reason: currentDecision.action === 'keep' ? currentDecision.reason : undefined,
+          attempt: attempt + 1,
+        });
       }
       if (currentDecision.action === 'block') {
         throwReserveBlocked(currentDecision.groupName, currentDecision.reasons);
