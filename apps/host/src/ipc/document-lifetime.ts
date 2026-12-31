@@ -553,7 +553,7 @@ export function createHostDocumentRegistry(now = Date.now) {
         ? session as { sessionId: string; workingDir: string } : null;
       const selectionDirs = relocateRequest ? [relocateRequest.workingDir] : dirs;
       const selectionSession = relocateRequest ? relocateRequest.sessionId : session;
-      const picks: Array<ClientDirectorySelection & { retainedUntil: number }> = [];
+      const picks: Array<{ readonly id: string; readonly root: ClientDirectorySelection['root']; readonly expiresAt: number; readonly retainedUntil: number }> = [];
       if (packet !== undefined) {
         if ((!writable && !relocateRequest) || !Array.isArray(packet) || packet.length > 256 || !Array.isArray(selectionDirs)) return deny();
         const bindTime = now();
@@ -564,7 +564,12 @@ export function createHostDocumentRegistry(now = Date.now) {
             || !Number.isSafeInteger(p.expiresAt) || p.expiresAt <= bindTime
             || p.expiresAt > bindTime + PICKER_GRANT_TTL_MS + CROSS_PROCESS_CLOCK_SKEW_MS
             || picks.some(prior => prior.id === p.id || prior.root.path === p.root.path)) return deny();
-          picks.push({ ...p, expiresAt: Math.min(p.expiresAt, bindTime + PICKER_GRANT_TTL_MS), retainedUntil: p.expiresAt });
+          picks.push({
+            id: p.id,
+            root: p.root,
+            get expiresAt() { return Math.min(p.expiresAt, bindTime + PICKER_GRANT_TTL_MS); },
+            get retainedUntil() { return p.expiresAt; },
+          });
         }
       }
       let captured = false;
